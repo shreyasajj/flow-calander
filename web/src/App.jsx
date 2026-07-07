@@ -262,6 +262,7 @@ export default function App() {
       )}
       {modal?.type === 'voice' && (
         <VoiceModal
+          whisperEnabled={Boolean(settings.whisper?.url)}
           onClose={() => setModal(null)}
           onDraft={(draft) => setModal({ type: 'task', draft })}
         />

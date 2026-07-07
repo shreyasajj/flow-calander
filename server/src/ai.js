@@ -12,8 +12,9 @@ const SCHEMA = {
       description: "Deadline as local time 'YYYY-MM-DDTHH:MM', or null if none was mentioned",
     },
     project: { type: ['string', 'null'], description: 'Project/sprint name this belongs to, or null' },
+    category: { type: 'string', enum: ['work', 'personal'], description: 'Life area this task belongs to' },
   },
-  required: ['title', 'description', 'priority', 'duration_minutes', 'deadline', 'project'],
+  required: ['title', 'description', 'priority', 'duration_minutes', 'deadline', 'project', 'category'],
 };
 
 function systemPrompt(projects) {
@@ -32,6 +33,7 @@ Rules:
 - duration_minutes: estimate realistically if not stated (simple errand 15-30, focused work 60-120). Round to a multiple of 15, minimum 15.
 - deadline: resolve relative phrases ("by Friday", "tomorrow evening", "end of month") against the current date above. Use 17:00 when only a day is given. null if no deadline is implied.
 - project: match one of the existing projects case-insensitively if the request refers to it; if the user names a new project/sprint, return that new name; otherwise null.
+- category: "personal" for home, family, errands, chores, health, hobbies and social life (these get scheduled into evenings/weekends); "work" for job and professional tasks (scheduled into work hours). Default "work" only when clearly job-related, otherwise judge from context.
 Respond with JSON only.`;
 }
 
@@ -99,7 +101,45 @@ export async function parseTaskFromText(text) {
     min_chunk_minutes: Math.min(60, duration),
     deadline_ts,
     project_id,
+    category: parsed.category === 'personal' ? 'personal' : 'work',
   };
+}
+
+// Forwards audio to any OpenAI-compatible transcription server
+// (speaches / faster-whisper-server, LocalAI, whisper.cpp with OAI routes, …).
+export async function transcribeAudio(buffer, mime, filename) {
+  const settings = getSettings();
+  const base = (settings.whisper?.url || '').replace(/\/+$/, '');
+  if (!base) throw new Error('No Whisper server configured (Settings → AI task capture)');
+  const fd = new FormData();
+  fd.append('file', new Blob([buffer], { type: mime }), filename);
+  fd.append('model', settings.whisper?.model || 'whisper-1');
+  fd.append('response_format', 'json');
+  const res = await fetch(`${base}/v1/audio/transcriptions`, { method: 'POST', body: fd });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Whisper server responded ${res.status}${body ? `: ${body.slice(0, 200)}` : ''}`);
+  }
+  const data = await res.json();
+  const text = (data.text ?? data.transcription ?? '').trim();
+  if (!text) throw new Error('Whisper returned an empty transcript');
+  return text;
+}
+
+export async function testWhisper() {
+  const settings = getSettings();
+  const base = (settings.whisper?.url || '').replace(/\/+$/, '');
+  if (!base) throw new Error('No Whisper URL set');
+  const res = await fetch(`${base}/v1/models`).catch((e) => {
+    throw new Error(`Could not reach ${base}: ${e.message}`);
+  });
+  if (res.ok) {
+    const data = await res.json().catch(() => ({}));
+    const models = (data.data || data.models || []).map((m) => m.id || m.name).filter(Boolean);
+    return { ok: true, models };
+  }
+  // Server is reachable but has no /v1/models — most transcription-only servers still work.
+  return { ok: true, models: [] };
 }
 
 export async function testOllama() {

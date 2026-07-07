@@ -38,19 +38,13 @@ function subtractBusy(winStart, winEnd, busy) {
   return free;
 }
 
-// Free slots inside work hours over the horizon, minus events and elapsed time.
-function computeFreeSlots(settings, now, horizonEnd) {
-  const startFrom = Math.ceil(now / GRANULARITY) * GRANULARITY;
-  const events = db
-    .prepare('SELECT start_ts, end_ts FROM events WHERE all_day = 0 AND end_ts > ? AND start_ts < ?')
-    .all(startFrom, horizonEnd);
-  const busy = mergeIntervals(events.map((e) => [e.start_ts, e.end_ts]));
-
+// Free slots inside the given hours config over the horizon, minus events and elapsed time.
+function computeFreeSlots(hoursByDay, busy, startFrom, horizonEnd) {
   const slots = [];
   const cursor = new Date(startFrom);
   cursor.setHours(0, 0, 0, 0);
   while (cursor.getTime() < horizonEnd) {
-    const wh = settings.workHours[WEEKDAYS[cursor.getDay()]];
+    const wh = hoursByDay[WEEKDAYS[cursor.getDay()]];
     if (wh?.enabled) {
       const dayStart = cursor.getTime();
       const winStart = Math.max(dayStart + parseHM(wh.start), startFrom);
@@ -76,15 +70,26 @@ function taskOrder(a, b) {
 }
 
 /**
- * Rebuild the whole schedule: pack every open task into free work-hour slots,
- * earliest-deadline-first, splitting tasks into chunks of at least
- * min_chunk_minutes. Returns per-task scheduling health.
+ * Rebuild the whole schedule. Work tasks are packed into work hours and
+ * personal tasks into personal hours (earliest-deadline-first, chunks no
+ * smaller than min_chunk_minutes). The two windows may overlap, so placements
+ * are tracked globally and never double-book a moment.
  */
 export function rebuildSchedule() {
   const settings = getSettings();
   const now = Date.now();
+  const startFrom = Math.ceil(now / GRANULARITY) * GRANULARITY;
   const horizonEnd = now + settings.horizonDays * 24 * 60 * 60 * 1000;
-  const slots = computeFreeSlots(settings, now, horizonEnd);
+
+  const events = db
+    .prepare('SELECT start_ts, end_ts FROM events WHERE all_day = 0 AND end_ts > ? AND start_ts < ?')
+    .all(startFrom, horizonEnd);
+  const busy = mergeIntervals(events.map((e) => [e.start_ts, e.end_ts]));
+
+  const pools = {
+    work: computeFreeSlots(settings.workHours, busy, startFrom, horizonEnd),
+    personal: computeFreeSlots(settings.personalHours, busy, startFrom, horizonEnd),
+  };
 
   const tasks = db
     .prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')")
@@ -92,25 +97,30 @@ export function rebuildSchedule() {
     .sort(taskOrder);
 
   const blocks = [];
+  const placements = []; // chunks already booked, shared across both pools
   const health = {};
   for (const task of tasks) {
+    const pool = pools[task.category === 'personal' ? 'personal' : 'work'];
     let remaining = task.duration_minutes * MIN;
     const minChunk = Math.min(task.min_chunk_minutes * MIN, remaining);
     let lastEnd = null;
-    for (const slot of slots) {
+    for (const slot of pool) {
       if (remaining <= 0) break;
-      const available = slot.end - slot.start;
-      if (available < Math.min(minChunk, remaining)) continue;
-      const chunk = Math.min(remaining, available);
-      blocks.push({ id: uid(), task_id: task.id, start_ts: slot.start, end_ts: slot.start + chunk });
-      lastEnd = slot.start + chunk;
-      slot.start += chunk;
-      remaining -= chunk;
+      for (const w of subtractBusy(slot.start, slot.end, mergeIntervals(placements))) {
+        if (remaining <= 0) break;
+        const available = w.end - w.start;
+        if (available < Math.min(minChunk, remaining)) continue;
+        const chunk = Math.min(remaining, available);
+        blocks.push({ id: uid(), task_id: task.id, start_ts: w.start, end_ts: w.start + chunk });
+        placements.push([w.start, w.start + chunk]);
+        lastEnd = w.start + chunk;
+        remaining -= chunk;
+      }
     }
     health[task.id] = {
       unscheduledMinutes: Math.round(remaining / MIN),
       atRisk:
-        (task.deadline_ts != null && ((lastEnd != null && lastEnd > task.deadline_ts) || remaining > 0)) ||
+        (task.deadline_ts != null && lastEnd != null && lastEnd > task.deadline_ts) ||
         remaining > 0,
       missesDeadline: task.deadline_ts != null && lastEnd != null && lastEnd > task.deadline_ts,
     };

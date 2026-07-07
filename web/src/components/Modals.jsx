@@ -30,6 +30,7 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
     min_chunk_minutes: src?.min_chunk_minutes || 30,
     deadline: toLocalInput(src?.deadline_ts),
     status: task?.status || 'todo',
+    category: src?.category || 'work',
   });
   const [target, setTarget] = useState('me');
   const [error, setError] = useState('');
@@ -49,6 +50,7 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
       min_chunk_minutes: Number(form.min_chunk_minutes),
       deadline_ts: fromLocalInput(form.deadline),
       status: form.status,
+      category: form.category,
     };
     try {
       if (task) {
@@ -93,6 +95,13 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
           onChange={(e) => set('description', e.target.value)}
         />
         <div className="form-grid">
+          <label>
+            Life area
+            <select value={form.category} onChange={(e) => set('category', e.target.value)}>
+              <option value="work">💼 Work — scheduled in work hours</option>
+              <option value="personal">🏠 Personal — evenings & weekends</option>
+            </select>
+          </label>
           <label>
             Project
             <select value={form.project_id} onChange={(e) => set('project_id', e.target.value)}>

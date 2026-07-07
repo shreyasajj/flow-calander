@@ -72,6 +72,15 @@ CREATE TABLE IF NOT EXISTS notifications (
   read INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pushed_blocks (
+  uid TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  href TEXT NOT NULL,
+  start_ts INTEGER NOT NULL,
+  end_ts INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  PRIMARY KEY (uid, source_id)
+);
 `);
 
 function ensureColumn(table, column, ddl) {
@@ -81,6 +90,8 @@ function ensureColumn(table, column, ddl) {
 ensureColumn('events', 'all_day', 'all_day INTEGER NOT NULL DEFAULT 0');
 ensureColumn('events', 'source_id', 'source_id TEXT');
 ensureColumn('events', 'external_uid', 'external_uid TEXT');
+ensureColumn('calendar_sources', 'push_enabled', 'push_enabled INTEGER NOT NULL DEFAULT 0');
+ensureColumn('tasks', 'category', "category TEXT NOT NULL DEFAULT 'work'");
 
 export const uid = () => crypto.randomBytes(8).toString('hex');
 export const newSecret = () => crypto.randomBytes(16).toString('hex');
@@ -96,9 +107,22 @@ const DEFAULT_SETTINGS = {
     sat: { enabled: false, start: '10:00', end: '14:00' },
     sun: { enabled: false, start: '10:00', end: '14:00' },
   },
+  personalHours: {
+    mon: { enabled: true, start: '17:30', end: '21:30' },
+    tue: { enabled: true, start: '17:30', end: '21:30' },
+    wed: { enabled: true, start: '17:30', end: '21:30' },
+    thu: { enabled: true, start: '17:30', end: '21:30' },
+    fri: { enabled: true, start: '17:30', end: '21:30' },
+    sat: { enabled: true, start: '09:00', end: '19:00' },
+    sun: { enabled: true, start: '09:00', end: '19:00' },
+  },
   ollama: {
     url: process.env.OLLAMA_URL || 'http://localhost:11434',
     model: process.env.OLLAMA_MODEL || 'llama3.2',
+  },
+  whisper: {
+    url: process.env.WHISPER_URL || '',
+    model: process.env.WHISPER_MODEL || 'whisper-1',
   },
 };
 
@@ -111,8 +135,25 @@ export function getSettings() {
     ...base,
     ...saved,
     workHours: { ...base.workHours, ...(saved.workHours || {}) },
+    personalHours: { ...base.personalHours, ...(saved.personalHours || {}) },
     ollama: { ...base.ollama, ...(saved.ollama || {}) },
+    whisper: { ...base.whisper, ...(saved.whisper || {}) },
   };
+}
+
+export function getFeedToken() {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'feed_token'").get();
+  if (row) return row.value;
+  const token = newSecret();
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('feed_token', token);
+  return token;
+}
+
+export function rotateFeedToken() {
+  const token = newSecret();
+  db.prepare("INSERT INTO settings (key, value) VALUES ('feed_token', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .run(token);
+  return token;
 }
 
 export function saveSettings(settings) {
@@ -135,11 +176,11 @@ export function seedIfEmpty() {
 
   const day = 24 * 60 * 60 * 1000;
   const insertTask = db.prepare(`INSERT INTO tasks
-    (id, title, description, project_id, priority, duration_minutes, min_chunk_minutes, deadline_ts, status, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?)`);
-  insertTask.run(uid(), 'Explore Flow Calendar', 'Click a task block on the calendar to edit it. The scheduler replans your week automatically after every change.', projectId, 'high', 30, 30, now + day, now);
-  insertTask.run(uid(), 'Set your work hours', 'Open Settings and tell Flow when you work — tasks are only scheduled inside these hours.', projectId, 'medium', 30, 30, now + 2 * day, now);
-  insertTask.run(uid(), 'Add your first real task', 'Give it a duration, a deadline and a priority. Flow finds the best slot for it.', projectId, 'medium', 60, 30, now + 3 * day, now);
+    (id, title, description, project_id, priority, duration_minutes, min_chunk_minutes, deadline_ts, status, category, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?)`);
+  insertTask.run(uid(), 'Explore Flow Calendar', 'Click a task block on the calendar to edit it. The scheduler replans your week automatically after every change.', projectId, 'high', 30, 30, now + day, 'work', now);
+  insertTask.run(uid(), 'Set your work & personal hours', 'Open Settings and tell Flow when you work and when you have personal time — work tasks go into work hours, home tasks into evenings and weekends.', projectId, 'medium', 30, 30, now + 2 * day, 'work', now);
+  insertTask.run(uid(), 'Try a personal task', 'This one is 🏠 Personal, so Flow schedules it in your evening or weekend hours — grocery runs, workouts, family time all live here.', projectId, 'medium', 60, 30, now + 3 * day, 'personal', now);
 
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('seeded', '1');
 }
