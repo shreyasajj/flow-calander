@@ -1,0 +1,103 @@
+import React, { useMemo } from 'react';
+import { patch } from '../api.js';
+import { fmtDuration, fmtDateTime, PRIORITY_LABELS, PRIORITY_COLORS } from '../utils.js';
+
+function TaskRow({ task, project, health, nextBlock, onEdit, refresh, notify }) {
+  const done = task.status === 'done';
+  const toggle = async (e) => {
+    e.stopPropagation();
+    await patch(`/tasks/${task.id}`, { status: done ? 'todo' : 'done' });
+    refresh();
+    notify(done ? 'Task reopened' : 'Task completed 🎉');
+  };
+  const risk = !done && health?.atRisk;
+  return (
+    <div className={`task-row ${done ? 'done' : ''}`} onClick={() => onEdit(task)}>
+      <button className={`check ${done ? 'checked' : ''}`} onClick={toggle} title={done ? 'Reopen' : 'Complete'}>
+        {done ? '✓' : ''}
+      </button>
+      <div className="task-main">
+        <div className="task-title">
+          {project && <span className="dot" style={{ background: project.color }} />}
+          {task.title}
+        </div>
+        <div className="task-meta">
+          <span className="pill" style={{ color: PRIORITY_COLORS[task.priority] }}>
+            {PRIORITY_LABELS[task.priority]}
+          </span>
+          <span>{fmtDuration(task.duration_minutes)}</span>
+          {task.deadline_ts && (
+            <span className={risk && health?.missesDeadline ? 'danger' : ''}>
+              Due {fmtDateTime(task.deadline_ts)}
+            </span>
+          )}
+          {!done && nextBlock && <span className="scheduled">▸ {fmtDateTime(nextBlock.start_ts)}</span>}
+          {risk && (
+            <span className="danger">
+              ⚠ {health.unscheduledMinutes > 0
+                ? `${fmtDuration(health.unscheduledMinutes)} doesn't fit`
+                : 'misses deadline'}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function Tasks({ tasks, health, blocks, projectMap, refresh, notify, onEdit, onNew }) {
+  const nextBlockByTask = useMemo(() => {
+    const map = {};
+    for (const b of [...blocks].sort((a, b2) => a.start_ts - b2.start_ts)) {
+      if (!map[b.task_id]) map[b.task_id] = b;
+    }
+    return map;
+  }, [blocks]);
+
+  const open = tasks.filter((t) => t.status !== 'done');
+  const done = tasks.filter((t) => t.status === 'done');
+  const sortKey = (t) => nextBlockByTask[t.id]?.start_ts ?? t.deadline_ts ?? Infinity;
+  const sortedOpen = [...open].sort((a, b) => sortKey(a) - sortKey(b));
+
+  return (
+    <div className="tasks-view">
+      <header className="cal-header">
+        <h1>Tasks</h1>
+        <button className="btn primary" onClick={onNew}>+ New task</button>
+      </header>
+      <div className="task-list">
+        <div className="section-heading">Up next · {open.length}</div>
+        {sortedOpen.length === 0 && <div className="empty">Nothing to do. Add a task and Flow will schedule it.</div>}
+        {sortedOpen.map((t) => (
+          <TaskRow
+            key={t.id}
+            task={t}
+            project={t.project_id ? projectMap[t.project_id] : null}
+            health={health[t.id]}
+            nextBlock={nextBlockByTask[t.id]}
+            onEdit={onEdit}
+            refresh={refresh}
+            notify={notify}
+          />
+        ))}
+        {done.length > 0 && (
+          <>
+            <div className="section-heading">Completed · {done.length}</div>
+            {done.map((t) => (
+              <TaskRow
+                key={t.id}
+                task={t}
+                project={t.project_id ? projectMap[t.project_id] : null}
+                health={health[t.id]}
+                nextBlock={null}
+                onEdit={onEdit}
+                refresh={refresh}
+                notify={notify}
+              />
+            ))}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

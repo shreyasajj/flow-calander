@@ -1,0 +1,17 @@
+services:
+  flow:
+    build: .
+    container_name: flow-calendar
+    ports:
+      - "3000:3000"
+    volumes:
+      - flow-data:/data
+    environment:
+      # Set your timezone so work hours line up with your clock
+      - TZ=America/New_York
+      # Uncomment to password-protect your instance
+      # - APP_PASSWORD=change-me
+    restart: unless-stopped
+
+volumes:
+  flow-data:
