@@ -1,0 +1,175 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration } from '../utils.js';
+
+const HOUR_PX = 48;
+
+function layoutDay(items) {
+  const sorted = [...items].sort((a, b) => a.start - b.start || b.end - a.end);
+  const out = [];
+  let cluster = [];
+  let clusterEnd = -Infinity;
+  const flush = () => {
+    if (!cluster.length) return;
+    const colEnds = [];
+    const placed = cluster.map((it) => {
+      let col = colEnds.findIndex((end) => end <= it.start);
+      if (col === -1) { col = colEnds.length; colEnds.push(0); }
+      colEnds[col] = it.end;
+      return { ...it, col };
+    });
+    for (const p of placed) out.push({ ...p, ncols: colEnds.length });
+    cluster = [];
+  };
+  for (const it of sorted) {
+    if (it.start >= clusterEnd) { flush(); clusterEnd = it.end; }
+    else clusterEnd = Math.max(clusterEnd, it.end);
+    cluster.push(it);
+  }
+  flush();
+  return out;
+}
+
+function NowLine({ dayStart }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 60 * 1000);
+    return () => clearInterval(id);
+  }, []);
+  if (now < dayStart || now >= dayStart + DAY) return null;
+  const top = ((now - dayStart) / (60 * MIN)) * HOUR_PX;
+  return <div className="now-line" style={{ top }} />;
+}
+
+export default function Calendar({
+  events, blocks, health, taskMap, projectMap,
+  onEditTask, onEditEvent, onCreateEvent,
+}) {
+  const [weekStart, setWeekStart] = useState(() => startOfWeek(Date.now()));
+  const scrollRef = useRef(null);
+
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 7 * HOUR_PX;
+  }, []);
+
+  const days = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)), [weekStart]);
+  const weekEnd = addDays(weekStart, 7);
+
+  const dayItems = useMemo(() => {
+    const items = [];
+    for (const e of events) {
+      if (e.end_ts > weekStart && e.start_ts < weekEnd) {
+        items.push({ kind: 'event', id: e.id, start: e.start_ts, end: e.end_ts, data: e });
+      }
+    }
+    for (const b of blocks) {
+      if (b.end_ts > weekStart && b.start_ts < weekEnd) {
+        const task = taskMap[b.task_id];
+        if (task) items.push({ kind: 'block', id: b.id, start: b.start_ts, end: b.end_ts, data: b, task });
+      }
+    }
+    return days.map((dayStart) => {
+      const dayEnd = dayStart + DAY;
+      const inDay = items
+        .filter((it) => it.end > dayStart && it.start < dayEnd)
+        .map((it) => ({ ...it, start: Math.max(it.start, dayStart), end: Math.min(it.end, dayEnd) }));
+      return layoutDay(inDay);
+    });
+  }, [events, blocks, taskMap, days, weekStart, weekEnd]);
+
+  const monthLabel = new Date(weekStart).toLocaleDateString([], { month: 'long', year: 'numeric' });
+  const today = startOfWeek(Date.now()) === weekStart ? new Date().setHours(0, 0, 0, 0) : null;
+
+  const handleColumnClick = (e, dayStart) => {
+    if (e.target !== e.currentTarget) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const minutes = Math.round(((e.clientY - rect.top) / HOUR_PX) * 60 / 30) * 30;
+    onCreateEvent(dayStart + minutes * MIN);
+  };
+
+  return (
+    <div className="calendar">
+      <header className="cal-header">
+        <h1>{monthLabel}</h1>
+        <div className="cal-nav">
+          <button className="btn" onClick={() => setWeekStart(addDays(weekStart, -7))}>‹</button>
+          <button className="btn" onClick={() => setWeekStart(startOfWeek(Date.now()))}>Today</button>
+          <button className="btn" onClick={() => setWeekStart(addDays(weekStart, 7))}>›</button>
+        </div>
+      </header>
+
+      <div className="cal-day-headers">
+        <div />
+        {days.map((d) => {
+          const date = new Date(d);
+          const isToday = d === today;
+          return (
+            <div key={d} className={`cal-day-header ${isToday ? 'today' : ''}`}>
+              <span className="dow">{date.toLocaleDateString([], { weekday: 'short' })}</span>
+              <span className="dom">{date.getDate()}</span>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="cal-scroll" ref={scrollRef}>
+        <div className="cal-grid">
+          <div className="cal-gutter">
+            {Array.from({ length: 24 }, (_, h) => (
+              <div key={h} className="hour-label" style={{ top: h * HOUR_PX }}>
+                {h === 0 ? '' : new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: 'numeric' })}
+              </div>
+            ))}
+          </div>
+          {days.map((dayStart, i) => (
+            <div
+              key={dayStart}
+              className="cal-col"
+              style={{ height: 24 * HOUR_PX }}
+              onClick={(e) => handleColumnClick(e, dayStart)}
+            >
+              {Array.from({ length: 24 }, (_, h) => (
+                <div key={h} className="hour-line" style={{ top: h * HOUR_PX }} />
+              ))}
+              <NowLine dayStart={dayStart} />
+              {dayItems[i].map((it) => {
+                const top = ((it.start - dayStart) / (60 * MIN)) * HOUR_PX;
+                const height = Math.max(14, ((it.end - it.start) / (60 * MIN)) * HOUR_PX - 2);
+                const width = 100 / it.ncols;
+                const style = { top, height, left: `${it.col * width}%`, width: `calc(${width}% - 4px)` };
+                if (it.kind === 'event') {
+                  return (
+                    <div
+                      key={it.id}
+                      className="cal-item event"
+                      style={{ ...style, background: it.data.color }}
+                      onClick={() => onEditEvent(it.data)}
+                      title={it.data.title}
+                    >
+                      <span className="item-title">{it.data.title}</span>
+                      {height > 30 && <span className="item-time">{fmtTime(it.start)} – {fmtTime(it.end)}</span>}
+                    </div>
+                  );
+                }
+                const project = it.task.project_id ? projectMap[it.task.project_id] : null;
+                const color = project?.color || '#6c5ce7';
+                const atRisk = health[it.task.id]?.missesDeadline;
+                return (
+                  <div
+                    key={it.id}
+                    className={`cal-item block ${atRisk ? 'at-risk' : ''}`}
+                    style={{ ...style, borderLeftColor: color, background: `${color}2e` }}
+                    onClick={() => onEditTask(it.task)}
+                    title={`${it.task.title} (${fmtDuration(it.task.duration_minutes)})${atRisk ? ' — misses deadline' : ''}`}
+                  >
+                    <span className="item-title">{atRisk ? '⚠ ' : ''}{it.task.title}</span>
+                    {height > 30 && <span className="item-time">{fmtTime(it.start)} – {fmtTime(it.end)}</span>}
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

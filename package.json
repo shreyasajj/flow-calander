@@ -1,0 +1,13 @@
+{
+  "name": "flow-calendar",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted AI-style auto-scheduling calendar and task manager (Motion alternative)",
+  "scripts": {
+    "install:all": "npm install --prefix server && npm install --prefix web",
+    "dev:server": "npm run dev --prefix server",
+    "dev:web": "npm run dev --prefix web",
+    "build": "npm run build --prefix web",
+    "start": "npm start --prefix server"
+  }
+}
