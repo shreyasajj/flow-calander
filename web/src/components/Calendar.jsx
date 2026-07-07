@@ -3,6 +3,19 @@ import { startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration } from '../utils.j
 
 const HOUR_PX = 48;
 
+function visibleDayCount() {
+  const w = window.innerWidth;
+  if (w < 640) return 1;
+  if (w < 1000) return 3;
+  return 7;
+}
+
+function startOfDay(ts) {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
 function layoutDay(items) {
   const sorted = [...items].sort((a, b) => a.start - b.start || b.end - a.end);
   const out = [];
@@ -44,40 +57,64 @@ export default function Calendar({
   events, blocks, health, taskMap, projectMap,
   onEditTask, onEditEvent, onCreateEvent,
 }) {
-  const [weekStart, setWeekStart] = useState(() => startOfWeek(Date.now()));
+  const [dayCount, setDayCount] = useState(visibleDayCount);
+  const [anchor, setAnchor] = useState(() =>
+    visibleDayCount() === 7 ? startOfWeek(Date.now()) : startOfDay(Date.now()));
   const scrollRef = useRef(null);
+
+  useEffect(() => {
+    const onResize = () => {
+      const n = visibleDayCount();
+      setDayCount((prev) => {
+        if (prev !== n) setAnchor(n === 7 ? startOfWeek(Date.now()) : startOfDay(Date.now()));
+        return n;
+      });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 7 * HOUR_PX;
   }, []);
 
-  const days = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)), [weekStart]);
-  const weekEnd = addDays(weekStart, 7);
+  const days = useMemo(() => Array.from({ length: dayCount }, (_, i) => addDays(anchor, i)), [anchor, dayCount]);
+  const rangeEnd = addDays(anchor, dayCount);
+  const columns = { gridTemplateColumns: `48px repeat(${dayCount}, 1fr)` };
 
-  const dayItems = useMemo(() => {
+  const { timedByDay, allDayByDay } = useMemo(() => {
     const items = [];
+    const allDay = events.filter((e) => e.all_day);
     for (const e of events) {
-      if (e.end_ts > weekStart && e.start_ts < weekEnd) {
+      if (!e.all_day && e.end_ts > anchor && e.start_ts < rangeEnd) {
         items.push({ kind: 'event', id: e.id, start: e.start_ts, end: e.end_ts, data: e });
       }
     }
     for (const b of blocks) {
-      if (b.end_ts > weekStart && b.start_ts < weekEnd) {
+      if (b.end_ts > anchor && b.start_ts < rangeEnd) {
         const task = taskMap[b.task_id];
         if (task) items.push({ kind: 'block', id: b.id, start: b.start_ts, end: b.end_ts, data: b, task });
       }
     }
-    return days.map((dayStart) => {
-      const dayEnd = dayStart + DAY;
-      const inDay = items
-        .filter((it) => it.end > dayStart && it.start < dayEnd)
-        .map((it) => ({ ...it, start: Math.max(it.start, dayStart), end: Math.min(it.end, dayEnd) }));
-      return layoutDay(inDay);
-    });
-  }, [events, blocks, taskMap, days, weekStart, weekEnd]);
+    return {
+      timedByDay: days.map((dayStart) => {
+        const dayEnd = dayStart + DAY;
+        const inDay = items
+          .filter((it) => it.end > dayStart && it.start < dayEnd)
+          .map((it) => ({ ...it, start: Math.max(it.start, dayStart), end: Math.min(it.end, dayEnd) }));
+        return layoutDay(inDay);
+      }),
+      allDayByDay: days.map((dayStart) =>
+        allDay.filter((e) => e.end_ts > dayStart && e.start_ts < dayStart + DAY)),
+    };
+  }, [events, blocks, taskMap, days, anchor, rangeEnd]);
 
-  const monthLabel = new Date(weekStart).toLocaleDateString([], { month: 'long', year: 'numeric' });
-  const today = startOfWeek(Date.now()) === weekStart ? new Date().setHours(0, 0, 0, 0) : null;
+  const hasAllDay = allDayByDay.some((list) => list.length > 0);
+  const monthLabel = new Date(anchor).toLocaleDateString([], { month: 'long', year: 'numeric' });
+  const todayTs = startOfDay(Date.now());
+
+  const goToday = () => setAnchor(dayCount === 7 ? startOfWeek(Date.now()) : todayTs);
+  const move = (dir) => setAnchor(addDays(anchor, dir * dayCount));
 
   const handleColumnClick = (e, dayStart) => {
     if (e.target !== e.currentTarget) return;
@@ -91,19 +128,18 @@ export default function Calendar({
       <header className="cal-header">
         <h1>{monthLabel}</h1>
         <div className="cal-nav">
-          <button className="btn" onClick={() => setWeekStart(addDays(weekStart, -7))}>‹</button>
-          <button className="btn" onClick={() => setWeekStart(startOfWeek(Date.now()))}>Today</button>
-          <button className="btn" onClick={() => setWeekStart(addDays(weekStart, 7))}>›</button>
+          <button className="btn" onClick={() => move(-1)}>‹</button>
+          <button className="btn" onClick={goToday}>Today</button>
+          <button className="btn" onClick={() => move(1)}>›</button>
         </div>
       </header>
 
-      <div className="cal-day-headers">
+      <div className="cal-day-headers" style={columns}>
         <div />
         {days.map((d) => {
           const date = new Date(d);
-          const isToday = d === today;
           return (
-            <div key={d} className={`cal-day-header ${isToday ? 'today' : ''}`}>
+            <div key={d} className={`cal-day-header ${d === todayTs ? 'today' : ''}`}>
               <span className="dow">{date.toLocaleDateString([], { weekday: 'short' })}</span>
               <span className="dom">{date.getDate()}</span>
             </div>
@@ -111,8 +147,23 @@ export default function Calendar({
         })}
       </div>
 
+      {hasAllDay && (
+        <div className="allday-row" style={columns}>
+          <div className="allday-label">all-day</div>
+          {allDayByDay.map((list, i) => (
+            <div key={days[i]} className="allday-cell">
+              {list.map((e) => (
+                <button key={e.id} className="allday-chip" onClick={() => onEditEvent(e)} title={e.title}>
+                  {e.title}
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="cal-scroll" ref={scrollRef}>
-        <div className="cal-grid">
+        <div className="cal-grid" style={columns}>
           <div className="cal-gutter">
             {Array.from({ length: 24 }, (_, h) => (
               <div key={h} className="hour-label" style={{ top: h * HOUR_PX }}>
@@ -131,7 +182,7 @@ export default function Calendar({
                 <div key={h} className="hour-line" style={{ top: h * HOUR_PX }} />
               ))}
               <NowLine dayStart={dayStart} />
-              {dayItems[i].map((it) => {
+              {timedByDay[i].map((it) => {
                 const top = ((it.start - dayStart) / (60 * MIN)) * HOUR_PX;
                 const height = Math.max(14, ((it.end - it.start) / (60 * MIN)) * HOUR_PX - 2);
                 const width = 100 / it.ncols;
@@ -145,7 +196,7 @@ export default function Calendar({
                       onClick={() => onEditEvent(it.data)}
                       title={it.data.title}
                     >
-                      <span className="item-title">{it.data.title}</span>
+                      <span className="item-title">{it.data.source_id ? '⇅ ' : ''}{it.data.title}</span>
                       {height > 30 && <span className="item-time">{fmtTime(it.start)} – {fmtTime(it.end)}</span>}
                     </div>
                   );

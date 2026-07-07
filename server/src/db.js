@@ -47,9 +47,43 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS calendar_sources (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT 'ics',
+  url TEXT NOT NULL,
+  username TEXT,
+  password TEXT,
+  last_sync_ts INTEGER,
+  last_error TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS buddies (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  secret TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notifications (
+  id TEXT PRIMARY KEY,
+  message TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'info',
+  read INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
 `);
 
+function ensureColumn(table, column, ddl) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+}
+ensureColumn('events', 'all_day', 'all_day INTEGER NOT NULL DEFAULT 0');
+ensureColumn('events', 'source_id', 'source_id TEXT');
+ensureColumn('events', 'external_uid', 'external_uid TEXT');
+
 export const uid = () => crypto.randomBytes(8).toString('hex');
+export const newSecret = () => crypto.randomBytes(16).toString('hex');
 
 const DEFAULT_SETTINGS = {
   horizonDays: 14,
@@ -62,18 +96,33 @@ const DEFAULT_SETTINGS = {
     sat: { enabled: false, start: '10:00', end: '14:00' },
     sun: { enabled: false, start: '10:00', end: '14:00' },
   },
+  ollama: {
+    url: process.env.OLLAMA_URL || 'http://localhost:11434',
+    model: process.env.OLLAMA_MODEL || 'llama3.2',
+  },
 };
 
 export function getSettings() {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('app');
-  if (!row) return structuredClone(DEFAULT_SETTINGS);
+  const base = structuredClone(DEFAULT_SETTINGS);
+  if (!row) return base;
   const saved = JSON.parse(row.value);
-  return { ...structuredClone(DEFAULT_SETTINGS), ...saved, workHours: { ...DEFAULT_SETTINGS.workHours, ...(saved.workHours || {}) } };
+  return {
+    ...base,
+    ...saved,
+    workHours: { ...base.workHours, ...(saved.workHours || {}) },
+    ollama: { ...base.ollama, ...(saved.ollama || {}) },
+  };
 }
 
 export function saveSettings(settings) {
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     .run('app', JSON.stringify(settings));
+}
+
+export function notify(message, kind = 'info') {
+  db.prepare('INSERT INTO notifications (id, message, kind, read, created_at) VALUES (?, ?, ?, 0, ?)')
+    .run(uid(), message, kind, Date.now());
 }
 
 export function seedIfEmpty() {

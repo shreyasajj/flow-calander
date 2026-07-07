@@ -45,7 +45,7 @@ function TaskRow({ task, project, health, nextBlock, onEdit, refresh, notify }) 
   );
 }
 
-export default function Tasks({ tasks, health, blocks, projectMap, refresh, notify, onEdit, onNew }) {
+export default function Tasks({ tasks, health, blocks, projectMap, refresh, notify, onEdit, onNew, onNewProject }) {
   const nextBlockByTask = useMemo(() => {
     const map = {};
     for (const b of [...blocks].sort((a, b2) => a.start_ts - b2.start_ts)) {
@@ -63,7 +63,10 @@ export default function Tasks({ tasks, health, blocks, projectMap, refresh, noti
     <div className="tasks-view">
       <header className="cal-header">
         <h1>Tasks</h1>
-        <button className="btn primary" onClick={onNew}>+ New task</button>
+        <div className="cal-nav">
+          <button className="btn" onClick={onNewProject}>+ Project</button>
+          <button className="btn primary" onClick={onNew}>+ New task</button>
+        </div>
       </header>
       <div className="task-list">
         <div className="section-heading">Up next · {open.length}</div>

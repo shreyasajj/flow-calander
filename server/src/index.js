@@ -1,8 +1,10 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, uid, getSettings, saveSettings, seedIfEmpty } from './db.js';
+import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify } from './db.js';
 import { rebuildSchedule } from './scheduler.js';
+import { syncSource, startSyncLoop } from './sync.js';
+import { parseTaskFromText, testOllama } from './ai.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -18,7 +20,8 @@ app.post('/api/auth/login', (req, res) => {
 });
 
 app.use('/api', (req, res, next) => {
-  if (req.path.startsWith('/auth')) return next();
+  // /federation is authenticated separately, by per-buddy shared secret.
+  if (req.path.startsWith('/auth') || req.path.startsWith('/federation')) return next();
   if (PASSWORD && req.headers['x-auth-token'] !== PASSWORD) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
@@ -130,6 +133,7 @@ app.post('/api/events', (req, res) => {
 app.patch('/api/events/:id', (req, res) => {
   const existing = db.prepare('SELECT * FROM events WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
+  if (existing.source_id) return res.status(400).json({ error: 'Synced events are managed by their calendar feed' });
   const e = {
     title: req.body?.title?.trim() || existing.title,
     start_ts: Number.isFinite(req.body?.start_ts) ? req.body.start_ts : existing.start_ts,
@@ -142,8 +146,154 @@ app.patch('/api/events/:id', (req, res) => {
   respondWithSchedule(res, { event: { ...existing, ...e } });
 });
 app.delete('/api/events/:id', (req, res) => {
+  const existing = db.prepare('SELECT * FROM events WHERE id = ?').get(req.params.id);
+  if (existing?.source_id) return res.status(400).json({ error: 'Synced events are managed by their calendar feed' });
   db.prepare('DELETE FROM events WHERE id = ?').run(req.params.id);
   respondWithSchedule(res);
+});
+
+// ---------- Calendar sources (ICS / CalDAV import) ----------
+app.get('/api/sources', (req, res) => {
+  res.json(db.prepare('SELECT id, name, type, url, username, last_sync_ts, last_error, created_at FROM calendar_sources ORDER BY created_at').all());
+});
+app.post('/api/sources', async (req, res) => {
+  const { name, type = 'ics', url, username = null, password = null } = req.body || {};
+  if (!name?.trim() || !url?.trim()) return res.status(400).json({ error: 'Name and URL are required' });
+  if (!['ics', 'caldav'].includes(type)) return res.status(400).json({ error: 'Type must be ics or caldav' });
+  const source = { id: uid(), name: name.trim(), type, url: url.trim(), username, password, created_at: Date.now() };
+  db.prepare('INSERT INTO calendar_sources (id, name, type, url, username, password, created_at) VALUES (@id, @name, @type, @url, @username, @password, @created_at)').run(source);
+  const result = await syncSource(db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(source.id));
+  respondWithSchedule(res, { source: { ...source, password: undefined }, sync: result });
+});
+app.post('/api/sources/:id/sync', async (req, res) => {
+  const source = db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(req.params.id);
+  if (!source) return res.status(404).json({ error: 'Not found' });
+  const result = await syncSource(source);
+  respondWithSchedule(res, { sync: result });
+});
+app.delete('/api/sources/:id', (req, res) => {
+  db.prepare('DELETE FROM events WHERE source_id = ?').run(req.params.id);
+  db.prepare('DELETE FROM calendar_sources WHERE id = ?').run(req.params.id);
+  respondWithSchedule(res);
+});
+
+// ---------- Notifications ----------
+app.get('/api/notifications', (req, res) => {
+  res.json(db.prepare('SELECT * FROM notifications ORDER BY created_at DESC LIMIT 100').all());
+});
+app.post('/api/notifications/read', (req, res) => {
+  db.prepare('UPDATE notifications SET read = 1').run();
+  res.json({ ok: true });
+});
+app.delete('/api/notifications', (req, res) => {
+  db.prepare('DELETE FROM notifications').run();
+  res.json({ ok: true });
+});
+
+// ---------- AI (Ollama) ----------
+app.post('/api/ai/task', async (req, res) => {
+  const text = req.body?.text?.trim();
+  if (!text) return res.status(400).json({ error: 'Text is required' });
+  try {
+    const draft = await parseTaskFromText(text);
+    res.json({ draft });
+  } catch (e) {
+    res.status(502).json({ error: `Could not reach the AI model: ${e.message}` });
+  }
+});
+app.post('/api/ai/test', async (req, res) => {
+  try {
+    res.json(await testOllama());
+  } catch (e) {
+    res.status(502).json({ ok: false, error: e.message });
+  }
+});
+
+// ---------- Buddies (federation with a friend's Flow instance) ----------
+app.get('/api/buddies', (req, res) => {
+  res.json(db.prepare('SELECT * FROM buddies ORDER BY created_at').all());
+});
+app.post('/api/buddies', (req, res) => {
+  const { name, url, secret } = req.body || {};
+  if (!name?.trim() || !url?.trim()) return res.status(400).json({ error: 'Name and URL are required' });
+  const buddy = {
+    id: uid(),
+    name: name.trim(),
+    url: url.trim().replace(/\/+$/, ''),
+    secret: secret?.trim() || newSecret(),
+    created_at: Date.now(),
+  };
+  db.prepare('INSERT INTO buddies (id, name, url, secret, created_at) VALUES (@id, @name, @url, @secret, @created_at)').run(buddy);
+  res.json(buddy);
+});
+app.delete('/api/buddies/:id', (req, res) => {
+  db.prepare('DELETE FROM buddies WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+// Outgoing: ask a buddy's Flow instance to find time for a task.
+app.post('/api/buddies/:id/propose', async (req, res) => {
+  const buddy = db.prepare('SELECT * FROM buddies WHERE id = ?').get(req.params.id);
+  if (!buddy) return res.status(404).json({ error: 'Not found' });
+  const { title, description = '', duration_minutes = 30, priority = 'medium', deadline_ts = null } = req.body || {};
+  if (!title?.trim()) return res.status(400).json({ error: 'Title is required' });
+  try {
+    const r = await fetch(`${buddy.url}/api/federation/propose`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-flow-secret': buddy.secret },
+      body: JSON.stringify({ title: title.trim(), description, duration_minutes, priority, deadline_ts }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (r.ok && data.ok) {
+      notify(`“${title.trim()}” was scheduled on ${buddy.name}'s calendar${data.scheduled_start ? ` starting ${new Date(data.scheduled_start).toLocaleString()}` : ''}.`, 'success');
+      return res.json({ ok: true, scheduled_start: data.scheduled_start ?? null });
+    }
+    const reason = data.reason === 'no_room'
+      ? 'their schedule has no room before the deadline'
+      : data.error || `their instance responded ${r.status}`;
+    notify(`Couldn't add “${title.trim()}” to ${buddy.name}'s calendar — ${reason}.`, 'error');
+    return res.json({ ok: false, reason });
+  } catch (e) {
+    notify(`Couldn't reach ${buddy.name}'s Flow instance to propose “${title.trim()}” (${e.message}).`, 'error');
+    return res.json({ ok: false, reason: 'unreachable' });
+  }
+});
+
+// Incoming: a buddy's instance asks us to find time. Authenticated by shared secret.
+app.post('/api/federation/propose', (req, res) => {
+  const secret = req.headers['x-flow-secret'];
+  const buddy = secret && db.prepare('SELECT * FROM buddies WHERE secret = ?').get(secret);
+  if (!buddy) return res.status(401).json({ ok: false, error: 'Unknown buddy secret' });
+  try {
+    const t = normalizeTask({
+      title: req.body?.title,
+      description: [req.body?.description, `(Requested by ${buddy.name})`].filter(Boolean).join('\n'),
+      priority: req.body?.priority,
+      duration_minutes: req.body?.duration_minutes,
+      deadline_ts: Number.isFinite(req.body?.deadline_ts) ? req.body.deadline_ts : null,
+    });
+    const task = { id: uid(), ...t, completed_at: null, created_at: Date.now() };
+    db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes,
+      min_chunk_minutes, deadline_ts, status, completed_at, created_at)
+      VALUES (@id, @title, @description, @project_id, @priority, @duration_minutes,
+      @min_chunk_minutes, @deadline_ts, @status, @completed_at, @created_at)`).run(task);
+
+    const schedule = rebuildSchedule();
+    const health = schedule.health[task.id];
+    if (health?.atRisk) {
+      db.prepare('DELETE FROM tasks WHERE id = ?').run(task.id);
+      rebuildSchedule();
+      notify(`${buddy.name} tried to add “${task.title}” but it couldn't fit in your schedule${task.deadline_ts ? ' before the deadline' : ''}.`, 'error');
+      return res.json({ ok: false, reason: 'no_room' });
+    }
+    const firstBlock = schedule.blocks
+      .filter((b) => b.task_id === task.id)
+      .sort((a, b) => a.start_ts - b.start_ts)[0];
+    notify(`${buddy.name} added “${task.title}” to your schedule${firstBlock ? `, starting ${new Date(firstBlock.start_ts).toLocaleString()}` : ''}.`, 'success');
+    res.json({ ok: true, scheduled_start: firstBlock?.start_ts ?? null });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
+  }
 });
 
 // ---------- Settings & schedule ----------
@@ -155,6 +305,7 @@ app.put('/api/settings', (req, res) => {
     ...(req.body || {}),
     horizonDays: Math.min(60, Math.max(1, Number(req.body?.horizonDays ?? current.horizonDays))),
     workHours: { ...current.workHours, ...(req.body?.workHours || {}) },
+    ollama: { ...current.ollama, ...(req.body?.ollama || {}) },
   };
   saveSettings(next);
   respondWithSchedule(res, { settings: next });
@@ -168,5 +319,6 @@ app.use(express.static(webDist));
 app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(webDist, 'index.html')));
 
 seedIfEmpty();
+startSyncLoop(() => rebuildSchedule());
 const PORT = Number(process.env.PORT || 3000);
 app.listen(PORT, () => console.log(`Flow Calendar running on http://localhost:${PORT}`));
