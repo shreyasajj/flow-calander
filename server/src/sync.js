@@ -65,7 +65,10 @@ export async function syncSource(source) {
     const texts = source.type === 'caldav'
       ? await fetchCalDav(source, windowStart, windowEnd)
       : await fetchIcs(source);
-    const occurrences = texts.flatMap((t) => parseICS(t, windowStart, windowEnd));
+    const occurrences = texts
+      .flatMap((t) => parseICS(t, windowStart, windowEnd))
+      // Never re-import blocks Flow itself pushed or published (feedback loop).
+      .filter((o) => !o.uid.startsWith('flow-'));
 
     const apply = db.transaction(() => {
       db.prepare('DELETE FROM events WHERE source_id = ?').run(source.id);
@@ -89,17 +92,109 @@ export async function syncSource(source) {
   }
 }
 
-export async function syncAllSources() {
+// ---------- Two-way: push Flow's scheduled blocks to a CalDAV calendar ----------
+
+export function toIcsUtc(ts) {
+  return new Date(ts).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+}
+
+export function icsEscape(s) {
+  return String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+}
+
+export function buildVEvent(uid, startTs, endTs, summary) {
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Flow Calendar//EN',
+    'BEGIN:VEVENT',
+    `UID:${uid}`,
+    `DTSTAMP:${toIcsUtc(Date.now())}`,
+    `DTSTART:${toIcsUtc(startTs)}`,
+    `DTEND:${toIcsUtc(endTs)}`,
+    `SUMMARY:${icsEscape(summary)}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+}
+
+function desiredBlockEvents() {
+  const blocks = db.prepare(`
+    SELECT b.start_ts, b.end_ts, b.task_id, t.title FROM schedule_blocks b
+    JOIN tasks t ON t.id = b.task_id`).all();
+  const map = new Map();
+  for (const b of blocks) {
+    const uid = `flow-${b.task_id}-${b.start_ts}`;
+    map.set(uid, { uid, start_ts: b.start_ts, end_ts: b.end_ts, title: b.title });
+  }
+  return map;
+}
+
+export async function pushToSource(source) {
+  if (!source.push_enabled || source.type !== 'caldav') return { ok: true, pushed: 0, removed: 0 };
+  const base = normalizeUrl(source.url).replace(/\/+$/, '');
+  const desired = desiredBlockEvents();
+  const existing = db.prepare('SELECT * FROM pushed_blocks WHERE source_id = ?').all(source.id);
+  const existingByUid = new Map(existing.map((r) => [r.uid, r]));
+  let pushed = 0;
+  let removed = 0;
+  try {
+    for (const row of existing) {
+      if (desired.has(row.uid)) continue;
+      const res = await fetch(row.href, { method: 'DELETE', headers: authHeaders(source) });
+      if (res.ok || res.status === 404) {
+        db.prepare('DELETE FROM pushed_blocks WHERE uid = ? AND source_id = ?').run(row.uid, source.id);
+        removed++;
+      }
+    }
+    for (const d of desired.values()) {
+      const row = existingByUid.get(d.uid);
+      if (row && row.start_ts === d.start_ts && row.end_ts === d.end_ts && row.title === d.title) continue;
+      const href = `${base}/${d.uid}.ics`;
+      const res = await fetch(href, {
+        method: 'PUT',
+        headers: { ...authHeaders(source), 'Content-Type': 'text/calendar; charset=utf-8' },
+        body: buildVEvent(d.uid, d.start_ts, d.end_ts, `${d.title} · Flow`),
+      });
+      if (!res.ok && res.status !== 204) throw new Error(`CalDAV PUT responded ${res.status}`);
+      db.prepare(`INSERT INTO pushed_blocks (uid, source_id, href, start_ts, end_ts, title)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(uid, source_id) DO UPDATE SET href=excluded.href, start_ts=excluded.start_ts,
+        end_ts=excluded.end_ts, title=excluded.title`)
+        .run(d.uid, source.id, href, d.start_ts, d.end_ts, d.title);
+      pushed++;
+    }
+    return { ok: true, pushed, removed };
+  } catch (e) {
+    db.prepare('UPDATE calendar_sources SET last_error = ? WHERE id = ?').run(`push: ${e.message}`, source.id);
+    return { ok: false, error: e.message, pushed, removed };
+  }
+}
+
+// Best-effort removal of everything Flow pushed to a source (used when a source is deleted).
+export async function cleanupPushedBlocks(sourceId) {
+  const source = db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(sourceId);
+  const rows = db.prepare('SELECT * FROM pushed_blocks WHERE source_id = ?').all(sourceId);
+  if (source) {
+    await Promise.allSettled(rows.map((r) => fetch(r.href, { method: 'DELETE', headers: authHeaders(source) })));
+  }
+  db.prepare('DELETE FROM pushed_blocks WHERE source_id = ?').run(sourceId);
+}
+
+export async function syncAllSources(rebuild) {
   const sources = db.prepare('SELECT * FROM calendar_sources').all();
   for (const s of sources) await syncSource(s);
+  // Rebuild first so the pushed blocks reflect the freshly imported busy time.
+  if (sources.length > 0) rebuild?.();
+  for (const s of sources) {
+    if (s.push_enabled) await pushToSource(s);
+  }
   return sources.length;
 }
 
-export function startSyncLoop(onSynced) {
-  const run = async () => {
-    const n = await syncAllSources();
-    if (n > 0) onSynced?.();
-  };
+export function startSyncLoop(rebuild) {
+  const run = () => syncAllSources(rebuild);
   run().catch(() => {});
   setInterval(() => run().catch(() => {}), 15 * 60 * 1000);
 }

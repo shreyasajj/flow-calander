@@ -2,18 +2,77 @@ import React, { useEffect, useRef, useState } from 'react';
 import { post } from '../api.js';
 
 const SR = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
+const canRecord = typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
 
-export default function VoiceModal({ onClose, onDraft }) {
+function pickMime() {
+  for (const m of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg']) {
+    if (MediaRecorder.isTypeSupported?.(m)) return m;
+  }
+  return '';
+}
+
+export default function VoiceModal({ onClose, onDraft, whisperEnabled }) {
+  const useWhisper = whisperEnabled && canRecord;
   const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const recRef = useRef(null);
+  const recRef = useRef(null); // SpeechRecognition instance
+  const mediaRef = useRef(null); // { recorder, stream }
   const finalRef = useRef('');
 
-  useEffect(() => () => recRef.current?.abort?.(), []);
+  useEffect(() => () => {
+    recRef.current?.abort?.();
+    mediaRef.current?.recorder?.state === 'recording' && mediaRef.current.recorder.stop();
+    mediaRef.current?.stream?.getTracks().forEach((t) => t.stop());
+  }, []);
 
-  const start = () => {
+  // --- Local Whisper path: record audio, transcribe on your own server ---
+  const startRecording = async () => {
+    setError('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = pickMime();
+      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      const chunks = [];
+      recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        setListening(false);
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 1000) return;
+        setTranscribing(true);
+        try {
+          const token = localStorage.getItem('flow_token');
+          const res = await fetch('/api/ai/transcribe', {
+            method: 'POST',
+            headers: { 'Content-Type': blob.type, ...(token ? { 'x-auth-token': token } : {}) },
+            body: blob,
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `Transcription failed (${res.status})`);
+          setText((t) => (t ? t + ' ' : '') + data.text);
+        } catch (e) {
+          setError(e.message);
+        } finally {
+          setTranscribing(false);
+        }
+      };
+      mediaRef.current = { recorder, stream };
+      recorder.start();
+      setListening(true);
+    } catch (e) {
+      setError(e.name === 'NotAllowedError'
+        ? 'Microphone access was denied. Allow it in your browser settings.'
+        : `Could not start recording: ${e.message}`);
+    }
+  };
+
+  const stopRecording = () => mediaRef.current?.recorder?.stop();
+
+  // --- Browser speech recognition fallback ---
+  const startSR = () => {
     setError('');
     const rec = new SR();
     recRef.current = rec;
@@ -39,10 +98,14 @@ export default function VoiceModal({ onClose, onDraft }) {
     setListening(true);
   };
 
-  const stop = () => {
+  const stopSR = () => {
     recRef.current?.stop();
     setListening(false);
   };
+
+  const start = useWhisper ? startRecording : startSR;
+  const stop = useWhisper ? stopRecording : stopSR;
+  const micSupported = useWhisper || SR;
 
   const create = async () => {
     if (!text.trim()) return;
@@ -65,15 +128,24 @@ export default function VoiceModal({ onClose, onDraft }) {
           <button className="icon-btn" onClick={onClose}>✕</button>
         </div>
         <p className="hint">
-          Describe the task naturally — e.g. “I need to finish the pricing deck for the launch sprint by Friday
-          afternoon, it's important, probably two hours of work.”
+          Describe it naturally — “I need to finish the pricing deck for the launch sprint by Friday, about two
+          hours” or “remind me to book the dentist and mow the lawn this weekend”.
         </p>
-        {SR ? (
-          <button className={`mic-btn ${listening ? 'listening' : ''}`} onClick={listening ? stop : start}>
-            {listening ? '◼ Stop listening' : '🎤 Tap to speak'}
+        {micSupported ? (
+          <button
+            className={`mic-btn ${listening ? 'listening' : ''}`}
+            onClick={listening ? stop : start}
+            disabled={transcribing}
+          >
+            {transcribing ? '⏳ Transcribing…' : listening ? '◼ Stop' : '🎤 Tap to speak'}
           </button>
         ) : (
           <p className="hint">Voice input isn't supported by this browser — type your request instead.</p>
+        )}
+        {micSupported && (
+          <p className="hint engine-note">
+            {useWhisper ? '🔒 Transcribed by your own Whisper server' : 'Using this browser\'s speech recognition'}
+          </p>
         )}
         <textarea
           rows={4}
@@ -85,7 +157,7 @@ export default function VoiceModal({ onClose, onDraft }) {
         <div className="modal-actions">
           <span className="spacer" />
           <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" onClick={create} disabled={busy || !text.trim()}>
+          <button className="btn primary" onClick={create} disabled={busy || transcribing || !text.trim()}>
             {busy ? 'Thinking…' : '✨ Create with AI'}
           </button>
         </div>

@@ -6,26 +6,26 @@ const DAYS = [
   ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday'],
 ];
 
-function WorkHoursSection({ workHours, setDay }) {
+function HoursSection({ title, hint, hours, setDay }) {
   return (
     <section>
-      <h2>Work hours</h2>
-      <p className="hint">Tasks are only auto-scheduled inside these windows.</p>
+      <h2>{title}</h2>
+      <p className="hint">{hint}</p>
       {DAYS.map(([key, label]) => (
         <div key={key} className="workday-row">
           <label className="workday-toggle">
             <input
               type="checkbox"
-              checked={workHours[key].enabled}
+              checked={hours[key].enabled}
               onChange={(e) => setDay(key, { enabled: e.target.checked })}
             />
             {label}
           </label>
-          {workHours[key].enabled ? (
+          {hours[key].enabled ? (
             <div className="workday-times">
-              <input type="time" value={workHours[key].start} onChange={(e) => setDay(key, { start: e.target.value })} />
+              <input type="time" value={hours[key].start} onChange={(e) => setDay(key, { start: e.target.value })} />
               <span>to</span>
-              <input type="time" value={workHours[key].end} onChange={(e) => setDay(key, { end: e.target.value })} />
+              <input type="time" value={hours[key].end} onChange={(e) => setDay(key, { end: e.target.value })} />
             </div>
           ) : (
             <span className="hint">Off</span>
@@ -36,8 +36,9 @@ function WorkHoursSection({ workHours, setDay }) {
   );
 }
 
-function AiSection({ ollama, setOllama, notify }) {
+function AiSection({ ollama, setOllama, whisper, setWhisper }) {
   const [status, setStatus] = useState('');
+  const [whisperStatus, setWhisperStatus] = useState('');
   const test = async () => {
     setStatus('Testing…');
     try {
@@ -47,13 +48,22 @@ function AiSection({ ollama, setOllama, notify }) {
       setStatus(`✖ ${e.message}`);
     }
   };
+  const testW = async () => {
+    setWhisperStatus('Testing…');
+    try {
+      const res = await post('/ai/whisper-test');
+      setWhisperStatus(`✔ Reachable${res.models?.length ? `. Models: ${res.models.slice(0, 3).join(', ')}` : ''}`);
+    } catch (e) {
+      setWhisperStatus(`✖ ${e.message}`);
+    }
+  };
   return (
     <section>
       <h2>AI task capture (Ollama)</h2>
       <p className="hint">
         Voice/text task creation sends your words to your own Ollama server, which extracts the title,
-        description, priority, duration, deadline and project. Nothing leaves your machines.
-        Save settings before testing.
+        description, priority, duration, deadline, project and whether it's work or personal.
+        Nothing leaves your machines. Save settings before testing.
       </p>
       <div className="form-grid">
         <label>
@@ -69,13 +79,71 @@ function AiSection({ ollama, setOllama, notify }) {
         <button type="button" className="btn" onClick={test}>Test connection</button>
         {status && <span className="hint">{status}</span>}
       </div>
+      <h2 style={{ marginTop: 20 }}>Local speech-to-text (Whisper)</h2>
+      <p className="hint">
+        Optional: point Flow at a self-hosted Whisper server with an OpenAI-compatible
+        <code> /v1/audio/transcriptions</code> endpoint (e.g. speaches / faster-whisper-server, LocalAI).
+        When set, the mic records audio and transcribes it on <b>your</b> server instead of the browser's
+        built-in speech recognition. Leave the URL empty to keep using the browser.
+      </p>
+      <div className="form-grid">
+        <label>
+          Whisper URL
+          <input value={whisper.url} placeholder="http://localhost:8000" onChange={(e) => setWhisper({ url: e.target.value })} />
+        </label>
+        <label>
+          Model
+          <input value={whisper.model} placeholder="whisper-1 or Systran/faster-whisper-small" onChange={(e) => setWhisper({ model: e.target.value })} />
+        </label>
+      </div>
+      <div className="inline-row">
+        <button type="button" className="btn" onClick={testW}>Test connection</button>
+        {whisperStatus && <span className="hint">{whisperStatus}</span>}
+      </div>
+    </section>
+  );
+}
+
+function PublishSection({ notify }) {
+  const [token, setToken] = useState(null);
+  useEffect(() => { get('/feed-info').then((d) => setToken(d.token)).catch(() => {}); }, []);
+  const url = token ? `${window.location.origin}/api/feed/${token}.ics` : '';
+  const copy = async () => {
+    await navigator.clipboard?.writeText(url);
+    notify('Feed URL copied');
+  };
+  const rotate = async () => {
+    const d = await post('/feed-info/rotate');
+    setToken(d.token);
+    notify('New feed URL generated — re-subscribe anywhere you used the old one');
+  };
+  return (
+    <section>
+      <h2>Publish your Flow schedule</h2>
+      <p className="hint">
+        A secret read-only iCal feed of your scheduled blocks and events. Subscribe to it from Google Calendar
+        (Other calendars → + → <b>From URL</b>), Apple Calendar, or Outlook to see your Flow plan everywhere.
+        Anyone with the link can read it — regenerate it if it leaks.
+      </p>
+      {token && (
+        <>
+          <label>
+            Feed URL
+            <input readOnly value={url} onFocus={(e) => e.target.select()} />
+          </label>
+          <div className="inline-row">
+            <button type="button" className="btn" onClick={copy}>Copy URL</button>
+            <button type="button" className="btn danger" onClick={rotate}>Regenerate secret</button>
+          </div>
+        </>
+      )}
     </section>
   );
 }
 
 function SourcesSection({ notify, refresh }) {
   const [sources, setSources] = useState([]);
-  const [form, setForm] = useState({ name: '', type: 'ics', url: '', username: '', password: '' });
+  const [form, setForm] = useState({ name: '', type: 'ics', url: '', username: '', password: '', push_enabled: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -92,9 +160,9 @@ function SourcesSection({ notify, refresh }) {
         username: form.username || null,
         password: form.password || null,
       });
-      if (res.sync?.ok) notify(`Imported ${res.sync.imported} events`);
+      if (res.sync?.ok) notify(`Imported ${res.sync.imported} events${res.push?.pushed ? `, pushed ${res.push.pushed} blocks` : ''}`);
       else if (res.sync?.error) setError(`Added, but first sync failed: ${res.sync.error}`);
-      setForm({ name: '', type: 'ics', url: '', username: '', password: '' });
+      setForm({ name: '', type: 'ics', url: '', username: '', password: '', push_enabled: false });
       await load();
       refresh();
     } catch (err) {
@@ -130,6 +198,7 @@ function SourcesSection({ notify, refresh }) {
         <div key={s.id} className="list-row">
           <div className="list-main">
             <b>{s.name}</b> <span className="pill-tag">{s.type.toUpperCase()}</span>
+            {Boolean(s.push_enabled) && <span className="pill-tag">TWO-WAY</span>}
             <div className="hint ellipsis">{s.url}</div>
             {s.last_error
               ? <div className="error">Last sync failed: {s.last_error}</div>
@@ -158,16 +227,26 @@ function SourcesSection({ notify, refresh }) {
           <input value={form.url} placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" onChange={(e) => setForm({ ...form, url: e.target.value })} required />
         </label>
         {form.type === 'caldav' && (
-          <div className="form-grid">
-            <label>
-              Username
-              <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+          <>
+            <div className="form-grid">
+              <label>
+                Username
+                <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+              </label>
+              <label>
+                Password / app token
+                <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+              </label>
+            </div>
+            <label className="workday-toggle">
+              <input
+                type="checkbox"
+                checked={form.push_enabled}
+                onChange={(e) => setForm({ ...form, push_enabled: e.target.checked })}
+              />
+              Two-way: also push my Flow schedule blocks to this calendar
             </label>
-            <label>
-              Password / app token
-              <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
-            </label>
-          </div>
+          </>
         )}
         {error && <div className="error">{error}</div>}
         <div className="inline-row">
@@ -245,17 +324,21 @@ function BuddiesSection({ buddies, refresh, notify }) {
 
 export default function Settings({ settings, buddies, refresh, notify }) {
   const [workHours, setWorkHours] = useState(settings.workHours);
+  const [personalHours, setPersonalHours] = useState(settings.personalHours);
   const [horizonDays, setHorizonDays] = useState(settings.horizonDays);
   const [ollama, setOllamaState] = useState(settings.ollama || { url: '', model: '' });
+  const [whisper, setWhisperState] = useState(settings.whisper || { url: '', model: '' });
   const [saving, setSaving] = useState(false);
 
-  const setDay = (key, patch) => setWorkHours((wh) => ({ ...wh, [key]: { ...wh[key], ...patch } }));
+  const setWorkDay = (key, patch) => setWorkHours((wh) => ({ ...wh, [key]: { ...wh[key], ...patch } }));
+  const setPersonalDay = (key, patch) => setPersonalHours((wh) => ({ ...wh, [key]: { ...wh[key], ...patch } }));
   const setOllama = (patch) => setOllamaState((o) => ({ ...o, ...patch }));
+  const setWhisper = (patch) => setWhisperState((o) => ({ ...o, ...patch }));
 
   const save = async () => {
     setSaving(true);
     try {
-      await put('/settings', { workHours, horizonDays: Number(horizonDays), ollama });
+      await put('/settings', { workHours, personalHours, horizonDays: Number(horizonDays), ollama, whisper });
       await refresh();
       notify('Settings saved — schedule replanned');
     } finally {
@@ -272,7 +355,18 @@ export default function Settings({ settings, buddies, refresh, notify }) {
         </button>
       </header>
       <div className="settings-body">
-        <WorkHoursSection workHours={workHours} setDay={setDay} />
+        <HoursSection
+          title="💼 Work hours"
+          hint="Work tasks are auto-scheduled inside these windows."
+          hours={workHours}
+          setDay={setWorkDay}
+        />
+        <HoursSection
+          title="🏠 Personal hours"
+          hint="Home, family, errands and hobby tasks land here — evenings and weekends by default. Work and personal windows may overlap; Flow never double-books a moment."
+          hours={personalHours}
+          setDay={setPersonalDay}
+        />
         <section>
           <h2>Planning horizon</h2>
           <p className="hint">How many days ahead the scheduler plans.</p>
@@ -281,8 +375,9 @@ export default function Settings({ settings, buddies, refresh, notify }) {
             days
           </label>
         </section>
-        <AiSection ollama={ollama} setOllama={setOllama} notify={notify} />
+        <AiSection ollama={ollama} setOllama={setOllama} whisper={whisper} setWhisper={setWhisper} />
         <SourcesSection notify={notify} refresh={refresh} />
+        <PublishSection notify={notify} />
         <BuddiesSection buddies={buddies} refresh={refresh} notify={notify} />
       </div>
     </div>

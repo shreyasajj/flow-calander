@@ -1,10 +1,10 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify } from './db.js';
+import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken } from './db.js';
 import { rebuildSchedule } from './scheduler.js';
-import { syncSource, startSyncLoop } from './sync.js';
-import { parseTaskFromText, testOllama } from './ai.js';
+import { syncSource, startSyncLoop, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape } from './sync.js';
+import { parseTaskFromText, testOllama, transcribeAudio, testWhisper } from './ai.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -20,8 +20,8 @@ app.post('/api/auth/login', (req, res) => {
 });
 
 app.use('/api', (req, res, next) => {
-  // /federation is authenticated separately, by per-buddy shared secret.
-  if (req.path.startsWith('/auth') || req.path.startsWith('/federation')) return next();
+  // /federation and /feed are authenticated separately (buddy secret / feed token).
+  if (req.path.startsWith('/auth') || req.path.startsWith('/federation') || req.path.startsWith('/feed/')) return next();
   if (PASSWORD && req.headers['x-auth-token'] !== PASSWORD) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
@@ -30,6 +30,7 @@ app.use('/api', (req, res, next) => {
 
 const PRIORITIES = new Set(['asap', 'high', 'medium', 'low']);
 const STATUSES = new Set(['todo', 'in_progress', 'done']);
+const CATEGORIES = new Set(['work', 'personal']);
 
 function respondWithSchedule(res, extra = {}) {
   const schedule = rebuildSchedule();
@@ -73,10 +74,12 @@ function normalizeTask(body, existing = {}) {
     min_chunk_minutes: Math.max(15, Number(body.min_chunk_minutes ?? existing.min_chunk_minutes ?? 30)),
     deadline_ts: body.deadline_ts !== undefined ? body.deadline_ts : existing.deadline_ts ?? null,
     status: body.status ?? existing.status ?? 'todo',
+    category: body.category ?? existing.category ?? 'work',
   };
   if (!t.title) throw new Error('Title is required');
   if (!PRIORITIES.has(t.priority)) throw new Error('Invalid priority');
   if (!STATUSES.has(t.status)) throw new Error('Invalid status');
+  if (!CATEGORIES.has(t.category)) throw new Error('Invalid category');
   t.min_chunk_minutes = Math.min(t.min_chunk_minutes, t.duration_minutes);
   return t;
 }
@@ -89,9 +92,9 @@ app.post('/api/tasks', (req, res) => {
     const t = normalizeTask(req.body || {});
     const task = { id: uid(), ...t, completed_at: null, created_at: Date.now() };
     db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes,
-      min_chunk_minutes, deadline_ts, status, completed_at, created_at)
+      min_chunk_minutes, deadline_ts, status, category, completed_at, created_at)
       VALUES (@id, @title, @description, @project_id, @priority, @duration_minutes,
-      @min_chunk_minutes, @deadline_ts, @status, @completed_at, @created_at)`).run(task);
+      @min_chunk_minutes, @deadline_ts, @status, @category, @completed_at, @created_at)`).run(task);
     respondWithSchedule(res, { task });
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -105,7 +108,7 @@ app.patch('/api/tasks/:id', (req, res) => {
     const completed_at = t.status === 'done' ? existing.completed_at ?? Date.now() : null;
     db.prepare(`UPDATE tasks SET title=@title, description=@description, project_id=@project_id,
       priority=@priority, duration_minutes=@duration_minutes, min_chunk_minutes=@min_chunk_minutes,
-      deadline_ts=@deadline_ts, status=@status, completed_at=@completed_at WHERE id=@id`)
+      deadline_ts=@deadline_ts, status=@status, category=@category, completed_at=@completed_at WHERE id=@id`)
       .run({ ...t, completed_at, id: existing.id });
     respondWithSchedule(res, { task: { ...existing, ...t, completed_at } });
   } catch (e) {
@@ -157,24 +160,78 @@ app.get('/api/sources', (req, res) => {
   res.json(db.prepare('SELECT id, name, type, url, username, last_sync_ts, last_error, created_at FROM calendar_sources ORDER BY created_at').all());
 });
 app.post('/api/sources', async (req, res) => {
-  const { name, type = 'ics', url, username = null, password = null } = req.body || {};
+  const { name, type = 'ics', url, username = null, password = null, push_enabled = false } = req.body || {};
   if (!name?.trim() || !url?.trim()) return res.status(400).json({ error: 'Name and URL are required' });
   if (!['ics', 'caldav'].includes(type)) return res.status(400).json({ error: 'Type must be ics or caldav' });
-  const source = { id: uid(), name: name.trim(), type, url: url.trim(), username, password, created_at: Date.now() };
-  db.prepare('INSERT INTO calendar_sources (id, name, type, url, username, password, created_at) VALUES (@id, @name, @type, @url, @username, @password, @created_at)').run(source);
-  const result = await syncSource(db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(source.id));
-  respondWithSchedule(res, { source: { ...source, password: undefined }, sync: result });
+  const source = {
+    id: uid(), name: name.trim(), type, url: url.trim(), username, password,
+    push_enabled: type === 'caldav' && push_enabled ? 1 : 0, created_at: Date.now(),
+  };
+  db.prepare(`INSERT INTO calendar_sources (id, name, type, url, username, password, push_enabled, created_at)
+    VALUES (@id, @name, @type, @url, @username, @password, @push_enabled, @created_at)`).run(source);
+  const fresh = db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(source.id);
+  const result = await syncSource(fresh);
+  rebuildSchedule();
+  const push = await pushToSource(fresh);
+  respondWithSchedule(res, { source: { ...source, password: undefined }, sync: result, push });
 });
 app.post('/api/sources/:id/sync', async (req, res) => {
   const source = db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(req.params.id);
   if (!source) return res.status(404).json({ error: 'Not found' });
   const result = await syncSource(source);
-  respondWithSchedule(res, { sync: result });
+  rebuildSchedule();
+  const push = await pushToSource(source);
+  respondWithSchedule(res, { sync: result, push });
 });
-app.delete('/api/sources/:id', (req, res) => {
+app.delete('/api/sources/:id', async (req, res) => {
+  await cleanupPushedBlocks(req.params.id).catch(() => {});
   db.prepare('DELETE FROM events WHERE source_id = ?').run(req.params.id);
   db.prepare('DELETE FROM calendar_sources WHERE id = ?').run(req.params.id);
   respondWithSchedule(res);
+});
+
+// ---------- Publish: secret ICS feed of Flow's schedule ----------
+app.get('/api/feed-info', (req, res) => res.json({ token: getFeedToken() }));
+app.post('/api/feed-info/rotate', (req, res) => res.json({ token: rotateFeedToken() }));
+app.get('/api/feed/:token', (req, res) => {
+  const token = req.params.token.replace(/\.ics$/, '');
+  if (token !== getFeedToken()) return res.status(404).send('Not found');
+  const blocks = db.prepare(`
+    SELECT b.start_ts, b.end_ts, b.task_id, t.title FROM schedule_blocks b
+    JOIN tasks t ON t.id = b.task_id ORDER BY b.start_ts`).all();
+  const events = db.prepare('SELECT * FROM events WHERE source_id IS NULL ORDER BY start_ts').all();
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Flow Calendar//EN',
+    'X-WR-CALNAME:Flow Calendar',
+    'CALSCALE:GREGORIAN',
+  ];
+  const stamp = toIcsUtc(Date.now());
+  for (const b of blocks) {
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:flow-${b.task_id}-${b.start_ts}`,
+      `DTSTAMP:${stamp}`,
+      `DTSTART:${toIcsUtc(b.start_ts)}`,
+      `DTEND:${toIcsUtc(b.end_ts)}`,
+      `SUMMARY:${icsEscape(b.title)} · Flow`,
+      'END:VEVENT',
+    );
+  }
+  for (const e of events) {
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:flow-event-${e.id}`,
+      `DTSTAMP:${stamp}`,
+      `DTSTART:${toIcsUtc(e.start_ts)}`,
+      `DTEND:${toIcsUtc(e.end_ts)}`,
+      `SUMMARY:${icsEscape(e.title)}`,
+      'END:VEVENT',
+    );
+  }
+  lines.push('END:VCALENDAR', '');
+  res.set('Content-Type', 'text/calendar; charset=utf-8').send(lines.join('\r\n'));
 });
 
 // ---------- Notifications ----------
@@ -208,6 +265,24 @@ app.post('/api/ai/test', async (req, res) => {
     res.status(502).json({ ok: false, error: e.message });
   }
 });
+app.post('/api/ai/whisper-test', async (req, res) => {
+  try {
+    res.json(await testWhisper());
+  } catch (e) {
+    res.status(502).json({ ok: false, error: e.message });
+  }
+});
+app.post('/api/ai/transcribe', express.raw({ type: () => true, limit: '30mb' }), async (req, res) => {
+  try {
+    if (!req.body?.length) return res.status(400).json({ error: 'No audio received' });
+    const mime = req.headers['content-type'] || 'audio/webm';
+    const ext = mime.includes('mp4') ? 'm4a' : mime.includes('mpeg') ? 'mp3' : mime.includes('wav') ? 'wav' : mime.includes('ogg') ? 'ogg' : 'webm';
+    const text = await transcribeAudio(req.body, mime, `speech.${ext}`);
+    res.json({ text });
+  } catch (e) {
+    res.status(502).json({ error: e.message });
+  }
+});
 
 // ---------- Buddies (federation with a friend's Flow instance) ----------
 app.get('/api/buddies', (req, res) => {
@@ -235,13 +310,13 @@ app.delete('/api/buddies/:id', (req, res) => {
 app.post('/api/buddies/:id/propose', async (req, res) => {
   const buddy = db.prepare('SELECT * FROM buddies WHERE id = ?').get(req.params.id);
   if (!buddy) return res.status(404).json({ error: 'Not found' });
-  const { title, description = '', duration_minutes = 30, priority = 'medium', deadline_ts = null } = req.body || {};
+  const { title, description = '', duration_minutes = 30, priority = 'medium', deadline_ts = null, category = 'work' } = req.body || {};
   if (!title?.trim()) return res.status(400).json({ error: 'Title is required' });
   try {
     const r = await fetch(`${buddy.url}/api/federation/propose`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-flow-secret': buddy.secret },
-      body: JSON.stringify({ title: title.trim(), description, duration_minutes, priority, deadline_ts }),
+      body: JSON.stringify({ title: title.trim(), description, duration_minutes, priority, deadline_ts, category }),
     });
     const data = await r.json().catch(() => ({}));
     if (r.ok && data.ok) {
@@ -271,12 +346,13 @@ app.post('/api/federation/propose', (req, res) => {
       priority: req.body?.priority,
       duration_minutes: req.body?.duration_minutes,
       deadline_ts: Number.isFinite(req.body?.deadline_ts) ? req.body.deadline_ts : null,
+      category: req.body?.category,
     });
     const task = { id: uid(), ...t, completed_at: null, created_at: Date.now() };
     db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes,
-      min_chunk_minutes, deadline_ts, status, completed_at, created_at)
+      min_chunk_minutes, deadline_ts, status, category, completed_at, created_at)
       VALUES (@id, @title, @description, @project_id, @priority, @duration_minutes,
-      @min_chunk_minutes, @deadline_ts, @status, @completed_at, @created_at)`).run(task);
+      @min_chunk_minutes, @deadline_ts, @status, @category, @completed_at, @created_at)`).run(task);
 
     const schedule = rebuildSchedule();
     const health = schedule.health[task.id];
@@ -305,7 +381,9 @@ app.put('/api/settings', (req, res) => {
     ...(req.body || {}),
     horizonDays: Math.min(60, Math.max(1, Number(req.body?.horizonDays ?? current.horizonDays))),
     workHours: { ...current.workHours, ...(req.body?.workHours || {}) },
+    personalHours: { ...current.personalHours, ...(req.body?.personalHours || {}) },
     ollama: { ...current.ollama, ...(req.body?.ollama || {}) },
+    whisper: { ...current.whisper, ...(req.body?.whisper || {}) },
   };
   saveSettings(next);
   respondWithSchedule(res, { settings: next });

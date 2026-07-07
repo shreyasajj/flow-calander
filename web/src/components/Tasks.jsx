@@ -22,6 +22,7 @@ function TaskRow({ task, project, health, nextBlock, onEdit, refresh, notify }) 
           {task.title}
         </div>
         <div className="task-meta">
+          <span>{task.category === 'personal' ? '🏠' : '💼'}</span>
           <span className="pill" style={{ color: PRIORITY_COLORS[task.priority] }}>
             {PRIORITY_LABELS[task.priority]}
           </span>
