@@ -42,7 +42,7 @@ function subtractBusy(winStart, winEnd, busy) {
 function computeFreeSlots(settings, now, horizonEnd) {
   const startFrom = Math.ceil(now / GRANULARITY) * GRANULARITY;
   const events = db
-    .prepare('SELECT start_ts, end_ts FROM events WHERE end_ts > ? AND start_ts < ?')
+    .prepare('SELECT start_ts, end_ts FROM events WHERE all_day = 0 AND end_ts > ? AND start_ts < ?')
     .all(startFrom, horizonEnd);
   const busy = mergeIntervals(events.map((e) => [e.start_ts, e.end_ts]));
 

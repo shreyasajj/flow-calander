@@ -19,23 +19,27 @@ function Modal({ title, children, onClose }) {
   );
 }
 
-export function TaskModal({ task, projects, onClose, onSaved }) {
+export function TaskModal({ task, draft, projects, buddies = [], onClose, onSaved }) {
+  const src = task || draft;
   const [form, setForm] = useState({
-    title: task?.title || '',
-    description: task?.description || '',
-    project_id: task?.project_id || '',
-    priority: task?.priority || 'medium',
-    duration_minutes: task?.duration_minutes || 30,
-    min_chunk_minutes: task?.min_chunk_minutes || 30,
-    deadline: toLocalInput(task?.deadline_ts),
+    title: src?.title || '',
+    description: src?.description || '',
+    project_id: src?.project_id || '',
+    priority: src?.priority || 'medium',
+    duration_minutes: src?.duration_minutes || 30,
+    min_chunk_minutes: src?.min_chunk_minutes || 30,
+    deadline: toLocalInput(src?.deadline_ts),
     status: task?.status || 'todo',
   });
+  const [target, setTarget] = useState('me');
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
   const save = async (e) => {
     e.preventDefault();
     setError('');
+    setBusy(true);
     const body = {
       title: form.title,
       description: form.description,
@@ -47,11 +51,22 @@ export function TaskModal({ task, projects, onClose, onSaved }) {
       status: form.status,
     };
     try {
-      if (task) await patch(`/tasks/${task.id}`, body);
-      else await post('/tasks', body);
-      onSaved();
+      if (task) {
+        await patch(`/tasks/${task.id}`, body);
+        onSaved();
+      } else if (target !== 'me') {
+        const buddy = buddies.find((b) => b.id === target);
+        const res = await post(`/buddies/${target}/propose`, body);
+        onSaved(res.ok
+          ? `Scheduled on ${buddy?.name}'s calendar ✔`
+          : `${buddy?.name} couldn't fit it — check Alerts`);
+      } else {
+        await post('/tasks', body);
+        onSaved();
+      }
     } catch (err) {
       setError(err.message);
+      setBusy(false);
     }
   };
 
@@ -61,8 +76,9 @@ export function TaskModal({ task, projects, onClose, onSaved }) {
   };
 
   return (
-    <Modal title={task ? 'Edit task' : 'New task'} onClose={onClose}>
+    <Modal title={task ? 'Edit task' : draft ? 'Review AI task' : 'New task'} onClose={onClose}>
       <form onSubmit={save} className="form">
+        {draft && <div className="hint">✨ Parsed from your request — adjust anything, then schedule it.</div>}
         <input
           placeholder="Task name"
           value={form.title}
@@ -115,12 +131,23 @@ export function TaskModal({ task, projects, onClose, onSaved }) {
             </select>
           </label>
         </div>
+        {!task && buddies.length > 0 && (
+          <label>
+            Schedule on
+            <select value={target} onChange={(e) => setTarget(e.target.value)}>
+              <option value="me">My calendar</option>
+              {buddies.map((b) => <option key={b.id} value={b.id}>{b.name}'s calendar</option>)}
+            </select>
+          </label>
+        )}
         {error && <div className="error">{error}</div>}
         <div className="modal-actions">
           {task && <button type="button" className="btn danger" onClick={remove}>Delete</button>}
           <span className="spacer" />
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn primary">{task ? 'Save' : 'Add & schedule'}</button>
+          <button type="submit" className="btn primary" disabled={busy}>
+            {busy ? 'Scheduling…' : task ? 'Save' : target !== 'me' ? 'Send to buddy' : 'Add & schedule'}
+          </button>
         </div>
       </form>
     </Modal>
@@ -128,6 +155,30 @@ export function TaskModal({ task, projects, onClose, onSaved }) {
 }
 
 export function EventModal({ event, defaults, onClose, onSaved }) {
+  if (event?.source_id) return <SyncedEventModal event={event} onClose={onClose} />;
+  return <LocalEventModal event={event} defaults={defaults} onClose={onClose} onSaved={onSaved} />;
+}
+
+function SyncedEventModal({ event, onClose }) {
+  return (
+    <Modal title={event.title} onClose={onClose}>
+      <div className="form">
+        <p className="hint">
+          {event.all_day
+            ? new Date(event.start_ts).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) + ' · all day'
+            : `${new Date(event.start_ts).toLocaleString()} – ${new Date(event.end_ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`}
+        </p>
+        <p className="hint">⇅ Imported from a synced calendar — edit it in the source calendar and it will update here on the next sync.</p>
+        <div className="modal-actions">
+          <span className="spacer" />
+          <button type="button" className="btn" onClick={onClose}>Close</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function LocalEventModal({ event, defaults, onClose, onSaved }) {
   const defaultStart = defaults?.start_ts || Date.now() + 60 * MIN;
   const [form, setForm] = useState({
     title: event?.title || '',

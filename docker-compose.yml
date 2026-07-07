@@ -11,6 +11,11 @@ services:
       - TZ=America/New_York
       # Uncomment to password-protect your instance
       # - APP_PASSWORD=change-me
+      # Ollama for voice/AI task capture (host.docker.internal = Ollama on the docker host)
+      # - OLLAMA_URL=http://host.docker.internal:11434
+      # - OLLAMA_MODEL=llama3.2
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
 
 volumes:
