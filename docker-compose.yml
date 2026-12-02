@@ -1,5 +1,8 @@
 services:
   flow:
+    # Prebuilt image from GitHub (amd64 + arm64). Pin a version like :1.0.42 if you prefer.
+    image: ghcr.io/shreyasajj/flow-calendar-server:latest
+    # `docker compose up -d --build` builds from this checkout instead.
     build: .
     container_name: flow-calendar
     ports:
