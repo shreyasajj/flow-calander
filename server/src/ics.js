@@ -16,7 +16,7 @@ function tzOffset(tz, utcMs) {
 
 function zonedToUtc(y, mo, d, h, mi, s, tz) {
   const guess = Date.UTC(y, mo - 1, d, h, mi, s);
-  let off = tzOffset(tz, guess);
+  const off = tzOffset(tz, guess);
   let ts = guess - off;
   const off2 = tzOffset(tz, ts);
   if (off2 !== off) ts = guess - off2;

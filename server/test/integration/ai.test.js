@@ -11,7 +11,7 @@ let server;
 before(async () => {
   if (OLLAMA_URL) server = await startServer({ OLLAMA_URL, OLLAMA_MODEL });
 });
-after(async (t) => {
+after(async () => {
   if (process.env.DEBUG_FLOW_LOGS) console.log(server?.logs.join(''));
   await server?.stop();
 });

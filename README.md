@@ -149,9 +149,11 @@ The integration suite runs against real services:
 
 The Radicale and Ollama tests are skipped when those services aren't available.
 
+**Linting.** `npm run lint` runs ESLint on the server and the web UI (also `npm run lint --prefix server` or `--prefix web`). It uses ESLint's recommended rules plus React's rules of hooks, and CI fails on any error.
+
 ## CI/CD
 
-Every pull request runs `.github/workflows/ci.yml`: unit, component and integration tests, `npm audit`, dependency review, CodeQL (JavaScript + workflow files), and a Docker build with a smoke test and a Trivy scan. `master` is protected and only accepts changes when all of those pass.
+Every pull request runs `.github/workflows/ci.yml`: ESLint, unit, component and integration tests, `npm audit`, dependency review, CodeQL (JavaScript + workflow files), and a Docker build with a smoke test and a Trivy scan. `master` is protected and only accepts changes when all of those pass.
 
 - **Builds:** every merge to `master` publishes `ghcr.io/shreyasajj/flow-calendar-server:latest` (plus `sha-…` and `build-N` tags).
 - **Dependabot:** weekly grouped updates plus security updates. A PR that passes CI is merged automatically (`automerge.yml`).

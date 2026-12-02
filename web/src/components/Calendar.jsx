@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration } from '../utils.js';
 
 const HOUR_PX = 48;

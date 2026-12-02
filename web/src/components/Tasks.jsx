@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import { useMemo } from 'react';
 import { patch } from '../api.js';
 import { fmtDuration, fmtDateTime, PRIORITY_LABELS, PRIORITY_COLORS } from '../utils.js';
 
