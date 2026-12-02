@@ -279,7 +279,7 @@ export function buildReport(config, dir, env = process.env) {
 
     const detail = coverageAreas.find((a) => a.details && a.summary);
     if (detail) {
-      md.push(`<details><summary>Coverage by file (${detail.label})</summary>`, '');
+      md.push(`<details><summary>Coverage by file</summary>`, '');
       md.push('| File | Lines | Branches | Functions | Uncovered lines |', '|---|--:|--:|--:|---|');
       const rows = Object.entries(detail.summary.files).sort(([x], [y]) => rel(x).localeCompare(rel(y)));
       for (const [file, m] of rows) {
