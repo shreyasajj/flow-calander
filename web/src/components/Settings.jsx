@@ -110,8 +110,13 @@ function PublishSection({ notify }) {
   useEffect(() => { get('/feed-info').then((d) => setToken(d.token)).catch(() => {}); }, []);
   const url = token ? `${serverOrigin()}/api/feed/${token}.ics` : '';
   const copy = async () => {
-    await navigator.clipboard?.writeText(url);
-    notify('Feed URL copied');
+    try {
+      // No clipboard API on plain-http origins; the browser may also refuse.
+      await navigator.clipboard.writeText(url);
+      notify('Feed URL copied');
+    } catch {
+      notify('Couldn\'t copy — select the URL and copy it yourself');
+    }
   };
   const rotate = async () => {
     try {
@@ -165,8 +170,8 @@ function SourcesSection({ notify, refresh }) {
         username: form.username || null,
         password: form.password || null,
       });
-      if (res.sync?.ok) notify(`Imported ${res.sync.imported} events${res.push?.pushed ? `, pushed ${res.push.pushed} blocks` : ''}`);
-      else if (res.sync?.error) setError(`Added, but first sync failed: ${res.sync.error}`);
+      if (res.sync.ok) notify(`Imported ${res.sync.imported} events${res.push?.pushed ? `, pushed ${res.push.pushed} blocks` : ''}`);
+      else setError(`Added, but first sync failed: ${res.sync.error}`);
       setForm({ name: '', type: 'ics', url: '', username: '', password: '', push_enabled: false });
       await load();
       refresh();
@@ -180,7 +185,7 @@ function SourcesSection({ notify, refresh }) {
   const sync = async (id) => {
     try {
       const res = await post(`/sources/${id}/sync`);
-      notify(res.sync?.ok ? `Synced ${res.sync.imported} events` : `Sync failed: ${res.sync?.error}`);
+      notify(res.sync.ok ? `Synced ${res.sync.imported} events` : `Sync failed: ${res.sync.error}`);
     } catch (e) {
       notify(`Sync failed: ${e.message}`);
     }
