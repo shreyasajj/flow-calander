@@ -131,16 +131,23 @@ If `APP_PASSWORD` is set, add `-H 'x-auth-token: <password>'`.
 
 ## Tests
 
-```bash
-npm test --prefix server                  # unit: scheduler + iCal parser/writer
-npm run test:integration --prefix server  # integration: real server process, real HTTP, real SQLite
-npm test --prefix web                     # component tests (React Testing Library)
-```
+| Suite | Command | What it covers |
+|---|---|---|
+| Unit | `npm test --prefix server` | Pure logic: scheduler and iCal parser/writer |
+| Component, server | `npm run test:component --prefix server` | The real server process with a throwaway database, but with every outside service (Ollama, Whisper, calendar feeds, CalDAV, a buddy's instance) replaced by a fake that each test controls. **Happy and unhappy paths.** |
+| Component, UI | `npm test --prefix web` | React components with a fake API (React Testing Library). **Happy and unhappy paths.** |
+| Integration | `npm run test:integration --prefix server` | The real server against **real** services. **Happy paths only.** |
 
-The integration suite uses real services, not mocks. It starts the actual server with a throwaway database and checks auth, CORS, scheduling, the published feed and rate limits. It imports a calendar from a real ICS feed over HTTP, and it runs two separate Flow instances and has them schedule tasks for each other. Two suites need extra services:
+**Where a test goes.** Component tests own the unhappy paths: they can make a dependency fail on demand (a 500, garbage JSON, an unreachable host, a wrong secret, a rate limit) and check that the server or UI handles it. Integration tests check that the pieces really work together, so they stick to the paths users take when everything is up. Every failure case has a component test, and integration doesn't repeat it.
 
-- **CalDAV two-way sync:** `pip install radicale` (or set `RADICALE_URL`). The suite runs against a real Radicale server.
-- **AI capture:** set `OLLAMA_URL` (and optionally `OLLAMA_MODEL`, default `qwen2.5:0.5b`). The suite runs against a real Ollama model.
+The integration suite runs against real services:
+
+- a real ICS feed over HTTP;
+- two separate Flow instances that schedule tasks for each other;
+- **CalDAV two-way sync** against a real Radicale server: `pip install radicale`, or set `RADICALE_URL`;
+- **AI capture** against a real Ollama model: set `OLLAMA_URL`, and optionally `OLLAMA_MODEL` (default `qwen2.5:0.5b`).
+
+The Radicale and Ollama tests are skipped when those services aren't available.
 
 ## CI/CD
 

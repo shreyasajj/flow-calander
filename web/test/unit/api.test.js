@@ -33,4 +33,14 @@ describe('api client', () => {
     installFakeServer({ routes: { 'GET /tasks': () => new Response(JSON.stringify({ error: 'Title is required' }), { status: 400 }) } });
     await expect(get('/tasks')).rejects.toThrow('Title is required');
   });
+
+  it('falls back to the status code when the error body is not JSON', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>Bad gateway</html>', { status: 502 })));
+    await expect(get('/tasks')).rejects.toThrow('Request failed (502)');
+  });
+
+  it('lets network failures through so callers can go offline', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    await expect(get('/tasks')).rejects.toBeInstanceOf(TypeError);
+  });
 });

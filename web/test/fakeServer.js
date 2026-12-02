@@ -62,3 +62,10 @@ export function installFakeServer({ data = sampleData(), routes = {}, authRequir
   vi.stubGlobal('fetch', fetchMock);
   return { calls, data, fetch: fetchMock };
 }
+
+/** A route handler that answers with an API error, e.g. fail(400, 'Title is required'). */
+export const fail = (status, error) => () =>
+  new Response(JSON.stringify({ error }), { status, headers: { 'Content-Type': 'application/json' } });
+
+/** A route handler that behaves like a dropped connection (fetch rejects). */
+export const offline = () => () => { throw new TypeError('Failed to fetch'); };

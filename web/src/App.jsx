@@ -16,8 +16,11 @@ function Login({ onLogin }) {
       const res = await post('/auth/login', { password });
       localStorage.setItem('flow_token', res.token);
       onLogin();
-    } catch {
-      setError('Wrong password');
+    } catch (err) {
+      // 401 → wrong password; anything else (rate limit, server down) says what happened.
+      if (err.message === 'Unauthorized') setError('Wrong password');
+      else if (err instanceof TypeError) setError('Can\'t reach the server. Check your connection and try again.');
+      else setError(err.message);
     }
   };
   return (

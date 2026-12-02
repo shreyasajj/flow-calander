@@ -72,7 +72,9 @@ export async function parseTaskFromText(text) {
     parsed = JSON.parse(m[0]);
   }
 
-  const duration = Math.max(15, Math.round(Number(parsed.duration_minutes || 30) / 15) * 15);
+  // Small models sometimes answer "a while" or -1; fall back to the 30-minute default.
+  const minutes = Number(parsed.duration_minutes);
+  const duration = Number.isFinite(minutes) && minutes > 0 ? Math.max(15, Math.round(minutes / 15) * 15) : 30;
   let deadline_ts = null;
   if (parsed.deadline) {
     const d = new Date(parsed.deadline);

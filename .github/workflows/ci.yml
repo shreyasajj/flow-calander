@@ -34,10 +34,22 @@ jobs:
       - run: npm ci --prefix web
       - name: Server unit tests (scheduler, iCal)
         run: npm test --prefix server
-      - name: Web component tests
+      - name: Server component tests (real server, fake Ollama/Whisper/calendars/buddies; happy + unhappy paths)
+        run: npm run test:component --prefix server
+      - name: Web component tests (happy + unhappy paths)
         run: npm test --prefix web
       - name: Build web UI
         run: npm run build --prefix web
+      # The native SQLite module has crashed on newer Node releases before;
+      # make sure the server also runs on the current one.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Server unit + component tests on Node 24
+        run: |
+          npm rebuild better-sqlite3 --prefix server
+          npm test --prefix server
+          npm run test:component --prefix server
 
   integration:
     name: integration
@@ -55,7 +67,7 @@ jobs:
       - name: Install a real CalDAV server (Radicale)
         run: pip install radicale
       - run: npm ci --prefix server
-      - name: Integration tests (real server, real HTTP, real CalDAV, two federated instances)
+      - name: Integration tests (happy paths against real services — real CalDAV, two federated instances)
         run: npm run test:integration --prefix server
 
   audit:

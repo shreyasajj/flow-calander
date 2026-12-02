@@ -1,0 +1,131 @@
+// Component: buddy scheduling. Outgoing proposals go to a fake buddy instance;
+// incoming ones are posted straight to this server. Two real instances talking
+// to each other is covered by test/integration/federation.test.js.
+import { describe, test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { startServer, clearSeed } from '../support/server.js';
+import { startFake, UNREACHABLE } from '../support/fakes.js';
+
+const SECRET = 'component-buddy-secret';
+const H = 60 * 60 * 1000;
+let server;
+let buddyFake;
+let buddy;
+
+before(async () => {
+  buddyFake = await startFake();
+  server = await startServer();
+  await clearSeed(server);
+  ({ data: buddy } = await server.api('/buddies', { method: 'POST', body: { name: 'Sam', url: `${buddyFake.url}/`, secret: SECRET } }));
+});
+after(async () => {
+  await server?.stop();
+  await buddyFake?.stop();
+});
+beforeEach(async () => {
+  buddyFake.reset();
+  await server.api('/notifications', { method: 'DELETE' });
+});
+
+const propose = (id, body) => server.api(`/buddies/${id}/propose`, { method: 'POST', body });
+const incoming = (body, secret = SECRET) => fetch(`${server.url}/api/federation/propose`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', ...(secret ? { 'x-flow-secret': secret } : {}) },
+  body: JSON.stringify(body),
+}).then(async (r) => ({ status: r.status, data: await r.json() }));
+const lastNotification = async () => (await server.api('/notifications')).data[0];
+const taskTitled = async (title) => (await server.api('/tasks')).data.find((t) => t.title === title);
+
+describe('happy paths', () => {
+  test('adding a buddy without a secret generates one', async () => {
+    const { data } = await server.api('/buddies', { method: 'POST', body: { name: ' Kim ', url: 'https://flow.kim.example/' } });
+    assert.equal(data.name, 'Kim');
+    assert.equal(data.url, 'https://flow.kim.example');
+    assert.ok(data.secret.length >= 16);
+    await server.api(`/buddies/${data.id}`, { method: 'DELETE' });
+  });
+
+  test('a proposal is sent with the shared secret, and acceptance is reported', async () => {
+    const start = Date.now() + 2 * H;
+    buddyFake.on('POST /api/federation/propose', { json: { ok: true, scheduled_start: start } });
+    const { data } = await propose(buddy.id, { title: ' Review my PR ', duration_minutes: 45, priority: 'high' });
+    assert.deepEqual(data, { ok: true, scheduled_start: start });
+    const sent = buddyFake.calls[0];
+    assert.equal(sent.headers['x-flow-secret'], SECRET);
+    assert.deepEqual(sent.json, { title: 'Review my PR', description: '', duration_minutes: 45, priority: 'high', deadline_ts: null, category: 'work' });
+    const n = await lastNotification();
+    assert.equal(n.kind, 'success');
+    assert.match(n.message, /“Review my PR” was scheduled on Sam's calendar/);
+  });
+
+  test('an incoming proposal with the right secret is planned and announced', async () => {
+    const { status, data } = await incoming({ title: 'Pair on bug', description: 'the login one', duration_minutes: 30, category: 'work' });
+    assert.equal(status, 200);
+    assert.equal(data.ok, true);
+    assert.ok(data.scheduled_start > Date.now());
+    const task = await taskTitled('Pair on bug');
+    assert.equal(task.description, 'the login one\n(Requested by Sam)');
+    assert.ok((await server.api('/schedule')).data.blocks.some((b) => b.task_id === task.id));
+    assert.match((await lastNotification()).message, /Sam added “Pair on bug” to your schedule/);
+    await server.api(`/tasks/${task.id}`, { method: 'DELETE' });
+  });
+});
+
+describe('unhappy paths', () => {
+  test('when the buddy has no room, the reason is shown and you are notified', async () => {
+    buddyFake.on('POST /api/federation/propose', { json: { ok: false, reason: 'no_room' } });
+    const { data } = await propose(buddy.id, { title: 'Impossible', deadline_ts: Date.now() + H });
+    assert.deepEqual(data, { ok: false, reason: 'their schedule has no room before the deadline' });
+    const n = await lastNotification();
+    assert.equal(n.kind, 'error');
+    assert.match(n.message, /Couldn't add “Impossible” to Sam's calendar/);
+  });
+
+  test('a buddy that rejects our secret or errors is reported with its answer', async () => {
+    buddyFake.on('POST /api/federation/propose', { status: 401, json: { ok: false, error: 'Unknown buddy secret' } });
+    assert.deepEqual((await propose(buddy.id, { title: 'Hi' })).data, { ok: false, reason: 'Unknown buddy secret' });
+    buddyFake.on('POST /api/federation/propose', { status: 502, body: '<html>Bad gateway</html>' });
+    assert.deepEqual((await propose(buddy.id, { title: 'Hi' })).data, { ok: false, reason: 'their instance responded 502' });
+  });
+
+  test('an unreachable buddy is reported, not thrown', async () => {
+    const { data: ghost } = await server.api('/buddies', { method: 'POST', body: { name: 'Ghost', url: UNREACHABLE, secret: 'x' } });
+    assert.deepEqual((await propose(ghost.id, { title: 'Hello?' })).data, { ok: false, reason: 'unreachable' });
+    assert.match((await lastNotification()).message, /Couldn't reach Ghost's Flow instance/);
+    await server.api(`/buddies/${ghost.id}`, { method: 'DELETE' });
+  });
+
+  test('proposals need a known buddy and a title', async () => {
+    assert.equal((await propose('nope', { title: 'x' })).status, 404);
+    assert.equal((await propose(buddy.id, { title: '  ' })).status, 400);
+    assert.equal(buddyFake.calls.length, 0, 'nothing was sent');
+  });
+
+  test('a buddy needs a name and a URL', async () => {
+    assert.equal((await server.api('/buddies', { method: 'POST', body: { name: 'x' } })).status, 400);
+    assert.equal((await server.api('/buddies', { method: 'POST', body: { url: 'https://x' } })).status, 400);
+  });
+
+  test('incoming proposals without the right secret are 401 and change nothing', async () => {
+    const before = (await server.api('/tasks')).data.length;
+    for (const secret of [null, 'wrong', '']) {
+      const res = await incoming({ title: 'Spam' }, secret);
+      assert.equal(res.status, 401);
+      assert.equal(res.data.ok, false);
+    }
+    assert.equal((await server.api('/tasks')).data.length, before);
+  });
+
+  test('an invalid incoming proposal is a 400', async () => {
+    assert.equal((await incoming({ description: 'no title' })).status, 400);
+    assert.equal((await incoming({ title: 'x', priority: 'yesterday' })).status, 400);
+    assert.equal(await taskTitled('x'), undefined);
+  });
+
+  test('an incoming task that cannot fit before its deadline is rolled back', async () => {
+    const { data } = await incoming({ title: 'Way too big', duration_minutes: 40 * 60, deadline_ts: Date.now() + H });
+    assert.deepEqual(data, { ok: false, reason: 'no_room' });
+    assert.equal(await taskTitled('Way too big'), undefined);
+    assert.match((await lastNotification()).message, /Sam tried to add “Way too big” but it couldn't fit/);
+  });
+});

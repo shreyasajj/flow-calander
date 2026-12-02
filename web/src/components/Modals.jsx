@@ -73,8 +73,13 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
   };
 
   const remove = async () => {
-    await del(`/tasks/${task.id}`);
-    onSaved();
+    setError('');
+    try {
+      await del(`/tasks/${task.id}`);
+      onSaved();
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
   return (
@@ -218,8 +223,13 @@ function LocalEventModal({ event, defaults, onClose, onSaved }) {
   };
 
   const remove = async () => {
-    await del(`/events/${event.id}`);
-    onSaved();
+    setError('');
+    try {
+      await del(`/events/${event.id}`);
+      onSaved();
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
   return (
@@ -288,8 +298,13 @@ export function ProjectModal({ project, onClose, onSaved }) {
   };
 
   const remove = async () => {
-    await del(`/projects/${project.id}`);
-    onSaved();
+    setError('');
+    try {
+      await del(`/projects/${project.id}`);
+      onSaved();
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
   return (

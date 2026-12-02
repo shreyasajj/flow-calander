@@ -39,8 +39,3 @@ test('natural language becomes a valid task draft', { timeout: 180000 }, async (
   assert.ok(['work', 'personal'].includes(d.category));
   assert.ok(d.deadline_ts === null || Number.isFinite(d.deadline_ts));
 });
-
-test('empty text is rejected before reaching the model', async (t) => {
-  if (!server) return t.skip('OLLAMA_URL not set');
-  assert.equal((await server.api('/ai/task', { method: 'POST', body: { text: '  ' } })).status, 400);
-});
