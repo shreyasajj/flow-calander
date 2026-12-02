@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { render, screen, act, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, screen, act, waitFor, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from '../../src/App.jsx';
 import { setPlatform } from '../../src/platform.js';
@@ -109,5 +109,351 @@ describe('<App> sign-in', () => {
     render(<App />);
     await signIn('secret');
     expect(await screen.findByText("Can't reach the server. Check your connection and try again.")).toBeInTheDocument();
+  });
+});
+
+const MIN = 60 * 1000;
+const sidebar = () => within(document.querySelector('.sidebar'));
+const bottomNav = () => within(document.querySelector('.bottom-nav'));
+const dialog = (title) => screen.queryByRole('heading', { level: 2, name: title });
+const calls = (server, method, path) => server.calls.filter((c) => c.method === method && c.path === path);
+
+async function renderApp(opts) {
+  const server = installFakeServer(opts);
+  render(<App />);
+  await screen.findByText(/Auto-scheduled/);
+  return server;
+}
+
+/** A server that can be taken offline: every request fails like a dropped connection while `down`. */
+function flakyServer({ down = false, ...opts } = {}) {
+  const state = { down };
+  const server = installFakeServer(opts);
+  const real = server.fetch.getMockImplementation();
+  server.fetch.mockImplementation(async (...args) => {
+    if (state.down) throw new TypeError('Failed to fetch');
+    return real(...args);
+  });
+  return Object.assign(server, { state });
+}
+
+const setVisibility = (value) => {
+  Object.defineProperty(document, 'visibilityState', { value, configurable: true });
+  act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+};
+
+afterEach(() => {
+  delete document.visibilityState;
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('<App> navigation and dialogs', () => {
+  it('the sidebar and the bottom nav switch between plan, tasks and settings', async () => {
+    await renderApp();
+    await userEvent.click(bottomNav().getByRole('button', { name: /Tasks/ }));
+    expect(screen.getByRole('heading', { level: 1, name: 'Tasks' })).toBeInTheDocument();
+    expect(bottomNav().getByRole('button', { name: /Tasks/ })).toHaveClass('active');
+    expect(document.querySelector('.bottom-nav .nav-dot')).not.toBeNull(); // a task is at risk
+    await userEvent.click(bottomNav().getByRole('button', { name: /Setup/ }));
+    expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
+    await userEvent.click(bottomNav().getByRole('button', { name: /Plan/ }));
+    expect(document.querySelector('.calendar')).not.toBeNull();
+    await userEvent.click(sidebar().getByRole('button', { name: /Settings/ }));
+    expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    expect(screen.getByRole('heading', { level: 1, name: 'Tasks' })).toBeInTheDocument();
+    await userEvent.click(sidebar().getByRole('button', { name: /Calendar/ }));
+    expect(sidebar().getByRole('button', { name: /Calendar/ })).toHaveClass('active');
+  });
+
+  it('each create button opens its dialog and Cancel closes it', async () => {
+    await renderApp();
+    const opens = [
+      [() => sidebar().getByRole('button', { name: '+ New task' }), 'New task'],
+      [() => sidebar().getByRole('button', { name: /Voice add/ }), 'Add task by voice'],
+      [() => sidebar().getByRole('button', { name: '+ New event' }), 'New event'],
+      [() => sidebar().getByTitle('New project'), 'New project'],
+      [() => sidebar().getByRole('button', { name: /Launch/ }), 'Edit project'],
+      [() => bottomNav().getByRole('button', { name: '🎤' }), 'Add task by voice'],
+    ];
+    for (const [button, title] of opens) {
+      await userEvent.click(button());
+      expect(dialog(title)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(dialog(title)).toBeNull();
+    }
+  });
+
+  it('saving a task closes the dialog, replans and shows a toast that fades', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const server = await renderApp({ routes: { 'POST /tasks': { task: {} } } });
+    const loads = calls(server, 'GET', '/tasks').length;
+    await user.click(sidebar().getByRole('button', { name: '+ New task' }));
+    await user.type(screen.getByPlaceholderText('Task name'), 'Pay rent');
+    await user.click(screen.getByRole('button', { name: 'Add & schedule' }));
+    expect(await screen.findByText('Schedule updated')).toHaveClass('toast');
+    expect(dialog('New task')).toBeNull();
+    expect(calls(server, 'POST', '/tasks')[0].body.title).toBe('Pay rent');
+    await waitFor(() => expect(calls(server, 'GET', '/tasks').length).toBe(loads + 1));
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(screen.queryByText('Schedule updated')).toBeNull();
+  });
+
+  it('a task sent to a buddy says whose calendar it landed on', async () => {
+    const data = sampleData();
+    data.buddies = [{ id: 'b1', name: 'Sam', url: 'https://sam.example', secret: 's' }];
+    await renderApp({ data, routes: { 'POST /buddies/b1/propose': { ok: true } } });
+    await userEvent.click(sidebar().getByRole('button', { name: '+ New task' }));
+    await userEvent.type(screen.getByPlaceholderText('Task name'), 'Pick up keys');
+    await userEvent.selectOptions(screen.getByLabelText('Schedule on'), 'b1');
+    await userEvent.click(screen.getByRole('button', { name: 'Send to buddy' }));
+    expect(await screen.findByText("Scheduled on Sam's calendar ✔")).toBeInTheDocument();
+  });
+
+  it('saving an event or a project closes its dialog and replans', async () => {
+    const server = await renderApp({ routes: { 'POST /events': {}, 'POST /projects': {} } });
+    await userEvent.click(sidebar().getByRole('button', { name: '+ New event' }));
+    await userEvent.type(screen.getByPlaceholderText(/Event name/), 'Dentist');
+    await userEvent.click(screen.getByRole('button', { name: 'Add event' }));
+    expect(await screen.findByText('Schedule updated')).toBeInTheDocument();
+    expect(dialog('New event')).toBeNull();
+    await userEvent.click(sidebar().getByTitle('New project'));
+    await userEvent.type(screen.getByPlaceholderText('Project name'), 'Garden');
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(dialog('New project')).toBeNull());
+    expect(calls(server, 'POST', '/projects')[0].body.name).toBe('Garden');
+    expect(calls(server, 'POST', '/events')[0].body.title).toBe('Dentist');
+  });
+
+  it('a voice request turns into a task draft to review', async () => {
+    await renderApp({ routes: { 'POST /ai/task': { draft: { title: 'Book dentist', priority: 'high' } } } });
+    await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+    await userEvent.type(screen.getByPlaceholderText(/type it here/), 'book the dentist');
+    await userEvent.click(screen.getByRole('button', { name: /Create with AI/ }));
+    expect(await screen.findByRole('heading', { level: 2, name: 'Review AI task' })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Task name')).toHaveValue('Book dentist');
+  });
+
+  it('on the plan, blocks and events open for editing and an empty slot creates an event', async () => {
+    const now = Date.now();
+    const data = sampleData(now);
+    data.schedule.blocks = [{ id: 'b1', task_id: 't1', start_ts: now, end_ts: now + 30 * MIN }];
+    data.events = [{ id: 'e1', title: 'Dentist', start_ts: now, end_ts: now + 30 * MIN, color: '#000' }];
+    await renderApp({ data });
+    await userEvent.click(screen.getAllByTitle(/^Write report/)[0]);
+    expect(screen.getByPlaceholderText('Task name')).toHaveValue('Write report');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(screen.getAllByTitle('Dentist')[0]);
+    expect(dialog('Edit event')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(document.querySelector('.cal-col'));
+    expect(dialog('New event')).toBeInTheDocument();
+  });
+
+  it('on the task list, rows, + New task and + Project open their dialogs', async () => {
+    await renderApp();
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    const list = within(document.querySelector('.tasks-view'));
+    await userEvent.click(list.getByText('Write report'));
+    expect(dialog('Edit task')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(list.getByRole('button', { name: '+ New task' }));
+    expect(dialog('New task')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(list.getByRole('button', { name: '+ Project' }));
+    expect(dialog('New project')).toBeInTheDocument();
+  });
+});
+
+describe('<App> alerts', () => {
+  it('opening alerts marks them read, and Clear all empties the list', async () => {
+    const server = await renderApp({ routes: { 'POST /notifications/read': { ok: true }, 'DELETE /notifications': { ok: true } } });
+    await userEvent.click(sidebar().getByRole('button', { name: /Alerts 1/ }));
+    expect(dialog('Notifications')).toBeInTheDocument();
+    expect(screen.getByText('Bob added a task')).toBeInTheDocument();
+    expect(screen.getByText('just now')).toBeInTheDocument();
+    expect(calls(server, 'POST', '/notifications/read')).toHaveLength(1);
+    expect(sidebar().getByRole('button', { name: /Alerts$/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(calls(server, 'DELETE', '/notifications')).toHaveLength(1);
+    expect(dialog('Notifications')).toBeNull();
+    await userEvent.click(bottomNav().getByRole('button', { name: /Alerts/ }));
+    expect(screen.getByText('Nothing yet.')).toBeInTheDocument();
+    expect(calls(server, 'POST', '/notifications/read')).toHaveLength(1); // nothing unread, nothing sent
+  });
+
+  it('alert times read as minutes, then hours, then a date', async () => {
+    const now = Date.now();
+    const data = sampleData(now);
+    const old = now - 3 * 24 * 60 * MIN;
+    data.notifications = [
+      { id: 'a', message: 'Five minutes', kind: 'info', read: 1, created_at: now - 5 * MIN },
+      { id: 'b', message: 'Three hours', kind: 'info', read: 1, created_at: now - 3 * 60 * MIN },
+      { id: 'c', message: 'Three days', kind: 'info', read: 1, created_at: old },
+    ];
+    await renderApp({ data });
+    await userEvent.click(sidebar().getByRole('button', { name: /Alerts/ }));
+    expect(screen.getByText('5m ago')).toBeInTheDocument();
+    expect(screen.getByText('3h ago')).toBeInTheDocument();
+    expect(screen.getByText(new Date(old).toLocaleDateString([], { month: 'short', day: 'numeric' }))).toBeInTheDocument();
+  });
+
+  it('the alerts panel closes with ✕ or a click outside it, not inside it', async () => {
+    await renderApp({ routes: { 'POST /notifications/read': { ok: true } } });
+    await userEvent.click(sidebar().getByRole('button', { name: /Alerts/ }));
+    fireEvent.mouseDown(document.querySelector('.notif-panel'));
+    expect(dialog('Notifications')).toBeInTheDocument();
+    fireEvent.mouseDown(document.querySelector('.modal-backdrop'));
+    expect(dialog('Notifications')).toBeNull();
+    await userEvent.click(sidebar().getByRole('button', { name: /Alerts/ }));
+    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    expect(dialog('Notifications')).toBeNull();
+  });
+});
+
+describe('<App> requests from the host', () => {
+  it('?new=task opens a new task (launcher shortcut) and tidies the address', async () => {
+    window.history.replaceState(null, '', '/?new=task');
+    await renderApp();
+    expect(dialog('New task')).toBeInTheDocument();
+    expect(window.location.search).toBe('');
+  });
+
+  it('?share= with only a value opens AI capture with it', async () => {
+    window.history.replaceState(null, '', '/?share=buy%20milk');
+    await renderApp();
+    expect(screen.getByPlaceholderText(/type it here/)).toHaveValue('buy milk');
+  });
+
+  it('an empty share opens AI capture blank', async () => {
+    window.history.replaceState(null, '', '/?share=');
+    await renderApp();
+    expect(screen.getByPlaceholderText(/type it here/)).toHaveValue('');
+  });
+
+  it('shared text from the host opens AI capture; an empty share is ignored', async () => {
+    await renderApp();
+    act(() => { window.dispatchEvent(new CustomEvent('flow:share', { detail: null })); });
+    expect(dialog('Add task by voice')).toBeNull();
+    act(() => { window.dispatchEvent(new CustomEvent('flow:share', { detail: 'pick up parcel' })); });
+    expect(screen.getByPlaceholderText(/type it here/)).toHaveValue('pick up parcel');
+  });
+
+  it('host "open voice" requests prefill AI capture; unknown requests are ignored', async () => {
+    await renderApp();
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open')); });
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'calendar' } })); });
+    expect(document.querySelector('.modal')).toBeNull();
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'voice' } })); });
+    expect(screen.getByPlaceholderText(/type it here/)).toHaveValue('');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'voice', text: 'water plants' } })); });
+    expect(screen.getByPlaceholderText(/type it here/)).toHaveValue('water plants');
+  });
+});
+
+describe('<App> staying in sync', () => {
+  it('coming back to the app refreshes; a hidden tab does not', async () => {
+    const server = await renderApp();
+    const loads = calls(server, 'GET', '/tasks').length;
+    setVisibility('hidden');
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads);
+    setVisibility('visible');
+    await waitFor(() => expect(calls(server, 'GET', '/tasks')).toHaveLength(loads + 1));
+  });
+
+  it('losing the connection shows the plan saved at the last load', async () => {
+    const server = flakyServer();
+    render(<App />);
+    await screen.findByText(/Auto-scheduled/);
+    server.state.down = true;
+    setVisibility('visible');
+    expect(await screen.findByText(/Offline — showing your plan from just now/)).toBeInTheDocument();
+  });
+
+  it('losing the connection with nothing saved still says the app is offline', async () => {
+    const server = flakyServer();
+    render(<App />);
+    await screen.findByText(/Auto-scheduled/);
+    localStorage.clear();
+    server.state.down = true;
+    setVisibility('visible');
+    expect(await screen.findByText(/Offline — showing your plan from just now/)).toBeInTheDocument();
+  });
+
+  it('while offline, a failed catch-up keeps the snapshot time and Retry says still offline', async () => {
+    localStorage.setItem('flow_snapshot', JSON.stringify({ ...sampleData(), saved_at: Date.now() - 5 * MIN }));
+    const server = flakyServer({ down: true });
+    render(<App />);
+    expect(await screen.findByText(/showing your plan from 5m ago/)).toBeInTheDocument();
+    setVisibility('visible');
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Still offline')).toBeInTheDocument();
+    expect(screen.getByText(/showing your plan from 5m ago/)).toBeInTheDocument();
+    server.state.down = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText(/Offline —/)).toBeNull());
+  });
+});
+
+describe('<App> unhappy paths', () => {
+  it('a host refresh while offline keeps showing the plan', async () => {
+    const server = flakyServer();
+    render(<App />);
+    await screen.findByText(/Auto-scheduled/);
+    server.state.down = true;
+    act(() => { window.dispatchEvent(new Event('flow:refresh')); });
+    await waitFor(() => expect(server.fetch).toHaveBeenCalledTimes(1 + 7 + 7));
+    expect(screen.getByText(/Auto-scheduled 1 blocks/)).toBeInTheDocument();
+  });
+
+  it('offline, alerts are still marked read and cleared on screen', async () => {
+    const server = flakyServer();
+    render(<App />);
+    await screen.findByText(/Auto-scheduled/);
+    server.state.down = true;
+    await userEvent.click(sidebar().getByRole('button', { name: /Alerts 1/ }));
+    await waitFor(() => expect(sidebar().getByRole('button', { name: /Alerts$/ })).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(dialog('Notifications')).toBeNull();
+    await userEvent.click(sidebar().getByRole('button', { name: /Alerts/ }));
+    expect(screen.getByText('Nothing yet.')).toBeInTheDocument();
+  });
+
+  it('a session that expired before loading shows sign-in', async () => {
+    installFakeServer({ routes: { 'GET /tasks': () => new Response('{}', { status: 401 }) } });
+    render(<App />);
+    expect(await screen.findByText('This instance is password protected.')).toBeInTheDocument();
+  });
+
+  it('a corrupt saved plan is ignored when the server is unreachable', async () => {
+    localStorage.setItem('flow_snapshot', '{not json');
+    installFakeServer({ routes: { 'GET /auth': offline() } });
+    render(<App />);
+    expect(await screen.findByText('Could not reach the Flow Calendar server.')).toBeInTheDocument();
+  });
+
+  it('a saved plan without settings stays on the loading screen instead of crashing', async () => {
+    localStorage.setItem('flow_snapshot', JSON.stringify({ ...sampleData(), settings: null, saved_at: Date.now() }));
+    installFakeServer({ routes: { 'GET /auth': offline() } });
+    render(<App />);
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(await screen.findByText('Loading…')).toBeInTheDocument();
+    expect(screen.queryByText(/Auto-scheduled/)).toBeNull();
+  });
+
+  it('the error screen reloads on Retry and offers Change server when the host can sign out', async () => {
+    const reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, search: '', pathname: '/', reload });
+    const onSignOut = vi.fn();
+    setPlatform({ onSignOut });
+    installFakeServer({ routes: { 'GET /auth': offline() } });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    expect(reload).toHaveBeenCalledOnce();
+    await userEvent.click(screen.getByRole('button', { name: 'Change server' }));
+    expect(onSignOut).toHaveBeenCalledOnce();
   });
 });
