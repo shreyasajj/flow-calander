@@ -34,6 +34,25 @@ describe('<EventModal> happy paths', () => {
   });
 });
 
+describe('<EventModal> times and colours', () => {
+  it('a new start time and colour are saved', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': { event } } });
+    render(<EventModal event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+    setDateTime('Starts', '2030-01-09T08:30');
+    await userEvent.click(document.querySelectorAll('.swatch')[4]);
+    expect(document.querySelectorAll('.swatch')[4]).toHaveClass('selected');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(server.calls.find((c) => c.method === 'PATCH').body).toMatchObject({ start_ts: new Date(2030, 0, 9, 8, 30).getTime(), color: '#e84393' });
+  });
+
+  it('an imported all-day event shows its date and "all day"', () => {
+    installFakeServer();
+    render(<EventModal event={{ ...event, source_id: 's1', all_day: 1, start_ts: at(11, 0) }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    const day = new Date(at(11, 0)).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+    expect(screen.getByText(`${day} · all day`)).toBeInTheDocument();
+  });
+});
+
 describe('<EventModal> unhappy paths', () => {
   it('a rejected event shows the server\'s reason and stays open', async () => {
     installFakeServer({ routes: { 'POST /events': fail(400, 'Title, start and end (after start) are required') } });
@@ -81,6 +100,15 @@ describe('<ProjectModal>', () => {
     expect(body.name).toBe('Launch');
     expect(body.color).toMatch(/^#/);
     expect(onSaved).toHaveBeenCalled();
+  });
+
+  it('deletes a project', async () => {
+    const server = installFakeServer({ routes: { 'DELETE /projects/p1': {} } });
+    const onSaved = vi.fn();
+    render(<ProjectModal project={{ id: 'p1', name: 'Old', color: '#000' }} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(server.calls.some((c) => c.method === 'DELETE' && c.path === '/projects/p1')).toBe(true);
+    expect(onSaved).toHaveBeenCalledOnce();
   });
 
   it('shows why a project could not be saved or deleted', async () => {
