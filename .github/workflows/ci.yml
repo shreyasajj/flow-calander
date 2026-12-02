@@ -1,6 +1,6 @@
 name: CI
 
-# Required checks for master (branch protection): test, integration, audit,
+# Required checks for master (branch protection): lint, test, integration, audit,
 # dependency-review, codeql (javascript-typescript), codeql (actions), docker.
 on:
   push:
@@ -18,6 +18,23 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            web/package-lock.json
+      - run: npm ci --prefix server
+      - run: npm ci --prefix web
+      - name: ESLint (server + web)
+        run: npm run lint
+
   test:
     name: test
     runs-on: ubuntu-latest
@@ -122,6 +139,7 @@ jobs:
           category: /language:${{ matrix.language }}
       - name: Fail on open high/critical CodeQL alerts for this ref
         env:
+          CATEGORY: /language:${{ matrix.language }}
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.ref }}
         run: |
@@ -131,11 +149,11 @@ jobs:
             [ -n "$status" ] && break; sleep 5
           done
           count=$(gh api "repos/${{ github.repository }}/code-scanning/alerts?ref=$REF&state=open&per_page=100" \
-            --jq '[.[] | select(.tool.name=="CodeQL") | select(.rule.security_severity_level=="high" or .rule.security_severity_level=="critical" or .rule.severity=="error")] | length')
+            --jq '[.[] | select(.tool.name=="CodeQL" and .most_recent_instance.category==$ENV.CATEGORY) | select(.rule.security_severity_level=="high" or .rule.security_severity_level=="critical" or .rule.severity=="error")] | length')
           echo "Open high/critical CodeQL alerts on $REF: $count"
           if [ "$count" != "0" ]; then
             gh api "repos/${{ github.repository }}/code-scanning/alerts?ref=$REF&state=open&per_page=100" \
-              --jq '.[] | select(.tool.name=="CodeQL") | "- \(.rule.id) (\(.rule.security_severity_level // .rule.severity)) \(.most_recent_instance.location.path):\(.most_recent_instance.location.start_line)"'
+              --jq '.[] | select(.tool.name=="CodeQL" and .most_recent_instance.category==$ENV.CATEGORY) | "- \(.rule.id) (\(.rule.security_severity_level // .rule.severity)) \(.most_recent_instance.location.path):\(.most_recent_instance.location.start_line)"'
             exit 1
           fi
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { get, post, del } from './api.js';
 import { platform } from './platform.js';
 import Calendar from './components/Calendar.jsx';

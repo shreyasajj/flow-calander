@@ -61,7 +61,7 @@ export async function startServer(env = {}) {
     }, { what: 'Flow server to start' });
   } catch (e) {
     child.kill('SIGKILL');
-    throw new Error(`${e.message}\n${logs.join('')}`);
+    throw new Error(`${e.message}\n${logs.join('')}`, { cause: e });
   }
   const url = `http://127.0.0.1:${port}`;
 

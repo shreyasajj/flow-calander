@@ -8,7 +8,8 @@
     "dev": "node --watch src/index.js",
     "test": "TZ=UTC node --test 'test/unit/**/*.test.js'",
     "test:component": "TZ=UTC node --test 'test/component/**/*.test.js'",
-    "test:integration": "TZ=UTC node --test --test-concurrency=1 'test/integration/**/*.test.js'"
+    "test:integration": "TZ=UTC node --test --test-concurrency=1 'test/integration/**/*.test.js'",
+    "lint": "eslint ."
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
@@ -17,5 +18,10 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0"
   }
 }

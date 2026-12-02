@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { post, patch, del } from '../api.js';
 import {
   toLocalInput, fromLocalInput, fmtDuration, MIN,

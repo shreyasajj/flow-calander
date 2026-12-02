@@ -8,6 +8,7 @@
     "dev:server": "npm run dev --prefix server",
     "dev:web": "npm run dev --prefix web",
     "build": "npm run build --prefix web",
-    "start": "npm start --prefix server"
+    "start": "npm start --prefix server",
+    "lint": "npm run lint --prefix server && npm run lint --prefix web"
   }
 }
