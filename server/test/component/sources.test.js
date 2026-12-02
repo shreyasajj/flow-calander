@@ -78,6 +78,7 @@ describe('happy paths', () => {
     const puts = cal.calls.filter((c) => c.method === 'PUT');
     assert.ok(puts.length >= 1);
     assert.deepEqual(data.push, { ok: true, pushed: puts.length, removed: 0 });
+    assert.equal((await sources()).find((s) => s.id === data.source.id).push_enabled, 1, 'the list says the feed is two-way');
     for (const put of puts) {
       assert.match(put.path, /^\/dav\/work\/flow-[^/]+\.ics$/);
       assert.match(put.headers['content-type'], /text\/calendar/);

@@ -209,7 +209,7 @@ app.delete('/api/events/:id', (req, res) => {
 
 // ---------- Calendar sources (ICS / CalDAV import) ----------
 app.get('/api/sources', (req, res) => {
-  res.json(db.prepare('SELECT id, name, type, url, username, last_sync_ts, last_error, created_at FROM calendar_sources ORDER BY created_at').all());
+  res.json(db.prepare('SELECT id, name, type, url, username, push_enabled, last_sync_ts, last_error, created_at FROM calendar_sources ORDER BY created_at').all());
 });
 app.post('/api/sources', async (req, res) => {
   const { name, type = 'ics', url, username = null, password = null, push_enabled = false } = req.body || {};
