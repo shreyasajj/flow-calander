@@ -37,9 +37,12 @@ export async function waitFor(fn, { timeout = 15000, interval = 100, what = 'con
   throw new Error(`Timed out waiting for ${what}${lastErr ? `: ${lastErr.message}` : ''}`);
 }
 
-/** Start a real Flow server. Returns { url, api, stop, logs }. */
-export async function startServer(env = {}) {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-test-'));
+/**
+ * Start a real Flow server. With `dataDir`, it uses (and keeps) that data
+ * directory, so a test can restart a server on the same database.
+ */
+export async function startServer(env = {}, { dataDir: keptDir } = {}) {
+  const dataDir = keptDir || fs.mkdtempSync(path.join(os.tmpdir(), 'flow-test-'));
   const logs = [];
   // Don't leak the test runner's own context into the server process.
   const { NODE_TEST_CONTEXT, NODE_OPTIONS, ...baseEnv } = process.env;
@@ -97,7 +100,7 @@ export async function startServer(env = {}) {
         child.kill('SIGTERM');
         await exited;
       }
-      fs.rmSync(dataDir, { recursive: true, force: true });
+      if (!keptDir) fs.rmSync(dataDir, { recursive: true, force: true });
     },
   };
 }

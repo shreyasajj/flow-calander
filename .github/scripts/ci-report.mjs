@@ -49,11 +49,14 @@ const unescapeXml = (s) =>
 
 const attrs = (s) => Object.fromEntries([...s.matchAll(/([\w:-]+)="([^"]*)"/g)].map(([, k, v]) => [k, unescapeXml(v)]));
 
-export function parseJunit(xmls) {
-  const r = { found: xmls.length > 0, passed: 0, failed: 0, skipped: 0, failures: [] };
+/** Count JUnit test cases; with `filter`, only those whose classname or file contains it. */
+export function parseJunit(xmls, filter) {
+  const r = { found: false, passed: 0, failed: 0, skipped: 0, failures: [] };
   for (const xml of xmls) {
     for (const m of xml.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g)) {
       const a = attrs(m[1]);
+      if (filter && !`${a.classname} ${a.file}`.includes(filter)) continue;
+      r.found = true;
       const body = m[2] || '';
       if (/<(failure|error)\b/.test(body)) {
         r.failed++;
@@ -94,6 +97,67 @@ export function parseAndroidLint(text) {
 }
 
 // ---------- coverage ----------
+
+/**
+ * A JaCoCo XML report in the shape mergeCoverage() returns. Each source line is
+ * one statement (covered if any instruction on it ran); branches and methods
+ * come from JaCoCo's own counters. Files are keyed sourceRoot/package/file.
+ */
+export function jacocoToMerged(xml, sourceRoot) {
+  const out = {};
+  for (const pkg of xml.matchAll(/<package\b([^>]*)>([\s\S]*?)<\/package>/g)) {
+    const pkgName = attrs(pkg[1]).name;
+    const methods = {};
+    for (const cls of pkg[2].matchAll(/<class\b([^>]*)>([\s\S]*?)<\/class>/g)) {
+      const src = attrs(cls[1]).sourcefilename;
+      for (const m of cls[2].matchAll(/<method\b[^>]*>([\s\S]*?)<\/method>/g)) {
+        const c = m[1].match(/<counter type="METHOD" missed="\d+" covered="(\d+)"/);
+        if (c) (methods[src] ||= []).push(Number(c[1]));
+      }
+    }
+    for (const sf of pkg[2].matchAll(/<sourcefile\b([^>]*)>([\s\S]*?)<\/sourcefile>/g)) {
+      const name = attrs(sf[1]).name;
+      const statements = [];
+      const branches = [];
+      for (const l of sf[2].matchAll(/<line\b([^>]*)\/>/g)) {
+        const a = attrs(l[1]);
+        statements.push({ line: Number(a.nr), count: Number(a.ci) });
+        branches.push(...Array(Number(a.cb)).fill(1), ...Array(Number(a.mb)).fill(0));
+      }
+      out[`${sourceRoot}/${pkgName}/${name}`] = { statements, functions: methods[name] || [], branches };
+    }
+  }
+  return out;
+}
+
+/** Every coverage file of one suite: Istanbul JSON maps and/or a JaCoCo report (jacoco.xml). */
+function loadSuiteCoverage(dir, suite, jacocoRoot) {
+  const base = path.join(dir, 'coverage', suite);
+  let names;
+  try {
+    names = fs.readdirSync(base).sort();
+  } catch {
+    return null;
+  }
+  const istanbul = names
+    .filter((n) => n.endsWith('.json') && n !== 'coverage-summary.json')
+    .map((n) => JSON.parse(fs.readFileSync(path.join(base, n), 'utf8')));
+  const jacoco = names.includes('jacoco.xml') ? jacocoToMerged(fs.readFileSync(path.join(base, 'jacoco.xml'), 'utf8'), jacocoRoot) : {};
+  return istanbul.length || Object.keys(jacoco).length ? { istanbul, jacoco } : null;
+}
+
+/** Merge several suites' coverage (Istanbul by location; JaCoCo files are added as they are). */
+const mergeSuites = (list) => Object.assign(mergeCoverage(list.flatMap((c) => c.istanbul)), ...list.map((c) => c.jacoco));
+
+const MEASURES = ['lines', 'statements', 'functions', 'branches'];
+
+/** One message per measure below its threshold, e.g. "branches 97.2% < 100%". */
+export function checkThresholds(total, thresholds = {}) {
+  return MEASURES.filter((k) => thresholds[k] != null && total[k].pct < thresholds[k]).map(
+    // Rounded down, so a value just under the threshold never prints as equal to it.
+    (k) => `${k} ${Math.floor(total[k].pct * 10) / 10}% < ${thresholds[k]}%`,
+  );
+}
 
 const locKey = (l) => (l ? `${l.start.line}:${l.start.column}-${l.end.line}:${l.end.column}` : '?');
 const hasHits = (fc) => Object.values(fc.s).some((n) => n > 0);
@@ -178,7 +242,7 @@ const pct = (p) => `${p.toFixed(1).replace(/\.0$/, '')}%`;
 const dot = (p) => (p >= 80 ? '🟢' : p >= 60 ? '🟡' : '🔴');
 const cov = (r) => (r.total ? `${dot(r.pct)} ${pct(r.pct)} <sub>${r.covered}/${r.total}</sub>` : '—');
 // Safe inside a markdown table cell: escape backslashes and pipes, neutralise HTML, one line.
-const cell = (s) =>
+export const cell = (s) =>
   String(s)
     .replace(/[\\|]/g, (c) => `\\${c}`)
     .replace(/&/g, '&amp;')
@@ -212,20 +276,35 @@ export function buildReport(config, dir, env = process.env) {
     ...l,
     ...(l.eslint ? parseEslint(readText(dir, l.eslint)) : parseAndroidLint(readText(dir, l.androidLint))),
   }));
+  const jacocoRoot = path.resolve(workspace, config.jacocoSourceRoot || 'android/app/src/main/java');
+  const coverageIds = new Set([...(config.suites || []).map((s) => s.coverage), ...(config.coverage || []).flatMap((a) => a.from)]);
+  const coverageBySuite = Object.fromEntries(
+    [...coverageIds].filter(Boolean).map((id) => [id, loadSuiteCoverage(dir, id, jacocoRoot)]),
+  );
   const suites = (config.suites || []).map((s) => {
-    const raw = s.coverage ? readText(dir, `coverage/${s.coverage}/coverage-final.json`) : null;
-    const map = raw ? JSON.parse(raw) : null;
-    return { ...s, ...parseJunit(readXmlFiles(dir, s.junit)), map, coverageSummary: map ? summarize(mergeCoverage([map])).total : null };
+    const c = s.coverage && coverageBySuite[s.coverage];
+    return { ...s, ...parseJunit(readXmlFiles(dir, s.junit), s.filter), coverageSummary: c ? summarize(mergeSuites([c])).total : null };
   });
   const coverageAreas = (config.coverage || []).map((a) => {
-    const maps = suites.filter((s) => a.from.includes(s.coverage) && s.map).map((s) => s.map);
-    return { ...a, summary: maps.length ? summarize(mergeCoverage(maps)) : null, missing: a.from.length - maps.length };
+    const present = a.from.filter((id) => coverageBySuite[id]);
+    const missing = a.from.filter((id) => !coverageBySuite[id]);
+    const summary = present.length ? summarize(mergeSuites(present.map((id) => coverageBySuite[id]))) : null;
+    return { ...a, summary, missing: missing.length, missingIds: missing };
   });
+
+  // The coverage gate: every area with thresholds must meet them, with data from every suite it names.
+  const failures = coverageAreas
+    .filter((a) => a.thresholds)
+    .flatMap((a) =>
+      a.missingIds.length
+        ? a.missingIds.map((id) => `${a.label}: no coverage data from ${id}`)
+        : checkThresholds(a.summary.total, a.thresholds).map((m) => `${a.label}: ${m}`),
+    );
 
   const jobResults = Object.values(needs).map((n) => n.result);
   const lintOk = lint.every((l) => l.found && l.errors === 0);
   const testsOk = suites.every((s) => s.failed === 0 && (s.found || s.optional));
-  const allOk = jobResults.every((r) => r === 'success' || r === 'skipped') && lintOk && testsOk;
+  const allOk = jobResults.every((r) => r === 'success' || r === 'skipped') && lintOk && testsOk && !failures.length;
   const sha = (env.HEAD_SHA || '').slice(0, 7);
 
   const md = [MARKER];
@@ -281,6 +360,9 @@ export function buildReport(config, dir, env = process.env) {
       const partial = a.missing ? ' <sub>(partial: a suite has no data)</sub>' : '';
       md.push(`| ${label}${partial} | ${cov(t.lines)} | ${cov(t.statements)} | ${cov(t.branches)} | ${cov(t.functions)} | ${t.files.covered} of ${t.files.total} |`);
     }
+    if (coverageAreas.some((a) => a.thresholds)) {
+      md.push('', failures.length ? `Coverage gate: ❌ ${failures.map(cell).join('; ')}` : 'Coverage gate: ✅ every threshold met');
+    }
     if (config.coverageNote) md.push('', `<sub>${config.coverageNote}</sub>`);
     md.push('');
 
@@ -297,9 +379,9 @@ export function buildReport(config, dir, env = process.env) {
   }
 
   // Details of what went wrong
-  const failures = suites.flatMap((s) => s.failures.map((f) => `- **${s.label}:** ${cell(f)}`));
-  if (failures.length) {
-    md.push(`<details open><summary>❌ Failed tests (${failures.length})</summary>`, '', ...failures.slice(0, 50), '', '</details>', '');
+  const failedTests = suites.flatMap((s) => s.failures.map((f) => `- **${s.label}:** ${cell(f)}`));
+  if (failedTests.length) {
+    md.push(`<details open><summary>❌ Failed tests (${failedTests.length})</summary>`, '', ...failedTests.slice(0, 50), '', '</details>', '');
   }
   const problems = lint.flatMap((l) => l.problems.map((p) => ({ ...p, linter: l.label })));
   if (problems.length) {
@@ -314,11 +396,16 @@ export function buildReport(config, dir, env = process.env) {
   }
 
   md.push(`<sub>Updated on every push${env.RUN_URL ? ` · [full run](${env.RUN_URL})` : ''}</sub>`);
-  return md.join('\n');
+  return { markdown: md.join('\n'), failures };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [configPath, dir] = process.argv.slice(2);
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  process.stdout.write(`${buildReport(config, dir)}\n`);
+  const { markdown, failures } = buildReport(config, dir);
+  process.stdout.write(`${markdown}\n`);
+  if (failures.length) {
+    console.error(`Coverage gate failed:\n- ${failures.join('\n- ')}`);
+    process.exitCode = 1;
+  }
 }

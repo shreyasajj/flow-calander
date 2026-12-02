@@ -1,0 +1,26 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { trustProxySetting, listenOptions } from '../../src/config.js';
+
+test('TRUST_PROXY: a hop count, true, or a named range; unset means no proxy', () => {
+  assert.equal(trustProxySetting('2'), 2);
+  assert.equal(trustProxySetting('true'), true);
+  assert.equal(trustProxySetting('loopback'), 'loopback');
+  assert.equal(trustProxySetting(undefined), undefined);
+  assert.equal(trustProxySetting(''), undefined);
+});
+
+test('listens on port 3000 on all interfaces by default', () => {
+  assert.deepEqual(listenOptions({}), { port: 3000, host: undefined });
+});
+
+test('PORT and HOST override the defaults; PORT=0 picks a free port', () => {
+  assert.deepEqual(listenOptions({ PORT: '0', HOST: '127.0.0.1' }), { port: 0, host: '127.0.0.1' });
+  assert.deepEqual(listenOptions({ PORT: '8080', HOST: '' }), { port: 8080, host: undefined });
+});
+
+test('data lives in DATA_DIR, or ./data next to where the server was started', async () => {
+  const { dataDir } = await import('../../src/config.js');
+  assert.equal(dataDir({ DATA_DIR: '/srv/flow' }, '/app'), '/srv/flow');
+  assert.equal(dataDir({}, '/app'), '/app/data');
+});

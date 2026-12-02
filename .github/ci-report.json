@@ -1,29 +1,105 @@
 {
   "title": "CI",
   "checks": [
-    { "job": "lint", "label": "Lint (ESLint)" },
-    { "job": "test", "label": "Unit + component tests (Node 22 and 24), web build" },
-    { "job": "integration", "label": "Integration tests" },
-    { "job": "audit", "label": "npm audit" },
-    { "job": "dependency-review", "label": "Dependency review" },
-    { "job": "codeql", "label": "CodeQL (JavaScript, workflows)" },
-    { "job": "docker", "label": "Docker build, smoke test, Trivy scan" }
+    {
+      "job": "lint",
+      "label": "Lint (ESLint)"
+    },
+    {
+      "job": "test",
+      "label": "Unit + component tests (Node 22 and 24), web build"
+    },
+    {
+      "job": "integration",
+      "label": "Integration tests"
+    },
+    {
+      "job": "audit",
+      "label": "npm audit"
+    },
+    {
+      "job": "dependency-review",
+      "label": "Dependency review"
+    },
+    {
+      "job": "codeql",
+      "label": "CodeQL (JavaScript, workflows)"
+    },
+    {
+      "job": "docker",
+      "label": "Docker build, smoke test, Trivy scan"
+    }
   ],
   "lint": [
-    { "label": "ESLint — server", "eslint": "lint/server.json" },
-    { "label": "ESLint — web UI", "eslint": "lint/web.json" }
+    {
+      "label": "ESLint \u2014 server",
+      "eslint": "lint/server.json"
+    },
+    {
+      "label": "ESLint \u2014 web UI",
+      "eslint": "lint/web.json"
+    }
   ],
   "suites": [
-    { "label": "Unit — server", "note": "scheduler, iCal, URL helpers", "junit": "tests/unit.xml", "coverage": "unit" },
-    { "label": "Unit — web UI", "note": "API client", "junit": "tests/web-unit.xml", "coverage": "web-unit" },
-    { "label": "Component — server", "note": "real server, fake Ollama/Whisper/calendars/buddies · happy + unhappy paths", "junit": "tests/component.xml", "coverage": "component" },
-    { "label": "Component — web UI", "note": "React Testing Library, fake API · happy + unhappy paths", "junit": "tests/web-component.xml", "coverage": "web-component" },
-    { "label": "Integration", "note": "real Radicale CalDAV, real ICS feed, two Flow instances · happy paths", "junit": "tests/integration.xml", "coverage": "integration" }
+    {
+      "label": "Unit \u2014 server",
+      "note": "scheduler, iCal, URL helpers",
+      "junit": "tests/unit.xml",
+      "coverage": "unit"
+    },
+    {
+      "label": "Unit \u2014 web UI",
+      "note": "API client",
+      "junit": "tests/web.xml",
+      "filter": "test/unit/"
+    },
+    {
+      "label": "Component \u2014 server",
+      "note": "real server, fake Ollama/Whisper/calendars/buddies \u00b7 happy + unhappy paths",
+      "junit": "tests/component.xml",
+      "coverage": "component"
+    },
+    {
+      "label": "Component \u2014 web UI",
+      "note": "React Testing Library, fake API \u00b7 happy + unhappy paths",
+      "junit": "tests/web.xml",
+      "filter": "test/components/"
+    },
+    {
+      "label": "Integration",
+      "note": "real Radicale CalDAV, real ICS feed, two Flow instances \u00b7 happy paths",
+      "junit": "tests/integration.xml",
+      "coverage": "integration"
+    }
   ],
   "coverage": [
-    { "label": "Server (all suites)", "from": ["unit", "component", "integration"] },
-    { "label": "Web UI (all suites)", "from": ["web-unit", "web-component"] },
-    { "label": "Overall", "bold": true, "details": true, "from": ["unit", "component", "integration", "web-unit", "web-component"] }
+    {
+      "label": "Server (unit + component + integration)",
+      "from": [
+        "server"
+      ]
+    },
+    {
+      "label": "Web UI (unit + component, one run)",
+      "from": [
+        "web"
+      ]
+    },
+    {
+      "label": "Overall",
+      "bold": true,
+      "details": true,
+      "from": [
+        "server",
+        "web"
+      ],
+      "thresholds": {
+        "lines": 100,
+        "statements": 100,
+        "functions": 100,
+        "branches": 100
+      }
+    }
   ],
   "coverageNote": "The Ollama tests run in a separate workflow (they download a model), so the AI code is measured by the component tests' fake Ollama here."
 }

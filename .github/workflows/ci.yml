@@ -39,6 +39,8 @@ jobs:
           (cd server && npx eslint . -f json -o ../reports/lint/server.json) || ok=1
           (cd web && npx eslint . -f json -o ../reports/lint/web.json) || ok=1
           [ $ok = 0 ] || npm run lint # print the problems readably, and fail
+      - name: Tests for the CI report script
+        run: node --test '.github/scripts/*.test.mjs'
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with: { name: report-lint, path: reports/, retention-days: 7 }
@@ -67,14 +69,12 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: server
         run: sh scripts/test-report.sh component 'test/component/**/*.test.js'
-      - name: Web unit tests
+      # One run for unit + component tests: V8 coverage from separate runs can't be
+      # merged per branch. The report splits the test counts by folder.
+      - name: Web unit + component tests (component tests cover happy + unhappy paths)
         if: ${{ !cancelled() }}
         working-directory: web
-        run: npx vitest run test/unit --coverage --coverage.reportsDirectory="$REPORTS/coverage/web-unit" --reporter=default --reporter=junit --outputFile.junit="$REPORTS/tests/web-unit.xml"
-      - name: Web component tests (happy + unhappy paths)
-        if: ${{ !cancelled() }}
-        working-directory: web
-        run: npx vitest run test/components --coverage --coverage.reportsDirectory="$REPORTS/coverage/web-component" --reporter=default --reporter=junit --outputFile.junit="$REPORTS/tests/web-component.xml"
+        run: npx vitest run --coverage --coverage.reportsDirectory="$REPORTS/coverage/web" --reporter=default --reporter=junit --outputFile.junit="$REPORTS/tests/web.xml"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with: { name: report-test, path: reports/, retention-days: 7 }
@@ -226,21 +226,32 @@ jobs:
       contents: read
       pull-requests: write
     steps:
+      # Full checkout at the same path as the test jobs: the raw V8 coverage refers to server/src by absolute path.
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          sparse-checkout: .github
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --prefix server
       - uses: actions/download-artifact@v8
         with:
           pattern: report-*
           path: reports
           merge-multiple: true
+      - name: Merge server coverage across suites
+        # A branch one suite never ran and another did is covered; only merging raw V8 data gets that right.
+        run: REPORTS="$GITHUB_WORKSPACE/reports" sh scripts/merge-coverage.sh
+        working-directory: server
       - name: Build the report
         env:
           NEEDS: ${{ toJSON(needs) }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        # A missed coverage threshold fails the job only after the report is published.
         run: |
-          node .github/scripts/ci-report.mjs .github/ci-report.json reports > report.md
+          node .github/scripts/ci-report.mjs .github/ci-report.json reports > report.md || echo "GATE_FAILED=1" >> "$GITHUB_ENV"
+          test -s report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Post or update the PR comment
         if: github.event_name == 'pull_request'
@@ -258,3 +269,8 @@ jobs:
           else
             gh api "repos/$REPO/issues/$PR/comments" -F body=@report.md > /dev/null
           fi
+      - name: Coverage gate
+        if: env.GATE_FAILED == '1'
+        run: |
+          echo "::error::Coverage is below the thresholds in .github/ci-report.json — see the report above."
+          exit 1

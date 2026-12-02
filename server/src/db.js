@@ -2,8 +2,9 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { dataDir } from './config.js';
 
-const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
+const DATA_DIR = dataDir(process.env, process.cwd());
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 export const db = new Database(path.join(DATA_DIR, 'flow.db'));
@@ -125,6 +126,11 @@ const DEFAULT_SETTINGS = {
     model: process.env.WHISPER_MODEL || 'whisper-1',
   },
 };
+
+/** The settings a fresh install starts with (from env vars where set). */
+export function defaultSettings() {
+  return structuredClone(DEFAULT_SETTINGS);
+}
 
 export function getSettings() {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('app');

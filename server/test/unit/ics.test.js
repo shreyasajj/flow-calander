@@ -82,3 +82,126 @@ test('buildVEvent output round-trips through parseICS', () => {
   assert.equal(e.end, start + H);
   assert.ok(e.uid.startsWith('flow-x-1'));
 });
+
+// ---- Dates, defaults and malformed input ----
+
+const YEAR_END = Date.UTC(2035, 0, 1);
+const starts = (text, from = WIN_START, to = WIN_END) => parseICS(text, from, to).map((e) => e.start);
+
+test('an unknown TZID falls back to server-local time', () => {
+  const [e] = parse(cal(ev('UID:a', 'DTSTART;TZID=Mars/Olympus_Mons:20300107T090000', 'DTEND;TZID=Mars/Olympus_Mons:20300107T100000')));
+  assert.equal(e.start, Date.UTC(2030, 0, 7, 9)); // tests run with TZ=UTC
+});
+
+test('a floating local time (no TZID, no Z) uses server-local time', () => {
+  assert.deepEqual(starts(cal(ev('UID:a', 'DTSTART:20300107T090000'))), [Date.UTC(2030, 0, 7, 9)]);
+});
+
+test('a local time skipped by a DST jump lands on the shifted wall-clock time', () => {
+  // New York springs forward at 02:00 on 10 March 2030; 03:30 local is then EDT (UTC-4).
+  const text = cal(ev('UID:a', 'DTSTART;TZID=America/New_York:20300310T033000'));
+  assert.deepEqual(starts(text, WIN_START, YEAR_END), [Date.UTC(2030, 2, 10, 7, 30)]);
+});
+
+test('times without seconds are accepted', () => {
+  assert.deepEqual(starts(cal(ev('UID:a', 'DTSTART:20300107T0900Z'))), [Date.UTC(2030, 0, 7, 9)]);
+});
+
+test('events with a missing or unreadable start are skipped', () => {
+  const out = parse(cal(
+    ev('UID:none', 'SUMMARY:No start'),
+    ev('UID:empty', 'DTSTART:'),
+    ev('UID:words', 'DTSTART:tomorrow'),
+    ev('UID:baddate', 'DTSTART;VALUE=DATE:soon'),
+    ev('UID:ok', 'SUMMARY:Fine', 'DTSTART:20300107T090000Z'),
+  ));
+  assert.deepEqual(out.map((e) => e.title), ['Fine']);
+});
+
+test('VALUE=DATE with a date-time value is read as that whole day', () => {
+  const [e] = parse(cal(ev('UID:a', 'DTSTART;VALUE=DATE:20300107T120000')));
+  assert.equal(e.allDay, true);
+  assert.equal(e.start, Date.UTC(2030, 0, 7));
+  assert.equal(e.end - e.start, DAY);
+});
+
+test('without DTEND or a readable DURATION, timed events last 30 minutes', () => {
+  const [plain, badDuration] = parse(cal(
+    ev('UID:a', 'DTSTART:20300107T090000Z'),
+    ev('UID:b', 'DTSTART:20300108T090000Z', 'DURATION:about an hour'),
+  ));
+  assert.equal(plain.end - plain.start, 30 * 60 * 1000);
+  assert.equal(badDuration.end - badDuration.start, 30 * 60 * 1000);
+});
+
+test('events without a title or UID get a placeholder title and a stable id', () => {
+  const [e] = parse(cal(ev('DTSTART:20300107T090000Z')));
+  assert.equal(e.title, '(untitled)');
+  assert.equal(e.uid, `(untitled)-${e.start}:${e.start}`);
+});
+
+test('lines without a colon inside an event are ignored', () => {
+  const [e] = parse(cal(ev('UID:a', 'SUMMARY:Kept', 'this line is junk', 'DTSTART:20300107T090000Z')));
+  assert.equal(e.title, 'Kept');
+});
+
+// ---- Recurrence ----
+
+const series = (rrule, dtstart = 'DTSTART:20300107T090000Z', from, to) =>
+  starts(cal(ev('UID:r', 'SUMMARY:Series', dtstart, `RRULE:${rrule}`)), from, to);
+const at = (m, d, h = 9) => Date.UTC(2030, m - 1, d, h);
+
+test('a daily series stops at a date-time UNTIL', () => {
+  assert.deepEqual(series('FREQ=DAILY;UNTIL=20300110T090000Z'), [at(1, 7), at(1, 8), at(1, 9), at(1, 10)]);
+});
+
+test('an all-day UNTIL includes that whole day', () => {
+  assert.deepEqual(series('FREQ=DAILY;UNTIL=20300110'), [at(1, 7), at(1, 8), at(1, 9), at(1, 10)]);
+});
+
+test('an unreadable UNTIL is ignored', () => {
+  assert.deepEqual(series('FREQ=DAILY;COUNT=2;UNTIL=someday'), [at(1, 7), at(1, 8)]);
+});
+
+test('a weekly BYDAY series lists each chosen weekday from DTSTART on', () => {
+  // 9 January 2030 is a Wednesday.
+  assert.deepEqual(series('FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=5', 'DTSTART:20300109T090000Z'), [at(1, 9), at(1, 11), at(1, 14), at(1, 16), at(1, 18)]);
+});
+
+test('a fortnightly BYDAY series stops at UNTIL', () => {
+  // Tuesday 8 January; every other week on Tuesday and Thursday until 1 February.
+  assert.deepEqual(
+    series('FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH;UNTIL=20300201T000000Z', 'DTSTART:20300108T090000Z'),
+    [at(1, 8), at(1, 10), at(1, 22), at(1, 24)],
+  );
+});
+
+test('BYDAY ordinals are read as plain weekdays and unknown days are ignored', () => {
+  assert.deepEqual(series('FREQ=WEEKLY;BYDAY=1MO,XX;COUNT=2'), [at(1, 7), at(1, 14)]);
+});
+
+test('an endless weekly BYDAY series stops at the window end', () => {
+  assert.equal(series('FREQ=WEEKLY;BYDAY=MO').length, 8); // Mondays 7 Jan – 25 Feb
+});
+
+test('a monthly series repeats every INTERVAL months', () => {
+  assert.deepEqual(
+    series('FREQ=MONTHLY;INTERVAL=2', 'DTSTART:20300115T090000Z', WIN_START, Date.UTC(2030, 11, 31)),
+    [at(1, 15), at(3, 15), at(5, 15), at(7, 15), at(9, 15), at(11, 15)],
+  );
+});
+
+test('a monthly series stops at UNTIL', () => {
+  assert.deepEqual(series('FREQ=MONTHLY;UNTIL=20300401T000000Z', 'DTSTART:20300115T090000Z', WIN_START, YEAR_END), [at(1, 15), at(2, 15), at(3, 15)]);
+});
+
+test('a yearly series stops at COUNT', () => {
+  assert.deepEqual(
+    series('FREQ=YEARLY;COUNT=2', 'DTSTART:20290201T090000Z', Date.UTC(2029, 0, 1), YEAR_END),
+    [Date.UTC(2029, 1, 1, 9), Date.UTC(2030, 1, 1, 9)],
+  );
+});
+
+test('an unsupported FREQ keeps only the first occurrence', () => {
+  assert.deepEqual(series('FREQ=HOURLY;COUNT=5'), [at(1, 7)]);
+});

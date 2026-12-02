@@ -65,7 +65,7 @@ export function taskOrder(a, b) {
   if (asap(a) !== asap(b)) return asap(a) - asap(b);
   const dl = (t) => t.deadline_ts ?? Infinity;
   if (dl(a) !== dl(b)) return dl(a) - dl(b);
-  const pr = (t) => PRIORITY_RANK[t.priority] ?? 2;
+  const pr = (t) => PRIORITY_RANK[t.priority]; // priorities are validated on save
   if (pr(a) !== pr(b)) return pr(a) - pr(b);
   return a.created_at - b.created_at;
 }

@@ -75,7 +75,7 @@ export default function Calendar({
   }, []);
 
   useEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = 7 * HOUR_PX;
+    scrollRef.current.scrollTop = 7 * HOUR_PX; // the scroll area always renders
   }, []);
 
   const days = useMemo(() => Array.from({ length: dayCount }, (_, i) => addDays(anchor, i)), [anchor, dayCount]);

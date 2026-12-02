@@ -72,6 +72,32 @@ describe('<Tasks>', () => {
   });
 });
 
+describe('<Tasks> ordering', () => {
+  it('open tasks sort by their next block, then by deadline, then the rest', () => {
+    const now = Date.now();
+    const H = 60 * 60 * 1000;
+    const task = (id, title, extra = {}) => ({ id, title, status: 'todo', priority: 'medium', category: 'work', duration_minutes: 60, deadline_ts: null, project_id: null, ...extra });
+    const tasks = [
+      task('a', 'No plan'),
+      task('b', 'Due soon', { deadline_ts: now + 5 * H }),
+      task('c', 'Later block'),
+      task('d', 'Next block'),
+      task('e', 'Finished launch', { status: 'done', project_id: 'p1' }),
+    ];
+    const blocks = [
+      { id: 'x2', task_id: 'c', start_ts: now + 3 * H, end_ts: now + 4 * H },
+      { id: 'x1', task_id: 'd', start_ts: now + H, end_ts: now + 2 * H },
+      { id: 'x3', task_id: 'd', start_ts: now + 6 * H, end_ts: now + 7 * H },
+    ];
+    render(<Tasks tasks={tasks} health={{}} blocks={blocks} projectMap={{ p1: { id: 'p1', name: 'Launch', color: '#e17055' } }}
+      refresh={vi.fn()} notify={vi.fn()} onEdit={vi.fn()} onNew={vi.fn()} onNewProject={vi.fn()} />);
+    const titles = [...document.querySelectorAll('.task-title')].map((n) => n.textContent);
+    expect(titles).toEqual(['Next block', 'Later block', 'Due soon', 'No plan', 'Finished launch']);
+    const done = [...document.querySelectorAll('.task-row.done')][0];
+    expect(done.querySelector('.dot').style.background).toBe('rgb(225, 112, 85)');
+  });
+});
+
 describe('<Tasks> unhappy paths', () => {
   it('if completing fails, the user is told and nothing is refreshed', async () => {
     const { props } = setup({ routes: { 'PATCH /tasks/t1': fail(500, 'Database is locked') } });

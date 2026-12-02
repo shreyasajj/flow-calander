@@ -133,8 +133,7 @@ export default function VoiceModal({ onClose, onDraft, whisperEnabled, initialTe
   const stop = { whisper: stopRecording, native: stopNative, browser: stopSR }[engine];
   const micSupported = Boolean(engine);
 
-  const create = async () => {
-    if (!text.trim()) return;
+  const create = async () => { // only reachable with text: the button is disabled otherwise
     setBusy(true);
     setError('');
     try {

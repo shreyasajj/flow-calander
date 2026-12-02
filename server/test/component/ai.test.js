@@ -170,3 +170,93 @@ describe('unhappy paths', () => {
     assert.match(res.data.error, /^Could not reach http:\/\/127\.0\.0\.1:9/);
   });
 });
+
+describe('happy paths: formats and defaults', () => {
+  test('each audio format keeps its file extension for Whisper', async () => {
+    whisper.on('POST /v1/audio/transcriptions', { json: { text: 'hi' } });
+    for (const [type, ext] of [['audio/mpeg', 'mp3'], ['audio/wav', 'wav'], ['audio/ogg', 'ogg'], ['audio/webm', 'webm']]) {
+      await transcribe(Buffer.alloc(100, 1), type);
+      assert.match(whisper.calls.at(-1).text, new RegExp(`filename="speech\\.${ext}"`), type);
+    }
+  });
+
+  test('audio sent without a content type is treated as WebM', async () => {
+    whisper.on('POST /v1/audio/transcriptions', { json: { text: 'hi' } });
+    const res = await fetch(`${server.url}/api/ai/transcribe`, { method: 'POST', body: new Uint8Array(100) });
+    assert.equal(res.status, 200);
+    assert.match(whisper.calls[0].text, /filename="speech\.webm"/);
+    assert.match(whisper.calls[0].text, /Content-Type: audio\/webm/i);
+  });
+
+  test('a transcript in a "transcription" field is understood', async () => {
+    whisper.on('POST /v1/audio/transcriptions', { json: { transcription: ' call mum ' } });
+    assert.deepEqual((await transcribe(Buffer.alloc(100, 1))).data, { text: 'call mum' });
+  });
+
+  test('the Whisper test understands model lists in the "models" format', async () => {
+    whisper.on('GET /v1/models', { json: { models: [{ name: 'small' }, { id: 'tiny' }, {}] } });
+    assert.deepEqual((await server.api('/ai/whisper-test', { method: 'POST' })).data, { ok: true, models: ['small', 'tiny'] });
+    whisper.on('GET /v1/models', { json: {} });
+    assert.deepEqual((await server.api('/ai/whisper-test', { method: 'POST' })).data, { ok: true, models: [] });
+    whisper.on('GET /v1/models', { body: 'not json' });
+    assert.deepEqual((await server.api('/ai/whisper-test', { method: 'POST' })).data, { ok: true, models: [] });
+  });
+
+  test('the Ollama connection test passes with no models installed', async () => {
+    ollama.on('GET /api/tags', { json: {} });
+    assert.deepEqual((await server.api('/ai/test', { method: 'POST' })).data, { ok: true, models: [] });
+  });
+
+  test('with no projects yet, the model is told there are none', async () => {
+    for (const p of (await server.api('/projects')).data) await server.api(`/projects/${p.id}`, { method: 'DELETE' });
+    ollama.on('POST /api/chat', chatReply(draft()));
+    await aiTask('water the plants');
+    assert.match(ollama.calls[0].json.messages[0].content, /Existing projects \(also called sprints\): \(none\)\./);
+  });
+
+  test('empty Ollama and Whisper settings fall back to the server defaults', async () => {
+    const own = await startServer({ OLLAMA_URL: ollama.url, OLLAMA_MODEL: 'env-model', WHISPER_MODEL: 'env-whisper' });
+    try {
+      await own.api('/settings', { method: 'PUT', body: { ollama: { url: '', model: '' }, whisper: { url: whisper.url, model: '' } } });
+      ollama.on('POST /api/chat', chatReply(draft()));
+      whisper.on('POST /v1/audio/transcriptions', { json: { text: 'hi' } });
+      assert.equal((await own.api('/ai/task', { method: 'POST', body: { text: 'x' } })).status, 200);
+      assert.equal(ollama.calls[0].json.model, 'env-model');
+      await fetch(`${own.url}/api/ai/transcribe`, { method: 'POST', headers: { 'Content-Type': 'audio/webm' }, body: new Uint8Array(100) });
+      assert.match(whisper.calls[0].text, /name="model"\r\n\r\nenv-whisper/);
+    } finally {
+      await own.stop();
+    }
+  });
+});
+
+describe('unhappy paths: terse servers', () => {
+  test('an Ollama error without a body still reports the status', async () => {
+    ollama.on('POST /api/chat', { status: 500, body: '' });
+    const { status, data } = await aiTask('anything');
+    assert.deepEqual([status, data.error], [502, 'Could not reach the AI model: Ollama responded 500']);
+  });
+
+  test('an Ollama reply without a message is a 502', async () => {
+    ollama.on('POST /api/chat', { json: {} });
+    assert.equal((await aiTask('anything')).status, 502);
+  });
+
+  test('the Ollama connection test reports an error status', async () => {
+    ollama.on('GET /api/tags', { status: 404, body: '' });
+    const res = await server.api('/ai/test', { method: 'POST' });
+    assert.deepEqual([res.status, res.data.error], [502, 'Ollama responded 404']);
+  });
+
+  test('a Whisper error without a body still reports the status', async () => {
+    whisper.on('POST /v1/audio/transcriptions', { status: 503, body: '' });
+    const res = await transcribe(Buffer.alloc(100, 1));
+    assert.deepEqual([res.status, res.data.error], [502, 'Whisper server responded 503']);
+  });
+
+  test('a Whisper reply with no transcript at all is a 502', async () => {
+    whisper.on('POST /v1/audio/transcriptions', { json: {} });
+    const res = await transcribe(Buffer.alloc(100, 1));
+    assert.deepEqual([res.status, res.data.error], [502, 'Whisper returned an empty transcript']);
+  });
+});

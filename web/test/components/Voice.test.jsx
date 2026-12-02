@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import VoiceModal from '../../src/components/Voice.jsx';
 import { setPlatform } from '../../src/platform.js';
@@ -175,5 +175,163 @@ describe('<VoiceModal> unhappy paths', () => {
     expect(screen.getByText(/this browser's speech recognition/)).toBeInTheDocument();
     await tapToSpeak();
     expect(await screen.findByText(/Microphone access was denied/)).toBeInTheDocument();
+  });
+});
+
+/** Browser SpeechRecognition stand-in; the test drives its events. */
+class FakeSR {
+  constructor() { FakeSR.last = this; this.stop = vi.fn(); }
+  start() {}
+  abort() {}
+}
+const result = (transcript, isFinal) => Object.assign([{ transcript }], { isFinal });
+
+describe('<VoiceModal> recording details', () => {
+  it('without a preferred audio format the browser default is used and labelled webm', async () => {
+    const server = installFakeServer({ routes: { 'POST /ai/transcribe': { text: 'water the plants' } } });
+    let options = 'unset';
+    class NoFormats extends FakeRecorder {
+      static isTypeSupported() { return false; }
+      constructor(stream, opts) { super(stream, opts); options = opts; this.mimeType = ''; }
+    }
+    const Voice = await loadVoice({ recorder: NoFormats });
+    render(<Voice whisperEnabled onClose={vi.fn()} onDraft={vi.fn()} />);
+    await tapToSpeak();
+    await stop();
+    await waitFor(() => expect(textBox()).toHaveValue('water the plants'));
+    expect(options).toBeUndefined();
+    expect(server.calls.find((c) => c.path === '/ai/transcribe').headers['Content-Type']).toBe('audio/webm');
+  });
+
+  it('a transcription error page that is not JSON reports the status', async () => {
+    installFakeServer({ routes: { 'POST /ai/transcribe': () => new Response('<html>Bad gateway</html>', { status: 502 }) } });
+    const Voice = await loadVoice();
+    render(<Voice whisperEnabled onClose={vi.fn()} onDraft={vi.fn()} />);
+    await tapToSpeak();
+    await stop();
+    expect(await screen.findByText('Transcription failed (502)')).toBeInTheDocument();
+  });
+
+  it('a missing microphone is explained', async () => {
+    installFakeServer();
+    const missing = Object.assign(new Error('Requested device not found'), { name: 'NotFoundError' });
+    const Voice = await loadVoice({ getUserMedia: vi.fn().mockRejectedValue(missing) });
+    render(<Voice whisperEnabled onClose={vi.fn()} onDraft={vi.fn()} />);
+    await tapToSpeak();
+    expect(await screen.findByText('Could not start recording: Requested device not found')).toBeInTheDocument();
+  });
+});
+
+describe('<VoiceModal> browser speech recognition', () => {
+  it('adds final and in-progress words to what was typed, and Stop ends listening', async () => {
+    installFakeServer();
+    const Voice = await loadVoice({ recorder: null, speechRecognition: FakeSR });
+    render(<Voice onClose={vi.fn()} onDraft={vi.fn()} />);
+    await userEvent.type(textBox(), 'call mom');
+    await tapToSpeak();
+    expect(FakeSR.last.lang).toBe(navigator.language);
+    act(() => FakeSR.last.onresult({ resultIndex: 0, results: [result('and dad', true), result('tonight', false)] }));
+    expect(textBox()).toHaveValue('call mom and dad tonight');
+    await stop();
+    expect(FakeSR.last.stop).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: /tap to speak/i })).toBeInTheDocument();
+  });
+
+  it('starting with nothing typed shows only what was heard', async () => {
+    installFakeServer();
+    const Voice = await loadVoice({ recorder: null, speechRecognition: FakeSR });
+    render(<Voice onClose={vi.fn()} onDraft={vi.fn()} />);
+    await tapToSpeak();
+    act(() => FakeSR.last.onresult({ resultIndex: 0, results: [result('feed the cat', true)] }));
+    act(() => FakeSR.last.onend());
+    expect(textBox()).toHaveValue('feed the cat');
+    expect(screen.getByRole('button', { name: /tap to speak/i })).toBeInTheDocument();
+  });
+
+  it('without a browser language it listens in US English', async () => {
+    installFakeServer();
+    Object.defineProperty(navigator, 'language', { value: '', configurable: true });
+    try {
+      const Voice = await loadVoice({ recorder: null, speechRecognition: FakeSR });
+      render(<Voice onClose={vi.fn()} onDraft={vi.fn()} />);
+      await tapToSpeak();
+      expect(FakeSR.last.lang).toBe('en-US');
+    } finally {
+      delete navigator.language;
+    }
+  });
+
+  it('a cancelled recognition is silent; other errors are shown', async () => {
+    installFakeServer();
+    const Voice = await loadVoice({ recorder: null, speechRecognition: FakeSR });
+    render(<Voice onClose={vi.fn()} onDraft={vi.fn()} />);
+    await tapToSpeak();
+    act(() => FakeSR.last.onerror({ error: 'aborted' }));
+    expect(document.querySelector('.error')).toBeNull();
+    await tapToSpeak();
+    act(() => FakeSR.last.onerror({ error: 'network' }));
+    expect(screen.getByText('Speech recognition error: network')).toBeInTheDocument();
+  });
+});
+
+describe('<VoiceModal> device speech recognition', () => {
+  it('Stop asks the device to stop, and hearing nothing keeps the words so far', async () => {
+    installFakeServer();
+    let finish;
+    const speech = {
+      available: vi.fn().mockResolvedValue(true),
+      listen: vi.fn(({ onPartial }) => { onPartial('milk'); return new Promise((resolve) => { finish = resolve; }); }),
+      stop: vi.fn(),
+    };
+    setPlatform({ speech });
+    render(<VoiceModal initialText="buy" onClose={vi.fn()} onDraft={vi.fn()} />);
+    await screen.findByText(/device's speech recognition/);
+    await tapToSpeak();
+    expect(textBox()).toHaveValue('buy milk');
+    await stop();
+    expect(speech.stop).toHaveBeenCalledOnce();
+    await act(async () => finish(''));
+    expect(textBox()).toHaveValue('buy milk');
+    expect(screen.getByRole('button', { name: /tap to speak/i })).toBeInTheDocument();
+  });
+
+  it('a device error without a message shows a generic one', async () => {
+    installFakeServer();
+    setPlatform({ speech: { available: vi.fn().mockResolvedValue(true), listen: vi.fn().mockRejectedValue({}), stop: vi.fn() } });
+    render(<VoiceModal onClose={vi.fn()} onDraft={vi.fn()} />);
+    await screen.findByText(/device's speech recognition/);
+    await tapToSpeak();
+    expect(await screen.findByText('Speech recognition failed')).toBeInTheDocument();
+  });
+
+  it('a device whose speech check fails falls back to typing', async () => {
+    installFakeServer();
+    setPlatform({ speech: { available: vi.fn().mockRejectedValue(new Error('plugin missing')), listen: vi.fn(), stop: vi.fn() } });
+    render(<VoiceModal onClose={vi.fn()} onDraft={vi.fn()} />);
+    await act(async () => {});
+    expect(screen.getByText(/Voice input isn't supported/)).toBeInTheDocument();
+  });
+
+  it('closing the dialog stops device listening, even if the device complains', async () => {
+    installFakeServer();
+    const stopListening = vi.fn(() => { throw new Error('not listening'); });
+    setPlatform({ speech: { available: vi.fn().mockResolvedValue(true), listen: vi.fn(), stop: stopListening } });
+    const { unmount } = render(<VoiceModal onClose={vi.fn()} onDraft={vi.fn()} />);
+    await screen.findByText(/device's speech recognition/);
+    unmount();
+    await waitFor(() => expect(stopListening).toHaveBeenCalledOnce());
+  });
+});
+
+describe('<VoiceModal> closing', () => {
+  it('✕ or a click outside closes it; a click inside does not', async () => {
+    installFakeServer();
+    const onClose = vi.fn();
+    render(<VoiceModal onClose={onClose} onDraft={vi.fn()} />);
+    fireEvent.mouseDown(document.querySelector('.voice-modal'));
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.mouseDown(document.querySelector('.modal-backdrop'));
+    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 });

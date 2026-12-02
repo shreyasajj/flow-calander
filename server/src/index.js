@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken } from './db.js';
 import { rebuildSchedule } from './scheduler.js';
+import { trustProxySetting, listenOptions } from './config.js';
 import { syncSource, startSyncLoop, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape } from './sync.js';
 import { parseTaskFromText, testOllama, transcribeAudio, testWhisper } from './ai.js';
 import { trimTrailingSlashes } from './url.js';
@@ -15,10 +16,8 @@ const PASSWORD = process.env.APP_PASSWORD || '';
 
 // Behind a reverse proxy (Caddy, Traefik, nginx, Cloudflare Tunnel) set TRUST_PROXY=1
 // so rate limits apply per client instead of per proxy.
-if (process.env.TRUST_PROXY) {
-  const v = process.env.TRUST_PROXY;
-  app.set('trust proxy', /^\d+$/.test(v) ? Number(v) : v === 'true' ? true : v);
-}
+const trustProxy = trustProxySetting(process.env.TRUST_PROXY);
+if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
 
 // Generous global limit (a phone polling + a busy UI stays far below it) and a
 // strict one on login so the password can't be brute-forced.
@@ -210,7 +209,7 @@ app.delete('/api/events/:id', (req, res) => {
 
 // ---------- Calendar sources (ICS / CalDAV import) ----------
 app.get('/api/sources', (req, res) => {
-  res.json(db.prepare('SELECT id, name, type, url, username, last_sync_ts, last_error, created_at FROM calendar_sources ORDER BY created_at').all());
+  res.json(db.prepare('SELECT id, name, type, url, username, push_enabled, last_sync_ts, last_error, created_at FROM calendar_sources ORDER BY created_at').all());
 });
 app.post('/api/sources', async (req, res) => {
   const { name, type = 'ics', url, username = null, password = null, push_enabled = false } = req.body || {};
@@ -418,8 +417,9 @@ app.post('/api/federation/propose', (req, res) => {
     const firstBlock = schedule.blocks
       .filter((b) => b.task_id === task.id)
       .sort((a, b) => a.start_ts - b.start_ts)[0];
-    notify(`${buddy.name} added “${task.title}” to your schedule${firstBlock ? `, starting ${new Date(firstBlock.start_ts).toLocaleString()}` : ''}.`, 'success');
-    res.json({ ok: true, scheduled_start: firstBlock?.start_ts ?? null });
+    // Not at risk means it was planned in full, so it has a first block.
+    notify(`${buddy.name} added “${task.title}” to your schedule, starting ${new Date(firstBlock.start_ts).toLocaleString()}.`, 'success');
+    res.json({ ok: true, scheduled_start: firstBlock.start_ts });
   } catch (e) {
     res.status(400).json({ ok: false, error: e.message });
   }
@@ -451,9 +451,8 @@ app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(webDist, 'index.h
 
 seedIfEmpty();
 startSyncLoop(() => rebuildSchedule());
-const PORT = Number(process.env.PORT ?? 3000);
-const HOST = process.env.HOST || undefined; // all interfaces by default
-const httpServer = app.listen(PORT, HOST, () => {
+const { port, host } = listenOptions(process.env);
+const httpServer = app.listen(port, host, () => {
   // PORT=0 picks a free port; report the real one (the integration tests read this line).
   console.log(`Flow Calendar running on http://localhost:${httpServer.address().port}`);
 });

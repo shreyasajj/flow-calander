@@ -132,3 +132,13 @@ test('scheduling starts on the next 15-minute boundary after now', () => {
   const r = plan([t], [], settings(), at(0, 9, 7));
   assert.equal(blocksOf(r, t.id)[0].start_ts, at(0, 9, 15));
 });
+
+test('a task that fits before an earlier-planned block gets no extra time after it', () => {
+  // Personal hours overlap work hours at lunch; the personal task is planned first (higher priority).
+  const s = settings({ personalHours: weekdays('12:00', '13:00') });
+  const lunch = task({ category: 'personal', priority: 'high', duration_minutes: 60 });
+  const quick = task({ duration_minutes: 30 });
+  const r = plan([lunch, quick], [], s);
+  assert.deepEqual(blocksOf(r, lunch.id).map((b) => [b.start_ts, b.end_ts]), [[at(0, 12), at(0, 13)]]);
+  assert.deepEqual(blocksOf(r, quick.id).map((b) => [b.start_ts, b.end_ts]), [[at(0, 9), at(0, 9, 30)]]);
+});

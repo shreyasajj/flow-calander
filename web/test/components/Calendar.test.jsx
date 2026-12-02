@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Calendar from '../../src/components/Calendar.jsx';
 
@@ -13,6 +13,13 @@ const tasks = {
   t2: { id: 't2', title: 'Tax return', duration_minutes: 120, project_id: null },
 };
 const projectMap = { p1: { id: 'p1', name: 'Launch', color: '#e17055' } };
+
+let lastProps;
+function cleanupAndRender(width) {
+  cleanup();
+  Object.defineProperty(window, 'innerWidth', { value: width, configurable: true });
+  render(<Calendar {...lastProps} />);
+}
 
 function setup(overrides = {}) {
   const props = {
@@ -33,6 +40,7 @@ function setup(overrides = {}) {
     onCreateEvent: vi.fn(),
     ...overrides,
   };
+  lastProps = props;
   render(<Calendar {...props} />);
   return props;
 }
@@ -147,5 +155,76 @@ describe('<Calendar> unhappy paths', () => {
     expect(parts).toHaveLength(2);
     expect(parts[0].style.top).toBe(`${22 * 48}px`);
     expect(parts[1].style.top).toBe('0px');
+  });
+});
+
+const resizeTo = (width) => act(() => {
+  Object.defineProperty(window, 'innerWidth', { value: width, configurable: true });
+  window.dispatchEvent(new Event('resize'));
+});
+
+describe('<Calendar> on smaller screens', () => {
+  afterEach(() => { delete window.innerWidth; });
+
+  it('a phone shows one day and a tablet three, starting today', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    Object.defineProperty(window, 'innerWidth', { value: 500, configurable: true });
+    setup();
+    expect(shownDates()).toEqual([9]);
+    cleanupAndRender(800);
+    expect(shownDates()).toEqual([9, 10, 11]);
+    await user.click(screen.getByRole('button', { name: '›' }));
+    expect(shownDates()).toEqual([12, 13, 14]);
+    await user.click(screen.getByRole('button', { name: 'Today' }));
+    expect(shownDates()).toEqual([9, 10, 11]);
+  });
+
+  it('resizing changes how many days show, and only re-anchors when that number changes', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    setup();
+    expect(shownDates()).toEqual([7, 8, 9, 10, 11, 12, 13]);
+    resizeTo(500);
+    expect(shownDates()).toEqual([9]);
+    await user.click(screen.getByRole('button', { name: '›' }));
+    resizeTo(600); // still one day: stay where the user navigated
+    expect(shownDates()).toEqual([10]);
+    resizeTo(1200);
+    expect(shownDates()).toEqual([7, 8, 9, 10, 11, 12, 13]);
+  });
+});
+
+describe('<Calendar> layout details', () => {
+  it('items starting together put the longer one first', () => {
+    setup({ events: [{ id: 'long', title: 'Workshop', start_ts: at(9, 10), end_ts: at(9, 12), color: '#000' }] });
+    expect(screen.getByTitle('Workshop').style.left).toBe('0%');
+    expect(screen.getByTitle('Write report (1h)').style.left).toBe('50%');
+  });
+
+  it('an item reuses a column once the item above it has ended', () => {
+    setup({
+      events: [
+        { id: 'a', title: 'Early', start_ts: at(9, 10), end_ts: at(9, 10, 30), color: '#000' },
+        { id: 'c', title: 'After early', start_ts: at(9, 10, 30), end_ts: at(9, 10, 45), color: '#000' },
+      ],
+    });
+    // "Write report" (10–11) overlaps both; "After early" slots back under "Early" in column 1.
+    expect(screen.getByTitle('Write report (1h)').style.left).toBe('0%');
+    expect(screen.getByTitle('Early').style.left).toBe('50%');
+    expect(screen.getByTitle('After early').style.left).toBe('50%');
+  });
+
+  it('opens scrolled to 7am', () => {
+    setup();
+    expect(document.querySelector('.cal-scroll').scrollTop).toBe(7 * 48);
+  });
+
+  it('the now-line sits at the current time and moves every minute', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(NOW);
+    setup();
+    const line = () => document.querySelector('.now-line');
+    expect(line().style.top).toBe(`${8 * 48}px`);
+    act(() => { vi.advanceTimersByTime(30 * 60 * 1000); });
+    expect(line().style.top).toBe(`${8.5 * 48}px`);
   });
 });

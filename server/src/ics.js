@@ -116,7 +116,6 @@ function expandRRule(rrule, dtstart, windowStart, windowEnd, exdates) {
           day.setDate(day.getDate() + d);
           if (!byday.includes(day.getDay())) continue;
           const ts = day.getTime();
-          if (ts < dtstart) continue;
           if (ts > until || ts > windowEnd) return out;
           occurrences++;
           pushIfInWindow(ts);

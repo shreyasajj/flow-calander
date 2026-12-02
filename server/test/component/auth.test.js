@@ -121,3 +121,23 @@ describe('unhappy paths', () => {
     assert.equal((await fetch(`${server.url}/api/tasks`, { method: 'OPTIONS' })).status, 403);
   });
 });
+
+describe('behind a reverse proxy', () => {
+  test('each client has its own sign-in limit when TRUST_PROXY is set', async () => {
+    const proxied = await startServer({ APP_PASSWORD: 'pw', TRUST_PROXY: '1', LOGIN_ATTEMPTS_PER_15_MIN: '2' });
+    try {
+      const attempt = (ip) => proxied.api('/auth/login', { method: 'POST', body: { password: 'nope' }, auth: false, headers: { 'X-Forwarded-For': ip } });
+      assert.equal((await attempt('203.0.113.1')).status, 401);
+      assert.equal((await attempt('203.0.113.1')).status, 401);
+      assert.equal((await attempt('203.0.113.1')).status, 429);
+      assert.equal((await attempt('203.0.113.2')).status, 401, 'another client is not blocked');
+    } finally {
+      await proxied.stop();
+    }
+  });
+
+  test('a sign-in without a body is refused', async () => {
+    const res = await fetch(`${server.url}/api/auth/login`, { method: 'POST' });
+    assert.equal(res.status, 401);
+  });
+});

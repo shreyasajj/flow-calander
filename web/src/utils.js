@@ -19,10 +19,6 @@ export function fmtTime(ts) {
   return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-export function fmtDate(ts) {
-  return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
-}
-
 export function fmtDateTime(ts) {
   return new Date(ts).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }

@@ -1,4 +1,4 @@
-import { db, uid, getSettings } from './db.js';
+import { db, uid, getSettings, defaultSettings } from './db.js';
 import { trimTrailingSlashes } from './url.js';
 
 const SCHEMA = {
@@ -38,10 +38,20 @@ Rules:
 Respond with JSON only.`;
 }
 
+/** Ollama and Whisper settings; empty values fall back to the server's defaults (OLLAMA_URL etc.). */
+function aiSettings() {
+  const s = getSettings();
+  const d = defaultSettings();
+  return {
+    ollamaBase: trimTrailingSlashes(s.ollama.url || d.ollama.url),
+    ollamaModel: s.ollama.model || d.ollama.model,
+    whisperBase: trimTrailingSlashes(s.whisper.url),
+    whisperModel: s.whisper.model || d.whisper.model,
+  };
+}
+
 export async function parseTaskFromText(text) {
-  const settings = getSettings();
-  const base = trimTrailingSlashes(settings.ollama?.url || 'http://localhost:11434');
-  const model = settings.ollama?.model || 'llama3.2';
+  const { ollamaBase: base, ollamaModel: model } = aiSettings();
   const projects = db.prepare('SELECT * FROM projects ORDER BY created_at').all();
 
   const res = await fetch(`${base}/api/chat`, {
@@ -111,12 +121,11 @@ export async function parseTaskFromText(text) {
 // Forwards audio to any OpenAI-compatible transcription server
 // (speaches / faster-whisper-server, LocalAI, whisper.cpp with OAI routes, …).
 export async function transcribeAudio(buffer, mime, filename) {
-  const settings = getSettings();
-  const base = trimTrailingSlashes(settings.whisper?.url || '');
+  const { whisperBase: base, whisperModel } = aiSettings();
   if (!base) throw new Error('No Whisper server configured (Settings → AI task capture)');
   const fd = new FormData();
   fd.append('file', new Blob([buffer], { type: mime }), filename);
-  fd.append('model', settings.whisper?.model || 'whisper-1');
+  fd.append('model', whisperModel);
   fd.append('response_format', 'json');
   const res = await fetch(`${base}/v1/audio/transcriptions`, { method: 'POST', body: fd });
   if (!res.ok) {
@@ -130,8 +139,7 @@ export async function transcribeAudio(buffer, mime, filename) {
 }
 
 export async function testWhisper() {
-  const settings = getSettings();
-  const base = trimTrailingSlashes(settings.whisper?.url || '');
+  const { whisperBase: base } = aiSettings();
   if (!base) throw new Error('No Whisper URL set');
   const res = await fetch(`${base}/v1/models`).catch((e) => {
     throw new Error(`Could not reach ${base}: ${e.message}`);
@@ -146,8 +154,7 @@ export async function testWhisper() {
 }
 
 export async function testOllama() {
-  const settings = getSettings();
-  const base = trimTrailingSlashes(settings.ollama?.url || 'http://localhost:11434');
+  const { ollamaBase: base } = aiSettings();
   const res = await fetch(`${base}/api/tags`);
   if (!res.ok) throw new Error(`Ollama responded ${res.status}`);
   const data = await res.json();
