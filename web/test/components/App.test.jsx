@@ -3,7 +3,7 @@ import { render, screen, act, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from '../../src/App.jsx';
 import { setPlatform } from '../../src/platform.js';
-import { installFakeServer, sampleData } from '../fakeServer.js';
+import { installFakeServer, sampleData, fail, offline } from '../fakeServer.js';
 
 describe('<App>', () => {
   it('loads data, shows the plan and hands data to the host', async () => {
@@ -72,5 +72,42 @@ describe('<App>', () => {
     await screen.findByText(/Auto-scheduled/);
     await userEvent.click(screen.getAllByRole('button', { name: /settings|setup/i })[0]);
     expect(screen.getByText('Host section')).toBeInTheDocument();
+  });
+});
+
+describe('<App> sign-in', () => {
+  const signIn = async (password) => {
+    await userEvent.type(await screen.findByPlaceholderText('Password'), password);
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+  };
+
+  it('the right password stores the token', async () => {
+    const server = installFakeServer({ authRequired: true, routes: { 'POST /auth/login': { ok: true, token: 'tok' } } });
+    render(<App />);
+    await signIn('secret');
+    expect(server.calls.find((c) => c.path === '/auth/login').body).toEqual({ password: 'secret' });
+    await waitFor(() => expect(localStorage.getItem('flow_token')).toBe('tok'));
+  });
+
+  it('a wrong password says so', async () => {
+    installFakeServer({ authRequired: true, routes: { 'POST /auth/login': () => new Response(JSON.stringify({ ok: false, error: 'Wrong password' }), { status: 401 }) } });
+    render(<App />);
+    await signIn('guess');
+    expect(await screen.findByText('Wrong password')).toBeInTheDocument();
+    expect(localStorage.getItem('flow_token')).toBeNull();
+  });
+
+  it('too many attempts shows the server\'s rate-limit message, not "wrong password"', async () => {
+    installFakeServer({ authRequired: true, routes: { 'POST /auth/login': fail(429, 'Too many login attempts — try again later') } });
+    render(<App />);
+    await signIn('guess');
+    expect(await screen.findByText('Too many login attempts — try again later')).toBeInTheDocument();
+  });
+
+  it('a dropped connection while signing in is explained', async () => {
+    installFakeServer({ authRequired: true, routes: { 'POST /auth/login': offline() } });
+    render(<App />);
+    await signIn('secret');
+    expect(await screen.findByText("Can't reach the server. Check your connection and try again.")).toBeInTheDocument();
   });
 });

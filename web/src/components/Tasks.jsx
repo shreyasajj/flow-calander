@@ -6,7 +6,12 @@ function TaskRow({ task, project, health, nextBlock, onEdit, refresh, notify }) 
   const done = task.status === 'done';
   const toggle = async (e) => {
     e.stopPropagation();
-    await patch(`/tasks/${task.id}`, { status: done ? 'todo' : 'done' });
+    try {
+      await patch(`/tasks/${task.id}`, { status: done ? 'todo' : 'done' });
+    } catch (err) {
+      notify(`Couldn't update “${task.title}”: ${err.message}`);
+      return;
+    }
     refresh();
     notify(done ? 'Task reopened' : 'Task completed 🎉');
   };

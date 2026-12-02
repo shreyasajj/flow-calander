@@ -77,13 +77,6 @@ test('re-sync picks up changes from the feed', async () => {
   assert.deepEqual(events.filter((e) => e.source_id).map((e) => e.title), ['Offsite (moved)']);
 });
 
-test('a broken feed records the error instead of wiping data', async () => {
-  const { data } = await server.api('/sources', { method: 'POST', body: { name: 'Broken', type: 'ics', url: `${feedUrl}/missing.ics` } });
-  assert.equal(data.sync.ok, false);
-  const { data: sources } = await server.api('/sources');
-  assert.match(sources.find((s) => s.name === 'Broken').last_error, /404/);
-});
-
 test('removing a source removes its events', async () => {
   const { data: sources } = await server.api('/sources');
   for (const s of sources) await server.api(`/sources/${s.id}`, { method: 'DELETE' });

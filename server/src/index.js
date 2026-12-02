@@ -6,6 +6,7 @@ import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, get
 import { rebuildSchedule } from './scheduler.js';
 import { syncSource, startSyncLoop, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape } from './sync.js';
 import { parseTaskFromText, testOllama, transcribeAudio, testWhisper } from './ai.js';
+import { trimTrailingSlashes } from './url.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -346,7 +347,7 @@ app.post('/api/buddies', (req, res) => {
   const buddy = {
     id: uid(),
     name: name.trim(),
-    url: url.trim().replace(/\/+$/, ''),
+    url: trimTrailingSlashes(url.trim()),
     secret: secret?.trim() || newSecret(),
     created_at: Date.now(),
   };

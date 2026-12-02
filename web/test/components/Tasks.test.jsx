@@ -2,11 +2,12 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Tasks from '../../src/components/Tasks.jsx';
-import { installFakeServer, sampleData } from '../fakeServer.js';
+import { installFakeServer, sampleData, fail } from '../fakeServer.js';
 
-function setup() {
+function setup({ routes = {}, tasks } = {}) {
   const data = sampleData();
-  const server = installFakeServer({ data, routes: { 'PATCH /tasks/t1': (req) => ({ task: { ...data.tasks[0], ...req.body } }) } });
+  if (tasks) data.tasks = tasks;
+  const server = installFakeServer({ data, routes: { 'PATCH /tasks/t1': (req) => ({ task: { ...data.tasks[0], ...req.body } }), ...routes } });
   const props = {
     tasks: data.tasks,
     health: data.schedule.health,
@@ -52,5 +53,45 @@ describe('<Tasks>', () => {
     const { props } = setup();
     await userEvent.click(screen.getByText('Old chore'));
     expect(props.onEdit).toHaveBeenCalledWith(expect.objectContaining({ id: 't3' }));
+  });
+
+  it('reopening a completed task PATCHes it back to todo', async () => {
+    const { server, props } = setup({ routes: { 'PATCH /tasks/t3': { task: {} } } });
+    const row = screen.getByText('Old chore').closest('.task-row');
+    await userEvent.click(within(row).getByTitle('Reopen'));
+    expect(server.calls.find((c) => c.method === 'PATCH')).toMatchObject({ path: '/tasks/t3', body: { status: 'todo' } });
+    expect(props.notify).toHaveBeenCalledWith('Task reopened');
+  });
+
+  it('new task and new project buttons call through', async () => {
+    const { props } = setup();
+    await userEvent.click(screen.getByRole('button', { name: '+ New task' }));
+    await userEvent.click(screen.getByRole('button', { name: '+ Project' }));
+    expect(props.onNew).toHaveBeenCalled();
+    expect(props.onNewProject).toHaveBeenCalled();
+  });
+});
+
+describe('<Tasks> unhappy paths', () => {
+  it('if completing fails, the user is told and nothing is refreshed', async () => {
+    const { props } = setup({ routes: { 'PATCH /tasks/t1': fail(500, 'Database is locked') } });
+    const row = screen.getByText('Write report').closest('.task-row');
+    await userEvent.click(within(row).getByTitle('Complete'));
+    expect(props.notify).toHaveBeenCalledWith("Couldn't update “Write report”: Database is locked");
+    expect(props.refresh).not.toHaveBeenCalled();
+  });
+
+  it('no tasks shows a friendly empty state', () => {
+    setup({ tasks: [] });
+    expect(screen.getByText('Up next · 0')).toBeInTheDocument();
+    expect(screen.getByText(/Nothing to do/)).toBeInTheDocument();
+    expect(screen.queryByText(/Completed/)).toBeNull();
+  });
+
+  it('a task that misses its deadline says so', () => {
+    const data = sampleData();
+    render(<Tasks tasks={[data.tasks[1]]} health={{ t2: { atRisk: true, unscheduledMinutes: 0, missesDeadline: true } }} blocks={[]} projectMap={{}} refresh={vi.fn()} notify={vi.fn()} onEdit={vi.fn()} onNew={vi.fn()} onNewProject={vi.fn()} />);
+    expect(screen.getByText(/misses deadline/)).toHaveClass('danger');
+    expect(screen.getByText(/^Due /)).toHaveClass('danger');
   });
 });

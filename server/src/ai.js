@@ -1,4 +1,5 @@
 import { db, uid, getSettings } from './db.js';
+import { trimTrailingSlashes } from './url.js';
 
 const SCHEMA = {
   type: 'object',
@@ -39,7 +40,7 @@ Respond with JSON only.`;
 
 export async function parseTaskFromText(text) {
   const settings = getSettings();
-  const base = (settings.ollama?.url || 'http://localhost:11434').replace(/\/+$/, '');
+  const base = trimTrailingSlashes(settings.ollama?.url || 'http://localhost:11434');
   const model = settings.ollama?.model || 'llama3.2';
   const projects = db.prepare('SELECT * FROM projects ORDER BY created_at').all();
 
@@ -72,7 +73,9 @@ export async function parseTaskFromText(text) {
     parsed = JSON.parse(m[0]);
   }
 
-  const duration = Math.max(15, Math.round(Number(parsed.duration_minutes || 30) / 15) * 15);
+  // Small models sometimes answer "a while" or -1; fall back to the 30-minute default.
+  const minutes = Number(parsed.duration_minutes);
+  const duration = Number.isFinite(minutes) && minutes > 0 ? Math.max(15, Math.round(minutes / 15) * 15) : 30;
   let deadline_ts = null;
   if (parsed.deadline) {
     const d = new Date(parsed.deadline);
@@ -109,7 +112,7 @@ export async function parseTaskFromText(text) {
 // (speaches / faster-whisper-server, LocalAI, whisper.cpp with OAI routes, …).
 export async function transcribeAudio(buffer, mime, filename) {
   const settings = getSettings();
-  const base = (settings.whisper?.url || '').replace(/\/+$/, '');
+  const base = trimTrailingSlashes(settings.whisper?.url || '');
   if (!base) throw new Error('No Whisper server configured (Settings → AI task capture)');
   const fd = new FormData();
   fd.append('file', new Blob([buffer], { type: mime }), filename);
@@ -128,7 +131,7 @@ export async function transcribeAudio(buffer, mime, filename) {
 
 export async function testWhisper() {
   const settings = getSettings();
-  const base = (settings.whisper?.url || '').replace(/\/+$/, '');
+  const base = trimTrailingSlashes(settings.whisper?.url || '');
   if (!base) throw new Error('No Whisper URL set');
   const res = await fetch(`${base}/v1/models`).catch((e) => {
     throw new Error(`Could not reach ${base}: ${e.message}`);
@@ -144,7 +147,7 @@ export async function testWhisper() {
 
 export async function testOllama() {
   const settings = getSettings();
-  const base = (settings.ollama?.url || 'http://localhost:11434').replace(/\/+$/, '');
+  const base = trimTrailingSlashes(settings.ollama?.url || 'http://localhost:11434');
   const res = await fetch(`${base}/api/tags`);
   if (!res.ok) throw new Error(`Ollama responded ${res.status}`);
   const data = await res.json();

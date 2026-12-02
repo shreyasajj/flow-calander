@@ -30,7 +30,8 @@ export default function VoiceModal({ onClose, onDraft, whisperEnabled, initialTe
   }, [useWhisper]);
 
   useEffect(() => () => {
-    if (platform.speech) platform.speech.stop().catch?.(() => {});
+    // Best effort: a host's stop() may return nothing, or throw if nothing is running.
+    if (platform.speech) Promise.resolve().then(() => platform.speech?.stop()).catch(() => {});
     recRef.current?.abort?.();
     mediaRef.current?.recorder?.state === 'recording' && mediaRef.current.recorder.stop();
     mediaRef.current?.stream?.getTracks().forEach((t) => t.stop());

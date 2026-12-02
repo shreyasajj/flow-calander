@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TaskModal } from '../../src/components/Modals.jsx';
-import { installFakeServer } from '../fakeServer.js';
+import { installFakeServer, fail, offline } from '../fakeServer.js';
 
 const projects = [{ id: 'p1', name: 'Launch', color: '#000' }];
 
@@ -56,5 +56,71 @@ describe('<TaskModal>', () => {
     await userEvent.click(screen.getByRole('button', { name: /schedule|save|add|send/i }));
     expect(server.calls.find((c) => c.method === 'POST').path).toBe('/buddies/b1/propose');
     expect(onSaved).toHaveBeenCalledWith("Scheduled on Bob's calendar ✔");
+  });
+
+  it('edits an existing task with PATCH and can delete it', async () => {
+    const task = { id: 't1', title: 'Old title', priority: 'low', duration_minutes: 30, min_chunk_minutes: 30, status: 'todo', category: 'work' };
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': { task }, 'DELETE /tasks/t1': { schedule: {} } } });
+    const onSaved = vi.fn();
+    render(<TaskModal task={task} projects={projects} onClose={vi.fn()} onSaved={onSaved} />);
+    expect(screen.getByText('Edit task')).toBeInTheDocument();
+    const title = screen.getByPlaceholderText('Task name');
+    await userEvent.clear(title);
+    await userEvent.type(title, 'New title');
+    await userEvent.selectOptions(screen.getByLabelText('Status'), 'in_progress');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(server.calls.find((c) => c.method === 'PATCH').body).toMatchObject({ title: 'New title', status: 'in_progress', priority: 'low' });
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(server.calls.some((c) => c.method === 'DELETE' && c.path === '/tasks/t1')).toBe(true);
+    expect(onSaved).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('<TaskModal> unhappy paths', () => {
+  const buddies = [{ id: 'b1', name: 'Sam' }];
+
+  it('when a buddy has no room, the dialog closes with a pointer to the alert', async () => {
+    installFakeServer({ routes: { 'POST /buddies/b1/propose': { ok: false, reason: 'their schedule has no room before the deadline' } } });
+    const onSaved = vi.fn();
+    render(<TaskModal projects={projects} buddies={buddies} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.type(screen.getByPlaceholderText('Task name'), 'Review PR');
+    await userEvent.selectOptions(screen.getByLabelText('Schedule on'), 'b1');
+    await userEvent.click(screen.getByRole('button', { name: 'Send to buddy' }));
+    expect(onSaved).toHaveBeenCalledWith("Sam couldn't fit it — check Alerts");
+  });
+
+  it('a dropped connection shows an error and keeps the form', async () => {
+    installFakeServer({ routes: { 'POST /tasks': offline() } });
+    const onSaved = vi.fn();
+    render(<TaskModal projects={projects} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.type(screen.getByPlaceholderText('Task name'), 'Plan sprint');
+    await userEvent.click(screen.getByRole('button', { name: 'Add & schedule' }));
+    expect(await screen.findByText('Failed to fetch')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Task name')).toHaveValue('Plan sprint');
+    expect(screen.getByRole('button', { name: 'Add & schedule' })).toBeEnabled();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('a failed delete shows the error and keeps the dialog open', async () => {
+    const task = { id: 't1', title: 'Keep me', status: 'todo' };
+    installFakeServer({ routes: { 'DELETE /tasks/t1': fail(500, 'Database is locked') } });
+    const onSaved = vi.fn();
+    render(<TaskModal task={task} projects={projects} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByText('Database is locked')).toBeInTheDocument();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('a session that expired while editing is reported', async () => {
+    localStorage.setItem('flow_token', 'old');
+    installFakeServer({ routes: { 'POST /tasks': () => new Response('{}', { status: 401 }) } });
+    const signedOut = vi.fn();
+    window.addEventListener('flow:unauthorized', signedOut, { once: true });
+    render(<TaskModal projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.type(screen.getByPlaceholderText('Task name'), 'x');
+    await userEvent.click(screen.getByRole('button', { name: 'Add & schedule' }));
+    expect(await screen.findByText('Unauthorized')).toBeInTheDocument();
+    expect(signedOut).toHaveBeenCalled();
+    expect(localStorage.getItem('flow_token')).toBeNull();
   });
 });

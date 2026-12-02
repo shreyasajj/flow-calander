@@ -1,0 +1,204 @@
+// Component: the planning API (tasks, events, projects, settings, published
+// feed) on a real server with an empty database and no external services.
+import { describe, test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startServer, clearSeed } from '../support/server.js';
+
+const H = 60 * 60 * 1000;
+let server;
+
+before(async () => {
+  server = await startServer();
+  await clearSeed(server);
+});
+after(() => server?.stop());
+
+const post = (p, body) => server.api(p, { method: 'POST', body });
+const patch = (p, body) => server.api(p, { method: 'PATCH', body });
+const del = (p) => server.api(p, { method: 'DELETE' });
+const count = async (p) => (await server.api(p)).data.length;
+
+describe('happy paths', () => {
+  test('creating a task fills in defaults and plans it', async () => {
+    const { status, data } = await post('/tasks', { title: '  Plan sprint  ', duration_minutes: 60, min_chunk_minutes: 90 });
+    assert.equal(status, 200);
+    assert.equal(data.task.title, 'Plan sprint');
+    assert.equal(data.task.priority, 'medium');
+    assert.equal(data.task.status, 'todo');
+    assert.equal(data.task.category, 'work');
+    assert.equal(data.task.min_chunk_minutes, 60, 'chunk size is capped at the duration');
+    const minutes = data.schedule.blocks.filter((b) => b.task_id === data.task.id).reduce((s, b) => s + (b.end_ts - b.start_ts), 0) / 60000;
+    assert.equal(minutes, 60);
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test('editing a task keeps unspecified fields and replans', async () => {
+    const { data: created } = await post('/tasks', { title: 'Draft', priority: 'low', duration_minutes: 30 });
+    const { status, data } = await patch(`/tasks/${created.task.id}`, { title: 'Draft v2', duration_minutes: 45 });
+    assert.equal(status, 200);
+    assert.equal(data.task.title, 'Draft v2');
+    assert.equal(data.task.priority, 'low');
+    const planned = data.schedule.blocks.filter((b) => b.task_id === created.task.id).reduce((s, b) => s + (b.end_ts - b.start_ts), 0);
+    assert.equal(planned, 45 * 60 * 1000);
+    await del(`/tasks/${created.task.id}`);
+  });
+
+  test('completing and reopening a task sets and clears completed_at', async () => {
+    const { data: created } = await post('/tasks', { title: 'Toggle me' });
+    const done = (await patch(`/tasks/${created.task.id}`, { status: 'done' })).data;
+    assert.ok(done.task.completed_at > 0);
+    assert.equal(done.schedule.blocks.some((b) => b.task_id === created.task.id), false);
+    const reopened = (await patch(`/tasks/${created.task.id}`, { status: 'todo' })).data;
+    assert.equal(reopened.task.completed_at, null);
+    assert.ok(reopened.schedule.blocks.some((b) => b.task_id === created.task.id));
+    await del(`/tasks/${created.task.id}`);
+  });
+
+  test('deleting a task removes it and its blocks', async () => {
+    const { data: created } = await post('/tasks', { title: 'Delete me' });
+    const { status, data } = await del(`/tasks/${created.task.id}`);
+    assert.equal(status, 200);
+    assert.equal(data.schedule.blocks.some((b) => b.task_id === created.task.id), false);
+    assert.equal((await server.api('/tasks')).data.some((t) => t.id === created.task.id), false);
+  });
+
+  test('events can be created, moved and deleted', async () => {
+    const start = Date.now() + 24 * H;
+    const { status, data } = await post('/events', { title: ' Dentist ', start_ts: start, end_ts: start + H });
+    assert.equal(status, 200);
+    assert.equal(data.event.title, 'Dentist');
+    assert.equal(data.event.color, '#0984e3');
+    const moved = await patch(`/events/${data.event.id}`, { start_ts: start + 2 * H, end_ts: start + 3 * H });
+    assert.equal(moved.data.event.start_ts, start + 2 * H);
+    assert.equal(moved.data.event.title, 'Dentist');
+    await del(`/events/${data.event.id}`);
+    assert.equal(await count('/events'), 0);
+  });
+
+  test('projects can be created, renamed and deleted; tasks are unassigned, not deleted', async () => {
+    const { data: project } = await post('/projects', { name: 'Launch' });
+    assert.equal(project.color, '#6c5ce7');
+    const { data: created } = await post('/tasks', { title: 'In project', project_id: project.id });
+    assert.equal((await patch(`/projects/${project.id}`, { name: 'Launch v2' })).data.name, 'Launch v2');
+    await del(`/projects/${project.id}`);
+    const task = (await server.api('/tasks')).data.find((t) => t.id === created.task.id);
+    assert.equal(task.project_id, null);
+    await del(`/tasks/${created.task.id}`);
+  });
+
+  test('settings changes are saved, merged per day and replan the schedule', async () => {
+    const { status, data } = await server.api('/settings', { method: 'PUT', body: { horizonDays: 7, workHours: { mon: { enabled: false, start: '09:00', end: '17:00' } } } });
+    assert.equal(status, 200);
+    assert.equal(data.settings.horizonDays, 7);
+    assert.equal(data.settings.workHours.mon.enabled, false);
+    assert.equal(data.settings.workHours.tue.enabled, true, 'other days untouched');
+    assert.ok(data.schedule);
+    const saved = (await server.api('/settings')).data;
+    assert.equal(saved.horizonDays, 7);
+    await server.api('/settings', { method: 'PUT', body: { horizonDays: 14, workHours: { mon: { enabled: true, start: '09:00', end: '17:00' } } } });
+  });
+
+  test('the published feed is readable with its token, and a rotated token works', async () => {
+    const { data: info } = await server.api('/feed-info');
+    const res = await fetch(`${server.url}/api/feed/${info.token}.ics`);
+    assert.equal(res.status, 200);
+    assert.match(await res.text(), /^BEGIN:VCALENDAR/);
+    const { data: rotated } = await post('/feed-info/rotate');
+    assert.equal((await fetch(`${server.url}/api/feed/${rotated.token}`)).status, 200, '.ics suffix is optional');
+  });
+
+  test('notifications can be marked read and cleared', async () => {
+    assert.equal((await post('/notifications/read')).status, 200);
+    assert.equal((await del('/notifications')).status, 200);
+    assert.deepEqual((await server.api('/notifications')).data, []);
+  });
+});
+
+describe('unhappy paths', () => {
+  test('invalid tasks are 400s with a reason, and nothing is saved', async () => {
+    const before = await count('/tasks');
+    const cases = [
+      [{}, 'Title is required'],
+      [{ title: '   ' }, 'Title is required'],
+      [{ title: 'x', priority: 'urgent!!' }, 'Invalid priority'],
+      [{ title: 'x', status: 'blocked' }, 'Invalid status'],
+      [{ title: 'x', category: 'hobby' }, 'Invalid category'],
+    ];
+    for (const [body, error] of cases) {
+      const res = await post('/tasks', body);
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.equal(res.data.error, error);
+    }
+    assert.equal(await count('/tasks'), before);
+  });
+
+  test('a too-short duration is raised to the 15-minute minimum', async () => {
+    const { data } = await post('/tasks', { title: 'Tiny', duration_minutes: 1, min_chunk_minutes: 0 });
+    assert.equal(data.task.duration_minutes, 15);
+    assert.equal(data.task.min_chunk_minutes, 15);
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test('an invalid edit is refused and leaves the task unchanged', async () => {
+    const { data: created } = await post('/tasks', { title: 'Stable', priority: 'high' });
+    const res = await patch(`/tasks/${created.task.id}`, { priority: 'whenever', title: 'Changed' });
+    assert.equal(res.status, 400);
+    const task = (await server.api('/tasks')).data.find((t) => t.id === created.task.id);
+    assert.equal(task.title, 'Stable');
+    assert.equal(task.priority, 'high');
+    await del(`/tasks/${created.task.id}`);
+  });
+
+  test('editing things that do not exist is 404', async () => {
+    assert.equal((await patch('/tasks/nope', { title: 'y' })).status, 404);
+    assert.equal((await patch('/events/nope', { title: 'y' })).status, 404);
+    assert.equal((await patch('/projects/nope', { name: 'y' })).status, 404);
+  });
+
+  test('deleting things that do not exist is harmless', async () => {
+    assert.equal((await del('/tasks/nope')).status, 200);
+    assert.equal((await del('/events/nope')).status, 200);
+    assert.equal((await del('/projects/nope')).status, 200);
+  });
+
+  test('invalid events are 400s', async () => {
+    const t = Date.now() + 24 * H;
+    for (const body of [
+      { start_ts: t, end_ts: t + H },
+      { title: 'x', start_ts: t + H, end_ts: t },
+      { title: 'x', start_ts: t, end_ts: t },
+      { title: 'x', start_ts: 'tomorrow', end_ts: t },
+      { title: 'x' },
+    ]) {
+      assert.equal((await post('/events', body)).status, 400, JSON.stringify(body));
+    }
+    assert.equal(await count('/events'), 0);
+    const { data } = await post('/events', { title: 'ok', start_ts: t, end_ts: t + H });
+    assert.equal((await patch(`/events/${data.event.id}`, { end_ts: t - H })).status, 400, 'cannot move the end before the start');
+    await del(`/events/${data.event.id}`);
+  });
+
+  test('a project needs a name', async () => {
+    assert.equal((await post('/projects', { name: ' ' })).status, 400);
+    assert.equal((await post('/projects', {})).status, 400);
+  });
+
+  test('an out-of-range planning horizon is clamped to 1–60 days', async () => {
+    assert.equal((await server.api('/settings', { method: 'PUT', body: { horizonDays: 999 } })).data.settings.horizonDays, 60);
+    assert.equal((await server.api('/settings', { method: 'PUT', body: { horizonDays: -5 } })).data.settings.horizonDays, 1);
+    await server.api('/settings', { method: 'PUT', body: { horizonDays: 14 } });
+  });
+
+  test('the feed is 404 for a wrong token and for the old token after rotating', async () => {
+    assert.equal((await fetch(`${server.url}/api/feed/guess.ics`)).status, 404);
+    const { data: before } = await server.api('/feed-info');
+    await post('/feed-info/rotate');
+    assert.equal((await fetch(`${server.url}/api/feed/${before.token}.ics`)).status, 404);
+  });
+
+  test('malformed JSON is a 400 and the server keeps running', async () => {
+    const res = await fetch(`${server.url}/api/tasks`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"title":' });
+    assert.equal(res.status, 400);
+    assert.equal((await server.api('/health')).status, 200);
+  });
+});

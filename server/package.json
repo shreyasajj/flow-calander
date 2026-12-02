@@ -7,11 +7,15 @@
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
     "test": "TZ=UTC node --test 'test/unit/**/*.test.js'",
+    "test:component": "TZ=UTC node --test 'test/component/**/*.test.js'",
     "test:integration": "TZ=UTC node --test --test-concurrency=1 'test/integration/**/*.test.js'"
   },
   "dependencies": {
-    "better-sqlite3": "^11.10.0",
+    "better-sqlite3": "^13.2.0",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.5"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

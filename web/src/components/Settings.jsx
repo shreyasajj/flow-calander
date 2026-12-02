@@ -114,9 +114,13 @@ function PublishSection({ notify }) {
     notify('Feed URL copied');
   };
   const rotate = async () => {
-    const d = await post('/feed-info/rotate');
-    setToken(d.token);
-    notify('New feed URL generated — re-subscribe anywhere you used the old one');
+    try {
+      const d = await post('/feed-info/rotate');
+      setToken(d.token);
+      notify('New feed URL generated — re-subscribe anywhere you used the old one');
+    } catch (e) {
+      notify(`Couldn't regenerate the feed URL: ${e.message}`);
+    }
   };
   return (
     <section>
@@ -174,14 +178,23 @@ function SourcesSection({ notify, refresh }) {
   };
 
   const sync = async (id) => {
-    const res = await post(`/sources/${id}/sync`);
-    notify(res.sync?.ok ? `Synced ${res.sync.imported} events` : `Sync failed: ${res.sync?.error}`);
+    try {
+      const res = await post(`/sources/${id}/sync`);
+      notify(res.sync?.ok ? `Synced ${res.sync.imported} events` : `Sync failed: ${res.sync?.error}`);
+    } catch (e) {
+      notify(`Sync failed: ${e.message}`);
+    }
     await load();
     refresh();
   };
 
   const remove = async (id) => {
-    await del(`/sources/${id}`);
+    try {
+      await del(`/sources/${id}`);
+    } catch (e) {
+      notify(`Couldn't remove the feed: ${e.message}`);
+      return;
+    }
     await load();
     refresh();
   };
@@ -276,7 +289,12 @@ function BuddiesSection({ buddies, refresh, notify }) {
   };
 
   const remove = async (id) => {
-    await del(`/buddies/${id}`);
+    try {
+      await del(`/buddies/${id}`);
+    } catch (e) {
+      notify(`Couldn't remove the buddy: ${e.message}`);
+      return;
+    }
     refresh();
   };
 
@@ -342,6 +360,8 @@ export default function Settings({ settings, buddies, refresh, notify }) {
       await put('/settings', { workHours, personalHours, horizonDays: Number(horizonDays), ollama, whisper });
       await refresh();
       notify('Settings saved — schedule replanned');
+    } catch (e) {
+      notify(`Couldn't save settings: ${e.message}`);
     } finally {
       setSaving(false);
     }
