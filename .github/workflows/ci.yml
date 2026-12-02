@@ -33,11 +33,21 @@ jobs:
       - run: npm ci --prefix server
       - run: npm ci --prefix web
       - name: ESLint (server + web)
-        run: npm run lint
+        run: |
+          mkdir -p reports/lint
+          ok=0
+          (cd server && npx eslint . -f json -o ../reports/lint/server.json) || ok=1
+          (cd web && npx eslint . -f json -o ../reports/lint/web.json) || ok=1
+          [ $ok = 0 ] || npm run lint # print the problems readably, and fail
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with: { name: report-lint, path: reports/, retention-days: 7 }
 
   test:
     name: test
     runs-on: ubuntu-latest
+    env:
+      REPORTS: ${{ github.workspace }}/reports
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -49,12 +59,25 @@ jobs:
             web/package-lock.json
       - run: npm ci --prefix server
       - run: npm ci --prefix web
+      # Every suite runs even if an earlier one fails, so the PR report is complete.
       - name: Server unit tests (scheduler, iCal)
-        run: npm test --prefix server
+        working-directory: server
+        run: sh scripts/test-report.sh unit 'test/unit/**/*.test.js'
       - name: Server component tests (real server, fake Ollama/Whisper/calendars/buddies; happy + unhappy paths)
-        run: npm run test:component --prefix server
+        if: ${{ !cancelled() }}
+        working-directory: server
+        run: sh scripts/test-report.sh component 'test/component/**/*.test.js'
+      - name: Web unit tests
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: npx vitest run test/unit --coverage --coverage.reportsDirectory="$REPORTS/coverage/web-unit" --reporter=default --reporter=junit --outputFile.junit="$REPORTS/tests/web-unit.xml"
       - name: Web component tests (happy + unhappy paths)
-        run: npm test --prefix web
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: npx vitest run test/components --coverage --coverage.reportsDirectory="$REPORTS/coverage/web-component" --reporter=default --reporter=junit --outputFile.junit="$REPORTS/tests/web-component.xml"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with: { name: report-test, path: reports/, retention-days: 7 }
       - name: Build web UI
         run: npm run build --prefix web
       # The native SQLite module has crashed on newer Node releases before;
@@ -71,6 +94,8 @@ jobs:
   integration:
     name: integration
     runs-on: ubuntu-latest
+    env:
+      REPORTS: ${{ github.workspace }}/reports
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -85,7 +110,11 @@ jobs:
         run: pip install radicale
       - run: npm ci --prefix server
       - name: Integration tests (happy paths against real services — real CalDAV, two federated instances)
-        run: npm run test:integration --prefix server
+        working-directory: server
+        run: sh scripts/test-report.sh integration --test-concurrency=1 'test/integration/**/*.test.js'
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with: { name: report-integration, path: reports/, retention-days: 7 }
 
   audit:
     name: audit
@@ -185,3 +214,47 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: '1'
+
+  # One comment on the PR (kept up to date) with lint, tests and coverage at a
+  # glance; the same table is on the run's summary page. Not a required check.
+  report:
+    name: report
+    if: ${{ !cancelled() }}
+    needs: [lint, test, integration, audit, dependency-review, codeql, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: report-*
+          path: reports
+          merge-multiple: true
+      - name: Build the report
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node .github/scripts/ci-report.mjs .github/ci-report.json reports > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Post or update the PR comment
+        if: github.event_name == 'pull_request'
+        # Dependabot and fork PRs get a read-only token; the summary page still has the report.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- ci-report -->"))) | .id' | head -n1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@report.md > /dev/null
+          else
+            gh api "repos/$REPO/issues/$PR/comments" -F body=@report.md > /dev/null
+          fi

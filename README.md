@@ -1,6 +1,8 @@
 # ◆ Flow Calendar
 
-A **self-hosted auto-scheduling calendar for your whole life — work and home in one place**, inspired by [Motion](https://www.usemotion.com/).
+A **self-hosted auto-scheduling calendar for your whole life — work and home in one place**.
+
+**Get it:** [server releases (Docker)](https://github.com/shreyasajj/flow-calander/releases/latest) · [Android app & PWA](https://github.com/shreyasajj/flow-calendar-app) ([download the APK](https://github.com/shreyasajj/flow-calendar-app/releases/latest/download/flow-android.apk))
 
 Give Flow your tasks (how long they take, when they're due, how important they are), your meetings, and your hours — and it automatically timeblocks your week for you. Job tasks go into your **work hours**; chores, errands, gym and family time go into your **personal hours** (evenings and weekends). Every time anything changes, the entire schedule is replanned in milliseconds.
 
@@ -24,7 +26,35 @@ Give Flow your tasks (how long they take, when they're due, how important they a
 - **Optional password protection** — set one env var to gate the whole app.
 - **Single container, single SQLite file** — trivial to run, back up, and migrate. No accounts, no telemetry.
 
-## Self-hosting (Docker, recommended)
+## Install the server (Docker)
+
+Every change merged to `master` is published as a [GitHub Release](https://github.com/shreyasajj/flow-calander/releases/latest) and a Docker image for **amd64 and arm64** (so a Raspberry Pi 4/5 works too):
+
+```
+ghcr.io/shreyasajj/flow-calendar-server:latest    # newest
+ghcr.io/shreyasajj/flow-calendar-server:1.0.N     # a specific release
+```
+
+### Option 1: Docker Compose (recommended)
+
+```bash
+mkdir flow && cd flow
+curl -LO https://github.com/shreyasajj/flow-calander/releases/latest/download/docker-compose.yml
+# edit docker-compose.yml: set TZ to your timezone, and APP_PASSWORD if it's reachable from the internet
+docker compose up -d
+```
+
+Open http://localhost:3000. Done.
+
+### Option 2: plain Docker
+
+```bash
+docker run -d --name flow-calendar --restart unless-stopped \
+  -p 3000:3000 -v flow-data:/data -e TZ=America/New_York \
+  ghcr.io/shreyasajj/flow-calendar-server:latest
+```
+
+### Option 3: build it yourself
 
 ```bash
 git clone https://github.com/shreyasajj/flow-calander.git
@@ -32,9 +62,17 @@ cd flow-calander
 docker compose up -d --build
 ```
 
-Open http://localhost:3000. Done.
+### Updating
 
-Configuration (edit `docker-compose.yml`):
+```bash
+docker compose pull && docker compose up -d
+```
+
+Your tasks and settings live in the `flow-data` volume and survive updates. The release notes for each version are on the [releases page](https://github.com/shreyasajj/flow-calander/releases).
+
+### Configuration
+
+Set these in `docker-compose.yml` (or with `-e` on `docker run`):
 
 | Env var | Default | Purpose |
 |---|---|---|
@@ -44,7 +82,7 @@ Configuration (edit `docker-compose.yml`):
 | `OLLAMA_MODEL` | `llama3.2` | Model to use (`ollama pull llama3.2` first). Also editable in Settings. |
 | `WHISPER_URL` | *(unset)* | Optional self-hosted Whisper server for fully local speech-to-text. Also editable in Settings. |
 | `WHISPER_MODEL` | `whisper-1` | Whisper model name (e.g. `Systran/faster-whisper-small` for speaches). |
-| `CORS_ORIGINS` | *(unset)* | Extra origins allowed to call the API, comma-separated (or `*`). Only needed if you host the [Flow app](../flow_calendar_app) PWA on its own domain; the Android app's origins are always allowed. |
+| `CORS_ORIGINS` | *(unset)* | Extra origins allowed to call the API, comma-separated (or `*`). Only needed if you host the [Flow app](https://github.com/shreyasajj/flow-calendar-app) PWA on its own domain; the Android app's origins are always allowed. |
 | `TRUST_PROXY` | *(unset)* | Set to `1` behind a reverse proxy (Caddy, Traefik, nginx, Cloudflare Tunnel) so rate limits apply per client. |
 | `RATE_LIMIT_PER_MINUTE` | `600` | Per-IP API request limit. |
 | `LOGIN_ATTEMPTS_PER_15_MIN` | `20` | Failed password attempts allowed per IP (successful sign-ins don't count). |
@@ -58,11 +96,13 @@ Configuration (edit `docker-compose.yml`):
 
 ## Phone & Android app
 
-Besides the built-in web UI / PWA, there is a separate client app in [`flow_calendar_app`](../flow_calendar_app): an **Android app** plus a standalone PWA that connect to this server. It adds native voice input, reminder notifications before each block, *Share → Flow*, and an offline view of your plan. See its README to build it.
+The built-in web UI is already a PWA you can add to your home screen. There is also a separate client app, **[Flow app](https://github.com/shreyasajj/flow-calendar-app)**: an **Android app** plus a standalone PWA that connect to this server. It adds native voice input, reminder notifications before each block, *Share → Flow*, a home-screen widget, and an offline view of your plan.
+
+**Install it:** on your Android phone, download [`flow-android.apk`](https://github.com/shreyasajj/flow-calendar-app/releases/latest/download/flow-android.apk) from the [latest app release](https://github.com/shreyasajj/flow-calendar-app/releases/latest), open it, and allow your browser to install apps when asked. Then enter this server's address. The [app's README](https://github.com/shreyasajj/flow-calendar-app#install) has the details.
 
 ## Running without Docker
 
-Requires Node.js 20+.
+Requires Node.js 22 or newer.
 
 ```bash
 npm run install:all   # installs server + web deps
@@ -110,7 +150,7 @@ Imported events are read-only busy time; they re-sync every 15 minutes and on de
 3. Greedily pack each task into the earliest free slots of its life area (work → work hours, personal → personal hours), splitting into chunks no smaller than its min block size. Placements are tracked globally so overlapping windows never double-book.
 4. Flag anything that lands past its deadline or doesn't fit at all.
 
-Deterministic and instant — the same "AI scheduling" behavior Motion is built around, without a subscription.
+Deterministic and instant: no subscription and no cloud service involved.
 
 ## API
 
@@ -149,13 +189,16 @@ The integration suite runs against real services:
 
 The Radicale and Ollama tests are skipped when those services aren't available.
 
+**Coverage.** `cd server && sh scripts/test-report.sh unit 'test/unit/**/*.test.js'` (or `component`, `integration`) runs a suite with coverage and prints a summary; reports go to `reports/`. For the web UI: `npx vitest run --coverage` in `web/`.
+
 **Linting.** `npm run lint` runs ESLint on the server and the web UI (also `npm run lint --prefix server` or `--prefix web`). It uses ESLint's recommended rules plus React's rules of hooks, and CI fails on any error.
 
 ## CI/CD
 
 Every pull request runs `.github/workflows/ci.yml`: ESLint, unit, component and integration tests, `npm audit`, dependency review, CodeQL (JavaScript + workflow files), and a Docker build with a smoke test and a Trivy scan. `master` is protected and only accepts changes when all of those pass.
 
-- **Builds:** every merge to `master` publishes `ghcr.io/shreyasajj/flow-calendar-server:latest` (plus `sha-…` and `build-N` tags).
+- **PR report:** each PR gets one comment, updated on every push, with every check, lint results, test counts per suite and code coverage (per suite, and overall across all source files). The same report is on each CI run's summary page.
+- **Releases:** every merge to `master` publishes a [GitHub Release](https://github.com/shreyasajj/flow-calander/releases) `v1.0.N` and the image `ghcr.io/shreyasajj/flow-calendar-server` for amd64 and arm64, tagged `latest`, `1.0.N`, `sha-…` and `build-N`. The release has the run instructions and a `docker-compose.yml` pinned to that version.
 - **Dependabot:** weekly grouped updates plus security updates. A PR that passes CI is merged automatically (`automerge.yml`).
 - **Auto-fix:** `autofix.yml` runs nightly. It opens a PR with `npm audit fix` when that changes anything. If there are open CodeQL alerts and an `ANTHROPIC_API_KEY` secret is set, it also has Claude fix them in a PR (`codeql-autofix.yml`). Both kinds of PR must pass the full CI before they're merged.
 - **AI integration:** `ai-integration.yml` runs the Ollama tests with a real small model on every push to `master` (not a required check, since it downloads a model).
