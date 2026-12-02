@@ -141,3 +141,12 @@ test('a suite directory may hold several Istanbul files and a JaCoCo report', ()
 test('cell escapes backslash, pipe and HTML', () => {
   assert.equal(cell('a|b\\c <App> & x\ny'), 'a\\|b\\\\c &lt;App&gt; &amp; x y');
 });
+
+test('parseJunit can keep only the test cases from one folder', () => {
+  const xml = `<testcase classname="test/unit/api.test.js" name="a"/>
+    <testcase classname="test/components/App.test.jsx" name="b"><failure/></testcase>
+    <testcase classname="x" file="/repo/test/components/Tasks.test.jsx" name="c"/>`;
+  const r = parseJunit([xml], 'test/components/');
+  assert.deepEqual([r.passed, r.failed], [1, 1]);
+  assert.equal(parseJunit([xml], 'test/e2e/').found, false, 'no matching test cases means no results');
+});

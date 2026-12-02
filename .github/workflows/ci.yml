@@ -228,14 +228,23 @@ jobs:
       contents: read
       pull-requests: write
     steps:
+      # Full checkout at the same path as the test jobs: the raw V8 coverage refers to server/src by absolute path.
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          sparse-checkout: .github
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --prefix server
       - uses: actions/download-artifact@v8
         with:
           pattern: report-*
           path: reports
           merge-multiple: true
+      - name: Merge server coverage across suites
+        # A branch one suite never ran and another did is covered; only merging raw V8 data gets that right.
+        run: REPORTS="$GITHUB_WORKSPACE/reports" sh scripts/merge-coverage.sh
+        working-directory: server
       - name: Build the report
         env:
           NEEDS: ${{ toJSON(needs) }}

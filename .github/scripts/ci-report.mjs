@@ -49,11 +49,14 @@ const unescapeXml = (s) =>
 
 const attrs = (s) => Object.fromEntries([...s.matchAll(/([\w:-]+)="([^"]*)"/g)].map(([, k, v]) => [k, unescapeXml(v)]));
 
-export function parseJunit(xmls) {
-  const r = { found: xmls.length > 0, passed: 0, failed: 0, skipped: 0, failures: [] };
+/** Count JUnit test cases; with `filter`, only those whose classname or file contains it. */
+export function parseJunit(xmls, filter) {
+  const r = { found: false, passed: 0, failed: 0, skipped: 0, failures: [] };
   for (const xml of xmls) {
     for (const m of xml.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g)) {
       const a = attrs(m[1]);
+      if (filter && !`${a.classname} ${a.file}`.includes(filter)) continue;
+      r.found = true;
       const body = m[2] || '';
       if (/<(failure|error)\b/.test(body)) {
         r.failed++;
@@ -280,7 +283,7 @@ export function buildReport(config, dir, env = process.env) {
   );
   const suites = (config.suites || []).map((s) => {
     const c = s.coverage && coverageBySuite[s.coverage];
-    return { ...s, ...parseJunit(readXmlFiles(dir, s.junit)), coverageSummary: c ? summarize(mergeSuites([c])).total : null };
+    return { ...s, ...parseJunit(readXmlFiles(dir, s.junit), s.filter), coverageSummary: c ? summarize(mergeSuites([c])).total : null };
   });
   const coverageAreas = (config.coverage || []).map((a) => {
     const present = a.from.filter((id) => coverageBySuite[id]);

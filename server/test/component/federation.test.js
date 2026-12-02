@@ -129,3 +129,30 @@ describe('unhappy paths', () => {
     assert.match((await lastNotification()).message, /Sam tried to add “Way too big” but it couldn't fit/);
   });
 });
+
+describe('edge cases', () => {
+  test('buddies are listed in the order they were added', async () => {
+    const { data: kim } = await server.api('/buddies', { method: 'POST', body: { name: 'Kim', url: 'https://flow.kim.example' } });
+    assert.deepEqual((await server.api('/buddies')).data.map((b) => b.name), ['Sam', 'Kim']);
+    await server.api(`/buddies/${kim.id}`, { method: 'DELETE' });
+  });
+
+  test('an accepted proposal without a start time is reported without one', async () => {
+    buddyFake.on('POST /api/federation/propose', { json: { ok: true } });
+    assert.deepEqual((await propose(buddy.id, { title: 'Sometime' })).data, { ok: true, scheduled_start: null });
+    assert.equal((await lastNotification()).message, "“Sometime” was scheduled on Sam's calendar.");
+  });
+
+  test('a proposal without a body is a 400', async () => {
+    const res = await fetch(`${server.url}/api/buddies/${buddy.id}/propose`, { method: 'POST' });
+    assert.equal(res.status, 400);
+    assert.equal(buddyFake.calls.length, 0);
+  });
+
+  test('an incoming task too big for the planning horizon is rolled back', async () => {
+    const { data } = await incoming({ title: 'Read every book', duration_minutes: 1000 * 60 });
+    assert.deepEqual(data, { ok: false, reason: 'no_room' });
+    assert.equal(await taskTitled('Read every book'), undefined);
+    assert.equal((await lastNotification()).message, "Sam tried to add “Read every book” but it couldn't fit in your schedule.");
+  });
+});

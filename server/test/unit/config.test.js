@@ -18,3 +18,9 @@ test('PORT and HOST override the defaults; PORT=0 picks a free port', () => {
   assert.deepEqual(listenOptions({ PORT: '0', HOST: '127.0.0.1' }), { port: 0, host: '127.0.0.1' });
   assert.deepEqual(listenOptions({ PORT: '8080', HOST: '' }), { port: 8080, host: undefined });
 });
+
+test('data lives in DATA_DIR, or ./data next to where the server was started', async () => {
+  const { dataDir } = await import('../../src/config.js');
+  assert.equal(dataDir({ DATA_DIR: '/srv/flow' }, '/app'), '/srv/flow');
+  assert.equal(dataDir({}, '/app'), '/app/data');
+});

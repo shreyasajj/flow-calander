@@ -180,3 +180,58 @@ describe('unhappy paths', () => {
     await server.api(`/tasks/${task.task.id}`, { method: 'DELETE' });
   });
 });
+
+describe('formats and edge cases', () => {
+  test('a CalDAV app token without a username is sent as Basic auth', async () => {
+    cal.on('REPORT /dav/token', { status: 207, body: multistatus(ics()) });
+    await addSource({ name: 'Token', type: 'caldav', url: `${cal.url}/dav/token`, password: 'app-token' });
+    assert.equal(cal.calls[0].headers.authorization, `Basic ${Buffer.from(':app-token').toString('base64')}`);
+  });
+
+  test('a CalDAV username without a password is sent with an empty password', async () => {
+    cal.on('REPORT /dav/user', { status: 207, body: multistatus(ics()) });
+    await addSource({ name: 'User', type: 'caldav', url: `${cal.url}/dav/user`, username: 'me' });
+    assert.equal(cal.calls[0].headers.authorization, `Basic ${Buffer.from('me:').toString('base64')}`);
+  });
+
+  test('a CalDAV server that answers with a plain calendar is understood', async () => {
+    cal.on('REPORT /dav/plain', { status: 207, body: ics(['p', 'Plain', tomorrow()]) });
+    const { data } = await addSource({ name: 'Plain', type: 'caldav', url: `${cal.url}/dav/plain` });
+    assert.deepEqual(data.sync, { ok: true, imported: 1 });
+  });
+
+  test('a CalDAV answer with no calendar data imports nothing', async () => {
+    cal.on('REPORT /dav/empty', { status: 207, body: '<d:multistatus xmlns:d="DAV:"/>' });
+    const { data } = await addSource({ name: 'Empty', type: 'caldav', url: `${cal.url}/dav/empty` });
+    assert.deepEqual(data.sync, { ok: true, imported: 0 });
+  });
+
+  test('a feed listing the same event twice imports it once', async () => {
+    const t = tomorrow();
+    cal.on('GET /dupes.ics', { body: ics(['d', 'Twice', t], ['d', 'Twice', t]) });
+    const { data } = await addSource({ name: 'Dupes', url: `${cal.url}/dupes.ics` });
+    assert.equal(data.sync.ok, true);
+    assert.deepEqual((await syncedEvents()).map((e) => e.title), ['Twice']);
+  });
+
+  test('all-day events are imported as all-day', async () => {
+    const day = new Date(tomorrow()).toISOString().slice(0, 10).replace(/-/g, '');
+    cal.on('GET /holidays.ics', { body: ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:h', 'SUMMARY:Holiday', `DTSTART;VALUE=DATE:${day}`, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n') });
+    await addSource({ name: 'Holidays', url: `${cal.url}/holidays.ics` });
+    const [event] = await syncedEvents();
+    assert.deepEqual([event.title, event.all_day], ['Holiday', 1]);
+  });
+
+  test('a pushed block already gone from the server (404) is forgotten', async () => {
+    const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Short-lived', duration_minutes: 30 } });
+    cal.on('REPORT /dav/gone', { status: 207, body: multistatus(ics()) });
+    cal.on('PUT /dav/gone/*', { status: 201 });
+    const { data } = await addSource({ name: 'Gone', type: 'caldav', url: `${cal.url}/dav/gone`, push_enabled: true });
+    const pushed = data.push.pushed;
+    assert.ok(pushed >= 1);
+    await server.api(`/tasks/${created.task.id}`, { method: 'DELETE' });
+    cal.on('DELETE /dav/gone/*', { status: 404 });
+    const again = await server.api(`/sources/${data.source.id}/sync`, { method: 'POST' });
+    assert.deepEqual(again.data.push, { ok: true, pushed: 0, removed: pushed });
+  });
+});

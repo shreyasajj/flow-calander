@@ -417,8 +417,9 @@ app.post('/api/federation/propose', (req, res) => {
     const firstBlock = schedule.blocks
       .filter((b) => b.task_id === task.id)
       .sort((a, b) => a.start_ts - b.start_ts)[0];
-    notify(`${buddy.name} added “${task.title}” to your schedule${firstBlock ? `, starting ${new Date(firstBlock.start_ts).toLocaleString()}` : ''}.`, 'success');
-    res.json({ ok: true, scheduled_start: firstBlock?.start_ts ?? null });
+    // Not at risk means it was planned in full, so it has a first block.
+    notify(`${buddy.name} added “${task.title}” to your schedule, starting ${new Date(firstBlock.start_ts).toLocaleString()}.`, 'success');
+    res.json({ ok: true, scheduled_start: firstBlock.start_ts });
   } catch (e) {
     res.status(400).json({ ok: false, error: e.message });
   }

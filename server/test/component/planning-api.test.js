@@ -202,3 +202,57 @@ describe('unhappy paths', () => {
     assert.equal((await server.api('/health')).status, 200);
   });
 });
+
+describe('partial updates and empty requests', () => {
+  const bare = (method, p) => fetch(`${server.url}/api${p}`, { method }).then(async (r) => ({ status: r.status, data: await r.json() }));
+
+  test('requests without a body are refused, or change nothing', async () => {
+    assert.deepEqual(await bare('POST', '/tasks'), { status: 400, data: { error: 'Title is required' } });
+    assert.equal((await bare('POST', '/projects')).status, 400);
+    assert.equal((await bare('POST', '/events')).status, 400);
+    assert.equal((await bare('POST', '/sources')).status, 400);
+    assert.equal((await bare('POST', '/buddies')).status, 400);
+    const { data: created } = await post('/tasks', { title: 'Unchanged' });
+    const patched = await bare('PATCH', `/tasks/${created.task.id}`);
+    assert.deepEqual([patched.status, patched.data.task.title], [200, 'Unchanged']);
+    const before = (await server.api('/settings')).data.horizonDays;
+    assert.equal((await bare('PUT', '/settings')).data.settings.horizonDays, before);
+    await del(`/tasks/${created.task.id}`);
+  });
+
+  test('an event can be renamed without moving it', async () => {
+    const start = Date.now() + 24 * H;
+    const { data } = await post('/events', { title: 'Dentist', start_ts: start, end_ts: start + H });
+    const { data: renamed } = await patch(`/events/${data.event.id}`, { title: '  Orthodontist ' });
+    assert.deepEqual([renamed.event.title, renamed.event.start_ts], ['Orthodontist', start]);
+    await del(`/events/${data.event.id}`);
+  });
+
+  test('a project can be recoloured without renaming it', async () => {
+    const { data: project } = await post('/projects', { name: 'Garden' });
+    const { data } = await patch(`/projects/${project.id}`, { color: '#00b894' });
+    assert.deepEqual([data.name, data.color], ['Garden', '#00b894']);
+    await del(`/projects/${project.id}`);
+  });
+
+  test('an event keeps its title and end when only its start moves', async () => {
+    const start = Date.now() + 24 * H;
+    const { data } = await post('/events', { title: 'Haircut', start_ts: start, end_ts: start + H });
+    const { data: moved } = await patch(`/events/${data.event.id}`, { start_ts: start - H });
+    assert.deepEqual([moved.event.title, moved.event.start_ts, moved.event.end_ts], ['Haircut', start - H, start + H]);
+    await del(`/events/${data.event.id}`);
+  });
+
+  test('the published feed lists planned blocks and your events', async () => {
+    const start = Date.now() + 24 * H;
+    const { data: task } = await post('/tasks', { title: 'Write essay', duration_minutes: 30 });
+    const { data: event } = await post('/events', { title: 'Piano; lesson', start_ts: start, end_ts: start + H });
+    const { data: info } = await server.api('/feed-info');
+    const feed = await (await fetch(`${server.url}/api/feed/${info.token}.ics`)).text();
+    assert.match(feed, /SUMMARY:Write essay · Flow\r\n/);
+    assert.ok(feed.includes(String.raw`SUMMARY:Piano\; lesson` + '\r\n'), 'the title is escaped for iCalendar');
+    assert.match(feed, new RegExp(`UID:flow-event-${event.event.id}`));
+    await del(`/tasks/${task.task.id}`);
+    await del(`/events/${event.event.id}`);
+  });
+});
