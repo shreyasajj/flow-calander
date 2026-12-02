@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { get, post, del } from './api.js';
+import { platform } from './platform.js';
 import Calendar from './components/Calendar.jsx';
 import Tasks from './components/Tasks.jsx';
 import Settings from './components/Settings.jsx';
@@ -36,6 +37,25 @@ function Login({ onLogin }) {
       </form>
     </div>
   );
+}
+
+const SNAPSHOT_KEY = 'flow_snapshot';
+
+function loadSnapshot() {
+  try {
+    return JSON.parse(localStorage.getItem(SNAPSHOT_KEY) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+// Text shared into Flow: PWA share target (?share=…) or the Android share sheet.
+function takeSharedTextFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const text = [params.get('title'), params.get('text'), params.get('url')].filter(Boolean).join(' ').trim();
+  if (!params.has('share') && !text) return null;
+  window.history.replaceState(null, '', window.location.pathname);
+  return text || params.get('share') || '';
 }
 
 function timeAgo(ts) {
@@ -85,15 +105,56 @@ export default function App() {
   const [settings, setSettings] = useState(null);
   const [modal, setModal] = useState(null);
   const [toast, setToast] = useState('');
+  const [offlineSince, setOfflineSince] = useState(null); // timestamp of the snapshot being shown
+
+  const apply = useCallback((d) => {
+    setTasks(d.tasks); setProjects(d.projects); setEvents(d.events); setSchedule(d.schedule);
+    setSettings(d.settings); setBuddies(d.buddies); setNotifications(d.notifications);
+  }, []);
 
   const refresh = useCallback(async () => {
-    const [t, p, e, s, st, b, n] = await Promise.all([
+    const [tasks, projects, events, schedule, settings, buddies, notifications] = await Promise.all([
       get('/tasks'), get('/projects'), get('/events'), get('/schedule'),
       get('/settings'), get('/buddies'), get('/notifications'),
     ]);
-    setTasks(t); setProjects(p); setEvents(e); setSchedule(s);
-    setSettings(st); setBuddies(b); setNotifications(n);
+    const data = { tasks, projects, events, schedule, settings, buddies, notifications };
+    apply(data);
+    setOfflineSince(null);
+    try {
+      localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ ...data, saved_at: Date.now() }));
+    } catch { /* storage full — offline view just won't be as fresh */ }
+    platform.onData?.(data);
+  }, [apply]);
+
+  // Shared text opens the voice/AI modal prefilled, ready to turn into a task.
+  useEffect(() => {
+    const shared = takeSharedTextFromUrl();
+    if (shared !== null) setModal({ type: 'voice', initialText: shared });
+    if (new URLSearchParams(window.location.search).get('new') === 'task') {
+      window.history.replaceState(null, '', window.location.pathname);
+      setModal({ type: 'task' });
+    }
+    const onShare = (e) => e.detail && setModal({ type: 'voice', initialText: String(e.detail) });
+    // Hosts (widget, launcher shortcut, quick-settings tile) open a dialog: { modal: 'voice' | 'task', text? }
+    const onOpen = (e) => {
+      const { modal: kind, text = '' } = e.detail || {};
+      if (kind === 'voice') setModal({ type: 'voice', initialText: text });
+      else if (kind === 'task') setModal({ type: 'task' });
+    };
+    window.addEventListener('flow:share', onShare);
+    window.addEventListener('flow:open', onOpen);
+    return () => {
+      window.removeEventListener('flow:share', onShare);
+      window.removeEventListener('flow:open', onOpen);
+    };
   }, []);
+
+  // Hosts can ask for a refresh after changing data out-of-band (e.g. "Mark done" on a notification).
+  useEffect(() => {
+    const onRefresh = () => refresh().catch(() => {});
+    window.addEventListener('flow:refresh', onRefresh);
+    return () => window.removeEventListener('flow:refresh', onRefresh);
+  }, [refresh]);
 
   useEffect(() => {
     const onUnauthorized = () => setAuthState('login');
@@ -111,19 +172,32 @@ export default function App() {
         }
         await refresh();
         setAuthState('ready');
-      } catch {
-        setAuthState((s) => (s === 'login' ? 'login' : 'error'));
+      } catch (e) {
+        if (e.message === 'Unauthorized') return setAuthState('login');
+        // Server unreachable: fall back to the last plan we saw, read-only.
+        const snap = loadSnapshot();
+        if (snap) {
+          apply(snap);
+          setOfflineSince(snap.saved_at);
+          setAuthState('ready');
+        } else {
+          setAuthState('error');
+        }
       }
     })();
-  }, [refresh]);
+  }, [refresh, apply]);
 
   // Refresh every 5 minutes so the plan follows the clock and picks up
   // calendar-feed syncs and incoming buddy proposals.
   useEffect(() => {
     if (authState !== 'ready') return;
-    const id = setInterval(() => refresh().catch(() => {}), 5 * 60 * 1000);
-    return () => clearInterval(id);
-  }, [authState, refresh]);
+    const tick = () => refresh().catch(() => setOfflineSince((s) => s ?? loadSnapshot()?.saved_at ?? Date.now()));
+    const id = setInterval(tick, offlineSince ? 30 * 1000 : 5 * 60 * 1000);
+    // Coming back to the app (phone unlocked, tab focused) → catch up immediately.
+    const onVisible = () => document.visibilityState === 'visible' && tick();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
+  }, [authState, refresh, offlineSince]);
 
   const notify = (msg) => {
     setToast(msg);
@@ -154,7 +228,15 @@ export default function App() {
 
   if (authState === 'loading') return <div className="center-screen">Loading…</div>;
   if (authState === 'login') return <Login onLogin={() => window.location.reload()} />;
-  if (authState === 'error') return <div className="center-screen">Could not reach the Flow Calendar server.</div>;
+  if (authState === 'error') {
+    return (
+      <div className="center-screen">
+        <div>Could not reach the Flow Calendar server.</div>
+        <button className="btn" onClick={() => window.location.reload()}>Retry</button>
+        {platform.onSignOut && <button className="btn" onClick={platform.onSignOut}>Change server</button>}
+      </div>
+    );
+  }
   if (!settings) return <div className="center-screen">Loading…</div>;
 
   const navItems = (
@@ -195,6 +277,12 @@ export default function App() {
       </aside>
 
       <main className="main">
+        {offlineSince && (
+          <div className="offline-banner">
+            Offline — showing your plan from {timeAgo(offlineSince)}. Changes need a connection.
+            <button className="btn small" onClick={() => refresh().catch(() => notify('Still offline'))}>Retry</button>
+          </div>
+        )}
         {view === 'calendar' && (
           <Calendar
             events={events}
@@ -263,6 +351,7 @@ export default function App() {
       {modal?.type === 'voice' && (
         <VoiceModal
           whisperEnabled={Boolean(settings.whisper?.url)}
+          initialText={modal.initialText}
           onClose={() => setModal(null)}
           onDraft={(draft) => setModal({ type: 'task', draft })}
         />

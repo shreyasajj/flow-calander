@@ -1,4 +1,5 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken } from './db.js';
@@ -8,12 +9,63 @@ import { parseTaskFromText, testOllama, transcribeAudio, testWhisper } from './a
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
-app.use(express.json());
 
 const PASSWORD = process.env.APP_PASSWORD || '';
 
+// Behind a reverse proxy (Caddy, Traefik, nginx, Cloudflare Tunnel) set TRUST_PROXY=1
+// so rate limits apply per client instead of per proxy.
+if (process.env.TRUST_PROXY) {
+  const v = process.env.TRUST_PROXY;
+  app.set('trust proxy', /^\d+$/.test(v) ? Number(v) : v === 'true' ? true : v);
+}
+
+// Generous global limit (a phone polling + a busy UI stays far below it) and a
+// strict one on login so the password can't be brute-forced.
+app.use(rateLimit({
+  windowMs: 60 * 1000,
+  limit: Number(process.env.RATE_LIMIT_PER_MINUTE || 600),
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+}));
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: Number(process.env.LOGIN_ATTEMPTS_PER_15_MIN || 20),
+  skipSuccessfulRequests: true, // only failed attempts count; signing in on many devices is fine
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { ok: false, error: 'Too many login attempts — try again later' },
+});
+
+// ---------- CORS (for the standalone Flow app: PWA hosted elsewhere + Android) ----------
+// Auth is a header token, never a cookie, so cross-origin access grants nothing
+// a caller doesn't already hold. The Capacitor Android/iOS origins are always
+// allowed; add more with CORS_ORIGINS (comma-separated, or "*" for any).
+const NATIVE_ORIGINS = ['https://localhost', 'http://localhost', 'capacitor://localhost', 'ionic://localhost'];
+const EXTRA_ORIGINS = (process.env.CORS_ORIGINS || '').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
+function originAllowed(origin) {
+  if (!origin) return false;
+  if (EXTRA_ORIGINS.includes('*')) return true;
+  return NATIVE_ORIGINS.includes(origin) || EXTRA_ORIGINS.includes(origin);
+}
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin;
+  if (originAllowed(origin)) {
+    res.set('Access-Control-Allow-Origin', origin);
+    res.set('Vary', 'Origin');
+    res.set('Access-Control-Allow-Headers', 'Content-Type, x-auth-token');
+    res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.set('Access-Control-Max-Age', '86400');
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(originAllowed(origin) ? 204 : 403);
+  next();
+});
+
+app.use(express.json());
+
+// Lets the app's "connect to server" screen verify it found a Flow server.
+app.get('/api/health', (req, res) => res.json({ app: 'flow-calendar', ok: true, authRequired: Boolean(PASSWORD) }));
 app.get('/api/auth', (req, res) => res.json({ required: Boolean(PASSWORD) }));
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', loginLimiter, (req, res) => {
   if (!PASSWORD) return res.json({ ok: true });
   if (req.body?.password === PASSWORD) return res.json({ ok: true, token: PASSWORD });
   res.status(401).json({ ok: false, error: 'Wrong password' });
@@ -21,7 +73,7 @@ app.post('/api/auth/login', (req, res) => {
 
 app.use('/api', (req, res, next) => {
   // /federation and /feed are authenticated separately (buddy secret / feed token).
-  if (req.path.startsWith('/auth') || req.path.startsWith('/federation') || req.path.startsWith('/feed/')) return next();
+  if (req.path.startsWith('/auth') || req.path === '/health' || req.path.startsWith('/federation') || req.path.startsWith('/feed/')) return next();
   if (PASSWORD && req.headers['x-auth-token'] !== PASSWORD) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
@@ -398,5 +450,12 @@ app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(webDist, 'index.h
 
 seedIfEmpty();
 startSyncLoop(() => rebuildSchedule());
-const PORT = Number(process.env.PORT || 3000);
-app.listen(PORT, () => console.log(`Flow Calendar running on http://localhost:${PORT}`));
+const PORT = Number(process.env.PORT ?? 3000);
+const HOST = process.env.HOST || undefined; // all interfaces by default
+const httpServer = app.listen(PORT, HOST, () => {
+  // PORT=0 picks a free port; report the real one (the integration tests read this line).
+  console.log(`Flow Calendar running on http://localhost:${httpServer.address().port}`);
+});
+const shutdown = () => httpServer.close(() => process.exit(0));
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

@@ -17,6 +17,8 @@ services:
       # Optional self-hosted Whisper (OpenAI-compatible /v1/audio/transcriptions)
       # - WHISPER_URL=http://host.docker.internal:8000
       # - WHISPER_MODEL=Systran/faster-whisper-small
+      # Only if you host the standalone Flow app PWA on its own domain (Android needs nothing)
+      # - CORS_ORIGINS=https://flow-app.example.com
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped

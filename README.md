@@ -44,12 +44,21 @@ Configuration (edit `docker-compose.yml`):
 | `OLLAMA_MODEL` | `llama3.2` | Model to use (`ollama pull llama3.2` first). Also editable in Settings. |
 | `WHISPER_URL` | *(unset)* | Optional self-hosted Whisper server for fully local speech-to-text. Also editable in Settings. |
 | `WHISPER_MODEL` | `whisper-1` | Whisper model name (e.g. `Systran/faster-whisper-small` for speaches). |
-| `PORT` | `3000` | HTTP port. |
+| `CORS_ORIGINS` | *(unset)* | Extra origins allowed to call the API, comma-separated (or `*`). Only needed if you host the [Flow app](../flow_calendar_app) PWA on its own domain; the Android app's origins are always allowed. |
+| `TRUST_PROXY` | *(unset)* | Set to `1` behind a reverse proxy (Caddy, Traefik, nginx, Cloudflare Tunnel) so rate limits apply per client. |
+| `RATE_LIMIT_PER_MINUTE` | `600` | Per-IP API request limit. |
+| `LOGIN_ATTEMPTS_PER_15_MIN` | `20` | Failed password attempts allowed per IP (successful sign-ins don't count). |
+| `PORT` | `3000` | HTTP port (`0` = pick a free one). |
+| `HOST` | *(all interfaces)* | Interface to listen on, e.g. `127.0.0.1`. |
 | `DATA_DIR` | `/data` | Where `flow.db` (SQLite) lives. Mounted as a volume. |
 
 **Backup** = copy one file: `docker cp flow-calendar:/data/flow.db ./backup.db`.
 
 > **HTTPS matters for phones:** installing the PWA and using the microphone require a secure context. Put Flow behind HTTPS with Caddy, Traefik, nginx + Let's Encrypt, a Cloudflare Tunnel, or Tailscale (`tailscale serve` gives you HTTPS with zero config) — and set `APP_PASSWORD` if it's reachable from the internet.
+
+## Phone & Android app
+
+Besides the built-in web UI / PWA, there is a separate client app in [`flow_calendar_app`](../flow_calendar_app): an **Android app** plus a standalone PWA that connect to this server. It adds native voice input, reminder notifications before each block, *Share → Flow*, and an offline view of your plan. See its README to build it.
 
 ## Running without Docker
 
@@ -119,6 +128,28 @@ curl -X POST localhost:3000/api/ai/task \
 ```
 
 If `APP_PASSWORD` is set, add `-H 'x-auth-token: <password>'`.
+
+## Tests
+
+```bash
+npm test --prefix server                  # unit: scheduler + iCal parser/writer
+npm run test:integration --prefix server  # integration: real server process, real HTTP, real SQLite
+npm test --prefix web                     # component tests (React Testing Library)
+```
+
+The integration suite uses real services, not mocks. It starts the actual server with a throwaway database and checks auth, CORS, scheduling, the published feed and rate limits. It imports a calendar from a real ICS feed over HTTP, and it runs two separate Flow instances and has them schedule tasks for each other. Two suites need extra services:
+
+- **CalDAV two-way sync:** `pip install radicale` (or set `RADICALE_URL`). The suite runs against a real Radicale server.
+- **AI capture:** set `OLLAMA_URL` (and optionally `OLLAMA_MODEL`, default `qwen2.5:0.5b`). The suite runs against a real Ollama model.
+
+## CI/CD
+
+Every pull request runs `.github/workflows/ci.yml`: unit, component and integration tests, `npm audit`, dependency review, CodeQL (JavaScript + workflow files), and a Docker build with a smoke test and a Trivy scan. `master` is protected and only accepts changes when all of those pass.
+
+- **Builds:** every merge to `master` publishes `ghcr.io/shreyasajj/flow-calendar-server:latest` (plus `sha-…` and `build-N` tags).
+- **Dependabot:** weekly grouped updates plus security updates. A PR that passes CI is merged automatically (`automerge.yml`).
+- **Auto-fix:** `autofix.yml` runs nightly. It opens a PR with `npm audit fix` when that changes anything. If there are open CodeQL alerts and an `ANTHROPIC_API_KEY` secret is set, it also has Claude fix them in a PR (`codeql-autofix.yml`). Both kinds of PR must pass the full CI before they're merged.
+- **AI integration:** `ai-integration.yml` runs the Ollama tests with a real small model on every push to `master` (not a required check, since it downloads a model).
 
 ## Tech stack
 

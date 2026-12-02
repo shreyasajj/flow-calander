@@ -1,5 +1,7 @@
 import { db, uid } from './db.js';
-import { parseICS } from './ics.js';
+import { parseICS, toIcsUtc, icsEscape, buildVEvent } from './ics.js';
+
+export { toIcsUtc, icsEscape, buildVEvent };
 
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
@@ -93,31 +95,6 @@ export async function syncSource(source) {
 }
 
 // ---------- Two-way: push Flow's scheduled blocks to a CalDAV calendar ----------
-
-export function toIcsUtc(ts) {
-  return new Date(ts).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
-}
-
-export function icsEscape(s) {
-  return String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
-}
-
-export function buildVEvent(uid, startTs, endTs, summary) {
-  return [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//Flow Calendar//EN',
-    'BEGIN:VEVENT',
-    `UID:${uid}`,
-    `DTSTAMP:${toIcsUtc(Date.now())}`,
-    `DTSTART:${toIcsUtc(startTs)}`,
-    `DTEND:${toIcsUtc(endTs)}`,
-    `SUMMARY:${icsEscape(summary)}`,
-    'END:VEVENT',
-    'END:VCALENDAR',
-    '',
-  ].join('\r\n');
-}
 
 function desiredBlockEvents() {
   const blocks = db.prepare(`

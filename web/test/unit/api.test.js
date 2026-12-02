@@ -1,0 +1,36 @@
+import { describe, it, expect, vi } from 'vitest';
+import { apiUrl, serverOrigin, setServerUrl, getServerUrl, get } from '../../src/api.js';
+import { installFakeServer } from '../fakeServer.js';
+
+describe('api client', () => {
+  it('uses same-origin /api when no server is configured', () => {
+    expect(getServerUrl()).toBe('');
+    expect(apiUrl('/tasks')).toBe('/api/tasks');
+    expect(serverOrigin()).toBe(window.location.origin);
+  });
+
+  it('targets the configured server, without trailing slashes', () => {
+    setServerUrl('https://flow.example.com///');
+    expect(apiUrl('/tasks')).toBe('https://flow.example.com/api/tasks');
+    expect(serverOrigin()).toBe('https://flow.example.com');
+    setServerUrl('');
+    expect(getServerUrl()).toBe('');
+  });
+
+  it('sends the auth token and clears it on 401', async () => {
+    localStorage.setItem('flow_token', 'secret');
+    const { calls } = installFakeServer({ routes: { 'GET /tasks': () => new Response('{}', { status: 401 }) } });
+    const onUnauthorized = vi.fn();
+    window.addEventListener('flow:unauthorized', onUnauthorized);
+    await expect(get('/tasks')).rejects.toThrow('Unauthorized');
+    expect(calls[0].headers['x-auth-token']).toBe('secret');
+    expect(localStorage.getItem('flow_token')).toBeNull();
+    expect(onUnauthorized).toHaveBeenCalledOnce();
+    window.removeEventListener('flow:unauthorized', onUnauthorized);
+  });
+
+  it('surfaces server error messages', async () => {
+    installFakeServer({ routes: { 'GET /tasks': () => new Response(JSON.stringify({ error: 'Title is required' }), { status: 400 }) } });
+    await expect(get('/tasks')).rejects.toThrow('Title is required');
+  });
+});

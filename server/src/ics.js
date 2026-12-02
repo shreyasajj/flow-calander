@@ -222,3 +222,30 @@ export function parseICS(text, windowStart, windowEnd) {
   const overridden = new Set(out.filter((e) => e.overrides).map((e) => e.overrides));
   return out.filter((e) => !overridden.has(e.uid));
 }
+
+// ---------- Writing ----------
+
+export function toIcsUtc(ts) {
+  return new Date(ts).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+}
+
+export function icsEscape(s) {
+  return String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+}
+
+export function buildVEvent(uid, startTs, endTs, summary) {
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Flow Calendar//EN',
+    'BEGIN:VEVENT',
+    `UID:${uid}`,
+    `DTSTAMP:${toIcsUtc(Date.now())}`,
+    `DTSTART:${toIcsUtc(startTs)}`,
+    `DTEND:${toIcsUtc(endTs)}`,
+    `SUMMARY:${icsEscape(summary)}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+}
