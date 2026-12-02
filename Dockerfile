@@ -10,8 +10,15 @@ RUN npm run build
 FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production
+# Pick up Alpine security fixes released after the base image was built.
+RUN apk upgrade --no-cache
 COPY server/package*.json ./server/
-RUN npm install --prefix server --omit=dev
+# npm is only needed to install; removing it keeps its bundled dependencies
+# (and their CVEs) out of the runtime image.
+RUN npm ci --prefix server --omit=dev \
+ && npm cache clean --force \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 COPY server/ ./server/
 COPY --from=web-build /app/web/dist ./web/dist
 
