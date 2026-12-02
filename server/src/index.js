@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken } from './db.js';
 import { rebuildSchedule } from './scheduler.js';
+import { trustProxySetting, listenOptions } from './config.js';
 import { syncSource, startSyncLoop, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape } from './sync.js';
 import { parseTaskFromText, testOllama, transcribeAudio, testWhisper } from './ai.js';
 import { trimTrailingSlashes } from './url.js';
@@ -15,10 +16,8 @@ const PASSWORD = process.env.APP_PASSWORD || '';
 
 // Behind a reverse proxy (Caddy, Traefik, nginx, Cloudflare Tunnel) set TRUST_PROXY=1
 // so rate limits apply per client instead of per proxy.
-if (process.env.TRUST_PROXY) {
-  const v = process.env.TRUST_PROXY;
-  app.set('trust proxy', /^\d+$/.test(v) ? Number(v) : v === 'true' ? true : v);
-}
+const trustProxy = trustProxySetting(process.env.TRUST_PROXY);
+if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
 
 // Generous global limit (a phone polling + a busy UI stays far below it) and a
 // strict one on login so the password can't be brute-forced.
@@ -451,9 +450,8 @@ app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(webDist, 'index.h
 
 seedIfEmpty();
 startSyncLoop(() => rebuildSchedule());
-const PORT = Number(process.env.PORT ?? 3000);
-const HOST = process.env.HOST || undefined; // all interfaces by default
-const httpServer = app.listen(PORT, HOST, () => {
+const { port, host } = listenOptions(process.env);
+const httpServer = app.listen(port, host, () => {
   // PORT=0 picks a free port; report the real one (the integration tests read this line).
   console.log(`Flow Calendar running on http://localhost:${httpServer.address().port}`);
 });
