@@ -92,7 +92,13 @@
       "from": [
         "server",
         "web"
-      ]
+      ],
+      "thresholds": {
+        "lines": 100,
+        "statements": 100,
+        "functions": 100,
+        "branches": 100
+      }
     }
   ],
   "coverageNote": "The Ollama tests run in a separate workflow (they download a model), so the AI code is measured by the component tests' fake Ollama here."

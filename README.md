@@ -189,13 +189,16 @@ The integration suite runs against real services:
 
 The Radicale and Ollama tests are skipped when those services aren't available.
 
-**Coverage.** `cd server && sh scripts/test-report.sh unit 'test/unit/**/*.test.js'` (or `component`, `integration`) runs a suite with coverage and prints a summary; reports go to `reports/`. For the web UI: `npx vitest run --coverage` in `web/`.
+**Coverage.** CI requires 100% line, statement, function and branch coverage across the server and the web UI; see the PR report. Code that no test can reach is deleted rather than excluded.
+
+- **Server:** measured across the unit, component and integration suites together. `cd server && sh scripts/test-report.sh unit 'test/unit/**/*.test.js'` (and `component`, `integration`) records each suite, then `sh scripts/merge-coverage.sh` merges them and prints the total. Reports go to `reports/`.
+- **Web UI:** `npx vitest run --coverage` in `web/` measures the unit and component tests in one run.
 
 **Linting.** `npm run lint` runs ESLint on the server and the web UI (also `npm run lint --prefix server` or `--prefix web`). It uses ESLint's recommended rules plus React's rules of hooks, and CI fails on any error.
 
 ## CI/CD
 
-Every pull request runs `.github/workflows/ci.yml`: ESLint, unit, component and integration tests, `npm audit`, dependency review, CodeQL (JavaScript + workflow files), and a Docker build with a smoke test and a Trivy scan. `master` is protected and only accepts changes when all of those pass.
+Every pull request runs `.github/workflows/ci.yml`: ESLint, unit, component and integration tests, `npm audit`, dependency review, CodeQL (JavaScript + workflow files), and a Docker build with a smoke test and a Trivy scan. `master` is protected and only accepts changes when all of those pass, including the 100% coverage gate in the PR report.
 
 - **PR report:** each PR gets one comment, updated on every push, with every check, lint results, test counts per suite and code coverage (per suite, and overall across all source files). The same report is on each CI run's summary page.
 - **Releases:** every merge to `master` publishes a [GitHub Release](https://github.com/shreyasajj/flow-calander/releases) `v1.0.N` and the image `ghcr.io/shreyasajj/flow-calendar-server` for amd64 and arm64, tagged `latest`, `1.0.N`, `sha-…` and `build-N`. The release has the run instructions and a `docker-compose.yml` pinned to that version.
