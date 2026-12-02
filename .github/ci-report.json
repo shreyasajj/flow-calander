@@ -50,8 +50,8 @@
     {
       "label": "Unit \u2014 web UI",
       "note": "API client",
-      "junit": "tests/web-unit.xml",
-      "coverage": "web-unit"
+      "junit": "tests/web.xml",
+      "filter": "test/unit/"
     },
     {
       "label": "Component \u2014 server",
@@ -62,8 +62,8 @@
     {
       "label": "Component \u2014 web UI",
       "note": "React Testing Library, fake API \u00b7 happy + unhappy paths",
-      "junit": "tests/web-component.xml",
-      "coverage": "web-component"
+      "junit": "tests/web.xml",
+      "filter": "test/components/"
     },
     {
       "label": "Integration",
@@ -80,10 +80,9 @@
       ]
     },
     {
-      "label": "Web UI (all suites)",
+      "label": "Web UI (unit + component, one run)",
       "from": [
-        "web-unit",
-        "web-component"
+        "web"
       ]
     },
     {
@@ -92,8 +91,7 @@
       "details": true,
       "from": [
         "server",
-        "web-unit",
-        "web-component"
+        "web"
       ]
     }
   ],
