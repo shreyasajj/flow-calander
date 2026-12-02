@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { get, post, del } from './api.js';
+import { get, post, del, apiUrl } from './api.js';
 import { platform } from './platform.js';
 import Calendar from './components/Calendar.jsx';
 import Tasks from './components/Tasks.jsx';
@@ -7,7 +7,7 @@ import Settings from './components/Settings.jsx';
 import VoiceModal from './components/Voice.jsx';
 import { TaskModal, EventModal, ProjectModal } from './components/Modals.jsx';
 
-function Login({ onLogin }) {
+function Login({ onLogin, auth }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const submit = async (e) => {
@@ -27,16 +27,20 @@ function Login({ onLogin }) {
     <div className="login-screen">
       <form className="login-card" onSubmit={submit}>
         <div className="logo big">◆ Flow</div>
-        <p>This instance is password protected.</p>
-        <input
-          type="password"
-          placeholder="Password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          autoFocus
-        />
-        {error && <div className="error">{error}</div>}
-        <button type="submit" className="btn primary">Sign in</button>
+        {auth.oidc && <a className="btn primary" href={apiUrl('/auth/oidc/login')}>Sign in with Authelia</a>}
+        {auth.oidc && !auth.password && <p>Sign in to access your calendar.</p>}
+        {(!auth.oidc || auth.password) && <>
+          <p>This instance is password protected.</p>
+          <input
+            type="password"
+            placeholder="Password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoFocus
+          />
+          {error && <div className="error">{error}</div>}
+          <button type="submit" className="btn primary">Sign in</button>
+        </>}
       </form>
     </div>
   );
@@ -97,6 +101,7 @@ function NotificationsPanel({ notifications, onClose, onClear }) {
 }
 
 export default function App() {
+  const [auth, setAuth] = useState({});
   const [authState, setAuthState] = useState('loading'); // loading | login | ready | error
   const [view, setView] = useState('calendar');
   const [tasks, setTasks] = useState([]);
@@ -168,8 +173,9 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const { required } = await get('/auth');
-        if (required && !localStorage.getItem('flow_token')) {
+        const info = await get('/auth');
+        setAuth(info);
+        if (info.required && !info.authenticated && !localStorage.getItem('flow_token')) {
           setAuthState('login');
           return;
         }
@@ -230,7 +236,7 @@ export default function App() {
   };
 
   if (authState === 'loading') return <div className="center-screen">Loading…</div>;
-  if (authState === 'login') return <Login onLogin={() => window.location.reload()} />;
+  if (authState === 'login') return <Login auth={auth} onLogin={() => window.location.reload()} />;
   if (authState === 'error') {
     return (
       <div className="center-screen">
@@ -241,6 +247,17 @@ export default function App() {
     );
   }
   if (!settings) return <div className="center-screen">Loading…</div>;
+
+  const signOut = async () => {
+    try {
+      await post('/auth/logout', {});
+      localStorage.removeItem('flow_token');
+      localStorage.removeItem(SNAPSHOT_KEY);
+      setAuthState('login');
+    } catch (error) {
+      notify(error.message);
+    }
+  };
 
   const navItems = (
     <>
@@ -259,7 +276,7 @@ export default function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="logo">◆ Flow</div>
-        <nav>{navItems}</nav>
+        <nav>{navItems}{auth.oidc && <button onClick={signOut}>Sign out</button>}</nav>
         <div className="sidebar-actions">
           <button className="btn primary block" onClick={() => setModal({ type: 'task' })}>+ New task</button>
           <button className="btn block" onClick={() => setModal({ type: 'voice' })}>🎤 Voice add</button>
@@ -312,7 +329,10 @@ export default function App() {
           />
         )}
         {view === 'settings' && (
-          <Settings settings={settings} buddies={buddies} refresh={refresh} notify={notify} />
+          <>
+            <Settings settings={settings} buddies={buddies} refresh={refresh} notify={notify} />
+            {auth.oidc && <button className="btn" onClick={signOut}>Sign out</button>}
+          </>
         )}
       </main>
 

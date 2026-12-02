@@ -62,10 +62,10 @@ jobs:
       - run: npm ci --prefix server
       - run: npm ci --prefix web
       # Every suite runs even if an earlier one fails, so the PR report is complete.
-      - name: Server unit tests (scheduler, iCal)
+      - name: Server unit tests (scheduler, iCal, OIDC configuration and sessions)
         working-directory: server
         run: sh scripts/test-report.sh unit 'test/unit/**/*.test.js'
-      - name: Server component tests (real server, fake Ollama/Whisper/calendars/buddies; happy + unhappy paths)
+      - name: Server component tests (real server, fake Ollama/Whisper/calendars/buddies/OIDC; happy + unhappy paths)
         if: ${{ !cancelled() }}
         working-directory: server
         run: sh scripts/test-report.sh component 'test/component/**/*.test.js'
@@ -109,7 +109,7 @@ jobs:
       - name: Install a real CalDAV server (Radicale)
         run: pip install radicale
       - run: npm ci --prefix server
-      - name: Integration tests (happy paths against real services — real CalDAV, two federated instances)
+      - name: Integration tests (happy paths against real services — real OIDC provider, real CalDAV, two federated instances)
         working-directory: server
         run: sh scripts/test-report.sh integration --test-concurrency=1 'test/integration/**/*.test.js'
       - uses: actions/upload-artifact@v7

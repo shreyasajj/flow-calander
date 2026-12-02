@@ -457,3 +457,65 @@ describe('<App> unhappy paths', () => {
     expect(onSignOut).toHaveBeenCalledOnce();
   });
 });
+
+it('offers Authelia login without a password field for OIDC-only instances', async () => {
+  installFakeServer({ routes: { 'GET /auth': { required: true, oidc: true, password: false, authenticated: false } } });
+  render(<App />);
+  expect(await screen.findByRole('link', { name: 'Sign in with Authelia' })).toHaveAttribute('href', '/api/auth/oidc/login');
+  expect(screen.queryByPlaceholderText('Password')).not.toBeInTheDocument();
+});
+
+it('offers both Authelia and password login when configured', async () => {
+  installFakeServer({ routes: { 'GET /auth': { required: true, oidc: true, password: true, authenticated: false } } });
+  render(<App />);
+  expect(await screen.findByRole('link', { name: 'Sign in with Authelia' })).toBeInTheDocument();
+  expect(screen.getByPlaceholderText('Password')).toBeInTheDocument();
+});
+
+it('loads an OIDC session without a stored token and signs out, clearing cached data', async () => {
+  installFakeServer({ routes: {
+    'GET /auth': { required: true, oidc: true, password: false, authenticated: true },
+    'POST /auth/logout': { ok: true },
+  } });
+  render(<App />);
+  expect(await screen.findByText(/Auto-scheduled 1 blocks/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+  expect(await screen.findByRole('link', { name: 'Sign in with Authelia' })).toBeInTheDocument();
+  expect(localStorage.getItem('flow_snapshot')).toBeNull();
+  expect(localStorage.getItem('flow_token')).toBeNull();
+});
+
+it('keeps the session visible if logout fails', async () => {
+  installFakeServer({ routes: {
+    'GET /auth': { required: true, oidc: true, password: false, authenticated: true },
+    'POST /auth/logout': fail(503, 'Try again later'),
+  } });
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+  expect(await screen.findByText('Try again later')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+});
+
+
+it('offers sign out from Settings on mobile', async () => {
+  installFakeServer({ routes: {
+    'GET /auth': { required: true, oidc: true, password: false, authenticated: true },
+    'POST /auth/logout': { ok: true },
+  } });
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: /Setup/ }));
+  await userEvent.click(within(screen.getByRole('main')).getByRole('button', { name: 'Sign out' }));
+  expect(await screen.findByRole('link', { name: 'Sign in with Authelia' })).toBeInTheDocument();
+  expect(localStorage.getItem('flow_snapshot')).toBeNull();
+});
+
+
+it('returns to Authelia login when an OIDC session expires during API loading', async () => {
+  installFakeServer({ routes: {
+    'GET /auth': { required: true, oidc: true, password: false, authenticated: true },
+    'GET /tasks': fail(401, 'Unauthorized'),
+  } });
+  render(<App />);
+  expect(await screen.findByRole('link', { name: 'Sign in with Authelia' })).toBeInTheDocument();
+  expect(screen.queryByPlaceholderText('Password')).not.toBeInTheDocument();
+});
