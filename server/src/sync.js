@@ -1,5 +1,6 @@
 import { db, uid } from './db.js';
 import { parseICS, toIcsUtc, icsEscape, buildVEvent } from './ics.js';
+import { trimTrailingSlashes } from './url.js';
 
 export { toIcsUtc, icsEscape, buildVEvent };
 
@@ -110,7 +111,7 @@ function desiredBlockEvents() {
 
 export async function pushToSource(source) {
   if (!source.push_enabled || source.type !== 'caldav') return { ok: true, pushed: 0, removed: 0 };
-  const base = normalizeUrl(source.url).replace(/\/+$/, '');
+  const base = trimTrailingSlashes(normalizeUrl(source.url));
   const desired = desiredBlockEvents();
   const existing = db.prepare('SELECT * FROM pushed_blocks WHERE source_id = ?').all(source.id);
   const existingByUid = new Map(existing.map((r) => [r.uid, r]));

@@ -26,7 +26,7 @@ jobs:
           node-version: 22
       - run: npm ci --prefix server && npm ci --prefix web
       - name: Fix the alerts with Claude
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@9f8ede8e419ef9c96137a6e6da7e943d25a08412 # v1.0.292
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}

@@ -38,8 +38,10 @@ jobs:
       - name: Only trust PRs from Dependabot or this repo's workflows
         if: steps.pr.outputs.number != ''
         id: trust
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
         run: |
-          author=$(gh pr view ${{ steps.pr.outputs.number }} --json author --jq .author.login)
+          author=$(gh pr view "$PR_NUMBER" --json author --jq .author.login)
           echo "author=$author"
           case "$author" in
             app/dependabot|dependabot\[bot\]|app/github-actions|github-actions\[bot\]) echo "ok=true" >> "$GITHUB_OUTPUT" ;;
@@ -47,7 +49,9 @@ jobs:
           esac
       - name: Merge
         if: steps.trust.outputs.ok == 'true'
-        run: gh pr merge ${{ steps.pr.outputs.number }} --squash --delete-branch --match-head-commit "$HEAD_SHA"
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+        run: gh pr merge "$PR_NUMBER" --squash --delete-branch --match-head-commit "$HEAD_SHA"
       - name: Build master
         if: steps.trust.outputs.ok == 'true'
         run: |
