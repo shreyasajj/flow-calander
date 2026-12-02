@@ -177,7 +177,14 @@ const resultIcon = (r) => ({ success: '✅', failure: '❌', cancelled: '⏹️'
 const pct = (p) => `${p.toFixed(1).replace(/\.0$/, '')}%`;
 const dot = (p) => (p >= 80 ? '🟢' : p >= 60 ? '🟡' : '🔴');
 const cov = (r) => (r.total ? `${dot(r.pct)} ${pct(r.pct)} <sub>${r.covered}/${r.total}</sub>` : '—');
-const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+// Safe inside a markdown table cell: escape backslashes and pipes, neutralise HTML, one line.
+const cell = (s) =>
+  String(s)
+    .replace(/[\\|]/g, (c) => `\\${c}`)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\r?\n/g, ' ');
 
 /** 1,2,3,7,9,10 → "1-3, 7, 9-10" */
 export function ranges(lines, max = 12) {
@@ -300,7 +307,7 @@ export function buildReport(config, dir, env = process.env) {
     md.push(`<details${lintOk ? '' : ' open'}><summary>Lint problems (${problems.length})</summary>`, '');
     md.push('| | Where | Rule | Message |', '|---|---|---|---|');
     for (const p of errorsFirst.slice(0, 50)) {
-      md.push(`| ${p.error ? '❌' : '⚠️'} | \`${rel(p.file)}:${p.line}\` | \`${p.rule}\` | ${cell(p.message).slice(0, 160)} |`);
+      md.push(`| ${p.error ? '❌' : '⚠️'} | \`${rel(p.file)}:${p.line}\` | \`${p.rule}\` | ${cell(p.message.slice(0, 160))} |`);
     }
     if (problems.length > 50) md.push(`| | … and ${problems.length - 50} more | | |`);
     md.push('', '</details>', '');
