@@ -1,0 +1,61 @@
+name: CodeQL auto-fix
+
+# Started by autofix.yml with the open CodeQL alerts. Claude fixes them in a
+# branch; the PR then has to pass the full CI before automerge.yml merges it.
+on:
+  repository_dispatch:
+    types: [codeql-autofix]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci --prefix server && npm ci --prefix web
+      - name: Fix the alerts with Claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ github.token }}
+          prompt: |
+            You are fixing CodeQL security alerts in this repository (a Node/Express
+            server in server/ and a React UI in web/). The open alerts are:
+
+            ${{ toJSON(github.event.client_payload.alerts) }}
+
+            For each alert: read the code, fix the root cause with the smallest
+            correct change, and keep behaviour the same for legitimate use. Do not
+            suppress alerts with comments and do not delete tests. Add or update a
+            unit/integration test when the fix changes behaviour.
+            Then run `npm test --prefix server`, `npm run test:integration --prefix server`
+            and `npm test --prefix web` and make sure they pass.
+            Only edit files; do not commit, push, or open pull requests.
+          claude_args: >-
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(npm test:*),Bash(npm run test:integration:*),Bash(npm run build:*),Bash(git diff:*),Bash(git status:*)"
+      - name: Open a PR with the fixes
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then echo "Claude made no changes."; exit 0; fi
+          branch="autofix/codeql-$(date +%Y%m%d-%H%M)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add -A
+          git commit -m "fix(security): address open CodeQL alerts"
+          git push origin "$branch"
+          gh pr create --base master --head "$branch" \
+            --title "fix(security): CodeQL auto-fix ($(date +%Y-%m-%d))" \
+            --body "Automated fix for open CodeQL alerts. Merged automatically once all CI checks pass (including CodeQL)."
+          gh workflow run ci.yml --ref "$branch"

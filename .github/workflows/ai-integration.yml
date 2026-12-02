@@ -1,0 +1,45 @@
+name: AI integration
+
+# Voice/AI task capture against a real Ollama with a small real model.
+# Separate from CI (and not a required check) because it downloads a model.
+on:
+  push:
+    branches: [master]
+  pull_request:
+    paths: ['server/src/ai.js', 'server/test/integration/ai.test.js', '.github/workflows/ai-integration.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '41 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  ollama:
+    name: ollama
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OLLAMA_MODEL: qwen2.5:0.5b
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - uses: actions/cache@v6
+        with:
+          path: ~/.ollama/models
+          key: ollama-${{ env.OLLAMA_MODEL }}
+      - name: Install and start Ollama
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          (ollama serve > /tmp/ollama.log 2>&1 &)
+          for i in $(seq 1 30); do curl -fs localhost:11434/api/tags && break; sleep 1; done
+          ollama pull "$OLLAMA_MODEL"
+      - run: npm ci --prefix server
+      - name: AI integration tests
+        env:
+          OLLAMA_URL: http://localhost:11434
+        run: cd server && TZ=UTC node --test test/integration/ai.test.js

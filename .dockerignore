@@ -1,0 +1,11 @@
+# Keep host builds out of the image: node_modules may hold native binaries for
+# another OS (e.g. better-sqlite3 built for macOS).
+**/node_modules
+**/dist
+**/test-results
+**/playwright-report
+.git
+.github
+data
+*.db
+*.sqlite*

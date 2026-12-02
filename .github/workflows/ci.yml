@@ -1,0 +1,157 @@
+name: CI
+
+# Required checks for master (branch protection): test, integration, audit,
+# dependency-review, codeql (javascript-typescript), codeql (actions), docker.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch: # used by the auto-fix workflows (their PRs are opened with GITHUB_TOKEN)
+  schedule:
+    - cron: '17 6 * * 1' # weekly, to catch newly published advisories
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            web/package-lock.json
+      - run: npm ci --prefix server
+      - run: npm ci --prefix web
+      - name: Server unit tests (scheduler, iCal)
+        run: npm test --prefix server
+      - name: Web component tests
+        run: npm test --prefix web
+      - name: Build web UI
+        run: npm run build --prefix web
+
+  integration:
+    name: integration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Install a real CalDAV server (Radicale)
+        run: pip install radicale
+      - run: npm ci --prefix server
+      - name: Integration tests (real server, real HTTP, real CalDAV, two federated instances)
+        run: npm run test:integration --prefix server
+
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: npm audit — server (all deps)
+        run: npm audit --prefix server --audit-level=moderate
+      - name: npm audit — web (all deps)
+        run: npm audit --prefix web --audit-level=moderate
+
+  dependency-review:
+    name: dependency-review
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Review new dependencies for vulnerabilities and licenses
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@v5
+        with:
+          fail-on-severity: moderate
+          comment-summary-in-pr: on-failure
+      - if: github.event_name != 'pull_request'
+        run: echo "Dependency review only applies to pull requests."
+
+  codeql:
+    name: codeql (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [javascript-typescript, actions]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
+      - name: Fail on open high/critical CodeQL alerts for this ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.ref }}
+        run: |
+          # Wait for the upload above to be processed, then gate on what's open for this ref.
+          for i in $(seq 1 30); do
+            status=$(gh api "repos/${{ github.repository }}/code-scanning/analyses?ref=$REF&per_page=1" --jq '.[0].created_at' 2>/dev/null || true)
+            [ -n "$status" ] && break; sleep 5
+          done
+          count=$(gh api "repos/${{ github.repository }}/code-scanning/alerts?ref=$REF&state=open&per_page=100" \
+            --jq '[.[] | select(.tool.name=="CodeQL") | select(.rule.security_severity_level=="high" or .rule.security_severity_level=="critical" or .rule.severity=="error")] | length')
+          echo "Open high/critical CodeQL alerts on $REF: $count"
+          if [ "$count" != "0" ]; then
+            gh api "repos/${{ github.repository }}/code-scanning/alerts?ref=$REF&state=open&per_page=100" \
+              --jq '.[] | select(.tool.name=="CodeQL") | "- \(.rule.id) (\(.rule.security_severity_level // .rule.severity)) \(.most_recent_instance.location.path):\(.most_recent_instance.location.start_line)"'
+            exit 1
+          fi
+
+  docker:
+    name: docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: flow-calendar:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test the container
+        run: |
+          docker run -d --name flow -p 3000:3000 flow-calendar:ci
+          for i in $(seq 1 30); do curl -fs localhost:3000/api/health && break; sleep 1; done
+          curl -fs localhost:3000/api/health | grep -q flow-calendar
+          curl -fs localhost:3000/ | grep -q '<div id="root">'
+          docker rm -f flow
+      - name: Scan image for vulnerabilities (Trivy)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: flow-calendar:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'

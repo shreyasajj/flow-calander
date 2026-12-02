@@ -33,7 +33,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 ::-webkit-calendar-picker-indicator { filter: invert(0.8); }
 
 .app { display: flex; height: 100vh; overflow: hidden; }
-.center-screen { height: 100vh; display: flex; align-items: center; justify-content: center; color: var(--text-dim); }
+.center-screen { height: 100vh; display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center; color: var(--text-dim); padding: 24px; text-align: center; }
 
 /* ---------- Sidebar ---------- */
 .sidebar {
@@ -472,3 +472,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   z-index: 200;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }
+
+/* Offline snapshot banner */
+.offline-banner {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin: 8px 12px 0; padding: 8px 12px; border-radius: 8px;
+  background: #3a2f12; border: 1px solid #6b5418; color: #f5d27a; font-size: 13px;
+}
+.btn.small { padding: 4px 10px; font-size: 12px; }

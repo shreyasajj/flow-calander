@@ -1,14 +1,37 @@
-function headers() {
-  const h = { 'Content-Type': 'application/json' };
+// Where the Flow server lives. Empty = same origin (the UI served by the server
+// itself). The standalone app stores the server the user connected to.
+const SERVER_KEY = 'flow_server_url';
+
+export function getServerUrl() {
+  return (localStorage.getItem(SERVER_KEY) || '').replace(/\/+$/, '');
+}
+
+export function setServerUrl(url) {
+  if (url) localStorage.setItem(SERVER_KEY, url.replace(/\/+$/, ''));
+  else localStorage.removeItem(SERVER_KEY);
+}
+
+/** Absolute (or same-origin) URL for an API path like "/tasks". */
+export function apiUrl(path) {
+  return `${getServerUrl()}/api${path}`;
+}
+
+/** Public origin of the server, for links shown to the user (feed URLs etc). */
+export function serverOrigin() {
+  return getServerUrl() || window.location.origin;
+}
+
+export function authHeaders(extra = {}) {
+  const h = { ...extra };
   const token = localStorage.getItem('flow_token');
   if (token) h['x-auth-token'] = token;
   return h;
 }
 
 export async function api(path, options = {}) {
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(apiUrl(path), {
     ...options,
-    headers: headers(),
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   if (res.status === 401) {

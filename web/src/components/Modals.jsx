@@ -85,7 +85,8 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
           placeholder="Task name"
           value={form.title}
           onChange={(e) => set('title', e.target.value)}
-          autoFocus
+          // Reviewing an AI draft: don't pop the keyboard over the fields to review.
+          autoFocus={!draft}
           required
         />
         <textarea

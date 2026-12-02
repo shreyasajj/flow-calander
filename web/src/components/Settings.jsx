@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { get, post, put, del } from '../api.js';
+import { get, post, put, del, serverOrigin } from '../api.js';
+import { platform } from '../platform.js';
 
 const DAYS = [
   ['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'],
@@ -107,7 +108,7 @@ function AiSection({ ollama, setOllama, whisper, setWhisper }) {
 function PublishSection({ notify }) {
   const [token, setToken] = useState(null);
   useEffect(() => { get('/feed-info').then((d) => setToken(d.token)).catch(() => {}); }, []);
-  const url = token ? `${window.location.origin}/api/feed/${token}.ics` : '';
+  const url = token ? `${serverOrigin()}/api/feed/${token}.ics` : '';
   const copy = async () => {
     await navigator.clipboard?.writeText(url);
     notify('Feed URL copied');
@@ -355,6 +356,7 @@ export default function Settings({ settings, buddies, refresh, notify }) {
         </button>
       </header>
       <div className="settings-body">
+        {platform.SettingsExtra && <platform.SettingsExtra notify={notify} />}
         <HoursSection
           title="💼 Work hours"
           hint="Work tasks are auto-scheduled inside these windows."

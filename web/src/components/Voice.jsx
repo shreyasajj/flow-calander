@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { post } from '../api.js';
+import { post, apiUrl, authHeaders } from '../api.js';
+import { platform } from '../platform.js';
 
 const SR = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
 const canRecord = typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
@@ -11,18 +12,25 @@ function pickMime() {
   return '';
 }
 
-export default function VoiceModal({ onClose, onDraft, whisperEnabled }) {
+export default function VoiceModal({ onClose, onDraft, whisperEnabled, initialText = '' }) {
   const useWhisper = whisperEnabled && canRecord;
+  const [nativeSpeech, setNativeSpeech] = useState(false);
   const [listening, setListening] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(initialText);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const recRef = useRef(null); // SpeechRecognition instance
   const mediaRef = useRef(null); // { recorder, stream }
   const finalRef = useRef('');
 
+  useEffect(() => {
+    if (useWhisper || !platform.speech) return;
+    platform.speech.available().then(setNativeSpeech).catch(() => {});
+  }, [useWhisper]);
+
   useEffect(() => () => {
+    if (platform.speech) platform.speech.stop().catch?.(() => {});
     recRef.current?.abort?.();
     mediaRef.current?.recorder?.state === 'recording' && mediaRef.current.recorder.stop();
     mediaRef.current?.stream?.getTracks().forEach((t) => t.stop());
@@ -44,10 +52,9 @@ export default function VoiceModal({ onClose, onDraft, whisperEnabled }) {
         if (blob.size < 1000) return;
         setTranscribing(true);
         try {
-          const token = localStorage.getItem('flow_token');
-          const res = await fetch('/api/ai/transcribe', {
+          const res = await fetch(apiUrl('/ai/transcribe'), {
             method: 'POST',
-            headers: { 'Content-Type': blob.type, ...(token ? { 'x-auth-token': token } : {}) },
+            headers: authHeaders({ 'Content-Type': blob.type }),
             body: blob,
           });
           const data = await res.json().catch(() => ({}));
@@ -103,9 +110,27 @@ export default function VoiceModal({ onClose, onDraft, whisperEnabled }) {
     setListening(false);
   };
 
-  const start = useWhisper ? startRecording : startSR;
-  const stop = useWhisper ? stopRecording : stopSR;
-  const micSupported = useWhisper || SR;
+  // --- Native (Android) speech recognition, provided by the Flow app ---
+  const startNative = async () => {
+    setError('');
+    const prefix = text ? text + ' ' : '';
+    setListening(true);
+    try {
+      const result = await platform.speech.listen({ onPartial: (p) => setText((prefix + p).trim()) });
+      if (result) setText((prefix + result).trim());
+    } catch (e) {
+      setError(e.message || 'Speech recognition failed');
+    } finally {
+      setListening(false);
+    }
+  };
+
+  const stopNative = () => platform.speech.stop();
+
+  const engine = useWhisper ? 'whisper' : nativeSpeech ? 'native' : SR ? 'browser' : null;
+  const start = { whisper: startRecording, native: startNative, browser: startSR }[engine];
+  const stop = { whisper: stopRecording, native: stopNative, browser: stopSR }[engine];
+  const micSupported = Boolean(engine);
 
   const create = async () => {
     if (!text.trim()) return;
@@ -144,7 +169,11 @@ export default function VoiceModal({ onClose, onDraft, whisperEnabled }) {
         )}
         {micSupported && (
           <p className="hint engine-note">
-            {useWhisper ? '🔒 Transcribed by your own Whisper server' : 'Using this browser\'s speech recognition'}
+            {engine === 'whisper'
+              ? '🔒 Transcribed by your own Whisper server'
+              : engine === 'native'
+                ? 'Using your device\'s speech recognition'
+                : 'Using this browser\'s speech recognition'}
           </p>
         )}
         <textarea
