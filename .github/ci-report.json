@@ -43,7 +43,7 @@
   "suites": [
     {
       "label": "Unit \u2014 server",
-      "note": "scheduler, iCal, URL helpers",
+      "note": "scheduler, iCal, URL helpers, OIDC configuration and sessions",
       "junit": "tests/unit.xml",
       "coverage": "unit"
     },
@@ -55,7 +55,7 @@
     },
     {
       "label": "Component \u2014 server",
-      "note": "real server, fake Ollama/Whisper/calendars/buddies \u00b7 happy + unhappy paths",
+      "note": "real server, fake Ollama/Whisper/calendars/buddies/OIDC \u00b7 happy + unhappy paths",
       "junit": "tests/component.xml",
       "coverage": "component"
     },
@@ -67,7 +67,7 @@
     },
     {
       "label": "Integration",
-      "note": "real Radicale CalDAV, real ICS feed, two Flow instances \u00b7 happy paths",
+      "note": "real OIDC provider, real Radicale CalDAV, real ICS feed, two Flow instances \u00b7 happy paths",
       "junit": "tests/integration.xml",
       "coverage": "integration"
     }

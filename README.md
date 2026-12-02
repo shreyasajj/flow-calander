@@ -23,7 +23,7 @@ Give Flow your tasks (how long they take, when they're due, how important they a
 - **🤝 Buddy scheduling (federation)** — link a friend's Flow instance with a shared secret. When you create a task you can send it to *their* calendar: their instance automatically finds time for it. If it fits, it's booked and you're both notified; if it doesn't fit, **they get notified that you tried, and you get notified that it couldn't be added**.
 - **🔔 Notifications** — in-app alerts for buddy activity and scheduling outcomes.
 - **Projects** ("sprints") — color-coded, reflected on calendar blocks.
-- **Optional password protection** — set one env var to gate the whole app.
+- **Authelia / OIDC login** — sign in with your identity provider, or enable optional password protection.
 - **Single container, single SQLite file** — trivial to run, back up, and migrate. No accounts, no telemetry.
 
 ## Install the server (Docker)
@@ -77,7 +77,11 @@ Set these in `docker-compose.yml` (or with `-e` on `docker run`):
 | Env var | Default | Purpose |
 |---|---|---|
 | `TZ` | UTC | **Set this to your timezone** — work hours and scheduling use the server clock. |
-| `APP_PASSWORD` | *(unset)* | If set, the UI and API require this password. |
+| `APP_PASSWORD` | *(unset)* | Enables password/header login; can coexist with OIDC. |
+| `OIDC_ISSUER` | *(unset)* | Authelia issuer URL; enables OIDC with the three settings below. |
+| `OIDC_CLIENT_ID` | *(unset)* | Registered OIDC client ID. |
+| `OIDC_CLIENT_SECRET` | *(unset)* | Plaintext OIDC client secret (keep private). |
+| `OIDC_REDIRECT_URI` | *(unset)* | Public callback URL: `https://flow.example.com/api/auth/oidc/callback`. |
 | `OLLAMA_URL` | `http://localhost:11434` | Ollama server for voice/AI task capture (`http://host.docker.internal:11434` if Ollama runs on the Docker host). Also editable in Settings. |
 | `OLLAMA_MODEL` | `llama3.2` | Model to use (`ollama pull llama3.2` first). Also editable in Settings. |
 | `WHISPER_URL` | *(unset)* | Optional self-hosted Whisper server for fully local speech-to-text. Also editable in Settings. |
@@ -113,6 +117,72 @@ npm start             # serves app + API on :3000
 For development: `npm run dev:server` and `npm run dev:web` in two terminals.
 
 ## Setting up each feature
+
+### Authelia / OpenID Connect login
+
+Set these environment variables on Flow and restart it:
+
+```yaml
+environment:
+  - OIDC_ISSUER=https://auth.example.com
+  - OIDC_CLIENT_ID=flow-calendar
+  - OIDC_CLIENT_SECRET=your-plaintext-client-secret
+  - OIDC_REDIRECT_URI=https://flow.example.com/api/auth/oidc/callback
+  - TRUST_PROXY=1
+```
+
+All four `OIDC_*` values are required together; incomplete configuration stops startup.
+The issuer is your Authelia base URL (not `/api/oidc`). Use HTTPS; HTTP is accepted only
+on loopback for local development. The redirect URI must exactly match the public
+Flow callback URL shown above. Flow must be able to reach Authelia's discovery,
+token and JWKS endpoints.
+
+Add a client to your existing Authelia OIDC provider configuration:
+
+```yaml
+identity_providers:
+  oidc:
+    clients:
+      - client_id: flow-calendar
+        client_name: Flow Calendar
+        client_secret: '$pbkdf2-sha512$...'
+        public: false
+        authorization_policy: two_factor
+        redirect_uris:
+          - https://flow.example.com/api/auth/oidc/callback
+        scopes:
+          - openid
+          - profile
+          - email
+        response_types:
+          - code
+        grant_types:
+          - authorization_code
+        token_endpoint_auth_method: client_secret_basic
+        require_pkce: true
+        pkce_challenge_method: S256
+```
+
+Generate the secret hash with `authelia crypto hash generate pbkdf2 --variant sha512`.
+Store the generated hash in Authelia and the matching **plaintext** secret in Flow's
+`OIDC_CLIENT_SECRET`. See the [Authelia client configuration reference](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/)
+for provider setup and access policies. Restrict this client to the intended users
+with Authelia authorization policies: Flow remains a **single shared calendar**;
+every authorized user sees and edits the same tasks, settings and calendar data.
+
+Open the Flow server's built-in web UI and choose **Sign in with Authelia**.
+Sessions last 12 hours, use HTTP-only SameSite cookies, and end when Flow restarts.
+**Sign out** ends the Flow session and clears its offline snapshot; it does not end
+your Authelia SSO session. Deploy one Flow process per instance; sessions are held
+in memory. Authorization codes, provider tokens and client secrets are never sent
+to browser storage.
+
+With OIDC enabled and `APP_PASSWORD` unset, the API requires an OIDC session and
+password login is disabled. You can also set `APP_PASSWORD` to retain password/header
+auth for scripts and the separate Android/PWA client. OIDC browser sessions currently
+work in the server's built-in UI/PWA; the separate Android/PWA client should use
+`APP_PASSWORD` or open the server UI in a browser. CORS does not enable cross-origin
+cookie authentication.
 
 ### Voice / AI task capture
 1. Install [Ollama](https://ollama.com) and `ollama pull llama3.2` (any capable model works — set it in Settings).
@@ -182,10 +252,25 @@ If `APP_PASSWORD` is set, add `-H 'x-auth-token: <password>'`.
 
 The integration suite runs against real services:
 
+- a real OIDC authorization server (`oidc-provider`), started automatically on loopback: password sign-in, consent/grants, discovery, PKCE, signed ID tokens, session cookies, calendar writes, logout, SSO re-login, and independent sessions for two users;
 - a real ICS feed over HTTP;
 - two separate Flow instances that schedule tasks for each other;
 - **CalDAV two-way sync** against a real Radicale server: `pip install radicale`, or set `RADICALE_URL`;
 - **AI capture** against a real Ollama model: set `OLLAMA_URL`, and optionally `OLLAMA_MODEL` (default `qwen2.5:0.5b`).
+
+The OIDC integration tests run automatically with `npm run test:integration --prefix server`:
+the identity provider and Flow run locally with isolated in-memory provider state and
+throwaway Flow databases, with no Docker or external account required. They exercise
+a real protocol implementation; they do not substitute a fake token endpoint. This
+checks OIDC interoperability, while deployment-specific Authelia access policies and
+live credentials still need verification on your instance.
+
+OIDC component tests use a controllable fake provider for invalid claims/signatures,
+provider failures, replay and browser binding, CSRF, session rotation/revocation,
+restart behavior, secure cookies, redirect spoofing, and login rate limits. Unit tests
+cover configuration validation, loopback restrictions, CSRF request rules, credential
+expiry and store capacity. The web component tests cover login choices, session
+bootstrap, logout, logout failures and mobile sign-out.
 
 The Radicale and Ollama tests are skipped when those services aren't available.
 

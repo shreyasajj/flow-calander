@@ -14,6 +14,12 @@ services:
       - TZ=America/New_York
       # Uncomment to password-protect your instance
       # - APP_PASSWORD=change-me
+      # Authelia / OIDC login (set all four; see README for the Authelia client)
+      # - OIDC_ISSUER=https://auth.example.com
+      # - OIDC_CLIENT_ID=flow-calendar
+      # - OIDC_CLIENT_SECRET=your-plaintext-client-secret
+      # - OIDC_REDIRECT_URI=https://flow.example.com/api/auth/oidc/callback
+      # - TRUST_PROXY=1
       # Ollama for voice/AI task capture (host.docker.internal = Ollama on the docker host)
       # - OLLAMA_URL=http://host.docker.internal:11434
       # - OLLAMA_MODEL=llama3.2

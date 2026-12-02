@@ -1,4 +1,5 @@
 import express from 'express';
+import { createOidc } from './oidc.js';
 import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 
 const PASSWORD = process.env.APP_PASSWORD || '';
+const oidc = createOidc(process.env);
+const authRequired = Boolean(PASSWORD || oidc);
 
 // Behind a reverse proxy (Caddy, Traefik, nginx, Cloudflare Tunnel) set TRUST_PROXY=1
 // so rate limits apply per client instead of per proxy.
@@ -37,8 +40,8 @@ const loginLimiter = rateLimit({
 });
 
 // ---------- CORS (for the standalone Flow app: PWA hosted elsewhere + Android) ----------
-// Auth is a header token, never a cookie, so cross-origin access grants nothing
-// a caller doesn't already hold. The Capacitor Android/iOS origins are always
+// Standalone clients use header tokens. OIDC cookies are same-origin only;
+// credentialed cross-origin requests are not enabled. The Capacitor Android/iOS origins are always
 // allowed; add more with CORS_ORIGINS (comma-separated, or "*" for any).
 const NATIVE_ORIGINS = ['https://localhost', 'http://localhost', 'capacitor://localhost', 'ionic://localhost'];
 const EXTRA_ORIGINS = (process.env.CORS_ORIGINS || '').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
@@ -62,11 +65,17 @@ app.use('/api', (req, res, next) => {
 
 app.use(express.json());
 
+oidc?.install(app, loginLimiter);
+
 // Lets the app's "connect to server" screen verify it found a Flow server.
-app.get('/api/health', (req, res) => res.json({ app: 'flow-calendar', ok: true, authRequired: Boolean(PASSWORD) }));
-app.get('/api/auth', (req, res) => res.json({ required: Boolean(PASSWORD) }));
+app.get('/api/health', (req, res) => res.json({ app: 'flow-calendar', ok: true, authRequired }));
+app.get('/api/auth', (req, res) => res.json(oidc
+  ? { required: authRequired, oidc: true, password: Boolean(PASSWORD), authenticated: oidc.authenticated(req) }
+  : { required: authRequired }));
 app.post('/api/auth/login', loginLimiter, (req, res) => {
-  if (!PASSWORD) return res.json({ ok: true });
+  if (!PASSWORD) return oidc
+    ? res.status(401).json({ error: 'Sign in with Authelia' })
+    : res.json({ ok: true });
   if (req.body?.password === PASSWORD) return res.json({ ok: true, token: PASSWORD });
   res.status(401).json({ ok: false, error: 'Wrong password' });
 });
@@ -74,8 +83,13 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
 app.use('/api', (req, res, next) => {
   // /federation and /feed are authenticated separately (buddy secret / feed token).
   if (req.path.startsWith('/auth') || req.path === '/health' || req.path.startsWith('/federation') || req.path.startsWith('/feed/')) return next();
-  if (PASSWORD && req.headers['x-auth-token'] !== PASSWORD) {
+  const passwordValid = PASSWORD && req.headers['x-auth-token'] === PASSWORD;
+  const sessionValid = oidc?.authenticated(req);
+  if (authRequired && !passwordValid && !sessionValid) {
     return res.status(401).json({ error: 'Unauthorized' });
+  }
+  if (sessionValid && !passwordValid && !oidc.safeRequest(req)) {
+    return res.status(403).json({ error: 'Invalid request origin' });
   }
   next();
 });
