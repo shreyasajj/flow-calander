@@ -39,6 +39,8 @@ jobs:
           (cd server && npx eslint . -f json -o ../reports/lint/server.json) || ok=1
           (cd web && npx eslint . -f json -o ../reports/lint/web.json) || ok=1
           [ $ok = 0 ] || npm run lint # print the problems readably, and fail
+      - name: Tests for the CI report script
+        run: node --test '.github/scripts/*.test.mjs'
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with: { name: report-lint, path: reports/, retention-days: 7 }
@@ -239,8 +241,10 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        # A missed coverage threshold fails the job only after the report is published.
         run: |
-          node .github/scripts/ci-report.mjs .github/ci-report.json reports > report.md
+          node .github/scripts/ci-report.mjs .github/ci-report.json reports > report.md || echo "GATE_FAILED=1" >> "$GITHUB_ENV"
+          test -s report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Post or update the PR comment
         if: github.event_name == 'pull_request'
@@ -258,3 +262,8 @@ jobs:
           else
             gh api "repos/$REPO/issues/$PR/comments" -F body=@report.md > /dev/null
           fi
+      - name: Coverage gate
+        if: env.GATE_FAILED == '1'
+        run: |
+          echo "::error::Coverage is below the thresholds in .github/ci-report.json — see the report above."
+          exit 1
