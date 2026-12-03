@@ -43,7 +43,7 @@ describe('<App>', () => {
     window.history.replaceState(null, '', '/?text=call%20mom%20tonight');
     installFakeServer();
     render(<App />);
-    expect(await screen.findByText('Add task by voice')).toBeInTheDocument();
+    expect(await screen.findByText('Ask Flow AI')).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/type it here/)).toHaveValue('call mom tonight');
     expect(window.location.search).toBe('');
   });
@@ -171,11 +171,11 @@ describe('<App> navigation and dialogs', () => {
     await renderApp();
     const opens = [
       [() => sidebar().getByRole('button', { name: '+ New task' }), 'New task'],
-      [() => sidebar().getByRole('button', { name: /Voice add/ }), 'Add task by voice'],
+      [() => sidebar().getByRole('button', { name: /Voice add/ }), 'Ask Flow AI'],
       [() => sidebar().getByRole('button', { name: '+ New event' }), 'New event'],
       [() => sidebar().getByTitle('New project'), 'New project'],
       [() => sidebar().getByRole('button', { name: /Launch/ }), 'Edit project'],
-      [() => bottomNav().getByRole('button', { name: '🎤' }), 'Add task by voice'],
+      [() => bottomNav().getByRole('button', { name: '🎤' }), 'Ask Flow AI'],
     ];
     for (const [button, title] of opens) {
       await userEvent.click(button());
@@ -228,12 +228,33 @@ describe('<App> navigation and dialogs', () => {
   });
 
   it('a voice request turns into a task draft to review', async () => {
-    await renderApp({ routes: { 'POST /ai/task': { draft: { title: 'Book dentist', priority: 'high' } } } });
+    await renderApp({ routes: { 'POST /ai/assist': { type: 'task', draft: { title: 'Book dentist', priority: 'high' } } } });
     await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
     await userEvent.type(screen.getByPlaceholderText(/type it here/), 'book the dentist');
     await userEvent.click(screen.getByRole('button', { name: /Create with AI/ }));
     expect(await screen.findByRole('heading', { level: 2, name: 'Review AI task' })).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Task name')).toHaveValue('Book dentist');
+  });
+
+  it('the AI can draft a new event or a change to an existing one', async () => {
+    const event = { id: 'e1', title: 'Dentist', start_ts: Date.now() + 60 * MIN, end_ts: Date.now() + 120 * MIN, color: '#000' };
+    const replies = [
+      { type: 'event', draft: { title: 'Gym', start_ts: Date.now(), end_ts: Date.now() + 60 * MIN, repeat: { freq: 'daily', interval: 1, days: [], until: null }, fixed: false } },
+      { type: 'update_event', event, changes: { title: 'Orthodontist' }, scope: 'this' },
+    ];
+    await renderApp({ routes: { 'POST /ai/assist': () => replies.shift() } });
+    const ask = async (text) => {
+      await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+      await userEvent.type(screen.getByPlaceholderText(/type it here/), text);
+      await userEvent.click(screen.getByRole('button', { name: /Create with AI/ }));
+    };
+    await ask('gym every day');
+    expect(await screen.findByRole('heading', { level: 2, name: 'Review AI event' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Repeat')).toHaveValue('daily');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await ask('rename the dentist');
+    expect(await screen.findByRole('heading', { level: 2, name: 'Review AI change' })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Event name/)).toHaveValue('Orthodontist');
   });
 
   it('on the plan, blocks and events open for editing and an empty slot creates an event', async () => {
@@ -336,7 +357,7 @@ describe('<App> requests from the host', () => {
   it('shared text from the host opens AI capture; an empty share is ignored', async () => {
     await renderApp();
     act(() => { window.dispatchEvent(new CustomEvent('flow:share', { detail: null })); });
-    expect(dialog('Add task by voice')).toBeNull();
+    expect(dialog('Ask Flow AI')).toBeNull();
     act(() => { window.dispatchEvent(new CustomEvent('flow:share', { detail: 'pick up parcel' })); });
     expect(screen.getByPlaceholderText(/type it here/)).toHaveValue('pick up parcel');
   });

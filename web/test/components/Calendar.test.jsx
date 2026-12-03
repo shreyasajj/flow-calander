@@ -70,6 +70,20 @@ describe('<Calendar> happy paths', () => {
     expect(screen.getByRole('button', { name: 'Holiday' })).toHaveClass('allday-chip');
   });
 
+  it('marks repeating events, and ones that could not avoid a clash', () => {
+    setup({
+      events: [
+        { id: 'r1', title: 'Gym', start_ts: at(9, 7), end_ts: at(9, 8), color: '#000', series_id: 's1', conflict: 0 },
+        { id: 'r2', title: 'Swim', start_ts: at(10, 7), end_ts: at(10, 8), color: '#000', series_id: 's2', conflict: 1 },
+      ],
+    });
+    expect(screen.getByTitle('Gym')).toHaveTextContent('↻ Gym');
+    expect(screen.getByTitle('Gym')).not.toHaveClass('at-risk');
+    const swim = screen.getByTitle('Swim — no free time that day, overlaps another event');
+    expect(swim).toHaveTextContent('⚠ ↻ Swim');
+    expect(swim).toHaveClass('at-risk');
+  });
+
   it('uses the project colour for a block and places it at its start time', () => {
     setup();
     const block = screen.getByTitle('Write report (1h)');

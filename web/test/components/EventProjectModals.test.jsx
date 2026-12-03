@@ -17,7 +17,7 @@ describe('<EventModal> happy paths', () => {
     expect(screen.getByLabelText('Ends')).toHaveValue('2030-01-09T15:00');
     await userEvent.type(screen.getByPlaceholderText(/Event name/), 'Gym');
     await userEvent.click(screen.getByRole('button', { name: 'Add event' }));
-    expect(server.calls.find((c) => c.method === 'POST').body).toEqual({ title: 'Gym', start_ts: at(9, 14), end_ts: at(9, 15), color: '#0984e3' });
+    expect(server.calls.find((c) => c.method === 'POST').body).toEqual({ title: 'Gym', start_ts: at(9, 14), end_ts: at(9, 15), color: '#0984e3', repeat: null, fixed: false });
     expect(onSaved).toHaveBeenCalled();
   });
 
@@ -121,4 +121,112 @@ describe('<ProjectModal>', () => {
     expect(await screen.findByText('Database is locked')).toBeInTheDocument();
     expect(onSaved).not.toHaveBeenCalled();
   });
+});
+
+describe('<EventModal> repeating events', () => {
+  const occurrence = {
+    ...event, id: 'o1', series_id: 's1', occurrence_day: '2030-01-09', fixed: 0,
+    repeat: { freq: 'weekly', interval: 1, days: ['wed'], until: null },
+  };
+  const sent = (server, method) => server.calls.find((c) => c.method === method).body;
+  const repeatSelect = () => screen.getByLabelText('Repeat');
+
+  it('a new event can repeat weekly on chosen days until a date, at a fixed time', async () => {
+    const server = installFakeServer({ routes: { 'POST /events': { event: {} } } });
+    render(<EventModal defaults={{ start_ts: at(9, 7) }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.type(screen.getByPlaceholderText(/Event name/), 'Gym');
+    expect(screen.queryByLabelText(/Fixed time/)).toBeNull();
+    await userEvent.selectOptions(repeatSelect(), 'weekly');
+    expect(screen.getByText('week')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Repeat every'), { target: { value: '2' } });
+    expect(screen.getByText('weeks')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Mo' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Fr' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Mo' }));
+    await userEvent.click(screen.getByRole('button', { name: 'We' }));
+    expect(screen.getByRole('button', { name: 'We' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.change(screen.getByLabelText('Until (optional)'), { target: { value: '2030-03-01' } });
+    await userEvent.click(screen.getByLabelText(/Fixed time/));
+    await userEvent.click(screen.getByRole('button', { name: 'Add event' }));
+    expect(sent(server, 'POST')).toMatchObject({
+      title: 'Gym', repeat: { freq: 'weekly', interval: 2, days: ['fri', 'wed'], until: '2030-03-01' }, fixed: true,
+    });
+  });
+
+  it('daily and monthly repeats have no day picker and no end by default', async () => {
+    const server = installFakeServer({ routes: { 'POST /events': { event: {} } } });
+    render(<EventModal defaults={{ start_ts: at(9, 7) }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.type(screen.getByPlaceholderText(/Event name/), 'Rent');
+    await userEvent.selectOptions(repeatSelect(), 'monthly');
+    expect(screen.getByText('month')).toBeInTheDocument();
+    await userEvent.selectOptions(repeatSelect(), 'daily');
+    expect(screen.getByText('day')).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Repeat on' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Add event' }));
+    expect(sent(server, 'POST').repeat).toEqual({ freq: 'daily', interval: 1, days: [], until: null });
+  });
+
+  it('editing only this occurrence hides the repeat settings', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /events/o1': {} } });
+    render(<EventModal event={occurrence} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByLabelText('Apply to')).toHaveValue('this');
+    expect(screen.queryByLabelText('Repeat')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const body = sent(server, 'PATCH');
+    expect(body.scope).toBe('this');
+    expect(body).not.toHaveProperty('repeat');
+  });
+
+  it('editing the whole series shows and sends its rule', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /events/o1': {} } });
+    render(<EventModal event={occurrence} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.selectOptions(screen.getByLabelText('Apply to'), 'series');
+    expect(repeatSelect()).toHaveValue('weekly');
+    expect(screen.getByRole('button', { name: 'We' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(sent(server, 'PATCH')).toMatchObject({ scope: 'series', repeat: { freq: 'weekly', days: ['wed'] }, fixed: false });
+  });
+
+  it('deletes one occurrence or the whole series', async () => {
+    const server = installFakeServer({ routes: { 'DELETE /events/o1': {} } });
+    const onSaved = vi.fn();
+    render(<EventModal event={occurrence} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Delete this one' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Delete all repeats' }));
+    expect(server.calls.filter((c) => c.method === 'DELETE').map((c) => c.url)).toEqual([
+      expect.stringMatching(/\/api\/events\/o1$/), expect.stringMatching(/\/api\/events\/o1\?scope=series$/),
+    ]);
+    expect(onSaved).toHaveBeenCalledTimes(2);
+  });
+
+  it('warns when a repeat could not find free time that day', () => {
+    installFakeServer();
+    render(<EventModal event={{ ...occurrence, conflict: 1 }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByText(/No free time left that day/)).toBeInTheDocument();
+  });
+});
+
+describe('<EventModal> AI suggestions', () => {
+  it('an AI event draft is shown for review, repeat and all', async () => {
+    const server = installFakeServer({ routes: { 'POST /events': { event: {} } } });
+    const draft = { title: 'Gym', start_ts: at(10, 7), end_ts: at(10, 8), repeat: { freq: 'daily', interval: 1, days: [], until: null }, fixed: true };
+    render(<EventModal draft={draft} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByRole('heading', { name: 'Review AI event' })).toBeInTheDocument();
+    expect(screen.getByText(/Suggested by AI/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Fixed time/)).toBeChecked();
+    await userEvent.click(screen.getByRole('button', { name: 'Add event' }));
+    expect(server.calls[0].body).toMatchObject({ title: 'Gym', start_ts: at(10, 7), repeat: { freq: 'daily' }, fixed: true });
+  });
+
+  it('AI changes to an event are applied on top of it, with the suggested scope', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /events/o1': {} } });
+    const occurrence = { ...event, id: 'o1', series_id: 's1', repeat: { freq: 'daily', interval: 1, days: [], until: null } };
+    render(<EventModal event={occurrence} changes={{ start_ts: at(9, 18), end_ts: at(9, 19), repeat: null }} scope="series" onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByRole('heading', { name: 'Review AI change' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Starts')).toHaveValue('2030-01-09T18:00');
+    expect(repeatSelect()).toHaveValue('none');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(server.calls[0].body).toMatchObject({ title: 'Dentist', start_ts: at(9, 18), scope: 'series', repeat: null });
+  });
+  const repeatSelect = () => screen.getByLabelText('Repeat');
 });

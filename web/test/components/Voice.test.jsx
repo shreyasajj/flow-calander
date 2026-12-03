@@ -40,14 +40,14 @@ const textBox = () => screen.getByPlaceholderText(/type it here/);
 describe('<VoiceModal>', () => {
   it('starts with shared text and turns it into a draft via the AI endpoint', async () => {
     setServerUrl('https://flow.example.com');
-    const draft = { title: 'Book dentist', priority: 'medium' };
-    const server = installFakeServer({ routes: { 'POST /ai/task': { draft } } });
-    const onDraft = vi.fn();
-    render(<VoiceModal initialText="book the dentist next week" onClose={vi.fn()} onDraft={onDraft} />);
+    const result = { type: 'task', draft: { title: 'Book dentist', priority: 'medium' } };
+    const server = installFakeServer({ routes: { 'POST /ai/assist': result } });
+    const onResult = vi.fn();
+    render(<VoiceModal initialText="book the dentist next week" onClose={vi.fn()} onResult={onResult} />);
     expect(screen.getByPlaceholderText(/type it here/)).toHaveValue('book the dentist next week');
     await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
-    expect(server.calls[0]).toMatchObject({ url: 'https://flow.example.com/api/ai/task', body: { text: 'book the dentist next week' } });
-    expect(onDraft).toHaveBeenCalledWith(draft);
+    expect(server.calls[0]).toMatchObject({ url: 'https://flow.example.com/api/ai/assist', body: { messages: [{ role: 'user', content: 'book the dentist next week' }] } });
+    expect(onResult).toHaveBeenCalledWith(result);
   });
 
   it('uses native device speech recognition when the host provides it', async () => {
@@ -58,7 +58,7 @@ describe('<VoiceModal>', () => {
       stop: vi.fn().mockResolvedValue(),
     };
     setPlatform({ speech });
-    render(<VoiceModal onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<VoiceModal onClose={vi.fn()} onResult={vi.fn()} />);
     expect(await screen.findByText(/device's speech recognition/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /tap to speak/i }));
     await waitFor(() => expect(screen.getByPlaceholderText(/type it here/)).toHaveValue('mow the lawn on saturday'));
@@ -73,24 +73,48 @@ describe('<VoiceModal>', () => {
     vi.resetModules();
     const { default: FreshVoice } = await import('../../src/components/Voice.jsx');
     setPlatform({ speech: { available: vi.fn().mockResolvedValue(true), listen: vi.fn(), stop: vi.fn() } });
-    render(<FreshVoice whisperEnabled onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<FreshVoice whisperEnabled onClose={vi.fn()} onResult={vi.fn()} />);
     expect(screen.getByText(/your own Whisper server/)).toBeInTheDocument();
   });
 
+  it('answers follow-up questions in a conversation until the AI has what it needs', async () => {
+    const replies = [
+      { type: 'question', question: 'What time is the meeting?' },
+      { type: 'event', draft: { title: 'Meeting with Sam' } },
+    ];
+    const server = installFakeServer({ routes: { 'POST /ai/assist': () => replies.shift() } });
+    const onResult = vi.fn();
+    render(<VoiceModal initialText="meeting with Sam on Friday" onClose={vi.fn()} onResult={onResult} />);
+    expect(screen.getByText(/gym every weekday at 7am/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    expect(await screen.findByText('What time is the meeting?')).toHaveClass('chat-msg', 'assistant');
+    expect(screen.getByText('meeting with Sam on Friday')).toHaveClass('chat-msg', 'user');
+    expect(screen.getByPlaceholderText('Your answer…')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Reply' })).toBeDisabled();
+    await userEvent.type(screen.getByPlaceholderText('Your answer…'), '3pm');
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }));
+    await waitFor(() => expect(onResult).toHaveBeenCalledWith({ type: 'event', draft: { title: 'Meeting with Sam' } }));
+    expect(server.calls[1].body.messages).toEqual([
+      { role: 'user', content: 'meeting with Sam on Friday' },
+      { role: 'assistant', content: 'What time is the meeting?' },
+      { role: 'user', content: '3pm' },
+    ]);
+  });
+
   it('shows AI errors without closing', async () => {
-    installFakeServer({ routes: { 'POST /ai/task': () => new Response(JSON.stringify({ error: 'Could not reach the AI model' }), { status: 502 }) } });
-    const onDraft = vi.fn();
-    render(<VoiceModal initialText="something" onClose={vi.fn()} onDraft={onDraft} />);
+    installFakeServer({ routes: { 'POST /ai/assist': () => new Response(JSON.stringify({ error: 'Could not reach the AI model' }), { status: 502 }) } });
+    const onResult = vi.fn();
+    render(<VoiceModal initialText="something" onClose={vi.fn()} onResult={onResult} />);
     await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
     expect(await screen.findByText('Could not reach the AI model')).toBeInTheDocument();
-    expect(onDraft).not.toHaveBeenCalled();
+    expect(onResult).not.toHaveBeenCalled();
   });
 
   it('records with Whisper and appends the transcript to what was typed', async () => {
     const server = installFakeServer({ routes: { 'POST /ai/transcribe': { text: 'and book the dentist' } } });
     localStorage.setItem('flow_token', 'tok');
     const Voice = await loadVoice();
-    render(<Voice whisperEnabled initialText="call mom" onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<Voice whisperEnabled initialText="call mom" onClose={vi.fn()} onResult={vi.fn()} />);
     await tapToSpeak();
     await stop();
     await waitFor(() => expect(textBox()).toHaveValue('call mom and book the dentist'));
@@ -102,13 +126,13 @@ describe('<VoiceModal>', () => {
 describe('<VoiceModal> unhappy paths', () => {
   it('nothing can be created from empty text', () => {
     installFakeServer();
-    render(<VoiceModal onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<VoiceModal onClose={vi.fn()} onResult={vi.fn()} />);
     expect(screen.getByRole('button', { name: /create with ai/i })).toBeDisabled();
   });
 
   it('without any speech engine it says to type instead', () => {
     installFakeServer();
-    render(<VoiceModal onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<VoiceModal onClose={vi.fn()} onResult={vi.fn()} />);
     expect(screen.getByText(/Voice input isn't supported by this browser/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /tap to speak/i })).toBeNull();
   });
@@ -116,7 +140,7 @@ describe('<VoiceModal> unhappy paths', () => {
   it('a device speech failure is shown and the mic can be tried again', async () => {
     installFakeServer();
     setPlatform({ speech: { available: vi.fn().mockResolvedValue(true), listen: vi.fn().mockRejectedValue(new Error('No speech recognition service on this phone')), stop: vi.fn().mockResolvedValue() } });
-    render(<VoiceModal onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<VoiceModal onClose={vi.fn()} onResult={vi.fn()} />);
     await screen.findByText(/device's speech recognition/);
     await tapToSpeak();
     expect(await screen.findByText('No speech recognition service on this phone')).toBeInTheDocument();
@@ -126,7 +150,7 @@ describe('<VoiceModal> unhappy paths', () => {
   it('a device that reports no speech service falls back to typing', async () => {
     installFakeServer();
     setPlatform({ speech: { available: vi.fn().mockResolvedValue(false), listen: vi.fn(), stop: vi.fn() } });
-    render(<VoiceModal onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<VoiceModal onClose={vi.fn()} onResult={vi.fn()} />);
     expect(await screen.findByText(/Voice input isn't supported/)).toBeInTheDocument();
   });
 
@@ -134,7 +158,7 @@ describe('<VoiceModal> unhappy paths', () => {
     installFakeServer();
     const denied = Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' });
     const Voice = await loadVoice({ getUserMedia: vi.fn().mockRejectedValue(denied) });
-    render(<Voice whisperEnabled onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<Voice whisperEnabled onClose={vi.fn()} onResult={vi.fn()} />);
     await tapToSpeak();
     expect(await screen.findByText('Microphone access was denied. Allow it in your browser settings.')).toBeInTheDocument();
   });
@@ -142,7 +166,7 @@ describe('<VoiceModal> unhappy paths', () => {
   it('a Whisper failure is shown and the typed text is kept', async () => {
     installFakeServer({ routes: { 'POST /ai/transcribe': fail(502, 'Whisper server responded 500: CUDA out of memory') } });
     const Voice = await loadVoice();
-    render(<Voice whisperEnabled initialText="call mom" onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<Voice whisperEnabled initialText="call mom" onClose={vi.fn()} onResult={vi.fn()} />);
     await tapToSpeak();
     await stop();
     expect(await screen.findByText('Whisper server responded 500: CUDA out of memory')).toBeInTheDocument();
@@ -156,7 +180,7 @@ describe('<VoiceModal> unhappy paths', () => {
       stop() { this.ondataavailable?.({ data: new Blob([new Uint8Array(10)]) }); this.onstop?.(); }
     }
     const Voice = await loadVoice({ recorder: Silent });
-    render(<Voice whisperEnabled onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<Voice whisperEnabled onClose={vi.fn()} onResult={vi.fn()} />);
     await tapToSpeak();
     await stop();
     expect(screen.getByRole('button', { name: /tap to speak/i })).toBeInTheDocument();
@@ -171,7 +195,7 @@ describe('<VoiceModal> unhappy paths', () => {
       abort() {}
     }
     const Voice = await loadVoice({ recorder: null, speechRecognition: DeniedSR });
-    render(<Voice onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<Voice onClose={vi.fn()} onResult={vi.fn()} />);
     expect(screen.getByText(/this browser's speech recognition/)).toBeInTheDocument();
     await tapToSpeak();
     expect(await screen.findByText(/Microphone access was denied/)).toBeInTheDocument();
@@ -195,7 +219,7 @@ describe('<VoiceModal> recording details', () => {
       constructor(stream, opts) { super(stream, opts); options = opts; this.mimeType = ''; }
     }
     const Voice = await loadVoice({ recorder: NoFormats });
-    render(<Voice whisperEnabled onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<Voice whisperEnabled onClose={vi.fn()} onResult={vi.fn()} />);
     await tapToSpeak();
     await stop();
     await waitFor(() => expect(textBox()).toHaveValue('water the plants'));
@@ -206,7 +230,7 @@ describe('<VoiceModal> recording details', () => {
   it('a transcription error page that is not JSON reports the status', async () => {
     installFakeServer({ routes: { 'POST /ai/transcribe': () => new Response('<html>Bad gateway</html>', { status: 502 }) } });
     const Voice = await loadVoice();
-    render(<Voice whisperEnabled onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<Voice whisperEnabled onClose={vi.fn()} onResult={vi.fn()} />);
     await tapToSpeak();
     await stop();
     expect(await screen.findByText('Transcription failed (502)')).toBeInTheDocument();
@@ -216,7 +240,7 @@ describe('<VoiceModal> recording details', () => {
     installFakeServer();
     const missing = Object.assign(new Error('Requested device not found'), { name: 'NotFoundError' });
     const Voice = await loadVoice({ getUserMedia: vi.fn().mockRejectedValue(missing) });
-    render(<Voice whisperEnabled onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<Voice whisperEnabled onClose={vi.fn()} onResult={vi.fn()} />);
     await tapToSpeak();
     expect(await screen.findByText('Could not start recording: Requested device not found')).toBeInTheDocument();
   });
@@ -226,7 +250,7 @@ describe('<VoiceModal> browser speech recognition', () => {
   it('adds final and in-progress words to what was typed, and Stop ends listening', async () => {
     installFakeServer();
     const Voice = await loadVoice({ recorder: null, speechRecognition: FakeSR });
-    render(<Voice onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<Voice onClose={vi.fn()} onResult={vi.fn()} />);
     await userEvent.type(textBox(), 'call mom');
     await tapToSpeak();
     expect(FakeSR.last.lang).toBe(navigator.language);
@@ -240,7 +264,7 @@ describe('<VoiceModal> browser speech recognition', () => {
   it('starting with nothing typed shows only what was heard', async () => {
     installFakeServer();
     const Voice = await loadVoice({ recorder: null, speechRecognition: FakeSR });
-    render(<Voice onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<Voice onClose={vi.fn()} onResult={vi.fn()} />);
     await tapToSpeak();
     act(() => FakeSR.last.onresult({ resultIndex: 0, results: [result('feed the cat', true)] }));
     act(() => FakeSR.last.onend());
@@ -253,7 +277,7 @@ describe('<VoiceModal> browser speech recognition', () => {
     Object.defineProperty(navigator, 'language', { value: '', configurable: true });
     try {
       const Voice = await loadVoice({ recorder: null, speechRecognition: FakeSR });
-      render(<Voice onClose={vi.fn()} onDraft={vi.fn()} />);
+      render(<Voice onClose={vi.fn()} onResult={vi.fn()} />);
       await tapToSpeak();
       expect(FakeSR.last.lang).toBe('en-US');
     } finally {
@@ -264,7 +288,7 @@ describe('<VoiceModal> browser speech recognition', () => {
   it('a cancelled recognition is silent; other errors are shown', async () => {
     installFakeServer();
     const Voice = await loadVoice({ recorder: null, speechRecognition: FakeSR });
-    render(<Voice onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<Voice onClose={vi.fn()} onResult={vi.fn()} />);
     await tapToSpeak();
     act(() => FakeSR.last.onerror({ error: 'aborted' }));
     expect(document.querySelector('.error')).toBeNull();
@@ -284,7 +308,7 @@ describe('<VoiceModal> device speech recognition', () => {
       stop: vi.fn(),
     };
     setPlatform({ speech });
-    render(<VoiceModal initialText="buy" onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<VoiceModal initialText="buy" onClose={vi.fn()} onResult={vi.fn()} />);
     await screen.findByText(/device's speech recognition/);
     await tapToSpeak();
     expect(textBox()).toHaveValue('buy milk');
@@ -298,7 +322,7 @@ describe('<VoiceModal> device speech recognition', () => {
   it('a device error without a message shows a generic one', async () => {
     installFakeServer();
     setPlatform({ speech: { available: vi.fn().mockResolvedValue(true), listen: vi.fn().mockRejectedValue({}), stop: vi.fn() } });
-    render(<VoiceModal onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<VoiceModal onClose={vi.fn()} onResult={vi.fn()} />);
     await screen.findByText(/device's speech recognition/);
     await tapToSpeak();
     expect(await screen.findByText('Speech recognition failed')).toBeInTheDocument();
@@ -307,7 +331,7 @@ describe('<VoiceModal> device speech recognition', () => {
   it('a device whose speech check fails falls back to typing', async () => {
     installFakeServer();
     setPlatform({ speech: { available: vi.fn().mockRejectedValue(new Error('plugin missing')), listen: vi.fn(), stop: vi.fn() } });
-    render(<VoiceModal onClose={vi.fn()} onDraft={vi.fn()} />);
+    render(<VoiceModal onClose={vi.fn()} onResult={vi.fn()} />);
     await act(async () => {});
     expect(screen.getByText(/Voice input isn't supported/)).toBeInTheDocument();
   });
@@ -316,7 +340,7 @@ describe('<VoiceModal> device speech recognition', () => {
     installFakeServer();
     const stopListening = vi.fn(() => { throw new Error('not listening'); });
     setPlatform({ speech: { available: vi.fn().mockResolvedValue(true), listen: vi.fn(), stop: stopListening } });
-    const { unmount } = render(<VoiceModal onClose={vi.fn()} onDraft={vi.fn()} />);
+    const { unmount } = render(<VoiceModal onClose={vi.fn()} onResult={vi.fn()} />);
     await screen.findByText(/device's speech recognition/);
     unmount();
     await waitFor(() => expect(stopListening).toHaveBeenCalledOnce());
@@ -327,7 +351,7 @@ describe('<VoiceModal> closing', () => {
   it('✕ or a click outside closes it; a click inside does not', async () => {
     installFakeServer();
     const onClose = vi.fn();
-    render(<VoiceModal onClose={onClose} onDraft={vi.fn()} />);
+    render(<VoiceModal onClose={onClose} onResult={vi.fn()} />);
     fireEvent.mouseDown(document.querySelector('.voice-modal'));
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.mouseDown(document.querySelector('.modal-backdrop'));

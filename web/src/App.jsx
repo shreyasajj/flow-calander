@@ -360,6 +360,9 @@ export default function App() {
         <EventModal
           event={modal.event}
           defaults={modal.defaults}
+          draft={modal.draft}
+          changes={modal.changes}
+          scope={modal.scope}
           onClose={() => setModal(null)}
           onSaved={() => { setModal(null); refresh(); notify('Schedule updated'); }}
         />
@@ -376,7 +379,9 @@ export default function App() {
           whisperEnabled={Boolean(settings.whisper?.url)}
           initialText={modal.initialText}
           onClose={() => setModal(null)}
-          onDraft={(draft) => setModal({ type: 'task', draft })}
+          onResult={(r) => setModal(r.type === 'update_event'
+            ? { type: 'event', event: r.event, changes: r.changes, scope: r.scope }
+            : { type: r.type, draft: r.draft })}
         />
       )}
       {modal?.type === 'notifications' && (

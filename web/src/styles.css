@@ -190,6 +190,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .cal-item.block { border-left: 3px solid; color: var(--text); }
 .cal-item.block:hover { filter: brightness(1.2); }
 .cal-item.block.at-risk { outline: 1px solid var(--danger); }
+.cal-item.event.at-risk { outline: 1px dashed var(--danger); }
 
 /* ---------- Tasks ---------- */
 .tasks-view { display: flex; flex-direction: column; height: 100%; }
@@ -295,6 +296,28 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .swatches { display: flex; gap: 8px; }
 .swatch { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; }
 .swatch.selected { border-color: #fff; }
+.hint.warn { color: var(--danger); margin-bottom: 0; }
+.inline-field { display: flex; align-items: center; gap: 8px; }
+.inline-field input { width: 72px; }
+.day-picker { display: flex; gap: 6px; flex-wrap: wrap; }
+.day-btn {
+  width: 36px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.day-btn.selected { background: var(--accent); border-color: var(--accent); color: #fff; }
+.form label.checkbox-row { flex-direction: row; align-items: flex-start; gap: 8px; cursor: pointer; }
+.checkbox-row input { margin-top: 2px; }
+
+/* ---------- AI conversation ---------- */
+.chat { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; max-height: 220px; overflow-y: auto; }
+.chat-msg { padding: 8px 10px; border-radius: 10px; font-size: 13px; max-width: 85%; }
+.chat-msg.user { align-self: flex-end; background: var(--accent); color: #fff; }
+.chat-msg.assistant { align-self: flex-start; background: var(--bg-3); border: 1px solid var(--border); }
 
 /* ---------- All-day row ---------- */
 .allday-row {

@@ -1,0 +1,251 @@
+// Component: repeating events on a real server. Flexible repeats move out of
+// the way of other events; fixed repeats keep their time. Runs in UTC.
+import { describe, test, before, after, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { startServer, clearSeed } from '../support/server.js';
+
+const H = 60 * 60 * 1000;
+const DAY = 24 * H;
+let server;
+
+before(async () => {
+  server = await startServer();
+  await clearSeed(server);
+});
+after(() => server?.stop());
+
+const post = (p, body) => server.api(p, { method: 'POST', body });
+const patch = (p, body) => server.api(p, { method: 'PATCH', body });
+const del = (p) => server.api(p, { method: 'DELETE' });
+const events = async () => (await server.api('/events')).data;
+const today = () => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
+/** UTC timestamp `days` from today at hour `h`. */
+const at = (days, h) => today() + days * DAY + h * H;
+const key = (ts) => new Date(ts).toISOString().slice(0, 10);
+const ofSeries = async (seriesId) => (await events()).filter((e) => e.series_id === seriesId);
+
+afterEach(async () => {
+  // Delete one-off events and whole series (one request each) so every test starts empty.
+  const seen = new Set();
+  for (const e of await events()) {
+    if (e.series_id && seen.has(e.series_id)) continue;
+    seen.add(e.series_id);
+    await del(`/events/${e.id}?scope=series`);
+  }
+});
+
+describe('creating repeating events', () => {
+  test('a daily repeat fills the next 90 days with occurrences that carry the rule', async () => {
+    const { status, data } = await post('/events', {
+      title: ' Gym ', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'daily' },
+    });
+    assert.equal(status, 200);
+    assert.deepEqual(data.series.freq, 'daily');
+    assert.equal(data.series.fixed, 0);
+    assert.equal(data.event.start_ts, at(1, 7));
+    assert.equal(data.event.title, 'Gym');
+    const occ = await ofSeries(data.event.series_id);
+    assert.equal(occ.length, 90); // tomorrow … today + 90
+    assert.ok(occ.every((e) => new Date(e.start_ts).getUTCHours() === 7 && e.end_ts - e.start_ts === H));
+    assert.deepEqual(occ[0].repeat, { freq: 'daily', interval: 1, days: [], until: null });
+    assert.equal(occ[0].fixed, 0);
+  });
+
+  test('weekly on chosen days until a date', async () => {
+    const until = key(at(14, 0));
+    const { data } = await post('/events', {
+      title: 'Class', start_ts: at(0, 23), end_ts: at(0, 23) + H / 2, repeat: { freq: 'weekly', days: ['mon', 'thu'], until }, fixed: true,
+    });
+    const occ = await ofSeries(data.event.series_id);
+    assert.ok(occ.length >= 3 && occ.length <= 5, `${occ.length} occurrences`);
+    assert.ok(occ.every((e) => [1, 4].includes(new Date(e.start_ts).getUTCDay()) && key(e.start_ts) <= until));
+    assert.equal(occ[0].fixed, 1);
+  });
+
+  test('a series that started in the past answers with its next occurrence, or none if it is over', async () => {
+    const { data: running } = await post('/events', { title: 'Run', start_ts: at(-3, 6), end_ts: at(-3, 7), repeat: { freq: 'daily' } });
+    assert.equal(key(running.event.start_ts), key(at(0, 0)), 'occurrences start today');
+    const { data: over } = await post('/events', {
+      title: 'Old', start_ts: at(-3, 6), end_ts: at(-3, 7), repeat: { freq: 'daily', until: key(at(-2, 0)) },
+    });
+    assert.equal(over.event, null);
+    assert.ok(over.series.id);
+  });
+
+  test('bad repeat rules are 400s and create nothing', async () => {
+    for (const repeat of [{ freq: 'hourly' }, { freq: 'daily', until: 'next year' }, { freq: 'daily', until: key(at(-1, 0)) }]) {
+      const { status, data } = await post('/events', { title: 'x', start_ts: at(1, 9), end_ts: at(1, 10), repeat });
+      assert.equal(status, 400, JSON.stringify(repeat));
+      assert.ok(data.error);
+    }
+    assert.equal((await events()).length, 0);
+  });
+
+  test('repeat "none" creates a one-off event', async () => {
+    const { data } = await post('/events', { title: 'Once', start_ts: at(1, 9), end_ts: at(1, 10), repeat: { freq: 'none' } });
+    assert.equal(data.event.series_id, undefined);
+    assert.equal((await events()).length, 1);
+  });
+});
+
+describe('repeats do not collide unless they are fixed', () => {
+  test('a flexible occurrence moves to the nearest free time, and back when the clash is gone', async () => {
+    const { data: meeting } = await post('/events', { title: 'Meeting', start_ts: at(2, 7), end_ts: at(2, 8) });
+    const { data } = await post('/events', { title: 'Gym', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'daily' } });
+    const onDay2 = async () => (await ofSeries(data.event.series_id)).find((e) => e.occurrence_day === key(at(2, 0)));
+    let gym = await onDay2();
+    assert.equal(gym.start_ts, at(2, 8), 'moved to right after the meeting');
+    assert.equal(gym.preferred_start_ts, at(2, 7));
+    assert.equal(gym.conflict, 0);
+
+    // A new one-off event pushes the next day's occurrence too.
+    const { data: dentist } = await post('/events', { title: 'Dentist', start_ts: at(3, 7), end_ts: at(3, 9) });
+    const day3 = (await ofSeries(data.event.series_id)).find((e) => e.occurrence_day === key(at(3, 0)));
+    assert.equal(day3.start_ts, at(3, 6), '06:00 is nearer than 09:00');
+
+    await del(`/events/${meeting.event.id}`);
+    gym = await onDay2();
+    assert.equal(gym.start_ts, at(2, 7), 'back at its usual time');
+    await del(`/events/${dentist.event.id}`);
+  });
+
+  test('two flexible repeats at the same time take turns instead of overlapping', async () => {
+    const { data: a } = await post('/events', { title: 'Walk', start_ts: at(1, 12), end_ts: at(1, 13), repeat: { freq: 'daily' } });
+    const { data: b } = await post('/events', { title: 'Read', start_ts: at(1, 12), end_ts: at(1, 13), repeat: { freq: 'daily' } });
+    const all = (await events()).filter((e) => e.occurrence_day === key(at(1, 0)));
+    const [x, y] = all.sort((p, q) => p.start_ts - q.start_ts);
+    assert.ok(x.end_ts <= y.start_ts, 'no overlap');
+    assert.ok([a.event.series_id, b.event.series_id].includes(x.series_id));
+  });
+
+  test('a fixed repeat keeps its time even when it clashes', async () => {
+    await post('/events', { title: 'Meeting', start_ts: at(2, 7), end_ts: at(2, 8) });
+    const { data } = await post('/events', { title: 'Class', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'daily' }, fixed: true });
+    const day2 = (await ofSeries(data.event.series_id)).find((e) => e.occurrence_day === key(at(2, 0)));
+    assert.equal(day2.start_ts, at(2, 7));
+  });
+
+  test('when the day has no room the occurrence stays put and is flagged', async () => {
+    await post('/events', { title: 'Conference', start_ts: at(2, 5), end_ts: at(2, 23) + H / 2 });
+    const { data } = await post('/events', { title: 'Gym', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'daily' } });
+    const day2 = (await ofSeries(data.event.series_id)).find((e) => e.occurrence_day === key(at(2, 0)));
+    assert.equal(day2.start_ts, at(2, 7));
+    assert.equal(day2.conflict, 1);
+  });
+
+  test('occurrences that already started are not moved', async () => {
+    const { data } = await post('/events', { title: 'Early', start_ts: at(0, 0), end_ts: at(0, 2), repeat: { freq: 'daily' } });
+    await post('/events', { title: 'Lunch', start_ts: at(0, 1), end_ts: at(0, 1) + H / 2 });
+    const todayOcc = (await ofSeries(data.event.series_id)).find((e) => e.occurrence_day === key(at(0, 0)));
+    assert.equal(todayOcc.start_ts, at(0, 0));
+  });
+
+  test('task blocks are planned around repeating events', async () => {
+    const { data } = await post('/events', { title: 'Gym', start_ts: at(1, 9), end_ts: at(1, 12), repeat: { freq: 'daily' }, fixed: true });
+    const { data: task } = await post('/tasks', { title: 'Work' });
+    const occ = await ofSeries(data.event.series_id);
+    assert.ok(task.schedule.blocks.length > 0);
+    for (const b of task.schedule.blocks) {
+      assert.ok(!occ.some((e) => b.start_ts < e.end_ts && b.end_ts > e.start_ts), 'no block inside a repeat');
+    }
+    await del(`/tasks/${task.task.id}`);
+  });
+});
+
+describe('editing and deleting repeating events', () => {
+  test('editing one occurrence turns it into a one-off and leaves the rest', async () => {
+    const { data } = await post('/events', { title: 'Gym', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'daily' } });
+    const occ = await ofSeries(data.event.series_id);
+    const { status, data: edited } = await patch(`/events/${occ[1].id}`, { start_ts: at(2, 18), end_ts: at(2, 19) });
+    assert.equal(status, 200);
+    assert.equal(edited.event.series_id, null);
+    assert.equal(edited.event.start_ts, at(2, 18));
+    await server.api('/schedule'); // a replan must not bring the old occurrence back
+    const after = await ofSeries(data.event.series_id);
+    assert.equal(after.length, occ.length - 1);
+    assert.ok(!after.some((e) => e.occurrence_day === key(at(2, 0))));
+    await del(`/events/${edited.event.id}`);
+  });
+
+  test('editing the series moves every future occurrence', async () => {
+    const { data } = await post('/events', { title: 'Gym', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'weekly', interval: 2, days: ['mon', 'wed', 'fri'] } });
+    const before = await ofSeries(data.event.series_id);
+    const second = before[1];
+    const start = second.start_ts + H;
+    const { data: edited } = await patch(`/events/${second.id}`, { scope: 'series', title: 'Gym (evening)', start_ts: start, end_ts: start + 2 * H });
+    assert.equal(edited.event.title, 'Gym (evening)');
+    const after = await ofSeries(data.event.series_id);
+    assert.deepEqual(after.map((e) => e.occurrence_day), before.map((e) => e.occurrence_day), 'same days: the rhythm is kept');
+    assert.ok(after.every((e) => new Date(e.start_ts).getUTCHours() === 8 && e.end_ts - e.start_ts === 2 * H));
+  });
+
+  test('moving the series to another day starts it from there; fixed can be switched on', async () => {
+    const { data } = await post('/events', { title: 'Swim', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'daily', interval: 3 } });
+    const [first] = await ofSeries(data.event.series_id);
+    const { data: edited } = await patch(`/events/${first.id}`, { scope: 'series', start_ts: at(2, 7), end_ts: at(2, 8), fixed: true });
+    assert.equal(edited.event.occurrence_day, key(at(2, 0)));
+    assert.equal(edited.event.fixed, 1);
+    const days = (await ofSeries(data.event.series_id)).map((e) => e.occurrence_day);
+    assert.deepEqual(days.slice(0, 2), [key(at(2, 0)), key(at(5, 0))]);
+  });
+
+  test('changing the rule of the series', async () => {
+    const { data } = await post('/events', { title: 'Standup', start_ts: at(1, 9), end_ts: at(1, 10), repeat: { freq: 'daily' } });
+    const [first] = await ofSeries(data.event.series_id);
+    await patch(`/events/${first.id}`, { scope: 'series', repeat: { freq: 'weekly', days: ['tue'] } });
+    const occ = await ofSeries(data.event.series_id);
+    assert.ok(occ.every((e) => new Date(e.start_ts).getUTCDay() === 2));
+    assert.equal(occ[0].repeat.freq, 'weekly');
+    const bad = await patch(`/events/${occ[0].id}`, { scope: 'series', repeat: { freq: 'yearly' } });
+    assert.equal(bad.status, 400);
+  });
+
+  test('stopping a series keeps the edited occurrence as a one-off', async () => {
+    const { data } = await post('/events', { title: 'Gym', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'daily' } });
+    const [first] = await ofSeries(data.event.series_id);
+    const { data: stopped } = await patch(`/events/${first.id}`, { scope: 'series', repeat: null, title: 'Last gym' });
+    assert.equal(stopped.event.series_id, null);
+    assert.equal(stopped.event.title, 'Last gym');
+    assert.equal((await ofSeries(data.event.series_id)).length, 0);
+    assert.equal((await events()).length, 1);
+  });
+
+  test('a one-off event can start repeating', async () => {
+    const { data } = await post('/events', { title: 'Piano', start_ts: at(1, 17), end_ts: at(1, 18) });
+    const { data: once } = await patch(`/events/${data.event.id}`, { repeat: { freq: 'none' }, title: 'Piano lesson' });
+    assert.equal(once.event.series_id, null, 'repeat none keeps it a one-off');
+    const { data: repeating } = await patch(`/events/${data.event.id}`, { repeat: { freq: 'weekly' }, fixed: true });
+    assert.ok(repeating.event.series_id);
+    assert.equal(repeating.event.start_ts, at(1, 17));
+    assert.equal(repeating.event.title, 'Piano lesson');
+    assert.equal(repeating.event.fixed, 1);
+    assert.equal((await events()).filter((e) => e.id === data.event.id).length, 0, 'the one-off became the series');
+    assert.equal((await patch(`/events/${repeating.event.id}`, { repeat: { freq: 'daily', until: 'soon' } })).status, 200, 'without scope only this occurrence is edited');
+  });
+
+  test('a one-off with a bad repeat rule is a 400; no body changes nothing', async () => {
+    const { data } = await post('/events', { title: 'Piano', start_ts: at(1, 17), end_ts: at(1, 18) });
+    const { data: same } = await server.api(`/events/${data.event.id}`, { method: 'PATCH' });
+    assert.equal(same.event.start_ts, at(1, 17));
+    assert.equal((await patch(`/events/${data.event.id}`, { repeat: { freq: 'hourly' } })).status, 400);
+  });
+
+  test('deleting one occurrence skips that day; scope=series deletes them all', async () => {
+    const { data } = await post('/events', { title: 'Gym', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'daily' } });
+    const occ = await ofSeries(data.event.series_id);
+    await del(`/events/${occ[0].id}`);
+    await server.api('/schedule');
+    const after = await ofSeries(data.event.series_id);
+    assert.equal(after.length, occ.length - 1);
+    assert.notEqual(after[0].occurrence_day, occ[0].occurrence_day);
+    await del(`/events/${after[0].id}?scope=series`);
+    assert.equal((await events()).length, 0);
+  });
+
+  test('the published feed includes repeating events', async () => {
+    await post('/events', { title: 'Gym', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'daily' } });
+    const { data: info } = await server.api('/feed-info');
+    const ics = await (await fetch(`${server.url}/api/feed/${info.token}.ics`)).text();
+    assert.ok((ics.match(/SUMMARY:Gym\r\n/g) || []).length >= 90);
+  });
+});
