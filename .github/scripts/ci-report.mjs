@@ -243,6 +243,21 @@ const resultIcon = (r) => ({ success: '✅', failure: '❌', cancelled: '⏹️'
 const pct = (p) => `${p.toFixed(1).replace(/\.0$/, '')}%`;
 const dot = (p) => (p >= 80 ? '🟢' : p >= 60 ? '🟡' : '🔴');
 const cov = (r) => (r.total ? `${dot(r.pct)} ${pct(r.pct)} <sub>${r.covered}/${r.total}</sub>` : '—');
+/**
+ * The Tests table's coverage cell. A suite that owns files shows how fully it covers them
+ * (green only when its thresholds are met); any other suite shows, without a colour, how
+ * much code it reaches on its own: a partial number there is expected, not a problem.
+ */
+function suiteCoverage(s) {
+  if (s.owned) {
+    const low = Math.min(...MEASURES.map((k) => s.owned[k].pct));
+    const met = !checkThresholds(s.owned, s.thresholds).length;
+    const n = s.owned.files.total;
+    return `${met ? '🟢' : low >= 60 ? '🟡' : '🔴'} ${pct(s.owned.lines.pct)} lines · ${pct(s.owned.branches.pct)} branches<br><sub>of the ${n} file${n === 1 ? '' : 's'} it owns</sub>`;
+  }
+  if (s.coverageSummary) return `reaches ${pct(s.coverageSummary.lines.pct)} <sub>${s.coverageSummary.lines.covered}/${s.coverageSummary.lines.total} lines</sub>`;
+  return '—';
+}
 // Safe inside a markdown table cell: escape backslashes and pipes, neutralise HTML, one line.
 export const cell = (s) =>
   String(s)
@@ -283,9 +298,18 @@ export function buildReport(config, dir, env = process.env) {
   const coverageBySuite = Object.fromEntries(
     [...coverageIds].filter(Boolean).map((id) => [id, loadSuiteCoverage(dir, id, jacocoRoot)]),
   );
+  // A suite with `scope` owns those files (paths, or folders ending in "/") and is measured on them alone.
+  const inScope = (scope, file) => scope.some((p) => (p.endsWith('/') ? rel(file).startsWith(p) : rel(file) === p));
   const suites = (config.suites || []).map((s) => {
     const c = s.coverage && coverageBySuite[s.coverage];
-    return { ...s, ...parseJunit(readXmlFiles(dir, s.junit), s.filter), coverageSummary: c ? summarize(mergeSuites([c])).total : null };
+    const merged = c ? mergeSuites([c]) : null;
+    const r = { ...s, ...parseJunit(readXmlFiles(dir, s.junit), s.filter), hasCoverage: Boolean(merged), coverageSummary: null, owned: null, ownedMissing: [] };
+    if (merged && s.scope) {
+      const files = Object.keys(merged).filter((f) => inScope(s.scope, f));
+      r.ownedMissing = s.scope.filter((p) => !files.some((f) => inScope([p], f)));
+      if (files.length) r.owned = summarize(Object.fromEntries(files.map((f) => [f, merged[f]]))).total;
+    } else if (merged) r.coverageSummary = summarize(merged).total;
+    return r;
   });
   const coverageAreas = (config.coverage || []).map((a) => {
     const present = a.from.filter((id) => coverageBySuite[id]);
@@ -294,14 +318,25 @@ export function buildReport(config, dir, env = process.env) {
     return { ...a, summary, missing: missing.length, missingIds: missing };
   });
 
-  // The coverage gate: every area with thresholds must meet them, with data from every suite it names.
-  const failures = coverageAreas
+  // The coverage gate: every suite with thresholds must meet them on the files it owns, and
+  // every area with thresholds must meet them, with data from every suite it names.
+  const suiteFailures = suites
+    .filter((s) => s.thresholds)
+    .flatMap((s) => {
+      if (!s.hasCoverage) return [`${s.label}: no coverage data`];
+      if (s.ownedMissing.length) return s.ownedMissing.map((p) => `${s.label}: no coverage data for ${p}`);
+      return checkThresholds(s.owned || s.coverageSummary, s.thresholds).map((m) => `${s.label}: ${m}`);
+    });
+  const areaFailures = coverageAreas
     .filter((a) => a.thresholds)
     .flatMap((a) =>
       a.missingIds.length
         ? a.missingIds.map((id) => `${a.label}: no coverage data from ${id}`)
         : checkThresholds(a.summary.total, a.thresholds).map((m) => `${a.label}: ${m}`),
     );
+  const failures = [...suiteFailures, ...areaFailures];
+  const gated = suites.some((s) => s.thresholds) || coverageAreas.some((a) => a.thresholds);
+  const gateLine = failures.length ? `Coverage gate: ❌ ${failures.map(cell).join('; ')}` : 'Coverage gate: ✅ every threshold met';
 
   const jobResults = Object.values(needs).map((n) => n.result);
   const lintOk = lint.every((l) => l.found && l.errors === 0);
@@ -334,7 +369,7 @@ export function buildReport(config, dir, env = process.env) {
 
   // Tests
   if (suites.length) {
-    md.push('### Tests', '', '| | Suite | Passed | Failed | Skipped | Line coverage |', '|---|---|--:|--:|--:|---|');
+    md.push('### Tests', '', '| | Suite | Passed | Failed | Skipped | Coverage |', '|---|---|--:|--:|--:|---|');
     const tot = { passed: 0, failed: 0, skipped: 0 };
     for (const s of suites) {
       const label = s.note ? `${s.label}<br><sub>${s.note}</sub>` : s.label;
@@ -343,9 +378,16 @@ export function buildReport(config, dir, env = process.env) {
         continue;
       }
       for (const k of Object.keys(tot)) tot[k] += s[k];
-      md.push(`| ${icon(s.failed === 0)} | ${label} | ${s.passed} | ${s.failed} | ${s.skipped} | ${s.coverageSummary ? cov(s.coverageSummary.lines) : '—'} |`);
+      md.push(`| ${icon(s.failed === 0)} | ${label} | ${s.passed} | ${s.failed} | ${s.skipped} | ${suiteCoverage(s)} |`);
     }
     md.push(`| | **Total** | **${tot.passed}** | **${tot.failed}** | **${tot.skipped}** | |`, '');
+    if (suites.some((s) => s.scope)) {
+      md.push(
+        '<sub>Unit tests must fully cover the files they own (`scope` in .github/ci-report.json). Other suites show how much of the code they reach on their own; the Coverage table adds every suite up.</sub>',
+        '',
+      );
+    }
+    if (gated && !coverageAreas.length) md.push(gateLine, '');
   }
 
   // Coverage
@@ -362,9 +404,7 @@ export function buildReport(config, dir, env = process.env) {
       const partial = a.missing ? ' <sub>(partial: a suite has no data)</sub>' : '';
       md.push(`| ${label}${partial} | ${cov(t.lines)} | ${cov(t.statements)} | ${cov(t.branches)} | ${cov(t.functions)} | ${t.files.covered} of ${t.files.total} |`);
     }
-    if (coverageAreas.some((a) => a.thresholds)) {
-      md.push('', failures.length ? `Coverage gate: ❌ ${failures.map(cell).join('; ')}` : 'Coverage gate: ✅ every threshold met');
-    }
+    if (gated) md.push('', gateLine);
     if (config.coverageNote) md.push('', `<sub>${config.coverageNote}</sub>`);
     md.push('');
 

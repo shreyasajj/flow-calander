@@ -62,13 +62,19 @@ jobs:
       - run: npm ci --prefix server
       - run: npm ci --prefix web
       # Every suite runs even if an earlier one fails, so the PR report is complete.
-      - name: Server unit tests (scheduler, iCal, OIDC configuration and sessions)
+      - name: Server unit tests (planner, iCal, URL helpers, config, OIDC sessions)
         working-directory: server
         run: sh scripts/test-report.sh unit 'test/unit/**/*.test.js'
       - name: Server component tests (real server, fake Ollama/Whisper/calendars/buddies/OIDC; happy + unhappy paths)
         if: ${{ !cancelled() }}
         working-directory: server
         run: sh scripts/test-report.sh component 'test/component/**/*.test.js'
+      # Unit tests alone, for the coverage gate on the files they own (`scope` in
+      # .github/ci-report.json). Test counts come from the combined run below.
+      - name: Web unit tests (coverage of the files they own)
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: npx vitest run test/unit --coverage --coverage.reporter=json --coverage.reportsDirectory="$REPORTS/coverage/web-unit"
       # One run for unit + component tests: V8 coverage from separate runs can't be
       # merged per branch. The report splits the test counts by folder.
       - name: Web unit + component tests (component tests cover happy + unhappy paths)

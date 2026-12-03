@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { apiUrl, serverOrigin, setServerUrl, getServerUrl, get } from '../../src/api.js';
+import { apiUrl, serverOrigin, setServerUrl, getServerUrl, get, post, patch, put, del } from '../../src/api.js';
 import { installFakeServer } from '../fakeServer.js';
 
 describe('api client', () => {
@@ -42,5 +42,15 @@ describe('api client', () => {
   it('lets network failures through so callers can go offline', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
     await expect(get('/tasks')).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it('post, patch, put and del send their method and JSON body, and return the reply', async () => {
+    const echo = (req) => ({ method: req.method, body: req.body ?? null });
+    const { calls } = installFakeServer({ routes: { 'POST /tasks': echo, 'PATCH /tasks/t1': echo, 'PUT /settings': echo, 'DELETE /tasks/t1': echo } });
+    expect(await post('/tasks', { title: 'A' })).toEqual({ method: 'POST', body: { title: 'A' } });
+    expect(await patch('/tasks/t1', { status: 'done' })).toEqual({ method: 'PATCH', body: { status: 'done' } });
+    expect(await put('/settings', { horizonDays: 7 })).toEqual({ method: 'PUT', body: { horizonDays: 7 } });
+    expect(await del('/tasks/t1')).toEqual({ method: 'DELETE', body: null });
+    expect(calls.every((c) => c.headers['Content-Type'] === 'application/json')).toBe(true);
   });
 });

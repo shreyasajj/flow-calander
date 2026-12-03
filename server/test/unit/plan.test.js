@@ -43,6 +43,10 @@ test('subtractBusy carves busy time out of a window', () => {
   assert.deepEqual(subtractBusy(0, 10, []), [{ start: 0, end: 10 }]);
 });
 
+test('subtractBusy ignores busy time that starts after the window', () => {
+  assert.deepEqual(subtractBusy(0, 10, [[2, 4], [12, 15]]), [{ start: 0, end: 2 }, { start: 4, end: 10 }]);
+});
+
 test('computeFreeSlots only yields enabled days inside the horizon, minus busy time', () => {
   const hours = weekdays('09:00', '17:00');
   const slots = computeFreeSlots(hours, [[at(0, 12), at(0, 13)]], at(0, 8), at(7, 0));

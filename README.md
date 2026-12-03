@@ -243,7 +243,8 @@ If `APP_PASSWORD` is set, add `-H 'x-auth-token: <password>'`.
 
 | Suite | Command | What it covers |
 |---|---|---|
-| Unit | `npm test --prefix server` | Pure logic: scheduler and iCal parser/writer |
+| Unit, server | `npm test --prefix server` | Pure logic: the planner, iCal parser/writer, URL helpers and config. **Must cover these files 100% on its own.** |
+| Unit, UI | `npx vitest run test/unit` in `web/` | The API client, date/time helpers and the app's extension points. **Must cover these files 100% on its own.** |
 | Component, server | `npm run test:component --prefix server` | The real server process with a throwaway database, but with every outside service (Ollama, Whisper, calendar feeds, CalDAV, a buddy's instance) replaced by a fake that each test controls. **Happy and unhappy paths.** |
 | Component, UI | `npm test --prefix web` | React components with a fake API (React Testing Library). **Happy and unhappy paths.** |
 | Integration | `npm run test:integration --prefix server` | The real server against **real** services. **Happy paths only.** |
@@ -274,10 +275,13 @@ bootstrap, logout, logout failures and mobile sign-out.
 
 The Radicale and Ollama tests are skipped when those services aren't available.
 
-**Coverage.** CI requires 100% line, statement, function and branch coverage across the server and the web UI; see the PR report. Code that no test can reach is deleted rather than excluded.
+**Coverage.** CI requires 100% line, statement, function and branch coverage across the server and the web UI; see the PR report. Code that no test can reach is deleted rather than excluded. There are two gates:
+
+- **Unit tests own the pure-logic files** listed as `scope` in `.github/ci-report.json` and must cover them 100% by themselves, so logic never relies on a component test happening to run it. A new pure module goes on that list.
+- **All suites together** must cover every source file 100%. The PR report's Tests table shows, for the other suites, how much code each reaches on its own; a partial number there is expected.
 
 - **Server:** measured across the unit, component and integration suites together. `cd server && sh scripts/test-report.sh unit 'test/unit/**/*.test.js'` (and `component`, `integration`) records each suite, then `sh scripts/merge-coverage.sh` merges them and prints the total. Reports go to `reports/`.
-- **Web UI:** `npx vitest run --coverage` in `web/` measures the unit and component tests in one run.
+- **Web UI:** `npx vitest run --coverage` in `web/` measures the unit and component tests in one run; `npx vitest run test/unit --coverage` measures the unit tests alone.
 
 **Linting.** `npm run lint` runs ESLint on the server and the web UI (also `npm run lint --prefix server` or `--prefix web`). It uses ESLint's recommended rules plus React's rules of hooks, and CI fails on any error.
 
@@ -285,7 +289,7 @@ The Radicale and Ollama tests are skipped when those services aren't available.
 
 Every pull request runs `.github/workflows/ci.yml`: ESLint, unit, component and integration tests, `npm audit`, dependency review, CodeQL (JavaScript + workflow files), and a Docker build with a smoke test and a Trivy scan. `master` is protected and only accepts changes when all of those pass, including the 100% coverage gate in the PR report.
 
-- **PR report:** each PR gets one comment, updated on every push, with every check, lint results, test counts per suite and code coverage (per suite, and overall across all source files). The same report is on each CI run's summary page.
+- **PR report:** each PR gets one comment, updated on every push, with every check, lint results, test counts per suite and code coverage (the files each unit suite owns, and overall across all source files). The same report is on each CI run's summary page.
 - **Releases:** every merge to `master` publishes a [GitHub Release](https://github.com/shreyasajj/flow-calander/releases) `v1.0.N` and the image `ghcr.io/shreyasajj/flow-calendar-server` for amd64 and arm64, tagged `latest`, `1.0.N`, `sha-…` and `build-N`. The release has the run instructions and a `docker-compose.yml` pinned to that version.
 - **Dependabot:** weekly grouped updates plus security updates. A PR that passes CI is merged automatically (`automerge.yml`).
 - **Auto-fix:** `autofix.yml` runs nightly. It opens a PR with `npm audit fix` when that changes anything. If there are open CodeQL alerts and an `ANTHROPIC_API_KEY` secret is set, it also has Claude fix them in a PR (`codeql-autofix.yml`). Both kinds of PR must pass the full CI before they're merged.

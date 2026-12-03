@@ -43,15 +43,39 @@
   "suites": [
     {
       "label": "Unit \u2014 server",
-      "note": "scheduler, iCal, URL helpers, OIDC configuration and sessions",
+      "note": "owns the planner, iCal, URL helpers and config \u00b7 also checks OIDC sessions",
       "junit": "tests/unit.xml",
-      "coverage": "unit"
+      "coverage": "unit",
+      "scope": [
+        "server/src/config.js",
+        "server/src/ics.js",
+        "server/src/plan.js",
+        "server/src/url.js"
+      ],
+      "thresholds": {
+        "lines": 100,
+        "statements": 100,
+        "functions": 100,
+        "branches": 100
+      }
     },
     {
       "label": "Unit \u2014 web UI",
-      "note": "API client",
+      "note": "owns the API client, date/time helpers and app extension points",
       "junit": "tests/web.xml",
-      "filter": "test/unit/"
+      "filter": "test/unit/",
+      "coverage": "web-unit",
+      "scope": [
+        "web/src/api.js",
+        "web/src/utils.js",
+        "web/src/platform.js"
+      ],
+      "thresholds": {
+        "lines": 100,
+        "statements": 100,
+        "functions": 100,
+        "branches": 100
+      }
     },
     {
       "label": "Component \u2014 server",
