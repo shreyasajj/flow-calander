@@ -150,3 +150,10 @@ test('parseJunit can keep only the test cases from one folder', () => {
   assert.deepEqual([r.passed, r.failed], [1, 1]);
   assert.equal(parseJunit([xml], 'test/e2e/').found, false, 'no matching test cases means no results');
 });
+
+test('gate fails when a suite in a threshold area has an empty coverage file', () => {
+  const dir = tmpReports({ 'coverage/unit/coverage-final.json': fullFile, 'coverage/integration/coverage-final.json': {} });
+  const { markdown, failures } = buildReport(gateConfig, dir, {});
+  assert.deepEqual(failures, ['Overall: no coverage data from integration']);
+  assert.match(markdown, /Coverage gate: ❌/);
+});

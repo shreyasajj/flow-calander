@@ -143,7 +143,9 @@ function loadSuiteCoverage(dir, suite, jacocoRoot) {
     .filter((n) => n.endsWith('.json') && n !== 'coverage-summary.json')
     .map((n) => JSON.parse(fs.readFileSync(path.join(base, n), 'utf8')));
   const jacoco = names.includes('jacoco.xml') ? jacocoToMerged(fs.readFileSync(path.join(base, 'jacoco.xml'), 'utf8'), jacocoRoot) : {};
-  return istanbul.length || Object.keys(jacoco).length ? { istanbul, jacoco } : null;
+  // An empty report (e.g. a coverage glob that matched nothing) is no data, not "nothing to cover".
+  const files = istanbul.reduce((n, c) => n + Object.keys(c).length, 0) + Object.keys(jacoco).length;
+  return files ? { istanbul, jacoco } : null;
 }
 
 /** Merge several suites' coverage (Istanbul by location; JaCoCo files are added as they are). */

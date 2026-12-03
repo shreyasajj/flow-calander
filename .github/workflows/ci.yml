@@ -1,7 +1,7 @@
 name: CI
 
 # Required checks for master (branch protection): lint, test, integration, audit,
-# dependency-review, codeql (javascript-typescript), codeql (actions), docker.
+# dependency-review, codeql (javascript-typescript), codeql (actions), docker, report.
 on:
   push:
     branches: [master]
@@ -216,7 +216,8 @@ jobs:
           exit-code: '1'
 
   # One comment on the PR (kept up to date) with lint, tests and coverage at a
-  # glance; the same table is on the run's summary page. Not a required check.
+  # glance; the same table is on the run's summary page. Required: after posting
+  # the report it fails if coverage is under the thresholds in .github/ci-report.json.
   report:
     name: report
     if: ${{ !cancelled() }}
