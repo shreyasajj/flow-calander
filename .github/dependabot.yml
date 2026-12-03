@@ -15,6 +15,10 @@ updates:
     schedule: { interval: weekly, day: monday }
     open-pull-requests-limit: 10
     groups:
+      # react and react-dom must move together (react-dom pins its react version),
+      # so their updates, majors included, come as one PR.
+      react:
+        patterns: ['react', 'react-dom']
       web-minor-patch:
         update-types: [minor, patch]
   - package-ecosystem: github-actions
