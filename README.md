@@ -87,7 +87,7 @@ Set these in `docker-compose.yml` (or with `-e` on `docker run`):
 | `WHISPER_URL` | *(unset)* | Optional self-hosted Whisper server for fully local speech-to-text. Also editable in Settings. |
 | `WHISPER_MODEL` | `whisper-1` | Whisper model name (e.g. `Systran/faster-whisper-small` for speaches). |
 | `CORS_ORIGINS` | *(unset)* | Extra origins allowed to call the API, comma-separated (or `*`). Only needed if you host the [Flow app](https://github.com/shreyasajj/flow-calendar-app) PWA on its own domain; the Android app's origins are always allowed. |
-| `TRUST_PROXY` | *(unset)* | Set to `1` behind a reverse proxy (Caddy, Traefik, nginx, Cloudflare Tunnel) so rate limits apply per client. |
+| `TRUST_PROXY` | *(unset)* | Set to `1` behind a reverse proxy (Caddy, Traefik, nginx, Cloudflare Tunnel) so rate limits apply per client. See [Reverse proxy](#4-reverse-proxy). |
 | `RATE_LIMIT_PER_MINUTE` | `600` | Per-IP API request limit. |
 | `LOGIN_ATTEMPTS_PER_15_MIN` | `20` | Failed password attempts allowed per IP (successful sign-ins don't count). |
 | `PORT` | `3000` | HTTP port (`0` = pick a free one). |
@@ -120,34 +120,51 @@ For development: `npm run dev:server` and `npm run dev:web` in two terminals.
 
 ### Authelia / OpenID Connect login
 
-Set these environment variables on Flow and restart it:
+**Quick answers**
 
-```yaml
-environment:
-  - OIDC_ISSUER=https://auth.example.com
-  - OIDC_CLIENT_ID=flow-calendar
-  - OIDC_CLIENT_SECRET=your-plaintext-client-secret
-  - OIDC_REDIRECT_URI=https://flow.example.com/api/auth/oidc/callback
-  - TRUST_PROXY=1
+- **Does it work behind a reverse proxy?** Yes, and for Authelia it has to: Flow only accepts HTTPS OIDC URLs outside localhost. Caddy, Traefik, nginx and Cloudflare Tunnel all work. See [Reverse proxy](#4-reverse-proxy) below for the rules.
+- **Does Flow set up OIDC by itself?** Partly. You give Flow the issuer URL, and it reads Authelia's discovery document (`/.well-known/openid-configuration`) to find the authorize, token and key endpoints. Flow does **not** register itself with Authelia. You add Flow as a client in Authelia's config once (step 2).
+- **Does it use Authelia forward-auth (`Remote-User` headers)?** No. Flow signs users in with OIDC only. You can still put forward-auth in front of it; see [Forward-auth instead of OIDC](#forward-auth-instead-of-oidc) for the caveats.
+- **Multiple users?** Flow is a **single shared calendar**. Every user Authelia lets in sees and edits the same tasks and settings. Use Authelia to decide *who* gets in.
+
+#### 1. Pick the URLs
+
+This guide uses these two hostnames. Replace them with yours everywhere:
+
+| | URL |
+|---|---|
+| Authelia (issuer) | `https://auth.example.com` |
+| Flow | `https://flow.example.com` |
+| Flow's callback | `https://flow.example.com/api/auth/oidc/callback` |
+
+#### 2. Add Flow as a client in Authelia
+
+Generate a client secret. Authelia stores the hash and Flow stores the plaintext:
+
+```bash
+docker run --rm authelia/authelia:latest authelia crypto hash generate pbkdf2 --variant sha512 --random --random.length 64 --random.charset alphanumeric
+# Random Password: <plaintext>   → goes in Flow's OIDC_CLIENT_SECRET
+# Digest: $pbkdf2-sha512$...     → goes in Authelia's client_secret
 ```
 
-All four `OIDC_*` values are required together; incomplete configuration stops startup.
-The issuer is your Authelia base URL (not `/api/oidc`). Use HTTPS; HTTP is accepted only
-on loopback for local development. The redirect URI must exactly match the public
-Flow callback URL shown above. Flow must be able to reach Authelia's discovery,
-token and JWKS endpoints.
-
-Add a client to your existing Authelia OIDC provider configuration:
+Add the client to Authelia's `configuration.yml` (Authelia 4.38 or newer). OIDC itself (`hmac_secret`, `jwks`) must already be set up in Authelia. See [Authelia's OIDC provider docs](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/).
 
 ```yaml
 identity_providers:
   oidc:
+    # Optional: only members of the "flow" group may sign in to Flow.
+    authorization_policies:
+      flow_users:
+        default_policy: deny
+        rules:
+          - policy: two_factor
+            subject: 'group:flow'
     clients:
       - client_id: flow-calendar
         client_name: Flow Calendar
-        client_secret: '$pbkdf2-sha512$...'
+        client_secret: '$pbkdf2-sha512$...'      # the Digest from above
         public: false
-        authorization_policy: two_factor
+        authorization_policy: flow_users         # or: two_factor / one_factor
         redirect_uris:
           - https://flow.example.com/api/auth/oidc/callback
         scopes:
@@ -163,26 +180,123 @@ identity_providers:
         pkce_challenge_method: S256
 ```
 
-Generate the secret hash with `authelia crypto hash generate pbkdf2 --variant sha512`.
-Store the generated hash in Authelia and the matching **plaintext** secret in Flow's
-`OIDC_CLIENT_SECRET`. See the [Authelia client configuration reference](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/)
-for provider setup and access policies. Restrict this client to the intended users
-with Authelia authorization policies: Flow remains a **single shared calendar**;
-every authorized user sees and edits the same tasks, settings and calendar data.
+Restart Authelia. See the [Authelia client configuration reference](https://www.authelia.com/configuration/identity-providers/openid-connect/clients/) for all options.
 
-Open the Flow server's built-in web UI and choose **Sign in with Authelia**.
-Sessions last 12 hours, use HTTP-only SameSite cookies, and end when Flow restarts.
-**Sign out** ends the Flow session and clears its offline snapshot; it does not end
-your Authelia SSO session. Deploy one Flow process per instance; sessions are held
-in memory. Authorization codes, provider tokens and client secrets are never sent
-to browser storage.
+#### 3. Configure Flow
 
-With OIDC enabled and `APP_PASSWORD` unset, the API requires an OIDC session and
-password login is disabled. You can also set `APP_PASSWORD` to retain password/header
-auth for scripts and the separate Android/PWA client. OIDC browser sessions currently
-work in the server's built-in UI/PWA; the separate Android/PWA client should use
-`APP_PASSWORD` or open the server UI in a browser. CORS does not enable cross-origin
-cookie authentication.
+```yaml
+services:
+  flow:
+    image: ghcr.io/shreyasajj/flow-calendar-server:latest
+    container_name: flow-calendar
+    # Only the reverse proxy should reach Flow. Drop `ports` if the proxy shares
+    # a Docker network with Flow, or bind to loopback as shown here.
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - flow-data:/data
+    environment:
+      - TZ=America/New_York
+      - OIDC_ISSUER=https://auth.example.com
+      - OIDC_CLIENT_ID=flow-calendar
+      - OIDC_CLIENT_SECRET=<plaintext from step 2>
+      - OIDC_REDIRECT_URI=https://flow.example.com/api/auth/oidc/callback
+      - TRUST_PROXY=1
+      # Optional: also keep a password, for the Android app, scripts and the API
+      # - APP_PASSWORD=change-me
+    restart: unless-stopped
+
+volumes:
+  flow-data:
+```
+
+Rules Flow checks at startup (it refuses to start if one fails):
+
+- Set all four `OIDC_*` values, or none of them.
+- `OIDC_ISSUER` is Authelia's base URL, not `.../api/oidc`.
+- Both URLs must be `https://`. Plain `http://` is accepted only for `localhost`, `127.0.0.1` and `[::1]`, for local development.
+- The redirect URI's path must be exactly `/api/auth/oidc/callback`, and it must match the client's `redirect_uris` in Authelia character for character.
+
+The **Flow container must be able to reach `https://auth.example.com`** itself, because it fetches discovery, tokens and keys from there. If both run on the same server, check that this hostname resolves from inside the container (for example `docker exec flow-calendar wget -qO- https://auth.example.com/.well-known/openid-configuration`). If it doesn't, use your router's split DNS or `extra_hosts` to point it at the proxy.
+
+#### 4. Reverse proxy
+
+Point `flow.example.com` at `flow-calendar:3000` (or `127.0.0.1:3000`) with HTTPS. No special headers or paths are needed:
+
+**Caddy**
+
+```caddyfile
+flow.example.com {
+    reverse_proxy flow-calendar:3000
+}
+```
+
+**Traefik** (labels on the `flow` service)
+
+```yaml
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.flow.rule=Host(`flow.example.com`)
+      - traefik.http.routers.flow.entrypoints=websecure
+      - traefik.http.routers.flow.tls.certresolver=letsencrypt
+      - traefik.http.services.flow.loadbalancer.server.port=3000
+```
+
+**nginx**
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name flow.example.com;
+    # ssl_certificate / ssl_certificate_key ...
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+What matters behind a proxy:
+
+- **Serve Flow at the root of its own hostname** (`https://flow.example.com/`). A subpath like `https://example.com/flow/` does not work: the callback path is fixed and the session cookie uses the `__Host-` prefix, which requires `Path=/`.
+- **The browser must use the same origin as `OIDC_REDIRECT_URI`.** Flow builds the callback from that setting, never from `Host` or `X-Forwarded-*` headers, and it rejects browser write requests whose `Origin` differs. If you open Flow at a different hostname, sign-in will fail or saving will return *Invalid request origin*.
+- **TLS ends at the proxy.** Flow speaks plain HTTP to the proxy and still sets `Secure` cookies, because the browser sees HTTPS.
+- **`TRUST_PROXY=1`** makes rate limits count per client IP instead of per proxy. Use a higher number if traffic passes through more than one proxy (for example Cloudflare and then Caddy).
+- **Don't add Authelia forward-auth to the Flow router** when you use OIDC. It's redundant, and it blocks buddy instances and calendar apps from `/api/federation` and `/api/feed/`.
+
+#### 5. Sign in
+
+Open `https://flow.example.com` and choose **Sign in with Authelia**.
+
+- Sessions last 12 hours. They use HTTP-only, SameSite=Lax cookies and are kept in memory, so **restarting Flow signs everyone out**. Run one Flow process per instance.
+- **Sign out** ends the Flow session and clears its offline snapshot. It does not end your Authelia SSO session.
+- Authorization codes, provider tokens and the client secret never reach browser storage.
+
+**Password and OIDC together.** With OIDC on and `APP_PASSWORD` unset, the API requires an OIDC session and password login is turned off. Set `APP_PASSWORD` as well to keep password access (the `x-auth-token` header) for scripts and the separate Android/PWA client. OIDC sign-in currently works only in the server's built-in web UI/PWA. The separate Android/PWA client needs `APP_PASSWORD`, or you can open the server UI in a browser. CORS does not enable cross-origin cookie authentication.
+
+#### Forward-auth instead of OIDC
+
+If you'd rather protect Flow with Authelia's forward-auth (Traefik `forwardAuth`, Caddy `forward_auth`, nginx `auth_request`) than with OIDC, it works, with caveats:
+
+- Flow doesn't read `Remote-User`/`Remote-Groups`. It trusts whoever the proxy lets through, so leave the `OIDC_*` settings unset.
+- Exclude `/api/federation` and `/api/feed/` from forward-auth. Buddy instances and calendar apps can't sign in to Authelia, and those paths have their own secrets.
+- The Android app and scripts can't complete an Authelia login. Give them a separate route (or a bypass rule in Authelia) protected with `APP_PASSWORD`.
+
+OIDC is the recommended option.
+
+#### Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| Flow exits with `OIDC requires OIDC_ISSUER, ...` | Only some of the four `OIDC_*` values are set. |
+| Flow exits with `... must be an HTTPS URL` | An `http://` URL that isn't loopback, or a URL with a query string or credentials. |
+| *Unable to reach Authelia* (503) when clicking sign-in | The Flow container can't fetch `OIDC_ISSUER/.well-known/openid-configuration`: DNS, firewall, or a TLS certificate it doesn't trust. |
+| Authelia says *invalid redirect URI* | `redirect_uris` in Authelia doesn't exactly match `OIDC_REDIRECT_URI`. |
+| *Authelia sign-in failed or expired* after login | Took longer than 10 minutes, wrong client secret, the sign-in started on a different hostname than the callback, or Flow restarted mid-login. |
+| *Invalid request origin* when saving | You opened Flow at a hostname other than the one in `OIDC_REDIRECT_URI`. |
+| Signed out after an update | Expected: sessions are in memory and a restart clears them. |
 
 ### Voice / AI task capture
 1. Install [Ollama](https://ollama.com) and `ollama pull llama3.2` (any capable model works — set it in Settings).
