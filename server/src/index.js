@@ -3,12 +3,12 @@ import { createOidc } from './oidc.js';
 import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken } from './db.js';
+import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken, applyTimeZone } from './db.js';
 import { rebuildSchedule } from './scheduler.js';
-import { trustProxySetting, listenOptions } from './config.js';
+import { trustProxySetting, listenOptions, isValidTimeZone } from './config.js';
 import { syncSource, startSyncLoop, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape } from './sync.js';
 import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper } from './ai.js';
-import { listEvents, getSeries, repeatInfo, seriesFromEvent, createSeries, updateSeries, deleteSeries, detachOccurrence } from './series.js';
+import { listEvents, getSeries, repeatInfo, seriesFromEvent, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries } from './series.js';
 import { dayKey } from './recurrence.js';
 import { trimTrailingSlashes } from './url.js';
 
@@ -541,8 +541,15 @@ app.put('/api/settings', (req, res) => {
     personalHours: { ...current.personalHours, ...(req.body?.personalHours || {}) },
     ollama: { ...current.ollama, ...(req.body?.ollama || {}) },
     whisper: { ...current.whisper, ...(req.body?.whisper || {}) },
+    autoTimeZone: req.body?.autoTimeZone !== undefined ? Boolean(req.body.autoTimeZone) : current.autoTimeZone,
   };
+  if (!isValidTimeZone(next.timeZone)) return res.status(400).json({ error: `Unknown time zone: ${next.timeZone}` });
   saveSettings(next);
+  if (next.timeZone !== current.timeZone) {
+    // Work hours and repeats follow you: same local times, in the new zone.
+    applyTimeZone(next.timeZone);
+    regenerateSeries(Date.now());
+  }
   respondWithSchedule(res, { settings: next });
 });
 
@@ -554,6 +561,7 @@ app.use(express.static(webDist));
 app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(webDist, 'index.html')));
 
 seedIfEmpty();
+applyTimeZone(getSettings().timeZone);
 startSyncLoop(() => rebuildSchedule());
 const { port, host } = listenOptions(process.env);
 const httpServer = app.listen(port, host, () => {

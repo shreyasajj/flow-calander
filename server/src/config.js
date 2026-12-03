@@ -17,3 +17,14 @@ export function listenOptions(env) {
 export function dataDir(env, cwd) {
   return env.DATA_DIR || path.join(cwd, 'data');
 }
+
+/** Is `tz` an IANA time zone this runtime knows, like "Europe/London"? */
+export function isValidTimeZone(tz) {
+  if (typeof tz !== 'string' || !tz) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}

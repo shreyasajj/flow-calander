@@ -20,7 +20,10 @@ export function sampleData(now = Date.now()) {
       blocks: [{ id: 'b1', task_id: 't1', start_ts: now + H, end_ts: now + 2 * H }],
       health: { t1: { atRisk: false, unscheduledMinutes: 0 }, t2: { atRisk: true, unscheduledMinutes: 60, missesDeadline: false } },
     },
-    settings: { horizonDays: 14, workHours: hours, personalHours: hours, ollama: { url: '', model: '' }, whisper: { url: '', model: '' } },
+    settings: {
+      horizonDays: 14, workHours: hours, personalHours: hours, ollama: { url: '', model: '' }, whisper: { url: '', model: '' },
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, autoTimeZone: true,
+    },
     buddies: [],
     notifications: [{ id: 'n1', message: 'Bob added a task', kind: 'success', read: 0, created_at: now }],
   };

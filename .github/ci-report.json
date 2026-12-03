@@ -70,6 +70,7 @@
         "web/src/api.js",
         "web/src/utils.js",
         "web/src/platform.js",
+        "web/src/timezone.js",
         "web/src/speech.js"
       ],
       "thresholds": {

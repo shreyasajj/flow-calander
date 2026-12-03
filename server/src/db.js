@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { dataDir } from './config.js';
+import { dataDir, isValidTimeZone } from './config.js';
 
 const DATA_DIR = dataDir(process.env, process.cwd());
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -123,6 +123,11 @@ export const uid = () => crypto.randomBytes(8).toString('hex');
 export const newSecret = () => crypto.randomBytes(16).toString('hex');
 
 const DEFAULT_SETTINGS = {
+  // The zone Flow plans in (work hours, repeat times, "today"). Starts as the server's TZ;
+  // with autoTimeZone, the app switches it to the zone of the device you're using.
+  // (Node reports "Etc/Unknown" when it can't tell, hence the UTC fallback.)
+  timeZone: [process.env.TZ, Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC'].find(isValidTimeZone),
+  autoTimeZone: true,
   horizonDays: 14,
   workHours: {
     mon: { enabled: true, start: '09:00', end: '17:00' },
@@ -173,6 +178,11 @@ export function getSettings() {
     ollama: { ...base.ollama, ...(saved.ollama || {}) },
     whisper: { ...base.whisper, ...(saved.whisper || {}) },
   };
+}
+
+/** Plan in `tz` from now on: Node re-reads TZ, so every local-time calculation follows. */
+export function applyTimeZone(tz) {
+  process.env.TZ = tz;
 }
 
 export function getFeedToken() {

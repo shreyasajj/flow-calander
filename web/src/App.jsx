@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { get, post, del, apiUrl } from './api.js';
+import { get, post, put, del, apiUrl } from './api.js';
+import { zoneToFollow } from './timezone.js';
 import { platform } from './platform.js';
 import Calendar from './components/Calendar.jsx';
 import Tasks from './components/Tasks.jsx';
@@ -132,7 +133,20 @@ export default function App() {
       localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ ...data, saved_at: Date.now() }));
     } catch { /* storage full — offline view just won't be as fresh */ }
     platform.onData?.(data);
+    return data;
   }, [apply]);
+
+  // Travelled? Move the plan to this device's time zone (see timezone.js).
+  const followDeviceZone = useCallback(async ({ settings }) => {
+    const zone = zoneToFollow(settings);
+    if (!zone) return;
+    try {
+      await put('/settings', { timeZone: zone });
+      await refresh();
+      setToast(`Time zone changed to ${zone.replace(/_/g, ' ')} — plan updated`);
+      setTimeout(() => setToast(''), 4000);
+    } catch { /* offline: try again on the next refresh */ }
+  }, [refresh]);
 
   // Shared text opens the voice/AI modal prefilled, ready to turn into a task.
   useEffect(() => {
@@ -179,8 +193,9 @@ export default function App() {
           setAuthState('login');
           return;
         }
-        await refresh();
+        const data = await refresh();
         setAuthState('ready');
+        followDeviceZone(data);
       } catch (e) {
         if (e.message === 'Unauthorized') return setAuthState('login');
         // Server unreachable: fall back to the last plan we saw, read-only.
@@ -194,19 +209,21 @@ export default function App() {
         }
       }
     })();
-  }, [refresh, apply]);
+  }, [refresh, apply, followDeviceZone]);
 
   // Refresh every 5 minutes so the plan follows the clock and picks up
   // calendar-feed syncs and incoming buddy proposals.
   useEffect(() => {
     if (authState !== 'ready') return;
-    const tick = () => refresh().catch(() => setOfflineSince((s) => s ?? loadSnapshot()?.saved_at ?? Date.now()));
+    const tick = () => refresh()
+      .then(followDeviceZone)
+      .catch(() => setOfflineSince((s) => s ?? loadSnapshot()?.saved_at ?? Date.now()));
     const id = setInterval(tick, offlineSince ? 30 * 1000 : 5 * 60 * 1000);
     // Coming back to the app (phone unlocked, tab focused) → catch up immediately.
     const onVisible = () => document.visibilityState === 'visible' && tick();
     document.addEventListener('visibilitychange', onVisible);
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
-  }, [authState, refresh, offlineSince]);
+  }, [authState, refresh, offlineSince, followDeviceZone]);
 
   const notify = (msg) => {
     setToast(msg);
