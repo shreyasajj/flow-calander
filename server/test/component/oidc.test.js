@@ -278,6 +278,7 @@ test('native app sign-in: one-time code bound to the app verifier yields a beare
   assert.equal(status, 200);
   assert.equal((await exchange({ code: code2, verifier })).status, 400, 'codes are single use');
   for (const body of [{}, { code: 1, verifier }, { code: code2 }]) assert.equal((await exchange(body)).status, 400);
+  assert.equal((await fetch(`${server.url}/api/auth/oidc/token`, { method: 'POST' })).status, 400, 'no body at all');
 
   const headers = { 'x-auth-token': data.token };
   assert.equal((await server.api('/auth', { headers })).data.authenticated, true);
