@@ -18,6 +18,7 @@ Give Flow your tasks (how long they take, when they're due, how important they a
 - **📱 Mobile PWA** — fully responsive (1-day view on phones, 3-day on tablets, week on desktop) and installable: open it on your phone and choose *Add to Home Screen*. Bottom nav with a big mic button.
 - **🎤 Voice / AI task capture (Ollama)** — tap the mic and say *"I need to finish the pricing deck by Friday afternoon, about two hours"* or *"remind me to mow the lawn this weekend"*. Your own [Ollama](https://ollama.com) server extracts the title, description, priority, duration, deadline, project/sprint (creating it if new) and whether it's work or personal — you confirm, and Flow finds a slot. The same assistant creates timed and repeating events (*"gym every weekday at 7am"*), changes existing ones (*"move my dentist appointment to Thursday afternoon"*), and asks you a short follow-up question when something essential is missing.
 - **↻ Repeating events** — daily, weekly on chosen days, or monthly, every N days/weeks/months, optionally until a date. Repeats never double-book you: if an occurrence would clash with another event it moves to the nearest free time that day. Mark a repeat **Fixed time** when it has to happen at exactly that time (a class, a standing meeting) and it stays put. Edit or delete one occurrence or the whole series.
+- **🌍 Follows your time zone** — Flow plans in the time zone you're in. With *Follow this device's time zone* on (the default), opening the app somewhere new switches the plan over: work hours and flexible repeats ("gym at 7 AM") stay at the same local time, while fixed appointments keep their real moment and show at the new local time. Turn it off in **Settings → Time zone** to pick a zone by hand.
 - **🔒 Fully local speech-to-text (optional)** — by default the mic uses your browser's speech recognition; point Flow at a self-hosted Whisper server (any OpenAI-compatible `/v1/audio/transcriptions` endpoint, e.g. [speaches](https://github.com/speaches-ai/speaches) or LocalAI) and audio is recorded in the browser and transcribed on **your** hardware instead. Combined with Ollama, the entire voice→task pipeline never leaves your machines.
 - **⇅ Google Calendar / CalDAV import** — subscribe to ICS feed URLs or CalDAV calendars; events sync every 15 minutes and become busy time the scheduler works around (all-day events are shown but don't block your hours). Handles timezones and recurring events.
 - **⇅ Two-way sync** — for CalDAV calendars (Nextcloud, Radicale, Baïkal, Fastmail…) Flow can also **push your scheduled blocks back**, so your plan shows up in every calendar app; blocks are updated/removed as the schedule reshuffles. Plus a **secret iCal feed URL** of your whole Flow schedule that you can subscribe to from Google Calendar (*Other calendars → From URL*), Apple Calendar or Outlook.
@@ -41,7 +42,7 @@ ghcr.io/shreyasajj/flow-calendar-server:1.0.N     # a specific release
 ```bash
 mkdir flow && cd flow
 curl -LO https://github.com/shreyasajj/flow-calander/releases/latest/download/docker-compose.yml
-# edit docker-compose.yml: set TZ to your timezone, and APP_PASSWORD if it's reachable from the internet
+# edit docker-compose.yml: set TZ to your timezone (the starting zone; the app can change it later), and APP_PASSWORD if it's reachable from the internet
 docker compose up -d
 ```
 
@@ -77,7 +78,7 @@ Set these in `docker-compose.yml` (or with `-e` on `docker run`):
 
 | Env var | Default | Purpose |
 |---|---|---|
-| `TZ` | UTC | **Set this to your timezone** — work hours and scheduling use the server clock. |
+| `TZ` | UTC | Your timezone when Flow starts for the first time. After that the zone lives in **Settings → Time zone** (and follows your device when you travel). |
 | `APP_PASSWORD` | *(unset)* | Enables password/header login; can coexist with OIDC. |
 | `OIDC_ISSUER` | *(unset)* | Authelia issuer URL; enables OIDC with the three settings below. |
 | `OIDC_CLIENT_ID` | *(unset)* | Registered OIDC client ID. |
@@ -322,6 +323,14 @@ Imported events are read-only busy time; they re-sync every 15 minutes and on de
 ### Getting your Flow schedule into other calendars
 - **Any CalDAV server:** when adding a CalDAV feed, tick **Two-way** — Flow pushes its scheduled blocks into that calendar and keeps them updated as the plan reshuffles.
 - **Google Calendar** (no CalDAV writes without OAuth): use **Settings → Publish your Flow schedule** — copy the secret feed URL and add it in Google via *Other calendars → + → From URL*. Google refreshes subscribed feeds on its own (slow-ish) schedule.
+
+### Time zones
+Flow keeps one time zone for the whole calendar, set in **Settings → Time zone**. When *Follow this device's time zone* is on, a phone or browser that shows up in a different zone switches Flow to it (you get a "Time zone changed" toast) and the plan is rebuilt:
+- work and personal hours are read in the new zone, so 9–5 is 9–5 local time;
+- flexible repeating events move to the same local time; **Fixed time** repeats and one-off events keep their real moment;
+- a zone you pick by hand sticks: the app only switches again when the device itself moves to another zone.
+
+With several devices following, the last one to arrive somewhere new wins. Turn following off if one of them lives in a different zone.
 
 ### Buddy scheduling
 1. You: **Settings → Buddies** → add your friend with their Flow URL (leave secret empty to generate one).

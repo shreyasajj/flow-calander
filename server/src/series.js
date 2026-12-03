@@ -67,6 +67,12 @@ export function updateSeries(id, fields, now) {
   refreshSeries(now);
 }
 
+/** Rebuild every series' future occurrences, e.g. at the same local times in a new time zone. */
+export function regenerateSeries(now) {
+  db.prepare('DELETE FROM events WHERE series_id IS NOT NULL AND start_ts > ?').run(now);
+  refreshSeries(now);
+}
+
 /** Delete a series and every occurrence of it. */
 export function deleteSeries(id) {
   db.prepare('DELETE FROM events WHERE series_id = ?').run(id);

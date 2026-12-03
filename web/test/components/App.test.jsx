@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, act, waitFor, within, fireEvent } from '@testing-library/react';
+import { render, screen, act, waitFor, within, fireEvent, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from '../../src/App.jsx';
 import { setPlatform } from '../../src/platform.js';
@@ -540,3 +540,58 @@ it('returns to Authelia login when an OIDC session expires during API loading', 
   expect(await screen.findByRole('link', { name: 'Sign in with Authelia' })).toBeInTheDocument();
   expect(screen.queryByPlaceholderText('Password')).not.toBeInTheDocument();
 });
+
+describe('<App> following the device time zone', () => {
+  const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const elsewhere = device === 'Asia/Tokyo' ? 'Europe/Paris' : 'Asia/Tokyo';
+  const withZone = (timeZone, extra = {}) => {
+    const data = sampleData();
+    Object.assign(data.settings, { timeZone, ...extra });
+    return data;
+  };
+  const savesZone = (data) => ({ 'PUT /settings': (req) => { Object.assign(data.settings, req.body); return { settings: data.settings }; } });
+
+  it('a device in another zone switches the plan to it and says so', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const data = withZone(elsewhere);
+    const server = await renderApp({ data, routes: savesZone(data) });
+    const toast = `Time zone changed to ${device.replace(/_/g, ' ')} — plan updated`;
+    expect(await screen.findByText(toast)).toHaveClass('toast');
+    expect(calls(server, 'PUT', '/settings').map((c) => c.body)).toEqual([{ timeZone: device }]);
+    act(() => { vi.advanceTimersByTime(4000); });
+    expect(screen.queryByText(toast)).toBeNull();
+  });
+
+  it('stays put when following is off, or when the device zone has not changed since last time', async () => {
+    const data = withZone(elsewhere, { autoTimeZone: false });
+    let server = await renderApp({ data, routes: savesZone(data) });
+    expect(calls(server, 'PUT', '/settings')).toHaveLength(0);
+    cleanup();
+    // This device was already seen in this zone: the user picked another zone on purpose.
+    localStorage.setItem('flow_device_tz', device);
+    server = await renderApp({ data: withZone(elsewhere), routes: savesZone(data) });
+    expect(calls(server, 'PUT', '/settings')).toHaveLength(0);
+  });
+
+  it('a switch that fails is tried again later, quietly', async () => {
+    const server = await renderApp({ data: withZone(elsewhere), routes: { 'PUT /settings': fail(500, 'boom') } });
+    await waitFor(() => expect(calls(server, 'PUT', '/settings')).toHaveLength(1));
+    expect(screen.queryByText(/Time zone changed/)).toBeNull();
+  });
+
+  it('landing somewhere new while the app is open switches on the next refresh', async () => {
+    const data = sampleData();
+    const server = await renderApp({ data, routes: savesZone(data) });
+    expect(calls(server, 'PUT', '/settings')).toHaveLength(0);
+    const spy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ timeZone: 'Pacific/Auckland' });
+    try {
+      setVisibility('visible');
+      expect(await screen.findByText('Time zone changed to Pacific/Auckland — plan updated')).toBeInTheDocument();
+      expect(lastPut(server).body).toEqual({ timeZone: 'Pacific/Auckland' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+const lastPut = (server) => calls(server, 'PUT', '/settings').at(-1);

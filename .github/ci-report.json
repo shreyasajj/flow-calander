@@ -69,7 +69,8 @@
       "scope": [
         "web/src/api.js",
         "web/src/utils.js",
-        "web/src/platform.js"
+        "web/src/platform.js",
+        "web/src/timezone.js"
       ],
       "thresholds": {
         "lines": 100,

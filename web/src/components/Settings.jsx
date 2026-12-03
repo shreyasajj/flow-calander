@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { get, post, put, del, serverOrigin } from '../api.js';
+import { deviceTimeZone, allTimeZones } from '../timezone.js';
 import { platform } from '../platform.js';
 
 const DAYS = [
@@ -101,6 +102,35 @@ function AiSection({ ollama, setOllama, whisper, setWhisper }) {
         <button type="button" className="btn" onClick={testW}>Test connection</button>
         {whisperStatus && <span className="hint">{whisperStatus}</span>}
       </div>
+    </section>
+  );
+}
+
+function TimeZoneSection({ timeZone, setTimeZone, auto, setAuto }) {
+  const device = deviceTimeZone();
+  return (
+    <section>
+      <h2>🌍 Time zone</h2>
+      <p className="hint">
+        Flow plans your work hours and repeating events in this zone. Following your device, it switches when you
+        travel: “gym at 7 AM” stays at 7 AM local time, and fixed appointments keep their real time.
+      </p>
+      <label className="workday-toggle">
+        <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
+        Follow this device's time zone ({device.replace(/_/g, ' ')})
+      </label>
+      <label className="horizon-row">
+        Time zone
+        <input
+          list="time-zones"
+          value={timeZone}
+          disabled={auto}
+          onChange={(e) => setTimeZone(e.target.value)}
+        />
+        <datalist id="time-zones">
+          {allTimeZones().map((z) => <option key={z} value={z} />)}
+        </datalist>
+      </label>
     </section>
   );
 }
@@ -352,6 +382,8 @@ export default function Settings({ settings, buddies, refresh, notify }) {
   const [horizonDays, setHorizonDays] = useState(settings.horizonDays);
   const [ollama, setOllamaState] = useState(settings.ollama || { url: '', model: '' });
   const [whisper, setWhisperState] = useState(settings.whisper || { url: '', model: '' });
+  const [timeZone, setTimeZone] = useState(settings.timeZone || deviceTimeZone());
+  const [autoTimeZone, setAutoTimeZone] = useState(settings.autoTimeZone !== false);
   const [saving, setSaving] = useState(false);
 
   const setWorkDay = (key, patch) => setWorkHours((wh) => ({ ...wh, [key]: { ...wh[key], ...patch } }));
@@ -362,7 +394,7 @@ export default function Settings({ settings, buddies, refresh, notify }) {
   const save = async () => {
     setSaving(true);
     try {
-      await put('/settings', { workHours, personalHours, horizonDays: Number(horizonDays), ollama, whisper });
+      await put('/settings', { workHours, personalHours, horizonDays: Number(horizonDays), ollama, whisper, timeZone, autoTimeZone });
       await refresh();
       notify('Settings saved — schedule replanned');
     } catch (e) {
@@ -393,6 +425,12 @@ export default function Settings({ settings, buddies, refresh, notify }) {
           hint="Home, family, errands and hobby tasks land here — evenings and weekends by default. Work and personal windows may overlap; Flow never double-books a moment."
           hours={personalHours}
           setDay={setPersonalDay}
+        />
+        <TimeZoneSection
+          timeZone={timeZone}
+          setTimeZone={setTimeZone}
+          auto={autoTimeZone}
+          setAuto={(on) => { setAutoTimeZone(on); if (on) setTimeZone(deviceTimeZone()); }}
         />
         <section>
           <h2>Planning horizon</h2>

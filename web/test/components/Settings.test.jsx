@@ -329,3 +329,44 @@ describe('<Settings> more settings', () => {
     expect(lastCall(server, 'DELETE', '/buddies/b1')).toBeDefined();
   });
 });
+
+describe('<Settings> time zone', () => {
+  const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const save = () => userEvent.click(screen.getByRole('button', { name: 'Save & replan' }));
+
+  it('follows the device by default; turning that off lets you pick a zone', async () => {
+    const { server } = setup({ routes: { 'PUT /settings': { settings: {} } } });
+    const tz = section('🌍 Time zone');
+    const follow = within(tz).getByRole('checkbox', { name: /Follow this device's time zone/ });
+    const zone = within(tz).getByRole('combobox', { name: 'Time zone' });
+    expect(follow).toBeChecked();
+    expect(zone).toBeDisabled();
+    expect(zone).toHaveValue(device);
+    expect(tz.querySelectorAll('datalist option').length).toBeGreaterThan(100);
+    await userEvent.click(follow);
+    expect(zone).toBeEnabled();
+    fireEvent.change(zone, { target: { value: 'Asia/Tokyo' } });
+    await save();
+    expect(lastCall(server, 'PUT', '/settings').body).toMatchObject({ timeZone: 'Asia/Tokyo', autoTimeZone: false });
+  });
+
+  it('turning following back on goes back to the device zone', async () => {
+    const data = sampleData();
+    Object.assign(data.settings, { timeZone: 'Asia/Tokyo', autoTimeZone: false });
+    const server = installFakeServer({ data, routes: { 'PUT /settings': { settings: {} } } });
+    render(<Settings settings={data.settings} buddies={[]} refresh={vi.fn().mockResolvedValue()} notify={vi.fn()} />);
+    const tz = section('🌍 Time zone');
+    expect(within(tz).getByRole('combobox', { name: 'Time zone' })).toHaveValue('Asia/Tokyo');
+    await userEvent.click(within(tz).getByRole('checkbox'));
+    await save();
+    expect(lastCall(server, 'PUT', '/settings').body).toMatchObject({ timeZone: device, autoTimeZone: true });
+  });
+
+  it('settings without a zone start from the device zone', () => {
+    const data = sampleData();
+    delete data.settings.timeZone;
+    installFakeServer({ data });
+    render(<Settings settings={data.settings} buddies={[]} refresh={vi.fn()} notify={vi.fn()} />);
+    expect(within(section('🌍 Time zone')).getByRole('combobox', { name: 'Time zone' })).toHaveValue(device);
+  });
+});
