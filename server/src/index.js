@@ -85,12 +85,13 @@ app.post('/api/auth/login', loginLimiter, (req, res) => {
 app.use('/api', (req, res, next) => {
   // /federation and /feed are authenticated separately (buddy secret / feed token).
   if (req.path.startsWith('/auth') || req.path === '/health' || req.path.startsWith('/federation') || req.path.startsWith('/feed/')) return next();
-  const passwordValid = PASSWORD && req.headers['x-auth-token'] === PASSWORD;
+  // Header tokens (APP_PASSWORD or a native-app OIDC session) carry no ambient credentials.
+  const tokenValid = (PASSWORD && req.headers['x-auth-token'] === PASSWORD) || oidc?.appAuthenticated(req);
   const sessionValid = oidc?.authenticated(req);
-  if (authRequired && !passwordValid && !sessionValid) {
+  if (authRequired && !tokenValid && !sessionValid) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
-  if (sessionValid && !passwordValid && !oidc.safeRequest(req)) {
+  if (sessionValid && !tokenValid && !oidc.safeRequest(req)) {
     return res.status(403).json({ error: 'Invalid request origin' });
   }
   next();
