@@ -150,3 +150,59 @@ test('parseJunit can keep only the test cases from one folder', () => {
   assert.deepEqual([r.passed, r.failed], [1, 1]);
   assert.equal(parseJunit([xml], 'test/e2e/').found, false, 'no matching test cases means no results');
 });
+
+test('gate fails when a suite in a threshold area has an empty coverage file', () => {
+  const dir = tmpReports({ 'coverage/unit/coverage-final.json': fullFile, 'coverage/integration/coverage-final.json': {} });
+  const { markdown, failures } = buildReport(gateConfig, dir, {});
+  assert.deepEqual(failures, ['Overall: no coverage data from integration']);
+  assert.match(markdown, /Coverage gate: ❌/);
+});
+
+// Unit suites own a list of files (`scope`) and are gated on those alone.
+const all100 = { lines: 100, statements: 100, functions: 100, branches: 100 };
+const unitConfig = (scope) => ({ suites: [{ label: 'Unit', junit: 'tests/unit.xml', coverage: 'unit', scope, thresholds: all100 }] });
+const repoFile = (rel, opts) => ({ [`/repo/${rel}`]: fileCov(`/repo/${rel}`, opts) });
+const full = { lineHits: { 1: 1, 2: 1 }, fnHits: 1, branchHits: [1, 1] };
+const untouched = { lineHits: { 1: 0, 2: 0 } };
+const env = { GITHUB_WORKSPACE: '/repo' };
+const testsRow = (markdown, label) => markdown.split('\n').find((l) => l.includes(`| ${label}`));
+
+test('a unit suite is gated on the files it owns, not on everything', () => {
+  const dir = tmpReports({
+    'tests/unit.xml': '<testcase name="a"/>',
+    'coverage/unit/coverage-final.json': { ...repoFile('src/a.js', full), ...repoFile('lib/b.js', full), ...repoFile('src/c.js', untouched) },
+  });
+  const { markdown, failures } = buildReport(unitConfig(['src/a.js', 'lib/']), dir, env);
+  assert.deepEqual(failures, []);
+  const row = testsRow(markdown, 'Unit');
+  assert.match(row, /🟢 100% lines · 100% branches<br><sub>of the 2 files it owns<\/sub>/);
+  assert.match(markdown, /Unit tests must fully cover the files they own/);
+});
+
+test('the unit gate fails when a file it owns is not fully covered', () => {
+  const dir = tmpReports({
+    'tests/unit.xml': '<testcase name="a"/>',
+    'coverage/unit/coverage-final.json': { ...repoFile('src/a.js', full), ...repoFile('lib/b.js', { ...full, branchHits: [1, 0] }) },
+  });
+  const { markdown, failures } = buildReport(unitConfig(['src/a.js', 'lib/']), dir, env);
+  assert.deepEqual(failures, ['Unit: branches 75% < 100%']);
+  assert.match(testsRow(markdown, 'Unit'), /🟡 100% lines · 75% branches/);
+  assert.match(markdown, /Coverage gate: ❌ Unit: branches 75% &lt; 100%/);
+});
+
+test('the unit gate fails when a file it owns has no coverage data', () => {
+  const dir = tmpReports({ 'tests/unit.xml': '<testcase name="a"/>', 'coverage/unit/coverage-final.json': repoFile('src/a.js', full) });
+  assert.deepEqual(buildReport(unitConfig(['src/a.js', 'src/gone.js']), dir, env).failures, ['Unit: no coverage data for src/gone.js']);
+  const empty = tmpReports({ 'tests/unit.xml': '<testcase name="a"/>' });
+  assert.deepEqual(buildReport(unitConfig(['src/a.js']), empty, env).failures, ['Unit: no coverage data']);
+});
+
+test('other suites show how much code they reach, with no red/yellow/green', () => {
+  const half = { '/x.js': fileCov('/x.js', { lineHits: { 1: 1, 2: 0 } }) };
+  const dir = tmpReports({ 'tests/unit.xml': '<testcase name="a"/>', 'tests/integration.xml': '<testcase name="b"/>', 'coverage/unit/coverage-final.json': half, 'coverage/integration/coverage-final.json': half });
+  const { markdown } = buildReport(gateConfig, dir, {});
+  const row = testsRow(markdown, 'Integration');
+  assert.match(row, /reaches 50% <sub>1\/2 lines<\/sub>/);
+  assert.doesNotMatch(row, /[🟢🟡🔴]/u);
+  assert.match(markdown, /\| Suite \| Passed \| Failed \| Skipped \| Coverage \|/);
+});
