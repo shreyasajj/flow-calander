@@ -62,7 +62,7 @@
     },
     {
       "label": "Unit \u2014 web UI",
-      "note": "owns the API client, date/time helpers and app extension points",
+      "note": "owns the API client, date/time helpers, spoken replies and app extension points",
       "junit": "tests/web.xml",
       "filter": "test/unit/",
       "coverage": "web-unit",
@@ -70,7 +70,8 @@
         "web/src/api.js",
         "web/src/utils.js",
         "web/src/platform.js",
-        "web/src/timezone.js"
+        "web/src/timezone.js",
+        "web/src/speech.js"
       ],
       "thresholds": {
         "lines": 100,

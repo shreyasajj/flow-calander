@@ -18,6 +18,7 @@ Give Flow your tasks (how long they take, when they're due, how important they a
 - **📱 Mobile PWA** — fully responsive (1-day view on phones, 3-day on tablets, week on desktop) and installable: open it on your phone and choose *Add to Home Screen*. Bottom nav with a big mic button.
 - **🎤 Voice / AI task capture (Ollama)** — tap the mic and say *"I need to finish the pricing deck by Friday afternoon, about two hours"* or *"remind me to mow the lawn this weekend"*. Your own [Ollama](https://ollama.com) server extracts the title, description, priority, duration, deadline, project/sprint (creating it if new) and whether it's work or personal — you confirm, and Flow finds a slot. The same assistant creates timed and repeating events (*"gym every weekday at 7am"*), changes existing ones (*"move my dentist appointment to Thursday afternoon"*), and asks you a short follow-up question when something essential is missing.
 - **↻ Repeating events** — daily, weekly on chosen days, or monthly, every N days/weeks/months, optionally until a date. Repeats never double-book you: if an occurrence would clash with another event it moves to the nearest free time that day. Mark a repeat **Fixed time** when it has to happen at exactly that time (a class, a standing meeting) and it stays put. Edit or delete one occurrence or the whole series.
+- **🔊 Spoken replies, hands-free planning** — switch on *Speak replies* in the AI dialog and Flow reads its answers out loud with your Whisper server's text-to-speech (or the device's voice), so you can plan in the car without looking at the screen. Ask about your plan too: *"what's my plan today?"*, *"when am I free tomorrow?"* — the AI answers from your events and planned work in a couple of spoken sentences.
 - **🌍 Follows your time zone** — Flow plans in the time zone you're in. With *Follow this device's time zone* on (the default), opening the app somewhere new switches the plan over: work hours and flexible repeats ("gym at 7 AM") stay at the same local time, while fixed appointments keep their real moment and show at the new local time. Turn it off in **Settings → Time zone** to pick a zone by hand.
 - **🔒 Fully local speech-to-text (optional)** — by default the mic uses your browser's speech recognition; point Flow at a self-hosted Whisper server (any OpenAI-compatible `/v1/audio/transcriptions` endpoint, e.g. [speaches](https://github.com/speaches-ai/speaches) or LocalAI) and audio is recorded in the browser and transcribed on **your** hardware instead. Combined with Ollama, the entire voice→task pipeline never leaves your machines.
 - **⇅ Google Calendar / CalDAV import** — subscribe to ICS feed URLs or CalDAV calendars; events sync every 15 minutes and become busy time the scheduler works around (all-day events are shown but don't block your hours). Handles timezones and recurring events.
@@ -88,6 +89,8 @@ Set these in `docker-compose.yml` (or with `-e` on `docker run`):
 | `OLLAMA_MODEL` | `llama3.2` | Model to use (`ollama pull llama3.2` first). Also editable in Settings. |
 | `WHISPER_URL` | *(unset)* | Optional self-hosted Whisper server for fully local speech-to-text. Also editable in Settings. |
 | `WHISPER_MODEL` | `whisper-1` | Whisper model name (e.g. `Systran/faster-whisper-small` for speaches). |
+| `TTS_MODEL` | `speaches-ai/Kokoro-82M-v1.0-ONNX` | Text-to-speech model on the same server (`/v1/audio/speech`), for spoken replies. Also editable in Settings. |
+| `TTS_VOICE` | `af_heart` | Voice for spoken replies (e.g. `nova` for OpenAI-style servers). Also editable in Settings. |
 | `CORS_ORIGINS` | *(unset)* | Extra origins allowed to call the API, comma-separated (or `*`). Only needed if you host the [Flow app](https://github.com/shreyasajj/flow-calendar-app) PWA on its own domain; the Android app's origins are always allowed. |
 | `TRUST_PROXY` | *(unset)* | Set to `1` behind a reverse proxy (Caddy, Traefik, nginx, Cloudflare Tunnel) so rate limits apply per client. See [Reverse proxy](#4-reverse-proxy). |
 | `RATE_LIMIT_PER_MINUTE` | `600` | Per-IP API request limit. |
@@ -312,6 +315,8 @@ docker run -d -p 8000:8000 ghcr.io/speaches-ai/speaches:latest-cpu
 ```
 
 then set its URL (and a model like `Systran/faster-whisper-small`) under **Settings → Local speech-to-text**. The mic switches from browser speech recognition to recording + transcribing on your own server.
+
+**Spoken replies:** the same server reads the AI's replies aloud (`/v1/audio/speech`). With speaches, install a voice model once (`speaches-ai/Kokoro-82M-v1.0-ONNX` is the default; see the speaches docs), then use **Settings → Spoken replies → Test voice**. Turn it on with **🔈 Speak replies** in the AI dialog; the choice is remembered on that device.
 
 ### Google Calendar / CalDAV import
 - **Google:** Google Calendar → Settings → *your calendar* → Integrate calendar → copy the **Secret address in iCal format** → Flow Settings → Calendar feeds → add as ICS.

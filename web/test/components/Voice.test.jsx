@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import VoiceModal from '../../src/components/Voice.jsx';
@@ -6,7 +6,14 @@ import { setPlatform } from '../../src/platform.js';
 import { setServerUrl } from '../../src/api.js';
 import { installFakeServer, fail } from '../fakeServer.js';
 
+const speech = vi.hoisted(() => ({ speak: vi.fn(), stopSpeaking: vi.fn(), getSpeakReplies: vi.fn(), setSpeakReplies: vi.fn() }));
+vi.mock('../../src/speech.js', () => speech);
+
 afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => {
+  vi.clearAllMocks();
+  speech.getSpeakReplies.mockReturnValue(false);
+});
 
 /** A MediaRecorder that "records" 4 KB of audio and hands it over on stop(). */
 class FakeRecorder {
@@ -99,6 +106,80 @@ describe('<VoiceModal>', () => {
       { role: 'assistant', content: 'What time is the meeting?' },
       { role: 'user', content: '3pm' },
     ]);
+  });
+
+  it('answers questions about the plan in the conversation; the plan button asks for today', async () => {
+    const replies = [
+      { type: 'answer', answer: 'Standup at 9, then the report.', spoken: 'Standup at 9, then the report.' },
+      { type: 'answer', answer: 'You are free after 3.', spoken: 'You are free after 3.' },
+    ];
+    const server = installFakeServer({ routes: { 'POST /ai/assist': () => replies.shift() } });
+    const onResult = vi.fn();
+    render(<VoiceModal onClose={vi.fn()} onResult={onResult} />);
+    await userEvent.click(screen.getByRole('button', { name: /What's my plan today\?/ }));
+    expect(await screen.findByText('Standup at 9, then the report.')).toHaveClass('chat-msg', 'assistant');
+    expect(screen.queryByRole('button', { name: /What's my plan today\?/ })).toBeNull();
+    expect(speech.speak).not.toHaveBeenCalled(); // speaking is off
+    await userEvent.type(screen.getByPlaceholderText('Your answer…'), 'and when am I free?');
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }));
+    expect(await screen.findByText('You are free after 3.')).toBeInTheDocument();
+    expect(server.calls[1].body.messages).toEqual([
+      { role: 'user', content: 'What\'s my plan today?' },
+      { role: 'assistant', content: 'Standup at 9, then the report.', kind: 'answer' },
+      { role: 'user', content: 'and when am I free?' },
+    ]);
+    expect(onResult).not.toHaveBeenCalled();
+  });
+
+  it('with "Speak replies" on, every reply is read out, even when the dialog hands over to the review form', async () => {
+    const replies = [
+      { type: 'question', question: 'What time?', spoken: 'What time?' },
+      { type: 'event', draft: { title: 'Lunch' }, spoken: 'I\'ll add lunch at noon.' },
+    ];
+    installFakeServer({ routes: { 'POST /ai/assist': () => replies.shift() } });
+    const onResult = vi.fn();
+    const onClose = vi.fn();
+    render(<VoiceModal initialText="lunch with Sam" onClose={onClose} onResult={onResult} />);
+    const toggle = screen.getByRole('button', { name: /Speak replies/ });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await userEvent.click(toggle);
+    expect(speech.setSpeakReplies).toHaveBeenCalledWith(true);
+    expect(screen.getByRole('button', { name: /Speaking replies/ })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    await screen.findByText('What time?');
+    expect(speech.speak).toHaveBeenLastCalledWith('What time?');
+    await userEvent.type(screen.getByPlaceholderText('Your answer…'), 'noon');
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }));
+    await waitFor(() => expect(onResult).toHaveBeenCalled());
+    expect(speech.speak).toHaveBeenLastCalledWith('I\'ll add lunch at noon.');
+    expect(speech.stopSpeaking).toHaveBeenCalled(); // a new request interrupts the last reply
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('turning speaking off, closing or cancelling stops the voice', async () => {
+    speech.getSpeakReplies.mockReturnValue(true);
+    installFakeServer();
+    const onClose = vi.fn();
+    render(<VoiceModal onClose={onClose} onResult={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: /Speaking replies/ }));
+    expect(speech.setSpeakReplies).toHaveBeenCalledWith(false);
+    expect(speech.stopSpeaking).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    fireEvent.mouseDown(document.querySelector('.modal-backdrop'));
+    expect(onClose).toHaveBeenCalledTimes(3);
+    expect(speech.stopSpeaking).toHaveBeenCalledTimes(4);
+  });
+
+  it('tapping the mic stops the voice so it doesn\'t talk over you', async () => {
+    installFakeServer();
+    const speechApi = { available: vi.fn().mockResolvedValue(true), listen: vi.fn(() => new Promise(() => {})), stop: vi.fn().mockResolvedValue() };
+    setPlatform({ speech: speechApi });
+    render(<VoiceModal onClose={vi.fn()} onResult={vi.fn()} />);
+    await screen.findByText(/device's speech recognition/);
+    await userEvent.click(screen.getByRole('button', { name: /tap to speak/i }));
+    expect(speech.stopSpeaking).toHaveBeenCalled();
+    expect(speechApi.listen).toHaveBeenCalled();
   });
 
   it('shows AI errors without closing', async () => {

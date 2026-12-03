@@ -154,6 +154,9 @@ const DEFAULT_SETTINGS = {
   whisper: {
     url: process.env.WHISPER_URL || '',
     model: process.env.WHISPER_MODEL || 'whisper-1',
+    // Text-to-speech on the same server (OpenAI-compatible /v1/audio/speech), for spoken replies.
+    ttsModel: process.env.TTS_MODEL || 'speaches-ai/Kokoro-82M-v1.0-ONNX',
+    ttsVoice: process.env.TTS_VOICE || 'af_heart',
   },
 };
 

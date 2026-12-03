@@ -7,7 +7,7 @@ import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, get
 import { rebuildSchedule } from './scheduler.js';
 import { trustProxySetting, listenOptions, isValidTimeZone } from './config.js';
 import { syncSource, startSyncLoop, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape } from './sync.js';
-import { parseTaskFromText, assist, testOllama, transcribeAudio, testWhisper } from './ai.js';
+import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper } from './ai.js';
 import { listEvents, getSeries, repeatInfo, seriesFromEvent, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries } from './series.js';
 import { dayKey } from './recurrence.js';
 import { trimTrailingSlashes } from './url.js';
@@ -397,10 +397,21 @@ app.post('/api/ai/assist', async (req, res) => {
     && messages.at(-1).role === 'user';
   if (!valid) return res.status(400).json({ error: 'A conversation ending with your message is required' });
   try {
-    res.json(await assist(messages.map((m) => ({ role: m.role, content: m.content.trim() }))));
+    res.json(await assist(messages.map((m) => ({ role: m.role, content: m.content.trim(), kind: m.kind === 'answer' ? 'answer' : undefined }))));
   } catch (e) {
     if (e.status) return res.status(e.status).json({ error: e.message });
     res.status(502).json({ error: `Could not reach the AI model: ${e.message}` });
+  }
+});
+// Spoken replies: read `text` aloud with the Whisper server's text-to-speech. Answers with audio.
+app.post('/api/ai/speech', async (req, res) => {
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  if (!text || text.length > 2000) return res.status(400).json({ error: 'Text (up to 2000 characters) is required' });
+  try {
+    const { audio, type } = await synthesizeSpeech(text);
+    res.set('Content-Type', type).send(audio);
+  } catch (e) {
+    res.status(502).json({ error: e.message });
   }
 });
 app.post('/api/ai/test', async (req, res) => {
