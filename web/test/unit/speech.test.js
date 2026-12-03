@@ -5,15 +5,16 @@ import { setServerUrl } from '../../src/api.js';
 
 /** A fake <audio>: play() starts, then the test ends or fails it. */
 class FakeAudio {
-  static last;
+  static all = [];
+  static get last() { return FakeAudio.all.at(-1); }
   constructor(src) {
     this.src = src;
     this.paused = true;
-    FakeAudio.last = this;
+    FakeAudio.all.push(this);
   }
   play() {
     this.paused = false;
-    return FakeAudio.playResult ?? Promise.resolve();
+    return FakeAudio.playFails ? Promise.reject(new Error('NotAllowedError')) : Promise.resolve();
   }
   pause() { this.paused = true; }
 }
@@ -21,13 +22,15 @@ class FakeAudio {
 let utterances;
 const synth = { speak: vi.fn((u) => { utterances.push(u); u[`on${synth.outcome}`]?.(); }), cancel: vi.fn(), outcome: 'end' };
 const server = (handler) => vi.stubGlobal('fetch', vi.fn(handler));
-const audioReply = () => new Response(new Blob(['MP3'], { type: 'audio/mpeg' }), { status: 200 });
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+const audioReply = () => new Response('MP3', { status: 200, headers: { 'Content-Type': 'audio/mpeg' } });
+/** Wait until the `n`th audio element has started playing. */
+const started = (n = 1) => vi.waitFor(() => { if (FakeAudio.all.length < n) throw new Error('not playing yet'); });
 
 beforeEach(() => {
   utterances = [];
   synth.outcome = 'end';
-  FakeAudio.playResult = undefined;
+  FakeAudio.all = [];
+  FakeAudio.playFails = false;
   vi.stubGlobal('Audio', FakeAudio);
   vi.stubGlobal('speechSynthesis', synth);
   vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text; } });
@@ -56,7 +59,7 @@ describe('speak', () => {
     localStorage.setItem('flow_token', 'tok');
     let done = false;
     const spoken = speak('Gym at 7.').then((via) => { done = via; });
-    await flush();
+    await started();
     const [url, init] = fetch.mock.calls[0];
     expect(url).toBe('https://flow.example.com/api/ai/speech');
     expect(JSON.parse(init.body)).toEqual({ text: 'Gym at 7.' });
@@ -78,18 +81,18 @@ describe('speak', () => {
 
   it('a new reply interrupts the one being read', async () => {
     speak('first');
-    await flush();
+    await started();
     const first = FakeAudio.last;
     const second = speak('second');
     expect(first.paused).toBe(true);
-    await flush();
+    await started(2);
     FakeAudio.last.onended();
     expect(await second).toBe('server');
   });
 
   it('stopSpeaking silences the server voice and the device voice', async () => {
     speak('long plan');
-    await flush();
+    await started();
     const audio = FakeAudio.last;
     stopSpeaking();
     expect(audio.paused).toBe(true);
@@ -104,11 +107,11 @@ describe('speak', () => {
   });
 
   it('…or when the audio won\'t play', async () => {
-    FakeAudio.playResult = Promise.reject(new Error('NotAllowedError'));
+    FakeAudio.playFails = true;
     expect(await speak('a')).toBe('device');
-    FakeAudio.playResult = undefined;
+    FakeAudio.playFails = false;
     const spoken = speak('b');
-    await flush();
+    await started(2);
     FakeAudio.last.onerror();
     expect(await spoken).toBe('device');
   });
@@ -129,10 +132,9 @@ describe('speak', () => {
     await expect(speak('a', { fallback: false })).rejects.toThrow('Text-to-speech responded 404: model not installed');
     server(async () => new Response('not json', { status: 500 }));
     await expect(speak('a', { fallback: false })).rejects.toThrow('Text-to-speech failed (500)');
-    FakeAudio.playResult = undefined;
     server(async () => audioReply());
     const spoken = speak('a', { fallback: false });
-    await flush();
+    await started();
     FakeAudio.last.onerror();
     await expect(spoken).rejects.toThrow('This device could not play the audio');
     expect(utterances).toEqual([]);

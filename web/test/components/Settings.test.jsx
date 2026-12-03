@@ -66,7 +66,7 @@ describe('<Settings> happy paths', () => {
     URL.createObjectURL = vi.fn(() => 'blob:x');
     URL.revokeObjectURL = vi.fn();
     const replies = [
-      new Response(new Blob(['MP3']), { status: 200 }),
+      new Response('MP3', { status: 200, headers: { 'Content-Type': 'audio/mpeg' } }),
       new Response(JSON.stringify({ error: 'Text-to-speech responded 404: model not installed' }), { status: 502 }),
     ];
     const { server } = setup({ routes: { 'POST /ai/speech': () => replies.shift() } });
