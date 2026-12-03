@@ -171,6 +171,52 @@ describe('unhappy paths', () => {
   });
 });
 
+describe('spoken replies (text-to-speech)', () => {
+  const speak = (body) => fetch(`${server.url}/api/ai/speech`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .then(async (r) => ({ status: r.status, type: r.headers.get('content-type'), bytes: Buffer.from(await r.arrayBuffer()) }));
+
+  test('text is read aloud by the Whisper server, with the default Kokoro voice', async () => {
+    // Blank fields in Settings mean "use the default".
+    await server.api('/settings', { method: 'PUT', body: { whisper: { url: whisper.url, model: 'small', ttsModel: '', ttsVoice: '' } } });
+    whisper.on('POST /v1/audio/speech', { headers: { 'Content-Type': 'audio/mpeg' }, body: 'MP3DATA' });
+    const res = await speak({ text: '  You have gym at 7.  ' });
+    assert.deepEqual([res.status, res.type, res.bytes.toString()], [200, 'audio/mpeg', 'MP3DATA']);
+    assert.deepEqual(whisper.calls[0].json, {
+      model: 'speaches-ai/Kokoro-82M-v1.0-ONNX', voice: 'af_heart', input: 'You have gym at 7.', response_format: 'mp3',
+    });
+  });
+
+  test('the model and voice come from settings; a reply without a type is taken as MP3', async () => {
+    await server.api('/settings', { method: 'PUT', body: { whisper: { url: whisper.url, model: 'small', ttsModel: 'tts-1', ttsVoice: 'nova' } } });
+    whisper.on('POST /v1/audio/speech', { body: 'AUDIO' });
+    const res = await speak({ text: 'hi' });
+    assert.equal(res.status, 200);
+    assert.match(res.type, /^audio\/mpeg/);
+    assert.deepEqual([whisper.calls[0].json.model, whisper.calls[0].json.voice], ['tts-1', 'nova']);
+  });
+
+  test('missing or overlong text is a 400 and never reaches the server', async () => {
+    for (const body of [{}, { text: '   ' }, { text: 5 }, { text: 'x'.repeat(2001) }]) {
+      assert.equal((await speak(body)).status, 400, JSON.stringify(body).slice(0, 40));
+    }
+    assert.equal(whisper.calls.length, 0);
+  });
+
+  test('no Whisper server, or a text-to-speech error, is a 502 with the reason', async () => {
+    whisper.on('POST /v1/audio/speech', { status: 404, body: 'model not installed' });
+    let res = await speak({ text: 'hi' });
+    assert.equal(res.status, 502);
+    assert.equal(JSON.parse(res.bytes).error, 'Text-to-speech responded 404: model not installed');
+    whisper.on('POST /v1/audio/speech', { status: 500 });
+    res = await speak({ text: 'hi' });
+    assert.equal(JSON.parse(res.bytes).error, 'Text-to-speech responded 500');
+    await setUrls(ollama.url, '');
+    res = await speak({ text: 'hi' });
+    assert.equal(res.status, 502);
+    assert.match(JSON.parse(res.bytes).error, /No Whisper server configured/);
+  });
+});
+
 describe('happy paths: formats and defaults', () => {
   test('each audio format keeps its file extension for Whisper', async () => {
     whisper.on('POST /v1/audio/transcriptions', { json: { text: 'hi' } });

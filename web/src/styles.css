@@ -314,6 +314,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .checkbox-row input { margin-top: 2px; }
 
 /* ---------- AI conversation ---------- */
+.header-actions { display: flex; align-items: center; gap: 8px; }
+.speak-toggle.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.quick-asks { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .chat { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; max-height: 220px; overflow-y: auto; }
 .chat-msg { padding: 8px 10px; border-radius: 10px; font-size: 13px; max-width: 85%; }
 .chat-msg.user { align-self: flex-end; background: var(--accent); color: #fff; }

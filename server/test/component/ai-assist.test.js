@@ -31,6 +31,7 @@ const reply = (fields) => ({
     },
   },
 });
+const q = (text) => ({ type: 'question', question: text, spoken: text });
 const say = (...turns) => server.api('/ai/assist', {
   method: 'POST',
   body: { messages: turns.map((content, i) => ({ role: i % 2 ? 'assistant' : 'user', content })) },
@@ -69,7 +70,7 @@ describe('the conversation', () => {
     assert.equal(data.type, 'task');
     assert.equal(data.draft.title, 'Book dentist');
     const req = ollama.calls[0].json;
-    assert.equal(req.format.properties.action.enum.join(), 'create_task,create_event,update_event,ask');
+    assert.equal(req.format.properties.action.enum.join(), 'create_task,create_event,update_event,ask,answer');
     assert.deepEqual(req.messages.slice(1), [
       { role: 'user', content: 'book the dentist' },
       { role: 'assistant', content: 'Which week?' },
@@ -78,14 +79,15 @@ describe('the conversation', () => {
     assert.match(prompt(), new RegExp(`Current local date and time: ${key(Date.now())}`));
     assert.match(prompt(), /Existing projects \(also called sprints\): \(none\)/);
     assert.match(prompt(), /Calendar events \(ref: details\):\n\(none\)/);
+    assert.match(prompt(), /planned for tasks, next 7 days:\n\(none\)/);
     assert.doesNotMatch(prompt(), /do NOT use "ask"/);
   });
 
   test('the model can ask a follow-up question', async () => {
     answer({ action: 'ask', question: ' What time is the meeting? ' });
-    assert.deepEqual((await say('meeting with Sam on Friday')).data, { type: 'question', question: 'What time is the meeting?' });
+    assert.deepEqual((await say('meeting with Sam on Friday')).data, q('What time is the meeting?'));
     answer({ action: 'ask', question: '' });
-    assert.deepEqual((await say('hmm')).data, { type: 'question', question: 'Could you tell me a bit more?' });
+    assert.deepEqual((await say('hmm')).data, q('Could you tell me a bit more?'));
   });
 
   test('after three questions the model is told to decide, and a further question is an error', async () => {
@@ -126,6 +128,7 @@ describe('creating', () => {
     assert.deepEqual(data, {
       type: 'task',
       draft: { title: 'Write deck', description: '', priority: 'high', duration_minutes: 120, min_chunk_minutes: 60, deadline_ts: at(3, 17), project_id: project.id, category: 'work' },
+      spoken: 'I\'ll add the task “Write deck”. Check it and save.',
     });
     assert.match(prompt(), /Existing projects \(also called sprints\): Launch/);
     await del(`/projects/${project.id}`);
@@ -136,6 +139,7 @@ describe('creating', () => {
     assert.deepEqual((await say('lunch with sam tomorrow at noon')).data, {
       type: 'event',
       draft: { title: 'Lunch with Sam', start_ts: at(1, 12), end_ts: at(1, 13) + H / 2, repeat: null, fixed: false },
+      spoken: 'I\'ll add “Lunch with Sam”. Check it and save.',
     });
   });
 
@@ -150,7 +154,7 @@ describe('creating', () => {
 
   test('an event without a time makes the assistant ask for one', async () => {
     answer({ action: 'create_event', title: 'Meeting', start: 'sometime' });
-    assert.deepEqual((await say('meeting with Bob')).data, { type: 'question', question: 'When should it happen?' });
+    assert.deepEqual((await say('meeting with Bob')).data, q('When should it happen?'));
   });
 
   test('repeating events: daily, weekdays, weekly on days, monthly until a date', async () => {
@@ -191,13 +195,13 @@ describe('updating events', () => {
     answer({ action: 'update_event', event_ref: 'E1', start: local(at(1, 11)), end: local(at(1, 13)) });
     assert.deepEqual((await say('11 to 1')).data.changes, { start_ts: at(1, 11), end_ts: at(1, 13) });
     answer({ action: 'update_event', event_ref: 'E1', end: local(at(1, 8)) });
-    assert.deepEqual((await say('end it before it starts')).data, { type: 'question', question: 'What would you like to change about “Standup”?' });
+    assert.deepEqual((await say('end it before it starts')).data, q('What would you like to change about “Standup”?'));
   });
 
   test('an unknown ref makes the assistant ask which event', async () => {
     await addEvent({ title: 'Standup', start_ts: at(1, 9), end_ts: at(1, 10) });
     answer({ action: 'update_event', event_ref: 'E9', start: local(at(1, 9)) });
-    assert.deepEqual((await say('move my thing')).data, { type: 'question', question: 'Which event do you want to change?' });
+    assert.deepEqual((await say('move my thing')).data, q('Which event do you want to change?'));
     answer({ action: 'update_event', event_ref: null });
     assert.equal((await say('move my thing')).data.question, 'Which event do you want to change?');
   });
@@ -244,7 +248,58 @@ describe('updating events', () => {
     answer({ action: 'update_event', event_ref: 'E1', start: local(at(1, 16)) });
     const { data } = await say('move the board meeting');
     assert.match(prompt(), /E1: "Board meeting" .* \(synced from another calendar, read-only\)/);
-    assert.deepEqual(data, { type: 'question', question: '“Board meeting” comes from a synced calendar — change it there and it will update here.' });
+    assert.deepEqual(data, q('“Board meeting” comes from a synced calendar — change it there and it will update here.'));
     await del(`/sources/${added.source.id}`);
+  });
+});
+
+describe('speaking the reply', () => {
+  test('the model\'s own words are what gets read out', async () => {
+    answer({ action: 'create_task', title: 'Call mom', spoken: ' I\'ll add calling your mom. ' });
+    assert.equal((await say('call mom')).data.spoken, 'I\'ll add calling your mom.');
+    answer({ action: 'create_event', title: 'Gym', start: local(at(1, 7)), spoken: 'Gym tomorrow at 7.' });
+    assert.equal((await say('gym tomorrow 7')).data.spoken, 'Gym tomorrow at 7.');
+    answer({ action: 'ask', question: 'Which day?', spoken: 'ignored for questions' });
+    assert.equal((await say('lunch')).data.spoken, 'Which day?');
+  });
+
+  test('changes to an event are read out too, with a fallback', async () => {
+    await post('/events', { title: 'Dentist', start_ts: at(2, 10), end_ts: at(2, 11) });
+    answer({ action: 'update_event', event_ref: 'E1', start: local(at(3, 10)), repeat: 'unchanged' });
+    assert.equal((await say('move the dentist')).data.spoken, 'I\'ll change “Dentist”. Check it and save.');
+    answer({ action: 'update_event', event_ref: 'E1', start: local(at(3, 10)), repeat: 'unchanged', spoken: 'Moving the dentist to Thursday.' });
+    assert.equal((await say('move the dentist')).data.spoken, 'Moving the dentist to Thursday.');
+  });
+
+  test('questions about the plan get a spoken answer from the planned work and events', async () => {
+    const { data: urgent } = await post('/tasks', { title: 'Tax return', priority: 'high', duration_minutes: 60, deadline_ts: at(5, 17) });
+    const { data: chore } = await post('/tasks', { title: 'Water plants', priority: 'low', duration_minutes: 30 });
+    answer({ action: 'answer', spoken: ' Tax return this morning, then water the plants. ' });
+    const { data } = await say('what\'s my plan?');
+    assert.deepEqual(data, { type: 'answer', answer: 'Tax return this morning, then water the plants.', spoken: 'Tax return this morning, then water the plants.' });
+    assert.match(prompt(), new RegExp(`\\w{3} \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}–\\d{2}:\\d{2} Tax return \\(high priority, due \\w{3} ${key(at(5, 0))} 17:00\\)`));
+    assert.match(prompt(), /\d{2}:\d{2} Water plants \(low priority\)\n/);
+    answer({ action: 'answer', spoken: '' });
+    assert.equal((await say('what\'s next?')).data.answer, 'I couldn\'t work that out from your calendar.');
+    await del(`/tasks/${urgent.task.id}`);
+    await del(`/tasks/${chore.task.id}`);
+  });
+
+  test('answers about the plan don\'t count as follow-up questions', async () => {
+    answer({ action: 'ask', question: 'Which day?' });
+    const turn = (role, content, kind) => ({ role, content, ...(kind ? { kind } : {}) });
+    const messages = [
+      turn('user', 'plan?'), turn('assistant', 'a1', 'answer'), turn('user', 'next?'), turn('assistant', 'a2', 'answer'),
+      turn('user', 'later?'), turn('assistant', 'a3', 'answer'), turn('user', 'add lunch'),
+    ];
+    const { status, data } = await post('/ai/assist', { messages });
+    assert.equal(status, 200);
+    assert.equal(data.question, 'Which day?');
+    assert.doesNotMatch(prompt(), /do NOT use "ask"/);
+    assert.deepEqual(ollama.calls.at(-1).json.messages[2], { role: 'assistant', content: 'a1' }, 'kind is not sent to the model');
+    messages[1].kind = 'something';
+    messages[3].kind = undefined;
+    delete messages[5].kind;
+    assert.equal((await post('/ai/assist', { messages })).status, 422, 'anything else counts as a question');
   });
 });
