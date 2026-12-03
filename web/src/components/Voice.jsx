@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { post, apiUrl, authHeaders } from '../api.js';
 import { platform } from '../platform.js';
+import { speak, stopSpeaking, getSpeakReplies, setSpeakReplies } from '../speech.js';
+
+export const PLAN_QUESTION = 'What\'s my plan today?';
 
 const SR = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
 const canRecord = typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
@@ -26,7 +29,8 @@ export default function VoiceModal({ onClose, onResult, whisperEnabled, initialT
   const [text, setText] = useState(initialText);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [messages, setMessages] = useState([]); // the conversation so far: [{ role, content }]
+  const [messages, setMessages] = useState([]); // the conversation so far: [{ role, content, kind? }]
+  const [speakReplies, setSpeakRepliesState] = useState(getSpeakReplies);
   const recRef = useRef(null); // SpeechRecognition instance
   const mediaRef = useRef(null); // { recorder, stream }
   const finalRef = useRef('');
@@ -140,14 +144,33 @@ export default function VoiceModal({ onClose, onResult, whisperEnabled, initialT
   const stop = { whisper: stopRecording, native: stopNative, browser: stopSR }[engine];
   const micSupported = Boolean(engine);
 
-  const send = async () => { // only reachable with text: the button is disabled otherwise
+  const toggleSpeak = () => {
+    const on = !speakReplies;
+    setSpeakRepliesState(on);
+    setSpeakReplies(on);
+    if (!on) stopSpeaking();
+  };
+
+  const close = () => {
+    stopSpeaking();
+    onClose();
+  };
+
+  // `said` is what to send; by default what's in the text box (the button is disabled without it).
+  const send = async (said = text.trim()) => {
     setBusy(true);
     setError('');
-    const conversation = [...messages, { role: 'user', content: text.trim() }];
+    stopSpeaking();
+    const conversation = [...messages, { role: 'user', content: said }];
     try {
       const result = await post('/ai/assist', { messages: conversation });
-      if (result.type === 'question') {
-        setMessages([...conversation, { role: 'assistant', content: result.question }]);
+      // Read the reply out loud; it keeps playing after this dialog hands over to the review form.
+      if (speakReplies) speak(result.spoken);
+      if (result.type === 'question' || result.type === 'answer') {
+        const reply = result.type === 'answer'
+          ? { role: 'assistant', content: result.answer, kind: 'answer' }
+          : { role: 'assistant', content: result.question };
+        setMessages([...conversation, reply]);
         setText('');
         finalRef.current = '';
         setBusy(false);
@@ -161,17 +184,33 @@ export default function VoiceModal({ onClose, onResult, whisperEnabled, initialT
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div className="modal voice-modal">
         <div className="modal-header">
           <h2>Ask Flow AI</h2>
-          <button className="icon-btn" onClick={onClose}>✕</button>
+          <div className="header-actions">
+            <button
+              className={`btn small speak-toggle ${speakReplies ? 'on' : ''}`}
+              aria-pressed={speakReplies}
+              title="Read the AI's replies out loud, e.g. while driving"
+              onClick={toggleSpeak}
+            >
+              {speakReplies ? '🔊 Speaking replies' : '🔈 Speak replies'}
+            </button>
+            <button className="icon-btn" onClick={close}>✕</button>
+          </div>
         </div>
         {messages.length === 0 ? (
-          <p className="hint">
-            Describe it naturally — “finish the pricing deck for the launch sprint by Friday, about two hours”,
-            “gym every weekday at 7am” or “move my dentist appointment to Thursday afternoon”.
-          </p>
+          <>
+            <p className="hint">
+              Describe it naturally — “finish the pricing deck for the launch sprint by Friday, about two hours”,
+              “gym every weekday at 7am”, “move my dentist appointment to Thursday afternoon” — or ask about your
+              plan: “when am I free tomorrow?”
+            </p>
+            <div className="quick-asks">
+              <button className="btn small" onClick={() => send(PLAN_QUESTION)} disabled={busy}>📋 {PLAN_QUESTION}</button>
+            </div>
+          </>
         ) : (
           <div className="chat">
             {messages.map((m, i) => <div key={i} className={`chat-msg ${m.role}`}>{m.content}</div>)}
@@ -180,7 +219,7 @@ export default function VoiceModal({ onClose, onResult, whisperEnabled, initialT
         {micSupported ? (
           <button
             className={`mic-btn ${listening ? 'listening' : ''}`}
-            onClick={listening ? stop : start}
+            onClick={listening ? stop : () => { stopSpeaking(); start(); }}
             disabled={transcribing}
           >
             {transcribing ? '⏳ Transcribing…' : listening ? '◼ Stop' : '🎤 Tap to speak'}
@@ -206,8 +245,8 @@ export default function VoiceModal({ onClose, onResult, whisperEnabled, initialT
         {error && <div className="error">{error}</div>}
         <div className="modal-actions">
           <span className="spacer" />
-          <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" onClick={send} disabled={busy || transcribing || !text.trim()}>
+          <button className="btn" onClick={close}>Cancel</button>
+          <button className="btn primary" onClick={() => send()} disabled={busy || transcribing || !text.trim()}>
             {busy ? 'Thinking…' : messages.length ? 'Reply' : '✨ Create with AI'}
           </button>
         </div>

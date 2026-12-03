@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { speak } from '../speech.js';
 import { get, post, put, del, serverOrigin } from '../api.js';
 import { platform } from '../platform.js';
 
@@ -40,6 +41,7 @@ function HoursSection({ title, hint, hours, setDay }) {
 function AiSection({ ollama, setOllama, whisper, setWhisper }) {
   const [status, setStatus] = useState('');
   const [whisperStatus, setWhisperStatus] = useState('');
+  const [voiceStatus, setVoiceStatus] = useState('');
   const test = async () => {
     setStatus('Testing…');
     try {
@@ -56,6 +58,15 @@ function AiSection({ ollama, setOllama, whisper, setWhisper }) {
       setWhisperStatus(`✔ Reachable${res.models?.length ? `. Models: ${res.models.slice(0, 3).join(', ')}` : ''}`);
     } catch (e) {
       setWhisperStatus(`✖ ${e.message}`);
+    }
+  };
+  const testVoice = async () => {
+    setVoiceStatus('Speaking…');
+    try {
+      await speak('Hi! This is how Flow will read your plan to you.', { fallback: false });
+      setVoiceStatus('✔ Done');
+    } catch (e) {
+      setVoiceStatus(`✖ ${e.message}`);
     }
   };
   return (
@@ -100,6 +111,26 @@ function AiSection({ ollama, setOllama, whisper, setWhisper }) {
       <div className="inline-row">
         <button type="button" className="btn" onClick={testW}>Test connection</button>
         {whisperStatus && <span className="hint">{whisperStatus}</span>}
+      </div>
+      <h2 style={{ marginTop: 20 }}>Spoken replies (text-to-speech)</h2>
+      <p className="hint">
+        Turn on <b>🔈 Speak replies</b> in the AI dialog and Flow reads its answers and your plan out loud, using the
+        same server's <code>/v1/audio/speech</code> (speaches with Kokoro, LocalAI…). Without a server it falls back to
+        the device's own voice. Leave these empty for speaches' defaults.
+      </p>
+      <div className="form-grid">
+        <label>
+          Voice model
+          <input value={whisper.ttsModel || ''} placeholder="speaches-ai/Kokoro-82M-v1.0-ONNX" onChange={(e) => setWhisper({ ttsModel: e.target.value })} />
+        </label>
+        <label>
+          Voice
+          <input value={whisper.ttsVoice || ''} placeholder="af_heart" onChange={(e) => setWhisper({ ttsVoice: e.target.value })} />
+        </label>
+      </div>
+      <div className="inline-row">
+        <button type="button" className="btn" onClick={testVoice}>Test voice</button>
+        {voiceStatus && <span className="hint">{voiceStatus}</span>}
       </div>
     </section>
   );

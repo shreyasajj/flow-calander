@@ -50,6 +50,36 @@ describe('<Settings> happy paths', () => {
     expect(await within(ai).findByText('✔ Connected. Models: qwen2.5:0.5b, llama3.2')).toBeInTheDocument();
   });
 
+  it('the voice model and voice are saved with the Whisper settings', async () => {
+    const { server } = setup({ routes: { 'PUT /settings': { settings: {}, schedule: {} } } });
+    const ai = section('AI task capture (Ollama)');
+    expect(within(ai).getByLabelText('Voice model')).toHaveValue('');
+    await userEvent.type(within(ai).getByLabelText('Voice model'), 'tts-1');
+    await userEvent.type(within(ai).getByLabelText('Voice'), 'nova');
+    await userEvent.click(screen.getByRole('button', { name: 'Save & replan' }));
+    expect(lastCall(server, 'PUT', '/settings').body.whisper).toMatchObject({ ttsModel: 'tts-1', ttsVoice: 'nova' });
+  });
+
+  it('"Test voice" reads a sentence with the server\'s voice, or says why it can\'t', async () => {
+    const play = vi.fn().mockResolvedValue();
+    vi.stubGlobal('Audio', class { constructor() { this.play = () => { play(); setTimeout(() => this.onended(), 0); return Promise.resolve(); }; } pause() {} });
+    URL.createObjectURL = vi.fn(() => 'blob:x');
+    URL.revokeObjectURL = vi.fn();
+    const replies = [
+      new Response(new Blob(['MP3']), { status: 200 }),
+      new Response(JSON.stringify({ error: 'Text-to-speech responded 404: model not installed' }), { status: 502 }),
+    ];
+    const { server } = setup({ routes: { 'POST /ai/speech': () => replies.shift() } });
+    const ai = section('AI task capture (Ollama)');
+    await userEvent.click(within(ai).getByRole('button', { name: 'Test voice' }));
+    expect(await within(ai).findByText('✔ Done')).toBeInTheDocument();
+    expect(play).toHaveBeenCalledOnce();
+    expect(lastCall(server, 'POST', '/ai/speech').body.text).toMatch(/how Flow will read your plan/);
+    await userEvent.click(within(ai).getByRole('button', { name: 'Test voice' }));
+    expect(await within(ai).findByText('✖ Text-to-speech responded 404: model not installed')).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
   it('adds a calendar feed, reports the import and lists it', async () => {
     const source = { id: 's1', name: 'Work', type: 'ics', url: 'https://cal.example/work.ics', last_sync_ts: Date.now(), last_error: null };
     let sources = [];
