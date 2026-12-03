@@ -28,7 +28,10 @@ function Login({ onLogin, auth }) {
     <div className="login-screen">
       <form className="login-card" onSubmit={submit}>
         <div className="logo big">◆ Flow</div>
-        {auth.oidc && <a className="btn primary" href={apiUrl('/auth/oidc/login')}>Sign in with Authelia</a>}
+        {auth.oidc && (platform.oidcLogin
+          ? <button type="button" className="btn primary" onClick={() => platform.oidcLogin().catch((err) => setError(err.message))}>Sign in with Authelia</button>
+          : <a className="btn primary" href={apiUrl('/auth/oidc/login')}>Sign in with Authelia</a>)}
+        {auth.oidc && !auth.password && error && <div className="error">{error}</div>}
         {auth.oidc && !auth.password && <p>Sign in to access your calendar.</p>}
         {(!auth.oidc || auth.password) && <>
           <p>This instance is password protected.</p>

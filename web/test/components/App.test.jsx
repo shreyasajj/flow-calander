@@ -486,6 +486,22 @@ it('offers Authelia login without a password field for OIDC-only instances', asy
   expect(screen.queryByPlaceholderText('Password')).not.toBeInTheDocument();
 });
 
+it('hands Authelia sign-in to the host app when it provides one, showing its errors', async () => {
+  installFakeServer({ routes: { 'GET /auth': { required: true, oidc: true, password: false, authenticated: false } } });
+  const oidcLogin = vi.fn().mockRejectedValueOnce(new Error('No browser available')).mockResolvedValue();
+  setPlatform({ oidcLogin });
+  try {
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign in with Authelia' }));
+    expect(await screen.findByText('No browser available')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Sign in with Authelia' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in with Authelia' }));
+    expect(oidcLogin).toHaveBeenCalledTimes(2);
+  } finally {
+    setPlatform({ oidcLogin: null });
+  }
+});
+
 it('offers both Authelia and password login when configured', async () => {
   installFakeServer({ routes: { 'GET /auth': { required: true, oidc: true, password: true, authenticated: false } } });
   render(<App />);

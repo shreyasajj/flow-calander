@@ -10,6 +10,9 @@ export const platform = {
   SettingsExtra: null,
   // Called when the user signs out of the server, e.g. to show a connect screen.
   onSignOut: null,
+  // Optional () => Promise: signs in with Authelia outside the page (the Android app opens the
+  // system browser and gets a token back). Without it, "Sign in with Authelia" is a plain link.
+  oidcLogin: null,
 };
 
 export function setPlatform(patch) {

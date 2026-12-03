@@ -1,9 +1,21 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import * as client from 'openid-client';
 
 const TRANSACTION_TTL = 10 * 60 * 1000;
 const SESSION_TTL = 12 * 60 * 60 * 1000;
+const APP_CODE_TTL = 60 * 1000;
+// The Android app's deep link. The app proves it started the sign-in by
+// presenting the verifier whose SHA-256 it sent as app_challenge (PKCE-style),
+// so a code intercepted on its way back to the app is useless on its own.
+export const APP_REDIRECT = 'com.flowcalendar.app://auth';
+const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 const randomToken = () => randomBytes(32).toString('base64url');
+
+function sameChallenge(verifier, challenge) {
+  const actual = Buffer.from(createHash('sha256').update(verifier).digest('base64url'));
+  const expected = Buffer.from(challenge);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
 
 function parseUrl(value, name) {
   const url = new URL(value);
@@ -52,13 +64,23 @@ export function createOidc(env) {
   const cookieOptions = { httpOnly: true, secure, sameSite: 'lax', path: '/' };
   const transactions = new TokenStore(TRANSACTION_TTL, 1000);
   const sessions = new TokenStore(SESSION_TTL, 10000);
+  const appCodes = new TokenStore(APP_CODE_TTL, 1000);
+  const appSessions = new TokenStore(SESSION_TTL, 10000);
   let configuration;
 
   function cookie(req, name) {
     return req.headers.cookie?.split(';').map((s) => s.trim()).find((s) => s.startsWith(`${name}=`))?.slice(name.length + 1);
   }
+  function appToken(req) {
+    const token = req.headers['x-auth-token'];
+    return typeof token === 'string' && appSessions.get(token) ? token : undefined;
+  }
+  /** Bearer sessions of the native app: no ambient credentials, so no CSRF checks. */
+  function appAuthenticated(req) {
+    return Boolean(appToken(req));
+  }
   function authenticated(req) {
-    return Boolean(sessions.get(cookie(req, cookieName)));
+    return Boolean(sessions.get(cookie(req, cookieName))) || appAuthenticated(req);
   }
   async function config() {
     if (!configuration) {
@@ -84,7 +106,11 @@ export function createOidc(env) {
         const state = client.randomState();
         const nonce = client.randomNonce();
         const verifier = client.randomPKCECodeVerifier();
-        const binding = transactions.add({ state, nonce, verifier });
+        const appChallenge = req.query.app_challenge;
+        if (appChallenge !== undefined && (typeof appChallenge !== 'string' || !CHALLENGE.test(appChallenge))) {
+          return res.status(400).json({ error: 'Invalid app_challenge' });
+        }
+        const binding = transactions.add({ state, nonce, verifier, appChallenge });
         res.cookie(transactionName, binding, { ...cookieOptions, maxAge: TRANSACTION_TTL });
         const url = client.buildAuthorizationUrl(provider, {
           redirect_uri: redirect.href, scope: 'openid profile email', response_type: 'code',
@@ -109,6 +135,7 @@ export function createOidc(env) {
           pkceCodeVerifier: transaction.verifier, expectedState: transaction.state, expectedNonce: transaction.nonce,
         });
         if (!tokens.claims()?.sub) return failure(res);
+        if (transaction.appChallenge) return returnToApp(res, appCodes.add(transaction.appChallenge));
         const token = sessions.add(true);
         sessions.delete(cookie(req, cookieName));
         res.cookie(cookieName, token, { ...cookieOptions, maxAge: SESSION_TTL });
@@ -117,12 +144,34 @@ export function createOidc(env) {
         failure(res);
       }
     });
+    app.post('/api/auth/oidc/token', limiter, (req, res) => {
+      const { code, verifier } = req.body || {};
+      const challenge = typeof code === 'string' ? appCodes.get(code) : undefined;
+      if (challenge) appCodes.delete(code);
+      if (!challenge || typeof verifier !== 'string' || !sameChallenge(verifier, challenge)) {
+        return res.status(400).json({ error: 'Sign-in expired. Try again.' });
+      }
+      res.json({ token: appSessions.add(true) });
+    });
     app.post('/api/auth/logout', (req, res) => {
+      const token = appToken(req);
+      if (token) {
+        appSessions.delete(token);
+        return res.json({ ok: true });
+      }
       if (!safeRequest(req)) return res.status(403).json({ error: 'Invalid request origin' });
       sessions.delete(cookie(req, cookieName));
       res.clearCookie(cookieName, cookieOptions);
       res.json({ ok: true });
     });
+  }
+  function returnToApp(res, code) {
+    const target = `${APP_REDIRECT}?code=${code}`;
+    // A page rather than a 302: browsers may refuse to leave for an app without a tap.
+    res.type('html').send(`<!DOCTYPE html><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Return to Flow</title><body style="font-family:sans-serif;text-align:center;padding:48px 16px">
+<p>Signed in with Authelia.</p><p><a href="${target}" style="font-size:18px">Return to the Flow app</a></p>
+<script>location.replace(${JSON.stringify(target)})</script></body>`);
   }
   function safeRequest(req) {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return true;
@@ -130,5 +179,5 @@ export function createOidc(env) {
     // Cross-origin forms cannot supply this content type without a CORS preflight.
     return req.headers.origin === redirect.origin || (!req.headers.origin && Boolean(req.is('application/json')));
   }
-  return { authenticated, install, safeRequest };
+  return { authenticated, appAuthenticated, install, safeRequest };
 }

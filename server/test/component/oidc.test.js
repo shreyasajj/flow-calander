@@ -252,3 +252,40 @@ test('failed OIDC callbacks share the configured sign-in rate limit', async (t) 
   assert.equal((await fetch(`${server.url}/api/auth/oidc/login`)).status, 429);
   assert.equal((await server.api('/tasks')).status, 401);
 });
+
+test('native app sign-in: one-time code bound to the app verifier yields a bearer session', async (t) => {
+  const { server, begin, finish } = await fixture(t);
+  const verifier = 'v'.repeat(43);
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const beginApp = async (value = challenge) => {
+    const res = await fetch(`${server.url}/api/auth/oidc/login?app_challenge=${value}`, { redirect: 'manual' });
+    return { res, url: res.status === 302 && new URL(res.headers.get('location')), binding: cookie(res) };
+  };
+  for (const bad of ['short', `${challenge}!`]) assert.equal((await beginApp(bad)).res.status, 400);
+
+  const callback = await finish(await beginApp());
+  assert.equal(callback.status, 200);
+  assert.equal(cookie(callback), undefined, 'the browser gets no session');
+  const html = await callback.text();
+  const code = html.match(/com\.flowcalendar\.app:\/\/auth\?code=([\w-]+)/)[1];
+  const exchange = (body) => server.api('/auth/oidc/token', { method: 'POST', body });
+
+  assert.equal((await exchange({ code, verifier: 'w'.repeat(43) })).status, 400, 'wrong verifier');
+  assert.equal((await exchange({ code, verifier })).status, 400, 'a failed attempt burns the code');
+
+  const code2 = (await (await finish(await beginApp())).text()).match(/code=([\w-]+)/)[1];
+  const { status, data } = await exchange({ code: code2, verifier });
+  assert.equal(status, 200);
+  assert.equal((await exchange({ code: code2, verifier })).status, 400, 'codes are single use');
+  for (const body of [{}, { code: 1, verifier }, { code: code2 }]) assert.equal((await exchange(body)).status, 400);
+
+  const headers = { 'x-auth-token': data.token };
+  assert.equal((await server.api('/auth', { headers })).data.authenticated, true);
+  assert.equal((await server.api('/tasks', { method: 'POST', body: { title: 'From the app' }, headers: { ...headers, Origin: 'https://localhost' } })).status, 200);
+  assert.equal((await server.api('/tasks', { headers: { 'x-auth-token': 'forged' } })).status, 401);
+  assert.equal((await server.api('/auth/logout', { method: 'POST', body: {}, headers: { ...headers, Origin: 'https://localhost' } })).status, 200);
+  assert.equal((await server.api('/tasks', { headers })).status, 401, 'logout revokes the app session');
+
+  const browser = await finish(await begin());
+  assert.equal(browser.headers.get('location'), '/', 'browser sign-in is unchanged');
+});
