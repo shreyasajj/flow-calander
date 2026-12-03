@@ -16,7 +16,8 @@ Give Flow your tasks (how long they take, when they're due, how important they a
 - **Deadline risk detection** — tasks that can't finish before their deadline are flagged with ⚠ on the calendar and in the task list.
 - **Task chunking** — long tasks are split across free slots, never smaller than the "min block size" you set per task.
 - **📱 Mobile PWA** — fully responsive (1-day view on phones, 3-day on tablets, week on desktop) and installable: open it on your phone and choose *Add to Home Screen*. Bottom nav with a big mic button.
-- **🎤 Voice / AI task capture (Ollama)** — tap the mic and say *"I need to finish the pricing deck by Friday afternoon, about two hours"* or *"remind me to mow the lawn this weekend"*. Your own [Ollama](https://ollama.com) server extracts the title, description, priority, duration, deadline, project/sprint (creating it if new) and whether it's work or personal — you confirm, and Flow finds a slot.
+- **🎤 Voice / AI task capture (Ollama)** — tap the mic and say *"I need to finish the pricing deck by Friday afternoon, about two hours"* or *"remind me to mow the lawn this weekend"*. Your own [Ollama](https://ollama.com) server extracts the title, description, priority, duration, deadline, project/sprint (creating it if new) and whether it's work or personal — you confirm, and Flow finds a slot. The same assistant creates timed and repeating events (*"gym every weekday at 7am"*), changes existing ones (*"move my dentist appointment to Thursday afternoon"*), and asks you a short follow-up question when something essential is missing.
+- **↻ Repeating events** — daily, weekly on chosen days, or monthly, every N days/weeks/months, optionally until a date. Repeats never double-book you: if an occurrence would clash with another event it moves to the nearest free time that day. Mark a repeat **Fixed time** when it has to happen at exactly that time (a class, a standing meeting) and it stays put. Edit or delete one occurrence or the whole series.
 - **🔒 Fully local speech-to-text (optional)** — by default the mic uses your browser's speech recognition; point Flow at a self-hosted Whisper server (any OpenAI-compatible `/v1/audio/transcriptions` endpoint, e.g. [speaches](https://github.com/speaches-ai/speaches) or LocalAI) and audio is recorded in the browser and transcribed on **your** hardware instead. Combined with Ollama, the entire voice→task pipeline never leaves your machines.
 - **⇅ Google Calendar / CalDAV import** — subscribe to ICS feed URLs or CalDAV calendars; events sync every 15 minutes and become busy time the scheduler works around (all-day events are shown but don't block your hours). Handles timezones and recurring events.
 - **⇅ Two-way sync** — for CalDAV calendars (Nextcloud, Radicale, Baïkal, Fastmail…) Flow can also **push your scheduled blocks back**, so your plan shows up in every calendar app; blocks are updated/removed as the schedule reshuffles. Plus a **secret iCal feed URL** of your whole Flow schedule that you can subscribe to from Google Calendar (*Other calendars → From URL*), Apple Calendar or Outlook.
@@ -301,7 +302,7 @@ OIDC is the recommended option.
 ### Voice / AI task capture
 1. Install [Ollama](https://ollama.com) and `ollama pull llama3.2` (any capable model works — set it in Settings).
 2. In Flow: **Settings → AI task capture**, set the URL/model, **Save**, then *Test connection*.
-3. Tap the 🎤 button, speak, review the parsed task, hit *Add & schedule*.
+3. Tap the 🎤 button and speak or type. Flow drafts a task, a (repeating) event or a change to an existing event — or asks a follow-up question first (at most three) — and you review it before anything is saved.
 
 **Fully local transcription (optional):** run a Whisper server with an OpenAI-compatible API, e.g.
 
@@ -338,7 +339,7 @@ Deterministic and instant: no subscription and no cloud service involved.
 
 ## API
 
-Everything the UI does goes through a small JSON API (`/api/tasks`, `/api/events`, `/api/projects`, `/api/settings`, `/api/schedule`, `/api/sources`, `/api/buddies`, `/api/notifications`, `/api/ai/task`), so it's easy to script:
+Everything the UI does goes through a small JSON API (`/api/tasks`, `/api/events`, `/api/projects`, `/api/settings`, `/api/schedule`, `/api/sources`, `/api/buddies`, `/api/notifications`, `/api/ai/task`, `/api/ai/assist`), so it's easy to script:
 
 ```bash
 curl -X POST localhost:3000/api/tasks \
@@ -349,6 +350,16 @@ curl -X POST localhost:3000/api/tasks \
 curl -X POST localhost:3000/api/ai/task \
   -H 'Content-Type: application/json' \
   -d '{"text":"prep the demo for the sprint review on Thursday, one hour, high priority"}'
+
+# A repeating event that moves around clashes (add "fixed": true to keep its time):
+curl -X POST localhost:3000/api/events \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Gym","start_ts":1760000000000,"end_ts":1760003600000,"repeat":{"freq":"weekly","days":["mon","wed","fri"]}}'
+
+# The conversational assistant: answers with a question, a draft, or changes to an event:
+curl -X POST localhost:3000/api/ai/assist \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"move my dentist appointment to Thursday at 3"}]}'
 ```
 
 If `APP_PASSWORD` is set, add `-H 'x-auth-token: <password>'`.

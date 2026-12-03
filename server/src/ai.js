@@ -1,5 +1,7 @@
 import { db, uid, getSettings, defaultSettings } from './db.js';
 import { trimTrailingSlashes } from './url.js';
+import { listEvents } from './series.js';
+import { dayKey } from './recurrence.js';
 
 const SCHEMA = {
   type: 'object',
@@ -19,10 +21,7 @@ const SCHEMA = {
 };
 
 function systemPrompt(projects) {
-  const now = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  const local = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
-  const weekday = now.toLocaleDateString('en-US', { weekday: 'long' });
+  const { local, weekday } = localNow();
   return `You turn a spoken or typed request into a structured task for a scheduling calendar.
 Current local date and time: ${local} (${weekday}).
 Existing projects (also called sprints): ${projects.length ? projects.map((p) => p.name).join(', ') : '(none)'}.
@@ -50,22 +49,27 @@ function aiSettings() {
   };
 }
 
-export async function parseTaskFromText(text) {
-  const { ollamaBase: base, ollamaModel: model } = aiSettings();
-  const projects = db.prepare('SELECT * FROM projects ORDER BY created_at').all();
+function localNow() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return {
+    local: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`,
+    weekday: now.toLocaleDateString('en-US', { weekday: 'long' }),
+  };
+}
 
+/** One structured-output call to Ollama; returns the parsed JSON object. */
+async function chat(system, messages, format) {
+  const { ollamaBase: base, ollamaModel: model } = aiSettings();
   const res = await fetch(`${base}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       model,
       stream: false,
-      format: SCHEMA,
+      format,
       options: { temperature: 0 },
-      messages: [
-        { role: 'system', content: systemPrompt(projects) },
-        { role: 'user', content: text },
-      ],
+      messages: [{ role: 'system', content: system }, ...messages],
     }),
   });
   if (!res.ok) {
@@ -74,23 +78,27 @@ export async function parseTaskFromText(text) {
   }
   const data = await res.json();
   const content = data?.message?.content || '';
-  let parsed;
   try {
-    parsed = JSON.parse(content);
+    return JSON.parse(content);
   } catch {
     const m = content.match(/\{[\s\S]*\}/);
     if (!m) throw new Error('Model did not return valid JSON');
-    parsed = JSON.parse(m[0]);
+    return JSON.parse(m[0]);
   }
+}
 
+/** 'YYYY-MM-DDTHH:MM' local time → epoch ms, or null. */
+function parseLocal(value) {
+  if (!value) return null;
+  const t = new Date(value).getTime();
+  return Number.isNaN(t) ? null : t;
+}
+
+/** Turn the model's task fields into a draft the task form understands. */
+function toTaskDraft(parsed, text, projects) {
   // Small models sometimes answer "a while" or -1; fall back to the 30-minute default.
   const minutes = Number(parsed.duration_minutes);
   const duration = Number.isFinite(minutes) && minutes > 0 ? Math.max(15, Math.round(minutes / 15) * 15) : 30;
-  let deadline_ts = null;
-  if (parsed.deadline) {
-    const d = new Date(parsed.deadline);
-    if (!Number.isNaN(d.getTime())) deadline_ts = d.getTime();
-  }
 
   let project_id = null;
   if (parsed.project) {
@@ -112,10 +120,182 @@ export async function parseTaskFromText(text) {
     priority: ['asap', 'high', 'medium', 'low'].includes(parsed.priority) ? parsed.priority : 'medium',
     duration_minutes: duration,
     min_chunk_minutes: Math.min(60, duration),
-    deadline_ts,
+    deadline_ts: parseLocal(parsed.deadline),
     project_id,
     category: parsed.category === 'personal' ? 'personal' : 'work',
   };
+}
+
+export async function parseTaskFromText(text) {
+  const projects = db.prepare('SELECT * FROM projects ORDER BY created_at').all();
+  const parsed = await chat(systemPrompt(projects), [{ role: 'user', content: text }], SCHEMA);
+  return toTaskDraft(parsed, text, projects);
+}
+
+// ---------- Assistant: create tasks or events, change events, or ask ----------
+
+/** How many follow-up questions the assistant may ask before it must decide. */
+export const MAX_QUESTIONS = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEKDAY_NAMES = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+const ASSIST_SCHEMA = {
+  type: 'object',
+  properties: {
+    action: { type: 'string', enum: ['create_task', 'create_event', 'update_event', 'ask'] },
+    question: { type: 'string', description: 'The follow-up question when action is "ask", otherwise empty' },
+    title: { type: 'string', description: 'Task/event name; for update_event empty to keep the current one' },
+    description: { type: 'string' },
+    priority: { type: 'string', enum: ['asap', 'high', 'medium', 'low'] },
+    duration_minutes: { type: 'integer' },
+    deadline: { type: ['string', 'null'], description: "Task deadline 'YYYY-MM-DDTHH:MM' or null" },
+    project: { type: ['string', 'null'] },
+    category: { type: 'string', enum: ['work', 'personal'] },
+    event_ref: { type: ['string', 'null'], description: 'For update_event: the ref (like "E2") of the event to change' },
+    start: { type: ['string', 'null'], description: "Event start 'YYYY-MM-DDTHH:MM'; for update_event null to keep it" },
+    end: { type: ['string', 'null'], description: "Event end 'YYYY-MM-DDTHH:MM'; null to keep the duration" },
+    repeat: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly', 'monthly', 'unchanged'] },
+    repeat_days: { type: 'array', items: { type: 'string', enum: WEEKDAY_NAMES } },
+    repeat_interval: { type: 'integer', description: '1 = every day/week/month, 2 = every other, …' },
+    repeat_until: { type: ['string', 'null'], description: "Last day 'YYYY-MM-DD', or null to repeat indefinitely" },
+    fixed_time: { type: 'boolean', description: 'true only if the event must happen at exactly that time even if it clashes' },
+    apply_to_series: { type: 'boolean', description: 'For update_event on a repeating event: true = all occurrences, false = just this one' },
+  },
+  required: ['action', 'question', 'title', 'description', 'priority', 'duration_minutes', 'deadline', 'project',
+    'category', 'event_ref', 'start', 'end', 'repeat', 'repeat_days', 'repeat_interval', 'repeat_until', 'fixed_time',
+    'apply_to_series'],
+};
+
+function fmtEvent(e) {
+  const d = new Date(e.start_ts);
+  const hm = (ts) => new Date(ts).toTimeString().slice(0, 5);
+  const day = `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${dayKey(e.start_ts)}`;
+  const notes = [];
+  if (e.repeat) notes.push(`repeats ${e.repeat.freq}${e.repeat.days.length ? ` on ${e.repeat.days.join(',')}` : ''}${e.fixed ? ', fixed time' : ''}`);
+  if (e.source_id) notes.push('synced from another calendar, read-only');
+  return `"${e.title}" ${day} ${hm(e.start_ts)}–${hm(e.end_ts)}${notes.length ? ` (${notes.join('; ')})` : ''}`;
+}
+
+/** Events the assistant may refer to: the last day and the next 30, at most 60. */
+function eventContext(now) {
+  return listEvents()
+    .filter((e) => !e.all_day && e.end_ts > now - DAY_MS && e.start_ts < now + 30 * DAY_MS)
+    .slice(0, 60)
+    .map((e, i) => ({ ref: `E${i + 1}`, event: e }));
+}
+
+function assistPrompt(projects, refs, mustDecide) {
+  const { local, weekday } = localNow();
+  return `You are the assistant of a scheduling calendar. Read the conversation and decide what to do.
+Current local date and time: ${local} (${weekday}).
+Existing projects (also called sprints): ${projects.length ? projects.map((p) => p.name).join(', ') : '(none)'}.
+Calendar events (ref: details):
+${refs.length ? refs.map((r) => `${r.ref}: ${fmtEvent(r.event)}`).join('\n') : '(none)'}
+
+Actions:
+- "create_task": work with no fixed time that the calendar should fit in by itself ("finish the report by Friday", "mow the lawn"). Fill title, description, priority ("asap" only if clearly urgent, default "medium"), duration_minutes (estimate if not said: errands 15-30, focused work 60-120, multiple of 15), deadline (resolve relative dates against today, 17:00 when only a day is given, null if none), project (match an existing one case-insensitively, a new name if one is named, else null) and category ("personal" for home, family, errands, chores, health, hobbies, social; "work" for job tasks).
+- "create_event": something that happens at a set time (meetings, appointments, classes, workouts, "every day at 7am"). Fill title, start, and end (or duration_minutes, default 60). For repeating events set repeat ("daily", "weekdays" for Monday–Friday, "weekly" with repeat_days, "monthly"), repeat_interval (2 = every other) and repeat_until (null if no end was given); otherwise repeat "none". Repeating events move to a nearby free time when they would clash with something; set fixed_time true only if the user says it has to be at exactly that time (a class, a standing meeting, "it must be at 7"), otherwise false.
+- "update_event": the user wants to change, move, rename, lengthen or shorten an existing event above. Set event_ref to its ref, and only the fields that change: title (empty to keep), start and end (null to keep; when only the start moves, end may be null to keep the length), repeat ("unchanged" unless the user changes how it repeats). For a repeating event set apply_to_series true when the change is for every occurrence ("move my gym to 8am"), false for one occurrence ("move tomorrow's gym").
+- "ask": ask ONE short, specific question when something essential is missing and can't be sensibly assumed: which event they mean when several match, the day or time of an event they want created, or what to change. Don't ask about things with sensible defaults (priority, duration, category, color, whether to repeat).
+${mustDecide ? 'You have already asked enough questions: do NOT use "ask". Decide now, filling gaps with sensible defaults.\n' : ''}Unused fields: empty strings, null, [] or false; repeat "none" ("unchanged" for update_event); duration_minutes 30 and repeat_interval 1 if unused.
+Respond with JSON only.`;
+}
+
+function repeatFromModel(parsed) {
+  const freq = parsed.repeat;
+  if (freq === 'weekdays') return { freq: 'weekly', interval: 1, days: ['mon', 'tue', 'wed', 'thu', 'fri'], until: null };
+  if (!['daily', 'weekly', 'monthly'].includes(freq)) return null;
+  const until = typeof parsed.repeat_until === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.repeat_until) ? parsed.repeat_until : null;
+  const days = Array.isArray(parsed.repeat_days) ? parsed.repeat_days.filter((d) => WEEKDAY_NAMES.includes(d)) : [];
+  return { freq, interval: Math.max(1, Number(parsed.repeat_interval) || 1), days, until };
+}
+
+const question = (text) => ({ type: 'question', question: text });
+
+/**
+ * One turn of the assistant. `messages` is the conversation so far:
+ * [{ role: 'user' | 'assistant', content }], ending with the user.
+ * Returns one of
+ *   { type: 'question', question }
+ *   { type: 'task', draft }                 — a task draft for the task form
+ *   { type: 'event', draft }                — a new (maybe repeating) event
+ *   { type: 'update_event', event, changes, scope } — changes to an existing event
+ */
+export async function assist(messages) {
+  const now = Date.now();
+  const projects = db.prepare('SELECT * FROM projects ORDER BY created_at').all();
+  const refs = eventContext(now);
+  const asked = messages.filter((m) => m.role === 'assistant').length;
+  const mustDecide = asked >= MAX_QUESTIONS;
+  const parsed = await chat(assistPrompt(projects, refs, mustDecide), messages, ASSIST_SCHEMA);
+  const text = messages.filter((m) => m.role === 'user').map((m) => m.content).join(' ');
+  // When the AI can't ask any more, a missing detail becomes an error rather than a question.
+  const ask = (q) => {
+    if (mustDecide) {
+      throw Object.assign(new Error(`The AI still needs more details (${q}) — try again saying what, when and how often`), { status: 422 });
+    }
+    return question(q);
+  };
+
+  if (parsed.action === 'ask') {
+    const q = String(parsed.question || '').trim();
+    return ask(q || 'Could you tell me a bit more?');
+  }
+
+  if (parsed.action === 'create_event') {
+    const start_ts = parseLocal(parsed.start);
+    if (start_ts === null) return ask('When should it happen?');
+    let end_ts = parseLocal(parsed.end);
+    if (end_ts === null || end_ts <= start_ts) {
+      const minutes = Number(parsed.duration_minutes);
+      end_ts = start_ts + (Number.isFinite(minutes) && minutes > 0 ? minutes : 60) * 60 * 1000;
+    }
+    return {
+      type: 'event',
+      draft: {
+        title: String(parsed.title || '').trim() || text.slice(0, 80),
+        start_ts,
+        end_ts,
+        repeat: repeatFromModel(parsed),
+        fixed: parsed.fixed_time === true,
+      },
+    };
+  }
+
+  if (parsed.action === 'update_event') {
+    const ref = refs.find((r) => r.ref.toLowerCase() === String(parsed.event_ref || '').trim().toLowerCase());
+    if (!ref) return ask('Which event do you want to change?');
+    const { event } = ref;
+    if (event.source_id) {
+      return question(`“${event.title}” comes from a synced calendar — change it there and it will update here.`);
+    }
+    const changes = {};
+    const title = String(parsed.title || '').trim();
+    if (title && title !== event.title) changes.title = title;
+    const start_ts = parseLocal(parsed.start);
+    const end_ts = parseLocal(parsed.end);
+    if (start_ts !== null) {
+      changes.start_ts = start_ts;
+      changes.end_ts = end_ts !== null && end_ts > start_ts ? end_ts : start_ts + (event.end_ts - event.start_ts);
+    } else if (end_ts !== null && end_ts > event.start_ts) {
+      changes.end_ts = end_ts;
+    }
+    // "none" stops a repeating event; on a one-off event it is just the unused value.
+    if (parsed.repeat === 'none') {
+      if (event.repeat) changes.repeat = null;
+    } else if (parsed.repeat !== 'unchanged') {
+      const repeat = repeatFromModel(parsed);
+      if (repeat) changes.repeat = repeat;
+    }
+    if (typeof parsed.fixed_time === 'boolean' && Boolean(event.fixed) !== parsed.fixed_time && event.repeat) {
+      changes.fixed = parsed.fixed_time;
+    }
+    if (!Object.keys(changes).length) return ask(`What would you like to change about “${event.title}”?`);
+    const scope = event.series_id && (parsed.apply_to_series === true || 'repeat' in changes || 'fixed' in changes) ? 'series' : 'this';
+    return { type: 'update_event', event, changes, scope };
+  }
+
+  return { type: 'task', draft: toTaskDraft(parsed, text, projects) };
 }
 
 // Forwards audio to any OpenAI-compatible transcription server

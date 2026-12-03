@@ -1,10 +1,12 @@
 import { db, uid, getSettings } from './db.js';
 import { planSchedule } from './plan.js';
+import { refreshSeries } from './series.js';
 
 /** Rebuild the whole schedule from the database and persist the blocks. */
 export function rebuildSchedule() {
   const settings = getSettings();
   const now = Date.now();
+  refreshSeries(now); // top up repeating events and move flexible ones out of the way first
   const events = db.prepare('SELECT start_ts, end_ts FROM events WHERE all_day = 0').all();
   const tasks = db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all();
 

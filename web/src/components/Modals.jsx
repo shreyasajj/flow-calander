@@ -169,9 +169,13 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
   );
 }
 
-export function EventModal({ event, defaults, onClose, onSaved }) {
+/**
+ * Create or edit an event. `draft` prefills a new event (from the AI);
+ * `changes` + `scope` are AI-proposed edits to `event`, shown for review.
+ */
+export function EventModal({ event, defaults, draft, changes, scope, onClose, onSaved }) {
   if (event?.source_id) return <SyncedEventModal event={event} onClose={onClose} />;
-  return <LocalEventModal event={event} defaults={defaults} onClose={onClose} onSaved={onSaved} />;
+  return <LocalEventModal event={event} defaults={defaults} draft={draft} changes={changes} scope={scope} onClose={onClose} onSaved={onSaved} />;
 }
 
 function SyncedEventModal({ event, onClose }) {
@@ -193,16 +197,31 @@ function SyncedEventModal({ event, onClose }) {
   );
 }
 
-function LocalEventModal({ event, defaults, onClose, onSaved }) {
+const WEEKDAYS = [['mon', 'Mo'], ['tue', 'Tu'], ['wed', 'We'], ['thu', 'Th'], ['fri', 'Fr'], ['sat', 'Sa'], ['sun', 'Su']];
+const REPEAT_UNITS = { daily: ['day', 'days'], weekly: ['week', 'weeks'], monthly: ['month', 'months'] };
+
+function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScope, onClose, onSaved }) {
   const defaultStart = defaults?.start_ts || Date.now() + 60 * MIN;
+  const src = { ...event, ...draft, ...changes };
+  const repeat = src.repeat;
   const [form, setForm] = useState({
-    title: event?.title || '',
-    start: toLocalInput(event?.start_ts ?? defaultStart),
-    end: toLocalInput(event?.end_ts ?? defaultStart + 60 * MIN),
-    color: event?.color || '#0984e3',
+    title: src.title || '',
+    start: toLocalInput(src.start_ts ?? defaultStart),
+    end: toLocalInput(src.end_ts ?? defaultStart + 60 * MIN),
+    color: src.color || '#0984e3',
+    freq: repeat?.freq || 'none',
+    interval: repeat?.interval || 1,
+    days: repeat?.days || [],
+    until: repeat?.until || '',
+    fixed: Boolean(src.fixed),
   });
+  const inSeries = Boolean(event?.series_id);
+  const [scope, setScope] = useState(suggestedScope || 'this');
   const [error, setError] = useState('');
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const toggleDay = (d) => set('days', form.days.includes(d) ? form.days.filter((x) => x !== d) : [...form.days, d]);
+  // Only this occurrence → it becomes a one-off, so the repeat settings don't apply.
+  const showRepeat = !inSeries || scope === 'series';
 
   const save = async (e) => {
     e.preventDefault();
@@ -213,6 +232,13 @@ function LocalEventModal({ event, defaults, onClose, onSaved }) {
       end_ts: fromLocalInput(form.end),
       color: form.color,
     };
+    if (showRepeat) {
+      body.repeat = form.freq === 'none'
+        ? null
+        : { freq: form.freq, interval: Number(form.interval), days: form.days, until: form.until || null };
+      body.fixed = form.fixed;
+    }
+    if (inSeries) body.scope = scope;
     try {
       if (event) await patch(`/events/${event.id}`, body);
       else await post('/events', body);
@@ -222,24 +248,29 @@ function LocalEventModal({ event, defaults, onClose, onSaved }) {
     }
   };
 
-  const remove = async () => {
+  const remove = async (all) => {
     setError('');
     try {
-      await del(`/events/${event.id}`);
+      await del(`/events/${event.id}${all ? '?scope=series' : ''}`);
       onSaved();
     } catch (err) {
       setError(err.message);
     }
   };
 
+  const heading = changes ? 'Review AI change' : draft ? 'Review AI event' : event ? 'Edit event' : 'New event';
   return (
-    <Modal title={event ? 'Edit event' : 'New event'} onClose={onClose}>
+    <Modal title={heading} onClose={onClose}>
       <form onSubmit={save} className="form">
+        {(draft || changes) && <div className="hint">✨ Suggested by AI — adjust anything, then save.</div>}
+        {event?.conflict === 1 && (
+          <div className="hint warn">⚠ No free time left that day, so this one overlaps another event.</div>
+        )}
         <input
           placeholder="Event name (meeting, appointment…)"
           value={form.title}
           onChange={(e) => set('title', e.target.value)}
-          autoFocus
+          autoFocus={!draft && !changes}
           required
         />
         <div className="form-grid">
@@ -252,6 +283,67 @@ function LocalEventModal({ event, defaults, onClose, onSaved }) {
             <input type="datetime-local" value={form.end} onChange={(e) => set('end', e.target.value)} required />
           </label>
         </div>
+        {inSeries && (
+          <label>
+            Apply to
+            <select value={scope} onChange={(e) => setScope(e.target.value)}>
+              <option value="this">Only this event</option>
+              <option value="series">This and all repeats</option>
+            </select>
+          </label>
+        )}
+        {showRepeat && (
+          <div className="form-grid">
+            <label>
+              Repeat
+              <select value={form.freq} onChange={(e) => set('freq', e.target.value)}>
+                <option value="none">Doesn't repeat</option>
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+              </select>
+            </label>
+            {form.freq !== 'none' && (
+              <label>
+                Every
+                <div className="inline-field">
+                  <input type="number" aria-label="Repeat every" min={1} max={52} value={form.interval} onChange={(e) => set('interval', e.target.value)} />
+                  <span>{REPEAT_UNITS[form.freq][Number(form.interval) === 1 ? 0 : 1]}</span>
+                </div>
+              </label>
+            )}
+          </div>
+        )}
+        {showRepeat && form.freq === 'weekly' && (
+          <div className="day-picker" role="group" aria-label="Repeat on">
+            {WEEKDAYS.map(([d, label]) => (
+              <button
+                key={d}
+                type="button"
+                className={`day-btn ${form.days.includes(d) ? 'selected' : ''}`}
+                aria-pressed={form.days.includes(d)}
+                onClick={() => toggleDay(d)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        {showRepeat && form.freq !== 'none' && (
+          <>
+            <label>
+              Until (optional)
+              <input type="date" value={form.until} onChange={(e) => set('until', e.target.value)} />
+            </label>
+            <label className="checkbox-row">
+              <input type="checkbox" checked={form.fixed} onChange={(e) => set('fixed', e.target.checked)} />
+              <span>
+                Fixed time — it has to happen at exactly this time. Otherwise a repeat that would clash with
+                another event moves to the nearest free time that day.
+              </span>
+            </label>
+          </>
+        )}
         <label className="color-row">
           Color
           <div className="swatches">
@@ -268,7 +360,8 @@ function LocalEventModal({ event, defaults, onClose, onSaved }) {
         </label>
         {error && <div className="error">{error}</div>}
         <div className="modal-actions">
-          {event && <button type="button" className="btn danger" onClick={remove}>Delete</button>}
+          {event && <button type="button" className="btn danger" onClick={() => remove(false)}>{inSeries ? 'Delete this one' : 'Delete'}</button>}
+          {inSeries && <button type="button" className="btn danger" onClick={() => remove(true)}>Delete all repeats</button>}
           <span className="spacer" />
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
           <button type="submit" className="btn primary">{event ? 'Save' : 'Add event'}</button>

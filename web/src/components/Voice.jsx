@@ -12,7 +12,13 @@ function pickMime() {
   return '';
 }
 
-export default function VoiceModal({ onClose, onDraft, whisperEnabled, initialText = '' }) {
+/**
+ * Talk to the AI: it drafts a task or (repeating) event, proposes a change to
+ * an existing event, or asks a follow-up question, which you answer here.
+ * `onResult` gets the final answer: { type: 'task' | 'event', draft } or
+ * { type: 'update_event', event, changes, scope }.
+ */
+export default function VoiceModal({ onClose, onResult, whisperEnabled, initialText = '' }) {
   const useWhisper = whisperEnabled && canRecord;
   const [nativeSpeech, setNativeSpeech] = useState(false);
   const [listening, setListening] = useState(false);
@@ -20,6 +26,7 @@ export default function VoiceModal({ onClose, onDraft, whisperEnabled, initialTe
   const [text, setText] = useState(initialText);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [messages, setMessages] = useState([]); // the conversation so far: [{ role, content }]
   const recRef = useRef(null); // SpeechRecognition instance
   const mediaRef = useRef(null); // { recorder, stream }
   const finalRef = useRef('');
@@ -133,12 +140,20 @@ export default function VoiceModal({ onClose, onDraft, whisperEnabled, initialTe
   const stop = { whisper: stopRecording, native: stopNative, browser: stopSR }[engine];
   const micSupported = Boolean(engine);
 
-  const create = async () => { // only reachable with text: the button is disabled otherwise
+  const send = async () => { // only reachable with text: the button is disabled otherwise
     setBusy(true);
     setError('');
+    const conversation = [...messages, { role: 'user', content: text.trim() }];
     try {
-      const { draft } = await post('/ai/task', { text: text.trim() });
-      onDraft(draft);
+      const result = await post('/ai/assist', { messages: conversation });
+      if (result.type === 'question') {
+        setMessages([...conversation, { role: 'assistant', content: result.question }]);
+        setText('');
+        finalRef.current = '';
+        setBusy(false);
+      } else {
+        onResult(result);
+      }
     } catch (e) {
       setError(e.message);
       setBusy(false);
@@ -149,13 +164,19 @@ export default function VoiceModal({ onClose, onDraft, whisperEnabled, initialTe
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal voice-modal">
         <div className="modal-header">
-          <h2>Add task by voice</h2>
+          <h2>Ask Flow AI</h2>
           <button className="icon-btn" onClick={onClose}>✕</button>
         </div>
-        <p className="hint">
-          Describe it naturally — “I need to finish the pricing deck for the launch sprint by Friday, about two
-          hours” or “remind me to book the dentist and mow the lawn this weekend”.
-        </p>
+        {messages.length === 0 ? (
+          <p className="hint">
+            Describe it naturally — “finish the pricing deck for the launch sprint by Friday, about two hours”,
+            “gym every weekday at 7am” or “move my dentist appointment to Thursday afternoon”.
+          </p>
+        ) : (
+          <div className="chat">
+            {messages.map((m, i) => <div key={i} className={`chat-msg ${m.role}`}>{m.content}</div>)}
+          </div>
+        )}
         {micSupported ? (
           <button
             className={`mic-btn ${listening ? 'listening' : ''}`}
@@ -178,7 +199,7 @@ export default function VoiceModal({ onClose, onDraft, whisperEnabled, initialTe
         )}
         <textarea
           rows={4}
-          placeholder="…or type it here"
+          placeholder={messages.length ? 'Your answer…' : '…or type it here'}
           value={text}
           onChange={(e) => { setText(e.target.value); finalRef.current = e.target.value + ' '; }}
         />
@@ -186,8 +207,8 @@ export default function VoiceModal({ onClose, onDraft, whisperEnabled, initialTe
         <div className="modal-actions">
           <span className="spacer" />
           <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" onClick={create} disabled={busy || transcribing || !text.trim()}>
-            {busy ? 'Thinking…' : '✨ Create with AI'}
+          <button className="btn primary" onClick={send} disabled={busy || transcribing || !text.trim()}>
+            {busy ? 'Thinking…' : messages.length ? 'Reply' : '✨ Create with AI'}
           </button>
         </div>
       </div>

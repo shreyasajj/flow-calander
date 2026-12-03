@@ -1,0 +1,250 @@
+// Component: the conversational assistant (/api/ai/assist) against a fake
+// Ollama. It can ask a follow-up question, draft a task or a (repeating)
+// event, or propose changes to an existing event. Runs in UTC.
+import { describe, test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { startServer, clearSeed } from '../support/server.js';
+import { startFake } from '../support/fakes.js';
+import { toIcsUtc } from '../../src/ics.js';
+
+const H = 60 * 60 * 1000;
+const DAY = 24 * H;
+let server;
+let ollama;
+let cal;
+
+const today = () => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
+const at = (days, h) => today() + days * DAY + h * H;
+const local = (ts) => new Date(ts).toISOString().slice(0, 16); // server runs in UTC
+const key = (ts) => new Date(ts).toISOString().slice(0, 10);
+
+/** A full model answer: every field the schema requires, overridden by `fields`. */
+const reply = (fields) => ({
+  json: {
+    message: {
+      role: 'assistant',
+      content: JSON.stringify({
+        action: 'create_task', question: '', title: '', description: '', priority: 'medium', duration_minutes: 30,
+        deadline: null, project: null, category: 'work', event_ref: null, start: null, end: null, repeat: 'none',
+        repeat_days: [], repeat_interval: 1, repeat_until: null, fixed_time: false, apply_to_series: false, ...fields,
+      }),
+    },
+  },
+});
+const say = (...turns) => server.api('/ai/assist', {
+  method: 'POST',
+  body: { messages: turns.map((content, i) => ({ role: i % 2 ? 'assistant' : 'user', content })) },
+});
+const answer = (fields) => ollama.on('POST /api/chat', reply(fields));
+const prompt = () => ollama.calls.at(-1).json.messages[0].content;
+const post = (p, body) => server.api(p, { method: 'POST', body });
+const del = (p) => server.api(p, { method: 'DELETE' });
+
+before(async () => {
+  [ollama, cal] = await Promise.all([startFake(), startFake()]);
+  server = await startServer();
+  await clearSeed(server);
+  await server.api('/settings', { method: 'PUT', body: { ollama: { url: ollama.url, model: 'test-model' } } });
+});
+after(async () => {
+  await server?.stop();
+  await Promise.all([ollama?.stop(), cal?.stop()]);
+});
+beforeEach(async () => {
+  ollama.reset();
+  const seen = new Set();
+  for (const e of (await server.api('/events')).data) {
+    if (e.source_id || (e.series_id && seen.has(e.series_id))) continue;
+    seen.add(e.series_id);
+    await del(`/events/${e.id}?scope=series`);
+  }
+});
+
+describe('the conversation', () => {
+  test('the whole conversation goes to the model, after a prompt with today, projects and events', async () => {
+    for (const p of (await server.api('/projects')).data) await del(`/projects/${p.id}`);
+    answer({ action: 'create_task', title: 'Book dentist' });
+    const { status, data } = await say('book the dentist', 'Which week?', 'next week');
+    assert.equal(status, 200);
+    assert.equal(data.type, 'task');
+    assert.equal(data.draft.title, 'Book dentist');
+    const req = ollama.calls[0].json;
+    assert.equal(req.format.properties.action.enum.join(), 'create_task,create_event,update_event,ask');
+    assert.deepEqual(req.messages.slice(1), [
+      { role: 'user', content: 'book the dentist' },
+      { role: 'assistant', content: 'Which week?' },
+      { role: 'user', content: 'next week' },
+    ]);
+    assert.match(prompt(), new RegExp(`Current local date and time: ${key(Date.now())}`));
+    assert.match(prompt(), /Existing projects \(also called sprints\): \(none\)/);
+    assert.match(prompt(), /Calendar events \(ref: details\):\n\(none\)/);
+    assert.doesNotMatch(prompt(), /do NOT use "ask"/);
+  });
+
+  test('the model can ask a follow-up question', async () => {
+    answer({ action: 'ask', question: ' What time is the meeting? ' });
+    assert.deepEqual((await say('meeting with Sam on Friday')).data, { type: 'question', question: 'What time is the meeting?' });
+    answer({ action: 'ask', question: '' });
+    assert.deepEqual((await say('hmm')).data, { type: 'question', question: 'Could you tell me a bit more?' });
+  });
+
+  test('after three questions the model is told to decide, and a further question is an error', async () => {
+    answer({ action: 'ask', question: 'And the time?' });
+    const { status, data } = await say('a', 'q1', 'b', 'q2', 'c', 'q3', 'd');
+    assert.equal(status, 422);
+    assert.match(data.error, /still needs more details \(And the time\?\)/);
+    assert.match(prompt(), /do NOT use "ask"/);
+    answer({ action: 'create_event', title: 'Call', start: null });
+    assert.equal((await say('a', 'q1', 'b', 'q2', 'c', 'q3', 'd')).status, 422, 'an event without a time can\'t be asked about either');
+  });
+
+  test('a conversation that doesn\'t end with the user, or is malformed, is a 400', async () => {
+    const bodies = [
+      {}, { messages: [] }, { messages: 'hi' }, { messages: [{ role: 'assistant', content: 'hi' }] },
+      { messages: [{ role: 'system', content: 'hi' }] }, { messages: [{ role: 'user', content: '  ' }] },
+      { messages: [{ role: 'user', content: 5 }] }, { messages: [null] },
+      { messages: [{ role: 'user', content: 'x'.repeat(4001) }] },
+      { messages: Array.from({ length: 21 }, () => ({ role: 'user', content: 'hi' })) },
+    ];
+    for (const body of bodies) assert.equal((await post('/ai/assist', body)).status, 400, JSON.stringify(body).slice(0, 80));
+    assert.equal(ollama.calls.length, 0);
+  });
+
+  test('Ollama errors are 502s', async () => {
+    ollama.on('POST /api/chat', { status: 500, body: 'boom' });
+    const { status, data } = await say('anything');
+    assert.equal(status, 502);
+    assert.match(data.error, /^Could not reach the AI model: Ollama responded 500: boom/);
+  });
+});
+
+describe('creating', () => {
+  test('a task, with its project matched like the task capture does', async () => {
+    const { data: project } = await post('/projects', { name: 'Launch' });
+    answer({ action: 'create_task', title: 'Write deck', duration_minutes: 120, project: 'launch', deadline: local(at(3, 17)), priority: 'high' });
+    const { data } = await say('write the launch deck by Thursday');
+    assert.deepEqual(data, {
+      type: 'task',
+      draft: { title: 'Write deck', description: '', priority: 'high', duration_minutes: 120, min_chunk_minutes: 60, deadline_ts: at(3, 17), project_id: project.id, category: 'work' },
+    });
+    assert.match(prompt(), /Existing projects \(also called sprints\): Launch/);
+    await del(`/projects/${project.id}`);
+  });
+
+  test('a one-off event', async () => {
+    answer({ action: 'create_event', title: 'Lunch with Sam', start: local(at(1, 12)), end: local(at(1, 13) + H / 2) });
+    assert.deepEqual((await say('lunch with sam tomorrow at noon')).data, {
+      type: 'event',
+      draft: { title: 'Lunch with Sam', start_ts: at(1, 12), end_ts: at(1, 13) + H / 2, repeat: null, fixed: false },
+    });
+  });
+
+  test('without an end the event lasts duration_minutes, or an hour', async () => {
+    answer({ action: 'create_event', title: 'Call', start: local(at(1, 9)), end: null, duration_minutes: 45 });
+    assert.equal((await say('call')).data.draft.end_ts, at(1, 9) + 0.75 * H);
+    answer({ action: 'create_event', title: '', start: local(at(1, 9)), end: local(at(1, 8)), duration_minutes: -5 });
+    const { data } = await say('a quick call tomorrow 9am');
+    assert.equal(data.draft.end_ts, at(1, 10), 'an end before the start is ignored');
+    assert.equal(data.draft.title, 'a quick call tomorrow 9am');
+  });
+
+  test('an event without a time makes the assistant ask for one', async () => {
+    answer({ action: 'create_event', title: 'Meeting', start: 'sometime' });
+    assert.deepEqual((await say('meeting with Bob')).data, { type: 'question', question: 'When should it happen?' });
+  });
+
+  test('repeating events: daily, weekdays, weekly on days, monthly until a date', async () => {
+    const base = { action: 'create_event', title: 'Gym', start: local(at(1, 7)), end: local(at(1, 8)) };
+    answer({ ...base, repeat: 'daily', repeat_interval: 2 });
+    assert.deepEqual((await say('gym every other day')).data.draft.repeat, { freq: 'daily', interval: 2, days: [], until: null });
+    answer({ ...base, repeat: 'weekdays', fixed_time: true });
+    const weekdays = (await say('gym every weekday at 7, it has to be then')).data.draft;
+    assert.deepEqual(weekdays.repeat, { freq: 'weekly', interval: 1, days: ['mon', 'tue', 'wed', 'thu', 'fri'], until: null });
+    assert.equal(weekdays.fixed, true);
+    answer({ ...base, repeat: 'weekly', repeat_days: ['tue', 'someday', 'thu'], repeat_interval: 'x' });
+    assert.deepEqual((await say('gym tuesdays and thursdays')).data.draft.repeat, { freq: 'weekly', interval: 1, days: ['tue', 'thu'], until: null });
+    answer({ ...base, repeat: 'monthly', repeat_days: null, repeat_until: '2031-06-30' });
+    assert.deepEqual((await say('monthly until june 2031')).data.draft.repeat, { freq: 'monthly', interval: 1, days: [], until: '2031-06-30' });
+    answer({ ...base, repeat: 'monthly', repeat_until: 'June' });
+    assert.equal((await say('monthly until june')).data.draft.repeat.until, null, 'an unreadable end date means no end');
+  });
+});
+
+describe('updating events', () => {
+  const addEvent = async (body) => (await post('/events', body)).data.event;
+
+  test('the model sees your events with refs, and a move keeps the length', async () => {
+    const dentist = await addEvent({ title: 'Dentist', start_ts: at(2, 10), end_ts: at(2, 11) + H / 2 });
+    answer({ action: 'update_event', event_ref: 'e1', start: local(at(3, 14)), end: null, title: 'Dentist' });
+    const { data } = await say('move the dentist to Thursday 2pm');
+    assert.match(prompt(), new RegExp(`E1: "Dentist" \\w{3} ${key(at(2, 0))} 10:00–11:30\\n`));
+    assert.equal(data.type, 'update_event');
+    assert.equal(data.event.id, dentist.id);
+    assert.deepEqual(data.changes, { start_ts: at(3, 14), end_ts: at(3, 15) + H / 2 });
+    assert.equal(data.scope, 'this');
+  });
+
+  test('rename, a new end, or a new start and end', async () => {
+    await addEvent({ title: 'Standup', start_ts: at(1, 9), end_ts: at(1, 10) });
+    answer({ action: 'update_event', event_ref: 'E1', title: 'Team standup', end: local(at(1, 9) + H / 2) });
+    assert.deepEqual((await say('rename it and make it 30 minutes')).data.changes, { title: 'Team standup', end_ts: at(1, 9) + H / 2 });
+    answer({ action: 'update_event', event_ref: 'E1', start: local(at(1, 11)), end: local(at(1, 13)) });
+    assert.deepEqual((await say('11 to 1')).data.changes, { start_ts: at(1, 11), end_ts: at(1, 13) });
+    answer({ action: 'update_event', event_ref: 'E1', end: local(at(1, 8)) });
+    assert.deepEqual((await say('end it before it starts')).data, { type: 'question', question: 'What would you like to change about “Standup”?' });
+  });
+
+  test('an unknown ref makes the assistant ask which event', async () => {
+    await addEvent({ title: 'Standup', start_ts: at(1, 9), end_ts: at(1, 10) });
+    answer({ action: 'update_event', event_ref: 'E9', start: local(at(1, 9)) });
+    assert.deepEqual((await say('move my thing')).data, { type: 'question', question: 'Which event do you want to change?' });
+    answer({ action: 'update_event', event_ref: null });
+    assert.equal((await say('move my thing')).data.question, 'Which event do you want to change?');
+  });
+
+  test('repeating events: one occurrence, the whole series, the rule and fixed time', async () => {
+    await addEvent({ title: 'Gym', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'weekly', days: ['mon', 'wed'] } });
+    await addEvent({ title: 'Swim', start_ts: at(1, 18), end_ts: at(1, 19), repeat: { freq: 'daily' }, fixed: true });
+    answer({ action: 'update_event', event_ref: 'E1', start: local(at(1, 8)) });
+    await say('x');
+    assert.match(prompt(), /"Gym" .* \(repeats weekly on mon,wed\)\n/);
+    assert.match(prompt(), /"Swim" .* \(repeats daily, fixed time\)\n/);
+
+    const gymRef = prompt().match(/(E\d+): "Gym"/)[1];
+    const swimRef = prompt().match(/(E\d+): "Swim"/)[1];
+    answer({ action: 'update_event', event_ref: gymRef, start: local(at(1, 8)), repeat: 'unchanged', apply_to_series: false });
+    assert.equal((await say('just this once')).data.scope, 'this');
+    answer({ action: 'update_event', event_ref: gymRef, start: local(at(1, 8)), repeat: 'unchanged', apply_to_series: true });
+    assert.equal((await say('every time')).data.scope, 'series');
+    answer({ action: 'update_event', event_ref: gymRef, repeat: 'daily' });
+    let res = (await say('make gym daily')).data;
+    assert.deepEqual([res.changes, res.scope], [{ repeat: { freq: 'daily', interval: 1, days: [], until: null } }, 'series']);
+    answer({ action: 'update_event', event_ref: gymRef, repeat: 'none' });
+    assert.deepEqual((await say('stop repeating gym')).data.changes, { repeat: null });
+    answer({ action: 'update_event', event_ref: gymRef, repeat: 'yearly', fixed_time: true });
+    res = (await say('gym has to be at 7')).data;
+    assert.deepEqual([res.changes, res.scope], [{ fixed: true }, 'series']);
+    answer({ action: 'update_event', event_ref: swimRef, repeat: 'unchanged', fixed_time: 'yes' });
+    assert.equal((await say('swim')).data.type, 'question', 'nothing to change');
+    answer({ action: 'update_event', event_ref: swimRef, repeat: 'unchanged', fixed_time: false });
+    assert.deepEqual((await say('swim can move')).data.changes, { fixed: false });
+  });
+
+  test('fixed_time on a one-off event changes nothing', async () => {
+    await addEvent({ title: 'Haircut', start_ts: at(1, 15), end_ts: at(1, 16) });
+    answer({ action: 'update_event', event_ref: 'E1', fixed_time: true });
+    assert.equal((await say('haircut must be at 3')).data.type, 'question');
+  });
+
+  test('synced events are read-only: the assistant says where to change them', async () => {
+    const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:s1', 'SUMMARY:Board meeting',
+      `DTSTART:${toIcsUtc(at(1, 15))}`, `DTEND:${toIcsUtc(at(1, 16))}`, 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+    cal.on('GET /work.ics', { headers: { 'Content-Type': 'text/calendar' }, body: ics });
+    const { data: added } = await post('/sources', { name: 'Work', url: `${cal.url}/work.ics` });
+    answer({ action: 'update_event', event_ref: 'E1', start: local(at(1, 16)) });
+    const { data } = await say('move the board meeting');
+    assert.match(prompt(), /E1: "Board meeting" .* \(synced from another calendar, read-only\)/);
+    assert.deepEqual(data, { type: 'question', question: '“Board meeting” comes from a synced calendar — change it there and it will update here.' });
+    await del(`/sources/${added.source.id}`);
+  });
+});

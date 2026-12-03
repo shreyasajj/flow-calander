@@ -43,13 +43,14 @@
   "suites": [
     {
       "label": "Unit \u2014 server",
-      "note": "owns the planner, iCal, URL helpers and config \u00b7 also checks OIDC sessions",
+      "note": "owns the planner, repeat rules, iCal, URL helpers and config \u00b7 also checks OIDC sessions",
       "junit": "tests/unit.xml",
       "coverage": "unit",
       "scope": [
         "server/src/config.js",
         "server/src/ics.js",
         "server/src/plan.js",
+        "server/src/recurrence.js",
         "server/src/url.js"
       ],
       "thresholds": {

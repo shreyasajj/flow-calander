@@ -7,7 +7,9 @@ import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, get
 import { rebuildSchedule } from './scheduler.js';
 import { trustProxySetting, listenOptions } from './config.js';
 import { syncSource, startSyncLoop, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape } from './sync.js';
-import { parseTaskFromText, testOllama, transcribeAudio, testWhisper } from './ai.js';
+import { parseTaskFromText, assist, testOllama, transcribeAudio, testWhisper } from './ai.js';
+import { listEvents, getSeries, repeatInfo, seriesFromEvent, createSeries, updateSeries, deleteSeries, detachOccurrence } from './series.js';
+import { dayKey } from './recurrence.js';
 import { trimTrailingSlashes } from './url.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -187,37 +189,99 @@ app.delete('/api/tasks/:id', (req, res) => {
 });
 
 // ---------- Events ----------
+// An event may repeat: `repeat: { freq: daily|weekly|monthly, interval, days, until }`.
+// Repeats slide to the nearest free time when something else is booked,
+// unless `fixed` says this event has to happen at exactly that time.
 app.get('/api/events', (req, res) => {
-  res.json(db.prepare('SELECT * FROM events ORDER BY start_ts').all());
+  res.json(listEvents());
 });
+const eventRow = (id) => listEvents().find((e) => e.id === id);
+/** The series' occurrence on `day`, or its first one (null if it has none left). */
+const occurrenceOf = (seriesId, day) => {
+  const all = listEvents().filter((e) => e.series_id === seriesId);
+  return all.find((e) => e.occurrence_day === day) ?? all[0] ?? null;
+};
+
 app.post('/api/events', (req, res) => {
-  const { title, start_ts, end_ts, color = '#0984e3' } = req.body || {};
+  const { title, start_ts, end_ts, color = '#0984e3', repeat = null, fixed = false } = req.body || {};
   if (!title?.trim() || !Number.isFinite(start_ts) || !Number.isFinite(end_ts) || end_ts <= start_ts) {
     return res.status(400).json({ error: 'Title, start and end (after start) are required' });
   }
-  const event = { id: uid(), title: title.trim(), start_ts, end_ts, color, created_at: Date.now() };
+  const now = Date.now();
+  try {
+    const fields = seriesFromEvent({ title: title.trim(), start_ts, end_ts, color, repeat, fixed });
+    if (fields) {
+      const series = createSeries(fields, now);
+      return respondWithSchedule(res, { event: occurrenceOf(series.id, fields.start_day), series: { id: series.id, ...repeatInfo(series), fixed: series.fixed } });
+    }
+  } catch (e) {
+    return res.status(400).json({ error: e.message });
+  }
+  const event = { id: uid(), title: title.trim(), start_ts, end_ts, color, created_at: now };
   db.prepare('INSERT INTO events (id, title, start_ts, end_ts, color, created_at) VALUES (@id, @title, @start_ts, @end_ts, @color, @created_at)').run(event);
   respondWithSchedule(res, { event });
 });
+
+// PATCH on an occurrence edits just that one (it becomes a one-off event)
+// unless `scope: 'series'`, which edits it and every later occurrence.
 app.patch('/api/events/:id', (req, res) => {
   const existing = db.prepare('SELECT * FROM events WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
   if (existing.source_id) return res.status(400).json({ error: 'Synced events are managed by their calendar feed' });
+  const body = req.body || {};
   const e = {
-    title: req.body?.title?.trim() || existing.title,
-    start_ts: Number.isFinite(req.body?.start_ts) ? req.body.start_ts : existing.start_ts,
-    end_ts: Number.isFinite(req.body?.end_ts) ? req.body.end_ts : existing.end_ts,
-    color: req.body?.color || existing.color,
+    title: body.title?.trim() || existing.title,
+    start_ts: Number.isFinite(body.start_ts) ? body.start_ts : existing.start_ts,
+    end_ts: Number.isFinite(body.end_ts) ? body.end_ts : existing.end_ts,
+    color: body.color || existing.color,
   };
   if (e.end_ts <= e.start_ts) return res.status(400).json({ error: 'End must be after start' });
-  db.prepare('UPDATE events SET title=@title, start_ts=@start_ts, end_ts=@end_ts, color=@color WHERE id=@id')
+  const now = Date.now();
+  const update = () => db.prepare('UPDATE events SET title=@title, start_ts=@start_ts, end_ts=@end_ts, color=@color WHERE id=@id')
     .run({ ...e, id: existing.id });
-  respondWithSchedule(res, { event: { ...existing, ...e } });
+  try {
+    const series = existing.series_id ? getSeries(existing.series_id) : null;
+    if (series && body.scope === 'series') {
+      const fields = seriesFromEvent({
+        ...e,
+        repeat: body.repeat !== undefined ? body.repeat : repeatInfo(series),
+        fixed: body.fixed !== undefined ? body.fixed : series.fixed,
+      });
+      if (!fields) { // no longer repeats: keep this one as a one-off, drop the rest
+        detachOccurrence(existing, { keep: true });
+        update();
+        deleteSeries(series.id);
+        return respondWithSchedule(res, { event: eventRow(existing.id) });
+      }
+      // Only the time changed: keep the series' anchor so its rhythm is unchanged.
+      if (fields.start_day === existing.occurrence_day) fields.start_day = series.start_day;
+      updateSeries(series.id, fields, now);
+      return respondWithSchedule(res, { event: occurrenceOf(series.id, dayKey(e.start_ts)) });
+    }
+    if (series) {
+      detachOccurrence(existing, { keep: true });
+    } else if (body.repeat) { // a one-off event starts repeating
+      const fields = seriesFromEvent({ ...e, repeat: body.repeat, fixed: body.fixed });
+      if (fields) {
+        db.prepare('DELETE FROM events WHERE id = ?').run(existing.id);
+        const created = createSeries(fields, now);
+        return respondWithSchedule(res, { event: occurrenceOf(created.id, fields.start_day) });
+      }
+    }
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  update();
+  respondWithSchedule(res, { event: eventRow(existing.id) });
 });
+
+// DELETE on an occurrence skips just that day, or with ?scope=series removes the whole series.
 app.delete('/api/events/:id', (req, res) => {
   const existing = db.prepare('SELECT * FROM events WHERE id = ?').get(req.params.id);
   if (existing?.source_id) return res.status(400).json({ error: 'Synced events are managed by their calendar feed' });
-  db.prepare('DELETE FROM events WHERE id = ?').run(req.params.id);
+  if (existing?.series_id && req.query.scope === 'series') deleteSeries(existing.series_id);
+  else if (existing?.series_id) detachOccurrence(existing, { keep: false });
+  else db.prepare('DELETE FROM events WHERE id = ?').run(req.params.id);
   respondWithSchedule(res);
 });
 
@@ -321,6 +385,21 @@ app.post('/api/ai/task', async (req, res) => {
     const draft = await parseTaskFromText(text);
     res.json({ draft });
   } catch (e) {
+    res.status(502).json({ error: `Could not reach the AI model: ${e.message}` });
+  }
+});
+// Conversational capture: { messages: [{ role: 'user' | 'assistant', content }] }, ending
+// with the user. Answers with a question, a task or event draft, or changes to an event.
+app.post('/api/ai/assist', async (req, res) => {
+  const messages = req.body?.messages;
+  const valid = Array.isArray(messages) && messages.length > 0 && messages.length <= 20
+    && messages.every((m) => ['user', 'assistant'].includes(m?.role) && typeof m.content === 'string' && m.content.trim() && m.content.length <= 4000)
+    && messages.at(-1).role === 'user';
+  if (!valid) return res.status(400).json({ error: 'A conversation ending with your message is required' });
+  try {
+    res.json(await assist(messages.map((m) => ({ role: m.role, content: m.content.trim() }))));
+  } catch (e) {
+    if (e.status) return res.status(e.status).json({ error: e.message });
     res.status(502).json({ error: `Could not reach the AI model: ${e.message}` });
   }
 });

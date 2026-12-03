@@ -191,12 +191,14 @@ export default function Calendar({
                   return (
                     <div
                       key={it.id}
-                      className="cal-item event"
+                      className={`cal-item event ${it.data.conflict ? 'at-risk' : ''}`}
                       style={{ ...style, background: it.data.color }}
                       onClick={() => onEditEvent(it.data)}
-                      title={it.data.title}
+                      title={`${it.data.title}${it.data.conflict ? ' — no free time that day, overlaps another event' : ''}`}
                     >
-                      <span className="item-title">{it.data.source_id ? '⇅ ' : ''}{it.data.title}</span>
+                      <span className="item-title">
+                        {it.data.conflict ? '⚠ ' : ''}{it.data.source_id ? '⇅ ' : ''}{it.data.series_id ? '↻ ' : ''}{it.data.title}
+                      </span>
                       {height > 30 && <span className="item-time">{fmtTime(it.start)} – {fmtTime(it.end)}</span>}
                     </div>
                   );
