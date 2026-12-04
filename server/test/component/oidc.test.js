@@ -68,6 +68,7 @@ test('OIDC-only protects the API, authenticates with PKCE, and revokes sessions 
   const session = cookie(res);
   assert.match(res.headers.get('set-cookie'), /HttpOnly/);
   assert.match(res.headers.get('set-cookie'), /SameSite=Lax/);
+  assert.match(res.headers.get('set-cookie'), /Max-Age=2592000/, 'the browser keeps the sign-in for 30 days');
   const headers = { Cookie: session };
   assert.equal((await server.api('/tasks', { headers })).status, 200);
   assert.equal((await server.api('/auth', { headers })).data.authenticated, true);
@@ -187,7 +188,7 @@ test('new sign-in rotates the session and logout only revokes the current browse
   assert.equal((await tasks('flow_session=forged')).status, 401);
 });
 
-test('restarting Flow revokes OIDC sessions without losing calendar data', async (t) => {
+test('sign-ins survive a restart, and so does calendar data', async (t) => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-oidc-restart-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const { server, provider, begin, finish } = await fixture(t, {}, { dataDir });
@@ -195,13 +196,19 @@ test('restarting Flow revokes OIDC sessions without losing calendar data', async
   const { data: { task } } = await server.api('/tasks', {
     method: 'POST', body: { title: 'Keep after restart' }, headers: { Cookie: session },
   });
+  const verifier = 'v'.repeat(43);
+  const appLogin = await fetch(`${server.url}/api/auth/oidc/login?app_challenge=${createHash('sha256').update(verifier).digest('base64url')}`, { redirect: 'manual' });
+  const code = (await (await finish({ url: new URL(appLogin.headers.get('location')), binding: cookie(appLogin) })).text()).match(/code=([\w-]+)/)[1];
+  const { data: { token } } = await server.api('/auth/oidc/token', { method: 'POST', body: { code, verifier } });
   await server.stop();
   const restarted = await startServer({
     OIDC_ISSUER: provider.url, OIDC_CLIENT_ID: 'flow', OIDC_CLIENT_SECRET: 'secret',
     OIDC_REDIRECT_URI: 'http://127.0.0.1/api/auth/oidc/callback', APP_PASSWORD: 'recovery',
   }, { dataDir });
   t.after(() => restarted.stop());
-  assert.equal((await restarted.api('/tasks', { auth: false, headers: { Cookie: session } })).status, 401);
+  assert.equal((await restarted.api('/tasks', { auth: false, headers: { Cookie: session } })).status, 200);
+  assert.equal((await restarted.api('/tasks', { auth: false, headers: { 'x-auth-token': token } })).status, 200);
+  assert.equal((await restarted.api('/tasks', { auth: false, headers: { 'x-auth-token': session.split('=')[1] } })).status, 401, 'a browser session is not an app token');
   assert.ok((await restarted.api('/tasks')).data.some((entry) => entry.id === task.id));
 });
 
