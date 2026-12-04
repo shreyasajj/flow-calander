@@ -2,7 +2,7 @@ import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import * as client from 'openid-client';
 
 const TRANSACTION_TTL = 10 * 60 * 1000;
-const SESSION_TTL = 12 * 60 * 60 * 1000;
+const DAY = 24 * 60 * 60 * 1000;
 const APP_CODE_TTL = 60 * 1000;
 // The Android app's deep link. The app proves it started the sign-in by
 // presenting the verifier whose SHA-256 it sent as app_challenge (PKCE-style),
@@ -50,8 +50,46 @@ export class TokenStore {
   }
 }
 
-/** Opaque, server-side sessions. Restarting Flow signs out all OIDC sessions. */
-export function createOidc(env) {
+/**
+ * Signed-in sessions, kept in SQLite so they survive restarts and updates. Only a
+ * SHA-256 of each token is stored, so a copy of the database can't be used to sign in.
+ * `kind` keeps browser (cookie) and app (x-auth-token) sessions apart.
+ */
+export class SessionStore {
+  constructor(db, ttl) {
+    this.db = db;
+    this.ttl = ttl;
+    db.exec('CREATE TABLE IF NOT EXISTS oidc_sessions (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, expires INTEGER NOT NULL)');
+  }
+  static hash(token) {
+    return createHash('sha256').update(token).digest('hex');
+  }
+  add(kind) {
+    this.db.prepare('DELETE FROM oidc_sessions WHERE expires <= ?').run(Date.now());
+    const token = randomToken();
+    this.db.prepare('INSERT INTO oidc_sessions (hash, kind, expires) VALUES (?, ?, ?)').run(SessionStore.hash(token), kind, Date.now() + this.ttl);
+    return token;
+  }
+  /** The session's kind, or undefined when the token is unknown or expired. */
+  get(token) {
+    if (typeof token !== 'string' || !token) return undefined;
+    const row = this.db.prepare('SELECT kind, expires FROM oidc_sessions WHERE hash = ?').get(SessionStore.hash(token));
+    return row && row.expires > Date.now() ? row.kind : undefined;
+  }
+  delete(token) {
+    if (typeof token === 'string') this.db.prepare('DELETE FROM oidc_sessions WHERE hash = ?').run(SessionStore.hash(token));
+  }
+}
+
+/** OIDC_SESSION_DAYS: how long a sign-in lasts (default 30 days). */
+export function sessionTtl(env) {
+  const days = env.OIDC_SESSION_DAYS === undefined ? 30 : Number(env.OIDC_SESSION_DAYS);
+  if (!(days > 0 && days <= 365)) throw new Error('OIDC_SESSION_DAYS must be a number of days between 1 and 365');
+  return days * DAY;
+}
+
+/** Opaque, server-side sessions stored in `db` (see SessionStore). */
+export function createOidc(env, db) {
   const keys = ['OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'OIDC_REDIRECT_URI'];
   if (!keys.some((key) => env[key])) return null;
   if (!keys.every((key) => env[key])) throw new Error(`OIDC requires ${keys.join(', ')}`);
@@ -63,9 +101,9 @@ export function createOidc(env) {
   const transactionName = secure ? '__Host-flow_oidc' : 'flow_oidc';
   const cookieOptions = { httpOnly: true, secure, sameSite: 'lax', path: '/' };
   const transactions = new TokenStore(TRANSACTION_TTL, 1000);
-  const sessions = new TokenStore(SESSION_TTL, 10000);
+  const ttl = sessionTtl(env);
+  const sessions = new SessionStore(db, ttl);
   const appCodes = new TokenStore(APP_CODE_TTL, 1000);
-  const appSessions = new TokenStore(SESSION_TTL, 10000);
   let configuration;
 
   function cookie(req, name) {
@@ -73,14 +111,14 @@ export function createOidc(env) {
   }
   function appToken(req) {
     const token = req.headers['x-auth-token'];
-    return typeof token === 'string' && appSessions.get(token) ? token : undefined;
+    return sessions.get(token) === 'app' ? token : undefined;
   }
   /** Bearer sessions of the native app: no ambient credentials, so no CSRF checks. */
   function appAuthenticated(req) {
     return Boolean(appToken(req));
   }
   function authenticated(req) {
-    return Boolean(sessions.get(cookie(req, cookieName))) || appAuthenticated(req);
+    return sessions.get(cookie(req, cookieName)) === 'browser' || appAuthenticated(req);
   }
   async function config() {
     if (!configuration) {
@@ -136,9 +174,9 @@ export function createOidc(env) {
         });
         if (!tokens.claims()?.sub) return failure(res);
         if (transaction.appChallenge) return returnToApp(res, appCodes.add(transaction.appChallenge));
-        const token = sessions.add(true);
+        const token = sessions.add('browser');
         sessions.delete(cookie(req, cookieName));
-        res.cookie(cookieName, token, { ...cookieOptions, maxAge: SESSION_TTL });
+        res.cookie(cookieName, token, { ...cookieOptions, maxAge: ttl });
         res.redirect('/');
       } catch {
         failure(res);
@@ -151,12 +189,12 @@ export function createOidc(env) {
       if (!challenge || typeof verifier !== 'string' || !sameChallenge(verifier, challenge)) {
         return res.status(400).json({ error: 'Sign-in expired. Try again.' });
       }
-      res.json({ token: appSessions.add(true) });
+      res.json({ token: sessions.add('app') });
     });
     app.post('/api/auth/logout', (req, res) => {
       const token = appToken(req);
       if (token) {
-        appSessions.delete(token);
+        sessions.delete(token);
         return res.json({ ok: true });
       }
       if (!safeRequest(req)) return res.status(403).json({ error: 'Invalid request origin' });

@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createOidc, TokenStore } from '../../src/oidc.js';
+import Database from 'better-sqlite3';
+import { createOidc as create, TokenStore, SessionStore, sessionTtl } from '../../src/oidc.js';
+
+const createOidc = (env) => create(env, new Database(':memory:'));
 
 test('OIDC is opt-in, and partial or unsafe configuration fails at startup', () => {
   assert.equal(createOidc({}), null);
@@ -90,4 +93,33 @@ test('session CSRF rules accept reads, same-origin uploads and JSON, and reject 
       assert.equal(oidc.safeRequest(request(method, undefined, type)), false);
     }
   }
+});
+
+test('sessions are stored hashed, keep browser and app apart, expire, and can be revoked', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const db = new Database(':memory:');
+  const store = new SessionStore(db, 100);
+  const browser = store.add('browser');
+  const app = store.add('app');
+  assert.equal(store.get(browser), 'browser');
+  assert.equal(store.get(app), 'app');
+  const stored = db.prepare('SELECT hash FROM oidc_sessions').all().map((row) => row.hash);
+  assert.ok(!stored.includes(browser) && !stored.includes(app), 'raw tokens are never stored');
+  for (const bad of [undefined, '', 42, 'forged']) assert.equal(store.get(bad), undefined);
+  store.delete(app);
+  store.delete(undefined);
+  assert.equal(store.get(app), undefined);
+  assert.equal(new SessionStore(db, 100).get(browser), 'browser', 'a new process sees existing sessions');
+  t.mock.timers.tick(100);
+  assert.equal(store.get(browser), undefined);
+  store.add('browser');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM oidc_sessions').get().n, 1, 'expired sessions are pruned');
+});
+
+test('OIDC_SESSION_DAYS sets the sign-in lifetime (default 30 days)', () => {
+  const day = 24 * 60 * 60 * 1000;
+  assert.equal(sessionTtl({}), 30 * day);
+  assert.equal(sessionTtl({ OIDC_SESSION_DAYS: '7' }), 7 * day);
+  assert.equal(sessionTtl({ OIDC_SESSION_DAYS: '0.5' }), day / 2);
+  for (const value of ['0', '-1', '366', 'forever', '']) assert.throws(() => sessionTtl({ OIDC_SESSION_DAYS: value }), /OIDC_SESSION_DAYS/);
 });

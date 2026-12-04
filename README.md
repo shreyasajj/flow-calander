@@ -85,6 +85,7 @@ Set these in `docker-compose.yml` (or with `-e` on `docker run`):
 | `OIDC_CLIENT_ID` | *(unset)* | Registered OIDC client ID. |
 | `OIDC_CLIENT_SECRET` | *(unset)* | Plaintext OIDC client secret (keep private). |
 | `OIDC_REDIRECT_URI` | *(unset)* | Public callback URL: `https://flow.example.com/api/auth/oidc/callback`. |
+| `OIDC_SESSION_DAYS` | `30` | How long an Authelia sign-in lasts, in days (1–365). |
 | `OLLAMA_URL` | `http://localhost:11434` | Ollama server for voice/AI task capture (`http://host.docker.internal:11434` if Ollama runs on the Docker host). Also editable in Settings. |
 | `OLLAMA_MODEL` | `llama3.2` | Model to use (`ollama pull llama3.2` first). Also editable in Settings. |
 | `WHISPER_URL` | *(unset)* | Optional self-hosted Whisper server for fully local speech-to-text. Also editable in Settings. |
@@ -275,11 +276,11 @@ What matters behind a proxy:
 
 Open `https://flow.example.com` and choose **Sign in with Authelia**.
 
-- Sessions last 12 hours. They use HTTP-only, SameSite=Lax cookies and are kept in memory, so **restarting Flow signs everyone out**. Run one Flow process per instance.
+- Sessions last 30 days (`OIDC_SESSION_DAYS`) and survive restarts and updates: they're stored in `flow.db`, as SHA-256 hashes only. The browser gets an HTTP-only, SameSite=Lax cookie.
 - **Sign out** ends the Flow session and clears its offline snapshot. It does not end your Authelia SSO session.
 - Authorization codes, provider tokens and the client secret never reach browser storage.
 
-**Password and OIDC together.** With OIDC on and `APP_PASSWORD` unset, the API requires an OIDC session and password login is turned off. Set `APP_PASSWORD` as well to keep password access (the `x-auth-token` header) for scripts and the separate Android/PWA client. OIDC sign-in currently works only in the server's built-in web UI/PWA. The separate Android/PWA client needs `APP_PASSWORD`, or you can open the server UI in a browser. CORS does not enable cross-origin cookie authentication.
+**Password and OIDC together.** With OIDC on and `APP_PASSWORD` unset, the API requires an OIDC session and password login is turned off. Set `APP_PASSWORD` as well to keep password access (the `x-auth-token` header) for scripts. The Android app signs in with Authelia through the phone's browser and gets its own session token, so it doesn't need `APP_PASSWORD`. A separately hosted PWA does, because CORS does not enable cross-origin cookie authentication.
 
 #### Forward-auth instead of OIDC
 
