@@ -1,0 +1,97 @@
+# Once a day, and on demand, runs `npm audit fix` in server/ and web/ and opens a pull request when
+# anything changed. The pull request is opened with the CI GitHub App's token, so CI runs on it, and
+# gets auto-merge (squash): GitHub merges it once `report / CI passed` is green.
+#
+# Before use: store CI_APP_ID and CI_APP_PRIVATE_KEY as Actions secrets. Without them the job ends
+# with a warning and opens nothing.
+name: npm audit fix
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: npm-audit-fix
+  cancel-in-progress: false
+
+jobs:
+  npm-audit-fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check the app secrets
+        id: app
+        env:
+          APP_ID: ${{ secrets.CI_APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.CI_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_PRIVATE_KEY" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::CI_APP_ID or CI_APP_PRIVATE_KEY is empty, so no npm audit fix pull request was opened. Store them as Actions secrets."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create the app token
+        id: token
+        if: steps.app.outputs.ready == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          # GitHub accepts the app ID as well as the client ID here.
+          client-id: ${{ secrets.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Check out
+        if: steps.app.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        if: steps.app.outputs.ready == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: npm audit fix
+        if: steps.app.outputs.ready == 'true'
+        run: |
+          for dir in server web; do
+            (cd "$dir" && npm audit fix --ignore-scripts) || echo "::notice::npm audit fix left problems in $dir that need a manual fix."
+          done
+          git status --porcelain
+
+      - name: Open the pull request
+        if: steps.app.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Nothing to fix."
+            exit 0
+          fi
+          branch="autofix/npm-audit-$(date +%Y%m%d)"
+          gh auth setup-git
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "$branch already exists."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git commit -am "fix(deps): npm audit fix"
+          git push origin "$branch"
+          url=$(gh pr create --base "$BASE" --head "$branch" \
+            --title "fix(deps): npm audit fix ($(date +%Y-%m-%d))" \
+            --body "Automated \`npm audit fix\` for \`server/\` and \`web/\`. Merged automatically once CI passes.")
+          gh pr merge --auto --squash "$url"
