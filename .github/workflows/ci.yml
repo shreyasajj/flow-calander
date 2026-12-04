@@ -96,7 +96,7 @@ jobs:
       - name: Install a real CalDAV server (Radicale)
         run: |
           python3 -m venv "$RUNNER_TEMP/radicale"
-          "$RUNNER_TEMP/radicale/bin/pip" install --quiet radicale
+          "$RUNNER_TEMP/radicale/bin/pip" install --quiet --require-hashes -r "$GITHUB_WORKSPACE/ci/radicale/requirements.txt"
           "$RUNNER_TEMP/radicale/bin/radicale" --version
           echo "RADICALE_BIN=$RUNNER_TEMP/radicale/bin/radicale" >> "$GITHUB_ENV"
       - name: Integration tests
