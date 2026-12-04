@@ -415,7 +415,7 @@ bootstrap, logout, logout failures and mobile sign-out.
 
 The Radicale and Ollama tests are skipped when those services aren't available.
 
-**Coverage.** The aim is 100% line coverage across all test suites together, for the server and the web UI; code that no test can reach is deleted rather than excluded. Each CI run's summary page shows the coverage per suite and combined. Coverage is not a CI gate yet: it becomes one (`gates: combined=100` in `ci.yml`) once CI reaches it.
+**Coverage.** The aim is 100% line coverage across all test suites together, for the server and the web UI; code that no test can reach is deleted rather than excluded. Each CI run's summary page shows the coverage per suite and combined, and CI fails when the combined line coverage is below 100%.
 
 - **Server:** `cd server && npx c8 --all --include='src/**' node --test 'test/unit/**/*.test.js'` measures the unit tests (use `test/component` or `test/integration` for the other suites; run them with `TZ=UTC`).
 - **Web UI:** `npx vitest run --coverage` in `web/` measures the unit and component tests in one run; `npx vitest run test/unit --coverage` measures the unit tests alone.
@@ -424,7 +424,7 @@ The Radicale and Ollama tests are skipped when those services aren't available.
 
 ## CI/CD
 
-CI uses the shared workflows from [shreyasajj/ci](https://github.com/shreyasajj/ci). Every pull request, every push to `master` and a weekly run (to catch newly published advisories) run `.github/workflows/ci.yml`: ESLint, the unit and component tests of the server and the web UI, the server's integration tests against a real CalDAV server, the server tests on Node 22 (the oldest supported version), `npm audit`, dependency review, and a Docker build with a smoke test and a Trivy scan. `master` only accepts changes through pull requests whose `report / CI passed` check is green; that check fails when any of the above fails.
+CI uses the shared workflows from [shreyasajj/ci](https://github.com/shreyasajj/ci). Every pull request, every push to `master` and a weekly run (to catch newly published advisories) run `.github/workflows/ci.yml`: ESLint, the unit and component tests of the server and the web UI, the server's integration tests against a real CalDAV server, the server tests on Node 22 (the oldest supported version), `npm audit`, dependency review, and a Docker build with a smoke test and a Trivy scan. `master` only accepts changes through pull requests whose `report / CI passed` check is green; that check fails when any of the above fails or combined line coverage is below 100%.
 
 - **Report:** each CI run's summary page has the test results per suite, coverage per suite and combined, and the lint results.
 - **Releases:** every push to `master` that passes CI publishes a [GitHub Release](https://github.com/shreyasajj/flow-calander/releases) `vX.Y.Z` and the image `ghcr.io/shreyasajj/flow-calendar-server` for amd64 and arm64, tagged `latest`, `X.Y.Z` and `sha-…`. The version follows from the conventional commit messages since the last release (`fix:` raises the patch version, `feat:` the minor version). The release has the run instructions and a `docker-compose.yml` pinned to that version.
