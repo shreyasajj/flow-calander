@@ -28,7 +28,7 @@ jobs:
   server:
     permissions:
       contents: read
-    uses: shreyasajj/ci/.github/workflows/node.yml@latest
+    uses: shreyasajj/ci/.github/workflows/node.yml@fix/report-newest-artifact
     with:
       name: server
       working-directory: server
@@ -53,7 +53,7 @@ jobs:
   web:
     permissions:
       contents: read
-    uses: shreyasajj/ci/.github/workflows/node.yml@latest
+    uses: shreyasajj/ci/.github/workflows/node.yml@fix/report-newest-artifact
     with:
       name: web
       working-directory: web
@@ -89,7 +89,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node.js
-        uses: shreyasajj/ci/actions/node-setup@latest
+        uses: shreyasajj/ci/actions/node-setup@fix/report-newest-artifact
         with:
           working-directory: server
       # The tests skip the CalDAV cases when radicale is missing, so check that it runs first.
@@ -100,7 +100,7 @@ jobs:
           "$RUNNER_TEMP/radicale/bin/radicale" --version
           echo "RADICALE_BIN=$RUNNER_TEMP/radicale/bin/radicale" >> "$GITHUB_ENV"
       - name: Integration tests
-        uses: shreyasajj/ci/actions/test-level@latest
+        uses: shreyasajj/ci/actions/test-level@fix/report-newest-artifact
         with:
           level: integration
           id: server-integration
@@ -129,7 +129,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node.js 22
-        uses: shreyasajj/ci/actions/node-setup@latest
+        uses: shreyasajj/ci/actions/node-setup@fix/report-newest-artifact
         with:
           node-version: "22"
           working-directory: server
@@ -202,7 +202,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: shreyasajj/ci/.github/workflows/report.yml@latest
+    uses: shreyasajj/ci/.github/workflows/report.yml@fix/report-newest-artifact
     with:
       needs: ${{ toJSON(needs) }}
       # 100% line coverage across all levels of the server and the web UI together.
@@ -213,7 +213,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
     permissions:
       contents: read
-    uses: shreyasajj/ci/.github/workflows/next-version.yml@latest
+    uses: shreyasajj/ci/.github/workflows/next-version.yml@fix/report-newest-artifact
     with:
       # Only used while there is no vX.Y.Z tag; the releases before the shared CI were
       # v1.0.<run number>, the last one v1.0.15, so the next version follows from that tag.
@@ -336,7 +336,7 @@ jobs:
     if: needs.version.outputs.release == 'true'
     permissions:
       contents: write
-    uses: shreyasajj/ci/.github/workflows/publish.yml@latest
+    uses: shreyasajj/ci/.github/workflows/publish.yml@fix/report-newest-artifact
     with:
       version: ${{ needs.version.outputs.version }}
       tag: ${{ needs.version.outputs.tag }}
