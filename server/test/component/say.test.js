@@ -1,0 +1,191 @@
+// Component: POST /api/say on a real server with a fake Ollama. Known commands are answered from
+// the calendar without the model; anything else is captured exactly as through /api/capture.
+// What is said back is true: nothing is reported saved or done that was not committed.
+import { describe, test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { startServer, clearSeed } from '../support/server.js';
+import { startFake } from '../support/fakes.js';
+
+const PASSWORD = 'say-test-password';
+const CAPTURE_ENV = { CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100', CAPTURE_LLM_TIMEOUT_MS: '2000' };
+const MIN = 60 * 1000;
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-say-'));
+let server;
+let ollama;
+/** Every sentence sent in this file: none may reach the log. */
+const said = [];
+
+const full = (over) => ({
+  kind: 'task', title: '', detail: '', commitment: 'clear', priority: 'medium', duration_minutes: 30, deadline: null,
+  category: 'work', project: null, start: null, end: null, stated: ['title'], ...over,
+});
+const items = (...list) => ({ json: { message: { role: 'assistant', content: JSON.stringify({ items: list.map(full) }) } } });
+
+/** POST /api/say as the signed-in harness, or with `headers` and no session. */
+function sayIt(body, { headers, auth = true } = {}) {
+  if (typeof body?.text === 'string') said.push(body.text);
+  return server.api('/say', { method: 'POST', body, headers, auth });
+}
+const tasksTitled = async (title) => (await server.api('/tasks')).data.filter((t) => t.title === title);
+const readDb = (fn) => {
+  const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+  try { return fn(db); } finally { db.close(); }
+};
+async function token(scopes) {
+  const { data } = await server.api('/tokens', { method: 'POST', body: { name: `Token ${scopes.join(' ')}`, scopes } });
+  return data;
+}
+
+before(async () => {
+  ollama = await startFake();
+  server = await startServer({ ...CAPTURE_ENV, APP_PASSWORD: PASSWORD }, { dataDir });
+  await clearSeed(server);
+  await server.api('/settings', { method: 'PUT', body: { ollama: { url: ollama.url, model: 'test-model' } } });
+});
+after(async () => {
+  await server?.stop();
+  await ollama?.stop();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+beforeEach(() => ollama.reset());
+
+describe('thoughts', () => {
+  test('a thought spoken through /say becomes a task, as through /capture', async () => {
+    ollama.on('POST /api/chat', items({ title: 'Book the dentist' }));
+    const { status, data } = await sayIt({ text: 'I need to book the dentist', source: 'home_assistant', wait_ms: 3000 });
+    assert.equal(status, 201);
+    assert.equal(data.ok, true);
+    assert.equal(data.spoken, 'Saved. I added 1 task.');
+    assert.equal(data.capture.status, 'processed');
+    assert.deepEqual(data.results.map((r) => [r.type, r.action, r.title]), [['task', 'created', 'Book the dentist']]);
+    assert.equal((await tasksTitled('Book the dentist')).length, 1);
+    assert.equal(ollama.calls.length, 1);
+  });
+
+  test('five things in one sentence become five items in one request', async () => {
+    ollama.on('POST /api/chat', items(
+      { title: 'Clean the kitchen', category: 'personal' },
+      { title: 'Finish the work assignment', duration_minutes: 90 },
+      { kind: 'idea', title: 'Local AI system connected to Home Assistant', commitment: 'tentative' },
+      { title: 'Upgrade the server', commitment: 'tentative' },
+      { title: 'Order an Ethernet cable', category: 'personal' },
+    ));
+    const { status, data } = await sayIt({
+      text: 'I need to clean the kitchen later, finish the work assignment, I have been thinking about a local AI system for Home Assistant, maybe upgrade the server, and remind me to order an Ethernet cable.',
+      source: 'home_assistant', wait_ms: 3000,
+    });
+    assert.equal(status, 201);
+    assert.equal(data.results.length, 5);
+    assert.equal(data.follow_up, null);
+    assert.equal(data.spoken, 'Saved. I added 3 tasks and kept 2 ideas in your inbox.');
+    assert.equal(ollama.calls.length, 1, 'one request to the model');
+  });
+
+  test('the same key twice creates one task', async () => {
+    ollama.on('POST /api/chat', items({ title: 'Water the plants' }));
+    const headers = { 'Idempotency-Key': 'ha-context-123' };
+    const first = await sayIt({ text: 'remind me to water the plants', wait_ms: 3000 }, { headers });
+    const second = await sayIt({ text: 'remind me to water the plants', wait_ms: 3000 }, { headers });
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 200);
+    assert.equal(first.data.capture.duplicate, false);
+    assert.equal(second.data.capture.duplicate, true);
+    assert.equal(second.data.capture.id, first.data.capture.id);
+    assert.equal((await tasksTitled('Water the plants')).length, 1);
+    assert.equal(ollama.calls.length, 1);
+  });
+});
+
+describe('commands', () => {
+  test('"what\'s my plan today" is answered from the calendar without asking the model', async () => {
+    const now = Date.now();
+    const { data: created } = await server.api('/events', { method: 'POST', body: { title: 'Call with the landlord', start_ts: now - 5 * MIN, end_ts: now + 5 * MIN } });
+    const { status, data } = await sayIt({ text: "Flow, what's my plan today?", source: 'home_assistant' });
+    assert.equal(status, 200);
+    assert.match(data.spoken, /^Right now: Call with the landlord, until /);
+    assert.equal(data.results[0].type, 'answer');
+    assert.ok(data.results[0].items.some((i) => i.type === 'event' && i.id === created.event.id));
+    assert.deepEqual(data.capture, { id: data.capture.id, status: 'processed', duplicate: false });
+    assert.equal(ollama.calls.length, 0, 'the model was not asked');
+    const inbox = (await server.api('/captures?limit=200')).data;
+    assert.equal(inbox.captures.some((c) => c.id === data.capture.id), false, 'not in the inbox');
+    const commands = (await server.api('/captures?kind=command')).data.captures;
+    assert.ok(commands.some((c) => c.id === data.capture.id && c.status === 'processed'));
+    await server.api(`/events/${created.event.id}`, { method: 'DELETE' });
+  });
+
+  test('with the AI down, the plan is still answered and a new thought is reported as saved, not sorted', async () => {
+    ollama.on('POST /api/chat', { status: 500, body: 'model crashed' });
+    const before = (await server.api('/tasks')).data.length;
+    const next = await sayIt({ text: "what's next" });
+    assert.equal(next.status, 200);
+    assert.equal(next.data.ok, true);
+    assert.match(next.data.spoken, /^(Right now|Next is|Nothing is planned)/);
+    const thought = await sayIt({ text: 'remember to call the bank', wait_ms: 2000 });
+    assert.equal(thought.status, 201);
+    assert.equal(thought.data.spoken, "Saved. The AI is unavailable right now, so I'll sort it out when it's back.");
+    assert.equal(thought.data.capture.status, 'pending');
+    assert.equal(thought.data.warnings.length, 1);
+    assert.equal((await server.api('/tasks')).data.length, before, 'no task was made');
+    assert.equal((await server.api(`/captures/${thought.data.capture.id}`)).data.text, 'remember to call the bank', 'the words are kept');
+    await server.api(`/captures/${thought.data.capture.id}`, { method: 'DELETE' });
+  });
+});
+
+describe('refusals', () => {
+  test('a refused sentence still has something to say', async () => {
+    const empty = await sayIt({});
+    assert.equal(empty.status, 400);
+    assert.equal(empty.data.code, 'invalid_request');
+    assert.equal(empty.data.fields.text, 'required');
+    assert.equal(empty.data.spoken, "I didn't catch anything to save.");
+    assert.equal((await sayIt({ text: 'x'.repeat(8001) })).data.spoken, 'That was too long to save in one go.');
+    assert.equal((await sayIt({ text: 'hi', source: 'radio' })).data.spoken, "I couldn't save that.");
+  });
+
+  test('a body that is not JSON is refused without repeating it', async () => {
+    const body = '{"text": "my secret diary entry';
+    const res = await fetch(`${server.url}/api/say`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-auth-token': 'irrelevant' }, body });
+    assert.equal(res.status, 400);
+    const text = await res.text();
+    assert.ok(!text.includes('secret diary'));
+    assert.deepEqual(JSON.parse(text), { error: 'The request could not be read', code: 'invalid_request', spoken: "I couldn't understand that request." });
+    assert.ok(!server.logs.join('').includes('secret diary'));
+  });
+
+  test('/say needs a sign-in or a say token', async () => {
+    assert.equal((await sayIt({ text: 'nobody is here' }, { auth: false })).status, 401);
+    const reader = await token(['read']);
+    const refused = await sayIt({ text: 'a reader tries to speak' }, { auth: false, headers: { Authorization: `Bearer ${reader.token}` } });
+    assert.equal(refused.status, 403);
+    assert.equal(refused.data.spoken, 'This device is not allowed to do that in Flow.');
+    const speaker = await token(['say']);
+    const accepted = await sayIt({ text: 'a token speaks', wait_ms: 0 }, { auth: false, headers: { Authorization: `Bearer ${speaker.token}` } });
+    assert.equal(accepted.status, 201);
+    const answered = await sayIt({ text: 'what is next' }, { auth: false, headers: { Authorization: `Bearer ${speaker.token}` } });
+    assert.equal(answered.status, 200);
+    const rows = readDb((db) => db.prepare('SELECT id, token_id FROM captures WHERE id IN (?, ?)').all(accepted.data.capture.id, answered.data.capture.id));
+    assert.deepEqual(rows.map((r) => r.token_id), [speaker.id, speaker.id]);
+    const mine = (await server.api('/captures?limit=200')).data.captures.find((c) => c.text === 'I need to book the dentist');
+    assert.equal(readDb((db) => db.prepare('SELECT token_id FROM captures WHERE id = ?').get(mine.id)).token_id, null, 'a signed-in person is not a token');
+    assert.equal('token_id' in (await server.api(`/captures/${accepted.data.capture.id}`)).data, false);
+  });
+
+  test('a capture sent with a token records the token too', async () => {
+    const capturer = await token(['capture']);
+    const res = await server.api('/capture', { method: 'POST', body: { text: 'captured by a token', wait_ms: 0 }, auth: false, headers: { Authorization: `Bearer ${capturer.token}` } });
+    said.push('captured by a token');
+    assert.equal(res.status, 201);
+    assert.equal(readDb((db) => db.prepare('SELECT token_id FROM captures WHERE id = ?').get(res.data.capture.id)).token_id, capturer.id);
+  });
+});
+
+test('the server log never contains what was said', () => {
+  const logs = server.logs.join('');
+  assert.ok(said.length >= 10);
+  for (const sentence of said) assert.ok(!logs.includes(sentence), `"${sentence.slice(0, 30)}" reached the log`);
+});

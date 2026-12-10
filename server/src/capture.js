@@ -8,7 +8,7 @@
 // Functions take the database connection as an argument; this module never imports ./db.js.
 import { normalizeItems, summarize } from './extract.js';
 
-export const SOURCES = new Set(['app', 'voice', 'share', 'assist_fallback', 'offline', 'api']);
+export const SOURCES = new Set(['app', 'voice', 'share', 'assist_fallback', 'offline', 'api', 'home_assistant']);
 export const MAX_TEXT = 8000;
 export const DUPLICATE_WINDOW_MS = 120_000;
 const MAX_KEY = 200;
@@ -88,19 +88,23 @@ export function parseCaptureRequest(body, headerKey, now = Date.now()) {
 
 /**
  * Store a capture, or find the one this request repeats. created_at is capturedAt when given (the
- * time the words were said), otherwise now. @returns {{ capture: object, duplicate: boolean }}
+ * time the words were said), otherwise now. kind 'command' is a question Flow answered itself
+ * (see say.js): stored already processed, so it is never interpreted. tokenId is the integration
+ * token that sent it. @returns {{ capture: object, duplicate: boolean }}
  */
-export function createCapture(db, { text, source, idempotencyKey, capturedAt = null }, { makeId, now }) {
+export function createCapture(db, { text, source, idempotencyKey, capturedAt = null, kind = 'capture', tokenId = null }, { makeId, now }) {
   return db.transaction(() => {
     const byKey = idempotencyKey && db.prepare('SELECT * FROM captures WHERE idempotency_key = ?').get(idempotencyKey);
     if (byKey) return { capture: byKey, duplicate: true };
     // Saying the same thing twice in a row (a double tap, a client retry without a key) is one capture.
-    const repeat = db.prepare(`SELECT * FROM captures WHERE text = ? AND source = ? AND created_at >= ?
-      ORDER BY created_at DESC LIMIT 1`).get(text, source, now - DUPLICATE_WINDOW_MS);
+    const repeat = db.prepare(`SELECT * FROM captures WHERE text = ? AND source = ? AND kind = ? AND created_at >= ?
+      ORDER BY created_at DESC LIMIT 1`).get(text, source, kind, now - DUPLICATE_WINDOW_MS);
     if (repeat) return { capture: repeat, duplicate: true };
     const id = makeId();
-    db.prepare(`INSERT INTO captures (id, text, source, idempotency_key, status, attempts, bad_outputs, next_attempt_at, created_at)
-      VALUES (?, ?, ?, ?, 'pending', 0, 0, ?, ?)`).run(id, text, source, idempotencyKey, now, capturedAt ?? now);
+    const command = kind === 'command';
+    db.prepare(`INSERT INTO captures (id, text, source, idempotency_key, status, attempts, bad_outputs, next_attempt_at, created_at,
+      processed_at, kind, token_id) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`)
+      .run(id, text, source, idempotencyKey, command ? 'processed' : 'pending', now, capturedAt ?? now, command ? now : null, kind, tokenId);
     return { capture: db.prepare('SELECT * FROM captures WHERE id = ?').get(id), duplicate: false };
   })();
 }
@@ -149,11 +153,14 @@ function getItem(db, id) {
   return itemView(db, db.prepare('SELECT * FROM capture_items WHERE id = ?').get(id));
 }
 
-/** Newest first. @returns {{ captures: object[], counts: { pending: number, open_items: number } }} */
-export function listCaptures(db, { limit = 50, status } = {}) {
+/**
+ * Newest first, of one kind: the inbox lists thoughts ('capture'), not questions asked ('command').
+ * @returns {{ captures: object[], counts: { pending: number, open_items: number } }}
+ */
+export function listCaptures(db, { limit = 50, status, kind = 'capture' } = {}) {
   const rows = status
-    ? db.prepare('SELECT * FROM captures WHERE status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?').all(status, limit)
-    : db.prepare('SELECT * FROM captures ORDER BY created_at DESC, rowid DESC LIMIT ?').all(limit);
+    ? db.prepare('SELECT * FROM captures WHERE kind = ? AND status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?').all(kind, status, limit)
+    : db.prepare('SELECT * FROM captures WHERE kind = ? ORDER BY created_at DESC, rowid DESC LIMIT ?').all(kind, limit);
   return {
     captures: rows.map((r) => captureView(db, r)),
     counts: {
@@ -277,6 +284,21 @@ export async function processDue(db, deps) {
   return processed;
 }
 
+/** The fixed reply envelope of docs/API.md §1.3. */
+export function replyEnvelope({ spoken, capture, results, warnings = [] }) {
+  return {
+    ok: true,
+    spoken,
+    capture,
+    conversation_id: null,
+    results,
+    schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] },
+    follow_up: null,
+    warnings,
+    approval_required: null,
+  };
+}
+
 /**
  * The reply envelope of docs/API.md §1.3 for a capture as it is now. A capture deleted meanwhile
  * (while the request waited for the model) is reported with status 'deleted'.
@@ -287,8 +309,7 @@ export function captureReply(db, id, { duplicate = false } = {}) {
   const isTask = (i) => i.status === 'applied' && i.entity_type === 'task';
   const status = capture?.status ?? 'deleted';
   const modelDown = status !== 'processed' && MODEL_DOWN.has(capture?.last_error);
-  return {
-    ok: true,
+  return replyEnvelope({
     spoken: summarize({
       status,
       items: items.filter((i) => !isTask(i) && i.status !== 'dismissed'),
@@ -296,15 +317,11 @@ export function captureReply(db, id, { duplicate = false } = {}) {
       modelDown,
     }),
     capture: { id, status, duplicate },
-    conversation_id: null,
     results: items.map((i) => (isTask(i)
       ? { type: 'task', id: i.entity_id, action: 'created', title: i.title }
       : { type: 'capture_item', id: i.id, action: 'stored', kind: i.kind, title: i.title })),
-    schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] },
-    follow_up: null,
     warnings: modelDown ? [MODEL_DOWN_WARNING] : [],
-    approval_required: null,
-  };
+  });
 }
 
 /** Create a task from an open item (kinds task, idea, note, question). → { item, task } */

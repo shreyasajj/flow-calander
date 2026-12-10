@@ -7,7 +7,7 @@ import { MIGRATIONS } from '../../src/migrations/index.js';
 import baseline from '../../src/migrations/001-baseline.js';
 import {
   parseCaptureRequest, createCapture, getCapture, listCaptures, deleteCapture, claimCapture,
-  releaseCapture, dueCaptures, recoverInterrupted, backoffMs, MAX_TEXT,
+  releaseCapture, dueCaptures, recoverInterrupted, backoffMs, MAX_TEXT, SOURCES, replyEnvelope,
 } from '../../src/capture.js';
 
 const T0 = 1_800_000_000_000;
@@ -285,4 +285,66 @@ test('deleting a capture removes its items and keeps the task it created', () =>
 test('an unknown capture is null', () => {
   const { db } = setup();
   assert.equal(getCapture(db, 'nope'), null);
+});
+
+// ---------- Commands and the tokens that sent captures ----------
+
+test('a command is stored already handled and is never due', () => {
+  const { db, row } = setup();
+  const { capture: c } = createCapture(db, { text: "what's next", source: 'home_assistant', idempotencyKey: null, kind: 'command' }, { makeId: () => 'cmd', now: T0 });
+  const r = row(c.id);
+  assert.equal(r.kind, 'command');
+  assert.equal(r.status, 'processed');
+  assert.equal(r.processed_at, T0);
+  assert.deepEqual(dueCaptures(db, T0 + 1_000_000), []);
+  assert.equal(recoverInterrupted(db, T0), 0);
+  assert.equal(claimCapture(db, c.id), false, 'nothing to interpret');
+});
+
+test('the inbox list leaves commands out and can list them on request', () => {
+  const { db, capture } = setup();
+  capture('buy milk');
+  createCapture(db, { text: "what's next", source: 'app', idempotencyKey: null, kind: 'command' }, { makeId: () => 'cmd', now: T0 + 1 });
+  const inbox = listCaptures(db);
+  assert.deepEqual(inbox.captures.map((c) => c.text), ['buy milk']);
+  assert.deepEqual(inbox.counts, { pending: 1, open_items: 0 });
+  assert.deepEqual(listCaptures(db, { kind: 'command' }).captures.map((c) => c.text), ["what's next"]);
+  assert.deepEqual(listCaptures(db, { kind: 'command', status: 'processed' }).captures.map((c) => c.id), ['cmd']);
+  assert.deepEqual(listCaptures(db, { status: 'processed' }).captures, [], 'a processed filter still lists thoughts only');
+});
+
+test('the same words as a command and as a thought are two captures', () => {
+  const { db, count } = setup();
+  const thought = createCapture(db, { text: "what's next", source: 'app', idempotencyKey: null }, { makeId: () => 'a', now: T0 });
+  const command = createCapture(db, { text: "what's next", source: 'app', idempotencyKey: null, kind: 'command' }, { makeId: () => 'b', now: T0 + 1 });
+  assert.equal(command.duplicate, false);
+  assert.notEqual(command.capture.id, thought.capture.id);
+  const again = createCapture(db, { text: "what's next", source: 'app', idempotencyKey: null, kind: 'command' }, { makeId: () => 'c', now: T0 + 2 });
+  assert.equal(again.duplicate, true, 'a repeated command within two minutes is the same one');
+  assert.equal(again.capture.id, 'b');
+  assert.equal(count('captures'), 2);
+});
+
+test('the token that sent a capture is recorded', () => {
+  const { db, row } = setup();
+  const { capture: c } = createCapture(db, { text: 'water the plants', source: 'home_assistant', idempotencyKey: null, tokenId: 'tok1' }, { makeId: () => 'x', now: T0 });
+  assert.equal(row(c.id).token_id, 'tok1');
+  assert.equal(row(c.id).kind, 'capture');
+  const { capture: mine } = createCapture(db, { text: 'by hand', source: 'app', idempotencyKey: null }, { makeId: () => 'y', now: T0 });
+  assert.equal(row(mine.id).token_id, null);
+  assert.equal('token_id' in getCapture(db, c.id), false, 'the inbox view does not show it');
+});
+
+test('home_assistant is a known source', () => {
+  assert.ok(SOURCES.has('home_assistant'));
+  assert.equal(parseCaptureRequest({ text: 'hi', source: 'home_assistant' }).source, 'home_assistant');
+});
+
+test('every reply has the same fields', () => {
+  const reply = replyEnvelope({ spoken: 'Hi.', capture: { id: 'c', status: 'processed', duplicate: false }, results: [] });
+  assert.deepEqual(reply, {
+    ok: true, spoken: 'Hi.', capture: { id: 'c', status: 'processed', duplicate: false }, conversation_id: null, results: [],
+    schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] }, follow_up: null, warnings: [], approval_required: null,
+  });
+  assert.deepEqual(replyEnvelope({ spoken: 'x', capture: null, results: [], warnings: ['w'] }).warnings, ['w']);
 });

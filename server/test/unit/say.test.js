@@ -1,0 +1,165 @@
+// Unit: one sentence said to Flow — stored first, then answered as a command or treated as a
+// capture. The model and the planner are stubs.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { say } from '../../src/say.js';
+
+const T0 = Date.UTC(2030, 0, 8, 13);
+const ENVELOPE = ['ok', 'spoken', 'capture', 'conversation_id', 'results', 'schedule_changes', 'follow_up', 'warnings', 'approval_required'];
+
+function setup({ replan } = {}) {
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  let n = 0;
+  const calls = { interpret: [], replan: 0 };
+  const deps = {
+    makeId: () => `c${++n}`,
+    now: () => T0,
+    replan: replan ?? (() => { calls.replan += 1; }),
+    interpret: async (id, waitMs) => { calls.interpret.push([id, waitMs]); },
+  };
+  const rows = () => db.prepare('SELECT * FROM captures ORDER BY rowid').all();
+  const call = (body, { key, principal = { kind: 'session', via: 'header' } } = {}) => say(db, body, key, principal, deps);
+  return { db, calls, rows, call };
+}
+
+test('a command is stored, answered, and not sent for interpretation', async () => {
+  const { calls, rows, call } = setup();
+  const { status, body } = await call({ text: "Flow, what's my plan today?" });
+  assert.equal(status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.spoken, 'Nothing else is planned for today.');
+  assert.equal(body.results[0].type, 'answer');
+  assert.equal(body.results[0].topic, 'plan_today');
+  assert.deepEqual(body.capture, { id: 'c1', status: 'processed', duplicate: false });
+  const stored = rows();
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].kind, 'command');
+  assert.equal(stored[0].status, 'processed');
+  assert.equal(stored[0].source, 'api');
+  assert.deepEqual(calls.interpret, []);
+  assert.equal(calls.replan, 1, 'the plan is refreshed before it is read');
+});
+
+test('anything else is a capture', async () => {
+  const { calls, rows, call } = setup();
+  const { status, body } = await call({ text: 'remember to call the bank', source: 'home_assistant' });
+  assert.equal(status, 201);
+  assert.deepEqual(calls.interpret, [['c1', 5000]]);
+  assert.equal(rows()[0].kind, 'capture');
+  assert.equal(rows()[0].source, 'home_assistant');
+  assert.deepEqual(body.capture, { id: 'c1', status: 'pending', duplicate: false });
+  assert.match(body.spoken, /^Saved/);
+});
+
+test('the wait defaults to five seconds and can be set', async () => {
+  const { calls, call } = setup();
+  await call({ text: 'one thought' });
+  await call({ text: 'another thought', wait_ms: 0 });
+  await call({ text: 'a third thought', wait_ms: 6000 });
+  assert.deepEqual(calls.interpret.map(([, wait]) => wait), [5000, 0, 6000]);
+});
+
+test('every envelope field is present on both kinds of answer', async () => {
+  const { call } = setup();
+  for (const text of ["what's next", 'buy milk']) {
+    const { body } = await call({ text });
+    assert.deepEqual(Object.keys(body), ENVELOPE, text);
+    assert.equal(body.conversation_id, null);
+    assert.equal(body.follow_up, null);
+    assert.equal(body.approval_required, null);
+    assert.deepEqual(body.schedule_changes, { plan_id: null, moved_minutes: 0, issues: [] });
+    assert.ok(Array.isArray(body.warnings));
+  }
+});
+
+test('a repeated command with the same key answers again and stores nothing new', async () => {
+  const { rows, call, calls } = setup();
+  const first = await call({ text: "what's next" }, { key: 'k1' });
+  const second = await call({ text: "what's next" }, { key: 'k1' });
+  assert.equal(second.status, 200);
+  assert.equal(second.body.capture.duplicate, true);
+  assert.equal(second.body.capture.id, first.body.capture.id);
+  assert.equal(second.body.spoken, first.body.spoken);
+  assert.equal(rows().length, 1);
+  assert.equal(calls.replan, 2, 'answered again from the current plan');
+});
+
+test('a repeated thought with the same key creates nothing', async () => {
+  const { rows, call, calls } = setup();
+  const first = await call({ text: 'water the plants' }, { key: 'k1' });
+  const second = await call({ text: 'water the plants' }, { key: 'k1' });
+  assert.equal(first.status, 201);
+  assert.equal(second.status, 200);
+  assert.equal(second.body.capture.duplicate, true);
+  assert.equal(second.body.capture.id, first.body.capture.id);
+  assert.equal(calls.interpret.length, 1, 'not interpreted a second time');
+  assert.equal(rows().length, 1);
+});
+
+test('the stored sentence decides, not the repeat\'s body', async () => {
+  const { rows, call, calls } = setup();
+  await call({ text: 'water the plants' }, { key: 'k1' });
+  const repeat = await call({ text: "what's next" }, { key: 'k1' });
+  assert.equal(repeat.status, 200);
+  assert.equal(repeat.body.capture.duplicate, true);
+  assert.notEqual(repeat.body.results[0]?.type, 'answer');
+  assert.match(repeat.body.spoken, /^Saved/);
+  assert.equal(calls.replan, 0, 'no plan was read');
+  const other = setup();
+  await other.call({ text: "what's next" }, { key: 'k2' });
+  const back = await other.call({ text: 'water the plants' }, { key: 'k2' });
+  assert.equal(back.body.results[0].type, 'answer', 'a stored command is answered again');
+  assert.deepEqual(other.calls.interpret, []);
+  assert.equal(rows().length, 1);
+});
+
+test('when the plan cannot be read the sentence is still stored and the reply says so', async () => {
+  const { rows, call } = setup({ replan: () => { throw new Error('database is locked'); } });
+  const { status, body } = await call({ text: "what's my plan today" });
+  assert.equal(status, 500);
+  assert.equal(body.ok, false);
+  assert.equal(body.error, 'Could not read the plan');
+  assert.equal(body.code, 'internal');
+  assert.equal(body.spoken, "I couldn't read your plan just now.");
+  assert.deepEqual(body.results, []);
+  for (const key of ENVELOPE) assert.ok(key in body, key);
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].kind, 'command');
+});
+
+test('an empty sentence is refused before anything is stored', async () => {
+  const { rows, call } = setup();
+  for (const body of [{}, { text: '   ' }, undefined, { text: 5 }]) {
+    await assert.rejects(call(body), (e) => e.status === 400 && e.fields.text === 'required');
+  }
+  await assert.rejects(call({ text: 'hi', wait_ms: 9000 }), (e) => e.status === 400 && e.fields.wait_ms === 'invalid');
+  assert.equal(rows().length, 0);
+});
+
+test('a device that is null and a conversation id are accepted', async () => {
+  const { call } = setup();
+  for (const extra of [{ device: null }, { device: 'kitchen' }, { device: 42 }, { conversation_id: 'abc' }, { conversation_id: null, device: { id: 1 } }]) {
+    const { status } = await call({ text: `note ${JSON.stringify(extra)}`, ...extra });
+    assert.equal(status, 201, JSON.stringify(extra));
+  }
+});
+
+test("a token's id is recorded; a signed-in person's is not", async () => {
+  const { rows, call } = setup();
+  await call({ text: 'from home assistant' }, { principal: { kind: 'token', id: 'tok1', scopes: ['say'] } });
+  await call({ text: "what's next" }, { principal: { kind: 'token', id: 'tok1', scopes: ['say'] } });
+  await call({ text: 'from the app' });
+  await call({ text: 'on an open server' }, { principal: { kind: 'open' } });
+  await call({ text: 'with no principal at all' }, { principal: undefined });
+  assert.deepEqual(rows().map((r) => r.token_id), ['tok1', 'tok1', null, null, null]);
+});
+
+test('a time said earlier on the device is kept', async () => {
+  const { rows, call } = setup();
+  await call({ text: 'said offline', captured_at: T0 - 60_000 });
+  assert.equal(rows()[0].created_at, T0 - 60_000);
+});

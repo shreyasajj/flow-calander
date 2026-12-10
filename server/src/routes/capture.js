@@ -9,9 +9,10 @@ import {
   parseCaptureRequest, createCapture, getCapture, listCaptures, deleteCapture, recoverInterrupted,
   processCapture, processDue, captureReply, applyItem, updateItem,
 } from '../capture.js';
+import { say } from '../say.js';
 
 const CODES = { 400: 'invalid_request', 404: 'not_found', 409: 'conflict' };
-const PATHS = ['/api/capture', '/api/captures', '/api/capture-items'];
+const PATHS = ['/api/capture', '/api/captures', '/api/capture-items', '/api/say'];
 const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const notFound = () => Object.assign(new Error('Capture not found'), { status: 404 });
 
@@ -94,18 +95,33 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     } catch (e) {
       throw Object.assign(e, { spoken: spokenRefusal(e.fields) });
     }
-    const { capture, duplicate } = createCapture(db, request, { makeId: uid, now: Date.now() });
+    const tokenId = req.principal?.kind === 'token' ? req.principal.id : null;
+    const { capture, duplicate } = createCapture(db, { ...request, tokenId }, { makeId: uid, now: Date.now() });
     if (duplicate) return res.status(200).json(captureReply(db, capture.id, { duplicate: true }));
     // The row is committed: from here the text cannot be lost, whatever the model does.
     await interpret(capture.id, request.waitMs);
     res.status(201).json(captureReply(db, capture.id));
   }));
 
+  // Anything said to Flow: a known command is answered, anything else is captured as above.
+  const sayDeps = { makeId: uid, now: Date.now, replan: rebuildSchedule, interpret };
+  app.post('/api/say', handle(async (req, res) => {
+    let result;
+    try {
+      result = await say(db, req.body, req.headers['idempotency-key'], req.principal, sayDeps);
+    } catch (e) {
+      throw e.status === 400 ? Object.assign(e, { spoken: spokenRefusal(e.fields) }) : e;
+    }
+    res.status(result.status).json(result.body);
+  }));
+
   app.get('/api/captures', (req, res) => {
     const n = Number.parseInt(req.query.limit, 10);
     const limit = Number.isFinite(n) ? Math.min(200, Math.max(1, n)) : 50;
     const status = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
-    res.json(listCaptures(db, { limit, status }));
+    // ?kind=command lists the questions Flow answered; the inbox lists thoughts.
+    const kind = req.query.kind === 'command' ? 'command' : 'capture';
+    res.json(listCaptures(db, { limit, status, kind }));
   });
 
   app.get('/api/captures/:id', handle((req, res) => {
@@ -164,6 +180,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     console.warn('capture request failed:', err.name);
     const status = err.status ?? 500;
     const readable = status < 500;
-    res.status(status).json({ error: readable ? 'The request could not be read' : 'Something went wrong', code: readable ? 'invalid_request' : 'internal' });
+    // A voice client always has something truthful to say; nothing here claims the words were kept.
+    const spoken = req.originalUrl.startsWith('/api/say') ? (readable ? "I couldn't understand that request." : 'Something went wrong in Flow.') : undefined;
+    res.status(status).json({ error: readable ? 'The request could not be read' : 'Something went wrong', code: readable ? 'invalid_request' : 'internal', spoken });
   });
 }
