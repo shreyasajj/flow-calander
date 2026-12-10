@@ -811,3 +811,103 @@ describe('<App> captures kept on the device', () => {
     expect(JSON.parse(localStorage.getItem('flow_capture_queue'))).toEqual(waiting);
   });
 });
+
+describe('<App> password sessions', () => {
+  const envelope = { ok: true, spoken: 'Saved.', capture: { id: 'c1', status: 'pending', duplicate: false }, conversation_id: null, results: [], schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] }, follow_up: null, warnings: [], approval_required: null };
+  const waiting = [{ text: 'call the plumber', source: 'app', key: 'k-queued', queued_at: Date.now() - MIN }];
+
+  /** A password server that accepts only the session token `session-1`, as the server does since sessions replaced the password. */
+  function passwordServer(routes = {}) {
+    const accepts = (req) => req.headers['x-auth-token'] === 'session-1';
+    const guard = (value) => (req) => (accepts(req) ? (typeof value === 'function' ? value(req) : value) : new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 }));
+    const data = sampleData();
+    return installFakeServer({ data, routes: {
+      'GET /auth': (req) => ({ required: true, authenticated: accepts(req) }),
+      'POST /auth/login': (req) => (req.body.password === 'the-password'
+        ? { ok: true, token: 'session-1' }
+        : new Response(JSON.stringify({ ok: false, error: 'Wrong password' }), { status: 401 })),
+      'GET /tasks': guard(() => data.tasks),
+      'GET /projects': guard(() => data.projects),
+      'GET /events': guard(() => data.events),
+      'GET /schedule': guard(() => data.schedule),
+      'GET /settings': guard(() => data.settings),
+      'GET /buddies': guard(() => data.buddies),
+      'GET /notifications': guard(() => data.notifications),
+      'GET /captures': guard(() => data.inbox),
+      'POST /capture': guard(envelope),
+      ...routes,
+    } });
+  }
+
+  it('a device still holding the old password as its token is asked to sign in once, and keeps what it saved', async () => {
+    localStorage.setItem('flow_token', 'the-password');
+    localStorage.setItem('flow_capture_queue', JSON.stringify(waiting));
+    const reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, search: '', pathname: '/', reload });
+    const server = passwordServer();
+    render(<App />);
+    expect(await screen.findByText('This instance is password protected.')).toBeInTheDocument();
+    expect(localStorage.getItem('flow_token')).toBeNull();
+    // Nothing waiting on the device was sent with the refused token or thrown away.
+    expect(calls(server, 'POST', '/capture')).toHaveLength(0);
+    expect(JSON.parse(localStorage.getItem('flow_capture_queue'))).toEqual(waiting);
+
+    await userEvent.type(screen.getByPlaceholderText('Password'), 'the-password');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(calls(server, 'POST', '/auth/login')[0].body).toEqual({ password: 'the-password' });
+    expect(localStorage.getItem('flow_token')).toBe('session-1');
+    expect(reload).toHaveBeenCalledOnce();
+
+    // After the reload: the app loads with the session and sends what was waiting, without asking again.
+    cleanup();
+    render(<App />);
+    expect(await screen.findByText(/Auto-scheduled 1 blocks/)).toBeInTheDocument();
+    expect(screen.queryByText('This instance is password protected.')).toBeNull();
+    await waitFor(() => expect(calls(server, 'POST', '/capture').map((c) => c.body.idempotency_key)).toEqual(['k-queued']));
+    expect(calls(server, 'POST', '/capture')[0].headers['x-auth-token']).toBe('session-1');
+    await waitFor(() => expect(localStorage.getItem('flow_capture_queue')).toBeNull());
+  });
+
+  it('sign out is offered on a password-protected server and ends the session', async () => {
+    localStorage.setItem('flow_token', 'session-1');
+    const server = passwordServer({ 'POST /auth/logout': { ok: true } });
+    render(<App />);
+    await screen.findByText(/Auto-scheduled/);
+    await userEvent.click(sidebar().getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByText('This instance is password protected.')).toBeInTheDocument();
+    expect(calls(server, 'POST', '/auth/logout')[0].headers['x-auth-token']).toBe('session-1');
+    expect(localStorage.getItem('flow_token')).toBeNull();
+    expect(localStorage.getItem('flow_snapshot')).toBeNull();
+  });
+
+  it('signing out of an older server that has no sign-out still forgets the token', async () => {
+    localStorage.setItem('flow_token', 'session-1');
+    const server = passwordServer();
+    render(<App />);
+    await screen.findByText(/Auto-scheduled/);
+    await userEvent.click(sidebar().getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByText('This instance is password protected.')).toBeInTheDocument();
+    expect(calls(server, 'POST', '/auth/logout')).toHaveLength(1);
+    expect(localStorage.getItem('flow_token')).toBeNull();
+    expect(localStorage.getItem('flow_snapshot')).toBeNull();
+  });
+
+  it('signing out while the server is unreachable still forgets the token', async () => {
+    localStorage.setItem('flow_token', 'session-1');
+    passwordServer({ 'POST /auth/logout': offline() });
+    render(<App />);
+    await screen.findByText(/Auto-scheduled/);
+    await userEvent.click(sidebar().getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByText('This instance is password protected.')).toBeInTheDocument();
+    expect(localStorage.getItem('flow_token')).toBeNull();
+    expect(localStorage.getItem('flow_snapshot')).toBeNull();
+  });
+
+  it('an open server offers no sign out', async () => {
+    await renderApp({ routes: { 'GET /auth': { required: false, authenticated: true } } });
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull();
+    await userEvent.click(sidebar().getByRole('button', { name: /Settings/ }));
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull();
+  });
+
+});

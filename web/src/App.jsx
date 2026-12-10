@@ -281,15 +281,19 @@ export default function App() {
   }
   if (!settings) return <div className="center-screen">Loading…</div>;
 
+  // A device holding a token forgets it whatever the server answers (an older server has no
+  // sign-out; an unreachable one cannot be told). A browser session lives in a cookie that only the
+  // server can end, so a failure there is reported and the session stays.
   const signOut = async () => {
+    const held = Boolean(localStorage.getItem('flow_token'));
     try {
       await post('/auth/logout', {});
-      localStorage.removeItem('flow_token');
-      localStorage.removeItem(SNAPSHOT_KEY);
-      setAuthState('login');
     } catch (error) {
-      notify(error.message);
+      if (!held) return notify(error.message);
     }
+    localStorage.removeItem('flow_token');
+    localStorage.removeItem(SNAPSHOT_KEY);
+    setAuthState('login');
   };
 
   const navItems = (
@@ -314,7 +318,7 @@ export default function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="logo">◆ Flow</div>
-        <nav>{navItems}{auth.oidc && <button onClick={signOut}>Sign out</button>}</nav>
+        <nav>{navItems}{auth.required && <button onClick={signOut}>Sign out</button>}</nav>
         <div className="sidebar-actions">
           <button className="btn primary block" onClick={() => setModal({ type: 'task' })}>+ New task</button>
           <button className="btn block" onClick={() => setModal({ type: 'voice' })}>🎤 Voice add</button>
@@ -371,7 +375,7 @@ export default function App() {
         {view === 'settings' && (
           <>
             <Settings settings={settings} buddies={buddies} refresh={refresh} notify={notify} />
-            {auth.oidc && <button className="btn" onClick={signOut}>Sign out</button>}
+            {auth.required && <button className="btn" onClick={signOut}>Sign out</button>}
           </>
         )}
       </main>
