@@ -2,6 +2,7 @@ import { db, uid, getSettings, defaultSettings } from './db.js';
 import { trimTrailingSlashes } from './url.js';
 import { listEvents } from './series.js';
 import { dayKey } from './recurrence.js';
+import { chatJson } from './llm.js';
 
 const SCHEMA = {
   type: 'object',
@@ -60,33 +61,10 @@ function localNow() {
   };
 }
 
-/** One structured-output call to Ollama; returns the parsed JSON object. */
+/** One structured-output call to Ollama with the configured server and model. */
 async function chat(system, messages, format) {
   const { ollamaBase: base, ollamaModel: model } = aiSettings();
-  const res = await fetch(`${base}/api/chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model,
-      stream: false,
-      format,
-      options: { temperature: 0 },
-      messages: [{ role: 'system', content: system }, ...messages],
-    }),
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`Ollama responded ${res.status}${body ? `: ${body.slice(0, 200)}` : ''}`);
-  }
-  const data = await res.json();
-  const content = data?.message?.content || '';
-  try {
-    return JSON.parse(content);
-  } catch {
-    const m = content.match(/\{[\s\S]*\}/);
-    if (!m) throw new Error('Model did not return valid JSON');
-    return JSON.parse(m[0]);
-  }
+  return chatJson({ base, model, system, messages, format });
 }
 
 /** 'YYYY-MM-DDTHH:MM' local time → epoch ms, or null. */
