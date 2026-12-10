@@ -52,7 +52,7 @@ const PROTECTED = [
   ['POST', '/ai/task'], ['POST', '/ai/assist'], ['POST', '/ai/speech'], ['POST', '/ai/test'], ['POST', '/ai/whisper-test'], ['POST', '/ai/transcribe'],
   ['GET', '/buddies'], ['POST', '/buddies'], ['DELETE', '/buddies/x'], ['POST', '/buddies/x/propose'],
   ['GET', '/settings'], ['PUT', '/settings'],
-  ['GET', '/schedule'], ['GET', '/status'],
+  ['GET', '/schedule'], ['GET', '/status'], ['GET', '/revision'],
   ['GET', '/captures'], ['GET', '/captures/x'], ['DELETE', '/captures/x'], ['POST', '/captures/x/retry'],
   ['POST', '/capture-items/x/apply'], ['PATCH', '/capture-items/x'],
   ['GET', '/tokens'], ['POST', '/tokens'], ['DELETE', '/tokens/x'],
@@ -267,6 +267,13 @@ describe('what a token may do', () => {
     assert.equal(typeof status.data.schema_version, 'number');
     assert.equal((await as(token, '/capture', { method: 'POST', body: { text: 'not allowed' } })).status, 403);
     assert.equal((await as(token, '/tasks')).status, 403);
+  });
+
+  test('a read token cannot read the revision', async () => {
+    const { token } = await create('Reader of changes', ['read']);
+    const res = await as(token, '/revision');
+    assert.equal(res.status, 403);
+    assert.equal(res.data.code, 'forbidden');
   });
 
   test('a capture token can capture but not speak', async () => {

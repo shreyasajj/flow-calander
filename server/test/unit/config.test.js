@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { trustProxySetting, listenOptions, isValidTimeZone, captureOptions } from '../../src/config.js';
+import { trustProxySetting, listenOptions, isValidTimeZone, captureOptions, tickOptions } from '../../src/config.js';
 
 test('TRUST_PROXY: a hop count, true, or a named range; unset means no proxy', () => {
   assert.equal(trustProxySetting('2'), 2);
@@ -38,4 +38,13 @@ test('capture timings default when unset, and also when not a positive number', 
   for (const bad of ['2 minutes', 'NaN', '0', '-5', 'Infinity', '']) {
     assert.deepEqual(captureOptions({ CAPTURE_TICK_MS: bad, CAPTURE_RETRY_BASE_MS: bad, CAPTURE_LLM_TIMEOUT_MS: bad }), defaults, bad);
   }
+});
+
+test('the tick interval defaults to 30 seconds and can be set; calendars sync every 15 minutes', () => {
+  assert.deepEqual(tickOptions({}), { tickMs: 30000, syncEveryMs: 15 * 60 * 1000 });
+  assert.deepEqual(tickOptions({ TICK_MS: '200' }), { tickMs: 200, syncEveryMs: 15 * 60 * 1000 });
+});
+
+test('a tick interval that is not a positive number falls back', () => {
+  for (const bad of ['soon', 'NaN', '0', '-1', 'Infinity', '']) assert.equal(tickOptions({ TICK_MS: bad }).tickMs, 30000, bad);
 });

@@ -57,3 +57,15 @@ export function planDue(db, now) {
   if (getKv(db, 'plan_day') !== dayKey(now)) return 'new_day';
   return null;
 }
+
+/**
+ * The tick's plan job: replan when planDue gives a reason ('retry' after a failure, else 'tick').
+ * → the reason the replan was stored under, or null when nothing was due (then it only read).
+ */
+export function replanIfDue(db, now, deps) {
+  const why = planDue(db, now);
+  if (!why) return null;
+  const reason = why === 'dirty' ? 'retry' : 'tick';
+  replan(db, reason, now, deps);
+  return reason;
+}

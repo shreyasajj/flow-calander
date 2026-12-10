@@ -408,3 +408,21 @@ test('an item whose project was deleted becomes a task without a project', async
   assert.equal(task.project_id, null);
   assert.equal(rows('tasks')[0].title, 'Prune the roses');
 });
+
+test('a capture that was sorted or put back for later tells listeners; one that was not touched does not', async () => {
+  const { db, deps, model, capture } = setup();
+  const told = [];
+  const listening = { ...deps, onChange: () => told.push('changed') };
+  model.answer = brainDump;
+  const sorted = capture('kitchen, weather station, cable');
+  await processCapture(db, sorted.id, listening);
+  assert.deepEqual(told, ['changed']);
+  await processCapture(db, sorted.id, listening);
+  assert.deepEqual(told, ['changed'], 'already processed: skipped, nothing changed');
+  model.answer = Object.assign(new Error('down'), { name: 'TypeError' });
+  await processCapture(db, capture('later').id, listening);
+  assert.deepEqual(told, ['changed', 'changed'], 'put back with an error: the inbox changed');
+  // Without a listener, nothing breaks.
+  model.answer = brainDump;
+  assert.equal((await processCapture(db, capture('no listener').id, deps)).outcome, 'processed');
+});

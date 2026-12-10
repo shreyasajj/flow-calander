@@ -6,7 +6,8 @@ import { performance } from 'node:perf_hooks';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { computePlan, replan, planDue } from '../../src/scheduler.js';
+import { computePlan, replan, planDue, replanIfDue } from '../../src/scheduler.js';
+import { startTick } from '../../src/tick.js';
 import { readPlan, getKv } from '../../src/plan-store.js';
 import { scenario, ids } from '../support/plan-corpus.js';
 
@@ -212,4 +213,61 @@ test('a whole replan of 200 tasks stays within the budget', () => {
   again.sort((a, b) => a - b);
   assert.equal(changes(), n);
   assert.ok(again[2] < 200, `median ${again[2].toFixed(1)} ms for an unchanged replan, budget 200 ms`);
+});
+
+// Personal hours switched off: personal tasks get no block and an issue that only time changes.
+const NO_PERSONAL = { ...SETTINGS, personalHours: Object.fromEntries(Object.keys(weekdays).map((d) => [d, { ...weekdays[d], enabled: false }])) };
+const STUCK = [
+  { id: 'must', category: 'personal', duration_minutes: 120, deadline_ts: at(1, 12) },
+  { id: 'someday', category: 'personal', duration_minutes: 60 },
+];
+
+test('replanning every 30 seconds for six hours with issues writes one plan', () => {
+  const { db, deps, calls, changes, count } = setup({ tasks: [...STUCK, { id: 'work', created_at: 2 }], settings: NO_PERSONAL });
+  const first = replan(db, 'task.changed', at(0, 20), deps);
+  assert.deepEqual(first.issues.map((i) => [i.kind, i.task_id]), [['no_room_in_horizon', 'must'], ['no_room_in_horizon', 'someday']]);
+  const n = changes();
+  // Across midnight: the horizon moves on and every reason shrinks, and still nothing changed.
+  for (let t = at(0, 20, 0.5); t <= at(1, 2); t += 30 * 1000) replan(db, 'tick', t, deps);
+  assert.equal(count('plans'), 1);
+  assert.equal(calls.emitted.length, 1);
+  assert.equal(changes(), n + 1, 'only the new local day was recorded');
+  assert.equal(getKv(db, 'plan_day'), '2030-01-08');
+  assert.deepEqual(readPlan(db), first);
+});
+
+test('replanIfDue plans only when something is due, and says why', () => {
+  const { db, deps, calls } = setup({ tasks: [{ id: 'a' }] });
+  assert.equal(replanIfDue(db, at(0, 8), deps), 'tick', 'never planned: a new day');
+  assert.equal(replanIfDue(db, at(0, 8, 1), deps), null);
+  assert.equal(calls.refresh, 1);
+  assert.equal(replanIfDue(db, at(0, 10), deps), 'tick', 'its block ended');
+  db.prepare("INSERT INTO kv (key, value) VALUES ('plan_dirty', '1')").run();
+  assert.equal(replanIfDue(db, at(0, 10, 1), deps), 'retry');
+  assert.equal(getKv(db, 'plan_dirty'), undefined);
+  assert.deepEqual(db.prepare('SELECT reason FROM plans ORDER BY rowid').all().map((r) => r.reason), ['tick', 'tick']);
+});
+
+test('the tick over a simulated day writes a plan only when a block ends', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+  const { db, deps, count } = setup({ tasks: [...STUCK, { id: 'work', created_at: 2 }], settings: NO_PERSONAL });
+  let clock = at(0, 8);
+  replan(db, 'startup', clock, deps);
+  const ran = [];
+  const tick = startTick([{ name: 'plan', run: (now) => { ran.push(replanIfDue(db, now, deps) && new Date(now).toISOString()); } }], { intervalMs: 30000, now: () => clock });
+  await settle();
+  for (; clock < at(1, 8);) {
+    clock += 30000;
+    t.mock.timers.tick(30000);
+    await settle();
+  }
+  tick.stop();
+  assert.equal(ran.length, 24 * 120 + 1, 'a pass every 30 seconds');
+  // The unfinished work task is planned again each time its block ends (10:00 … 17:00); the new
+  // day replans once and changes nothing; the two stuck tasks never cause a plan.
+  const replans = ran.filter(Boolean);
+  assert.equal(replans.length, 9, replans.join());
+  assert.equal(count('plans'), 1 + 8);
+  assert.deepEqual(readPlan(db).blocks.map((b) => [b.task_id, b.start_ts]), [['work', at(1, 9)]]);
 });

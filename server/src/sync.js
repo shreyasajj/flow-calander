@@ -160,6 +160,7 @@ export async function cleanupPushedBlocks(sourceId) {
   db.prepare('DELETE FROM pushed_blocks WHERE source_id = ?').run(sourceId);
 }
 
+/** Sync every source, replan once if there is one, then push. Run by the server tick. → the number of sources */
 export async function syncAllSources(rebuild) {
   const sources = db.prepare('SELECT * FROM calendar_sources').all();
   for (const s of sources) await syncSource(s);
@@ -169,10 +170,4 @@ export async function syncAllSources(rebuild) {
     if (s.push_enabled) await pushToSource(s);
   }
   return sources.length;
-}
-
-export function startSyncLoop(rebuild) {
-  const run = () => syncAllSources(rebuild);
-  run().catch(() => {});
-  setInterval(() => run().catch(() => {}), 15 * 60 * 1000);
 }

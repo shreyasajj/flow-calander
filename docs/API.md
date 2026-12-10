@@ -223,7 +223,7 @@ From P3 it also has `plan`, the plan currently stored (every value `null` before
 "plan": { "id": "…", "generated_at": 1765300000000, "reason": "task.changed", "duration_ms": 4, "moved_minutes": 0, "issues": 0 }
 ```
 
-`reason` is why that plan was made (`task.changed`, `event.changed`, `settings.changed`, `calendar.synced`, `capture.processed`, `federation`, `startup`; later `tick`, `retry`, `manual`, `block.locked`). `issues` is a count. A replan that changes nothing stores no plan, so these describe the last plan that changed something.
+`reason` is why that plan was made (`task.changed`, `event.changed`, `settings.changed`, `calendar.synced`, `capture.processed`, `federation`, `startup`, `tick`, `retry`; later `manual`, `block.locked`). `issues` is a count. A replan that changes nothing stores no plan, so these describe the last plan that changed something.
 
 Later phases add keys (`plan`, `notifications`, `integrations`). Clients must ignore unknown keys.
 
@@ -345,9 +345,21 @@ New task fields accepted by `POST` and `PATCH`: `deadline_kind` (`hard`, `soft`)
 
 ### 4.3 New
 
+#### `GET /api/revision` (built, firm)
+
+`{ "revision": 1234 }`: a number that changes whenever anything a client shows may have changed, so a client can ask "did anything change?" with one small request and reload only when the number differs from the one it last saw. Only a difference means anything; the number is not a count of changes and may move by more than one for a single change.
+
+It moves:
+
+- on every `/api` request that is not `GET`, `HEAD` or `OPTIONS`, outside `/api/auth` and `/api/ai`, that is answered with a status below `400` (so a refused write does not move it). It moves before the reply is sent: a client that reads the revision after its own write already sees the new number;
+- when the server changes something by itself: a replan that changed the plan (the tick, a capture sorted in the background), a calendar sync with at least one source, a capture sorted or put back for a retry after its reply was sent.
+
+Reading moves nothing. Needs a full sign-in: integration tokens are refused (`403`), whatever their scopes.
+
+**The server tick.** Every `TICK_MS` milliseconds (default 30 000) the server runs, in order: calendar sync (at start-up and then every 15 minutes, as before: sync every source, replan if there is one, push), then the plan check, which replans (`reason: "tick"`, or `"retry"` after a replan that failed) only when a stored block has ended, the local day has changed since the last plan, or the last replan failed. Otherwise it only reads. A replan that changes nothing stores nothing: blocks, health and issues are compared, issues apart from what only the passage of time changes (where their window starts, the end of the horizon, the minutes each reason takes, `available_minutes`, `frees_minutes`). Those numbers are therefore as of the last plan that changed something.
+
 | Endpoint | Purpose | Response |
 |---|---|---|
-| `GET /api/revision` | Cheap change check | `{ "revision": 1234 }` |
 | `POST /api/schedule/replan` | Explicit replan | `{ schedule }` |
 | `PATCH /api/blocks/:id` | `{ "locked": true }` or `{ "locked": true, "start_ts": … }` to pin a block at a time | `{ block, schedule }`; `409` when the time collides with a hard input |
 | `POST /api/schedule/what-if` | `{ "busy": [{ "start_ts", "end_ts" }], "remove_task_ids": [] }`; nothing is written | `{ "moved": [...], "issues": [...], "free_until": … }` (free_until from P5) |

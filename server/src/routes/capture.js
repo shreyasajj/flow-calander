@@ -37,11 +37,12 @@ const handle = (fn) => async (req, res) => {
 
 /**
  * @param app  Express app (auth middleware already installed)
- * @param {{ db, uid, getSettings, aiSettings, localNow, replan, env }} deps   replan(reason) → the stored schedule
+ * @param {{ db, uid, getSettings, aiSettings, localNow, replan, emit, env }} deps   replan(reason) → the stored schedule;
+ *   emit(type) tells listeners (here: 'capture.processed' when the background work changed the inbox)
  * Reads env.CAPTURE_TICK_MS, env.CAPTURE_RETRY_BASE_MS and env.CAPTURE_LLM_TIMEOUT_MS (see captureOptions).
  * The planning time zone must already be applied: the first pass runs at once.
  */
-export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan, env }) {
+export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan, emit, env }) {
   const { tickMs, retryBaseMs, timeoutMs } = captureOptions(env);
   const ai = { last_ok_at: null, last_latency_ms: null };
 
@@ -64,6 +65,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     replan: () => replan('capture.processed'),
     // The kind of error only: messages can quote the model's answer, which can quote the text.
     onFailure: (id, e) => console.warn('capture', id, 'failed:', e.name),
+    // The inbox changed after (or without) an HTTP reply: clients learn it from the revision.
+    onChange: () => emit('capture.processed'),
     makeId: uid,
     now: Date.now,
     retryBaseMs,

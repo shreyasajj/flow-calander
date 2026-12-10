@@ -47,3 +47,8 @@ export function captureOptions(env) {
     timeoutMs: positiveMs(env.CAPTURE_LLM_TIMEOUT_MS, 120000),
   };
 }
+
+/** The server tick: TICK_MS (default 30000; an unusable value falls back). Calendars sync every 15 minutes. */
+export function tickOptions(env) {
+  return { tickMs: positiveMs(env.TICK_MS, 30000), syncEveryMs: 15 * 60 * 1000 };
+}

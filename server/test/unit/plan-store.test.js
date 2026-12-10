@@ -6,7 +6,7 @@ import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import {
-  PLANS_KEPT, getKv, setKv, deleteKv, revision, bumpRevision, diffBlocks, readPlan, storePlan,
+  PLANS_KEPT, getKv, setKv, deleteKv, revision, bumpRevision, diffBlocks, readPlan, storePlan, countsAsWrite, sameIssues,
 } from '../../src/plan-store.js';
 import { ids } from '../support/plan-corpus.js';
 
@@ -198,4 +198,73 @@ test('a database with blocks but no plan gets a plan row on its first replan, ev
   assert.deepEqual(result, { changed: true, planId: 'plan1', counts: { blocks: 1, inserted: 0, updated: 0, removed: 0 }, moved_minutes: 0 });
   assert.equal(rows()[0].plan_id, null, 'the block was not rewritten');
   assert.equal(readPlan(db).planId, 'plan1');
+});
+
+/** An issue as the planner makes it at `now`: the window starts then, and the reasons are measured from it. */
+const issueAt = (now, over = {}) => ({
+  kind: 'hard_deadline_miss',
+  task_id: 'a',
+  shortfall_minutes: 90,
+  window: { from: now, to: NOW + 9 * H, available_minutes: (NOW + 9 * H - now) / 60000 - 60, required_minutes: 180 },
+  because: [
+    { type: 'event', id: 'meeting', title: 'Board meeting', minutes: 90 },
+    { type: 'outside_hours', minutes: Math.round((NOW + 9 * H - now) / 60000) - 120 },
+  ],
+  options: [{ action: 'extend_deadline', to: NOW + 10 * H }, { action: 'defer_task', task_id: 'b', until: NOW + 9 * H, frees_minutes: 60 }],
+  ...over,
+});
+const roomless = (now) => ({
+  kind: 'no_room_in_horizon', task_id: 'c', shortfall_minutes: 60,
+  window: { from: now, to: now + 14 * 24 * H, available_minutes: 0, required_minutes: 60 },
+  because: [{ type: 'outside_hours', minutes: Math.round(14 * 24 * 60 - 15) }, { type: 'too_late', minutes: 5 }], options: [],
+});
+
+test('issues that differ only by the passage of time are the same plan, and nothing is written', () => {
+  const { db, store, changes } = setup();
+  const first = [issueAt(NOW), roomless(NOW)];
+  store(plan(three(), { issues: first }));
+  const n = changes();
+  for (const later of [NOW + 15 * 60 * 1000, NOW + 3 * H, NOW + 30 * H]) {
+    const moved = issueAt(later, { because: [
+      { type: 'outside_hours', minutes: 200 }, { type: 'event', id: 'meeting', title: 'Board meeting', minutes: 45 },
+    ], options: [{ action: 'extend_deadline', to: NOW + 10 * H }, { action: 'defer_task', task_id: 'b', until: NOW + 9 * H, frees_minutes: 30 }] });
+    const result = store(plan(three(), { issues: [moved, roomless(later)] }), { now: later, reason: 'tick' });
+    assert.equal(result.changed, false, `at +${(later - NOW) / H}h`);
+  }
+  assert.equal(changes(), n, 'not a row written');
+  assert.deepEqual(readPlan(db).issues, first, 'the stored issues are served as they were');
+});
+
+test('an issue that changed in substance is a new plan', () => {
+  const base = issueAt(NOW);
+  const variants = {
+    'another shortfall': { shortfall_minutes: 120 },
+    'another kind': { kind: 'window_too_small' },
+    'another task': { task_id: 'b' },
+    'a moved deadline': { window: { ...base.window, to: NOW + 10 * H } },
+    'more work required': { window: { ...base.window, required_minutes: 240 } },
+    'something new in the way': { because: [...base.because, { type: 'event', id: 'lunch', title: 'Lunch', minutes: 30 }] },
+    'something no longer in the way': { because: base.because.slice(1) },
+    'an option gone': { options: base.options.slice(1) },
+    'an option with another value': { options: [{ action: 'extend_deadline', to: NOW + 11 * H }, base.options[1]] },
+    'a pinned block': { block_id: 'x1' },
+  };
+  for (const [name, over] of Object.entries(variants)) {
+    assert.equal(sameIssues([base], [{ ...base, ...over }]), false, name);
+  }
+  assert.equal(sameIssues([base], [base, roomless(NOW)]), false, 'one more issue');
+  assert.equal(sameIssues([base, roomless(NOW)], [roomless(NOW), base]), false, 'the order is part of the plan');
+  assert.equal(sameIssues([base], [issueAt(NOW + H)]), true);
+  assert.equal(sameIssues([], []), true);
+});
+
+test('changes count, reads and AI calls do not', () => {
+  for (const [method, path] of [['POST', '/tasks'], ['PATCH', '/tasks/x'], ['DELETE', '/tasks/x'], ['PUT', '/settings'], ['POST', '/projects'],
+    ['POST', '/capture'], ['POST', '/say'], ['PATCH', '/blocks/x'], ['POST', '/federation/propose'], ['POST', '/authors'], ['POST', '/aid']]) {
+    assert.equal(countsAsWrite(method, path), true, `${method} ${path}`);
+  }
+  for (const [method, path] of [['GET', '/tasks'], ['GET', '/revision'], ['HEAD', '/schedule'], ['OPTIONS', '/tasks'],
+    ['POST', '/ai/assist'], ['POST', '/ai/transcribe'], ['POST', '/ai'], ['POST', '/auth/login'], ['POST', '/auth/logout'], ['POST', '/auth']]) {
+    assert.equal(countsAsWrite(method, path), false, `${method} ${path}`);
+  }
 });

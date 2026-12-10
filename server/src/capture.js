@@ -233,7 +233,8 @@ export function recoverInterrupted(db, now) {
  * capture works on it, and items, created tasks and the processed status are written in one
  * transaction after the model has answered.
  * deps = { extract(text, ctx), context(capture), settings(), createTask(fields), replan(), onFailure?(id, error),
- *          makeId(), now(), retryBaseMs }
+ *          onChange?(), makeId(), now(), retryBaseMs }
+ * onChange is called after a capture was processed or put back for a retry: the inbox changed.
  * @returns {Promise<{ outcome: 'processed' | 'retry' | 'skipped', createdTasks: number }>}
  */
 export async function processCapture(db, id, deps) {
@@ -242,6 +243,7 @@ export async function processCapture(db, id, deps) {
   const retry = (e, reason) => {
     releaseCapture(db, id, { error: reason, badOutput: reason === FAILURES.unreadable, retryBaseMs: deps.retryBaseMs, now: deps.now() });
     deps.onFailure?.(id, e);
+    deps.onChange?.();
     return { outcome: 'retry', createdTasks: 0 };
   };
 
@@ -290,6 +292,7 @@ export async function processCapture(db, id, deps) {
   }
   if (createdTasks === null) return { outcome: 'skipped', createdTasks: 0 };
   if (createdTasks) deps.replan();
+  deps.onChange?.();
   return { outcome: 'processed', createdTasks };
 }
 

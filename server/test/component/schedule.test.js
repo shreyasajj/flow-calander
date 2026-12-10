@@ -207,3 +207,77 @@ describe('restarting and upgrading', () => {
     }
   });
 });
+
+describe('the tick and the revision', () => {
+  const dataDir = tempDir();
+  let server;
+  before(async () => {
+    server = await startServer({ TICK_MS: '200' }, { dataDir });
+    await clearSeed(server);
+  });
+  after(async () => {
+    await server?.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  const revision = async () => {
+    const { status, data } = await server.api('/revision');
+    assert.equal(status, 200);
+    assert.deepEqual(Object.keys(data), ['revision']);
+    return data.revision;
+  };
+
+  test('the revision moves when something changes and not when something is read', async () => {
+    const r = await revision();
+    assert.equal(typeof r, 'number');
+    for (const p of ['/tasks', '/schedule', '/events', '/status', '/settings']) await server.api(p);
+    assert.equal(await revision(), r, 'reads');
+    await post(server, '/tasks', { title: 'Counted', duration_minutes: 30 });
+    const afterTask = await revision();
+    assert.ok(afterTask > r, 'a new task');
+    await post(server, '/projects', { name: 'Counted too' });
+    const afterProject = await revision();
+    assert.ok(afterProject > afterTask, 'a new project, which does not replan');
+    assert.equal((await post(server, '/projects', {})).status, 400);
+    assert.equal((await post(server, '/tasks', { title: 'Bad', priority: 'whenever' })).status, 400);
+    assert.equal(await revision(), afterProject, 'refused writes');
+  });
+
+  test('an idle server leaves the revision and the plan alone', async () => {
+    await post(server, '/tasks', { title: 'Idle', duration_minutes: 60 });
+    const r = await revision();
+    const { planId } = (await server.api('/schedule')).data;
+    await new Promise((resolve) => { setTimeout(resolve, 5 * 200 + 100); });
+    assert.equal(await revision(), r);
+    assert.equal((await server.api('/schedule')).data.planId, planId);
+  });
+
+  test('with no client connected, work whose time has passed is planned again within a tick', async () => {
+    const { data } = await post(server, '/tasks', { title: 'Overtaken', duration_minutes: 60 });
+    const r = await revision();
+    // Another connection moves the task's block into the past, as if its time had come and gone.
+    const db = new Database(path.join(dataDir, 'flow.db'));
+    const now = Date.now();
+    db.prepare('UPDATE schedule_blocks SET start_ts = ?, end_ts = ? WHERE task_id = ?').run(now - 2 * H, now - H, data.task.id);
+    db.close();
+    const planned = await waitFor(async () => {
+      const { data: schedule } = await server.api('/schedule');
+      const own = schedule.blocks.filter((b) => b.task_id === data.task.id);
+      return own.length && own.every((b) => b.end_ts > Date.now()) && schedule;
+    }, { what: 'the tick to plan the task again' });
+    assert.equal(planned.blocks.filter((b) => b.task_id === data.task.id).reduce((m, b) => m + b.end_ts - b.start_ts, 0), H);
+    assert.equal((await server.api('/status')).data.plan.reason, 'tick');
+    // A change made by the tick moves the revision.
+    assert.ok(await revision() > r);
+  });
+});
+
+describe('the revision behind a sign-in', () => {
+  let server;
+  before(async () => { server = await startServer({ APP_PASSWORD: 'revision-test' }); });
+  after(() => server?.stop());
+
+  test('the revision needs a sign-in', async () => {
+    assert.equal((await server.api('/revision', { auth: false })).status, 401);
+    assert.equal((await server.api('/revision')).status, 200);
+  });
+});

@@ -29,6 +29,15 @@ export function revision(db) {
   return Number(getKv(db, 'revision'));
 }
 
+/**
+ * Pure. Whether an HTTP request below /api (`path` without the /api prefix) is a change that moves
+ * the revision when it succeeds: any method but GET, HEAD and OPTIONS, outside /auth and /ai.
+ */
+export function countsAsWrite(method, path) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return false;
+  return !/^\/(auth|ai)(\/|$)/.test(path);
+}
+
 /** → the new revision */
 export function bumpRevision(db) {
   const next = revision(db) + 1;
@@ -56,6 +65,36 @@ export function diffBlocks(stored, planned) {
     }
   }
   return { insert, update, remove: stored.filter((b) => !kept.has(b.id)).map((b) => b.id), moved_minutes: Math.round(moved / MIN) };
+}
+
+/**
+ * What an issue says apart from the passage of time. Kept: kind, task, block, shortfall, the end of
+ * a deadline's window, the work required, what is in the way (by type and id) and each option with
+ * the values the plan decides (a new deadline at the end of a block, an estimate that fits, a task
+ * to defer). Dropped: where the window starts (now), the end of the horizon (now plus its days),
+ * the minutes each reason takes inside a window that shrinks as time goes by, the available
+ * minutes and the minutes a deferral frees.
+ */
+function substance(issue) {
+  return {
+    kind: issue.kind,
+    task_id: issue.task_id,
+    block_id: issue.block_id,
+    shortfall_minutes: issue.shortfall_minutes,
+    to: issue.kind === 'no_room_in_horizon' ? null : issue.window?.to,
+    required_minutes: issue.window?.required_minutes,
+    because: (issue.because ?? []).map((b) => `${b.type} ${b.id ?? ''}`).sort(),
+    options: (issue.options ?? []).map(({ frees_minutes, ...o }) => o),
+  };
+}
+
+/**
+ * Pure. Whether two lists of issues say the same thing apart from the passage of time (see
+ * `substance`), in the same order. A plan whose blocks, health and issues are the same in this
+ * sense is not a new plan: replanning as the clock moves writes nothing.
+ */
+export function sameIssues(a, b) {
+  return a.length === b.length && JSON.stringify(a.map(substance)) === JSON.stringify(b.map(substance));
 }
 
 const latestPlan = (db) => db.prepare('SELECT * FROM plans ORDER BY created_at DESC, rowid DESC LIMIT 1').get();
@@ -88,8 +127,9 @@ export function planStatus(db) {
 }
 
 /**
- * Write `plan` ({ blocks, health, issues }) in one transaction. When no block differs and health
- * and issues equal the current plan's, nothing is written at all. Otherwise: one `plans` row;
+ * Write `plan` ({ blocks, health, issues }) in one transaction. When no block differs, health
+ * equals the current plan's and the issues say the same apart from the passage of time
+ * (`sameIssues`), nothing is written at all: the stored issues are kept as they were. Otherwise: one `plans` row;
  * removed rows deleted, then changed rows updated (plan_id only when start or end changed), then
  * new rows inserted; plans beyond the newest PLANS_KEPT deleted.
  * → { changed, planId, counts: { blocks, inserted, updated, removed }, moved_minutes }
@@ -102,7 +142,7 @@ export function storePlan(db, plan, { reason, now, durationMs, makeId }) {
     const current = latestPlan(db);
     const summary = current && JSON.parse(current.summary);
     const same = current && !diff.insert.length && !diff.update.length && !diff.remove.length
-      && JSON.stringify(summary.health) === JSON.stringify(plan.health) && JSON.stringify(summary.issues) === JSON.stringify(plan.issues);
+      && JSON.stringify(summary.health) === JSON.stringify(plan.health) && sameIssues(summary.issues, plan.issues);
     if (same) return { changed: false, planId: current.id, counts, moved_minutes: 0 };
 
     const planId = makeId();

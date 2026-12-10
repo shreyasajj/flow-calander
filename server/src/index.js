@@ -4,9 +4,12 @@ import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken, applyTimeZone } from './db.js';
-import { replan, computePlan } from './scheduler.js';
-import { trustProxySetting, listenOptions, isValidTimeZone } from './config.js';
-import { syncSource, startSyncLoop, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape } from './sync.js';
+import { replan, computePlan, replanIfDue } from './scheduler.js';
+import { bumpRevision } from './plan-store.js';
+import { createDispatcher } from './events.js';
+import { startTick, every } from './tick.js';
+import { trustProxySetting, listenOptions, isValidTimeZone, tickOptions } from './config.js';
+import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape } from './sync.js';
 import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
 import { listEvents, getSeries, repeatInfo, seriesFromEvent, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
 import { dayKey } from './recurrence.js';
@@ -83,11 +86,16 @@ app.get('/api/health', (req, res) => res.json({ app: 'flow-calendar', ok: true, 
 
 // The planning zone first: the capture loop's first pass runs at once and reads local times.
 applyTimeZone(getSettings().timeZone);
+// Background changes (a replan, a calendar sync, a capture sorted after its reply) move the
+// revision; HTTP writes move it through the counter installSchedule adds.
+const events = createDispatcher();
+for (const type of ['plan.changed', 'calendar.synced', 'capture.processed']) events.on(type, () => bumpRevision(db));
 // Every replan goes through here, naming why it ran (stored with the plan).
-const planDeps = { getSettings, refreshSeries, makeId: uid, emit: () => {} };
+const planDeps = { getSettings, refreshSeries, makeId: uid, emit: events.emit };
 const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
-installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, env: process.env });
+// First below the sign-in, so its revision counter sees every route after it.
 installSchedule(app, { db });
+installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env });
 
 /** Answer a write with the plan made after it. */
 function respondWithSchedule(res, extra, reason) {
@@ -554,7 +562,18 @@ try {
 } catch (e) {
   console.warn('startup replan failed:', e.name);
 }
-startSyncLoop(() => replanNow('calendar.synced'));
+// The tick: calendars sync every 15 minutes (and at once), and the plan follows the clock with no
+// client connected. A pass with nothing due only reads.
+const { tickMs, syncEveryMs } = tickOptions(process.env);
+startTick([
+  {
+    name: 'calendar',
+    run: every(syncEveryMs, async () => {
+      if (await syncAllSources(() => replanNow('calendar.synced'))) events.emit('calendar.synced');
+    }),
+  },
+  { name: 'plan', run: (now) => { replanIfDue(db, now, planDeps); } },
+], { intervalMs: tickMs });
 const { port, host } = listenOptions(process.env);
 const httpServer = app.listen(port, host, () => {
   // PORT=0 picks a free port; report the real one (the integration tests read this line).
