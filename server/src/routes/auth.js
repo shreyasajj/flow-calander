@@ -2,9 +2,13 @@
 // decided by identify() in ../auth.js; this module only turns the answer into HTTP.
 // Nothing here writes a password, a session token or an integration token to the log.
 import { SessionStore, sessionTtl } from '../sessions.js';
-import { findToken } from '../tokens.js';
-import { safeEqual, isPublicPath, syncPasswordSessions, identify } from '../auth.js';
+import { findToken, createToken, listTokens, revokeToken } from '../tokens.js';
+import { safeEqual, isPublicPath, syncPasswordSessions, identify, tokenMayCall } from '../auth.js';
 
+const BAD_TOKEN = {
+  error: 'Unauthorized', code: 'unauthorized', spoken: 'Flow did not accept this device. Its token may have been revoked.',
+};
+const FORBIDDEN = { error: 'This token is not allowed to do that', code: 'forbidden', spoken: 'This device is not allowed to do that in Flow.' };
 const OPEN_WARNING = 'Flow is running without sign-in: anyone who can reach it can read and change everything. Set APP_PASSWORD or OIDC_*.';
 
 /**
@@ -12,7 +16,7 @@ const OPEN_WARNING = 'Flow is running without sign-in: anyone who can reach it c
  * before oidc.install, so its sign-out sees password sessions first.
  * @param {{ db, env, oidc, loginLimiter, uid }} deps   @returns {{ required: boolean }}
  */
-export function installAuth(app, { db, env, oidc, loginLimiter }) {
+export function installAuth(app, { db, env, oidc, loginLimiter, uid }) {
   const password = env.APP_PASSWORD || '';
   const required = Boolean(password || oidc);
   // Password sessions stay alive while they are used; Authelia sessions keep their fixed lifetime.
@@ -74,7 +78,28 @@ export function installAuth(app, { db, env, oidc, loginLimiter }) {
       req.principal = caller;
       return next();
     }
-    res.status(401).json({ error: 'Unauthorized' });
+    // An integration token: only the routes its scopes list, whatever else is sent with it. The
+    // header is not sent by a browser on its own, so no origin check is needed.
+    if (caller.kind === 'bad_token') return res.status(401).json(BAD_TOKEN);
+    if (!tokenMayCall(caller.scopes, req.method, req.path)) return res.status(403).json(FORBIDDEN);
+    req.principal = caller;
+    next();
+  });
+
+  // Integration tokens. Reachable with a full sign-in only: no scope lists these routes.
+  app.get('/api/tokens', (req, res) => res.json(listTokens(db)));
+  app.post('/api/tokens', (req, res) => {
+    if (!required) return res.status(400).json({ error: 'Set APP_PASSWORD or OIDC before creating tokens', code: 'invalid_request' });
+    try {
+      res.json(createToken(db, req.body ?? {}, { makeId: uid, now: Date.now() }));
+    } catch (e) {
+      if (e.status !== 400) throw e;
+      res.status(400).json({ error: e.message, code: 'invalid_request', fields: e.fields });
+    }
+  });
+  app.delete('/api/tokens/:id', (req, res) => {
+    if (!revokeToken(db, req.params.id, Date.now())) return res.status(404).json({ error: 'Token not found', code: 'not_found' });
+    res.json({ ok: true });
   });
 
   return { required };

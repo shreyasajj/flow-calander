@@ -521,6 +521,16 @@ app.put('/api/settings', (req, res) => {
 
 app.get('/api/schedule', (req, res) => res.json(rebuildSchedule()));
 
+// Errors no route answered (a body that is not valid JSON, or something unexpected): answered
+// without repeating the request and logged by kind only, since body-parser's messages quote the
+// body, which can hold a password.
+app.use('/api', (err, req, res, _next) => {
+  console.warn('request failed:', err.name);
+  const status = err.status ?? 500;
+  const readable = status < 500;
+  res.status(status).json({ error: readable ? 'The request could not be read' : 'Something went wrong', code: readable ? 'invalid_request' : 'internal' });
+});
+
 // ---------- Static frontend ----------
 const webDist = path.resolve(__dirname, '../../web/dist');
 app.use(express.static(webDist));

@@ -369,3 +369,17 @@ test('an older app build can still sign in', async (t) => {
   });
   assert.equal(created.status, 200);
 });
+
+test('with Authelia only, a signed-in browser can create a token and the token works without a cookie', async (t) => {
+  const { server, begin, finish } = await fixture(t);
+  const headers = { Cookie: cookie(await finish(await begin())) };
+  const created = await server.api('/tokens', { method: 'POST', body: { name: 'Home Assistant', scopes: ['say'] }, headers: { ...headers, Origin: 'http://127.0.0.1' } });
+  assert.equal(created.status, 200);
+  const bearer = { Authorization: `Bearer ${created.data.token}` };
+  assert.equal((await server.api('/capture', { method: 'POST', body: { text: 'from home assistant' }, headers: bearer })).status, 201);
+  assert.equal((await server.api('/settings', { headers: bearer })).status, 403);
+  assert.equal((await server.api('/settings', { headers: { ...bearer, ...headers } })).status, 403, 'a cookie does not widen a token');
+  const crossOrigin = await server.api('/tokens', { method: 'POST', body: { name: 'Evil', scopes: ['say'] }, headers: { ...headers, Origin: 'https://evil.example' } });
+  assert.equal(crossOrigin.status, 403);
+  assert.equal((await server.api('/tokens', { headers })).data.length, 1);
+});
