@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
-import { sendCapture, newKey, captureOrQueue, flushCaptureQueue, queuedCaptures, QUEUE_KEY } from '../../src/capture.js';
+import {
+  sendCapture, newKey, captureOrQueue, flushCaptureQueue, queuedCaptures, QUEUE_KEY, unsentCaptures, discardUnsent, UNSENT_KEY,
+} from '../../src/capture.js';
 import { installFakeServer, fail, offline } from '../fakeServer.js';
+
+const status = (code) => () => new Response('<html>Bad Gateway</html>', { status: code });
 
 const envelope = (spoken = 'Saved. I added 1 task.') => ({
   ok: true, spoken, capture: { id: 'c1', status: 'processed', duplicate: false }, conversation_id: null,
@@ -131,5 +135,91 @@ describe('captures while the server cannot be reached', () => {
     expect(queuedCaptures()).toEqual([]);
     localStorage.setItem(QUEUE_KEY, '{"text":"not a list"}');
     expect(queuedCaptures()).toEqual([]);
+  });
+});
+
+describe('nothing is claimed saved that the server will refuse', () => {
+  it('text over 8,000 characters is refused at once, not kept on the device', async () => {
+    const server = installFakeServer({ routes: { 'POST /capture': offline() } });
+    await expect(captureOrQueue('x'.repeat(8001), 'assist_fallback')).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/too long/) });
+    await expect(captureOrQueue('   ', 'app')).rejects.toMatchObject({ status: 400 });
+    expect(queuedCaptures()).toEqual([]);
+    expect(server.calls).toHaveLength(0);
+    expect(await captureOrQueue(` ${'x'.repeat(8000)} `, 'app')).toEqual({ where: 'device' });
+  });
+
+  it('a capture the server refuses while the queue is sent is kept to copy or discard', async () => {
+    queue(entry('first', 'k1'), entry('second', 'k2'));
+    installFakeServer({ routes: { 'POST /capture': inTurn(fail(400, 'Text is longer than 8000 characters'), () => envelope()) } });
+    expect(await flushCaptureQueue()).toBe(1);
+    expect(queuedCaptures()).toEqual([]);
+    expect(unsentCaptures()).toEqual([{ ...entry('first', 'k1'), error: 'Text is longer than 8000 characters' }]);
+    discardUnsent('k1');
+    expect(unsentCaptures()).toEqual([]);
+    expect(localStorage.getItem(UNSENT_KEY)).toBeNull();
+  });
+
+  it('a corrupt list of unsent captures is treated as empty', () => {
+    localStorage.setItem(UNSENT_KEY, '{');
+    expect(unsentCaptures()).toEqual([]);
+    localStorage.setItem(UNSENT_KEY, '{"text":"x"}');
+    expect(unsentCaptures()).toEqual([]);
+  });
+
+  it('a capture refused while storage is full stays in the queue rather than vanish', async () => {
+    queue(entry('first', 'k1'));
+    installFakeServer({ routes: { 'POST /capture': fail(400, 'Text is required') } });
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === UNSENT_KEY) throw new DOMException('full', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    expect(await flushCaptureQueue()).toBe(0);
+    expect(queuedCaptures()).toEqual([entry('first', 'k1')]);
+    expect(unsentCaptures()).toEqual([]);
+  });
+});
+
+describe('captures that cannot get through right now are kept', () => {
+  it('an expired sign-in keeps the capture on the device', async () => {
+    installFakeServer({ routes: { 'POST /capture': () => new Response('{}', { status: 401 }) } });
+    expect(await captureOrQueue('call the plumber', 'app')).toEqual({ where: 'device' });
+    expect(queuedCaptures()[0]).toMatchObject({ text: 'call the plumber' });
+  });
+
+  it('a proxy that cannot reach the server keeps the capture on the device', async () => {
+    for (const code of [502, 503, 504]) {
+      localStorage.clear();
+      installFakeServer({ routes: { 'POST /capture': status(code) } });
+      expect(await captureOrQueue(`call ${code}`, 'app')).toEqual({ where: 'device' });
+      expect(queuedCaptures().map((q) => q.text)).toEqual([`call ${code}`]);
+    }
+  });
+
+  it('sending the queue stops, keeping everything, at an expired sign-in or a proxy error', async () => {
+    for (const handler of [() => new Response('{}', { status: 401 }), status(503)]) {
+      queue(entry('first', 'k1'));
+      installFakeServer({ routes: { 'POST /capture': handler } });
+      expect(await flushCaptureQueue()).toBe(0);
+      expect(queuedCaptures()).toEqual([entry('first', 'k1')]);
+      expect(unsentCaptures()).toEqual([]);
+    }
+  });
+
+  it('queued captures are sent with the time they were said', async () => {
+    queue({ text: 'first', source: 'app', key: 'k1', queued_at: 1_700_000_000_000 });
+    const server = installFakeServer({ routes: { 'POST /capture': envelope() } });
+    await flushCaptureQueue();
+    expect(server.calls[0].body).toMatchObject({ text: 'first', captured_at: 1_700_000_000_000, source: 'app' });
+  });
+
+  it('a device clock the server does not accept does not hold the words back', async () => {
+    queue(entry('first', 'k1'));
+    const refused = () => new Response(JSON.stringify({ error: 'captured_at must be…', fields: { captured_at: 'invalid' } }), { status: 400 });
+    const server = installFakeServer({ routes: { 'POST /capture': inTurn(refused, () => envelope()) } });
+    expect(await flushCaptureQueue()).toBe(1);
+    expect(server.calls[1].body).toMatchObject({ text: 'first', idempotency_key: 'k1' });
+    expect(server.calls[1].body).not.toHaveProperty('captured_at');
+    expect(unsentCaptures()).toEqual([]);
   });
 });

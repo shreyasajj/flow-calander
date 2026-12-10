@@ -663,6 +663,27 @@ describe('<App> inbox', () => {
     expect(screen.queryByRole('button', { name: /Inbox/ })).toBeNull();
   });
 
+  it('a passing failure to load the inbox keeps it, and the snapshot keeps it too', async () => {
+    let failing = false;
+    const data = withInbox({ pending: 0, open_items: 2 });
+    await renderApp({ data, routes: { 'GET /captures': () => (failing ? new Response('{}', { status: 500 }) : data.inbox) } });
+    expect(sidebar().getByRole('button', { name: /Inbox 2/ })).toBeInTheDocument();
+    failing = true;
+    setVisibility('visible');
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('flow_snapshot')).saved_at).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(sidebar().getByRole('button', { name: /Inbox 2/ })).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('flow_snapshot')).captures.counts.open_items).toBe(2);
+    await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+    expect(screen.getByRole('button', { name: 'Save for later' })).toBeInTheDocument();
+  });
+
+  it('an inbox answer of the wrong shape does not break the app', async () => {
+    await renderApp({ routes: { 'GET /captures': { captures: [] } } });
+    expect(document.querySelector('.calendar')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: /Inbox/ })).toBeNull();
+  });
+
   it('a snapshot saved before the inbox existed still loads offline', async () => {
     const { inbox: _ignored, ...old } = sampleData();
     localStorage.setItem('flow_snapshot', JSON.stringify({ ...old, saved_at: Date.now() - 5 * MIN }));
@@ -740,6 +761,21 @@ describe('<App> captures kept on the device', () => {
     await waitFor(() => expect(localStorage.getItem('flow_capture_queue')).toBeNull());
     // Delivered captures show up in the inbox: the app loads it again.
     await waitFor(() => expect(calls(server, 'GET', '/captures')).toHaveLength(2));
+  });
+
+  it('words the server refused are listed in the inbox to copy or discard', async () => {
+    localStorage.setItem('flow_capture_queue', JSON.stringify([{ ...waiting[0], text: 'far too long' }]));
+    installFakeServer({ routes: { 'POST /capture': fail(400, 'Text is longer than 8000 characters') } });
+    render(<App />);
+    await screen.findByText(/Auto-scheduled/);
+    await waitFor(() => expect(sidebar().getByRole('button', { name: /Inbox 1/ })).toBeInTheDocument());
+    expect(localStorage.getItem('flow_capture_queue')).toBeNull();
+    await userEvent.click(sidebar().getByRole('button', { name: /Inbox/ }));
+    expect(screen.getByText('far too long')).toBeInTheDocument();
+    expect(screen.getByText('Text is longer than 8000 characters')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(screen.queryByText('far too long')).toBeNull();
+    expect(sidebar().getByRole('button', { name: /Inbox$/ })).toBeInTheDocument();
   });
 
   it('a server without an inbox is not sent the waiting captures', async () => {

@@ -175,3 +175,38 @@ describe('<InboxPanel>', () => {
     expect(props.onClose).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('<InboxPanel> captures the server refused', () => {
+  const long = `${'call the plumber about the leak, '.repeat(300)}end`;
+  const unsent = [{ text: long, source: 'assist_fallback', key: 'k1', queued_at: Date.now() - 5 * MIN, error: 'Text is longer than 8000 characters' }];
+  const show = (extra = {}) => {
+    installFakeServer();
+    const props = {
+      inbox: { captures: [], counts: { pending: 0, open_items: 0 } }, onClose: vi.fn(), refresh: vi.fn(), notify: vi.fn(),
+      onReviewEvent: vi.fn(), unsent, onDiscardUnsent: vi.fn(), ...extra,
+    };
+    render(<InboxPanel {...props} />);
+    return props;
+  };
+
+  it('are shown in full with the reason, to copy or discard', async () => {
+    const writeText = vi.fn().mockResolvedValue();
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const props = show();
+    expect(screen.getByText(long)).toBeInTheDocument();
+    expect(screen.getByText('Text is longer than 8000 characters')).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing here/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    expect(writeText).toHaveBeenCalledWith(long);
+    await waitFor(() => expect(props.notify).toHaveBeenCalledWith('Copied'));
+    await userEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(props.onDiscardUnsent).toHaveBeenCalledWith('k1');
+  });
+
+  it('when copying is not possible it says how to keep the words', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    const props = show();
+    await userEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    await waitFor(() => expect(props.notify).toHaveBeenCalledWith('Could not copy. Select the text and copy it yourself.'));
+  });
+});

@@ -498,9 +498,10 @@ describe('<VoiceModal> saving for later', () => {
     const onResult = vi.fn();
     render(<VoiceModal initialText="book the dentist" onClose={vi.fn()} onResult={onResult} onCaptured={onCaptured} />);
     await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
-    await waitFor(() => expect(onCaptured).toHaveBeenCalledWith(`The AI is unavailable. ${spoken}`));
+    // Said once: the server's sentence already explains it.
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledWith(spoken));
     expect(sent(server, '/capture')[0].body).toMatchObject({ text: 'book the dentist', source: 'assist_fallback' });
-    expect(speech.speak).toHaveBeenCalledWith(`The AI is unavailable. ${spoken}`);
+    expect(speech.speak).toHaveBeenCalledWith(spoken);
     expect(onResult).not.toHaveBeenCalled();
     expect(screen.queryByText('Could not reach the AI model')).toBeNull();
   });
@@ -553,7 +554,80 @@ describe('<VoiceModal> saving for later', () => {
     expect(sent(server, '/capture')).toHaveLength(0);
   });
 
+  it('when the AI is down but the inbox sorted it anyway, the reason is still given', async () => {
+    const server = installFakeServer({ routes: { 'POST /ai/assist': aiDown, 'POST /capture': envelope('Saved. I added 1 task.') } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal initialText="book the dentist" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledWith('The AI is unavailable. Saved. I added 1 task.'));
+    expect(sent(server, '/capture')).toHaveLength(1);
+  });
+
+  it('a conversation too long to save says so instead of claiming it was kept', async () => {
+    installFakeServer({ routes: { 'POST /ai/assist': offline(), 'POST /capture': offline() } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal initialText={'x'.repeat(8001)} onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
+    expect(await screen.findByText(/too long to save in one go/)).toBeInTheDocument();
+    expect(onCaptured).not.toHaveBeenCalled();
+    expect(queuedCaptures()).toEqual([]);
+  });
+
   const onDevice = 'Saved on this device. Flow will send it when the server is reachable.';
+
+  it('a sign-in that expired while saving keeps the words on the device', async () => {
+    installFakeServer({ routes: { 'POST /capture': () => new Response('{}', { status: 401 }) } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal initialText="call the plumber" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await saveForLater();
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledWith(onDevice));
+    expect(queuedCaptures()[0]).toMatchObject({ text: 'call the plumber', source: 'app' });
+  });
+
+  it('a proxy error from the AI and the inbox keeps the request on the device', async () => {
+    const gateway = (code) => () => new Response('<html>Gateway Timeout</html>', { status: code });
+    installFakeServer({ routes: { 'POST /ai/assist': gateway(504), 'POST /capture': gateway(503) } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal initialText="book the dentist" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledWith(onDevice));
+    expect(queuedCaptures()[0]).toMatchObject({ text: 'book the dentist', source: 'assist_fallback' });
+  });
+
+  it('"Save for later" works while the AI is still thinking, and its late answer is ignored', async () => {
+    let answer;
+    const server = installFakeServer({ routes: {
+      'POST /ai/assist': () => new Promise((resolve) => { answer = resolve; }),
+      'POST /capture': envelope('Saved. I kept 1 item in your inbox.'),
+    } });
+    const onCaptured = vi.fn();
+    const onResult = vi.fn();
+    render(<VoiceModal initialText="book the dentist" onClose={vi.fn()} onResult={onResult} onCaptured={onCaptured} />);
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    expect(screen.getByRole('button', { name: 'Thinking…' })).toBeDisabled();
+    await saveForLater();
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledWith('Saved. I kept 1 item in your inbox.'));
+    await act(async () => { answer({ type: 'task', draft: { title: 'Book dentist' } }); });
+    expect(onResult).not.toHaveBeenCalled();
+    expect(sent(server, '/capture')).toHaveLength(1);
+  });
+
+  it('a late failure of the AI after "Save for later" saves nothing twice', async () => {
+    let answer;
+    const server = installFakeServer({ routes: {
+      'POST /ai/assist': () => new Promise((resolve) => { answer = resolve; }),
+      'POST /capture': envelope('Saved.'),
+    } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal initialText="book the dentist" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    await saveForLater();
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledTimes(1));
+    await act(async () => { answer(aiDown()); });
+    expect(sent(server, '/capture')).toHaveLength(1);
+    expect(onCaptured).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Could not reach the AI model')).toBeNull();
+  });
 
   it('offline, "Save for later" keeps it on the device and says so', async () => {
     speech.getSpeakReplies.mockReturnValue(true);

@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { post, apiUrl, authHeaders } from '../api.js';
 import { platform } from '../platform.js';
 import { speak, stopSpeaking, getSpeakReplies, setSpeakReplies } from '../speech.js';
-import { captureOrQueue } from '../capture.js';
+import { captureOrQueue, notThroughYet } from '../capture.js';
 
 export const PLAN_QUESTION = 'What\'s my plan today?';
 const KEPT_ON_DEVICE = 'Saved on this device. Flow will send it when the server is reachable.';
+const AI_DOWN = 'The AI is unavailable';
 
 const SR = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
 const canRecord = typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
@@ -31,13 +32,15 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
   const [listening, setListening] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [text, setText] = useState(initialText);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false); // waiting for the AI
+  const [saving, setSaving] = useState(false); // "Save for later" in progress
   const [error, setError] = useState('');
   const [messages, setMessages] = useState([]); // the conversation so far: [{ role, content, kind? }]
   const [speakReplies, setSpeakRepliesState] = useState(getSpeakReplies);
   const recRef = useRef(null); // SpeechRecognition instance
   const mediaRef = useRef(null); // { recorder, stream }
   const finalRef = useRef('');
+  const askRef = useRef(0); // the AI request whose answer is still wanted; "Save for later" drops it
 
   useEffect(() => {
     if (useWhisper || !platform.speech) return;
@@ -160,23 +163,31 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
     onClose();
   };
 
-  /** Keep `words` in the inbox; confirms through onCaptured. Errors are left to the caller. */
-  const keep = async (words, source, prefix = '') => {
+  /**
+   * Keep `words` in the inbox; confirms through onCaptured. With `aiDown`, says that the AI is
+   * unavailable, unless the server's sentence already does. Errors are left to the caller.
+   */
+  const keep = async (words, source, aiDown = false) => {
     const result = await captureOrQueue(words, source);
-    const message = result.where === 'device' ? KEPT_ON_DEVICE : prefix + result.reply.spoken;
+    const spoken = result.reply?.spoken;
+    const message = result.where === 'device' ? KEPT_ON_DEVICE
+      : aiDown && !spoken.includes(AI_DOWN) ? `${AI_DOWN}. ${spoken}` : spoken;
     if (speakReplies) speak(message);
     onCaptured(message);
   };
 
+  // Usable while the AI is thinking: a hung AI must not hold the words hostage. Its late answer is ignored.
   const saveForLater = async () => {
-    setBusy(true);
+    askRef.current += 1;
+    setBusy(false);
+    setSaving(true);
     setError('');
     stopSpeaking();
     try {
       await keep(text.trim(), 'app');
     } catch (e) {
       setError(e.message);
-      setBusy(false);
+      setSaving(false);
     }
   };
 
@@ -186,8 +197,10 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
     setError('');
     stopSpeaking();
     const conversation = [...messages, { role: 'user', content: said }];
+    const ask = ++askRef.current;
     try {
       const result = await post('/ai/assist', { messages: conversation });
+      if (ask !== askRef.current) return; // saved for later meanwhile
       // Read the reply out loud; it keeps playing after this dialog hands over to the review form.
       if (speakReplies) speak(result.spoken);
       if (result.type === 'question' || result.type === 'answer') {
@@ -202,13 +215,13 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
         onResult(result);
       }
     } catch (e) {
-      // The AI or the server is out of reach: keep what the user said (all of it, in a
-      // conversation) rather than lose it. Asking for today's plan is not something to keep.
-      const unreachable = e.status === 502 || e instanceof TypeError;
-      if (onCaptured && unreachable && said !== PLAN_QUESTION) {
+      if (ask !== askRef.current) return; // saved for later meanwhile
+      // The AI or the server is out of reach (502 from Flow: the AI is down): keep what the user
+      // said (all of it, in a conversation) rather than lose it. Today's plan is not something to keep.
+      if (onCaptured && notThroughYet(e) && said !== PLAN_QUESTION) {
         const words = conversation.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
         try {
-          await keep(words, 'assist_fallback', 'The AI is unavailable. ');
+          await keep(words, 'assist_fallback', true);
           return;
         } catch { /* not kept either: show the AI's error, as without the inbox */ }
       }
@@ -242,7 +255,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
               plan: “when am I free tomorrow?”
             </p>
             <div className="quick-asks">
-              <button className="btn small" onClick={() => send(PLAN_QUESTION)} disabled={busy}>📋 {PLAN_QUESTION}</button>
+              <button className="btn small" onClick={() => send(PLAN_QUESTION)} disabled={busy || saving}>📋 {PLAN_QUESTION}</button>
             </div>
           </>
         ) : (
@@ -281,9 +294,9 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
           <span className="spacer" />
           <button className="btn" onClick={close}>Cancel</button>
           {onCaptured && (
-            <button className="btn" onClick={saveForLater} disabled={busy || transcribing || !text.trim()}>Save for later</button>
+            <button className="btn" onClick={saveForLater} disabled={saving || transcribing || !text.trim()}>Save for later</button>
           )}
-          <button className="btn primary" onClick={() => send()} disabled={busy || transcribing || !text.trim()}>
+          <button className="btn primary" onClick={() => send()} disabled={busy || saving || transcribing || !text.trim()}>
             {busy ? 'Thinking…' : messages.length ? 'Reply' : '✨ Create with AI'}
           </button>
         </div>

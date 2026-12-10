@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { get, post, put, patch, del, apiUrl } from './api.js';
 import { zoneToFollow } from './timezone.js';
 import { timeAgo } from './utils.js';
 import { platform } from './platform.js';
-import { flushCaptureQueue } from './capture.js';
+import { flushCaptureQueue, unsentCaptures, discardUnsent } from './capture.js';
 import Calendar from './components/Calendar.jsx';
 import Tasks from './components/Tasks.jsx';
 import Settings from './components/Settings.jsx';
 import VoiceModal from './components/Voice.jsx';
 import { TaskModal, EventModal, ProjectModal } from './components/Modals.jsx';
 import { InboxPanel } from './components/Inbox.jsx';
+
+/** The inbox as GET /captures returns it, or null when `value` is not one. */
+const inboxOf = (value) => (value && Array.isArray(value.captures) && value.counts ? value : null);
 
 function Login({ onLogin, auth }) {
   const [password, setPassword] = useState('');
@@ -108,6 +111,8 @@ export default function App() {
   const [buddies, setBuddies] = useState([]);
   const [notifications, setNotifications] = useState([]);
   const [inbox, setInbox] = useState(null); // null: this server has no inbox (older version)
+  const inboxRef = useRef(null); // the last inbox known, kept when loading it fails for a moment
+  const [unsent, setUnsent] = useState(unsentCaptures); // words the server refused, kept to copy
   const [schedule, setSchedule] = useState({ blocks: [], health: {} });
   const [settings, setSettings] = useState(null);
   const [modal, setModal] = useState(null);
@@ -117,15 +122,17 @@ export default function App() {
   const apply = useCallback((d) => {
     setTasks(d.tasks); setProjects(d.projects); setEvents(d.events); setSchedule(d.schedule);
     setSettings(d.settings); setBuddies(d.buddies); setNotifications(d.notifications);
-    setInbox(d.captures ?? null);
+    inboxRef.current = inboxOf(d.captures);
+    setInbox(inboxRef.current);
   }, []);
 
   const refresh = useCallback(async () => {
     const [tasks, projects, events, schedule, settings, buddies, notifications, captures] = await Promise.all([
       get('/tasks'), get('/projects'), get('/events'), get('/schedule'),
       get('/settings'), get('/buddies'), get('/notifications'),
-      // An older server has no inbox: hide it rather than fail the whole refresh.
-      get('/captures').catch(() => null),
+      // An older server has no inbox (404): hide it rather than fail the whole refresh. Any other
+      // failure is passing: keep showing the inbox as it was last seen.
+      get('/captures').then((c) => inboxOf(c) ?? inboxRef.current, (e) => (e.status === 404 ? null : inboxRef.current)),
     ]);
     const data = { tasks, projects, events, schedule, settings, buddies, notifications, captures };
     apply(data);
@@ -135,7 +142,12 @@ export default function App() {
     } catch { /* storage full — offline view just won't be as fresh */ }
     platform.onData?.(data);
     // Captures kept on this device while offline go out now; load again to show them in the inbox.
-    if (captures) flushCaptureQueue().then((n) => { if (n) refresh().catch(() => {}); }).catch(() => {});
+    if (captures) {
+      flushCaptureQueue().then((n) => {
+        setUnsent(unsentCaptures());
+        if (n) refresh().catch(() => {});
+      }).catch(() => {});
+    }
     return data;
   }, [apply]);
 
@@ -240,7 +252,7 @@ export default function App() {
     [tasks, schedule],
   );
   const unreadCount = notifications.filter((n) => !n.read).length;
-  const inboxCount = inbox ? inbox.counts.open_items + inbox.counts.pending : 0;
+  const inboxCount = inbox ? inbox.counts.open_items + inbox.counts.pending + unsent.length : 0;
 
   const openNotifications = async () => {
     setModal({ type: 'notifications' });
@@ -432,6 +444,8 @@ export default function App() {
           onClose={() => setModal(null)}
           refresh={refresh}
           notify={notify}
+          unsent={unsent}
+          onDiscardUnsent={(key) => { discardUnsent(key); setUnsent(unsentCaptures()); }}
           onReviewEvent={(item) => setModal({
             type: 'event',
             draft: { title: item.title, start_ts: item.fields.start_ts ?? undefined, end_ts: item.fields.end_ts ?? undefined },

@@ -37,10 +37,10 @@ export async function api(path, options = {}) {
   if (res.status === 401) {
     localStorage.removeItem('flow_token');
     window.dispatchEvent(new Event('flow:unauthorized'));
-    throw new Error('Unauthorized');
+    throw Object.assign(new Error('Unauthorized'), { status: 401 });
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status, fields: data.fields });
   return data;
 }
 

@@ -530,3 +530,6 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .inbox-guessed { font-size: 11px; color: var(--text-dim); }
 .inbox-done { font-size: 12px; color: var(--text-dim); }
 .inbox-actions { display: flex; gap: 6px; align-items: center; justify-content: flex-end; }
+/* Refused words are shown in full and selectable, so they can be copied by hand too. */
+.inbox-unsent .inbox-said { font-style: normal; color: var(--text); max-height: 12em; overflow-y: auto; user-select: text; white-space: pre-wrap; }
+.inbox-unsent .inbox-error { font-size: 12px; color: #f5d27a; }

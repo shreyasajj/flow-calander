@@ -70,8 +70,28 @@ function Capture({ capture, act, onReviewEvent }) {
   );
 }
 
-/** Everything said or typed into Flow, and what became of it. */
-export function InboxPanel({ inbox, onClose, refresh, notify, onReviewEvent }) {
+/** Words the server refused when they were sent from this device: shown in full, to copy or discard. */
+function Unsent({ entry, notify, onDiscard }) {
+  const copy = () => Promise.resolve()
+    .then(() => navigator.clipboard.writeText(entry.text))
+    .then(() => notify('Copied'), () => notify('Could not copy. Select the text and copy it yourself.'));
+  return (
+    <div className="inbox-capture inbox-unsent">
+      <div className="inbox-said">{entry.text}</div>
+      <div className="inbox-error">{entry.error}</div>
+      <div className="inbox-actions">
+        <button className="btn small" onClick={copy}>Copy</button>
+        <button className="btn small" onClick={() => onDiscard(entry.key)}>Discard</button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Everything said or typed into Flow, and what became of it. `unsent`: captures kept on this
+ * device that the server refused (see capture.js), discarded through `onDiscardUnsent(key)`.
+ */
+export function InboxPanel({ inbox, onClose, refresh, notify, onReviewEvent, unsent = [], onDiscardUnsent }) {
   const act = async (request) => {
     try {
       await request();
@@ -87,7 +107,14 @@ export function InboxPanel({ inbox, onClose, refresh, notify, onReviewEvent }) {
           <h2>Inbox</h2>
           <button className="icon-btn" onClick={onClose}>✕</button>
         </div>
-        {inbox.captures.length === 0 && <div className="empty">Nothing here. Say or type anything and Flow will keep it.</div>}
+        {unsent.length > 0 && (
+          <>
+            <h3>Not sent</h3>
+            <p className="hint">The server would not take these from this device. Copy the words to keep them, then discard.</p>
+            {unsent.map((u) => <Unsent key={u.key} entry={u} notify={notify} onDiscard={onDiscardUnsent} />)}
+          </>
+        )}
+        {inbox.captures.length === 0 && unsent.length === 0 && <div className="empty">Nothing here. Say or type anything and Flow will keep it.</div>}
         {inbox.captures.map((c) => <Capture key={c.id} capture={c} act={act} onReviewEvent={onReviewEvent} />)}
       </div>
     </div>
