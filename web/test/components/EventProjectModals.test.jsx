@@ -315,3 +315,72 @@ describe('<EventModal> two devices, one event', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });
+
+describe('<EventModal> an appointment that keeps its time zone', () => {
+  const keepsZone = () => screen.queryByLabelText(/Stays in its original time zone/);
+  const fixedTime = () => screen.getByLabelText(/Fixed time/);
+  const sent = (server) => server.calls.find((c) => c.method === 'POST' || c.method === 'PATCH').body;
+  const newRepeat = async (props = {}) => {
+    const server = installFakeServer({ routes: { 'POST /events': { event: {} } } });
+    render(<EventModal defaults={{ start_ts: at(9, 9) }} onClose={vi.fn()} onSaved={vi.fn()} {...props} />);
+    await userEvent.type(screen.getByPlaceholderText(/Event name/), 'Standup');
+    await userEvent.selectOptions(screen.getByLabelText('Repeat'), 'daily');
+    return server;
+  };
+
+  it('a fixed repeat can be told to keep its time zone', async () => {
+    const server = await newRepeat({ planning: true });
+    await userEvent.click(fixedTime());
+    expect(screen.getByText(/a routine like the gym moves with you/)).toBeInTheDocument();
+    await userEvent.click(keepsZone());
+    await userEvent.click(screen.getByRole('button', { name: 'Add event' }));
+    expect(sent(server)).toMatchObject({ repeat: { freq: 'daily' }, fixed: true, keep_zone: true });
+  });
+
+  it('the option needs a fixed time', async () => {
+    const server = await newRepeat({ planning: true });
+    expect(keepsZone()).toBeNull();
+    await userEvent.click(fixedTime());
+    await userEvent.click(keepsZone());
+    await userEvent.click(fixedTime());
+    expect(keepsZone()).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Add event' }));
+    expect(sent(server)).toMatchObject({ fixed: false, keep_zone: false });
+  });
+
+  it('a series that keeps its zone opens with the box ticked', async () => {
+    const occurrence = { ...event, series_id: 's1', fixed: 1, keep_zone: 1, zone: 'Europe/Berlin', repeat: { freq: 'daily', interval: 1, days: [], until: null } };
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': {} } });
+    render(<EventModal planning event={occurrence} scope="series" onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(keepsZone()).toBeChecked();
+    await userEvent.click(keepsZone());
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(sent(server)).toMatchObject({ scope: 'series', fixed: true, keep_zone: false });
+  });
+
+  it('an older server is not offered the option and is sent nothing new', async () => {
+    const server = await newRepeat();
+    await userEvent.click(fixedTime());
+    expect(keepsZone()).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Add event' }));
+    expect(sent(server)).not.toHaveProperty('keep_zone');
+  });
+
+  it('an event that does not repeat is sent no zone setting', async () => {
+    const server = installFakeServer({ routes: { 'POST /events': { event: {} } } });
+    render(<EventModal planning defaults={{ start_ts: at(9, 9) }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.type(screen.getByPlaceholderText(/Event name/), 'Call');
+    await userEvent.click(screen.getByRole('button', { name: 'Add event' }));
+    expect(sent(server)).not.toHaveProperty('keep_zone');
+  });
+
+  it('switched on elsewhere, it is named in words', async () => {
+    const occurrence = { ...event, series_id: 's1', fixed: 1, keep_zone: 0, version: 1, repeat: { freq: 'daily', interval: 1, days: [], until: null } };
+    installFakeServer({ routes: { 'PATCH /events/e1': () => new Response(JSON.stringify({ error: 'changed', code: 'conflict', current: { ...occurrence, keep_zone: 1, version: 2 } }), { status: 409 }) } });
+    render(<EventModal planning event={occurrence} scope="series" onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const notice = await screen.findByRole('alert');
+    expect([...notice.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Stays in its original time zone: yes']);
+    expect(keepsZone()).toBeChecked();
+  });
+});

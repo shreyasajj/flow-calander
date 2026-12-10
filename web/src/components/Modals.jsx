@@ -352,6 +352,7 @@ const eventForm = (src, defaultStart) => ({
   days: src.repeat?.days || [],
   until: src.repeat?.until || '',
   fixed: Boolean(src.fixed),
+  keepZone: Boolean(src.keep_zone),
 });
 
 /** How each event field is named when another device changed it. */
@@ -365,9 +366,10 @@ const EVENT_FIELDS = {
   days: ['Repeat on', (v) => (v.length ? WEEKDAYS.filter(([d]) => v.includes(d)).map(([, l]) => l).join(', ') : 'none')],
   until: ['Until', (v) => v || 'no end'],
   fixed: ['Fixed time', (v) => (v ? 'yes' : 'no')],
+  keepZone: ['Stays in its original time zone', (v) => (v ? 'yes' : 'no')],
 };
 
-function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScope, onClose, onSaved, onChanged }) {
+function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScope, planning = false, onClose, onSaved, onChanged }) {
   const defaultStart = defaults?.start_ts || Date.now() + 60 * MIN;
   const [form, setForm] = useState(() => eventForm({ ...event, ...draft, ...changes }, defaultStart));
   // The event as the version this form holds has it (what an AI change proposes counts as typed).
@@ -396,6 +398,8 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
         ? null
         : { freq: form.freq, interval: Number(form.interval), days: form.days, until: form.until || null };
       body.fixed = form.fixed;
+      // A server from P3 on: a fixed repeat may keep the zone it is made in (docs/API.md §4.4).
+      if (planning && form.freq !== 'none') body.keep_zone = form.fixed && form.keepZone;
     }
     if (inSeries) body.scope = scope;
     if (event && held.version !== undefined) body.version = held.version;
@@ -510,6 +514,15 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
                 another event moves to the nearest free time that day.
               </span>
             </label>
+            {planning && form.fixed && (
+              <label className="checkbox-row">
+                <input type="checkbox" checked={form.keepZone} onChange={(e) => set('keepZone', e.target.checked)} />
+                <span>
+                  Stays in its original time zone — for an appointment with other people. If you travel, it keeps its
+                  real moment; a routine like the gym moves with you.
+                </span>
+              </label>
+            )}
           </>
         )}
         <label className="color-row">

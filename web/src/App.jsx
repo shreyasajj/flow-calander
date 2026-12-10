@@ -460,6 +460,7 @@ export default function App() {
           draft={modal.draft}
           changes={modal.changes}
           scope={modal.scope}
+          planning={planning}
           onChanged={() => refresh().catch(() => {})}
           onClose={() => setModal(null)}
           onSaved={async (event) => {
