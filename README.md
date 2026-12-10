@@ -77,7 +77,9 @@ Your tasks and settings live in the `flow-data` volume and survive updates. The 
 
 **Signing in again once, after the update that brings session tokens.** Before it, signing in with `APP_PASSWORD` handed the password back to the device as its token. Now each sign-in gets its own random session token, and the password is no longer accepted as a token. So **every device that signed in with the password is asked to sign in once more** (browser, PWA and the Android app; anything waiting on the device to be sent is kept and sent after you sign in). Devices signed in through Authelia stay signed in. Scripts that sent the password as `x-auth-token` must sign in first; see [API](#api).
 
-**How long a password sign-in lasts.** A device stays signed in while you use it, and is signed out after `SESSION_DAYS` (default 30) without use. **Sign out** ends that device's session at once. Changing or removing `APP_PASSWORD` signs every password device out at the next start.
+**How long a password sign-in lasts.** A device stays signed in while you use it, and is signed out after `SESSION_DAYS` (default 30) without use. **Sign out** ends that device's session at once (and, with Authelia, the browser's sign-in sent with it). Changing or removing `APP_PASSWORD` signs every password device out at the next start.
+
+**Buddy secrets in an older app build.** The server no longer lists a buddy's secret in `GET /api/buddies`; it is shown once, when the buddy is added. An app build from before this update showed a *generated* secret only from that list, so with an older build a new buddy's secret cannot be seen. Until the app is updated: type your own secret when adding the buddy (and give the same one to your friend), or add the buddy in the web UI the server hosts, which shows the secret once with a **Copy** button.
 
 **Automatic backup before a database upgrade.** When a new version needs to change the database, Flow first writes a copy to `backups/flow-pre-v<N>-<time>.db` in the data volume (`<N>` is the first new schema version, `<time>` milliseconds since 1970). The five newest copies are kept, also when an upgrade fails, so a server that fails on every start does not fill the disk. A start without a schema change writes no backup. If an upgrade step fails, Flow does not start, the error names the step and the backup, and the database is left as it was before that step.
 
@@ -105,7 +107,7 @@ Set these in `docker-compose.yml` (or with `-e` on `docker run`):
 | `OIDC_CLIENT_ID` | *(unset)* | Registered OIDC client ID. |
 | `OIDC_CLIENT_SECRET` | *(unset)* | Plaintext OIDC client secret (keep private). |
 | `OIDC_REDIRECT_URI` | *(unset)* | Public callback URL: `https://flow.example.com/api/auth/oidc/callback`. |
-| `SESSION_DAYS` | `30` | How long a sign-in lasts, in days (1–365). A password sign-in is renewed while the device uses it; an Authelia sign-in ends after this time. `OIDC_SESSION_DAYS` is still read when `SESSION_DAYS` is not set. |
+| `SESSION_DAYS` | `30` | How long a sign-in lasts, in days (1–365). A password sign-in is renewed while the device uses it; an Authelia sign-in ends after this time. `OIDC_SESSION_DAYS` is still read when `SESSION_DAYS` is not set. An empty value (`SESSION_DAYS=`) counts as not set. |
 | `OLLAMA_URL` | `http://localhost:11434` | Ollama server for voice/AI task capture (`http://host.docker.internal:11434` if Ollama runs on the Docker host). Also editable in Settings. |
 | `OLLAMA_MODEL` | `llama3.2` | Model to use (`ollama pull llama3.2` first). Also editable in Settings. |
 | `WHISPER_URL` | *(unset)* | Optional self-hosted Whisper server for fully local speech-to-text. Also editable in Settings. |
@@ -432,7 +434,7 @@ curl -X POST localhost:3000/api/capture \
 
 | Route | What it does |
 |---|---|
-| `POST /api/capture` | Store text (`text`, optional `source`, `idempotency_key` or the `Idempotency-Key` header, `wait_ms` 0–8000, `captured_at` for words said earlier on a device), then sort it. `201` with the reply envelope (`spoken`, `capture`, `results`, `warnings`, …); a repeat with the same key, or the same words from the same source within two minutes, is `200` with `capture.duplicate: true` and creates nothing |
+| `POST /api/capture` | Store text (`text`, optional `source`, `idempotency_key` or the `Idempotency-Key` header, `wait_ms` 0–8000, `captured_at` for words said earlier on a device), then sort it. `201` with the reply envelope (`spoken`, `capture`, `results`, `warnings`, …); a repeat with the same key and the same words, or the same words from the same source within two minutes, is `200` with `capture.duplicate: true` and creates nothing. Other words sent with a key already used are stored as a new capture, never dropped; an empty key, or `None`/`null`/`undefined`, counts as no key |
 | `GET /api/captures` | Newest first with their items, plus `counts: { pending, open_items }`. Query: `limit` (1–200, default 50), `status` |
 | `GET /api/captures/:id` | One capture |
 | `POST /api/captures/:id/retry` | Sort a waiting capture now (`409` if already sorted) |

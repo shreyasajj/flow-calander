@@ -117,7 +117,9 @@ Android default-assistant workflow: Home Assistant's companion app can be set as
 ### 2.3 What Flow guarantees to this caller
 
 - The text is stored before anything else happens. If the model is down the answer is still `201` with a truthful sentence ("Saved. The AI is unavailable right now…").
-- A repeat with the same `Idempotency-Key` creates nothing and returns the original answer (scenario 14).
+- A repeat with the same `Idempotency-Key` and the same sentence creates nothing and returns the original answer (scenario 14).
+- A different sentence with a key already used is never dropped: it is stored and answered as a new sentence. So a template that renders a constant key, or an empty one, or `None`, loses nothing (an empty key or `None`/`null`/`undefined` counts as no key; only the two-minute repeat rule applies then).
+- "Flow, my plan for today …" cut off by the speech recogniser is kept as a thought; only a question or a request ("what's my plan today", "tell me / read / show my plan") is answered as the plan.
 - `spoken` never says something was created unless the transaction committed.
 - The answer arrives within `wait_ms` plus a small margin; `rest_command`'s 10-second timeout is above the 6-second wait.
 

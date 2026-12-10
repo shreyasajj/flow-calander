@@ -15,9 +15,9 @@ All paths are under `/api`. JSON in and out. Times are epoch milliseconds unless
 | Integration token | `Authorization: Bearer flow_…` | Only the routes its scopes list (table below) |
 | No authentication configured | – | Full (existing behaviour) |
 
-The password itself is not a credential: it is sent only to `POST /api/auth/login`, which answers with a random session token (stored by the server as a SHA-256 only). A device that still sends the password as `x-auth-token` gets `401 { "error": "Unauthorized" }` and signs in again. Password sessions are renewed while they are used and end after `SESSION_DAYS` (default 30) unused; signing out ends one at once, and starting the server with a changed or removed `APP_PASSWORD` ends all of them. Authelia sessions keep their fixed lifetime.
+The password itself is not a credential: it is sent only to `POST /api/auth/login`, which answers with a random session token (stored by the server as a SHA-256 only). A device that still sends the password as `x-auth-token` gets `401 { "error": "Unauthorized" }` and signs in again. Password sessions are renewed while they are used and end after `SESSION_DAYS` (default 30; an empty value counts as not set) unused; signing out ends one at once, and starting the server with a changed or removed `APP_PASSWORD` ends all of them. Authelia sessions keep their fixed lifetime.
 
-A request with an `Authorization: Bearer` header is judged by that header alone: a cookie or `x-auth-token` sent with it is never consulted. A bearer value that is not a live integration token is `401 { "error": "Unauthorized", "code": "unauthorized", "spoken": "Flow did not accept this device. Its token may have been revoked." }`; a live token on a route its scopes do not list is `403 { "error": "This token is not allowed to do that", "code": "forbidden", "spoken": "This device is not allowed to do that in Flow." }`. `Authorization` is not in `Access-Control-Allow-Headers`: integration tokens are for servers such as Home Assistant, not for web pages.
+A request with an `Authorization` header starting with `Bearer` is judged by that header alone: a cookie or `x-auth-token` sent with it is never consulted. A malformed bearer header (`Bearer` with no token, or with more than one word) is not a live token, so it is the `401` below, never a fall-through to the session. A bearer value that is not a live integration token is `401 { "error": "Unauthorized", "code": "unauthorized", "spoken": "Flow did not accept this device. Its token may have been revoked." }`; a live token on a route its scopes do not list is `403 { "error": "This token is not allowed to do that", "code": "forbidden", "spoken": "This device is not allowed to do that in Flow." }`. `Authorization` is not in `Access-Control-Allow-Headers`: integration tokens are for servers such as Home Assistant, not for web pages.
 
 What each scope reaches (exact method and path; anything else, including routes added later, is `403` for a token):
 
@@ -90,7 +90,9 @@ Every voice-facing endpoint (`/capture`, `/say`, and the action endpoints Home A
 ### 1.4 Idempotency
 
 - Any `POST` that creates something accepts `Idempotency-Key: <string up to 200 characters>` (or `idempotency_key` in the body, for clients that cannot set headers).
-- The first request with a key is processed and its outcome is tied to the key. A repeat with the same key returns the original outcome with status `200` and `duplicate: true`; nothing is created again. The body of the repeat is ignored.
+- The first request with a key is processed and its outcome is tied to the key. A repeat with the same key returns the original outcome with status `200` and `duplicate: true`; nothing is created again.
+- For captures (`/api/capture`, `/api/say`) a repeat is the same key **and** the same text (after trimming). Other text sent with a key already used is never dropped: it is stored as a new capture without the key and handled as any new request (`201`, or answered as a command), so a client whose key does not change between sentences loses nothing.
+- A key that is empty, only spaces, or `None`, `null` or `undefined` (any case) — what a template renders for a missing value — counts as no key. A blank header falls back to `idempotency_key` in the body.
 - Keys are remembered for as long as the row they created exists (captures keep theirs permanently, with a unique index).
 - Captures additionally detect accidental repeats without a key: identical text from the same source within 120 seconds is treated as a duplicate.
 - From P3, `PATCH` on tasks and events is safe to repeat because of `version` (§4.2).
@@ -127,7 +129,7 @@ Request:
 
 Behaviour, in this order:
 
-1. Validate. Look up the idempotency key, then the 120-second duplicate rule. A duplicate returns `200` with the existing capture and `duplicate: true`.
+1. Validate. Look up the idempotency key (a repeat only with the same text, see §1.4), then the 120-second duplicate rule. A duplicate returns `200` with the existing capture and `duplicate: true`.
 2. Insert the `captures` row (`status = 'pending'`). From here the text cannot be lost.
 3. Start interpretation. Wait up to `wait_ms`.
 4. Answer `201` with the envelope.
@@ -235,19 +237,19 @@ Behaviour:
 
 1. Validate (a `400` carries `spoken`, as for `/api/capture`). Match the sentence against the intent table below; matching is a pure function, so it happens before anything is stored.
 2. Store the sentence as a capture, `kind = 'command'` (stored already processed, so it never waits for the AI) or `kind = 'capture'`. From here it cannot be lost. Idempotency and the 120-second repeat rule work as for `/api/capture`; the repeat rule also compares `kind`.
-3. The stored row decides what is answered: a repeat with the same key is answered as what was stored first, whatever its body says.
+3. The stored row decides what is answered: a repeat (same key and same text, or the 120-second rule) is answered as what was stored first. A key reused with other text is a new sentence (§1.4): a thought after a command with the same key is captured, a command after a thought is answered.
 4. A command is answered from the calendar as it is now, without a model: `200` with the envelope, `capture.status` `processed`, and `results: [{ "type": "answer", "action": "found", "topic": "plan_today" | "whats_next", "items": [{ "type": "task" | "event", "id", "title", "start_ts", "end_ts" }] }]`. `items` lists exactly the entries named in `spoken` plus those counted as "and N more". A repeated command answers again from the current plan and writes nothing new.
 5. If the plan cannot be read: `500` with the full envelope, `ok: false`, `error: "Could not read the plan"`, `code: "internal"`, `spoken: "I couldn't read your plan just now."`. The sentence is already stored.
 6. Anything else is exactly `POST /api/capture`: `201` with the envelope, or `200` with `capture.duplicate: true` for a repeat.
 7. From P9, questions and change requests that extraction identifies go to the assistant, with `conversation_id` continuity.
 
-Commands are left out of `GET /api/captures` (the inbox); `GET /api/captures?kind=command` lists them.
+Commands are left out of `GET /api/captures` (the inbox); `GET /api/captures?kind=command` lists them. Commands are kept for seven days after they were said, then removed by the background loop; thoughts (`kind = 'capture'`) are never removed by it.
 
 The P2 intent table (whole-sentence matches only, at most eight words, after lower-casing, removing punctuation and a leading "hey", "ok", "flow" or "please" and a trailing "please"; a sentence with more in it is captured):
 
 | Intent | Examples that match | Examples that are captured instead |
 |---|---|---|
-| `plan_today` | "what's my plan today", "what does my day look like", "what do I have today" | "my plan today is to finish the report", "what's my plan tomorrow" |
+| `plan_today` | "what's my plan today", "what does my day look like", "what do I have today", "tell me my plan", "read my plan for today", "show me my schedule" | "my plan for today" (no question word: often a thought cut off by the speech recogniser), "my plan today is to finish the report", "what's my plan tomorrow" |
 | `whats_next` | "what's next", "what's up next", "what's next on my calendar" | "remind me what's next week", "what should I do next" (P5) |
 
 Intents available by phase:
@@ -276,12 +278,12 @@ Intents available by phase:
 | Endpoint | Change | Compatibility |
 |---|---|---|
 | `POST /api/auth/login` | `token` in the response is a random session token, not the password | Clients holding the old value get `401` once and sign in again. Replies under `/api/auth` carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer` in every mode |
-| `POST /api/auth/logout` | Available in every mode. With a password session in `x-auth-token` it ends that session; otherwise, with OIDC, the Authelia handler runs as before; without OIDC it answers `{ ok: true }` (nothing to end). Always `200 { ok: true }` | Additive; an older server answers `404`, which the UI treats as signed out |
+| `POST /api/auth/logout` | Available in every mode. Ends every session the request presents: a password or app session in `x-auth-token`, and with OIDC the browser cookie too. The cookie is ended only by a request from Flow's own origin (or a JSON request without `Origin`), the same check as every cookie request; `200 { ok: true }`, also when there was nothing to end. A request that presents only the cookie, from another origin, is `403 { "error": "Invalid request origin" }` | Additive; an older server answers `404`, which the UI treats as signed out |
 | `GET /api/auth` | `authenticated` in every mode: `true` on an open server and for a session (header or cookie), `false` otherwise (an integration token is not a sign-in). Without OIDC `{ required, authenticated }`; with OIDC `{ required, oidc: true, password, authenticated }` | Additive |
 | `GET /api/buddies` | `secret` omitted. `POST /api/buddies` still returns it, the only time it is shown | The UI shows the secret only when the buddy is created |
 | `POST /api/ai/task`, `POST /api/ai/assist` | A project name that matches no project is no longer created; the draft has `project_id: null` and `new_project: "<name>"` (trimmed, at most 80 characters) | Additive; an older UI ignores `new_project` and saves the task without a project |
-| `POST /api/tasks` | Optional `new_project` (string): with no `project_id`, the project of that name (case-insensitive) is found or created together with the task, in one transaction. Not a string: `400 Invalid project name`. Response unchanged | Additive |
-| Any `/api` route, errors no handler answers (a body that is not valid JSON, an unexpected failure) | `{ "error": "The request could not be read", "code": "invalid_request" }` with the original 4xx, or `{ "error": "Something went wrong", "code": "internal" }` with 500, instead of Express's HTML page. The request body is never repeated or logged. On `/api/say` the reply also has `spoken` | Clients that read `error` keep working |
+| `POST /api/tasks` | Optional `new_project` (string): with no `project_id`, the project of that name (case-insensitive, also for non-ASCII letters, as the assistant matches names) is found or created together with the task, in one transaction. Not a string: `400 Invalid project name`. Response unchanged | Additive |
+| Any `/api` route, errors no handler answers (a body that is not valid JSON, an unexpected failure) | `{ "error": "The request could not be read", "code": "invalid_request" }` with the original 4xx, or `{ "error": "Something went wrong", "code": "internal" }` with 500, instead of Express's HTML page. The request body is never repeated or logged. On `/api/say` the reply also has `spoken`. JSON bodies are read only below `/api`; on any other path the body is not read at all | Clients that read `error` keep working |
 
 ---
 
