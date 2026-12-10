@@ -243,8 +243,8 @@ Intents available by phase:
 | Endpoint | Auth | Request | Response |
 |---|---|---|---|
 | `GET /api/tokens` | Full | – | `[{ id, name, scopes, created_at, last_used_at, revoked_at }]` (never the secret) |
-| `POST /api/tokens` | Full | `{ name, scopes: ["say","read"] }` | `{ id, name, scopes, token: "flow_…" }`; the token is shown once. `400` on an open server (no authentication configured) |
-| `DELETE /api/tokens/:id` | Full | – | `{ ok: true }` (revokes) |
+| `POST /api/tokens` | Full | `{ name, scopes: ["say","read"] }` | `{ id, name, scopes, created_at, token: "flow_…" }`; the token is shown once. `400` with `fields` for a bad name or scope; `400` on an open server (no authentication configured) |
+| `DELETE /api/tokens/:id` | Full | – | `{ ok: true }` (revokes; revoking again keeps the first time); `404 { error: "Token not found", code: "not_found" }` for an unknown id |
 
 ### Changed in P2
 
@@ -253,6 +253,7 @@ Intents available by phase:
 | `POST /api/auth/login` | `token` in the response is a random session token, not the password | Clients holding the old value get `401` once and sign in again |
 | `POST /api/auth/logout` | Available in password mode as well | Additive |
 | `GET /api/buddies` | `secret` omitted | The UI shows the secret only when the buddy is created |
+| Any `/api` route, errors no handler answers (a body that is not valid JSON, an unexpected failure) | `{ "error": "The request could not be read", "code": "invalid_request" }` with the original 4xx, or `{ "error": "Something went wrong", "code": "internal" }` with 500, instead of Express's HTML page. The request body is never repeated or logged. On `/api/say` the reply also has `spoken` | Clients that read `error` keep working |
 
 ---
 
