@@ -704,3 +704,25 @@ describe('<App> inbox', () => {
     expect(screen.getByLabelText('Starts').value).not.toBe('');
   });
 });
+
+describe('<App> saving for later', () => {
+  const envelope = { ok: true, spoken: 'Saved. I kept 1 idea in your inbox.', capture: { id: 'c1', status: 'processed', duplicate: false }, conversation_id: null, results: [], schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] }, follow_up: null, warnings: [], approval_required: null };
+
+  it('saving for later closes the dialog, refreshes and confirms', async () => {
+    const server = await renderApp({ routes: { 'POST /capture': envelope } });
+    const loads = calls(server, 'GET', '/captures').length;
+    await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+    await userEvent.type(screen.getByPlaceholderText(/type it here/), 'maybe a weather station');
+    await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
+    expect(await screen.findByText('Saved. I kept 1 idea in your inbox.')).toHaveClass('toast');
+    expect(dialog('Ask Flow AI')).toBeNull();
+    await waitFor(() => expect(calls(server, 'GET', '/captures').length).toBe(loads + 1));
+  });
+
+  it('a server without an inbox offers no "Save for later"', async () => {
+    await renderApp({ routes: { 'GET /captures': fail(404, 'not found') } });
+    await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+    expect(dialog('Ask Flow AI')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save for later' })).toBeNull();
+  });
+});

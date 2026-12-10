@@ -410,6 +410,7 @@ export default function App() {
           whisperEnabled={Boolean(settings.whisper?.url)}
           initialText={modal.initialText}
           onClose={() => setModal(null)}
+          onCaptured={inbox ? (msg) => { setModal(null); refresh().catch(() => {}); notify(msg); } : undefined}
           onResult={(r) => setModal(r.type === 'update_event'
             ? { type: 'event', event: r.event, changes: r.changes, scope: r.scope }
             : { type: r.type, draft: r.draft })}

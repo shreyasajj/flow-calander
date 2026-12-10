@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { post, apiUrl, authHeaders } from '../api.js';
 import { platform } from '../platform.js';
 import { speak, stopSpeaking, getSpeakReplies, setSpeakReplies } from '../speech.js';
+import { sendCapture } from '../capture.js';
 
 export const PLAN_QUESTION = 'What\'s my plan today?';
 
@@ -20,8 +21,10 @@ function pickMime() {
  * an existing event, or asks a follow-up question, which you answer here.
  * `onResult` gets the final answer: { type: 'task' | 'event', draft } or
  * { type: 'update_event', event, changes, scope }.
+ * With `onCaptured`, the words can also be kept in the inbox ("Save for later"), and are kept
+ * there when the AI is unavailable; `onCaptured` gets the sentence confirming it.
  */
-export default function VoiceModal({ onClose, onResult, whisperEnabled, initialText = '' }) {
+export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabled, initialText = '' }) {
   const useWhisper = whisperEnabled && canRecord;
   const [nativeSpeech, setNativeSpeech] = useState(false);
   const [listening, setListening] = useState(false);
@@ -156,6 +159,26 @@ export default function VoiceModal({ onClose, onResult, whisperEnabled, initialT
     onClose();
   };
 
+  /** Keep `words` in the inbox; confirms through onCaptured. Errors are left to the caller. */
+  const keep = async (words, source, prefix = '') => {
+    const { reply } = await sendCapture(words, source);
+    const message = prefix + reply.spoken;
+    if (speakReplies) speak(message);
+    onCaptured(message);
+  };
+
+  const saveForLater = async () => {
+    setBusy(true);
+    setError('');
+    stopSpeaking();
+    try {
+      await keep(text.trim(), 'app');
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  };
+
   // `said` is what to send; by default what's in the text box (the button is disabled without it).
   const send = async (said = text.trim()) => {
     setBusy(true);
@@ -178,6 +201,15 @@ export default function VoiceModal({ onClose, onResult, whisperEnabled, initialT
         onResult(result);
       }
     } catch (e) {
+      // The AI is down: keep what the user said (all of it, in a conversation) rather than lose it.
+      // Asking for today's plan is not something to keep.
+      if (onCaptured && e.status === 502 && said !== PLAN_QUESTION) {
+        const words = conversation.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
+        try {
+          await keep(words, 'assist_fallback', 'The AI is unavailable. ');
+          return;
+        } catch { /* not kept either: show the AI's error, as without the inbox */ }
+      }
       setError(e.message);
       setBusy(false);
     }
@@ -246,6 +278,9 @@ export default function VoiceModal({ onClose, onResult, whisperEnabled, initialT
         <div className="modal-actions">
           <span className="spacer" />
           <button className="btn" onClick={close}>Cancel</button>
+          {onCaptured && (
+            <button className="btn" onClick={saveForLater} disabled={busy || transcribing || !text.trim()}>Save for later</button>
+          )}
           <button className="btn primary" onClick={() => send()} disabled={busy || transcribing || !text.trim()}>
             {busy ? 'Thinking…' : messages.length ? 'Reply' : '✨ Create with AI'}
           </button>
