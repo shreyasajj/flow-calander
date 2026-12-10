@@ -9,6 +9,7 @@ import Database from 'better-sqlite3';
 import { migrate, schemaVersion } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import baseline from '../../src/migrations/001-baseline.js';
+import { legacySchema } from '../support/legacy-schema.js';
 
 const mem = () => new Database(':memory:');
 const dirs = [];
@@ -30,7 +31,7 @@ const creating = (version, name, table) => {
 
 /** A database as the server built it before migrations existed: the schema, no bookkeeping, some rows. */
 function legacy(db) {
-  baseline.up(db);
+  legacySchema(db);
   db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p1', 'Home', '#123456', 1)").run();
   db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes, min_chunk_minutes,
     deadline_ts, status, category, created_at) VALUES ('t1', 'Fix the gate', 'rusty', 'p1', 'high', 45, 15, 99, 'todo', 'personal', 2)`).run();
@@ -237,6 +238,20 @@ test('only the newest five backups are kept', () => {
   assert.deepEqual(fs.readdirSync(backupDir).sort(), [
     'flow-pre-v1-10.db', 'flow-pre-v1-1700000000000.db', 'flow-pre-v1-4.db', 'flow-pre-v1-5.db', 'flow-pre-v1-6.db', 'my-own-copy.db',
   ]);
+  db.close();
+});
+
+test('a migration failing on every start does not fill the disk with backups', () => {
+  const dir = tmp();
+  const backupDir = path.join(dir, 'backups');
+  const db = legacy(new Database(path.join(dir, 'flow.db')));
+  const broken = { version: 1, name: 'broken', up() { throw new Error('boom'); } };
+  for (let t = 1; t <= 8; t++) assert.throws(() => migrate(db, [broken], { backupDir, now: () => t }), /boom/);
+  assert.deepEqual(fs.readdirSync(backupDir).sort(),
+    ['flow-pre-v1-4.db', 'flow-pre-v1-5.db', 'flow-pre-v1-6.db', 'flow-pre-v1-7.db', 'flow-pre-v1-8.db']);
+  const copy = new Database(path.join(backupDir, 'flow-pre-v1-8.db'), { readonly: true });
+  assert.equal(copy.prepare("SELECT title FROM tasks WHERE id = 't1'").get().title, 'Fix the gate', 'the newest backup is a good one');
+  copy.close();
   db.close();
 });
 

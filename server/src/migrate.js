@@ -49,17 +49,21 @@ export function migrate(db, migrations, { backupDir, now = Date.now, keep = 5 } 
   }
 
   const record = db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)');
-  for (const m of pending) {
-    try {
-      db.transaction(() => {
-        m.up(db);
-        record.run(m.version, m.name, now());
-      })();
-    } catch (e) {
-      throw new Error(`Migration ${m.version} ${m.name} failed: ${e.message}. Your data is unchanged by this step; backup: ${backup ?? 'none'}`, { cause: e });
+  try {
+    for (const m of pending) {
+      try {
+        db.transaction(() => {
+          m.up(db);
+          record.run(m.version, m.name, now());
+        })();
+      } catch (e) {
+        throw new Error(`Migration ${m.version} ${m.name} failed: ${e.message}. Your data is unchanged by this step; backup: ${backup ?? 'none'}`, { cause: e });
+      }
     }
+  } finally {
+    // Also after a failure: a server that fails on every start would otherwise add a copy each time.
+    // The copy just made is the newest, so it is always kept.
+    if (backup) pruneBackups(backupDir, keep);
   }
-
-  if (backup) pruneBackups(backupDir, keep);
   return { from, to: last, applied: pending.map((m) => m.name), backup };
 }
