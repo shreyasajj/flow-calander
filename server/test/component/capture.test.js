@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { startServer, clearSeed, waitFor } from '../support/server.js';
 import { startFake, UNREACHABLE } from '../support/fakes.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
 
 let server;
 let ollama;
@@ -575,7 +576,7 @@ describe('retry and status', () => {
     const { data } = await call('/capture', { text: 'Status check capture', wait_ms: 1000 });
     const { status, data: s } = await patient.api('/status');
     assert.equal(status, 200);
-    assert.equal(s.schema_version, 3);
+    assert.equal(s.schema_version, MIGRATIONS.length);
     assert.equal(s.captures.pending, 1);
     assert.equal(s.captures.oldest_pending_at, (await read(data.capture.id)).created_at);
     assert.equal(s.captures.last_error, 'model failed');

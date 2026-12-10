@@ -280,7 +280,7 @@ function beforeTokens() {
 
 test('migration 3 adds sessions and tokens and marks existing captures as captures', () => {
   const db = beforeTokens();
-  const result = migrate(db, MIGRATIONS);
+  const result = migrate(db, MIGRATIONS.slice(0, 3));
   assert.deepEqual(result.applied, ['tokens-sessions']);
   assert.ok(tableExists(db, 'sessions') && tableExists(db, 'api_tokens'));
   assert.deepEqual(columns(db, 'sessions'), ['hash', 'kind', 'expires', 'created_at']);
@@ -311,4 +311,67 @@ test('a server that never used Authelia migrates without that table', () => {
   migrate(db, MIGRATIONS);
   assert.equal(tableExists(db, 'oidc_sessions'), false);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 0);
+});
+
+// ---------- 004: plans, block identity, kv ----------
+
+/** A database as P2 left it: migrations 1 to 3. */
+function beforePlans() {
+  const db = mem();
+  migrate(db, MIGRATIONS.slice(0, 3));
+  return db;
+}
+const indexExists = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?").get(name));
+
+test('migration 4 adds plans and numbers existing blocks per task in time order', () => {
+  const db = beforePlans();
+  for (const id of ['a', 'b']) db.prepare("INSERT INTO tasks (id, title, created_at) VALUES (?, 'x', 1)").run(id);
+  const block = db.prepare('INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts) VALUES (?, ?, ?, ?)');
+  // Out of time order, and two of task a sharing a start (ties go by id).
+  block.run('a-late', 'a', 300, 400);
+  block.run('a-tie-2', 'a', 100, 200);
+  block.run('a-tie-1', 'a', 100, 150);
+  block.run('b-only', 'b', 50, 60);
+  const result = migrate(db, MIGRATIONS);
+  assert.deepEqual(result.applied, ['plans']);
+  assert.deepEqual(db.prepare('SELECT id, seq, kind, locked, status, plan_id FROM schedule_blocks ORDER BY task_id, seq').all(), [
+    { id: 'a-tie-1', seq: 0, kind: 'task', locked: 0, status: 'planned', plan_id: null },
+    { id: 'a-tie-2', seq: 1, kind: 'task', locked: 0, status: 'planned', plan_id: null },
+    { id: 'a-late', seq: 2, kind: 'task', locked: 0, status: 'planned', plan_id: null },
+    { id: 'b-only', seq: 0, kind: 'task', locked: 0, status: 'planned', plan_id: null },
+  ]);
+  assert.ok(indexExists(db, 'schedule_blocks_task_seq'));
+  assert.ok(indexExists(db, 'plans_created'));
+  assert.deepEqual(columns(db, 'plans'), ['id', 'created_at', 'reason', 'summary', 'duration_ms']);
+  assert.deepEqual(db.prepare('SELECT key, value FROM kv').all(), [{ key: 'revision', value: '1' }]);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM plans').get().n, 0);
+});
+
+test('migration 4 runs on a database with no blocks', () => {
+  const db = beforePlans();
+  migrate(db, MIGRATIONS);
+  assert.equal(schemaVersion(db), 4);
+  assert.ok(indexExists(db, 'schedule_blocks_task_seq'));
+  assert.equal(db.prepare("SELECT value FROM kv WHERE key = 'revision'").get().value, '1');
+});
+
+test('migration 4 numbers blocks whose task is gone', () => {
+  // Written by an older server with foreign keys off: blocks of deleted tasks are still there.
+  const db = beforePlans();
+  db.pragma('foreign_keys = OFF');
+  const block = db.prepare('INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts) VALUES (?, ?, ?, ?)');
+  block.run('o1', 'deleted', 200, 300);
+  block.run('o2', 'deleted', 100, 200);
+  db.pragma('foreign_keys = ON');
+  migrate(db, MIGRATIONS);
+  assert.deepEqual(db.prepare('SELECT id, seq FROM schedule_blocks ORDER BY seq').all(), [{ id: 'o2', seq: 0 }, { id: 'o1', seq: 1 }]);
+});
+
+test('a second block cannot take a seq its task already uses', () => {
+  const db = mem();
+  migrate(db, MIGRATIONS);
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('a', 'x', 1)").run();
+  db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq) VALUES ('b1', 'a', 1, 2, 0)").run();
+  assert.throws(() => db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq) VALUES ('b2', 'a', 3, 4, 0)").run(), /UNIQUE/);
+  db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq) VALUES ('b2', 'a', 3, 4, 1)").run();
 });

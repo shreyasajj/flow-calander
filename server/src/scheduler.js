@@ -14,8 +14,8 @@ export function rebuildSchedule() {
 
   const persist = db.transaction(() => {
     db.prepare('DELETE FROM schedule_blocks').run();
-    const insert = db.prepare('INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts) VALUES (?, ?, ?, ?)');
-    for (const b of blocks) insert.run(b.id, b.task_id, b.start_ts, b.end_ts);
+    const insert = db.prepare('INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq) VALUES (?, ?, ?, ?, ?)');
+    for (const b of blocks) insert.run(b.id, b.task_id, b.start_ts, b.end_ts, b.seq);
   });
   persist();
 
