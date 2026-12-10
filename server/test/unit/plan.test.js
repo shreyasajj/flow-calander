@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeIntervals, subtractBusy, computeFreeSlots, taskOrder, parseHM, planSchedule } from '../../src/plan.js';
+import { mergeIntervals, subtractBusy, computeFreeSlots, taskOrder, parseHM, planSchedule, dayWindows, GRID_MS } from '../../src/plan.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -145,4 +145,75 @@ test('a task that fits before an earlier-planned block gets no extra time after 
   const r = plan([lunch, quick], [], s);
   assert.deepEqual(blocksOf(r, lunch.id).map((b) => [b.start_ts, b.end_ts]), [[at(0, 12), at(0, 13)]]);
   assert.deepEqual(blocksOf(r, quick.id).map((b) => [b.start_ts, b.end_ts]), [[at(0, 9), at(0, 9, 30)]]);
+});
+
+// ---------- repairs: the grid, the minimum block, the order ----------
+
+const spans = (r, id) => blocksOf(r, id).map((b) => [b.start_ts, b.end_ts]);
+
+test('a block after an event that ends off the grid starts on the next quarter hour', () => {
+  const t = task({ duration_minutes: 30 });
+  const r = plan([t], [{ start_ts: at(0, 9), end_ts: at(0, 10, 5) }]);
+  assert.deepEqual(spans(r, t.id), [[at(0, 10, 15), at(0, 10, 45)]]);
+});
+
+test('after a 50-minute task the next one starts on the quarter hour', () => {
+  const first = task({ duration_minutes: 50, priority: 'high' });
+  const second = task({ duration_minutes: 30 });
+  const r = plan([first, second]);
+  assert.deepEqual(spans(r, first.id), [[at(0, 9), at(0, 9, 50)]]);
+  assert.deepEqual(spans(r, second.id), [[at(0, 10), at(0, 10, 30)]]);
+  for (const b of r.blocks) assert.equal(b.start_ts % GRID_MS, 0);
+});
+
+test('a 90-minute task with a 60-minute minimum is never left a 30-minute tail', () => {
+  // Free 09:00-10:00, then 11:00-17:00.
+  const t = task({ duration_minutes: 90, min_chunk_minutes: 60 });
+  const r = plan([t], [{ start_ts: at(0, 10), end_ts: at(0, 11) }]);
+  const chunks = spans(r, t.id);
+  assert.ok(chunks.length === 1 || chunks.every(([s, e]) => e - s >= 60 * MIN), JSON.stringify(chunks));
+  assert.deepEqual(chunks, [[at(0, 11), at(0, 12, 30)]]);
+  assert.equal(r.health[t.id].unscheduledMinutes, 0);
+});
+
+test('a gap is shortened so the rest still makes a whole block', () => {
+  // Free 09:00-11:00, then 12:00-17:00: 150 minutes become 90 + 60, not 120 + 30.
+  const t = task({ duration_minutes: 150, min_chunk_minutes: 60 });
+  const r = plan([t], [{ start_ts: at(0, 11), end_ts: at(0, 12) }]);
+  assert.deepEqual(spans(r, t.id), [[at(0, 9), at(0, 10, 30)], [at(0, 12), at(0, 13)]]);
+});
+
+test('a task shorter than its minimum is one block', () => {
+  // A 30-minute gap first: the 30-minute task fits it whole, though its minimum is an hour.
+  const t = task({ duration_minutes: 30, min_chunk_minutes: 60 });
+  const r = plan([t], [{ start_ts: at(0, 9, 30), end_ts: at(0, 12) }]);
+  assert.deepEqual(spans(r, t.id), [[at(0, 9), at(0, 9, 30)]]);
+});
+
+test('a window may run past midnight', () => {
+  const hours = { ...allOff, mon: { enabled: true, start: '22:00', end: '26:00' } };
+  assert.deepEqual(dayWindows(hours, at(0, 0), at(2, 0)), [[at(0, 22), at(1, 2)]]);
+  // Clipped to the range asked for, and a window that ends before it starts is nothing.
+  assert.deepEqual(dayWindows(hours, at(1, 1), at(2, 0)), [[at(1, 1), at(1, 2)]]);
+  assert.deepEqual(dayWindows({ ...allOff, mon: { enabled: true, start: '17:00', end: '09:00' } }, at(0, 0), at(1, 0)), []);
+});
+
+test('two tasks created in the same instant are ordered by id', () => {
+  const b = task({ id: 'same-b', created_at: 5 });
+  const a = task({ id: 'same-a', created_at: 5 });
+  const r = plan([b, a]);
+  assert.equal(blocksOf(r, 'same-a')[0].start_ts, at(0, 9));
+  assert.equal(blocksOf(r, 'same-b')[0].start_ts, at(0, 10));
+  assert.equal(taskOrder(a, b) < 0, true);
+  assert.equal(taskOrder(b, a) > 0, true);
+});
+
+test('blocks come back in time order', () => {
+  // The urgent task is placed first but lands after the meeting; the later one takes the hour before it.
+  const urgent = task({ priority: 'asap', duration_minutes: 120, min_chunk_minutes: 120 });
+  const later = task({ duration_minutes: 60, min_chunk_minutes: 30 });
+  const r = plan([urgent, later], [{ start_ts: at(0, 10), end_ts: at(0, 10, 30) }]);
+  assert.deepEqual(r.blocks.map((b) => b.task_id), [later.id, urgent.id]);
+  const starts = r.blocks.map((b) => b.start_ts);
+  assert.deepEqual(starts, [...starts].sort((x, y) => x - y));
 });
