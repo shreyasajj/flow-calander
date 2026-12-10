@@ -36,7 +36,7 @@ No detection of "which old version is this" is needed, which is the point of mak
 
 - If at least one migration is pending **and** the database already holds user tables (the `tasks` table exists), the runner first writes a consistent copy with `VACUUM INTO '<DATA_DIR>/backups/flow-pre-v<next>-<timestamp>.db'`. `VACUUM INTO` is a single synchronous statement, includes the write-ahead log's content, and works on a live connection.
 - A new empty database is not backed up; there is nothing to protect.
-- The five most recent `flow-pre-*.db` files are kept; older ones are deleted after a successful migration.
+- The five most recent `flow-pre-*.db` files are kept; older ones are deleted after each upgrade attempt, successful or not, so a server that fails the same migration on every start does not fill the disk. The copy just written is the newest and is never deleted.
 - If the backup cannot be written, startup stops before any migration runs.
 - Later (P14): a daily backup by the tick loop into the same directory with its own retention, and `GET /api/export`.
 

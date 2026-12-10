@@ -74,7 +74,7 @@ docker compose pull && docker compose up -d
 
 Your tasks and settings live in the `flow-data` volume and survive updates. The release notes for each version are on the [releases page](https://github.com/shreyasajj/flow-calander/releases).
 
-**Automatic backup before a database upgrade.** When a new version needs to change the database, Flow first writes a copy to `backups/flow-pre-v<N>-<time>.db` in the data volume (`<N>` is the first new schema version, `<time>` milliseconds since 1970). The five newest copies are kept. A start without a schema change writes no backup. If an upgrade step fails, Flow does not start, the error names the step and the backup, and the database is left as it was before that step.
+**Automatic backup before a database upgrade.** When a new version needs to change the database, Flow first writes a copy to `backups/flow-pre-v<N>-<time>.db` in the data volume (`<N>` is the first new schema version, `<time>` milliseconds since 1970). The five newest copies are kept, also when an upgrade fails, so a server that fails on every start does not fill the disk. A start without a schema change writes no backup. If an upgrade step fails, Flow does not start, the error names the step and the backup, and the database is left as it was before that step.
 
 **Going back to an older version:**
 
@@ -116,7 +116,7 @@ Set these in `docker-compose.yml` (or with `-e` on `docker run`):
 | `DATA_DIR` | `/data` | Where `flow.db` (SQLite) lives, with `backups/` beside it. Mounted as a volume. |
 | `CAPTURE_TICK_MS` | `30000` | How often captures still waiting for the AI are retried in the background, in milliseconds. |
 | `CAPTURE_RETRY_BASE_MS` | `60000` | Wait before retrying a capture the AI could not sort; later retries wait 5×, 15×, then 30× this. |
-| `CAPTURE_LLM_TIMEOUT_MS` | `120000` | How long one AI call for a capture may take before it is abandoned and retried later. |
+| `CAPTURE_LLM_TIMEOUT_MS` | `120000` | How long one AI call for a capture may take before it is abandoned and retried later. For all three, a value that is not a positive number means the default. |
 
 **Backup** = copy one file: `docker cp flow-calendar:/data/flow.db ./backup.db` (stop the container first, or the newest changes may still be in `flow.db-wal`). Copies taken before each upgrade are in `/data/backups` (see [Updating](#updating)).
 
@@ -343,8 +343,9 @@ Anything you say or type with **Save for later** in the 🎤 dialog goes to the 
 - **What becomes a task by itself:** only a clear commitment ("I need to…", "remind me to…", "I have to…"). It is scheduled like any task and shown as *✓ Added to tasks*. "Maybe", "someday" and "I've been thinking about" are kept as ideas; nothing is scheduled. The inbox notes which details the AI guessed (for example *guessed: duration, priority*), so you know what to check.
 - **Ideas, notes and questions** wait with **Make it a task** and **Dismiss**. Dismissed items stay, faded, with **Restore**. An **event** opens the event form with **Review**; once you save it, the item is linked to it. **Delete** removes a capture and its items; tasks and events already made from it stay.
 - **Automatic tasks:** on by default. To have every capture wait in the inbox instead, switch it off with `curl -X PUT localhost:3000/api/settings -H 'Content-Type: application/json' -d '{"capture":{"autoCreateTasks":false}}'` (there is no switch in Settings yet).
-- **Waiting for the AI** means the words are stored but the AI has not sorted them yet: Ollama is down, slow, or answered with something unusable. Flow retries in the background (after 1, 5, 15, then every 30 minutes by default) and after a restart; **Try now** retries at once. After three unusable answers the words are kept as one note, so nothing waits forever. Asking the AI something in the 🎤 dialog while Ollama is down saves the request to the inbox instead of showing an error.
-- **Offline:** when the server cannot be reached, **Save for later** (and an AI request) keeps the words on the device and says so. They are sent, oldest first and without duplicates, the next time the app loads data from a server that has the inbox. They stay on the device when you sign out or switch servers, and go to whichever server the device connects to next. A device keeps at most 100; beyond that it says the words were not kept.
+- **Waiting for the AI** means the words are stored but the AI has not sorted them yet: Ollama is down, slow, or answered with something unusable. Flow retries in the background (after 1, 5, 15, then every 30 minutes by default) and after a restart; **Try now** retries at once. After three unusable answers (including answers that are not JSON) the words are kept as one note, so nothing waits forever. The reason shown is short (*model unreachable*, *model timed out*, *model failed*, *model answer unreadable*, *could not save*) and never quotes what you said. Dates like "tomorrow" are read from when you said it, not from when the AI got to it. Asking the AI something in the 🎤 dialog while Ollama is down saves the request to the inbox instead of showing an error.
+- **Offline:** when the server cannot be reached (no connection, a proxy answering 502, 503 or 504, or a sign-in that expired), **Save for later** (and an AI request) keeps the words on the device and says so. They are sent, oldest first, without duplicates and with the time you said them, the next time the app loads data from a server that has the inbox (after signing in again, if that was the problem). They stay on the device when you sign out or switch servers, and go to whichever server the device connects to next. A device keeps at most 100; beyond that it says the words were not kept. Text longer than 8,000 characters is refused at once rather than kept. If the server still refuses something kept on the device, it is listed under **Not sent** in the inbox, in full, with **Copy** and **Discard**.
+- **Save for later while the AI is thinking:** the button stays usable, so an AI that hangs never holds your words; its late answer is then ignored.
 - A server older than the inbox: the app hides the inbox and **Save for later**, and everything else works as before.
 
 Nothing you capture is written to the server log.
@@ -416,7 +417,7 @@ curl -X POST localhost:3000/api/capture \
 
 | Route | What it does |
 |---|---|
-| `POST /api/capture` | Store text (`text`, optional `source`, `idempotency_key` or the `Idempotency-Key` header, `wait_ms` 0–8000), then sort it. `201` with the reply envelope (`spoken`, `capture`, `results`, `warnings`, …); a repeat with the same key, or the same words from the same source within two minutes, is `200` with `capture.duplicate: true` and creates nothing |
+| `POST /api/capture` | Store text (`text`, optional `source`, `idempotency_key` or the `Idempotency-Key` header, `wait_ms` 0–8000, `captured_at` for words said earlier on a device), then sort it. `201` with the reply envelope (`spoken`, `capture`, `results`, `warnings`, …); a repeat with the same key, or the same words from the same source within two minutes, is `200` with `capture.duplicate: true` and creates nothing |
 | `GET /api/captures` | Newest first with their items, plus `counts: { pending, open_items }`. Query: `limit` (1–200, default 50), `status` |
 | `GET /api/captures/:id` | One capture |
 | `POST /api/captures/:id/retry` | Sort a waiting capture now (`409` if already sorted) |

@@ -110,6 +110,7 @@ Request:
 | `source` | Optional: `app`, `voice`, `share`, `assist_fallback`, `offline`, `api` (default `api`). Anything else is `400` |
 | `idempotency_key` | Optional; header `Idempotency-Key` takes precedence |
 | `wait_ms` | Optional integer 0–8000, default 0. How long to wait for interpretation before answering |
+| `captured_at` | Optional: when the words were said, in milliseconds since 1970, for a capture a device kept while it could not send it. A whole number, at most five minutes ahead of the server's clock and at most a year old; anything else is `400`. Stored as the capture's `created_at`; relative dates ("tomorrow") are read from this time, in the planning time zone. Without it, the time the request arrives |
 
 Behaviour, in this order:
 
@@ -124,9 +125,13 @@ Response `spoken` by outcome:
 |---|---|---|
 | Interpreted | `processed` | "Saved. I added 2 tasks and kept 1 idea in your inbox." |
 | Still working | `pending` or `processing` | "Saved. I'll sort it out in a moment." |
-| Model unreachable | `pending` | "Saved. The AI is unavailable right now, so I'll sort it out when it's back." plus a warning |
+| Model unreachable, timed out or failing | `pending` | "Saved. The AI is unavailable right now, so I'll sort it out when it's back." plus a warning |
+| Deleted (by another request) while this one waited | `deleted` | "Saved, then deleted from your inbox." |
+| Interpreted, and every item since dismissed (a repeat) | `processed` | "Saved. Nothing from it is left in your inbox." |
 
-Errors: `400` (`text` missing, too long, bad `source`, bad `wait_ms`, over-long `idempotency_key`), `401`. Never `502`. A `400` names every offending field in `fields` and carries `spoken`: "I didn't catch anything to save." (no text), "That was too long to save in one go." (too long), otherwise "I couldn't save that.". A body that is not valid JSON is `400` with `code: "invalid_request"` and no `fields`; the reply and the server log never repeat the body.
+Dismissed items are not counted in `spoken`. A failure to write the result (`last_error` "could not save") is not reported as the AI being unavailable.
+
+Errors: `400` (`text` missing, too long, bad `source`, bad `wait_ms`, over-long `idempotency_key`, bad `captured_at`), `401`. Never `502`. A `400` names every offending field in `fields` and carries `spoken`: "I didn't catch anything to save." (no text), "That was too long to save in one go." (too long), otherwise "I couldn't save that.". A body that is not valid JSON is `400` with `code: "invalid_request"` and no `fields`; the reply and the server log never repeat the body.
 
 When every kept item is of one kind other than `task`, `spoken` names it ("kept 1 idea"); otherwise, and for clear tasks kept in the inbox because `capture.autoCreateTasks` is off, it says "item" ("Saved. I kept 1 item in your inbox.").
 
@@ -153,6 +158,10 @@ Query: `limit` (1–200, default 50), `status` (optional filter).
 
 Newest first. `entity.exists` is `false` when the linked task or event has since been deleted.
 
+`last_error` is why the last attempt failed, as a short reason, never an error message (messages can quote the model's answer and through it the text): `model unreachable`, `model timed out`, `model failed` (the model server answered with an error), `model answer unreadable` (not JSON, or no item list; after three such answers the text is kept as one note), `could not save`. `null` once processed.
+
+The model's values are bounded before they are stored: a duration is at most 8 hours (480 minutes); a deadline, start or end must be a full local date and time (`YYYY-MM-DDTHH:MM`, seconds allowed, no zone) between a day before the capture and two years after it. Anything else counts as not given; the item is kept.
+
 ### `GET /api/captures/:id`
 
 One capture in the same shape; `404` if unknown.
@@ -167,7 +176,7 @@ Deletes the capture and its items. Tasks and events created from it are kept. `{
 
 ### `POST /api/capture-items/:id/apply`
 
-Turns an open item of kind `task`, `idea`, `note` or `question` into a task, using the item's fields and the same validation as `POST /api/tasks`. Optional body overrides any task field.
+Turns an open item of kind `task`, `idea`, `note` or `question` into a task, using the item's fields and the same validation as `POST /api/tasks`. Optional body overrides any task field. If the project the item was matched to has since been deleted, the task is made without a project.
 
 Response `200`: `{ "item": {…}, "task": {…}, "schedule": {…} }`. Errors: `404`; `409` if the item is not `open` (with `current`: the item); `400` for kind `event` (events are reviewed in the event form, then linked with the next endpoint) or when the resulting task fails validation (for example an unknown `priority` override).
 
@@ -185,17 +194,17 @@ Response `200`: `{ "item": {…}, "task": {…}, "schedule": {…} }`. Errors: `
 
 ```json
 { "schema_version": 2,
-  "captures": { "pending": 1, "oldest_pending_at": 1765300000000, "last_error": "Ollama responded 500" },
+  "captures": { "pending": 1, "oldest_pending_at": 1765300000000, "last_error": "model failed" },
   "ai": { "last_ok_at": 1765299000000, "last_latency_ms": 5400 } }
 ```
 
-`captures.pending` counts captures not yet processed (`pending` or `processing`); `last_error` is the error of the most recently failed one still waiting, or `null`. `ai.last_ok_at` and `ai.last_latency_ms` stay `null` until the first successful extraction since the server started.
+`captures.pending` counts captures not yet processed (`pending` or `processing`); `last_error` is the reason (see `GET /api/captures`) of the most recently failed one still waiting, or `null`. `ai.last_ok_at` and `ai.last_latency_ms` stay `null` until the first successful extraction since the server started.
 
 Later phases add keys (`plan`, `notifications`, `integrations`). Clients must ignore unknown keys.
 
 ### Settings addition
 
-`GET /api/settings` and `PUT /api/settings` gain `capture: { "autoCreateTasks": true }`.
+`GET /api/settings` and `PUT /api/settings` gain `capture: { "autoCreateTasks": true }`. Only `true` or `false` changes it; any other value is ignored.
 
 ---
 
