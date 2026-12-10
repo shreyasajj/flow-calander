@@ -54,6 +54,20 @@ after(async () => {
 beforeEach(() => ollama.reset());
 
 describe('thoughts', () => {
+  test('S-20 by voice: a task that cannot fit before its deadline is said so', async () => {
+    // Four hours of work due in ninety minutes: wherever it goes, it ends after its deadline.
+    const due = new Date(Date.now() + 90 * 60 * 1000).toISOString().slice(0, 16);
+    ollama.on('POST /api/chat', items({ title: 'Write the grant report', duration_minutes: 240, deadline: due, stated: ['title', 'deadline', 'duration_minutes'] }));
+    const { data } = await sayIt({ text: 'write the grant report, four hours, due in ninety minutes', source: 'voice', wait_ms: 3000 });
+    assert.equal(data.capture.status, 'processed');
+    assert.equal(data.spoken, "Saved. I added 1 task. Write the grant report doesn't fit before its deadline.");
+    const schedule = (await server.api('/schedule')).data;
+    assert.equal(data.schedule_changes.plan_id, schedule.planId, 'the plan the reply describes is the current one');
+    const [task] = await tasksTitled('Write the grant report');
+    assert.ok(schedule.health[task.id].missesDeadline);
+    assert.ok(data.schedule_changes.issues.every((i) => i.task_id === task.id), 'only its own issues');
+  });
+
   test('a thought spoken through /say becomes a task, as through /capture', async () => {
     ollama.on('POST /api/chat', items({ title: 'Book the dentist' }));
     const { status, data } = await sayIt({ text: 'I need to book the dentist', source: 'home_assistant', wait_ms: 3000 });

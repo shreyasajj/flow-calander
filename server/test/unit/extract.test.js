@@ -1,6 +1,6 @@
 // Unit: turning the model's answer about a capture into clean inbox items, and the sentence that
 // reports what was written.
-import { test } from 'node:test';
+import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { extractionPrompt, normalizeItems, summarize, EXTRACT_SCHEMA, ITEM_KINDS, MAX_ITEMS } from '../../src/extract.js';
 
@@ -195,4 +195,32 @@ test('dates far from the time of capture are treated as not given', () => {
   assert.equal(one({ kind: 'event', start: '1999-01-08T15:00' }).fields.start_ts, null);
   const start = Date.UTC(2030, 0, 8, 15);
   assert.equal(one({ kind: 'event', start: '2030-01-08T15:00', end: '2099-01-08T15:00' }).fields.end_ts, start + 60 * MIN);
+});
+
+describe('saying when what was added does not fit', () => {
+  const said = (risks, createdTasks = 1, items = []) => summarize({ status: 'processed', items, createdTasks, risks });
+
+  test('a task that will be late is said so', () => {
+    assert.equal(said({ late: ['Tax return'], unplaced: [] }), "Saved. I added 1 task. Tax return doesn't fit before its deadline.");
+    assert.equal(said({ late: ['Tax return'], unplaced: [] }, 2, [{ kind: 'idea' }]),
+      "Saved. I added 2 tasks and kept 1 idea in your inbox. Tax return doesn't fit before its deadline.");
+  });
+
+  test('several late tasks are counted', () => {
+    assert.equal(said({ late: ['A', 'B'], unplaced: ['C'] }, 3), "Saved. I added 3 tasks. 2 of them don't fit before their deadlines.");
+  });
+
+  test('a task with no room is said so', () => {
+    assert.equal(said({ late: [], unplaced: ['Paint the fence'] }), "Saved. I added 1 task. I couldn't find time for Paint the fence yet.");
+    assert.equal(said({ late: [], unplaced: ['A', 'B'] }, 2), 'Saved. I added 2 tasks. 2 of them have no time planned yet.');
+  });
+
+  test('late outranks unplaced', () => {
+    assert.equal(said({ late: ['Due soon'], unplaced: ['Someday'] }, 2), "Saved. I added 2 tasks. Due soon doesn't fit before its deadline.");
+  });
+
+  test('nothing is added when everything fits', () => {
+    assert.equal(said({ late: [], unplaced: [] }), 'Saved. I added 1 task.');
+    assert.equal(summarize({ status: 'processed', items: [], createdTasks: 1 }), 'Saved. I added 1 task.', 'no risks given');
+  });
 });

@@ -1,11 +1,12 @@
 // Unit: interpreting a stored capture into inbox items and tasks, exactly once, and the reply
 // that reports what was written.
-import { test } from 'node:test';
+import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { normalizeTask, insertTask } from '../../src/tasks.js';
+import { storePlan } from '../../src/plan-store.js';
 import {
   createCapture, deleteCapture, processCapture, processDue, captureReply, applyItem, updateItem,
 } from '../../src/capture.js';
@@ -436,4 +437,92 @@ test("the model's word for a decided task (commitment) never reaches the task, a
   assert.equal(task.deadline_kind, 'soft');
   assert.ok(task.deadline_ts > 0);
   assert.equal('commitment' in JSON.parse(rows('capture_items')[0].fields), false);
+});
+
+describe('what the reply says about the plan', () => {
+  /** A stored plan in which `taskHealth` and `issues` describe the tasks named. */
+  const storeWith = (db, { taskHealth = {}, issues = [], reason = 'capture.processed', now, moved = false }) => {
+    const ids = { n: 0 };
+    const makeId = () => `plan${++ids.n}-${now}`;
+    if (moved) {
+      // A block that moves in this plan, so the plan records moved minutes.
+      const [task] = db.prepare('SELECT id FROM tasks ORDER BY rowid').all();
+      storePlan(db, { blocks: [{ id: 'blk', task_id: task.id, start_ts: now + 3600000, end_ts: now + 7200000, seq: 0, locked: 0 }], health: {}, issues: [] }, { reason: 'task.changed', now: now - 1, durationMs: 1, makeId });
+      return storePlan(db, { blocks: [{ id: 'blk', task_id: task.id, start_ts: now + 7200000, end_ts: now + 10800000, seq: 0, locked: 0 }], health: taskHealth, issues }, { reason, now, durationMs: 1, makeId });
+    }
+    return storePlan(db, { blocks: [], health: taskHealth, issues }, { reason, now, durationMs: 1, makeId });
+  };
+  const healthy = { unscheduledMinutes: 0, atRisk: false, missesDeadline: false };
+  const issueFor = (taskId, kind = 'hard_deadline_miss') => ({ kind, task_id: taskId, shortfall_minutes: 30, window: { from: 0, to: 1, available_minutes: 0, required_minutes: 30 }, because: [{ type: 'too_late', minutes: 30 }], options: [] });
+
+  test('the reply names the plan and the issues of the tasks it created, and no one else\'s', async () => {
+    const { db, deps, model, clock, capture, rows } = setup();
+    insertTask(db, normalizeTask({ title: 'Someone else' }), { id: 'other', now: T0 });
+    model.answer = { items: [entry({ title: `File the ${'very '.repeat(30)}long form` }), entry({ title: 'Buy stamps' })] };
+    const c = capture('form and stamps');
+    clock.now = T0 + 1000;
+    await processCapture(db, c.id, deps);
+    const [, form, stamps] = rows('tasks');
+    const stored = storeWith(db, {
+      now: T0 + 1000,
+      taskHealth: { other: { ...healthy, atRisk: true, missesDeadline: true }, [form.id]: { unscheduledMinutes: 0, atRisk: true, missesDeadline: false }, [stamps.id]: healthy },
+      issues: [issueFor('other'), issueFor(form.id)],
+    });
+    const reply = captureReply(db, c.id);
+    assert.deepEqual(reply.schedule_changes, { plan_id: stored.planId, moved_minutes: 0, issues: [issueFor(form.id)] });
+    assert.equal(reply.spoken, `Saved. I added 2 tasks. ${form.title.slice(0, 80)} doesn't fit before its deadline.`);
+    assert.ok(form.title.length > 80, 'the title was cut');
+  });
+
+  test('a task with no time planned is said so', async () => {
+    const { db, deps, model, capture, rows } = setup();
+    model.answer = { items: [entry({ title: 'Paint the fence' })] };
+    const c = capture('paint the fence');
+    await processCapture(db, c.id, deps);
+    const [task] = rows('tasks');
+    storeWith(db, { now: T0, taskHealth: { [task.id]: { unscheduledMinutes: 30, atRisk: true, missesDeadline: false } }, issues: [issueFor(task.id, 'no_room_in_horizon')] });
+    assert.equal(captureReply(db, c.id).spoken, "Saved. I added 1 task. I couldn't find time for Paint the fence yet.");
+  });
+
+  test('a capture that created no task reports no schedule change', async () => {
+    const { db, deps, model, capture } = setup();
+    insertTask(db, normalizeTask({ title: 'Someone else' }), { id: 'other', now: T0 });
+    storeWith(db, { now: T0, taskHealth: { other: { unscheduledMinutes: 30, atRisk: true, missesDeadline: false } }, issues: [issueFor('other')] });
+    model.answer = { items: [entry({ kind: 'idea', title: 'Maybe a boat', commitment: 'tentative' })] };
+    const c = capture('maybe a boat');
+    await processCapture(db, c.id, deps);
+    const reply = captureReply(db, c.id);
+    assert.deepEqual(reply.schedule_changes, { plan_id: null, moved_minutes: 0, issues: [] });
+    assert.equal(reply.spoken, 'Saved. I kept 1 idea in your inbox.');
+    // Nor does one still waiting for the model.
+    assert.deepEqual(captureReply(db, capture('later').id).schedule_changes, { plan_id: null, moved_minutes: 0, issues: [] });
+  });
+
+  test('moved minutes are reported only for the replan this capture caused', async () => {
+    const { db, deps, model, clock, capture, rows } = setup();
+    model.answer = { items: [entry({ title: 'Write the speech' })] };
+    clock.now = T0 + 5000;
+    const c = capture('write the speech');
+    await processCapture(db, c.id, deps);
+    const [task] = rows('tasks');
+    const health = { [task.id]: healthy };
+    storeWith(db, { now: T0 + 4000, taskHealth: health, moved: true });
+    assert.equal(captureReply(db, c.id).schedule_changes.moved_minutes, 0, 'a plan older than the capture');
+    storeWith(db, { now: T0 + 5000, taskHealth: health, moved: true });
+    assert.equal(captureReply(db, c.id).schedule_changes.moved_minutes, 60, 'its own replan moved an hour');
+    storeWith(db, { now: T0 + 6000, taskHealth: health, moved: true, reason: 'task.changed' });
+    assert.equal(captureReply(db, c.id).schedule_changes.moved_minutes, 0, 'a later plan for another reason');
+    assert.equal(captureReply(db, c.id).spoken, 'Saved. I added 1 task.', 'everything fits: nothing more is said');
+  });
+
+  test('a task deleted since, or missing from the plan, is not mentioned', async () => {
+    const { db, deps, model, capture, rows } = setup();
+    model.answer = { items: [entry({ title: 'Gone soon' }), entry({ title: 'Not planned yet' })] };
+    const c = capture('two things');
+    await processCapture(db, c.id, deps);
+    const [gone] = rows('tasks');
+    storeWith(db, { now: T0, taskHealth: { [gone.id]: { unscheduledMinutes: 30, atRisk: true, missesDeadline: true } } });
+    db.prepare('DELETE FROM tasks WHERE id = ?').run(gone.id);
+    assert.equal(captureReply(db, c.id).spoken, 'Saved. I added 2 tasks.');
+  });
 });

@@ -153,7 +153,7 @@ const joinAnd = (parts) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')}
  * What to say, from what was actually written. `items` are the items kept in the inbox (not
  * turned into tasks), each with its `kind`; `createdTasks` is the number of task rows written.
  */
-export function summarize({ status, items, createdTasks, modelDown }) {
+export function summarize({ status, items, createdTasks, modelDown, risks = { late: [], unplaced: [] } }) {
   if (status === 'deleted') return 'Saved, then deleted from your inbox.';
   if (status !== 'processed') {
     return modelDown
@@ -163,10 +163,19 @@ export function summarize({ status, items, createdTasks, modelDown }) {
   const counts = new Map();
   for (const { kind } of items) counts.set(kind, (counts.get(kind) ?? 0) + 1);
   const kept = [...counts].map(([kind, n]) => plural(n, kind));
-  if (createdTasks && kept.length) return `Saved. I added ${plural(createdTasks, 'task')} and kept ${joinAnd(kept)} in your inbox.`;
-  if (createdTasks) return `Saved. I added ${plural(createdTasks, 'task')}.`;
+  if (createdTasks && kept.length) return `Saved. I added ${plural(createdTasks, 'task')} and kept ${joinAnd(kept)} in your inbox.${riskSentence(risks)}`;
+  if (createdTasks) return `Saved. I added ${plural(createdTasks, 'task')}.${riskSentence(risks)}`;
   if (!items.length) return 'Saved. Nothing from it is left in your inbox.';
   // A task kept in the inbox is not a task yet, so it is called an item.
   const word = counts.size === 1 && !counts.has('task') ? items[0].kind : 'item';
   return `Saved. I kept ${plural(items.length, word)} in your inbox.`;
+}
+
+/** One sentence about created tasks that will be late or have no time planned ('' when none). */
+function riskSentence({ late, unplaced }) {
+  if (late.length === 1) return ` ${late[0]} doesn't fit before its deadline.`;
+  if (late.length) return ` ${late.length} of them don't fit before their deadlines.`;
+  if (unplaced.length === 1) return ` I couldn't find time for ${unplaced[0]} yet.`;
+  if (unplaced.length) return ` ${unplaced.length} of them have no time planned yet.`;
+  return '';
 }

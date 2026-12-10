@@ -82,7 +82,7 @@ Every voice-facing endpoint (`/capture`, `/say`, and the action endpoints Home A
 | `capture` | Present when the input was stored as a capture |
 | `conversation_id` | From P9; `null` before |
 | `results` | What was actually written or found. `action` is one of `created`, `updated`, `deleted`, `stored`, `found`, `none` |
-| `schedule_changes` | From P3; summarises the replan caused by this request |
+| `schedule_changes` | From P3. For a processed capture that created tasks: `plan_id` is the current plan (as `planId` of `GET /api/schedule`), `moved_minutes` the minutes moved by the replan this capture caused (`0` when the current plan came from something else or is older than the capture), and `issues` those of the current plan (§4.3) that concern the tasks it created, nobody else's. Otherwise (no task created, not yet processed, a command) `{ "plan_id": null, "moved_minutes": 0, "issues": [] }` |
 | `follow_up` | `{ "question": "…", "expects": "text" }` when the server needs an answer to proceed; the client replies on the same endpoint with `conversation_id` |
 | `warnings` | Strings such as "The AI model is unavailable; I'll sort this later." |
 | `approval_required` | `{ "id": "…", "summary": "…", "expires_at": … }` when an action needs explicit confirmation; nothing was written for that action |
@@ -148,7 +148,7 @@ Dismissed items are not counted in `spoken`. A failure to write the result (`las
 
 Errors: `400` (`text` missing, too long, bad `source`, bad `wait_ms`, over-long `idempotency_key`, bad `captured_at`), `401`. Never `502`. A `400` names every offending field in `fields` and carries `spoken`: "I didn't catch anything to save." (no text), "That was too long to save in one go." (too long), otherwise "I couldn't save that.". A body that is not valid JSON is `400` with `code: "invalid_request"` and no `fields`; the reply and the server log never repeat the body.
 
-When every kept item is of one kind other than `task`, `spoken` names it ("kept 1 idea"); otherwise, and for clear tasks kept in the inbox because `capture.autoCreateTasks` is off, it says "item" ("Saved. I kept 1 item in your inbox.").
+When every kept item is of one kind other than `task`, `spoken` names it ("kept 1 idea"); otherwise, and for clear tasks kept in the inbox because `capture.autoCreateTasks` is off, it says "item" ("Saved. I kept 1 item in your inbox."). When a task it created will end after its deadline (`health.missesDeadline`, or a `hard_deadline_miss` or `window_too_small` issue) one sentence follows: "Saved. I added 1 task. Tax return doesn't fit before its deadline." (several: "2 of them don't fit before their deadlines."). Otherwise, when one has minutes with no time planned (`unscheduledMinutes > 0`): "I couldn't find time for Paint the fence yet." (several: "2 of them have no time planned yet."). Titles are cut to 80 characters.
 
 Browsers and the app may send the `Idempotency-Key` header cross-origin (it is listed in `Access-Control-Allow-Headers`).
 
@@ -384,7 +384,7 @@ It moves:
 
 Reading moves nothing. Needs a full sign-in: integration tokens are refused (`403`), whatever their scopes.
 
-**The server tick.** Every `TICK_MS` milliseconds (default 30 000) the server runs, in order: calendar sync (at start-up and then every 15 minutes, as before: sync every source, replan if there is one, push), then the plan check, which replans (`reason: "tick"`, or `"retry"` after a replan that failed) only when a stored block has ended, the local day has changed since the last plan, or the last replan failed. Otherwise it only reads. A replan that changes nothing stores nothing: blocks, health and issues are compared, issues apart from what only the passage of time changes (where their window starts, the end of the horizon, the minutes each reason takes, `available_minutes`, `frees_minutes`). Those numbers are therefore as of the last plan that changed something.
+**The server tick.** Every `TICK_MS` milliseconds (default 30 000) the server runs, in order: calendar sync (at start-up and then every 15 minutes, as before: sync every source, replan if there is one, push), then the plan check, which replans (`reason: "tick"`, or `"retry"` after a replan that failed) only when a stored block has ended, the local day has changed since the last plan, or the last replan failed. Otherwise it only reads. A replan that changes nothing stores nothing: blocks, health and issues are compared. For a replan only the clock asked for (`tick`, `retry`, `startup`, `calendar.synced`) issues are compared apart from what only the passage of time changes (where their window starts, the end of the horizon, the minutes each reason takes, `available_minutes`, `frees_minutes`). Those numbers are therefore as of the last plan that changed something. After a change made through the API (`task.changed`, `manual`, `block.locked`, …) issues are compared exactly, so the reply to that request shows every number as it is now.
 
 #### `POST /api/schedule/replan` (built, firm)
 

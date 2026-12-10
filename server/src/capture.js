@@ -7,6 +7,7 @@
 //
 // Functions take the database connection as an argument; this module never imports ./db.js.
 import { normalizeItems, summarize } from './extract.js';
+import { readPlan, planStatus } from './plan-store.js';
 
 export const SOURCES = new Set(['app', 'voice', 'share', 'assist_fallback', 'offline', 'api', 'home_assistant']);
 export const MAX_TEXT = 8000;
@@ -313,15 +314,47 @@ export async function processDue(db, deps) {
   return processed;
 }
 
+const NO_SCHEDULE_CHANGES = Object.freeze({ plan_id: null, moved_minutes: 0, issues: Object.freeze([]) });
+const TITLE_SAID = 80;
+const LATE_KINDS = new Set(['hard_deadline_miss', 'window_too_small']);
+
+/**
+ * What the current plan says about the tasks a processed capture created: schedule_changes of
+ * docs/API.md §1.3 (the plan, the minutes its own replan moved, the issues of those tasks only)
+ * and the titles of those that will be late or have no time planned, for the spoken reply.
+ */
+function planNews(db, capture, taskIds) {
+  if (!taskIds.length) return { scheduleChanges: NO_SCHEDULE_CHANGES, risks: { late: [], unplaced: [] } };
+  const plan = readPlan(db);
+  const status = planStatus(db);
+  const mine = new Set(taskIds);
+  const issues = plan.issues.filter((i) => mine.has(i.task_id));
+  const ownReplan = status.reason === 'capture.processed' && status.generated_at >= capture.processed_at;
+  const risks = { late: [], unplaced: [] };
+  const title = db.prepare('SELECT title FROM tasks WHERE id = ?');
+  for (const id of taskIds) {
+    const task = title.get(id);
+    const health = plan.health[id];
+    if (!task || !health) continue;
+    const said = task.title.slice(0, TITLE_SAID);
+    if (health.missesDeadline || issues.some((i) => i.task_id === id && LATE_KINDS.has(i.kind))) risks.late.push(said);
+    else if (health.unscheduledMinutes > 0) risks.unplaced.push(said);
+  }
+  return {
+    scheduleChanges: { plan_id: plan.planId, moved_minutes: ownReplan ? status.moved_minutes : 0, issues },
+    risks,
+  };
+}
+
 /** The fixed reply envelope of docs/API.md §1.3. */
-export function replyEnvelope({ spoken, capture, results, warnings = [] }) {
+export function replyEnvelope({ spoken, capture, results, warnings = [], scheduleChanges = NO_SCHEDULE_CHANGES }) {
   return {
     ok: true,
     spoken,
     capture,
     conversation_id: null,
     results,
-    schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] },
+    schedule_changes: scheduleChanges,
     follow_up: null,
     warnings,
     approval_required: null,
@@ -338,13 +371,17 @@ export function captureReply(db, id, { duplicate = false } = {}) {
   const isTask = (i) => i.status === 'applied' && i.entity_type === 'task';
   const status = capture?.status ?? 'deleted';
   const modelDown = status !== 'processed' && MODEL_DOWN.has(capture?.last_error);
+  const taskIds = status === 'processed' ? items.filter(isTask).map((i) => i.entity_id) : [];
+  const { scheduleChanges, risks } = planNews(db, capture, taskIds);
   return replyEnvelope({
     spoken: summarize({
       status,
       items: items.filter((i) => !isTask(i) && i.status !== 'dismissed'),
       createdTasks: items.filter(isTask).length,
       modelDown,
+      risks,
     }),
+    scheduleChanges,
     capture: { id, status, duplicate },
     results: items.map((i) => (isTask(i)
       ? { type: 'task', id: i.entity_id, action: 'created', title: i.title }
