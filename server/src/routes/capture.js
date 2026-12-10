@@ -1,0 +1,169 @@
+// HTTP routes of the capture inbox (docs/API.md §2) and the loop that retries what the model
+// could not interpret yet. Captured text is never written to the log.
+import { chatJson } from '../llm.js';
+import { extractionPrompt, EXTRACT_SCHEMA } from '../extract.js';
+import { normalizeTask, insertTask } from '../tasks.js';
+import { schemaVersion } from '../migrate.js';
+import {
+  parseCaptureRequest, createCapture, getCapture, listCaptures, deleteCapture, recoverInterrupted,
+  processCapture, processDue, captureReply, applyItem, updateItem,
+} from '../capture.js';
+
+const CODES = { 400: 'invalid_request', 404: 'not_found', 409: 'conflict' };
+const PATHS = ['/api/capture', '/api/captures', '/api/capture-items'];
+const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const notFound = () => Object.assign(new Error('Capture not found'), { status: 404 });
+
+/** What a voice client says when a capture is refused. */
+function spokenRefusal(fields) {
+  if (fields.text === 'required') return "I didn't catch anything to save.";
+  if (fields.text === 'too_long') return 'That was too long to save in one go.';
+  return "I couldn't save that.";
+}
+
+/** Answer an expected failure (one with a `status`) in the shape of docs/API.md §1.2. */
+const handle = (fn) => async (req, res) => {
+  try {
+    await fn(req, res);
+  } catch (e) {
+    if (!e.status) throw e;
+    res.status(e.status).json({ error: e.message, code: CODES[e.status], fields: e.fields, current: e.current, spoken: e.spoken });
+  }
+};
+
+/**
+ * @param app  Express app (auth middleware already installed)
+ * @param {{ db, uid, getSettings, aiSettings, localNow, rebuildSchedule, env }} deps
+ * Reads env.CAPTURE_TICK_MS (default 30000), env.CAPTURE_RETRY_BASE_MS (default 60000),
+ * env.CAPTURE_LLM_TIMEOUT_MS (default 120000).
+ */
+export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, rebuildSchedule, env }) {
+  const tickMs = Number(env.CAPTURE_TICK_MS || 30000);
+  const retryBaseMs = Number(env.CAPTURE_RETRY_BASE_MS || 60000);
+  const timeoutMs = Number(env.CAPTURE_LLM_TIMEOUT_MS || 120000);
+  const ai = { last_ok_at: null, last_latency_ms: null };
+
+  const createTask = (fields) => insertTask(db, normalizeTask(fields), { id: uid(), now: Date.now() });
+  const processDeps = {
+    async extract(text, ctx) {
+      const { ollamaBase: base, ollamaModel: model } = aiSettings();
+      const started = Date.now();
+      const parsed = await chatJson({
+        base, model, system: extractionPrompt(ctx), messages: [{ role: 'user', content: text }], format: EXTRACT_SCHEMA, timeoutMs,
+      });
+      ai.last_ok_at = Date.now();
+      ai.last_latency_ms = ai.last_ok_at - started;
+      return parsed;
+    },
+    context: () => ({ ...localNow(), projects: db.prepare('SELECT id, name FROM projects ORDER BY created_at').all() }),
+    settings: getSettings,
+    createTask,
+    replan: rebuildSchedule,
+    // The kind of error only: messages can quote the model's answer, which can quote the text.
+    onFailure: (id, e) => console.warn('capture', id, 'failed:', e.name),
+    makeId: uid,
+    now: Date.now,
+    retryBaseMs,
+  };
+
+  /** Interpret now, waiting up to `waitMs`; the work goes on in the background after that. */
+  const interpret = async (id, waitMs) => {
+    const work = processCapture(db, id, processDeps).catch(() => {});
+    if (waitMs) await Promise.race([work, delay(waitMs)]);
+  };
+
+  // A restart may have interrupted interpretation: those captures go back in the queue.
+  recoverInterrupted(db, Date.now());
+  let running = false;
+  const tick = async () => {
+    if (running) return; // one pass at a time, so a slow model is not asked in parallel
+    running = true;
+    try {
+      await processDue(db, processDeps);
+    } finally {
+      running = false;
+    }
+  };
+  setInterval(() => tick().catch(() => {}), tickMs).unref();
+  tick().catch(() => {});
+
+  app.post('/api/capture', handle(async (req, res) => {
+    let request;
+    try {
+      request = parseCaptureRequest(req.body, req.headers['idempotency-key']);
+    } catch (e) {
+      throw Object.assign(e, { spoken: spokenRefusal(e.fields) });
+    }
+    const { capture, duplicate } = createCapture(db, request, { makeId: uid, now: Date.now() });
+    if (duplicate) return res.status(200).json(captureReply(db, capture.id, { duplicate: true }));
+    // The row is committed: from here the text cannot be lost, whatever the model does.
+    await interpret(capture.id, request.waitMs);
+    res.status(201).json(captureReply(db, capture.id));
+  }));
+
+  app.get('/api/captures', (req, res) => {
+    const n = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isFinite(n) ? Math.min(200, Math.max(1, n)) : 50;
+    const status = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
+    res.json(listCaptures(db, { limit, status }));
+  });
+
+  app.get('/api/captures/:id', handle((req, res) => {
+    const capture = getCapture(db, req.params.id);
+    if (!capture) throw notFound();
+    res.json(capture);
+  }));
+
+  app.post('/api/captures/:id/retry', handle(async (req, res) => {
+    const capture = getCapture(db, req.params.id);
+    if (!capture) throw notFound();
+    if (capture.status === 'processed') {
+      throw Object.assign(new Error('This capture was already sorted'), { status: 409, current: capture });
+    }
+    const waitMs = req.body?.wait_ms ?? 6000;
+    if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > 8000) {
+      throw Object.assign(new Error('wait_ms must be a whole number from 0 to 8000'), { status: 400, fields: { wait_ms: 'invalid' } });
+    }
+    db.prepare('UPDATE captures SET next_attempt_at = ? WHERE id = ?').run(Date.now(), capture.id);
+    await interpret(capture.id, waitMs);
+    res.json(captureReply(db, capture.id));
+  }));
+
+  app.delete('/api/captures/:id', handle((req, res) => {
+    if (!deleteCapture(db, req.params.id)) throw notFound();
+    res.json({ ok: true });
+  }));
+
+  app.post('/api/capture-items/:id/apply', handle((req, res) => {
+    let schedule;
+    const { item, task } = applyItem(db, req.params.id, req.body || {}, {
+      createTask,
+      replan: () => { schedule = rebuildSchedule(); },
+    });
+    res.json({ item, task, schedule });
+  }));
+
+  app.patch('/api/capture-items/:id', handle((req, res) => {
+    res.json(updateItem(db, req.params.id, req.body));
+  }));
+
+  app.get('/api/status', (req, res) => {
+    const queue = db.prepare(`SELECT COUNT(*) AS pending, MIN(created_at) AS oldest FROM captures WHERE status != 'processed'`).get();
+    const failed = db.prepare(`SELECT last_error FROM captures WHERE status != 'processed' AND last_error IS NOT NULL
+      ORDER BY next_attempt_at DESC LIMIT 1`).get();
+    res.json({
+      schema_version: schemaVersion(db),
+      captures: { pending: queue.pending, oldest_pending_at: queue.oldest, last_error: failed?.last_error ?? null },
+      ai: { ...ai },
+    });
+  });
+
+  // Errors that reach here (a body that is not valid JSON, or something unexpected) are answered
+  // without repeating the request: body-parser's messages quote the body.
+  app.use(PATHS, (err, req, res, _next) => {
+    console.warn('capture request failed:', err.name);
+    const status = err.status ?? 500;
+    const readable = status < 500;
+    res.status(status).json({ error: readable ? 'The request could not be read' : 'Something went wrong', code: readable ? 'invalid_request' : 'internal' });
+  });
+}

@@ -39,7 +39,7 @@ Respond with JSON only.`;
 }
 
 /** Ollama and Whisper settings; empty values fall back to the server's defaults (OLLAMA_URL etc.). */
-function aiSettings() {
+export function aiSettings() {
   const s = getSettings();
   const d = defaultSettings();
   return {
@@ -52,7 +52,7 @@ function aiSettings() {
   };
 }
 
-function localNow() {
+export function localNow() {
   const now = new Date();
   const pad = (n) => String(n).padStart(2, '0');
   return {

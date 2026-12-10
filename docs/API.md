@@ -126,7 +126,11 @@ Response `spoken` by outcome:
 | Still working | `pending` or `processing` | "Saved. I'll sort it out in a moment." |
 | Model unreachable | `pending` | "Saved. The AI is unavailable right now, so I'll sort it out when it's back." plus a warning |
 
-Errors: `400` (`text` missing, too long, bad `source`, bad `wait_ms`), `401`. Never `502`.
+Errors: `400` (`text` missing, too long, bad `source`, bad `wait_ms`, over-long `idempotency_key`), `401`. Never `502`. A `400` names every offending field in `fields` and carries `spoken`: "I didn't catch anything to save." (no text), "That was too long to save in one go." (too long), otherwise "I couldn't save that.". A body that is not valid JSON is `400` with `code: "invalid_request"` and no `fields`; the reply and the server log never repeat the body.
+
+When every kept item is of one kind other than `task`, `spoken` names it ("kept 1 idea"); otherwise, and for clear tasks kept in the inbox because `capture.autoCreateTasks` is off, it says "item" ("Saved. I kept 1 item in your inbox.").
+
+Browsers and the app may send the `Idempotency-Key` header cross-origin (it is listed in `Access-Control-Allow-Headers`).
 
 ### `GET /api/captures`
 
@@ -155,7 +159,7 @@ One capture in the same shape; `404` if unknown.
 
 ### `POST /api/captures/:id/retry`
 
-For a capture that is still `pending`: tries interpretation now and answers with the envelope (`wait_ms` accepted in the body). `409` if it is already processed.
+For a capture that is not yet processed: tries interpretation now and answers `200` with the envelope. Body: optional `wait_ms` (integer 0–8000, default 6000; anything else is `400`). If the capture is already being interpreted (`processing`), nothing new starts and the envelope shows the current state. `409` (with `current`: the capture) if it is already processed; `404` if unknown.
 
 ### `DELETE /api/captures/:id`
 
@@ -165,7 +169,7 @@ Deletes the capture and its items. Tasks and events created from it are kept. `{
 
 Turns an open item of kind `task`, `idea`, `note` or `question` into a task, using the item's fields and the same validation as `POST /api/tasks`. Optional body overrides any task field.
 
-Response `200`: `{ "item": {…}, "task": {…}, "schedule": {…} }`. Errors: `404`; `409` if the item is not `open`; `400` for kind `event` (events are reviewed in the event form, then linked with the next endpoint).
+Response `200`: `{ "item": {…}, "task": {…}, "schedule": {…} }`. Errors: `404`; `409` if the item is not `open` (with `current`: the item); `400` for kind `event` (events are reviewed in the event form, then linked with the next endpoint) or when the resulting task fails validation (for example an unknown `priority` override).
 
 ### `PATCH /api/capture-items/:id`
 
@@ -175,7 +179,7 @@ Response `200`: `{ "item": {…}, "task": {…}, "schedule": {…} }`. Errors: `
 { "status": "applied", "entity_type": "event", "entity_id": "e5f6…" }
 ```
 
-`applied` requires an existing event or task id. Response: the item. Errors: `400`, `404`.
+`applied` requires an existing event or task id. `open` clears the link; `dismissed` keeps it. Response: the item. Errors: `400`, `404`.
 
 ### `GET /api/status`
 
@@ -184,6 +188,8 @@ Response `200`: `{ "item": {…}, "task": {…}, "schedule": {…} }`. Errors: `
   "captures": { "pending": 1, "oldest_pending_at": 1765300000000, "last_error": "Ollama responded 500" },
   "ai": { "last_ok_at": 1765299000000, "last_latency_ms": 5400 } }
 ```
+
+`captures.pending` counts captures not yet processed (`pending` or `processing`); `last_error` is the error of the most recently failed one still waiting, or `null`. `ai` stays `null` until the first successful extraction since the server started.
 
 Later phases add keys (`plan`, `notifications`, `integrations`). Clients must ignore unknown keys.
 

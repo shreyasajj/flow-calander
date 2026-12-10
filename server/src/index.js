@@ -7,11 +7,12 @@ import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, get
 import { rebuildSchedule } from './scheduler.js';
 import { trustProxySetting, listenOptions, isValidTimeZone } from './config.js';
 import { syncSource, startSyncLoop, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape } from './sync.js';
-import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper } from './ai.js';
+import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
 import { listEvents, getSeries, repeatInfo, seriesFromEvent, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries } from './series.js';
 import { dayKey } from './recurrence.js';
 import { trimTrailingSlashes } from './url.js';
 import { normalizeTask, insertTask } from './tasks.js';
+import { installCapture } from './routes/capture.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -58,7 +59,7 @@ app.use('/api', (req, res, next) => {
   if (originAllowed(origin)) {
     res.set('Access-Control-Allow-Origin', origin);
     res.set('Vary', 'Origin');
-    res.set('Access-Control-Allow-Headers', 'Content-Type, x-auth-token');
+    res.set('Access-Control-Allow-Headers', 'Content-Type, x-auth-token, Idempotency-Key');
     res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.set('Access-Control-Max-Age', '86400');
   }
@@ -97,6 +98,8 @@ app.use('/api', (req, res, next) => {
   }
   next();
 });
+
+installCapture(app, { db, uid, getSettings, aiSettings, localNow, rebuildSchedule, env: process.env });
 
 function respondWithSchedule(res, extra = {}) {
   const schedule = rebuildSchedule();

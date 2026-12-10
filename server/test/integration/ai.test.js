@@ -2,7 +2,7 @@
 // OLLAMA_MODEL, default qwen2.5:0.5b) to run; skipped otherwise.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer } from './helpers.js';
+import { startServer, waitFor } from './helpers.js';
 
 const OLLAMA_URL = process.env.OLLAMA_URL;
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'qwen2.5:0.5b';
@@ -38,4 +38,19 @@ test('natural language becomes a valid task draft', { timeout: 180000 }, async (
   assert.ok(Number.isInteger(d.duration_minutes) && d.duration_minutes >= 15 && d.duration_minutes % 15 === 0);
   assert.ok(['work', 'personal'].includes(d.category));
   assert.ok(d.deadline_ts === null || Number.isFinite(d.deadline_ts));
+});
+
+test('a spoken list is split by a real model', { timeout: 300000 }, async (t) => {
+  if (!server) return t.skip('OLLAMA_URL not set');
+  const { status, data } = await server.api('/capture', {
+    method: 'POST',
+    body: { text: 'Remind me to order an Ethernet cable and I need to book the dentist', source: 'voice', wait_ms: 8000 },
+  });
+  assert.equal(status, 201, JSON.stringify(data));
+  const capture = await waitFor(async () => {
+    const { data: c } = await server.api(`/captures/${data.capture.id}`);
+    return c.status === 'processed' ? c : null;
+  }, { timeout: 240000, interval: 1000, what: 'the capture to be interpreted' });
+  assert.ok(capture.items.length >= 2, JSON.stringify(capture.items));
+  assert.ok(capture.items.some((i) => i.status === 'applied' && i.entity.type === 'task'), JSON.stringify(capture.items));
 });

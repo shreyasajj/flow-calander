@@ -108,10 +108,9 @@ export function getCapture(db, id) {
   return row ? captureView(db, row) : null;
 }
 
-/** One item in the shape the API shows, or null. */
+/** An existing item in the shape the API shows. */
 function getItem(db, id) {
-  const row = db.prepare('SELECT * FROM capture_items WHERE id = ?').get(id);
-  return row ? itemView(db, row) : null;
+  return itemView(db, db.prepare('SELECT * FROM capture_items WHERE id = ?').get(id));
 }
 
 /** Newest first. @returns {{ captures: object[], counts: { pending: number, open_items: number } }} */
@@ -273,7 +272,7 @@ export function captureReply(db, id, { duplicate = false } = {}) {
 export function applyItem(db, itemId, overrides, deps) {
   const row = db.prepare('SELECT * FROM capture_items WHERE id = ?').get(itemId);
   if (!row) throw failure(404, 'Item not found');
-  if (row.status !== 'open') throw failure(409, 'This item was already handled');
+  if (row.status !== 'open') throw Object.assign(failure(409, 'This item was already handled'), { current: itemView(db, row) });
   if (row.kind === 'event') throw failure(400, 'Review events in the event form');
   const { inferred, ...fields } = JSON.parse(row.fields);
   let task;
