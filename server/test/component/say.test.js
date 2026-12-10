@@ -159,6 +159,13 @@ describe('commands', () => {
     assert.equal((await server.api(`/captures/${thought.data.capture.id}`)).data.text, 'remember to call the bank', 'the words are kept');
     await server.api(`/captures/${thought.data.capture.id}`, { method: 'DELETE' });
   });
+  test('a thought cut off after "my plan for today" is kept as a thought', async () => {
+    const res = await sayIt({ text: 'my plan for today', wait_ms: 0 });
+    assert.equal(res.status, 201);
+    assert.match(res.data.spoken, /^Saved/);
+    assert.ok((await server.api('/captures?limit=200')).data.captures.some((c) => c.id === res.data.capture.id), 'in the inbox');
+  });
+
   test('answered questions are pruned after a week; thoughts are kept', async () => {
     const DAY = 24 * 60 * MIN;
     const old = Date.now() - 8 * DAY;

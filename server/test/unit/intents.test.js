@@ -39,7 +39,8 @@ const titles = (answer) => answer.results[0].items.map((i) => i.title);
 
 const PLAN_TODAY = [
   "what's my plan today", 'what is my plan for today', 'whats my schedule', 'what does my day look like', 'tell me my plan',
-  'my plan today', 'what do I have today', "what's on today",
+  'what do I have today', "what's on today", 'read my plan for today', 'read me the schedule', 'show me my agenda today',
+  'show my plan',
 ];
 const WHATS_NEXT = [
   "what's next", 'what is next', 'whats next today', "what's up next", 'what comes next', 'what do I have next',
@@ -47,6 +48,8 @@ const WHATS_NEXT = [
 ];
 const NOT_COMMANDS = [
   "what's my plan for the weather station", 'my plan today is to finish the report', "plan today's dinner with Sam", "what's my plan tomorrow",
+  // A thought cut off by the speech recogniser is a thought, not a question.
+  'my plan today', 'my plan for today', 'the schedule today', 'the plan for today',
   "what's next for the kitchen project is to order tiles", "remind me what's next week", 'next I need to call the bank', 'what should I do next',
 ];
 
@@ -69,7 +72,6 @@ test('a sentence that only contains a command is not a command', () => {
   for (const s of NOT_COMMANDS) assert.equal(matchIntent(s), null, s);
   assert.equal(matchIntent("what's next and then remind me to call the bank"), null, 'nine words that start with a command');
   assert.equal(matchIntent('remind me to buy milk and what is next'), null);
-  assert.equal(matchIntent('my plan today'), 'plan_today');
 });
 
 test('things that are not text match nothing', () => {

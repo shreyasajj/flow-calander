@@ -23,13 +23,17 @@ export function normalizeUtterance(text) {
   return words.join(' ');
 }
 
-/** The phrasings of each intent, matched against the whole normalised sentence. */
+/**
+ * The phrasings of each intent, matched against the whole normalised sentence. Each starts with a
+ * question or a request ("what's", "tell me", "read", "show"): "my plan for today" alone is often
+ * the start of a thought the speech recogniser cut off, so it is captured, not answered.
+ */
 const PATTERNS = [
   ['plan_today', new RegExp('^(?:'
     + '(?:whats|what is) (?:my|the) (?:plan|schedule|agenda)(?:(?: for)? today)?'
     + '|what does (?:my|the) day look like(?: today)?'
     + '|tell me (?:my|the) (?:plan|schedule)(?:(?: for)? today)?'
-    + '|(?:my|the) (?:plan|schedule)(?: for)? today'
+    + '|(?:read|show)(?: me)? (?:my|the) (?:plan|schedule|agenda)(?:(?: for)? today)?'
     + '|what do i have(?: on)? today'
     + '|(?:whats|what is) on(?: for)? today'
     + ')$')],
