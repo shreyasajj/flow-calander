@@ -341,7 +341,13 @@ An issue, as built:
 
 ### 4.2 Changed: tasks and events carry `version`
 
-`PATCH /api/tasks/:id` and `PATCH /api/events/:id` accept optional `version`. If present and not equal to the stored value: `409` with `{ "error": "…", "code": "conflict", "current": { …row… } }`. If absent, the write proceeds as today. Responses include the new `version`. The shared UI always sends it.
+Built (firm). Every task and every event has `version` (a whole number, `1` when created) and `updated_at`.
+
+- `PATCH /api/tasks/:id` and `PATCH /api/events/:id` accept an optional `version`: the version the client's copy has. If it is present and not strictly equal to the stored number (so `"1"` for `1` is a conflict too), the reply is `409` and nothing is written: `{ "error": "This task was changed somewhere else", "code": "conflict", "current": { …the task as GET /api/tasks shows it… } }`, or for an event `"This event was changed somewhere else"` with `current` as `GET /api/events` shows it. The check comes after the `404` (and, for events, the "synced events" `400`) and before validation.
+- Absent, or `null`: the write proceeds exactly as before. Older clients and one-field quick actions (`{ "status": "done" }` from a notification) send none; `PATCH` merges, so they cannot overwrite anything else.
+- Every successful `PATCH` sets `version` to the next number and `updated_at` to now; the reply's `task` or `event` carries them. A refused edit (`400`, `404`, `409`) changes neither. `DELETE /api/projects/:id` raises the version of each task it unassigns.
+- Moves Flow makes itself (a flexible repeat sliding out of the way, the planner placing blocks) do not change a version.
+- `PATCH /api/events/:id` with `scope: "series"` checks the version of the occurrence it names; the future occurrences it regenerates are new rows at version 1, so a device holding one of the old ones gets `404` and reloads.
 
 **New task fields** (built, firm). Every task (`GET /api/tasks`, and `task` in the replies of `POST` and `PATCH /api/tasks`) has:
 

@@ -424,3 +424,124 @@ describe('planning fields', () => {
     await del(`/tasks/${data.task.id}`);
   });
 });
+
+describe('versions', () => {
+  const task = async (id) => (await server.api('/tasks')).data.find((t) => t.id === id);
+
+  test("S-15: the second of two devices editing one task is told, and sees the other's change", async () => {
+    const { data } = await post('/tasks', { title: 'Shared' });
+    assert.equal(data.task.version, 1);
+    // Both devices read version 1.
+    const a = await patch(`/tasks/${data.task.id}`, { title: 'A', version: 1 });
+    assert.equal(a.status, 200);
+    assert.equal(a.data.task.version, 2);
+    const b = await patch(`/tasks/${data.task.id}`, { title: 'B', version: 1 });
+    assert.equal(b.status, 409);
+    assert.equal(b.data.code, 'conflict');
+    assert.equal(b.data.error, 'This task was changed somewhere else');
+    assert.equal(b.data.current.title, 'A');
+    assert.equal(b.data.current.version, 2);
+    assert.deepEqual(b.data.current, await task(data.task.id), 'current is the row as stored');
+    assert.equal((await task(data.task.id)).title, 'A');
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test('after reading the current row the second device can save', async () => {
+    const { data } = await post('/tasks', { title: 'Shared again' });
+    await patch(`/tasks/${data.task.id}`, { title: 'A', version: 1 });
+    const retry = await patch(`/tasks/${data.task.id}`, { title: 'B', version: 2 });
+    assert.equal(retry.status, 200);
+    assert.equal(retry.data.task.version, 3);
+    assert.equal((await task(data.task.id)).title, 'B');
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test('an edit without a version goes through as before', async () => {
+    const { data } = await post('/tasks', { title: 'Old client' });
+    await patch(`/tasks/${data.task.id}`, { title: 'Newer', version: 1 });
+    for (const body of [{ title: 'From an old app' }, { title: 'From an old app, again', version: null }]) {
+      const res = await patch(`/tasks/${data.task.id}`, body);
+      assert.equal(res.status, 200, JSON.stringify(body));
+      assert.equal(res.data.task.title, body.title);
+    }
+    assert.equal((await task(data.task.id)).version, 4, 'each still counts as a change');
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test('a version of the wrong type is a conflict, not a crash', async () => {
+    const { data } = await post('/tasks', { title: 'Typed' });
+    for (const version of ['1', 1.5, true, [1], { n: 1 }]) {
+      const res = await patch(`/tasks/${data.task.id}`, { title: 'x', version });
+      assert.equal(res.status, 409, JSON.stringify(version));
+      assert.equal(res.data.code, 'conflict');
+    }
+    assert.deepEqual([(await task(data.task.id)).title, (await task(data.task.id)).version], ['Typed', 1]);
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test('every edit raises the version, a refused one does not', async () => {
+    const { data } = await post('/tasks', { title: 'Counting' });
+    const t0 = data.task.updated_at;
+    assert.ok(t0 > 0);
+    const ok = await patch(`/tasks/${data.task.id}`, { priority: 'high' });
+    assert.equal(ok.data.task.version, 2);
+    assert.ok(ok.data.task.updated_at >= t0);
+    assert.equal((await patch(`/tasks/${data.task.id}`, { priority: 'whenever' })).status, 400);
+    assert.equal((await patch(`/tasks/${data.task.id}`, { priority: 'whenever', version: 2 })).status, 400);
+    assert.equal((await task(data.task.id)).version, 2);
+    // A stale version is checked before validation: the client learns it is behind first.
+    assert.equal((await patch(`/tasks/${data.task.id}`, { priority: 'whenever', version: 1 })).status, 409);
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test('the same for events', async () => {
+    const start = Date.now() + 2 * 24 * H;
+    const { data } = await post('/events', { title: 'Lunch', start_ts: start, end_ts: start + H });
+    assert.equal(data.event.version, 1);
+    const a = await patch(`/events/${data.event.id}`, { title: 'Lunch with Sam', version: 1 });
+    assert.equal(a.status, 200);
+    assert.equal(a.data.event.version, 2);
+    const b = await patch(`/events/${data.event.id}`, { title: 'Lunch alone', version: 1 });
+    assert.equal(b.status, 409);
+    assert.equal(b.data.code, 'conflict');
+    assert.equal(b.data.error, 'This event was changed somewhere else');
+    const listed = (await server.api('/events')).data.find((e) => e.id === data.event.id);
+    assert.deepEqual(b.data.current, listed, 'as GET /api/events shows it');
+    assert.equal(listed.title, 'Lunch with Sam');
+    const old = await patch(`/events/${data.event.id}`, { title: 'Lunch, older app' });
+    assert.equal(old.status, 200);
+    assert.equal(old.data.event.version, 3);
+    assert.equal((await patch(`/events/${data.event.id}`, { end_ts: start - H, version: 3 })).status, 400);
+    assert.equal((await server.api('/events')).data.find((e) => e.id === data.event.id).version, 3, 'a refused edit does not count');
+    await del(`/events/${data.event.id}`);
+  });
+
+  test('unassigning a project counts as a change to its tasks', async () => {
+    const { data: project } = await post('/projects', { name: 'Closing down' });
+    const { data } = await post('/tasks', { title: 'In it', project_id: project.id });
+    await del(`/projects/${project.id}`);
+    const after = await task(data.task.id);
+    assert.equal(after.project_id, null);
+    assert.equal(after.version, 2);
+    assert.equal((await patch(`/tasks/${data.task.id}`, { title: 'Stale', version: 1 })).status, 409);
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test('completing a task from a notification still works', async () => {
+    const { data } = await post('/tasks', { title: 'Mark me done' });
+    await patch(`/tasks/${data.task.id}`, { priority: 'high' });
+    await patch(`/tasks/${data.task.id}`, { priority: 'low' });
+    assert.equal((await task(data.task.id)).version, 3);
+    // What the app's "Mark done" sends.
+    const res = await patch(`/tasks/${data.task.id}`, { status: 'done' });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.task.status, 'done');
+    assert.equal(res.data.task.version, 4);
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test('a stale edit of a task that does not exist is still 404', async () => {
+    assert.equal((await patch('/tasks/nope', { title: 'x', version: 7 })).status, 404);
+    assert.equal((await patch('/events/nope', { title: 'x', version: 7 })).status, 404);
+  });
+});

@@ -40,3 +40,16 @@ test('a hard deadline that cannot be met is reported with a reason', async () =>
   assert.deepEqual((await server.api('/schedule')).data.issues, data.schedule.issues);
   await server.api(`/tasks/${data.task.id}`, { method: 'DELETE' });
 });
+
+test('two devices, one task: the second is told', async () => {
+  const { data } = await server.api('/tasks', { method: 'POST', body: { title: 'Shared list', duration_minutes: 30 } });
+  const first = await server.api(`/tasks/${data.task.id}`, { method: 'PATCH', body: { title: 'Shared list (phone)', version: data.task.version } });
+  assert.equal(first.status, 200);
+  const second = await server.api(`/tasks/${data.task.id}`, { method: 'PATCH', body: { title: 'Shared list (laptop)', version: data.task.version } });
+  assert.equal(second.status, 409);
+  assert.equal(second.data.code, 'conflict');
+  assert.equal(second.data.current.title, 'Shared list (phone)');
+  const again = await server.api(`/tasks/${data.task.id}`, { method: 'PATCH', body: { title: 'Shared list (laptop)', version: second.data.current.version } });
+  assert.equal(again.status, 200);
+  await server.api(`/tasks/${data.task.id}`, { method: 'DELETE' });
+});

@@ -249,3 +249,38 @@ describe('editing and deleting repeating events', () => {
     assert.ok((ics.match(/SUMMARY:Gym\r\n/g) || []).length >= 90);
   });
 });
+
+describe('versions of repeating events', () => {
+  test('a stale edit of one occurrence is refused', async () => {
+    const { data } = await post('/events', { title: 'Standup', start_ts: at(1, 9), end_ts: at(1, 9) + H / 4, repeat: { freq: 'daily' }, fixed: true });
+    const [first, second] = await ofSeries(data.event.series_id);
+    assert.equal(first.version, 1);
+    const ok = await patch(`/events/${first.id}`, { title: 'Standup (moved)', start_ts: at(1, 10), end_ts: at(1, 10) + H / 4, version: 1 });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.data.event.version, 2);
+    const stale = await patch(`/events/${first.id}`, { title: 'Other device', version: 1 });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.data.current.title, 'Standup (moved)');
+    assert.equal((await ofSeries(data.event.series_id)).find((e) => e.id === second.id).version, 1, 'the rest are untouched');
+  });
+
+  test('editing a series gives its new occurrences a fresh version', async () => {
+    const { data } = await post('/events', { title: 'Gym', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'daily' } });
+    const [first] = await ofSeries(data.event.series_id);
+    assert.equal((await patch(`/events/${first.id}`, { title: 'Gym', scope: 'series', version: 2 })).status, 409, 'the version of the occurrence addressed is checked');
+    const res = await patch(`/events/${first.id}`, { title: 'Gym', start_ts: at(1, 6), end_ts: at(1, 7), scope: 'series', version: 1 });
+    assert.equal(res.status, 200);
+    const after = await ofSeries(data.event.series_id);
+    assert.ok(after.every((e) => e.version === 1), 'regenerated occurrences are new rows at version 1');
+    assert.equal((await patch(`/events/${first.id}`, { title: 'Regenerated away', version: 1 })).status, 404, 'a second device holding a regenerated occurrence gets 404');
+  });
+
+  test('an occurrence that moved to avoid a clash keeps its version', async () => {
+    const { data } = await post('/events', { title: 'Walk', start_ts: at(2, 12), end_ts: at(2, 13), repeat: { freq: 'daily' } });
+    const before = (await ofSeries(data.event.series_id))[0];
+    await post('/events', { title: 'Lunch meeting', start_ts: at(2, 12), end_ts: at(2, 13) });
+    const moved = (await ofSeries(data.event.series_id)).find((e) => e.id === before.id);
+    assert.notEqual(moved.start_ts, before.start_ts, 'it slid out of the way');
+    assert.equal(moved.version, 1);
+  });
+});
