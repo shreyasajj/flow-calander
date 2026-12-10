@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { speak } from '../speech.js';
 import { get, post, put, del, serverOrigin } from '../api.js';
 import { deviceTimeZone, allTimeZones } from '../timezone.js';
+import { timeAgo } from '../utils.js';
 import { platform } from '../platform.js';
 
 const DAYS = [
@@ -212,6 +213,124 @@ function PublishSection({ notify }) {
   );
 }
 
+/** Put `text` on the clipboard and say how it went. There is no clipboard API on plain-http origins. */
+async function copyText(text, what, notify) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify(`${what[0].toUpperCase()}${what.slice(1)} copied`);
+  } catch {
+    notify(`Couldn't copy — select the ${what} and copy it yourself`);
+  }
+}
+
+/** A secret the server shows only once. It lives in the caller's state until Done is pressed. */
+function SecretPanel({ label, value, children, what, notify, onDone }) {
+  return (
+    <div className="secret-panel">
+      <label>
+        {label}
+        <input readOnly value={value} onFocus={(e) => e.target.select()} />
+      </label>
+      {children}
+      <div className="inline-row">
+        <button type="button" className="btn" onClick={() => copyText(value, what, notify)}>Copy {what}</button>
+        <button type="button" className="btn primary" onClick={onDone}>Done</button>
+      </div>
+    </div>
+  );
+}
+
+const OPEN_SERVER = 'This server has no sign-in, so anyone who can reach it can read and change everything. '
+  + 'Set APP_PASSWORD or Authelia on the server; tokens for Home Assistant can be created after that.';
+
+// The scopes docs/HOME_ASSISTANT.md §3 names. The API accepts any subset for those who script it.
+const VOICE_SCOPES = ['say', 'read', 'signals', 'notify'];
+
+function IntegrationsSection({ auth, notify }) {
+  const [tokens, setTokens] = useState(null); // null: still loading
+  const [state, setState] = useState('loading'); // loading | ready | missing (older server) | failed
+  const [name, setName] = useState('Home Assistant');
+  const [created, setCreated] = useState(null); // { name, token } until Done: never stored anywhere else
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = () => get('/tokens').then(
+    (list) => { setTokens(list); setState('ready'); },
+    (e) => setState(e.status === 404 ? 'missing' : 'failed'),
+  );
+  useEffect(() => { load(); }, []);
+
+  if (state === 'missing' || state === 'loading') return null;
+
+  const create = async (e) => {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      const res = await post('/tokens', { name, scopes: VOICE_SCOPES });
+      setCreated({ name: res.name, token: res.token });
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const revoke = async (id) => {
+    if (!window.confirm('Home Assistant will stop working with Flow until you give it a new token.')) return;
+    try {
+      await del(`/tokens/${id}`);
+    } catch (err) {
+      notify(`Couldn't revoke the token: ${err.message}`);
+      return;
+    }
+    await load();
+  };
+
+  return (
+    <section>
+      <h2>Home Assistant and other voice devices</h2>
+      {state === 'failed' && <p className="error">Couldn't load tokens</p>}
+      {state === 'ready' && auth?.required === false && <p className="hint warn">{OPEN_SERVER}</p>}
+      {state === 'ready' && auth?.required !== false && (
+        <>
+          <p className="hint">
+            A token lets a voice assistant tell Flow things and ask what is planned. It can do nothing else.
+            See docs/HOME_ASSISTANT.md for the configuration.
+          </p>
+          {created && (
+            <SecretPanel label="Token" value={created.token} what="token" notify={notify} onDone={() => setCreated(null)}>
+              <p className="hint">For <code>secrets.yaml</code>:</p>
+              <pre className="secret-line">{`flow_token: "Bearer ${created.token}"`}</pre>
+              <p className="hint">This is shown once. Flow keeps only a fingerprint of it.</p>
+            </SecretPanel>
+          )}
+          {tokens.filter((t) => !t.revoked_at).map((t) => (
+            <div key={t.id} className="list-row">
+              <div className="list-main">
+                <b>{t.name}</b>
+                <div className="hint">{t.last_used_at ? `last used ${timeAgo(t.last_used_at)}` : 'never used'}</div>
+              </div>
+              <button className="btn danger" onClick={() => revoke(t.id)}>Revoke</button>
+            </div>
+          ))}
+          <form onSubmit={create} className="form">
+            <label>
+              Name
+              <input value={name} onChange={(e) => setName(e.target.value)} required />
+            </label>
+            {error && <div className="error">{error}</div>}
+            <div className="inline-row">
+              <button type="submit" className="btn primary" disabled={busy}>Create token</button>
+            </div>
+          </form>
+        </>
+      )}
+    </section>
+  );
+}
+
 function SourcesSection({ notify, refresh }) {
   const [sources, setSources] = useState([]);
   const [form, setForm] = useState({ name: '', type: 'ics', url: '', username: '', password: '', push_enabled: false });
@@ -340,6 +459,7 @@ function SourcesSection({ notify, refresh }) {
 function BuddiesSection({ buddies, refresh, notify }) {
   const [form, setForm] = useState({ name: '', url: '', secret: '' });
   const [error, setError] = useState('');
+  const [added, setAdded] = useState(null); // { name, secret } until Done: the server shows it only now
 
   const add = async (e) => {
     e.preventDefault();
@@ -347,6 +467,7 @@ function BuddiesSection({ buddies, refresh, notify }) {
     try {
       const buddy = await post('/buddies', form);
       setForm({ name: '', url: '', secret: '' });
+      setAdded({ name: buddy.name, secret: buddy.secret });
       notify(`Buddy added — share the secret with ${buddy.name}`);
       refresh();
     } catch (err) {
@@ -371,14 +492,19 @@ function BuddiesSection({ buddies, refresh, notify }) {
         Link a friend's Flow instance. When you create a task you can send it to their calendar instead —
         their instance finds time for it automatically, and both of you get notified if it doesn't fit.
         Setup: add them here (leave secret empty to generate one), then have them add you on their instance
-        with <b>your instance's URL</b> and the <b>same secret</b>.
+        with <b>your instance's URL</b> and the <b>same secret</b>. The secret is shown only when you add
+        a buddy. Lost the secret? Remove the buddy and add them again.
       </p>
+      {added && (
+        <SecretPanel label="Shared secret" value={added.secret} what="secret" notify={notify} onDone={() => setAdded(null)}>
+          <p className="hint">Share this secret with {added.name}. It is shown once.</p>
+        </SecretPanel>
+      )}
       {buddies.map((b) => (
         <div key={b.id} className="list-row">
           <div className="list-main">
             <b>{b.name}</b>
             <div className="hint ellipsis">{b.url}</div>
-            <div className="hint">Shared secret: <code>{b.secret}</code></div>
           </div>
           <button className="btn danger" onClick={() => remove(b.id)}>Remove</button>
         </div>
@@ -407,7 +533,7 @@ function BuddiesSection({ buddies, refresh, notify }) {
   );
 }
 
-export default function Settings({ settings, buddies, refresh, notify }) {
+export default function Settings({ settings, buddies, auth, refresh, notify }) {
   const [workHours, setWorkHours] = useState(settings.workHours);
   const [personalHours, setPersonalHours] = useState(settings.personalHours);
   const [horizonDays, setHorizonDays] = useState(settings.horizonDays);
@@ -444,6 +570,7 @@ export default function Settings({ settings, buddies, refresh, notify }) {
         </button>
       </header>
       <div className="settings-body">
+        {auth?.required === false && <div className="offline-banner">{OPEN_SERVER}</div>}
         {platform.SettingsExtra && <platform.SettingsExtra notify={notify} />}
         <HoursSection
           title="💼 Work hours"
@@ -474,6 +601,7 @@ export default function Settings({ settings, buddies, refresh, notify }) {
         <AiSection ollama={ollama} setOllama={setOllama} whisper={whisper} setWhisper={setWhisper} />
         <SourcesSection notify={notify} refresh={refresh} />
         <PublishSection notify={notify} />
+        <IntegrationsSection auth={auth} notify={notify} />
         <BuddiesSection buddies={buddies} refresh={refresh} notify={notify} />
       </div>
     </div>

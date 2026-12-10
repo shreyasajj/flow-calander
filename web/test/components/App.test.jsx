@@ -911,3 +911,35 @@ describe('<App> password sessions', () => {
   });
 
 });
+
+describe('<App> integrations', () => {
+  it('the app still loads when the server has no tokens endpoint', async () => {
+    const server = await renderApp({ authRequired: true, routes: { 'GET /tokens': undefined, 'GET /auth': { required: true, authenticated: true } } });
+    await userEvent.click(sidebar().getByRole('button', { name: /Settings/ }));
+    expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument();
+    await waitFor(() => expect(calls(server, 'GET', '/tokens')).toHaveLength(1));
+    await act(async () => {});
+    expect(screen.queryByRole('heading', { name: 'Home Assistant and other voice devices' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Buddies' })).toBeInTheDocument();
+  });
+
+  it('a token created in Settings is kept nowhere on the device', async () => {
+    const secret = 'flow_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+    const server = await renderApp({ routes: {
+      'GET /auth': { required: true, authenticated: true },
+      'POST /tokens': (req) => ({ id: 'k1', name: req.body.name, scopes: req.body.scopes, created_at: Date.now(), token: secret }),
+    } });
+    await userEvent.click(sidebar().getByRole('button', { name: /Settings/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Create token' }));
+    expect(await screen.findByDisplayValue(secret)).toBeInTheDocument();
+    // A refresh while the token is on screen does not carry it into the saved plan.
+    act(() => { window.dispatchEvent(new Event('flow:refresh')); });
+    await waitFor(() => expect(calls(server, 'GET', '/tasks')).toHaveLength(2));
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('flow_snapshot')).saved_at).toBeGreaterThan(0));
+    expect(Object.values({ ...localStorage }).join('\n')).not.toContain(secret);
+    // Leaving Settings drops it from the page.
+    await userEvent.click(sidebar().getByRole('button', { name: /Calendar/ }));
+    await userEvent.click(sidebar().getByRole('button', { name: /Settings/ }));
+    expect(document.body.innerHTML).not.toContain(secret);
+  });
+});

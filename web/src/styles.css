@@ -401,6 +401,13 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .inline-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
 .settings-body section { border-bottom: 1px solid var(--border); padding-bottom: 24px; }
 .settings-body section:last-child { border-bottom: none; }
+.secret-panel {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px; margin-bottom: 12px; border-radius: 10px;
+  border: 1px solid var(--accent); background: var(--bg-2);
+}
+.secret-panel .hint { margin-bottom: 0; }
+.secret-line { font-size: 11px; white-space: pre-wrap; word-break: break-all; margin: 0; }
 
 /* ---------- Bottom nav (mobile) ---------- */
 .bottom-nav { display: none; }

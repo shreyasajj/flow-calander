@@ -374,7 +374,7 @@ export default function App() {
         )}
         {view === 'settings' && (
           <>
-            <Settings settings={settings} buddies={buddies} refresh={refresh} notify={notify} />
+            <Settings settings={settings} buddies={buddies} auth={auth} refresh={refresh} notify={notify} />
             {auth.required && <button className="btn" onClick={signOut}>Sign out</button>}
           </>
         )}

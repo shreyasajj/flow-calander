@@ -48,6 +48,7 @@ export function installFakeServer({ data = sampleData(), routes = {}, authRequir
     'GET /captures': () => data.inbox,
     'GET /sources': [],
     'GET /feed-info': { token: 'feedtoken' },
+    'GET /tokens': [],
   };
   const table = { ...defaults, ...routes };
   const fetchMock = vi.fn(async (input, init = {}) => {

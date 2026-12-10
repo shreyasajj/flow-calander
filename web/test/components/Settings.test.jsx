@@ -1,13 +1,13 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, within, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, within, waitFor, fireEvent, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Settings from '../../src/components/Settings.jsx';
 import { installFakeServer, sampleData, fail, offline } from '../fakeServer.js';
 
-function setup({ routes = {}, buddies = [] } = {}) {
+function setup({ routes = {}, buddies = [], auth = { required: true, authenticated: true } } = {}) {
   const data = sampleData();
   const server = installFakeServer({ data, routes });
-  const props = { settings: data.settings, buddies, refresh: vi.fn().mockResolvedValue(), notify: vi.fn() };
+  const props = { settings: data.settings, buddies, auth, refresh: vi.fn().mockResolvedValue(), notify: vi.fn() };
   render(<Settings {...props} />);
   return { server, props };
 }
@@ -339,7 +339,7 @@ describe('<Settings> more settings', () => {
 
   it('feeds and the feed URL that fail to load leave their sections empty', async () => {
     setup({ routes: { 'GET /sources': offline(), 'GET /feed-info': fail(500, 'Internal error') } });
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3)); // feeds, feed URL and tokens
     expect(within(section('Calendar feeds')).queryByRole('button', { name: 'Sync' })).toBeNull();
     expect(within(section('Publish your Flow schedule')).queryByRole('button', { name: 'Copy URL' })).toBeNull();
   });
@@ -398,5 +398,195 @@ describe('<Settings> time zone', () => {
     installFakeServer({ data });
     render(<Settings settings={data.settings} buddies={[]} refresh={vi.fn()} notify={vi.fn()} />);
     expect(within(section('🌍 Time zone')).getByRole('combobox', { name: 'Time zone' })).toHaveValue(device);
+  });
+});
+
+const INTEGRATIONS = 'Home Assistant and other voice devices';
+const SECRET = 'flow_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcdefg';
+
+/** A server that keeps the tokens it creates, as the real one does: listed without their secret. */
+function tokenRoutes(initial = []) {
+  let tokens = initial;
+  return {
+    'GET /tokens': () => tokens,
+    'POST /tokens': (req) => {
+      const row = { id: `k${tokens.length + 1}`, name: req.body.name, scopes: req.body.scopes, created_at: Date.now(), last_used_at: null, revoked_at: null };
+      tokens = [row, ...tokens];
+      return { id: row.id, name: row.name, scopes: row.scopes, created_at: row.created_at, token: SECRET };
+    },
+    'DELETE /tokens/k1': () => { tokens = tokens.map((t) => (t.id === 'k1' ? { ...t, revoked_at: Date.now() } : t)); return { ok: true }; },
+  };
+}
+
+describe('<Settings> integrations', () => {
+  const withClipboard = (clipboard) => Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true });
+  afterEach(() => { delete navigator.clipboard; vi.restoreAllMocks(); });
+
+  it('a token for Home Assistant is created with one button and shown once', async () => {
+    const { server } = setup({ routes: tokenRoutes() });
+    const integrations = (await screen.findByRole('heading', { name: INTEGRATIONS })).closest('section');
+    expect(within(integrations).getByLabelText('Name')).toHaveValue('Home Assistant');
+    expect(within(integrations).queryByRole('checkbox')).toBeNull();
+    await userEvent.click(within(integrations).getByRole('button', { name: 'Create token' }));
+    expect(lastCall(server, 'POST', '/tokens').body).toEqual({ name: 'Home Assistant', scopes: ['say', 'read', 'signals', 'notify'] });
+    expect(await within(integrations).findByDisplayValue(SECRET)).toBeInTheDocument();
+    expect(within(integrations).getByText(`flow_token: "Bearer ${SECRET}"`)).toBeInTheDocument();
+    expect(within(integrations).getByText('This is shown once. Flow keeps only a fingerprint of it.')).toBeInTheDocument();
+    // The new token is listed by name, without its secret.
+    expect(within(integrations).getByText('never used')).toBeInTheDocument();
+    await userEvent.click(within(integrations).getByRole('button', { name: 'Done' }));
+    expect(document.body.innerHTML).not.toContain(SECRET);
+    expect(within(integrations).getByText('Home Assistant')).toBeInTheDocument();
+    expect(JSON.stringify({ ...localStorage })).not.toContain(SECRET);
+  });
+
+  it('the token can be copied', async () => {
+    const writeText = vi.fn().mockResolvedValue();
+    withClipboard({ writeText });
+    const { props } = setup({ routes: tokenRoutes() });
+    await userEvent.click(await screen.findByRole('button', { name: 'Create token' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Copy token' }));
+    expect(writeText).toHaveBeenCalledWith(SECRET);
+    expect(props.notify).toHaveBeenCalledWith('Token copied');
+  });
+
+  it('copying that fails says so', async () => {
+    withClipboard({ writeText: vi.fn().mockRejectedValue(new Error('NotAllowedError')) });
+    const { props } = setup({ routes: tokenRoutes() });
+    await userEvent.click(await screen.findByRole('button', { name: 'Create token' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Copy token' }));
+    await waitFor(() => expect(props.notify).toHaveBeenCalledWith("Couldn't copy — select the token and copy it yourself"));
+    // Focusing the field selects the whole token for copying by hand.
+    const field = screen.getByDisplayValue(SECRET);
+    fireEvent.focus(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, SECRET.length]);
+  });
+
+  it('existing tokens are listed with when they were last used, revoked ones are not', async () => {
+    const now = Date.now();
+    setup({ routes: tokenRoutes([
+      { id: 'k3', name: 'Kitchen speaker', scopes: ['say'], created_at: now, last_used_at: null, revoked_at: null },
+      { id: 'k2', name: 'Old tablet', scopes: ['say'], created_at: now - 10 * 86400000, last_used_at: now - 86400000, revoked_at: now - 3600000 },
+      { id: 'k1', name: 'Home Assistant', scopes: ['say', 'read'], created_at: now - 86400000, last_used_at: now - 3 * 60000, revoked_at: null },
+    ]) });
+    const integrations = (await screen.findByRole('heading', { name: INTEGRATIONS })).closest('section');
+    const ha = (await within(integrations).findByText('Home Assistant')).closest('.list-row');
+    expect(within(ha).getByText('last used 3m ago')).toBeInTheDocument();
+    const kitchen = within(integrations).getByText('Kitchen speaker').closest('.list-row');
+    expect(within(kitchen).getByText('never used')).toBeInTheDocument();
+    expect(within(integrations).queryByText('Old tablet')).toBeNull();
+  });
+
+  it('revoking asks first, then removes the token from the list', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { server } = setup({ routes: tokenRoutes([{ id: 'k1', name: 'Home Assistant', scopes: ['say'], created_at: Date.now(), last_used_at: null, revoked_at: null }]) });
+    const integrations = (await screen.findByRole('heading', { name: INTEGRATIONS })).closest('section');
+    await userEvent.click(await within(integrations).findByRole('button', { name: 'Revoke' }));
+    expect(confirm).toHaveBeenCalledWith('Home Assistant will stop working with Flow until you give it a new token.');
+    expect(lastCall(server, 'DELETE', '/tokens/k1')).toBeDefined();
+    await waitFor(() => expect(within(integrations).queryByText('Home Assistant')).toBeNull());
+  });
+
+  it('declining the question revokes nothing', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const { server } = setup({ routes: tokenRoutes([{ id: 'k1', name: 'Home Assistant', scopes: ['say'], created_at: Date.now(), last_used_at: null, revoked_at: null }]) });
+    await userEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+    expect(lastCall(server, 'DELETE', '/tokens/k1')).toBeUndefined();
+    expect(screen.getByText('Home Assistant')).toBeInTheDocument();
+  });
+
+  it('a revocation that fails is reported and the token stays listed', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { props } = setup({ routes: { ...tokenRoutes([{ id: 'k1', name: 'Home Assistant', scopes: ['say'], created_at: Date.now(), last_used_at: null, revoked_at: null }]), 'DELETE /tokens/k1': offline() } });
+    await userEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+    await waitFor(() => expect(props.notify).toHaveBeenCalledWith("Couldn't revoke the token: Failed to fetch"));
+    expect(screen.getByText('Home Assistant')).toBeInTheDocument();
+  });
+
+  it('a refusal from the server is shown', async () => {
+    setup({ routes: { 'POST /tokens': fail(400, 'Name must be 1 to 60 characters') } });
+    const integrations = (await screen.findByRole('heading', { name: INTEGRATIONS })).closest('section');
+    await userEvent.clear(within(integrations).getByLabelText('Name'));
+    await userEvent.type(within(integrations).getByLabelText('Name'), 'x');
+    await userEvent.click(within(integrations).getByRole('button', { name: 'Create token' }));
+    expect(await within(integrations).findByText('Name must be 1 to 60 characters')).toBeInTheDocument();
+    expect(within(integrations).queryByRole('button', { name: 'Copy token' })).toBeNull();
+    expect(within(integrations).getByRole('button', { name: 'Create token' })).toBeEnabled();
+  });
+
+  it('an older server shows no token section', async () => {
+    const { server, props } = setup({ routes: { 'GET /tokens': fail(404, 'not found'), 'PUT /settings': { settings: {} } } });
+    await waitFor(() => expect(lastCall(server, 'GET', '/tokens')).toBeDefined());
+    await act(async () => {});
+    expect(screen.queryByRole('heading', { name: INTEGRATIONS })).toBeNull();
+    expect(screen.queryByText("Couldn't load tokens")).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save & replan' }));
+    expect(props.notify).toHaveBeenCalledWith('Settings saved — schedule replanned');
+  });
+
+  it('a server without sign-in explains why tokens are unavailable', async () => {
+    setup({ auth: { required: false, authenticated: true } });
+    await screen.findByRole('heading', { name: INTEGRATIONS });
+    const notices = screen.getAllByText(/This server has no sign-in, so anyone who can reach it can read and change everything/);
+    expect(notices).toHaveLength(2);
+    expect(notices[0].closest('section')).toBeNull(); // the first one is at the top of Settings
+    expect(within(section(INTEGRATIONS)).getByText(/tokens for Home Assistant can be created after that/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create token' })).toBeNull();
+  });
+
+  it('a protected server shows no notice about sign-in', async () => {
+    setup();
+    await screen.findByRole('heading', { name: INTEGRATIONS });
+    expect(screen.queryByText(/This server has no sign-in/)).toBeNull();
+  });
+
+  it('tokens that cannot be loaded do not break Settings', async () => {
+    const { props } = setup({ routes: { 'GET /tokens': fail(500, 'Internal error'), 'PUT /settings': { settings: {} } } });
+    const integrations = (await screen.findByText("Couldn't load tokens")).closest('section');
+    expect(within(integrations).queryByRole('button', { name: 'Create token' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save & replan' }));
+    expect(props.notify).toHaveBeenCalledWith('Settings saved — schedule replanned');
+  });
+});
+
+describe('<Settings> buddy secrets', () => {
+  const withClipboard = (clipboard) => Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true });
+  afterEach(() => { delete navigator.clipboard; });
+
+  it("a new buddy's secret is shown once and can be copied", async () => {
+    const writeText = vi.fn().mockResolvedValue();
+    withClipboard({ writeText });
+    const { props } = setup({ routes: { 'POST /buddies': (req) => ({ id: 'b1', ...req.body, secret: 'generated-secret' }) } });
+    const buddies = section('Buddies');
+    await userEvent.type(within(buddies).getByLabelText('Name'), 'Sam');
+    await userEvent.type(within(buddies).getByLabelText('Their Flow URL'), 'https://flow.sam.example');
+    await userEvent.click(within(buddies).getByRole('button', { name: 'Add buddy' }));
+    expect(await within(buddies).findByDisplayValue('generated-secret')).toBeInTheDocument();
+    expect(within(buddies).getByText('Share this secret with Sam. It is shown once.')).toBeInTheDocument();
+    await userEvent.click(within(buddies).getByRole('button', { name: 'Copy secret' }));
+    expect(writeText).toHaveBeenCalledWith('generated-secret');
+    expect(props.notify).toHaveBeenCalledWith('Secret copied');
+    await userEvent.click(within(buddies).getByRole('button', { name: 'Done' }));
+    expect(document.body.innerHTML).not.toContain('generated-secret');
+  });
+
+  it('copying a buddy secret that fails says so', async () => {
+    withClipboard(undefined);
+    const { props } = setup({ routes: { 'POST /buddies': (req) => ({ id: 'b1', ...req.body, secret: 'generated-secret' }) } });
+    const buddies = section('Buddies');
+    await userEvent.type(within(buddies).getByLabelText('Name'), 'Sam');
+    await userEvent.type(within(buddies).getByLabelText('Their Flow URL'), 'https://flow.sam.example');
+    await userEvent.click(within(buddies).getByRole('button', { name: 'Add buddy' }));
+    await userEvent.click(await within(buddies).findByRole('button', { name: 'Copy secret' }));
+    await waitFor(() => expect(props.notify).toHaveBeenCalledWith("Couldn't copy — select the secret and copy it yourself"));
+  });
+
+  it('buddies are listed without secrets', () => {
+    // An older server still sends the secret in the list; it is not shown.
+    setup({ buddies: [{ id: 'b1', name: 'Sam', url: 'https://flow.sam.example', secret: 'old-server-secret' }] });
+    const buddies = section('Buddies');
+    expect(within(buddies).getByText('Sam')).toBeInTheDocument();
+    expect(document.body.innerHTML).not.toContain('old-server-secret');
+    expect(within(buddies).getByText(/lost the secret\? Remove the buddy and add them again/i)).toBeInTheDocument();
   });
 });
