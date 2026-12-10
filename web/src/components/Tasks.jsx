@@ -56,7 +56,7 @@ function TaskRow({ task, project, health, issue, nextBlock, onEdit, refresh, not
   );
 }
 
-export default function Tasks({ tasks, health, blocks, issues, projectMap, refresh, notify, onEdit, onNew, onNewProject, onInbox, inboxCount = 0 }) {
+export default function Tasks({ tasks, health, blocks, issues, projectMap, refresh, notify, onEdit, onNew, onNewProject, onInbox, inboxCount = 0, inboxNote }) {
   // What the plan could not fit (a server from P3 on): the first issue of each task, in words.
   const issueByTask = useMemo(() => {
     const taskMap = Object.fromEntries(tasks.map((t) => [t.id, t]));
@@ -83,7 +83,7 @@ export default function Tasks({ tasks, health, blocks, issues, projectMap, refre
       <header className="cal-header">
         <h1>Tasks</h1>
         <div className="cal-nav">
-          {onInbox && <button className="btn" onClick={onInbox}>Inbox · {inboxCount}</button>}
+          {onInbox && <button className="btn" title={inboxNote} onClick={onInbox}>Inbox · {inboxCount}</button>}
           <button className="btn" onClick={onNewProject}>+ Project</button>
           <button className="btn primary" onClick={onNew}>+ New task</button>
         </div>

@@ -210,3 +210,35 @@ describe('<InboxPanel> captures the server refused', () => {
     await waitFor(() => expect(props.notify).toHaveBeenCalledWith('Could not copy. Select the text and copy it yourself.'));
   });
 });
+
+describe('<InboxPanel> captures still on this device', () => {
+  const queued = [
+    { text: 'call the plumber', source: 'app', key: 'k1', queued_at: Date.now() - 5 * MIN },
+    { text: 'renew the passport', source: 'voice', key: 'k2', queued_at: Date.now() - 2 * MIN },
+  ];
+  const show = (inbox = { captures: [], counts: { pending: 0, open_items: 0 } }) => {
+    installFakeServer();
+    render(<InboxPanel inbox={inbox} onClose={vi.fn()} refresh={vi.fn()} notify={vi.fn()} onReviewEvent={vi.fn()} waiting={queued} />);
+  };
+
+  it('are listed with their count and what waiting means', () => {
+    show();
+    expect(screen.getByRole('heading', { name: 'Waiting on this device (2)' })).toBeInTheDocument();
+    expect(screen.getByText('Not sent to your server yet. Flow sends them while it is open and can reach the server.')).toBeInTheDocument();
+    expect(screen.getByText('call the plumber')).toBeInTheDocument();
+    expect(screen.getByText('renew the passport')).toBeInTheDocument();
+    expect(screen.getByText('5m ago')).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing here/)).toBeNull();
+  });
+
+  it('are shown above what the server already has', () => {
+    show(sampleInbox());
+    const heading = screen.getByRole('heading', { name: 'Waiting on this device (2)' });
+    expect(heading.compareDocumentPosition(screen.getByText(said)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('nothing waiting shows no such section', () => {
+    setup();
+    expect(screen.queryByRole('heading', { name: /Waiting on this device/ })).toBeNull();
+  });
+});

@@ -4,7 +4,7 @@ import { zoneToFollow } from './timezone.js';
 import { timeAgo } from './utils.js';
 import { platform } from './platform.js';
 import {
-  flushCaptureQueue, unsentCaptures, discardUnsent, holdCapture, heldCaptures, releaseHeld, dropHeld, captureOrQueue, KEPT_ON_DEVICE,
+  flushCaptureQueue, unsentCaptures, waitingCaptures, discardUnsent, holdCapture, heldCaptures, releaseHeld, dropHeld, captureOrQueue, KEPT_ON_DEVICE,
 } from './capture.js';
 import Calendar from './components/Calendar.jsx';
 import Tasks from './components/Tasks.jsx';
@@ -118,6 +118,12 @@ export default function App() {
   const [inbox, setInbox] = useState(null); // null: this server has no inbox (older version)
   const inboxRef = useRef(null); // the last inbox known, kept when loading it fails for a moment
   const [unsent, setUnsent] = useState(unsentCaptures); // words the server refused, kept to copy
+  const [waiting, setWaiting] = useState(waitingCaptures); // captures on this device not sent yet
+  // Read again what this device holds, after anything that may have sent, queued or dropped some.
+  const syncDevice = useCallback(() => {
+    setUnsent(unsentCaptures());
+    setWaiting(waitingCaptures());
+  }, []);
   const [schedule, setSchedule] = useState({ blocks: [], health: {} });
   const [settings, setSettings] = useState(null);
   const [modal, setModal] = useState(null);
@@ -156,12 +162,12 @@ export default function App() {
     // Captures kept on this device while offline go out now; load again to show them in the inbox.
     if (captures) {
       flushCaptureQueue().then((n) => {
-        setUnsent(unsentCaptures());
+        syncDevice();
         if (n) refresh().catch(() => {});
       }).catch(() => {});
     }
     return data;
-  }, [apply]);
+  }, [apply, syncDevice]);
 
   // Travelled? Move the plan to this device's time zone (see timezone.js).
   const followDeviceZone = useCallback(async ({ settings }) => {
@@ -308,6 +314,7 @@ export default function App() {
     } catch (e) {
       notify(e.message); // released: the queue sets it aside under "Not sent" to copy
     }
+    syncDevice();
   };
   const closeForm = () => {
     setModal(null);
@@ -341,7 +348,10 @@ export default function App() {
     [tasks, schedule],
   );
   const unreadCount = notifications.filter((n) => !n.read).length;
-  const inboxCount = inbox ? inbox.counts.open_items + inbox.counts.pending + unsent.length : 0;
+  // Everything that needs a look or has not reached the server: what the inbox holds, what the
+  // server refused from this device, and what is still waiting on this device.
+  const inboxCount = inbox ? inbox.counts.open_items + inbox.counts.pending + unsent.length + waiting.length : 0;
+  const waitingNote = waiting.length ? `${waiting.length} waiting on this device, not sent yet` : undefined;
 
   const openNotifications = async () => {
     setModal({ type: 'notifications' });
@@ -392,7 +402,7 @@ export default function App() {
         ☑ Tasks {atRiskCount > 0 && <span className="risk-badge">{atRiskCount}</span>}
       </button>
       {inbox && (
-        <button onClick={() => setModal({ type: 'inbox' })}>
+        <button title={waitingNote} onClick={() => setModal({ type: 'inbox' })}>
           📥 Inbox {inboxCount > 0 && <span className="inbox-badge">{inboxCount}</span>}
         </button>
       )}
@@ -462,6 +472,7 @@ export default function App() {
             onNewProject={() => setModal({ type: 'project' })}
             onInbox={inbox ? () => setModal({ type: 'inbox' }) : undefined}
             inboxCount={inboxCount}
+            inboxNote={waitingNote}
           />
         )}
         {view === 'settings' && (
@@ -529,7 +540,7 @@ export default function App() {
           shared={modal.shared}
           held={modal.held}
           onClose={() => setModal(null)}
-          onCaptured={inbox ? (msg) => { setModal(null); refresh().catch(() => {}); notify(msg); } : undefined}
+          onCaptured={inbox ? (msg) => { setModal(null); syncDevice(); refresh().catch(() => {}); notify(msg); } : undefined}
           onResult={(r) => setModal(r.type === 'update_event'
             ? { type: 'event', event: r.event, changes: r.changes, scope: r.scope, held: modal.held }
             : { type: r.type, draft: r.draft, held: modal.held })}
@@ -549,7 +560,8 @@ export default function App() {
           refresh={refresh}
           notify={notify}
           unsent={unsent}
-          onDiscardUnsent={(key) => { discardUnsent(key); setUnsent(unsentCaptures()); }}
+          waiting={waiting}
+          onDiscardUnsent={(key) => { discardUnsent(key); syncDevice(); }}
           onReviewEvent={(item) => setModal({
             type: 'event',
             draft: { title: item.title, start_ts: item.fields.start_ts ?? undefined, end_ts: item.fields.end_ts ?? undefined },

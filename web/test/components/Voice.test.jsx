@@ -573,7 +573,7 @@ describe('<VoiceModal> saving for later', () => {
     expect(queuedCaptures()).toEqual([]);
   });
 
-  const onDevice = 'Saved on this device. Flow will send it when the server is reachable.';
+  const onDevice = 'Saved on this device. Flow sends it the next time it is open and can reach the server.';
 
   it('a sign-in that expired while saving keeps the words on the device', async () => {
     installFakeServer({ routes: { 'POST /capture': () => new Response('{}', { status: 401 }) } });

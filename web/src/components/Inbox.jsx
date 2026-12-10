@@ -87,11 +87,22 @@ function Unsent({ entry, notify, onDiscard }) {
   );
 }
 
+/** A capture kept on this device until Flow can send it. */
+function Waiting({ entry }) {
+  return (
+    <div className="inbox-capture inbox-unsent">
+      <div className="inbox-said">{entry.text}</div>
+      <div className="notif-time">{timeAgo(entry.queued_at)}</div>
+    </div>
+  );
+}
+
 /**
  * Everything said or typed into Flow, and what became of it. `unsent`: captures kept on this
  * device that the server refused (see capture.js), discarded through `onDiscardUnsent(key)`.
+ * `waiting`: captures on this device that have not been sent yet.
  */
-export function InboxPanel({ inbox, onClose, refresh, notify, onReviewEvent, unsent = [], onDiscardUnsent }) {
+export function InboxPanel({ inbox, onClose, refresh, notify, onReviewEvent, unsent = [], onDiscardUnsent, waiting = [] }) {
   const act = async (request) => {
     try {
       await request();
@@ -114,7 +125,14 @@ export function InboxPanel({ inbox, onClose, refresh, notify, onReviewEvent, uns
             {unsent.map((u) => <Unsent key={u.key} entry={u} notify={notify} onDiscard={onDiscardUnsent} />)}
           </>
         )}
-        {inbox.captures.length === 0 && unsent.length === 0 && <div className="empty">Nothing here. Say or type anything and Flow will keep it.</div>}
+        {waiting.length > 0 && (
+          <>
+            <h3>Waiting on this device ({waiting.length})</h3>
+            <p className="hint">Not sent to your server yet. Flow sends them while it is open and can reach the server.</p>
+            {waiting.map((w) => <Waiting key={w.key} entry={w} />)}
+          </>
+        )}
+        {inbox.captures.length === 0 && unsent.length === 0 && waiting.length === 0 && <div className="empty">Nothing here. Say or type anything and Flow will keep it.</div>}
         {inbox.captures.map((c) => <Capture key={c.id} capture={c} act={act} onReviewEvent={onReviewEvent} />)}
       </div>
     </div>

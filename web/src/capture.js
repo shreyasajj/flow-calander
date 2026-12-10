@@ -2,7 +2,8 @@
 import { post } from './api.js';
 
 /** What is said when a capture could not be sent and waits on this device. */
-export const KEPT_ON_DEVICE = 'Saved on this device. Flow will send it when the server is reachable.';
+// The device queue is sent only while Flow is open (after a successful load), so this says so.
+export const KEPT_ON_DEVICE = 'Saved on this device. Flow sends it the next time it is open and can reach the server.';
 
 /** The server's limit, after trimming (docs/API.md §2). */
 export const MAX_TEXT = 8000;
@@ -59,6 +60,9 @@ function saveList(key, list) {
  * chosen what to do with it (see holdCapture).
  */
 export const queuedCaptures = () => readList(QUEUE_KEY);
+
+/** Captures on this device that will be sent when Flow can reach the server. */
+export const waitingCaptures = () => queuedCaptures().filter((q) => !q.review);
 
 /** Text another app handed over that the user has not yet seen through the voice dialog. */
 export const heldCaptures = () => queuedCaptures().filter((q) => q.review);

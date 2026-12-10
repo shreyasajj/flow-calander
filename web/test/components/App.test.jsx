@@ -1038,7 +1038,7 @@ describe('<App> captures kept on the device', () => {
     await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
     await userEvent.type(screen.getByPlaceholderText(/type it here/), 'call the plumber');
     await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
-    expect(await screen.findByText('Saved on this device. Flow will send it when the server is reachable.')).toHaveClass('toast');
+    expect(await screen.findByText('Saved on this device. Flow sends it the next time it is open and can reach the server.')).toHaveClass('toast');
     expect(JSON.parse(localStorage.getItem('flow_capture_queue'))[0].text).toBe('call the plumber');
   });
 
@@ -1399,5 +1399,53 @@ describe('<App> text shared into Flow is kept from the moment it arrives', () =>
     expect(screen.queryByText(/Closing saves it/)).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(dialog('Ask Flow AI')).toBeNull();
+  });
+});
+
+describe('<App> what is still waiting on this device', () => {
+  const envelope = { ok: true, spoken: 'Saved.', capture: { id: 'c1', status: 'pending', duplicate: false }, conversation_id: null, results: [], schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] }, follow_up: null, warnings: [], approval_required: null };
+  const queued = [
+    { text: 'call the plumber', source: 'app', key: 'k1', queued_at: Date.now() - 5 * MIN },
+    { text: 'renew the passport', source: 'voice', key: 'k2', queued_at: Date.now() - 2 * MIN },
+  ];
+
+  it('captures that cannot be sent yet are counted on the inbox and listed in it', async () => {
+    localStorage.setItem('flow_capture_queue', JSON.stringify(queued));
+    await renderApp({ routes: { 'POST /capture': offline() } });
+    await waitFor(() => expect(sidebar().getByRole('button', { name: /Inbox 2/ })).toBeInTheDocument());
+    expect(sidebar().getByRole('button', { name: /Inbox 2/ })).toHaveAttribute('title', '2 waiting on this device, not sent yet');
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    expect(screen.getByRole('button', { name: 'Inbox · 2' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Inbox · 2' }));
+    expect(screen.getByRole('heading', { name: 'Waiting on this device (2)' })).toBeInTheDocument();
+    expect(screen.getByText('renew the passport')).toBeInTheDocument();
+  });
+
+  it('once they are sent they are no longer counted', async () => {
+    localStorage.setItem('flow_capture_queue', JSON.stringify(queued));
+    await renderApp({ routes: { 'POST /capture': envelope } });
+    await waitFor(() => expect(localStorage.getItem('flow_capture_queue')).toBeNull());
+    await waitFor(() => expect(sidebar().getByRole('button', { name: /Inbox$/ })).toBeInTheDocument());
+    expect(sidebar().getByRole('button', { name: /Inbox$/ })).not.toHaveAttribute('title');
+  });
+
+  it('a capture kept offline is counted at once, and the message says when it is sent', async () => {
+    localStorage.setItem('flow_snapshot', JSON.stringify({ ...sampleData(), captures: sampleData().inbox, saved_at: Date.now() - 5 * MIN }));
+    flakyServer({ down: true });
+    render(<App />);
+    await screen.findByText(/Offline — showing your plan/);
+    expect(sidebar().getByRole('button', { name: /Inbox$/ })).toBeInTheDocument();
+    await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+    await userEvent.type(screen.getByPlaceholderText(/type it here/), 'call the plumber');
+    await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
+    expect(await screen.findByText('Saved on this device. Flow sends it the next time it is open and can reach the server.')).toHaveClass('toast');
+    expect(sidebar().getByRole('button', { name: /Inbox 1/ })).toBeInTheDocument();
+  });
+
+  it('shared text still waiting for a choice is not counted as waiting to be sent', async () => {
+    localStorage.setItem('flow_capture_queue', JSON.stringify([{ ...queued[0], review: true }]));
+    await renderApp({ routes: { 'GET /captures': () => sampleData().inbox } });
+    await screen.findByText('Ask Flow AI');
+    expect(sidebar().getByRole('button', { name: /Inbox$/ })).toBeInTheDocument();
   });
 });
