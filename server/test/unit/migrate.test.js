@@ -266,3 +266,49 @@ test('a backup that cannot be written stops the upgrade', () => {
   assert.equal(tableExists(db, 'first'), false);
   db.close();
 });
+
+// ---------- 003: sessions and integration tokens ----------
+
+/** A database as P1 left it: migrations 1 and 2, with one capture. */
+function beforeTokens() {
+  const db = mem();
+  migrate(db, MIGRATIONS.slice(0, 2));
+  db.prepare(`INSERT INTO captures (id, text, source, status, next_attempt_at, created_at)
+    VALUES ('c1', 'buy milk', 'app', 'pending', 1, 1)`).run();
+  return db;
+}
+
+test('migration 3 adds sessions and tokens and marks existing captures as captures', () => {
+  const db = beforeTokens();
+  const result = migrate(db, MIGRATIONS);
+  assert.deepEqual(result.applied, ['tokens-sessions']);
+  assert.ok(tableExists(db, 'sessions') && tableExists(db, 'api_tokens'));
+  assert.deepEqual(columns(db, 'sessions'), ['hash', 'kind', 'expires', 'created_at']);
+  assert.deepEqual(columns(db, 'api_tokens'), ['id', 'name', 'hash', 'scopes', 'created_at', 'last_used_at', 'revoked_at']);
+  const capture = db.prepare('SELECT kind, token_id, text FROM captures').get();
+  assert.deepEqual(capture, { kind: 'capture', token_id: null, text: 'buy milk' });
+});
+
+test('sign-ins from before the upgrade are carried over', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 5000 });
+  const db = beforeTokens();
+  db.exec('CREATE TABLE oidc_sessions (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, expires INTEGER NOT NULL)');
+  const insert = db.prepare('INSERT INTO oidc_sessions (hash, kind, expires) VALUES (?, ?, ?)');
+  insert.run('h-browser', 'browser', 9000);
+  insert.run('h-app', 'app', 8000);
+  insert.run('h-old', 'app', 4000);
+  const before = db.prepare('SELECT * FROM oidc_sessions ORDER BY hash').all();
+  migrate(db, MIGRATIONS);
+  assert.deepEqual(db.prepare('SELECT hash, kind, expires FROM sessions ORDER BY hash').all(), [
+    { hash: 'h-app', kind: 'app', expires: 8000 },
+    { hash: 'h-browser', kind: 'browser', expires: 9000 },
+  ]);
+  assert.deepEqual(db.prepare('SELECT * FROM oidc_sessions ORDER BY hash').all(), before, 'the old table is left as it was');
+});
+
+test('a server that never used Authelia migrates without that table', () => {
+  const db = beforeTokens();
+  migrate(db, MIGRATIONS);
+  assert.equal(tableExists(db, 'oidc_sessions'), false);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 0);
+});

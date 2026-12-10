@@ -2,5 +2,6 @@
 // linter and to coverage.
 import baseline from './001-baseline.js';
 import captures from './002-captures.js';
+import tokensSessions from './003-tokens-sessions.js';
 
-export const MIGRATIONS = [baseline, captures];
+export const MIGRATIONS = [baseline, captures, tokensSessions];

@@ -42,7 +42,7 @@ test('migration 002 adds the two tables to an existing database without touching
   migrate(db, [baseline]);
   addTask(db, 't1', 'Keep me');
   const before = db.prepare('SELECT * FROM tasks').all();
-  const result = migrate(db, MIGRATIONS);
+  const result = migrate(db, MIGRATIONS.slice(0, 2));
   assert.deepEqual(result.applied, ['captures']);
   assert.deepEqual(db.prepare('SELECT * FROM tasks').all(), before);
   for (const t of ['captures', 'capture_items']) {

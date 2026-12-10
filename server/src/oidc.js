@@ -1,8 +1,8 @@
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import * as client from 'openid-client';
+import { SessionStore, sessionTtl } from './sessions.js';
 
 const TRANSACTION_TTL = 10 * 60 * 1000;
-const DAY = 24 * 60 * 60 * 1000;
 const APP_CODE_TTL = 60 * 1000;
 // The Android app's deep link. The app proves it started the sign-in by
 // presenting the verifier whose SHA-256 it sent as app_challenge (PKCE-style),
@@ -48,44 +48,6 @@ export class TokenStore {
   delete(token) {
     this.entries.delete(token);
   }
-}
-
-/**
- * Signed-in sessions, kept in SQLite so they survive restarts and updates. Only a
- * SHA-256 of each token is stored, so a copy of the database can't be used to sign in.
- * `kind` keeps browser (cookie) and app (x-auth-token) sessions apart.
- */
-export class SessionStore {
-  constructor(db, ttl) {
-    this.db = db;
-    this.ttl = ttl;
-    db.exec('CREATE TABLE IF NOT EXISTS oidc_sessions (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, expires INTEGER NOT NULL)');
-  }
-  static hash(token) {
-    return createHash('sha256').update(token).digest('hex');
-  }
-  add(kind) {
-    this.db.prepare('DELETE FROM oidc_sessions WHERE expires <= ?').run(Date.now());
-    const token = randomToken();
-    this.db.prepare('INSERT INTO oidc_sessions (hash, kind, expires) VALUES (?, ?, ?)').run(SessionStore.hash(token), kind, Date.now() + this.ttl);
-    return token;
-  }
-  /** The session's kind, or undefined when the token is unknown or expired. */
-  get(token) {
-    if (typeof token !== 'string' || !token) return undefined;
-    const row = this.db.prepare('SELECT kind, expires FROM oidc_sessions WHERE hash = ?').get(SessionStore.hash(token));
-    return row && row.expires > Date.now() ? row.kind : undefined;
-  }
-  delete(token) {
-    if (typeof token === 'string') this.db.prepare('DELETE FROM oidc_sessions WHERE hash = ?').run(SessionStore.hash(token));
-  }
-}
-
-/** OIDC_SESSION_DAYS: how long a sign-in lasts (default 30 days). */
-export function sessionTtl(env) {
-  const days = env.OIDC_SESSION_DAYS === undefined ? 30 : Number(env.OIDC_SESSION_DAYS);
-  if (!(days > 0 && days <= 365)) throw new Error('OIDC_SESSION_DAYS must be a number of days between 1 and 365');
-  return days * DAY;
 }
 
 /** Opaque, server-side sessions stored in `db` (see SessionStore). */
