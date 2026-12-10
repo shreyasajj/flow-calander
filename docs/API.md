@@ -337,6 +337,8 @@ An issue, as built:
 
 `hard_deadline_miss` and `window_too_small` are raised for a task with `deadline_kind: 'hard'` whose minutes before its deadline fall short of what is left (`window_too_small`: free time it could not use, because of its minimum block, would have covered the shortfall); `window` runs from the later of now and its earliest start to the deadline. `no_room_in_horizon` is any other task with `unscheduledMinutes > 0`; `window` runs to the end of the horizon. `locked_conflict` is a pinned block under an event; the block stays. Order: the deadline kinds by deadline, then pins by start, then the rest in planning order. A soft deadline that is missed shows in `health` only. Clients ignore an unknown kind, reason type or action.
 
+**Calendar entries of planned blocks** (built). The published feed (`GET /api/feed/:token`) and the two-way CalDAV push name a planned block `flow-<taskId>-<seq>` (before P3: `flow-<taskId>-<start_ts>`). A block that moves keeps its UID, so a calendar shows the same entry at the new time and a CalDAV push is one `PUT` to the same address. The first push after the upgrade deletes each entry pushed under the old name and puts each block under its new one, once; a delete the calendar server refuses (anything but a success or `404`) is remembered and tried again at the next sync, so an old entry can show beside its replacement until then, never for good.
+
 ### 4.2 Changed: tasks and events carry `version`
 
 `PATCH /api/tasks/:id` and `PATCH /api/events/:id` accept optional `version`. If present and not equal to the stored value: `409` with `{ "error": "…", "code": "conflict", "current": { …row… } }`. If absent, the write proceeds as today. Responses include the new `version`. The shared UI always sends it.

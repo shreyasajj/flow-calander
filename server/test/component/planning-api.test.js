@@ -325,3 +325,22 @@ describe('partial updates and empty requests', () => {
     await del(`/events/${event.event.id}`);
   });
 });
+
+describe('the published feed', () => {
+  test('planned blocks keep their feed UID when they move', async () => {
+    const { data } = await post('/tasks', { title: 'Feed me', duration_minutes: 60 });
+    const [block] = data.schedule.blocks.filter((b) => b.task_id === data.task.id);
+    const { data: info } = await server.api('/feed-info');
+    const read = async () => (await (await fetch(`${server.url}/api/feed/${info.token}.ics`)).text()).split('BEGIN:VEVENT').find((v) => v.includes('SUMMARY:Feed me'));
+    const before = await read();
+    assert.match(before, new RegExp(`UID:flow-${data.task.id}-0\r\n`));
+    const { data: moved } = await post('/events', { title: 'In the way', start_ts: block.start_ts, end_ts: block.end_ts });
+    const after = moved.schedule.blocks.find((b) => b.id === block.id);
+    assert.notEqual(after.start_ts, block.start_ts);
+    const now = await read();
+    assert.match(now, new RegExp(`UID:flow-${data.task.id}-0\r\n`), 'the same UID');
+    assert.notEqual(now.match(/DTSTART:\S+/)[0], before.match(/DTSTART:\S+/)[0], 'at the new time');
+    await del(`/tasks/${data.task.id}`);
+    await del(`/events/${moved.event.id}`);
+  });
+});

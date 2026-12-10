@@ -97,13 +97,21 @@ export async function syncSource(source) {
 
 // ---------- Two-way: push Flow's scheduled blocks to a CalDAV calendar ----------
 
+/**
+ * The calendar entry of a planned block: `flow-<taskId>-<seq>`, which a block keeps while it lives,
+ * so a block that moves is one PUT to the same address. (Before P3 the start time was in the UID;
+ * the first push after the upgrade deletes those entries as no longer wanted and puts the new
+ * ones. A delete that fails leaves its row here, so the next sync tries it again.)
+ */
+export const blockUid = (b) => `flow-${b.task_id}-${b.seq}`;
+
 function desiredBlockEvents() {
   const blocks = db.prepare(`
-    SELECT b.start_ts, b.end_ts, b.task_id, t.title FROM schedule_blocks b
+    SELECT b.start_ts, b.end_ts, b.task_id, b.seq, t.title FROM schedule_blocks b
     JOIN tasks t ON t.id = b.task_id`).all();
   const map = new Map();
   for (const b of blocks) {
-    const uid = `flow-${b.task_id}-${b.start_ts}`;
+    const uid = blockUid(b);
     map.set(uid, { uid, start_ts: b.start_ts, end_ts: b.end_ts, title: b.title });
   }
   return map;

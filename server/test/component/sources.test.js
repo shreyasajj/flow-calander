@@ -2,7 +2,11 @@
 // fake calendar servers that can be told to fail.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer, clearSeed } from '../support/server.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { startServer, clearSeed, waitFor } from '../support/server.js';
 import { startFake, UNREACHABLE } from '../support/fakes.js';
 import { toIcsUtc } from '../../src/ics.js';
 
@@ -234,5 +238,118 @@ describe('formats and edge cases', () => {
     cal.on('DELETE /dav/gone/*', { status: 404 });
     const again = await server.api(`/sources/${data.source.id}/sync`, { method: 'POST' });
     assert.deepEqual(again.data.push, { ok: true, pushed: 0, removed: pushed });
+  });
+});
+
+describe('a planned block keeps its calendar entry', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-uids-'));
+  let own;
+  let dav;
+  let source;
+  const DAY_HOURS = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
+  const sync = () => own.api(`/sources/${source.id}/sync`, { method: 'POST' });
+  const writes = () => dav.calls.filter((c) => ['PUT', 'DELETE'].includes(c.method)).map((c) => `${c.method} ${c.path}`);
+  const blocksOf = async (taskId) => (await own.api('/schedule')).data.blocks.filter((b) => b.task_id === taskId);
+  /** Every pushed row, read while the server keeps running (a second connection sees its commits). */
+  const pushedRows = () => {
+    const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+    try {
+      return db.prepare('SELECT uid, href, start_ts FROM pushed_blocks ORDER BY uid').all();
+    } finally {
+      db.close();
+    }
+  };
+
+  before(async () => {
+    dav = await startFake({ 'REPORT /dav/two-way': { status: 207, body: multistatus(ics()) }, 'PUT /dav/two-way/*': { status: 201 }, 'DELETE /dav/two-way/*': { status: 204 } });
+    own = await startServer({}, { dataDir });
+    await clearSeed(own);
+    await own.api('/settings', { method: 'PUT', body: { workHours: DAY_HOURS, personalHours: DAY_HOURS } });
+    ({ data: { source } } = await own.api('/sources', { method: 'POST', body: { name: 'Two-way', type: 'caldav', url: `${dav.url}/dav/two-way`, push_enabled: true } }));
+  });
+  after(async () => {
+    await own?.stop();
+    await dav?.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  beforeEach(() => dav.reset());
+
+  test('a block that moves keeps its calendar entry', async () => {
+    const { data } = await own.api('/tasks', { method: 'POST', body: { title: 'Moves', duration_minutes: 60 } });
+    await sync();
+    const [block] = await blocksOf(data.task.id);
+    assert.deepEqual(writes(), [`PUT /dav/two-way/flow-${data.task.id}-0.ics`]);
+    dav.reset();
+    // A meeting on top of the block: the block moves, and stays the same entry.
+    await own.api('/events', { method: 'POST', body: { title: 'Meeting', start_ts: block.start_ts - 15 * 60000, end_ts: block.end_ts } });
+    const [moved] = await blocksOf(data.task.id);
+    assert.equal(moved.id, block.id);
+    assert.notEqual(moved.start_ts, block.start_ts);
+    await sync();
+    assert.deepEqual(writes(), [`PUT /dav/two-way/flow-${data.task.id}-0.ics`], 'one PUT to the same address, no DELETE');
+    assert.match(dav.calls.find((c) => c.method === 'PUT').text, new RegExp(`DTSTART:${toIcsUtc(moved.start_ts)}`));
+    await own.api(`/tasks/${data.task.id}`, { method: 'DELETE' });
+    await sync();
+  });
+
+  test('a second block of a task gets its own entry and the first is untouched', async () => {
+    const { data } = await own.api('/tasks', { method: 'POST', body: { title: 'Grows', duration_minutes: 60 } });
+    const [first] = await blocksOf(data.task.id);
+    // Something right after it, so the extra hour cannot simply lengthen the first block.
+    await own.api('/events', { method: 'POST', body: { title: 'Right after', start_ts: first.end_ts, end_ts: first.end_ts + 30 * 60000 } });
+    await sync();
+    dav.reset();
+    await own.api(`/tasks/${data.task.id}`, { method: 'PATCH', body: { duration_minutes: 120 } });
+    const blocks = await blocksOf(data.task.id);
+    assert.equal(blocks.length, 2);
+    assert.deepEqual(blocks.find((b) => b.id === first.id), first, 'the first block is where it was');
+    await sync();
+    assert.deepEqual(writes(), [`PUT /dav/two-way/flow-${data.task.id}-1.ics`]);
+    await own.api(`/tasks/${data.task.id}`, { method: 'DELETE' });
+    await sync();
+  });
+
+  test('entries pushed by an earlier version are replaced once, even when a delete fails the first time', async () => {
+    const created = [];
+    for (const title of ['Old one', 'Old two']) created.push((await own.api('/tasks', { method: 'POST', body: { title, duration_minutes: 60 } })).data.task.id);
+    await sync();
+    const blocks = (await own.api('/schedule')).data.blocks;
+    await own.stop();
+    // What an earlier version stored: entries named after the task and the block's start.
+    const db = new Database(path.join(dataDir, 'flow.db'));
+    const legacy = blocks.map((b) => `flow-${b.task_id}-${b.start_ts}`);
+    for (const b of blocks) {
+      db.prepare('UPDATE pushed_blocks SET uid = ?, href = ? WHERE uid = ?')
+        .run(`flow-${b.task_id}-${b.start_ts}`, `${dav.url}/dav/two-way/flow-${b.task_id}-${b.start_ts}.ics`, `flow-${b.task_id}-${b.seq}`);
+    }
+    db.close();
+    dav.reset();
+    // The calendar server refuses the first delete: that entry stays known and is tried again later.
+    let refused = false;
+    dav.on('DELETE /dav/two-way/*', (call) => {
+      if (!refused && call.path.endsWith(`${legacy[0]}.ics`)) {
+        refused = true;
+        return { status: 503 };
+      }
+      return { status: 204 };
+    });
+    own = await startServer({}, { dataDir });
+    // The tick's first pass syncs at once.
+    await waitFor(() => writes().filter((w) => w.startsWith('PUT')).length === blocks.length, { what: 'the start-up push' });
+    assert.deepEqual(writes().sort(), [
+      ...legacy.map((uid) => `DELETE /dav/two-way/${uid}.ics`),
+      ...blocks.map((b) => `PUT /dav/two-way/flow-${b.task_id}-${b.seq}.ics`),
+    ].sort(), 'one DELETE per old address, one PUT per block');
+    assert.deepEqual(pushedRows().map((r) => r.uid).sort(), [legacy[0], ...blocks.map((b) => `flow-${b.task_id}-${b.seq}`)].sort(),
+      'the entry whose delete failed is still remembered');
+    dav.reset();
+    const again = await sync();
+    assert.deepEqual(again.data.push, { ok: true, pushed: 0, removed: 1 });
+    assert.deepEqual(writes(), [`DELETE /dav/two-way/${legacy[0]}.ics`], 'the next sync deletes what was left, and nothing else');
+    dav.reset();
+    assert.deepEqual((await sync()).data.push, { ok: true, pushed: 0, removed: 0 });
+    assert.deepEqual(writes(), [], 'a further sync sends nothing');
+    assert.deepEqual(pushedRows().map((r) => r.uid).sort(), blocks.map((b) => `flow-${b.task_id}-${b.seq}`).sort());
+    for (const id of created) await own.api(`/tasks/${id}`, { method: 'DELETE' });
   });
 });

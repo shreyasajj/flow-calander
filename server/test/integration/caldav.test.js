@@ -84,6 +84,22 @@ test('two-way CalDAV: imports remote events and pushes Flow blocks back', async 
   assert.deepEqual(events.map((e) => e.title), ['Team sync']);
 });
 
+test('a block that moves keeps its remote entry', async (t) => {
+  if (!radicale) return t.skip('Radicale not available');
+  const { data: [source] } = await server.api('/sources');
+  const { data: [task] } = await server.api('/tasks');
+  await server.api(`/sources/${source.id}/sync`, { method: 'POST' });
+  const before = (await remoteUids()).sort();
+  const [block] = (await server.api('/schedule')).data.blocks.filter((b) => b.task_id === task.id);
+  // A meeting of Flow's own on top of the block moves it.
+  const { data: event } = await server.api('/events', { method: 'POST', body: { title: 'In the way', start_ts: block.start_ts, end_ts: block.end_ts } });
+  const moved = event.schedule.blocks.find((b) => b.id === block.id);
+  assert.notEqual(moved.start_ts, block.start_ts);
+  await server.api(`/sources/${source.id}/sync`, { method: 'POST' });
+  assert.deepEqual((await remoteUids()).sort(), before, 'the same entries, none added or removed');
+  await server.api(`/events/${event.event.id}`, { method: 'DELETE' });
+});
+
 test('completing a task removes its pushed block remotely', async (t) => {
   if (!radicale) return t.skip('Radicale not available');
   const { data: tasks } = await server.api('/tasks');

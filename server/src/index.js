@@ -9,7 +9,7 @@ import { bumpRevision } from './plan-store.js';
 import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
 import { trustProxySetting, listenOptions, isValidTimeZone, tickOptions } from './config.js';
-import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape } from './sync.js';
+import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape, blockUid } from './sync.js';
 import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
 import { listEvents, getSeries, repeatInfo, seriesFromEvent, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
 import { dayKey } from './recurrence.js';
@@ -310,7 +310,7 @@ app.get('/api/feed/:token', (req, res) => {
   const token = req.params.token.replace(/\.ics$/, '');
   if (!safeEqual(token, getFeedToken())) return res.status(404).send('Not found');
   const blocks = db.prepare(`
-    SELECT b.start_ts, b.end_ts, b.task_id, t.title FROM schedule_blocks b
+    SELECT b.start_ts, b.end_ts, b.task_id, b.seq, t.title FROM schedule_blocks b
     JOIN tasks t ON t.id = b.task_id ORDER BY b.start_ts`).all();
   const events = db.prepare('SELECT * FROM events WHERE source_id IS NULL ORDER BY start_ts').all();
   const lines = [
@@ -324,7 +324,7 @@ app.get('/api/feed/:token', (req, res) => {
   for (const b of blocks) {
     lines.push(
       'BEGIN:VEVENT',
-      `UID:flow-${b.task_id}-${b.start_ts}`,
+      `UID:${blockUid(b)}`, // the same entry when the block moves
       `DTSTAMP:${stamp}`,
       `DTSTART:${toIcsUtc(b.start_ts)}`,
       `DTEND:${toIcsUtc(b.end_ts)}`,
