@@ -51,7 +51,7 @@ function TaskRow({ task, project, health, nextBlock, onEdit, refresh, notify }) 
   );
 }
 
-export default function Tasks({ tasks, health, blocks, projectMap, refresh, notify, onEdit, onNew, onNewProject }) {
+export default function Tasks({ tasks, health, blocks, projectMap, refresh, notify, onEdit, onNew, onNewProject, onInbox, inboxCount = 0 }) {
   const nextBlockByTask = useMemo(() => {
     const map = {};
     for (const b of [...blocks].sort((a, b2) => a.start_ts - b2.start_ts)) {
@@ -70,6 +70,7 @@ export default function Tasks({ tasks, health, blocks, projectMap, refresh, noti
       <header className="cal-header">
         <h1>Tasks</h1>
         <div className="cal-nav">
+          {onInbox && <button className="btn" onClick={onInbox}>Inbox · {inboxCount}</button>}
           <button className="btn" onClick={onNewProject}>+ Project</button>
           <button className="btn primary" onClick={onNew}>+ New task</button>
         </div>

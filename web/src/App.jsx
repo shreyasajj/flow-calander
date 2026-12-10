@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { get, post, put, del, apiUrl } from './api.js';
+import { get, post, put, patch, del, apiUrl } from './api.js';
 import { zoneToFollow } from './timezone.js';
+import { timeAgo } from './utils.js';
 import { platform } from './platform.js';
 import Calendar from './components/Calendar.jsx';
 import Tasks from './components/Tasks.jsx';
 import Settings from './components/Settings.jsx';
 import VoiceModal from './components/Voice.jsx';
 import { TaskModal, EventModal, ProjectModal } from './components/Modals.jsx';
+import { InboxPanel } from './components/Inbox.jsx';
 
 function Login({ onLogin, auth }) {
   const [password, setPassword] = useState('');
@@ -69,15 +71,6 @@ function takeSharedTextFromUrl() {
   return text || params.get('share') || '';
 }
 
-function timeAgo(ts) {
-  const mins = Math.round((Date.now() - ts) / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.round(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
-}
-
 function NotificationsPanel({ notifications, onClose, onClear }) {
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -113,6 +106,7 @@ export default function App() {
   const [events, setEvents] = useState([]);
   const [buddies, setBuddies] = useState([]);
   const [notifications, setNotifications] = useState([]);
+  const [inbox, setInbox] = useState(null); // null: this server has no inbox (older version)
   const [schedule, setSchedule] = useState({ blocks: [], health: {} });
   const [settings, setSettings] = useState(null);
   const [modal, setModal] = useState(null);
@@ -122,14 +116,17 @@ export default function App() {
   const apply = useCallback((d) => {
     setTasks(d.tasks); setProjects(d.projects); setEvents(d.events); setSchedule(d.schedule);
     setSettings(d.settings); setBuddies(d.buddies); setNotifications(d.notifications);
+    setInbox(d.captures ?? null);
   }, []);
 
   const refresh = useCallback(async () => {
-    const [tasks, projects, events, schedule, settings, buddies, notifications] = await Promise.all([
+    const [tasks, projects, events, schedule, settings, buddies, notifications, captures] = await Promise.all([
       get('/tasks'), get('/projects'), get('/events'), get('/schedule'),
       get('/settings'), get('/buddies'), get('/notifications'),
+      // An older server has no inbox: hide it rather than fail the whole refresh.
+      get('/captures').catch(() => null),
     ]);
-    const data = { tasks, projects, events, schedule, settings, buddies, notifications };
+    const data = { tasks, projects, events, schedule, settings, buddies, notifications, captures };
     apply(data);
     setOfflineSince(null);
     try {
@@ -240,6 +237,7 @@ export default function App() {
     [tasks, schedule],
   );
   const unreadCount = notifications.filter((n) => !n.read).length;
+  const inboxCount = inbox ? inbox.counts.open_items + inbox.counts.pending : 0;
 
   const openNotifications = async () => {
     setModal({ type: 'notifications' });
@@ -285,6 +283,11 @@ export default function App() {
       <button className={view === 'tasks' ? 'active' : ''} onClick={() => setView('tasks')}>
         ☑ Tasks {atRiskCount > 0 && <span className="risk-badge">{atRiskCount}</span>}
       </button>
+      {inbox && (
+        <button onClick={() => setModal({ type: 'inbox' })}>
+          📥 Inbox {inboxCount > 0 && <span className="inbox-badge">{inboxCount}</span>}
+        </button>
+      )}
       <button onClick={openNotifications}>
         🔔 Alerts {unreadCount > 0 && <span className="risk-badge">{unreadCount}</span>}
       </button>
@@ -346,6 +349,8 @@ export default function App() {
             onEdit={(task) => setModal({ type: 'task', task })}
             onNew={() => setModal({ type: 'task' })}
             onNewProject={() => setModal({ type: 'project' })}
+            onInbox={inbox ? () => setModal({ type: 'inbox' }) : undefined}
+            inboxCount={inboxCount}
           />
         )}
         {view === 'settings' && (
@@ -384,7 +389,13 @@ export default function App() {
           changes={modal.changes}
           scope={modal.scope}
           onClose={() => setModal(null)}
-          onSaved={() => { setModal(null); refresh(); notify('Schedule updated'); }}
+          onSaved={async (event) => {
+            // An event reviewed from the inbox is linked to the item it came from.
+            if (modal.captureItemId && event) {
+              await patch(`/capture-items/${modal.captureItemId}`, { status: 'applied', entity_type: 'event', entity_id: event.id }).catch(() => {});
+            }
+            setModal(null); refresh(); notify('Schedule updated');
+          }}
         />
       )}
       {modal?.type === 'project' && (
@@ -409,6 +420,19 @@ export default function App() {
           notifications={notifications}
           onClose={() => setModal(null)}
           onClear={clearNotifications}
+        />
+      )}
+      {modal?.type === 'inbox' && inbox && (
+        <InboxPanel
+          inbox={inbox}
+          onClose={() => setModal(null)}
+          refresh={refresh}
+          notify={notify}
+          onReviewEvent={(item) => setModal({
+            type: 'event',
+            draft: { title: item.title, start_ts: item.fields.start_ts ?? undefined, end_ts: item.fields.end_ts ?? undefined },
+            captureItemId: item.id,
+          })}
         />
       )}
       {toast && <div className="toast">{toast}</div>}

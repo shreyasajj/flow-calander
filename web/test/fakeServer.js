@@ -26,6 +26,7 @@ export function sampleData(now = Date.now()) {
     },
     buddies: [],
     notifications: [{ id: 'n1', message: 'Bob added a task', kind: 'success', read: 0, created_at: now }],
+    inbox: { captures: [], counts: { pending: 0, open_items: 0 } },
   };
 }
 
@@ -44,6 +45,7 @@ export function installFakeServer({ data = sampleData(), routes = {}, authRequir
     'GET /settings': () => data.settings,
     'GET /buddies': () => data.buddies,
     'GET /notifications': () => data.notifications,
+    'GET /captures': () => data.inbox,
     'GET /sources': [],
     'GET /feed-info': { token: 'feedtoken' },
   };

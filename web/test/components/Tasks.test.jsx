@@ -120,4 +120,17 @@ describe('<Tasks> unhappy paths', () => {
     expect(screen.getByText(/misses deadline/)).toHaveClass('danger');
     expect(screen.getByText(/^Due /)).toHaveClass('danger');
   });
+
+  it('the tasks view offers the inbox when there is one', async () => {
+    const data = sampleData();
+    const onInbox = vi.fn();
+    render(<Tasks tasks={data.tasks} health={{}} blocks={[]} projectMap={{}} refresh={vi.fn()} notify={vi.fn()} onEdit={vi.fn()} onNew={vi.fn()} onNewProject={vi.fn()} inboxCount={2} onInbox={onInbox} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Inbox · 2' }));
+    expect(onInbox).toHaveBeenCalledOnce();
+  });
+
+  it('...and shows no inbox button otherwise', () => {
+    setup();
+    expect(screen.queryByRole('button', { name: /Inbox/ })).toBeNull();
+  });
 });

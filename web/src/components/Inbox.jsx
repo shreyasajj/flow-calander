@@ -1,0 +1,95 @@
+import { post, patch, del } from '../api.js';
+import { timeAgo } from '../utils.js';
+
+const KIND_LABELS = { task: 'Task', event: 'Event', idea: 'Idea', note: 'Note', question: 'Question' };
+// How guessed fields are named on screen. The chunk size follows from the duration, so it is not listed.
+const FIELD_WORDS = {
+  priority: 'priority', duration_minutes: 'duration', category: 'work or personal', deadline_ts: 'deadline',
+  project_id: 'project', start_ts: 'start time', end_ts: 'end time',
+};
+const PREVIEW = 140;
+
+/** The fields the AI filled in by itself, in plain words. An empty field was not guessed. */
+function guessed(fields) {
+  return (fields.inferred || []).filter((name) => FIELD_WORDS[name] && fields[name] != null).map((name) => FIELD_WORDS[name]);
+}
+
+function Outcome({ item }) {
+  const { type, exists } = item.entity || {};
+  if (type === 'event') return <span className="inbox-done">{exists ? '✓ Added to the calendar' : 'Event was deleted'}</span>;
+  return <span className="inbox-done">{exists ? '✓ Added to tasks' : 'Task was deleted'}</span>;
+}
+
+function Item({ item, act, onReviewEvent }) {
+  const guesses = guessed(item.fields || {});
+  return (
+    <div className={`inbox-item ${item.status}`}>
+      <div className="inbox-item-main">
+        <span className={`inbox-kind ${item.kind}`}>{KIND_LABELS[item.kind] || 'Note'}</span>
+        <span className="inbox-title">{item.title}</span>
+        {guesses.length > 0 && <div className="inbox-guessed">guessed: {guesses.join(', ')}</div>}
+      </div>
+      <div className="inbox-actions">
+        {item.status === 'applied' && <Outcome item={item} />}
+        {item.status === 'open' && item.kind === 'event' && (
+          <button className="btn small" onClick={() => onReviewEvent(item)}>Review</button>
+        )}
+        {item.status === 'open' && item.kind !== 'event' && (
+          <button className="btn small" onClick={() => act(() => post(`/capture-items/${item.id}/apply`, {}))}>Make it a task</button>
+        )}
+        {item.status === 'open' && (
+          <button className="btn small" onClick={() => act(() => patch(`/capture-items/${item.id}`, { status: 'dismissed' }))}>Dismiss</button>
+        )}
+        {item.status === 'dismissed' && (
+          <button className="btn small" onClick={() => act(() => patch(`/capture-items/${item.id}`, { status: 'open' }))}>Restore</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Capture({ capture, act, onReviewEvent }) {
+  const waiting = capture.status !== 'processed';
+  const text = capture.text.length > PREVIEW ? `${capture.text.slice(0, PREVIEW)}…` : capture.text;
+  return (
+    <div className="inbox-capture">
+      <div className="inbox-said" title={capture.text}>{text}</div>
+      <div className="notif-time">{timeAgo(capture.created_at)}</div>
+      {waiting && (
+        <div className="inbox-waiting">
+          <div>Waiting for the AI</div>
+          {capture.last_error && <div className="inbox-error">{capture.last_error}</div>}
+        </div>
+      )}
+      {capture.items.map((item) => <Item key={item.id} item={item} act={act} onReviewEvent={onReviewEvent} />)}
+      <div className="inbox-actions">
+        {waiting && <button className="btn small" onClick={() => act(() => post(`/captures/${capture.id}/retry`, {}))}>Try now</button>}
+        <button className="btn small" onClick={() => act(() => del(`/captures/${capture.id}`))}>Delete</button>
+      </div>
+    </div>
+  );
+}
+
+/** Everything said or typed into Flow, and what became of it. */
+export function InboxPanel({ inbox, onClose, refresh, notify, onReviewEvent }) {
+  const act = async (request) => {
+    try {
+      await request();
+      await refresh();
+    } catch (error) {
+      notify(error.message);
+    }
+  };
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal notif-panel inbox-panel">
+        <div className="modal-header">
+          <h2>Inbox</h2>
+          <button className="icon-btn" onClick={onClose}>✕</button>
+        </div>
+        {inbox.captures.length === 0 && <div className="empty">Nothing here. Say or type anything and Flow will keep it.</div>}
+        {inbox.captures.map((c) => <Capture key={c.id} capture={c} act={act} onReviewEvent={onReviewEvent} />)}
+      </div>
+    </div>
+  );
+}

@@ -240,9 +240,8 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
     }
     if (inSeries) body.scope = scope;
     try {
-      if (event) await patch(`/events/${event.id}`, body);
-      else await post('/events', body);
-      onSaved();
+      const res = event ? await patch(`/events/${event.id}`, body) : await post('/events', body);
+      onSaved(res.event);
     } catch (err) {
       setError(err.message);
     }

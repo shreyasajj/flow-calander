@@ -31,6 +31,16 @@ export function fmtDuration(minutes) {
   return `${m}m`;
 }
 
+/** "just now", "5m ago", "3h ago", then a date. */
+export function timeAgo(ts) {
+  const mins = Math.round((Date.now() - ts) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
 // <input type="datetime-local"> value <-> epoch ms
 export function toLocalInput(ts) {
   if (ts == null) return '';

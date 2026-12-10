@@ -1,0 +1,177 @@
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { InboxPanel } from '../../src/components/Inbox.jsx';
+import { installFakeServer, fail } from '../fakeServer.js';
+
+const MIN = 60 * 1000;
+const said = 'Clean the kitchen later, and maybe build a weather station someday. Also the dentist on Friday at 3.';
+
+function item(id, kind, title, extra = {}) {
+  return { id, position: 0, kind, title, detail: '', fields: { inferred: [] }, status: 'open', entity: null, ...extra };
+}
+
+function sampleInbox(now = Date.now()) {
+  return {
+    captures: [{
+      id: 'c2', text: said, source: 'voice', status: 'processed', attempts: 1, last_error: null,
+      created_at: now - 5 * MIN, processed_at: now - 5 * MIN,
+      items: [
+        item('i1', 'task', 'Clean the kitchen', { status: 'applied', entity: { type: 'task', id: 't9', exists: true } }),
+        item('i2', 'idea', 'Build a weather station'),
+        item('i3', 'event', 'Dentist', { fields: { start_ts: now + 60 * MIN, end_ts: now + 120 * MIN, inferred: ['end_ts'] } }),
+        item('i4', 'note', 'Kitchen tiles are cracked', { status: 'dismissed' }),
+      ],
+    }],
+    counts: { pending: 0, open_items: 2 },
+  };
+}
+
+function waiting(extra = {}) {
+  return {
+    captures: [{
+      id: 'c1', text: 'call the plumber', source: 'app', status: 'pending', attempts: 1,
+      last_error: 'fetch failed', created_at: Date.now(), processed_at: null, items: [], ...extra,
+    }],
+    counts: { pending: 1, open_items: 0 },
+  };
+}
+
+function setup({ inbox = sampleInbox(), routes = {} } = {}) {
+  const server = installFakeServer({ routes });
+  const props = { inbox, onClose: vi.fn(), refresh: vi.fn(async () => {}), notify: vi.fn(), onReviewEvent: vi.fn() };
+  render(<InboxPanel {...props} />);
+  return { server, props };
+}
+
+const row = (title) => screen.getByText(title).closest('.inbox-item');
+const sent = (server, method, path) => server.calls.filter((c) => c.method === method && c.path === path);
+
+describe('<InboxPanel>', () => {
+  it('an empty inbox says so', () => {
+    setup({ inbox: { captures: [], counts: { pending: 0, open_items: 0 } } });
+    expect(screen.getByRole('heading', { level: 2, name: 'Inbox' })).toBeInTheDocument();
+    expect(screen.getByText('Nothing here. Say or type anything and Flow will keep it.')).toBeInTheDocument();
+  });
+
+  it('a capture shows what was said and what it became', () => {
+    setup();
+    expect(screen.getByText(said)).toBeInTheDocument();
+    expect(screen.getByText('5m ago')).toBeInTheDocument();
+    const task = within(row('Clean the kitchen'));
+    expect(task.getByText('Task')).toBeInTheDocument();
+    expect(task.getByText('✓ Added to tasks')).toBeInTheDocument();
+    expect(task.queryByRole('button')).toBeNull();
+    const idea = within(row('Build a weather station'));
+    expect(idea.getByText('Idea')).toBeInTheDocument();
+    expect(idea.getByRole('button', { name: 'Make it a task' })).toBeInTheDocument();
+    expect(idea.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+    expect(screen.queryByText('Waiting for the AI')).toBeNull();
+  });
+
+  it('a long capture is shortened, with the full text on hover', () => {
+    const text = 'x'.repeat(200);
+    setup({ inbox: waiting({ text, status: 'processed', items: [] }) });
+    const heading = screen.getByTitle(text);
+    expect(heading.textContent).toBe(`${'x'.repeat(140)}…`);
+  });
+
+  it('guessed fields are pointed out', () => {
+    const inbox = sampleInbox();
+    inbox.captures[0].items[1].fields = { priority: 'medium', duration_minutes: 30, min_chunk_minutes: 30, deadline_ts: null, inferred: ['duration_minutes', 'priority', 'min_chunk_minutes', 'deadline_ts'] };
+    setup({ inbox });
+    expect(within(row('Build a weather station')).getByText('guessed: duration, priority')).toBeInTheDocument();
+    expect(within(row('Dentist')).getByText('guessed: end time')).toBeInTheDocument();
+    expect(within(row('Clean the kitchen')).queryByText(/guessed/)).toBeNull();
+  });
+
+  it('an idea becomes a task with one tap', async () => {
+    const { server, props } = setup({ routes: { 'POST /capture-items/i2/apply': { item: {}, task: {}, schedule: {} } } });
+    await userEvent.click(within(row('Build a weather station')).getByRole('button', { name: 'Make it a task' }));
+    expect(sent(server, 'POST', '/capture-items/i2/apply')).toHaveLength(1);
+    expect(props.refresh).toHaveBeenCalledOnce();
+    expect(props.notify).not.toHaveBeenCalled();
+  });
+
+  it('an item can be dismissed and restored', async () => {
+    const { server, props } = setup({ routes: { 'PATCH /capture-items/i2': {}, 'PATCH /capture-items/i4': {} } });
+    const dismissed = row('Kitchen tiles are cracked');
+    expect(dismissed).toHaveClass('dismissed');
+    expect(within(dismissed).queryByRole('button', { name: 'Make it a task' })).toBeNull();
+    await userEvent.click(within(row('Build a weather station')).getByRole('button', { name: 'Dismiss' }));
+    await userEvent.click(within(dismissed).getByRole('button', { name: 'Restore' }));
+    expect(sent(server, 'PATCH', '/capture-items/i2')[0].body).toEqual({ status: 'dismissed' });
+    expect(sent(server, 'PATCH', '/capture-items/i4')[0].body).toEqual({ status: 'open' });
+    expect(props.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('an event item opens the review form', async () => {
+    const inbox = sampleInbox();
+    const { props } = setup({ inbox });
+    const event = within(row('Dentist'));
+    expect(event.getByText('Event')).toBeInTheDocument();
+    expect(event.queryByRole('button', { name: 'Make it a task' })).toBeNull();
+    await userEvent.click(event.getByRole('button', { name: 'Review' }));
+    expect(props.onReviewEvent).toHaveBeenCalledWith(inbox.captures[0].items[2]);
+  });
+
+  it('a linked event says where it went, or that it is gone', () => {
+    const inbox = sampleInbox();
+    const [, , dentist, note] = inbox.captures[0].items;
+    Object.assign(dentist, { status: 'applied', entity: { type: 'event', id: 'e9', exists: true } });
+    Object.assign(note, { kind: 'event', title: 'Gym', status: 'applied', entity: { type: 'event', id: 'e8', exists: false } });
+    setup({ inbox });
+    expect(within(row('Dentist')).getByText('✓ Added to the calendar')).toBeInTheDocument();
+    expect(within(row('Gym')).getByText('Event was deleted')).toBeInTheDocument();
+  });
+
+  it('a capture still waiting for the AI can be retried or deleted', async () => {
+    const { server, props } = setup({ inbox: waiting(), routes: { 'POST /captures/c1/retry': {}, 'DELETE /captures/c1': { ok: true } } });
+    expect(screen.getByText('Waiting for the AI')).toBeInTheDocument();
+    expect(screen.getByText('fetch failed')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Try now' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(sent(server, 'POST', '/captures/c1/retry')).toHaveLength(1);
+    expect(sent(server, 'DELETE', '/captures/c1')).toHaveLength(1);
+    expect(props.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('a capture waiting without an error just says it is waiting', () => {
+    setup({ inbox: waiting({ last_error: null }) });
+    expect(screen.getByText('Waiting for the AI')).toBeInTheDocument();
+    expect(screen.queryByText('fetch failed')).toBeNull();
+  });
+
+  it('a sorted capture can be deleted too', async () => {
+    const { server } = setup({ routes: { 'DELETE /captures/c2': { ok: true } } });
+    expect(screen.queryByRole('button', { name: 'Try now' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(sent(server, 'DELETE', '/captures/c2')).toHaveLength(1);
+  });
+
+  it('a deleted task is reported as such', () => {
+    const inbox = sampleInbox();
+    inbox.captures[0].items[0].entity.exists = false;
+    setup({ inbox });
+    expect(within(row('Clean the kitchen')).getByText('Task was deleted')).toBeInTheDocument();
+    expect(screen.queryByText('✓ Added to tasks')).toBeNull();
+  });
+
+  it('a failed action is reported and the panel stays open', async () => {
+    const { props } = setup({ routes: { 'POST /capture-items/i2/apply': fail(409, 'This item was already handled') } });
+    await userEvent.click(within(row('Build a weather station')).getByRole('button', { name: 'Make it a task' }));
+    await waitFor(() => expect(props.notify).toHaveBeenCalledWith('This item was already handled'));
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { level: 2, name: 'Inbox' })).toBeInTheDocument();
+  });
+
+  it('clicking outside closes the panel', async () => {
+    const { props } = setup();
+    fireEvent.mouseDown(document.querySelector('.inbox-panel'));
+    expect(props.onClose).not.toHaveBeenCalled();
+    fireEvent.mouseDown(document.querySelector('.modal-backdrop'));
+    expect(props.onClose).toHaveBeenCalledOnce();
+    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    expect(props.onClose).toHaveBeenCalledTimes(2);
+  });
+});

@@ -426,7 +426,7 @@ describe('<App> unhappy paths', () => {
     await screen.findByText(/Auto-scheduled/);
     server.state.down = true;
     act(() => { window.dispatchEvent(new Event('flow:refresh')); });
-    await waitFor(() => expect(server.fetch).toHaveBeenCalledTimes(1 + 7 + 7));
+    await waitFor(() => expect(server.fetch).toHaveBeenCalledTimes(1 + 8 + 8));
     expect(screen.getByText(/Auto-scheduled 1 blocks/)).toBeInTheDocument();
   });
 
@@ -611,3 +611,96 @@ describe('<App> following the device time zone', () => {
 });
 
 const lastPut = (server) => calls(server, 'PUT', '/settings').at(-1);
+
+describe('<App> inbox', () => {
+  const withInbox = (counts, items = []) => {
+    const data = sampleData();
+    data.inbox = {
+      captures: [{ id: 'c1', text: 'dentist friday at 3', source: 'voice', status: 'processed', attempts: 1, last_error: null, created_at: Date.now(), processed_at: Date.now(), items }],
+      counts,
+    };
+    return data;
+  };
+
+  it('the inbox badge counts open items and waiting captures', async () => {
+    await renderApp({ data: withInbox({ pending: 1, open_items: 2 }) });
+    expect(sidebar().getByRole('button', { name: /Inbox 3/ })).toBeInTheDocument();
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    expect(screen.getByRole('button', { name: 'Inbox · 3' })).toBeInTheDocument();
+  });
+
+  it('an empty inbox shows no badge', async () => {
+    await renderApp();
+    expect(sidebar().getByRole('button', { name: /Inbox$/ })).toBeInTheDocument();
+  });
+
+  it('the inbox opens from the sidebar', async () => {
+    await renderApp({ data: withInbox({ pending: 0, open_items: 0 }) });
+    await userEvent.click(sidebar().getByRole('button', { name: /Inbox/ }));
+    expect(dialog('Inbox')).toBeInTheDocument();
+    expect(screen.getByText('dentist friday at 3')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    expect(dialog('Inbox')).toBeNull();
+  });
+
+  it('the inbox opens from the tasks view on a phone', async () => {
+    await renderApp();
+    await userEvent.click(bottomNav().getByRole('button', { name: /Tasks/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Inbox · 0' }));
+    expect(dialog('Inbox')).toBeInTheDocument();
+  });
+
+  it('the app still loads when the server has no inbox', async () => {
+    const seen = [];
+    setPlatform({ onData: (d) => seen.push(d) });
+    await renderApp({ routes: { 'GET /captures': fail(404, 'not found') } });
+    expect(document.querySelector('.calendar')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: /Inbox/ })).toBeNull();
+    expect(screen.queryByText(/Offline —/)).toBeNull();
+    expect(seen[0].captures).toBeNull();
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    expect(screen.getByRole('heading', { level: 1, name: 'Tasks' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Inbox/ })).toBeNull();
+  });
+
+  it('a snapshot saved before the inbox existed still loads offline', async () => {
+    const { inbox: _ignored, ...old } = sampleData();
+    localStorage.setItem('flow_snapshot', JSON.stringify({ ...old, saved_at: Date.now() - 5 * MIN }));
+    flakyServer({ down: true });
+    render(<App />);
+    expect(await screen.findByText(/Offline — showing your plan from 5m ago/)).toBeInTheDocument();
+    expect(screen.getByText(/Auto-scheduled 1 blocks/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Inbox/ })).toBeNull();
+  });
+
+  it('the inbox is kept in the snapshot for offline use', async () => {
+    await renderApp({ data: withInbox({ pending: 0, open_items: 1 }) });
+    expect(JSON.parse(localStorage.getItem('flow_snapshot')).captures.counts.open_items).toBe(1);
+  });
+
+  it('reviewing an event from the inbox links it once saved', async () => {
+    const start = Date.now() + 60 * MIN;
+    const event = { id: 'i3', position: 0, kind: 'event', title: 'Dentist', detail: '', fields: { start_ts: start, end_ts: start + 30 * MIN, inferred: [] }, status: 'open', entity: null };
+    const server = await renderApp({
+      data: withInbox({ pending: 0, open_items: 1 }, [event]),
+      routes: { 'POST /events': { event: { id: 'e9' }, schedule: { blocks: [], health: {} } }, 'PATCH /capture-items/i3': {} },
+    });
+    await userEvent.click(sidebar().getByRole('button', { name: /Inbox/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }));
+    expect(dialog('Review AI event')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Event name/)).toHaveValue('Dentist');
+    await userEvent.click(screen.getByRole('button', { name: 'Add event' }));
+    expect(await screen.findByText('Schedule updated')).toBeInTheDocument();
+    expect(calls(server, 'POST', '/events')[0].body).toMatchObject({ title: 'Dentist', start_ts: Math.floor(start / MIN) * MIN });
+    expect(calls(server, 'PATCH', '/capture-items/i3').map((c) => c.body)).toEqual([{ status: 'applied', entity_type: 'event', entity_id: 'e9' }]);
+  });
+
+  it('an event item without a time opens the form at the usual default', async () => {
+    const event = { id: 'i3', position: 0, kind: 'event', title: 'Party', detail: '', fields: { start_ts: null, end_ts: null, inferred: [] }, status: 'open', entity: null };
+    await renderApp({ data: withInbox({ pending: 0, open_items: 1 }, [event]) });
+    await userEvent.click(sidebar().getByRole('button', { name: /Inbox/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }));
+    expect(screen.getByPlaceholderText(/Event name/)).toHaveValue('Party');
+    expect(screen.getByLabelText('Starts').value).not.toBe('');
+  });
+});

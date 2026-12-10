@@ -21,6 +21,16 @@ describe('<EventModal> happy paths', () => {
     expect(onSaved).toHaveBeenCalled();
   });
 
+  it('saving a new event reports the saved event', async () => {
+    const saved = { id: 'e9', title: 'Gym', start_ts: at(9, 14), end_ts: at(9, 15), color: '#0984e3' };
+    installFakeServer({ routes: { 'POST /events': { event: saved, schedule: { blocks: [] } } } });
+    const onSaved = vi.fn();
+    render(<EventModal defaults={{ start_ts: at(9, 14) }} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.type(screen.getByPlaceholderText(/Event name/), 'Gym');
+    await userEvent.click(screen.getByRole('button', { name: 'Add event' }));
+    expect(onSaved).toHaveBeenCalledWith(saved);
+  });
+
   it('edits and deletes an existing event', async () => {
     const server = installFakeServer({ routes: { 'PATCH /events/e1': { event }, 'DELETE /events/e1': {} } });
     const onSaved = vi.fn();
