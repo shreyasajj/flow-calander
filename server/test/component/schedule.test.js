@@ -1,0 +1,209 @@
+// Component: the stored plan through a real server. Reading it changes nothing; every write still
+// answers with the fresh plan; blocks keep their ids; older clients read what they always read.
+import { describe, test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { startServer, clearSeed, waitFor } from '../support/server.js';
+import { legacySchema } from '../support/legacy-schema.js';
+
+const MIN = 60 * 1000;
+const H = 60 * MIN;
+const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+const everyDay = (enabled = true) => Object.fromEntries(DAYS.map((d) => [d, { enabled, start: '00:00', end: '23:59' }]));
+const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'flow-schedule-'));
+const post = (server, p, body) => server.api(p, { method: 'POST', body });
+
+/** Every row of the plan tables, read with a separate connection while the server is stopped. */
+function snapshot(dataDir) {
+  const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+  try {
+    return {
+      blocks: db.prepare('SELECT * FROM schedule_blocks ORDER BY id').all(),
+      plans: db.prepare('SELECT COUNT(*) AS n, MAX(id) AS newest FROM plans').get(),
+      revision: db.prepare("SELECT value FROM kv WHERE key = 'revision'").get().value,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+describe('reading', () => {
+  let server;
+  before(async () => {
+    server = await startServer();
+    await clearSeed(server);
+  });
+  after(() => server?.stop());
+
+  test('reading the plan twice returns the same block ids', async () => {
+    for (const title of ['Write report', 'Review budget', 'Plan offsite']) await post(server, '/tasks', { title, duration_minutes: 90 });
+    const first = (await server.api('/schedule')).data;
+    const second = (await server.api('/schedule')).data;
+    assert.equal(first.blocks.length, 3);
+    assert.deepEqual(second, first);
+    assert.ok(first.planId && first.generatedAt);
+  });
+
+  test('a write still answers with the fresh plan', async () => {
+    const before = (await server.api('/schedule')).data;
+    const { data } = await post(server, '/tasks', { title: 'Call the bank', duration_minutes: 30 });
+    assert.ok(data.schedule.blocks.some((b) => b.task_id === data.task.id));
+    assert.notEqual(data.schedule.planId, before.planId);
+    assert.deepEqual((await server.api('/schedule')).data, data.schedule, 'what was answered is what is stored');
+  });
+
+  test('an older client still gets what it reads', async () => {
+    const { data: written } = await post(server, '/tasks', { title: 'Older client', duration_minutes: 45 });
+    const { data: read } = await server.api('/schedule');
+    for (const schedule of [read, written.schedule]) {
+      assert.ok(Array.isArray(schedule.blocks) && schedule.blocks.length > 0);
+      for (const b of schedule.blocks) {
+        assert.equal(typeof b.id, 'string');
+        assert.equal(typeof b.task_id, 'string');
+        assert.equal(typeof b.start_ts, 'number');
+        assert.equal(typeof b.end_ts, 'number');
+      }
+      for (const h of Object.values(schedule.health)) {
+        assert.equal(typeof h.atRisk, 'boolean');
+        assert.equal(typeof h.unscheduledMinutes, 'number');
+        assert.equal(typeof h.missesDeadline, 'boolean');
+      }
+      assert.ok(schedule.health[written.task.id]);
+      assert.equal(typeof schedule.generatedAt, 'number');
+      // And the new fields.
+      assert.ok(Array.isArray(schedule.issues));
+      assert.deepEqual(Object.keys(schedule.blocks[0]).sort(), ['end_ts', 'id', 'kind', 'locked', 'seq', 'start_ts', 'status', 'task_id']);
+    }
+  });
+
+  test('the plan is described in the status', async () => {
+    const { data: schedule } = await server.api('/schedule');
+    const { data } = await server.api('/status');
+    assert.equal(data.plan.id, schedule.planId);
+    assert.equal(data.plan.generated_at, schedule.generatedAt);
+    assert.equal(data.plan.reason, 'task.changed');
+    assert.equal(typeof data.plan.duration_ms, 'number');
+    assert.equal(data.plan.moved_minutes, 0);
+    assert.equal(data.plan.issues, schedule.issues.length);
+  });
+});
+
+describe('holding still', () => {
+  let server;
+  before(async () => {
+    server = await startServer();
+    await clearSeed(server);
+    // Every day, all day: the test does not depend on when it runs.
+    await server.api('/settings', { method: 'PUT', body: { workHours: everyDay(), personalHours: everyDay() } });
+  });
+  after(() => server?.stop());
+
+  test('an unrelated new task moves nothing that starts in the next two hours', async () => {
+    const { data: a } = await post(server, '/tasks', { title: 'A', duration_minutes: 60 });
+    const [blockA] = a.schedule.blocks.filter((b) => b.task_id === a.task.id);
+    assert.ok(blockA.start_ts < Date.now() + 2 * H, 'A starts within two hours');
+    const { data: b } = await post(server, '/tasks', { title: 'B', duration_minutes: 30, priority: 'asap' });
+    const after = b.schedule.blocks;
+    assert.deepEqual(after.find((x) => x.id === blockA.id), blockA, 'A has the same id, start and end');
+    assert.ok(after.filter((x) => x.task_id === b.task.id).every((x) => x.start_ts >= blockA.end_ts));
+  });
+
+  test('a task with no hours to go in says why', async () => {
+    await server.api('/settings', { method: 'PUT', body: { workHours: everyDay(false) } });
+    const { data } = await post(server, '/tasks', { title: 'Nowhere to go', duration_minutes: 60, category: 'work' });
+    const issues = data.schedule.issues.filter((i) => i.task_id === data.task.id);
+    assert.equal(issues.length, 1);
+    assert.equal(issues[0].kind, 'no_room_in_horizon');
+    assert.equal(issues[0].because[0].type, 'outside_hours');
+    assert.equal(data.schedule.health[data.task.id].atRisk, true);
+    await server.api('/settings', { method: 'PUT', body: { workHours: everyDay() } });
+  });
+});
+
+describe('restarting and upgrading', () => {
+  test('reading the plan writes nothing', async () => {
+    const dataDir = tempDir();
+    let server = await startServer({}, { dataDir });
+    try {
+      await clearSeed(server);
+      for (const title of ['One', 'Two', 'Three']) await post(server, '/tasks', { title, duration_minutes: 60 });
+      // A repeating event that slides out of the way (topped up on every replan) and a fixed one-off.
+      const tomorrow = new Date(Date.now() + 24 * H).setUTCHours(12, 0, 0, 0);
+      await post(server, '/events', { title: 'Lunch walk', start_ts: tomorrow, end_ts: tomorrow + 30 * MIN, repeat: { freq: 'daily', until: new Date(tomorrow + 5 * 24 * H).toISOString().slice(0, 10) } });
+      await post(server, '/events', { title: 'Dentist', start_ts: tomorrow + 3 * H, end_ts: tomorrow + 4 * H });
+      await server.stop();
+      const before = snapshot(dataDir);
+
+      // A second connection sees every commit any other connection makes (PRAGMA data_version).
+      const watcher = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+      const version = () => watcher.pragma('data_version', { simple: true });
+      const v0 = version();
+      server = await startServer({}, { dataDir });
+      assert.equal(version(), v0, 'starting up (and its replan) wrote nothing');
+      const reads = [];
+      for (let i = 0; i < 20; i++) reads.push((await server.api('/schedule')).data);
+      assert.equal(version(), v0, 'reading wrote nothing');
+      for (const r of reads) assert.deepEqual(r, reads[0]);
+      await server.stop();
+      watcher.close();
+      assert.deepEqual(snapshot(dataDir), before);
+    } finally {
+      await server.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('a database from before this phase keeps its block ids through the upgrade', async () => {
+    const dataDir = tempDir();
+    const db = new Database(path.join(dataDir, 'flow.db'));
+    legacySchema(db);
+    db.prepare("INSERT INTO settings (key, value) VALUES ('seeded', '1')").run();
+    const now = Date.now();
+    db.prepare("INSERT INTO tasks (id, title, duration_minutes, min_chunk_minutes, status, category, created_at) VALUES ('old-task', 'Carried over', 60, 30, 'todo', 'work', ?)").run(now);
+    // The next weekday at 10:00 (UTC, the test server's zone), inside the default working hours.
+    const day = new Date(now + 24 * H);
+    while ([0, 6].includes(day.getUTCDay())) day.setUTCDate(day.getUTCDate() + 1);
+    const start = day.setUTCHours(10, 0, 0, 0);
+    db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts) VALUES ('old-block', 'old-task', ?, ?)").run(start, start + H);
+    db.close();
+    const server = await startServer({}, { dataDir });
+    try {
+      const { data } = await server.api('/schedule');
+      assert.deepEqual(data.blocks, [{ id: 'old-block', task_id: 'old-task', start_ts: start, end_ts: start + H, seq: 0, kind: 'task', locked: 0, status: 'planned' }]);
+      assert.ok(data.planId, 'the start-up replan stored a plan');
+      assert.equal((await server.api('/status')).data.plan.reason, 'startup');
+      assert.equal(fs.readdirSync(path.join(dataDir, 'backups')).length, 1, 'a backup was written first');
+    } finally {
+      await server.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('a replan that fails at start-up leaves the stored plan served and is marked for retry', async () => {
+    const dataDir = tempDir();
+    let server = await startServer({}, { dataDir });
+    try {
+      await clearSeed(server);
+      await post(server, '/tasks', { title: 'Steady', duration_minutes: 60 });
+      const stored = (await server.api('/schedule')).data;
+      await server.stop();
+      const db = new Database(path.join(dataDir, 'flow.db'));
+      db.prepare("UPDATE tasks SET duration_minutes = 120 WHERE title = 'Steady'").run();
+      db.exec("CREATE TRIGGER no_plans BEFORE INSERT ON plans BEGIN SELECT RAISE(ABORT, 'disk is full'); END;");
+      db.close();
+      server = await startServer({}, { dataDir });
+      await waitFor(() => /startup replan failed: SqliteError/.test(server.logs.join('')), { what: 'the failure to be logged' });
+      assert.deepEqual((await server.api('/schedule')).data, stored);
+      await server.stop();
+      const check = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+      assert.equal(check.prepare("SELECT value FROM kv WHERE key = 'plan_dirty'").get().value, '1');
+      check.close();
+    } finally {
+      await server.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});

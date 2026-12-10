@@ -122,8 +122,12 @@ function layout(now) {
     rows.filter(movable).map((r) => ({ id: r.id, preferred_start_ts: r.preferred_start_ts, duration: r.end_ts - r.start_ts })),
     now,
   );
-  const update = db.prepare('UPDATE events SET start_ts = ?, end_ts = ?, conflict = ? WHERE id = ?');
-  for (const p of placed) update.run(p.start_ts, p.end_ts, p.conflict ? 1 : 0, p.id);
+  // Only what moved is written, so a replan with nothing new writes nothing.
+  const update = db.prepare('UPDATE events SET start_ts = ?, end_ts = ?, conflict = ? WHERE id = ? AND (start_ts != ? OR end_ts != ? OR conflict != ?)');
+  for (const p of placed) {
+    const conflict = p.conflict ? 1 : 0;
+    update.run(p.start_ts, p.end_ts, conflict, p.id, p.start_ts, p.end_ts, conflict);
+  }
 }
 
 /** All events, each occurrence carrying its series' rule (`repeat`) and `fixed`. */

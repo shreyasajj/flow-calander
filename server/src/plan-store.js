@@ -74,6 +74,20 @@ export function readPlan(db) {
 }
 
 /**
+ * The current plan, as GET /api/status describes it. Every value is null before the first plan.
+ * → { id, generated_at, reason, duration_ms, moved_minutes, issues: <count> }
+ */
+export function planStatus(db) {
+  const plan = latestPlan(db);
+  if (!plan) return { id: null, generated_at: null, reason: null, duration_ms: null, moved_minutes: null, issues: null };
+  const summary = JSON.parse(plan.summary);
+  return {
+    id: plan.id, generated_at: plan.created_at, reason: plan.reason, duration_ms: plan.duration_ms,
+    moved_minutes: summary.moved_minutes, issues: summary.issues.length,
+  };
+}
+
+/**
  * Write `plan` ({ blocks, health, issues }) in one transaction. When no block differs and health
  * and issues equal the current plan's, nothing is written at all. Otherwise: one `plans` row;
  * removed rows deleted, then changed rows updated (plan_id only when start or end changed), then

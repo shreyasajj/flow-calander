@@ -10,15 +10,14 @@ import { say } from '../../src/say.js';
 const T0 = Date.UTC(2030, 0, 8, 13);
 const ENVELOPE = ['ok', 'spoken', 'capture', 'conversation_id', 'results', 'schedule_changes', 'follow_up', 'warnings', 'approval_required'];
 
-function setup({ replan } = {}) {
+function setup() {
   const db = new Database(':memory:');
   migrate(db, MIGRATIONS);
   let n = 0;
-  const calls = { interpret: [], replan: 0 };
+  const calls = { interpret: [] };
   const deps = {
     makeId: () => `c${++n}`,
     now: () => T0,
-    replan: replan ?? (() => { calls.replan += 1; }),
     interpret: async (id, waitMs) => { calls.interpret.push([id, waitMs]); },
   };
   const rows = () => db.prepare('SELECT * FROM captures ORDER BY rowid').all();
@@ -41,7 +40,6 @@ test('a command is stored, answered, and not sent for interpretation', async () 
   assert.equal(stored[0].status, 'processed');
   assert.equal(stored[0].source, 'api');
   assert.deepEqual(calls.interpret, []);
-  assert.equal(calls.replan, 1, 'the plan is refreshed before it is read');
 });
 
 test('anything else is a capture', async () => {
@@ -77,7 +75,7 @@ test('every envelope field is present on both kinds of answer', async () => {
 });
 
 test('a repeated command with the same key answers again and stores nothing new', async () => {
-  const { rows, call, calls } = setup();
+  const { rows, call } = setup();
   const first = await call({ text: "what's next" }, { key: 'k1' });
   const second = await call({ text: "what's next" }, { key: 'k1' });
   assert.equal(second.status, 200);
@@ -85,7 +83,6 @@ test('a repeated command with the same key answers again and stores nothing new'
   assert.equal(second.body.capture.id, first.body.capture.id);
   assert.equal(second.body.spoken, first.body.spoken);
   assert.equal(rows().length, 1);
-  assert.equal(calls.replan, 2, 'answered again from the current plan');
 });
 
 test('a repeated thought with the same key creates nothing', async () => {
@@ -101,13 +98,12 @@ test('a repeated thought with the same key creates nothing', async () => {
 });
 
 test('a key reused with other words never drops them', async () => {
-  const { rows, call, calls } = setup();
+  const { rows, call } = setup();
   await call({ text: 'water the plants' }, { key: 'k1' });
   const command = await call({ text: "what's next" }, { key: 'k1' });
   assert.equal(command.status, 200);
   assert.equal(command.body.capture.duplicate, false);
   assert.equal(command.body.results[0].type, 'answer', 'a question is answered, not reported as saved');
-  assert.equal(calls.replan, 1);
   const other = setup();
   await other.call({ text: "what's next" }, { key: 'k2' });
   const thought = await other.call({ text: 'water the plants' }, { key: 'k2' });
@@ -134,7 +130,8 @@ test('a key reused with the same words is a repeat', async () => {
 });
 
 test('when the plan cannot be read the sentence is still stored and the reply says so', async () => {
-  const { rows, call } = setup({ replan: () => { throw new Error('database is locked'); } });
+  const { db, rows, call } = setup();
+  db.exec('DROP TABLE schedule_blocks');
   const { status, body } = await call({ text: "what's my plan today" });
   assert.equal(status, 500);
   assert.equal(body.ok, false);

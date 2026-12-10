@@ -1,23 +1,59 @@
-import { db, uid, getSettings } from './db.js';
+// The scheduler service: reads the planner's inputs, plans, and stores the differences. Plans on
+// every write and when the tick finds a reason; never on a read. Takes the database and the time
+// as arguments; never imports ./db.js.
+import { performance } from 'node:perf_hooks';
 import { planSchedule } from './plan.js';
-import { refreshSeries } from './series.js';
+import { readPlan, storePlan, getKv, setKv, deleteKv } from './plan-store.js';
+import { dayKey } from './recurrence.js';
 
-/** Rebuild the whole schedule from the database and persist the blocks. */
-export function rebuildSchedule() {
-  const settings = getSettings();
-  const now = Date.now();
-  refreshSeries(now); // top up repeating events and move flexible ones out of the way first
-  const events = db.prepare('SELECT start_ts, end_ts FROM events WHERE all_day = 0').all();
-  const tasks = db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all();
-
-  const { blocks, health } = planSchedule({ tasks, events, settings, now, makeId: uid });
-
-  const persist = db.transaction(() => {
-    db.prepare('DELETE FROM schedule_blocks').run();
-    const insert = db.prepare('INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq) VALUES (?, ?, ?, ?, ?)');
-    for (const b of blocks) insert.run(b.id, b.task_id, b.start_ts, b.end_ts, b.seq);
+/**
+ * Read the inputs and plan. Writes nothing.
+ * deps = { getSettings(), makeId() }      options = { fresh? }
+ * → the pure planner's result
+ */
+export function computePlan(db, now, deps, options = {}) {
+  return planSchedule({
+    tasks: db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all(),
+    events: db.prepare('SELECT id, title, start_ts, end_ts FROM events WHERE all_day = 0').all(),
+    settings: deps.getSettings(),
+    now,
+    previous: db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks').all(),
+    fresh: Boolean(options.fresh),
+    makeId: deps.makeId,
   });
-  persist();
+}
 
-  return { blocks, health, generatedAt: now };
+/**
+ * Top up repeating events, plan, store the differences, tell listeners. On failure sets kv
+ * plan_dirty and rethrows; on success clears it. Records kv plan_day (the local day of `now`)
+ * when it changes.
+ * deps = { getSettings(), refreshSeries(now), makeId(), emit(type, payload) }
+ * → the stored schedule (readPlan)
+ */
+export function replan(db, reason, now, deps, options = {}) {
+  const started = performance.now();
+  let stored;
+  try {
+    deps.refreshSeries(now);
+    const plan = computePlan(db, now, deps, options);
+    stored = storePlan(db, plan, { reason, now, durationMs: Math.round(performance.now() - started), makeId: deps.makeId });
+    deleteKv(db, 'plan_dirty');
+    setKv(db, 'plan_day', dayKey(now));
+  } catch (e) {
+    setKv(db, 'plan_dirty', '1');
+    throw e;
+  }
+  if (stored.changed) deps.emit('plan.changed', { planId: stored.planId, reason, moved_minutes: stored.moved_minutes });
+  return readPlan(db);
+}
+
+/**
+ * Why the tick should plan now: 'dirty' (a replan failed), 'block_ended' (a stored block's end has
+ * passed), 'new_day' (the local day differs from kv plan_day), or null. Reads only.
+ */
+export function planDue(db, now) {
+  if (getKv(db, 'plan_dirty')) return 'dirty';
+  if (db.prepare('SELECT 1 FROM schedule_blocks WHERE end_ts <= ? LIMIT 1').get(now)) return 'block_ended';
+  if (getKv(db, 'plan_day') !== dayKey(now)) return 'new_day';
+  return null;
 }

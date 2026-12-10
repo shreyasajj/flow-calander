@@ -10,7 +10,7 @@ const DEFAULT_WAIT_MS = 5000;
 /**
  * One spoken or typed sentence. Stores it, then answers a known command or treats it as a capture.
  * `device` and `conversation_id` in the body are accepted and ignored, whatever their type.
- * deps = { makeId, now(), replan(), interpret(id, waitMs): Promise<void> }
+ * deps = { makeId, now(), interpret(id, waitMs): Promise<void> }
  * @returns {Promise<{ status: number, body: object }>}   never throws for a valid request
  * @throws the 400 of parseCaptureRequest for an invalid one
  */
@@ -28,7 +28,7 @@ export async function say(db, body, headerKey, principal, deps) {
   if (capture.kind === 'command') {
     const stored = { id: capture.id, status: 'processed', duplicate };
     try {
-      const { spoken, results } = runIntent(db, matchIntent(capture.text), { now: deps.now(), replan: deps.replan });
+      const { spoken, results } = runIntent(db, matchIntent(capture.text), { now: deps.now() });
       return { status: 200, body: replyEnvelope({ spoken, capture: stored, results }) };
     } catch {
       return {

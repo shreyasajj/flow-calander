@@ -28,10 +28,8 @@ function setup() {
   };
   const capture = (status = 'pending', kind = 'capture') => db.prepare(`INSERT INTO captures (id, text, status, next_attempt_at, created_at, kind)
     VALUES (?, 'x', ?, 0, 1, ?)`).run(`c${++n}`, status, kind);
-  let replans = 0;
-  const deps = { now: NOW, replan: () => { replans += 1; } };
-  const ask = (intent, over = {}) => runIntent(db, intent, { ...deps, ...over });
-  return { db, task, event, capture, ask, replans: () => replans };
+  const ask = (intent) => runIntent(db, intent, { now: NOW });
+  return { db, task, event, capture, ask };
 }
 const titles = (answer) => answer.results[0].items.map((i) => i.title);
 
@@ -253,19 +251,22 @@ test('the spoken plan names exactly what the results list', () => {
 
 test('a done or deleted task is not mentioned', () => {
   const { db, task, ask } = setup();
-  const gone = task('Finished already', at(0, 15), at(0, 16));
+  // Completing a task replans, which removes its block from the stored plan.
+  const done = task('Finished already');
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(done);
   task('Still to do', at(0, 17), at(0, 18));
-  // The replan removes the block of the task that was just completed.
-  const answer = ask('plan_today', { replan: () => db.prepare('DELETE FROM schedule_blocks WHERE task_id = ?').run(gone) });
+  const answer = ask('plan_today');
   assert.equal(answer.spoken, 'Still to come today: Still to do at 5 PM.');
 });
 
-test('the plan is refreshed before it is read', () => {
-  const { ask, replans } = setup();
-  ask('plan_today');
-  assert.equal(replans(), 1);
-  ask('whats_next');
-  assert.equal(replans(), 2);
+test('the stored plan is read as it is', () => {
+  const { db, task, ask } = setup();
+  task('Write the report', at(0, 15), at(0, 16));
+  const changes = () => db.prepare('SELECT total_changes() AS n').get().n;
+  const n = changes();
+  assert.equal(ask('plan_today').spoken, 'Still to come today: Write the report at 3 PM.');
+  assert.equal(ask('whats_next').spoken, 'Next is Write the report at 3 PM.');
+  assert.equal(changes(), n, 'answering wrote nothing');
 });
 
 test('long titles are shortened', () => {

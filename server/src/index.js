@@ -4,16 +4,17 @@ import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken, applyTimeZone } from './db.js';
-import { rebuildSchedule } from './scheduler.js';
+import { replan, computePlan } from './scheduler.js';
 import { trustProxySetting, listenOptions, isValidTimeZone } from './config.js';
 import { syncSource, startSyncLoop, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape } from './sync.js';
 import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
-import { listEvents, getSeries, repeatInfo, seriesFromEvent, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries } from './series.js';
+import { listEvents, getSeries, repeatInfo, seriesFromEvent, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
 import { dayKey } from './recurrence.js';
 import { trimTrailingSlashes } from './url.js';
 import { normalizeTask, insertTask } from './tasks.js';
 import { installCapture } from './routes/capture.js';
 import { installAuth } from './routes/auth.js';
+import { installSchedule } from './routes/schedule.js';
 import { safeEqual } from './auth.js';
 import { findOrCreateProject } from './projects.js';
 
@@ -82,10 +83,15 @@ app.get('/api/health', (req, res) => res.json({ app: 'flow-calendar', ok: true, 
 
 // The planning zone first: the capture loop's first pass runs at once and reads local times.
 applyTimeZone(getSettings().timeZone);
-installCapture(app, { db, uid, getSettings, aiSettings, localNow, rebuildSchedule, env: process.env });
+// Every replan goes through here, naming why it ran (stored with the plan).
+const planDeps = { getSettings, refreshSeries, makeId: uid, emit: () => {} };
+const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
+installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, env: process.env });
+installSchedule(app, { db });
 
-function respondWithSchedule(res, extra = {}) {
-  const schedule = rebuildSchedule();
+/** Answer a write with the plan made after it. */
+function respondWithSchedule(res, extra, reason) {
+  const schedule = replanNow(reason);
   res.json({ ...extra, schedule });
 }
 
@@ -132,7 +138,7 @@ app.post('/api/tasks', (req, res) => {
       }
       return insertTask(db, fields, { id: uid(), now: Date.now() });
     })();
-    respondWithSchedule(res, { task });
+    respondWithSchedule(res, { task }, 'task.changed');
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
@@ -147,14 +153,14 @@ app.patch('/api/tasks/:id', (req, res) => {
       priority=@priority, duration_minutes=@duration_minutes, min_chunk_minutes=@min_chunk_minutes,
       deadline_ts=@deadline_ts, status=@status, category=@category, completed_at=@completed_at WHERE id=@id`)
       .run({ ...t, completed_at, id: existing.id });
-    respondWithSchedule(res, { task: { ...existing, ...t, completed_at } });
+    respondWithSchedule(res, { task: { ...existing, ...t, completed_at } }, 'task.changed');
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
 });
 app.delete('/api/tasks/:id', (req, res) => {
   db.prepare('DELETE FROM tasks WHERE id = ?').run(req.params.id);
-  respondWithSchedule(res);
+  respondWithSchedule(res, {}, 'task.changed');
 });
 
 // ---------- Events ----------
@@ -181,14 +187,14 @@ app.post('/api/events', (req, res) => {
     const fields = seriesFromEvent({ title: title.trim(), start_ts, end_ts, color, repeat, fixed });
     if (fields) {
       const series = createSeries(fields, now);
-      return respondWithSchedule(res, { event: occurrenceOf(series.id, fields.start_day), series: { id: series.id, ...repeatInfo(series), fixed: series.fixed } });
+      return respondWithSchedule(res, { event: occurrenceOf(series.id, fields.start_day), series: { id: series.id, ...repeatInfo(series), fixed: series.fixed } }, 'event.changed');
     }
   } catch (e) {
     return res.status(400).json({ error: e.message });
   }
   const event = { id: uid(), title: title.trim(), start_ts, end_ts, color, created_at: now };
   db.prepare('INSERT INTO events (id, title, start_ts, end_ts, color, created_at) VALUES (@id, @title, @start_ts, @end_ts, @color, @created_at)').run(event);
-  respondWithSchedule(res, { event });
+  respondWithSchedule(res, { event }, 'event.changed');
 });
 
 // PATCH on an occurrence edits just that one (it becomes a one-off event)
@@ -220,12 +226,12 @@ app.patch('/api/events/:id', (req, res) => {
         detachOccurrence(existing, { keep: true });
         update();
         deleteSeries(series.id);
-        return respondWithSchedule(res, { event: eventRow(existing.id) });
+        return respondWithSchedule(res, { event: eventRow(existing.id) }, 'event.changed');
       }
       // Only the time changed: keep the series' anchor so its rhythm is unchanged.
       if (fields.start_day === existing.occurrence_day) fields.start_day = series.start_day;
       updateSeries(series.id, fields, now);
-      return respondWithSchedule(res, { event: occurrenceOf(series.id, dayKey(e.start_ts)) });
+      return respondWithSchedule(res, { event: occurrenceOf(series.id, dayKey(e.start_ts)) }, 'event.changed');
     }
     if (series) {
       detachOccurrence(existing, { keep: true });
@@ -234,14 +240,14 @@ app.patch('/api/events/:id', (req, res) => {
       if (fields) {
         db.prepare('DELETE FROM events WHERE id = ?').run(existing.id);
         const created = createSeries(fields, now);
-        return respondWithSchedule(res, { event: occurrenceOf(created.id, fields.start_day) });
+        return respondWithSchedule(res, { event: occurrenceOf(created.id, fields.start_day) }, 'event.changed');
       }
     }
   } catch (err) {
     return res.status(400).json({ error: err.message });
   }
   update();
-  respondWithSchedule(res, { event: eventRow(existing.id) });
+  respondWithSchedule(res, { event: eventRow(existing.id) }, 'event.changed');
 });
 
 // DELETE on an occurrence skips just that day, or with ?scope=series removes the whole series.
@@ -251,7 +257,7 @@ app.delete('/api/events/:id', (req, res) => {
   if (existing?.series_id && req.query.scope === 'series') deleteSeries(existing.series_id);
   else if (existing?.series_id) detachOccurrence(existing, { keep: false });
   else db.prepare('DELETE FROM events WHERE id = ?').run(req.params.id);
-  respondWithSchedule(res);
+  respondWithSchedule(res, {}, 'event.changed');
 });
 
 // ---------- Calendar sources (ICS / CalDAV import) ----------
@@ -270,23 +276,23 @@ app.post('/api/sources', async (req, res) => {
     VALUES (@id, @name, @type, @url, @username, @password, @push_enabled, @created_at)`).run(source);
   const fresh = db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(source.id);
   const result = await syncSource(fresh);
-  rebuildSchedule();
+  const schedule = replanNow('calendar.synced'); // pushed blocks reflect the busy time just imported
   const push = await pushToSource(fresh);
-  respondWithSchedule(res, { source: { ...source, password: undefined }, sync: result, push });
+  res.json({ source: { ...source, password: undefined }, sync: result, push, schedule });
 });
 app.post('/api/sources/:id/sync', async (req, res) => {
   const source = db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(req.params.id);
   if (!source) return res.status(404).json({ error: 'Not found' });
   const result = await syncSource(source);
-  rebuildSchedule();
+  const schedule = replanNow('calendar.synced');
   const push = await pushToSource(source);
-  respondWithSchedule(res, { sync: result, push });
+  res.json({ sync: result, push, schedule });
 });
 app.delete('/api/sources/:id', async (req, res) => {
   await cleanupPushedBlocks(req.params.id).catch(() => {});
   db.prepare('DELETE FROM events WHERE source_id = ?').run(req.params.id);
   db.prepare('DELETE FROM calendar_sources WHERE id = ?').run(req.params.id);
-  respondWithSchedule(res);
+  respondWithSchedule(res, {}, 'calendar.synced');
 });
 
 // ---------- Publish: secret ICS feed of Flow's schedule ----------
@@ -476,14 +482,14 @@ app.post('/api/federation/propose', (req, res) => {
       category: req.body?.category,
     }), { id: uid(), now: Date.now() });
 
-    const schedule = rebuildSchedule();
-    const health = schedule.health[task.id];
-    if (health?.atRisk) {
+    // Planned before anything is stored: a task that does not fit is taken back and nothing moved.
+    refreshSeries(Date.now());
+    if (computePlan(db, Date.now(), planDeps).health[task.id].atRisk) {
       db.prepare('DELETE FROM tasks WHERE id = ?').run(task.id);
-      rebuildSchedule();
       notify(`${buddy.name} tried to add “${task.title}” but it couldn't fit in your schedule${task.deadline_ts ? ' before the deadline' : ''}.`, 'error');
       return res.json({ ok: false, reason: 'no_room' });
     }
+    const schedule = replanNow('federation');
     const firstBlock = schedule.blocks
       .filter((b) => b.task_id === task.id)
       .sort((a, b) => a.start_ts - b.start_ts)[0];
@@ -521,10 +527,8 @@ app.put('/api/settings', (req, res) => {
     applyTimeZone(next.timeZone);
     regenerateSeries(Date.now());
   }
-  respondWithSchedule(res, { settings: next });
+  respondWithSchedule(res, { settings: next }, 'settings.changed');
 });
-
-app.get('/api/schedule', (req, res) => res.json(rebuildSchedule()));
 
 // Errors no route answered (a body that is not valid JSON, or something unexpected): answered
 // without repeating the request and logged by kind only, since body-parser's messages quote the
@@ -542,7 +546,15 @@ app.use(express.static(webDist));
 app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(webDist, 'index.html')));
 
 seedIfEmpty();
-startSyncLoop(() => rebuildSchedule());
+// A plan exists before the first request, and blocks left by an older version are adopted (their
+// ids kept where still valid). If it fails, the stored plan is served, kv plan_dirty records it,
+// and the next replan tries again.
+try {
+  replanNow('startup');
+} catch (e) {
+  console.warn('startup replan failed:', e.name);
+}
+startSyncLoop(() => replanNow('calendar.synced'));
 const { port, host } = listenOptions(process.env);
 const httpServer = app.listen(port, host, () => {
   // PORT=0 picks a free port; report the real one (the integration tests read this line).

@@ -11,6 +11,7 @@ import {
   processCapture, processDue, captureReply, applyItem, updateItem, pruneCommands,
 } from '../capture.js';
 import { say } from '../say.js';
+import { planStatus } from '../plan-store.js';
 
 const CODES = { 400: 'invalid_request', 404: 'not_found', 409: 'conflict' };
 const PATHS = ['/api/capture', '/api/captures', '/api/capture-items', '/api/say'];
@@ -36,11 +37,11 @@ const handle = (fn) => async (req, res) => {
 
 /**
  * @param app  Express app (auth middleware already installed)
- * @param {{ db, uid, getSettings, aiSettings, localNow, rebuildSchedule, env }} deps
+ * @param {{ db, uid, getSettings, aiSettings, localNow, replan, env }} deps   replan(reason) → the stored schedule
  * Reads env.CAPTURE_TICK_MS, env.CAPTURE_RETRY_BASE_MS and env.CAPTURE_LLM_TIMEOUT_MS (see captureOptions).
  * The planning time zone must already be applied: the first pass runs at once.
  */
-export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, rebuildSchedule, env }) {
+export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan, env }) {
   const { tickMs, retryBaseMs, timeoutMs } = captureOptions(env);
   const ai = { last_ok_at: null, last_latency_ms: null };
 
@@ -60,7 +61,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     context: (capture) => ({ ...localNow(capture.created_at), projects: db.prepare('SELECT id, name FROM projects ORDER BY created_at').all() }),
     settings: getSettings,
     createTask,
-    replan: rebuildSchedule,
+    replan: () => replan('capture.processed'),
     // The kind of error only: messages can quote the model's answer, which can quote the text.
     onFailure: (id, e) => console.warn('capture', id, 'failed:', e.name),
     makeId: uid,
@@ -106,7 +107,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
   }));
 
   // Anything said to Flow: a known command is answered, anything else is captured as above.
-  const sayDeps = { makeId: uid, now: Date.now, replan: rebuildSchedule, interpret };
+  const sayDeps = { makeId: uid, now: Date.now, interpret };
   app.post('/api/say', handle(async (req, res) => {
     let result;
     try {
@@ -156,7 +157,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     let schedule;
     const { item, task } = applyItem(db, req.params.id, req.body || {}, {
       createTask,
-      replan: () => { schedule = rebuildSchedule(); },
+      replan: () => { schedule = replan('task.changed'); },
     });
     res.json({ item, task, schedule });
   }));
@@ -173,6 +174,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       schema_version: schemaVersion(db),
       captures: { pending: queue.pending, oldest_pending_at: queue.oldest, last_error: failed?.last_error ?? null },
       ai: { ...ai },
+      plan: planStatus(db),
     });
   });
 

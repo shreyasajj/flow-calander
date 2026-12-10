@@ -143,6 +143,15 @@ describe('commands', () => {
     await server.api(`/events/${created.event.id}`, { method: 'DELETE' });
   });
 
+  test('asking for the plan does not change it', async () => {
+    await server.api('/tasks', { method: 'POST', body: { title: 'Asked about', duration_minutes: 30 } });
+    const before = (await server.api('/schedule')).data;
+    for (const text of ["what's my plan today", "what's next"]) assert.equal((await sayIt({ text })).status, 200);
+    assert.deepEqual((await server.api('/schedule')).data, before);
+    const asked = (await tasksTitled('Asked about'))[0];
+    await server.api(`/tasks/${asked.id}`, { method: 'DELETE' });
+  });
+
   test('with the AI down, the plan is still answered and a new thought is reported as saved, not sorted', async () => {
     ollama.on('POST /api/chat', { status: 500, body: 'model crashed' });
     const before = (await server.api('/tasks')).data.length;

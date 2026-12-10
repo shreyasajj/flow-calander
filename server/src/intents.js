@@ -130,13 +130,12 @@ function whatsNext(db, now) {
 const ANSWERS = { plan_today: planToday, whats_next: whatsNext };
 
 /**
- * Answer an intent from the database as it is now. The plan is refreshed first, as GET
- * /api/schedule does on every read.
- * deps = { now: number, replan(): void }
+ * Answer an intent from the database as it is now: the stored plan, read as it is (reading never
+ * plans; every write and the server's tick do).
+ * deps = { now: number }
  * @returns {{ spoken: string, results: [{ type: 'answer', action: 'found', topic, items: [{ type: 'task'|'event', id, title, start_ts, end_ts }] }] }}
  */
-export function runIntent(db, intent, { now, replan }) {
-  replan();
+export function runIntent(db, intent, { now }) {
   const { spoken, items } = ANSWERS[intent](db, now);
   return { spoken, results: [{ type: 'answer', action: 'found', topic: intent, items }] };
 }

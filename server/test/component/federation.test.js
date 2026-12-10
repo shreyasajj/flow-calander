@@ -128,6 +128,18 @@ describe('unhappy paths', () => {
     assert.equal(await taskTitled('Way too big'), undefined);
     assert.match((await lastNotification()).message, /Sam tried to add “Way too big” but it couldn't fit/);
   });
+
+  test('a refused proposal leaves the plan exactly as it was', async () => {
+    await server.api('/tasks', { method: 'POST', body: { title: 'Already planned', duration_minutes: 60 } });
+    const before = (await server.api('/schedule')).data;
+    const { data } = await incoming({ title: 'Cannot fit', duration_minutes: 40 * 60, deadline_ts: Date.now() + H });
+    assert.deepEqual(data, { ok: false, reason: 'no_room' });
+    const after = (await server.api('/schedule')).data;
+    assert.equal(after.planId, before.planId, 'no plan was stored');
+    assert.deepEqual(after, before);
+    const planned = (await server.api('/tasks')).data.find((t) => t.title === 'Already planned');
+    await server.api(`/tasks/${planned.id}`, { method: 'DELETE' });
+  });
 });
 
 describe('secrets', () => {

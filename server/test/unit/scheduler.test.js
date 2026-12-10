@@ -1,0 +1,215 @@
+// Unit: the scheduler service — reads the inputs, plans, stores only differences, and says when
+// the tick should plan. In-memory databases; repeating events are a counter; ids from ids().
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
+import Database from 'better-sqlite3';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { computePlan, replan, planDue } from '../../src/scheduler.js';
+import { readPlan, getKv } from '../../src/plan-store.js';
+import { scenario, ids } from '../support/plan-corpus.js';
+
+const MIN = 60 * 1000;
+const H = 60 * MIN;
+const MONDAY = Date.UTC(2030, 0, 7);
+const at = (day, hh, mm = 0) => MONDAY + day * 24 * H + hh * H + mm * MIN;
+const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+const weekdays = Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: !['sat', 'sun'].includes(d), start: '09:00', end: '17:00' }]));
+const SETTINGS = { horizonDays: 7, workHours: weekdays, personalHours: weekdays };
+
+/** A database holding `input` (a corpus scenario or tasks and events), and the service's dependencies. */
+function setup({ tasks = [], events = [], settings = SETTINGS } = {}) {
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  const insertTask = db.prepare(`INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_ts, created_at)
+    VALUES (@id, @title, @priority, @status, @category, @duration_minutes, @min_chunk_minutes, @deadline_ts, @created_at)`);
+  const insertEvent = db.prepare('INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES (@id, @title, @start_ts, @end_ts, 1)');
+  for (const t of tasks) insertTask.run({ title: 'Task', priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, created_at: 1, ...t });
+  for (const e of events) insertEvent.run(e);
+  const calls = { refresh: 0, emitted: [] };
+  const deps = {
+    getSettings: () => settings,
+    refreshSeries: () => { calls.refresh += 1; },
+    makeId: ids('id'),
+    emit: (type, payload) => calls.emitted.push([type, payload]),
+  };
+  const changes = () => db.prepare('SELECT total_changes() AS n').get().n;
+  const count = (table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+  return { db, deps, calls, changes, count, insertTask };
+}
+const corpus = (seed) => {
+  const input = scenario(seed);
+  return { input, ...setup({ tasks: input.tasks, events: input.events, settings: input.settings }) };
+};
+
+test('computing a plan writes nothing', () => {
+  const { db, deps, changes } = setup({ tasks: [{ id: 'a' }, { id: 'b', duration_minutes: 120 }] });
+  const n = changes();
+  const plan = computePlan(db, at(0, 8), deps);
+  assert.equal(plan.blocks.length, 2);
+  assert.deepEqual(plan.issues, []);
+  assert.equal(changes(), n);
+  assert.equal(readPlan(db).blocks.length, 0);
+});
+
+test('computing reads open tasks, timed events with their names, and the stored blocks', () => {
+  const { db, deps } = setup({
+    tasks: [{ id: 'open', deadline_ts: at(0, 10), duration_minutes: 120 }, { id: 'done', status: 'done' }, { id: 'doing', status: 'in_progress' }],
+    events: [{ id: 'standup', title: 'Standup', start_ts: at(0, 9), end_ts: at(0, 9, 30) }],
+  });
+  db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at, all_day) VALUES ('hol', 'Holiday', ?, ?, 1, 1)").run(at(0, 0), at(1, 0));
+  const plan = computePlan(db, at(0, 8), deps);
+  assert.deepEqual(Object.keys(plan.health).sort(), ['doing', 'open']);
+  assert.ok(plan.blocks.every((b) => b.start_ts >= at(0, 9, 30)), 'the all-day event takes no time; the meeting does');
+  // A block stored from an earlier plan is offered its place.
+  replan(db, 'task.changed', at(0, 8), deps);
+  const stored = readPlan(db).blocks;
+  assert.deepEqual(computePlan(db, at(0, 8, 5), deps).blocks.map((b) => b.id), stored.map((b) => b.id));
+});
+
+test('a replan stores the plan and returns what a read returns', () => {
+  const { db, deps, count } = setup({ tasks: [{ id: 'a' }, { id: 'b', duration_minutes: 100 * 60 }] });
+  const result = replan(db, 'task.changed', at(0, 8), deps);
+  assert.deepEqual(result, readPlan(db));
+  assert.equal(result.planId, db.prepare('SELECT id FROM plans').get().id);
+  assert.equal(result.generatedAt, at(0, 8));
+  assert.equal(result.issues[0].kind, 'no_room_in_horizon');
+  assert.equal(count('plans'), 1);
+  assert.equal(db.prepare('SELECT reason FROM plans').get().reason, 'task.changed');
+  assert.equal(getKv(db, 'plan_day'), '2030-01-07');
+});
+
+test('replanning unchanged data writes nothing', () => {
+  for (const seed of range(1, 100)) {
+    const { input, db, deps, calls, changes, count } = corpus(seed);
+    replan(db, 'task.changed', input.now, deps);
+    const n = changes();
+    const before = readPlan(db);
+    replan(db, 'tick', input.now, deps);
+    assert.equal(changes(), n, `seed ${seed}: rows written`);
+    assert.deepEqual(readPlan(db), before, `seed ${seed}`);
+    assert.equal(calls.emitted.length, 1, `seed ${seed}: told listeners twice`);
+    assert.equal(count('plans'), 1, `seed ${seed}`);
+  }
+});
+
+test('block ids survive a replan caused by an unrelated task', () => {
+  for (const seed of range(1, 100)) {
+    const { input, db, deps, insertTask } = corpus(seed);
+    const before = replan(db, 'task.changed', input.now, deps).blocks;
+    insertTask.run({ id: 'new', title: 'New', priority: 'asap', status: 'todo', category: 'work', duration_minutes: 90, min_chunk_minutes: 30, deadline_ts: input.now + 3 * H, created_at: 0 });
+    const after = new Set(replan(db, 'task.changed', input.now, deps).blocks.map((b) => `${b.id} ${b.start_ts} ${b.end_ts}`));
+    for (const b of before.filter((x) => x.start_ts < input.now + 2 * H)) {
+      assert.ok(after.has(`${b.id} ${b.start_ts} ${b.end_ts}`), `seed ${seed}: ${b.id} moved`);
+    }
+  }
+});
+
+test('a replan tells listeners only when something changed', () => {
+  const { db, deps, calls } = setup({ tasks: [{ id: 'a' }] });
+  replan(db, 'task.changed', at(0, 8), deps);
+  replan(db, 'tick', at(0, 8, 1), deps);
+  db.prepare("UPDATE tasks SET duration_minutes = 120 WHERE id = 'a'").run();
+  replan(db, 'task.changed', at(0, 8, 2), deps);
+  assert.deepEqual(calls.emitted, [
+    ['plan.changed', { planId: 'id2', reason: 'task.changed', moved_minutes: 0 }],
+    ['plan.changed', { planId: 'id4', reason: 'task.changed', moved_minutes: 0 }],
+  ]);
+});
+
+test('a replan that fails leaves the plan and marks it for retry', () => {
+  const { db, deps, calls } = setup({ tasks: [{ id: 'a' }] });
+  const stored = replan(db, 'task.changed', at(0, 8), deps);
+  db.prepare("UPDATE tasks SET duration_minutes = 120 WHERE id = 'a'").run();
+  const failing = { ...deps, refreshSeries: () => { throw new Error('series broke'); } };
+  assert.throws(() => replan(db, 'task.changed', at(0, 9), failing), /series broke/);
+  assert.equal(getKv(db, 'plan_dirty'), '1');
+  assert.deepEqual(readPlan(db), stored, 'the blocks are untouched');
+  assert.equal(planDue(db, at(0, 8, 30)), 'dirty');
+  replan(db, 'retry', at(0, 8, 30), deps);
+  assert.equal(getKv(db, 'plan_dirty'), undefined);
+  assert.equal(calls.emitted.length, 2);
+});
+
+test('planDue: nothing is due on a fresh plan', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a' }] });
+  replan(db, 'startup', at(0, 8), deps);
+  assert.equal(planDue(db, at(0, 8, 30)), null);
+});
+
+test('planDue: a block whose end has passed is due', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a' }] });
+  replan(db, 'startup', at(0, 8), deps);
+  assert.equal(planDue(db, at(0, 9, 59)), null);
+  assert.equal(planDue(db, at(0, 10)), 'block_ended');
+});
+
+test('planDue: a new local day is due', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', status: 'done' }] });
+  replan(db, 'startup', at(0, 8), deps);
+  assert.equal(planDue(db, at(0, 23, 59)), null);
+  assert.equal(planDue(db, at(1, 0)), 'new_day');
+  // A database that was never planned is due on its first look.
+  assert.equal(planDue(setup().db, at(0, 8)), 'new_day');
+});
+
+test('planDue: a failed replan is due', () => {
+  const { db } = setup();
+  db.prepare("INSERT INTO kv (key, value) VALUES ('plan_dirty', '1')").run();
+  assert.equal(planDue(db, at(0, 8)), 'dirty');
+});
+
+test('planDue reads only', () => {
+  const { db, deps, changes } = setup({ tasks: [{ id: 'a' }] });
+  replan(db, 'startup', at(0, 8), deps);
+  const n = changes();
+  for (const t of [at(0, 8), at(0, 11), at(2, 8)]) planDue(db, t);
+  assert.equal(changes(), n);
+});
+
+test('repeating events are topped up before planning', () => {
+  const { db, deps, calls } = setup({ tasks: [{ id: 'a' }] });
+  replan(db, 'task.changed', at(0, 8), deps);
+  replan(db, 'tick', at(0, 8), deps);
+  computePlan(db, at(0, 8), deps);
+  assert.equal(calls.refresh, 2, 'once per replan; computing alone does not');
+});
+
+test('a fresh replan repacks', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', created_at: 1 }, { id: 'b', created_at: 2 }] });
+  replan(db, 'task.changed', at(0, 8), deps);
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'a'").run();
+  assert.equal(replan(db, 'task.changed', at(0, 8), deps).blocks[0].start_ts, at(0, 10), 'b keeps its place');
+  assert.equal(replan(db, 'manual', at(0, 8), deps, { fresh: true }).blocks[0].start_ts, at(0, 9), 'until asked to repack');
+});
+
+test('a whole replan of 200 tasks stays within the budget', () => {
+  // Plan plus store, from an empty plan each time: median of five under 300 ms. Then an unchanged
+  // replan (plan, compare, write nothing): median of five under 200 ms.
+  const times = [];
+  for (let i = 0; i < 6; i++) {
+    const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30 });
+    const { db, deps } = setup({ tasks: input.tasks, events: input.events, settings: input.settings });
+    const started = performance.now();
+    replan(db, 'startup', input.now, deps);
+    if (i > 0) times.push(performance.now() - started); // the first warms up
+  }
+  times.sort((a, b) => a - b);
+  assert.ok(times[2] < 300, `median ${times[2].toFixed(1)} ms for a whole replan, budget 300 ms`);
+
+  const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30 });
+  const { db, deps, changes } = setup({ tasks: input.tasks, events: input.events, settings: input.settings });
+  replan(db, 'startup', input.now, deps);
+  const n = changes();
+  const again = [];
+  for (let i = 0; i < 5; i++) {
+    const started = performance.now();
+    replan(db, 'tick', input.now, deps);
+    again.push(performance.now() - started);
+  }
+  again.sort((a, b) => a - b);
+  assert.equal(changes(), n);
+  assert.ok(again[2] < 200, `median ${again[2].toFixed(1)} ms for an unchanged replan, budget 200 ms`);
+});

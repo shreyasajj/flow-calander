@@ -217,6 +217,14 @@ Response `200`: `{ "item": {…}, "task": {…}, "schedule": {…} }`. Errors: `
 
 `captures.pending` counts captures not yet processed (`pending` or `processing`); `last_error` is the reason (see `GET /api/captures`) of the most recently failed one still waiting, or `null`. `ai.last_ok_at` and `ai.last_latency_ms` stay `null` until the first successful extraction since the server started.
 
+From P3 it also has `plan`, the plan currently stored (every value `null` before the first plan):
+
+```json
+"plan": { "id": "…", "generated_at": 1765300000000, "reason": "task.changed", "duration_ms": 4, "moved_minutes": 0, "issues": 0 }
+```
+
+`reason` is why that plan was made (`task.changed`, `event.changed`, `settings.changed`, `calendar.synced`, `capture.processed`, `federation`, `startup`; later `tick`, `retry`, `manual`, `block.locked`). `issues` is a count. A replan that changes nothing stores no plan, so these describe the last plan that changed something.
+
 Later phases add keys (`plan`, `notifications`, `integrations`). Clients must ignore unknown keys.
 
 ### Settings addition
@@ -301,7 +309,33 @@ No longer replans. Returns the stored plan with additional fields:
   "issues": [ ] }
 ```
 
-`issues` has the structure in `docs/SCHEDULING.md` §5. Existing fields are unchanged.
+Built (firm). `blocks` are ordered by `start_ts`, then `id`. A block keeps its `id` and `seq` while it lives: when it moves, the same row moves. `seq` is unique per task and never changes for a row; a new block takes the smallest number its task is not using. `kind` is `task` and `status` is `planned` in P3. `locked` is `0` or `1`. `generatedAt` is when the stored plan was made (it changes only when the plan changes), `planId` the plan's id; both are `null` on a database that has not been planned yet. Every `{ schedule }` in a write response has the same shape.
+
+An issue, as built:
+
+```json
+{ "kind": "hard_deadline_miss",          // | window_too_small | no_room_in_horizon | locked_conflict
+  "task_id": "…",
+  "block_id": "…",                       // locked_conflict only
+  "shortfall_minutes": 90,               // minutes that do not fit (locked_conflict: minutes under events)
+  "window": { "from": 0, "to": 0, "available_minutes": 90, "required_minutes": 180 },
+  "because": [                           // largest first, at most 5, never empty
+    { "type": "event", "id": "…", "title": "Board meeting", "minutes": 90 },
+    { "type": "task", "id": "<taskId>", "title": "…", "minutes": 60 },
+    { "type": "outside_hours", "minutes": 60 },   // the part of the window outside the task's hours
+    { "type": "too_late", "minutes": 30 },        // what is left exceeds the whole window by this much
+    { "type": "fragments", "minutes": 40 }        // free time in the window the task could not use
+  ],
+  "options": [                           // only on the first three issues; each was checked by planning again
+    { "action": "extend_deadline", "to": 0 },
+    { "action": "reduce_estimate", "minutes": 90 },        // the task's new duration_minutes
+    { "action": "reduce_min_chunk", "minutes": 15 },       // window_too_small only
+    { "action": "defer_task", "task_id": "…", "until": 0, "frees_minutes": 60 },   // that task's earliest_start_ts
+    { "action": "unlock", "block_id": "…" }                // locked_conflict only
+  ] }
+```
+
+`hard_deadline_miss` and `window_too_small` are raised for a task with `deadline_kind: 'hard'` whose minutes before its deadline fall short of what is left (`window_too_small`: free time it could not use, because of its minimum block, would have covered the shortfall); `window` runs from the later of now and its earliest start to the deadline. `no_room_in_horizon` is any other task with `unscheduledMinutes > 0`; `window` runs to the end of the horizon. `locked_conflict` is a pinned block under an event; the block stays. Order: the deadline kinds by deadline, then pins by start, then the rest in planning order. A soft deadline that is missed shows in `health` only. Clients ignore an unknown kind, reason type or action.
 
 ### 4.2 Changed: tasks and events carry `version`
 
