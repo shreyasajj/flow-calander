@@ -98,6 +98,17 @@ describe('happy paths', () => {
     await server.api('/settings', { method: 'PUT', body: { horizonDays: 14, workHours: { mon: { enabled: true, start: '09:00', end: '17:00' } } } });
   });
 
+  test('capture settings have a default and can be changed', async () => {
+    assert.equal((await server.api('/settings')).data.capture.autoCreateTasks, true);
+    const { data } = await server.api('/settings', { method: 'PUT', body: { capture: { autoCreateTasks: 0 } } });
+    assert.equal(data.settings.capture.autoCreateTasks, false, 'stored as a true/false value');
+    assert.equal((await server.api('/settings')).data.capture.autoCreateTasks, false);
+    await server.api('/settings', { method: 'PUT', body: { horizonDays: 10 } });
+    assert.equal((await server.api('/settings')).data.capture.autoCreateTasks, false, 'other changes keep it');
+    await server.api('/settings', { method: 'PUT', body: { horizonDays: 14, capture: { autoCreateTasks: true } } });
+    assert.equal((await server.api('/settings')).data.capture.autoCreateTasks, true);
+  });
+
   test('the published feed is readable with its token, and a rotated token works', async () => {
     const { data: info } = await server.api('/feed-info');
     const res = await fetch(`${server.url}/api/feed/${info.token}.ics`);

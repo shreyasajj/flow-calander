@@ -509,6 +509,7 @@ app.put('/api/settings', (req, res) => {
     personalHours: { ...current.personalHours, ...(req.body?.personalHours || {}) },
     ollama: { ...current.ollama, ...(req.body?.ollama || {}) },
     whisper: { ...current.whisper, ...(req.body?.whisper || {}) },
+    capture: { ...current.capture, autoCreateTasks: Boolean(req.body?.capture?.autoCreateTasks ?? current.capture.autoCreateTasks) },
     autoTimeZone: req.body?.autoTimeZone !== undefined ? Boolean(req.body.autoTimeZone) : current.autoTimeZone,
   };
   if (!isValidTimeZone(next.timeZone)) return res.status(400).json({ error: `Unknown time zone: ${next.timeZone}` });

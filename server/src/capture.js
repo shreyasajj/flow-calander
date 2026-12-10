@@ -6,6 +6,7 @@
 // capture_items.status: open | applied (linked to a task or event) | dismissed.
 //
 // Functions take the database connection as an argument; this module never imports ./db.js.
+import { normalizeItems, summarize } from './extract.js';
 
 export const SOURCES = new Set(['app', 'voice', 'share', 'assist_fallback', 'offline', 'api']);
 export const MAX_TEXT = 8000;
@@ -15,6 +16,11 @@ const MAX_WAIT_MS = 8000;
 const MAX_ERROR = 300;
 const BACKOFF_STEPS = [1, 5, 15, 30];
 
+/** After this many unusable answers the text is kept as a note instead of being retried again. */
+const MAX_BAD_OUTPUTS = 3;
+const MODEL_DOWN_WARNING = 'The AI model is unavailable; this will be sorted later.';
+
+const failure = (status, message) => Object.assign(new Error(message), { status });
 const invalid = (message, fields) => Object.assign(new Error(message), { status: 400, fields });
 
 /**
@@ -63,10 +69,10 @@ export function createCapture(db, { text, source, idempotencyKey }, { makeId, no
   })();
 }
 
-const ENTITY_TABLES = { task: 'tasks', event: 'events' };
+const ENTITY_TABLES = new Map([['task', 'tasks'], ['event', 'events']]);
 
 function itemView(db, row) {
-  const table = ENTITY_TABLES[row.entity_type];
+  const table = ENTITY_TABLES.get(row.entity_type);
   return {
     id: row.id,
     position: row.position,
@@ -100,6 +106,12 @@ function captureView(db, row) {
 export function getCapture(db, id) {
   const row = db.prepare('SELECT * FROM captures WHERE id = ?').get(id);
   return row ? captureView(db, row) : null;
+}
+
+/** One item in the shape the API shows, or null. */
+function getItem(db, id) {
+  const row = db.prepare('SELECT * FROM capture_items WHERE id = ?').get(id);
+  return row ? itemView(db, row) : null;
 }
 
 /** Newest first. @returns {{ captures: object[], counts: { pending: number, open_items: number } }} */
@@ -152,4 +164,145 @@ export function dueCaptures(db, now, limit = 5) {
 /** After a restart: anything left "processing" goes back to "pending". → number reset */
 export function recoverInterrupted(db, now) {
   return db.prepare("UPDATE captures SET status = 'pending', next_attempt_at = ? WHERE status = 'processing'").run(now).changes;
+}
+
+// ---------- Processing ----------
+
+/**
+ * Interpret one capture. Safe to call concurrently and repeatedly: only the caller that claims the
+ * capture works on it, and items, created tasks and the processed status are written in one
+ * transaction after the model has answered.
+ * deps = { extract(text, ctx), context(), settings(), createTask(fields), replan(), onFailure?(id, error),
+ *          makeId(), now(), retryBaseMs }
+ * @returns {Promise<{ outcome: 'processed' | 'retry' | 'skipped', createdTasks: number }>}
+ */
+export async function processCapture(db, id, deps) {
+  if (!claimCapture(db, id)) return { outcome: 'skipped', createdTasks: 0 };
+  const capture = db.prepare('SELECT * FROM captures WHERE id = ?').get(id);
+  const retry = (e, badOutput) => {
+    releaseCapture(db, id, { error: e.message, badOutput, retryBaseMs: deps.retryBaseMs, now: deps.now() });
+    deps.onFailure?.(id, e);
+    return { outcome: 'retry', createdTasks: 0 };
+  };
+
+  let ctx;
+  let parsed;
+  try {
+    ctx = deps.context();
+    parsed = await deps.extract(capture.text, ctx);
+  } catch (e) {
+    return retry(e, false);
+  }
+  let items;
+  try {
+    items = normalizeItems(parsed, capture.text, ctx);
+  } catch (e) {
+    // Retrying a model that keeps answering nonsense achieves nothing: keep the words as a note.
+    if (capture.bad_outputs + 1 < MAX_BAD_OUTPUTS) return retry(e, true);
+    items = normalizeItems({ items: [] }, capture.text, ctx);
+  }
+
+  let createdTasks;
+  try {
+    createdTasks = db.transaction(() => {
+      // Deleted while the model was thinking: nothing to write.
+      if (!db.prepare("SELECT 1 FROM captures WHERE id = ? AND status = 'processing'").get(id)) return null;
+      const autoCreate = deps.settings().capture.autoCreateTasks;
+      const now = deps.now();
+      const insert = db.prepare(`INSERT INTO capture_items
+        (id, capture_id, position, kind, title, detail, fields, status, entity_type, entity_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      let created = 0;
+      items.forEach((item, position) => {
+        let taskId = null;
+        if (item.kind === 'task' && autoCreate) {
+          const { inferred, ...fields } = item.fields;
+          taskId = deps.createTask({ title: item.title, description: item.detail, ...fields }).id;
+          created += 1;
+        }
+        insert.run(deps.makeId(), id, position, item.kind, item.title, item.detail, JSON.stringify(item.fields),
+          taskId ? 'applied' : 'open', taskId ? 'task' : null, taskId, now);
+      });
+      db.prepare("UPDATE captures SET status = 'processed', processed_at = ?, last_error = NULL WHERE id = ?").run(now, id);
+      return created;
+    })();
+  } catch (e) {
+    return retry(e, false);
+  }
+  if (createdTasks === null) return { outcome: 'skipped', createdTasks: 0 };
+  if (createdTasks) deps.replan();
+  return { outcome: 'processed', createdTasks };
+}
+
+/** Process what is due (at most five), one after another. → number processed */
+export async function processDue(db, deps) {
+  let processed = 0;
+  for (const { id } of dueCaptures(db, deps.now())) {
+    if ((await processCapture(db, id, deps)).outcome === 'processed') processed += 1;
+  }
+  return processed;
+}
+
+/** The reply envelope of docs/API.md §1.3 for a capture as it is now. */
+export function captureReply(db, id, { duplicate = false } = {}) {
+  const capture = db.prepare('SELECT * FROM captures WHERE id = ?').get(id);
+  const items = db.prepare('SELECT * FROM capture_items WHERE capture_id = ? ORDER BY position').all(id);
+  const isTask = (i) => i.status === 'applied' && i.entity_type === 'task';
+  const modelDown = capture.status !== 'processed' && Boolean(capture.last_error);
+  return {
+    ok: true,
+    spoken: summarize({
+      status: capture.status,
+      items: items.filter((i) => !isTask(i)),
+      createdTasks: items.filter(isTask).length,
+      modelDown,
+    }),
+    capture: { id, status: capture.status, duplicate },
+    conversation_id: null,
+    results: items.map((i) => (isTask(i)
+      ? { type: 'task', id: i.entity_id, action: 'created', title: i.title }
+      : { type: 'capture_item', id: i.id, action: 'stored', kind: i.kind, title: i.title })),
+    schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] },
+    follow_up: null,
+    warnings: modelDown ? [MODEL_DOWN_WARNING] : [],
+    approval_required: null,
+  };
+}
+
+/** Create a task from an open item (kinds task, idea, note, question). → { item, task } */
+export function applyItem(db, itemId, overrides, deps) {
+  const row = db.prepare('SELECT * FROM capture_items WHERE id = ?').get(itemId);
+  if (!row) throw failure(404, 'Item not found');
+  if (row.status !== 'open') throw failure(409, 'This item was already handled');
+  if (row.kind === 'event') throw failure(400, 'Review events in the event form');
+  const { inferred, ...fields } = JSON.parse(row.fields);
+  let task;
+  try {
+    task = db.transaction(() => {
+      const created = deps.createTask({ title: row.title, description: row.detail, ...fields, ...overrides });
+      db.prepare("UPDATE capture_items SET status = 'applied', entity_type = 'task', entity_id = ? WHERE id = ?").run(created.id, itemId);
+      return created;
+    })();
+  } catch (e) {
+    throw failure(400, e.message); // the task's own validation
+  }
+  deps.replan();
+  return { item: getItem(db, itemId), task };
+}
+
+/** Dismiss, reopen, or link an item to an existing task or event. → item */
+export function updateItem(db, itemId, patch) {
+  if (!db.prepare('SELECT 1 FROM capture_items WHERE id = ?').get(itemId)) throw failure(404, 'Item not found');
+  const { status, entity_type: type, entity_id: entityId } = patch || {};
+  const set = (sql, ...args) => db.prepare(`UPDATE capture_items SET ${sql} WHERE id = ?`).run(...args, itemId);
+  if (status === 'dismissed') set("status = 'dismissed'");
+  else if (status === 'open') set("status = 'open', entity_type = NULL, entity_id = NULL");
+  else if (status === 'applied') {
+    const table = ENTITY_TABLES.get(type);
+    if (!table || !db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(entityId)) throw failure(400, 'Unknown task or event');
+    set("status = 'applied', entity_type = ?, entity_id = ?", type, entityId);
+  } else {
+    throw failure(400, 'Status must be open, dismissed or applied');
+  }
+  return getItem(db, itemId);
 }

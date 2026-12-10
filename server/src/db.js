@@ -53,6 +53,10 @@ const DEFAULT_SETTINGS = {
     ttsModel: process.env.TTS_MODEL || 'speaches-ai/Kokoro-82M-v1.0-ONNX',
     ttsVoice: process.env.TTS_VOICE || 'af_heart',
   },
+  capture: {
+    // Clear commitments in a capture ("I need to…") become tasks without a review step.
+    autoCreateTasks: true,
+  },
 };
 
 /** The settings a fresh install starts with (from env vars where set). */
@@ -72,6 +76,7 @@ export function getSettings() {
     personalHours: { ...base.personalHours, ...(saved.personalHours || {}) },
     ollama: { ...base.ollama, ...(saved.ollama || {}) },
     whisper: { ...base.whisper, ...(saved.whisper || {}) },
+    capture: { ...base.capture, ...(saved.capture || {}) },
   };
 }
 
