@@ -14,6 +14,7 @@ import { trimTrailingSlashes } from './url.js';
 import { normalizeTask, insertTask } from './tasks.js';
 import { installCapture } from './routes/capture.js';
 import { installAuth } from './routes/auth.js';
+import { safeEqual } from './auth.js';
 import { findOrCreateProject } from './projects.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -291,7 +292,7 @@ app.get('/api/feed-info', (req, res) => res.json({ token: getFeedToken() }));
 app.post('/api/feed-info/rotate', (req, res) => res.json({ token: rotateFeedToken() }));
 app.get('/api/feed/:token', (req, res) => {
   const token = req.params.token.replace(/\.ics$/, '');
-  if (token !== getFeedToken()) return res.status(404).send('Not found');
+  if (!safeEqual(token, getFeedToken())) return res.status(404).send('Not found');
   const blocks = db.prepare(`
     SELECT b.start_ts, b.end_ts, b.task_id, t.title FROM schedule_blocks b
     JOIN tasks t ON t.id = b.task_id ORDER BY b.start_ts`).all();
@@ -408,7 +409,8 @@ app.post('/api/ai/transcribe', express.raw({ type: () => true, limit: '30mb' }),
 
 // ---------- Buddies (federation with a friend's Flow instance) ----------
 app.get('/api/buddies', (req, res) => {
-  res.json(db.prepare('SELECT * FROM buddies ORDER BY created_at').all());
+  // The secret is shown once, when the buddy is added; it is never listed.
+  res.json(db.prepare('SELECT id, name, url, created_at FROM buddies ORDER BY created_at').all());
 });
 app.post('/api/buddies', (req, res) => {
   const { name, url, secret } = req.body || {};
@@ -458,8 +460,9 @@ app.post('/api/buddies/:id/propose', async (req, res) => {
 
 // Incoming: a buddy's instance asks us to find time. Authenticated by shared secret.
 app.post('/api/federation/propose', (req, res) => {
+  // Compared in constant time against each buddy (there are a handful), never looked up by value.
   const secret = req.headers['x-flow-secret'];
-  const buddy = secret && db.prepare('SELECT * FROM buddies WHERE secret = ?').get(secret);
+  const buddy = db.prepare('SELECT * FROM buddies').all().find((b) => safeEqual(secret, b.secret));
   if (!buddy) return res.status(401).json({ ok: false, error: 'Unknown buddy secret' });
   try {
     const task = insertTask(db, normalizeTask({

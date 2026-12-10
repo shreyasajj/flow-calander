@@ -130,6 +130,45 @@ describe('unhappy paths', () => {
   });
 });
 
+describe('secrets', () => {
+  test('the secret is returned when the buddy is created', async () => {
+    const { status, data } = await server.api('/buddies', { method: 'POST', body: { name: 'Lee', url: 'https://flow.lee.example', secret: ' lee-shared-secret ' } });
+    assert.equal(status, 200);
+    assert.equal(data.secret, 'lee-shared-secret');
+    await server.api(`/buddies/${data.id}`, { method: 'DELETE' });
+  });
+
+  test('listing buddies never returns a secret', async () => {
+    const { data: lee } = await server.api('/buddies', { method: 'POST', body: { name: 'Lee', url: 'https://flow.lee.example' } });
+    const { data } = await server.api('/buddies');
+    for (const b of data) assert.deepEqual(Object.keys(b).sort(), ['created_at', 'id', 'name', 'url']);
+    const text = JSON.stringify(data);
+    assert.ok(!text.includes(SECRET));
+    assert.ok(!text.includes(lee.secret));
+    await server.api(`/buddies/${lee.id}`, { method: 'DELETE' });
+  });
+
+  test('a secret of another length is refused like any wrong one', async () => {
+    const before = (await server.api('/tasks')).data.length;
+    for (const secret of [SECRET.slice(0, -1), `${SECRET}x`, SECRET.toUpperCase(), 'x'.repeat(5000)]) {
+      const res = await incoming({ title: 'Spam' }, secret);
+      assert.equal(res.status, 401, secret.slice(0, 30));
+      assert.deepEqual(res.data, { ok: false, error: 'Unknown buddy secret' });
+    }
+    assert.equal((await server.api('/tasks')).data.length, before);
+  });
+
+  test('with several buddies, each secret finds its own buddy', async () => {
+    const { data: lee } = await server.api('/buddies', { method: 'POST', body: { name: 'Lee', url: 'https://flow.lee.example', secret: 'lee-secret' } });
+    const { data } = await incoming({ title: 'From Lee' }, 'lee-secret');
+    assert.equal(data.ok, true);
+    assert.match((await taskTitled('From Lee')).description, /Requested by Lee/);
+    assert.equal((await incoming({ title: 'From Sam' })).data.ok, true);
+    assert.match((await taskTitled('From Sam')).description, /Requested by Sam/);
+    await server.api(`/buddies/${lee.id}`, { method: 'DELETE' });
+  });
+});
+
 describe('edge cases', () => {
   test('buddies are listed in the order they were added', async () => {
     const { data: kim } = await server.api('/buddies', { method: 'POST', body: { name: 'Kim', url: 'https://flow.kim.example' } });
