@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { apiUrl, serverOrigin, setServerUrl, getServerUrl, get, post, patch, put, del } from '../../src/api.js';
-import { installFakeServer } from '../fakeServer.js';
+import { installFakeServer, fail } from '../fakeServer.js';
 
 describe('api client', () => {
   it('uses same-origin /api when no server is configured', () => {
@@ -32,6 +32,13 @@ describe('api client', () => {
   it('surfaces server error messages', async () => {
     installFakeServer({ routes: { 'GET /tasks': () => new Response(JSON.stringify({ error: 'Title is required' }), { status: 400 }) } });
     await expect(get('/tasks')).rejects.toThrow('Title is required');
+  });
+
+  it('a failed request reports its HTTP status', async () => {
+    installFakeServer({ routes: { 'POST /x': fail(502, 'Could not reach the AI model') } });
+    const error = await post('/x', {}).catch((e) => e);
+    expect(error.message).toBe('Could not reach the AI model');
+    expect(error.status).toBe(502);
   });
 
   it('falls back to the status code when the error body is not JSON', async () => {
