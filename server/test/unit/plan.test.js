@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeIntervals, subtractBusy, computeFreeSlots, taskOrder, parseHM, planSchedule, dayWindows, GRID_MS } from '../../src/plan.js';
+import { mergeIntervals, subtractBusy, computeFreeSlots, taskOrder, parseHM, planSchedule, dayWindows, GRID_MS, hardOrder, HARD_INPUTS, SOFT_INPUTS } from '../../src/plan.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -216,4 +216,88 @@ test('blocks come back in time order', () => {
   assert.deepEqual(r.blocks.map((b) => b.task_id), [later.id, urgent.id]);
   const starts = r.blocks.map((b) => b.start_ts);
   assert.deepEqual(starts, [...starts].sort((x, y) => x - y));
+});
+
+// ---------- hard and soft deadlines, earliest start, work already done ----------
+
+test('a hard deadline is planned before an ASAP task that would crowd it out', () => {
+  const rush = task({ priority: 'asap', duration_minutes: 8 * 60 });
+  const report = task({ duration_minutes: 120, min_chunk_minutes: 120, deadline_ts: at(0, 12), deadline_kind: 'hard' });
+  const r = plan([rush, report]);
+  assert.deepEqual(spans(r, report.id), [[at(0, 9), at(0, 11)]]);
+  assert.deepEqual(r.health[report.id], { unscheduledMinutes: 0, atRisk: false, missesDeadline: false });
+  assert.equal(blocksOf(r, rush.id)[0].start_ts, at(0, 11));
+});
+
+test('a soft deadline orders as before', () => {
+  const rush = task({ priority: 'asap', duration_minutes: 8 * 60 });
+  const report = task({ duration_minutes: 120, min_chunk_minutes: 120, deadline_ts: at(0, 12), deadline_kind: 'soft' });
+  const r = plan([rush, report]);
+  assert.deepEqual(spans(r, rush.id), [[at(0, 9), at(0, 17)]]);
+  assert.deepEqual(spans(r, report.id), [[at(1, 9), at(1, 11)]]);
+  assert.equal(r.health[report.id].missesDeadline, true);
+  assert.equal(r.health[report.id].atRisk, true);
+});
+
+test('hard deadlines are served earliest first', () => {
+  const later = task({ priority: 'asap', created_at: 0, duration_minutes: 120, min_chunk_minutes: 120, deadline_ts: at(0, 15), deadline_kind: 'hard' });
+  const sooner = task({ priority: 'low', duration_minutes: 120, min_chunk_minutes: 120, deadline_ts: at(0, 11), deadline_kind: 'hard' });
+  const r = plan([later, sooner]);
+  assert.deepEqual(spans(r, sooner.id), [[at(0, 9), at(0, 11)]]);
+  assert.deepEqual(spans(r, later.id), [[at(0, 11), at(0, 13)]]);
+  // Ties: priority, then age, then id.
+  const tie = (over) => task({ deadline_ts: at(1, 0), deadline_kind: 'hard', created_at: 1, ...over });
+  const sorted = [tie({ id: 'h-c', priority: 'low' }), tie({ id: 'h-b', created_at: 2 }), tie({ id: 'h-z' }), tie({ id: 'h-a' })].sort(hardOrder);
+  assert.deepEqual(sorted.map((t) => t.id), ['h-a', 'h-z', 'h-b', 'h-c']);
+});
+
+test('an in-progress task without a deadline waits for a hard one', () => {
+  const doing = task({ status: 'in_progress', duration_minutes: 8 * 60 });
+  const due = task({ duration_minutes: 60, deadline_ts: at(0, 10), deadline_kind: 'hard' });
+  const r = plan([doing, due]);
+  assert.deepEqual(spans(r, due.id), [[at(0, 9), at(0, 10)]]);
+  assert.equal(blocksOf(r, doing.id)[0].start_ts, at(0, 10));
+});
+
+test("nothing starts before a task's earliest start", () => {
+  const t = task({ duration_minutes: 60, earliest_start_ts: at(2, 13, 10) });
+  const r = plan([t]);
+  assert.deepEqual(spans(r, t.id), [[at(2, 13, 15), at(2, 14, 15)]]);
+  // An earliest start already passed changes nothing.
+  const past = task({ duration_minutes: 60, earliest_start_ts: at(0, 0) });
+  assert.deepEqual(spans(plan([past]), past.id), [[at(0, 9), at(0, 10)]]);
+});
+
+test('work already done is not planned again', () => {
+  const t = task({ duration_minutes: 120, min_chunk_minutes: 120, done_minutes: 45 });
+  const r = plan([t]);
+  assert.deepEqual(spans(r, t.id), [[at(0, 9), at(0, 10, 15)]]);
+  const finished = task({ duration_minutes: 60, done_minutes: 90, deadline_ts: at(0, 8, 30), deadline_kind: 'hard' });
+  const r2 = plan([finished]);
+  assert.deepEqual(blocksOf(r2, finished.id), []);
+  assert.deepEqual(r2.health[finished.id], { unscheduledMinutes: 0, atRisk: false, missesDeadline: false });
+});
+
+test('the mapping of the six deadline kinds', () => {
+  // docs/SCHEDULING.md §4: each kind against an eight-hour ASAP task that fills Monday.
+  const subject = { duration_minutes: 120, min_chunk_minutes: 120 };
+  const kinds = [
+    ['hard deadline', { deadline_ts: at(0, 12), deadline_kind: 'hard' }, [at(0, 9), at(0, 11)], false],
+    ['externally promised', { deadline_ts: at(0, 12), deadline_kind: 'hard', commitment: 'external' }, [at(0, 9), at(0, 11)], false],
+    ['preferred completion date', { deadline_ts: at(0, 12), deadline_kind: 'soft' }, [at(1, 9), at(1, 11)], true],
+    ['flexible target', { deadline_ts: at(0, 12), deadline_kind: 'soft', priority: 'low' }, [at(1, 9), at(1, 11)], true],
+    ['earliest possible start', { earliest_start_ts: at(1, 13) }, [at(1, 13), at(1, 15)], false],
+    ['no deadline', {}, [at(1, 9), at(1, 11)], false],
+  ];
+  for (const [kind, fields, expected, late] of kinds) {
+    const t = task({ ...subject, ...fields });
+    const r = plan([task({ priority: 'asap', duration_minutes: 8 * 60 }), t]);
+    assert.deepEqual(spans(r, t.id), [expected], kind);
+    assert.equal(r.health[t.id].missesDeadline, late, kind);
+  }
+});
+
+test('the hard and soft lists are what the documents say', () => {
+  assert.deepEqual(HARD_INPUTS, ['event', 'locked_block', 'frozen_block', 'availability', 'earliest_start', 'hard_deadline']);
+  assert.deepEqual(SOFT_INPUTS, ['previous_position', 'soft_deadline', 'priority']);
 });

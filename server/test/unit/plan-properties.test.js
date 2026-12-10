@@ -8,10 +8,12 @@ import { scenario, ids, RULES, placements } from '../support/plan-corpus.js';
 
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
+/** About half the deadlines hard, 15% of tasks with an earliest start, 15% with work done (some more than all). */
+const FIELDS = { hard: 0.5, earliest: 0.15, done: 0.15 };
 /** Every scenario the rules are checked on: 300 ordinary seeds, then 100 dense and overloaded ones. */
 const INPUTS = [
-  ...range(1, 300).map((seed) => scenario(seed)),
-  ...range(1001, 1100).map((seed) => scenario(seed, { tasks: 60, events: 40, horizonDays: 10 })),
+  ...range(1, 300).map((seed) => scenario(seed, { with: FIELDS })),
+  ...range(1001, 1100).map((seed) => scenario(seed, { tasks: 60, events: 40, horizonDays: 10, with: FIELDS })),
 ];
 
 const plan = (input, prefix = 'b') => planSchedule({ ...input, makeId: ids(prefix) });
@@ -38,6 +40,13 @@ test('the order tasks are passed in does not matter', () => {
   }
 });
 
+test('with no hard task the plan is the one-pass plan', () => {
+  for (const input of INPUTS) {
+    const strip = (kind) => input.tasks.map(({ deadline_kind: _, ...t }) => (kind ? { ...t, deadline_kind: kind } : t));
+    assert.deepEqual(plan({ ...input, tasks: strip() }), plan({ ...input, tasks: strip('soft') }), `seed ${input.seed}`);
+  }
+});
+
 test('the corpus is not trivial', () => {
   // Guards the generator: the rules above mean little on plans that place nothing or fit everything.
   const all = [...plans.values()];
@@ -48,4 +57,11 @@ test('the corpus is not trivial', () => {
   assert.ok(short > 50, `${short} plans leave work unplaced`);
   assert.ok(late > 30, `${late} plans miss a deadline`);
   assert.ok(INPUTS.some((i) => i.events.some((e) => e.end_ts % (15 * 60 * 1000) !== 0)), 'events end off the grid');
+  const tasks = INPUTS.flatMap((i) => i.tasks);
+  const hard = tasks.filter((t) => t.deadline_kind === 'hard');
+  assert.ok(hard.length > tasks.filter((t) => t.deadline_ts != null).length / 3, 'about half the deadlines are hard');
+  assert.ok(tasks.filter((t) => t.done_minutes > t.duration_minutes).length > 20, 'some tasks are already over-done');
+  assert.ok(tasks.filter((t) => t.earliest_start_ts != null).length > tasks.length / 10, 'some tasks start later');
+  const hardShort = INPUTS.filter((i) => i.tasks.some((t) => t.deadline_kind === 'hard' && plans.get(i).health[t.id].atRisk)).length;
+  assert.ok(hardShort > 20, `${hardShort} plans flag a hard deadline`);
 });

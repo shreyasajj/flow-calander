@@ -138,6 +138,8 @@ export function localWindows(hoursByDay, from, to) {
 }
 
 const minutes = (b) => (b.end_ts - b.start_ts) / MIN;
+/** Minutes before `deadline` in `blocks` (a block across it counts up to it). */
+export const minutesBefore = (blocks, deadline) => blocks.reduce((sum, b) => sum + Math.max(0, Math.min(b.end_ts, deadline) - b.start_ts), 0) / MIN;
 const left = (t) => Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
 const fmt = (ts) => new Date(ts).toString().slice(0, 24);
 const describe = (b) => `${b.task_id} ${fmt(b.start_ts)}–${fmt(b.end_ts)}`;
@@ -181,16 +183,16 @@ export const RULES = {
       if (b.start_ts % GRID_MS !== 0) fail(input, 'nothing starts in the past or off the grid', `${describe(b)} starts off the grid`);
     }
   },
-  'a task never gets more minutes than it needs'(input, { blocks, health }) {
+  'a task never gets more minutes than it has left'(input, { blocks, health }) {
     for (const t of input.tasks) {
       const placed = blocks.filter((b) => b.task_id === t.id).reduce((sum, b) => sum + minutes(b), 0);
-      if (placed > left(t)) fail(input, 'a task never gets more minutes than it needs', `${t.id} has ${placed} minutes for ${left(t)}`);
+      if (placed > left(t)) fail(input, 'a task never gets more minutes than it has left', `${t.id} has ${placed} minutes for ${left(t)}`);
       if (health[t.id]?.unscheduledMinutes !== left(t) - placed) {
-        fail(input, 'a task never gets more minutes than it needs', `${t.id}: ${left(t) - placed} minutes unplaced but health says ${health[t.id]?.unscheduledMinutes}`);
+        fail(input, 'a task never gets more minutes than it has left', `${t.id}: ${left(t) - placed} minutes unplaced but health says ${health[t.id]?.unscheduledMinutes}`);
       }
     }
     const known = new Set(input.tasks.map((t) => t.id));
-    for (const b of blocks) if (!known.has(b.task_id)) fail(input, 'a task never gets more minutes than it needs', `${describe(b)} belongs to no open task`);
+    for (const b of blocks) if (!known.has(b.task_id)) fail(input, 'a task never gets more minutes than it has left', `${describe(b)} belongs to no open task`);
   },
   'no block is shorter than the minimum unless it is the whole task'(input, { blocks, health }) {
     for (const t of input.tasks) {
@@ -210,6 +212,19 @@ export const RULES = {
       if (unplaced > 0 && unplaced < Math.min(t.min_chunk_minutes, need)) {
         fail(input, 'what is left unplaced is nothing or a whole minimum block', `${t.id} leaves ${unplaced} minutes, minimum ${t.min_chunk_minutes}`);
       }
+    }
+  },
+  "nothing starts before a task's earliest start"(input, { blocks }) {
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    for (const b of blocks) {
+      const earliest = byId.get(b.task_id)?.earliest_start_ts;
+      if (earliest != null && b.start_ts < earliest) fail(input, "nothing starts before a task's earliest start", `${describe(b)} starts before ${fmt(earliest)}`);
+    }
+  },
+  'a hard deadline is met or flagged, never silently missed'(input, { blocks, health }) {
+    for (const t of input.tasks.filter((task) => task.deadline_kind === 'hard' && task.deadline_ts != null)) {
+      const met = minutesBefore(blocks.filter((b) => b.task_id === t.id), t.deadline_ts) >= left(t);
+      if (!met && !health[t.id].atRisk) fail(input, 'a hard deadline is met or flagged, never silently missed', `${t.id} misses ${fmt(t.deadline_ts)} and is not at risk`);
     }
   },
 };

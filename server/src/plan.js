@@ -7,6 +7,10 @@ export const GRID_MS = 15 * MIN;
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const PRIORITY_RANK = { asap: 0, high: 1, medium: 2, low: 3 };
 
+/** What the planner may never break (it reports instead) and what it may trade away (docs/SCHEDULING.md §4). */
+export const HARD_INPUTS = ['event', 'locked_block', 'frozen_block', 'availability', 'earliest_start', 'hard_deadline'];
+export const SOFT_INPUTS = ['previous_position', 'soft_deadline', 'priority'];
+
 const ceilGrid = (t) => Math.ceil(t / GRID_MS) * GRID_MS;
 
 export function parseHM(hm) {
@@ -124,6 +128,19 @@ export function taskOrder(a, b) {
   return a.created_at - b.created_at || byId(a, b);
 }
 
+/** Order of the first pass: hard deadlines, earliest first; ties by priority, age, id. */
+export function hardOrder(a, b) {
+  if (a.deadline_ts !== b.deadline_ts) return a.deadline_ts - b.deadline_ts;
+  const pr = (t) => PRIORITY_RANK[t.priority];
+  if (pr(a) !== pr(b)) return pr(a) - pr(b);
+  return a.created_at - b.created_at || byId(a, b);
+}
+
+/** A task with a deadline it must meet. */
+const isHard = (t) => t.deadline_ts != null && t.deadline_kind === 'hard';
+/** Minutes of work still to plan, in ms: the estimate less what is already done. */
+const leftOf = (t) => Math.max(0, t.duration_minutes - (t.done_minutes ?? 0)) * MIN;
+
 /**
  * Place `need` ms of a task into `own` (its area's free list) from `from` on, cutting every piece
  * out of both lists. The minimum block is `m = min(minChunk, need)`: a piece shorter than `m` is
@@ -154,12 +171,14 @@ function place(need, minChunk, own, other, from) {
 
 /**
  * Plan open tasks into free time. Work tasks go into work hours, personal tasks
- * into personal hours (earliest-deadline-first, chunks no smaller than
- * min_chunk_minutes). The two windows may overlap, so placements are cut out of
- * both and never double-book a moment.
+ * into personal hours, chunks no smaller than min_chunk_minutes. Two passes over
+ * the same free time: hard deadlines first (hardOrder), then everything else
+ * (taskOrder). The two windows may overlap, so placements are cut out of both and
+ * never double-book a moment.
  *
  * @param {object} p
- * @param {object[]} p.tasks   open tasks (todo / in_progress)
+ * @param {object[]} p.tasks   open tasks (todo / in_progress); optional deadline_kind ('hard' | 'soft'),
+ *   earliest_start_ts, done_minutes
  * @param {{start_ts:number,end_ts:number}[]} p.events  timed (non all-day) events
  * @param {object} p.settings  { horizonDays, workHours, personalHours }
  * @param {number} p.now
@@ -179,10 +198,12 @@ export function planSchedule({ tasks, events, settings, now, makeId = randomUUID
 
   const blocks = [];
   const health = {};
-  for (const task of [...tasks].sort(taskOrder)) {
+  const order = [...tasks.filter(isHard).sort(hardOrder), ...tasks.filter((t) => !isHard(t)).sort(taskOrder)];
+  for (const task of order) {
     const area = task.category === 'personal' ? 'personal' : 'work';
-    const { pieces, left } = place(task.duration_minutes * MIN, task.min_chunk_minutes * MIN,
-      free[area], free[area === 'work' ? 'personal' : 'work'], startFrom);
+    const from = Math.max(startFrom, ceilGrid(task.earliest_start_ts ?? startFrom));
+    const { pieces, left } = place(leftOf(task), task.min_chunk_minutes * MIN,
+      free[area], free[area === 'work' ? 'personal' : 'work'], from);
     for (const [start_ts, end_ts] of pieces) blocks.push({ id: makeId(), task_id: task.id, start_ts, end_ts });
     const lastEnd = pieces.length ? pieces[pieces.length - 1][1] : null;
     const missesDeadline = task.deadline_ts != null && lastEnd != null && lastEnd > task.deadline_ts;
