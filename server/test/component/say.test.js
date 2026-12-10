@@ -98,6 +98,31 @@ describe('thoughts', () => {
     assert.equal((await tasksTitled('Water the plants')).length, 1);
     assert.equal(ollama.calls.length, 1);
   });
+  test('a key reused with other words never loses them', async () => {
+    const headers = { 'Idempotency-Key': 'ha-constant' };
+    const question = await sayIt({ text: "what's next" }, { headers });
+    assert.equal(question.data.results[0].type, 'answer');
+    ollama.on('POST /api/chat', items({ title: 'Buy bin bags' }));
+    const thought = await sayIt({ text: 'remind me to buy bin bags', wait_ms: 3000 }, { headers });
+    assert.equal(thought.status, 201);
+    assert.equal(thought.data.capture.duplicate, false);
+    assert.equal(thought.data.spoken, 'Saved. I added 1 task.');
+    assert.equal((await tasksTitled('Buy bin bags')).length, 1);
+    const again = await sayIt({ text: 'what comes next' }, { headers });
+    assert.equal(again.status, 200);
+    assert.equal(again.data.results[0].type, 'answer', 'a question after a thought with the same key is answered');
+    assert.ok((await server.api('/captures?limit=200')).data.captures.some((c) => c.text === 'remind me to buy bin bags'));
+  });
+
+  test('a key rendered empty or as "None" is no key', async () => {
+    for (const key of ['', 'None']) {
+      const text = `a thought sent with the key ${JSON.stringify(key)}`;
+      const res = await sayIt({ text, wait_ms: 0 }, { headers: { 'Idempotency-Key': key } });
+      assert.equal(res.status, 201, JSON.stringify(key));
+      assert.match(res.data.spoken, /^Saved/);
+      assert.ok((await server.api('/captures?limit=200')).data.captures.some((c) => c.text === text));
+    }
+  });
 });
 
 describe('commands', () => {

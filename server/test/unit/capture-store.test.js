@@ -70,7 +70,16 @@ test('an unknown source, a non-numeric or out-of-range wait, and an over-long ke
   rejects(() => parseCaptureRequest({ text: 'hi', wait_ms: 1.5 }), 'wait_ms', 'invalid');
   rejects(() => parseCaptureRequest({ text: 'hi', idempotency_key: 'k'.repeat(201) }), 'idempotency_key', 'too_long');
   rejects(() => parseCaptureRequest({ text: 'hi', idempotency_key: 7 }), 'idempotency_key', 'invalid');
-  rejects(() => parseCaptureRequest({ text: 'hi' }, ''), 'idempotency_key', 'invalid');
+});
+
+test('a blank or meaningless key is no key', () => {
+  // What a Home Assistant template renders when the value it reads is missing.
+  for (const key of ['', '   ', 'None', 'none', 'NULL', 'null', 'undefined', ' Undefined ']) {
+    assert.equal(parseCaptureRequest({ text: 'hi' }, key).idempotencyKey, null, JSON.stringify(key));
+    assert.equal(parseCaptureRequest({ text: 'hi', idempotency_key: key }).idempotencyKey, null, JSON.stringify(key));
+  }
+  assert.equal(parseCaptureRequest({ text: 'hi', idempotency_key: 'body' }, ' ').idempotencyKey, 'body', 'a blank header leaves the body key');
+  assert.equal(parseCaptureRequest({ text: 'hi' }, 'nonesuch').idempotencyKey, 'nonesuch');
 });
 
 test('a valid request is read with its defaults', () => {
@@ -117,14 +126,29 @@ test('a capture is stored pending and due immediately', () => {
   assert.equal(r.created_at, T0);
 });
 
-test('the same key returns the first capture, even with different text', () => {
+test('the same key with the same text is one capture', () => {
   const { capture, count } = setup();
   const first = capture('Buy milk', { idempotencyKey: 'k1' });
-  const second = capture('Something else entirely', { idempotencyKey: 'k1', now: T0 + 3_600_000 });
+  const second = capture('Buy milk', { idempotencyKey: 'k1', now: T0 + 3_600_000 });
   assert.equal(second.duplicate, true);
   assert.equal(second.capture.id, first.capture.id);
-  assert.equal(second.capture.text, 'Buy milk');
   assert.equal(count('captures'), 1);
+});
+
+test('the same key with other text is a new capture, stored without the key', () => {
+  const { capture, count, row } = setup();
+  const first = capture('Buy milk', { idempotencyKey: 'k1' });
+  const second = capture('Something else entirely', { idempotencyKey: 'k1', now: T0 + 1000 });
+  assert.equal(second.duplicate, false);
+  assert.notEqual(second.capture.id, first.capture.id);
+  assert.equal(row(second.capture.id).text, 'Something else entirely');
+  assert.equal(row(second.capture.id).idempotency_key, null);
+  assert.equal(row(second.capture.id).status, 'pending');
+  assert.equal(row(first.capture.id).idempotency_key, 'k1', 'the first keeps its key');
+  const third = capture('A third thought', { idempotencyKey: 'k1', now: T0 + 2000 });
+  assert.equal(third.duplicate, false);
+  assert.equal(count('captures'), 3);
+  assert.equal(capture('Buy milk', { idempotencyKey: 'k1', now: T0 + 3000 }).capture.id, first.capture.id, 'the key still finds its own text');
 });
 
 test('the same words from the same source within two minutes are one capture', () => {

@@ -138,7 +138,7 @@ describe('capturing', () => {
     ollama.on('POST /api/chat', items({ title: 'Water the plants' }));
     const text = 'Water the plants';
     const first = await capture({ text, wait_ms: 3000 }, { headers: { 'Idempotency-Key': 'k1' } });
-    const second = await capture({ text: 'different words, same request', wait_ms: 3000 }, { headers: { 'Idempotency-Key': 'k1' } });
+    const second = await capture({ text, wait_ms: 3000 }, { headers: { 'Idempotency-Key': 'k1' } });
     assert.equal(first.status, 201);
     assert.equal(second.status, 200);
     assert.equal(second.data.capture.duplicate, true);
@@ -147,17 +147,40 @@ describe('capturing', () => {
     assert.equal((await server.api('/captures')).data.captures.length, 1);
     assert.equal((await tasksTitled('Water the plants')).length, 1);
     assert.equal(modelCallsFor(text).length, 1);
-    assert.equal(modelCallsFor('different words, same request').length, 0);
+  });
+
+  test('other words sent with a key already used are a new capture, never dropped', async () => {
+    ollama.on('POST /api/chat', items({ title: 'Water the plants' }));
+    const first = await capture({ text: 'Water the plants', wait_ms: 3000 }, { headers: { 'Idempotency-Key': 'k1' } });
+    ollama.on('POST /api/chat', items({ title: 'Feed the cat' }));
+    const second = await capture({ text: 'Feed the cat', wait_ms: 3000 }, { headers: { 'Idempotency-Key': 'k1' } });
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 201);
+    assert.equal(second.data.capture.duplicate, false);
+    assert.notEqual(second.data.capture.id, first.data.capture.id);
+    assert.equal(second.data.spoken, 'Saved. I added 1 task.');
+    assert.deepEqual((await server.api('/captures')).data.captures.map((c) => c.text).sort(), ['Feed the cat', 'Water the plants']);
+    assert.equal((await tasksTitled('Feed the cat')).length, 1);
   });
 
   test('the key can also be sent in the body', async () => {
     ollama.on('POST /api/chat', items({ title: 'Book the vet' }));
     const first = await capture({ text: 'Book the vet', idempotency_key: 'body-key', wait_ms: 3000 });
-    const second = await capture({ text: 'Book the vet please', idempotency_key: 'body-key' });
+    const second = await capture({ text: 'Book the vet', idempotency_key: 'body-key' });
     assert.equal(first.status, 201);
     assert.equal(second.status, 200);
     assert.equal(second.data.capture.id, first.data.capture.id);
     assert.equal((await tasksTitled('Book the vet')).length, 1);
+  });
+
+  test('a blank or meaningless key is treated as no key', async () => {
+    for (const [i, key] of ['', '   ', 'None', 'null', 'undefined'].entries()) {
+      const text = `Thought number ${i}`;
+      const res = await capture({ text }, { headers: { 'Idempotency-Key': key } });
+      assert.equal(res.status, 201, JSON.stringify(key));
+      assert.equal(res.data.capture.duplicate, false, JSON.stringify(key));
+    }
+    assert.equal((await server.api('/captures')).data.captures.length, 5, 'every thought was kept');
   });
 
   test('saying the same thing twice in a row is one capture', async () => {

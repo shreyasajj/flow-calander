@@ -100,21 +100,37 @@ test('a repeated thought with the same key creates nothing', async () => {
   assert.equal(rows().length, 1);
 });
 
-test('the stored sentence decides, not the repeat\'s body', async () => {
+test('a key reused with other words never drops them', async () => {
   const { rows, call, calls } = setup();
   await call({ text: 'water the plants' }, { key: 'k1' });
-  const repeat = await call({ text: "what's next" }, { key: 'k1' });
-  assert.equal(repeat.status, 200);
-  assert.equal(repeat.body.capture.duplicate, true);
-  assert.notEqual(repeat.body.results[0]?.type, 'answer');
-  assert.match(repeat.body.spoken, /^Saved/);
-  assert.equal(calls.replan, 0, 'no plan was read');
+  const command = await call({ text: "what's next" }, { key: 'k1' });
+  assert.equal(command.status, 200);
+  assert.equal(command.body.capture.duplicate, false);
+  assert.equal(command.body.results[0].type, 'answer', 'a question is answered, not reported as saved');
+  assert.equal(calls.replan, 1);
   const other = setup();
   await other.call({ text: "what's next" }, { key: 'k2' });
-  const back = await other.call({ text: 'water the plants' }, { key: 'k2' });
-  assert.equal(back.body.results[0].type, 'answer', 'a stored command is answered again');
-  assert.deepEqual(other.calls.interpret, []);
-  assert.equal(rows().length, 1);
+  const thought = await other.call({ text: 'water the plants' }, { key: 'k2' });
+  assert.equal(thought.status, 201);
+  assert.equal(thought.body.capture.duplicate, false);
+  assert.match(thought.body.spoken, /^Saved/);
+  assert.deepEqual(other.calls.interpret, [['c2', 5000]], 'the thought is interpreted');
+  assert.deepEqual(other.rows().map((r) => [r.text, r.kind, r.idempotency_key]), [["what's next", 'command', 'k2'], ['water the plants', 'capture', null]]);
+  assert.deepEqual(rows().map((r) => [r.text, r.kind]), [['water the plants', 'capture'], ["what's next", 'command']]);
+});
+
+test('a key reused with the same words is a repeat', async () => {
+  const { rows, call, calls } = setup();
+  await call({ text: "what's next" }, { key: 'k1' });
+  const again = await call({ text: "what's next" }, { key: 'k1' });
+  assert.equal(again.body.capture.duplicate, true);
+  assert.equal(again.body.results[0].type, 'answer');
+  await call({ text: 'water the plants' }, { key: 'k2' });
+  const repeat = await call({ text: 'water the plants' }, { key: 'k2' });
+  assert.equal(repeat.status, 200);
+  assert.equal(repeat.body.capture.duplicate, true);
+  assert.equal(calls.interpret.length, 1);
+  assert.equal(rows().length, 2);
 });
 
 test('when the plan cannot be read the sentence is still stored and the reply says so', async () => {

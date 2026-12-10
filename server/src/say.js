@@ -23,7 +23,8 @@ export async function say(db, body, headerKey, principal, deps) {
   // Committed before anything that can fail runs: from here the sentence cannot be lost.
   const { capture, duplicate } = createCapture(db, { ...request, kind: intent ? 'command' : 'capture', tokenId }, { makeId: deps.makeId, now: deps.now() });
 
-  // The stored row decides: a repeat is answered as what was stored, whatever its body says.
+  // The stored row decides: a repeat (same key and same words, or the same words just now) is
+  // answered as what was stored.
   if (capture.kind === 'command') {
     const stored = { id: capture.id, status: 'processed', duplicate };
     try {

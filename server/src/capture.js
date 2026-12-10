@@ -12,6 +12,7 @@ export const SOURCES = new Set(['app', 'voice', 'share', 'assist_fallback', 'off
 export const MAX_TEXT = 8000;
 export const DUPLICATE_WINDOW_MS = 120_000;
 const MAX_KEY = 200;
+const MEANINGLESS_KEYS = new Set(['none', 'null', 'undefined']);
 const MAX_WAIT_MS = 8000;
 const MAX_ERROR = 300;
 /** captured_at may be this far ahead of the server's clock (device clocks drift)… */
@@ -50,6 +51,17 @@ const failure = (status, message) => Object.assign(new Error(message), { status 
 const invalid = (message, fields) => Object.assign(new Error(message), { status: 400, fields });
 
 /**
+ * A key as sent, or undefined for none: missing, blank, or what a template renders for a missing
+ * value ("None", "null", "undefined"). A key like that would be the same for every request.
+ */
+function presentKey(value) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') return value;
+  const key = value.trim();
+  return key && !MEANINGLESS_KEYS.has(key.toLowerCase()) ? key : undefined;
+}
+
+/**
  * Validate a capture request. Returns { text, source, idempotencyKey, waitMs, capturedAt } or throws
  * Object.assign(new Error(message), { status: 400, fields: { <name>: 'required'|'too_long'|'invalid' } }).
  * capturedAt (from captured_at, epoch ms) is when the words were said on a device that could not
@@ -68,8 +80,8 @@ export function parseCaptureRequest(body, headerKey, now = Date.now()) {
   const source = b.source ?? 'api';
   if (!SOURCES.has(source)) fail('source', 'invalid', `Unknown source: ${[...SOURCES].join(', ')} are allowed`);
 
-  const key = headerKey !== undefined ? headerKey : b.idempotency_key ?? null;
-  if (key !== null && (typeof key !== 'string' || !key)) fail('idempotency_key', 'invalid', 'The idempotency key must be text');
+  const key = presentKey(headerKey) ?? presentKey(b.idempotency_key) ?? null;
+  if (key !== null && typeof key !== 'string') fail('idempotency_key', 'invalid', 'The idempotency key must be text');
   else if (key !== null && key.length > MAX_KEY) fail('idempotency_key', 'too_long', `The idempotency key is longer than ${MAX_KEY} characters`);
 
   const waitMs = b.wait_ms ?? 0;
@@ -90,12 +102,16 @@ export function parseCaptureRequest(body, headerKey, now = Date.now()) {
  * Store a capture, or find the one this request repeats. created_at is capturedAt when given (the
  * time the words were said), otherwise now. kind 'command' is a question Flow answered itself
  * (see say.js): stored already processed, so it is never interpreted. tokenId is the integration
- * token that sent it. @returns {{ capture: object, duplicate: boolean }}
+ * token that sent it. A key repeats a capture only together with the same text: other words sent
+ * with a key already used are stored as a new capture without the key, so they are never lost.
+ * @returns {{ capture: object, duplicate: boolean }}
  */
 export function createCapture(db, { text, source, idempotencyKey, capturedAt = null, kind = 'capture', tokenId = null }, { makeId, now }) {
   return db.transaction(() => {
-    const byKey = idempotencyKey && db.prepare('SELECT * FROM captures WHERE idempotency_key = ?').get(idempotencyKey);
-    if (byKey) return { capture: byKey, duplicate: true };
+    let key = idempotencyKey;
+    const byKey = key && db.prepare('SELECT * FROM captures WHERE idempotency_key = ?').get(key);
+    if (byKey?.text === text) return { capture: byKey, duplicate: true };
+    if (byKey) key = null;
     // Saying the same thing twice in a row (a double tap, a client retry without a key) is one capture.
     const repeat = db.prepare(`SELECT * FROM captures WHERE text = ? AND source = ? AND kind = ? AND created_at >= ?
       ORDER BY created_at DESC LIMIT 1`).get(text, source, kind, now - DUPLICATE_WINDOW_MS);
@@ -104,7 +120,7 @@ export function createCapture(db, { text, source, idempotencyKey, capturedAt = n
     const command = kind === 'command';
     db.prepare(`INSERT INTO captures (id, text, source, idempotency_key, status, attempts, bad_outputs, next_attempt_at, created_at,
       processed_at, kind, token_id) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`)
-      .run(id, text, source, idempotencyKey, command ? 'processed' : 'pending', now, capturedAt ?? now, command ? now : null, kind, tokenId);
+      .run(id, text, source, key, command ? 'processed' : 'pending', now, capturedAt ?? now, command ? now : null, kind, tokenId);
     return { capture: db.prepare('SELECT * FROM captures WHERE id = ?').get(id), duplicate: false };
   })();
 }
