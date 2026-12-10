@@ -553,3 +553,24 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   .fit-options .btn.small { padding: 10px 12px; font-size: 14px; text-align: left; }
 }
 .hint.ok { color: #55efc4; margin-bottom: 0; }
+
+/* ---------- Pin on a planned block ---------- */
+.cal-item.block { padding-right: 22px; }
+.pin-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+  line-height: 22px;
+  text-align: center;
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+.pin-btn:hover, .pin-btn[aria-pressed='true'] { opacity: 1; filter: none; }
+.cal-item.block.pinned { border-left-style: double; }
+@media (max-width: 760px) {
+  .pin-btn { width: 30px; height: 30px; line-height: 30px; font-size: 13px; }
+  .cal-item.block { padding-right: 30px; }
+}

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, act, cleanup, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Calendar from '../../src/components/Calendar.jsx';
 
@@ -38,6 +38,7 @@ function setup(overrides = {}) {
     onEditTask: vi.fn(),
     onEditEvent: vi.fn(),
     onCreateEvent: vi.fn(),
+    onTogglePin: vi.fn(),
     ...overrides,
   };
   lastProps = props;
@@ -131,6 +132,45 @@ describe('<Calendar> happy paths', () => {
     expect(screen.getByRole('heading', { name: 'December 2029' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Today' }));
     expect(shownDates()).toEqual([7, 8, 9, 10, 11, 12, 13]);
+  });
+});
+
+describe('<Calendar> pinning', () => {
+  const blocks = [
+    { id: 'b1', task_id: 't1', start_ts: at(9, 10), end_ts: at(9, 11), locked: 0 },
+    { id: 'b2', task_id: 't2', start_ts: at(10, 9), end_ts: at(10, 11), locked: 1 },
+  ];
+
+  it('a planned block can be pinned without opening its task', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const props = setup({ blocks });
+    const pin = within(screen.getByTitle('Write report (1h)')).getByRole('button', { name: 'Keep here' });
+    expect(pin).toHaveAttribute('aria-pressed', 'false');
+    await user.click(pin);
+    expect(props.onTogglePin).toHaveBeenCalledWith(blocks[0]);
+    expect(props.onEditTask).not.toHaveBeenCalled();
+  });
+
+  it('a pinned block shows its mark and offers to be released', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const props = setup({ blocks });
+    const block = screen.getByTitle('Tax return (2h) — pinned');
+    expect(block).toHaveTextContent('▣ Tax return');
+    const release = within(block).getByRole('button', { name: 'Let Flow move it' });
+    expect(release).toHaveAttribute('aria-pressed', 'true');
+    await user.click(release);
+    expect(props.onTogglePin).toHaveBeenCalledWith(blocks[1]);
+  });
+
+  it('blocks from an older server have no pin', () => {
+    setup();
+    expect(screen.queryByRole('button', { name: 'Keep here' })).toBeNull();
+    expect(screen.getByTitle('Write report (1h)')).not.toHaveTextContent('▣');
+  });
+
+  it('events have no pin', () => {
+    setup({ blocks: [], events: [{ id: 'e1', title: 'Standup', start_ts: at(9, 9), end_ts: at(9, 10), color: '#000', locked: 0 }] });
+    expect(within(screen.getByTitle('Standup')).queryByRole('button')).toBeNull();
   });
 });
 

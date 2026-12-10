@@ -275,6 +275,20 @@ export default function App() {
     setTimeout(() => setToast(''), 3000);
   };
 
+  // Pin a planned block where it is, or let Flow move it again (PATCH /blocks/:id, a server from P3 on).
+  const togglePin = async (block) => {
+    const locked = !block.locked;
+    try {
+      await patch(`/blocks/${block.id}`, { locked });
+    } catch (err) {
+      if (err.status !== 404) return notify(`Couldn't pin it: ${err.message}`);
+      refresh().catch(() => {});
+      return notify('That block has moved — try again');
+    }
+    refresh().catch(() => {});
+    notify(locked ? 'Pinned — Flow will plan around it' : 'Unpinned');
+  };
+
   const projectMap = useMemo(() => Object.fromEntries(projects.map((p) => [p.id, p])), [projects]);
   const taskMap = useMemo(() => Object.fromEntries(tasks.map((t) => [t.id, t])), [tasks]);
   // A server from P3 on says what does not fit (and has the controls that go with it).
@@ -388,6 +402,7 @@ export default function App() {
             onEditTask={(task) => setModal({ type: 'task', task })}
             onEditEvent={(event) => setModal({ type: 'event', event })}
             onCreateEvent={(start_ts) => setModal({ type: 'event', defaults: { start_ts } })}
+            onTogglePin={togglePin}
           />
         )}
         {view === 'tasks' && (

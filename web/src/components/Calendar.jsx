@@ -55,7 +55,7 @@ function NowLine({ dayStart }) {
 
 export default function Calendar({
   events, blocks, health, issues, taskMap, projectMap,
-  onEditTask, onEditEvent, onCreateEvent,
+  onEditTask, onEditEvent, onCreateEvent, onTogglePin,
 }) {
   // A pinned block that an event now covers (a server from P3 on): flagged, with the reason.
   const conflictByBlock = useMemo(() => Object.fromEntries(describeIssues(issues, taskMap)
@@ -211,16 +211,31 @@ export default function Calendar({
                 const color = project?.color || '#6c5ce7';
                 const conflict = conflictByBlock[it.id];
                 const atRisk = health[it.task.id]?.missesDeadline || Boolean(conflict);
-                const warning = conflict || (atRisk ? 'misses deadline' : '');
+                // A block from a server that can pin (P3 on) has `locked`; an older one has no pin.
+                const pinnable = it.data.locked !== undefined;
+                const pinned = Boolean(it.data.locked);
+                const note = conflict || (atRisk ? 'misses deadline' : pinned ? 'pinned' : '');
                 return (
                   <div
                     key={it.id}
-                    className={`cal-item block ${atRisk ? 'at-risk' : ''}`}
+                    className={`cal-item block ${atRisk ? 'at-risk' : ''} ${pinned ? 'pinned' : ''}`}
                     style={{ ...style, borderLeftColor: color, background: `${color}2e` }}
                     onClick={() => onEditTask(it.task)}
-                    title={`${it.task.title} (${fmtDuration(it.task.duration_minutes)})${warning ? ` — ${warning}` : ''}`}
+                    title={`${it.task.title} (${fmtDuration(it.task.duration_minutes)})${note ? ` — ${note}` : ''}`}
                   >
-                    <span className="item-title">{atRisk ? '⚠ ' : ''}{it.task.title}</span>
+                    {pinnable && (
+                      <button
+                        type="button"
+                        className="pin-btn"
+                        aria-pressed={pinned}
+                        aria-label={pinned ? 'Let Flow move it' : 'Keep here'}
+                        title={pinned ? 'Let Flow move it' : 'Keep here'}
+                        onClick={(e) => { e.stopPropagation(); onTogglePin(it.data); }}
+                      >
+                        📌
+                      </button>
+                    )}
+                    <span className="item-title">{atRisk ? '⚠ ' : ''}{pinned ? '▣ ' : ''}{it.task.title}</span>
                     {height > 30 && <span className="item-time">{fmtTime(it.start)} – {fmtTime(it.end)}</span>}
                   </div>
                 );

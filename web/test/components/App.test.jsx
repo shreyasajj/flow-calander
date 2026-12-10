@@ -316,6 +316,51 @@ describe('<App> what does not fit', () => {
   });
 });
 
+describe('<App> pinning a block', () => {
+  /** A plan from P3 on: block b1 of "Write report", now in the visible day. */
+  const pinnable = (locked) => {
+    const now = Date.now();
+    const data = sampleData(now);
+    data.schedule = { ...data.schedule, issues: [], blocks: [{ id: 'b1', task_id: 't1', start_ts: now, end_ts: now + 30 * MIN, seq: 0, kind: 'task', locked, status: 'planned' }] };
+    return data;
+  };
+  const pinButton = (name) => within(screen.getAllByTitle(/^Write report/)[0]).getByRole('button', { name });
+
+  it('pinning a block tells the server, reloads and confirms', async () => {
+    const data = pinnable(0);
+    const server = await renderApp({ data, routes: { 'PATCH /blocks/b1': (req) => ({ block: { ...data.schedule.blocks[0], locked: 1 }, schedule: data.schedule, sent: req.body }) } });
+    const loads = calls(server, 'GET', '/schedule').length;
+    await userEvent.click(pinButton('Keep here'));
+    expect(calls(server, 'PATCH', '/blocks/b1')[0].body).toEqual({ locked: true });
+    expect(await screen.findByText('Pinned — Flow will plan around it')).toHaveClass('toast');
+    await waitFor(() => expect(calls(server, 'GET', '/schedule')).toHaveLength(loads + 1));
+    expect(dialog('Edit task')).toBeNull();
+  });
+
+  it('unpinning does the reverse', async () => {
+    const server = await renderApp({ data: pinnable(1), routes: { 'PATCH /blocks/b1': { block: null, schedule: {} } } });
+    await userEvent.click(pinButton('Let Flow move it'));
+    expect(calls(server, 'PATCH', '/blocks/b1')[0].body).toEqual({ locked: false });
+    expect(await screen.findByText('Unpinned')).toHaveClass('toast');
+  });
+
+  it('a block that has moved is reloaded and the user is told', async () => {
+    const server = await renderApp({ data: pinnable(0), routes: { 'PATCH /blocks/b1': fail(404, 'Block not found') } });
+    const loads = calls(server, 'GET', '/schedule').length;
+    await userEvent.click(pinButton('Keep here'));
+    expect(await screen.findByText('That block has moved — try again')).toHaveClass('toast');
+    await waitFor(() => expect(calls(server, 'GET', '/schedule')).toHaveLength(loads + 1));
+  });
+
+  it('a failed pin is reported', async () => {
+    const server = await renderApp({ data: pinnable(0), routes: { 'PATCH /blocks/b1': fail(500, 'Database is locked') } });
+    const loads = calls(server, 'GET', '/schedule').length;
+    await userEvent.click(pinButton('Keep here'));
+    expect(await screen.findByText("Couldn't pin it: Database is locked")).toHaveClass('toast');
+    expect(calls(server, 'GET', '/schedule')).toHaveLength(loads);
+  });
+});
+
 describe('<App> alerts', () => {
   it('opening alerts marks them read, and Clear all empties the list', async () => {
     const server = await renderApp({ routes: { 'POST /notifications/read': { ok: true }, 'DELETE /notifications': { ok: true } } });
