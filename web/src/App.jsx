@@ -176,16 +176,17 @@ export default function App() {
   // Shared text opens the voice/AI modal prefilled, ready to turn into a task.
   useEffect(() => {
     const shared = takeSharedTextFromUrl();
-    if (shared !== null) setModal({ type: 'voice', initialText: shared });
+    // `?share=` with nothing in it is the microphone of the widget or the quick-settings tile.
+    if (shared !== null) setModal({ type: 'voice', initialText: shared, shared: Boolean(shared) });
     if (new URLSearchParams(window.location.search).get('new') === 'task') {
       window.history.replaceState(null, '', window.location.pathname);
       setModal({ type: 'task' });
     }
-    const onShare = (e) => e.detail && setModal({ type: 'voice', initialText: String(e.detail) });
+    const onShare = (e) => e.detail && setModal({ type: 'voice', initialText: String(e.detail), shared: true });
     // Hosts (widget, launcher shortcut, quick-settings tile) open a dialog: { modal: 'voice' | 'task', text? }
     const onOpen = (e) => {
       const { modal: kind, text = '' } = e.detail || {};
-      if (kind === 'voice') setModal({ type: 'voice', initialText: text });
+      if (kind === 'voice') setModal({ type: 'voice', initialText: text, shared: Boolean(text) });
       else if (kind === 'task') setModal({ type: 'task' });
     };
     window.addEventListener('flow:share', onShare);
@@ -483,6 +484,7 @@ export default function App() {
         <VoiceModal
           whisperEnabled={Boolean(settings.whisper?.url)}
           initialText={modal.initialText}
+          shared={modal.shared}
           onClose={() => setModal(null)}
           onCaptured={inbox ? (msg) => { setModal(null); refresh().catch(() => {}); notify(msg); } : undefined}
           onResult={(r) => setModal(r.type === 'update_event'

@@ -652,3 +652,82 @@ describe('<VoiceModal> saving for later', () => {
     expect(screen.queryByText('Failed to fetch')).toBeNull();
   });
 });
+
+describe('<VoiceModal> where the words came from', () => {
+  const envelope = { ok: true, spoken: 'Saved.', capture: { id: 'c1', status: 'pending', duplicate: false }, conversation_id: null, results: [], schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] }, follow_up: null, warnings: [], approval_required: null };
+  const aiDown = () => new Response(JSON.stringify({ error: 'Could not reach the AI model' }), { status: 502 });
+  const captured = (server) => server.calls.filter((c) => c.method === 'POST' && c.path === '/capture').map((c) => c.body);
+  const saveForLater = () => userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
+
+  it('words heard by the device are saved as spoken', async () => {
+    const server = installFakeServer({ routes: { 'POST /capture': envelope } });
+    setPlatform({ speech: { available: vi.fn().mockResolvedValue(true), listen: vi.fn().mockResolvedValue('buy oat milk'), stop: vi.fn() } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await screen.findByText(/device's speech recognition/);
+    await tapToSpeak();
+    await waitFor(() => expect(textBox()).toHaveValue('buy oat milk'));
+    await saveForLater();
+    await waitFor(() => expect(onCaptured).toHaveBeenCalled());
+    expect(captured(server)[0]).toMatchObject({ text: 'buy oat milk', source: 'voice' });
+  });
+
+  it('words written down by Whisper are saved as spoken', async () => {
+    const server = installFakeServer({ routes: { 'POST /ai/transcribe': { text: 'renew the passport' }, 'POST /capture': envelope } });
+    const Voice = await loadVoice();
+    const onCaptured = vi.fn();
+    render(<Voice whisperEnabled onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await tapToSpeak();
+    await stop();
+    await waitFor(() => expect(textBox()).toHaveValue('renew the passport'));
+    await saveForLater();
+    await waitFor(() => expect(onCaptured).toHaveBeenCalled());
+    expect(captured(server)[0]).toMatchObject({ source: 'voice' });
+  });
+
+  it('words heard by the browser are saved as spoken', async () => {
+    const server = installFakeServer({ routes: { 'POST /capture': envelope } });
+    const Voice = await loadVoice({ recorder: null, speechRecognition: FakeSR });
+    const onCaptured = vi.fn();
+    render(<Voice onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await tapToSpeak();
+    act(() => FakeSR.last.onresult({ resultIndex: 0, results: [result('feed the cat', true)] }));
+    await saveForLater();
+    await waitFor(() => expect(onCaptured).toHaveBeenCalled());
+    expect(captured(server)[0]).toMatchObject({ source: 'voice' });
+  });
+
+  it('typed words are saved as typed, also after the spoken ones were deleted', async () => {
+    const server = installFakeServer({ routes: { 'POST /capture': envelope } });
+    setPlatform({ speech: { available: vi.fn().mockResolvedValue(true), listen: vi.fn().mockResolvedValue('wrong words'), stop: vi.fn() } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await screen.findByText(/device's speech recognition/);
+    await tapToSpeak();
+    await waitFor(() => expect(textBox()).toHaveValue('wrong words'));
+    await userEvent.clear(textBox());
+    await userEvent.type(textBox(), 'water the plants');
+    await saveForLater();
+    await waitFor(() => expect(onCaptured).toHaveBeenCalled());
+    expect(captured(server)[0]).toMatchObject({ text: 'water the plants', source: 'app' });
+  });
+
+  it('shared text is saved as shared, even after it was edited', async () => {
+    const server = installFakeServer({ routes: { 'POST /capture': envelope } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal shared initialText="article about sourdough" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await userEvent.type(textBox(), ' to read');
+    await saveForLater();
+    await waitFor(() => expect(onCaptured).toHaveBeenCalled());
+    expect(captured(server)[0]).toMatchObject({ text: 'article about sourdough to read', source: 'share' });
+  });
+
+  it('shared text kept because the AI is down is still marked as shared', async () => {
+    const server = installFakeServer({ routes: { 'POST /ai/assist': aiDown, 'POST /capture': envelope } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal shared initialText="article about sourdough" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    await waitFor(() => expect(onCaptured).toHaveBeenCalled());
+    expect(captured(server)[0]).toMatchObject({ text: 'article about sourdough', source: 'share' });
+  });
+});

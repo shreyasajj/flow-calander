@@ -25,8 +25,10 @@ function pickMime() {
  * { type: 'update_event', event, changes, scope }.
  * With `onCaptured`, the words can also be kept in the inbox ("Save for later"), and are kept
  * there when the AI is unavailable; `onCaptured` gets the sentence confirming it.
+ * `shared`: the text arrived from another app (share sheet), so what is kept is marked as shared;
+ * otherwise it is marked as spoken once the microphone supplied words, else as typed.
  */
-export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabled, initialText = '' }) {
+export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabled, initialText = '', shared = false }) {
   const useWhisper = whisperEnabled && canRecord;
   const [nativeSpeech, setNativeSpeech] = useState(false);
   const [listening, setListening] = useState(false);
@@ -40,6 +42,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
   const recRef = useRef(null); // SpeechRecognition instance
   const mediaRef = useRef(null); // { recorder, stream }
   const finalRef = useRef('');
+  const heardRef = useRef(false); // the microphone supplied some of the words
   const askRef = useRef(0); // the AI request whose answer is still wanted; "Save for later" drops it
 
   useEffect(() => {
@@ -78,6 +81,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(data.error || `Transcription failed (${res.status})`);
+          heardRef.current = true;
           setText((t) => (t ? t + ' ' : '') + data.text);
         } catch (e) {
           setError(e.message);
@@ -111,6 +115,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
         if (e.results[i].isFinal) finalRef.current += e.results[i][0].transcript + ' ';
         else interim += e.results[i][0].transcript;
       }
+      heardRef.current = true;
       setText((finalRef.current + interim).trim());
     };
     rec.onerror = (e) => {
@@ -135,8 +140,9 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
     const prefix = text ? text + ' ' : '';
     setListening(true);
     try {
-      const result = await platform.speech.listen({ onPartial: (p) => setText((prefix + p).trim()) });
-      if (result) setText((prefix + result).trim());
+      const heard = (words) => { heardRef.current = true; setText((prefix + words).trim()); };
+      const result = await platform.speech.listen({ onPartial: heard });
+      if (result) heard(result);
     } catch (e) {
       setError(e.message || 'Speech recognition failed');
     } finally {
@@ -157,6 +163,9 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
     setSpeakReplies(on);
     if (!on) stopSpeaking();
   };
+
+  /** The capture source for what is in the dialog (docs/API.md §2). */
+  const origin = () => (shared ? 'share' : heardRef.current ? 'voice' : 'app');
 
   const close = () => {
     stopSpeaking();
@@ -184,7 +193,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
     setError('');
     stopSpeaking();
     try {
-      await keep(text.trim(), 'app');
+      await keep(text.trim(), origin());
     } catch (e) {
       setError(e.message);
       setSaving(false);
@@ -221,7 +230,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
       if (onCaptured && notThroughYet(e) && said !== PLAN_QUESTION) {
         const words = conversation.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
         try {
-          await keep(words, 'assist_fallback', true);
+          await keep(words, shared ? 'share' : 'assist_fallback', true);
           return;
         } catch { /* not kept either: show the AI's error, as without the inbox */ }
       }
@@ -287,7 +296,11 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
           rows={4}
           placeholder={messages.length ? 'Your answer…' : '…or type it here'}
           value={text}
-          onChange={(e) => { setText(e.target.value); finalRef.current = e.target.value + ' '; }}
+          onChange={(e) => {
+            setText(e.target.value);
+            finalRef.current = e.target.value + ' ';
+            if (!e.target.value.trim()) heardRef.current = false; // everything heard was deleted
+          }}
         />
         {error && <div className="error">{error}</div>}
         <div className="modal-actions">

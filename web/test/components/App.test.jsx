@@ -1187,3 +1187,33 @@ describe('<App> integrations', () => {
     expect(document.body.innerHTML).not.toContain(secret);
   });
 });
+
+describe('<App> where captures came from', () => {
+  const envelope = { ok: true, spoken: 'Saved.', capture: { id: 'c1', status: 'pending', duplicate: false }, conversation_id: null, results: [], schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] }, follow_up: null, warnings: [], approval_required: null };
+  const saveForLater = () => userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
+
+  it('text shared into Flow is saved as shared', async () => {
+    window.history.replaceState(null, '', '/?title=Recipe&url=https%3A%2F%2Fexample.com%2Fbread');
+    const server = await renderApp({ routes: { 'POST /capture': envelope } });
+    await saveForLater();
+    await screen.findByText('Saved.');
+    expect(calls(server, 'POST', '/capture').map((c) => c.body)).toMatchObject([{ text: 'Recipe https://example.com/bread', source: 'share' }]);
+  });
+
+  it('text the phone shares while Flow is open is saved as shared', async () => {
+    const server = await renderApp({ routes: { 'POST /capture': envelope } });
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'voice', text: 'parcel locker code 4411' } })); });
+    await saveForLater();
+    await screen.findByText('Saved.');
+    expect(calls(server, 'POST', '/capture').map((c) => c.body)).toMatchObject([{ source: 'share' }]);
+  });
+
+  it('words typed after the quick-settings tile opened the dialog are saved as typed', async () => {
+    window.history.replaceState(null, '', '/?share=');
+    const server = await renderApp({ routes: { 'POST /capture': envelope } });
+    await userEvent.type(screen.getByPlaceholderText(/type it here/), 'call the bank');
+    await saveForLater();
+    await screen.findByText('Saved.');
+    expect(calls(server, 'POST', '/capture').map((c) => c.body)).toMatchObject([{ text: 'call the bank', source: 'app' }]);
+  });
+});
