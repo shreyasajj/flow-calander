@@ -199,6 +199,7 @@ describe('refusals', () => {
     const text = await res.text();
     assert.ok(!text.includes('secret diary'));
     assert.deepEqual(JSON.parse(text), { error: 'The request could not be read', code: 'invalid_request', spoken: "I couldn't understand that request." });
+    await waitFor(() => /capture request failed: SyntaxError/.test(server.logs.join('')), { what: 'the failure to be logged' });
     assert.ok(!server.logs.join('').includes('secret diary'));
   });
 
@@ -229,8 +230,15 @@ describe('refusals', () => {
   });
 });
 
-test('the server log never contains what was said', () => {
+test('the server log never contains what was said', async () => {
+  // A thought the model fails on is logged (by kind only), as is a request that cannot be read.
+  ollama.reset();
+  // The model's error quotes the sentence, as some do.
+  ollama.on('POST /api/chat', (req) => ({ status: 500, body: `model failed while reading: ${req.json.messages[1].content}` }));
+  const failing = await sayIt({ text: 'a thought the model fails on, said in private', wait_ms: 3000 });
+  await waitFor(() => server.logs.join('').includes(`capture ${failing.data.capture.id} failed:`), { what: 'the model failure to be logged' });
   const logs = server.logs.join('');
+  assert.match(logs, /capture request failed: SyntaxError/);
   assert.ok(said.length >= 10);
   for (const sentence of said) assert.ok(!logs.includes(sentence), `"${sentence.slice(0, 30)}" reached the log`);
 });

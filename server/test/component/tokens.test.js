@@ -6,8 +6,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import express from 'express';
 import Database from 'better-sqlite3';
-import { startServer, clearSeed } from '../support/server.js';
+import { startServer, clearSeed, waitFor } from '../support/server.js';
 
 const PASSWORD = 'tokens-test-password';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-tokens-'));
@@ -57,17 +60,65 @@ const PROTECTED = [
 const PUBLIC = /^\/api\/(health|auth|auth\/.*|federation\/.*|feed\/.*)$/;
 const SAY_ALLOWED = ['POST /say', 'POST /capture'];
 
-/** Every `app.<method>('/api/…')` in the server's source, as [METHOD, path below /api]. */
-function registeredRoutes() {
-  const srcDir = path.resolve(import.meta.dirname, '../../src');
-  const files = fs.readdirSync(srcDir, { recursive: true }).filter((f) => f.endsWith('.js'));
-  const found = new Set();
-  for (const f of files) {
-    for (const [, method, route] of fs.readFileSync(path.join(srcDir, f), 'utf8').matchAll(/app\.(get|post|put|patch|delete)\(\s*'(\/api[^']*)'/g)) {
-      if (!PUBLIC.test(route)) found.add(`${method.toUpperCase()} ${route.slice(4).replace(/:\w+/g, 'x')}`);
+/**
+ * The routes in an Express router stack: those added with app.<method>, app.all, app.route or a
+ * mounted Router. Self-contained, so its source also runs in the child process below.
+ * → [{ method: 'GET' | … | 'ALL', path, regexp }]; a pattern route's path is its source.
+ */
+function walkRoutes(stack, prefix = '') {
+  const found = [];
+  for (const layer of stack) {
+    for (const p of [layer.rawPath].flat()) {
+      const full = typeof p === 'string' ? prefix + (p === '/' ? '' : p) : null;
+      if (layer.route) {
+        for (const m of Object.keys(layer.route.methods)) {
+          found.push({ method: m === '_all' ? 'ALL' : m.toUpperCase(), path: full ?? String(p), regexp: full === null });
+        }
+      } else if (Array.isArray(layer.handle?.stack)) {
+        found.push(...walkRoutes(layer.handle.stack, full ?? prefix));
+      }
     }
   }
-  return [...found].sort();
+  return found;
+}
+
+/**
+ * Every route the real app registers, read from Express's own router stack: the server is loaded
+ * in a child process whose app.listen() walks the stack and prints it instead of listening. OIDC
+ * is configured so its routes are registered too.
+ */
+function expressRoutes() {
+  const script = `
+    import express from 'express';
+    ${walkRoutes.toString()}
+    express.application.listen = function listRoutes() {
+      process.stdout.write(JSON.stringify(walkRoutes(this.router.stack)));
+      process.exit(0);
+    };
+    await import(${JSON.stringify(pathToFileURL(path.resolve(import.meta.dirname, '../../src/index.js')).href)});
+  `;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-routes-'));
+  try {
+    const { NODE_TEST_CONTEXT, NODE_OPTIONS, ...env } = process.env;
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: path.resolve(import.meta.dirname, '../..'),
+      env: {
+        ...env, TZ: 'UTC', DATA_DIR: dir, PORT: '0', HOST: '127.0.0.1', APP_PASSWORD: 'x',
+        OIDC_ISSUER: 'https://127.0.0.1:9', OIDC_CLIENT_ID: 'flow', OIDC_CLIENT_SECRET: 'secret',
+        OIDC_REDIRECT_URI: 'https://flow.example.com/api/auth/oidc/callback',
+      },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return JSON.parse(out.toString());
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Every route below /api that is not public, as 'METHOD /path below /api' with parameters as x. */
+function registeredRoutes(routes = expressRoutes()) {
+  return [...new Set(routes.filter((r) => !r.regexp && /^\/api(\/|$)/i.test(r.path) && !PUBLIC.test(r.path))
+    .map((r) => `${r.method} ${r.path.slice(4).replace(/:\w+/g, 'x')}`))].sort();
 }
 
 describe('creating and listing', () => {
@@ -128,9 +179,43 @@ describe('what a token may do', () => {
   });
 
   test('the table of protected routes covers every route the server registers', () => {
+    const routes = expressRoutes();
     const listed = PROTECTED.map(([m, p]) => `${m} ${p}`);
-    const missing = registeredRoutes().filter((r) => !listed.includes(r) && !SAY_ALLOWED.includes(r));
+    const registered = registeredRoutes(routes);
+    const missing = registered.filter((r) => !listed.includes(r) && !SAY_ALLOWED.includes(r));
     assert.deepEqual(missing, [], 'add new routes to PROTECTED (or to the allow-list on purpose)');
+    assert.deepEqual(listed.filter((r) => !registered.includes(r)), [], 'every listed route exists');
+    // The walk sees the whole app: public routes, the routes OIDC adds, and the page fallback.
+    for (const route of ['GET /api/health', 'POST /api/auth/login', 'POST /api/auth/oidc/token', 'POST /api/federation/propose']) {
+      assert.ok(routes.some((r) => `${r.method} ${r.path}` === route), route);
+    }
+    // A pattern route must not reach /api: the guard's table could not list it.
+    const patterns = routes.filter((r) => r.regexp);
+    assert.equal(patterns.length, 1, 'only the page fallback is a pattern');
+    for (const r of patterns) assert.equal(new RegExp(r.path.slice(1, r.path.lastIndexOf('/'))).test('/api/tasks'), false, r.path);
+  });
+
+  test('the walk sees routes added through app.all, app.route and a mounted Router', () => {
+    const app = express();
+    app.get('/api/plain', () => {});
+    app.all('/api/anything', () => {});
+    app.route('/api/chained').put(() => {}).delete(() => {});
+    const router = express.Router();
+    router.post('/items/:id', () => {});
+    const inner = express.Router();
+    inner.patch('/deep', () => {});
+    router.use('/inner', inner);
+    app.use('/api/mounted', router);
+    app.use('/api/auth', () => {});
+    app.get(/^\/x$/, () => {});
+    const routes = walkRoutes(app.router.stack);
+    const found = registeredRoutes(routes);
+    // app.all registers the route for every method.
+    for (const method of ['GET', 'POST', 'DELETE']) assert.ok(found.includes(`${method} /anything`), method);
+    assert.deepEqual(found.filter((r) => !r.endsWith(' /anything')), [
+      'DELETE /chained', 'GET /plain', 'PATCH /mounted/inner/deep', 'POST /mounted/items/x', 'PUT /chained',
+    ]);
+    assert.ok(routes.some((r) => r.regexp && r.method === 'GET'), 'a pattern route is seen as a pattern');
   });
 
   test('a say token is refused on every existing route', async () => {
@@ -283,7 +368,16 @@ describe('refusals', () => {
   });
 });
 
-test('the server log never contains a password, a session token or an integration token', () => {
+test('the server log never contains a password, a session token or an integration token', async () => {
+  // Requests that do make the server write to the log, each carrying a secret.
+  const { token } = await create('Logged', ['say']);
+  const session = (await post('/auth/login', { password: PASSWORD }, { auth: false })).data.token;
+  secrets.push(session);
+  const broken = (p, headers, body) => fetch(`${server.url}/api${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body });
+  assert.equal((await broken('/say', { Authorization: `Bearer ${token}` }, `{"text": ${token}`)).status, 400);
+  assert.equal((await broken('/tasks', { 'x-auth-token': session }, `{"title": ${session}`)).status, 400);
+  assert.equal((await broken('/auth/login', {}, `{"password": ${PASSWORD}`)).status, 400);
+  await waitFor(() => (server.logs.join('').match(/request failed: SyntaxError/g) ?? []).length >= 3, { what: 'the failures to be logged' });
   const logs = server.logs.join('');
   for (const secret of secrets) assert.ok(!logs.includes(secret), 'a secret reached the log');
   assert.ok(secrets.length > 10, 'the tests above ran first');
