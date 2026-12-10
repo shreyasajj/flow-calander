@@ -17,6 +17,7 @@ Give Flow your tasks (how long they take, when they're due, how important they a
 - **Task chunking** — long tasks are split across free slots, never smaller than the "min block size" you set per task.
 - **📱 Mobile PWA** — fully responsive (1-day view on phones, 3-day on tablets, week on desktop) and installable: open it on your phone and choose *Add to Home Screen*. Bottom nav with a big mic button.
 - **🎤 Voice / AI task capture (Ollama)** — tap the mic and say *"I need to finish the pricing deck by Friday afternoon, about two hours"* or *"remind me to mow the lawn this weekend"*. Your own [Ollama](https://ollama.com) server extracts the title, description, priority, duration, deadline, project/sprint (creating it if new) and whether it's work or personal — you confirm, and Flow finds a slot. The same assistant creates timed and repeating events (*"gym every weekday at 7am"*), changes existing ones (*"move my dentist appointment to Thursday afternoon"*), and asks you a short follow-up question when something essential is missing.
+- **📥 Inbox: nothing you say is lost** — say or type several things at once; Flow keeps the words, sorts them into tasks, ideas and notes, and catches up by itself if the AI model was down. Clear to-dos ("I need to…", "remind me to…") become tasks straight away; ideas and notes wait in the inbox until you want them.
 - **↻ Repeating events** — daily, weekly on chosen days, or monthly, every N days/weeks/months, optionally until a date. Repeats never double-book you: if an occurrence would clash with another event it moves to the nearest free time that day. Mark a repeat **Fixed time** when it has to happen at exactly that time (a class, a standing meeting) and it stays put. Edit or delete one occurrence or the whole series.
 - **🔊 Spoken replies, hands-free planning** — switch on *Speak replies* in the AI dialog and Flow reads its answers out loud with your Whisper server's text-to-speech (or the device's voice), so you can plan in the car without looking at the screen. Ask about your plan too: *"what's my plan today?"*, *"when am I free tomorrow?"* — the AI answers from your events and planned work in a couple of spoken sentences.
 - **🌍 Follows your time zone** — Flow plans in the time zone you're in. With *Follow this device's time zone* on (the default), opening the app somewhere new switches the plan over: work hours and flexible repeats ("gym at 7 AM") stay at the same local time, while fixed appointments keep their real moment and show at the new local time. Turn it off in **Settings → Time zone** to pick a zone by hand.
@@ -73,6 +74,20 @@ docker compose pull && docker compose up -d
 
 Your tasks and settings live in the `flow-data` volume and survive updates. The release notes for each version are on the [releases page](https://github.com/shreyasajj/flow-calander/releases).
 
+**Automatic backup before a database upgrade.** When a new version needs to change the database, Flow first writes a copy to `backups/flow-pre-v<N>-<time>.db` in the data volume (`<N>` is the first new schema version, `<time>` milliseconds since 1970). The five newest copies are kept. A start without a schema change writes no backup. If an upgrade step fails, Flow does not start, the error names the step and the backup, and the database is left as it was before that step.
+
+**Going back to an older version:**
+
+```bash
+docker compose down
+# in the data volume: put the backup in place of flow.db, and remove the WAL files of the newer version
+cp backups/flow-pre-v2-1765300000000.db flow.db && rm -f flow.db-wal flow.db-shm
+# pin the older image in docker-compose.yml (e.g. ghcr.io/shreyasajj/flow-calendar-server:X.Y.Z), then
+docker compose up -d
+```
+
+Anything added after the backup was taken is not in it. An older Flow refuses to open a database written by a newer one ("This database was written by a newer Flow (schema N)") instead of damaging it; restore a backup as above.
+
 ### Configuration
 
 Set these in `docker-compose.yml` (or with `-e` on `docker run`):
@@ -98,9 +113,12 @@ Set these in `docker-compose.yml` (or with `-e` on `docker run`):
 | `LOGIN_ATTEMPTS_PER_15_MIN` | `20` | Failed password attempts allowed per IP (successful sign-ins don't count). |
 | `PORT` | `3000` | HTTP port (`0` = pick a free one). |
 | `HOST` | *(all interfaces)* | Interface to listen on, e.g. `127.0.0.1`. |
-| `DATA_DIR` | `/data` | Where `flow.db` (SQLite) lives. Mounted as a volume. |
+| `DATA_DIR` | `/data` | Where `flow.db` (SQLite) lives, with `backups/` beside it. Mounted as a volume. |
+| `CAPTURE_TICK_MS` | `30000` | How often captures still waiting for the AI are retried in the background, in milliseconds. |
+| `CAPTURE_RETRY_BASE_MS` | `60000` | Wait before retrying a capture the AI could not sort; later retries wait 5×, 15×, then 30× this. |
+| `CAPTURE_LLM_TIMEOUT_MS` | `120000` | How long one AI call for a capture may take before it is abandoned and retried later. |
 
-**Backup** = copy one file: `docker cp flow-calendar:/data/flow.db ./backup.db`.
+**Backup** = copy one file: `docker cp flow-calendar:/data/flow.db ./backup.db` (stop the container first, or the newest changes may still be in `flow.db-wal`). Copies taken before each upgrade are in `/data/backups` (see [Updating](#updating)).
 
 > **HTTPS matters for phones:** installing the PWA and using the microphone require a secure context. Put Flow behind HTTPS with Caddy, Traefik, nginx + Let's Encrypt, a Cloudflare Tunnel, or Tailscale (`tailscale serve` gives you HTTPS with zero config) — and set `APP_PASSWORD` if it's reachable from the internet.
 
@@ -319,6 +337,18 @@ then set its URL (and a model like `Systran/faster-whisper-small`) under **Setti
 
 **Spoken replies:** the same server reads the AI's replies aloud (`/v1/audio/speech`). With speaches, install a voice model once (`speaches-ai/Kokoro-82M-v1.0-ONNX` is the default; see the speaches docs), then use **Settings → Spoken replies → Test voice**. Turn it on with **🔈 Speak replies** in the AI dialog; the choice is remembered on that device.
 
+### Capture inbox
+Anything you say or type with **Save for later** in the 🎤 dialog goes to the inbox. Flow stores the words first, then asks the AI to split them into items: **tasks**, **events**, **ideas**, **notes** and **questions**. Open it with **📥 Inbox** in the sidebar, or **Inbox** at the top of the task list on a phone; the number is what is new or still waiting.
+
+- **What becomes a task by itself:** only a clear commitment ("I need to…", "remind me to…", "I have to…"). It is scheduled like any task and shown as *✓ Added to tasks*. "Maybe", "someday" and "I've been thinking about" are kept as ideas; nothing is scheduled. The inbox notes which details the AI guessed (for example *guessed: duration, priority*), so you know what to check.
+- **Ideas, notes and questions** wait with **Make it a task** and **Dismiss**. Dismissed items stay, faded, with **Restore**. An **event** opens the event form with **Review**; once you save it, the item is linked to it. **Delete** removes a capture and its items; tasks and events already made from it stay.
+- **Automatic tasks:** on by default. To have every capture wait in the inbox instead, switch it off with `curl -X PUT localhost:3000/api/settings -H 'Content-Type: application/json' -d '{"capture":{"autoCreateTasks":false}}'` (there is no switch in Settings yet).
+- **Waiting for the AI** means the words are stored but the AI has not sorted them yet: Ollama is down, slow, or answered with something unusable. Flow retries in the background (after 1, 5, 15, then every 30 minutes by default) and after a restart; **Try now** retries at once. After three unusable answers the words are kept as one note, so nothing waits forever. Asking the AI something in the 🎤 dialog while Ollama is down saves the request to the inbox instead of showing an error.
+- **Offline:** when the server cannot be reached, **Save for later** (and an AI request) keeps the words on the device and says so. They are sent, oldest first and without duplicates, the next time the app loads data from a server that has the inbox. They stay on the device when you sign out or switch servers, and go to whichever server the device connects to next. A device keeps at most 100; beyond that it says the words were not kept.
+- A server older than the inbox: the app hides the inbox and **Save for later**, and everything else works as before.
+
+Nothing you capture is written to the server log.
+
 ### Google Calendar / CalDAV import
 - **Google:** Google Calendar → Settings → *your calendar* → Integrate calendar → copy the **Secret address in iCal format** → Flow Settings → Calendar feeds → add as ICS.
 - **Any .ics / webcal:// URL** works the same way (Outlook published calendars, etc.).
@@ -354,7 +384,7 @@ Deterministic and instant: no subscription and no cloud service involved.
 
 ## API
 
-Everything the UI does goes through a small JSON API (`/api/tasks`, `/api/events`, `/api/projects`, `/api/settings`, `/api/schedule`, `/api/sources`, `/api/buddies`, `/api/notifications`, `/api/ai/task`, `/api/ai/assist`), so it's easy to script:
+Everything the UI does goes through a small JSON API (`/api/tasks`, `/api/events`, `/api/projects`, `/api/settings`, `/api/schedule`, `/api/sources`, `/api/buddies`, `/api/notifications`, `/api/ai/task`, `/api/ai/assist`, `/api/capture`, `/api/captures`, `/api/capture-items`, `/api/status`), so it's easy to script:
 
 ```bash
 curl -X POST localhost:3000/api/tasks \
@@ -376,6 +406,26 @@ curl -X POST localhost:3000/api/ai/assist \
   -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"move my dentist appointment to Thursday at 3"}]}'
 ```
+
+```bash
+# Capture: stored at once, sorted by the AI (wait up to 6 s for the answer). Never fails because the AI is down.
+curl -X POST localhost:3000/api/capture \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: 2f6c1b8e' \
+  -d '{"text":"I need to order an Ethernet cable, and maybe build a weather station someday","source":"api","wait_ms":6000}'
+```
+
+| Route | What it does |
+|---|---|
+| `POST /api/capture` | Store text (`text`, optional `source`, `idempotency_key` or the `Idempotency-Key` header, `wait_ms` 0–8000), then sort it. `201` with the reply envelope (`spoken`, `capture`, `results`, `warnings`, …); a repeat with the same key, or the same words from the same source within two minutes, is `200` with `capture.duplicate: true` and creates nothing |
+| `GET /api/captures` | Newest first with their items, plus `counts: { pending, open_items }`. Query: `limit` (1–200, default 50), `status` |
+| `GET /api/captures/:id` | One capture |
+| `POST /api/captures/:id/retry` | Sort a waiting capture now (`409` if already sorted) |
+| `DELETE /api/captures/:id` | Delete a capture and its items; tasks and events made from it stay |
+| `POST /api/capture-items/:id/apply` | Make an open item a task (optional body overrides task fields) |
+| `PATCH /api/capture-items/:id` | `{ "status": "dismissed" }`, `{ "status": "open" }`, or `{ "status": "applied", "entity_type": "task" \| "event", "entity_id": "…" }` |
+| `GET /api/status` | Schema version, captures waiting and the last error, last successful AI call |
+
+The full contracts, errors included, are in [docs/API.md](docs/API.md) §1–§2.
 
 If `APP_PASSWORD` is set, add `-H 'x-auth-token: <password>'`.
 
@@ -436,6 +486,6 @@ CI uses the shared workflows from [shreyasajj/ci](https://github.com/shreyasajj/
 ## Tech stack
 
 - **Server**: Node.js + Express + better-sqlite3 (WAL mode); zero-dependency ICS/CalDAV parsing
-- **Web**: React 18 + Vite PWA, no UI framework — hand-rolled dark UI
+- **Web**: React 19 + Vite PWA, no UI framework — hand-rolled dark UI
 - **AI**: any Ollama model via structured JSON output
 - **Deploy**: multi-stage Dockerfile, single image

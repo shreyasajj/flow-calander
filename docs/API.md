@@ -189,7 +189,7 @@ Response `200`: `{ "item": {…}, "task": {…}, "schedule": {…} }`. Errors: `
   "ai": { "last_ok_at": 1765299000000, "last_latency_ms": 5400 } }
 ```
 
-`captures.pending` counts captures not yet processed (`pending` or `processing`); `last_error` is the error of the most recently failed one still waiting, or `null`. `ai` stays `null` until the first successful extraction since the server started.
+`captures.pending` counts captures not yet processed (`pending` or `processing`); `last_error` is the error of the most recently failed one still waiting, or `null`. `ai.last_ok_at` and `ai.last_latency_ms` stay `null` until the first successful extraction since the server started.
 
 Later phases add keys (`plan`, `notifications`, `integrations`). Clients must ignore unknown keys.
 
