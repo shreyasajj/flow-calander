@@ -58,10 +58,10 @@ export async function startServer(env = {}, { dataDir: keptDir } = {}) {
 
   let port;
   try {
-    port = await waitFor(() => {
-      if (child.exitCode !== null) throw new Error('server exited during startup');
-      return Number(logs.join('').match(/running on http:\/\/localhost:(\d+)/)?.[1]) || null;
-    }, { what: 'Flow server to start' });
+    // A server that exits (for example, refusing its database) is reported at once, not after the timeout.
+    port = await waitFor(() => (child.exitCode !== null ? 'exited'
+      : Number(logs.join('').match(/running on http:\/\/localhost:(\d+)/)?.[1]) || null), { what: 'Flow server to start' });
+    if (port === 'exited') throw new Error('server exited during startup');
   } catch (e) {
     child.kill('SIGKILL');
     throw new Error(`${e.message}\n${logs.join('')}`, { cause: e });

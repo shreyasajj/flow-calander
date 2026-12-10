@@ -1,0 +1,253 @@
+// Unit: the migration runner and the baseline migration, against in-memory and
+// temporary file databases.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { migrate, schemaVersion } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import baseline from '../../src/migrations/001-baseline.js';
+
+const mem = () => new Database(':memory:');
+const dirs = [];
+const tmp = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-migrate-'));
+  dirs.push(dir);
+  return dir;
+};
+after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+
+const tableExists = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+const columns = (db, table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+
+/** A migration that creates `table` and counts how often it ran. */
+const creating = (version, name, table) => {
+  const m = { version, name, runs: 0, up(db) { m.runs += 1; db.exec(`CREATE TABLE ${table} (id INTEGER)`); } };
+  return m;
+};
+
+/** A database as the server built it before migrations existed: the schema, no bookkeeping, some rows. */
+function legacy(db) {
+  baseline.up(db);
+  db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p1', 'Home', '#123456', 1)").run();
+  db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes, min_chunk_minutes,
+    deadline_ts, status, category, created_at) VALUES ('t1', 'Fix the gate', 'rusty', 'p1', 'high', 45, 15, 99, 'todo', 'personal', 2)`).run();
+  db.prepare(`INSERT INTO events (id, title, start_ts, end_ts, color, created_at, all_day, conflict)
+    VALUES ('e1', 'Dentist', 1000, 2000, '#0984e3', 3, 0, 1)`).run();
+  return db;
+}
+
+/** Every user table's rows, and the schema, except the runner's own table. */
+function snapshot(db) {
+  const schema = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'schema_migrations%' ORDER BY type, name").all();
+  const rows = Object.fromEntries(schema.filter((s) => s.type === 'table')
+    .map((s) => [s.name, db.prepare(`SELECT * FROM "${s.name}" ORDER BY rowid`).all()]));
+  return { schema, rows };
+}
+
+test('a new database gets every migration, in order', () => {
+  const db = mem();
+  const order = [];
+  const a = { version: 1, name: 'a', up(d) { order.push('a'); d.exec('CREATE TABLE first (id INTEGER)'); } };
+  const b = { version: 2, name: 'b', up(d) { order.push('b'); d.exec('CREATE TABLE second (id INTEGER)'); } };
+  const result = migrate(db, [a, b]);
+  assert.deepEqual(result, { from: 0, to: 2, applied: ['a', 'b'], backup: null });
+  assert.deepEqual(order, ['a', 'b']);
+  assert.ok(tableExists(db, 'first') && tableExists(db, 'second'));
+  assert.equal(schemaVersion(db), 2);
+});
+
+test('running again changes nothing', () => {
+  const db = mem();
+  const list = [creating(1, 'a', 'first'), creating(2, 'b', 'second')];
+  migrate(db, list);
+  const again = migrate(db, list);
+  assert.deepEqual(again, { from: 2, to: 2, applied: [], backup: null });
+  assert.deepEqual(list.map((m) => m.runs), [1, 1]);
+});
+
+test('only migrations newer than the database run', () => {
+  const db = mem();
+  const m1 = creating(1, 'a', 'first');
+  const m2 = creating(2, 'b', 'second');
+  migrate(db, [m1]);
+  const result = migrate(db, [m1, m2]);
+  assert.deepEqual(result.applied, ['b']);
+  assert.equal(result.from, 1);
+  assert.equal(m1.runs, 1);
+  assert.equal(m2.runs, 1);
+});
+
+test('a failing migration leaves no trace and names itself', () => {
+  const db = mem();
+  const m1 = creating(1, 'a', 'first');
+  const m2 = { version: 2, name: 'broken', up(d) { d.exec('CREATE TABLE half (id INTEGER)'); throw new Error('boom'); } };
+  assert.throws(() => migrate(db, [m1, m2]), (e) => {
+    assert.match(e.message, /Migration 2 broken failed: boom/);
+    assert.match(e.message, /backup: none/);
+    assert.equal(e.cause.message, 'boom');
+    return true;
+  });
+  assert.equal(tableExists(db, 'half'), false);
+  assert.equal(tableExists(db, 'first'), true, 'the earlier migration of the same run stays applied');
+  assert.equal(schemaVersion(db), 1);
+});
+
+test('a database from a newer Flow is refused', () => {
+  const db = mem();
+  migrate(db, []);
+  db.prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (99, 'future', 0)").run();
+  const m1 = creating(1, 'a', 'first');
+  assert.throws(() => migrate(db, [m1], { backupDir: '/backups' }), /newer Flow \(schema 99\).*restore a backup from \/backups/);
+  assert.equal(m1.runs, 0);
+});
+
+test('the list must be numbered from 1 without gaps', () => {
+  const up = () => {};
+  assert.throws(() => migrate(mem(), [{ version: 2, name: 'b', up }]), /numbered 1, 2, 3/);
+  assert.throws(() => migrate(mem(), [{ version: 1, name: 'a', up }, { version: 3, name: 'c', up }]), /numbered 1, 2, 3/);
+  assert.throws(() => migrate(mem(), [{ version: 1, name: 'a', up }, { version: 1, name: 'a', up }]), /numbered 1, 2, 3/);
+});
+
+test('the baseline builds the schema the server expects', () => {
+  const db = mem();
+  migrate(db, MIGRATIONS);
+  for (const c of ['all_day', 'source_id', 'external_uid', 'series_id', 'occurrence_day', 'preferred_start_ts', 'conflict']) {
+    assert.ok(columns(db, 'events').includes(c), `events.${c}`);
+  }
+  assert.ok(columns(db, 'tasks').includes('category'));
+  assert.ok(columns(db, 'calendar_sources').includes('push_enabled'));
+  for (const t of ['projects', 'tasks', 'events', 'schedule_blocks', 'settings', 'calendar_sources', 'buddies',
+    'notifications', 'event_series', 'series_exceptions', 'pushed_blocks']) {
+    assert.ok(tableExists(db, t), t);
+  }
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'events_series_day'").get());
+  assert.equal(schemaVersion(db), MIGRATIONS.length);
+});
+
+test('the baseline changes nothing in an existing database', () => {
+  const db = legacy(new Database(path.join(tmp(), 'flow.db')));
+  db.pragma('journal_mode = WAL');
+  const before = snapshot(db);
+  migrate(db, [baseline]);
+  assert.deepEqual(snapshot(db), before);
+  assert.deepEqual(db.prepare('SELECT version, name FROM schema_migrations').all(), [{ version: 1, name: 'baseline' }]);
+  db.close();
+});
+
+test('an older database missing newer columns is completed', () => {
+  const db = mem();
+  // projects, tasks and events as the first Flow release created them
+  db.exec(`CREATE TABLE projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT '#6c5ce7',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE tasks (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+  priority TEXT NOT NULL DEFAULT 'medium',
+  duration_minutes INTEGER NOT NULL DEFAULT 30,
+  min_chunk_minutes INTEGER NOT NULL DEFAULT 30,
+  deadline_ts INTEGER,
+  status TEXT NOT NULL DEFAULT 'todo',
+  completed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE events (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  start_ts INTEGER NOT NULL,
+  end_ts INTEGER NOT NULL,
+  color TEXT NOT NULL DEFAULT '#0984e3',
+  created_at INTEGER NOT NULL
+);`);
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('old', 'From long ago', 1)").run();
+  db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES ('ev', 'Old event', 1, 2, 1)").run();
+  migrate(db, MIGRATIONS);
+  const task = db.prepare("SELECT * FROM tasks WHERE id = 'old'").get();
+  assert.equal(task.category, 'work');
+  assert.equal(task.title, 'From long ago');
+  const event = db.prepare("SELECT * FROM events WHERE id = 'ev'").get();
+  assert.equal(event.conflict, 0);
+  assert.equal(event.all_day, 0);
+  assert.equal(event.series_id, null);
+});
+
+test('an existing database is backed up before it is changed', () => {
+  const dir = tmp();
+  const db = legacy(new Database(path.join(dir, 'flow.db')));
+  db.pragma('journal_mode = WAL');
+  const backupDir = path.join(dir, 'backups');
+  const result = migrate(db, MIGRATIONS, { backupDir, now: () => 1700000000000 });
+  assert.equal(result.backup, path.join(backupDir, 'flow-pre-v1-1700000000000.db'));
+  const copy = new Database(result.backup, { readonly: true });
+  assert.equal(copy.prepare("SELECT title FROM tasks WHERE id = 't1'").get().title, 'Fix the gate');
+  copy.close();
+  db.close();
+});
+
+test('a failing migration names the backup to restore', () => {
+  const dir = tmp();
+  const db = legacy(new Database(path.join(dir, 'flow.db')));
+  const broken = { version: 1, name: 'broken', up() { throw new Error('boom'); } };
+  assert.throws(() => migrate(db, [broken], { backupDir: dir, now: () => 5 }),
+    new RegExp(`backup: ${path.join(dir, 'flow-pre-v1-5.db').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.ok(fs.existsSync(path.join(dir, 'flow-pre-v1-5.db')));
+  db.close();
+});
+
+test('a new database is not backed up', () => {
+  const dir = tmp();
+  const db = new Database(path.join(dir, 'flow.db'));
+  const backupDir = path.join(dir, 'backups');
+  const result = migrate(db, MIGRATIONS, { backupDir });
+  assert.equal(result.backup, null);
+  assert.ok(!fs.existsSync(backupDir) || fs.readdirSync(backupDir).length === 0);
+  db.close();
+});
+
+test('nothing is backed up when nothing is pending', () => {
+  const dir = tmp();
+  const db = legacy(new Database(path.join(dir, 'flow.db')));
+  const backupDir = path.join(dir, 'backups');
+  let t = 1;
+  migrate(db, MIGRATIONS, { backupDir, now: () => t++ });
+  const second = migrate(db, MIGRATIONS, { backupDir, now: () => t++ });
+  assert.equal(second.backup, null);
+  assert.equal(fs.readdirSync(backupDir).length, 1);
+  db.close();
+});
+
+test('only the newest five backups are kept', () => {
+  const dir = tmp();
+  const backupDir = path.join(dir, 'backups');
+  fs.mkdirSync(backupDir);
+  for (let i = 1; i <= 7; i++) fs.writeFileSync(path.join(backupDir, `flow-pre-v1-${i}.db`), '');
+  fs.writeFileSync(path.join(backupDir, 'my-own-copy.db'), 'keep me');
+  // 9 sorts after 10 by name; the timestamp decides.
+  fs.renameSync(path.join(backupDir, 'flow-pre-v1-7.db'), path.join(backupDir, 'flow-pre-v1-10.db'));
+  const db = legacy(new Database(path.join(dir, 'flow.db')));
+  migrate(db, MIGRATIONS, { backupDir, now: () => 1700000000000 });
+  assert.deepEqual(fs.readdirSync(backupDir).sort(), [
+    'flow-pre-v1-10.db', 'flow-pre-v1-1700000000000.db', 'flow-pre-v1-4.db', 'flow-pre-v1-5.db', 'flow-pre-v1-6.db', 'my-own-copy.db',
+  ]);
+  db.close();
+});
+
+test('a backup that cannot be written stops the upgrade', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'not-a-dir'), '');
+  const db = legacy(new Database(path.join(dir, 'flow.db')));
+  const m1 = creating(1, 'a', 'first');
+  assert.throws(() => migrate(db, [m1], { backupDir: path.join(dir, 'not-a-dir', 'backups') }));
+  assert.equal(schemaVersion(db), 0);
+  assert.equal(m1.runs, 0);
+  assert.equal(tableExists(db, 'first'), false);
+  db.close();
+});
