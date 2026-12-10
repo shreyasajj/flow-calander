@@ -19,6 +19,9 @@ Each Home Assistant behaviour this design relies on is marked:
 | Hear a free-form sentence | A sentence trigger with a wildcard: `"flow {text}"`; the captured text is in `trigger.slots.text`. Wildcards match greedily; surrounding words make the match specific | [verified] |
 | Flow sentences take priority over built-in ones | "Home Assistant checks sentence triggers before the built-in sentences" | [verified] |
 | Speak Flow's answer | `set_conversation_response` in the automation's actions | [assumed] |
+| One idempotency key per spoken sentence | `context.id`, fixed in a `variables` step before the call, so a retry inside the same run sends the same key | [assumed] |
+| A device id for the sentence | `trigger.device_id`, which can be missing; `default('unknown', true)` turns a missing or empty value into text | [assumed] |
+| Assist waits for a slow answer | Assist keeps listening for the answer while Flow waits up to `wait_ms` (6 s) for the model; if it gives up sooner, lower `wait_ms` to 3000 | [assumed] |
 | Alternative wiring | `intent_script` with `action` and a `speech` template that can read the action's result as `action_response` | [verified]; wildcard lists in `custom_sentences` YAML are [assumed] |
 | Actionable phone notifications | `notify.mobile_app_<device>` with `data.actions: [{ action, title }]`; a tap fires the event `mobile_app_notification_action` with `action` (and on Android the notification's other data, including `tag`) | [verified] |
 | Replace or withdraw a notification | `tag` to replace; `message: clear_notification` with the same `tag` to withdraw | [assumed] |
@@ -33,8 +36,10 @@ No custom integration, no add-on, no HACS component.
 `secrets.yaml`:
 
 ```yaml
-flow_token: "Bearer flow_xxxxxxxxxxxxxxxxxxxxxxxx"
+flow_token: "Bearer flow_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 ```
+
+Create the token in Flow under Settings → "Home Assistant and other voice devices" (or `POST /api/tokens` with `{"name": "Home Assistant", "scopes": ["say", "read", "signals", "notify"]}`). It is shown once. On a server without sign-in no token can be created; leave the `authorization` header out there.
 
 `configuration.yaml`:
 
@@ -67,17 +72,28 @@ actions:
   - action: rest_command.flow_say
     data:
       text: "{{ trigger.slots.text }}"
-      device: "{{ trigger.device_id | default('unknown') }}"
+      device: "{{ trigger.device_id | default('unknown', true) }}"
       key: "{{ key }}"
     response_variable: flow
     continue_on_error: true
   - set_conversation_response: >-
-      {% if flow is defined and flow.status in [200, 201] %}{{ flow.content.spoken }}
-      {% elif flow is defined and flow.content is mapping and flow.content.spoken is defined %}{{ flow.content.spoken }}
+      {% if flow is defined and flow.content is mapping and flow.content.spoken is defined %}{{ flow.content.spoken }}
       {% else %}I couldn't reach Flow. Please say that again in a moment.{% endif %}
 ```
 
-`context.id` is unique per automation run and identical across Home Assistant's own retry of the same run [assumed]; if it proves otherwise the key is generated once in the `variables` step.
+Every answer from Flow, success or refusal, carries `spoken`, so the first branch also speaks Flow's own errors ("This device is not allowed to do that in Flow.", "Flow did not accept this device…"). The fallback is used only when Flow did not answer at all.
+
+The key is fixed in the `variables` step before the call, so a retry inside the same run reuses it. `context.id` is unique per automation run [assumed].
+
+Optional retry, not enabled by default because each attempt can take up to ten seconds: wrap the `rest_command` step in a `repeat` that runs up to two more times `while` `flow is not defined`. It is safe because the key does not change: Flow answers a repeat with the first capture and creates nothing new.
+
+**Checking the set-up without Home Assistant.** `server/scripts/ha-check.mjs` sends exactly these requests and checks each answer (eight steps: both commands, a thought, a retry with the same key, the same words with a new key, a refused route, a wrong token, a missing device id):
+
+```sh
+FLOW_URL=http://flow.lan:3000 FLOW_TOKEN=flow_… node server/scripts/ha-check.mjs
+```
+
+It prints `ok` or `FAILED` per step with Flow's status and spoken answer, exits `1` when a step failed, never prints the token, and names the one capture it created so it can be deleted from the inbox.
 
 That is the whole integration for voice. Adding capabilities in later phases changes nothing here, because Flow decides what a sentence means.
 
@@ -121,9 +137,10 @@ Android default-assistant workflow: Home Assistant's companion app can be set as
 | Flow unreachable | "I couldn't reach Flow…" from the automation's fallback | Nothing stored. The only loss case; mitigated by the phone app's own offline capture queue (P1) |
 | Flow slow, Home Assistant times out at 10 s | The fallback sentence | The capture **was** stored. Saying it again within two minutes is recognised as a duplicate |
 | Model unavailable | "Saved. … I'll sort it out when it's back." | Stored, queued, retried by Flow |
-| Token revoked | "I couldn't reach Flow…" | `401`; visible in Home Assistant's log |
+| Token revoked | "Flow did not accept this device. Its token may have been revoked." | Flow's `401` carries that sentence; nothing stored |
+| Token lacks the scope | "This device is not allowed to do that in Flow." | Flow's `403`; nothing stored |
 
-Home Assistant does not retry `rest_command` by itself. An optional `repeat` block (up to two more attempts when `flow.status` is undefined) is safe because of the idempotency key.
+Home Assistant does not retry `rest_command` by itself. The optional `repeat` block of §2.1 (up to two more attempts while `flow` is undefined) is safe because of the idempotency key.
 
 ## 5. Notifications out (P7)
 
