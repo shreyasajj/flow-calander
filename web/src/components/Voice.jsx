@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { post, apiUrl, authHeaders } from '../api.js';
+import { post, apiUrl, authHeaders, sessionEnded } from '../api.js';
 import { platform } from '../platform.js';
 import { speak, stopSpeaking, getSpeakReplies, setSpeakReplies } from '../speech.js';
 import { captureOrQueue, notThroughYet, dropHeld, KEPT_ON_DEVICE } from '../capture.js';
+import { storeRecording, storedRecording, forgetRecording } from '../recording.js';
 
 export const PLAN_QUESTION = 'What\'s my plan today?';
 const AI_DOWN = 'The AI is unavailable';
@@ -39,6 +40,12 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
   const [busy, setBusy] = useState(false); // waiting for the AI
   const [saving, setSaving] = useState(false); // "Save for later" in progress
   const [error, setError] = useState('');
+  // A recording not written down yet: { blob, at, kept } (kept: stored on this device, see
+  // recording.js; otherwise only in this dialog). One left from before is offered at once.
+  const [recording, setRecording] = useState(() => {
+    const stored = storedRecording();
+    return stored && { ...stored, kept: true, earlier: true };
+  });
   const [messages, setMessages] = useState([]); // the conversation so far: [{ role, content, kind? }]
   const [speakReplies, setSpeakRepliesState] = useState(getSpeakReplies);
   const recRef = useRef(null); // SpeechRecognition instance
@@ -75,21 +82,10 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         if (blob.size < 1000) return;
         setTranscribing(true);
-        try {
-          const res = await fetch(apiUrl('/ai/transcribe'), {
-            method: 'POST',
-            headers: authHeaders({ 'Content-Type': blob.type }),
-            body: blob,
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.error || `Transcription failed (${res.status})`);
-          heardRef.current = true;
-          setText((t) => (t ? t + ' ' : '') + data.text);
-        } catch (e) {
-          setError(e.message);
-        } finally {
-          setTranscribing(false);
-        }
+        // Kept before it is sent, so a failure, an ended sign-in or a restart cannot lose it.
+        const at = Date.now();
+        const kept = await storeRecording(blob, at);
+        transcribe({ blob, at, kept });
       };
       mediaRef.current = { recorder, stream };
       recorder.start();
@@ -102,6 +98,42 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
   };
 
   const stopRecording = () => mediaRef.current?.recorder?.stop();
+
+  // Ask the server to write `rec` down. Until it has, the recording stays (Try again).
+  const transcribe = async (rec) => {
+    setTranscribing(true);
+    setError('');
+    try {
+      let res;
+      try {
+        res = await fetch(apiUrl('/ai/transcribe'), {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': rec.blob.type }),
+          body: rec.blob,
+        });
+      } catch {
+        throw new Error('Could not reach the server to write the recording down.');
+      }
+      if (res.status === 401) sessionEnded(); // as every other request: sign in again, the recording waits
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Transcription failed (${res.status})`);
+      heardRef.current = true;
+      setText((t) => (t ? t + ' ' : '') + data.text);
+      if (rec.kept) forgetRecording();
+      setRecording(null);
+    } catch (e) {
+      setRecording({ ...rec, earlier: false });
+      setError(e.message);
+    } finally {
+      setTranscribing(false);
+    }
+  };
+
+  const discardRecording = () => {
+    forgetRecording();
+    setRecording(null);
+    setError('');
+  };
 
   // --- Browser speech recognition fallback ---
   const startSR = () => {
@@ -311,6 +343,21 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
             if (!e.target.value.trim()) heardRef.current = false; // everything heard was deleted
           }}
         />
+        {recording && (
+          <div className="hint recording-kept">
+            <p>
+              {recording.earlier
+                ? `A recording from ${new Date(recording.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} has not been written down yet.`
+                : recording.kept
+                  ? 'The recording is kept on this device until it is written down or you discard it. Try again, or type what you said.'
+                  : 'The recording is kept only while this dialog is open. Try again, or type what you said.'}
+            </p>
+            <div className="inline-row">
+              <button className="btn small" onClick={() => transcribe(recording)} disabled={transcribing}>Try again</button>
+              <button className="btn small" onClick={discardRecording} disabled={transcribing}>Discard recording</button>
+            </div>
+          </div>
+        )}
         {held && onCaptured && (
           <p className="hint">Shared with Flow and kept on this device. Closing saves it to your inbox; Discard throws it away.</p>
         )}

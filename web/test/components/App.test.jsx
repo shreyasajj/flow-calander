@@ -1449,3 +1449,15 @@ describe('<App> what is still waiting on this device', () => {
     expect(sidebar().getByRole('button', { name: /Inbox$/ })).toBeInTheDocument();
   });
 });
+
+describe('<App> a recording waiting to be written down', () => {
+  it('is offered once when the app is ready, for example after signing in again', async () => {
+    localStorage.setItem('flow_voice_recording', JSON.stringify({ type: 'audio/webm', at: Date.now() - MIN, data: btoa('x'.repeat(4000)) }));
+    await renderApp();
+    expect(await screen.findByText(/has not been written down yet/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await act(async () => {});
+    expect(dialog('Ask Flow AI')).toBeNull();
+    expect(localStorage.getItem('flow_voice_recording')).not.toBeNull();
+  });
+});

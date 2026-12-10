@@ -10,6 +10,7 @@ import Calendar from './components/Calendar.jsx';
 import Tasks from './components/Tasks.jsx';
 import Settings from './components/Settings.jsx';
 import VoiceModal from './components/Voice.jsx';
+import { storedRecording } from './recording.js';
 import { TaskModal, EventModal, ProjectModal } from './components/Modals.jsx';
 import { InboxPanel } from './components/Inbox.jsx';
 
@@ -215,11 +216,16 @@ export default function App() {
   }, []);
 
   // Shared text still waiting for a choice (after a sign-in, a reload or a restart) is offered as
-  // soon as the app is ready and nothing else is open.
+  // soon as the app is ready and nothing else is open. So is, once per start, a recording the
+  // server has not written down yet (the voice dialog shows it).
+  const recordingOffered = useRef(false);
   useEffect(() => {
     if (authState !== 'ready' || !settings || modal) return;
     const [next] = heldCaptures();
-    if (next) setModal({ type: 'voice', initialText: next.text, shared: true, held: next.key });
+    if (next) return setModal({ type: 'voice', initialText: next.text, shared: true, held: next.key });
+    if (recordingOffered.current) return;
+    recordingOffered.current = true;
+    if (storedRecording()) setModal({ type: 'voice', initialText: '' });
   }, [authState, settings, modal]);
 
   // Hosts can ask for a refresh after changing data out-of-band (e.g. "Mark done" on a notification).

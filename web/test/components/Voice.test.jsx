@@ -731,3 +731,99 @@ describe('<VoiceModal> where the words came from', () => {
     expect(captured(server)[0]).toMatchObject({ text: 'article about sourdough', source: 'share' });
   });
 });
+
+describe('<VoiceModal> a recording that could not be written down', () => {
+  const kept = () => JSON.parse(localStorage.getItem('flow_voice_recording') || 'null');
+  const tryAgain = () => userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+  it('is kept on the device, and Try again sends the same recording again', async () => {
+    let down = true;
+    const server = installFakeServer({ routes: { 'POST /ai/transcribe': () => (down ? fail(502, 'Whisper is not answering')() : { text: 'renew the passport' }) } });
+    const Voice = await loadVoice();
+    render(<Voice whisperEnabled onClose={vi.fn()} onResult={vi.fn()} />);
+    await tapToSpeak();
+    await stop();
+    expect(await screen.findByText('Whisper is not answering')).toBeInTheDocument();
+    expect(screen.getByText('The recording is kept on this device until it is written down or you discard it. Try again, or type what you said.')).toBeInTheDocument();
+    expect(kept()).not.toBeNull();
+    down = false;
+    await tryAgain();
+    await waitFor(() => expect(textBox()).toHaveValue('renew the passport'));
+    const uploads = server.calls.filter((c) => c.path === '/ai/transcribe');
+    expect(uploads).toHaveLength(2);
+    expect(uploads[1].body.size).toBe(uploads[0].body.size);
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(kept()).toBeNull();
+  });
+
+  it('offline, it is kept and the words can be typed and saved instead', async () => {
+    installFakeServer({ routes: { 'POST /ai/transcribe': offline(), 'POST /capture': { ok: true, spoken: 'Saved.', capture: { id: 'c1' } } } });
+    const Voice = await loadVoice();
+    const onCaptured = vi.fn();
+    render(<Voice whisperEnabled onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await tapToSpeak();
+    await stop();
+    expect(await screen.findByText('Could not reach the server to write the recording down.')).toBeInTheDocument();
+    await userEvent.type(textBox(), 'renew the passport');
+    await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledWith('Saved.'));
+    expect(kept()).not.toBeNull(); // only Discard or a transcript removes it
+  });
+
+  it('an ended sign-in leads to signing in, and the recording waits on the device', async () => {
+    localStorage.setItem('flow_token', 'old');
+    installFakeServer({ routes: { 'POST /ai/transcribe': () => new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 }) } });
+    const unauthorized = vi.fn();
+    window.addEventListener('flow:unauthorized', unauthorized);
+    try {
+      const Voice = await loadVoice();
+      render(<Voice whisperEnabled onClose={vi.fn()} onResult={vi.fn()} />);
+      await tapToSpeak();
+      await stop();
+      await waitFor(() => expect(unauthorized).toHaveBeenCalledOnce());
+      expect(localStorage.getItem('flow_token')).toBeNull();
+      expect(kept()).not.toBeNull();
+    } finally {
+      window.removeEventListener('flow:unauthorized', unauthorized);
+    }
+  });
+
+  it('a recording kept from before is offered when the dialog opens, and Discard recording forgets it', async () => {
+    const at = new Date(2026, 11, 10, 14, 5).getTime();
+    localStorage.setItem('flow_voice_recording', JSON.stringify({ type: 'audio/webm', at, data: btoa('x'.repeat(4000)) }));
+    const server = installFakeServer({ routes: { 'POST /ai/transcribe': { text: 'renew the passport' } } });
+    const Voice = await loadVoice();
+    const { unmount } = render(<Voice whisperEnabled onClose={vi.fn()} onResult={vi.fn()} />);
+    const time = new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    expect(screen.getByText(`A recording from ${time} has not been written down yet.`)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Discard recording' }));
+    expect(screen.queryByText(/has not been written down/)).toBeNull();
+    expect(kept()).toBeNull();
+    expect(server.calls.some((c) => c.path === '/ai/transcribe')).toBe(false);
+    unmount();
+
+    localStorage.setItem('flow_voice_recording', JSON.stringify({ type: 'audio/webm', at, data: btoa('x'.repeat(4000)) }));
+    render(<Voice whisperEnabled onClose={vi.fn()} onResult={vi.fn()} />);
+    await tryAgain();
+    await waitFor(() => expect(textBox()).toHaveValue('renew the passport'));
+    expect(kept()).toBeNull();
+  });
+
+  it('when the device cannot store it, it says the recording lasts only while the dialog is open', async () => {
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === 'flow_voice_recording') throw new DOMException('full', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    let down = true;
+    installFakeServer({ routes: { 'POST /ai/transcribe': () => (down ? fail(502, 'Whisper is not answering')() : { text: 'renew the passport' }) } });
+    const Voice = await loadVoice();
+    render(<Voice whisperEnabled onClose={vi.fn()} onResult={vi.fn()} />);
+    await tapToSpeak();
+    await stop();
+    expect(await screen.findByText('The recording is kept only while this dialog is open. Try again, or type what you said.')).toBeInTheDocument();
+    down = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(textBox()).toHaveValue('renew the passport'));
+  });
+});

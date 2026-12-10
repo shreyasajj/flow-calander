@@ -28,6 +28,12 @@ export function authHeaders(extra = {}) {
   return h;
 }
 
+/** The server refused the session: forget the token and let the app ask to sign in again. */
+export function sessionEnded() {
+  localStorage.removeItem('flow_token');
+  window.dispatchEvent(new Event('flow:unauthorized'));
+}
+
 export async function api(path, options = {}) {
   const res = await fetch(apiUrl(path), {
     ...options,
@@ -35,8 +41,7 @@ export async function api(path, options = {}) {
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   if (res.status === 401) {
-    localStorage.removeItem('flow_token');
-    window.dispatchEvent(new Event('flow:unauthorized'));
+    sessionEnded();
     throw Object.assign(new Error('Unauthorized'), { status: 401 });
   }
   const data = await res.json().catch(() => ({}));
