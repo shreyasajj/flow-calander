@@ -41,9 +41,19 @@ test('an answer with no JSON is an error', async () => {
   await assert.rejects(call(), /valid JSON/);
 });
 
+test('an answer that is not JSON is marked as unusable output', async () => {
+  for (const content of ['I would rather not.', 'Sure! {"a": oops} done', '']) {
+    answer(content);
+    await assert.rejects(call(), (e) => e.badOutput === true && /valid JSON/.test(e.message), JSON.stringify(content));
+  }
+  fake.on('POST /api/chat', { body: 'not json at all' });
+  await assert.rejects(call(), (e) => e.badOutput === true);
+});
+
 test('an error status is reported with the start of the body', async () => {
   fake.on('POST /api/chat', { status: 500, body: 'model not found' });
   await assert.rejects(call(), /^Error: Ollama responded 500: model not found$/);
+  await assert.rejects(call(), (e) => e.upstreamStatus === 500 && !e.badOutput);
 });
 
 test('a call that takes longer than the timeout is abandoned', async () => {

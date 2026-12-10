@@ -163,3 +163,36 @@ test('the summary counts only what was written', () => {
   ];
   for (const [input, sentence] of cases) assert.equal(summarize(input), sentence, JSON.stringify(input));
 });
+
+test('an absurd duration from the model is capped at eight hours', () => {
+  assert.equal(one({ duration_minutes: 1e12 }).fields.duration_minutes, 480);
+  assert.equal(one({ duration_minutes: 1e12 }).fields.min_chunk_minutes, 60);
+  assert.equal(one({ duration_minutes: 480 }).fields.duration_minutes, 480);
+  const start = Date.UTC(2030, 0, 8, 15);
+  assert.equal(one({ kind: 'event', start: '2030-01-08T15:00', duration_minutes: 1e12 }).fields.end_ts, start + 480 * MIN);
+});
+
+test('a date that is not a full local date and time is treated as not given', () => {
+  for (const deadline of ['5', '2030', '2030-01-10', '2030-01-10T17:00Z', '2030-01-10T17:00+02:00', 'Friday 17:00', 42]) {
+    const item = one({ deadline, stated: ['deadline'] });
+    assert.equal(item.fields.deadline_ts, null, String(deadline));
+    assert.equal(item.kind, 'task', 'the item itself is kept');
+  }
+  assert.equal(one({ deadline: '2030-01-10T17:00:30' }).fields.deadline_ts, Date.UTC(2030, 0, 10, 17, 0, 30));
+  assert.deepEqual(one({ kind: 'event', title: 'Dentist', start: '2030-01-08' }).fields,
+    { start_ts: null, end_ts: null, inferred: ['start_ts', 'end_ts'] });
+  const start = Date.UTC(2030, 0, 8, 15);
+  assert.equal(one({ kind: 'event', start: '2030-01-08T15:00', end: '2030-01-08' }).fields.end_ts, start + 60 * MIN);
+});
+
+test('dates far from the time of capture are treated as not given', () => {
+  // ctx.local is 2030-01-07T09:30: from a day before to two years after is kept.
+  assert.equal(one({ deadline: '2030-01-06T10:00' }).fields.deadline_ts, Date.UTC(2030, 0, 6, 10));
+  assert.equal(one({ deadline: '2032-01-06T09:00' }).fields.deadline_ts, Date.UTC(2032, 0, 6, 9));
+  assert.equal(one({ deadline: '2030-01-06T09:00' }).fields.deadline_ts, null, 'more than a day before');
+  assert.equal(one({ deadline: '2001-01-01T17:00' }).fields.deadline_ts, null);
+  assert.equal(one({ deadline: '2035-01-01T17:00' }).fields.deadline_ts, null);
+  assert.equal(one({ kind: 'event', start: '1999-01-08T15:00' }).fields.start_ts, null);
+  const start = Date.UTC(2030, 0, 8, 15);
+  assert.equal(one({ kind: 'event', start: '2030-01-08T15:00', end: '2099-01-08T15:00' }).fields.end_ts, start + 60 * MIN);
+});

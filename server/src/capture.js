@@ -14,20 +14,48 @@ export const DUPLICATE_WINDOW_MS = 120_000;
 const MAX_KEY = 200;
 const MAX_WAIT_MS = 8000;
 const MAX_ERROR = 300;
+/** captured_at may be this far ahead of the server's clock (device clocks drift)… */
+const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+/** …and at most this old (a device that was offline for a long time). */
+const MAX_CAPTURE_AGE_MS = 365 * 24 * 60 * 60 * 1000;
 const BACKOFF_STEPS = [1, 5, 15, 30];
 
 /** After this many unusable answers the text is kept as a note instead of being retried again. */
 const MAX_BAD_OUTPUTS = 3;
 const MODEL_DOWN_WARNING = 'The AI model is unavailable; this will be sorted later.';
 
+/**
+ * What is stored as last_error (and shown by the inbox and /api/status): a short reason, never the
+ * error's message, which can quote the model's answer and through it the captured text.
+ */
+export const FAILURES = {
+  unreachable: 'model unreachable',
+  timeout: 'model timed out',
+  failed: 'model failed',
+  unreadable: 'model answer unreadable',
+  save: 'could not save',
+};
+/** The reasons that mean the model itself is out of service. */
+const MODEL_DOWN = new Set([FAILURES.unreachable, FAILURES.timeout, FAILURES.failed]);
+
+/** The reason for an error thrown while asking the model. */
+function modelFailure(e) {
+  if (e.badOutput) return FAILURES.unreadable;
+  if (e.name === 'TimeoutError' || e.name === 'AbortError') return FAILURES.timeout;
+  if (e.upstreamStatus) return FAILURES.failed;
+  return FAILURES.unreachable;
+}
+
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const invalid = (message, fields) => Object.assign(new Error(message), { status: 400, fields });
 
 /**
- * Validate a capture request. Returns { text, source, idempotencyKey, waitMs } or throws
+ * Validate a capture request. Returns { text, source, idempotencyKey, waitMs, capturedAt } or throws
  * Object.assign(new Error(message), { status: 400, fields: { <name>: 'required'|'too_long'|'invalid' } }).
+ * capturedAt (from captured_at, epoch ms) is when the words were said on a device that could not
+ * send them at once; null when not given.
  */
-export function parseCaptureRequest(body, headerKey) {
+export function parseCaptureRequest(body, headerKey, now = Date.now()) {
   const b = body || {};
   const fields = {};
   const messages = [];
@@ -49,12 +77,20 @@ export function parseCaptureRequest(body, headerKey) {
     fail('wait_ms', 'invalid', `wait_ms must be a whole number from 0 to ${MAX_WAIT_MS}`);
   }
 
+  const capturedAt = b.captured_at ?? null;
+  if (capturedAt !== null && (!Number.isInteger(capturedAt) || capturedAt > now + MAX_CLOCK_SKEW_MS || capturedAt < now - MAX_CAPTURE_AGE_MS)) {
+    fail('captured_at', 'invalid', 'captured_at must be a time in milliseconds, not in the future and at most a year ago');
+  }
+
   if (messages.length) throw invalid(messages.join('; '), fields);
-  return { text, source, idempotencyKey: key, waitMs };
+  return { text, source, idempotencyKey: key, waitMs, capturedAt };
 }
 
-/** Store a capture, or find the one this request repeats. @returns {{ capture: object, duplicate: boolean }} */
-export function createCapture(db, { text, source, idempotencyKey }, { makeId, now }) {
+/**
+ * Store a capture, or find the one this request repeats. created_at is capturedAt when given (the
+ * time the words were said), otherwise now. @returns {{ capture: object, duplicate: boolean }}
+ */
+export function createCapture(db, { text, source, idempotencyKey, capturedAt = null }, { makeId, now }) {
   return db.transaction(() => {
     const byKey = idempotencyKey && db.prepare('SELECT * FROM captures WHERE idempotency_key = ?').get(idempotencyKey);
     if (byKey) return { capture: byKey, duplicate: true };
@@ -64,7 +100,7 @@ export function createCapture(db, { text, source, idempotencyKey }, { makeId, no
     if (repeat) return { capture: repeat, duplicate: true };
     const id = makeId();
     db.prepare(`INSERT INTO captures (id, text, source, idempotency_key, status, attempts, bad_outputs, next_attempt_at, created_at)
-      VALUES (?, ?, ?, ?, 'pending', 0, 0, ?, ?)`).run(id, text, source, idempotencyKey, now, now);
+      VALUES (?, ?, ?, ?, 'pending', 0, 0, ?, ?)`).run(id, text, source, idempotencyKey, now, capturedAt ?? now);
     return { capture: db.prepare('SELECT * FROM captures WHERE id = ?').get(id), duplicate: false };
   })();
 }
@@ -171,33 +207,32 @@ export function recoverInterrupted(db, now) {
  * Interpret one capture. Safe to call concurrently and repeatedly: only the caller that claims the
  * capture works on it, and items, created tasks and the processed status are written in one
  * transaction after the model has answered.
- * deps = { extract(text, ctx), context(), settings(), createTask(fields), replan(), onFailure?(id, error),
+ * deps = { extract(text, ctx), context(capture), settings(), createTask(fields), replan(), onFailure?(id, error),
  *          makeId(), now(), retryBaseMs }
  * @returns {Promise<{ outcome: 'processed' | 'retry' | 'skipped', createdTasks: number }>}
  */
 export async function processCapture(db, id, deps) {
   if (!claimCapture(db, id)) return { outcome: 'skipped', createdTasks: 0 };
   const capture = db.prepare('SELECT * FROM captures WHERE id = ?').get(id);
-  const retry = (e, badOutput) => {
-    releaseCapture(db, id, { error: e.message, badOutput, retryBaseMs: deps.retryBaseMs, now: deps.now() });
+  const retry = (e, reason) => {
+    releaseCapture(db, id, { error: reason, badOutput: reason === FAILURES.unreadable, retryBaseMs: deps.retryBaseMs, now: deps.now() });
     deps.onFailure?.(id, e);
     return { outcome: 'retry', createdTasks: 0 };
   };
 
   let ctx;
-  let parsed;
   try {
-    ctx = deps.context();
-    parsed = await deps.extract(capture.text, ctx);
+    // Relative dates ("tomorrow") are meant from when the words were said, not from now.
+    ctx = deps.context(capture);
   } catch (e) {
-    return retry(e, false);
+    return retry(e, FAILURES.save);
   }
   let items;
   try {
-    items = normalizeItems(parsed, capture.text, ctx);
+    items = normalizeItems(await deps.extract(capture.text, ctx), capture.text, ctx);
   } catch (e) {
     // Retrying a model that keeps answering nonsense achieves nothing: keep the words as a note.
-    if (capture.bad_outputs + 1 < MAX_BAD_OUTPUTS) return retry(e, true);
+    if (!e.badOutput || capture.bad_outputs + 1 < MAX_BAD_OUTPUTS) return retry(e, modelFailure(e));
     items = normalizeItems({ items: [] }, capture.text, ctx);
   }
 
@@ -226,7 +261,7 @@ export async function processCapture(db, id, deps) {
       return created;
     })();
   } catch (e) {
-    return retry(e, false);
+    return retry(e, FAILURES.save);
   }
   if (createdTasks === null) return { outcome: 'skipped', createdTasks: 0 };
   if (createdTasks) deps.replan();
@@ -242,21 +277,25 @@ export async function processDue(db, deps) {
   return processed;
 }
 
-/** The reply envelope of docs/API.md §1.3 for a capture as it is now. */
+/**
+ * The reply envelope of docs/API.md §1.3 for a capture as it is now. A capture deleted meanwhile
+ * (while the request waited for the model) is reported with status 'deleted'.
+ */
 export function captureReply(db, id, { duplicate = false } = {}) {
   const capture = db.prepare('SELECT * FROM captures WHERE id = ?').get(id);
   const items = db.prepare('SELECT * FROM capture_items WHERE capture_id = ? ORDER BY position').all(id);
   const isTask = (i) => i.status === 'applied' && i.entity_type === 'task';
-  const modelDown = capture.status !== 'processed' && Boolean(capture.last_error);
+  const status = capture?.status ?? 'deleted';
+  const modelDown = status !== 'processed' && MODEL_DOWN.has(capture?.last_error);
   return {
     ok: true,
     spoken: summarize({
-      status: capture.status,
-      items: items.filter((i) => !isTask(i)),
+      status,
+      items: items.filter((i) => !isTask(i) && i.status !== 'dismissed'),
       createdTasks: items.filter(isTask).length,
       modelDown,
     }),
-    capture: { id, status: capture.status, duplicate },
+    capture: { id, status, duplicate },
     conversation_id: null,
     results: items.map((i) => (isTask(i)
       ? { type: 'task', id: i.entity_id, action: 'created', title: i.title }
@@ -275,6 +314,8 @@ export function applyItem(db, itemId, overrides, deps) {
   if (row.status !== 'open') throw Object.assign(failure(409, 'This item was already handled'), { current: itemView(db, row) });
   if (row.kind === 'event') throw failure(400, 'Review events in the event form');
   const { inferred, ...fields } = JSON.parse(row.fields);
+  // The project it was matched to may have been deleted since: the task is made without it.
+  if (fields.project_id && !db.prepare('SELECT 1 FROM projects WHERE id = ?').get(fields.project_id)) fields.project_id = null;
   let task;
   try {
     task = db.transaction(() => {

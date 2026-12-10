@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { trustProxySetting, listenOptions, isValidTimeZone } from '../../src/config.js';
+import { trustProxySetting, listenOptions, isValidTimeZone, captureOptions } from '../../src/config.js';
 
 test('TRUST_PROXY: a hop count, true, or a named range; unset means no proxy', () => {
   assert.equal(trustProxySetting('2'), 2);
@@ -28,4 +28,14 @@ test('data lives in DATA_DIR, or ./data next to where the server was started', a
 test('time zones: real IANA names only', () => {
   for (const tz of ['UTC', 'Europe/London', 'America/New_York', 'Asia/Kolkata']) assert.equal(isValidTimeZone(tz), true, tz);
   for (const tz of ['Mars/Olympus', 'EST5EDT/Nowhere', '', null, 42]) assert.equal(isValidTimeZone(tz), false, String(tz));
+});
+
+test('capture timings default when unset, and also when not a positive number', () => {
+  const defaults = { tickMs: 30000, retryBaseMs: 60000, timeoutMs: 120000 };
+  assert.deepEqual(captureOptions({}), defaults);
+  assert.deepEqual(captureOptions({ CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100', CAPTURE_LLM_TIMEOUT_MS: '2000' }),
+    { tickMs: 150, retryBaseMs: 100, timeoutMs: 2000 });
+  for (const bad of ['2 minutes', 'NaN', '0', '-5', 'Infinity', '']) {
+    assert.deepEqual(captureOptions({ CAPTURE_TICK_MS: bad, CAPTURE_RETRY_BASE_MS: bad, CAPTURE_LLM_TIMEOUT_MS: bad }), defaults, bad);
+  }
 });

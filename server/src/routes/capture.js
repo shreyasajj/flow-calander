@@ -4,6 +4,7 @@ import { chatJson } from '../llm.js';
 import { extractionPrompt, EXTRACT_SCHEMA } from '../extract.js';
 import { normalizeTask, insertTask } from '../tasks.js';
 import { schemaVersion } from '../migrate.js';
+import { captureOptions } from '../config.js';
 import {
   parseCaptureRequest, createCapture, getCapture, listCaptures, deleteCapture, recoverInterrupted,
   processCapture, processDue, captureReply, applyItem, updateItem,
@@ -34,13 +35,11 @@ const handle = (fn) => async (req, res) => {
 /**
  * @param app  Express app (auth middleware already installed)
  * @param {{ db, uid, getSettings, aiSettings, localNow, rebuildSchedule, env }} deps
- * Reads env.CAPTURE_TICK_MS (default 30000), env.CAPTURE_RETRY_BASE_MS (default 60000),
- * env.CAPTURE_LLM_TIMEOUT_MS (default 120000).
+ * Reads env.CAPTURE_TICK_MS, env.CAPTURE_RETRY_BASE_MS and env.CAPTURE_LLM_TIMEOUT_MS (see captureOptions).
+ * The planning time zone must already be applied: the first pass runs at once.
  */
 export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, rebuildSchedule, env }) {
-  const tickMs = Number(env.CAPTURE_TICK_MS || 30000);
-  const retryBaseMs = Number(env.CAPTURE_RETRY_BASE_MS || 60000);
-  const timeoutMs = Number(env.CAPTURE_LLM_TIMEOUT_MS || 120000);
+  const { tickMs, retryBaseMs, timeoutMs } = captureOptions(env);
   const ai = { last_ok_at: null, last_latency_ms: null };
 
   const createTask = (fields) => insertTask(db, normalizeTask(fields), { id: uid(), now: Date.now() });
@@ -55,7 +54,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       ai.last_latency_ms = ai.last_ok_at - started;
       return parsed;
     },
-    context: () => ({ ...localNow(), projects: db.prepare('SELECT id, name FROM projects ORDER BY created_at').all() }),
+    // "Tomorrow" means the day after the words were said, in the planning time zone.
+    context: (capture) => ({ ...localNow(capture.created_at), projects: db.prepare('SELECT id, name FROM projects ORDER BY created_at').all() }),
     settings: getSettings,
     createTask,
     replan: rebuildSchedule,

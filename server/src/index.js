@@ -99,6 +99,8 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
+// The planning zone first: the capture loop's first pass runs at once and reads local times.
+applyTimeZone(getSettings().timeZone);
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, rebuildSchedule, env: process.env });
 
 function respondWithSchedule(res, extra = {}) {
@@ -512,7 +514,11 @@ app.put('/api/settings', (req, res) => {
     personalHours: { ...current.personalHours, ...(req.body?.personalHours || {}) },
     ollama: { ...current.ollama, ...(req.body?.ollama || {}) },
     whisper: { ...current.whisper, ...(req.body?.whisper || {}) },
-    capture: { ...current.capture, autoCreateTasks: Boolean(req.body?.capture?.autoCreateTasks ?? current.capture.autoCreateTasks) },
+    // Only a real boolean switches it: Boolean("false") would be true.
+    capture: {
+      ...current.capture,
+      autoCreateTasks: typeof req.body?.capture?.autoCreateTasks === 'boolean' ? req.body.capture.autoCreateTasks : current.capture.autoCreateTasks,
+    },
     autoTimeZone: req.body?.autoTimeZone !== undefined ? Boolean(req.body.autoTimeZone) : current.autoTimeZone,
   };
   if (!isValidTimeZone(next.timeZone)) return res.status(400).json({ error: `Unknown time zone: ${next.timeZone}` });
@@ -533,7 +539,6 @@ app.use(express.static(webDist));
 app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(webDist, 'index.html')));
 
 seedIfEmpty();
-applyTimeZone(getSettings().timeZone);
 startSyncLoop(() => rebuildSchedule());
 const { port, host } = listenOptions(process.env);
 const httpServer = app.listen(port, host, () => {

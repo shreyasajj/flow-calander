@@ -7,6 +7,11 @@ const MAX_TITLE = 200;
 const MAX_DETAIL = 2000;
 const PRIORITIES = ['asap', 'high', 'medium', 'low'];
 const MINUTE = 60 * 1000;
+const DAY = 24 * 60 * MINUTE;
+/** The task form has no upper bound; a captured task longer than a working day is a misreading. */
+const MAX_DURATION = 8 * 60;
+/** A date the model resolved must look like 'YYYY-MM-DDTHH:MM' (seconds allowed), with no zone. */
+const LOCAL_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/;
 
 /** JSON schema passed to the model as `format`. */
 export const EXTRACT_SCHEMA = {
@@ -61,9 +66,25 @@ Respond with JSON only.`;
 
 /** 'YYYY-MM-DDTHH:MM' local time → epoch ms, or null. */
 function parseLocal(value) {
-  if (!value) return null;
+  if (typeof value !== 'string' || !LOCAL_DATE_TIME.test(value)) return null;
   const t = new Date(value).getTime();
   return Number.isNaN(t) ? null : t;
+}
+
+/**
+ * A date from the model, kept only when it lies between a day before the capture (`ctx.local`) and
+ * two years after it; anything else is treated as not given.
+ */
+function parseNear(value, ctx) {
+  const t = parseLocal(value);
+  const at = parseLocal(ctx.local);
+  return t !== null && t >= at - DAY && t <= at + 730 * DAY ? t : null;
+}
+
+/** The model's duration in minutes, or null when it is not a positive number; at most MAX_DURATION. */
+function minutesOf(value) {
+  const minutes = Number(value);
+  return Number.isFinite(minutes) && minutes > 0 ? Math.min(minutes, MAX_DURATION) : null;
 }
 
 const clip = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
@@ -79,29 +100,26 @@ function inferredOf(fields, stated) {
   return Object.keys(fields).filter((k) => !said.has(k));
 }
 
-function taskFields(e, projects) {
+function taskFields(e, ctx) {
   // Small models sometimes answer "a while" or -1; fall back to the 30-minute default.
-  const minutes = Number(e.duration_minutes);
-  const duration = Number.isFinite(minutes) && minutes > 0 ? Math.max(15, Math.round(minutes / 15) * 15) : 30;
+  const minutes = minutesOf(e.duration_minutes);
+  const duration = minutes !== null ? Math.max(15, Math.round(minutes / 15) * 15) : 30;
   const name = typeof e.project === 'string' ? e.project.trim().toLowerCase() : '';
   return {
     priority: PRIORITIES.includes(e.priority) ? e.priority : 'medium',
     duration_minutes: duration,
     min_chunk_minutes: Math.min(60, duration),
-    deadline_ts: parseLocal(e.deadline),
+    deadline_ts: parseNear(e.deadline, ctx),
     category: e.category === 'personal' ? 'personal' : 'work',
-    project_id: projects.find((p) => p.name.toLowerCase() === name)?.id ?? null,
+    project_id: ctx.projects.find((p) => p.name.toLowerCase() === name)?.id ?? null,
   };
 }
 
-function eventFields(e) {
-  const start_ts = parseLocal(e.start);
+function eventFields(e, ctx) {
+  const start_ts = parseNear(e.start, ctx);
   if (start_ts === null) return { start_ts: null, end_ts: null };
-  let end_ts = parseLocal(e.end);
-  if (end_ts === null || end_ts <= start_ts) {
-    const minutes = Number(e.duration_minutes);
-    end_ts = start_ts + (Number.isFinite(minutes) && minutes > 0 ? minutes : 60) * MINUTE;
-  }
+  let end_ts = parseNear(e.end, ctx);
+  if (end_ts === null || end_ts <= start_ts) end_ts = start_ts + (minutesOf(e.duration_minutes) ?? 60) * MINUTE;
   return { start_ts, end_ts };
 }
 
@@ -122,8 +140,8 @@ export function normalizeItems(parsed, text, ctx) {
     let kind = ITEM_KINDS.includes(e.kind) ? e.kind : 'note';
     if (kind === 'task' && e.commitment !== 'clear') kind = 'idea';
     let fields = {};
-    if (kind === 'task' || kind === 'idea') fields = taskFields(e, ctx.projects);
-    else if (kind === 'event') fields = eventFields(e);
+    if (kind === 'task' || kind === 'idea') fields = taskFields(e, ctx);
+    else if (kind === 'event') fields = eventFields(e, ctx);
     return { kind, title: clip(e.title, MAX_TITLE), detail: clip(e.detail, MAX_DETAIL), fields: { ...fields, inferred: inferredOf(fields, e.stated) } };
   });
 }
@@ -136,6 +154,7 @@ const joinAnd = (parts) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')}
  * turned into tasks), each with its `kind`; `createdTasks` is the number of task rows written.
  */
 export function summarize({ status, items, createdTasks, modelDown }) {
+  if (status === 'deleted') return 'Saved, then deleted from your inbox.';
   if (status !== 'processed') {
     return modelDown
       ? "Saved. The AI is unavailable right now, so I'll sort it out when it's back."
@@ -146,6 +165,7 @@ export function summarize({ status, items, createdTasks, modelDown }) {
   const kept = [...counts].map(([kind, n]) => plural(n, kind));
   if (createdTasks && kept.length) return `Saved. I added ${plural(createdTasks, 'task')} and kept ${joinAnd(kept)} in your inbox.`;
   if (createdTasks) return `Saved. I added ${plural(createdTasks, 'task')}.`;
+  if (!items.length) return 'Saved. Nothing from it is left in your inbox.';
   // A task kept in the inbox is not a task yet, so it is called an item.
   const word = counts.size === 1 && !counts.has('task') ? items[0].kind : 'item';
   return `Saved. I kept ${plural(items.length, word)} in your inbox.`;

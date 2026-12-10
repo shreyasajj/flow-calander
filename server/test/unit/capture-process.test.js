@@ -89,7 +89,7 @@ test('a model that cannot be reached leaves the capture queued with the reason',
   assert.deepEqual(await processCapture(db, c.id, deps), { outcome: 'retry', createdTasks: 0 });
   const r = row(c.id);
   assert.equal(r.status, 'pending');
-  assert.equal(r.last_error, 'fetch failed');
+  assert.equal(r.last_error, 'model unreachable');
   assert.ok(r.next_attempt_at > T0);
   assert.equal(r.bad_outputs, 0);
   assert.equal(rows('capture_items').length, 0);
@@ -124,7 +124,7 @@ test('nothing is written when applying items throws', async () => {
   assert.equal(rows('capture_items').length, 0);
   assert.equal(rows('tasks').length, 0, 'the first task was rolled back');
   assert.equal(row(c.id).status, 'pending');
-  assert.equal(row(c.id).last_error, 'disk full');
+  assert.equal(row(c.id).last_error, 'could not save');
   assert.equal(calls.replan, 0);
 });
 
@@ -292,4 +292,119 @@ test('an item can be dismissed, reopened and linked to an event', async () => {
   assert.deepEqual(status(() => updateItem(db, event.id, { status: 'done' }))[0], 400);
   assert.deepEqual(status(() => updateItem(db, event.id, undefined))[0], 400);
   assert.deepEqual(status(() => updateItem(db, 'nope', { status: 'open' })), [404, 'Item not found']);
+});
+
+test('relative dates are read against the time the capture was made, not the time it is sorted', async () => {
+  const { db, deps, model, clock, capture } = setup();
+  model.answer = { items: [entry({ title: 'Later' })] };
+  const c = capture('call the bank tomorrow', T0);
+  clock.now = T0 + 10 * 60 * 60 * 1000; // sorted ten hours later
+  const seen = [];
+  const context = deps.context;
+  deps.context = (row) => { seen.push(row.created_at); return context(row); };
+  await processCapture(db, c.id, deps);
+  assert.deepEqual(seen, [T0]);
+});
+
+test('an answer that is not JSON counts as unusable, so the text becomes a note after three', async () => {
+  const { db, deps, model, clock, capture, rows, row } = setup();
+  model.answer = Object.assign(new Error('Model did not return valid JSON'), { badOutput: true });
+  const c = capture('sort my receipts');
+  for (const expected of [1, 2]) {
+    assert.equal((await processCapture(db, c.id, deps)).outcome, 'retry');
+    assert.equal(row(c.id).bad_outputs, expected);
+    assert.equal(row(c.id).last_error, 'model answer unreadable');
+    clock.now = row(c.id).next_attempt_at;
+  }
+  assert.equal((await processCapture(db, c.id, deps)).outcome, 'processed');
+  assert.deepEqual(rows('capture_items').map((i) => [i.kind, i.detail]), [['note', 'sort my receipts']]);
+});
+
+test('the stored error is a short reason, never the error message', async () => {
+  const secret = 'zebra-quartz-9981';
+  const cases = [
+    [new TypeError(`fetch failed ${secret}`), 'model unreachable'],
+    [Object.assign(new Error(`aborted ${secret}`), { name: 'TimeoutError' }), 'model timed out'],
+    [Object.assign(new Error(`aborted ${secret}`), { name: 'AbortError' }), 'model timed out'],
+    [Object.assign(new Error(`Ollama responded 500: ${secret}`), { upstreamStatus: 500 }), 'model failed'],
+    [Object.assign(new Error(`Unexpected token in ${secret}`), { badOutput: true }), 'model answer unreadable'],
+  ];
+  for (const [error, reason] of cases) {
+    const { db, deps, model, capture, row } = setup();
+    model.answer = error;
+    const c = capture(secret);
+    await processCapture(db, c.id, deps);
+    assert.equal(row(c.id).last_error, reason, error.message);
+  }
+  const { db, deps, model, capture, row } = setup();
+  model.answer = { items: [entry({ title: secret })] };
+  deps.createTask = () => { throw new Error(`constraint failed: ${secret}`); };
+  const c = capture('a write that fails');
+  await processCapture(db, c.id, deps);
+  assert.equal(row(c.id).last_error, 'could not save');
+  const broken = setup();
+  broken.deps.context = () => { throw new Error('no such table: projects'); };
+  const b = broken.capture('context fails');
+  assert.equal((await processCapture(broken.db, b.id, broken.deps)).outcome, 'retry');
+  assert.equal(broken.row(b.id).last_error, 'could not save');
+});
+
+test('the reply says the AI is unavailable only when the model is the problem', async () => {
+  const { db, deps, model, capture } = setup();
+  model.answer = { items: [entry({ title: 'x' })] };
+  deps.createTask = () => { throw new Error('disk I/O error'); };
+  const c = capture('database trouble');
+  await processCapture(db, c.id, deps);
+  const reply = captureReply(db, c.id);
+  assert.equal(reply.spoken, "Saved. I'll sort it out in a moment.");
+  assert.deepEqual(reply.warnings, []);
+
+  model.answer = Object.assign(new Error('Model did not return valid JSON'), { badOutput: true });
+  const odd = capture('odd answer');
+  await processCapture(db, odd.id, deps);
+  assert.doesNotMatch(captureReply(db, odd.id).spoken, /unavailable/);
+
+  for (const error of [new TypeError('fetch failed'), Object.assign(new Error('x'), { name: 'TimeoutError' }), Object.assign(new Error('x'), { upstreamStatus: 503 })]) {
+    model.answer = error;
+    const down = capture(`down ${error.name} ${error.upstreamStatus}`);
+    await processCapture(db, down.id, deps);
+    assert.match(captureReply(db, down.id).spoken, /AI is unavailable/, error.name);
+  }
+});
+
+test('a capture deleted while the request waited gets a reply, not an error', () => {
+  const { db, capture } = setup();
+  const c = capture('gone soon');
+  deleteCapture(db, c.id);
+  const reply = captureReply(db, c.id);
+  assert.deepEqual(Object.keys(reply).sort(), [...ENVELOPE_KEYS].sort());
+  assert.deepEqual(reply.capture, { id: c.id, status: 'deleted', duplicate: false });
+  assert.equal(reply.spoken, 'Saved, then deleted from your inbox.');
+  assert.deepEqual(reply.results, []);
+});
+
+test('dismissed items are not counted as kept in the inbox', async () => {
+  const { db, deps, model, capture, rows } = setup();
+  model.answer = { items: [entry({ kind: 'idea', title: 'One', commitment: 'tentative' }), entry({ kind: 'idea', title: 'Two', commitment: 'tentative' })] };
+  const c = capture('one and two');
+  await processCapture(db, c.id, deps);
+  updateItem(db, rows('capture_items')[0].id, { status: 'dismissed' });
+  assert.equal(captureReply(db, c.id, { duplicate: true }).spoken, 'Saved. I kept 1 idea in your inbox.');
+  updateItem(db, rows('capture_items')[1].id, { status: 'dismissed' });
+  assert.equal(captureReply(db, c.id, { duplicate: true }).spoken, 'Saved. Nothing from it is left in your inbox.');
+});
+
+test('an item whose project was deleted becomes a task without a project', async () => {
+  const { db, deps, model, capture, rows } = setup({ autoCreateTasks: false });
+  db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p1', 'Garden', '#123456', 1)").run();
+  deps.context = () => ({ local: '2030-01-07T09:00', weekday: 'Monday', projects: [{ id: 'p1', name: 'Garden' }] });
+  model.answer = { items: [entry({ title: 'Prune the roses', project: 'Garden' })] };
+  const c = capture('prune the roses for the garden project');
+  await processCapture(db, c.id, deps);
+  const item = rows('capture_items')[0];
+  assert.equal(JSON.parse(item.fields).project_id, 'p1');
+  db.prepare("DELETE FROM projects WHERE id = 'p1'").run();
+  const { task } = applyItem(db, item.id, {}, deps);
+  assert.equal(task.project_id, null);
+  assert.equal(rows('tasks')[0].title, 'Prune the roses');
 });

@@ -28,3 +28,22 @@ export function isValidTimeZone(tz) {
     return false;
   }
 }
+
+/** A positive number of milliseconds from `value`, or `fallback` when unset or unusable. */
+const positiveMs = (value, fallback) => {
+  const n = Number(value);
+  return value && Number.isFinite(n) && n > 0 ? n : fallback;
+};
+
+/**
+ * Capture timings: CAPTURE_TICK_MS (background retry loop, default 30000), CAPTURE_RETRY_BASE_MS
+ * (first retry delay, default 60000), CAPTURE_LLM_TIMEOUT_MS (one model call, default 120000). An
+ * unusable value falls back to the default: a timeout of NaN would mean no timeout at all.
+ */
+export function captureOptions(env) {
+  return {
+    tickMs: positiveMs(env.CAPTURE_TICK_MS, 30000),
+    retryBaseMs: positiveMs(env.CAPTURE_RETRY_BASE_MS, 60000),
+    timeoutMs: positiveMs(env.CAPTURE_LLM_TIMEOUT_MS, 120000),
+  };
+}

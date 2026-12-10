@@ -3,7 +3,8 @@
 /**
  * One structured-output call to Ollama's /api/chat. Returns the parsed JSON object.
  * @param {{base:string, model:string, system:string, messages:{role:string,content:string}[], format:object, timeoutMs?:number}} p
- * @throws Error('Ollama responded <status>[: <first 200 chars>]'), Error('Model did not return valid JSON'),
+ * @throws Error('Ollama responded <status>[: <first 200 chars>]') with `upstreamStatus`,
+ *         Error('Model did not return valid JSON') with `badOutput: true`,
  *         or the fetch/abort error (a timeout surfaces as an error whose name is 'TimeoutError').
  */
 export async function chatJson({ base, model, system, messages, format, timeoutMs }) {
@@ -21,15 +22,18 @@ export async function chatJson({ base, model, system, messages, format, timeoutM
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    throw new Error(`Ollama responded ${res.status}${body ? `: ${body.slice(0, 200)}` : ''}`);
+    throw Object.assign(new Error(`Ollama responded ${res.status}${body ? `: ${body.slice(0, 200)}` : ''}`), { upstreamStatus: res.status });
   }
-  const data = await res.json();
+  const unreadable = () => Object.assign(new Error('Model did not return valid JSON'), { badOutput: true });
+  const data = await res.json().catch(() => { throw unreadable(); });
   const content = data?.message?.content || '';
   try {
     return JSON.parse(content);
   } catch {
-    const m = content.match(/\{[\s\S]*\}/);
-    if (!m) throw new Error('Model did not return valid JSON');
-    return JSON.parse(m[0]);
+    try {
+      return JSON.parse(content.match(/\{[\s\S]*\}/)?.[0]);
+    } catch {
+      throw unreadable();
+    }
   }
 }

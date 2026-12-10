@@ -52,8 +52,8 @@ export function aiSettings() {
   };
 }
 
-export function localNow() {
-  const now = new Date();
+export function localNow(at = Date.now()) {
+  const now = new Date(at);
   const pad = (n) => String(n).padStart(2, '0');
   return {
     local: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`,

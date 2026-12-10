@@ -100,8 +100,8 @@ describe('happy paths', () => {
 
   test('capture settings have a default and can be changed', async () => {
     assert.equal((await server.api('/settings')).data.capture.autoCreateTasks, true);
-    const { data } = await server.api('/settings', { method: 'PUT', body: { capture: { autoCreateTasks: 0 } } });
-    assert.equal(data.settings.capture.autoCreateTasks, false, 'stored as a true/false value');
+    const { data } = await server.api('/settings', { method: 'PUT', body: { capture: { autoCreateTasks: false } } });
+    assert.equal(data.settings.capture.autoCreateTasks, false);
     assert.equal((await server.api('/settings')).data.capture.autoCreateTasks, false);
     await server.api('/settings', { method: 'PUT', body: { horizonDays: 10 } });
     assert.equal((await server.api('/settings')).data.capture.autoCreateTasks, false, 'other changes keep it');

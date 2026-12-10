@@ -253,7 +253,8 @@ describe('when things go wrong', () => {
   });
 
   test('the server log never contains the captured text', async () => {
-    ollama.on('POST /api/chat', { status: 500, body: 'model not found' });
+    // The model's error repeats the text, so logging or storing the error message would leak it.
+    ollama.on('POST /api/chat', (req) => ({ status: 500, body: `model not found while reading: ${req.json.messages[1].content}` }));
     const { data } = await capture({ text: 'zebra-quartz-9981 my bank PIN hint' });
     await waitFor(async () => ((await getCapture(data.capture.id)).attempts >= 2 ? true : null), { what: 'a retry' });
     // A malformed body is refused without repeating it either.
@@ -265,6 +266,85 @@ describe('when things go wrong', () => {
     const logs = server.logs.join('');
     assert.match(logs, /capture \S+ failed: Error/, 'failures are logged by kind');
     assert.ok(!logs.includes('zebra-quartz-9981'));
+    // Nor is it repeated as the reason the capture is waiting.
+    assert.equal((await getCapture(data.capture.id)).last_error, 'model failed');
+    assert.ok(!JSON.stringify((await server.api('/status')).data).includes('zebra-quartz-9981'));
+  });
+
+  test('a capture deleted while the request waits is answered, not an error', async () => {
+    ollama.on('POST /api/chat', { hang: true });
+    const pending = capture({ text: 'Delete me while you think', wait_ms: 2000 });
+    const id = await waitFor(async () => (await server.api('/captures')).data.captures.find((c) => c.text === 'Delete me while you think')?.id,
+      { what: 'the capture to be stored' });
+    await server.api(`/captures/${id}`, { method: 'DELETE' });
+    const { status, data } = await pending;
+    assert.equal(status, 201);
+    assert.equal(data.capture.status, 'deleted');
+    assert.equal(data.spoken, 'Saved, then deleted from your inbox.');
+  });
+
+  test('"tomorrow" means the day after the words were said', async () => {
+    ollama.on('POST /api/chat', items({ kind: 'note', title: 'Bank' }));
+    // Said on the device 26 hours ago and sent only now: "tomorrow" is reckoned from then.
+    const realNow = Date.now();
+    const saidAt = realNow - 26 * 60 * 60 * 1000;
+    const { status, data } = await capture({ text: 'call the bank tomorrow', source: 'offline', captured_at: saidAt, wait_ms: 3000 });
+    assert.equal(status, 201);
+    const stored = await getCapture(data.capture.id);
+    assert.equal(stored.created_at, saidAt);
+    const local = new Date(saidAt).toISOString().slice(0, 16); // the server plans in UTC here
+    const weekday = new Date(saidAt).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
+    assert.ok(modelCallsFor('call the bank tomorrow')[0].json.messages[0].content.includes(`${local} (${weekday})`));
+
+    for (const capturedAt of [realNow + 60 * 60 * 1000, 'yesterday', realNow - 2 * 365 * 24 * 60 * 60 * 1000]) {
+      const bad = await capture({ text: 'when?', captured_at: capturedAt });
+      assert.equal(bad.status, 400, String(capturedAt));
+      assert.equal(bad.data.fields.captured_at, 'invalid');
+    }
+  });
+
+  test('after a restart the first capture is sorted in the planning time zone', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-capture-zone-'));
+    const zone = 'Pacific/Auckland';
+    let s = await startServer({ ...CAPTURE_ENV, CAPTURE_RETRY_BASE_MS: '1' }, { dataDir });
+    const model = await startFake({ 'POST /api/chat': items({ kind: 'note', title: 'Zone' }) });
+    try {
+      await clearSeed(s);
+      await s.api('/settings', { method: 'PUT', body: { timeZone: zone, autoTimeZone: false } });
+      await pointAt(UNREACHABLE, s);
+      const { data } = await s.api('/capture', { method: 'POST', body: { text: 'water the plants tomorrow', wait_ms: 1000 } });
+      await pointAt(model.url, s);
+      await s.stop();
+      // Only the pass made at startup can sort it: the next one is a minute away.
+      s = await startServer({ ...CAPTURE_ENV, CAPTURE_RETRY_BASE_MS: '1', CAPTURE_TICK_MS: '60000' }, { dataDir });
+      const done = await processed(data.capture.id, s);
+      const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+        timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+      }).formatToParts(done.created_at).map((p) => [p.type, p.value]));
+      const local = `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+      assert.equal(model.calls.length, 1);
+      assert.ok(model.calls[0].json.messages[0].content.includes(local), `prompt has ${local}`);
+    } finally {
+      await s.stop();
+      await model.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('only a real true or false switches automatic tasks', async () => {
+    const auto = async () => (await server.api('/settings')).data.capture.autoCreateTasks;
+    try {
+      for (const value of ['false', 0, 'no', null]) {
+        await server.api('/settings', { method: 'PUT', body: { capture: { autoCreateTasks: value } } });
+        assert.equal(await auto(), true, JSON.stringify(value));
+      }
+      await server.api('/settings', { method: 'PUT', body: { capture: { autoCreateTasks: false } } });
+      assert.equal(await auto(), false);
+      await server.api('/settings', { method: 'PUT', body: { capture: { autoCreateTasks: 'true' } } });
+      assert.equal(await auto(), false);
+    } finally {
+      await server.api('/settings', { method: 'PUT', body: { capture: { autoCreateTasks: true } } });
+    }
   });
 
   test('a slow model is abandoned and retried', async () => {
@@ -278,7 +358,7 @@ describe('when things go wrong', () => {
         const { data: now } = await slow.api(`/captures/${data.capture.id}`);
         return now.attempts >= 2 && now.last_error ? now : null;
       }, { what: 'two timed-out attempts' });
-      assert.match(c.last_error, /timeout/i);
+      assert.equal(c.last_error, 'model timed out');
       assert.equal(c.status === 'processed', false);
     } finally {
       await slow.stop();
@@ -475,7 +555,7 @@ describe('retry and status', () => {
     assert.equal(s.schema_version, 2);
     assert.equal(s.captures.pending, 1);
     assert.equal(s.captures.oldest_pending_at, (await read(data.capture.id)).created_at);
-    assert.equal(s.captures.last_error, 'Ollama responded 500: out of memory');
+    assert.equal(s.captures.last_error, 'model failed');
 
     ollama.on('POST /api/chat', items({ kind: 'note', title: 'Fine now' }));
     const retried = Date.now();

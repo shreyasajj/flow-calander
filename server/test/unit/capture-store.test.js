@@ -74,9 +74,30 @@ test('an unknown source, a non-numeric or out-of-range wait, and an over-long ke
 });
 
 test('a valid request is read with its defaults', () => {
-  assert.deepEqual(parseCaptureRequest({ text: '  Buy milk ' }), { text: 'Buy milk', source: 'api', idempotencyKey: null, waitMs: 0 });
+  assert.deepEqual(parseCaptureRequest({ text: '  Buy milk ' }), { text: 'Buy milk', source: 'api', idempotencyKey: null, waitMs: 0, capturedAt: null });
   assert.deepEqual(parseCaptureRequest({ text: 'x', source: 'voice', wait_ms: 8000, idempotency_key: 'k1' }),
-    { text: 'x', source: 'voice', idempotencyKey: 'k1', waitMs: 8000 });
+    { text: 'x', source: 'voice', idempotencyKey: 'k1', waitMs: 8000, capturedAt: null });
+});
+
+test('the time a capture was made on the device is checked', () => {
+  const HOUR = 60 * 60 * 1000;
+  const at = (capturedAt) => parseCaptureRequest({ text: 'hi', captured_at: capturedAt }, undefined, T0).capturedAt;
+  assert.equal(at(T0 - 26 * HOUR), T0 - 26 * HOUR);
+  assert.equal(at(T0 + 4 * 60 * 1000), T0 + 4 * 60 * 1000, 'a device clock a little ahead is fine');
+  assert.equal(at(null), null);
+  rejects(() => at(T0 + 10 * 60 * 1000), 'captured_at', 'invalid');
+  rejects(() => at(T0 - 400 * 24 * HOUR), 'captured_at', 'invalid');
+  rejects(() => at(String(T0)), 'captured_at', 'invalid');
+  rejects(() => at(T0 + 0.5), 'captured_at', 'invalid');
+  rejects(() => at(Number.NaN), 'captured_at', 'invalid');
+});
+
+test('a capture made earlier on the device keeps that time', () => {
+  const { db, row } = setup();
+  const { capture: c } = createCapture(db, { text: 'said yesterday', source: 'offline', idempotencyKey: 'k', capturedAt: T0 - 1000 },
+    { makeId: () => 'x1', now: T0 });
+  assert.equal(row(c.id).created_at, T0 - 1000);
+  assert.equal(row(c.id).next_attempt_at, T0, 'and is due now');
 });
 
 test('the header key wins over the body key', () => {
