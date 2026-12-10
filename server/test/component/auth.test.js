@@ -1,6 +1,10 @@
 // Component: sign-in, password protection, rate limiting and CORS.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
 import { startServer } from '../support/server.js';
 
 let server;
@@ -20,7 +24,7 @@ describe('happy paths', () => {
     const { status, data } = await server.api('/health', { auth: false });
     assert.equal(status, 200);
     assert.deepEqual(data, { app: 'flow-calendar', ok: true, authRequired: true });
-    assert.deepEqual((await server.api('/auth', { auth: false })).data, { required: true });
+    assert.deepEqual((await server.api('/auth', { auth: false })).data, { required: true, authenticated: false });
   });
 
   test('the right password returns a token that unlocks the API', async () => {
@@ -47,6 +51,7 @@ describe('happy paths', () => {
       assert.equal((await open.api('/health')).data.authRequired, false);
       assert.equal((await open.api('/tasks')).status, 200);
       assert.deepEqual((await login(open, 'anything')).data, { ok: true });
+      assert.deepEqual((await open.api('/auth')).data, { required: false, authenticated: true });
     } finally {
       await open.stop();
     }
@@ -139,5 +144,220 @@ describe('behind a reverse proxy', () => {
   test('a sign-in without a body is refused', async () => {
     const res = await fetch(`${server.url}/api/auth/login`, { method: 'POST' });
     assert.equal(res.status, 401);
+  });
+});
+
+// ---------- Session tokens (password sign-in) ----------
+
+const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'flow-auth-'));
+const asToken = (s, token, p = '/tasks', options = {}) => s.api(p, { auth: false, ...options, headers: { 'x-auth-token': token, ...options.headers } });
+const OIDC_ENV = {
+  OIDC_ISSUER: 'https://127.0.0.1:9', OIDC_CLIENT_ID: 'flow', OIDC_CLIENT_SECRET: 'secret',
+  OIDC_REDIRECT_URI: 'https://flow.example.com/api/auth/oidc/callback',
+};
+/** Every text value of every table in the database file of `dataDir`. */
+function allText(dataDir) {
+  const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+  try {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
+    return tables.flatMap((t) => db.prepare(`SELECT * FROM "${t}"`).all().flatMap((row) => Object.values(row)))
+      .filter((v) => typeof v === 'string').join('\n');
+  } finally {
+    db.close();
+  }
+}
+/** Every byte of every file in `dir` (database, write-ahead log, backups) as Latin-1 text. */
+const allBytes = (dir) => fs.readdirSync(dir, { recursive: true })
+  .map((f) => path.join(dir, f)).filter((f) => fs.statSync(f).isFile())
+  .map((f) => fs.readFileSync(f).toString('latin1')).join('\n');
+
+describe('session tokens', () => {
+  test('the right password returns a session token, not the password', async () => {
+    const { status, data } = await login(server, 'pw');
+    assert.equal(status, 200);
+    assert.equal(data.ok, true);
+    assert.notEqual(data.token, 'pw');
+    assert.match(data.token, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal((await asToken(server, data.token)).status, 200);
+    assert.deepEqual((await asToken(server, data.token, '/auth')).data, { required: true, authenticated: true });
+  });
+
+  test('the password itself is no longer a token', async () => {
+    const res = await asToken(server, 'pw');
+    assert.equal(res.status, 401);
+    assert.deepEqual(res.data, { error: 'Unauthorized' });
+    assert.equal((await asToken(server, 'pw', '/auth')).data.authenticated, false);
+  });
+
+  test('each sign-in gets its own session', async () => {
+    const one = (await login(server, 'pw')).data.token;
+    const two = (await login(server, 'pw')).data.token;
+    assert.notEqual(one, two);
+    assert.equal((await asToken(server, one)).status, 200);
+    assert.equal((await asToken(server, two)).status, 200);
+  });
+
+  test('a bearer header is judged on its own, even beside a valid session', async () => {
+    const res = await server.api('/tasks', { headers: { Authorization: 'Bearer flow_not-a-real-token' } });
+    assert.equal(res.status, 401);
+    assert.equal(res.data.error, 'Unauthorized');
+  });
+
+  test('signing out ends the session at once', async () => {
+    const mine = (await login(server, 'pw')).data.token;
+    const other = (await login(server, 'pw')).data.token;
+    const out = await asToken(server, mine, '/auth/logout', { method: 'POST', body: {} });
+    assert.equal(out.status, 200);
+    assert.deepEqual(out.data, { ok: true });
+    assert.equal((await asToken(server, mine)).status, 401);
+    assert.equal((await asToken(server, other)).status, 200, 'another device stays signed in');
+  });
+
+  test('signing out with nothing to end is harmless', async () => {
+    const res = await server.api('/auth/logout', { method: 'POST', body: {}, auth: false });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.data, { ok: true });
+    assert.equal((await asToken(server, 'not-a-session', '/auth/logout', { method: 'POST', body: {} })).status, 200);
+    assert.equal((await server.api('/tasks')).status, 200, 'the harness session is untouched');
+  });
+
+  test('a wrong password of any length is refused', async () => {
+    for (const password of ['', 'p', 'pw ', ' pw', 'PW', 'x'.repeat(10_000), 42, { password: 'pw' }, ['pw'], null, true]) {
+      const { status, data } = await login(server, password);
+      assert.equal(status, 401, JSON.stringify(password)?.slice(0, 20));
+      assert.equal(data.token, undefined);
+    }
+  });
+
+  test('sign-in replies are never cached', async () => {
+    const signIn = await login(server, 'pw');
+    assert.equal(signIn.headers.get('cache-control'), 'no-store');
+    assert.equal(signIn.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal((await server.api('/auth')).headers.get('cache-control'), 'no-store');
+    assert.equal((await login(server, 'nope')).headers.get('cache-control'), 'no-store');
+  });
+
+  test('sessions survive a restart', async () => {
+    const dataDir = tempDir();
+    let s = await startServer({ APP_PASSWORD: 'pw' }, { dataDir });
+    try {
+      const token = (await login(s, 'pw')).data.token;
+      await s.stop();
+      s = await startServer({ APP_PASSWORD: 'pw' }, { dataDir });
+      assert.equal((await asToken(s, token)).status, 200);
+    } finally {
+      await s.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('changing the password signs every password device out', async () => {
+    const dataDir = tempDir();
+    let s = await startServer({ APP_PASSWORD: 'old' }, { dataDir });
+    try {
+      const tokens = [(await login(s, 'old')).data.token, (await login(s, 'old')).data.token];
+      await s.stop();
+      s = await startServer({ APP_PASSWORD: 'new' }, { dataDir });
+      for (const token of tokens) assert.equal((await asToken(s, token)).status, 401);
+      assert.equal((await login(s, 'old')).status, 401);
+      const fresh = (await login(s, 'new')).data.token;
+      assert.equal((await asToken(s, fresh)).status, 200);
+      await s.stop();
+      s = await startServer({ APP_PASSWORD: 'new' }, { dataDir });
+      assert.equal((await asToken(s, fresh)).status, 200, 'the same password again keeps sessions');
+    } finally {
+      await s.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('removing the password ends password sessions', async () => {
+    const dataDir = tempDir();
+    let s = await startServer({ APP_PASSWORD: 'pw' }, { dataDir });
+    try {
+      const token = (await login(s, 'pw')).data.token;
+      await s.stop();
+      s = await startServer(OIDC_ENV, { dataDir });
+      assert.equal((await asToken(s, token)).status, 401);
+      assert.equal((await asToken(s, token, '/auth')).data.authenticated, false);
+      assert.equal((await login(s, 'pw')).status, 401);
+      await s.stop();
+      s = await startServer({ APP_PASSWORD: 'pw' }, { dataDir });
+      assert.equal((await asToken(s, token)).status, 401, 'setting the same password again does not revive it');
+    } finally {
+      await s.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('an expired session is refused', async () => {
+    const dataDir = tempDir();
+    let s = await startServer({ APP_PASSWORD: 'pw' }, { dataDir });
+    try {
+      const token = (await login(s, 'pw')).data.token;
+      await s.stop();
+      const db = new Database(path.join(dataDir, 'flow.db'));
+      db.prepare("UPDATE sessions SET expires = 1 WHERE kind = 'password'").run();
+      db.close();
+      s = await startServer({ APP_PASSWORD: 'pw' }, { dataDir });
+      assert.equal((await asToken(s, token)).status, 401);
+    } finally {
+      await s.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('a session in use is renewed on the server', async () => {
+    const dataDir = tempDir();
+    let s = await startServer({ APP_PASSWORD: 'pw', SESSION_DAYS: '2' }, { dataDir });
+    try {
+      const token = (await login(s, 'pw')).data.token;
+      await s.stop();
+      // Most of its life is gone: the next use moves the expiry a full lifetime ahead.
+      const soon = Date.now() + 60_000;
+      let db = new Database(path.join(dataDir, 'flow.db'));
+      db.prepare("UPDATE sessions SET expires = ? WHERE kind = 'password'").run(soon);
+      db.close();
+      s = await startServer({ APP_PASSWORD: 'pw', SESSION_DAYS: '2' }, { dataDir });
+      assert.equal((await asToken(s, token)).status, 200);
+      await s.stop();
+      db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+      const expires = db.prepare("SELECT MAX(expires) AS e FROM sessions WHERE kind = 'password'").get().e;
+      db.close();
+      assert.ok(expires > Date.now() + 47 * 60 * 60 * 1000, 'renewed for two days');
+    } finally {
+      await s.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('an open server warns at start and a protected one does not', async () => {
+    const open = await startServer();
+    try {
+      assert.match(open.logs.join(''), /without sign-in/);
+    } finally {
+      await open.stop();
+    }
+    assert.doesNotMatch(server.logs.join(''), /without sign-in/);
+  });
+
+  test('the password never appears in the database', async () => {
+    const dataDir = tempDir();
+    const password = 'correct-horse-battery-staple-42';
+    const s = await startServer({ APP_PASSWORD: password }, { dataDir });
+    try {
+      const token = (await login(s, password)).data.token;
+      assert.equal((await asToken(s, token)).status, 200);
+      await s.stop();
+      const text = allText(dataDir);
+      assert.ok(text.includes('scrypt$'), 'the check value is there');
+      for (const secret of [password, token]) {
+        assert.ok(!text.includes(secret), 'no table holds it');
+        assert.ok(!allBytes(dataDir).includes(secret), 'no file holds it');
+      }
+    } finally {
+      await s.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });

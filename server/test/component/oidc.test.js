@@ -4,8 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { generateKeyPairSync, sign, createHash } from 'node:crypto';
+import Database from 'better-sqlite3';
 import { startFake } from '../support/fakes.js';
 import { startServer } from '../support/server.js';
+import { legacySchema } from '../support/legacy-schema.js';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test', alg: 'RS256', use: 'sig' };
@@ -296,4 +300,72 @@ test('native app sign-in: one-time code bound to the app verifier yields a beare
 
   const browser = await finish(await begin());
   assert.equal(browser.headers.get('location'), '/', 'browser sign-in is unchanged');
+});
+
+/** The app's Authelia sign-in, start to finish. → the app session token */
+async function appSignIn(server, begin, finish) {
+  const verifier = 'v'.repeat(43);
+  const res = await fetch(`${server.url}/api/auth/oidc/login?app_challenge=${createHash('sha256').update(verifier).digest('base64url')}`, { redirect: 'manual' });
+  const code = (await (await finish({ url: new URL(res.headers.get('location')), binding: cookie(res) })).text()).match(/code=([\w-]+)/)[1];
+  return (await server.api('/auth/oidc/token', { method: 'POST', body: { code, verifier }, auth: false })).data.token;
+}
+
+test('an app sign-in from before the upgrade still works after it', async (t) => {
+  const token = 'an-app-session-token-issued-before-the-upgrade';
+  const hash = createHash('sha256').update(token).digest('hex');
+  // A server from before migrations, and one from the last release (schema 2): both kept Authelia
+  // sessions in oidc_sessions.
+  const builders = { legacy: (db) => legacySchema(db), release: (db) => migrate(db, MIGRATIONS.slice(0, 2)) };
+  for (const [name, build] of Object.entries(builders)) {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-oidc-upgrade-'));
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const old = new Database(path.join(dataDir, 'flow.db'));
+    build(old);
+    old.exec('CREATE TABLE oidc_sessions (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, expires INTEGER NOT NULL)');
+    old.prepare("INSERT INTO oidc_sessions (hash, kind, expires) VALUES (?, 'app', ?)").run(hash, Date.now() + 86_400_000);
+    old.close();
+    const { server } = await fixture(t, {}, { dataDir });
+    const headers = { 'x-auth-token': token };
+    assert.equal((await server.api('/tasks', { headers })).status, 200, name);
+    assert.equal((await server.api('/auth', { headers })).data.authenticated, true, name);
+    await server.stop();
+  }
+});
+
+test('a password session and Authelia sessions sign out independently', async (t) => {
+  const { server, begin, finish } = await fixture(t, { APP_PASSWORD: 'pw' });
+  const password = (await server.api('/auth/login', { method: 'POST', body: { password: 'pw' }, auth: false })).data.token;
+  const app = await appSignIn(server, begin, finish);
+  const browser = cookie(await finish(await begin()));
+  const as = (token, p = '/tasks', options = {}) => server.api(p, { auth: false, ...options, headers: { 'x-auth-token': token, Origin: 'https://localhost', ...options.headers } });
+  assert.equal((await as(password)).status, 200);
+  assert.equal((await as(app)).status, 200);
+  assert.deepEqual((await as(password, '/auth')).data, { required: true, oidc: true, password: true, authenticated: true });
+
+  assert.equal((await as(password, '/auth/logout', { method: 'POST', body: {} })).status, 200);
+  assert.equal((await as(password)).status, 401);
+  assert.equal((await as(app)).status, 200, 'the app session is untouched');
+  assert.equal((await server.api('/tasks', { auth: false, headers: { Cookie: browser } })).status, 200, 'the browser session is untouched');
+
+  assert.equal((await as(app, '/auth/logout', { method: 'POST', body: {} })).status, 200);
+  assert.equal((await as(app)).status, 401);
+  assert.equal((await server.api('/tasks')).status, 200, "the harness's own password session is untouched");
+  assert.equal((await server.api('/tasks', { auth: false, headers: { Cookie: browser } })).status, 200);
+});
+
+test('an older app build can still sign in', async (t) => {
+  const { server } = await fixture(t, { APP_PASSWORD: 'pw' });
+  // Exactly what the UI before session tokens sends: the password, then the returned token.
+  const login = await fetch(`${server.url}/api/auth/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://localhost' }, body: JSON.stringify({ password: 'pw' }),
+  });
+  assert.equal(login.status, 200);
+  const { token } = await login.json();
+  const tasks = await fetch(`${server.url}/api/tasks`, { headers: { 'x-auth-token': token, Origin: 'https://localhost' } });
+  assert.equal(tasks.status, 200);
+  assert.ok(Array.isArray(await tasks.json()));
+  const created = await fetch(`${server.url}/api/tasks`, {
+    method: 'POST', headers: { 'x-auth-token': token, Origin: 'https://localhost', 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'From an old build' }),
+  });
+  assert.equal(created.status, 200);
 });

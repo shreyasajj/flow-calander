@@ -13,14 +13,13 @@ import { dayKey } from './recurrence.js';
 import { trimTrailingSlashes } from './url.js';
 import { normalizeTask, insertTask } from './tasks.js';
 import { installCapture } from './routes/capture.js';
+import { installAuth } from './routes/auth.js';
 import { findOrCreateProject } from './projects.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 
-const PASSWORD = process.env.APP_PASSWORD || '';
 const oidc = createOidc(process.env, db);
-const authRequired = Boolean(PASSWORD || oidc);
 
 // Behind a reverse proxy (Caddy, Traefik, nginx, Cloudflare Tunnel) set TRUST_PROXY=1
 // so rate limits apply per client instead of per proxy.
@@ -70,35 +69,13 @@ app.use('/api', (req, res, next) => {
 
 app.use(express.json());
 
+// Sign-in, sign-out and the guard for the rest of /api; before oidc.install, so a password
+// session's sign-out is handled first.
+const { required: authRequired } = installAuth(app, { db, env: process.env, oidc, loginLimiter, uid });
 oidc?.install(app, loginLimiter);
 
 // Lets the app's "connect to server" screen verify it found a Flow server.
 app.get('/api/health', (req, res) => res.json({ app: 'flow-calendar', ok: true, authRequired }));
-app.get('/api/auth', (req, res) => res.json(oidc
-  ? { required: authRequired, oidc: true, password: Boolean(PASSWORD), authenticated: oidc.authenticated(req) }
-  : { required: authRequired }));
-app.post('/api/auth/login', loginLimiter, (req, res) => {
-  if (!PASSWORD) return oidc
-    ? res.status(401).json({ error: 'Sign in with Authelia' })
-    : res.json({ ok: true });
-  if (req.body?.password === PASSWORD) return res.json({ ok: true, token: PASSWORD });
-  res.status(401).json({ ok: false, error: 'Wrong password' });
-});
-
-app.use('/api', (req, res, next) => {
-  // /federation and /feed are authenticated separately (buddy secret / feed token).
-  if (req.path.startsWith('/auth') || req.path === '/health' || req.path.startsWith('/federation') || req.path.startsWith('/feed/')) return next();
-  // Header tokens (APP_PASSWORD or a native-app OIDC session) carry no ambient credentials.
-  const tokenValid = (PASSWORD && req.headers['x-auth-token'] === PASSWORD) || oidc?.appAuthenticated(req);
-  const sessionValid = oidc?.authenticated(req);
-  if (authRequired && !tokenValid && !sessionValid) {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
-  if (sessionValid && !tokenValid && !oidc.safeRequest(req)) {
-    return res.status(403).json({ error: 'Invalid request origin' });
-  }
-  next();
-});
 
 // The planning zone first: the capture loop's first pass runs at once and reads local times.
 applyTimeZone(getSettings().timeZone);

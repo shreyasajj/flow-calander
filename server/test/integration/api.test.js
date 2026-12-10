@@ -21,8 +21,16 @@ test('health is public and identifies a Flow server', async () => {
 test('signing in returns a token that unlocks the API', async () => {
   const ok = await server.api('/auth/login', { method: 'POST', body: { password: 'it-secret' }, auth: false });
   assert.equal(ok.status, 200);
-  assert.equal(ok.data.token, 'it-secret');
+  assert.notEqual(ok.data.token, 'it-secret', 'a session token, not the password');
   assert.equal((await server.api('/tasks', { headers: { 'x-auth-token': ok.data.token }, auth: false })).status, 200);
+});
+
+test('sign in, use the session, sign out', async () => {
+  const { data } = await server.api('/auth/login', { method: 'POST', body: { password: 'it-secret' }, auth: false });
+  const headers = { 'x-auth-token': data.token };
+  assert.equal((await server.api('/tasks', { headers, auth: false })).status, 200);
+  assert.equal((await server.api('/auth/logout', { method: 'POST', body: {}, headers, auth: false })).status, 200);
+  assert.equal((await server.api('/tasks', { headers, auth: false })).status, 401);
 });
 
 test('CORS: the Android app and configured origins are allowed', async () => {
