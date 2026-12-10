@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, placements, assertPlanValid } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, placements, assertPlanValid, applyOption } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -98,6 +98,7 @@ test('planning again from its own result changes nothing', () => {
     const original = plans.get(input);
     assert.deepEqual(result.blocks, original.blocks, `seed ${input.seed}`);
     assert.deepEqual(result.health, original.health, `seed ${input.seed}`);
+    assert.deepEqual(result.issues, original.issues, `seed ${input.seed}`);
     // And once more from that result.
     assert.deepEqual(plan({ ...input, previous: result.blocks }, 'w').blocks, original.blocks, `seed ${input.seed}, third run`);
   }
@@ -158,4 +159,50 @@ test('fresh planning equals planning from nothing when nothing is pinned or runn
     checked += 1;
   }
   assert.ok(checked > 300, `${checked} seeds checked`);
+});
+
+// ---------- issues ----------
+
+test('issues are the same on every run', () => {
+  // Compared as text: the store decides "nothing changed" by comparing them so.
+  for (const input of INPUTS) {
+    assert.equal(JSON.stringify(plan(input, 'y').issues), JSON.stringify(plans.get(input).issues), `seed ${input.seed}`);
+    const reversed = plan({ ...input, tasks: [...input.tasks].reverse() }, 'y');
+    assert.equal(JSON.stringify(reversed.issues), JSON.stringify(plans.get(input).issues), `seed ${input.seed}, tasks reversed`);
+  }
+});
+
+test('every option offered, once taken, removes the issue', () => {
+  let taken = 0;
+  const actions = new Set();
+  const cases = [...INPUTS.map((input) => [input, plans.get(input)]), ...VARIATIONS.filter(([name]) => name !== 'again').map(([, input, result]) => [input, result])];
+  for (const [input, result] of cases) {
+    for (const issue of result.issues) {
+      for (const option of issue.options) {
+        const after = plan(applyOption(input, result, issue, option), 'o');
+        const left = option.action === 'unlock'
+          ? after.issues.filter((i) => i.block_id === option.block_id)
+          : after.issues.filter((i) => i.task_id === issue.task_id && i.kind !== 'locked_conflict');
+        assert.deepEqual(left, [], `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`);
+        taken += 1;
+        actions.add(option.action);
+      }
+    }
+  }
+  assert.ok(taken > 500, `${taken} options taken`);
+  assert.deepEqual([...actions].sort(), ['defer_task', 'extend_deadline', 'reduce_estimate', 'reduce_min_chunk', 'unlock']);
+});
+
+test('only the first three issues carry options', () => {
+  for (const [, input, result] of [...INPUTS.map((i) => [null, i, plans.get(i)]), ...VARIATIONS]) {
+    result.issues.slice(3).forEach((i) => assert.deepEqual(i.options, [], `seed ${input.seed}`));
+  }
+});
+
+test('the corpus reaches every kind of issue', () => {
+  const all = [...plans.values(), ...VARIATIONS.map(([, , r]) => r)].flatMap((r) => r.issues);
+  const count = (kind) => all.filter((i) => i.kind === kind).length;
+  for (const kind of ['hard_deadline_miss', 'window_too_small', 'no_room_in_horizon', 'locked_conflict']) assert.ok(count(kind) > 10, `${kind}: ${count(kind)}`);
+  const reasons = new Set(all.flatMap((i) => i.because.map((b) => b.type)));
+  assert.deepEqual([...reasons].sort(), ['event', 'fragments', 'outside_hours', 'task', 'too_late']);
 });

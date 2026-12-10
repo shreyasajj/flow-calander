@@ -162,11 +162,15 @@ export const RULES = {
       if (sorted[i].start_ts < sorted[i - 1].end_ts) fail(input, 'no two blocks overlap', `${describe(sorted[i - 1])} and ${describe(sorted[i])}`);
     }
   },
-  'nothing is planned inside an event'(input, { blocks }) {
-    // A pinned block stays where the user put it, even under a meeting added later.
-    for (const b of blocks.filter((x) => !x.locked)) {
+  'a block inside an event is pinned and reported'(input, { blocks, issues = [] }) {
+    // Nothing is planned inside an event; only a pin the user placed may sit under one, and it is reported.
+    for (const b of blocks) {
       const e = input.events.find((ev) => ev.start_ts < b.end_ts && b.start_ts < ev.end_ts);
-      if (e) fail(input, 'nothing is planned inside an event', `${describe(b)} is inside ${e.id} ${fmt(e.start_ts)}–${fmt(e.end_ts)}`);
+      if (!e) continue;
+      if (!b.locked) fail(input, 'a block inside an event is pinned and reported', `${describe(b)} is inside ${e.id} ${fmt(e.start_ts)}–${fmt(e.end_ts)}`);
+      if (!issues.some((i) => i.kind === 'locked_conflict' && i.block_id === b.id && i.task_id === b.task_id)) {
+        fail(input, 'a block inside an event is pinned and reported', `pinned ${describe(b)} under ${e.id} has no locked_conflict`);
+      }
     }
   },
   "nothing is planned outside the task's hours"(input, { blocks }) {
@@ -233,10 +237,34 @@ export const RULES = {
       if (earliest != null && b.start_ts < earliest) fail(input, "nothing starts before a task's earliest start", `${describe(b)} starts before ${fmt(earliest)}`);
     }
   },
-  'a hard deadline is met or flagged, never silently missed'(input, { blocks, health }) {
+  'a hard deadline is met or reported, never silently missed'(input, { blocks, health, issues = [] }) {
+    // An issue of a deadline kind exists exactly when the minutes before the deadline fall short, with that shortfall.
+    const rule = 'a hard deadline is met or reported, never silently missed';
     for (const t of input.tasks.filter((task) => task.deadline_kind === 'hard' && task.deadline_ts != null)) {
-      const met = minutesBefore(blocks.filter((b) => b.task_id === t.id), t.deadline_ts) >= left(t);
-      if (!met && !health[t.id].atRisk) fail(input, 'a hard deadline is met or flagged, never silently missed', `${t.id} misses ${fmt(t.deadline_ts)} and is not at risk`);
+      const short = left(t) - minutesBefore(blocks.filter((b) => b.task_id === t.id), t.deadline_ts);
+      const issue = issues.find((i) => i.task_id === t.id && ['hard_deadline_miss', 'window_too_small'].includes(i.kind));
+      if (short > 0 && !health[t.id].atRisk) fail(input, rule, `${t.id} misses ${fmt(t.deadline_ts)} and is not at risk`);
+      if (short > 0 && issue?.shortfall_minutes !== short) fail(input, rule, `${t.id} is ${short} minutes short, issue says ${issue?.shortfall_minutes}`);
+      if (short <= 0 && issue) fail(input, rule, `${t.id} meets its deadline but has ${issue.kind}`);
+    }
+    for (const i of issues.filter((x) => ['hard_deadline_miss', 'window_too_small'].includes(x.kind))) {
+      const t = input.tasks.find((task) => task.id === i.task_id);
+      if (t?.deadline_kind !== 'hard') fail(input, rule, `${i.kind} for ${i.task_id}, which has no hard deadline`);
+    }
+  },
+  'every issue says what is in the way'(input, { issues = [] }) {
+    for (const i of issues) {
+      if (i.because.length < 1 || i.because.length > 5) fail(input, 'every issue says what is in the way', `${i.kind} ${i.task_id} gives ${i.because.length} reasons`);
+      if (i.because.some((b) => !(b.minutes > 0))) fail(input, 'every issue says what is in the way', `${i.kind} ${i.task_id}: a reason of no minutes`);
+    }
+  },
+  'work that does not fit is reported'(input, { health, issues = [] }) {
+    for (const t of input.tasks) {
+      const reported = issues.some((i) => i.task_id === t.id && i.kind !== 'locked_conflict');
+      const hardShort = t.deadline_kind === 'hard' && t.deadline_ts != null && health[t.id].atRisk;
+      if ((health[t.id].unscheduledMinutes > 0 || hardShort) !== reported) {
+        fail(input, 'work that does not fit is reported', `${t.id}: ${health[t.id].unscheduledMinutes} minutes unplaced, reported: ${reported}`);
+      }
     }
   },
 };
@@ -260,4 +288,21 @@ export function median(fn, runs = 7) {
   }
   times.sort((a, b) => a - b);
   return times[Math.floor(runs / 2)];
+}
+
+/**
+ * The input after taking `option` of `issue`, planned from `result` (the plan that offered it), as
+ * the server does when the change is saved: a task field is changed, or a block is unpinned.
+ */
+export function applyOption(input, result, issue, option) {
+  const tasks = input.tasks.map((t) => {
+    if (option.action === 'defer_task' && t.id === option.task_id) return { ...t, earliest_start_ts: option.until };
+    if (t.id !== issue.task_id) return t;
+    if (option.action === 'extend_deadline') return { ...t, deadline_ts: option.to };
+    if (option.action === 'reduce_estimate') return { ...t, duration_minutes: option.minutes, min_chunk_minutes: Math.min(t.min_chunk_minutes, option.minutes) };
+    if (option.action === 'reduce_min_chunk') return { ...t, min_chunk_minutes: option.minutes };
+    return t;
+  });
+  const previous = result.blocks.map((b) => (option.action === 'unlock' && b.id === option.block_id ? { ...b, locked: 0 } : b));
+  return { ...input, tasks, previous, fresh: false };
 }

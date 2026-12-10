@@ -1,5 +1,6 @@
 // Pure scheduling algorithm — no database, no clock. scheduler.js feeds it.
 import { randomUUID } from 'node:crypto';
+import { findIssues, isHard, leftOf, timeBefore } from './plan-issues.js';
 
 const MIN = 60 * 1000;
 /** Every start the planner chooses is on this grid. */
@@ -136,11 +137,6 @@ export function hardOrder(a, b) {
   return a.created_at - b.created_at || byId(a, b);
 }
 
-/** A task with a deadline it must meet. */
-const isHard = (t) => t.deadline_ts != null && t.deadline_kind === 'hard';
-/** Minutes of work still to plan, in ms: the estimate less what is already done. */
-const leftOf = (t) => Math.max(0, t.duration_minutes - (t.done_minutes ?? 0)) * MIN;
-
 /**
  * Place `need` ms of a task into `own` (its area's free list) from `from` on, cutting every piece
  * out of both lists. The minimum block is `m = min(minChunk, need)`: a piece shorter than `m` is
@@ -183,8 +179,6 @@ function contains(list, s, e) {
   const i = firstEndingAfter(list, s);
   return i < list.length && list[i][0] <= s && e <= list[i][1];
 }
-/** Minutes (in ms) of `blocks` before `deadline`; a block across it counts up to it. */
-const before = (blocks, deadline) => blocks.reduce((sum, b) => sum + Math.max(0, Math.min(b.end_ts, deadline) - b.start_ts), 0);
 
 /**
  * One run of the planner. Previous blocks that have not ended are offered their place first, class
@@ -199,12 +193,12 @@ function run({ tasks, events, settings, now, previous, fresh }, releaseBefore) {
   const remaining = new Map(tasks.map((t) => [t.id, leftOf(t)]));
   const freezeEnd = now + FREEZE_MINUTES * MIN;
   const classOf = (b) => (b.locked ? PINNED : b.start_ts < freezeEnd ? FROZEN : KEPT);
-  const offered = previous
+  const candidates = previous
     .filter((b) => b.end_ts > now && taskById.has(b.task_id) && (!fresh || b.locked || b.start_ts <= now))
     .sort((a, b) => classOf(a) - classOf(b) || byStart(a, b));
 
   // Validity is judged on windows from the start of the earliest offered block (one in progress began before now).
-  const windowsFrom = Math.min(startFrom, ...offered.map((b) => b.start_ts));
+  const windowsFrom = Math.min(startFrom, ...candidates.map((b) => b.start_ts));
   const busy = mergeIntervals(
     events.filter((e) => e.end_ts > windowsFrom && e.start_ts < horizonEnd).map((e) => [e.start_ts, e.end_ts]),
   );
@@ -218,7 +212,7 @@ function run({ tasks, events, settings, now, previous, fresh }, releaseBefore) {
   };
 
   const blocks = [];
-  for (const b of offered) {
+  for (const b of candidates) {
     const task = taskById.get(b.task_id);
     const rem = remaining.get(task.id);
     const end = Math.min(b.end_ts, b.start_ts + rem); // a block takes at most what its task has left
@@ -260,11 +254,11 @@ function run({ tasks, events, settings, now, previous, fresh }, releaseBefore) {
 }
 
 /** Tasks with a deadline whose minutes before it fall short of what they have left. */
-const lateTasks = (tasks, { byTask }) => tasks.filter((t) => t.deadline_ts != null && before(byTask.get(t.id), t.deadline_ts) < leftOf(t));
+const lateTasks = (tasks, { byTask }) => tasks.filter((t) => t.deadline_ts != null && timeBefore(byTask.get(t.id), t.deadline_ts) < leftOf(t));
 /** (hard shortfall in minutes, tasks that miss a deadline): lower is better, compared in that order. */
 function score(tasks, result) {
   const late = lateTasks(tasks, result);
-  const shortfall = late.filter(isHard).reduce((sum, t) => sum + leftOf(t) - before(result.byTask.get(t.id), t.deadline_ts), 0);
+  const shortfall = late.filter(isHard).reduce((sum, t) => sum + leftOf(t) - timeBefore(result.byTask.get(t.id), t.deadline_ts), 0);
   return [shortfall, late.length];
 }
 
@@ -348,9 +342,15 @@ function assignRows(blocks, previous, makeId) {
  * @param {{ id, task_id, start_ts, end_ts, seq, locked }[]} [p.previous]  the stored blocks
  * @param {boolean} [p.fresh]  ignore previous positions except pinned blocks and a block in progress
  * @param {() => string} [p.makeId]
- * @returns {{ blocks: { id, task_id, start_ts, end_ts, seq, locked }[], health, issues: [] }}
+ * @returns {{ blocks: { id, task_id, start_ts, end_ts, seq, locked }[], health, issues }}
+ *   issues: what does not fit, why, and options that were checked (plan-issues.js). Events should
+ *   carry `id` and `title` so the reasons can name them.
  */
 export function planSchedule({ tasks, events, settings, now, previous = [], fresh = false, makeId = randomUUID }) {
-  const { blocks, health } = bestRun({ tasks, events, settings, now, previous, fresh });
-  return { blocks: assignRows(blocks, previous, makeId), health, issues: [] };
+  const input = { tasks, events, settings, now, previous, fresh };
+  const best = bestRun(input);
+  const blocks = assignRows(best.blocks, previous, makeId);
+  // An option is tried on the plan just made, as the replan after taking it will be.
+  const trial = (changed) => bestRun({ ...changed, previous: blocks, fresh: false });
+  return { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial) };
 }

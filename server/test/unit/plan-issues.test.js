@@ -1,0 +1,227 @@
+// Unit: what the planner says when something does not fit — the kind, the exact shortfall, what is
+// in the way, and options that were each checked by planning again. Runs in UTC.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { planSchedule } from '../../src/plan.js';
+import { applyOption } from '../support/plan-corpus.js';
+
+const MIN = 60 * 1000;
+const H = 60 * MIN;
+const MONDAY = Date.UTC(2030, 0, 7);
+const at = (day, hh, mm = 0) => MONDAY + day * 24 * H + hh * H + mm * MIN;
+
+const allOff = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: false, start: '09:00', end: '17:00' }]));
+const weekdays = (start, end) => ({ ...allOff, ...Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri'].map((d) => [d, { enabled: true, start, end }])) });
+const settings = { horizonDays: 7, workHours: weekdays('09:00', '17:00'), personalHours: weekdays('18:00', '20:00') };
+
+let n = 0;
+const task = (over = {}) => ({
+  id: `t${++n}`, title: `Task ${n}`, priority: 'medium', status: 'todo', category: 'work',
+  duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, created_at: n, ...over,
+});
+const hard = (minutes, deadline, over = {}) => task({ duration_minutes: minutes, deadline_ts: deadline, deadline_kind: 'hard', ...over });
+const event = (title, start, end) => ({ id: `e-${title}`, title, start_ts: start, end_ts: end });
+const plan = (tasks, events = [], now = at(0, 8), previous = []) =>
+  planSchedule({ tasks, events, settings, now, previous, makeId: () => `b${++n}` });
+const issueOf = (r, t) => r.issues.find((i) => i.task_id === t.id);
+const kinds = (r) => r.issues.map((i) => i.kind);
+
+/** Take `option` of `issue` and plan again from the plan that offered it, as the server will. */
+function take(input, result, issue, option) {
+  const changed = applyOption(input, result, issue, option);
+  return planSchedule({ ...changed, makeId: () => `x${++n}` });
+}
+
+test('a hard deadline that cannot be met is reported with the exact shortfall', () => {
+  const t = hard(360, at(0, 12));
+  const r = plan([t]);
+  assert.deepEqual(r.issues, [{
+    kind: 'hard_deadline_miss',
+    task_id: t.id,
+    shortfall_minutes: 180,
+    window: { from: at(0, 8), to: at(0, 12), available_minutes: 180, required_minutes: 360 },
+    because: [{ type: 'too_late', minutes: 120 }, { type: 'outside_hours', minutes: 60 }],
+    options: [{ action: 'extend_deadline', to: at(0, 15) }, { action: 'reduce_estimate', minutes: 180 }],
+  }]);
+  assert.equal(r.health[t.id].atRisk, true);
+});
+
+test('the reasons name the meeting and the task in the way, largest first', () => {
+  const first = hard(60, at(0, 12), { title: 'Call notes' });
+  const t = hard(240, at(0, 13));
+  const r = plan([t, first], [event('Planning', at(0, 9), at(0, 10, 30))]);
+  assert.equal(issueOf(r, first), undefined);
+  assert.equal(issueOf(r, t).shortfall_minutes, 150);
+  assert.deepEqual(issueOf(r, t).because, [
+    { type: 'event', id: 'e-Planning', title: 'Planning', minutes: 90 },
+    { type: 'outside_hours', minutes: 60 },
+    { type: 'task', id: first.id, title: 'Call notes', minutes: 60 },
+  ]);
+});
+
+test('time outside working hours is named as a reason', () => {
+  const t = hard(60, at(0, 17), { category: 'personal' });
+  const r = plan([t]);
+  assert.deepEqual(issueOf(r, t).because, [{ type: 'outside_hours', minutes: 9 * 60 }]);
+  assert.equal(issueOf(r, t).window.available_minutes, 0);
+});
+
+test('a deadline that has passed is too late, by the whole task', () => {
+  const t = hard(45, at(0, 7));
+  const issue = issueOf(plan([t]), t);
+  assert.equal(issue.kind, 'hard_deadline_miss');
+  assert.equal(issue.shortfall_minutes, 45);
+  assert.deepEqual(issue.because, [{ type: 'too_late', minutes: 45 }]);
+  assert.deepEqual(issue.window, { from: at(0, 8), to: at(0, 7), available_minutes: 0, required_minutes: 45 });
+});
+
+test('a task longer than the time to its deadline is too late by the difference', () => {
+  const t = hard(300, at(0, 12));
+  const issue = issueOf(plan([t]), t);
+  assert.deepEqual(issue.because.find((b) => b.type === 'too_late'), { type: 'too_late', minutes: 60 });
+});
+
+test('free time in pieces below the minimum block is a window that is too small, and allowing shorter blocks is offered', () => {
+  // Free before noon: three pieces of 45 minutes; the task needs 90 in blocks of at least 60.
+  const t = hard(90, at(0, 12), { min_chunk_minutes: 60 });
+  const events = [event('a', at(0, 9, 45), at(0, 10)), event('b', at(0, 10, 45), at(0, 11)), event('c', at(0, 11, 45), at(0, 12))];
+  const input = { tasks: [t], events, settings, now: at(0, 8) };
+  const r = plan(input.tasks, events);
+  const issue = issueOf(r, t);
+  assert.equal(issue.kind, 'window_too_small');
+  assert.equal(issue.shortfall_minutes, 90);
+  assert.deepEqual(issue.because[0], { type: 'fragments', minutes: 135 });
+  assert.deepEqual(issue.options, [{ action: 'extend_deadline', to: at(0, 13, 30) }, { action: 'reduce_min_chunk', minutes: 15 }]);
+  for (const option of issue.options) assert.equal(issueOf(take(input, r, issue, option), t), undefined, option.action);
+});
+
+test('moving the deadline to when the work ends is offered, and works', () => {
+  const t = hard(360, at(0, 12));
+  const input = { tasks: [t], events: [], settings, now: at(0, 8) };
+  const r = plan(input.tasks);
+  const option = issueOf(r, t).options.find((o) => o.action === 'extend_deadline');
+  const after = take(input, r, issueOf(r, t), option);
+  assert.deepEqual(after.issues, []);
+  assert.deepEqual(after.blocks, r.blocks, 'nothing moved');
+});
+
+test('cutting the estimate to what fits is offered, and works', () => {
+  const t = hard(360, at(0, 12), { done_minutes: 30 });
+  const input = { tasks: [t], events: [], settings, now: at(0, 8) };
+  const r = plan(input.tasks);
+  const option = issueOf(r, t).options.find((o) => o.action === 'reduce_estimate');
+  assert.deepEqual(option, { action: 'reduce_estimate', minutes: 30 + 180 });
+  assert.deepEqual(take(input, r, issueOf(r, t), option).issues, []);
+});
+
+test('no estimate is offered when nothing fits', () => {
+  const t = hard(60, at(0, 8, 50));
+  const options = issueOf(plan([t]), t).options.map((o) => o.action);
+  assert.deepEqual(options, ['extend_deadline']);
+});
+
+test('starting another task after the deadline is offered only when that frees enough', () => {
+  // The long task holds the next two hours; the new one is due at 11:30.
+  const long = task({ title: 'Long', duration_minutes: 120, min_chunk_minutes: 120 });
+  const first = plan([long], [], at(0, 8, 30));
+  const t = hard(120, at(0, 11, 30), { min_chunk_minutes: 120 });
+  const input = { tasks: [long, t], events: [], settings, now: at(0, 8, 30), previous: first.blocks };
+  const r = plan(input.tasks, [], input.now, first.blocks);
+  const issue = issueOf(r, t);
+  assert.deepEqual(issue.because, [{ type: 'task', id: long.id, title: 'Long', minutes: 120 }, { type: 'outside_hours', minutes: 30 }]);
+  const defer = issue.options.find((o) => o.action === 'defer_task');
+  assert.deepEqual(defer, { action: 'defer_task', task_id: long.id, until: at(0, 11, 30), frees_minutes: 120 });
+  assert.equal(issueOf(take(input, r, issue, defer), t), undefined);
+
+  // A short task in the way frees too little: deferring it is not offered.
+  const short = task({ title: 'Short', duration_minutes: 30 });
+  const before = plan([short], [], at(0, 8, 30));
+  const big = hard(180, at(0, 11), { min_chunk_minutes: 30 });
+  const r2 = plan([short, big], [], at(0, 8, 30), before.blocks);
+  assert.ok(issueOf(r2, big).because.some((b) => b.type === 'task' && b.id === short.id));
+  assert.equal(issueOf(r2, big).options.some((o) => o.action === 'defer_task'), false);
+});
+
+test('starting another task after the deadline is not offered when it would make that task late', () => {
+  const other = hard(120, at(0, 11), { title: 'Also due' });
+  const first = plan([other], [], at(0, 8, 30));
+  const t = hard(120, at(0, 11, 30), { min_chunk_minutes: 120 });
+  const r = plan([other, t], [], at(0, 8, 30), first.blocks);
+  const issue = issueOf(r, t);
+  assert.ok(issue.because.some((b) => b.id === other.id));
+  assert.equal(issue.options.some((o) => o.action === 'defer_task'), false);
+  // Nor when that task would miss a soft deadline it meets now.
+  const soft = task({ title: 'Soft', duration_minutes: 120, min_chunk_minutes: 120, deadline_ts: at(0, 12) });
+  const before = plan([soft], [], at(0, 8, 30));
+  const r2 = plan([soft, t], [], at(0, 8, 30), before.blocks);
+  assert.equal(issueOf(r2, t).options.some((o) => o.action === 'defer_task'), false);
+});
+
+test('a task that does not fit in the horizon says what fills its hours', () => {
+  const t = task({ duration_minutes: 100 * 60, min_chunk_minutes: 60 });
+  const other = task({ priority: 'asap', title: 'Urgent', duration_minutes: 120 });
+  const r = plan([t, other], [event('Offsite', at(1, 9), at(1, 17))]);
+  const issue = issueOf(r, t);
+  assert.equal(issue.kind, 'no_room_in_horizon');
+  assert.equal(issue.shortfall_minutes, r.health[t.id].unscheduledMinutes);
+  assert.deepEqual(issue.window, { from: at(0, 8), to: at(7, 8), available_minutes: 4 * 8 * 60, required_minutes: 6000 });
+  assert.deepEqual(issue.because.map((b) => [b.type, b.minutes]), [['outside_hours', 7 * 24 * 60 - 5 * 8 * 60], ['event', 480], ['task', 120]]);
+  assert.deepEqual(issue.options, [{ action: 'reduce_estimate', minutes: 4 * 8 * 60 - 120 }]);
+});
+
+test('a pinned block under a new meeting is reported and stays', () => {
+  const t = task();
+  const pinned = { id: 'pin', task_id: t.id, start_ts: at(0, 13), end_ts: at(0, 14), seq: 0, locked: 1 };
+  const r = plan([t], [event('Dentist', at(0, 13, 30), at(0, 14, 30))], at(0, 8), [pinned]);
+  assert.deepEqual(r.blocks, [pinned]);
+  assert.deepEqual(r.issues, [{
+    kind: 'locked_conflict',
+    task_id: t.id,
+    block_id: 'pin',
+    shortfall_minutes: 30,
+    window: { from: at(0, 13), to: at(0, 14), available_minutes: 30, required_minutes: 60 },
+    because: [{ type: 'event', id: 'e-Dentist', title: 'Dentist', minutes: 30 }],
+    options: [{ action: 'unlock', block_id: 'pin' }],
+  }]);
+});
+
+test('unpinning is the option', () => {
+  const t = task();
+  const pinned = { id: 'pin', task_id: t.id, start_ts: at(0, 13), end_ts: at(0, 14), seq: 0, locked: 1 };
+  const input = { tasks: [t], events: [event('Dentist', at(0, 13, 30), at(0, 14, 30))], settings, now: at(0, 8), previous: [pinned] };
+  const r = planSchedule({ ...input, makeId: () => 'x' });
+  const after = take(input, r, r.issues[0], r.issues[0].options[0]);
+  assert.deepEqual(after.issues, []);
+  assert.deepEqual(after.blocks, [{ ...pinned, start_ts: at(0, 9), end_ts: at(0, 10), locked: 0 }]);
+});
+
+test('a soft deadline that is missed is flagged in health and raises no issue', () => {
+  const t = task({ duration_minutes: 120, deadline_ts: at(0, 10) });
+  const r = plan([t]);
+  assert.equal(r.health[t.id].missesDeadline, true);
+  assert.deepEqual(r.issues, []);
+});
+
+test('only the first three issues carry options; all carry reasons', () => {
+  const tasks = Array.from({ length: 6 }, () => hard(240, at(0, 17), { min_chunk_minutes: 60 }));
+  const r = plan(tasks);
+  assert.deepEqual(kinds(r), ['hard_deadline_miss', 'hard_deadline_miss', 'hard_deadline_miss', 'hard_deadline_miss']);
+  assert.deepEqual(r.issues.map((i) => i.options.length > 0), [true, true, true, false]);
+  for (const issue of r.issues) assert.ok(issue.because.length >= 1 && issue.because.length <= 5);
+});
+
+test('issues come in a fixed order: deadlines, then pins, then work that has no room', () => {
+  const pinnedTask = task();
+  const pinned = { id: 'pin', task_id: pinnedTask.id, start_ts: at(0, 9), end_ts: at(0, 10), seq: 0, locked: 1 };
+  const huge = task({ duration_minutes: 100 * 60, created_at: 0 });
+  const later = hard(60, at(0, 8, 45));
+  const sooner = hard(60, at(0, 8, 30));
+  const r = plan([huge, later, sooner, pinnedTask], [event('Clash', at(0, 9), at(0, 9, 30))], at(0, 8), [pinned]);
+  assert.deepEqual(r.issues.map((i) => [i.kind, i.task_id]), [
+    ['hard_deadline_miss', sooner.id], ['hard_deadline_miss', later.id], ['locked_conflict', pinnedTask.id], ['no_room_in_horizon', huge.id],
+  ]);
+});
+
+test('a healthy plan has no issues', () => {
+  assert.deepEqual(plan([task(), hard(60, at(0, 17)), task({ category: 'personal' })]).issues, []);
+});
