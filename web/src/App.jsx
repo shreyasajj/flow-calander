@@ -3,7 +3,9 @@ import { get, post, put, patch, del, apiUrl } from './api.js';
 import { zoneToFollow } from './timezone.js';
 import { timeAgo } from './utils.js';
 import { platform } from './platform.js';
-import { flushCaptureQueue, unsentCaptures, discardUnsent } from './capture.js';
+import {
+  flushCaptureQueue, unsentCaptures, discardUnsent, holdCapture, heldCaptures, releaseHeld, dropHeld, captureOrQueue, KEPT_ON_DEVICE,
+} from './capture.js';
 import Calendar from './components/Calendar.jsx';
 import Tasks from './components/Tasks.jsx';
 import Settings from './components/Settings.jsx';
@@ -173,20 +175,29 @@ export default function App() {
     } catch { /* offline: try again on the next refresh */ }
   }, [refresh]);
 
-  // Shared text opens the voice/AI modal prefilled, ready to turn into a task.
+  // Shared text opens the voice/AI modal prefilled, ready to turn into a task. Before anything
+  // else (a sign-in, a reload, a request that fails) it is kept on this device, and it is offered
+  // again until it is saved or discarded. A dialog already open is left alone: the text waits.
   useEffect(() => {
+    const arrive = (text) => {
+      const held = holdCapture(text, 'share');
+      const voice = { type: 'voice', initialText: text, shared: true, held };
+      setModal((open) => (held && open ? open : voice));
+    };
     const shared = takeSharedTextFromUrl();
     // `?share=` with nothing in it is the microphone of the widget or the quick-settings tile.
-    if (shared !== null) setModal({ type: 'voice', initialText: shared, shared: Boolean(shared) });
+    if (shared) arrive(shared);
+    else if (shared !== null) setModal({ type: 'voice', initialText: '' });
     if (new URLSearchParams(window.location.search).get('new') === 'task') {
       window.history.replaceState(null, '', window.location.pathname);
       setModal({ type: 'task' });
     }
-    const onShare = (e) => e.detail && setModal({ type: 'voice', initialText: String(e.detail), shared: true });
+    const onShare = (e) => e.detail && arrive(String(e.detail));
     // Hosts (widget, launcher shortcut, quick-settings tile) open a dialog: { modal: 'voice' | 'task', text? }
     const onOpen = (e) => {
       const { modal: kind, text = '' } = e.detail || {};
-      if (kind === 'voice') setModal({ type: 'voice', initialText: text, shared: Boolean(text) });
+      if (kind === 'voice' && text) arrive(text);
+      else if (kind === 'voice') setModal({ type: 'voice', initialText: '' });
       else if (kind === 'task') setModal({ type: 'task' });
     };
     window.addEventListener('flow:share', onShare);
@@ -196,6 +207,14 @@ export default function App() {
       window.removeEventListener('flow:open', onOpen);
     };
   }, []);
+
+  // Shared text still waiting for a choice (after a sign-in, a reload or a restart) is offered as
+  // soon as the app is ready and nothing else is open.
+  useEffect(() => {
+    if (authState !== 'ready' || !settings || modal) return;
+    const [next] = heldCaptures();
+    if (next) setModal({ type: 'voice', initialText: next.text, shared: true, held: next.key });
+  }, [authState, settings, modal]);
 
   // Hosts can ask for a refresh after changing data out-of-band (e.g. "Mark done" on a notification).
   useEffect(() => {
@@ -274,6 +293,29 @@ export default function App() {
   const notify = (msg) => {
     setToast(msg);
     setTimeout(() => setToast(''), 3000);
+  };
+
+  // The form the AI made from shared text was closed without saving: the text goes to the inbox
+  // (a server without one has nowhere to keep it). Saved, the form replaces it.
+  const keepHeld = async (key) => {
+    if (!inbox) return dropHeld(key);
+    const entry = releaseHeld(key);
+    if (!entry) return;
+    try {
+      const result = await captureOrQueue(entry.text, entry.source, key);
+      notify(result.where === 'device' ? KEPT_ON_DEVICE : result.reply.spoken);
+      refresh().catch(() => {});
+    } catch (e) {
+      notify(e.message); // released: the queue sets it aside under "Not sent" to copy
+    }
+  };
+  const closeForm = () => {
+    setModal(null);
+    if (modal.held) keepHeld(modal.held);
+  };
+  const formSaved = () => {
+    if (modal.held) dropHeld(modal.held);
+    setModal(null);
   };
 
   // Pin a planned block where it is, or let Flow move it again (PATCH /blocks/:id, a server from P3 on).
@@ -449,8 +491,8 @@ export default function App() {
           planning={planning}
           issues={schedule.issues}
           taskMap={taskMap}
-          onClose={() => setModal(null)}
-          onSaved={(msg) => { setModal(null); refresh(); notify(msg || 'Schedule updated'); }}
+          onClose={closeForm}
+          onSaved={(msg) => { formSaved(); refresh(); notify(msg || 'Schedule updated'); }}
           onChanged={() => refresh().catch(() => {})}
         />
       )}
@@ -463,13 +505,13 @@ export default function App() {
           scope={modal.scope}
           planning={planning}
           onChanged={() => refresh().catch(() => {})}
-          onClose={() => setModal(null)}
+          onClose={closeForm}
           onSaved={async (event) => {
             // An event reviewed from the inbox is linked to the item it came from.
             if (modal.captureItemId && event) {
               await patch(`/capture-items/${modal.captureItemId}`, { status: 'applied', entity_type: 'event', entity_id: event.id }).catch(() => {});
             }
-            setModal(null); refresh(); notify('Schedule updated');
+            formSaved(); refresh(); notify('Schedule updated');
           }}
         />
       )}
@@ -485,11 +527,12 @@ export default function App() {
           whisperEnabled={Boolean(settings.whisper?.url)}
           initialText={modal.initialText}
           shared={modal.shared}
+          held={modal.held}
           onClose={() => setModal(null)}
           onCaptured={inbox ? (msg) => { setModal(null); refresh().catch(() => {}); notify(msg); } : undefined}
           onResult={(r) => setModal(r.type === 'update_event'
-            ? { type: 'event', event: r.event, changes: r.changes, scope: r.scope }
-            : { type: r.type, draft: r.draft })}
+            ? { type: 'event', event: r.event, changes: r.changes, scope: r.scope, held: modal.held }
+            : { type: r.type, draft: r.draft, held: modal.held })}
         />
       )}
       {modal?.type === 'notifications' && (

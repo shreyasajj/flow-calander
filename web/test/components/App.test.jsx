@@ -1217,3 +1217,187 @@ describe('<App> where captures came from', () => {
     expect(calls(server, 'POST', '/capture').map((c) => c.body)).toMatchObject([{ text: 'call the bank', source: 'app' }]);
   });
 });
+
+describe('<App> text shared into Flow is kept from the moment it arrives', () => {
+  const envelope = { ok: true, spoken: 'Saved. I kept 1 item in your inbox.', capture: { id: 'c1', status: 'pending', duplicate: false }, conversation_id: null, results: [], schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] }, follow_up: null, warnings: [], approval_required: null };
+  const shareUrl = '/?text=article%20about%20sourdough';
+  const captured = (server) => calls(server, 'POST', '/capture').map((c) => c.body);
+  const textBox = () => screen.getByPlaceholderText(/type it here/);
+
+  it('shared while signed out, it is offered again after signing in and saved once', async () => {
+    window.history.replaceState(null, '', shareUrl);
+    const reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload });
+    const server = installFakeServer({ routes: {
+      'GET /auth': () => ({ required: true, authenticated: Boolean(localStorage.getItem('flow_token')) }),
+      'POST /auth/login': { ok: true, token: 'session-1' },
+      'POST /capture': envelope,
+    } });
+    render(<App />);
+    await userEvent.type(await screen.findByPlaceholderText('Password'), 'pw');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(reload).toHaveBeenCalledOnce();
+
+    // The reload: the address no longer carries the text, the device does.
+    vi.unstubAllGlobals();
+    vi.stubGlobal('fetch', server.fetch);
+    cleanup();
+    render(<App />);
+    await waitFor(() => expect(textBox()).toHaveValue('article about sourdough'));
+    await act(async () => {});
+    expect(captured(server)).toEqual([]); // not sent behind the user's back while they decide
+    await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
+    expect(await screen.findByText('Saved. I kept 1 item in your inbox.')).toHaveClass('toast');
+    expect(captured(server)).toMatchObject([{ text: 'article about sourdough', source: 'share' }]);
+    expect(localStorage.getItem('flow_capture_queue')).toBeNull();
+    expect(dialog('Ask Flow AI')).toBeNull();
+  });
+
+  it('shared while the server cannot be reached, it is offered again on Retry', async () => {
+    window.history.replaceState(null, '', shareUrl);
+    const server = flakyServer({ down: true, routes: { 'POST /capture': envelope } });
+    render(<App />);
+    expect(await screen.findByText('Could not reach the Flow Calendar server.')).toBeInTheDocument();
+    server.state.down = false;
+    cleanup();
+    render(<App />);
+    await waitFor(() => expect(textBox()).toHaveValue('article about sourdough'));
+  });
+
+  it('kept on the device when Flow was closed before the choice, it is offered at the next start', async () => {
+    localStorage.setItem('flow_capture_queue', JSON.stringify([{ text: 'parcel locker 4411', source: 'share', key: 'k-held', queued_at: Date.now() - MIN, review: true }]));
+    const server = await renderApp({ routes: { 'POST /capture': envelope } });
+    await waitFor(() => expect(textBox()).toHaveValue('parcel locker 4411'));
+    await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
+    await screen.findByText('Saved. I kept 1 item in your inbox.');
+    expect(calls(server, 'POST', '/capture').map((c) => [c.body.idempotency_key, c.body.source])).toEqual([['k-held', 'share']]);
+  });
+
+  it('closing the dialog keeps the shared text in the inbox', async () => {
+    window.history.replaceState(null, '', shareUrl);
+    const server = await renderApp({ routes: { 'POST /capture': envelope } });
+    expect(screen.getByText(/Closing saves it to your inbox/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    expect(await screen.findByText('Saved. I kept 1 item in your inbox.')).toHaveClass('toast');
+    expect(captured(server)).toMatchObject([{ text: 'article about sourdough', source: 'share' }]);
+    expect(dialog('Ask Flow AI')).toBeNull();
+  });
+
+  it('Discard throws the shared text away', async () => {
+    window.history.replaceState(null, '', shareUrl);
+    const server = await renderApp({ routes: { 'POST /capture': envelope } });
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(dialog('Ask Flow AI')).toBeNull();
+    await act(async () => {});
+    expect(captured(server)).toEqual([]);
+    expect(localStorage.getItem('flow_capture_queue')).toBeNull();
+  });
+
+  it('shared text the AI turned into a saved task is not kept a second time', async () => {
+    window.history.replaceState(null, '', shareUrl);
+    const server = await renderApp({ routes: {
+      'POST /ai/assist': { type: 'task', draft: { title: 'Bake sourdough', priority: 'medium', duration_minutes: 60 } },
+      'POST /tasks': { task: { id: 't9' }, schedule: { blocks: [], health: {} } },
+      'POST /capture': envelope,
+    } });
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Add & schedule' }));
+    expect(await screen.findByText('Schedule updated')).toBeInTheDocument();
+    expect(captured(server)).toEqual([]);
+    expect(localStorage.getItem('flow_capture_queue')).toBeNull();
+    expect(dialog('Ask Flow AI')).toBeNull();
+  });
+
+  it('cancelling the form the AI made from shared text keeps the text in the inbox', async () => {
+    window.history.replaceState(null, '', shareUrl);
+    const server = await renderApp({ routes: {
+      'POST /ai/assist': { type: 'task', draft: { title: 'Bake sourdough', priority: 'medium', duration_minutes: 60 } },
+      'POST /capture': envelope,
+    } });
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByText('Saved. I kept 1 item in your inbox.')).toHaveClass('toast');
+    expect(captured(server)).toMatchObject([{ text: 'article about sourdough', source: 'share' }]);
+    expect(dialog('Ask Flow AI')).toBeNull();
+  });
+
+  it('cancelling that form offline keeps the text on the device, and a refusal is said', async () => {
+    window.history.replaceState(null, '', shareUrl);
+    const draft = { type: 'task', draft: { title: 'Bake sourdough', priority: 'medium', duration_minutes: 60 } };
+    let answer = offline();
+    await renderApp({ routes: { 'POST /ai/assist': draft, 'POST /capture': (req) => answer(req) } });
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByText(/Saved on this device/)).toHaveClass('toast');
+    expect(JSON.parse(localStorage.getItem('flow_capture_queue'))).toMatchObject([{ text: 'article about sourdough', source: 'share' }]);
+
+    localStorage.clear();
+    answer = fail(400, 'Unknown source');
+    act(() => { window.dispatchEvent(new CustomEvent('flow:share', { detail: 'second link' })); });
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByText('Unknown source')).toHaveClass('toast');
+    // Released to the queue, which sets a refused capture aside under "Not sent" to copy.
+    expect(JSON.parse(localStorage.getItem('flow_capture_queue'))).toMatchObject([{ text: 'second link' }]);
+  });
+
+  it('on a server without the inbox, cancelling the form the AI made ends the shared text', async () => {
+    window.history.replaceState(null, '', shareUrl);
+    await renderApp({ routes: {
+      'GET /captures': fail(404, 'not found'),
+      'POST /ai/assist': { type: 'task', draft: { title: 'Bake sourdough', priority: 'medium', duration_minutes: 60 } },
+    } });
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(localStorage.getItem('flow_capture_queue')).toBeNull();
+    expect(dialog('Ask Flow AI')).toBeNull();
+  });
+
+  it('text shared while a form is open waits until the form is closed, and what was typed stays', async () => {
+    await renderApp();
+    await userEvent.click(sidebar().getByRole('button', { name: '+ New task' }));
+    await userEvent.type(screen.getByPlaceholderText('Task name'), 'Half-typed task');
+    act(() => { window.dispatchEvent(new CustomEvent('flow:share', { detail: 'parcel locker 4411' })); });
+    expect(screen.getByPlaceholderText('Task name')).toHaveValue('Half-typed task');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(textBox()).toHaveValue('parcel locker 4411'));
+  });
+
+  it('two texts shared one after the other are offered one after the other', async () => {
+    const server = await renderApp({ routes: { 'POST /capture': envelope } });
+    act(() => { window.dispatchEvent(new CustomEvent('flow:share', { detail: 'first link' })); });
+    act(() => { window.dispatchEvent(new CustomEvent('flow:share', { detail: 'second link' })); });
+    expect(textBox()).toHaveValue('first link');
+    await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
+    await waitFor(() => expect(textBox()).toHaveValue('second link'));
+    await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
+    await waitFor(() => expect(dialog('Ask Flow AI')).toBeNull());
+    expect(captured(server).map((c) => c.text)).toEqual(['first link', 'second link']);
+  });
+
+  it('on a server without the inbox, shared text is offered once and closing ends it', async () => {
+    window.history.replaceState(null, '', shareUrl);
+    const server = await renderApp({ routes: { 'GET /captures': fail(404, 'not found') } });
+    expect(textBox()).toHaveValue('article about sourdough');
+    expect(screen.queryByText(/Closing saves it/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(dialog('Ask Flow AI')).toBeNull();
+    expect(localStorage.getItem('flow_capture_queue')).toBeNull();
+    expect(captured(server)).toEqual([]);
+  });
+
+  it('when the device cannot store it, the shared text is still shown as before', async () => {
+    window.history.replaceState(null, '', shareUrl);
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === 'flow_capture_queue') throw new DOMException('full', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    await renderApp();
+    expect(textBox()).toHaveValue('article about sourdough');
+    expect(screen.queryByText(/Closing saves it/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(dialog('Ask Flow AI')).toBeNull();
+  });
+});

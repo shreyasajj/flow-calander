@@ -1,6 +1,9 @@
 // Sending what the user said or typed to the capture inbox (docs/API.md §2).
 import { post } from './api.js';
 
+/** What is said when a capture could not be sent and waits on this device. */
+export const KEPT_ON_DEVICE = 'Saved on this device. Flow will send it when the server is reachable.';
+
 /** The server's limit, after trimming (docs/API.md §2). */
 export const MAX_TEXT = 8000;
 
@@ -50,8 +53,57 @@ function saveList(key, list) {
   else localStorage.removeItem(key);
 }
 
-/** Captures waiting on this device: [{ text, source, key, queued_at }], oldest first. */
+/**
+ * Captures waiting on this device: [{ text, source, key, queued_at, review? }], oldest first.
+ * `review`: text handed over by another app, kept here at once and not sent until the user has
+ * chosen what to do with it (see holdCapture).
+ */
 export const queuedCaptures = () => readList(QUEUE_KEY);
+
+/** Text another app handed over that the user has not yet seen through the voice dialog. */
+export const heldCaptures = () => queuedCaptures().filter((q) => q.review);
+
+/**
+ * Keep text that arrived from another app (the share sheet, a launch) on this device at once,
+ * before a sign-in, a reload or a failed request can lose it. It waits for the user's choice in
+ * the voice dialog and is not sent with the queue until then: saving it sends it once under the
+ * key returned here; releaseHeld lets the queue send it as it is; dropHeld throws it away.
+ * @returns {string | null} its key, or null when it could not be kept (nothing to keep, the queue
+ *   is full or the device cannot store it); the text is then only on screen, as before
+ */
+export function holdCapture(text, source) {
+  if (!text.trim()) return null;
+  const queue = queuedCaptures();
+  if (queue.length >= MAX_QUEUED) return null;
+  const key = newKey();
+  try {
+    saveList(QUEUE_KEY, [...queue, { text, source, key, queued_at: Date.now(), review: true }]);
+  } catch {
+    return null;
+  }
+  return key;
+}
+
+/** Let the queue send held text as it is. @returns the entry, or null when it was not released */
+export function releaseHeld(key) {
+  const queue = queuedCaptures();
+  const held = queue.find((q) => q.key === key);
+  if (!held) return null;
+  const { review: _review, ...entry } = held;
+  try {
+    saveList(QUEUE_KEY, queue.map((q) => (q.key === key ? entry : q)));
+  } catch {
+    return null; // still held: it is offered again, never lost
+  }
+  return entry;
+}
+
+/** Throw held text away (the user chose Discard). */
+export function dropHeld(key) {
+  try {
+    saveList(QUEUE_KEY, queuedCaptures().filter((q) => q.key !== key));
+  } catch { /* still held: it is offered again */ }
+}
 
 /** Captures the server refused: [{ text, source, key, queued_at, error }], oldest first. */
 export const unsentCaptures = () => readList(UNSENT_KEY);
@@ -71,22 +123,29 @@ function checkText(text) {
 }
 
 /**
- * Send now; if it cannot get through (see notThroughYet), keep it on this device.
- * @returns {Promise<{ where: 'server', reply } | { where: 'device' }>}  other errors are thrown
+ * Send now; if it cannot get through (see notThroughYet), keep it on this device. `key`: the key
+ * of text already kept here (holdCapture); it is replaced, never kept twice.
+ * @returns {Promise<{ where: 'server', reply } | { where: 'device' }>}  other errors are thrown,
+ *   and held text then stays held
  */
-export async function captureOrQueue(text, source) {
+export async function captureOrQueue(text, source, key = newKey()) {
   checkText(text);
   // One key for this attempt and the queued copy: if the server got it but the answer was lost,
   // sending the copy later is recognised as the same capture.
-  const key = newKey();
   try {
-    return await sendCapture(text, source, key);
+    const sent = await sendCapture(text, source, key);
+    try {
+      saveList(QUEUE_KEY, queuedCaptures().filter((q) => q.key !== key));
+    } catch { /* storage trouble: a copy left behind is sent again later, and the key makes that harmless */ }
+    return sent;
   } catch (e) {
     if (!notThroughYet(e)) throw e;
     const queue = queuedCaptures();
-    if (queue.length >= MAX_QUEUED) throw e;
+    const kept = queue.find((q) => q.key === key);
+    if (!kept && queue.length >= MAX_QUEUED) throw e;
+    const entry = { text, source, key, queued_at: kept?.queued_at ?? Date.now() };
     try {
-      saveList(QUEUE_KEY, [...queue, { text, source, key, queued_at: Date.now() }]);
+      saveList(QUEUE_KEY, kept ? queue.map((q) => (q.key === key ? entry : q)) : [...queue, entry]);
     } catch {
       throw e; // not kept: say so rather than pretend
     }
@@ -112,7 +171,7 @@ async function sendQueued(entry) {
 export async function flushCaptureQueue() {
   let delivered = 0;
   const handled = new Set();
-  for (const entry of queuedCaptures()) {
+  for (const entry of queuedCaptures().filter((q) => !q.review)) {
     try {
       await sendQueued(entry);
       delivered += 1;

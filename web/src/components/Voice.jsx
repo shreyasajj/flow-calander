@@ -2,10 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { post, apiUrl, authHeaders } from '../api.js';
 import { platform } from '../platform.js';
 import { speak, stopSpeaking, getSpeakReplies, setSpeakReplies } from '../speech.js';
-import { captureOrQueue, notThroughYet } from '../capture.js';
+import { captureOrQueue, notThroughYet, dropHeld, KEPT_ON_DEVICE } from '../capture.js';
 
 export const PLAN_QUESTION = 'What\'s my plan today?';
-const KEPT_ON_DEVICE = 'Saved on this device. Flow will send it when the server is reachable.';
 const AI_DOWN = 'The AI is unavailable';
 
 const SR = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
@@ -27,8 +26,11 @@ function pickMime() {
  * there when the AI is unavailable; `onCaptured` gets the sentence confirming it.
  * `shared`: the text arrived from another app (share sheet), so what is kept is marked as shared;
  * otherwise it is marked as spoken once the microphone supplied words, else as typed.
+ * `held`: the key under which that text is already kept on this device (capture.js holdCapture).
+ * With the inbox, closing the dialog then saves it, and only Discard throws it away; without the
+ * inbox there is nowhere to keep it, so closing ends it as before.
  */
-export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabled, initialText = '', shared = false }) {
+export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabled, initialText = '', shared = false, held = null }) {
   const useWhisper = whisperEnabled && canRecord;
   const [nativeSpeech, setNativeSpeech] = useState(false);
   const [listening, setListening] = useState(false);
@@ -167,9 +169,16 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
   /** The capture source for what is in the dialog (docs/API.md §2). */
   const origin = () => (shared ? 'share' : heardRef.current ? 'voice' : 'app');
 
-  const close = () => {
+  const discard = () => {
     stopSpeaking();
+    if (held) dropHeld(held);
     onClose();
+  };
+
+  // Shared text kept on this device leaves it only by being saved or by Discard.
+  const close = () => {
+    if (held && onCaptured && text.trim()) return saveForLater();
+    discard();
   };
 
   /**
@@ -177,7 +186,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
    * unavailable, unless the server's sentence already does. Errors are left to the caller.
    */
   const keep = async (words, source, aiDown = false) => {
-    const result = await captureOrQueue(words, source);
+    const result = await captureOrQueue(words, source, held ?? undefined);
     const spoken = result.reply?.spoken;
     const message = result.where === 'device' ? KEPT_ON_DEVICE
       : aiDown && !spoken.includes(AI_DOWN) ? `${AI_DOWN}. ${spoken}` : spoken;
@@ -302,10 +311,13 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
             if (!e.target.value.trim()) heardRef.current = false; // everything heard was deleted
           }}
         />
+        {held && onCaptured && (
+          <p className="hint">Shared with Flow and kept on this device. Closing saves it to your inbox; Discard throws it away.</p>
+        )}
         {error && <div className="error">{error}</div>}
         <div className="modal-actions">
           <span className="spacer" />
-          <button className="btn" onClick={close}>Cancel</button>
+          <button className="btn" onClick={held && onCaptured ? discard : close}>{held && onCaptured ? 'Discard' : 'Cancel'}</button>
           {onCaptured && (
             <button className="btn" onClick={saveForLater} disabled={saving || transcribing || !text.trim()}>Save for later</button>
           )}

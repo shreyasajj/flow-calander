@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   sendCapture, newKey, captureOrQueue, flushCaptureQueue, queuedCaptures, QUEUE_KEY, unsentCaptures, discardUnsent, UNSENT_KEY,
+  holdCapture, heldCaptures, releaseHeld, dropHeld,
 } from '../../src/capture.js';
 import { installFakeServer, fail, offline } from '../fakeServer.js';
 
@@ -221,5 +222,74 @@ describe('captures that cannot get through right now are kept', () => {
     expect(server.calls[1].body).toMatchObject({ text: 'first', idempotency_key: 'k1' });
     expect(server.calls[1].body).not.toHaveProperty('captured_at');
     expect(unsentCaptures()).toEqual([]);
+  });
+});
+
+describe('text handed over by another app is kept before anything can go wrong', () => {
+  it('is kept on the device at once, waiting for the user to choose', () => {
+    const key = holdCapture('article about sourdough', 'share');
+    expect(key).toMatch(/^[0-9a-f]{32}$/);
+    expect(heldCaptures()).toEqual([{ text: 'article about sourdough', source: 'share', key, queued_at: expect.any(Number), review: true }]);
+  });
+
+  it('is not sent with the queue while the user has not chosen', async () => {
+    queue(entry('first', 'k1'));
+    const key = holdCapture('article about sourdough', 'share');
+    const server = installFakeServer({ routes: { 'POST /capture': envelope() } });
+    expect(await flushCaptureQueue()).toBe(1);
+    expect(server.calls.map((c) => c.body.idempotency_key)).toEqual(['k1']);
+    expect(queuedCaptures().map((q) => q.key)).toEqual([key]);
+  });
+
+  it('saved with its key, it is sent once and leaves the device', async () => {
+    const key = holdCapture('article about sourdough', 'share');
+    const server = installFakeServer({ routes: { 'POST /capture': envelope() } });
+    await captureOrQueue('article about sourdough, to read', 'share', key);
+    expect(server.calls.map((c) => c.body)).toMatchObject([{ text: 'article about sourdough, to read', idempotency_key: key }]);
+    expect(queuedCaptures()).toEqual([]);
+  });
+
+  it('saved while the server cannot be reached, it waits once, under the same key, with the time it arrived', async () => {
+    queue(entry('first', 'k1'));
+    const key = holdCapture('article about sourdough', 'share');
+    const { queued_at } = heldCaptures()[0];
+    installFakeServer({ routes: { 'POST /capture': offline() } });
+    expect(await captureOrQueue('article about sourdough, to read', 'share', key)).toEqual({ where: 'device' });
+    expect(queuedCaptures()).toEqual([entry('first', 'k1'), { text: 'article about sourdough, to read', source: 'share', key, queued_at }]);
+  });
+
+  it('refused when saved, it stays held so nothing is lost', async () => {
+    const key = holdCapture('article about sourdough', 'share');
+    installFakeServer({ routes: { 'POST /capture': fail(400, 'Unknown source') } });
+    await expect(captureOrQueue('article about sourdough', 'share', key)).rejects.toMatchObject({ status: 400 });
+    expect(heldCaptures().map((h) => h.key)).toEqual([key]);
+  });
+
+  it('released, it is sent with the queue; discarded, it is gone', async () => {
+    const kept = holdCapture('keep this', 'share');
+    const gone = holdCapture('throw this away', 'share');
+    expect(releaseHeld(kept)).toMatchObject({ text: 'keep this', key: kept });
+    expect(releaseHeld('unknown')).toBeNull();
+    dropHeld(gone);
+    const server = installFakeServer({ routes: { 'POST /capture': envelope() } });
+    expect(await flushCaptureQueue()).toBe(1);
+    expect(server.calls.map((c) => c.body.text)).toEqual(['keep this']);
+    expect(queuedCaptures()).toEqual([]);
+  });
+
+  it('nothing is held for empty text, a full queue or a device that cannot store it', () => {
+    expect(holdCapture('   ', 'share')).toBeNull();
+    queue(...Array.from({ length: 100 }, (_, i) => entry(`n${i}`, `k${i}`)));
+    expect(holdCapture('one more', 'share')).toBeNull();
+    localStorage.clear();
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    expect(holdCapture('one more', 'share')).toBeNull();
+  });
+
+  it('storage that fails while releasing or discarding is not an error', () => {
+    const key = holdCapture('keep this', 'share');
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    expect(releaseHeld(key)).toBeNull();
+    expect(() => dropHeld(key)).not.toThrow();
   });
 });
