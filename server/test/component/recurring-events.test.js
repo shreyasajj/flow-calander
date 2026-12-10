@@ -284,3 +284,15 @@ describe('versions of repeating events', () => {
     assert.equal(moved.version, 1);
   });
 });
+
+describe('the zone of a series', () => {
+  test('the series tells the client whether it keeps its zone', async () => {
+    const { data: kept } = await post('/events', { title: 'Standup', start_ts: at(1, 9), end_ts: at(1, 9) + H / 4, repeat: { freq: 'daily' }, fixed: true, keep_zone: true });
+    assert.deepEqual(kept.series, { id: kept.event.series_id, freq: 'daily', interval: 1, days: [], until: null, fixed: 1, keep_zone: 1 });
+    const { data: routine } = await post('/events', { title: 'Gym', start_ts: at(1, 7), end_ts: at(1, 8), repeat: { freq: 'daily' } });
+    assert.equal(routine.series.keep_zone, 0);
+    const listed = await events();
+    assert.ok(listed.filter((e) => e.series_id === kept.event.series_id).every((e) => e.keep_zone === 1 && e.zone === 'UTC'));
+    assert.ok(listed.filter((e) => e.series_id === routine.event.series_id).every((e) => e.keep_zone === 0 && e.zone === null));
+  });
+});

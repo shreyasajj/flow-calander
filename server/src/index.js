@@ -11,8 +11,7 @@ import { startTick, every } from './tick.js';
 import { trustProxySetting, listenOptions, isValidTimeZone, tickOptions } from './config.js';
 import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape, blockUid } from './sync.js';
 import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
-import { listEvents, getSeries, repeatInfo, seriesFromEvent, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
-import { dayKey } from './recurrence.js';
+import { listEvents, getSeries, repeatInfo, seriesFromEvent, seriesDay, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
 import { trimTrailingSlashes } from './url.js';
 import { normalizeTask, normalizePlanning, insertTask } from './tasks.js';
 import { installCapture } from './routes/capture.js';
@@ -206,17 +205,20 @@ const occurrenceOf = (seriesId, day) => {
   return all.find((e) => e.occurrence_day === day) ?? all[0] ?? null;
 };
 
+// A fixed repeat may keep the zone it is made in (`keep_zone: true`): it keeps its real moment when
+// the planning zone changes. The zone recorded is the planning zone when it is switched on.
 app.post('/api/events', (req, res) => {
-  const { title, start_ts, end_ts, color = '#0984e3', repeat = null, fixed = false } = req.body || {};
+  const { title, start_ts, end_ts, color = '#0984e3', repeat = null, fixed = false, keep_zone: keepZone } = req.body || {};
   if (!title?.trim() || !Number.isFinite(start_ts) || !Number.isFinite(end_ts) || end_ts <= start_ts) {
     return res.status(400).json({ error: 'Title, start and end (after start) are required' });
   }
   const now = Date.now();
   try {
-    const fields = seriesFromEvent({ title: title.trim(), start_ts, end_ts, color, repeat, fixed });
+    const fields = seriesFromEvent({ title: title.trim(), start_ts, end_ts, color, repeat, fixed, keep_zone: keepZone === true, zone: getSettings().timeZone });
     if (fields) {
       const series = createSeries(fields, now);
-      return respondWithSchedule(res, { event: occurrenceOf(series.id, fields.start_day), series: { id: series.id, ...repeatInfo(series), fixed: series.fixed } }, 'event.changed');
+      const info = { id: series.id, ...repeatInfo(series), fixed: series.fixed, keep_zone: series.keep_zone };
+      return respondWithSchedule(res, { event: occurrenceOf(series.id, fields.start_day), series: info }, 'event.changed');
     }
   } catch (e) {
     return res.status(400).json({ error: e.message });
@@ -254,6 +256,9 @@ app.patch('/api/events/:id', (req, res) => {
         ...e,
         repeat: body.repeat !== undefined ? body.repeat : repeatInfo(series),
         fixed: body.fixed !== undefined ? body.fixed : series.fixed,
+        // Not mentioned (an older client): unchanged. A series that keeps a zone keeps that zone.
+        keep_zone: body.keep_zone !== undefined ? body.keep_zone === true : Boolean(series.keep_zone),
+        zone: series.zone ?? getSettings().timeZone,
       });
       if (!fields) { // no longer repeats: keep this one as a one-off, drop the rest
         detachOccurrence(existing, { keep: true });
@@ -264,12 +269,12 @@ app.patch('/api/events/:id', (req, res) => {
       // Only the time changed: keep the series' anchor so its rhythm is unchanged.
       if (fields.start_day === existing.occurrence_day) fields.start_day = series.start_day;
       updateSeries(series.id, fields, now);
-      return respondWithSchedule(res, { event: occurrenceOf(series.id, dayKey(e.start_ts)) }, 'event.changed');
+      return respondWithSchedule(res, { event: occurrenceOf(series.id, seriesDay(fields, e.start_ts)) }, 'event.changed');
     }
     if (series) {
       detachOccurrence(existing, { keep: true });
     } else if (body.repeat) { // a one-off event starts repeating
-      const fields = seriesFromEvent({ ...e, repeat: body.repeat, fixed: body.fixed });
+      const fields = seriesFromEvent({ ...e, repeat: body.repeat, fixed: body.fixed, keep_zone: body.keep_zone === true, zone: getSettings().timeZone });
       if (fields) {
         db.prepare('DELETE FROM events WHERE id = ?').run(existing.id);
         const created = createSeries(fields, now);

@@ -362,6 +362,15 @@ Built (firm). Every task and every event has `version` (a whole number, `1` when
 
 `POST` and `PATCH` accept the first four. A field the request does not mention keeps its stored value, so an older client's edit leaves a hard deadline hard. Invalid values are `400` with `{ "error": "Invalid deadline kind" | "Invalid earliest start" | "Invalid commitment" | "Invalid done minutes" }` and nothing is saved. Every existing task becomes `soft`, `self`, nothing done. Tasks made from a capture, or proposed by a buddy, are always `soft` and `self`: the model's own word `commitment` (`clear`/`tentative`) never reaches a task.
 
+### 4.4 Changed: a fixed repeat can keep its time zone (built, firm)
+
+`POST /api/events` with `repeat`, and `PATCH /api/events/:id` with `repeat` (a one-off that starts repeating) or `scope: "series"`, accept an optional `keep_zone` (boolean; only `true` switches it on). It is honoured only together with `fixed`; otherwise the series is stored with `keep_zone: 0`.
+
+- A series that keeps its zone records `zone`, the planning zone (`settings.timeZone`) at the moment it was switched on, and keeps that zone through later edits. Its days and time of day are read and placed on that zone's clock, including across that zone's own clock changes, whatever zone Flow plans in. When the planning zone changes, its occurrences keep their instants: an appointment with other people keeps its real moment when you travel.
+- Every other repeat follows the local clock of the planning zone, as before (a routine like the gym stays at 07:00 wherever you are). One-off and imported events keep their instant, as before.
+- On a series edit, `keep_zone` not sent (an older client) leaves it as it is; `false` makes it a routine from then on.
+- Every occurrence in `GET /api/events` carries `keep_zone` (`0`/`1`) and `zone` (IANA name or `null`) beside `fixed`; `series` in the `POST` reply gains `keep_zone`.
+
 ### 4.3 New
 
 #### `GET /api/revision` (built, firm)

@@ -99,4 +99,94 @@ describe('time zone', () => {
       await bare.stop();
     }
   });
+
+  test('S-18: an appointment that keeps its zone keeps its real moment; a routine follows the local clock', async () => {
+    const start = today() + DAY + 7 * H; // tomorrow 07:00 UTC
+    const { data: gym } = await post('/events', { title: 'Gym', start_ts: start, end_ts: start + H, repeat: { freq: 'daily' }, fixed: true });
+    const { data: standup } = await post('/events', { title: 'Standup', start_ts: start + 2 * H, end_ts: start + 2 * H + H / 4, repeat: { freq: 'daily' }, fixed: true, keep_zone: true });
+    const { data: call } = await post('/events', { title: 'Call', start_ts: start + 6 * H, end_ts: start + 7 * H });
+    assert.equal(gym.series.keep_zone, 0);
+    assert.equal(standup.series.keep_zone, 1);
+    assert.equal(standup.event.zone, 'UTC', 'the zone it was made in');
+    await put({ timeZone: 'America/New_York' });
+    const events = (await server.api('/events')).data;
+    const future = (id) => events.filter((e) => e.series_id === id && e.start_ts > Date.now());
+    assert.ok(future(gym.event.series_id).length >= 89);
+    assert.ok(future(gym.event.series_id).every((e) => hourIn(e.start_ts, 'America/New_York') === 7), 'the gym follows you');
+    assert.ok(future(standup.event.series_id).length >= 89);
+    assert.ok(future(standup.event.series_id).every((e) => hourIn(e.start_ts, 'UTC') === 9 && e.keep_zone === 1), 'the standup keeps its moment');
+    assert.equal(events.find((e) => e.id === call.event.id).start_ts, start + 6 * H);
+    for (const id of [future(gym.event.series_id)[0].id, future(standup.event.series_id)[0].id]) await del(`/events/${id}?scope=series`);
+    await del(`/events/${call.event.id}`);
+  });
+
+  test("an appointment follows its own zone's clock while Flow plans in another", async () => {
+    // Made while planning in Berlin, then back to UTC: 09:00 Berlin is 08:00 UTC in winter.
+    await put({ timeZone: 'Europe/Berlin' });
+    let nineBerlin = today() + DAY + 7 * H; // tomorrow 09:00 in Berlin, in summer or winter
+    while (hourIn(nineBerlin, 'Europe/Berlin') !== 9) nineBerlin += H;
+    const { data } = await post('/events', { title: 'Standup', start_ts: nineBerlin, end_ts: nineBerlin + H / 4, repeat: { freq: 'daily' }, fixed: true, keep_zone: true });
+    assert.equal(data.event.zone, 'Europe/Berlin');
+    await put({ timeZone: 'UTC' });
+    const occ = (await server.api('/events')).data.filter((e) => e.series_id === data.event.series_id);
+    assert.ok(occ.length >= 89);
+    for (const e of occ) assert.equal(hourIn(e.start_ts, 'Europe/Berlin'), 9, e.occurrence_day);
+    // Across Berlin's own clock changes with an injected clock: unit/series-zone.test.js.
+    await del(`/events/${occ[0].id}?scope=series`);
+  });
+
+  test('keeping the zone needs a fixed time', async () => {
+    const start = today() + DAY + 7 * H;
+    const { data } = await post('/events', { title: 'Walk', start_ts: start, end_ts: start + H, repeat: { freq: 'daily' }, keep_zone: true });
+    assert.equal(data.series.keep_zone, 0);
+    assert.equal(data.event.zone, null);
+    await del(`/events/${data.event.id}?scope=series`);
+  });
+
+  test("editing an appointment's time while travelling moves it on its own clock", async () => {
+    // A weekly Monday call kept in UTC; Flow now plans in Tokyo, where Monday 20:00 UTC is Tuesday.
+    let monday = today() + DAY;
+    while (new Date(monday).getUTCDay() !== 1) monday += DAY;
+    const { data } = await post('/events', { title: 'Weekly sync', start_ts: monday + 9 * H, end_ts: monday + 10 * H, repeat: { freq: 'weekly', days: ['mon'] }, fixed: true, keep_zone: true });
+    await put({ timeZone: 'Asia/Tokyo' });
+    const first = (await server.api('/events')).data.find((e) => e.series_id === data.event.series_id);
+    const res = await server.api(`/events/${first.id}`, { method: 'PATCH', body: { title: 'Weekly sync', start_ts: first.start_ts + 11 * H, end_ts: first.end_ts + 11 * H, scope: 'series' } });
+    assert.equal(res.status, 200);
+    const occ = (await server.api('/events')).data.filter((e) => e.series_id === data.event.series_id && e.start_ts > Date.now());
+    assert.ok(occ.length >= 10);
+    for (const e of occ) {
+      assert.equal(new Date(e.start_ts).getUTCDay(), 1, 'still on Mondays, UTC');
+      assert.equal(new Date(e.start_ts).getUTCHours(), 20);
+      assert.equal(e.zone, 'UTC');
+    }
+    await del(`/events/${occ[0].id}?scope=series`);
+  });
+
+  test("an older client's series edit leaves the zone setting alone", async () => {
+    const start = today() + DAY + 9 * H;
+    const { data } = await post('/events', { title: 'Standup', start_ts: start, end_ts: start + H / 4, repeat: { freq: 'daily' }, fixed: true, keep_zone: true });
+    await put({ timeZone: 'America/New_York' });
+    const first = (await server.api('/events')).data.find((e) => e.series_id === data.event.series_id);
+    // What the event form sent before this phase: no keep_zone.
+    const res = await server.api(`/events/${first.id}`, { method: 'PATCH', body: { title: 'Standup (renamed)', start_ts: first.start_ts, end_ts: first.end_ts, repeat: first.repeat, fixed: true, scope: 'series' } });
+    assert.equal(res.status, 200);
+    const occ = (await server.api('/events')).data.filter((e) => e.series_id === data.event.series_id && e.start_ts > Date.now());
+    assert.ok(occ.every((e) => e.keep_zone === 1 && e.zone === 'UTC' && hourIn(e.start_ts, 'UTC') === 9 && e.title === 'Standup (renamed)'));
+    // Switching it off makes it a routine on the new local clock from then on.
+    const off = await server.api(`/events/${occ[0].id}`, { method: 'PATCH', body: { title: 'Standup', scope: 'series', keep_zone: false } });
+    assert.equal(off.status, 200);
+    const routine = (await server.api('/events')).data.filter((e) => e.series_id === data.event.series_id && e.start_ts > Date.now());
+    assert.ok(routine.every((e) => e.keep_zone === 0 && e.zone === null));
+    await del(`/events/${routine[0].id}?scope=series`);
+  });
+
+  test('a one-off event can become an appointment that keeps its zone', async () => {
+    const start = today() + DAY + 15 * H;
+    const { data } = await post('/events', { title: 'Tutor', start_ts: start, end_ts: start + H });
+    const res = await server.api(`/events/${data.event.id}`, { method: 'PATCH', body: { repeat: { freq: 'weekly' }, fixed: true, keep_zone: true } });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.event.keep_zone, 1);
+    assert.equal(res.data.event.zone, 'UTC');
+    await del(`/events/${res.data.event.id}?scope=series`);
+  });
 });
