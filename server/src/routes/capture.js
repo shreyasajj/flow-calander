@@ -1,5 +1,6 @@
 // HTTP routes of the capture inbox (docs/API.md §2) and the loop that retries what the model
-// could not interpret yet. Captured text is never written to the log.
+// could not interpret yet, which also forgets answered questions after a week. Captured text is
+// never written to the log.
 import { chatJson } from '../llm.js';
 import { extractionPrompt, EXTRACT_SCHEMA } from '../extract.js';
 import { normalizeTask, insertTask } from '../tasks.js';
@@ -7,7 +8,7 @@ import { schemaVersion } from '../migrate.js';
 import { captureOptions } from '../config.js';
 import {
   parseCaptureRequest, createCapture, getCapture, listCaptures, deleteCapture, recoverInterrupted,
-  processCapture, processDue, captureReply, applyItem, updateItem,
+  processCapture, processDue, captureReply, applyItem, updateItem, pruneCommands,
 } from '../capture.js';
 import { say } from '../say.js';
 
@@ -80,6 +81,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     if (running) return; // one pass at a time, so a slow model is not asked in parallel
     running = true;
     try {
+      pruneCommands(db, Date.now());
       await processDue(db, processDeps);
     } finally {
       running = false;

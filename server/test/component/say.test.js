@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { startServer, clearSeed } from '../support/server.js';
+import { startServer, clearSeed, waitFor } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
 
 const PASSWORD = 'say-test-password';
@@ -158,6 +158,19 @@ describe('commands', () => {
     assert.equal((await server.api('/tasks')).data.length, before, 'no task was made');
     assert.equal((await server.api(`/captures/${thought.data.capture.id}`)).data.text, 'remember to call the bank', 'the words are kept');
     await server.api(`/captures/${thought.data.capture.id}`, { method: 'DELETE' });
+  });
+  test('answered questions are pruned after a week; thoughts are kept', async () => {
+    const DAY = 24 * 60 * MIN;
+    const old = Date.now() - 8 * DAY;
+    const question = await sayIt({ text: 'what do i have next', captured_at: old });
+    const recent = await sayIt({ text: 'what is up next', captured_at: Date.now() - DAY });
+    const thought = await sayIt({ text: 'an old thought from last week', captured_at: old, wait_ms: 0 });
+    assert.equal(question.status, 200);
+    assert.equal(thought.status, 201);
+    const kept = () => readDb((db) => db.prepare('SELECT id FROM captures WHERE id IN (?, ?, ?)')
+      .all(question.data.capture.id, recent.data.capture.id, thought.data.capture.id).map((r) => r.id));
+    await waitFor(() => !kept().includes(question.data.capture.id), { what: 'the old question to be pruned' });
+    assert.deepEqual(kept().sort(), [recent.data.capture.id, thought.data.capture.id].sort());
   });
 });
 

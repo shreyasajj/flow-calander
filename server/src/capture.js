@@ -11,6 +11,8 @@ import { normalizeItems, summarize } from './extract.js';
 export const SOURCES = new Set(['app', 'voice', 'share', 'assist_fallback', 'offline', 'api', 'home_assistant']);
 export const MAX_TEXT = 8000;
 export const DUPLICATE_WINDOW_MS = 120_000;
+/** How long an answered question ("what's next") is kept. */
+export const COMMAND_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_KEY = 200;
 const MEANINGLESS_KEYS = new Set(['none', 'null', 'undefined']);
 const MAX_WAIT_MS = 8000;
@@ -289,6 +291,14 @@ export async function processCapture(db, id, deps) {
   if (createdTasks === null) return { outcome: 'skipped', createdTasks: 0 };
   if (createdTasks) deps.replan();
   return { outcome: 'processed', createdTasks };
+}
+
+/**
+ * Forget answered questions (kind 'command') said more than COMMAND_KEEP_MS ago. Thoughts are
+ * never pruned. → number removed
+ */
+export function pruneCommands(db, now) {
+  return db.prepare("DELETE FROM captures WHERE kind = 'command' AND created_at < ?").run(now - COMMAND_KEEP_MS).changes;
 }
 
 /** Process what is due (at most five), one after another. → number processed */

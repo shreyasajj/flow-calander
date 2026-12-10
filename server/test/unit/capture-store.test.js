@@ -7,7 +7,7 @@ import { MIGRATIONS } from '../../src/migrations/index.js';
 import baseline from '../../src/migrations/001-baseline.js';
 import {
   parseCaptureRequest, createCapture, getCapture, listCaptures, deleteCapture, claimCapture,
-  releaseCapture, dueCaptures, recoverInterrupted, backoffMs, MAX_TEXT, SOURCES, replyEnvelope,
+  releaseCapture, dueCaptures, recoverInterrupted, backoffMs, MAX_TEXT, SOURCES, replyEnvelope, pruneCommands, COMMAND_KEEP_MS,
 } from '../../src/capture.js';
 
 const T0 = 1_800_000_000_000;
@@ -323,6 +323,23 @@ test('a command is stored already handled and is never due', () => {
   assert.deepEqual(dueCaptures(db, T0 + 1_000_000), []);
   assert.equal(recoverInterrupted(db, T0), 0);
   assert.equal(claimCapture(db, c.id), false, 'nothing to interpret');
+});
+
+test('answered commands are pruned after seven days; thoughts never are', () => {
+  const { db, count } = setup();
+  let n = 0;
+  const store = (text, kind, at) => createCapture(db, { text, source: 'api', idempotencyKey: null, kind }, { makeId: () => `p${++n}`, now: at });
+  assert.equal(COMMAND_KEEP_MS, 7 * 24 * 60 * 60 * 1000);
+  store("what's next", 'command', T0 - COMMAND_KEEP_MS - 1);
+  store('what is my plan today', 'command', T0 - COMMAND_KEEP_MS + 1);
+  store('an old thought', 'capture', T0 - 100 * COMMAND_KEEP_MS);
+  const processedThought = store('an old sorted thought', 'capture', T0 - 2 * COMMAND_KEEP_MS).capture;
+  db.prepare("UPDATE captures SET status = 'processed' WHERE id = ?").run(processedThought.id);
+  assert.equal(pruneCommands(db, T0), 1);
+  assert.deepEqual(db.prepare('SELECT text FROM captures ORDER BY rowid').all().map((r) => r.text),
+    ['what is my plan today', 'an old thought', 'an old sorted thought']);
+  assert.equal(pruneCommands(db, T0), 0);
+  assert.equal(count('captures'), 3);
 });
 
 test('the inbox list leaves commands out and can list them on request', () => {
