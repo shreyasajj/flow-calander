@@ -108,6 +108,16 @@ describe('happy paths', () => {
     await del(`/projects/${projects[0].id}`);
   });
 
+  test('a new project name that differs only in the case of a non-ASCII letter reuses the project', async () => {
+    const first = (await post('/tasks', { title: 'Plan the move', new_project: 'Équipe Öst' })).data.task;
+    const second = (await post('/tasks', { title: 'Book the van', new_project: 'équipe öst' })).data.task;
+    const projects = (await server.api('/projects')).data.filter((p) => p.name.toLowerCase() === 'équipe öst');
+    assert.equal(projects.length, 1);
+    assert.equal(second.project_id, first.project_id);
+    for (const t of [first, second]) await del(`/tasks/${t.id}`);
+    await del(`/projects/${projects[0].id}`);
+  });
+
   test('a project id wins over a new project name', async () => {
     const { data: project } = await post('/projects', { name: 'Existing' });
     const { data } = await post('/tasks', { title: 'Keep it here', project_id: project.id, new_project: 'Ignored' });

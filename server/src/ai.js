@@ -3,6 +3,7 @@ import { trimTrailingSlashes } from './url.js';
 import { listEvents } from './series.js';
 import { dayKey } from './recurrence.js';
 import { chatJson } from './llm.js';
+import { sameProjectName } from './projects.js';
 
 const SCHEMA = {
   type: 'object',
@@ -85,7 +86,7 @@ function toTaskDraft(parsed, text, projects) {
   let new_project;
   if (parsed.project) {
     const name = String(parsed.project).trim().slice(0, 80).trim();
-    const existing = projects.find((p) => p.name.toLowerCase() === name.toLowerCase());
+    const existing = projects.find((p) => sameProjectName(p.name, name));
     if (existing) project_id = existing.id;
     else if (name) new_project = name;
   }

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { findOrCreateProject, PROJECT_COLORS } from '../../src/projects.js';
+import { findOrCreateProject, sameProjectName, PROJECT_COLORS } from '../../src/projects.js';
 
 function setup() {
   const db = new Database(':memory:');
@@ -32,4 +32,25 @@ test('an unknown name becomes a project with one of the standard colours', () =>
   assert.deepEqual(db.prepare('SELECT * FROM projects WHERE id = ?').get(created.id), created);
   assert.equal(findOrCreateProject(db, 'q3 SPRINT', deps).id, created.id, 'found again, not created twice');
   assert.equal(count(), 1);
+});
+
+test('names differing only in the case of non-ASCII letters are the same project', () => {
+  const { db, deps, count } = setup();
+  db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('e', 'Équipe Öst', '#123456', 1)").run();
+  assert.equal(findOrCreateProject(db, 'équipe öst', deps).id, 'e');
+  assert.equal(findOrCreateProject(db, 'ÉQUIPE ÖST', deps).id, 'e');
+  assert.equal(count(), 1);
+});
+
+test('the same comparison decides as when the assistant matches a project', () => {
+  assert.equal(sameProjectName('Équipe', 'équipe'), true);
+  assert.equal(sameProjectName('Launch', 'LAUNCH'), true);
+  assert.equal(sameProjectName('Launch', 'Lunch'), false);
+});
+
+test('the oldest of several matching projects is used', () => {
+  const { db, deps } = setup();
+  db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('new', 'launch', '#123456', 5)").run();
+  db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('old', 'Launch', '#123456', 2)").run();
+  assert.equal(findOrCreateProject(db, 'LAUNCH', deps).id, 'old');
 });
