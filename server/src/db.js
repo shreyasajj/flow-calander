@@ -120,11 +120,11 @@ export function seedIfEmpty() {
 
   const day = 24 * 60 * 60 * 1000;
   const insertTask = db.prepare(`INSERT INTO tasks
-    (id, title, description, project_id, priority, duration_minutes, min_chunk_minutes, deadline_ts, status, category, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?)`);
-  insertTask.run(uid(), 'Explore Flow Calendar', 'Click a task block on the calendar to edit it. The scheduler replans your week automatically after every change.', projectId, 'high', 30, 30, now + day, 'work', now);
-  insertTask.run(uid(), 'Set your work & personal hours', 'Open Settings and tell Flow when you work and when you have personal time — work tasks go into work hours, home tasks into evenings and weekends.', projectId, 'medium', 30, 30, now + 2 * day, 'work', now);
-  insertTask.run(uid(), 'Try a personal task', 'This one is 🏠 Personal, so Flow schedules it in your evening or weekend hours — grocery runs, workouts, family time all live here.', projectId, 'medium', 60, 30, now + 3 * day, 'personal', now);
+    (id, title, description, project_id, priority, duration_minutes, min_chunk_minutes, deadline_ts, status, category, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?)`);
+  insertTask.run(uid(), 'Explore Flow Calendar', 'Click a task block on the calendar to edit it. The scheduler replans your week automatically after every change.', projectId, 'high', 30, 30, now + day, 'work', now, now);
+  insertTask.run(uid(), 'Set your work & personal hours', 'Open Settings and tell Flow when you work and when you have personal time — work tasks go into work hours, home tasks into evenings and weekends.', projectId, 'medium', 30, 30, now + 2 * day, 'work', now, now);
+  insertTask.run(uid(), 'Try a personal task', 'This one is 🏠 Personal, so Flow schedules it in your evening or weekend hours — grocery runs, workouts, family time all live here.', projectId, 'medium', 60, 30, now + 3 * day, 'personal', now, now);
 
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('seeded', '1');
 }

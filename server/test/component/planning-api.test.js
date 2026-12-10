@@ -344,3 +344,83 @@ describe('the published feed', () => {
     await del(`/events/${moved.event.id}`);
   });
 });
+
+describe('planning fields', () => {
+  const minutesOf = (schedule, id) => schedule.blocks.filter((b) => b.task_id === id).reduce((s, b) => s + (b.end_ts - b.start_ts), 0) / 60000;
+
+  test('a task can be marked as having to be done by its deadline', async () => {
+    const deadline = Date.now() + 5 * 24 * H;
+    const { status, data } = await post('/tasks', { title: 'Tax return', deadline_ts: deadline, deadline_kind: 'hard', commitment: 'external' });
+    assert.equal(status, 200);
+    assert.equal(data.task.deadline_kind, 'hard');
+    assert.equal(data.task.commitment, 'external');
+    assert.equal(data.task.done_minutes, 0);
+    assert.equal(data.task.earliest_start_ts, null);
+    assert.equal((await server.api('/tasks')).data.find((t) => t.id === data.task.id).deadline_kind, 'hard', 'stored');
+    const cleared = await patch(`/tasks/${data.task.id}`, { deadline_ts: null });
+    assert.equal(cleared.data.task.deadline_kind, 'soft', 'no deadline, nothing to be hard about');
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test("an older client's edit keeps the hard deadline", async () => {
+    const deadline = Date.now() + 5 * 24 * H;
+    const { data } = await post('/tasks', { title: 'Visa form', deadline_ts: deadline, deadline_kind: 'hard', done_minutes: 15, earliest_start_ts: Date.now() + H, commitment: 'external' });
+    // Exactly what the task form sent before this phase.
+    const res = await patch(`/tasks/${data.task.id}`, {
+      title: 'Visa form (signed)', description: 'bring photos', project_id: null, priority: 'high', duration_minutes: 60,
+      min_chunk_minutes: 30, deadline_ts: deadline, status: 'todo', category: 'work',
+    });
+    assert.equal(res.status, 200);
+    const stored = (await server.api('/tasks')).data.find((t) => t.id === data.task.id);
+    for (const task of [res.data.task, stored]) {
+      assert.equal(task.deadline_kind, 'hard');
+      assert.equal(task.done_minutes, 15);
+      assert.equal(task.earliest_start_ts, data.task.earliest_start_ts);
+      assert.equal(task.commitment, 'external');
+    }
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test('invalid planning fields are 400s and nothing is saved', async () => {
+    const before = await count('/tasks');
+    const cases = [
+      [{ title: 'x', deadline_kind: 'firm' }, 'Invalid deadline kind'],
+      [{ title: 'x', earliest_start_ts: 'monday' }, 'Invalid earliest start'],
+      [{ title: 'x', commitment: 'clear' }, 'Invalid commitment'],
+      [{ title: 'x', done_minutes: -15 }, 'Invalid done minutes'],
+    ];
+    for (const [body, error] of cases) {
+      const res = await post('/tasks', body);
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.equal(res.data.error, error);
+    }
+    assert.equal(await count('/tasks'), before);
+    const { data } = await post('/tasks', { title: 'Untouched' });
+    for (const [body, error] of cases) {
+      const res = await patch(`/tasks/${data.task.id}`, body);
+      assert.equal(res.status, 400);
+      assert.equal(res.data.error, error);
+    }
+    const stored = (await server.api('/tasks')).data.find((t) => t.id === data.task.id);
+    assert.deepEqual([stored.title, stored.deadline_kind, stored.commitment, stored.done_minutes, stored.earliest_start_ts], ['Untouched', 'soft', 'self', 0, null]);
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test('time already done shortens what is planned', async () => {
+    const { data } = await post('/tasks', { title: 'Half done', duration_minutes: 120, done_minutes: 60 });
+    assert.equal(minutesOf(data.schedule, data.task.id), 60);
+    const more = await patch(`/tasks/${data.task.id}`, { done_minutes: 120 });
+    assert.equal(minutesOf(more.data.schedule, data.task.id), 0, 'nothing left');
+    assert.equal(more.data.schedule.health[data.task.id].atRisk, false);
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test('a task is not planned before its earliest start', async () => {
+    const earliest = Date.now() + 3 * 24 * H;
+    const { data } = await post('/tasks', { title: 'Later', duration_minutes: 60, earliest_start_ts: earliest });
+    const blocks = data.schedule.blocks.filter((b) => b.task_id === data.task.id);
+    assert.ok(blocks.length > 0);
+    assert.ok(blocks.every((b) => b.start_ts >= earliest), 'every block starts after the earliest start');
+    await del(`/tasks/${data.task.id}`);
+  });
+});

@@ -14,7 +14,7 @@ import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeec
 import { listEvents, getSeries, repeatInfo, seriesFromEvent, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
 import { dayKey } from './recurrence.js';
 import { trimTrailingSlashes } from './url.js';
-import { normalizeTask, insertTask } from './tasks.js';
+import { normalizeTask, normalizePlanning, insertTask } from './tasks.js';
 import { installCapture } from './routes/capture.js';
 import { installAuth } from './routes/auth.js';
 import { installSchedule } from './routes/schedule.js';
@@ -97,6 +97,12 @@ const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, 
 installSchedule(app, { db });
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env });
 
+/** Every task field a client may set: normalizeTask's and the planning fields, validated. */
+function taskFromBody(body, existing = {}) {
+  const t = normalizeTask(body, existing);
+  return { ...t, ...normalizePlanning(body, existing, t.deadline_ts) };
+}
+
 /** Answer a write with the plan made after it. */
 function respondWithSchedule(res, extra, reason) {
   const schedule = replanNow(reason);
@@ -140,7 +146,7 @@ app.post('/api/tasks', (req, res) => {
   const newProject = body.new_project?.trim().slice(0, 80);
   try {
     const task = db.transaction(() => {
-      const fields = normalizeTask(body);
+      const fields = taskFromBody(body);
       if (newProject && !fields.project_id) {
         fields.project_id = findOrCreateProject(db, newProject, { makeId: uid, now: Date.now() }).id;
       }
@@ -155,11 +161,13 @@ app.patch('/api/tasks/:id', (req, res) => {
   const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
   try {
-    const t = normalizeTask(req.body || {}, existing);
+    const t = taskFromBody(req.body || {}, existing);
     const completed_at = t.status === 'done' ? existing.completed_at ?? Date.now() : null;
     db.prepare(`UPDATE tasks SET title=@title, description=@description, project_id=@project_id,
       priority=@priority, duration_minutes=@duration_minutes, min_chunk_minutes=@min_chunk_minutes,
-      deadline_ts=@deadline_ts, status=@status, category=@category, completed_at=@completed_at WHERE id=@id`)
+      deadline_ts=@deadline_ts, status=@status, category=@category, completed_at=@completed_at,
+      deadline_kind=@deadline_kind, earliest_start_ts=@earliest_start_ts, commitment=@commitment,
+      done_minutes=@done_minutes WHERE id=@id`)
       .run({ ...t, completed_at, id: existing.id });
     respondWithSchedule(res, { task: { ...existing, ...t, completed_at } }, 'task.changed');
   } catch (e) {

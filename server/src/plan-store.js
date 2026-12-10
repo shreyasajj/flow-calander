@@ -69,11 +69,12 @@ export function diffBlocks(stored, planned) {
 
 /**
  * What an issue says apart from the passage of time. Kept: kind, task, block, shortfall, the end of
- * a deadline's window, the work required, what is in the way (by type and id) and each option with
- * the values the plan decides (a new deadline at the end of a block, an estimate that fits, a task
- * to defer). Dropped: where the window starts (now), the end of the horizon (now plus its days),
- * the minutes each reason takes inside a window that shrinks as time goes by, the available
- * minutes and the minutes a deferral frees.
+ * a deadline's window, the work required, and each option with the values the plan decides (a new
+ * deadline at the end of a block, an estimate that fits, a task to defer). Dropped: whatever
+ * follows from the window's edges, which move with the clock: where it starts (now), the end of
+ * the horizon (now plus its days), what is in the way inside that window and for how many
+ * minutes (an event that has passed leaves it; the top five change as minutes shrink), the
+ * available minutes and the minutes a deferral frees.
  */
 function substance(issue) {
   return {
@@ -83,15 +84,13 @@ function substance(issue) {
     shortfall_minutes: issue.shortfall_minutes,
     to: issue.kind === 'no_room_in_horizon' ? null : issue.window?.to,
     required_minutes: issue.window?.required_minutes,
-    because: (issue.because ?? []).map((b) => `${b.type} ${b.id ?? ''}`).sort(),
     options: (issue.options ?? []).map(({ frees_minutes, ...o }) => o),
   };
 }
 
 /**
  * Pure. Whether two lists of issues say the same thing apart from the passage of time (see
- * `substance`), in the same order. A plan whose blocks, health and issues are the same in this
- * sense is not a new plan: replanning as the clock moves writes nothing.
+ * `substance`), in the same order.
  */
 export function sameIssues(a, b) {
   return a.length === b.length && JSON.stringify(a.map(substance)) === JSON.stringify(b.map(substance));
@@ -127,14 +126,17 @@ export function planStatus(db) {
 }
 
 /**
- * Write `plan` ({ blocks, health, issues }) in one transaction. When no block differs, health
- * equals the current plan's and the issues say the same apart from the passage of time
- * (`sameIssues`), nothing is written at all: the stored issues are kept as they were. Otherwise: one `plans` row;
+ * Write `plan` ({ blocks, health, issues }) in one transaction. When no block differs and health
+ * and issues equal the current plan's, nothing is written at all. With `clock` (a replan nothing
+ * but the clock asked for: the tick, a calendar sync, start-up) issues only need to say the same
+ * apart from the passage of time (`sameIssues`), and the stored issues are kept as they were; so a
+ * plan that only grew older is not stored again every time the clock is looked at. After a change
+ * made through the API they are compared exactly, so the reply shows every reason as it is now. Otherwise: one `plans` row;
  * removed rows deleted, then changed rows updated (plan_id only when start or end changed), then
  * new rows inserted; plans beyond the newest PLANS_KEPT deleted.
  * → { changed, planId, counts: { blocks, inserted, updated, removed }, moved_minutes }
  */
-export function storePlan(db, plan, { reason, now, durationMs, makeId }) {
+export function storePlan(db, plan, { reason, now, durationMs, makeId, clock = false }) {
   return db.transaction(() => {
     const stored = db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks').all();
     const diff = diffBlocks(stored, plan.blocks);
@@ -142,7 +144,8 @@ export function storePlan(db, plan, { reason, now, durationMs, makeId }) {
     const current = latestPlan(db);
     const summary = current && JSON.parse(current.summary);
     const same = current && !diff.insert.length && !diff.update.length && !diff.remove.length
-      && JSON.stringify(summary.health) === JSON.stringify(plan.health) && sameIssues(summary.issues, plan.issues);
+      && JSON.stringify(summary.health) === JSON.stringify(plan.health)
+      && (clock ? sameIssues(summary.issues, plan.issues) : JSON.stringify(summary.issues) === JSON.stringify(plan.issues));
     if (same) return { changed: false, planId: current.id, counts, moved_minutes: 0 };
 
     const planId = makeId();

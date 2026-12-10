@@ -7,6 +7,12 @@ import { readPlan, storePlan, getKv, setKv, deleteKv } from './plan-store.js';
 import { dayKey } from './recurrence.js';
 
 /**
+ * Replans that nothing but the clock asked for: no input was changed through the API. Their issues
+ * are compared apart from the passage of time (plan-store.js storePlan).
+ */
+export const CLOCK_REASONS = new Set(['tick', 'retry', 'startup', 'calendar.synced']);
+
+/**
  * Read the inputs and plan. Writes nothing.
  * deps = { getSettings(), makeId() }      options = { fresh? }
  * → the pure planner's result
@@ -36,7 +42,7 @@ export function replan(db, reason, now, deps, options = {}) {
   try {
     deps.refreshSeries(now);
     const plan = computePlan(db, now, deps, options);
-    stored = storePlan(db, plan, { reason, now, durationMs: Math.round(performance.now() - started), makeId: deps.makeId });
+    stored = storePlan(db, plan, { reason, now, durationMs: Math.round(performance.now() - started), makeId: deps.makeId, clock: CLOCK_REASONS.has(reason) });
     deleteKv(db, 'plan_dirty');
     setKv(db, 'plan_day', dayKey(now));
   } catch (e) {

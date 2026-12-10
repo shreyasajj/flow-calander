@@ -343,7 +343,18 @@ An issue, as built:
 
 `PATCH /api/tasks/:id` and `PATCH /api/events/:id` accept optional `version`. If present and not equal to the stored value: `409` with `{ "error": "…", "code": "conflict", "current": { …row… } }`. If absent, the write proceeds as today. Responses include the new `version`. The shared UI always sends it.
 
-New task fields accepted by `POST` and `PATCH`: `deadline_kind` (`hard`, `soft`), `earliest_start_ts`, `commitment` (`self`, `external`), `done_minutes`.
+**New task fields** (built, firm). Every task (`GET /api/tasks`, and `task` in the replies of `POST` and `PATCH /api/tasks`) has:
+
+| Field | Values | Default | Meaning |
+|---|---|---|---|
+| `deadline_kind` | `hard`, `soft` | `soft` | `hard`: the task must be done by `deadline_ts`; it is planned before everything else and a shortfall is an issue (§4.1). `soft`: the deadline orders and warns, as before. Always `soft` when `deadline_ts` is `null` (clearing the deadline of a hard task makes it soft) |
+| `earliest_start_ts` | epoch ms or `null` | `null` | Nothing of the task is planned before this (rounded up to the quarter hour) |
+| `commitment` | `self`, `external` | `self` | Whether someone else is relying on it. Stored for P7; it changes nothing in planning yet |
+| `done_minutes` | whole number ≥ 0 | `0` | Work already done; what is planned is `duration_minutes − done_minutes` (nothing when it is more) |
+| `updated_at` | epoch ms | | When the task was written through the API (existing tasks: their `created_at`) |
+| `version` | whole number | `1` | See above |
+
+`POST` and `PATCH` accept the first four. A field the request does not mention keeps its stored value, so an older client's edit leaves a hard deadline hard. Invalid values are `400` with `{ "error": "Invalid deadline kind" | "Invalid earliest start" | "Invalid commitment" | "Invalid done minutes" }` and nothing is saved. Every existing task becomes `soft`, `self`, nothing done. Tasks made from a capture, or proposed by a buddy, are always `soft` and `self`: the model's own word `commitment` (`clear`/`tentative`) never reaches a task.
 
 ### 4.3 New
 

@@ -1,6 +1,6 @@
 // Component: the stored plan through a real server. Reading it changes nothing; every write still
 // answers with the fresh plan; blocks keep their ids; older clients read what they always read.
-import { describe, test, before, after } from 'node:test';
+import { describe, test, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -279,5 +279,64 @@ describe('the revision behind a sign-in', () => {
   test('the revision needs a sign-in', async () => {
     assert.equal((await server.api('/revision', { auth: false })).status, 401);
     assert.equal((await server.api('/revision')).status, 200);
+  });
+});
+
+describe('hard deadlines over HTTP', () => {
+  let server;
+  // Every hour of every day: what fits depends only on the tasks and events of the test.
+  const ALL_DAY = Object.fromEntries(DAYS.map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
+  const quarter = () => Math.ceil(Date.now() / (15 * MIN)) * 15 * MIN;
+  beforeEach(async () => {
+    server = await startServer();
+    await clearSeed(server);
+    await server.api('/settings', { method: 'PUT', body: { workHours: ALL_DAY, personalHours: ALL_DAY } });
+  });
+  afterEach(() => server?.stop());
+
+  test('a task that cannot fit before its hard deadline is reported with reasons and an option', async () => {
+    const t0 = quarter();
+    const { data: meeting } = await post(server, '/events', { title: 'Board meeting', start_ts: Date.now() - MIN, end_ts: t0 + 2 * H });
+    const { data } = await post(server, '/tasks', { title: 'Report', duration_minutes: 180, deadline_ts: t0 + 3 * H, deadline_kind: 'hard' });
+    const issues = data.schedule.issues.filter((i) => i.task_id === data.task.id);
+    assert.equal(issues.length, 1);
+    const [issue] = issues;
+    assert.equal(issue.kind, 'hard_deadline_miss');
+    assert.equal(issue.shortfall_minutes, 120, 'three hours of work, one free hour before the deadline');
+    assert.deepEqual([issue.because[0].type, issue.because[0].id, issue.because[0].title], ['event', meeting.event.id, 'Board meeting']);
+    assert.ok(issue.options.length > 0);
+    assert.equal(data.schedule.health[data.task.id].atRisk, true);
+    assert.deepEqual((await server.api('/schedule')).data.issues, data.schedule.issues, 'what was answered is what is stored');
+  });
+
+  test('S-29 over HTTP: three obligations too many are each reported with options', async () => {
+    const t0 = quarter();
+    const deadline = t0 + 8 * H;
+    const created = [];
+    for (let i = 1; i <= 5; i++) {
+      const { data } = await post(server, '/tasks', { title: `Obligation ${i}`, duration_minutes: 240, min_chunk_minutes: 60, deadline_ts: deadline, deadline_kind: 'hard' });
+      created.push(data.task.id);
+    }
+    const { data: schedule } = await server.api('/schedule');
+    const late = schedule.issues.filter((i) => i.kind === 'hard_deadline_miss');
+    assert.equal(late.length, 3, 'two fit, three do not');
+    for (const issue of late) {
+      assert.equal(issue.shortfall_minutes, 240);
+      assert.deepEqual(issue.because.filter((b) => b.type === 'task').map((b) => b.minutes), [240, 240], 'the two that fit are in the way');
+      assert.ok(issue.options.length > 0);
+    }
+    // Taking the first issue's first option makes that issue go.
+    const [first] = late;
+    const option = first.options[0];
+    const change = {
+      extend_deadline: { deadline_ts: option.to },
+      reduce_estimate: { duration_minutes: option.minutes },
+      reduce_min_chunk: { min_chunk_minutes: option.minutes },
+    }[option.action];
+    assert.ok(change, `an option a task edit can take: ${option.action}`);
+    const { status, data } = await server.api(`/tasks/${first.task_id}`, { method: 'PATCH', body: change });
+    assert.equal(status, 200);
+    assert.equal(data.schedule.issues.some((i) => i.task_id === first.task_id), false, 'the issue is gone');
+    assert.equal(data.schedule.issues.filter((i) => i.kind === 'hard_deadline_miss').length, 2, 'the others remain');
   });
 });

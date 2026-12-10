@@ -3,6 +3,8 @@
 export const PRIORITIES = new Set(['asap', 'high', 'medium', 'low']);
 export const STATUSES = new Set(['todo', 'in_progress', 'done']);
 export const CATEGORIES = new Set(['work', 'personal']);
+export const DEADLINE_KINDS = new Set(['hard', 'soft']);
+export const COMMITMENTS = new Set(['self', 'external']);
 
 /** Validate and default task fields. Throws Error('Title is required' | 'Invalid priority' | 'Invalid status' | 'Invalid category'). */
 export function normalizeTask(body, existing = {}) {
@@ -25,12 +27,44 @@ export function normalizeTask(body, existing = {}) {
   return t;
 }
 
-/** Insert a task row. Returns the stored task ({ id, …fields, completed_at: null, created_at }). */
+/**
+ * Validate and default the planning fields, from the body or the existing row; `deadline` is the
+ * task's deadline after this change (a deadline kind means nothing without one, so it is then
+ * soft). A field the body does not mention keeps its stored value, so an older client's edit
+ * changes none of them. Throws Error('Invalid deadline kind' | 'Invalid earliest start' |
+ * 'Invalid commitment' | 'Invalid done minutes').
+ * → { deadline_kind, earliest_start_ts, commitment, done_minutes }
+ */
+export function normalizePlanning(body, existing, deadline) {
+  const pick = (key, fallback) => (body[key] !== undefined ? body[key] : existing[key] ?? fallback);
+  const p = {
+    deadline_kind: pick('deadline_kind', 'soft'),
+    earliest_start_ts: pick('earliest_start_ts', null),
+    commitment: pick('commitment', 'self'),
+    done_minutes: pick('done_minutes', 0),
+  };
+  if (!DEADLINE_KINDS.has(p.deadline_kind)) throw new Error('Invalid deadline kind');
+  if (p.earliest_start_ts !== null && !Number.isFinite(p.earliest_start_ts)) throw new Error('Invalid earliest start');
+  // Stored for later phases (P7); it changes nothing in planning yet.
+  if (!COMMITMENTS.has(p.commitment)) throw new Error('Invalid commitment');
+  if (!Number.isInteger(p.done_minutes) || p.done_minutes < 0) throw new Error('Invalid done minutes');
+  if (deadline == null) p.deadline_kind = 'soft';
+  return p;
+}
+
+/**
+ * Insert a task row. `fields` from normalizeTask, with or without normalizePlanning's (missing
+ * planning fields get their defaults). Returns the stored task: every column of the row.
+ */
 export function insertTask(db, fields, { id, now }) {
-  const task = { id, ...fields, completed_at: null, created_at: now };
+  const task = {
+    id, ...fields, ...normalizePlanning({}, fields, fields.deadline_ts), completed_at: null, created_at: now, updated_at: now, version: 1,
+  };
   db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes,
-      min_chunk_minutes, deadline_ts, status, category, completed_at, created_at)
+      min_chunk_minutes, deadline_ts, status, category, completed_at, created_at, deadline_kind,
+      earliest_start_ts, commitment, done_minutes, updated_at, version)
       VALUES (@id, @title, @description, @project_id, @priority, @duration_minutes,
-      @min_chunk_minutes, @deadline_ts, @status, @category, @completed_at, @created_at)`).run(task);
+      @min_chunk_minutes, @deadline_ts, @status, @category, @completed_at, @created_at, @deadline_kind,
+      @earliest_start_ts, @commitment, @done_minutes, @updated_at, @version)`).run(task);
   return task;
 }

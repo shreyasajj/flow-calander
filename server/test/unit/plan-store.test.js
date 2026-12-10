@@ -228,7 +228,7 @@ test('issues that differ only by the passage of time are the same plan, and noth
     const moved = issueAt(later, { because: [
       { type: 'outside_hours', minutes: 200 }, { type: 'event', id: 'meeting', title: 'Board meeting', minutes: 45 },
     ], options: [{ action: 'extend_deadline', to: NOW + 10 * H }, { action: 'defer_task', task_id: 'b', until: NOW + 9 * H, frees_minutes: 30 }] });
-    const result = store(plan(three(), { issues: [moved, roomless(later)] }), { now: later, reason: 'tick' });
+    const result = store(plan(three(), { issues: [moved, roomless(later)] }), { now: later, reason: 'tick', clock: true });
     assert.equal(result.changed, false, `at +${(later - NOW) / H}h`);
   }
   assert.equal(changes(), n, 'not a row written');
@@ -243,8 +243,6 @@ test('an issue that changed in substance is a new plan', () => {
     'another task': { task_id: 'b' },
     'a moved deadline': { window: { ...base.window, to: NOW + 10 * H } },
     'more work required': { window: { ...base.window, required_minutes: 240 } },
-    'something new in the way': { because: [...base.because, { type: 'event', id: 'lunch', title: 'Lunch', minutes: 30 }] },
-    'something no longer in the way': { because: base.because.slice(1) },
     'an option gone': { options: base.options.slice(1) },
     'an option with another value': { options: [{ action: 'extend_deadline', to: NOW + 11 * H }, base.options[1]] },
     'a pinned block': { block_id: 'x1' },
@@ -255,6 +253,8 @@ test('an issue that changed in substance is a new plan', () => {
   assert.equal(sameIssues([base], [base, roomless(NOW)]), false, 'one more issue');
   assert.equal(sameIssues([base, roomless(NOW)], [roomless(NOW), base]), false, 'the order is part of the plan');
   assert.equal(sameIssues([base], [issueAt(NOW + H)]), true);
+  // An event that has passed leaves the window: that is time too.
+  assert.equal(sameIssues([base], [{ ...base, because: base.because.slice(1) }]), true);
   assert.equal(sameIssues([], []), true);
 });
 
@@ -267,4 +267,13 @@ test('changes count, reads and AI calls do not', () => {
     ['POST', '/ai/assist'], ['POST', '/ai/transcribe'], ['POST', '/ai'], ['POST', '/auth/login'], ['POST', '/auth/logout'], ['POST', '/auth']]) {
     assert.equal(countsAsWrite(method, path), false, `${method} ${path}`);
   }
+});
+
+test('after a change made through the API, issues are compared exactly', () => {
+  const { db, store } = setup();
+  store(plan(three(), { issues: [issueAt(NOW)] }));
+  const later = NOW + 15 * 60 * 1000;
+  const result = store(plan(three(), { issues: [issueAt(later)] }), { now: later, reason: 'task.changed' });
+  assert.equal(result.changed, true, 'the reply shows every reason as it is now');
+  assert.deepEqual(readPlan(db).issues, [issueAt(later)]);
 });

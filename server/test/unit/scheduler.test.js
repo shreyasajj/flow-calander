@@ -7,6 +7,7 @@ import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { computePlan, replan, planDue, replanIfDue } from '../../src/scheduler.js';
+import { planSchedule } from '../../src/plan.js';
 import { startTick } from '../../src/tick.js';
 import { readPlan, getKv } from '../../src/plan-store.js';
 import { scenario, ids } from '../support/plan-corpus.js';
@@ -270,4 +271,111 @@ test('the tick over a simulated day writes a plan only when a block ends', async
   assert.equal(replans.length, 9, replans.join());
   assert.equal(count('plans'), 1 + 8);
   assert.deepEqual(readPlan(db).blocks.map((b) => [b.task_id, b.start_ts]), [['work', at(1, 9)]]);
+});
+
+// ---------- the planning fields, stored (migration 005) ----------
+
+/** A corpus scenario with hard deadlines, earliest starts and work already done, stored in the database. */
+const planningCorpus = (seed) => {
+  const input = scenario(seed, { with: { hard: 0.5, earliest: 0.15, done: 0.15 } });
+  const ctx = setup({ events: input.events, settings: input.settings });
+  const insert = ctx.db.prepare(`INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_ts,
+    created_at, deadline_kind, earliest_start_ts, done_minutes)
+    VALUES (@id, @title, @priority, @status, @category, @duration_minutes, @min_chunk_minutes, @deadline_ts, @created_at,
+    @deadline_kind, @earliest_start_ts, @done_minutes)`);
+  for (const t of input.tasks) insert.run({ deadline_kind: 'soft', earliest_start_ts: null, done_minutes: 0, ...t });
+  return { input, ...ctx };
+};
+
+test('stored planning fields reach the planner', () => {
+  for (const seed of range(1, 60)) {
+    const { input, db, deps } = planningCorpus(seed);
+    const stored = computePlan(db, input.now, deps);
+    const direct = computePlan(setup().db, input.now, deps); // an empty database: no tasks
+    assert.equal(direct.blocks.length, 0);
+    // The same as planning the scenario's own objects.
+    const { blocks, health, issues } = planSchedule({ ...input, makeId: ids('id') });
+    assert.deepEqual({ health: stored.health, issues: stored.issues.map((i) => i.kind) }, { health, issues: issues.map((i) => i.kind) }, `seed ${seed}`);
+    assert.deepEqual(stored.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]), blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]), `seed ${seed}`);
+  }
+});
+
+test('replanning unchanged data writes nothing, with hard deadlines, earliest starts and work done', () => {
+  for (const seed of range(1, 100)) {
+    const { input, db, deps, calls, changes, count } = planningCorpus(seed);
+    replan(db, 'task.changed', input.now, deps);
+    const n = changes();
+    const before = readPlan(db);
+    replan(db, 'tick', input.now, deps);
+    assert.equal(changes(), n, `seed ${seed}: rows written`);
+    assert.equal(calls.emitted.length, 1, `seed ${seed}`);
+    assert.equal(count('plans'), 1, `seed ${seed}`);
+    // Twenty minutes later (before any block ends) a new plan is stored only when blocks or health
+    // changed (the horizon gained twenty minutes), never for what only the clock changed in issues.
+    const firstEnd = Math.min(...before.blocks.map((b) => b.end_ts));
+    const later = Math.min(input.now + 20 * MIN, firstEnd - 1);
+    const after = replan(db, 'tick', later, deps);
+    const same = JSON.stringify([after.blocks, after.health]) === JSON.stringify([before.blocks, before.health]);
+    assert.equal(count('plans'), same ? 1 : 2, `seed ${seed}: a plan row ${same ? 'for nothing' : 'missing'}`);
+  }
+});
+
+test('block ids survive a replan caused by an unrelated task, with hard deadlines, earliest starts and work done', () => {
+  for (const seed of range(1, 100)) {
+    const { input, db, deps } = planningCorpus(seed);
+    const before = replan(db, 'task.changed', input.now, deps).blocks;
+    db.prepare(`INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, created_at)
+      VALUES ('new', 'New', 'asap', 'todo', 'work', 90, 30, ?, 'hard', 0)`).run(input.now + 3 * H);
+    const after = new Set(replan(db, 'task.changed', input.now, deps).blocks.map((b) => `${b.id} ${b.start_ts} ${b.end_ts}`));
+    for (const b of before.filter((x) => x.start_ts < input.now + 2 * H)) {
+      assert.ok(after.has(`${b.id} ${b.start_ts} ${b.end_ts}`), `seed ${seed}: ${b.id} moved`);
+    }
+  }
+});
+
+test('a hard deadline that cannot be met is reported once, not again as the clock moves', () => {
+  const { db, deps, calls, count } = setup({ tasks: [...STUCK, { id: 'work', created_at: 2 }], settings: NO_PERSONAL });
+  db.prepare("UPDATE tasks SET deadline_kind = 'hard' WHERE id = 'must'").run();
+  const first = replan(db, 'task.changed', at(0, 20), deps);
+  assert.deepEqual(first.issues.map((i) => [i.kind, i.task_id]), [['hard_deadline_miss', 'must'], ['no_room_in_horizon', 'someday']]);
+  for (let t = at(0, 20, 0.5); t <= at(1, 2); t += 30 * 1000) replan(db, 'tick', t, deps);
+  assert.equal(count('plans'), 1);
+  assert.equal(calls.emitted.length, 1);
+  assert.deepEqual(readPlan(db).issues, first.issues);
+});
+
+test('an option taken after the clock has moved is checked again, and the reply is the plan as it is then', () => {
+  const { db, deps } = setup({
+    tasks: [{ id: 'h', duration_minutes: 180, min_chunk_minutes: 60, deadline_ts: at(0, 12) }],
+    events: [{ id: 'm', title: 'Meeting', start_ts: at(0, 9), end_ts: at(0, 11) }],
+  });
+  db.prepare("UPDATE tasks SET deadline_kind = 'hard' WHERE id = 'h'").run();
+  const offered = replan(db, 'task.changed', at(0, 8), deps).issues[0];
+  assert.equal(offered.kind, 'hard_deadline_miss');
+  assert.deepEqual(offered.options.map((o) => o.action), ['extend_deadline', 'reduce_estimate']);
+  // The clock moves on; the tick replans and stores nothing, so the issue shown is as of 08:00.
+  replan(db, 'tick', at(0, 10, 30), deps);
+  assert.deepEqual(readPlan(db).issues[0], offered);
+
+  // A value that no longer (or never) fixes it: the issue stays, measured from now.
+  db.prepare("UPDATE tasks SET duration_minutes = 90 WHERE id = 'h'").run();
+  const partly = replan(db, 'task.changed', at(0, 10, 30), deps);
+  assert.deepEqual(partly.issues, computePlan(db, at(0, 10, 30), deps).issues, 'what is answered is planned now');
+  assert.equal(partly.issues[0].shortfall_minutes, 30);
+  assert.equal(partly.issues[0].window.from, at(0, 10, 30));
+  assert.equal(partly.issues[0].because[0].minutes, 30, 'the meeting is in the way for its last half hour only');
+
+  // The option as offered: the issue goes.
+  const option = offered.options.find((o) => o.action === 'reduce_estimate');
+  db.prepare('UPDATE tasks SET duration_minutes = ? WHERE id = ?').run(option.minutes, 'h');
+  assert.deepEqual(replan(db, 'task.changed', at(0, 10, 30), deps).issues, []);
+});
+
+test('a calendar sync, the tick and start-up compare issues apart from the clock; a change through the API exactly', () => {
+  const { db, deps, count } = setup({ tasks: STUCK, settings: NO_PERSONAL });
+  replan(db, 'task.changed', at(0, 20), deps);
+  for (const reason of ['tick', 'retry', 'startup', 'calendar.synced']) replan(db, reason, at(0, 21), deps);
+  assert.equal(count('plans'), 1);
+  replan(db, 'task.changed', at(0, 21), deps);
+  assert.equal(count('plans'), 2, 'a write shows every reason as it is now');
 });

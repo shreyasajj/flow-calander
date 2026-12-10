@@ -26,3 +26,17 @@ test('the plan holds still: read twice, add a task, the next two hours do not mo
   for (const b of soon) assert.deepEqual(data.schedule.blocks.find((x) => x.id === b.id), b);
   assert.ok(data.schedule.blocks.some((b) => b.task_id === data.task.id));
 });
+
+test('a hard deadline that cannot be met is reported with a reason', async () => {
+  const quarter = Math.ceil(Date.now() / (15 * 60 * 1000)) * 15 * 60 * 1000;
+  // The deadline is two hours away and the work takes five: three hours do not fit.
+  const { data } = await server.api('/tasks', { method: 'POST', body: { title: 'Grant application', duration_minutes: 300, deadline_ts: quarter + 2 * H, deadline_kind: 'hard' } });
+  assert.equal(data.task.deadline_kind, 'hard');
+  const issue = data.schedule.issues.find((i) => i.task_id === data.task.id);
+  assert.equal(issue.kind, 'hard_deadline_miss');
+  assert.ok(issue.shortfall_minutes >= 180);
+  assert.ok(issue.because.length >= 1);
+  assert.equal(data.schedule.health[data.task.id].atRisk, true);
+  assert.deepEqual((await server.api('/schedule')).data.issues, data.schedule.issues);
+  await server.api(`/tasks/${data.task.id}`, { method: 'DELETE' });
+});

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { normalizeTask, insertTask } from '../../src/tasks.js';
+import { normalizeTask, normalizePlanning, insertTask } from '../../src/tasks.js';
 
 test('defaults fill what was not given', () => {
   assert.deepEqual(normalizeTask({ title: ' Buy milk ' }), {
@@ -42,4 +42,56 @@ test('an inserted task can be read back', () => {
   assert.equal(task.created_at, 42);
   assert.equal(task.completed_at, null);
   assert.deepEqual(db.prepare('SELECT * FROM tasks').get(), task);
+});
+
+test('the planning fields default to soft, self, nothing done, no earliest start', () => {
+  assert.deepEqual(normalizePlanning({}, {}, null), { deadline_kind: 'soft', earliest_start_ts: null, commitment: 'self', done_minutes: 0 });
+  assert.deepEqual(normalizePlanning({ deadline_kind: 'hard', earliest_start_ts: 1000, commitment: 'external', done_minutes: 45 }, {}, 5000),
+    { deadline_kind: 'hard', earliest_start_ts: 1000, commitment: 'external', done_minutes: 45 });
+  // More done than the estimate is allowed: nothing is left to plan.
+  assert.equal(normalizePlanning({ done_minutes: 999 }, {}, null).done_minutes, 999);
+});
+
+test('each planning field is validated', () => {
+  const cases = [
+    [{ deadline_kind: 'firm' }, /^Error: Invalid deadline kind$/],
+    [{ deadline_kind: null }, /^Error: Invalid deadline kind$/],
+    [{ earliest_start_ts: 'tomorrow' }, /^Error: Invalid earliest start$/],
+    [{ earliest_start_ts: Infinity }, /^Error: Invalid earliest start$/],
+    [{ commitment: 'clear' }, /^Error: Invalid commitment$/],
+    [{ done_minutes: -1 }, /^Error: Invalid done minutes$/],
+    [{ done_minutes: 1.5 }, /^Error: Invalid done minutes$/],
+    [{ done_minutes: '30' }, /^Error: Invalid done minutes$/],
+  ];
+  for (const [body, error] of cases) assert.throws(() => normalizePlanning(body, {}, 5000), error, JSON.stringify(body));
+  // An invalid kind is refused even without a deadline.
+  assert.throws(() => normalizePlanning({ deadline_kind: 'firm' }, {}, null), /Invalid deadline kind/);
+});
+
+test('a hard deadline needs a deadline', () => {
+  assert.equal(normalizePlanning({ deadline_kind: 'hard' }, {}, null).deadline_kind, 'soft');
+  // Clearing the deadline of a hard task makes it soft.
+  assert.equal(normalizePlanning({}, { deadline_kind: 'hard' }, null).deadline_kind, 'soft');
+});
+
+test('an edit that does not mention a field keeps it', () => {
+  const existing = { deadline_kind: 'hard', earliest_start_ts: 1234, commitment: 'external', done_minutes: 30 };
+  assert.deepEqual(normalizePlanning({ title: 'Renamed' }, existing, 5000), existing);
+  assert.deepEqual(normalizePlanning({ earliest_start_ts: null }, existing, 5000), { ...existing, earliest_start_ts: null });
+});
+
+test('a new task starts at version 1 with the time it was written', () => {
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  const fields = { ...normalizeTask({ title: 'Hard one', deadline_ts: 9000 }), ...normalizePlanning({ deadline_kind: 'hard', done_minutes: 10 }, {}, 9000) };
+  const task = insertTask(db, fields, { id: 't1', now: 77 });
+  assert.deepEqual(db.prepare('SELECT * FROM tasks').get(), task);
+  assert.equal(task.version, 1);
+  assert.equal(task.updated_at, 77);
+  assert.equal(task.deadline_kind, 'hard');
+  assert.equal(task.done_minutes, 10);
+  // Fields from normalizeTask alone (federation, captures) get the planning defaults.
+  const plain = insertTask(db, normalizeTask({ title: 'Plain', deadline_ts: 9000 }), { id: 't2', now: 78 });
+  assert.deepEqual([plain.deadline_kind, plain.earliest_start_ts, plain.commitment, plain.done_minutes], ['soft', null, 'self', 0]);
+  assert.deepEqual(db.prepare("SELECT * FROM tasks WHERE id = 't2'").get(), plain);
 });

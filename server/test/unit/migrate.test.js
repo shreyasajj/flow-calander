@@ -332,7 +332,7 @@ test('migration 4 adds plans and numbers existing blocks per task in time order'
   block.run('a-tie-2', 'a', 100, 200);
   block.run('a-tie-1', 'a', 100, 150);
   block.run('b-only', 'b', 50, 60);
-  const result = migrate(db, MIGRATIONS);
+  const result = migrate(db, MIGRATIONS.slice(0, 4));
   assert.deepEqual(result.applied, ['plans']);
   assert.deepEqual(db.prepare('SELECT id, seq, kind, locked, status, plan_id FROM schedule_blocks ORDER BY task_id, seq').all(), [
     { id: 'a-tie-1', seq: 0, kind: 'task', locked: 0, status: 'planned', plan_id: null },
@@ -349,7 +349,7 @@ test('migration 4 adds plans and numbers existing blocks per task in time order'
 
 test('migration 4 runs on a database with no blocks', () => {
   const db = beforePlans();
-  migrate(db, MIGRATIONS);
+  migrate(db, MIGRATIONS.slice(0, 4));
   assert.equal(schemaVersion(db), 4);
   assert.ok(indexExists(db, 'schedule_blocks_task_seq'));
   assert.equal(db.prepare("SELECT value FROM kv WHERE key = 'revision'").get().value, '1');
@@ -374,4 +374,34 @@ test('a second block cannot take a seq its task already uses', () => {
   db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq) VALUES ('b1', 'a', 1, 2, 0)").run();
   assert.throws(() => db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq) VALUES ('b2', 'a', 3, 4, 0)").run(), /UNIQUE/);
   db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq) VALUES ('b2', 'a', 3, 4, 1)").run();
+});
+
+// ---------- 005: task planning fields, row versions, series that keep their zone ----------
+
+test('migration 5 makes every existing task a soft, self-made commitment with nothing done', () => {
+  const db = mem();
+  migrate(db, MIGRATIONS.slice(0, 4));
+  db.prepare("INSERT INTO tasks (id, title, deadline_ts, created_at) VALUES ('due', 'Has a deadline', 5000, 111)").run();
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('open', 'No deadline', 222)").run();
+  db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES ('ev', 'Meeting', 1, 2, 333)").run();
+  db.prepare(`INSERT INTO event_series (id, title, start_minute, duration_minutes, freq, interval, days, start_day, created_at)
+    VALUES ('s', 'Gym', 420, 60, 'daily', 1, '', '2030-01-07', 444)`).run();
+  const result = migrate(db, MIGRATIONS);
+  assert.deepEqual(result.applied, ['task-planning-fields']);
+  assert.deepEqual(db.prepare('SELECT id, deadline_kind, earliest_start_ts, commitment, done_minutes, updated_at, version FROM tasks ORDER BY id').all(), [
+    { id: 'due', deadline_kind: 'soft', earliest_start_ts: null, commitment: 'self', done_minutes: 0, updated_at: 111, version: 1 },
+    { id: 'open', deadline_kind: 'soft', earliest_start_ts: null, commitment: 'self', done_minutes: 0, updated_at: 222, version: 1 },
+  ]);
+  assert.deepEqual(db.prepare('SELECT updated_at, version FROM events').get(), { updated_at: 333, version: 1 });
+  assert.deepEqual(db.prepare('SELECT keep_zone, zone FROM event_series').get(), { keep_zone: 0, zone: null });
+  assert.equal(columns(db, 'events').includes('locked'), false, 'no events.locked: nothing reads it');
+});
+
+test('migration 5 runs on an empty database, and new rows get the defaults', () => {
+  const db = mem();
+  migrate(db, MIGRATIONS);
+  assert.equal(schemaVersion(db), 5);
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t', 'x', 1)").run();
+  assert.deepEqual(db.prepare('SELECT deadline_kind, commitment, done_minutes, version, updated_at FROM tasks').get(),
+    { deadline_kind: 'soft', commitment: 'self', done_minutes: 0, version: 1, updated_at: null });
 });

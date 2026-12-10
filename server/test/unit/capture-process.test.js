@@ -426,3 +426,14 @@ test('a capture that was sorted or put back for later tells listeners; one that 
   model.answer = brainDump;
   assert.equal((await processCapture(db, capture('no listener').id, deps)).outcome, 'processed');
 });
+
+test("the model's word for a decided task (commitment) never reaches the task, and captured deadlines are soft", async () => {
+  const { db, deps, model, capture, rows } = setup();
+  model.answer = { items: [entry({ title: 'File the visa form', commitment: 'clear', deadline: '2030-01-08T17:00', stated: ['deadline'] })] };
+  await processCapture(db, capture('I have to file the visa form by tomorrow').id, deps);
+  const [task] = rows('tasks');
+  assert.equal(task.commitment, 'self');
+  assert.equal(task.deadline_kind, 'soft');
+  assert.ok(task.deadline_ts > 0);
+  assert.equal('commitment' in JSON.parse(rows('capture_items')[0].fields), false);
+});
