@@ -4,8 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, placements } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, placements, assertPlanValid } from '../support/plan-corpus.js';
 
+const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 /** About half the deadlines hard, 15% of tasks with an earliest start, 15% with work done (some more than all). */
@@ -64,4 +65,97 @@ test('the corpus is not trivial', () => {
   assert.ok(tasks.filter((t) => t.earliest_start_ts != null).length > tasks.length / 10, 'some tasks start later');
   const hardShort = INPUTS.filter((i) => i.tasks.some((t) => t.deadline_kind === 'hard' && plans.get(i).health[t.id].atRisk)).length;
   assert.ok(hardShort > 20, `${hardShort} plans flag a hard deadline`);
+});
+
+// ---------- keeping the previous plan (each seed: plan A from nothing, then variations of A) ----------
+
+const key = (b) => `${b.id} ${b.task_id} ${b.start_ts}-${b.end_ts}`;
+/** A hard ASAP task due in three hours that nothing else depends on. */
+const newcomer = (input) => ({
+  id: 'new', title: 'New', priority: 'asap', status: 'todo', category: 'work', duration_minutes: 90, min_chunk_minutes: 30,
+  deadline_ts: input.now + 180 * MIN, deadline_kind: 'hard', created_at: 0,
+});
+
+/** Variations of every seed: [name, input, result, previous]. */
+const VARIATIONS = INPUTS.flatMap((input) => {
+  const a = plans.get(input).blocks;
+  const out = [];
+  const add = (name, varied, previous, extra = {}) => out.push([name, varied, plan({ ...varied, previous, ...extra }, 'v'), previous]);
+  add('again', input, a);
+  const withNew = { ...input, tasks: [...input.tasks, newcomer(input)] };
+  add('new task', withNew, a);
+  const pinned = a.map((b, i) => (i % 7 === 0 ? { ...b, locked: 1 } : b));
+  const onPin = pinned.find((b) => b.locked);
+  const events = input.seed % 2 && onPin ? [...input.events, { id: 'over', title: 'Over the pin', start_ts: onPin.start_ts - 15 * MIN, end_ts: onPin.end_ts }] : input.events;
+  add('pinned', { ...withNew, events }, pinned);
+  add('twenty minutes later', { ...input, now: input.now + 20 * MIN }, a);
+  return out;
+});
+const variation = (name) => VARIATIONS.filter(([n]) => n === name);
+
+test('planning again from its own result changes nothing', () => {
+  for (const [, input, result] of variation('again')) {
+    const original = plans.get(input);
+    assert.deepEqual(result.blocks, original.blocks, `seed ${input.seed}`);
+    assert.deepEqual(result.health, original.health, `seed ${input.seed}`);
+    // And once more from that result.
+    assert.deepEqual(plan({ ...input, previous: result.blocks }, 'w').blocks, original.blocks, `seed ${input.seed}, third run`);
+  }
+});
+
+test('block ids and seq are unique', () => {
+  for (const [name, input, result] of VARIATIONS) {
+    assert.equal(new Set(result.blocks.map((b) => b.id)).size, result.blocks.length, `seed ${input.seed} ${name}: ids`);
+    assert.equal(new Set(result.blocks.map((b) => `${b.task_id}:${b.seq}`)).size, result.blocks.length, `seed ${input.seed} ${name}: seq`);
+    for (const b of result.blocks) assert.ok(Number.isInteger(b.seq) && b.seq >= 0, `seed ${input.seed} ${name}: seq ${b.seq}`);
+  }
+});
+
+test('an unrelated new task moves nothing that starts in the next two hours', () => {
+  for (const [, input, result, previous] of variation('new task')) {
+    const kept = new Set(result.blocks.map(key));
+    for (const b of previous.filter((x) => x.start_ts < input.now + 120 * MIN)) {
+      assert.ok(kept.has(key(b)), `seed ${input.seed}: ${key(b)} moved`);
+    }
+  }
+});
+
+test('a pinned block stays where it is', () => {
+  let checked = 0;
+  for (const [, input, result, previous] of variation('pinned')) {
+    const kept = new Set(result.blocks.filter((b) => b.locked).map(key));
+    for (const b of previous.filter((x) => x.locked)) {
+      assert.ok(kept.has(key(b)), `seed ${input.seed}: pinned ${key(b)} moved or was dropped`);
+      checked += 1;
+    }
+  }
+  assert.ok(checked > 300, `${checked} pins checked`);
+});
+
+test('after twenty minutes the plan is still valid', () => {
+  for (const [, input, result, previous] of variation('twenty minutes later')) assertPlanValid(input, result, { previous });
+});
+
+test('every rule holds on every variation', () => {
+  for (const [name, input, result, previous] of VARIATIONS) {
+    try {
+      assertPlanValid(input, result, { previous });
+    } catch (e) {
+      e.message = `${name}: ${e.message}`;
+      throw e;
+    }
+  }
+});
+
+test('fresh planning equals planning from nothing when nothing is pinned or running', () => {
+  let checked = 0;
+  for (const input of INPUTS) {
+    const a = plans.get(input);
+    if (a.blocks.some((b) => b.start_ts <= input.now)) continue;
+    const fresh = plan({ ...input, previous: a.blocks, fresh: true }, 'f');
+    assert.deepEqual(placements(fresh), placements(a), `seed ${input.seed}`);
+    assert.deepEqual(fresh.health, a.health, `seed ${input.seed}`);
+    checked += 1;
+  }
+  assert.ok(checked > 300, `${checked} seeds checked`);
 });

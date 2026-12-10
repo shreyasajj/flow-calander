@@ -137,6 +137,12 @@ export function localWindows(hoursByDay, from, to) {
   return out;
 }
 
+/** Ids of the blocks of `blocks` carried over from `previous`: same id, same start. */
+export function carriedIds(blocks, previous = []) {
+  const before = new Map(previous.map((b) => [b.id, b]));
+  return new Set(blocks.filter((b) => before.get(b.id)?.start_ts === b.start_ts).map((b) => b.id));
+}
+
 const minutes = (b) => (b.end_ts - b.start_ts) / MIN;
 /** Minutes before `deadline` in `blocks` (a block across it counts up to it). */
 export const minutesBefore = (blocks, deadline) => blocks.reduce((sum, b) => sum + Math.max(0, Math.min(b.end_ts, deadline) - b.start_ts), 0) / MIN;
@@ -157,7 +163,8 @@ export const RULES = {
     }
   },
   'nothing is planned inside an event'(input, { blocks }) {
-    for (const b of blocks) {
+    // A pinned block stays where the user put it, even under a meeting added later.
+    for (const b of blocks.filter((x) => !x.locked)) {
       const e = input.events.find((ev) => ev.start_ts < b.end_ts && b.start_ts < ev.end_ts);
       if (e) fail(input, 'nothing is planned inside an event', `${describe(b)} is inside ${e.id} ${fmt(e.start_ts)}–${fmt(e.end_ts)}`);
     }
@@ -169,16 +176,18 @@ export const RULES = {
       personal: localWindows(input.settings.personalHours, input.now, horizonEnd),
     };
     const area = Object.fromEntries(input.tasks.map((t) => [t.id, t.category === 'personal' ? 'personal' : 'work']));
-    for (const b of blocks) {
+    for (const b of blocks.filter((x) => !x.locked)) {
       if (!windows[area[b.task_id]].some(([s, e]) => s <= b.start_ts && b.end_ts <= e)) {
         fail(input, "nothing is planned outside the task's hours", `${describe(b)} is outside the ${area[b.task_id]} hours`);
       }
       if (b.end_ts > horizonEnd) fail(input, "nothing is planned outside the task's hours", `${describe(b)} ends after the horizon`);
     }
   },
-  'nothing starts in the past or off the grid'(input, { blocks }) {
+  'nothing starts in the past or off the grid'(input, { blocks }, { previous } = {}) {
+    // A block carried over (one in progress, a pin) started when it was planned.
     const first = Math.ceil(input.now / GRID_MS) * GRID_MS;
-    for (const b of blocks) {
+    const carried = carriedIds(blocks, previous);
+    for (const b of blocks.filter((x) => !carried.has(x.id))) {
       if (b.start_ts < first) fail(input, 'nothing starts in the past or off the grid', `${describe(b)} starts before ${fmt(first)}`);
       if (b.start_ts % GRID_MS !== 0) fail(input, 'nothing starts in the past or off the grid', `${describe(b)} starts off the grid`);
     }
@@ -194,9 +203,11 @@ export const RULES = {
     const known = new Set(input.tasks.map((t) => t.id));
     for (const b of blocks) if (!known.has(b.task_id)) fail(input, 'a task never gets more minutes than it has left', `${describe(b)} belongs to no open task`);
   },
-  'no block is shorter than the minimum unless it is the whole task'(input, { blocks, health }) {
+  'no block is shorter than the minimum unless it is the whole task'(input, { blocks, health }, { previous } = {}) {
+    // Judged on the blocks planned in this run; a carried block may have been shortened.
+    const carried = carriedIds(blocks, previous);
     for (const t of input.tasks) {
-      const own = blocks.filter((b) => b.task_id === t.id);
+      const own = blocks.filter((b) => b.task_id === t.id && !carried.has(b.id));
       const need = own.reduce((sum, b) => sum + minutes(b), 0) + health[t.id].unscheduledMinutes;
       const m = Math.min(t.min_chunk_minutes, need);
       for (const b of own) {
@@ -204,11 +215,12 @@ export const RULES = {
       }
     }
   },
-  'what is left unplaced is nothing or a whole minimum block'(input, { blocks, health }) {
+  'what is left unplaced is nothing or a whole minimum block'(input, { blocks, health }, { previous } = {}) {
     // A remainder below the minimum could never be placed: the block before it should have been shortened.
+    const carried = carriedIds(blocks, previous);
     for (const t of input.tasks) {
       const unplaced = health[t.id].unscheduledMinutes;
-      const need = blocks.filter((b) => b.task_id === t.id).reduce((sum, b) => sum + minutes(b), 0) + unplaced;
+      const need = blocks.filter((b) => b.task_id === t.id && !carried.has(b.id)).reduce((sum, b) => sum + minutes(b), 0) + unplaced;
       if (unplaced > 0 && unplaced < Math.min(t.min_chunk_minutes, need)) {
         fail(input, 'what is left unplaced is nothing or a whole minimum block', `${t.id} leaves ${unplaced} minutes, minimum ${t.min_chunk_minutes}`);
       }

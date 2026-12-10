@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeIntervals, subtractBusy, computeFreeSlots, taskOrder, parseHM, planSchedule, dayWindows, GRID_MS, hardOrder, HARD_INPUTS, SOFT_INPUTS } from '../../src/plan.js';
+import { mergeIntervals, subtractBusy, computeFreeSlots, taskOrder, parseHM, planSchedule, dayWindows, GRID_MS, hardOrder, HARD_INPUTS, SOFT_INPUTS, FREEZE_MINUTES } from '../../src/plan.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -300,4 +300,207 @@ test('the mapping of the six deadline kinds', () => {
 test('the hard and soft lists are what the documents say', () => {
   assert.deepEqual(HARD_INPUTS, ['event', 'locked_block', 'frozen_block', 'availability', 'earliest_start', 'hard_deadline']);
   assert.deepEqual(SOFT_INPUTS, ['previous_position', 'soft_deadline', 'priority']);
+});
+
+// ---------- keeping the previous plan: pins, the freeze window, identity ----------
+
+/** Plan again with `previous` (and `fresh`), as the store will. */
+const again = (previous, tasks, events = [], now = at(0, 8), extra = {}) =>
+  planSchedule({ tasks, events, settings: settings(), now, previous, makeId: () => `n${++n}`, ...extra });
+const row = (id, t, start, end, over = {}) => ({ id, task_id: t.id, start_ts: start, end_ts: end, seq: 0, locked: 0, ...over });
+const same = (r, b) => r.blocks.find((x) => x.id === b.id && x.start_ts === b.start_ts && x.end_ts === b.end_ts);
+
+test('the freeze window is two hours', () => {
+  assert.equal(FREEZE_MINUTES, 120);
+});
+
+test('planning again from its own result changes nothing', () => {
+  const tasks = [task({ duration_minutes: 90 }), task({ priority: 'high', duration_minutes: 240, min_chunk_minutes: 60 }), task({ category: 'personal' })];
+  const events = [{ id: 'e1', title: 'Standup', start_ts: at(0, 10), end_ts: at(0, 10, 20) }];
+  const first = plan(tasks, events);
+  const second = again(first.blocks, tasks, events);
+  assert.deepEqual(second.blocks, first.blocks);
+  assert.deepEqual(second.health, first.health);
+  assert.deepEqual(again(second.blocks, tasks, events).blocks, first.blocks);
+  assert.deepEqual(first.issues, []);
+  // Every block carries its identity.
+  for (const b of first.blocks) assert.deepEqual(Object.keys(b).sort(), ['end_ts', 'id', 'locked', 'seq', 'start_ts', 'task_id']);
+});
+
+test('a block that starts within two hours stays when a more urgent task arrives', () => {
+  const a = task();
+  const first = plan([a], [], settings(), at(0, 8, 30));
+  assert.deepEqual(spans(first, a.id), [[at(0, 9), at(0, 10)]]);
+  const urgent = task({ priority: 'asap' });
+  const r = again(first.blocks, [a, urgent], [], at(0, 8, 30));
+  assert.ok(same(r, first.blocks[0]), 'A is unchanged');
+  assert.deepEqual(spans(r, urgent.id), [[at(0, 10), at(0, 11)]]);
+});
+
+test('a block in progress is kept, not restarted on the next quarter hour', () => {
+  const a = task();
+  const r = again([row('run', a, at(0, 9), at(0, 10))], [a], [], at(0, 9, 7));
+  assert.deepEqual(r.blocks, [row('run', a, at(0, 9), at(0, 10))]);
+});
+
+test('a kept block that an event now covers is planned again, and only that task moves', () => {
+  const [a, b, c] = [task({ created_at: 1 }), task({ created_at: 2 }), task({ created_at: 3 })];
+  const first = plan([a, b, c]);
+  const meeting = { id: 'm', title: 'Meeting', start_ts: at(0, 10), end_ts: at(0, 11) };
+  const r = again(first.blocks, [a, b, c], [meeting]);
+  const [ba, bb, bc] = [a, b, c].map((t) => blocksOf(first, t.id)[0]);
+  assert.ok(same(r, ba) && same(r, bc), 'A and C stay');
+  assert.deepEqual(blocksOf(r, b.id), [{ ...bb, start_ts: at(0, 12), end_ts: at(0, 13) }]);
+});
+
+test('beyond two hours, a task due sooner takes the place of one that can wait', () => {
+  const busyMonday = [{ id: 'all-day', title: 'Workshop', start_ts: at(0, 9), end_ts: at(0, 17) }];
+  const waits = task({ duration_minutes: 180, min_chunk_minutes: 180 });
+  const first = plan([waits], busyMonday);
+  assert.deepEqual(spans(first, waits.id), [[at(1, 9), at(1, 12)]]);
+  const due = task({ duration_minutes: 180, min_chunk_minutes: 180, deadline_ts: at(1, 12) });
+  const r = again(first.blocks, [waits, due], busyMonday);
+  assert.deepEqual(spans(r, due.id), [[at(1, 9), at(1, 12)]]);
+  assert.deepEqual(blocksOf(r, waits.id), [{ ...first.blocks[0], start_ts: at(1, 12), end_ts: at(1, 15) }]);
+  assert.equal(r.health[due.id].atRisk, false);
+  // A deadline the free time already meets moves nothing.
+  const relaxed = task({ duration_minutes: 180, min_chunk_minutes: 180, deadline_ts: at(1, 17) });
+  const r2 = again(first.blocks, [waits, relaxed], busyMonday);
+  assert.ok(same(r2, first.blocks[0]));
+  assert.deepEqual(spans(r2, relaxed.id), [[at(1, 12), at(1, 15)]]);
+});
+
+test('a released plan is used only when it is better', () => {
+  // The personal report cannot be done by Tuesday noon either way, so releasing Tuesday morning
+  // gains nothing: the waiting task keeps its place and the new one goes after it.
+  const busyMonday = [{ id: 'all-day', title: 'Workshop', start_ts: at(0, 9), end_ts: at(0, 17) }];
+  const waits = task();
+  const first = plan([waits], busyMonday);
+  assert.deepEqual(spans(first, waits.id), [[at(1, 9), at(1, 10)]]);
+  const report = task({ category: 'personal', duration_minutes: 600, min_chunk_minutes: 60, deadline_ts: at(1, 12), deadline_kind: 'hard' });
+  const eager = task({ priority: 'high' });
+  const r = again(first.blocks, [waits, report, eager], busyMonday);
+  assert.ok(same(r, first.blocks[0]), 'the kept block stays');
+  assert.deepEqual(spans(r, eager.id), [[at(1, 10), at(1, 11)]]);
+  assert.equal(r.health[report.id].atRisk, true);
+  // A deadline already passed releases nothing.
+  const overdue = task({ duration_minutes: 60, deadline_ts: at(0, 7), deadline_kind: 'hard' });
+  const r2 = again(first.blocks, [waits, overdue], busyMonday);
+  assert.ok(same(r2, first.blocks[0]));
+  assert.equal(r2.health[overdue.id].atRisk, true);
+});
+
+test('a hard deadline never moves a block inside the freeze window', () => {
+  const a = task({ duration_minutes: 120, min_chunk_minutes: 120 });
+  const first = plan([a], [], settings(), at(0, 8, 30));
+  const due = task({ duration_minutes: 120, min_chunk_minutes: 120, deadline_ts: at(0, 11), deadline_kind: 'hard' });
+  const r = again(first.blocks, [a, due], [], at(0, 8, 30));
+  assert.ok(same(r, first.blocks[0]), 'the frozen block stays');
+  assert.deepEqual(spans(r, due.id), [[at(0, 11), at(0, 13)]]);
+  assert.equal(r.health[due.id].atRisk, true);
+});
+
+test('a pinned block stays where it is, even outside working hours', () => {
+  const a = task();
+  const pinned = row('pin', a, at(0, 20, 30), at(0, 21, 30), { locked: 1, seq: 3 });
+  const r = again([pinned], [a]);
+  assert.deepEqual(r.blocks, [pinned]);
+  assert.equal(r.health[a.id].unscheduledMinutes, 0);
+});
+
+test('a pinned block is shortened, not exceeded, when its task shrinks', () => {
+  const a = task({ duration_minutes: 60 });
+  const r = again([row('pin', a, at(0, 9), at(0, 11), { locked: 1 })], [a]);
+  assert.deepEqual(r.blocks, [row('pin', a, at(0, 9), at(0, 10), { locked: 1 })]);
+});
+
+test('a pinned block goes when its task is done', () => {
+  const a = task();
+  assert.deepEqual(again([row('pin', a, at(0, 9), at(0, 10), { locked: 1 })], []).blocks, []);
+  const finished = task({ done_minutes: 60 });
+  assert.deepEqual(again([row('pin', finished, at(0, 9), at(0, 10), { locked: 1 })], [finished]).blocks, []);
+});
+
+test('a block that has ended is not carried', () => {
+  const a = task({ duration_minutes: 60, done_minutes: 60 });
+  assert.deepEqual(again([row('old', a, at(0, 9), at(0, 10))], [a], [], at(0, 11)).blocks, []);
+});
+
+test('an unfinished task whose block has ended is planned again from now', () => {
+  const a = task();
+  const r = again([row('old', a, at(0, 9), at(0, 10))], [a], [], at(0, 11));
+  assert.deepEqual(r.blocks, [row('old', a, at(0, 11), at(0, 12))]);
+});
+
+test('a task that grows keeps its blocks and gains one', () => {
+  const a = task({ duration_minutes: 120, min_chunk_minutes: 30 });
+  const kept = row('kept', a, at(1, 13), at(1, 14));
+  const r = again([kept], [a]);
+  assert.ok(same(r, kept));
+  assert.deepEqual(blocksOf(r, a.id).map((b) => [b.start_ts, b.end_ts, b.seq]), [[at(0, 9), at(0, 10), 1], [at(1, 13), at(1, 14), 0]]);
+});
+
+test('a task that shrinks keeps its earliest blocks', () => {
+  const a = task({ duration_minutes: 60 });
+  const early = row('early', a, at(0, 9), at(0, 10));
+  const late = row('late', a, at(0, 13), at(0, 14), { seq: 1 });
+  assert.deepEqual(again([late, early], [a]).blocks, [early]);
+});
+
+test('a task that changes area is planned afresh', () => {
+  const a = task({ category: 'personal' });
+  const r = again([row('was-work', a, at(1, 9), at(1, 10))], [a]);
+  assert.deepEqual(r.blocks, [row('was-work', a, at(0, 18), at(0, 19))]);
+});
+
+test('a moved block keeps its id and seq', () => {
+  const a = task();
+  const moved = row('m', a, at(1, 9), at(1, 10), { seq: 4 });
+  const r = again([moved], [a], [{ id: 'e', title: 'Dentist', start_ts: at(1, 9), end_ts: at(1, 10) }], at(1, 6));
+  assert.deepEqual(r.blocks, [{ ...moved, start_ts: at(1, 10), end_ts: at(1, 11) }]);
+});
+
+test('the row of a pinned block that has ended is reused, unpinned', () => {
+  const a = task({ duration_minutes: 120, min_chunk_minutes: 60 });
+  const ended = row('ended', a, at(0, 6), at(0, 7), { locked: 1 });
+  const r = again([ended], [a]);
+  assert.deepEqual(blocksOf(r, a.id), [row('ended', a, at(0, 9), at(0, 11))]);
+});
+
+test('a new block takes the smallest free seq', () => {
+  const a = task({ duration_minutes: 180, min_chunk_minutes: 60 });
+  const r = again([row('s0', a, at(0, 9), at(0, 10)), row('s2', a, at(0, 11), at(0, 12), { seq: 2 })], [a]);
+  assert.deepEqual(blocksOf(r, a.id).map((b) => [b.id, b.seq]), [['s0', 0], [blocksOf(r, a.id)[1].id, 1], ['s2', 2]]);
+  assert.match(blocksOf(r, a.id)[1].id, /^n\d+$/);
+  // (task_id, seq) is unique.
+  assert.equal(new Set(r.blocks.map((b) => `${b.task_id}:${b.seq}`)).size, r.blocks.length);
+});
+
+test('a previous block of a deleted task is ignored', () => {
+  const a = task();
+  const r = again([row('gone', { id: 'deleted' }, at(0, 9), at(0, 10), { locked: 1 })], [a]);
+  assert.deepEqual(spans(r, a.id), [[at(0, 9), at(0, 10)]]);
+  assert.equal(r.blocks.some((b) => b.id === 'gone'), false);
+});
+
+test('a kept block before the earliest start or after a hard deadline is planned again', () => {
+  const later = task({ earliest_start_ts: at(1, 12) });
+  const r = again([row('early', later, at(1, 9), at(1, 10))], [later]);
+  assert.deepEqual(r.blocks, [row('early', later, at(1, 12), at(1, 13))]);
+  const due = task({ deadline_ts: at(1, 12), deadline_kind: 'hard' });
+  const r2 = again([row('late', due, at(1, 13), at(1, 14))], [due]);
+  assert.deepEqual(r2.blocks, [row('late', due, at(0, 9), at(0, 10))]);
+});
+
+test('fresh planning repacks everything except pins and the block in progress', () => {
+  const [running, kept, pinned] = [task({ created_at: 1 }), task({ created_at: 2 }), task({ created_at: 3 })];
+  const previous = [
+    row('r', running, at(0, 9), at(0, 10)),
+    row('k', kept, at(0, 13), at(0, 14)),
+    row('p', pinned, at(0, 15), at(0, 16), { locked: 1 }),
+  ];
+  const tasks = [running, kept, pinned];
+  assert.deepEqual(again(previous, tasks, [], at(0, 9, 7)).blocks, previous, 'without fresh nothing moves');
+  const r = again(previous, tasks, [], at(0, 9, 7), { fresh: true });
+  assert.deepEqual(r.blocks, [previous[0], { ...previous[1], start_ts: at(0, 10), end_ts: at(0, 11) }, previous[2]]);
 });
