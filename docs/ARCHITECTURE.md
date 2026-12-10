@@ -1,0 +1,389 @@
+# Flow target architecture
+
+This document describes where the existing server is going and why. It is a design, not a description of what exists; the current state is in `docs/GAP_ANALYSIS.md`. Companion documents:
+
+| Document | Content |
+|---|---|
+| `docs/MIGRATIONS.md` | Database migration mechanism and schema additions per phase |
+| `docs/SCHEDULING.md` | How the planner evolves, step by step |
+| `docs/API.md` | Contracts for new and changed endpoints |
+| `docs/HOME_ASSISTANT.md` | Home Assistant integration |
+| `docs/ROADMAP.md` | Phases `P1`…`P14` |
+| `docs/REQUIREMENTS_TRACEABILITY.md` | Every spec requirement mapped to a phase |
+
+Phase references (`P3`) point at `docs/ROADMAP.md`.
+
+---
+
+## 1. Principles
+
+1. **One user, one process, one SQLite file.** Every choice below is the simplest one that is correct at that scale.
+2. **Tables are the truth; events are hints.** Anything that must survive a restart is a row with a status. In-process events only tell other modules to look.
+3. **Deterministic first.** A request that can be answered by a calculation never reaches a language model. The model turns words into structured input; code decides and writes.
+4. **Say only what was written.** Spoken and displayed confirmations are composed from the results of committed transactions.
+5. **Capture before interpretation.** Raw input is stored before any processing that can fail.
+6. **Additive change.** New tables and nullable columns; existing routes keep their shapes; the shared UI tolerates an older server.
+7. **Testable by construction.** New logic takes `db`, `now` and outside services as parameters.
+
+---
+
+## 2. Runtime shape
+
+One Node process, as today: Express, `better-sqlite3`, the built web UI as static files. No new services are required by any phase. Optional outside services stay optional: Ollama, a Whisper-compatible server, an OIDC provider, Home Assistant.
+
+One addition: a **tick loop** (`server/src/tick.js`, from P3; P1 runs its one job on its own timer) that runs every 30 seconds regardless of connected clients and calls, in order, each registered job:
+
+| Job | From | Does |
+|---|---|---|
+| Capture processor | P1 | Processes due rows in `captures` |
+| Plan refresher | P3 | Replans when the plan is marked dirty or the clock has crossed the start or end of a block |
+| Calendar sync | exists (15 min) | Moves under the tick as one more job in P3 |
+| Notification dispatcher | P7 | Sends due rows in `notification_outbox`; evaluates coaching rules |
+| Signal expiry | P12 | Marks stale sensor readings |
+
+Jobs are plain functions `(now) => Promise<void>`. A failing job is logged and does not stop the others. P1 ships the capture job on its own timer; P3 introduces the shared loop when there is a second job.
+
+---
+
+## 3. Module layout
+
+The spec names eighteen logical engines. They are responsibilities, and several are one thing seen from different angles. They map to **seven modules and two thin shared pieces** inside `server/src/`.
+
+| Module (directory or file) | Spec engines it covers | Owns (tables) | Why merged |
+|---|---|---|---|
+| `capture` | 1 Universal capture; open-loops view of §20 | `captures`, `capture_items` | An open loop is a query over captures, tasks, projects and waiting items, not a separate store |
+| `assistant` | 2 Conversational assistant; 3 Memory; 4 Knowledge and relationships | `conversations`, `conversation_turns`, `memories`, `memory_links`, `memories_fts` | Memory has exactly one consumer that needs retrieval: the assistant. "Knowledge and relationship engine" is the link table |
+| `portfolio` | 5 Goals and projects; 13 Household maintenance; WIP-limit part of 14 | `goals`, `projects`, `milestones`, `task_dependencies`, `checkpoints`, `maintenance_items`, `maintenance_log` | All are "standing commitments that produce work". Maintenance items generate tasks exactly as milestones do |
+| `planner` | 6 Scheduling; 7 Obligation guardian; 11 Travel planning; capacity part of 14; Freedom Mode; next action; Reset My Day | `plans`, `schedule_blocks`, `locations`, `travel_estimates` | Latest feasible start, freedom, overload and "what next" are all read-outs of the same plan computation. Travel is a buffer the planner inserts |
+| `context` | 8 Focus and attention; 9 Activity recognition; 10 Context and location | `day_state`, `focus_sessions`, `signals`, `activity_log` | All answer "what is true right now": is the day started, what am I doing, where am I, how fresh is that knowledge |
+| `coach` | 15 Proactive coaching; 16 Notification orchestration | `notification_outbox`, `notification_deliveries`; reuses `notifications` | A coaching message is a notification with a rule that produced it; separating them would only add a hand-off |
+| `profile` | 12 Personal learning; operating profile of §3; autonomy policy of §30 | `profile`, `day_profiles`, `availability_windows`, `transition_costs`, `observations`, `learned_params` | Learning exists to adjust profile values; keeping both in one place keeps learned values visible and reversible |
+| `journal.js` (shared) | 18 Decision auditing and recovery | `journal` | One append function and one undo function used by every module |
+| `integrations` (shared) | 17 Home Assistant layer; existing sync and federation | `api_tokens`; existing `calendar_sources`, `pushed_blocks`, `buddies` | Thin adapters only; no logic of their own |
+
+Rules that keep the monolith modular:
+
+- A module exposes functions; other modules call those functions and never write another module's tables.
+- Functions take `db` (and `now`, and outside services) as arguments. Only `server/src/index.js` and `server/src/db.js` touch process-level state.
+- HTTP routes for a module live in `server/src/routes/<module>.js` exporting `install(app, deps)`, the pattern `oidc.install(app, limiter)` already uses (`server/src/oidc.js:135`). Existing routes stay in `index.js` until a phase touches them; there is no big-bang split.
+- Existing files keep their names. `plan.js`, `scheduler.js`, `series.js`, `recurrence.js` become the core of `planner`; `ai.js` becomes part of `assistant`; `sync.js` part of `integrations`. They are moved into directories only when a phase restructures them.
+
+Validated contracts ("shared typed or validated data contracts", §4): a small in-repo `server/src/validate.js` (shape checker returning either a clean value or a list of field errors), used for request bodies and for model output. No TypeScript migration and no schema library; see §12 item 14.
+
+---
+
+## 4. Core data model
+
+Conventions (unchanged from today): ids are 16 hex characters from `uid()`; times are epoch milliseconds in `INTEGER` columns; local days are `YYYY-MM-DD` text; flexible attribute bags are JSON in `TEXT` columns and are never queried by content.
+
+New conventions:
+
+- `created_at` on every table; `updated_at` and `version INTEGER` on user-editable rows from P3 (conflict detection, §9).
+- Every row created from spoken or typed input carries `capture_id` (nullable) so "what happened to the thing I said" is always answerable.
+- Fields a model inferred are listed in an `inferred` JSON array on the row or item, so the UI can mark them and learning can ignore them.
+
+Entity map. The spec's §31 list is on the left; the decision is on the right. Full column lists are in `docs/MIGRATIONS.md`.
+
+| Spec entity | Decision | Phase |
+|---|---|---|
+| User operating profile, Preferences | One `profile` table of key → JSON value with `source` (`default`, `stated`, `learned`). The existing `settings.app` blob stays for infrastructure settings (URLs, models, time zone) | P4 |
+| Captures | New `captures`, `capture_items` | P1 |
+| Conversations | New `conversations`, `conversation_turns` | P9 |
+| Memories, Memory relationships | New `memories`, `memory_links`, FTS5 index | P9 |
+| Goals | New `goals` | P8 |
+| Projects | **Extend** `projects` (status, description, motivation, definition_of_done, goal_id, priority, last_activity_at) | P8 |
+| Milestones | New `milestones` | P8 |
+| Tasks | **Extend** `tasks` (see `docs/SCHEDULING.md` for planner fields; `milestone_id`, `context`, `energy`, `location_id`, `capture_id` later) | P3, P4, P8 |
+| Task dependencies | New `task_dependencies(task_id, depends_on_id)` | P8 |
+| Commitments | **Not a table.** A commitment is a task or event with `commitment` = `external`. See §12 item 4 | P3 |
+| Focus sessions | New `focus_sessions` | P6 |
+| Activity observations, Activity classifications | One table `signals` (raw reading with source and freshness) and one `activity_log` (classified spans, correctable) | P12 |
+| Project checkpoints | New `checkpoints` | P8 |
+| Locations, Travel estimates | New `locations`, `travel_estimates` (pairwise manual estimates first) | P12 |
+| Day profiles, Availability windows | New `day_profiles`, `availability_windows`; `workHours` and `personalHours` are migrated into them and remain readable through the old settings shape | P4 |
+| Maintenance items, completions | New `maintenance_items`, `maintenance_log` | P10 |
+| Scheduling constraints | **Not a table.** Constraints are columns on tasks, events and blocks plus profile values. A generic constraints table would need an interpreter and would hide what the planner does | P3, P4 |
+| Schedule versions | New `plans` (one row per replan, with reason and summary); `schedule_blocks` gains `plan_id`. The last 20 plans are kept | P3 |
+| Learning observations | New `observations` | P11 |
+| Coaching events, Notifications | `notification_outbox` (what to send, when, why, escalation level) and `notification_deliveries` (per channel); the existing `notifications` table remains the in-app list | P7 |
+| Decision records | New `journal` | P6 |
+| Integration credentials | New `api_tokens` | P2 |
+
+---
+
+## 5. How updates propagate
+
+The spec asks for event-driven updates and consistent state. For one user on one SQLite file the simplest mechanism that works has three parts.
+
+**5.1 Transactions.** Each service function that changes several rows runs inside `db.transaction()`. `better-sqlite3` is synchronous, so there is no interleaving inside a transaction, and a throw rolls everything back. This is the whole answer to "prevent partial writes when AI-generated actions fail": the model is called first, its output is validated, and only then does one transaction write.
+
+**5.2 An in-process dispatcher** (`server/src/events.js`, from P3; about 20 lines).
+
+```
+emit(type, payload)        // called after commit by the function that made the change
+on(type, handler)          // registered once at startup
+```
+
+Event types are a fixed list: `task.changed`, `event.changed`, `calendar.synced`, `settings.changed`, `profile.changed`, `capture.processed`, `plan.changed`, `focus.changed`, `day.changed`, `signal.changed`, `tick`. Handlers are ordinary functions: the planner marks the plan dirty and replans; the coach re-evaluates its rules; the revision counter is bumped.
+
+There is no broker, no persisted event log and no outbox for events. Durability comes from §5.3.
+
+**5.3 State tables as queues.** Work that must not be lost is a row with a status column, picked up by a tick job:
+
+| Work | Row | Recovery after restart |
+|---|---|---|
+| Interpret a capture | `captures.status = 'pending'` | Rows left in `processing` are reset to `pending` at startup; items and created tasks are written in the same transaction as the status change, so a crash leaves nothing half-done |
+| Replan | `kv.plan_dirty = 1` | Startup replans once |
+| Deliver a notification | `notification_outbox.status = 'due'` | Dispatcher resumes; each delivery has a dedupe key |
+
+**5.4 Clients learn about changes by revision.** A single integer `revision` (in a small `kv` table) is incremented in every committing service function. `GET /api/revision` returns it. Clients poll it every 30 seconds while visible and refetch only when it has changed, replacing today's seven-request refresh every five minutes (`web/src/App.jsx:127-140`). Introduced in P3.
+
+Server-sent events are deliberately not the first choice: `EventSource` cannot send the `x-auth-token` header the app relies on, connections die behind reverse proxies without tuning, and a 30-second poll of one integer is adequate for one person. If the Today dashboard (P5) proves to need sub-minute freshness, the measurable trigger is "a block boundary or coaching message is displayed more than 30 seconds late"; the upgrade is a fetch-based stream on the same revision counter.
+
+---
+
+## 6. AI: providers, extraction, tools, boundaries
+
+### 6.1 Provider abstraction
+
+`server/src/llm.js` (seeded in P1 by extracting the existing `chat()` from `server/src/ai.js:64-90`):
+
+```
+completeJson({ tier, system, messages, schema, timeoutMs }) → object      // structured output
+```
+
+| Concept | Design |
+|---|---|
+| Providers | `ollama` (existing `/api/chat` with `format`), and from P9 `openai-compatible` (`/v1/chat/completions` with a JSON schema response format). The second covers llama.cpp, LM Studio, vLLM and hosted services with one adapter |
+| Tiers | `fast` and `strong`, each mapped in settings to a provider and model. Extraction and routing use `fast`; planning conversations use `strong` when configured, otherwise `fast` |
+| Locality | Each provider entry has `external: true|false`. Data classes (`captures`, `schedule`, `memories`, `activity`) each have a consent flag for external providers, all `false` by default. The context builder drops a class the provider is not allowed to see and says so in the reply's `warnings` |
+| Failure | Timeout on every call; errors are typed (`unreachable`, `bad_output`) so callers can choose retry or fallback |
+
+### 6.2 Three ways a sentence is handled
+
+In order; the first that applies wins.
+
+1. **Deterministic intent** (`server/src/intents.js`, from P2). A table of patterns for the closed set of commands in the spec ("I'm awake", "what should I do next", "how long can I keep working", "give me another hour", "reset my day", "what am I forgetting", "what's my plan today"). A match calls the corresponding service function and composes the reply from a template. No model, works when Ollama is down, answers in milliseconds.
+2. **Capture extraction** (from P1). Anything else is, by default, something to remember. One structured-output call turns the text into a list of items (task, event, idea, note, question, and later checkpoint, maintenance update, preference, progress update). Code decides what each item becomes.
+3. **Assistant turn** (from P9). When extraction yields a `question` or a `change` item ("move that to tomorrow"), or the client is in a conversation, the assistant runs with tools.
+
+### 6.3 Tool execution model
+
+The model never executes anything. It returns a **proposal**: a list of `{tool, args}` validated against a registry.
+
+| Registry field | Meaning |
+|---|---|
+| `name`, `schema` | Argument shape; unknown or malformed arguments reject the whole call |
+| `effect` | `read` or `write` |
+| `autonomy` | `auto`, `notify` or `confirm` (from the policy in §7) |
+| `run(db, args, ctx)` | The implementation, inside a transaction for writes; returns a result object |
+| `undo` | How the journal reverses it, if it can |
+
+Execution rules:
+
+- The reply's `results` and `spoken` are built from what `run` returned, never from the model's own statement that it did something.
+- Records are addressed by **short refs issued by the server for this turn** (`T3`, `E2`, `P1`), the technique `ai.js` already uses for events. A ref that was not issued in this turn's context does not resolve.
+- At most four tool rounds per turn; at most ten writes per turn.
+- `confirm` tools return `approval_required: true` with a one-time approval id; the write happens only when the client sends that id back. The model cannot produce a valid id.
+- With the `fast` tier the assistant uses the single-shot form (one JSON object choosing one action, as `ASSIST_SCHEMA` does today) and the server gathers context deterministically from the intent. The multi-round tool loop is used only with the `strong` tier. Small local models are unreliable at multi-step tool use; the single-shot form is what works today.
+
+### 6.4 Prompt-injection boundaries
+
+Wording inside a prompt ("treat the following as data") is not a boundary. The boundaries are structural:
+
+| Boundary | Mechanism |
+|---|---|
+| Capability by channel, not by content | A turn whose text came from the share sheet, an imported calendar, a retrieved memory or any `capture` call is **capture-only**: the only possible effects are new inbox items and, if the policy allows, new tasks. No tool that modifies or deletes existing records is offered in that turn |
+| No outward tool | There is no tool that fetches a URL, sends a message, or runs code. Model output cannot leave the server except as the reply to the user |
+| Refs, not ids | Existing records can be touched only through refs issued for the turn |
+| Confirmation tokens | Deletions and anything in the "explicit authorisation" list need an approval id the model cannot mint |
+| Clamping | Lengths, counts, enumerations and date ranges are enforced by the validator; an item list is capped at 12 |
+| Untrusted text is marked and trimmed | Imported event titles and shared text are length-capped, stripped of control characters, and placed in a clearly delimited data section. This reduces confusion; it is not relied on |
+| No shell, no code | The server never evaluates model output |
+
+Scenario 25 is tested by importing an event titled with an instruction to delete all tasks and asserting that no tool call is offered, and by feeding a hostile reply from the fake model and asserting that the validator discards it.
+
+---
+
+## 7. Autonomy, audit, undo
+
+### 7.1 Policy
+
+A table in `profile` maps **action classes** to one of three levels. Defaults follow §30 of the spec.
+
+| Level | Meaning | Default classes |
+|---|---|---|
+| `auto` | Do it, record it | Capture; create a task from a clear commitment; reschedule flexible work; reserve breaks; group tasks; generate reminders; replan the day on request |
+| `notify` | Do it, record it, tell me | Significant schedule change (more than a configurable number of minutes moved inside today); deadline at risk; overload; learned value changed by more than 20% |
+| `confirm` | Ask first | Delete a project or memory permanently; cancel or move a fixed commitment; change working availability; enable a monitoring source; allow an external provider a data class |
+
+The owner can make any class stricter. Classes in the `confirm` row have `confirm` as a floor in code and cannot be lowered. Three items in the spec's authorisation list have **no tool at all** and stay that way: sending communications to other people, making purchases, and consequential external changes. Not building the capability is the strongest boundary.
+
+### 7.2 Journal
+
+One table, append-only:
+
+```
+journal(id, ts, actor, kind, verb, entity_type, entity_id, summary,
+        reason JSON, before JSON, after JSON, capture_id, conversation_id, plan_id,
+        undone_at, undo_of)
+```
+
+- `actor`: `user`, `assistant`, `scheduler`, `system`, `integration:<token id>`.
+- `kind`: `action` (executed), `recommendation` (suggested, not executed), `inference` (observation with confidence), `failure`.
+- `reason` holds the inputs that decided the outcome (rule name, numbers), never prompts or model internals.
+
+These two columns give the six distinctions §33 asks for. Explanations ("why did you move this?") are answered by reading the journal and the plan's stored reasons, not by asking a model to rationalise.
+
+### 7.3 Undo
+
+- **Record changes** (create, update, delete of a task, event, project, memory): undo applies `before`. A deleted row is restored with its id.
+- **Schedule changes**: blocks are never restored directly, because time has moved. Undo restores the **inputs** that changed (a pin, a focus-session extension, a "clear my evening" override) and replans. `plans` keeps the last 20 versions so the difference can be shown.
+- Undo is offered for the most recent journal entries of kind `action`; an entry that later entries depend on reports that it can no longer be undone.
+
+---
+
+## 8. Notifications without an open app
+
+### 8.1 What the server does
+
+From P7 the server, not the client, decides what to say and when.
+
+```
+notification_outbox(id, kind, entity_type, entity_id, dedupe_key, deliver_at, level,
+                    title, body, private_body, actions JSON, status, superseded_by,
+                    acked_at, ack_action, created_at)
+```
+
+- The coach writes rows when rules fire (block about to start, recommended start time reached, session over-running, deadline at risk, morning briefing).
+- `dedupe_key` is derived from what the notification is about (`block-start:<task>:<day>`). Writing a row with an existing key updates it instead of adding one.
+- When a replan moves or removes the thing, the old row becomes `cancelled` and each channel is asked to withdraw it (scenario 24).
+- Escalation is a property of the rule and the obligation's kind: an unacknowledged row at level *n* for a hard obligation schedules level *n+1*; a flexible chore never rises above level 1 (scenarios 9 and 10).
+- An acknowledgement from any channel sets `acked_at` once and withdraws the notification from the other channels.
+- During an active focus session only rows at level 2 or higher are delivered; the rest wait for the session to end.
+- `body` is safe for a lock screen or speaker ("Time to switch"); `private_body` carries detail and is shown only in the app.
+
+### 8.2 Channels
+
+| Channel | Works with the app closed | New infrastructure | Actions | Notes |
+|---|---|---|---|---|
+| In-app list | No | None | Yes | Exists; becomes a view of the outbox |
+| Home Assistant companion app (`notify.mobile_app_*` called through Home Assistant's REST API) | **Yes** | None beyond Home Assistant | Yes: a tap fires a Home Assistant event that an automation forwards to Flow | Also reaches speakers and wearables through Home Assistant |
+| Android local alarms in the Flow app (exists) | Only for alarms already scheduled | None | Yes (exists) | Kept as the offline fallback for "block starts" reminders; fed from the server's list instead of being computed in the WebView. A background refresh (Android WorkManager, minimum interval 15 minutes, deferred by the system when idle) keeps alarms reasonably fresh |
+| Generic webhook (for example a self-hosted ntfy server) | Yes | One small service | Depends on the target | Optional, same adapter shape |
+| Firebase push inside the Flow app | Yes | A Firebase project and Google's delivery service | Yes | Not planned unless the owner chooses it; see §13 |
+| Web push for the PWA | Yes on desktop browsers | Browser vendor push services | Limited | Deferred; desktop notifications are reached through Home Assistant |
+
+Platform restriction stated plainly: an Android app that is not running cannot be woken by a server without a push service. Local alarms set in advance fire reliably; anything decided after the app last ran does not arrive. That is why the first server-driven channel is the Home Assistant companion app, which already maintains its own push connection.
+
+---
+
+## 9. Clients
+
+| Client | How it uses the backend |
+|---|---|
+| Web UI (`web/src`) | REST with header token or session cookie. From P3, polls `GET /api/revision`. New views fetch their own data and **must tolerate a 404 from an older server** |
+| Android app and standalone PWA (`flow_calendar_app`) | Compiles `web/src` through the `@flow` alias and adds native features through the hooks in `web/src/platform.js`. New native needs become new hooks; the app never calls endpoints the shared UI does not also understand, except the three it already calls |
+| Home Assistant | One natural-language endpoint (`POST /api/say`), sensor webhooks (`POST /api/signals`), notification acknowledgements; authenticated with a scoped token. No scheduling logic lives in Home Assistant |
+| Other calendars | Existing ICS feed and CalDAV push, unchanged; pushed UIDs become stable in P3 |
+
+Multi-device consistency: the server is authoritative. Rows carry `version`; a write that sends a stale version gets `409` with the current row (scenario 15). The only offline write is capture, queued on the device with an idempotency key and replayed (P1). There are no offline edits of tasks or events and no merge logic; see §12 item 9.
+
+---
+
+## 10. Security and privacy posture
+
+### 10.1 What changes about authentication
+
+| Weakness today | Change | Phase |
+|---|---|---|
+| The login token is the password | `POST /api/auth/login` issues a random session token; only its SHA-256 is stored (the `SessionStore` in `server/src/oidc.js:58-82` is generalised). Clients holding the old value are asked to sign in once | P2 |
+| Password compared with `===` | Constant-time comparison | P2 |
+| No scoped credentials | `api_tokens`: named, hashed, with scopes (`say`, `capture`, `read`, `signals`, `notify`), last-used time, revocation. Shown once at creation | P2 |
+| Open API when no auth is configured | Unchanged for loopback and private use; the UI shows a standing warning, and integration tokens cannot be created on an open server. Whether to refuse to start is an owner decision (§13) | P2 |
+| `GET /api/buddies` returns secrets | Secret returned only at creation | P2 |
+| CalDAV passwords and buddy secrets in clear text | Optional encryption of secret columns with a key from `FLOW_SECRET_KEY`; without the key, behaviour is as today | P14 |
+| `PUT /api/settings` stores arbitrary keys | Known keys only, with value validation | P4 |
+| Server fetches user-supplied URLs | Accepted for a single-owner server; documented | – |
+
+OIDC, PKCE, origin checks and rate limits are kept as they are.
+
+### 10.2 Privacy
+
+- Local by default: all processing is on the server and the configured local model.
+- Off by default and separately switchable: external model providers (per data class), location, activity signals, audio retention.
+- Not collected at all: keystrokes, screenshots, document contents, credentials. No collector is installed anywhere by Flow; signals arrive only from sources the owner configures.
+- Logs contain ids, counts, durations and error classes; never capture text, memory content or tokens.
+- Retention: per-table retention settings (signals 30 days, journal 1 year, plans last 20, by default), applied by a daily tick job (P14; signals from P12).
+- Export: `GET /api/export` returns a consistent copy of the database and a JSON rendering (P14). Database backups exist from P1.
+
+---
+
+## 11. Operations
+
+- `GET /api/health` stays public and minimal. A new authenticated `GET /api/status` (P1, extended by later phases) reports: schema version, pending and oldest capture, last model call latency and error, last plan duration and age, due and failed notifications, per-integration last success.
+- Queues are bounded: at most five captures per tick, one model call at a time, capped retries with backoff.
+- Scheduling cost is recorded per plan (`plans.duration_ms`) so the trigger in `docs/SCHEDULING.md` §10 can be evaluated from real data.
+- No metrics server, no tracing. One person reads one status endpoint.
+
+---
+
+## 12. Challenged assumptions and simpler alternatives
+
+Each item states the assumption, the problem, and the recommendation. "Spec" and "Code" say whose assumption it is.
+
+| # | Assumption | Why it is questioned | Recommendation |
+|---|---|---|---|
+| 1 | Spec: eighteen components | Several are views of the same computation | Seven modules and two shared pieces (§3) |
+| 2 | Spec: event-driven architecture | Implies a bus, subscriptions, delivery guarantees | In-process dispatcher, state tables as queues, one tick loop, a revision counter (§5) |
+| 3 | Spec: give the assistant tools for everything | Most voice commands in the spec are a closed set; small local models are unreliable at multi-step tool use | Deterministic intents first, structured extraction second, tool loop only with a strong model (§6.2) |
+| 4 | Spec: six deadline kinds and a "commitments" entity | Six kinds need six behaviours the planner cannot meaningfully distinguish | Two kinds (`hard`, `soft`) plus `earliest_start_ts` plus a `commitment` flag (`self`, `external`). Mapping in `docs/SCHEDULING.md` §4 |
+| 5 | Spec: may need constraint optimisation | Tasks are splittable, and for splittable work on one timeline earliest-deadline-first is optimal for feasibility | Keep greedy; add classification, reporting and stability. A local-search pass is the next step, and only on the measured trigger in `docs/SCHEDULING.md` §10 |
+| 6 | Spec: semantic retrieval with embeddings | Needs an embedding model, a vector index and re-indexing; a personal memory store is small | FTS5 keyword search ranked with recency and explicit links to projects and goals. Embeddings only when logged retrieval misses justify it (P13) |
+| 7 | Spec: activity recognition from computer and phone | High effort, privacy cost, and unreliable inference; the scheduler needs only "what am I doing and since when" | Explicit declarations and focus sessions first (P6); two or three Home Assistant sensors next (P12); ActivityWatch only if those prove insufficient. Never on an employer-managed device |
+| 8 | Spec: routing providers and traffic | A person travels between a handful of known places | A manual table of travel minutes between saved locations with a conservative margin; a per-event "travel before/after" field arrives earlier, in P4. A routing provider is an optional adapter later |
+| 9 | Spec: multi-device synchronisation and conflict resolution | Suggests offline edits and merging | Server-authoritative data, row versions with `409` on conflict, offline queue for capture only |
+| 10 | Spec: many notification channels | Each channel is a delivery system to operate | Home Assistant companion app as the one off-device channel; the Flow app's local alarms as fallback (§8.2) |
+| 11 | Spec: a dedicated Home Assistant integration later | A custom integration is a second codebase with its own release cycle | One wildcard sentence and one REST command per direction; evaluate a custom conversation agent only if routing by prefix proves annoying (`docs/HOME_ASSISTANT.md` §8) |
+| 12 | Spec: Life area → Goal → Project → Milestone → Task → Subtask | Six levels to maintain by hand contradict "do not force me to maintain structure" | Life area is an enumeration on the row; goal, project, milestone and task are entities; a subtask is a checklist line inside a task, not a schedulable row |
+| 13 | Spec: schedule versions | Full history of every replan is large and rarely read | Keep the last 20 plans with reasons; older ones are deleted |
+| 14 | Spec: typed or validated contracts | Suggests TypeScript or a schema library | A small in-repo validator. Revisit a library when there are more than about thirty schemas. The repository has four runtime dependencies and audits them on every build; that is worth preserving |
+| 15 | Spec: audio retention | Storing audio adds sensitive data with no consumer | Keep the transcript. Audio retention stays a documented non-feature until something needs the audio |
+| 16 | Spec: wearable and desktop notifications as channels | Each would be a client to build | Reached through Home Assistant; no dedicated work |
+| 17 | Code: reading the schedule recomputes and rewrites it | Makes blocks unstable and reads expensive | Replan on change and on the tick; reads return the stored plan (P3) |
+| 18 | Code: rebuild everything on every write | Fine for cost, bad for stability | Keep the full recompute (it is cheap) but keep valid near-term placements and write only the differences (`docs/SCHEDULING.md` §6) |
+| 19 | Code: process-wide time zone through `process.env.TZ` | Would be wrong for several users | Keep. There is one user; the alternative is passing a zone through every date calculation |
+| 20 | Code: fixed repeating events follow the local clock after a zone change, while the README says they keep their moment | Scenario 18 wants fixed appointments to keep absolute time and routines to adapt. A repeating local event is usually a routine | Keep current behaviour as the default, correct the README, and add a per-series option "stays in its original time zone" in P3. Imported events and one-off events already keep their instant |
+| 21 | Code: every AI result must be reviewed in a form | Conflicts with "speak and return to what I was doing" | Capture creates tasks without review when the commitment is clear; events and changes to existing records still ask. Owner decision (§13) |
+| 22 | Code: `db.js` and `index.js` do their work at import time | Blocks unit testing of anything that touches data | New modules take `db` as a parameter; existing files are left alone until touched |
+| 23 | Code: the app compiles the server's UI source with no version pin | A UI change can break the app unnoticed | Keep the arrangement (one UI codebase is valuable) and add two rules: new UI calls tolerate older servers, and each phase runs the app's suites against the server branch before merging |
+| 24 | Code: occurrences of repeating events are materialised 90 days ahead | Looks wasteful | Keep. It is what lets the planner, feed and push treat occurrences as ordinary events |
+| 25 | Code: buddy federation can create tasks on this server | It is an external party writing to the plan | Keep, classify as `notify` in the autonomy policy; out of scope otherwise |
+
+---
+
+## 13. Decisions for the owner
+
+Everything else has a documented default. These five change what the product feels like or how it is exposed, and are hard to reverse once data depends on them.
+
+| # | Decision | Recommended | Alternative | Needed by |
+|---|---|---|---|---|
+| 1 | **May a spoken capture create tasks without a review step?** | Yes for tasks when the model marks the commitment as clear; ideas and notes stay in the inbox; events ask for one tap. A setting turns it off | Keep reviewing everything (safer, but every thought costs a form) | P1 (ships with the recommended default and the setting) |
+| 2 | **Which channel delivers notifications when the Flow app is closed?** | Home Assistant companion app | Firebase push inside the Flow app (needs a Firebase project; delivery passes through Google), or a self-hosted ntfy server | P7 |
+| 3 | **Authentication changes.** (a) Replace the password-as-token with session tokens, costing one sign-in per device. (b) Keep allowing a server with no authentication, with a visible warning and no integration tokens | (a) yes; (b) keep allowing | (b) refuse to start without authentication unless `FLOW_ALLOW_OPEN=1` | P2 |
+| 4 | **External model providers.** Build the adapter but keep every data class local unless switched on, with memories requiring a separate switch | As stated | Local models only, no adapter | P9 |
+| 5 | **Personal work during fixed working hours.** Default: never scheduled or suggested there, even when work tasks are finished, unless a window is marked discretionary in the profile | As stated | Allow automatically when no work task is open | P4 |
+
+---
+
+## 14. Assumptions
+
+Recorded so that later sessions can test them instead of rediscovering them.
+
+- One user, one server, one time zone at a time. Not designed for sharing.
+- A server restart takes seconds and happens rarely (image updates).
+- Ollama may be slow (tens of seconds) or absent; nothing user-facing may depend on it being up.
+- Home Assistant is on the same network as Flow or reaches it over the owner's existing remote-access path; Flow is not exposed publicly for the integration.
+- Data volume stays small: hundreds of open tasks, tens of projects, thousands of memories, one signal row per sensor change.
+- The Home Assistant behaviours relied on in `docs/HOME_ASSISTANT.md` are marked there as verified against documentation or assumed.
+- Behaviour of the shared CI workflows (`shreyasajj/ci`) was read from this repository's `ci.yml` only; the workflows themselves were not inspected.

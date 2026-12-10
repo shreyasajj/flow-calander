@@ -1,0 +1,257 @@
+# Gap analysis: Flow today versus the product specification
+
+Audit date: 2026-12-09. Audited code: `flow_calendar_server` at `49361ca` (branch `docs/flow-os-foundation`, same tree as `origin/master`) and `flow_calendar_app` at `c300fe3`.
+
+Baseline test run on that code (this audit, Node 24, macOS): server unit 73 passed, server component 168 passed, web UI suite passed. Integration, Android and app suites were not re-run.
+
+How to read this document:
+
+- **Exists** means the code does it today; a file reference follows.
+- **Partial** means something related exists but does not meet the spec's wording.
+- **Missing** means nothing in either repo does it.
+- Paths are relative to `flow_calendar_server` unless prefixed `app:` (`flow_calendar_app`).
+- Section numbers are those of `docs/PRODUCT_SPEC.md`. Requirement IDs (`R-05-03`) are defined in `docs/REQUIREMENTS_TRACEABILITY.md`; this file is the narrative, that file is the complete list.
+- The phase column (`P1`…`P14`) refers to `docs/ROADMAP.md`.
+
+---
+
+## 1. Summary table
+
+| Spec § | Topic | Exists | Partial | Missing | Phase |
+|---|---|---|---|---|---|
+| 2 | Existing capabilities to preserve | Nearly all of the list | "Sprints" are only a project label; "two-way" CalDAV pushes task blocks only | – | all |
+| 3 | Editable operating profile | Work and personal hours per weekday | – | Profile for focus, recovery, WIP limit, coaching, autonomy | P4 |
+| 4 | Modular design, event-driven updates | A modular set of 12 small files | Replan-on-write is a form of event handling | Dispatcher, server clock tick independent of calendar sources, validated contracts | P1, P3 |
+| 5 | Universal capture | Voice and text into one task or one event draft | Follow-up questions capped at three | Durable inbox, multi-item, idempotency, ideas vs commitments, explicit vs inferred | P1 |
+| 6 | Conversational assistant | Multi-turn dialog held by the client; plan questions answered | Reference to events by `E1…` refs | Server-side conversations, tools, task edits, provider abstraction | P2, P9 |
+| 7 | Memory | – | – | Everything | P9, P13 |
+| 8 | Goals, projects, portfolio | Projects with name and colour | – | Hierarchy, status, milestones, WIP limit, coaching | P8 |
+| 9 | Deterministic scheduling | Greedy deterministic planner; LLM never writes the calendar | Deadlines produce a warning flag; priority ordering | Hard vs soft, infeasibility reasons, stability, deadline kinds, scoring | P3, P4 |
+| 10 | Dynamic waking day | – | – | Everything | P4, P12 |
+| 11 | Obligation guardian | Work tasks only in work hours | – | Day profiles, latest feasible start | P4, P5 |
+| 12 | Freedom Mode | – | "When am I free" answered by the model from a text dump | Everything deterministic | P5, P6 |
+| 13 | Focus sessions | Minimum chunk size per task | – | Sessions, lifecycle, recovery, protection | P4, P6 |
+| 14 | Context switching | – | – | Everything | P4, P11 |
+| 15 | Checkpoints | – | – | Everything | P8 |
+| 16 | Activity awareness | – | – | Everything | P12 |
+| 17 | Location and travel | – | – | Everything | P4 (manual buffers), P12 |
+| 18 | Energy | – | – | Everything | P10 |
+| 19 | Household maintenance | Flexible repeating events can stand in for chores | – | Rolling maintenance model | P10 |
+| 20 | Open loops | At-risk badge on tasks | – | Tracker, "am I forgetting anything" | P8 |
+| 21 | Capacity and overload | `unscheduledMinutes` per task | – | Utilisation target, overload detection, trade-offs | P3, P4, P5 |
+| 22 | Learning | `completed_at` is stored | – | Everything | P11 |
+| 23 | Coaching | – | – | Everything | P7 |
+| 24 | Notifications | In-app list; Android local reminders with actions | Reminders are rebuilt when the app refreshes | Server-generated notifications, channels, dedupe, invalidation | P7 |
+| 25 | Home Assistant | REST API usable with a header token | Spoken text field on assistant replies | Scoped tokens, single voice endpoint, idempotency, docs | P2 |
+| 26 | Next best action | – | – | Everything | P5 |
+| 27 | Reset My Day | Full replan from "now" on every write | – | Reset with completed work, recovery, undo | P6 |
+| 28 | Reviews | "What's my plan today?" quick ask | – | Morning, evening, weekly | P7, P11 |
+| 29 | UX | Calendar, task list, settings, offline read view | Mobile layout | Today dashboard, inbox, memory, project views, block kinds | P1, P5, P8 |
+| 30 | Autonomy boundaries | Every AI result goes through a review form | – | Policy, audit, tiers | P1 (capture), P6, P9 |
+| 31 | Data model | 12 tables | Add-column upgrades | Versioned migrations, most entities | P1 onward |
+| 32 | Reliability, privacy, security | OIDC, rate limits, hashed sessions, offline read snapshot | Password login | Backups, idempotency, scoped credentials, export, retention | P1, P2, P14 |
+| 33 | Explainability and undo | Health flags per task | – | Audit trail, explanations, undo | P5, P6 |
+| 34 | Performance and operations | Planner is fast and LLM-free | – | Observability, bounded queues | P1, P14 |
+| 35 | Tests and scenarios | Three server suites, UI suite, 100% combined line gate | 3 of 30 scenarios are partly true today (18, 20, 22) | 27 scenarios | per phase |
+
+---
+
+## 2. Section by section
+
+### §2 Existing architecture (verify, preserve)
+
+Every capability the spec lists was found in code. Details and file references are in the inventory that this audit started from; the items below are the ones where the label promises more than the code delivers.
+
+| Listed capability | Reality | Reference |
+|---|---|---|
+| Dynamic replanning | Full rebuild from "now" on every write, on every `GET /api/schedule`, and after each 15-minute calendar sync when at least one source exists | `server/src/scheduler.js:6-23`, `server/src/index.js:104-107,557`, `server/src/sync.js:162-178` |
+| Task priorities and deadlines | Deadline orders tasks and raises a flag; it does not constrain placement | `server/src/plan.js:60-71,120-125` |
+| Task chunking | The minimum chunk rule leaks: a 90-minute task with a 60-minute minimum becomes 60 + 30 | `server/src/plan.js:105-117` |
+| Projects and sprints | A project is a name and a colour | `server/src/db.js:14-19` |
+| Ollama conversational AI | One structured-output call per turn; five outcomes; no tools | `server/src/ai.js:144-170,243-326` |
+| CalDAV synchronisation | Import of events; push of task blocks only | `server/src/sync.js:64-151` |
+| Native Android notifications | Local alarms computed in the WebView at refresh time, 48 h ahead | `app:src/reminders.js` |
+| Offline schedule viewing | Read-only snapshot in `localStorage`; no offline writes | `web/src/App.jsx:53-61,191-230` |
+
+### §3 Operating profile
+
+- Exists: `settings.app` JSON with `workHours` and `personalHours` per weekday, `horizonDays`, time zone (`server/src/db.js:125-161`).
+- Missing: focus and recovery durations, WIP limit, utilisation target, coaching intensity, quiet periods, autonomy policy, discretionary-time rules inside working hours, day profiles.
+- Constraint from the code: one window per weekday per category, and a window whose end is not after its start yields nothing, so days that run past midnight cannot be expressed (`server/src/plan.js:43-58`).
+
+### §4 System design
+
+- Exists: a modular monolith in practice. `plan.js` and `recurrence.js` are pure; `scheduler.js` and `series.js` wrap them with the database.
+- Partial: "event-driven" today means each write handler calls `rebuildSchedule()` synchronously.
+- Missing: a clock-driven tick that runs when no calendar source exists (the only timer is the sync loop, and it replans only `if (sources.length > 0)`, `server/src/sync.js:166`); validated request contracts (validation is hand-written per route and absent on `PUT /api/settings`, `server/src/index.js:535-555`).
+- Structural obstacle: `db.js` opens the database at import time and `index.js` runs the server at import time. Anything that imports `db.js` cannot be unit-tested without a real data directory. `oidc.js` shows the pattern to follow instead: it receives `db` as an argument and is unit-tested with `new Database(':memory:')` (`server/test/unit/oidc.test.js:6`).
+
+### §5 Capture
+
+- Exists: text or speech → `POST /api/ai/assist` → one draft → review form (`server/src/ai.js:243-326`, `web/src/components/Voice.jsx:160-184`). Share-sheet text, the widget mic, the quick-settings tile and launcher shortcuts all open that dialog.
+- Missing:
+  - Nothing is stored before the model is called. If Ollama is down the route answers 502 and the text exists only in the dialog's text box (`server/src/index.js:394-406`).
+  - One action per turn; a brain dump with five items yields one draft.
+  - No idempotency key and no duplicate detection anywhere in the API.
+  - No notion of idea versus commitment; everything becomes a task or an event.
+  - No record of which fields the user stated and which the model guessed.
+  - No link from a created task back to the words that produced it.
+- Defect: when the model names an unknown project, the server inserts the project while building the draft, before the user confirms anything (`server/src/ai.js:111-116`).
+
+### §6 Conversational assistant
+
+- Exists: multi-turn conversation whose history is held by the client and re-sent in full each turn (max 20 messages of 4,000 characters); plan questions answered from a prompt containing up to 60 events and 60 blocks (`server/src/ai.js:183-198`).
+- Partial: references ("move my dentist appointment") resolve only to events, through short refs `E1…` that the server maps back to rows (`server/src/ai.js:183-188,292`). This ref technique is sound and is reused in the target design.
+- Missing: conversation ids and server-side history, so a conversation cannot continue on another device; any way to change or complete a task, delete anything, or change settings by voice; tools; provider abstraction (Ollama `/api/chat` is called directly, `server/src/ai.js:64-90`); model tiers; a timeout on the model call.
+- Good property to keep: the assistant never claims success, because it never writes. Every result is a draft.
+
+### §7 Memory
+
+Nothing exists. SQLite FTS5 is available in the bundled SQLite (verified: `better-sqlite3` 13.2, SQLite 3.54.1, an FTS5 table was created and queried in this audit), so full-text retrieval needs no new dependency.
+
+### §8 Goals and projects
+
+- Exists: `projects(id, name, color, created_at)`; tasks have `project_id`; `category` (`work|personal`) is the only life-area concept.
+- Missing: goals, milestones, statuses, definition of done, dependencies, WIP limit, coaching detectors, decomposition.
+
+### §9 Scheduling engine
+
+Exists (`server/src/plan.js`, 128 lines, pure, deterministic apart from generated ids):
+
+1. Round "now" up to 15 minutes; horizon = now + `horizonDays`.
+2. Busy list = all timed events (local, series occurrences, imported).
+3. Two pools of free slots: work hours and personal hours minus busy time.
+4. Sort tasks: in-progress, then `asap`, then earliest deadline, then priority, then age.
+5. Place each task as early as possible in its pool, never overlapping earlier placements.
+6. Report per task `unscheduledMinutes`, `missesDeadline`, `atRisk`.
+
+Gaps against §9:
+
+| Requirement | State |
+|---|---|
+| Hard and soft constraints differentiated | Missing. Everything is either a busy interval or a sort key |
+| Report infeasibility with reasons | Partial. A flag and a number, no reason, no list of competing work |
+| Deadline kinds | Missing. One nullable `deadline_ts` |
+| Earliest start, prerequisites, user-locked blocks | Missing |
+| Stability | Missing. Every replan deletes all rows and issues new ids (`server/src/scheduler.js:15-19`); CalDAV UIDs embed the start time, so a shift is a delete plus a put (`server/src/sync.js:107`) |
+| Explainable scoring | Missing |
+| Near-term detail versus long-term flexibility | Missing |
+| Goals without deadlines get time | Missing. No-deadline tasks sort last and starve |
+| Deterministic tie-breaking | Exists (`created_at`) |
+| Performance | Adequate; cost is tasks × slots × placements because placements are re-merged per slot (`server/src/plan.js:109`). Not measured at scale |
+
+Defects that matter for the spec:
+
+- `GET /api/schedule` rewrites `schedule_blocks` (`server/src/index.js:557`). Every client polls it every five minutes. Any feature that attaches meaning to a block id (reminders, focus sessions, pins) is impossible until this stops.
+- No progress: a task's full `duration_minutes` is replanned until it is marked done.
+- Daylight saving: day windows are local midnight plus a fixed millisecond offset (`server/src/plan.js:50-52`), so on a clock-change day the window is an hour off. Inferred from the code; the tests run in UTC and cannot see it.
+- Only the first block start is on the 15-minute grid.
+
+### §10 Waking day, §11 Obligation guardian
+
+- Exists: work tasks are confined to work hours and personal tasks to personal hours (`server/src/plan.js:103`). A consequence worth keeping: finishing work early does **not** release working hours to personal tasks, which is what scenario 22 asks for.
+- Missing: day start signal, day profiles, commute, sleep window, latest feasible start, any continuous re-evaluation while no client is connected.
+
+### §12 Freedom Mode, §26 Next action, §27 Reset My Day
+
+Missing. The only related behaviour is the model answering "when am I free tomorrow?" from a text rendering of the plan (`server/src/ai.js:215`), which is not a calculation and cannot be trusted for "can I safely continue".
+
+### §13 Focus, §14 Context switching, §15 Checkpoints, §18 Energy
+
+Missing. Blocks are packed back to back with each other and with events; there is no buffer, no session entity and no context category.
+
+### §16 Activity, §17 Location and travel
+
+Missing. No location field exists on any table.
+
+### §19 Household maintenance
+
+Missing as a model. A flexible repeating event ("clean kitchen, daily, flexible") is the nearest existing tool (`server/src/recurrence.js:101-133`), but it has no notion of "done early", last completion or urgency.
+
+### §20 Open loops, §21 Capacity
+
+- Exists: at-risk count badge in the navigation (`web/src/App.jsx:238-241`).
+- Missing: everything else, including a utilisation target (the planner fills all available time).
+
+### §22 Learning
+
+Missing. There is no record of actual time spent, so there is nothing to learn from yet. This is why focus sessions (P6) must precede learning (P11).
+
+### §23 Coaching, §24 Notifications
+
+- Exists: `notifications` table and in-app list (`server/src/index.js:369-379`); the only writers are the five buddy-flow `notify()` calls (`server/src/index.js:480-526`). Android local notifications with "Mark done" and "Snooze 10 min" (`app:src/reminders.js`).
+- Missing: any server-generated reminder or coaching event; delivery when the app is closed; escalation; deduplication across devices; invalidation when a block moves (the app cancels and rebuilds, but only when it is open); acknowledgement state.
+- Platform fact: no push channel is configured (`google-services.json` is absent, `app:android/app/build.gradle:109-114`).
+
+### §25 Home Assistant
+
+- Exists: every route accepts `x-auth-token`. Assistant replies already carry `spoken`.
+- Missing: scoped credentials (the only header token for a non-OIDC server is the master password), a single natural-language endpoint, idempotency, a response envelope, documentation.
+
+### §28 Reviews, §29 UX
+
+- Exists: calendar (1, 3 or 7 days by width), task list, settings, alerts, offline banner, PWA, Android widget.
+- Missing: Today dashboard, inbox, memory view, project and goal views, visual distinction between block kinds (there is only one kind of generated block).
+
+### §30 Autonomy, §33 Explainability and undo
+
+- Exists: a strict "review everything" stance, which is the opposite end from the spec's "high autonomy".
+- Missing: policy, audit trail, undo, the distinction between user, assistant and scheduler actions.
+
+### §31 Data model
+
+- Exists: 12 tables (`projects`, `tasks`, `events`, `event_series`, `series_exceptions`, `schedule_blocks`, `settings`, `calendar_sources`, `pushed_blocks`, `buddies`, `notifications`, `oidc_sessions`).
+- Upgrade mechanism: `CREATE TABLE IF NOT EXISTS` plus an `ensureColumn()` helper (`server/src/db.js:13-120`); one table is created by `SessionStore`'s constructor (`server/src/oidc.js:62`). No version is recorded (`PRAGMA user_version` is 0). Nothing can be renamed, retyped or backfilled, and nothing takes a backup first.
+- Referential integrity: foreign keys are enforced, but `events.series_id`, `events.source_id` and `series_exceptions.series_id` are plain text columns without constraints.
+
+### §32 Reliability, privacy, security
+
+| Area | State | Reference |
+|---|---|---|
+| Authentication modes | Open, password, OIDC (PKCE, state, nonce, hashed sessions) | `server/src/index.js:18-98`, `server/src/oidc.js` |
+| Password login | **The token returned is the password itself**, stored by clients in `localStorage`, compared with `===` | `server/src/index.js:81,89` |
+| Default | No environment variables set means an unauthenticated API | `server/src/index.js:20` |
+| Secrets at rest | CalDAV passwords and buddy secrets in clear text; buddy secrets also returned by `GET /api/buddies` | `server/src/db.js:51-68`, `server/src/index.js:445-447` |
+| Input validation | Absent on `PUT /api/settings` (arbitrary keys persisted) | `server/src/index.js:535-555` |
+| Backups, export, retention | Missing | – |
+| Idempotency, retries | Missing | – |
+| Restart recovery | Sessions survive; nothing else needs recovery today because nothing is asynchronous | `server/src/oidc.js:58-82` |
+| Prompt injection | Imported event titles are placed in the prompt verbatim (`server/src/ai.js:172-180,206`). Impact today is limited to a wrong draft, because the model cannot write | – |
+| Multi-device conflicts | Last write wins, silently | `server/src/index.js:172-186` |
+
+### §34 Operations
+
+Missing: metrics, queue bounds (there are no queues), health beyond `GET /api/health`. The AI call has no timeout.
+
+### §35 Tests
+
+Exists and must be preserved: test-first development; unit, component (real server process, fake dependencies) and integration suites; one required check `report / CI passed`; **100% combined line coverage** across the server and the web UI (`.github/workflows/ci.yml`, `gates: combined=100`); no coverage-ignore comments; unhappy paths in unit and component tests only.
+
+---
+
+## 3. README claims that the code does not match
+
+| Claim (README.md) | Reality | Matters because |
+|---|---|---|
+| Fixed-time repeats "keep their real moment" after a time-zone change | Fixed series are regenerated at the same local time, like flexible ones; only one-off events keep their instant. A component test asserts this (`server/test/component/time-zone.test.js:53-64`) | Scenario 18. See the decision recorded in `ARCHITECTURE.md` §12 |
+| "Signed out after an update: expected, sessions are in memory" | Sessions are in SQLite and survive restarts | Documentation only |
+| "Two-way sync" | Task blocks are pushed; Flow events are not; remote events are read-only | Sets expectations for §17 and §24 |
+| "Never smaller than the min block size" | The last chunk can be smaller | Focus-session work (P4) depends on a real minimum |
+| "In-app alerts for … scheduling outcomes" | Only buddy proposals create notifications | §24 starts from almost nothing |
+| "Hands-free planning" | Each turn needs a tap on the microphone | Home Assistant becomes the hands-free path |
+| API section says the UI uses `/api/ai/task` | The UI calls only `/api/ai/assist`; `/api/ai/task` is still served | Candidate for removal in P9 |
+| "React 18"; `DATA_DIR` default `/data` | React 19; `./data` outside Docker | Documentation only |
+
+---
+
+## 4. Findings that most shape the design
+
+1. **Nothing is durable until a form is submitted.** A thought spoken while the model is down, or abandoned at the review form, is gone. The spec's first promise ("never silently lose a captured thought") therefore needs storage before interpretation, which is the first phase.
+2. **Reading the schedule rewrites it.** Block ids are meaningless and the plan has no history. Pins, focus sessions, reminders, undo and explanations all need stable blocks, so the scheduler must be made truthful and stable (P3) before anything is built on top of it.
+3. **There is no server-side clock.** Without a calendar source the server does nothing between requests. Coaching, capture retries and reminder delivery all need one tick loop that runs regardless of clients.
+4. **There is no migration mechanism and no backup.** The roadmap adds roughly thirty tables. A versioned, backed-up migration runner is the one piece of foundation that every phase needs, so it ships with P1.
+5. **The greedy planner is closer to correct than it looks.** Tasks are splittable, so earliest-deadline-first placement is the textbook-optimal policy for meeting deadlines on one timeline. What is missing is the classification of inputs (hard or soft), honest reporting, and stability, not a different class of algorithm.
+6. **The only off-device notification path is alarms scheduled by an open app.** "Must not need the app open" cannot be met inside the current app without adding a push service. Home Assistant's companion app already has one. This is an owner decision (`ARCHITECTURE.md` §13).
+7. **The password is the token and the default is open.** Before Home Assistant holds a credential, Flow needs scoped tokens; before memory holds sensitive notes, the password scheme should issue real session tokens.
+8. **The app ships separately from the server but compiles the server's UI source.** Any new call the shared UI makes must tolerate an older server, or a newer app will break against an older server.
+9. **New modules must not import `db.js` directly.** The 100% line gate plus test-first development is practical only if new logic takes `db` as a parameter and can run against an in-memory database.

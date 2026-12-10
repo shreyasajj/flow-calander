@@ -1,0 +1,189 @@
+# Roadmap
+
+Dependency-ordered phases for turning Flow into the system in `docs/PRODUCT_SPEC.md`. Each phase ships on its own, leaves every existing feature working, and is useful without the phases after it.
+
+Scenario numbers (`S-13`) are the thirty acceptance scenarios of spec §35; requirement IDs are in `docs/REQUIREMENTS_TRACEABILITY.md`.
+
+Rules for every phase:
+
+- Test-first; the single required check `report / CI passed` stays green; combined line coverage of the server and the web UI stays at 100% with no ignore comments.
+- Schema changes go through migrations (`docs/MIGRATIONS.md`), additive only.
+- New UI calls tolerate an older server (the Android app compiles the server's `web/src` and ships separately).
+- Before merging, the app's suites (`npm test`, `npx playwright test` in `flow_calendar_app`) are run against the server branch.
+- The phase updates `docs/REQUIREMENTS_TRACEABILITY.md`, `docs/API.md` and `README.md`.
+- Each phase gets its own implementation plan in `docs/superpowers/plans/` before code is written.
+
+## Overview
+
+| Phase | Name | In one sentence | Depends on |
+|---|---|---|---|
+| P0 | Foundation documents | Audit, architecture, roadmap, traceability | – |
+| P1 | Durable capture inbox | Anything typed or spoken is stored first, sorted into items, and never lost | – |
+| P2 | Voice front door | Home Assistant can talk to Flow with a scoped token through one endpoint | P1 |
+| P3 | Truthful, stable scheduler | The plan stops changing when read, says why something does not fit, and holds still | P1 (migrations only) |
+| P4 | Operating profile and day shape | The plan follows the real day: when I woke, what kind of day it is, focus blocks and breaks | P3 |
+| P5 | Freedom and next action | "What now?" and "how long can I keep going?" answered by calculation | P4 |
+| P6 | Focus sessions, Reset My Day, undo | Start, extend and recover sessions; rebuild the day; take a change back | P5 |
+| P7 | Server-driven notifications and coaching | Flow speaks up at the right moment without the app open | P5 (P6 for session rules) |
+| P8 | Projects, goals, open loops, checkpoints | Work has structure, a limit, and a resume note | P1, P3 |
+| P9 | Conversational assistant and memory | Ongoing conversations that can change things, and a memory to draw on | P2, P6, P8 |
+| P10 | Household upkeep and energy | Rolling chores within a daily budget; plans that respect how I feel | P4, P8 |
+| P11 | Learning and weekly review | Estimates and buffers adjust from what really happened | P6 |
+| P12 | Real-world awareness | Location, travel time and a few sensors inform the plan | P4, P7 |
+| P13 | Advanced intelligence | Semantic retrieval, portfolio advice, better optimisation, each only on evidence | P9, P11 |
+| P14 | Hardening | Export, retention, restore drills, accessibility, deployment notes | continuous |
+
+## Deviations from spec §36 and why
+
+| Spec ordering | This roadmap | Reason from the audit |
+|---|---|---|
+| Phase 1 holds capture, conversation continuity and Home Assistant together | Split into P1 (capture) and P2 (voice front door); conversation continuity moves to P9 | Capture needs only a table, a processor and a migration runner. Home Assistant needs scoped credentials first, because today the only header token is the master password. Continuity needs server-side conversations and tools, which need the things they would operate on |
+| Migration strategy is a Phase 0 document | The runner itself ships inside P1 | Nothing can add a table safely until it exists, and it is small |
+| Phase 2 is one block of eleven scheduling features | Split into P3, P4, P5, P6 | `GET /api/schedule` rewrites the plan on every read. Stability and honest reporting (P3) must exist before day shape (P4); latest-feasible-start and freedom (P5) are read-outs of that plan; sessions and reset (P6) write to it |
+| Second brain and projects (spec Phase 3) before coaching (spec Phase 4) | Coaching (P7) before projects (P8) and memory (P9) | Coaching depends only on the plan and obligations, and the largest daily-overhead gap after capture is that nothing reaches the owner unless an app is open. Memory has the most open design questions and the least effect on the day |
+| Memory and projects together | Projects in P8, memory with the assistant in P9 | Projects feed the planner; memory feeds only the assistant |
+| Real-world awareness (spec Phase 5) before learning and household (spec Phase 6) | Household (P10) and learning (P11) before awareness (P12) | Household and learning need no new integrations. A per-event travel buffer in P4 covers most of scenario 4 without location data |
+| Explainability and undo unplaced in §36 | Explanations in P5, journal and undo in P6 | They need stable plans and a first set of automatic actions to record |
+| Hardening last | Backup in P1, authentication in P2, the rest continuous, final pass P14 | Reliability and security items are cheapest when the feature they protect is built |
+
+---
+
+## P0: Foundation documents (this change)
+
+- **Goal:** a shared picture of what exists, what is wanted and in what order.
+- **Scope:** `GAP_ANALYSIS.md`, `ARCHITECTURE.md`, `MIGRATIONS.md`, `SCHEDULING.md`, `API.md`, `HOME_ASSISTANT.md`, `ROADMAP.md`, `REQUIREMENTS_TRACEABILITY.md`, the P1 plan.
+- **Non-goals:** code.
+- **Acceptance:** every spec requirement has a row in the traceability file; the owner has answered or accepted the defaults for the five decisions in `ARCHITECTURE.md` §13.
+
+## P1: Durable capture inbox
+
+- **Goal:** I can say or type several things at once, walk away, and trust they are kept, even with the AI down or the phone offline.
+- **Scope:** migration runner with backup; `captures` and `capture_items`; `POST /api/capture` with idempotency and duplicate detection; background interpretation with retry and restart recovery; multi-item extraction (task, event, idea, note, question); tasks created automatically for clear commitments (switchable); Inbox panel in the UI; "Save for later" and automatic fallback in the voice dialog; offline capture queue on the device; `GET /api/status`.
+- **Non-goals:** Home Assistant; tokens; editing existing records by voice; conversations; new item kinds (checkpoint, maintenance, preference); recurring events from captures; changes to the planner.
+- **Dependencies:** none.
+- **Acceptance:** S-13, S-19 (for captures), S-21, S-14 (at the API), S-02 (capture part: one utterance with five items produces five items without a review form), S-06 (extraction part: ideas are stored, not activated), S-25 (capture path: hostile text cannot change or delete anything).
+- **Independently usable because:** the existing dialog, share sheet, widget microphone and tile all gain a reliable "save it" path, and the Inbox shows everything said.
+- **Plan:** `docs/superpowers/plans/2026-12-09-phase-1.md`.
+
+## P2: Voice front door
+
+- **Goal:** I pull out my phone, invoke Home Assistant, say "Flow, …", and hear a truthful confirmation.
+- **Scope:** `api_tokens` with scopes; session tokens replacing the password-as-token; constant-time comparison; buddy secrets no longer listed; `POST /api/say` (capture plus a first table of deterministic intents: today's plan, what is next); token management in Settings; Home Assistant configuration as in `docs/HOME_ASSISTANT.md` §2, verified on the owner's instance; small defect fix: the assistant no longer inserts a project before the user confirms (`server/src/ai.js:111-116`).
+- **Non-goals:** notifications through Home Assistant (P7); sensors (P12); a custom integration; conversations.
+- **Dependencies:** P1.
+- **Acceptance:** S-14 (Home Assistant retry with the same key creates one task), S-02 (five obligations captured by voice during a session), spoken replies truthful with Ollama down; a token with scope `say` gets `403` on `/api/settings`.
+- **Independently usable because:** voice capture works from any room or the lock screen without opening Flow.
+
+## P3: Truthful, stable scheduler
+
+- **Goal:** the plan I look at is the plan; when something cannot fit I am told what is in the way and what my options are.
+- **Scope:** `docs/SCHEDULING.md` §3–§7: non-mutating read; `plans`; replan on change and on a server tick that runs without calendar sources; hard and soft deadlines, earliest start, external-commitment flag; issues with reasons and computed options; stable block identity and calendar UIDs; locked blocks; freeze window; keep-if-valid; daylight-saving, grid and minimum-chunk repairs; `done_minutes`; row versions with `409`; `GET /api/revision` and revision polling in the UI; in-process dispatcher; README correction and per-series "stays in its original time zone".
+- **Non-goals:** focus blocks, recovery, day profiles (P4); latest feasible start (P5); undo (P6).
+- **Dependencies:** P1 for the migration runner only.
+- **Acceptance:** S-20, S-29 (reporting and options), S-18, S-23 (availability and affected tasks; travel part in P12), S-15; a replan caused by an unrelated task moves nothing inside the next two hours; reading the schedule twice returns identical block ids.
+- **Independently usable because:** every existing screen becomes more trustworthy with no new concepts to learn except "lock" and "must be done by".
+
+## P4: Operating profile and day shape
+
+- **Goal:** the plan fits how I actually work: late starts, long sessions, real breaks, protected working hours.
+- **Scope:** `profile` with defaults from spec §3 and §13; day profiles and availability windows (existing hours migrated); day start by voice or button; sleep window; discretionary flag for windows inside working hours; focus-block building, recovery blocks, transition gaps by context; utilisation target; goal floor; per-event and per-task travel buffers; block kinds on the calendar; settings validation.
+- **Non-goals:** automatic wake detection (P12); learning of durations and gaps (P11); energy (P10); locations (P12).
+- **Dependencies:** P3.
+- **Acceptance:** S-01, S-22, S-04 (with manually entered buffers); a three-hour free morning yields one session and a break, not six small blocks; a hard deadline relaxes breaks before it is missed and says so.
+- **Independently usable because:** the calendar alone shows the benefit.
+
+## P5: Freedom and next action
+
+- **Goal:** one glance or one question tells me what to do now, how long I may keep going, and why.
+- **Scope:** latest feasible start and recommended start per obligation; freedom calculation with confirmed or estimated status; what-if; next-best-action with one recommendation and up to two alternatives; overload detection from the plan; Today dashboard as the first screen; `GET /api/today`, `/obligations`, `/freedom/check`, `/explain`; matching intents on `/api/say`.
+- **Non-goals:** acting on the answer (sessions, extension, reset are P6); notifications (P7).
+- **Dependencies:** P4.
+- **Acceptance:** S-30 (explanation lists stored reasons), S-29 (trade-offs offered), S-22 (freedom never includes non-discretionary work hours); "another hour?" answered without writing anything; status is "estimated" while a capture is unprocessed.
+- **Independently usable because:** it answers the two questions the owner asks most, by voice and on screen.
+
+## P6: Focus sessions, Reset My Day, undo
+
+- **Goal:** I start working and Flow keeps score; when the day falls apart, one command rebuilds it; any automatic change can be taken back.
+- **Scope:** focus-session lifecycle (start, pause, resume, extend, interrupt, complete, abandon); planned versus actual time in `time_log`, feeding `done_minutes`; extension granted only when feasible, with the reason and the largest feasible alternative otherwise; interruption recovery with restart buffer; Reset My Day; `journal`; undo; autonomy policy table with the three levels.
+- **Non-goals:** activity sensing (P12); learning from the time log (P11).
+- **Dependencies:** P5.
+- **Acceptance:** S-03, S-05 (triggered by voice), S-17; reset never moves a fixed commitment and moves overflow to later days; undo after reset restores the previous inputs.
+- **Independently usable because:** the Today screen gains Start, Extend and Reset buttons that work by themselves.
+
+## P7: Server-driven notifications and coaching
+
+- **Goal:** Flow tells me what matters when it matters, with the app closed, and backs off when I am concentrating or have answered.
+- **Scope:** `notification_outbox` and dispatcher; channels: in-app, Home Assistant companion (or the owner's choice, `ARCHITECTURE.md` §13), Flow app alarms fed from the server with background refresh; coaching rules for the events in spec §23; escalation levels by obligation kind; focus-aware suppression; quiet hours; acknowledgement across channels; withdrawal on replan; morning and evening briefing.
+- **Non-goals:** weekly review (P11); speaker selection by presence (P12).
+- **Dependencies:** P5; P6 for session-related rules. In `flow_calendar_app`: reminders read the server's list; a background refresh worker.
+- **Acceptance:** S-09, S-10, S-24, S-19 (a restart neither loses nor repeats a due notification); the same notification acknowledged on the phone disappears from the in-app list.
+- **Independently usable because:** reminders become correct even if only this phase's "block starts" and "time to switch" rules are enabled.
+
+## P8: Projects, goals, open loops, checkpoints
+
+- **Goal:** ideas stay ideas until I activate them; I am warned when I take on a fourth project; stopping a project costs one sentence and resuming costs none.
+- **Scope:** project fields and statuses; goals; milestones; task dependencies in the planner; WIP limit with impact preview and override; project detectors (stalled, no next action, scope growth, nearly done); checkpoints from voice, resume briefing; capture kinds `project`, `checkpoint`, `progress`, `blocker`; waiting and delegated items with follow-up; open-loops answer; project and goal views.
+- **Non-goals:** automatic decomposition beyond a proposed short list (the assistant in P9 refines it); memory.
+- **Dependencies:** P1, P3.
+- **Acceptance:** S-06 (complete), S-07, S-16; "am I forgetting anything" reports `complete: false` while a capture is unprocessed.
+- **Independently usable because:** the project list and the open-loops answer work without the assistant.
+
+## P9: Conversational assistant and memory
+
+- **Goal:** I can continue a conversation, refer to "that", change things by voice, and Flow remembers what I told it.
+- **Scope:** server-side conversations; assistant turn with the tool registry and approval ids (`ARCHITECTURE.md` §6.3); provider abstraction with tiers and consent per data class; memories with kinds, provenance, confidence, supersession, FTS5 retrieval with thresholds; memory view (edit, disable, delete); assistant replaces the current dialog; removal of `/api/ai/task`.
+- **Non-goals:** embeddings (P13); proactive use of memory in coaching beyond retrieval.
+- **Dependencies:** P2, P6 (journal, autonomy), P8.
+- **Acceptance:** S-25 (complete), S-26, S-30 (conversational form); a conversation started in Home Assistant continues in the app; with an external provider configured and consent off, no memory text leaves the server.
+- **Independently usable because:** it upgrades the existing dialog in place.
+
+## P10: Household upkeep and energy
+
+- **Goal:** the home stays in order in twenty to thirty minutes a day without my tracking it.
+- **Scope:** maintenance items with preferred and maximum intervals; daily budget; session generation from what is most due; voice "I already did X"; no duplicates; energy categories on tasks, energy and "not ready" declarations, easy-task suggestions; rest and meal windows shown as such.
+- **Non-goals:** Home Assistant maintenance sensors (P12).
+- **Dependencies:** P4, P8.
+- **Acceptance:** S-11; S-10 remains true for chore reminders; "I'm tired" changes the next recommendation.
+- **Independently usable because:** it replaces hand-made repeating chore events.
+
+## P11: Learning and weekly review
+
+- **Goal:** estimates stop being wrong in the same direction.
+- **Scope:** observations from the time log; robust per-project and per-context overrun ratio (median of at least five observations, outliers excluded, idle and paused time excluded); learned transition gaps; learned values visible, switchable and resettable; explanation and `notify` when a value changes materially; weekly review.
+- **Non-goals:** learning preferences from behaviour that conflicts with stated preferences (never automatic).
+- **Dependencies:** P6.
+- **Acceptance:** S-08; one extreme overrun does not change the estimate; resetting restores defaults.
+- **Independently usable because:** it only adjusts numbers that already exist.
+
+## P12: Real-world awareness
+
+- **Goal:** the plan knows where I am and how long it takes to get somewhere, and uses sensors only as far as they are fresh.
+- **Scope:** `POST /api/signals` with expiry; locations and a manual travel table; travel blocks computed from the previous activity's location; geofence events through Home Assistant; automatic day start from two agreeing signals; location declarations by voice; errand grouping by location; activity log with confidence and manual correction; optional routing adapter with fallback to the manual table; optional ActivityWatch adapter (only if still wanted).
+- **Non-goals:** any monitoring of an employer device; keystrokes, screenshots, content.
+- **Dependencies:** P4, P7.
+- **Acceptance:** S-04 (complete), S-05 (automatic), S-12, S-23 (travel part), S-27, S-28.
+- **Independently usable because:** the manual travel table works with no sensor at all.
+
+## P13: Advanced intelligence (each item needs its trigger)
+
+- **Scope and triggers:** embeddings and hybrid retrieval (logged retrieval misses); links between ideas and projects suggested from memory; goal-oriented recommendations and long-horizon capacity; local-search improver for the planner (`docs/SCHEDULING.md` §10).
+- **Dependencies:** P9, P11.
+- **Acceptance:** each item ships with the measurement that justified it and a test on recorded inputs.
+
+## P14: Hardening (continuous, with a final pass)
+
+- **Scope:** export; retention jobs; daily backups and a restore drill in CI (start a server on a backup file); optional encryption of stored secrets; accessibility review of new views; performance benchmark at 200 tasks; deployment and operating-profile documentation; a behavioural run-through of all thirty scenarios on the owner's instance.
+- **Acceptance:** all thirty scenarios have an automated test and a recorded manual check.
+
+---
+
+## Fixes that can ship at any time
+
+Small, independent, and worth doing whenever a phase touches the file:
+
+| Fix | Where |
+|---|---|
+| README corrections listed in `GAP_ANALYSIS.md` §3 | `README.md` |
+| Assistant inserts a project before confirmation | `server/src/ai.js:111-116` (scheduled in P2) |
+| Timeout on model calls | `server/src/ai.js:64-90` (P1 adds it for captures) |
+| `DELETE /api/tasks/:id` answers 200 for an unknown id | `server/src/index.js:187-190` |

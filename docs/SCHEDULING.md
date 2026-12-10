@@ -1,0 +1,226 @@
+# Scheduling algorithm: how the planner evolves
+
+The planner stays deterministic and greedy. This document says exactly what changes, in what order, and what evidence would justify a different class of algorithm. Phases refer to `docs/ROADMAP.md`.
+
+## 1. Starting point
+
+`server/src/plan.js` (`planSchedule`, pure) and `server/src/scheduler.js` (`rebuildSchedule`, database wrapper). Behaviour today:
+
+1. `startFrom` = now rounded up to 15 minutes; `horizonEnd` = now + `horizonDays`.
+2. Busy = merged intervals of all timed events.
+3. Two pools of free slots (work hours, personal hours) minus busy.
+4. Tasks sorted: in progress, `asap`, earliest deadline, priority, age.
+5. Each task placed as early as possible in its pool, around everything placed before it.
+6. Per task: `unscheduledMinutes`, `missesDeadline`, `atRisk`.
+7. All rows of `schedule_blocks` deleted and reinserted with new ids, on every write **and every read**.
+
+## 2. Why greedy remains the right core
+
+Tasks can be split into chunks. For splittable work on a single timeline with release times and deadlines, placing work in earliest-deadline-first order is optimal for feasibility: if any arrangement meets all deadlines, that one does. The existing sort is already close to that order.
+
+What the spec asks for beyond feasibility (focus blocks, recovery, stability, interest) are preferences. They are handled by how free time is shaped before placement and by tie-breaking, not by search.
+
+Two things make the real problem harder than the textbook one, and both are handled explicitly rather than by a solver: the minimum chunk size (§7) and the two overlapping pools of work and personal time (§8).
+
+## 3. Step 1 (P3): reading stops writing
+
+| Change | Detail |
+|---|---|
+| Split the wrapper | `computePlan(db, now)` gathers inputs and calls the pure planner; `storePlan(db, plan, reason)` writes; `replan(db, reason)` does both |
+| `GET /api/schedule` | Returns the stored plan: `{ blocks, health, generatedAt, planId, issues }`. It no longer calls the planner |
+| Who replans | Every write handler (as today, through `respondWithSchedule`), the calendar sync, and the tick loop when the plan is dirty or the clock has crossed a block boundary since `generatedAt` |
+| Plan record | One `plans` row per replan: reason (`task.changed`, `tick`, `reset_day`, …), a summary (counts, minutes moved versus the previous plan, issues), and `duration_ms` |
+| Health storage | `health` and `issues` are stored in `plans.summary` so a read returns exactly what the replan computed |
+
+Behaviour preserved: the response shape gains fields and loses none; a write still returns the fresh schedule.
+
+## 4. Step 2 (P3): hard and soft inputs
+
+Every input is classified once, in one table in the code, so that the answer to "can the planner move this?" is never implicit.
+
+| Hard (never violated; if impossible, reported) | Soft (preferred; relaxed in the order of §8.4) |
+|---|---|
+| Timed events, local and imported | Focus-session length |
+| Blocks the user locked | Recovery after a session |
+| Availability windows for the task's life area | Transition gaps between contexts |
+| Sleep window (P4) | Utilisation target for discretionary time |
+| Travel buffers attached to events (P4) | Keeping the previous plan's placement |
+| `earliest_start_ts` | Soft deadlines |
+| Dependencies: a task starts after its prerequisites end (P8) | Project continuity; interest; energy fit |
+| Hard deadlines | Preferred routines |
+| The current focus session and blocks inside the freeze window (§6) | |
+
+Deadline kinds. The spec lists six; the planner needs two behaviours and two extra fields.
+
+| Spec term | Stored as |
+|---|---|
+| Hard deadline | `deadline_ts`, `deadline_kind = 'hard'` |
+| Externally promised delivery date | `deadline_kind = 'hard'`, `commitment = 'external'` (drives stronger coaching in P7, same planning) |
+| Preferred completion date | `deadline_kind = 'soft'` |
+| Flexible target | `deadline_kind = 'soft'` with `priority = 'low'` |
+| Earliest possible start | `earliest_start_ts` |
+| No deadline | `deadline_ts IS NULL` |
+
+Existing tasks are backfilled as `soft`, which preserves today's behaviour (a deadline that orders and warns). The task form gains one switch, "must be done by then".
+
+Placement order becomes two passes over the same free time:
+
+1. **Obligations.** Tasks with a hard deadline, earliest deadline first; ties by priority, then age. Placed as early as their windows and `earliest_start_ts` allow.
+2. **Everything else.** Ordered by a score (§9), placed into what remains.
+
+`in_progress` and `asap` no longer jump ahead of hard deadlines; they sort first within their own pass.
+
+## 5. Step 3 (P3): reporting infeasibility
+
+A hard input that cannot be honoured is never moved or dropped silently. The plan carries a list of issues:
+
+```
+issue = {
+  kind: 'hard_deadline_miss' | 'no_room_in_horizon' | 'blocked_by_dependency' | 'window_too_small' | 'locked_conflict',
+  task_id,
+  shortfall_minutes,                // how much does not fit before the deadline
+  window: { from, to, available_minutes, required_minutes },
+  because: [                        // what is using the time, largest first
+    { type: 'event' | 'task' | 'sleep' | 'outside_hours', id?, title?, minutes }
+  ],
+  options: [                        // each one computed, not guessed
+    { action: 'extend_deadline', to },            // earliest time at which it would fit
+    { action: 'reduce_estimate', minutes },       // the estimate at which it would fit
+    { action: 'defer_task', task_id, frees_minutes },
+    { action: 'add_window', day, minutes }
+  ]
+}
+```
+
+- The task is still placed as well as possible (as today), and `health[task].atRisk` stays for existing clients.
+- `because` is produced by intersecting the task's allowed windows before the deadline with the busy list and with earlier-deadline placements.
+- `options` are produced by re-running the pure planner with one input changed, which costs one extra plan per option and is done only for the first three issues.
+- Scenarios 20 and 29 are tested on this structure.
+
+## 6. Step 4 (P3): stability and pinning
+
+| Mechanism | Rule |
+|---|---|
+| Stable identity | A block's identity is `(task_id, seq)` where `seq` counts the task's chunks in time order. `storePlan` updates rows whose times changed, inserts new ones, deletes surplus ones. Row ids survive when the chunk survives |
+| Stable calendar UIDs | Pushed and published UIDs become `flow-<taskId>-<seq>`. One migration-time resynchronisation removes the old start-time-based UIDs from CalDAV calendars |
+| Locked blocks | The user can lock a block ("keep this here"). A locked block is a hard input: its time is removed from free time and its minutes are subtracted from the task's remainder before placement. A lock that collides with a new fixed event produces a `locked_conflict` issue instead of moving |
+| Freeze window | Blocks that start within the next 120 minutes (profile value), and any block in progress, are kept exactly if they are still valid: the time is still free of hard inputs and the task is still open. They are treated like locked blocks for this replan |
+| Keep-if-valid pass | Beyond the freeze window, each task is first offered the positions it held in the previous plan. A position is kept if it is still free and keeping it does not make any hard deadline miss; otherwise the task is placed normally |
+| Churn measure | `plans.summary.moved_minutes` = minutes of blocks whose start changed versus the previous plan. Shown in the status endpoint; a "significant schedule change" for the autonomy policy is defined on it |
+
+Protecting the current activity (§9 "protect … current activities across replanning") is the freeze window. Protecting fixed commitments is the hard list of §4.
+
+## 7. Step 5 (P3): correctness repairs
+
+Each has a failing unit test first.
+
+| Defect | Repair |
+|---|---|
+| Daylight-saving days: window computed as midnight plus a millisecond offset (`plan.js:50-52`) | Build window edges with local `Date` setters (`setHours(h, m, 0, 0)`), which honour the clock change. Unit tests run the pure functions with `TZ` set to a zone with a transition, in a separate test file started with that `TZ` |
+| Only the first start is on the 15-minute grid | Round every free-window start up to the grid |
+| Minimum chunk leaks (60 + 30 for a 90-minute task with a 60-minute minimum) | When a chunk would leave a remainder smaller than the minimum, either take the whole remainder in this window if it fits, or shorten this chunk so the remainder equals the minimum. A task shorter than its minimum is one chunk |
+| No progress | `tasks.done_minutes`. Remaining = `duration_minutes − done_minutes`, never below zero. Set manually in P3 ("I did an hour of this"); maintained by focus sessions in P6 |
+| Windows that cross midnight yield nothing | Windows are stored as start and end minute where the end may exceed 1440; the day loop handles the overflow (needed by P4's waking-day model) |
+| Cost grows with placements because they are re-merged per slot (`plan.js:109`) | Maintain one merged busy list and insert into it; no behaviour change |
+
+## 8. Step 6 (P4): the shape of a day
+
+### 8.1 Availability
+
+`workHours` and `personalHours` become rows of `availability_windows` attached to a day profile (remote workday, office workday, day off, weekend, travel day, recovery day, custom). Each window has an `area` (`work`, `personal`) and a `discretionary` flag. A task may be placed in a window when its life area matches, or when the window is discretionary. This is the whole implementation of "finishing work early does not free working hours" (scenario 22): personal tasks have no window there unless the profile grants one.
+
+The day's profile is chosen by weekday default, overridden per date (`day_overrides`).
+
+### 8.2 The waking day
+
+- `day_state.started_at` is set by "I'm awake" (voice, button, or from P12 a sensor rule). Until it is set, the planner assumes the profile's usual start.
+- When it is set later than assumed, personal windows before it are dropped and the plan is recomputed from the actual start (scenario 1). Work windows are **not** shifted: fixed hours are fixed.
+- The sleep window (profile: target bedtime and minimum sleep opportunity) is a hard busy interval. A late start therefore shortens the day; it does not push work into the night.
+
+### 8.3 Focus blocks, recovery, transitions
+
+The placement loop changes from "fill each free window with the next task" to "build sessions":
+
+1. Take the next free window of at least the minimum useful focus length (profile, default 60 minutes). Shorter windows go to a **small-task pass** at the end (tasks under 30 minutes, same-context batches).
+2. Choose the session's anchor: the first task in the current pass order that is allowed in this window.
+3. Fill the session up to the preferred focus length (default 150 minutes, maximum 180) with the anchor, then other tasks of the same project, then tasks of the same context, each still in pass order.
+4. Close the session. If it lasted at least the minimum focus length, reserve a **recovery** block after it (default 45 minutes). Recovery is a block of kind `recovery`: visible on the calendar, soft.
+5. Between consecutive blocks of different contexts, insert a **transition** gap from `transition_costs` (defaults from §14 of the spec).
+6. One gap serves several needs: the gap between two blocks is the **maximum** of recovery, transition and travel buffer, never the sum. This is the rule that prevents double counting.
+
+Travel buffers on events (`travel_before_minutes`, `travel_after_minutes`) are hard busy time adjacent to the event, entered by hand or filled from the location table in P12.
+
+### 8.4 Relaxation ladder
+
+When pass 1 (obligations) cannot fit with all soft rules applied, soft rules are dropped in a fixed order and pass 1 is retried:
+
+1. Keep-if-valid positions beyond the freeze window.
+2. Utilisation target.
+3. Recovery after sessions shortened to the profile minimum (default 15 minutes).
+4. Focus-session grouping (tasks may interleave).
+5. Transition gaps reduced to 5 minutes.
+
+Sleep, fixed events, locked blocks, availability and travel buffers are never relaxed. If the obligation still does not fit, it is an issue (§5). The plan records which rungs were used, so the explanation "I shortened your break because the report is due at five" comes from data.
+
+### 8.5 Utilisation target
+
+Discretionary time is planned up to a target share (default 65%) per day: pass 2 stops placing into a day's personal windows when the share is reached and moves to the next day. Pass 1 ignores the target. The unplanned remainder is shown as free time, not as failure.
+
+Goals without deadlines (§8 of the spec) get a floor: each active goal's top task receives at least a weekly minimum (profile value) in pass 2 before deadline-free tasks are ordered by score.
+
+## 9. Step 7 (P5): latest feasible start, freedom, what-if
+
+**Score for pass 2** (explainable; each term is stored with the placement so "why this?" lists the top two):
+
+```
+score = w_priority · priority_rank
+      + w_deadline · closeness of soft deadline
+      + w_goal     · goal importance
+      + w_finish   · project close to its next milestone
+      + w_continue · same project as the previous session
+      + w_age      · days waiting (capped)
+      + w_interest · stated current interest (set by "I want to work on X")
+```
+
+Weights live in the profile. No percentage is shown to the user; explanations name the terms.
+
+**Latest feasible start (LFS)** for each obligation (hard-deadline task, or an event that needs preparation or travel):
+
+1. Walk backwards from the deadline through the task's allowed windows, skipping hard busy time and the time already owed to obligations with earlier deadlines.
+2. Accumulate until the remaining minutes are covered, including transition into the task. The instant reached is the LFS.
+3. `recommended_start = LFS − margin`, where margin = remaining × uncertainty. Uncertainty is 25% by default and is replaced by the learned overrun ratio for the task's project or context in P11.
+
+Cost: obligations × windows; computed with every plan and stored in `plans.summary`.
+
+**Freedom**:
+
+```
+free_until      = earliest recommended_start among obligations, or the next fixed event minus its travel buffer, or the sleep window, whichever is first
+next_transition = what happens at free_until, and why
+status          = 'confirmed' if nothing is unknown, else 'estimated' with the list of unknowns
+```
+
+Unknowns that downgrade the status: captures not yet processed, obligations without an estimate, a calendar source whose last sync failed, stale location when travel is involved. This is how "do not give false reassurance" is implemented.
+
+**What-if** ("give me another hour", "clear my evening", "do I have time to go out for two hours?"): call the pure planner with one synthetic hard-busy interval added, and compare with the current plan. The answer lists blocks that move, issues that appear, and the new `free_until`. Nothing is written unless the user accepts. Because the planner is pure and fast, this needs no special machinery.
+
+**Reset My Day** (P6) is a replan with: `done_minutes` updated from the time log, the freeze window emptied, today's keep-if-valid positions discarded, utilisation applied to what is left of today, and overflow moved to later days instead of into the evening. It is recorded as one journal entry whose undo restores the inputs.
+
+## 10. When to move beyond greedy
+
+Greedy stays until **one** of these is measured. Each is computed from data the system already records.
+
+| Trigger | Measurement | Threshold |
+|---|---|---|
+| False infeasibility | For each plan with a `hard_deadline_miss`, run a relaxed check: chunk minimums, focus grouping and gaps ignored, pure earliest-deadline-first. Count plans where the relaxed check fits everything but the real planner did not, after the relaxation ladder | More than 5% of plans with obligations over four weeks of real use |
+| Cost | `plans.duration_ms` on the owner's server | 95th percentile above 200 ms, or above 50 ms per what-if, at 200 open tasks and a 30-day horizon (also checked by a benchmark test with a generated corpus) |
+| Soft quality | On recorded input snapshots, a simple improver (swap two sessions, shift one block) is run offline in a test | Median improvement of the soft score above 15% |
+| Churn | `moved_minutes` outside the freeze window caused by a change that did not involve the moved tasks | More than 60 minutes on more than one replan in five |
+
+Response, in order of preference: (1) fix the heuristic that caused it; (2) add a bounded local-search pass (swap and shift, fixed iteration budget, deterministic order) after the greedy placement; (3) only if local search is still insufficient, evaluate a constraint solver. A solver would be a native dependency in an image that currently has one, and its results are harder to explain, so it is the last resort.
+
+## 11. Tests
+
+- All planner logic stays in pure functions taking `now` and data; unit tests construct inputs directly, as `server/test/unit/plan.test.js` does.
+- A fixture corpus (`server/test/unit/fixtures/plans/*.json`: inputs and expected properties) grows with each step: no overlap, hard inputs honoured, every issue has a non-empty `because`, determinism (same input, same output), stability (unrelated change moves nothing inside the freeze window).
+- Each of scenarios 1, 3, 5, 17, 18, 20, 22, 23 and 29 has a named fixture.

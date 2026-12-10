@@ -1,0 +1,87 @@
+# Database migration strategy
+
+Replaces the current mechanism (`CREATE TABLE IF NOT EXISTS` plus `ensureColumn()` in `server/src/db.js:13-120`). The mechanism is built in P1; the implementation tasks are in `docs/superpowers/plans/2026-12-09-phase-1.md`.
+
+## 1. Mechanism
+
+| Piece | Design |
+|---|---|
+| Migration files | `server/src/migrations/NNN-name.js`, each exporting `{ version, name, up(db) }`. `version` is a positive integer; files are listed in order in `server/src/migrations/index.js` (an explicit array, no directory scanning, so the list is visible to the linter and to coverage) |
+| Bookkeeping | Table `schema_migrations(version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`, created by the runner if absent |
+| Runner | `migrate(db, migrations, { backupDir, now, log })` in `server/src/migrate.js`. Takes the connection as a parameter so it can be unit-tested against in-memory and temporary databases |
+| When | Once at startup, from `db.js`, before anything else reads the database |
+| Atomicity | Each migration runs in its own transaction together with its `schema_migrations` row. SQLite DDL is transactional, so a failing migration leaves no trace |
+| Order | Strictly ascending. A gap or a duplicate version in the list is a startup error |
+| Language | SQL through `db.exec` for schema; JavaScript in the same `up` for backfills |
+
+Why a table and not `PRAGMA user_version`: both are transactional, but the table records names and times, which the status endpoint shows and which make a support question ("what did the last update change?") answerable.
+
+Why not a migration library: the runner is about sixty lines; a library would add a dependency to audit and a CLI the Docker image does not need.
+
+## 2. Bringing existing databases under it
+
+Migration `001-baseline` contains the current schema statements **verbatim**: the `CREATE TABLE IF NOT EXISTS` block, the nine `ensureColumn` calls (the helper moves into the migration file) and the `CREATE UNIQUE INDEX IF NOT EXISTS`.
+
+Because every statement in it is idempotent:
+
+| Database found at startup | What happens |
+|---|---|
+| New, empty | 001 creates everything; later migrations follow |
+| Existing, any earlier Flow version | 001 adds whatever that version lacked and changes nothing else; version 1 is recorded; later migrations follow |
+| Already migrated | Nothing before the first pending version runs |
+
+No detection of "which old version is this" is needed, which is the point of making the baseline idempotent. `oidc_sessions` is still created by `SessionStore` (`server/src/oidc.js:62`) and is left alone; it moves into a migration when P2 generalises sessions.
+
+## 3. Backup before migrating
+
+- If at least one migration is pending **and** the database already holds user tables (the `tasks` table exists), the runner first writes a consistent copy with `VACUUM INTO '<DATA_DIR>/backups/flow-pre-v<next>-<timestamp>.db'`. `VACUUM INTO` is a single synchronous statement, includes the write-ahead log's content, and works on a live connection.
+- A new empty database is not backed up; there is nothing to protect.
+- The five most recent `flow-pre-*.db` files are kept; older ones are deleted after a successful migration.
+- If the backup cannot be written, startup stops before any migration runs.
+- Later (P14): a daily backup by the tick loop into the same directory with its own retention, and `GET /api/export`.
+
+Operator note for the README: mount `/data` on storage with room for six copies of the database.
+
+## 4. Failure and rollback stance
+
+| Situation | Behaviour |
+|---|---|
+| A migration throws | Its transaction rolls back; the process exits non-zero with the migration name, the error and the path of the backup. Earlier migrations of the same startup stay applied (each is complete in itself) |
+| The database records a version higher than the code knows | Startup stops with "this database was written by a newer Flow". An older image must not write to a newer schema |
+| The owner wants to go back to an older image | Stop the container, replace `flow.db` with the `flow-pre-v…` backup taken before the upgrade, start the older image. Data written after the upgrade is lost; this is stated in the release notes of any release that migrates |
+
+There are **no down migrations**. With one database and a backup taken immediately before every schema change, restoring the file is simpler and more reliable than maintaining reverse scripts that are never exercised.
+
+## 5. Rules for writing migrations
+
+1. Additive within a phase: new tables, new nullable columns, new columns with defaults, new indexes.
+2. Never edit a migration that has been released; add a new one.
+3. Destructive steps (dropping or renaming a column, tightening a constraint) ship at least one release after the code stopped using the old shape, in their own migration.
+4. A table rebuild that needs `PRAGMA foreign_keys = OFF` declares `{ foreignKeys: false }`; the runner switches the pragma outside the transaction and runs `PRAGMA foreign_key_check` before committing.
+5. Backfills are deterministic and restartable; they do not call outside services.
+6. Every migration has a unit test that runs it against a database built by the previous migrations plus representative rows, and asserts the resulting shape and data.
+7. Settings JSON is not migrated by rewriting; new keys get defaults in `getSettings()` as today (`server/src/db.js:168-181`). When a key moves to a table (P4), a migration copies it and the old key is kept readable for one release.
+
+## 6. Schema additions per phase
+
+Column lists are the design intent; each phase's implementation plan fixes the exact DDL. `id`, `created_at` are implied on every new table.
+
+| Phase | Migration | Additions |
+|---|---|---|
+| P1 | `001-baseline` | Current schema, unchanged |
+| P1 | `002-captures` | `captures(text, source, idempotency_key UNIQUE-when-present, status, attempts, bad_outputs, next_attempt_at, last_error, processed_at)`; `capture_items(capture_id → captures CASCADE, position, kind, title, detail, fields JSON, status, entity_type, entity_id)` |
+| P2 | `003-tokens-sessions` | `api_tokens(name, hash UNIQUE, scopes JSON, last_used_at, revoked_at)`; `sessions(hash PK, kind, expires)` replacing `oidc_sessions` (rows copied); `captures.token_id` |
+| P3 | `004-plans` | `plans(reason, summary JSON, duration_ms)`; `schedule_blocks` + `plan_id`, `seq`, `kind` (`task`), `locked`, `status`; `kv(key PK, value)` for `revision`, `plan_dirty` |
+| P3 | `005-task-planning-fields` | `tasks` + `deadline_kind` (`hard`/`soft`, backfilled `soft`), `earliest_start_ts`, `commitment` (`self`/`external`), `done_minutes` (default 0), `updated_at`, `version`; `events` + `updated_at`, `version`, `locked`; `event_series` + `zone`, `keep_zone` |
+| P4 | `006-profile` | `profile(key PK, value JSON, source, updated_at)`; `day_profiles(name, kind)`; `availability_windows(day_profile_id, weekday, start_minute, end_minute, area, discretionary)`; `day_overrides(day PK, day_profile_id)`; `day_state(day PK, started_at, start_source, ended_at)`; `transition_costs(from_context, to_context, minutes, source)`; `tasks` + `context`, `travel_before_minutes`, `travel_after_minutes`; `events` + `travel_before_minutes`, `travel_after_minutes`; `schedule_blocks.kind` gains `recovery`, `transition`, `travel` |
+| P6 | `007-focus-journal` | `focus_sessions(task_id, project_id, planned_start, planned_end, started_at, ended_at, state, paused_ms, extended_minutes, interruptions JSON)`; `journal(...)` as in `ARCHITECTURE.md` §7.2; `time_log(task_id, session_id, start_ts, end_ts, source)` |
+| P7 | `008-notifications` | `notification_outbox(...)` as in `ARCHITECTURE.md` §8.1; `notification_deliveries(outbox_id, channel, status, sent_at, error)`; `notifications` + `outbox_id` |
+| P8 | `009-portfolio` | `goals(title, outcome, motivation, importance, target_day, success_criteria, review_every_days, status)`; `projects` + `status` (backfilled `active`), `description`, `motivation`, `definition_of_done`, `goal_id`, `priority`, `last_activity_at`; `milestones(project_id, title, position, done_at)`; `tasks` + `milestone_id`, `capture_id`, `checklist JSON`, `waiting_on`, `follow_up_ts`; `task_dependencies(task_id, depends_on_id)`; `checkpoints(project_id, task_id, session_id, capture_id, done, state, remaining, blockers, next_action, resources, decisions, questions, ideas)` |
+| P9 | `010-assistant-memory` | `conversations(title, last_turn_at)`; `conversation_turns(conversation_id, role, content, channel, capture_id)`; `memories(kind, content, source, confidence, status, capture_id, conversation_id, supersedes_id, valid_until, updated_at)`; `memory_links(memory_id, entity_type, entity_id)`; `memories_fts` (FTS5 external-content table with triggers) |
+| P10 | `011-upkeep-energy` | `maintenance_items(title, prefer_every_days, max_every_days, minutes, location_id, supplies, season)`; `maintenance_log(item_id, done_at, source, capture_id)`; `tasks` + `energy`, `maintenance_item_id`; `day_state` + `energy` |
+| P11 | `012-learning` | `observations(kind, key, planned, actual, ts, excluded)`; `learned_params(key PK, value, n, updated_at, active)` |
+| P12 | `013-context` | `locations(name, kind, address, lat, lon, hours JSON)`; `travel_estimates(from_id, to_id, mode, minutes, source, updated_at)`; `signals(source, key, value, observed_at, expires_at)`; `activity_log(start_ts, end_ts, category, confidence, source, corrected)`; `tasks.location_id`, `events.location_id`, `projects.location_id` |
+| P13 | as needed | `memory_embeddings` only if the trigger in `ARCHITECTURE.md` §12 item 6 is met |
+| P14 | as needed | Retention settings in `profile`; optional encrypted secret columns |
+
+Indexes are added with the table that needs them. Foreign keys are declared on all new tables; SQLite enforces them on this connection (verified: `PRAGMA foreign_keys` returns 1).
