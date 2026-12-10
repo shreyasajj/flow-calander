@@ -49,6 +49,14 @@ describe('<Tasks>', () => {
     expect(props.onEdit).not.toHaveBeenCalled(); // the click doesn't also open the editor
   });
 
+  it('completing a task sends no version', async () => {
+    const data = sampleData();
+    const { server } = setup({ tasks: data.tasks.map((t) => ({ ...t, version: 7 })) });
+    const row = screen.getByText('Write report').closest('.task-row');
+    await userEvent.click(within(row).getByTitle('Complete'));
+    expect(server.calls.find((c) => c.method === 'PATCH').body).toEqual({ status: 'done' });
+  });
+
   it('clicking a row opens the editor', async () => {
     const { props } = setup();
     await userEvent.click(screen.getByText('Old chore'));

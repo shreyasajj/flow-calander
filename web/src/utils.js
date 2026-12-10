@@ -147,3 +147,21 @@ export function describeIssues(issues = [], taskMap = {}) {
     return described ? [{ issue, ...described }] : [];
   });
 }
+
+/**
+ * An edit made from an older copy (`base`) of something another device has since changed (`theirs`):
+ * fields I did not touch take their value, fields I changed keep mine. `changed` names every field the
+ * other device changed, and `kept: true` where mine differs from theirs and was kept.
+ * → { form, changed: [{ key, kept }] }
+ */
+export function mergeEdit(base, mine, theirs) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const form = {};
+  const changed = [];
+  for (const key of Object.keys(mine)) {
+    const touched = !same(mine[key], base[key]);
+    form[key] = touched ? mine[key] : theirs[key];
+    if (!same(theirs[key], base[key])) changed.push({ key, kept: touched && !same(mine[key], theirs[key]) });
+  }
+  return { form, changed };
+}

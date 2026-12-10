@@ -375,3 +375,115 @@ describe('<TaskModal> why it does not fit', () => {
     expect(await screen.findByText('✓ Unpinned — Flow can move it again')).toBeInTheDocument();
   });
 });
+
+describe('<TaskModal> two devices, one task', () => {
+  const task = { id: 't1', title: 'Write report', description: '', project_id: null, priority: 'medium', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, status: 'todo', category: 'work', version: 2 };
+  const conflict = (current) => () => new Response(JSON.stringify({ error: 'This task was changed somewhere else', code: 'conflict', current }), { status: 409 });
+  const notice = () => screen.queryByRole('alert');
+  const patches = (server) => server.calls.filter((c) => c.method === 'PATCH').map((c) => c.body);
+
+  /** The first save is refused with `current`; the next one goes through. */
+  function twoDevices(current) {
+    let refused = false;
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': (req) => {
+      if (refused) return { task: { ...current, ...req.body, version: current.version + 1 } };
+      refused = true;
+      return conflict(current)();
+    } } });
+    const onSaved = vi.fn();
+    const onChanged = vi.fn();
+    render(<TaskModal task={task} projects={projects} onClose={vi.fn()} onSaved={onSaved} onChanged={onChanged} />);
+    return { server, onSaved, onChanged };
+  }
+
+  it('the form sends the version it opened', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': { task } } });
+    render(<TaskModal task={task} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)[0]).toMatchObject({ title: 'Write report', version: 2 });
+  });
+
+  it('S-15: a task changed elsewhere is shown as it is now, what I typed is kept, and saving again works', async () => {
+    const { server, onSaved, onChanged } = twoDevices({ ...task, title: 'Write the annual report', priority: 'high', version: 3 });
+    await userEvent.selectOptions(screen.getByLabelText('Duration'), '120');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/changed on another device while you had it open/)).toBeInTheDocument();
+    expect(within(notice()).getByText('Title: “Write the annual report”')).toBeInTheDocument();
+    expect(within(notice()).getByText('Priority: High')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Task name')).toHaveValue('Write the annual report');
+    expect(screen.getByLabelText('Duration')).toHaveValue('120'); // what I changed is still there
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalledOnce(); // the lists behind the dialog are reloaded
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)[1]).toMatchObject({ title: 'Write the annual report', priority: 'high', duration_minutes: 120, version: 3 });
+    expect(onSaved).toHaveBeenCalledOnce();
+  });
+
+  it('when both devices changed the same field, mine is kept and theirs is one tap away', async () => {
+    const { server } = twoDevices({ ...task, title: 'Theirs', deadline_ts: new Date(2030, 0, 9, 17).getTime(), version: 3 });
+    const title = screen.getByPlaceholderText('Task name');
+    await userEvent.clear(title);
+    await userEvent.type(title, 'Mine');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await within(notice()).findByText('Title: “Theirs” (yours is kept)')).toBeInTheDocument();
+    expect(within(notice()).getByText(`Deadline: ${fmtDateTime(new Date(2030, 0, 9, 17).getTime())}`)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Task name')).toHaveValue('Mine');
+    await userEvent.click(screen.getByRole('button', { name: 'Use theirs instead' }));
+    expect(screen.getByPlaceholderText('Task name')).toHaveValue('Theirs');
+    expect(notice()).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)[1]).toMatchObject({ title: 'Theirs', version: 3 });
+  });
+
+  it('every field of a task is named in words when it changed elsewhere', async () => {
+    const current = {
+      ...task, description: 'With charts', project_id: 'p1', duration_minutes: 90, min_chunk_minutes: 60, status: 'in_progress', category: 'personal',
+      deadline_ts: new Date(2030, 0, 9, 17).getTime(), deadline_kind: 'hard', version: 3,
+    };
+    installFakeServer({ routes: { 'PATCH /tasks/t1': conflict(current) } });
+    render(<TaskModal planning task={task} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('alert');
+    expect([...notice().querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      'Notes: “With charts”', 'Project: Launch', 'Duration: 1h 30m', 'Min block size: 1h', `Deadline: ${fmtDateTime(current.deadline_ts)}`,
+      'Status: In progress', 'Life area: Personal', 'Must be done by then: yes',
+    ]);
+  });
+
+  it('a field cleared elsewhere is named as cleared', async () => {
+    const withDeadline = { ...task, description: 'Notes', project_id: 'p1', deadline_ts: new Date(2030, 0, 9, 17).getTime() };
+    installFakeServer({ routes: { 'PATCH /tasks/t1': conflict({ ...withDeadline, description: '', project_id: null, deadline_ts: null, version: 3 }) } });
+    render(<TaskModal task={withDeadline} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('alert');
+    expect([...notice().querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Notes: none', 'Project: none', 'Deadline: none']);
+  });
+
+  it('a task from an older server is saved without a version', async () => {
+    const { version: _none, ...old } = task;
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': { task: old } } });
+    render(<TaskModal task={old} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)[0]).not.toHaveProperty('version');
+  });
+
+  it('a conflict without details is shown as an error', async () => {
+    installFakeServer({ routes: { 'PATCH /tasks/t1': fail(409, 'Already applied') } });
+    render(<TaskModal task={task} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Already applied')).toBeInTheDocument();
+    expect(notice()).toBeNull();
+  });
+
+  it('a conflict while taking an option shows the latest and keeps what was typed', async () => {
+    const issue = { kind: 'no_room_in_horizon', task_id: 't1', shortfall_minutes: 30, window: {}, because: [], options: [{ action: 'reduce_estimate', minutes: 30 }] };
+    installFakeServer({ routes: { 'PATCH /tasks/t1': conflict({ ...task, priority: 'low', version: 3 }) } });
+    render(<TaskModal planning task={task} issues={[issue]} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.type(screen.getByPlaceholderText('Notes (optional)'), 'charts');
+    await userEvent.click(screen.getByRole('button', { name: 'Cut it to 30m' }));
+    expect(await within(notice()).findByText('Priority: Low')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Notes (optional)')).toHaveValue('charts');
+    expect(screen.getByLabelText('Priority')).toHaveValue('low');
+    expect(screen.queryByText(/✓/)).toBeNull();
+  });
+});

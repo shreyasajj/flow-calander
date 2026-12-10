@@ -460,6 +460,7 @@ export default function App() {
           draft={modal.draft}
           changes={modal.changes}
           scope={modal.scope}
+          onChanged={() => refresh().catch(() => {})}
           onClose={() => setModal(null)}
           onSaved={async (event) => {
             // An event reviewed from the inbox is linked to the item it came from.

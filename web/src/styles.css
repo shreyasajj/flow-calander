@@ -574,3 +574,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   .pin-btn { width: 30px; height: 30px; line-height: 30px; font-size: 13px; }
   .cal-item.block { padding-right: 30px; }
 }
+
+/* ---------- Changed on another device ---------- */
+.conflict-notice { border: 1px solid #f5d27a; border-radius: 10px; padding: 10px 12px; font-size: 13px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.conflict-notice ul { margin: 0; padding-left: 18px; color: var(--text-dim); }

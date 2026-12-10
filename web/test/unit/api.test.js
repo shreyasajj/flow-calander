@@ -34,6 +34,13 @@ describe('api client', () => {
     await expect(post('/capture', {})).rejects.toMatchObject({ status: 400, fields: { text: 'too_long' } });
   });
 
+  it('a conflict carries the row the server has now', async () => {
+    const current = { id: 't1', title: 'Changed elsewhere', version: 3 };
+    installFakeServer({ routes: { 'PATCH /tasks/t1': () => new Response(JSON.stringify({ error: 'This task was changed somewhere else', code: 'conflict', current }), { status: 409 }) } });
+    const error = await patch('/tasks/t1', { title: 'Mine', version: 2 }).catch((e) => e);
+    expect(error).toMatchObject({ message: 'This task was changed somewhere else', status: 409, code: 'conflict', current });
+  });
+
   it('surfaces server error messages', async () => {
     installFakeServer({ routes: { 'GET /tasks': () => new Response(JSON.stringify({ error: 'Title is required' }), { status: 400 }) } });
     await expect(get('/tasks')).rejects.toThrow('Title is required');

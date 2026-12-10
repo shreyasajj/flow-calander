@@ -361,6 +361,43 @@ describe('<App> pinning a block', () => {
   });
 });
 
+describe('<App> two devices', () => {
+  it('a save refused because another device changed the task keeps what was typed and reloads the plan behind it', async () => {
+    const data = sampleData();
+    data.tasks = data.tasks.map((t) => ({ ...t, version: 1 }));
+    const current = { ...data.tasks[0], priority: 'low', version: 2 };
+    const server = await renderApp({ data, routes: {
+      'PATCH /tasks/t1': () => new Response(JSON.stringify({ error: 'This task was changed somewhere else', code: 'conflict', current }), { status: 409 }),
+    } });
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    await userEvent.click(screen.getByText('Write report'));
+    const title = screen.getByPlaceholderText('Task name');
+    await userEvent.clear(title);
+    await userEvent.type(title, 'Write the board report');
+    const loads = calls(server, 'GET', '/tasks').length;
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Priority: Low');
+    await waitFor(() => expect(calls(server, 'GET', '/tasks')).toHaveLength(loads + 1));
+    expect(dialog('Edit task')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Task name')).toHaveValue('Write the board report');
+    expect(screen.getByLabelText('Priority')).toHaveValue('low');
+  });
+
+  it('an event save refused the same way reloads the plan behind it', async () => {
+    const now = Date.now();
+    const data = sampleData(now);
+    data.events = [{ id: 'e1', title: 'Dentist', start_ts: now, end_ts: now + 30 * MIN, color: '#000', version: 1 }];
+    const server = await renderApp({ data, routes: {
+      'PATCH /events/e1': () => new Response(JSON.stringify({ error: 'This event was changed somewhere else', code: 'conflict', current: { ...data.events[0], title: 'Orthodontist', version: 2 } }), { status: 409 }),
+    } });
+    await userEvent.click(screen.getAllByTitle('Dentist')[0]);
+    const loads = calls(server, 'GET', '/events').length;
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Title: “Orthodontist”');
+    await waitFor(() => expect(calls(server, 'GET', '/events')).toHaveLength(loads + 1));
+  });
+});
+
 describe('<App> alerts', () => {
   it('opening alerts marks them read, and Clear all empties the list', async () => {
     const server = await renderApp({ routes: { 'POST /notifications/read': { ok: true }, 'DELETE /notifications': { ok: true } } });

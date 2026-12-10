@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { post, patch, del } from '../api.js';
 import {
-  toLocalInput, fromLocalInput, fmtDuration, MIN, describeIssues, durationChoices,
+  toLocalInput, fromLocalInput, fmtDuration, fmtDateTime, MIN, describeIssues, durationChoices, mergeEdit,
   PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS,
 } from '../utils.js';
 
@@ -21,6 +21,59 @@ function Modal({ title, children, onClose }) {
 
 const NEW_PROJECT = '__new__';
 
+/**
+ * Another device changed what this form is editing (a 409 with `current`). The form already holds the
+ * latest details merged with what was typed (mergeEdit); this says what changed there and, where both
+ * changed the same thing and the typed value was kept, offers theirs instead. `fields` names a form
+ * key and shows a value: { key: [label, (value) => text] }.
+ */
+function ConflictNotice({ clash, fields, onUseTheirs }) {
+  const shown = clash.changed.filter((c) => fields[c.key]);
+  const kept = shown.some((c) => c.kept);
+  return (
+    <div className="conflict-notice" role="alert">
+      <p>
+        This was changed on another device while you had it open. The latest details are filled in
+        {kept ? '; where you changed the same thing, yours is kept' : ''}. Check them and save again.
+      </p>
+      {shown.length > 0 && (
+        <ul>
+          {shown.map(({ key, kept: mine }) => (
+            <li key={key}>{fields[key][0]}: {fields[key][1](clash.theirs[key])}{mine ? ' (yours is kept)' : ''}</li>
+          ))}
+        </ul>
+      )}
+      {kept && <button type="button" className="btn small" onClick={onUseTheirs}>Use theirs instead</button>}
+    </div>
+  );
+}
+
+/** A 409 conflict's merge: { form, base, clash } from the form and the version it was made from. */
+function mergeConflict(base, form, theirs) {
+  const { form: merged, changed } = mergeEdit(base, form, theirs);
+  return { form: merged, base: theirs, clash: { changed, theirs } };
+}
+
+/** For a clash: the typed value of every field both devices changed is replaced by theirs. */
+const takeTheirs = (form, clash) => ({ ...form, ...Object.fromEntries(clash.changed.filter((c) => c.kept).map((c) => [c.key, clash.theirs[c.key]])) });
+
+const STATUS_LABELS = { todo: 'To do', in_progress: 'In progress', done: 'Done' };
+
+/** The task form's fields, from a task (or an AI draft). */
+const taskForm = (src, draft) => ({
+  title: src?.title || '',
+  description: src?.description || '',
+  // A project the AI proposed but that does not exist yet: created only when the task is saved.
+  project_id: src?.project_id || (draft?.new_project ? NEW_PROJECT : ''),
+  priority: src?.priority || 'medium',
+  duration_minutes: src?.duration_minutes || 30,
+  min_chunk_minutes: src?.min_chunk_minutes || 30,
+  deadline: toLocalInput(src?.deadline_ts),
+  status: src?.status || 'todo',
+  category: src?.category || 'work',
+  hard: src?.deadline_kind === 'hard',
+});
+
 /** The form fields an option changes, from the task the server answered with. */
 const OPTION_FIELDS = {
   extend_deadline: (t) => ({ deadline: toLocalInput(t.deadline_ts) }),
@@ -34,22 +87,11 @@ const OPTION_FIELDS = {
  * own request, and the form keeps whatever else was typed.
  */
 export function TaskModal({ task, draft, projects, buddies = [], planning = false, issues, taskMap = {}, onClose, onSaved, onChanged }) {
-  const src = task || draft;
   const [version, setVersion] = useState(task?.version); // the version of the task this form holds
+  const [base, setBase] = useState(() => task && taskForm(task)); // the task as that version has it
+  const [clash, setClash] = useState(null); // what another device changed, after a 409
   const [applied, setApplied] = useState(''); // what the last option did
-  const [form, setForm] = useState({
-    title: src?.title || '',
-    description: src?.description || '',
-    // A project the AI proposed but that does not exist yet: created only when the task is saved.
-    project_id: src?.project_id || (draft?.new_project ? NEW_PROJECT : ''),
-    priority: src?.priority || 'medium',
-    duration_minutes: src?.duration_minutes || 30,
-    min_chunk_minutes: src?.min_chunk_minutes || 30,
-    deadline: toLocalInput(src?.deadline_ts),
-    status: task?.status || 'todo',
-    category: src?.category || 'work',
-    hard: src?.deadline_kind === 'hard',
-  });
+  const [form, setForm] = useState(() => ({ ...taskForm(task || draft, draft), status: task?.status || 'todo' }));
   const [target, setTarget] = useState('me');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -57,18 +99,47 @@ export function TaskModal({ task, draft, projects, buddies = [], planning = fals
   const issue = useMemo(() => task && describeIssues(issues, { ...taskMap, [task.id]: { ...task, version } })
     .find((d) => d.issue.task_id === task.id), [task, issues, taskMap, version]);
 
+  const fields = {
+    title: ['Title', (v) => `“${v}”`],
+    description: ['Notes', (v) => (v ? `“${v}”` : 'none')],
+    project_id: ['Project', (v) => (v ? projects.find((p) => p.id === v)?.name ?? 'another project' : 'none')],
+    priority: ['Priority', (v) => PRIORITY_LABELS[v]],
+    duration_minutes: ['Duration', (v) => fmtDuration(Number(v))],
+    min_chunk_minutes: ['Min block size', (v) => fmtDuration(Number(v))],
+    deadline: ['Deadline', (v) => (v ? fmtDateTime(fromLocalInput(v)) : 'none')],
+    status: ['Status', (v) => STATUS_LABELS[v]],
+    category: ['Life area', (v) => (v === 'personal' ? 'Personal' : 'Work')],
+    ...(planning && { hard: ['Must be done by then', (v) => (v ? 'yes' : 'no')] }),
+  };
+
+  // Another device saved this task since the form opened: show the latest, keep what was typed.
+  const showLatest = (current) => {
+    const merged = mergeConflict(base, form, taskForm(current));
+    setForm(merged.form);
+    setBase(merged.base);
+    setClash(merged.clash);
+    setVersion(current.version);
+    onChanged?.();
+  };
+  const conflictOf = (err) => err.status === 409 && err.current;
+
   const takeOption = async (option) => {
     setError('');
     setApplied('');
     setBusy(true);
+    const own = option.request.path === `/tasks/${task.id}`;
     try {
       const res = await patch(option.request.path, option.request.body);
-      if (option.request.path === `/tasks/${task.id}`) {
+      if (own) {
+        const changed = OPTION_FIELDS[option.action](res.task);
         setVersion(res.task.version);
-        setForm((f) => ({ ...f, ...OPTION_FIELDS[option.action](res.task) }));
+        setBase((b) => ({ ...b, ...changed }));
+        setForm((f) => ({ ...f, ...changed }));
       }
       setApplied(option.done);
     } catch (err) {
+      setBusy(false);
+      if (own && conflictOf(err)) return showLatest(err.current);
       setError(`Couldn't do that: ${err.message}`);
     }
     setBusy(false);
@@ -78,6 +149,7 @@ export function TaskModal({ task, draft, projects, buddies = [], planning = fals
   const save = async (e) => {
     e.preventDefault();
     setError('');
+    setClash(null);
     setBusy(true);
     const body = {
       title: form.title,
@@ -108,8 +180,9 @@ export function TaskModal({ task, draft, projects, buddies = [], planning = fals
         onSaved();
       }
     } catch (err) {
-      setError(err.message);
       setBusy(false);
+      if (task && conflictOf(err)) return showLatest(err.current);
+      setError(err.message);
     }
   };
 
@@ -142,6 +215,9 @@ export function TaskModal({ task, draft, projects, buddies = [], planning = fals
           </section>
         )}
         {applied && <div className="hint ok">✓ {applied}</div>}
+        {clash && (
+          <ConflictNotice clash={clash} fields={fields} onUseTheirs={() => { setForm((f) => takeTheirs(f, clash)); setClash(null); }} />
+        )}
         <input
           placeholder="Task name"
           value={form.title}
@@ -180,13 +256,13 @@ export function TaskModal({ task, draft, projects, buddies = [], planning = fals
           </label>
           <label>
             Duration
-            <select value={form.duration_minutes} onChange={(e) => set('duration_minutes', e.target.value)}>
+            <select value={form.duration_minutes} onChange={(e) => set('duration_minutes', Number(e.target.value))}>
               {durationChoices(DURATION_OPTIONS, form.duration_minutes).map((m) => <option key={m} value={m}>{fmtDuration(m)}</option>)}
             </select>
           </label>
           <label>
             Min block size
-            <select value={form.min_chunk_minutes} onChange={(e) => set('min_chunk_minutes', e.target.value)}>
+            <select value={form.min_chunk_minutes} onChange={(e) => set('min_chunk_minutes', Number(e.target.value))}>
               {durationChoices(CHUNK_OPTIONS, form.min_chunk_minutes).map((m) => <option key={m} value={m}>{fmtDuration(m)}</option>)}
             </select>
           </label>
@@ -236,9 +312,9 @@ export function TaskModal({ task, draft, projects, buddies = [], planning = fals
  * Create or edit an event. `draft` prefills a new event (from the AI);
  * `changes` + `scope` are AI-proposed edits to `event`, shown for review.
  */
-export function EventModal({ event, defaults, draft, changes, scope, onClose, onSaved }) {
+export function EventModal({ event, onClose, ...rest }) {
   if (event?.source_id) return <SyncedEventModal event={event} onClose={onClose} />;
-  return <LocalEventModal event={event} defaults={defaults} draft={draft} changes={changes} scope={scope} onClose={onClose} onSaved={onSaved} />;
+  return <LocalEventModal event={event} onClose={onClose} {...rest} />;
 }
 
 function SyncedEventModal({ event, onClose }) {
@@ -263,21 +339,40 @@ function SyncedEventModal({ event, onClose }) {
 const WEEKDAYS = [['mon', 'Mo'], ['tue', 'Tu'], ['wed', 'We'], ['thu', 'Th'], ['fri', 'Fr'], ['sat', 'Sa'], ['sun', 'Su']];
 const REPEAT_UNITS = { daily: ['day', 'days'], weekly: ['week', 'weeks'], monthly: ['month', 'months'] };
 
-function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScope, onClose, onSaved }) {
+const FREQ_LABELS = { none: "Doesn't repeat", daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' };
+
+/** The event form's fields, from an event (an occurrence carries its series' rule). */
+const eventForm = (src, defaultStart) => ({
+  title: src.title || '',
+  start: toLocalInput(src.start_ts ?? defaultStart),
+  end: toLocalInput(src.end_ts ?? defaultStart + 60 * MIN),
+  color: src.color || '#0984e3',
+  freq: src.repeat?.freq || 'none',
+  interval: src.repeat?.interval || 1,
+  days: src.repeat?.days || [],
+  until: src.repeat?.until || '',
+  fixed: Boolean(src.fixed),
+});
+
+/** How each event field is named when another device changed it. */
+const EVENT_FIELDS = {
+  title: ['Title', (v) => `“${v}”`],
+  start: ['Starts', (v) => fmtDateTime(fromLocalInput(v))],
+  end: ['Ends', (v) => fmtDateTime(fromLocalInput(v))],
+  color: ['Color', () => 'a different colour'],
+  freq: ['Repeat', (v) => FREQ_LABELS[v]],
+  interval: ['Every', (v) => String(v)],
+  days: ['Repeat on', (v) => (v.length ? WEEKDAYS.filter(([d]) => v.includes(d)).map(([, l]) => l).join(', ') : 'none')],
+  until: ['Until', (v) => v || 'no end'],
+  fixed: ['Fixed time', (v) => (v ? 'yes' : 'no')],
+};
+
+function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScope, onClose, onSaved, onChanged }) {
   const defaultStart = defaults?.start_ts || Date.now() + 60 * MIN;
-  const src = { ...event, ...draft, ...changes };
-  const repeat = src.repeat;
-  const [form, setForm] = useState({
-    title: src.title || '',
-    start: toLocalInput(src.start_ts ?? defaultStart),
-    end: toLocalInput(src.end_ts ?? defaultStart + 60 * MIN),
-    color: src.color || '#0984e3',
-    freq: repeat?.freq || 'none',
-    interval: repeat?.interval || 1,
-    days: repeat?.days || [],
-    until: repeat?.until || '',
-    fixed: Boolean(src.fixed),
-  });
+  const [form, setForm] = useState(() => eventForm({ ...event, ...draft, ...changes }, defaultStart));
+  // The event as the version this form holds has it (what an AI change proposes counts as typed).
+  const [held, setHeld] = useState(() => ({ version: event?.version, base: event && eventForm(event, defaultStart) }));
+  const [clash, setClash] = useState(null); // what another device changed, after a 409
   const inSeries = Boolean(event?.series_id);
   const [scope, setScope] = useState(suggestedScope || 'this');
   const [error, setError] = useState('');
@@ -289,6 +384,7 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
   const save = async (e) => {
     e.preventDefault();
     setError('');
+    setClash(null);
     const body = {
       title: form.title,
       start_ts: fromLocalInput(form.start),
@@ -302,11 +398,18 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
       body.fixed = form.fixed;
     }
     if (inSeries) body.scope = scope;
+    if (event && held.version !== undefined) body.version = held.version;
     try {
       const res = event ? await patch(`/events/${event.id}`, body) : await post('/events', body);
       onSaved(res.event);
     } catch (err) {
-      setError(err.message);
+      if (!(event && err.status === 409 && err.current)) return setError(err.message);
+      // Another device saved this event since the form opened: show the latest, keep what was typed.
+      const merged = mergeConflict(held.base, form, eventForm(err.current, defaultStart));
+      setForm(merged.form);
+      setHeld({ version: err.current.version, base: merged.base });
+      setClash(merged.clash);
+      onChanged?.();
     }
   };
 
@@ -325,6 +428,9 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
     <Modal title={heading} onClose={onClose}>
       <form onSubmit={save} className="form">
         {(draft || changes) && <div className="hint">✨ Suggested by AI — adjust anything, then save.</div>}
+        {clash && (
+          <ConflictNotice clash={clash} fields={EVENT_FIELDS} onUseTheirs={() => { setForm((f) => takeTheirs(f, clash)); setClash(null); }} />
+        )}
         {event?.conflict === 1 && (
           <div className="hint warn">⚠ No free time left that day, so this one overlaps another event.</div>
         )}

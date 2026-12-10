@@ -1,7 +1,7 @@
 // Date, time and duration helpers. Dates are built in local time, so these pass in any time zone.
 import { describe, it, expect } from 'vitest';
 import {
-  MIN, DAY, startOfWeek, addDays, fmtTime, fmtDateTime, fmtDuration, toLocalInput, fromLocalInput, describeIssue, durationChoices,
+  MIN, DAY, startOfWeek, addDays, fmtTime, fmtDateTime, fmtDuration, toLocalInput, fromLocalInput, describeIssue, durationChoices, mergeEdit,
 } from '../../src/utils.js';
 
 describe('utils', () => {
@@ -142,5 +142,25 @@ describe('durationChoices', () => {
     expect(durationChoices([15, 30, 60], 30)).toEqual([15, 30, 60]);
     expect(durationChoices([15, 30, 60], 45)).toEqual([15, 30, 45, 60]);
     expect(durationChoices([15, 30, 60], '75')).toEqual([15, 30, 60, 75]);
+  });
+});
+
+describe('mergeEdit: an edit made from an older copy', () => {
+  const base = { title: 'Report', minutes: 60, days: ['mon'] };
+
+  it('what only the other device changed is taken; what only I changed is kept', () => {
+    const { form, changed } = mergeEdit(base, { ...base, minutes: 90 }, { ...base, title: 'Annual report' });
+    expect(form).toEqual({ title: 'Annual report', minutes: 90, days: ['mon'] });
+    expect(changed).toEqual([{ key: 'title', kept: false }]);
+  });
+
+  it('where both changed a field, mine is kept and the clash is named', () => {
+    const { form, changed } = mergeEdit(base, { ...base, title: 'Mine', days: ['tue'] }, { ...base, title: 'Theirs', days: ['tue'] });
+    expect(form).toEqual({ title: 'Mine', minutes: 60, days: ['tue'] });
+    expect(changed).toEqual([{ key: 'title', kept: true }, { key: 'days', kept: false }]);
+  });
+
+  it('nothing changed elsewhere leaves my edit as it is', () => {
+    expect(mergeEdit(base, { ...base, title: 'Mine' }, base)).toEqual({ form: { ...base, title: 'Mine' }, changed: [] });
   });
 });

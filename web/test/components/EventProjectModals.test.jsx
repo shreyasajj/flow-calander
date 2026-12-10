@@ -3,6 +3,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { EventModal, ProjectModal } from '../../src/components/Modals.jsx';
 import { installFakeServer, fail } from '../fakeServer.js';
+import { fmtDateTime } from '../../src/utils.js';
 
 const at = (day, hour) => new Date(2030, 0, day, hour).getTime();
 const event = { id: 'e1', title: 'Dentist', start_ts: at(9, 9), end_ts: at(9, 10), color: '#0984e3' };
@@ -239,4 +240,78 @@ describe('<EventModal> AI suggestions', () => {
     expect(server.calls[0].body).toMatchObject({ title: 'Dentist', start_ts: at(9, 18), scope: 'series', repeat: null });
   });
   const repeatSelect = () => screen.getByLabelText('Repeat');
+});
+
+describe('<EventModal> two devices, one event', () => {
+  const mine = { ...event, version: 4 };
+  const conflict = (current) => () => new Response(JSON.stringify({ error: 'This event was changed somewhere else', code: 'conflict', current }), { status: 409 });
+  const patches = (server) => server.calls.filter((c) => c.method === 'PATCH').map((c) => c.body);
+
+  it('the event form sends the version it opened', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': { event: mine } } });
+    render(<EventModal event={mine} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)[0]).toMatchObject({ title: 'Dentist', version: 4 });
+  });
+
+  it('an event changed elsewhere is shown as it is now, and what I changed is kept', async () => {
+    let refused = false;
+    const current = { ...mine, title: 'Orthodontist', start_ts: at(9, 8), version: 5 };
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': (req) => {
+      if (refused) return { event: { ...current, ...req.body } };
+      refused = true;
+      return conflict(current)();
+    } } });
+    const onSaved = vi.fn();
+    const onChanged = vi.fn();
+    render(<EventModal event={mine} onClose={vi.fn()} onSaved={onSaved} onChanged={onChanged} />);
+    await userEvent.click(document.querySelectorAll('.swatch')[4]);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent(/changed on another device while you had it open/);
+    expect([...notice.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Title: “Orthodontist”', `Starts: ${fmtDateTime(at(9, 8))}`]);
+    expect(screen.getByPlaceholderText(/Event name/)).toHaveValue('Orthodontist');
+    expect(screen.getByLabelText('Starts')).toHaveValue('2030-01-09T08:00');
+    expect(document.querySelectorAll('.swatch')[4]).toHaveClass('selected');
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalledOnce(); // the plan behind the dialog is reloaded
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)[1]).toMatchObject({ title: 'Orthodontist', start_ts: at(9, 8), color: '#e84393', version: 5 });
+    expect(onSaved).toHaveBeenCalledOnce();
+  });
+
+  it('a series changed elsewhere names its rule in words, and a clash can take theirs', async () => {
+    const occurrence = { ...mine, series_id: 's1', fixed: 0, repeat: { freq: 'weekly', interval: 1, days: ['wed'], until: null } };
+    const current = { ...occurrence, end_ts: at(9, 11), color: '#000000', fixed: 1, repeat: { freq: 'daily', interval: 2, days: ['mon', 'fri'], until: '2030-06-01' }, version: 5 };
+    installFakeServer({ routes: { 'PATCH /events/e1': conflict(current) } });
+    render(<EventModal event={occurrence} scope="series" onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Repeat every'), { target: { value: '3' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const notice = await screen.findByRole('alert');
+    expect([...notice.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      `Ends: ${fmtDateTime(at(9, 11))}`, 'Color: a different colour', 'Repeat: Daily', 'Every: 2 (yours is kept)', 'Repeat on: Mo, Fr', 'Until: 2030-06-01', 'Fixed time: yes',
+    ]);
+    expect(screen.getByLabelText('Repeat every')).toHaveValue(3);
+    await userEvent.click(screen.getByRole('button', { name: 'Use theirs instead' }));
+    expect(screen.getByLabelText('Repeat every')).toHaveValue(2);
+  });
+
+  it('a repeat that was stopped elsewhere says so', async () => {
+    const occurrence = { ...mine, series_id: 's1', fixed: 1, repeat: { freq: 'weekly', interval: 1, days: ['wed'], until: '2030-06-01' } };
+    installFakeServer({ routes: { 'PATCH /events/e1': conflict({ ...mine, version: 5 }) } });
+    render(<EventModal event={occurrence} scope="series" onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const notice = await screen.findByRole('alert');
+    expect([...notice.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      "Repeat: Doesn't repeat", 'Repeat on: none', 'Until: no end', 'Fixed time: no',
+    ]);
+  });
+
+  it('a conflict without details is shown as an error', async () => {
+    installFakeServer({ routes: { 'PATCH /events/e1': fail(409, 'Conflict') } });
+    render(<EventModal event={mine} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Conflict')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 });

@@ -40,7 +40,8 @@ export async function api(path, options = {}) {
     throw Object.assign(new Error('Unauthorized'), { status: 401 });
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status, fields: data.fields });
+  // A 409 conflict carries the row as the server has it now (`current`), so the edit can be shown against it.
+  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status, code: data.code, fields: data.fields, current: data.current });
   return data;
 }
 
