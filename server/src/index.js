@@ -68,7 +68,9 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
-app.use(express.json());
+// Only below /api, where the error handler at the end answers a body that is not JSON without
+// repeating or logging it; no other path reads a body.
+app.use('/api', express.json());
 
 // Sign-in, sign-out and the guard for the rest of /api; before oidc.install, so a password
 // session's sign-out is handled first.

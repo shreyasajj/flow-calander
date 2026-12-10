@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { startServer } from '../support/server.js';
+import { startServer, waitFor } from '../support/server.js';
 
 let server;
 before(async () => {
@@ -120,6 +120,18 @@ describe('unhappy paths', () => {
     // A simple GET from an unknown origin gets no CORS header either, so the browser hides the response.
     const get = await fetch(`${server.url}/api/health`, { headers: { Origin: 'https://evil.example' } });
     assert.equal(get.headers.get('access-control-allow-origin'), null);
+  });
+
+  test('a body that is not JSON never reaches the log or the reply, whatever the path', async () => {
+    const marker = 'hunter2-marker-7f3a';
+    for (const target of ['//api/auth/login', '/API/auth/login', '/api//auth/login', '/not-api', '/api/auth/login']) {
+      const res = await fetch(`${server.url}${target}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: `{"password": ${marker}` });
+      assert.ok(!(await res.text()).includes(marker), `${target}: the reply repeats the body`);
+    }
+    // The last request is logged by kind; the log is in order, so once that line is there, any line
+    // the earlier requests wrote is there too.
+    await waitFor(() => /request failed: SyntaxError/.test(server.logs.join('')), { what: 'the last failure to be logged' });
+    assert.ok(!server.logs.join('').includes(marker), 'the body reached the log');
   });
 
   test('a preflight with no Origin header is refused', async () => {
