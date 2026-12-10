@@ -68,7 +68,7 @@ export async function startServer(env = {}, { dataDir: keptDir } = {}) {
   }
   const url = `http://127.0.0.1:${port}`;
 
-  let token = env.APP_PASSWORD || null;
+  let token = null;
   const api = async (p, { method = 'GET', body, headers = {}, auth = true } = {}) => {
     const res = await fetch(`${url}/api${p}`, {
       method,
@@ -87,6 +87,16 @@ export async function startServer(env = {}, { dataDir: keptDir } = {}) {
 
   const health = await fetch(`${url}/api/health`).then((r) => r.json());
   if (health.app !== 'flow-calendar') throw new Error(`Port ${port} is not our Flow server`);
+
+  // Sign in the way a client does: the token is whatever the login answers.
+  if (env.APP_PASSWORD) {
+    const login = await api('/auth/login', { method: 'POST', body: { password: env.APP_PASSWORD }, auth: false });
+    if (login.status !== 200 || !login.data?.token) {
+      child.kill('SIGKILL');
+      throw new Error(`Signing in to the test server failed (${login.status})\n${logs.join('')}`);
+    }
+    token = login.data.token;
+  }
 
   return {
     url,
