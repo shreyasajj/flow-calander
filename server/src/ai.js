@@ -1,4 +1,4 @@
-import { db, uid, getSettings, defaultSettings } from './db.js';
+import { db, getSettings, defaultSettings } from './db.js';
 import { trimTrailingSlashes } from './url.js';
 import { listEvents } from './series.js';
 import { dayKey } from './recurrence.js';
@@ -80,21 +80,17 @@ function toTaskDraft(parsed, text, projects) {
   const minutes = Number(parsed.duration_minutes);
   const duration = Number.isFinite(minutes) && minutes > 0 ? Math.max(15, Math.round(minutes / 15) * 15) : 30;
 
+  // A project that does not exist yet is only proposed: it is created when the task is saved.
   let project_id = null;
+  let new_project;
   if (parsed.project) {
-    const name = String(parsed.project).trim();
+    const name = String(parsed.project).trim().slice(0, 80).trim();
     const existing = projects.find((p) => p.name.toLowerCase() === name.toLowerCase());
-    if (existing) {
-      project_id = existing.id;
-    } else if (name) {
-      const colors = ['#6c5ce7', '#00b894', '#e17055', '#0984e3', '#e84393', '#fdcb6e', '#00cec9', '#a29bfe'];
-      project_id = uid();
-      db.prepare('INSERT INTO projects (id, name, color, created_at) VALUES (?, ?, ?, ?)')
-        .run(project_id, name, colors[Math.floor(Math.random() * colors.length)], Date.now());
-    }
+    if (existing) project_id = existing.id;
+    else if (name) new_project = name;
   }
 
-  return {
+  const draft = {
     title: String(parsed.title || '').trim() || text.slice(0, 80),
     description: String(parsed.description || '').trim(),
     priority: ['asap', 'high', 'medium', 'low'].includes(parsed.priority) ? parsed.priority : 'medium',
@@ -104,6 +100,7 @@ function toTaskDraft(parsed, text, projects) {
     project_id,
     category: parsed.category === 'personal' ? 'personal' : 'work',
   };
+  return new_project ? { ...draft, new_project } : draft;
 }
 
 export async function parseTaskFromText(text) {

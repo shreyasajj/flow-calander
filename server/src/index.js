@@ -13,6 +13,7 @@ import { dayKey } from './recurrence.js';
 import { trimTrailingSlashes } from './url.js';
 import { normalizeTask, insertTask } from './tasks.js';
 import { installCapture } from './routes/capture.js';
+import { findOrCreateProject } from './projects.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -139,8 +140,18 @@ app.get('/api/tasks', (req, res) => {
   res.json(db.prepare('SELECT * FROM tasks ORDER BY created_at').all());
 });
 app.post('/api/tasks', (req, res) => {
+  const body = req.body || {};
+  // new_project: a project the assistant proposed, created together with the task (or not at all).
+  if (body.new_project !== undefined && typeof body.new_project !== 'string') return res.status(400).json({ error: 'Invalid project name' });
+  const newProject = body.new_project?.trim().slice(0, 80);
   try {
-    const task = insertTask(db, normalizeTask(req.body || {}), { id: uid(), now: Date.now() });
+    const task = db.transaction(() => {
+      const fields = normalizeTask(body);
+      if (newProject && !fields.project_id) {
+        fields.project_id = findOrCreateProject(db, newProject, { makeId: uid, now: Date.now() }).id;
+      }
+      return insertTask(db, fields, { id: uid(), now: Date.now() });
+    })();
     respondWithSchedule(res, { task });
   } catch (e) {
     res.status(400).json({ error: e.message });

@@ -58,14 +58,17 @@ describe('happy paths', () => {
     assert.equal(data.draft.category, 'personal');
   });
 
-  test('a named project is matched case-insensitively, or created if new', async () => {
+  test('a named project is matched; a new one is only proposed', async () => {
     const { data: existing } = await server.api('/projects', { method: 'POST', body: { name: 'Launch' } });
     ollama.on('POST /api/chat', chatReply(draft({ project: 'launch' })));
-    assert.equal((await aiTask('for the launch')).data.draft.project_id, existing.id);
-    ollama.on('POST /api/chat', chatReply(draft({ project: 'Q3 Sprint' })));
+    const matched = (await aiTask('for the launch')).data.draft;
+    assert.equal(matched.project_id, existing.id);
+    assert.equal('new_project' in matched, false);
+    ollama.on('POST /api/chat', chatReply(draft({ project: `  Q3 Sprint ${'x'.repeat(100)}` })));
     const { data } = await aiTask('for the q3 sprint');
-    const created = (await server.api('/projects')).data.find((p) => p.name === 'Q3 Sprint');
-    assert.equal(data.draft.project_id, created.id);
+    assert.equal(data.draft.project_id, null);
+    assert.equal(data.draft.new_project, `Q3 Sprint ${'x'.repeat(70)}`, 'trimmed, at most 80 characters');
+    assert.equal((await server.api('/projects')).data.some((p) => p.name.startsWith('Q3 Sprint')), false, 'nothing is created before the task is saved');
   });
 
   test('JSON wrapped in chatter is still understood', async () => {

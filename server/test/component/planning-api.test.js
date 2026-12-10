@@ -86,6 +86,37 @@ describe('happy paths', () => {
     await del(`/tasks/${created.task.id}`);
   });
 
+  test('saving a task with a new project creates both', async () => {
+    const { status, data } = await post('/tasks', { title: 'Book venue', project_id: null, new_project: '  Offsite  ' });
+    assert.equal(status, 200);
+    const projects = (await server.api('/projects')).data.filter((p) => p.name === 'Offsite');
+    assert.equal(projects.length, 1);
+    assert.equal(data.task.project_id, projects[0].id);
+    assert.ok(data.schedule.blocks.some((b) => b.task_id === data.task.id), 'the task is planned');
+    await del(`/tasks/${data.task.id}`);
+    await del(`/projects/${projects[0].id}`);
+  });
+
+  test('saving a second task with the same new project reuses it', async () => {
+    const first = (await post('/tasks', { title: 'Draft agenda', new_project: 'Retreat' })).data.task;
+    const second = (await post('/tasks', { title: 'Invite team', new_project: 'retreat' })).data.task;
+    const projects = (await server.api('/projects')).data.filter((p) => p.name.toLowerCase() === 'retreat');
+    assert.equal(projects.length, 1);
+    assert.equal(first.project_id, projects[0].id);
+    assert.equal(second.project_id, projects[0].id);
+    for (const t of [first, second]) await del(`/tasks/${t.id}`);
+    await del(`/projects/${projects[0].id}`);
+  });
+
+  test('a project id wins over a new project name', async () => {
+    const { data: project } = await post('/projects', { name: 'Existing' });
+    const { data } = await post('/tasks', { title: 'Keep it here', project_id: project.id, new_project: 'Ignored' });
+    assert.equal(data.task.project_id, project.id);
+    assert.equal((await server.api('/projects')).data.some((p) => p.name === 'Ignored'), false);
+    await del(`/tasks/${data.task.id}`);
+    await del(`/projects/${project.id}`);
+  });
+
   test('settings changes are saved, merged per day and replan the schedule', async () => {
     const { status, data } = await server.api('/settings', { method: 'PUT', body: { horizonDays: 7, workHours: { mon: { enabled: false, start: '09:00', end: '17:00' } } } });
     assert.equal(status, 200);
@@ -139,6 +170,23 @@ describe('unhappy paths', () => {
       const res = await post('/tasks', body);
       assert.equal(res.status, 400, JSON.stringify(body));
       assert.equal(res.data.error, error);
+    }
+    assert.equal(await count('/tasks'), before);
+  });
+
+  test('a task that fails validation leaves no project behind', async () => {
+    const res = await post('/tasks', { title: 'Bad', priority: 'urgent!!', new_project: 'Ghost project' });
+    assert.equal(res.status, 400);
+    assert.equal(res.data.error, 'Invalid priority');
+    assert.equal((await server.api('/projects')).data.some((p) => p.name === 'Ghost project'), false);
+  });
+
+  test('a new project name that is not text is refused', async () => {
+    const before = await count('/tasks');
+    for (const new_project of [42, ['a'], { name: 'x' }, true]) {
+      const res = await post('/tasks', { title: 'Odd', new_project });
+      assert.equal(res.status, 400, JSON.stringify(new_project));
+      assert.equal(res.data.error, 'Invalid project name');
     }
     assert.equal(await count('/tasks'), before);
   });

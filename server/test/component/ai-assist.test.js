@@ -134,6 +134,15 @@ describe('creating', () => {
     await del(`/projects/${project.id}`);
   });
 
+  test('a new project named in conversation is proposed, not created', async () => {
+    answer({ action: 'create_task', title: 'Plan offsite', project: 'Offsite 2031' });
+    const { data } = await say('plan the offsite for the new Offsite 2031 project');
+    assert.equal(data.type, 'task');
+    assert.equal(data.draft.project_id, null);
+    assert.equal(data.draft.new_project, 'Offsite 2031');
+    assert.equal((await server.api('/projects')).data.some((p) => p.name === 'Offsite 2031'), false);
+  });
+
   test('a one-off event', async () => {
     answer({ action: 'create_event', title: 'Lunch with Sam', start: local(at(1, 12)), end: local(at(1, 13) + H / 2) });
     assert.deepEqual((await say('lunch with sam tomorrow at noon')).data, {
