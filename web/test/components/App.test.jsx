@@ -376,13 +376,146 @@ describe('<App> requests from the host', () => {
 });
 
 describe('<App> staying in sync', () => {
-  it('coming back to the app refreshes; a hidden tab does not', async () => {
-    const server = await renderApp();
+  it('coming back to the app checks for changes and reloads only when something changed', async () => {
+    const data = sampleData();
+    const server = await renderApp({ data });
     const loads = calls(server, 'GET', '/tasks').length;
+    const checks = calls(server, 'GET', '/revision').length;
     setVisibility('hidden');
+    expect(calls(server, 'GET', '/revision')).toHaveLength(checks);
+    setVisibility('visible');
+    await waitFor(() => expect(calls(server, 'GET', '/revision')).toHaveLength(checks + 1));
+    await act(async () => {});
     expect(calls(server, 'GET', '/tasks')).toHaveLength(loads);
+    data.revision = 2;
     setVisibility('visible');
     await waitFor(() => expect(calls(server, 'GET', '/tasks')).toHaveLength(loads + 1));
+  });
+
+  /** Let the 30-second checks run for `ms` of fake time. */
+  const pass = (ms) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  it('a change made elsewhere shows up within the poll', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const data = sampleData();
+    await renderApp({ data });
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    expect(screen.queryByText('Call the plumber')).toBeNull();
+    data.tasks = [...data.tasks, { ...data.tasks[0], id: 't9', title: 'Call the plumber' }];
+    data.revision = 2;
+    await pass(30 * 1000);
+    expect(await screen.findByText('Call the plumber')).toBeInTheDocument();
+  });
+
+  it('nothing is reloaded while nothing changes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = await renderApp();
+    const loads = calls(server, 'GET', '/tasks').length;
+    const checks = calls(server, 'GET', '/revision').length;
+    await pass(10 * 60 * 1000);
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads);
+    const asked = calls(server, 'GET', '/revision').length - checks;
+    expect(asked).toBeGreaterThanOrEqual(19);
+    expect(asked).toBeLessThanOrEqual(21);
+  });
+
+  it('after an hour without change everything is loaded once anyway', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = await renderApp();
+    const loads = calls(server, 'GET', '/tasks').length;
+    await pass(59 * 60 * 1000);
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads);
+    await pass(2 * 60 * 1000);
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads + 1);
+  });
+
+  it('a hidden page does not poll', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = await renderApp();
+    const asked = server.calls.length;
+    setVisibility('hidden');
+    await pass(2 * 60 * 60 * 1000);
+    expect(server.calls).toHaveLength(asked);
+  });
+
+  it('an older server without the revision is reloaded every five minutes as before', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = await renderApp({ routes: { 'GET /revision': undefined } });
+    const loads = calls(server, 'GET', '/tasks').length;
+    await pass(4 * 60 * 1000);
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads);
+    await pass(90 * 1000);
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads + 1);
+    expect(screen.queryByText(/Offline —/)).toBeNull();
+    setVisibility('visible');
+    await waitFor(() => expect(calls(server, 'GET', '/tasks')).toHaveLength(loads + 2));
+    expect(calls(server, 'GET', '/revision')).toHaveLength(3); // asked only with each full load
+  });
+
+  it('a server that loses the revision (replaced by an older one) is reloaded, then treated as older', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let older = false;
+    const server = await renderApp({ routes: { 'GET /revision': () => (older ? fail(404, 'not found')() : { revision: 1 }) } });
+    const loads = calls(server, 'GET', '/tasks').length;
+    older = true;
+    await pass(30 * 1000);
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads + 1);
+    const checks = calls(server, 'GET', '/revision').length;
+    await pass(4 * 60 * 1000);
+    expect(calls(server, 'GET', '/revision')).toHaveLength(checks);
+    expect(screen.queryByText(/Offline —/)).toBeNull();
+  });
+
+  it('an answer that is not a revision counts as an older server', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = await renderApp({ routes: { 'GET /revision': { status: 'ok' } } });
+    const checks = calls(server, 'GET', '/revision').length;
+    await pass(2 * 60 * 1000);
+    expect(calls(server, 'GET', '/revision')).toHaveLength(checks);
+  });
+
+  it('a check that cannot reach the server shows the saved plan', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let down = false;
+    const server = await renderApp({ routes: { 'GET /revision': () => { if (down) throw new TypeError('Failed to fetch'); return { revision: 1 }; } } });
+    const loads = calls(server, 'GET', '/tasks').length;
+    down = true;
+    await pass(30 * 1000);
+    expect(await screen.findByText(/Offline — showing your plan from/)).toBeInTheDocument();
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads);
+  });
+
+  it("the app's own save does not cause a second reload", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const data = sampleData();
+    const server = await renderApp({ data, routes: { 'POST /tasks': () => { data.revision = 2; return { task: {} }; } } });
+    const loads = calls(server, 'GET', '/tasks').length;
+    await user.click(sidebar().getByRole('button', { name: '+ New task' }));
+    await user.type(screen.getByPlaceholderText('Task name'), 'Pay rent');
+    await user.click(screen.getByRole('button', { name: 'Add & schedule' }));
+    await waitFor(() => expect(calls(server, 'GET', '/tasks')).toHaveLength(loads + 1));
+    await pass(2 * 60 * 1000);
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads + 1);
+  });
+
+  it('a reload that lands while a form is open keeps what was typed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const data = sampleData();
+    const server = await renderApp({ data });
+    const loads = calls(server, 'GET', '/tasks').length;
+    await user.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    await user.click(screen.getByText('Write report'));
+    const title = screen.getByPlaceholderText('Task name');
+    await user.clear(title);
+    await user.type(title, 'Write the annual report');
+    data.tasks = data.tasks.map((t) => (t.id === 't1' ? { ...t, title: 'Renamed elsewhere' } : t));
+    data.revision = 2;
+    await pass(30 * 1000);
+    await waitFor(() => expect(calls(server, 'GET', '/tasks')).toHaveLength(loads + 1));
+    expect(dialog('Edit task')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Task name')).toHaveValue('Write the annual report');
   });
 
   it('losing the connection shows the plan saved at the last load', async () => {
@@ -426,7 +559,7 @@ describe('<App> unhappy paths', () => {
     await screen.findByText(/Auto-scheduled/);
     server.state.down = true;
     act(() => { window.dispatchEvent(new Event('flow:refresh')); });
-    await waitFor(() => expect(server.fetch).toHaveBeenCalledTimes(1 + 8 + 8));
+    await waitFor(() => expect(server.fetch).toHaveBeenCalledTimes(1 + 9 + 9));
     expect(screen.getByText(/Auto-scheduled 1 blocks/)).toBeInTheDocument();
   });
 
@@ -669,6 +802,7 @@ describe('<App> inbox', () => {
     await renderApp({ data, routes: { 'GET /captures': () => (failing ? new Response('{}', { status: 500 }) : data.inbox) } });
     expect(sidebar().getByRole('button', { name: /Inbox 2/ })).toBeInTheDocument();
     failing = true;
+    data.revision = 2; // something changed: coming back reloads
     setVisibility('visible');
     await waitFor(() => expect(JSON.parse(localStorage.getItem('flow_snapshot')).saved_at).toBeGreaterThan(0));
     await act(async () => {});

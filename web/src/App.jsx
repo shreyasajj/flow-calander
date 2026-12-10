@@ -57,6 +57,9 @@ function Login({ onLogin, auth }) {
 }
 
 const SNAPSHOT_KEY = 'flow_snapshot';
+const POLL_MS = 30 * 1000;
+const FULL_RELOAD_MS = 60 * 60 * 1000;
+const OLD_SERVER_RELOAD_MS = 5 * 60 * 1000;
 
 function loadSnapshot() {
   try {
@@ -118,16 +121,22 @@ export default function App() {
   const [modal, setModal] = useState(null);
   const [toast, setToast] = useState('');
   const [offlineSince, setOfflineSince] = useState(null); // timestamp of the snapshot being shown
+  // The last full load: the server's revision then (null: an older server without one) and when.
+  const loaded = useRef({ revision: null, at: 0 });
 
+  const settingsRef = useRef(null); // the settings last loaded, for following the device's zone
   const apply = useCallback((d) => {
     setTasks(d.tasks); setProjects(d.projects); setEvents(d.events); setSchedule(d.schedule);
-    setSettings(d.settings); setBuddies(d.buddies); setNotifications(d.notifications);
+    setSettings(d.settings); settingsRef.current = d.settings; setBuddies(d.buddies); setNotifications(d.notifications);
     inboxRef.current = inboxOf(d.captures);
     setInbox(inboxRef.current);
   }, []);
 
   const refresh = useCallback(async () => {
-    const [tasks, projects, events, schedule, settings, buddies, notifications, captures] = await Promise.all([
+    const [revision, tasks, projects, events, schedule, settings, buddies, notifications, captures] = await Promise.all([
+      // Since P3 one small number says whether anything changed (see the polling below). An older
+      // server has none (404), and a failure here is the same as any other: the lists decide.
+      get('/revision').then((r) => (Number.isFinite(r?.revision) ? r.revision : null), () => null),
       get('/tasks'), get('/projects'), get('/events'), get('/schedule'),
       get('/settings'), get('/buddies'), get('/notifications'),
       // An older server has no inbox (404): hide it rather than fail the whole refresh. Any other
@@ -136,6 +145,7 @@ export default function App() {
     ]);
     const data = { tasks, projects, events, schedule, settings, buddies, notifications, captures };
     apply(data);
+    loaded.current = { revision, at: Date.now() };
     setOfflineSince(null);
     try {
       localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ ...data, saved_at: Date.now() }));
@@ -226,16 +236,36 @@ export default function App() {
     })();
   }, [refresh, apply, followDeviceZone]);
 
-  // Refresh every 5 minutes so the plan follows the clock and picks up
-  // calendar-feed syncs and incoming buddy proposals.
+  // Stay in sync while the app is on screen: every 30 seconds, and at once when it comes back into
+  // view, ask the server whether anything changed and load everything only when it did (or when the
+  // last full load is an hour old, so reminders never run out of plan). An older server without
+  // GET /revision is reloaded every five minutes and on coming back, as before. Offline, a full load
+  // is tried every 30 seconds. Nothing is asked while the page is hidden. A load replaces the lists
+  // only: an open form keeps what was typed into it.
   useEffect(() => {
     if (authState !== 'ready') return;
-    const tick = () => refresh()
-      .then(followDeviceZone)
-      .catch(() => setOfflineSince((s) => s ?? loadSnapshot()?.saved_at ?? Date.now()));
-    const id = setInterval(tick, offlineSince ? 30 * 1000 : 5 * 60 * 1000);
-    // Coming back to the app (phone unlocked, tab focused) → catch up immediately.
-    const onVisible = () => document.visibilityState === 'visible' && tick();
+    let busy = false;
+    const catchUp = async (cameBack) => {
+      const { revision, at } = loaded.current;
+      const age = Date.now() - at;
+      if (offlineSince) return refresh();
+      if (revision === null) return (cameBack || age >= OLD_SERVER_RELOAD_MS) && refresh();
+      const now = await get('/revision').then((r) => r.revision, (e) => {
+        if (e.status === 404) return null; // the server was replaced by an older one
+        throw e;
+      });
+      if (now !== revision || age >= FULL_RELOAD_MS) await refresh();
+    };
+    const tick = (cameBack = false) => {
+      if (busy || document.visibilityState === 'hidden') return;
+      busy = true;
+      catchUp(cameBack)
+        .then(() => followDeviceZone({ settings: settingsRef.current }))
+        .catch(() => setOfflineSince((s) => s ?? loadSnapshot()?.saved_at ?? Date.now()))
+        .finally(() => { busy = false; });
+    };
+    const id = setInterval(tick, POLL_MS);
+    const onVisible = () => document.visibilityState === 'visible' && tick(true);
     document.addEventListener('visibilitychange', onVisible);
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
   }, [authState, refresh, offlineSince, followDeviceZone]);

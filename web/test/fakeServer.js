@@ -49,6 +49,8 @@ export function installFakeServer({ data = sampleData(), routes = {}, authRequir
     'GET /sources': [],
     'GET /feed-info': { token: 'feedtoken' },
     'GET /tokens': [],
+    // Since P3 the server says whether anything changed; `data.revision` moves it in a test.
+    'GET /revision': () => ({ revision: data.revision ?? 1 }),
   };
   const table = { ...defaults, ...routes };
   const fetchMock = vi.fn(async (input, init = {}) => {
