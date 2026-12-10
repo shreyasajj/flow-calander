@@ -121,6 +121,17 @@ Android default-assistant workflow: Home Assistant's companion app can be set as
 - `spoken` never says something was created unless the transaction committed.
 - The answer arrives within `wait_ms` plus a small margin; `rest_command`'s 10-second timeout is above the 6-second wait.
 
+### 2.4 Checking on the real instance (owner step, outstanding)
+
+The automated checks (`server/test/component/ha-check.test.js`, `server/test/integration/voice.test.js`) run `ha-check.mjs` against a real Flow server, but no Home Assistant takes part in them. Until the steps below are done and recorded, the Home Assistant rows of `docs/REQUIREMENTS_TRACEABILITY.md` stay **Partial**.
+
+- [ ] Deploy this version of Flow. In Flow's **Settings → Home Assistant and other voice devices**, press **Create token**; put the shown `flow_token: "Bearer flow_…"` line into `secrets.yaml`; add the `rest_command` and the automation of §2.1; restart Home Assistant.
+- [ ] From any machine on the network, run `FLOW_URL=… FLOW_TOKEN=flow_… node server/scripts/ha-check.mjs` with that token: eight lines `ok`. Delete the capture it names from the inbox.
+- [ ] In Assist, typed first, then by voice, then through the phone's default-assistant gesture: "Flow, what's my plan today" (Flow's answer is spoken); "Flow, remind me to order an Ethernet cable" (spoken "Saved…", and the task or inbox item appears once); "turn off the kitchen light" (stays with Home Assistant, nothing reaches Flow).
+- [ ] Confirm or correct each **[assumed]** item of §1 on the installed version: `set_conversation_response` speaks the text; `context.id` stays the same when the action is retried inside one run; `trigger.device_id` is present; Assist waits long enough for a 6-second `wait_ms` (if it gives up sooner, lower `wait_ms` in the payload to 3000).
+- [ ] Revoke the token in Settings and say "Flow, what's next": Home Assistant speaks "Flow did not accept this device…". Create a new token afterwards.
+- [ ] Record the Home Assistant version and the outcome in the pull request, change the markers in §1 to [verified] or correct them, and set the Home Assistant rows of the traceability matrix to Implemented.
+
 ## 3. Credentials and transport
 
 - One integration token per Home Assistant instance, created in Flow's Settings, scopes `say`, `read`, `signals`, `notify`. It cannot read memories, change settings, delete anything or create tokens.
@@ -128,7 +139,7 @@ Android default-assistant workflow: Home Assistant's companion app can be set as
 - The token lives in `secrets.yaml`, never in automations.
 - For notifications Flow needs a Home Assistant long-lived access token (stored in Flow's settings, write-only in the API) with which it calls `notify` services. It is used for nothing else.
 - Transport: plain HTTP on the same host or a trusted LAN is acceptable; otherwise the owner's existing reverse proxy with TLS. Flow is not exposed to the internet for this integration: Home Assistant reaches Flow on the local network, and the phone reaches Home Assistant through whatever remote access Home Assistant already has.
-- Flow's rate limit (600 requests per minute per address, `server/src/index.js:29-34`) is far above what a voice surface produces.
+- Flow's rate limit (600 requests per minute per address, `server/src/index.js:32-37`) is far above what a voice surface produces.
 
 ## 4. Retries and failure behaviour
 

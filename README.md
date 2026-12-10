@@ -25,9 +25,10 @@ Give Flow your tasks (how long they take, when they're due, how important they a
 - **⇅ Google Calendar / CalDAV import** — subscribe to ICS feed URLs or CalDAV calendars; events sync every 15 minutes and become busy time the scheduler works around (all-day events are shown but don't block your hours). Handles timezones and recurring events.
 - **⇅ Two-way sync** — for CalDAV calendars (Nextcloud, Radicale, Baïkal, Fastmail…) Flow can also **push your scheduled blocks back**, so your plan shows up in every calendar app; blocks are updated/removed as the schedule reshuffles. Plus a **secret iCal feed URL** of your whole Flow schedule that you can subscribe to from Google Calendar (*Other calendars → From URL*), Apple Calendar or Outlook.
 - **🤝 Buddy scheduling (federation)** — link a friend's Flow instance with a shared secret. When you create a task you can send it to *their* calendar: their instance automatically finds time for it. If it fits, it's booked and you're both notified; if it doesn't fit, **they get notified that you tried, and you get notified that it couldn't be added**.
+- **🏠 Voice through Home Assistant** — say *"Flow, remind me to order an Ethernet cable"* or *"Flow, what's next"* to Home Assistant's Assist (on a speaker, or your phone's assistant button) and hear Flow's answer. Thoughts go to the inbox; "what's my plan today" and "what's next" are answered straight from your calendar, also when the AI is down. Home Assistant gets a token that can do this and nothing else. See [Home Assistant](#home-assistant).
 - **🔔 Notifications** — in-app alerts for buddy activity and scheduling outcomes.
 - **Projects** ("sprints") — color-coded, reflected on calendar blocks.
-- **Authelia / OIDC login** — sign in with your identity provider, or enable optional password protection.
+- **Authelia / OIDC login** — sign in with your identity provider, or enable optional password protection. Every device gets its own session, and **Sign out** ends it.
 - **Single container, single SQLite file** — trivial to run, back up, and migrate. No accounts, no telemetry.
 
 ## Install the server (Docker)
@@ -74,6 +75,10 @@ docker compose pull && docker compose up -d
 
 Your tasks and settings live in the `flow-data` volume and survive updates. The release notes for each version are on the [releases page](https://github.com/shreyasajj/flow-calander/releases).
 
+**Signing in again once, after the update that brings session tokens.** Before it, signing in with `APP_PASSWORD` handed the password back to the device as its token. Now each sign-in gets its own random session token, and the password is no longer accepted as a token. So **every device that signed in with the password is asked to sign in once more** (browser, PWA and the Android app; anything waiting on the device to be sent is kept and sent after you sign in). Devices signed in through Authelia stay signed in. Scripts that sent the password as `x-auth-token` must sign in first; see [API](#api).
+
+**How long a password sign-in lasts.** A device stays signed in while you use it, and is signed out after `SESSION_DAYS` (default 30) without use. **Sign out** ends that device's session at once. Changing or removing `APP_PASSWORD` signs every password device out at the next start.
+
 **Automatic backup before a database upgrade.** When a new version needs to change the database, Flow first writes a copy to `backups/flow-pre-v<N>-<time>.db` in the data volume (`<N>` is the first new schema version, `<time>` milliseconds since 1970). The five newest copies are kept, also when an upgrade fails, so a server that fails on every start does not fill the disk. A start without a schema change writes no backup. If an upgrade step fails, Flow does not start, the error names the step and the backup, and the database is left as it was before that step.
 
 **Going back to an older version:**
@@ -95,12 +100,12 @@ Set these in `docker-compose.yml` (or with `-e` on `docker run`):
 | Env var | Default | Purpose |
 |---|---|---|
 | `TZ` | UTC | Your timezone when Flow starts for the first time. After that the zone lives in **Settings → Time zone** (and follows your device when you travel). |
-| `APP_PASSWORD` | *(unset)* | Enables password/header login; can coexist with OIDC. |
+| `APP_PASSWORD` | *(unset)* | Enables password login; can coexist with OIDC. Signing in returns a session token for that device (sent as `x-auth-token`); the password itself is not accepted as a token. Changing it signs every password device out. Without `APP_PASSWORD` or OIDC, anyone who can reach Flow can read and change everything: Flow logs a warning at every start, Settings says so, and Home Assistant tokens cannot be created. |
 | `OIDC_ISSUER` | *(unset)* | Authelia issuer URL; enables OIDC with the three settings below. |
 | `OIDC_CLIENT_ID` | *(unset)* | Registered OIDC client ID. |
 | `OIDC_CLIENT_SECRET` | *(unset)* | Plaintext OIDC client secret (keep private). |
 | `OIDC_REDIRECT_URI` | *(unset)* | Public callback URL: `https://flow.example.com/api/auth/oidc/callback`. |
-| `OIDC_SESSION_DAYS` | `30` | How long an Authelia sign-in lasts, in days (1–365). |
+| `SESSION_DAYS` | `30` | How long a sign-in lasts, in days (1–365). A password sign-in is renewed while the device uses it; an Authelia sign-in ends after this time. `OIDC_SESSION_DAYS` is still read when `SESSION_DAYS` is not set. |
 | `OLLAMA_URL` | `http://localhost:11434` | Ollama server for voice/AI task capture (`http://host.docker.internal:11434` if Ollama runs on the Docker host). Also editable in Settings. |
 | `OLLAMA_MODEL` | `llama3.2` | Model to use (`ollama pull llama3.2` first). Also editable in Settings. |
 | `WHISPER_URL` | *(unset)* | Optional self-hosted Whisper server for fully local speech-to-text. Also editable in Settings. |
@@ -294,11 +299,11 @@ What matters behind a proxy:
 
 Open `https://flow.example.com` and choose **Sign in with Authelia**.
 
-- Sessions last 30 days (`OIDC_SESSION_DAYS`) and survive restarts and updates: they're stored in `flow.db`, as SHA-256 hashes only. The browser gets an HTTP-only, SameSite=Lax cookie.
+- Sessions last 30 days (`SESSION_DAYS`) and survive restarts and updates: they're stored in `flow.db`, as SHA-256 hashes only. The browser gets an HTTP-only, SameSite=Lax cookie.
 - **Sign out** ends the Flow session and clears its offline snapshot. It does not end your Authelia SSO session.
 - Authorization codes, provider tokens and the client secret never reach browser storage.
 
-**Password and OIDC together.** With OIDC on and `APP_PASSWORD` unset, the API requires an OIDC session and password login is turned off. Set `APP_PASSWORD` as well to keep password access (the `x-auth-token` header) for scripts. The Android app signs in with Authelia through the phone's browser and gets its own session token, so it doesn't need `APP_PASSWORD`. A separately hosted PWA does, because CORS does not enable cross-origin cookie authentication.
+**Password and OIDC together.** With OIDC on and `APP_PASSWORD` unset, the API requires an OIDC session and password login is turned off. Set `APP_PASSWORD` as well to keep password sign-in for scripts: they sign in with the password and send the session token they get back as `x-auth-token` (see [API](#api)). Home Assistant does not need it; it uses its own token (see [Home Assistant](#home-assistant)). The Android app signs in with Authelia through the phone's browser and gets its own session token, so it doesn't need `APP_PASSWORD`. A separately hosted PWA does, because CORS does not enable cross-origin cookie authentication.
 
 #### Forward-auth instead of OIDC
 
@@ -337,6 +342,16 @@ then set its URL (and a model like `Systran/faster-whisper-small`) under **Setti
 
 **Spoken replies:** the same server reads the AI's replies aloud (`/v1/audio/speech`). With speaches, install a voice model once (`speaches-ai/Kokoro-82M-v1.0-ONNX` is the default; see the speaches docs), then use **Settings → Spoken replies → Test voice**. Turn it on with **🔈 Speak replies** in the AI dialog; the choice is remembered on that device.
 
+### Home Assistant
+
+Talk to Flow through Home Assistant's Assist: *"Flow, what's my plan today"*, *"Flow, what's next"*, *"Flow, remind me to call the bank"*. Home control stays with Home Assistant; only sentences starting with "Flow" go to Flow.
+
+1. In Flow, **Settings → Home Assistant and other voice devices → Create token**. The token is shown once, with a **Copy** button and the line to paste into Home Assistant's `secrets.yaml`. Flow keeps only a fingerprint of it.
+2. Add the `rest_command` and the automation from [docs/HOME_ASSISTANT.md](docs/HOME_ASSISTANT.md) §2.1 and restart Home Assistant.
+3. Check the connection without Home Assistant: `FLOW_URL=http://flow.lan:3000 FLOW_TOKEN=flow_… node server/scripts/ha-check.mjs` sends exactly what Home Assistant sends and prints `ok` or `FAILED` for each of eight steps.
+
+**What the token can do:** tell Flow something (`POST /api/say`, `POST /api/capture`) and read the plan and status (`GET /api/schedule`, `GET /api/status`). Nothing else: no settings, no deleting, no other tokens; any other route answers `403`. **Revoke** in Settings cuts it off at once. A server without sign-in (no `APP_PASSWORD`, no OIDC) cannot create tokens.
+
 ### Capture inbox
 Anything you say or type with **Save for later** in the 🎤 dialog goes to the inbox. Flow stores the words first, then asks the AI to split them into items: **tasks**, **events**, **ideas**, **notes** and **questions**. Open it with **📥 Inbox** in the sidebar, or **Inbox** at the top of the task list on a phone; the number is what is new or still waiting.
 
@@ -370,7 +385,7 @@ Flow keeps one time zone for the whole calendar, set in **Settings → Time zone
 With several devices following, the last one to arrive somewhere new wins. Turn following off if one of them lives in a different zone.
 
 ### Buddy scheduling
-1. You: **Settings → Buddies** → add your friend with their Flow URL (leave secret empty to generate one).
+1. You: **Settings → Buddies** → add your friend with their Flow URL (leave secret empty to generate one). The secret is shown once, right after you add them, with a **Copy** button; Flow does not show it again. Lost it? Remove the buddy and add them again.
 2. Them: add you on their instance with **your URL** and the **same secret**.
 3. Create a task → *Schedule on: [their] calendar* → their instance finds time or both of you get a "couldn't fit" notification. Both instances must be reachable from each other (public HTTPS or a shared tailnet/VPN).
 
@@ -385,7 +400,7 @@ Deterministic and instant: no subscription and no cloud service involved.
 
 ## API
 
-Everything the UI does goes through a small JSON API (`/api/tasks`, `/api/events`, `/api/projects`, `/api/settings`, `/api/schedule`, `/api/sources`, `/api/buddies`, `/api/notifications`, `/api/ai/task`, `/api/ai/assist`, `/api/capture`, `/api/captures`, `/api/capture-items`, `/api/status`), so it's easy to script:
+Everything the UI does goes through a small JSON API (`/api/tasks`, `/api/events`, `/api/projects`, `/api/settings`, `/api/schedule`, `/api/sources`, `/api/buddies`, `/api/notifications`, `/api/ai/task`, `/api/ai/assist`, `/api/capture`, `/api/captures`, `/api/capture-items`, `/api/say`, `/api/tokens`, `/api/status`), so it's easy to script:
 
 ```bash
 curl -X POST localhost:3000/api/tasks \
@@ -424,11 +439,21 @@ curl -X POST localhost:3000/api/capture \
 | `DELETE /api/captures/:id` | Delete a capture and its items; tasks and events made from it stay |
 | `POST /api/capture-items/:id/apply` | Make an open item a task (optional body overrides task fields) |
 | `PATCH /api/capture-items/:id` | `{ "status": "dismissed" }`, `{ "status": "open" }`, or `{ "status": "applied", "entity_type": "task" \| "event", "entity_id": "…" }` |
+| `GET /api/captures?kind=command` | The questions `/api/say` answered ("what's next"); the inbox leaves them out |
+| `POST /api/say` | One sentence, as Home Assistant sends it: "what's my plan today" and "what's next" are answered from the calendar without the AI (`200`); anything else is a capture, exactly as `POST /api/capture` |
+| `GET /api/tokens`, `POST /api/tokens`, `DELETE /api/tokens/:id` | List, create (`{ "name": "…", "scopes": ["say","read"] }`; the token is in this reply only) and revoke integration tokens. Needs a full sign-in |
 | `GET /api/status` | Schema version, captures waiting and the last error, last successful AI call |
 
 The full contracts, errors included, are in [docs/API.md](docs/API.md) §1–§2.
 
-If `APP_PASSWORD` is set, add `-H 'x-auth-token: <password>'`.
+**With `APP_PASSWORD` set,** sign in once and send the session token the server returns (the password itself is not accepted as a token):
+
+```bash
+TOKEN=$(curl -s -X POST localhost:3000/api/auth/login -H 'Content-Type: application/json' -d '{"password":"…"}' | jq -r .token)
+curl localhost:3000/api/tasks -H "x-auth-token: $TOKEN"
+```
+
+The session stays valid while it is used and ends after `SESSION_DAYS` without use; `POST /api/auth/logout` with the same header ends it. A script that only needs to add things or read the plan can use an integration token instead: create one in **Settings → Home Assistant and other voice devices** and send `-H "Authorization: Bearer flow_…"`. It reaches `POST /api/say`, `POST /api/capture`, `GET /api/schedule` and `GET /api/status`, nothing else.
 
 ## Tests
 
@@ -447,6 +472,7 @@ The integration suite runs against real services:
 - a real OIDC authorization server (`oidc-provider`), started automatically on loopback: password sign-in, consent/grants, discovery, PKCE, signed ID tokens, session cookies, calendar writes, logout, SSO re-login, and independent sessions for two users;
 - a real ICS feed over HTTP;
 - two separate Flow instances that schedule tasks for each other;
+- the voice front door: sign in, create an integration token, run `server/scripts/ha-check.mjs` (the requests Home Assistant sends) against the server, then revoke the token and see the check refused. No Home Assistant takes part; checking a real instance is a manual step (`docs/HOME_ASSISTANT.md` §2.4);
 - **CalDAV two-way sync** against a real Radicale server: `pip install radicale`, or set `RADICALE_URL`;
 - **AI capture** against a real Ollama model: set `OLLAMA_URL`, and optionally `OLLAMA_MODEL` (default `qwen2.5:0.5b`).
 

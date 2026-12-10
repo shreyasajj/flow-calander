@@ -68,11 +68,12 @@ Rules for every phase:
 ## P2: Voice front door
 
 - **Goal:** I pull out my phone, invoke Home Assistant, say "Flow, …", and hear a truthful confirmation.
-- **Scope:** `api_tokens` with scopes; session tokens replacing the password-as-token; constant-time comparison; buddy secrets no longer listed; `POST /api/say` (capture plus a first table of deterministic intents: today's plan, what is next); token management in Settings; Home Assistant configuration as in `docs/HOME_ASSISTANT.md` §2, verified on the owner's instance; small defect fix: the assistant no longer inserts a project before the user confirms (`server/src/ai.js:111-116`).
+- **Scope:** `api_tokens` with scopes; session tokens replacing the password-as-token; constant-time comparison; buddy secrets no longer listed; `POST /api/say` (capture plus a first table of deterministic intents: today's plan, what is next); token management in Settings; Home Assistant configuration as in `docs/HOME_ASSISTANT.md` §2, verified on the owner's instance; small defect fix: the assistant no longer inserts a project before the user confirms (`server/src/ai.js:83-103`, done).
 - **Non-goals:** notifications through Home Assistant (P7); sensors (P12); a custom integration; conversations.
 - **Dependencies:** P1.
 - **Acceptance:** S-14 (Home Assistant retry with the same key creates one task), S-02 (five obligations captured by voice during a session), spoken replies truthful with Ollama down; a token with scope `say` gets `403` on `/api/settings`.
 - **Independently usable because:** voice capture works from any room or the lock screen without opening Flow.
+- **Plan:** `docs/superpowers/plans/2026-12-10-phase-2.md`. Verification on the owner's Home Assistant instance is outstanding (`docs/HOME_ASSISTANT.md` §2.4).
 
 ## P3: Truthful, stable scheduler
 
@@ -184,6 +185,6 @@ Small, independent, and worth doing whenever a phase touches the file:
 | Fix | Where |
 |---|---|
 | README corrections listed in `GAP_ANALYSIS.md` §3 | `README.md` |
-| Assistant inserts a project before confirmation | `server/src/ai.js:111-116` (scheduled in P2) |
+| Assistant inserts a project before confirmation | `server/src/ai.js:83-103` (done in P2: drafts propose `new_project`, created with the task) |
 | Timeout on model calls | `server/src/ai.js:64-90` (P1 adds it for captures) |
 | `DELETE /api/tasks/:id` answers 200 for an unknown id | `server/src/index.js:187-190` |

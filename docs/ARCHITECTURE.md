@@ -297,11 +297,11 @@ Multi-device consistency: the server is authoritative. Rows carry `version`; a w
 
 | Weakness today | Change | Phase |
 |---|---|---|
-| The login token is the password | `POST /api/auth/login` issues a random session token; only its SHA-256 is stored (the `SessionStore` in `server/src/oidc.js:58-82` is generalised). Clients holding the old value are asked to sign in once | P2 |
-| Password compared with `===` | Constant-time comparison | P2 |
-| No scoped credentials | `api_tokens`: named, hashed, with scopes (`say`, `capture`, `read`, `signals`, `notify`), last-used time, revocation. Shown once at creation | P2 |
-| Open API when no auth is configured | Unchanged for loopback and private use; the UI shows a standing warning, and integration tokens cannot be created on an open server. Whether to refuse to start is an owner decision (§13) | P2 |
-| `GET /api/buddies` returns secrets | Secret returned only at creation | P2 |
+| The login token is the password | `POST /api/auth/login` issues a random session token; only its SHA-256 is stored (one `SessionStore` for every sign-in, `server/src/sessions.js`). Clients holding the old value are asked to sign in once. Password sessions are renewed while used (once less than half the lifetime is left) and end after `SESSION_DAYS` unused; Authelia sessions keep a fixed lifetime. Changing or removing `APP_PASSWORD` ends every password session at the next start: the server keeps a salted scrypt check value of the password (never the password) to notice the change | P2 (done) |
+| Password compared with `===` | Constant-time comparison (also the feed token and buddy secrets) | P2 (done) |
+| No scoped credentials | `api_tokens`: named, hashed, with scopes (`say`, `capture`, `read`, `signals`, `notify`), last-used time, revocation. Shown once at creation | P2 (done) |
+| Open API when no auth is configured | Unchanged for loopback and private use; the UI shows a standing warning, and integration tokens cannot be created on an open server. The owner decided it does not refuse to start (§13 item 3); it logs a warning at every start | P2 (done) |
+| `GET /api/buddies` returns secrets | Secret returned only at creation | P2 (done) |
 | CalDAV passwords and buddy secrets in clear text | Optional encryption of secret columns with a key from `FLOW_SECRET_KEY`; without the key, behaviour is as today | P14 |
 | `PUT /api/settings` stores arbitrary keys | Known keys only, with value validation | P4 |
 | Server fetches user-supplied URLs | Accepted for a single-owner server; documented | – |

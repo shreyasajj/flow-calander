@@ -10,14 +10,27 @@ All paths are under `/api`. JSON in and out. Times are epoch milliseconds unless
 
 | Credential | Sent as | Scope |
 |---|---|---|
-| Session token (password login from P2, or app OIDC session) | `x-auth-token` | Full |
+| Session token from `POST /api/auth/login` (password) or from the app's Authelia sign-in | `x-auth-token` | Full |
 | Browser OIDC session | Cookie, with the existing origin check on writes | Full |
-| Integration token (P2) | `Authorization: Bearer flow_…` | Only the scopes granted to the token |
+| Integration token | `Authorization: Bearer flow_…` | Only the routes its scopes list (table below) |
 | No authentication configured | – | Full (existing behaviour) |
 
-Scopes: `capture` (create captures), `say` (natural-language endpoint; implies `capture`), `read` (plan, today, status), `signals` (post sensor readings), `notify` (acknowledge notifications). An integration token never has access to settings, tokens, memories, or deletion of anything. A token used outside its scopes gets `403`.
+The password itself is not a credential: it is sent only to `POST /api/auth/login`, which answers with a random session token (stored by the server as a SHA-256 only). A device that still sends the password as `x-auth-token` gets `401 { "error": "Unauthorized" }` and signs in again. Password sessions are renewed while they are used and end after `SESSION_DAYS` (default 30) unused; signing out ends one at once, and starting the server with a changed or removed `APP_PASSWORD` ends all of them. Authelia sessions keep their fixed lifetime.
 
-Until P2 there are no integration tokens; new P1 endpoints use the existing check (`server/src/index.js:85-98`).
+A request with an `Authorization: Bearer` header is judged by that header alone: a cookie or `x-auth-token` sent with it is never consulted. A bearer value that is not a live integration token is `401 { "error": "Unauthorized", "code": "unauthorized", "spoken": "Flow did not accept this device. Its token may have been revoked." }`; a live token on a route its scopes do not list is `403 { "error": "This token is not allowed to do that", "code": "forbidden", "spoken": "This device is not allowed to do that in Flow." }`. `Authorization` is not in `Access-Control-Allow-Headers`: integration tokens are for servers such as Home Assistant, not for web pages.
+
+What each scope reaches (exact method and path; anything else, including routes added later, is `403` for a token):
+
+| Method | Path | Scope |
+|---|---|---|
+| `POST` | `/api/say` | `say` |
+| `POST` | `/api/capture` | `capture` or `say` |
+| `GET` | `/api/schedule` | `read` |
+| `GET` | `/api/status` | `read` |
+
+`signals` and `notify` are accepted and grant nothing yet (they are used from P12 and P7), so a Home Assistant token created now does not have to be replaced later. An integration token never has access to settings, tokens, memories, or deletion of anything.
+
+`/api/health`, `/api/auth` and below, `/api/federation` and below, and `/api/feed/…` authenticate themselves or are public.
 
 ### 1.2 Errors
 
@@ -107,7 +120,7 @@ Request:
 | Field | Rules |
 |---|---|
 | `text` | Required string, 1–8,000 characters after trimming |
-| `source` | Optional: `app`, `voice`, `share`, `assist_fallback`, `offline`, `api` (default `api`). Anything else is `400` |
+| `source` | Optional: `app`, `voice`, `share`, `assist_fallback`, `offline`, `api`, `home_assistant` (default `api`). Anything else is `400` |
 | `idempotency_key` | Optional; header `Idempotency-Key` takes precedence |
 | `wait_ms` | Optional integer 0–8000, default 0. How long to wait for interpretation before answering |
 | `captured_at` | Optional: when the words were said, in milliseconds since 1970, for a capture a device kept while it could not send it. A whole number, at most five minutes ahead of the server's clock and at most a year old; anything else is `400`. Stored as the capture's `created_at`; relative dates ("tomorrow") are read from this time, in the planning time zone. Without it, the time the request arrives |
@@ -137,9 +150,11 @@ When every kept item is of one kind other than `task`, `spoken` names it ("kept 
 
 Browsers and the app may send the `Idempotency-Key` header cross-origin (it is listed in `Access-Control-Allow-Headers`).
 
+A capture sent with an integration token records that token's id (`captures.token_id`), so it can be traced to the device; the id is not part of the capture view.
+
 ### `GET /api/captures`
 
-Query: `limit` (1–200, default 50), `status` (optional filter).
+Query: `limit` (1–200, default 50), `status` (optional filter), `kind` (`command` lists the questions `/api/say` answered, such as "what's next"; anything else lists the inbox, which leaves commands out). `counts` are unchanged in meaning.
 
 ```json
 {
@@ -208,28 +223,38 @@ Later phases add keys (`plan`, `notifications`, `integrations`). Clients must ig
 
 ---
 
-## 3. P2: voice front door and tokens (firm for shapes, provisional for intent list)
+## 3. P2: voice front door and tokens (firm)
 
 ### `POST /api/say`
 
-The single natural-language entry point for Home Assistant and any other voice surface. Scope `say`.
+The single natural-language entry point for Home Assistant and any other voice surface. Scope `say`, or a full sign-in.
 
-Request: `{ "text": "what should I do next", "source": "home_assistant", "device": "phone", "conversation_id": null, "idempotency_key": "…", "wait_ms": 5000 }`.
+Request: `{ "text": "what's next", "source": "home_assistant", "device": "phone", "conversation_id": null, "idempotency_key": "…", "wait_ms": 5000 }`. The fields and their rules are those of `POST /api/capture`, except that `wait_ms` defaults to 5000. `device` and `conversation_id` are accepted and ignored whatever their type (`null` included); nothing uses them before P9.
 
 Behaviour:
 
-1. Store the text as a capture (so nothing said is ever lost, and every command is traceable).
-2. Try the deterministic intent table. On a match, run it, mark the capture `kind = 'command'`, and answer.
-3. Otherwise interpret as a capture, exactly as `POST /api/capture`.
-4. From P9, questions and change requests that extraction identifies go to the assistant, with `conversation_id` continuity.
+1. Validate (a `400` carries `spoken`, as for `/api/capture`). Match the sentence against the intent table below; matching is a pure function, so it happens before anything is stored.
+2. Store the sentence as a capture, `kind = 'command'` (stored already processed, so it never waits for the AI) or `kind = 'capture'`. From here it cannot be lost. Idempotency and the 120-second repeat rule work as for `/api/capture`; the repeat rule also compares `kind`.
+3. The stored row decides what is answered: a repeat with the same key is answered as what was stored first, whatever its body says.
+4. A command is answered from the calendar as it is now, without a model: `200` with the envelope, `capture.status` `processed`, and `results: [{ "type": "answer", "action": "found", "topic": "plan_today" | "whats_next", "items": [{ "type": "task" | "event", "id", "title", "start_ts", "end_ts" }] }]`. `items` lists exactly the entries named in `spoken` plus those counted as "and N more". A repeated command answers again from the current plan and writes nothing new.
+5. If the plan cannot be read: `500` with the full envelope, `ok: false`, `error: "Could not read the plan"`, `code: "internal"`, `spoken: "I couldn't read your plan just now."`. The sentence is already stored.
+6. Anything else is exactly `POST /api/capture`: `201` with the envelope, or `200` with `capture.duplicate: true` for a repeat.
+7. From P9, questions and change requests that extraction identifies go to the assistant, with `conversation_id` continuity.
 
-Response: the envelope. `results[].type` may also be `answer` (`{ "type": "answer", "action": "found", "topic": "plan_today" }`).
+Commands are left out of `GET /api/captures` (the inbox); `GET /api/captures?kind=command` lists them.
+
+The P2 intent table (whole-sentence matches only, at most eight words, after lower-casing, removing punctuation and a leading "hey", "ok", "flow" or "please" and a trailing "please"; a sentence with more in it is captured):
+
+| Intent | Examples that match | Examples that are captured instead |
+|---|---|---|
+| `plan_today` | "what's my plan today", "what does my day look like", "what do I have today" | "my plan today is to finish the report", "what's my plan tomorrow" |
+| `whats_next` | "what's next", "what's up next", "what's next on my calendar" | "remind me what's next week", "what should I do next" (P5) |
 
 Intents available by phase:
 
 | Phase | Utterances (patterns, not exact strings) | Service called |
 |---|---|---|
-| P2 | "what's my plan today", "what's next" | Stored plan summary |
+| P2 | "what's my plan today", "what's next" | The plan as `GET /api/schedule` returns it (replanned on read until P3) |
 | P4 | "I'm awake", "good morning" | Day start |
 | P5 | "what should I do next/now", "how long can I keep working", "do I have time to/for …", "why are you recommending this" | Next action, freedom, what-if, explanation |
 | P6 | "give me another hour/N minutes", "I'm starting/stopping/pausing …", "reset/reorganise my day", "clear my evening", "undo that" | Focus sessions, reset, undo |
@@ -242,17 +267,20 @@ Intents available by phase:
 
 | Endpoint | Auth | Request | Response |
 |---|---|---|---|
-| `GET /api/tokens` | Full | – | `[{ id, name, scopes, created_at, last_used_at, revoked_at }]` (never the secret) |
-| `POST /api/tokens` | Full | `{ name, scopes: ["say","read"] }` | `{ id, name, scopes, created_at, token: "flow_…" }`; the token is shown once. `400` with `fields` for a bad name or scope; `400` on an open server (no authentication configured) |
+| `GET /api/tokens` | Full | – | `[{ id, name, scopes, created_at, last_used_at, revoked_at }]`, newest first, revoked ones included (never the secret or its hash). `last_used_at` is recorded at most once a minute |
+| `POST /api/tokens` | Full | `{ name, scopes: ["say","read"] }`: `name` 1–60 characters after trimming; `scopes` a non-empty list drawn from `say`, `capture`, `read`, `signals`, `notify` (stored once each, in that order) | `{ id, name, scopes, created_at, token: "flow_…" }`; the token is shown once and only its SHA-256 is stored. `400 { error, code: "invalid_request", fields }` for a bad name or scope; `400 { error: "Set APP_PASSWORD or OIDC before creating tokens", code: "invalid_request" }` on an open server (no authentication configured) |
 | `DELETE /api/tokens/:id` | Full | – | `{ ok: true }` (revokes; revoking again keeps the first time); `404 { error: "Token not found", code: "not_found" }` for an unknown id |
 
 ### Changed in P2
 
 | Endpoint | Change | Compatibility |
 |---|---|---|
-| `POST /api/auth/login` | `token` in the response is a random session token, not the password | Clients holding the old value get `401` once and sign in again |
-| `POST /api/auth/logout` | Available in password mode as well | Additive |
-| `GET /api/buddies` | `secret` omitted | The UI shows the secret only when the buddy is created |
+| `POST /api/auth/login` | `token` in the response is a random session token, not the password | Clients holding the old value get `401` once and sign in again. Replies under `/api/auth` carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer` in every mode |
+| `POST /api/auth/logout` | Available in every mode. With a password session in `x-auth-token` it ends that session; otherwise, with OIDC, the Authelia handler runs as before; without OIDC it answers `{ ok: true }` (nothing to end). Always `200 { ok: true }` | Additive; an older server answers `404`, which the UI treats as signed out |
+| `GET /api/auth` | `authenticated` in every mode: `true` on an open server and for a session (header or cookie), `false` otherwise (an integration token is not a sign-in). Without OIDC `{ required, authenticated }`; with OIDC `{ required, oidc: true, password, authenticated }` | Additive |
+| `GET /api/buddies` | `secret` omitted. `POST /api/buddies` still returns it, the only time it is shown | The UI shows the secret only when the buddy is created |
+| `POST /api/ai/task`, `POST /api/ai/assist` | A project name that matches no project is no longer created; the draft has `project_id: null` and `new_project: "<name>"` (trimmed, at most 80 characters) | Additive; an older UI ignores `new_project` and saves the task without a project |
+| `POST /api/tasks` | Optional `new_project` (string): with no `project_id`, the project of that name (case-insensitive) is found or created together with the task, in one transaction. Not a string: `400 Invalid project name`. Response unchanged | Additive |
 | Any `/api` route, errors no handler answers (a body that is not valid JSON, an unexpected failure) | `{ "error": "The request could not be read", "code": "invalid_request" }` with the original 4xx, or `{ "error": "Something went wrong", "code": "internal" }` with 500, instead of Express's HTML page. The request body is never repeated or logged. On `/api/say` the reply also has `spoken` | Clients that read `error` keep working |
 
 ---

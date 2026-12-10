@@ -30,7 +30,9 @@ Because every statement in it is idempotent:
 | Existing, any earlier Flow version | 001 adds whatever that version lacked and changes nothing else; version 1 is recorded; later migrations follow |
 | Already migrated | Nothing before the first pending version runs |
 
-No detection of "which old version is this" is needed, which is the point of making the baseline idempotent. `oidc_sessions` is still created by `SessionStore` (`server/src/oidc.js:62`) and is left alone; it moves into a migration when P2 generalises sessions.
+No detection of "which old version is this" is needed, which is the point of making the baseline idempotent.
+
+`oidc_sessions` is no longer created by code. Before P2, `SessionStore` created it lazily, so it exists only on a server that once had OIDC configured. Migration 003 copies its live rows into `sessions` when the table is present and leaves it in place (it holds hashes only); a later release drops it (§5 rule 3).
 
 ## 3. Backup before migrating
 
@@ -70,7 +72,7 @@ Column lists are the design intent; each phase's implementation plan fixes the e
 |---|---|---|
 | P1 | `001-baseline` | Current schema, unchanged |
 | P1 | `002-captures` | `captures(text, source, idempotency_key UNIQUE-when-present, status, attempts, bad_outputs, next_attempt_at, last_error, processed_at)`; `capture_items(capture_id → captures CASCADE, position, kind, title, detail, fields JSON, status, entity_type, entity_id)` |
-| P2 | `003-tokens-sessions` | `api_tokens(name, hash UNIQUE, scopes JSON, last_used_at, revoked_at)`; `sessions(hash PK, kind, expires)` replacing `oidc_sessions` (rows copied); `captures.token_id` |
+| P2 | `003-tokens-sessions` (as built, `server/src/migrations/003-tokens-sessions.js`) | `sessions(hash PK, kind, expires, created_at DEFAULT 0)` with an index on `expires`, for every sign-in (`browser`, `app`, `password`); live rows of `oidc_sessions` copied when that table exists, which is left in place. `api_tokens(id PK, name, hash UNIQUE, scopes JSON, created_at, last_used_at, revoked_at)`. `captures.kind` (`capture` or `command`, default `capture`) and `captures.token_id` (the integration token that sent it). Hashes are SHA-256; no token is stored |
 | P3 | `004-plans` | `plans(reason, summary JSON, duration_ms)`; `schedule_blocks` + `plan_id`, `seq`, `kind` (`task`), `locked`, `status`; `kv(key PK, value)` for `revision`, `plan_dirty` |
 | P3 | `005-task-planning-fields` | `tasks` + `deadline_kind` (`hard`/`soft`, backfilled `soft`), `earliest_start_ts`, `commitment` (`self`/`external`), `done_minutes` (default 0), `updated_at`, `version`; `events` + `updated_at`, `version`, `locked`; `event_series` + `zone`, `keep_zone` |
 | P4 | `006-profile` | `profile(key PK, value JSON, source, updated_at)`; `day_profiles(name, kind)`; `availability_windows(day_profile_id, weekday, start_minute, end_minute, area, discretionary)`; `day_overrides(day PK, day_profile_id)`; `day_state(day PK, started_at, start_source, ended_at)`; `transition_costs(from_context, to_context, minutes, source)`; `tasks` + `context`, `travel_before_minutes`, `travel_after_minutes`; `events` + `travel_before_minutes`, `travel_after_minutes`; `schedule_blocks.kind` gains `recovery`, `transition`, `travel` |
