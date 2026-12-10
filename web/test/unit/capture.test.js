@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { sendCapture, newKey } from '../../src/capture.js';
-import { installFakeServer, fail } from '../fakeServer.js';
+import { describe, it, expect, vi } from 'vitest';
+import { sendCapture, newKey, captureOrQueue, flushCaptureQueue, queuedCaptures, QUEUE_KEY } from '../../src/capture.js';
+import { installFakeServer, fail, offline } from '../fakeServer.js';
 
 const envelope = (spoken = 'Saved. I added 1 task.') => ({
   ok: true, spoken, capture: { id: 'c1', status: 'processed', duplicate: false }, conversation_id: null,
@@ -32,5 +32,104 @@ describe('sending a capture', () => {
   it('a refusal from the server is passed on with its status', async () => {
     installFakeServer({ routes: { 'POST /capture': fail(400, 'Text is required') } });
     await expect(sendCapture('', 'app')).rejects.toMatchObject({ message: 'Text is required', status: 400 });
+  });
+});
+
+const queue = (...entries) => localStorage.setItem(QUEUE_KEY, JSON.stringify(entries));
+const entry = (text, key) => ({ text, source: 'app', key, queued_at: 1 });
+/** Answers each POST /capture with the next handler in the list. */
+const inTurn = (...handlers) => (req) => handlers.shift()(req);
+
+describe('captures while the server cannot be reached', () => {
+  it('when the server cannot be reached the capture waits on the device', async () => {
+    installFakeServer({ routes: { 'POST /capture': offline() } });
+    expect(await captureOrQueue('call the plumber', 'app')).toEqual({ where: 'device' });
+    const [waiting] = queuedCaptures();
+    expect(waiting).toMatchObject({ text: 'call the plumber', source: 'app' });
+    expect(waiting.key).toMatch(/^[0-9a-f]{32}$/);
+    expect(waiting.queued_at).toBeGreaterThan(0);
+  });
+
+  it('a capture that reaches the server is not queued', async () => {
+    const server = installFakeServer({ routes: { 'POST /capture': envelope() } });
+    expect(await captureOrQueue('buy milk', 'app')).toEqual({ where: 'server', reply: envelope() });
+    expect(queuedCaptures()).toEqual([]);
+    expect(server.calls[0].body.source).toBe('app');
+  });
+
+  it('a refusal is not queued', async () => {
+    installFakeServer({ routes: { 'POST /capture': fail(400, 'Text is required') } });
+    await expect(captureOrQueue('', 'app')).rejects.toMatchObject({ status: 400 });
+    expect(queuedCaptures()).toEqual([]);
+  });
+
+  it('the queued copy has the key that was tried, so a lost answer cannot make a duplicate', async () => {
+    const server = installFakeServer({ routes: { 'POST /capture': offline() } });
+    await captureOrQueue('call the plumber', 'app');
+    expect(queuedCaptures()[0].key).toBe(server.calls[0].body.idempotency_key);
+  });
+
+  it('waiting captures are sent oldest first with their original keys', async () => {
+    queue(entry('first', 'k1'), entry('second', 'k2'));
+    const server = installFakeServer({ routes: { 'POST /capture': envelope() } });
+    expect(await flushCaptureQueue()).toBe(2);
+    expect(server.calls.map((c) => [c.body.text, c.body.idempotency_key, c.body.source])).toEqual([['first', 'k1', 'app'], ['second', 'k2', 'app']]);
+    expect(queuedCaptures()).toEqual([]);
+  });
+
+  it('sending stops at the first failure and keeps the rest', async () => {
+    queue(entry('first', 'k1'), entry('second', 'k2'), entry('third', 'k3'));
+    const server = installFakeServer({ routes: { 'POST /capture': inTurn(() => envelope(), offline()) } });
+    expect(await flushCaptureQueue()).toBe(1);
+    expect(server.calls).toHaveLength(2);
+    expect(queuedCaptures().map((q) => q.key)).toEqual(['k2', 'k3']);
+  });
+
+  it('a capture the server refuses as invalid is dropped so the rest can go', async () => {
+    queue(entry('', 'k1'), entry('second', 'k2'));
+    installFakeServer({ routes: { 'POST /capture': inTurn(fail(400, 'Text is required'), () => envelope()) } });
+    expect(await flushCaptureQueue()).toBe(1);
+    expect(queuedCaptures()).toEqual([]);
+  });
+
+  it('a server without the endpoint keeps the queue', async () => {
+    queue(entry('first', 'k1'));
+    installFakeServer({ routes: { 'POST /capture': fail(404, 'not found') } });
+    expect(await flushCaptureQueue()).toBe(0);
+    expect(queuedCaptures()).toEqual([entry('first', 'k1')]);
+  });
+
+  it('an empty queue sends nothing', async () => {
+    const server = installFakeServer();
+    expect(await flushCaptureQueue()).toBe(0);
+    expect(server.calls).toHaveLength(0);
+  });
+
+  it('a full queue reports the failure instead of pretending', async () => {
+    queue(...Array.from({ length: 100 }, (_, i) => entry(`n${i}`, `k${i}`)));
+    installFakeServer({ routes: { 'POST /capture': offline() } });
+    await expect(captureOrQueue('one more', 'app')).rejects.toBeInstanceOf(TypeError);
+    expect(queuedCaptures()).toHaveLength(100);
+  });
+
+  it('a device whose storage is full reports the failure instead of pretending', async () => {
+    installFakeServer({ routes: { 'POST /capture': offline() } });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    await expect(captureOrQueue('call the plumber', 'app')).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it('a delivered capture leaves the queue even if storage misbehaves', async () => {
+    queue(entry('first', 'k1'), entry('second', 'k2'));
+    installFakeServer({ routes: { 'POST /capture': envelope() } });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    expect(await flushCaptureQueue()).toBe(2);
+    expect(queuedCaptures()).toEqual([]);
+  });
+
+  it('a corrupt queue is treated as empty', () => {
+    localStorage.setItem(QUEUE_KEY, '{');
+    expect(queuedCaptures()).toEqual([]);
+    localStorage.setItem(QUEUE_KEY, '{"text":"not a list"}');
+    expect(queuedCaptures()).toEqual([]);
   });
 });

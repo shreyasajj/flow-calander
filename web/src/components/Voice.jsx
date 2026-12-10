@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { post, apiUrl, authHeaders } from '../api.js';
 import { platform } from '../platform.js';
 import { speak, stopSpeaking, getSpeakReplies, setSpeakReplies } from '../speech.js';
-import { sendCapture } from '../capture.js';
+import { captureOrQueue } from '../capture.js';
 
 export const PLAN_QUESTION = 'What\'s my plan today?';
+const KEPT_ON_DEVICE = 'Saved on this device. Flow will send it when the server is reachable.';
 
 const SR = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
 const canRecord = typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
@@ -161,8 +162,8 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
 
   /** Keep `words` in the inbox; confirms through onCaptured. Errors are left to the caller. */
   const keep = async (words, source, prefix = '') => {
-    const { reply } = await sendCapture(words, source);
-    const message = prefix + reply.spoken;
+    const result = await captureOrQueue(words, source);
+    const message = result.where === 'device' ? KEPT_ON_DEVICE : prefix + result.reply.spoken;
     if (speakReplies) speak(message);
     onCaptured(message);
   };
@@ -201,9 +202,10 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
         onResult(result);
       }
     } catch (e) {
-      // The AI is down: keep what the user said (all of it, in a conversation) rather than lose it.
-      // Asking for today's plan is not something to keep.
-      if (onCaptured && e.status === 502 && said !== PLAN_QUESTION) {
+      // The AI or the server is out of reach: keep what the user said (all of it, in a
+      // conversation) rather than lose it. Asking for today's plan is not something to keep.
+      const unreachable = e.status === 502 || e instanceof TypeError;
+      if (onCaptured && unreachable && said !== PLAN_QUESTION) {
         const words = conversation.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
         try {
           await keep(words, 'assist_fallback', 'The AI is unavailable. ');

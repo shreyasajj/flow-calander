@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event';
 import VoiceModal from '../../src/components/Voice.jsx';
 import { setPlatform } from '../../src/platform.js';
 import { setServerUrl } from '../../src/api.js';
-import { installFakeServer, fail } from '../fakeServer.js';
+import { installFakeServer, fail, offline } from '../fakeServer.js';
+import { queuedCaptures } from '../../src/capture.js';
 
 const speech = vi.hoisted(() => ({ speak: vi.fn(), stopSpeaking: vi.fn(), getSpeakReplies: vi.fn(), setSpeakReplies: vi.fn() }));
 vi.mock('../../src/speech.js', () => speech);
@@ -550,5 +551,30 @@ describe('<VoiceModal> saving for later', () => {
     await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
     expect(await screen.findByText('Could not reach the AI model')).toBeInTheDocument();
     expect(sent(server, '/capture')).toHaveLength(0);
+  });
+
+  const onDevice = 'Saved on this device. Flow will send it when the server is reachable.';
+
+  it('offline, "Save for later" keeps it on the device and says so', async () => {
+    speech.getSpeakReplies.mockReturnValue(true);
+    installFakeServer({ routes: { 'POST /capture': offline() } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal initialText="call the plumber" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await saveForLater();
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledWith(onDevice));
+    expect(speech.speak).toHaveBeenCalledWith(onDevice);
+    expect(queuedCaptures()).toHaveLength(1);
+    expect(queuedCaptures()[0]).toMatchObject({ text: 'call the plumber', source: 'app' });
+  });
+
+  it('offline, an AI request is kept on the device instead of failing', async () => {
+    installFakeServer({ routes: { 'POST /ai/assist': offline(), 'POST /capture': offline() } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal initialText="book the dentist" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledWith(onDevice));
+    expect(queuedCaptures()).toHaveLength(1);
+    expect(queuedCaptures()[0]).toMatchObject({ text: 'book the dentist', source: 'assist_fallback' });
+    expect(screen.queryByText('Failed to fetch')).toBeNull();
   });
 });

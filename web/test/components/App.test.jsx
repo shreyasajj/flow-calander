@@ -726,3 +726,52 @@ describe('<App> saving for later', () => {
     expect(screen.queryByRole('button', { name: 'Save for later' })).toBeNull();
   });
 });
+
+describe('<App> captures kept on the device', () => {
+  const envelope = { ok: true, spoken: 'Saved.', capture: { id: 'c1', status: 'pending', duplicate: false }, conversation_id: null, results: [], schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] }, follow_up: null, warnings: [], approval_required: null };
+  const waiting = [{ text: 'call the plumber', source: 'app', key: 'k-queued', queued_at: Date.now() - MIN }];
+
+  it('captures waiting on the device are sent after the next refresh', async () => {
+    localStorage.setItem('flow_capture_queue', JSON.stringify(waiting));
+    const server = installFakeServer({ routes: { 'POST /capture': envelope } });
+    render(<App />);
+    await screen.findByText(/Auto-scheduled/);
+    await waitFor(() => expect(calls(server, 'POST', '/capture').map((c) => c.body.idempotency_key)).toEqual(['k-queued']));
+    await waitFor(() => expect(localStorage.getItem('flow_capture_queue')).toBeNull());
+    // Delivered captures show up in the inbox: the app loads it again.
+    await waitFor(() => expect(calls(server, 'GET', '/captures')).toHaveLength(2));
+  });
+
+  it('a server without an inbox is not sent the waiting captures', async () => {
+    localStorage.setItem('flow_capture_queue', JSON.stringify(waiting));
+    const server = await renderApp({ routes: { 'GET /captures': fail(404, 'not found') } });
+    await act(async () => {});
+    expect(calls(server, 'POST', '/capture')).toHaveLength(0);
+    expect(JSON.parse(localStorage.getItem('flow_capture_queue'))).toEqual(waiting);
+  });
+
+  it('offline with the plan from last time, "Save for later" keeps it on the device', async () => {
+    localStorage.setItem('flow_snapshot', JSON.stringify({ ...sampleData(), captures: sampleData().inbox, saved_at: Date.now() - 5 * MIN }));
+    flakyServer({ down: true });
+    render(<App />);
+    await screen.findByText(/Offline — showing your plan/);
+    await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+    await userEvent.type(screen.getByPlaceholderText(/type it here/), 'call the plumber');
+    await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
+    expect(await screen.findByText('Saved on this device. Flow will send it when the server is reachable.')).toHaveClass('toast');
+    expect(JSON.parse(localStorage.getItem('flow_capture_queue'))[0].text).toBe('call the plumber');
+  });
+
+  it('signing out leaves captures waiting on the device in place', async () => {
+    localStorage.setItem('flow_capture_queue', JSON.stringify(waiting));
+    installFakeServer({ routes: {
+      'GET /auth': { required: true, oidc: true, password: false, authenticated: true },
+      'GET /captures': fail(404, 'not found'),
+      'POST /auth/logout': { ok: true },
+    } });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByRole('link', { name: 'Sign in with Authelia' })).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('flow_capture_queue'))).toEqual(waiting);
+  });
+});

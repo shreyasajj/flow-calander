@@ -3,6 +3,7 @@ import { get, post, put, patch, del, apiUrl } from './api.js';
 import { zoneToFollow } from './timezone.js';
 import { timeAgo } from './utils.js';
 import { platform } from './platform.js';
+import { flushCaptureQueue } from './capture.js';
 import Calendar from './components/Calendar.jsx';
 import Tasks from './components/Tasks.jsx';
 import Settings from './components/Settings.jsx';
@@ -133,6 +134,8 @@ export default function App() {
       localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ ...data, saved_at: Date.now() }));
     } catch { /* storage full — offline view just won't be as fresh */ }
     platform.onData?.(data);
+    // Captures kept on this device while offline go out now; load again to show them in the inbox.
+    if (captures) flushCaptureQueue().then((n) => { if (n) refresh().catch(() => {}); }).catch(() => {});
     return data;
   }, [apply]);
 
