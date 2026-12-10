@@ -11,6 +11,7 @@ import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeec
 import { listEvents, getSeries, repeatInfo, seriesFromEvent, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries } from './series.js';
 import { dayKey } from './recurrence.js';
 import { trimTrailingSlashes } from './url.js';
+import { normalizeTask, insertTask } from './tasks.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -97,10 +98,6 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
-const PRIORITIES = new Set(['asap', 'high', 'medium', 'low']);
-const STATUSES = new Set(['todo', 'in_progress', 'done']);
-const CATEGORIES = new Set(['work', 'personal']);
-
 function respondWithSchedule(res, extra = {}) {
   const schedule = rebuildSchedule();
   res.json({ ...extra, schedule });
@@ -133,37 +130,12 @@ app.delete('/api/projects/:id', (req, res) => {
 });
 
 // ---------- Tasks ----------
-function normalizeTask(body, existing = {}) {
-  const t = {
-    title: body.title?.trim() ?? existing.title,
-    description: body.description ?? existing.description ?? '',
-    project_id: body.project_id !== undefined ? body.project_id : existing.project_id ?? null,
-    priority: body.priority ?? existing.priority ?? 'medium',
-    duration_minutes: Math.max(15, Number(body.duration_minutes ?? existing.duration_minutes ?? 30)),
-    min_chunk_minutes: Math.max(15, Number(body.min_chunk_minutes ?? existing.min_chunk_minutes ?? 30)),
-    deadline_ts: body.deadline_ts !== undefined ? body.deadline_ts : existing.deadline_ts ?? null,
-    status: body.status ?? existing.status ?? 'todo',
-    category: body.category ?? existing.category ?? 'work',
-  };
-  if (!t.title) throw new Error('Title is required');
-  if (!PRIORITIES.has(t.priority)) throw new Error('Invalid priority');
-  if (!STATUSES.has(t.status)) throw new Error('Invalid status');
-  if (!CATEGORIES.has(t.category)) throw new Error('Invalid category');
-  t.min_chunk_minutes = Math.min(t.min_chunk_minutes, t.duration_minutes);
-  return t;
-}
-
 app.get('/api/tasks', (req, res) => {
   res.json(db.prepare('SELECT * FROM tasks ORDER BY created_at').all());
 });
 app.post('/api/tasks', (req, res) => {
   try {
-    const t = normalizeTask(req.body || {});
-    const task = { id: uid(), ...t, completed_at: null, created_at: Date.now() };
-    db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes,
-      min_chunk_minutes, deadline_ts, status, category, completed_at, created_at)
-      VALUES (@id, @title, @description, @project_id, @priority, @duration_minutes,
-      @min_chunk_minutes, @deadline_ts, @status, @category, @completed_at, @created_at)`).run(task);
+    const task = insertTask(db, normalizeTask(req.body || {}), { id: uid(), now: Date.now() });
     respondWithSchedule(res, { task });
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -497,19 +469,14 @@ app.post('/api/federation/propose', (req, res) => {
   const buddy = secret && db.prepare('SELECT * FROM buddies WHERE secret = ?').get(secret);
   if (!buddy) return res.status(401).json({ ok: false, error: 'Unknown buddy secret' });
   try {
-    const t = normalizeTask({
+    const task = insertTask(db, normalizeTask({
       title: req.body?.title,
       description: [req.body?.description, `(Requested by ${buddy.name})`].filter(Boolean).join('\n'),
       priority: req.body?.priority,
       duration_minutes: req.body?.duration_minutes,
       deadline_ts: Number.isFinite(req.body?.deadline_ts) ? req.body.deadline_ts : null,
       category: req.body?.category,
-    });
-    const task = { id: uid(), ...t, completed_at: null, created_at: Date.now() };
-    db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes,
-      min_chunk_minutes, deadline_ts, status, category, completed_at, created_at)
-      VALUES (@id, @title, @description, @project_id, @priority, @duration_minutes,
-      @min_chunk_minutes, @deadline_ts, @status, @category, @completed_at, @created_at)`).run(task);
+    }), { id: uid(), now: Date.now() });
 
     const schedule = rebuildSchedule();
     const health = schedule.health[task.id];
