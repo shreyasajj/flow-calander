@@ -19,12 +19,15 @@ function Modal({ title, children, onClose }) {
   );
 }
 
+const NEW_PROJECT = '__new__';
+
 export function TaskModal({ task, draft, projects, buddies = [], onClose, onSaved }) {
   const src = task || draft;
   const [form, setForm] = useState({
     title: src?.title || '',
     description: src?.description || '',
-    project_id: src?.project_id || '',
+    // A project the AI proposed but that does not exist yet: created only when the task is saved.
+    project_id: src?.project_id || (draft?.new_project ? NEW_PROJECT : ''),
     priority: src?.priority || 'medium',
     duration_minutes: src?.duration_minutes || 30,
     min_chunk_minutes: src?.min_chunk_minutes || 30,
@@ -44,7 +47,7 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
     const body = {
       title: form.title,
       description: form.description,
-      project_id: form.project_id || null,
+      project_id: form.project_id && form.project_id !== NEW_PROJECT ? form.project_id : null,
       priority: form.priority,
       duration_minutes: Number(form.duration_minutes),
       min_chunk_minutes: Number(form.min_chunk_minutes),
@@ -52,6 +55,7 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
       status: form.status,
       category: form.category,
     };
+    if (form.project_id === NEW_PROJECT) body.new_project = draft.new_project;
     try {
       if (task) {
         await patch(`/tasks/${task.id}`, body);
@@ -112,6 +116,7 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
             Project
             <select value={form.project_id} onChange={(e) => set('project_id', e.target.value)}>
               <option value="">No project</option>
+              {draft?.new_project && <option value={NEW_PROJECT}>＋ New project: {draft.new_project}</option>}
               {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </label>

@@ -63,6 +63,55 @@ describe('<TaskModal>', () => {
     expect(screen.getByLabelText('Priority')).toHaveValue('high');
   });
 
+  it('a project the AI proposes is offered and created only on save', async () => {
+    const server = installFakeServer({ routes: { 'POST /tasks': { task: { id: 'new' } } } });
+    render(
+      <TaskModal
+        projects={projects}
+        draft={{ title: 'Sprint review', project_id: null, new_project: 'Q3 Sprint' }}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    const select = screen.getByLabelText('Project');
+    expect(screen.getByRole('option', { name: '＋ New project: Q3 Sprint' }).selected).toBe(true);
+    expect(select).toHaveDisplayValue('＋ New project: Q3 Sprint');
+    expect(server.calls.some((c) => c.method === 'POST')).toBe(false);
+    await userEvent.click(screen.getByRole('button', { name: 'Add & schedule' }));
+    const post = server.calls.find((c) => c.method === 'POST');
+    expect(post.body).toMatchObject({ title: 'Sprint review', project_id: null, new_project: 'Q3 Sprint' });
+  });
+
+  it('choosing another project drops the proposal', async () => {
+    const server = installFakeServer({ routes: { 'POST /tasks': { task: { id: 'new' } } } });
+    render(
+      <TaskModal
+        projects={projects}
+        draft={{ title: 'Sprint review', project_id: null, new_project: 'Q3 Sprint' }}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    await userEvent.selectOptions(screen.getByLabelText('Project'), 'p1');
+    await userEvent.click(screen.getByRole('button', { name: 'Add & schedule' }));
+    const body = server.calls.find((c) => c.method === 'POST').body;
+    expect(body.project_id).toBe('p1');
+    expect(body).not.toHaveProperty('new_project');
+  });
+
+  it('a draft from an older server keeps its project', async () => {
+    const server = installFakeServer({ routes: { 'POST /tasks': { task: { id: 'new' } } } });
+    render(
+      <TaskModal projects={projects} draft={{ title: 'Pricing deck', project_id: 'p1' }} onClose={vi.fn()} onSaved={vi.fn()} />,
+    );
+    expect(screen.queryByRole('option', { name: /New project/ })).toBeNull();
+    expect(screen.getByLabelText('Project')).toHaveValue('p1');
+    await userEvent.click(screen.getByRole('button', { name: 'Add & schedule' }));
+    const body = server.calls.find((c) => c.method === 'POST').body;
+    expect(body.project_id).toBe('p1');
+    expect(body).not.toHaveProperty('new_project');
+  });
+
   it('shows server validation errors and stays open', async () => {
     installFakeServer({ routes: { 'POST /tasks': () => new Response(JSON.stringify({ error: 'Invalid priority' }), { status: 400 }) } });
     const onSaved = vi.fn();
