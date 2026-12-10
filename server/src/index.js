@@ -94,7 +94,7 @@ for (const type of ['plan.changed', 'calendar.synced', 'capture.processed']) eve
 const planDeps = { getSettings, refreshSeries, makeId: uid, emit: events.emit };
 const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
 // First below the sign-in, so its revision counter sees every route after it.
-installSchedule(app, { db });
+installSchedule(app, { db, replan: replanNow });
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env });
 
 /** Every task field a client may set: normalizeTask's and the planning fields, validated. */

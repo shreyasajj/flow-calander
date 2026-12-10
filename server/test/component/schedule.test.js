@@ -340,3 +340,127 @@ describe('hard deadlines over HTTP', () => {
     assert.equal(data.schedule.issues.filter((i) => i.kind === 'hard_deadline_miss').length, 2, 'the others remain');
   });
 });
+
+describe('pinning and asking for a replan', () => {
+  const dataDir = tempDir();
+  let server;
+  const ALL_DAY = Object.fromEntries(DAYS.map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
+  const pin = (id, locked) => server.api(`/blocks/${id}`, { method: 'PATCH', body: { locked } });
+  const replanNow = (body) => server.api('/schedule/replan', { method: 'POST', body });
+  const blockOf = (schedule, taskId) => schedule.blocks.find((b) => b.task_id === taskId);
+  before(async () => {
+    server = await startServer({}, { dataDir });
+    await clearSeed(server);
+    await server.api('/settings', { method: 'PUT', body: { workHours: ALL_DAY, personalHours: ALL_DAY } });
+  });
+  after(async () => {
+    await server?.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  afterEach(async () => {
+    await clearSeed(server);
+    for (const e of (await server.api('/events')).data) await server.api(`/events/${e.id}`, { method: 'DELETE' });
+  });
+  /** A (four hours) then B (one hour), planned back to back from the next quarter hour. */
+  async function backToBack() {
+    const { data: a } = await post(server, '/tasks', { title: 'A', duration_minutes: 240 });
+    const { data: b } = await post(server, '/tasks', { title: 'B', duration_minutes: 60 });
+    const blockA = blockOf(b.schedule, a.task.id);
+    const blockB = blockOf(b.schedule, b.task.id);
+    assert.equal(blockB.start_ts, blockA.end_ts, 'back to back');
+    return { a: a.task, b: b.task, blockA, blockB };
+  }
+
+  test('a fresh replan closes the gap a finished task left', async () => {
+    const { a, b, blockB } = await backToBack();
+    const { data: done } = await server.api(`/tasks/${a.id}`, { method: 'PATCH', body: { status: 'done' } });
+    assert.deepEqual(blockOf(done.schedule, b.id), blockB, 'finishing early leaves a gap');
+    const { status, data } = await replanNow({ fresh: true });
+    assert.equal(status, 200);
+    assert.ok(blockOf(data.schedule, b.id).start_ts < blockB.start_ts, 'B moves up');
+    assert.equal(blockOf(data.schedule, b.id).id, blockB.id, 'and keeps its id');
+    assert.equal((await server.api('/status')).data.plan.reason, 'manual');
+  });
+
+  test('a pinned block stays put when everything else is repacked', async () => {
+    const { a, b, blockB } = await backToBack();
+    const pinned = await pin(blockB.id, true);
+    assert.equal(pinned.status, 200);
+    assert.deepEqual(pinned.data.block, { ...blockB, locked: 1 });
+    assert.deepEqual(blockOf(pinned.data.schedule, b.id), { ...blockB, locked: 1 });
+    await server.api(`/tasks/${a.id}`, { method: 'PATCH', body: { status: 'done' } });
+    const { data } = await replanNow({ fresh: true });
+    assert.deepEqual(blockOf(data.schedule, b.id), { ...blockB, locked: 1 }, 'same id, start and end');
+  });
+
+  test('a pinned block under a new event is reported, not moved', async () => {
+    const { b, blockB } = await backToBack();
+    await pin(blockB.id, true);
+    const { data: meeting } = await post(server, '/events', { title: 'Dentist', start_ts: blockB.start_ts, end_ts: blockB.start_ts + 30 * MIN });
+    assert.deepEqual(blockOf(meeting.schedule, b.id), { ...blockB, locked: 1 }, 'the block stays');
+    const conflict = meeting.schedule.issues.find((i) => i.kind === 'locked_conflict');
+    assert.equal(conflict.block_id, blockB.id);
+    assert.equal(conflict.task_id, b.id);
+    assert.deepEqual([conflict.because[0].type, conflict.because[0].id, conflict.because[0].title], ['event', meeting.event.id, 'Dentist']);
+    assert.deepEqual(conflict.options, [{ action: 'unlock', block_id: blockB.id }]);
+    const { data } = await pin(blockB.id, false);
+    assert.equal(data.schedule.issues.some((i) => i.kind === 'locked_conflict'), false, 'the issue is gone');
+    const moved = blockOf(data.schedule, b.id);
+    assert.equal(moved.locked, 0);
+    assert.ok(moved.start_ts >= meeting.event.end_ts || moved.end_ts <= meeting.event.start_ts, 'off the event');
+    assert.deepEqual(data.block, moved);
+  });
+
+  test('a pin survives a restart', async () => {
+    const { b, blockB } = await backToBack();
+    await pin(blockB.id, true);
+    await server.stop();
+    server = await startServer({}, { dataDir });
+    assert.deepEqual(blockOf((await server.api('/schedule')).data, b.id), { ...blockB, locked: 1 });
+  });
+
+  test('completing the task removes its pinned block', async () => {
+    const { b, blockB } = await backToBack();
+    await pin(blockB.id, true);
+    const { data } = await server.api(`/tasks/${b.id}`, { method: 'PATCH', body: { status: 'done' } });
+    assert.equal(data.schedule.blocks.some((x) => x.id === blockB.id), false);
+  });
+
+  test('asking for a replan changes nothing when nothing changed', async () => {
+    await backToBack();
+    const before = (await server.api('/schedule')).data;
+    const { status, data } = await replanNow();
+    assert.equal(status, 200);
+    assert.deepEqual(Object.keys(data), ['schedule']);
+    assert.deepEqual(data.schedule, before, 'same plan id, same blocks');
+    assert.deepEqual((await replanNow({ fresh: false })).data.schedule, before);
+  });
+
+  test('pinning something that is not there is 404', async () => {
+    const res = await pin('no-such-block', true);
+    assert.equal(res.status, 404);
+    assert.deepEqual(res.data, { error: 'Block not found', code: 'not_found' });
+  });
+
+  test('locked must be a boolean', async () => {
+    const { blockB } = await backToBack();
+    for (const body of [{ locked: 1 }, { locked: 'true' }, { locked: null }, {}, { start_ts: blockB.start_ts }]) {
+      const res = await server.api(`/blocks/${blockB.id}`, { method: 'PATCH', body });
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.deepEqual(res.data, { error: 'locked must be true or false', code: 'invalid_request', fields: { locked: 'invalid' } });
+    }
+    const raw = await fetch(`${server.url}/api/blocks/${blockB.id}`, { method: 'PATCH' });
+    assert.equal(raw.status, 400, 'no body at all');
+    assert.equal((await server.api('/schedule')).data.blocks.find((x) => x.id === blockB.id).locked, 0, 'nothing changed');
+  });
+
+  test('fresh must be a boolean', async () => {
+    for (const fresh of [1, 'yes', null, {}]) {
+      const res = await replanNow({ fresh });
+      assert.equal(res.status, 400, JSON.stringify(fresh));
+      assert.deepEqual(res.data, { error: 'fresh must be true or false', code: 'invalid_request', fields: { fresh: 'invalid' } });
+    }
+    const raw = await fetch(`${server.url}/api/schedule/replan`, { method: 'POST' });
+    assert.equal(raw.status, 200, 'no body is a plain replan');
+  });
+});

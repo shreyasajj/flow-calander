@@ -53,3 +53,16 @@ test('two devices, one task: the second is told', async () => {
   assert.equal(again.status, 200);
   await server.api(`/tasks/${data.task.id}`, { method: 'DELETE' });
 });
+
+test('pin a block, add a task, the pin holds', async () => {
+  const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Pinned work', duration_minutes: 60 } });
+  const block = created.schedule.blocks.find((b) => b.task_id === created.task.id);
+  const { status, data } = await server.api(`/blocks/${block.id}`, { method: 'PATCH', body: { locked: true } });
+  assert.equal(status, 200);
+  assert.equal(data.block.locked, 1);
+  const { data: other } = await server.api('/tasks', { method: 'POST', body: { title: 'Urgent and unrelated', duration_minutes: 120, priority: 'asap' } });
+  assert.deepEqual(other.schedule.blocks.find((b) => b.id === block.id), { ...block, locked: 1 });
+  const fresh = await server.api('/schedule/replan', { method: 'POST', body: { fresh: true } });
+  assert.deepEqual(fresh.data.schedule.blocks.find((b) => b.id === block.id), { ...block, locked: 1 }, 'even a fresh replan leaves it');
+  for (const id of [created.task.id, other.task.id]) await server.api(`/tasks/${id}`, { method: 'DELETE' });
+});

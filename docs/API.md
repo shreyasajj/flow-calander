@@ -223,7 +223,7 @@ From P3 it also has `plan`, the plan currently stored (every value `null` before
 "plan": { "id": "…", "generated_at": 1765300000000, "reason": "task.changed", "duration_ms": 4, "moved_minutes": 0, "issues": 0 }
 ```
 
-`reason` is why that plan was made (`task.changed`, `event.changed`, `settings.changed`, `calendar.synced`, `capture.processed`, `federation`, `startup`, `tick`, `retry`; later `manual`, `block.locked`). `issues` is a count. A replan that changes nothing stores no plan, so these describe the last plan that changed something.
+`reason` is why that plan was made (`task.changed`, `event.changed`, `settings.changed`, `calendar.synced`, `capture.processed`, `federation`, `startup`, `tick`, `retry`, `manual`, `block.locked`). `issues` is a count. A replan that changes nothing stores no plan, so these describe the last plan that changed something.
 
 Later phases add keys (`plan`, `notifications`, `integrations`). Clients must ignore unknown keys.
 
@@ -377,11 +377,20 @@ Reading moves nothing. Needs a full sign-in: integration tokens are refused (`40
 
 **The server tick.** Every `TICK_MS` milliseconds (default 30 000) the server runs, in order: calendar sync (at start-up and then every 15 minutes, as before: sync every source, replan if there is one, push), then the plan check, which replans (`reason: "tick"`, or `"retry"` after a replan that failed) only when a stored block has ended, the local day has changed since the last plan, or the last replan failed. Otherwise it only reads. A replan that changes nothing stores nothing: blocks, health and issues are compared, issues apart from what only the passage of time changes (where their window starts, the end of the horizon, the minutes each reason takes, `available_minutes`, `frees_minutes`). Those numbers are therefore as of the last plan that changed something.
 
-| Endpoint | Purpose | Response |
-|---|---|---|
-| `POST /api/schedule/replan` | Explicit replan | `{ schedule }` |
-| `PATCH /api/blocks/:id` | `{ "locked": true }` or `{ "locked": true, "start_ts": … }` to pin a block at a time | `{ block, schedule }`; `409` when the time collides with a hard input |
-| `POST /api/schedule/what-if` | `{ "busy": [{ "start_ts", "end_ts" }], "remove_task_ids": [] }`; nothing is written | `{ "moved": [...], "issues": [...], "free_until": … }` (free_until from P5) |
+#### `POST /api/schedule/replan` (built, firm)
+
+Body optional: `{ "fresh": true | false }`. Replans now (`reason: "manual"`) and answers `{ "schedule": … }` in the shape of `GET /api/schedule`. Without `fresh` the plan keeps every block that is still valid, as after any change; when nothing changed, nothing is stored and the same plan comes back. With `"fresh": true` previous positions are dropped except pinned blocks and a block in progress, so the gap a task finished early left is closed. `fresh` of any other type: `400 { "error": "fresh must be true or false", "code": "invalid_request", "fields": { "fresh": "invalid" } }`. Full sign-in only.
+
+#### `PATCH /api/blocks/:id` (built, firm)
+
+Body `{ "locked": true | false }`. Pins a planned block where it is, or lets Flow move it again; replans (`reason: "block.locked"`) and answers `{ "block": <the block as it is now, or null if the replan removed it>, "schedule": … }`. A pinned block (`locked: 1`) is never moved by the planner, keeps its time out of every other task's plan, counts towards its task, and goes when its task is done or deleted or when its end has passed; it is shortened if its task shrinks below it. Under an event added later it stays, and the plan has a `locked_conflict` issue naming the event, with the option `unlock`. Unpinning makes it an ordinary block again: it stays where it is until something needs the time (or is moved at once when it sits on an event). Pinning at another time is not built.
+
+- `404 { "error": "Block not found", "code": "not_found" }`: no such block. The plan has moved on since the client loaded it; reload.
+- `400 { "error": "locked must be true or false", "code": "invalid_request", "fields": { "locked": "invalid" } }`: `locked` missing or not a boolean. Nothing changes.
+
+Full sign-in only: integration tokens are refused both routes.
+
+`POST /api/schedule/what-if` moved to P5 (§5).
 
 ---
 
@@ -399,6 +408,7 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 | P5 | `GET /api/obligations` | – | `[{ task or event, deadline_ts, latest_start, recommended_start, margin_minutes, at_risk }]` |
 | P5 | `POST /api/freedom/check` | `{ minutes, starting?: ts, label? }` | `{ fits: bool, moved: [], issues: [], free_until }`; writes nothing |
 | P5 | `GET /api/explain?type=block|recommendation|issue&id=` | – | `{ reasons: [{ term, detail }], sources: [journal ids] }` |
+| P5 | `POST /api/schedule/what-if` (moved from P3) | `{ "busy": [{ "start_ts", "end_ts" }], "remove_task_ids": [] }`; nothing is written | `{ "moved": [...], "issues": [...], "free_until": … }` |
 | P6 | `POST /api/focus/start` | `{ task_id? , project_id?, minutes? }` | `{ session, schedule_changes }` |
 | P6 | `POST /api/focus/:id/extend` | `{ minutes }` | `{ session, granted_minutes, issues }`; when it does not fit: `ok: false` with `spoken` explaining the conflict and `results` offering the largest extension that does fit |
 | P6 | `POST /api/focus/:id/pause`, `/resume`, `/complete`, `/abandon`, `/interrupt` | `{ note?, done_minutes? }` | `{ session }` |
