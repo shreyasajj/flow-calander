@@ -83,6 +83,7 @@ Rules for every phase:
 - **Dependencies:** P1 for the migration runner only.
 - **Acceptance:** S-20, S-29 (reporting and options), S-18, S-23 (availability and affected tasks; travel part in P12), S-15; a replan caused by an unrelated task moves nothing inside the next two hours; reading the schedule twice returns identical block ids.
 - **Independently usable because:** every existing screen becomes more trustworthy with no new concepts to learn except "lock" and "must be done by".
+- **Plan:** `docs/superpowers/plans/2026-12-10-phase-3.md`. **Status:** built on `feat/stable-scheduler` (server) and `feat/stable-scheduler` (app, end-to-end tests); every suite passes and coverage is 100% of lines. Outstanding owner step: the manual check on a copy of the owner's database (start this version on a copy of the data directory; confirm the backup was written, the blocks keep their times, a second start writes no new plan, and with a two-way CalDAV source each block shows once after the first sync; then mark a deadline as hard, take an option, pin a block and edit one task in two windows). Five decisions for the owner to confirm are listed in `docs/SCHEDULING.md` §7a and the plan.
 
 ## P4: Operating profile and day shape
 

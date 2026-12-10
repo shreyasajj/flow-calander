@@ -140,7 +140,9 @@ Gaps against §9:
 | Deterministic tie-breaking | Exists (`created_at`) |
 | Performance | Adequate; cost is tasks × slots × placements because placements are re-merged per slot (`server/src/plan.js:109`). Not measured at scale |
 
-Defects that matter for the spec:
+*Status after P3:* hard and soft deadlines, earliest start, user-locked blocks, stability (freeze window, keep-if-valid, ids and calendar UIDs that survive a move), infeasibility reported with reasons and checked options, and a measured performance budget are built (`docs/SCHEDULING.md` §7a). Prerequisites, scoring, and goals without deadlines remain (P5, P8). The four defects below are fixed and each has a test.
+
+Defects that matter for the spec (all fixed in P3):
 
 - `GET /api/schedule` rewrites `schedule_blocks` (`server/src/index.js:557`). Every client polls it every five minutes. Any feature that attaches meaning to a block id (reminders, focus sessions, pins) is impossible until this stops.
 - No progress: a task's full `duration_minutes` is replanned until it is marked done.
@@ -233,10 +235,10 @@ Exists and must be preserved: test-first development; unit, component (real serv
 
 | Claim (README.md) | Reality | Matters because |
 |---|---|---|
-| Fixed-time repeats "keep their real moment" after a time-zone change | Fixed series are regenerated at the same local time, like flexible ones; only one-off events keep their instant. A component test asserts this (`server/test/component/time-zone.test.js:53-64`) | Scenario 18. See the decision recorded in `ARCHITECTURE.md` §12 |
+| ~~Fixed-time repeats "keep their real moment" after a time-zone change~~ | ~~Fixed series are regenerated at the same local time, like flexible ones; only one-off events keep their instant~~ | Resolved in P3: the README now says every repeat follows the local clock, and a fixed repeat marked "Stays in its original time zone" keeps its moment (`server/test/component/time-zone.test.js` `S-18: …`) |
 | "Signed out after an update: expected, sessions are in memory" | Sessions are in SQLite and survive restarts | Documentation only |
 | "Two-way sync" | Task blocks are pushed; Flow events are not; remote events are read-only | Sets expectations for §17 and §24 |
-| "Never smaller than the min block size" | The last chunk can be smaller | Focus-session work (P4) depends on a real minimum |
+| ~~"Never smaller than the min block size"~~ | ~~The last chunk can be smaller~~ | Resolved in P3: a real minimum block (`server/test/unit/plan.test.js` `a 90-minute task with a 60-minute minimum is never left a 30-minute tail`, property `no block is shorter than the minimum unless it is the whole task`) |
 | "In-app alerts for … scheduling outcomes" | Only buddy proposals create notifications | §24 starts from almost nothing |
 | "Hands-free planning" | Each turn needs a tap on the microphone | Home Assistant becomes the hands-free path |
 | API section says the UI uses `/api/ai/task` | The UI calls only `/api/ai/assist`; `/api/ai/task` is still served | Candidate for removal in P9 |

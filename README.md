@@ -4,7 +4,7 @@ A **self-hosted auto-scheduling calendar for your whole life — work and home i
 
 **Get it:** [server releases (Docker)](https://github.com/shreyasajj/flow-calander/releases/latest) · [Android app & PWA](https://github.com/shreyasajj/flow-calendar-app) ([download the APK](https://github.com/shreyasajj/flow-calendar-app/releases/latest/download/flow-android.apk))
 
-Give Flow your tasks (how long they take, when they're due, how important they are), your meetings, and your hours — and it automatically timeblocks your week for you. Job tasks go into your **work hours**; chores, errands, gym and family time go into your **personal hours** (evenings and weekends). Every time anything changes, the entire schedule is replanned in milliseconds.
+Give Flow your tasks (how long they take, when they're due, how important they are), your meetings, and your hours — and it automatically timeblocks your week for you. Job tasks go into your **work hours**; chores, errands, gym and family time go into your **personal hours** (evenings and weekends). Every time anything changes, the plan is worked out again in milliseconds, and what is already planned stays where it is unless something that matters more needs the time.
 
 ![Flow Calendar](docs/screenshot.png)
 
@@ -12,18 +12,18 @@ Give Flow your tasks (how long they take, when they're due, how important they a
 
 - **Auto-scheduling** — tasks are packed into free slots between your meetings, earliest-deadline-first with priority tie-breaking (ASAP → High → Medium → Low).
 - **💼🏠 Work & personal in one calendar** — every task has a life area: Work tasks are scheduled inside your work hours, Personal tasks inside your personal hours (weekday evenings + weekends by default, fully configurable). The windows can overlap; Flow never double-books a moment.
-- **Dynamic replanning** — the whole schedule is rebuilt on every change, so the plan always starts from *now*. Miss a block? It just gets rescheduled.
-- **Deadline risk detection** — tasks that can't finish before their deadline are flagged with ⚠ on the calendar and in the task list.
+- **A plan that holds still** — every change replans in milliseconds, but blocks keep their place while it still works for them: nothing in the next two hours moves because of something else, and a block you pin (📌 on the calendar) never moves at all. Miss a block? Once its time has passed it is planned again, even with no app open.
+- **Honest about what won't fit** — tasks that can't finish before their deadline are flagged with ⚠ on the calendar and in the task list. Tick **Must be done by then** on a task and Flow plans it before everything else; if it still can't make it, the task says how much won't fit and what is in the way (a meeting, another task, your hours), and offers choices that were checked to work — move the deadline, cut the estimate, allow shorter blocks, start another task later — one tap each.
 - **Task chunking** — long tasks are split across free slots, never smaller than the "min block size" you set per task.
 - **📱 Mobile PWA** — fully responsive (1-day view on phones, 3-day on tablets, week on desktop) and installable: open it on your phone and choose *Add to Home Screen*. Bottom nav with a big mic button.
 - **🎤 Voice / AI task capture (Ollama)** — tap the mic and say *"I need to finish the pricing deck by Friday afternoon, about two hours"* or *"remind me to mow the lawn this weekend"*. Your own [Ollama](https://ollama.com) server extracts the title, description, priority, duration, deadline, project/sprint (creating it if new) and whether it's work or personal — you confirm, and Flow finds a slot. The same assistant creates timed and repeating events (*"gym every weekday at 7am"*), changes existing ones (*"move my dentist appointment to Thursday afternoon"*), and asks you a short follow-up question when something essential is missing.
 - **📥 Inbox: nothing you say is lost** — say or type several things at once; Flow keeps the words, sorts them into tasks, ideas and notes, and catches up by itself if the AI model was down. Clear to-dos ("I need to…", "remind me to…") become tasks straight away; ideas and notes wait in the inbox until you want them.
-- **↻ Repeating events** — daily, weekly on chosen days, or monthly, every N days/weeks/months, optionally until a date. Repeats never double-book you: if an occurrence would clash with another event it moves to the nearest free time that day. Mark a repeat **Fixed time** when it has to happen at exactly that time (a class, a standing meeting) and it stays put. Edit or delete one occurrence or the whole series.
+- **↻ Repeating events** — daily, weekly on chosen days, or monthly, every N days/weeks/months, optionally until a date. Repeats never double-book you: if an occurrence would clash with another event it moves to the nearest free time that day. Mark a repeat **Fixed time** when it has to happen at exactly that time (a class, a standing meeting) and it stays put; tick **Stays in its original time zone** as well when it is an appointment with other people, so it keeps its real moment when you travel. Edit or delete one occurrence or the whole series.
 - **🔊 Spoken replies, hands-free planning** — switch on *Speak replies* in the AI dialog and Flow reads its answers out loud with your Whisper server's text-to-speech (or the device's voice), so you can plan in the car without looking at the screen. Ask about your plan too: *"what's my plan today?"*, *"when am I free tomorrow?"* — the AI answers from your events and planned work in a couple of spoken sentences.
-- **🌍 Follows your time zone** — Flow plans in the time zone you're in. With *Follow this device's time zone* on (the default), opening the app somewhere new switches the plan over: work hours and flexible repeats ("gym at 7 AM") stay at the same local time, while fixed appointments keep their real moment and show at the new local time. Turn it off in **Settings → Time zone** to pick a zone by hand.
+- **🌍 Follows your time zone** — Flow plans in the time zone you're in. With *Follow this device's time zone* on (the default), opening the app somewhere new switches the plan over: work hours and repeating events ("gym at 7 AM") stay at the same local time, while one-off and imported events keep their real moment and show at the new local time. A fixed repeat marked **Stays in its original time zone** (a standing call with people elsewhere) keeps its real moment too. Turn it off in **Settings → Time zone** to pick a zone by hand.
 - **🔒 Fully local speech-to-text (optional)** — by default the mic uses your browser's speech recognition; point Flow at a self-hosted Whisper server (any OpenAI-compatible `/v1/audio/transcriptions` endpoint, e.g. [speaches](https://github.com/speaches-ai/speaches) or LocalAI) and audio is recorded in the browser and transcribed on **your** hardware instead. Combined with Ollama, the entire voice→task pipeline never leaves your machines.
 - **⇅ Google Calendar / CalDAV import** — subscribe to ICS feed URLs or CalDAV calendars; events sync every 15 minutes and become busy time the scheduler works around (all-day events are shown but don't block your hours). Handles timezones and recurring events.
-- **⇅ Two-way sync** — for CalDAV calendars (Nextcloud, Radicale, Baïkal, Fastmail…) Flow can also **push your scheduled blocks back**, so your plan shows up in every calendar app; blocks are updated/removed as the schedule reshuffles. Plus a **secret iCal feed URL** of your whole Flow schedule that you can subscribe to from Google Calendar (*Other calendars → From URL*), Apple Calendar or Outlook.
+- **⇅ Two-way sync** — for CalDAV calendars (Nextcloud, Radicale, Baïkal, Fastmail…) Flow can also **push your scheduled blocks back**, so your plan shows up in every calendar app; a block that moves keeps its calendar entry (one update, never a delete and a new entry), and blocks are removed when their work is done. Plus a **secret iCal feed URL** of your whole Flow schedule that you can subscribe to from Google Calendar (*Other calendars → From URL*), Apple Calendar or Outlook.
 - **🤝 Buddy scheduling (federation)** — link a friend's Flow instance with a shared secret. When you create a task you can send it to *their* calendar: their instance automatically finds time for it. If it fits, it's booked and you're both notified; if it doesn't fit, **they get notified that you tried, and you get notified that it couldn't be added**.
 - **🏠 Voice through Home Assistant** — say *"Flow, remind me to order an Ethernet cable"* or *"Flow, what's next"* to Home Assistant's Assist (on a speaker, or your phone's assistant button) and hear Flow's answer. Thoughts go to the inbox; "what's my plan today" and "what's next" are answered straight from your calendar, also when the AI is down. Home Assistant gets a token that can do this and nothing else. See [Home Assistant](#home-assistant).
 - **🔔 Notifications** — in-app alerts for buddy activity and scheduling outcomes.
@@ -80,6 +80,14 @@ Your tasks and settings live in the `flow-data` volume and survive updates. The 
 **How long a password sign-in lasts.** A device stays signed in while you use it, and is signed out after `SESSION_DAYS` (default 30) without use. **Sign out** ends that device's session at once (and, with Authelia, the browser's sign-in sent with it). Changing or removing `APP_PASSWORD` signs every password device out at the next start.
 
 **Buddy secrets in an older app build.** The server no longer lists a buddy's secret in `GET /api/buddies`; it is shown once, when the buddy is added. An app build from before this update showed a *generated* secret only from that list, so with an older build a new buddy's secret cannot be seen. Until the app is updated: type your own secret when adding the buddy (and give the same one to your friend), or add the buddy in the web UI the server hosts, which shows the secret once with a **Copy** button.
+
+**What you will notice after the update that brings the stable plan.** It changes the database twice (schema 4 and 5, each with its automatic backup below); there is nothing to do by hand.
+- **The plan holds still.** Blocks keep their place and their ids between changes; reading the plan never moves anything.
+- **An ASAP task no longer pushes aside the next two hours.** A new ASAP task takes the first free time after what is already planned to start within two hours.
+- **Finishing early leaves a gap.** Completing a task does not pull later work forward; the gap stays until you ask for a fresh plan (`POST /api/schedule/replan` with `{"fresh": true}`), or until a deadline needs the time.
+- **Existing tasks are "soft"-deadline tasks**, which is how they behaved before: the deadline orders the work and warns. Tick **Must be done by then** on the ones that must be.
+- **Two-way CalDAV calendars are rewritten once.** The first sync after the update deletes each entry Flow pushed before and puts each block under its new, lasting name; from then on a block that moves is a single update. If the calendar server refuses a delete, the old entry can show beside the new one until the next sync tries again. Subscribed feeds (Google Calendar) see each block's UID change once.
+- **An app build from before this update keeps working** (it reloads every five minutes and its edits go through); update the app to get the pin, the reasons and the two new checkboxes.
 
 **Automatic backup before a database upgrade.** When a new version needs to change the database, Flow first writes a copy to `backups/flow-pre-v<N>-<time>.db` in the data volume (`<N>` is the first new schema version, `<time>` milliseconds since 1970). The five newest copies are kept, also when an upgrade fails, so a server that fails on every start does not fill the disk. A start without a schema change writes no backup. If an upgrade step fails, Flow does not start, the error names the step and the backup, and the database is left as it was before that step.
 
@@ -375,13 +383,14 @@ Nothing you capture is written to the server log.
 Imported events are read-only busy time; they re-sync every 15 minutes and on demand.
 
 ### Getting your Flow schedule into other calendars
-- **Any CalDAV server:** when adding a CalDAV feed, tick **Two-way** — Flow pushes its scheduled blocks into that calendar and keeps them updated as the plan reshuffles.
+- **Any CalDAV server:** when adding a CalDAV feed, tick **Two-way** — Flow pushes its scheduled blocks into that calendar and keeps them updated as the plan changes. A block that moves keeps its entry (the same UID, `flow-<task>-<n>`, in the pushed calendar and in the published feed), so other calendars show it moving rather than disappearing and reappearing. The first sync after the update that brings the stable plan replaces every entry pushed before it once (see [Updating](#updating)).
 - **Google Calendar** (no CalDAV writes without OAuth): use **Settings → Publish your Flow schedule** — copy the secret feed URL and add it in Google via *Other calendars → + → From URL*. Google refreshes subscribed feeds on its own (slow-ish) schedule.
 
 ### Time zones
 Flow keeps one time zone for the whole calendar, set in **Settings → Time zone**. When *Follow this device's time zone* is on, a phone or browser that shows up in a different zone switches Flow to it (you get a "Time zone changed" toast) and the plan is rebuilt:
 - work and personal hours are read in the new zone, so 9–5 is 9–5 local time;
-- flexible repeating events move to the same local time; **Fixed time** repeats and one-off events keep their real moment;
+- repeating events, flexible or **Fixed time**, move to the same local time (a routine like the gym stays at 7 AM wherever you are);
+- one-off and imported events keep their real moment, and so does a **Fixed time** repeat marked **Stays in its original time zone**: it is planned on the clock of the zone it was made in, including that zone's own clock changes;
 - a zone you pick by hand sticks: the app only switches again when the device itself moves to another zone.
 
 With several devices following, the last one to arrive somewhere new wins. Turn following off if one of them lives in a different zone.
@@ -393,16 +402,18 @@ With several devices following, the last one to arrive somewhere new wins. Turn 
 
 ## How the scheduler works
 
-1. Compute free slots for the next *N* days (default 14): work hours and personal hours minus events minus time that's already passed, on a 15-minute grid.
-2. Order open tasks: in-progress first, then ASAP priority, then earliest deadline, then priority, then creation time.
-3. Greedily pack each task into the earliest free slots of its life area (work → work hours, personal → personal hours), splitting into chunks no smaller than its min block size. Placements are tracked globally so overlapping windows never double-book.
-4. Flag anything that lands past its deadline or doesn't fit at all.
+1. Compute free time for the next *N* days (default 14): work hours and personal hours, by the local clock (also on the days the clocks change), minus events and time that has passed. Every block starts on a quarter hour.
+2. Keep what still works. A pinned block stays where it is. A block that starts within the next two hours, or is in progress, stays if its time is still free and its task still needs it. Later blocks are offered their previous place too; they give it up only when that lets a deadline be met that otherwise would be missed.
+3. Plan in two passes over what is left: first the tasks that **must be done by** their deadline, earliest deadline first; then everything else, in progress first, then ASAP, then earliest deadline, then priority, then age. Each task goes into the earliest free time of its life area, in chunks no smaller than its min block size, never before its earliest start, and only for the time it still needs (`done_minutes`).
+4. Report what does not fit. A must-do task that misses its deadline, or a task with no room at all, gets an *issue*: how much does not fit, what is in the way (meetings, other tasks, time outside your hours, time in pieces too short to use) and the options that would fix it, each checked by planning again. A missed ordinary deadline is still flagged ⚠ as before.
 
-Deterministic and instant: no subscription and no cloud service involved.
+The plan is stored. Reading it (`GET /api/schedule`) changes nothing, so two reads return the same blocks with the same ids. A change through the app or the API replans at once; a 30-second server tick replans when a block's time has passed, when the day changes, or after a replan that failed, with no app open. A replan that changes nothing writes nothing. Finishing early does not pull later work forward: the gap stays until you ask for a fresh plan (`POST /api/schedule/replan` with `{"fresh": true}`; no button yet).
+
+Deterministic and instant: no subscription and no cloud service involved. The details, and what was built against the design, are in [docs/SCHEDULING.md](docs/SCHEDULING.md).
 
 ## API
 
-Everything the UI does goes through a small JSON API (`/api/tasks`, `/api/events`, `/api/projects`, `/api/settings`, `/api/schedule`, `/api/sources`, `/api/buddies`, `/api/notifications`, `/api/ai/task`, `/api/ai/assist`, `/api/capture`, `/api/captures`, `/api/capture-items`, `/api/say`, `/api/tokens`, `/api/status`), so it's easy to script:
+Everything the UI does goes through a small JSON API (`/api/tasks`, `/api/events`, `/api/projects`, `/api/settings`, `/api/schedule`, `/api/revision`, `/api/blocks`, `/api/sources`, `/api/buddies`, `/api/notifications`, `/api/ai/task`, `/api/ai/assist`, `/api/capture`, `/api/captures`, `/api/capture-items`, `/api/say`, `/api/tokens`, `/api/status`), so it's easy to script:
 
 ```bash
 curl -X POST localhost:3000/api/tasks \
@@ -444,9 +455,15 @@ curl -X POST localhost:3000/api/capture \
 | `GET /api/captures?kind=command` | The questions `/api/say` answered ("what's next"); the inbox leaves them out |
 | `POST /api/say` | One sentence, as Home Assistant sends it: "what's my plan today" and "what's next" are answered from the calendar without the AI (`200`); anything else is a capture, exactly as `POST /api/capture` |
 | `GET /api/tokens`, `POST /api/tokens`, `DELETE /api/tokens/:id` | List, create (`{ "name": "…", "scopes": ["say","read"] }`; the token is in this reply only) and revoke integration tokens. Needs a full sign-in |
-| `GET /api/status` | Schema version, captures waiting and the last error, last successful AI call |
+| `GET /api/status` | Schema version, captures waiting and the last error, last successful AI call, and the current plan (`plan`: id, when, why, how long it took, minutes moved, number of issues) |
+| `GET /api/schedule` | The stored plan: `blocks` (each with `id`, `task_id`, `start_ts`, `end_ts`, `seq`, `locked`, …), `health`, `issues` (what does not fit, why, and checked options), `generatedAt`, `planId`. Reading changes nothing |
+| `GET /api/revision` | `{ "revision": n }`: changes whenever anything a client shows may have changed. Poll it and reload only when it moves. Needs a full sign-in |
+| `POST /api/schedule/replan` | Replan now; `{ "fresh": true }` repacks everything except pinned blocks and a block in progress |
+| `PATCH /api/blocks/:id` | `{ "locked": true }` pins a planned block where it is; `false` lets Flow move it again |
+| Task fields | `deadline_kind` (`hard`: must be done by `deadline_ts`; `soft`, the default: orders and warns), `earliest_start_ts`, `done_minutes` (work already done), `commitment` (`self`/`external`, stored for later). Events and tasks carry `version`: send it with a `PATCH` and a stale copy is refused with `409` and the row as it is now; leave it out and the edit goes through as before |
+| `POST /api/events` | `keep_zone: true` with a fixed repeat: the series keeps the time zone it is made in |
 
-The full contracts, errors included, are in [docs/API.md](docs/API.md) §1–§2.
+The full contracts, errors included, are in [docs/API.md](docs/API.md) §1–§4.
 
 **With `APP_PASSWORD` set,** sign in once and send the session token the server returns (the password itself is not accepted as a token):
 

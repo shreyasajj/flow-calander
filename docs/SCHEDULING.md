@@ -123,6 +123,35 @@ Each has a failing unit test first.
 | Windows that cross midnight yield nothing | Windows are stored as start and end minute where the end may exceed 1440; the day loop handles the overflow (needed by P4's waking-day model) |
 | Cost grows with placements because they are re-merged per slot (`plan.js:109`) | Maintain one merged busy list and insert into it; no behaviour change |
 
+## 7a. What P3 built, against §3–§7
+
+Built by `docs/superpowers/plans/2026-12-10-phase-3.md`. Where the code differs from the sections above, the code is right and this list says how.
+
+| Planned (§3–§7) | Built |
+|---|---|
+| `computePlan`, `storePlan`, `replan` | As planned, in `server/src/scheduler.js` (takes `db` and `now`; no import of `db.js`) and `server/src/plan-store.js`. `planDue` says why the tick should plan (`block_ended`, `new_day`, `dirty`) |
+| `GET /api/schedule` returns the stored plan | Yes (`server/src/routes/schedule.js`). It no longer calls the planner. Start-up replans once, so a plan always exists |
+| Who replans | Every write handler; the calendar sync; a 30-second server tick when a stored block has ended, the local day changed, or the last replan failed. No client needs to be connected. A replan that changes nothing writes nothing (blocks, health and issues compared) |
+| `plans` row per replan, `health` and `issues` stored in the summary | Yes; the newest 20 are kept. `moved_minutes` is in the summary and in `/api/status.plan` |
+| Classification table in the code | `HARD_INPUTS` and `SOFT_INPUTS` in `server/src/plan.js`, read by a unit test |
+| Deadline kinds | `deadline_kind` (`hard`/`soft`), `earliest_start_ts`, `commitment` (stored; no planning effect yet), `done_minutes`. Existing tasks became `soft` |
+| Two passes | Pass 1: hard deadlines, earliest first (`hardOrder`); pass 2: the existing order. The score of §9 is P5 |
+| Issue kinds | `hard_deadline_miss`, `window_too_small`, `no_room_in_horizon`, `locked_conflict`. `blocked_by_dependency` waits for P8 |
+| `because` types `event`, `task`, `sleep`, `outside_hours` | `event`, `task`, `outside_hours`, plus `too_late` (what is left exceeds the whole window) and `fragments` (free time in pieces below the minimum block), so every issue has at least one reason. `sleep` is P4 |
+| Options `extend_deadline`, `reduce_estimate`, `defer_task`, `add_window` | `extend_deadline`, `reduce_estimate`, `reduce_min_chunk`, `defer_task` (made real through the other task's `earliest_start_ts`; the option carries `until`), `unlock`. Each is checked by planning again with the plan just made as the previous plan, for the first three issues. `add_window` waits for P4's availability tables |
+| Stable identity `(task_id, seq)`, `seq` in time order | `seq` is a number a row keeps for life; a new row takes the smallest number its task is not using. Renumbering in time order would change every UID of a task whenever its first chunk ends |
+| One migration-time resynchronisation of CalDAV UIDs | None needed: the existing push deletes every entry whose UID is no longer wanted, so the first push after the upgrade replaces the old entries once |
+| Locked blocks | `PATCH /api/blocks/:id { locked }`, in place only (no dragging, no pinning at another time). A pinned block under a later event stays and raises `locked_conflict` |
+| Freeze window, keep-if-valid | As planned, 120 minutes, no setting. **Decision (owner to confirm):** a deadline of *either* kind can release kept positions beyond the freeze window, never a pinned or frozen block; the released plan is used only when it misses strictly fewer deadlines. Only hard deadlines were meant to (§6); with every existing task soft, that would have queued a new task due tomorrow behind older work |
+| `asap` | **Decision:** no longer pre-empts the next two hours; it takes the first free time after them |
+| Finishing early | **Decision:** leaves a gap (stability wins). `POST /api/schedule/replan { "fresh": true }` repacks everything except pins and a block in progress; no button until P6 |
+| Correctness repairs | Local-clock windows (both clock-change days tested in `America/New_York`), every start on the grid, a real minimum block (a 90-minute task with a 60-minute minimum is never 60 + 30), `done_minutes`, windows past midnight accepted by `dayWindows` (the settings still cannot express them; P4), one free list per area |
+| Performance | Budgets tested: 200 tasks over 30 days plan in under 200 ms (median of seven), an overloaded plan with reasons and options too, and a whole replan (plan and store) in under 300 ms. Not yet measured on the owner's data (`/api/status` `plan.duration_ms`) |
+| Fixtures | Scenario fixtures are named tests in code (`server/test/unit/plan-scenarios.test.js`: S-20, S-29, S-23); the corpus of §11 is a seeded generator (`server/test/support/plan-corpus.js`) with property tests over 300 seeds |
+| UI | One checkbox ("Must be done by then"), reasons and one-tap options on a task that does not fit, a pin on each planned block, a notice when another device changed what is being edited, one checkbox on a fixed repeat ("Stays in its original time zone"); revision polling instead of the five-minute reload |
+
+Known limits: issues are as of the last replan that changed something (the minute counts of an issue are not refreshed as the clock moves); `because` attributes time by overlap, not by cause; with overlapping work and personal hours "outside your hours" is counted for the task's own area; deadlines captured by voice are soft.
+
 ## 8. Step 6 (P4): the shape of a day
 
 ### 8.1 Availability

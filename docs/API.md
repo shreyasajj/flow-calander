@@ -82,7 +82,7 @@ Every voice-facing endpoint (`/capture`, `/say`, and the action endpoints Home A
 | `capture` | Present when the input was stored as a capture |
 | `conversation_id` | From P9; `null` before |
 | `results` | What was actually written or found. `action` is one of `created`, `updated`, `deleted`, `stored`, `found`, `none` |
-| `schedule_changes` | From P3. For a processed capture that created tasks: `plan_id` is the current plan (as `planId` of `GET /api/schedule`), `moved_minutes` the minutes moved by the replan this capture caused (`0` when the current plan came from something else or is older than the capture), and `issues` those of the current plan (§4.3) that concern the tasks it created, nobody else's. Otherwise (no task created, not yet processed, a command) `{ "plan_id": null, "moved_minutes": 0, "issues": [] }` |
+| `schedule_changes` | From P3. For a processed capture that created tasks: `plan_id` is the current plan (as `planId` of `GET /api/schedule`), `moved_minutes` the minutes moved by the replan this capture caused (`0` when the current plan came from something else or is older than the capture), and `issues` those of the current plan (§4.1) that concern the tasks it created, nobody else's. Otherwise (no task created, not yet processed, a command) `{ "plan_id": null, "moved_minutes": 0, "issues": [] }` |
 | `follow_up` | `{ "question": "…", "expects": "text" }` when the server needs an answer to proceed; the client replies on the same endpoint with `conversation_id` |
 | `warnings` | Strings such as "The AI model is unavailable; I'll sort this later." |
 | `approval_required` | `{ "id": "…", "summary": "…", "expires_at": … }` when an action needs explicit confirmation; nothing was written for that action |
@@ -295,7 +295,7 @@ Intents available by phase:
 
 ---
 
-## 4. P3: schedule (firm for the changed read, provisional for the rest)
+## 4. P3: schedule (built, firm)
 
 ### 4.1 Changed: `GET /api/schedule`
 
@@ -400,6 +400,12 @@ Body `{ "locked": true | false }`. Pins a planned block where it is, or lets Flo
 Full sign-in only: integration tokens are refused both routes.
 
 `POST /api/schedule/what-if` moved to P5 (§5).
+
+#### How the web UI and the app use these (built)
+
+- **Revision polling.** Every 30 seconds while the page is visible, and at once when it comes back into view, the UI reads `GET /api/revision` and reloads everything only when the number differs from the one it saw with its last full load, or when that load is an hour old. Nothing is asked while the page is hidden. A server without the route (`404`) is reloaded every five minutes and on coming back, as before P3. A reload replaces the lists only; an open form keeps what was typed.
+- **Issues.** The UI treats `Array.isArray(schedule.issues)` as "a server from P3 on"; without it there is no "Must be done by then", no reasons panel, no pin and no time-zone checkbox. An option is applied with an ordinary request: `extend_deadline`, `reduce_estimate`, `reduce_min_chunk` as a `PATCH` of the task with the version the form holds; `defer_task` as a `PATCH` of the other task's `earliest_start_ts` (with its version when the client has one); `unlock` as `PATCH /api/blocks/:id { "locked": false }`. There is no "apply option" endpoint.
+- **Conflicts.** On `409` with `current`, the form stays open: fields the user did not touch take the current values, fields the user changed keep what was typed, the changes made elsewhere are listed, and saving again sends `current.version`. One-field quick actions (complete, reopen, the app's "Mark done") send no version.
 
 ---
 
