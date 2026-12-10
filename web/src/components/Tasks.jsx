@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
 import { patch } from '../api.js';
-import { fmtDuration, fmtDateTime, PRIORITY_LABELS, PRIORITY_COLORS } from '../utils.js';
+import { fmtDuration, fmtDateTime, describeIssues, PRIORITY_LABELS, PRIORITY_COLORS } from '../utils.js';
 
-function TaskRow({ task, project, health, nextBlock, onEdit, refresh, notify }) {
+function TaskRow({ task, project, health, issue, nextBlock, onEdit, refresh, notify }) {
   const done = task.status === 'done';
   const toggle = async (e) => {
     e.stopPropagation();
@@ -38,7 +38,12 @@ function TaskRow({ task, project, health, nextBlock, onEdit, refresh, notify }) 
             </span>
           )}
           {!done && nextBlock && <span className="scheduled">▸ {fmtDateTime(nextBlock.start_ts)}</span>}
-          {risk && (
+          {!done && issue && (
+            <span className="danger">
+              ⚠ {[issue.headline, issue.reasons.slice(0, 2).join(', ')].filter(Boolean).join(' — ')}
+            </span>
+          )}
+          {risk && !issue && (
             <span className="danger">
               ⚠ {health.unscheduledMinutes > 0
                 ? `${fmtDuration(health.unscheduledMinutes)} doesn't fit`
@@ -51,7 +56,15 @@ function TaskRow({ task, project, health, nextBlock, onEdit, refresh, notify }) 
   );
 }
 
-export default function Tasks({ tasks, health, blocks, projectMap, refresh, notify, onEdit, onNew, onNewProject, onInbox, inboxCount = 0 }) {
+export default function Tasks({ tasks, health, blocks, issues, projectMap, refresh, notify, onEdit, onNew, onNewProject, onInbox, inboxCount = 0 }) {
+  // What the plan could not fit (a server from P3 on): the first issue of each task, in words.
+  const issueByTask = useMemo(() => {
+    const taskMap = Object.fromEntries(tasks.map((t) => [t.id, t]));
+    const map = {};
+    for (const d of describeIssues(issues, taskMap)) map[d.issue.task_id] ??= d;
+    return map;
+  }, [issues, tasks]);
+
   const nextBlockByTask = useMemo(() => {
     const map = {};
     for (const b of [...blocks].sort((a, b2) => a.start_ts - b2.start_ts)) {
@@ -84,6 +97,7 @@ export default function Tasks({ tasks, health, blocks, projectMap, refresh, noti
             task={t}
             project={t.project_id ? projectMap[t.project_id] : null}
             health={health[t.id]}
+            issue={issueByTask[t.id]}
             nextBlock={nextBlockByTask[t.id]}
             onEdit={onEdit}
             refresh={refresh}

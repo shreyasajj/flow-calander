@@ -288,6 +288,34 @@ describe('<App> navigation and dialogs', () => {
   });
 });
 
+describe('<App> what does not fit', () => {
+  it('the plan says what does not fit on the list and in the form, and an option taken there reloads the plan', async () => {
+    const data = sampleData();
+    data.schedule.issues = [{
+      kind: 'no_room_in_horizon', task_id: 't2', shortfall_minutes: 60, window: {},
+      because: [{ type: 'outside_hours', minutes: 600 }], options: [{ action: 'reduce_estimate', minutes: 30 }],
+    }];
+    const server = await renderApp({ data, routes: { 'PATCH /tasks/t2': (req) => ({ task: { ...data.tasks[1], ...req.body } }) } });
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    expect(screen.getByText("⚠ 1h doesn't fit — 10h is outside your hours")).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Mow the lawn'));
+    const loads = calls(server, 'GET', '/tasks').length;
+    await userEvent.click(within(screen.getByRole('region', { name: "Why it doesn't fit" })).getByRole('button', { name: 'Cut it to 30m' }));
+    expect(calls(server, 'PATCH', '/tasks/t2')[0].body).toEqual({ duration_minutes: 30 });
+    await waitFor(() => expect(calls(server, 'GET', '/tasks')).toHaveLength(loads + 1));
+    expect(dialog('Edit task')).toBeInTheDocument();
+  });
+
+  it('an older server shows the usual warning and no "Must be done by then"', async () => {
+    await renderApp();
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    expect(screen.getByText("⚠ 1h doesn't fit")).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Mow the lawn'));
+    expect(screen.getByLabelText('Deadline')).not.toHaveValue('');
+    expect(screen.queryByLabelText(/Must be done by then/)).toBeNull();
+  });
+});
+
 describe('<App> alerts', () => {
   it('opening alerts marks them read, and Clear all empties the list', async () => {
     const server = await renderApp({ routes: { 'POST /notifications/read': { ok: true }, 'DELETE /notifications': { ok: true } } });

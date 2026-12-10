@@ -1,6 +1,8 @@
 // Date, time and duration helpers. Dates are built in local time, so these pass in any time zone.
 import { describe, it, expect } from 'vitest';
-import { MIN, DAY, startOfWeek, addDays, fmtTime, fmtDateTime, fmtDuration, toLocalInput, fromLocalInput } from '../../src/utils.js';
+import {
+  MIN, DAY, startOfWeek, addDays, fmtTime, fmtDateTime, fmtDuration, toLocalInput, fromLocalInput, describeIssue, durationChoices,
+} from '../../src/utils.js';
 
 describe('utils', () => {
   it('startOfWeek is Monday at midnight, also from a Sunday', () => {
@@ -37,5 +39,108 @@ describe('utils', () => {
     expect(toLocalInput(null)).toBe('');
     expect(toLocalInput(undefined)).toBe('');
     expect(fromLocalInput('')).toBeNull();
+  });
+});
+
+describe('describeIssue: what does not fit, in words', () => {
+  const tasks = {
+    t1: { id: 't1', title: 'Tax return', min_chunk_minutes: 60, version: 4 },
+    t2: { id: 't2', title: 'Write report', version: 2 },
+  };
+  const issue = (fields) => ({ task_id: 't1', shortfall_minutes: 45, window: {}, because: [], options: [], ...fields });
+
+  it('each kind of issue has a headline', () => {
+    expect(describeIssue(issue({ kind: 'hard_deadline_miss' }), tasks).headline).toBe("45m won't fit before the deadline");
+    expect(describeIssue(issue({ kind: 'window_too_small' }), tasks).headline)
+      .toBe('The free time before the deadline is in pieces shorter than its 1h minimum');
+    expect(describeIssue(issue({ kind: 'window_too_small', task_id: 't2' }), tasks).headline)
+      .toBe('The free time before the deadline is in pieces shorter than its minimum block');
+    expect(describeIssue(issue({ kind: 'no_room_in_horizon', shortfall_minutes: 120 }), tasks).headline).toBe("2h doesn't fit");
+    expect(describeIssue(issue({ kind: 'locked_conflict', because: [{ type: 'event', id: 'e1', title: 'Dentist', minutes: 30 }] }), tasks).headline)
+      .toBe('Pinned here, but it overlaps Dentist');
+    expect(describeIssue(issue({ kind: 'locked_conflict' }), tasks).headline).toBe('Pinned here, but it overlaps an event');
+  });
+
+  it('each reason reads as a phrase', () => {
+    const { reasons } = describeIssue(issue({
+      kind: 'hard_deadline_miss',
+      because: [
+        { type: 'event', id: 'e1', title: 'Dentist', minutes: 60 },
+        { type: 'task', id: 't2', title: 'Write report', minutes: 120 },
+        { type: 'outside_hours', minutes: 390 },
+        { type: 'too_late', minutes: 180 },
+        { type: 'fragments', minutes: 40 },
+      ],
+    }), tasks);
+    expect(reasons).toEqual([
+      'Dentist (1h)', 'Write report (2h)', '6h 30m is outside your hours', 'it needs 3h more than the time left', '40m is in pieces too short to use',
+    ]);
+  });
+
+  it('each option reads as an action and carries the request that applies it', () => {
+    const to = new Date(2030, 0, 10, 15).getTime();
+    const { options } = describeIssue(issue({
+      kind: 'window_too_small',
+      options: [
+        { action: 'extend_deadline', to },
+        { action: 'reduce_estimate', minutes: 75 },
+        { action: 'reduce_min_chunk', minutes: 15 },
+        { action: 'defer_task', task_id: 't2', until: to, frees_minutes: 60 },
+        { action: 'unlock', block_id: 'b7' },
+      ],
+    }), tasks);
+    expect(options.map((o) => o.label)).toEqual([
+      `Move the deadline to ${fmtDateTime(to)}`, 'Cut it to 1h 15m', 'Allow blocks as short as 15m', 'Start “Write report” after this deadline', 'Unpin it',
+    ]);
+    expect(options.map((o) => o.request)).toEqual([
+      { path: '/tasks/t1', body: { deadline_ts: to, version: 4 } },
+      { path: '/tasks/t1', body: { duration_minutes: 75, version: 4 } },
+      { path: '/tasks/t1', body: { min_chunk_minutes: 15, version: 4 } },
+      { path: '/tasks/t2', body: { earliest_start_ts: to, version: 2 } },
+      { path: '/blocks/b7', body: { locked: false } },
+    ]);
+    expect(options.map((o) => o.done)).toEqual([
+      `The deadline is now ${fmtDateTime(to)}`, 'It is now 1h 15m', 'Blocks can now be as short as 15m',
+      '“Write report” now starts after this deadline', 'Unpinned — Flow can move it again',
+    ]);
+  });
+
+  it('a task from an older list is changed without a version', () => {
+    const { options } = describeIssue(issue({ kind: 'hard_deadline_miss', task_id: 'old', options: [{ action: 'reduce_estimate', minutes: 30 }, { action: 'defer_task', task_id: 'gone', until: 5 }] }), {});
+    expect(options.map((o) => o.request)).toEqual([
+      { path: '/tasks/old', body: { duration_minutes: 30 } },
+      { path: '/tasks/gone', body: { earliest_start_ts: 5 } },
+    ]);
+  });
+
+  it('unknown kinds, reasons and options are skipped', () => {
+    expect(describeIssue(issue({ kind: 'needs_a_nap' }), tasks)).toBeNull();
+    const described = describeIssue(issue({
+      kind: 'hard_deadline_miss',
+      because: [{ type: 'sleep', minutes: 480 }, { type: 'fragments', minutes: 30 }],
+      options: [{ action: 'add_window' }, { action: 'reduce_estimate', minutes: 30 }],
+    }), tasks);
+    expect(described.reasons).toEqual(['30m is in pieces too short to use']);
+    expect(described.options.map((o) => o.label)).toEqual(['Cut it to 30m']);
+    const bare = describeIssue({ kind: 'no_room_in_horizon', task_id: 't1', shortfall_minutes: 15 }, tasks);
+    expect(bare).toEqual({ headline: "15m doesn't fit", reasons: [], options: [] });
+  });
+
+  it('a task that is gone is named "another task"', () => {
+    const { reasons, options } = describeIssue(issue({
+      kind: 'hard_deadline_miss',
+      because: [{ type: 'task', id: 'gone', minutes: 30 }, { type: 'event', id: 'e1', minutes: 15 }],
+      options: [{ action: 'defer_task', task_id: 'gone', until: 1 }],
+    }), tasks);
+    expect(reasons).toEqual(['another task (30m)', 'an event (15m)']);
+    expect(options[0].label).toBe('Start “another task” after this deadline');
+  });
+});
+
+describe('durationChoices', () => {
+  it('a duration that is not one of the usual choices is offered too, in order', () => {
+    expect(durationChoices([15, 30, 60], 30)).toEqual([15, 30, 60]);
+    expect(durationChoices([15, 30, 60], 45)).toEqual([15, 30, 45, 60]);
+    expect(durationChoices([15, 30, 60], '75')).toEqual([15, 30, 60, 75]);
   });
 });

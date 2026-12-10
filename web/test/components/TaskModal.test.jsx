@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TaskModal } from '../../src/components/Modals.jsx';
 import { installFakeServer, fail, offline } from '../fakeServer.js';
+import { fmtDateTime, toLocalInput } from '../../src/utils.js';
 
 const projects = [{ id: 'p1', name: 'Launch', color: '#000' }];
 
@@ -197,5 +198,180 @@ describe('<TaskModal> unhappy paths', () => {
     expect(await screen.findByText('Unauthorized')).toBeInTheDocument();
     expect(signedOut).toHaveBeenCalled();
     expect(localStorage.getItem('flow_token')).toBeNull();
+  });
+});
+
+describe('<TaskModal> must be done by then', () => {
+  const hardTask = { id: 't1', title: 'Tax return', priority: 'high', duration_minutes: 60, min_chunk_minutes: 30, status: 'todo', category: 'work', deadline_ts: new Date(2030, 3, 30, 17).getTime(), deadline_kind: 'hard', version: 2 };
+  const setDeadline = (value) => fireEvent.change(screen.getByLabelText('Deadline'), { target: { value } });
+  const mustBeDone = () => screen.queryByLabelText(/Must be done by then/);
+
+  it('a deadline can be marked as one that must be met', async () => {
+    const server = installFakeServer({ routes: { 'POST /tasks': { task: { id: 'new' } } } });
+    render(<TaskModal planning projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.type(screen.getByPlaceholderText('Task name'), 'File taxes');
+    setDeadline('2030-04-30T17:00');
+    await userEvent.click(mustBeDone());
+    await userEvent.click(screen.getByRole('button', { name: 'Add & schedule' }));
+    expect(server.calls.find((c) => c.method === 'POST').body).toMatchObject({ deadline_ts: new Date(2030, 3, 30, 17).getTime(), deadline_kind: 'hard' });
+  });
+
+  it('unticking it makes the deadline one that only orders the work', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': { task: hardTask } } });
+    render(<TaskModal planning task={hardTask} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(mustBeDone());
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(server.calls.find((c) => c.method === 'PATCH').body.deadline_kind).toBe('soft');
+  });
+
+  it('the switch appears only with a deadline', async () => {
+    const server = installFakeServer({ routes: { 'POST /tasks': { task: { id: 'new' } } } });
+    render(<TaskModal planning projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(mustBeDone()).toBeNull();
+    setDeadline('2030-04-30T17:00');
+    await userEvent.click(mustBeDone());
+    setDeadline('');
+    expect(mustBeDone()).toBeNull();
+    await userEvent.type(screen.getByPlaceholderText('Task name'), 'Someday');
+    await userEvent.click(screen.getByRole('button', { name: 'Add & schedule' }));
+    expect(server.calls.find((c) => c.method === 'POST').body).toMatchObject({ deadline_ts: null, deadline_kind: 'soft' });
+  });
+
+  it('an older server shows no switch and is sent no deadline kind', async () => {
+    const server = installFakeServer({ routes: { 'POST /tasks': { task: { id: 'new' } } } });
+    render(<TaskModal projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.type(screen.getByPlaceholderText('Task name'), 'File taxes');
+    setDeadline('2030-04-30T17:00');
+    expect(mustBeDone()).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Add & schedule' }));
+    expect(server.calls.find((c) => c.method === 'POST').body).not.toHaveProperty('deadline_kind');
+  });
+
+  it('a hard task opens with the box ticked', () => {
+    installFakeServer();
+    render(<TaskModal planning task={hardTask} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(mustBeDone()).toBeChecked();
+  });
+});
+
+describe('<TaskModal> why it does not fit', () => {
+  const deadline = new Date(2030, 3, 30, 17).getTime();
+  const later = new Date(2030, 4, 2, 15).getTime();
+  const task = { id: 't1', title: 'Tax return', priority: 'high', duration_minutes: 120, min_chunk_minutes: 60, status: 'todo', category: 'work', deadline_ts: deadline, deadline_kind: 'hard', version: 3 };
+  const other = { id: 't2', title: 'Write report', version: 5 };
+  const taskMap = { t1: task, t2: other };
+  const issue = (fields = {}) => ({
+    kind: 'hard_deadline_miss', task_id: 't1', shortfall_minutes: 45, window: {},
+    because: [{ type: 'event', id: 'e1', title: 'Dentist', minutes: 60 }, { type: 'task', id: 't2', title: 'Write report', minutes: 30 }],
+    options: [{ action: 'extend_deadline', to: later }, { action: 'reduce_estimate', minutes: 75 }, { action: 'defer_task', task_id: 't2', until: deadline, frees_minutes: 30 }],
+    ...fields,
+  });
+  const panel = () => screen.queryByRole('region', { name: "Why it doesn't fit" });
+  const open = (issues, extra = {}) => {
+    const onChanged = vi.fn();
+    const onSaved = vi.fn();
+    render(<TaskModal planning task={task} taskMap={taskMap} issues={issues} projects={projects} onClose={vi.fn()} onSaved={onSaved} onChanged={onChanged} {...extra} />);
+    return { onChanged, onSaved };
+  };
+  const patched = (server, path) => server.calls.filter((c) => c.method === 'PATCH' && c.path === path).map((c) => c.body);
+
+  it('the reasons and options are listed for a task that does not fit', () => {
+    installFakeServer();
+    open([issue({ task_id: 'other' }), issue()]);
+    const why = within(panel());
+    expect(why.getByText("⚠ 45m won't fit before the deadline")).toBeInTheDocument();
+    expect(why.getByText('Dentist (1h)')).toBeInTheDocument();
+    expect(why.getByText('Write report (30m)')).toBeInTheDocument();
+    expect(why.getAllByRole('button').map((b) => b.textContent)).toEqual([
+      `Move the deadline to ${fmtDateTime(later)}`, 'Cut it to 1h 15m', 'Start “Write report” after this deadline',
+    ]);
+  });
+
+  it('a task without an issue shows no panel', () => {
+    installFakeServer();
+    open([issue({ task_id: 't2' }), { kind: 'something_new', task_id: 't1' }]);
+    expect(panel()).toBeNull();
+  });
+
+  it('a new task shows no panel', () => {
+    installFakeServer();
+    render(<TaskModal planning issues={[issue()]} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(panel()).toBeNull();
+  });
+
+  it('moving the deadline saves it at once and the form shows the new deadline', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': (req) => ({ task: { ...task, ...req.body, version: 4 } }) } });
+    const { onChanged, onSaved } = open([issue()]);
+    await userEvent.click(screen.getByRole('button', { name: /Move the deadline/ }));
+    expect(patched(server, '/tasks/t1')).toEqual([{ deadline_ts: later, version: 3 }]);
+    expect(await screen.findByText(`✓ The deadline is now ${fmtDateTime(later)}`)).toBeInTheDocument();
+    expect(screen.getByLabelText('Deadline')).toHaveValue(toLocalInput(later));
+    expect(onChanged).toHaveBeenCalledOnce();
+    expect(onSaved).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patched(server, '/tasks/t1')[1]).toMatchObject({ deadline_ts: later, version: 4 });
+  });
+
+  it('cutting the estimate saves it at once and the form shows it', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': (req) => ({ task: { ...task, ...req.body, version: 4 } }) } });
+    open([issue()]);
+    await userEvent.click(screen.getByRole('button', { name: 'Cut it to 1h 15m' }));
+    expect(patched(server, '/tasks/t1')).toEqual([{ duration_minutes: 75, version: 3 }]);
+    await waitFor(() => expect(screen.getByLabelText('Duration')).toHaveDisplayValue('1h 15m'));
+  });
+
+  it('allowing shorter blocks saves it at once and the form shows it', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': (req) => ({ task: { ...task, ...req.body, version: 4 } }) } });
+    open([issue({ kind: 'window_too_small', options: [{ action: 'reduce_min_chunk', minutes: 15 }] })]);
+    expect(within(panel()).getByText('⚠ The free time before the deadline is in pieces shorter than its 1h minimum')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Allow blocks as short as 15m' }));
+    expect(patched(server, '/tasks/t1')).toEqual([{ min_chunk_minutes: 15, version: 3 }]);
+    await waitFor(() => expect(screen.getByLabelText('Min block size')).toHaveValue('15'));
+  });
+
+  it('an option taken after typing keeps what was typed', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': (req) => ({ task: { ...task, ...req.body, version: 4 } }) } });
+    open([issue()]);
+    const title = screen.getByPlaceholderText('Task name');
+    await userEvent.clear(title);
+    await userEvent.type(title, 'Tax return 2029');
+    await userEvent.click(screen.getByRole('button', { name: 'Cut it to 1h 15m' }));
+    await screen.findByText('✓ It is now 1h 15m');
+    expect(screen.getByPlaceholderText('Task name')).toHaveValue('Tax return 2029');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patched(server, '/tasks/t1')[1]).toMatchObject({ title: 'Tax return 2029', duration_minutes: 75, version: 4 });
+  });
+
+  it('deferring another task patches that task and refreshes', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t2': { task: other } } });
+    const { onChanged } = open([issue()]);
+    await userEvent.click(screen.getByRole('button', { name: 'Start “Write report” after this deadline' }));
+    expect(patched(server, '/tasks/t2')).toEqual([{ earliest_start_ts: deadline, version: 5 }]);
+    expect(await screen.findByText('✓ “Write report” now starts after this deadline')).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledOnce();
+  });
+
+  it('a failed deferral says so', async () => {
+    installFakeServer({ routes: { 'PATCH /tasks/t2': fail(500, 'Database is locked') } });
+    const { onChanged } = open([issue()]);
+    await userEvent.click(screen.getByRole('button', { name: 'Start “Write report” after this deadline' }));
+    expect(await screen.findByText("Couldn't do that: Database is locked")).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledOnce(); // the plan may have moved on: reload it
+  });
+
+  it('a pinned block under a meeting can be released from the form', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /blocks/b1': { block: {}, schedule: {} } } });
+    open([issue({ kind: 'locked_conflict', block_id: 'b1', because: [{ type: 'event', id: 'e1', title: 'Dentist', minutes: 30 }], options: [{ action: 'unlock', block_id: 'b1' }] })]);
+    expect(within(panel()).getByText('⚠ Pinned here, but it overlaps Dentist')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Unpin it' }));
+    expect(patched(server, '/blocks/b1')).toEqual([{ locked: false }]);
+    expect(await screen.findByText('✓ Unpinned — Flow can move it again')).toBeInTheDocument();
+  });
+
+  it('without a way to reload, an option still applies', async () => {
+    installFakeServer({ routes: { 'PATCH /blocks/b1': { block: {}, schedule: {} } } });
+    open([issue({ kind: 'locked_conflict', block_id: 'b1', because: [], options: [{ action: 'unlock', block_id: 'b1' }] })], { onChanged: undefined });
+    await userEvent.click(screen.getByRole('button', { name: 'Unpin it' }));
+    expect(await screen.findByText('✓ Unpinned — Flow can move it again')).toBeInTheDocument();
   });
 });

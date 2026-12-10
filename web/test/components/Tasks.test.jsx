@@ -98,6 +98,45 @@ describe('<Tasks> ordering', () => {
   });
 });
 
+describe('<Tasks> what does not fit', () => {
+  const lateIssue = {
+    kind: 'hard_deadline_miss', task_id: 't2', shortfall_minutes: 45, window: {},
+    because: [
+      { type: 'event', id: 'e1', title: 'Dentist', minutes: 60 },
+      { type: 'task', id: 't1', title: 'Write report', minutes: 30 },
+      { type: 'outside_hours', minutes: 120 },
+    ],
+    options: [{ action: 'reduce_estimate', minutes: 15 }],
+  };
+  const renderWith = (issues) => {
+    const data = sampleData();
+    render(<Tasks tasks={data.tasks} health={data.schedule.health} blocks={[]} issues={issues} projectMap={{}} refresh={vi.fn()} notify={vi.fn()} onEdit={vi.fn()} onNew={vi.fn()} onNewProject={vi.fn()} />);
+    return screen.getByText('Mow the lawn').closest('.task-row');
+  };
+
+  it('a task that cannot meet its deadline says what is in the way', () => {
+    const row = renderWith([lateIssue]);
+    expect(within(row).getByText(/won't fit/)).toHaveTextContent("⚠ 45m won't fit before the deadline — Dentist (1h), Write report (30m)");
+    expect(within(row).getByText(/won't fit/)).toHaveClass('danger');
+    expect(within(row).queryByText(/doesn't fit/)).toBeNull();
+  });
+
+  it('only two reasons are shown in the row', () => {
+    const row = renderWith([lateIssue]);
+    expect(within(row).queryByText(/outside your hours/)).toBeNull();
+  });
+
+  it('an issue of a kind this app does not know leaves the usual warning', () => {
+    const row = renderWith([{ ...lateIssue, kind: 'something_new' }]);
+    expect(within(row).getByText(/1h doesn't fit/)).toBeInTheDocument();
+  });
+
+  it('an issue without reasons shows its headline alone', () => {
+    const row = renderWith([{ ...lateIssue, because: [] }]);
+    expect(within(row).getByText(/won't fit/)).toHaveTextContent(/^⚠ 45m won't fit before the deadline$/);
+  });
+});
+
 describe('<Tasks> unhappy paths', () => {
   it('if completing fails, the user is told and nothing is refreshed', async () => {
     const { props } = setup({ routes: { 'PATCH /tasks/t1': fail(500, 'Database is locked') } });

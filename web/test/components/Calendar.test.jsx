@@ -163,6 +163,19 @@ describe('<Calendar> unhappy paths', () => {
     expect(block).toHaveTextContent('⚠ Tax return');
   });
 
+  it('a pinned block under an event is flagged with the reason', () => {
+    setup({
+      blocks: [{ id: 'b1', task_id: 't1', start_ts: at(9, 10), end_ts: at(9, 11), locked: 1 }],
+      issues: [
+        { kind: 'locked_conflict', task_id: 't1', block_id: 'b1', shortfall_minutes: 30, window: {}, because: [{ type: 'event', id: 'e9', title: 'Dentist', minutes: 30 }], options: [] },
+        { kind: 'something_new', task_id: 't1', block_id: 'b1' },
+      ],
+    });
+    const block = screen.getByTitle('Write report (1h) — Pinned here, but it overlaps Dentist');
+    expect(block).toHaveClass('at-risk');
+    expect(block).toHaveTextContent('⚠ ');
+  });
+
   it('an event crossing midnight is clipped to each day', () => {
     setup({ events: [{ id: 'late', title: 'Night shift', start_ts: at(9, 22), end_ts: at(10, 6), color: '#000' }], blocks: [] });
     const parts = screen.getAllByTitle('Night shift');

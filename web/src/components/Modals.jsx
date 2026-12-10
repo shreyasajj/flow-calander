@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { post, patch, del } from '../api.js';
 import {
-  toLocalInput, fromLocalInput, fmtDuration, MIN,
+  toLocalInput, fromLocalInput, fmtDuration, MIN, describeIssues, durationChoices,
   PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS,
 } from '../utils.js';
 
@@ -21,8 +21,22 @@ function Modal({ title, children, onClose }) {
 
 const NEW_PROJECT = '__new__';
 
-export function TaskModal({ task, draft, projects, buddies = [], onClose, onSaved }) {
+/** The form fields an option changes, from the task the server answered with. */
+const OPTION_FIELDS = {
+  extend_deadline: (t) => ({ deadline: toLocalInput(t.deadline_ts) }),
+  reduce_estimate: (t) => ({ duration_minutes: t.duration_minutes }),
+  reduce_min_chunk: (t) => ({ min_chunk_minutes: t.min_chunk_minutes }),
+};
+
+/**
+ * Create or edit a task. `planning` (a server from P3 on) adds "Must be done by then" and, for a task
+ * in `issues` that does not fit, why and what would fix it: each option is applied at once with its
+ * own request, and the form keeps whatever else was typed.
+ */
+export function TaskModal({ task, draft, projects, buddies = [], planning = false, issues, taskMap = {}, onClose, onSaved, onChanged }) {
   const src = task || draft;
+  const [version, setVersion] = useState(task?.version); // the version of the task this form holds
+  const [applied, setApplied] = useState(''); // what the last option did
   const [form, setForm] = useState({
     title: src?.title || '',
     description: src?.description || '',
@@ -34,11 +48,32 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
     deadline: toLocalInput(src?.deadline_ts),
     status: task?.status || 'todo',
     category: src?.category || 'work',
+    hard: src?.deadline_kind === 'hard',
   });
   const [target, setTarget] = useState('me');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const issue = useMemo(() => task && describeIssues(issues, { ...taskMap, [task.id]: { ...task, version } })
+    .find((d) => d.issue.task_id === task.id), [task, issues, taskMap, version]);
+
+  const takeOption = async (option) => {
+    setError('');
+    setApplied('');
+    setBusy(true);
+    try {
+      const res = await patch(option.request.path, option.request.body);
+      if (option.request.path === `/tasks/${task.id}`) {
+        setVersion(res.task.version);
+        setForm((f) => ({ ...f, ...OPTION_FIELDS[option.action](res.task) }));
+      }
+      setApplied(option.done);
+    } catch (err) {
+      setError(`Couldn't do that: ${err.message}`);
+    }
+    setBusy(false);
+    onChanged?.();
+  };
 
   const save = async (e) => {
     e.preventDefault();
@@ -55,6 +90,8 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
       status: form.status,
       category: form.category,
     };
+    if (planning) body.deadline_kind = form.deadline && form.hard ? 'hard' : 'soft';
+    if (task && version !== undefined) body.version = version;
     if (form.project_id === NEW_PROJECT) body.new_project = draft.new_project;
     try {
       if (task) {
@@ -90,6 +127,21 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
     <Modal title={task ? 'Edit task' : draft ? 'Review AI task' : 'New task'} onClose={onClose}>
       <form onSubmit={save} className="form">
         {draft && <div className="hint">✨ Parsed from your request — adjust anything, then schedule it.</div>}
+        {issue && (
+          <section className="fit-panel" aria-labelledby="fit-heading">
+            <h3 id="fit-heading">Why it doesn't fit</h3>
+            <p className="fit-headline">⚠ {issue.headline}</p>
+            {issue.reasons.length > 0 && <ul className="fit-reasons">{issue.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
+            {issue.options.length > 0 && (
+              <div className="fit-options">
+                {issue.options.map((o) => (
+                  <button key={o.label} type="button" className="btn small" disabled={busy} onClick={() => takeOption(o)}>{o.label}</button>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+        {applied && <div className="hint ok">✓ {applied}</div>}
         <input
           placeholder="Task name"
           value={form.title}
@@ -129,13 +181,13 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
           <label>
             Duration
             <select value={form.duration_minutes} onChange={(e) => set('duration_minutes', e.target.value)}>
-              {DURATION_OPTIONS.map((m) => <option key={m} value={m}>{fmtDuration(m)}</option>)}
+              {durationChoices(DURATION_OPTIONS, form.duration_minutes).map((m) => <option key={m} value={m}>{fmtDuration(m)}</option>)}
             </select>
           </label>
           <label>
             Min block size
             <select value={form.min_chunk_minutes} onChange={(e) => set('min_chunk_minutes', e.target.value)}>
-              {CHUNK_OPTIONS.map((m) => <option key={m} value={m}>{fmtDuration(m)}</option>)}
+              {durationChoices(CHUNK_OPTIONS, form.min_chunk_minutes).map((m) => <option key={m} value={m}>{fmtDuration(m)}</option>)}
             </select>
           </label>
           <label>
@@ -151,6 +203,12 @@ export function TaskModal({ task, draft, projects, buddies = [], onClose, onSave
             </select>
           </label>
         </div>
+        {planning && form.deadline && (
+          <label className="checkbox-row">
+            <input type="checkbox" checked={form.hard} onChange={(e) => set('hard', e.target.checked)} />
+            <span>Must be done by then — Flow plans it first and tells you if it can't make it</span>
+          </label>
+        )}
         {!task && buddies.length > 0 && (
           <label>
             Schedule on

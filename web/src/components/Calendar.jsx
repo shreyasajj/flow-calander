@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration } from '../utils.js';
+import { startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration, describeIssues } from '../utils.js';
 
 const HOUR_PX = 48;
 
@@ -54,9 +54,13 @@ function NowLine({ dayStart }) {
 }
 
 export default function Calendar({
-  events, blocks, health, taskMap, projectMap,
+  events, blocks, health, issues, taskMap, projectMap,
   onEditTask, onEditEvent, onCreateEvent,
 }) {
+  // A pinned block that an event now covers (a server from P3 on): flagged, with the reason.
+  const conflictByBlock = useMemo(() => Object.fromEntries(describeIssues(issues, taskMap)
+    .filter((d) => d.issue.kind === 'locked_conflict')
+    .map((d) => [d.issue.block_id, d.headline])), [issues, taskMap]);
   const [dayCount, setDayCount] = useState(visibleDayCount);
   const [anchor, setAnchor] = useState(() =>
     visibleDayCount() === 7 ? startOfWeek(Date.now()) : startOfDay(Date.now()));
@@ -205,14 +209,16 @@ export default function Calendar({
                 }
                 const project = it.task.project_id ? projectMap[it.task.project_id] : null;
                 const color = project?.color || '#6c5ce7';
-                const atRisk = health[it.task.id]?.missesDeadline;
+                const conflict = conflictByBlock[it.id];
+                const atRisk = health[it.task.id]?.missesDeadline || Boolean(conflict);
+                const warning = conflict || (atRisk ? 'misses deadline' : '');
                 return (
                   <div
                     key={it.id}
                     className={`cal-item block ${atRisk ? 'at-risk' : ''}`}
                     style={{ ...style, borderLeftColor: color, background: `${color}2e` }}
                     onClick={() => onEditTask(it.task)}
-                    title={`${it.task.title} (${fmtDuration(it.task.duration_minutes)})${atRisk ? ' — misses deadline' : ''}`}
+                    title={`${it.task.title} (${fmtDuration(it.task.duration_minutes)})${warning ? ` — ${warning}` : ''}`}
                   >
                     <span className="item-title">{atRisk ? '⚠ ' : ''}{it.task.title}</span>
                     {height > 30 && <span className="item-time">{fmtTime(it.start)} – {fmtTime(it.end)}</span>}

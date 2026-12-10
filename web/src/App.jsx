@@ -277,6 +277,8 @@ export default function App() {
 
   const projectMap = useMemo(() => Object.fromEntries(projects.map((p) => [p.id, p])), [projects]);
   const taskMap = useMemo(() => Object.fromEntries(tasks.map((t) => [t.id, t])), [tasks]);
+  // A server from P3 on says what does not fit (and has the controls that go with it).
+  const planning = Array.isArray(schedule.issues);
   const atRiskCount = useMemo(
     () => tasks.filter((t) => t.status !== 'done' && schedule.health[t.id]?.atRisk).length,
     [tasks, schedule],
@@ -380,6 +382,7 @@ export default function App() {
             events={events}
             blocks={schedule.blocks}
             health={schedule.health}
+            issues={schedule.issues}
             taskMap={taskMap}
             projectMap={projectMap}
             onEditTask={(task) => setModal({ type: 'task', task })}
@@ -392,6 +395,7 @@ export default function App() {
             tasks={tasks}
             health={schedule.health}
             blocks={schedule.blocks}
+            issues={schedule.issues}
             projectMap={projectMap}
             refresh={refresh}
             notify={notify}
@@ -426,8 +430,12 @@ export default function App() {
           draft={modal.draft}
           projects={projects}
           buddies={buddies}
+          planning={planning}
+          issues={schedule.issues}
+          taskMap={taskMap}
           onClose={() => setModal(null)}
           onSaved={(msg) => { setModal(null); refresh(); notify(msg || 'Schedule updated'); }}
+          onChanged={() => refresh().catch(() => {})}
         />
       )}
       {modal?.type === 'event' && (

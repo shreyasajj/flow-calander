@@ -59,3 +59,91 @@ export const PRIORITY_COLORS = { asap: '#ff5252', high: '#ffa726', medium: '#42a
 export const DURATION_OPTIONS = [15, 30, 45, 60, 90, 120, 180, 240, 300, 360, 480];
 export const CHUNK_OPTIONS = [15, 30, 45, 60, 90, 120];
 export const PROJECT_COLORS = ['#6c5ce7', '#00b894', '#e17055', '#0984e3', '#e84393', '#fdcb6e', '#00cec9', '#a29bfe'];
+
+/** The usual choices, plus `value` when it is not one of them (a task set elsewhere), in order. */
+export function durationChoices(choices, value) {
+  const v = Number(value);
+  return choices.includes(v) ? choices : [...choices, v].sort((a, b) => a - b);
+}
+
+// What the planner could not fit (GET /api/schedule `issues`, docs/API.md §4.1), in the user's words.
+// A newer server may send a kind, a reason or an option this UI does not know: it is left out.
+const nameOf = (title, fallback) => title || fallback;
+const taskName = (id, title, taskMap) => nameOf(title || taskMap[id]?.title, 'another task');
+
+const HEADLINES = {
+  hard_deadline_miss: (issue) => `${fmtDuration(issue.shortfall_minutes)} won't fit before the deadline`,
+  window_too_small: (issue, task) => (task?.min_chunk_minutes
+    ? `The free time before the deadline is in pieces shorter than its ${fmtDuration(task.min_chunk_minutes)} minimum`
+    : 'The free time before the deadline is in pieces shorter than its minimum block'),
+  no_room_in_horizon: (issue) => `${fmtDuration(issue.shortfall_minutes)} doesn't fit`,
+  locked_conflict: (issue) => `Pinned here, but it overlaps ${nameOf(issue.because?.find((b) => b.type === 'event')?.title, 'an event')}`,
+};
+
+const REASONS = {
+  event: (b) => `${nameOf(b.title, 'an event')} (${fmtDuration(b.minutes)})`,
+  task: (b, taskMap) => `${taskName(b.id, b.title, taskMap)} (${fmtDuration(b.minutes)})`,
+  outside_hours: (b) => `${fmtDuration(b.minutes)} is outside your hours`,
+  too_late: (b) => `it needs ${fmtDuration(b.minutes)} more than the time left`,
+  fragments: (b) => `${fmtDuration(b.minutes)} is in pieces too short to use`,
+};
+
+/** A PATCH of a task, naming the version the client holds when it has one. */
+const taskPatch = (id, fields, taskMap) => {
+  const version = taskMap[id]?.version;
+  return { path: `/tasks/${id}`, body: version === undefined ? fields : { ...fields, version } };
+};
+
+// Each option is applied with an ordinary request (there is no "apply" endpoint).
+const OPTIONS = {
+  extend_deadline: (o, issue, taskMap) => ({
+    label: `Move the deadline to ${fmtDateTime(o.to)}`,
+    done: `The deadline is now ${fmtDateTime(o.to)}`,
+    request: taskPatch(issue.task_id, { deadline_ts: o.to }, taskMap),
+  }),
+  reduce_estimate: (o, issue, taskMap) => ({
+    label: `Cut it to ${fmtDuration(o.minutes)}`,
+    done: `It is now ${fmtDuration(o.minutes)}`,
+    request: taskPatch(issue.task_id, { duration_minutes: o.minutes }, taskMap),
+  }),
+  reduce_min_chunk: (o, issue, taskMap) => ({
+    label: `Allow blocks as short as ${fmtDuration(o.minutes)}`,
+    done: `Blocks can now be as short as ${fmtDuration(o.minutes)}`,
+    request: taskPatch(issue.task_id, { min_chunk_minutes: o.minutes }, taskMap),
+  }),
+  defer_task: (o, issue, taskMap) => {
+    const name = taskName(o.task_id, null, taskMap);
+    return {
+      label: `Start “${name}” after this deadline`,
+      done: `“${name}” now starts after this deadline`,
+      request: taskPatch(o.task_id, { earliest_start_ts: o.until }, taskMap),
+    };
+  },
+  unlock: (o) => ({
+    label: 'Unpin it',
+    done: 'Unpinned — Flow can move it again',
+    request: { path: `/blocks/${o.block_id}`, body: { locked: false } },
+  }),
+};
+
+/**
+ * Words for one issue: { headline, reasons: string[], options: [{ label, done, request: { path, body } }] },
+ * or null for a kind this UI does not know. `request` is the PATCH that takes the option.
+ */
+export function describeIssue(issue, taskMap = {}) {
+  const headline = HEADLINES[issue.kind];
+  if (!headline) return null;
+  return {
+    headline: headline(issue, taskMap[issue.task_id]),
+    reasons: (issue.because || []).filter((b) => REASONS[b.type]).map((b) => REASONS[b.type](b, taskMap)),
+    options: (issue.options || []).filter((o) => OPTIONS[o.action]).map((o) => ({ action: o.action, ...OPTIONS[o.action](o, issue, taskMap) })),
+  };
+}
+
+/** Every issue this UI can describe: [{ issue, headline, reasons, options }], in the server's order. */
+export function describeIssues(issues = [], taskMap = {}) {
+  return issues.flatMap((issue) => {
+    const described = describeIssue(issue, taskMap);
+    return described ? [{ issue, ...described }] : [];
+  });
+}
