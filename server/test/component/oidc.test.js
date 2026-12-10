@@ -353,6 +353,39 @@ test('a password session and Authelia sessions sign out independently', async (t
   assert.equal((await server.api('/tasks', { auth: false, headers: { Cookie: browser } })).status, 200);
 });
 
+test('signing out ends every session the request presents', async (t) => {
+  const { server, begin, finish } = await fixture(t, { APP_PASSWORD: 'pw' });
+  const signIn = async () => (await server.api('/auth/login', { method: 'POST', body: { password: 'pw' }, auth: false })).data.token;
+  const browserOnly = (browser) => server.api('/tasks', { auth: false, headers: { Cookie: browser } });
+  const headerOnly = (token) => server.api('/tasks', { auth: false, headers: { 'x-auth-token': token } });
+  const logout = (headers) => server.api('/auth/logout', { method: 'POST', body: {}, auth: false, headers });
+
+  // A password session and the browser cookie, sent together (same origin): both end.
+  let password = await signIn();
+  let browser = cookie(await finish(await begin()));
+  const out = await logout({ 'x-auth-token': password, Cookie: browser });
+  assert.equal(out.status, 200);
+  assert.match(out.headers.get('set-cookie') ?? '', /flow_session=;/, 'the cookie is cleared');
+  assert.equal((await headerOnly(password)).status, 401);
+  assert.equal((await browserOnly(browser)).status, 401, 'a reload does not sign the browser back in');
+
+  // An app session and the browser cookie: both end.
+  const app = await appSignIn(server, begin, finish);
+  browser = cookie(await finish(await begin()));
+  assert.equal((await logout({ 'x-auth-token': app, Cookie: browser })).status, 200);
+  assert.equal((await headerOnly(app)).status, 401);
+  assert.equal((await browserOnly(browser)).status, 401);
+
+  // From another origin the header session still ends; the cookie is only ended from Flow's own.
+  password = await signIn();
+  browser = cookie(await finish(await begin()));
+  assert.equal((await logout({ 'x-auth-token': password, Cookie: browser, Origin: 'https://evil.example' })).status, 200);
+  assert.equal((await headerOnly(password)).status, 401);
+  assert.equal((await browserOnly(browser)).status, 200);
+  assert.equal((await logout({ Cookie: browser, Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await browserOnly(browser)).status, 200);
+});
+
 test('an older app build can still sign in', async (t) => {
   const { server } = await fixture(t, { APP_PASSWORD: 'pw' });
   // Exactly what the UI before session tokens sends: the password, then the returned token.

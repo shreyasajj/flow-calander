@@ -51,10 +51,14 @@ export class SessionStore {
   }
 }
 
-/** How long a sign-in lasts: SESSION_DAYS, else OIDC_SESSION_DAYS, else 30 days; 1–365 days. */
+/**
+ * How long a sign-in lasts: SESSION_DAYS, else OIDC_SESSION_DAYS, else 30 days; 1–365 days. An
+ * empty value (as docker-compose passes `SESSION_DAYS=` on) counts as not set.
+ */
 export function sessionTtl(env) {
-  const name = env.SESSION_DAYS !== undefined ? 'SESSION_DAYS' : 'OIDC_SESSION_DAYS';
-  const days = env[name] === undefined ? 30 : Number(env[name]);
+  const set = (name) => typeof env[name] === 'string' && env[name].trim() !== '';
+  const name = set('SESSION_DAYS') ? 'SESSION_DAYS' : 'OIDC_SESSION_DAYS';
+  const days = set(name) ? Number(env[name]) : 30;
   if (!(days > 0 && days <= 365)) throw new Error(`${name} must be a number of days between 1 and 365`);
   return days * DAY;
 }

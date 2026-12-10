@@ -49,10 +49,18 @@ test('SESSION_DAYS sets the sign-in lifetime, OIDC_SESSION_DAYS still works, def
   assert.equal(sessionTtl({ OIDC_SESSION_DAYS: '0.5' }), DAY / 2);
   assert.equal(sessionTtl({ SESSION_DAYS: '14' }), 14 * DAY);
   assert.equal(sessionTtl({ SESSION_DAYS: '14', OIDC_SESSION_DAYS: '7' }), 14 * DAY, 'SESSION_DAYS wins');
-  for (const value of ['0', '-1', '366', 'forever', 'abc', '']) {
+  for (const value of ['0', '-1', '366', 'forever', 'abc']) {
     assert.throws(() => sessionTtl({ OIDC_SESSION_DAYS: value }), /OIDC_SESSION_DAYS/);
     assert.throws(() => sessionTtl({ SESSION_DAYS: value }), /SESSION_DAYS/);
   }
+});
+
+test('an empty lifetime setting counts as not set', () => {
+  // docker-compose passes `SESSION_DAYS=` through as an empty string.
+  assert.equal(sessionTtl({ SESSION_DAYS: '' }), 30 * DAY);
+  assert.equal(sessionTtl({ SESSION_DAYS: '  ', OIDC_SESSION_DAYS: '' }), 30 * DAY);
+  assert.equal(sessionTtl({ SESSION_DAYS: '', OIDC_SESSION_DAYS: '7' }), 7 * DAY);
+  assert.equal(sessionTtl({ SESSION_DAYS: '3', OIDC_SESSION_DAYS: '' }), 3 * DAY);
 });
 
 test('a session in use is renewed once more than half its life is gone', (t) => {

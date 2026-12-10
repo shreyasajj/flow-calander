@@ -153,15 +153,19 @@ export function createOidc(env, db) {
       }
       res.json({ token: sessions.add('app') });
     });
+    // Ends every session the request presents: a password session (ended before this handler,
+    // res.locals.signedOut), an app session, and the browser cookie, which only a request from
+    // Flow's own origin may end. A cookie-only request from elsewhere is refused.
     app.post('/api/auth/logout', (req, res) => {
       const token = appToken(req);
-      if (token) {
-        sessions.delete(token);
-        return res.json({ ok: true });
+      if (token) sessions.delete(token);
+      const signedOut = Boolean(token) || res.locals.signedOut === true;
+      if (safeRequest(req)) {
+        sessions.delete(cookie(req, cookieName));
+        res.clearCookie(cookieName, cookieOptions);
+      } else if (!signedOut) {
+        return res.status(403).json({ error: 'Invalid request origin' });
       }
-      if (!safeRequest(req)) return res.status(403).json({ error: 'Invalid request origin' });
-      sessions.delete(cookie(req, cookieName));
-      res.clearCookie(cookieName, cookieOptions);
       res.json({ ok: true });
     });
   }

@@ -55,13 +55,11 @@ export function installAuth(app, { db, env, oidc, loginLimiter, uid }) {
 
   app.post('/api/auth/logout', (req, res, next) => {
     const token = passwordSession(req);
-    if (token) {
-      sessions.delete(token);
-      return res.json({ ok: true });
-    }
-    // With Authelia, its own handler ends an app or browser session.
+    if (token) sessions.delete(token);
+    // With Authelia, its own handler also ends an app or browser session sent with the request.
+    res.locals.signedOut = Boolean(token);
     if (oidc) return next();
-    res.json({ ok: true }); // nothing to end
+    res.json({ ok: true });
   });
 
   app.use('/api', (req, res, next) => {

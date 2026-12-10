@@ -32,14 +32,16 @@ test('safeEqual is true only for equal non-empty text', () => {
   assert.equal(safeEqual({}, 'x'), false);
 });
 
-test('a bearer header yields its token, anything else nothing', () => {
+test('a bearer header yields its token, a malformed one an empty token, anything else nothing', () => {
   assert.equal(bearerOf('Bearer abc'), 'abc');
   assert.equal(bearerOf('bearer abc'), 'abc');
   assert.equal(bearerOf('Bearer   abc  '), 'abc');
   assert.equal(bearerOf('Basic abc'), null);
-  assert.equal(bearerOf('Bearer'), null);
-  assert.equal(bearerOf('Bearer '), null);
-  assert.equal(bearerOf('Bearerabc'), null);
+  // Anything starting with "Bearer" is a bearer header, so it is judged alone (as no valid token).
+  assert.equal(bearerOf('Bearer'), '');
+  assert.equal(bearerOf('Bearer '), '');
+  assert.equal(bearerOf('Bearerabc'), '');
+  assert.equal(bearerOf('Bearer a b'), '');
   assert.equal(bearerOf(undefined), null);
   assert.equal(bearerOf(''), null);
 });
@@ -170,6 +172,14 @@ test('a bearer header that is not a live token is a bad token even with a valid 
   }
   revokeToken(db, 'tok1', NOW);
   assert.deepEqual(who({ authorization: `Bearer ${tokens.integration}`, ...beside }), { kind: 'bad_token' }, 'revoked');
+});
+
+test('a malformed bearer header is a bad token, never a fall-through to the session beside it', () => {
+  const { who, tokens } = world();
+  const beside = { 'x-auth-token': tokens.password, cookie: `flow_session=${tokens.browser}` };
+  for (const value of ['Bearer', 'Bearer ', 'bearer  ', `Bearer ${tokens.integration} extra`, `Bearer${tokens.integration}`]) {
+    assert.deepEqual(who({ authorization: value, ...beside }), { kind: 'bad_token' }, value);
+  }
 });
 
 test('a non-bearer authorization header is ignored', () => {

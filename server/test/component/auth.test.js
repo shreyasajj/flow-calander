@@ -203,6 +203,13 @@ describe('session tokens', () => {
     assert.equal(res.data.error, 'Unauthorized');
   });
 
+  test('a malformed bearer header is refused, even beside a valid session', async () => {
+    for (const value of ['Bearer', 'Bearer a b', 'Bearerflow_x']) {
+      const res = await server.api('/tasks', { headers: { Authorization: value } });
+      assert.equal(res.status, 401, value);
+    }
+  });
+
   test('signing out ends the session at once', async () => {
     const mine = (await login(server, 'pw')).data.token;
     const other = (await login(server, 'pw')).data.token;
@@ -328,6 +335,18 @@ describe('session tokens', () => {
     } finally {
       await s.stop();
       fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('an empty session lifetime setting does not stop the server', async () => {
+    for (const env of [{ APP_PASSWORD: 'pw', SESSION_DAYS: '', OIDC_SESSION_DAYS: '' }, { SESSION_DAYS: '', OIDC_SESSION_DAYS: '' }]) {
+      const s = await startServer(env);
+      try {
+        assert.equal((await s.api('/health')).status, 200);
+        if (env.APP_PASSWORD) assert.equal((await s.api('/tasks')).status, 200, 'signed in with a 30-day session');
+      } finally {
+        await s.stop();
+      }
     }
   });
 

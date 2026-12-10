@@ -11,10 +11,13 @@ export function safeEqual(a, b) {
   return timingSafeEqual(digest(a), digest(b));
 }
 
-/** The token in an `Authorization: Bearer <token>` header, or null when there is no such header. */
+/**
+ * The token in an `Authorization: Bearer <token>` header; '' (no valid token) for a malformed header
+ * that starts with "Bearer"; null when the header is missing or of another scheme.
+ */
 export function bearerOf(header) {
-  const match = typeof header === 'string' ? /^Bearer\s+(\S+)\s*$/i.exec(header) : null;
-  return match ? match[1] : null;
+  if (typeof header !== 'string' || !/^bearer/i.test(header)) return null;
+  return /^Bearer\s+(\S+)\s*$/i.exec(header)?.[1] ?? '';
 }
 
 /**
