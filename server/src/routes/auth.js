@@ -84,7 +84,16 @@ export function installAuth(app, { db, env, oidc, loginLimiter, uid }) {
     next();
   });
 
-  // Integration tokens. Reachable with a full sign-in only: no scope lists these routes.
+  return { required };
+}
+
+/**
+ * Integration tokens. Reachable with a full sign-in only: no scope lists these routes. Installed
+ * below installSchedule, so making or revoking one leaves an audit line (with no values) like any
+ * other write.
+ * @param {{ db, required: boolean, uid }} deps
+ */
+export function installTokens(app, { db, required, uid }) {
   app.get('/api/tokens', (req, res) => res.json(listTokens(db)));
   app.post('/api/tokens', (req, res) => {
     if (!required) return res.status(400).json({ error: 'Set APP_PASSWORD or OIDC before creating tokens', code: 'invalid_request' });
@@ -99,6 +108,4 @@ export function installAuth(app, { db, env, oidc, loginLimiter, uid }) {
     if (!revokeToken(db, req.params.id, Date.now())) return res.status(404).json({ error: 'Token not found', code: 'not_found' });
     res.json({ ok: true });
   });
-
-  return { required };
 }

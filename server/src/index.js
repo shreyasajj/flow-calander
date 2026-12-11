@@ -16,7 +16,7 @@ import { listEvents, getSeries, repeatInfo, seriesFromEvent, seriesDay, createSe
 import { trimTrailingSlashes } from './url.js';
 import { normalizeTask, normalizePlanning, normalizeTravel, normalizeContext, insertTask } from './tasks.js';
 import { installCapture } from './routes/capture.js';
-import { installAuth } from './routes/auth.js';
+import { installAuth, installTokens } from './routes/auth.js';
 import { installSchedule } from './routes/schedule.js';
 import { installDay } from './routes/day.js';
 import { installProfile } from './routes/profile.js';
@@ -119,6 +119,7 @@ function acting(req, res, meta, fn) {
 }
 // First below the sign-in, so its revision counter sees every route after it.
 installSchedule(app, { db, replan: replanNow, acting, ...journalClock });
+installTokens(app, { db, required: authRequired, uid });
 installDay(app, { db, uid, replan: replanNow, acting, changeDays: (change, options) => changeDays(db, Date.now(), planDeps, change, options), now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options), resetDay: (options) => resetMyDay(db, Date.now(), planDeps, options) });
 installProfile(app, { db, replan: replanNow, now: () => Date.now() });
 installToday(app, { db, deps: planDeps, now: () => Date.now(), take: (query, who) => takeTime(db, Date.now(), planDeps, query, who), actorOf: (req) => actorOf(req.principal) });

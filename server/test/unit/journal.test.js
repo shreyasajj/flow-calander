@@ -260,9 +260,11 @@ test('a plan-only act that says nothing changed leaves no line', () => {
 test('an audit line has words for what changed, and the writes left out have none', () => {
   assert.equal(auditSummary('PUT', '/settings'), 'Settings changed');
   assert.equal(auditSummary('DELETE', '/day-profiles/d1'), 'Day types changed');
+  assert.equal(auditSummary('POST', '/tokens'), 'An access token was made');
+  assert.equal(auditSummary('DELETE', '/tokens/t1'), 'An access token was revoked');
   assert.equal(auditSummary('POST', '/something/new'), 'Something was changed (POST /api/something/new)');
   for (const [method, path] of [['POST', '/auth/login'], ['POST', '/ai/task'], ['POST', '/capture'], ['POST', '/say'], ['POST', '/notifications/read'],
-    ['DELETE', '/notifications'], ['POST', '/journal/j1/undo'], ['POST', '/tokens'], ['DELETE', '/tokens/t1']]) {
+    ['DELETE', '/notifications'], ['POST', '/journal/j1/undo']]) {
     assert.equal(auditSummary(method, path), null, `${method} ${path}`);
   }
   // Each exclusion says why.

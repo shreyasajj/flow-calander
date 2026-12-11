@@ -107,8 +107,8 @@ const WRITES = {
   } },
   'POST /capture-items/x/apply': { leaves: 'act', verb: 'capture.apply', call: () => send('POST', `/capture-items/${inboxItem('ci1')}/apply`, {}) },
   'PATCH /capture-items/x': { leaves: 'act', verb: 'capture.item', call: () => send('PATCH', `/capture-items/${inboxItem('ci2')}`, { status: 'dismissed' }) },
-  'POST /tokens': { leaves: 'none', call: () => send('POST', '/tokens', { name: 'Home Assistant', scopes: ['say'] }) },
-  'DELETE /tokens/x': { leaves: 'none', call: async () => send('DELETE', `/tokens/${(await send('POST', '/tokens', { name: 'Old', scopes: ['read'] })).data.id}`) },
+  'POST /tokens': { leaves: 'audit', says: 'An access token was made', call: () => send('POST', '/tokens', { name: 'Home Assistant', scopes: ['say'] }) },
+  'DELETE /tokens/x': { leaves: 'audit', says: 'An access token was revoked', call: async () => send('DELETE', `/tokens/${(await send('POST', '/tokens', { name: 'Old', scopes: ['read'] })).data.id}`), before: 1 },
   'POST /day-profiles': { leaves: 'audit', call: () => send('POST', '/day-profiles', { name: 'Trip' }) },
   'PATCH /day-profiles/x': { leaves: 'audit', call: async () => send('PATCH', `/day-profiles/${(await send('POST', '/day-profiles', { name: 'Fair' })).data.profile.id}`, { name: 'Book fair' }), before: 1 },
   'DELETE /day-profiles/x': { leaves: 'audit', call: async () => send('DELETE', `/day-profiles/${(await send('POST', '/day-profiles', { name: 'Gone' })).data.profile.id}`), before: 1 },
@@ -171,6 +171,8 @@ describe('every write', () => {
         assert.deepEqual(data.journal, { id: own[0].id, summary: own[0].summary, undoable: Boolean(own[0].undoable) }, route);
       }
     }
+    // No write, of these or in the background, fell back to words of no route.
+    assert.deepEqual(lines().filter((l) => /^Something was changed/.test(l.summary)).map((l) => l.summary), []);
   });
 });
 

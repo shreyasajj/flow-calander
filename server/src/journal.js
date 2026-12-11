@@ -268,7 +268,6 @@ export const NOT_AUDITED = [
   ['POST', /^\/say$/, 'the words are their own record; what they cause is an act'],
   ['*', /^\/notifications(\/|$)/, 'read marks'],
   ['POST', /^\/journal\/[^/]+\/undo$/, 'an undo journals itself'],
-  ['*', /^\/tokens(\/|$)/, 'the token list is its own record (when each was made, last used and revoked)'],
 ];
 
 /** Words for a write recorded only as an audit line: [method, path pattern, summary]. They name no value. */
@@ -284,6 +283,8 @@ const AUDITED = [
   ['POST', /^\/feed-info\/rotate$/, 'The calendar feed link was renewed'],
   ['DELETE', /^\/captures\/[^/]+$/, 'A captured thought was deleted'],
   ['POST', /^\/captures\/[^/]+\/retry$/, 'A captured thought was sorted again'],
+  ['POST', /^\/tokens$/, 'An access token was made'],
+  ['DELETE', /^\/tokens\/[^/]+$/, 'An access token was revoked'],
 ];
 
 const matches = (method, path) => ([m, pattern]) => (m === '*' || m === method) && pattern.test(path);
