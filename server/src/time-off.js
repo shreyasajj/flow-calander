@@ -20,7 +20,8 @@ export function insertEvent(db, event) {
  * not accepted: that is an extension), then:
  * - a "Time off" event already covering it: { status: 200, body: { ok: true, already: true, event } }, nothing written;
  * - `no` without `force`: { status: 200, body: { ...the check's answer, ok: false, code: 'not_feasible' } }, nothing written;
- * - else one act (`time.off`, reason { verdict, forced, late }): the event, then a replan (reason
+ * - else one act (`time.off`, reason { verdict, forced, late }): the event (or, when a "Time off" event
+ *   already runs into the span, that event made longer to its end), then a replan (reason
  *   `time.off`): { status: 201, body: { ok: true, verdict, event, moved, moved_count, late,
  *   unplanned_minutes, pinned_inside, schedule, journal, forced? } } (the check's own figures).
  * Throws CheckError (400) as the check does, and for `force` that is not true or false.
@@ -36,12 +37,19 @@ export function takeTime(db, now, deps, { span, minutes, from, force }, { actor 
   if (already) return { status: 200, body: { ok: true, already: true, event: already } };
   if (check.verdict === 'no' && !force) return { status: 200, body: { ...check, ok: false, code: 'not_feasible' } };
   const forced = check.verdict === 'no';
-  const event = { id: deps.makeId(), title: TIME_OFF_TITLE, start_ts: start, end_ts: end, color: TIME_OFF_COLOR, created_at: now, updated_at: now, version: 1, ...normalizeTravel({}) };
+  // Time off already running into the span (another hour asked for while in one): made longer, not doubled.
+  const running = db.prepare(`SELECT * FROM events WHERE title = ? AND source_id IS NULL AND series_id IS NULL AND all_day = 0
+    AND start_ts <= ? AND end_ts >= ? AND end_ts < ? ORDER BY end_ts DESC LIMIT 1`).get(TIME_OFF_TITLE, start, start, end);
+  const event = running
+    ? { ...running, end_ts: end, updated_at: now, version: running.version + 1 }
+    : { id: deps.makeId(), title: TIME_OFF_TITLE, start_ts: start, end_ts: end, color: TIME_OFF_COLOR, created_at: now, updated_at: now, version: 1, ...normalizeTravel({}) };
   const { journal, link } = actOn(db, {
     actor, captureId, verb: 'time.off', entity: { type: 'event', id: event.id },
-    summary: `Time off ${clockOf(start)}–${clockOf(end)}`,
+    summary: `Time off ${clockOf(event.start_ts)}–${clockOf(end)}`,
     reason: { verdict: check.verdict, forced, late: check.late.map((l) => l.task_id) },
-  }, () => insertEvent(db, event), { makeId: deps.makeId, now: () => now });
+  }, () => (running
+    ? db.prepare('UPDATE events SET end_ts = ?, updated_at = ?, version = ? WHERE id = ?').run(end, now, event.version, event.id)
+    : insertEvent(db, event)), { makeId: deps.makeId, now: () => now });
   const schedule = link(replan(db, 'time.off', now, deps, { inputsChanged: true }));
   const { verdict, moved, moved_count: movedCount, late, unplanned_minutes: unplanned, pinned_inside: pinned } = check;
   return {

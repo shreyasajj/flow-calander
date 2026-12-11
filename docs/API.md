@@ -752,6 +752,7 @@ Body `{ "span": "tonight" }` or `{ "minutes": 60, "from"?: ts }`, optional `"for
 | `no`, without `force` | `200 { ok: false, code: "not_feasible", …the check's answer (with largest) }`; nothing is written, the revision stays |
 | `no`, with `force` | as `yes`, with `forced: true`; the plan's issues then report what is short |
 | a "Time off" event already covers the span | `200 { ok: true, already: true, event }`; nothing is written |
+| a "Time off" event runs into the span (it holds its start, not its end: another hour asked for while in one) | as `yes`: that event is made longer to the span's end (one act, `time.off`; its undo gives back the end it had) instead of a second event |
 
 - The time is held by one ordinary event `{ title: "Time off", start_ts, end_ts }` (as `POST /api/events` makes one: listed, editable, deletable), written as one act (`verb: "time.off"`, `reason: { verdict, forced, late: [task ids] }`), then planned around (reason `time.off`). Pinned blocks inside stay and are named in `pinned_inside`.
 - `verdict`, `moved`, `late`, … are those of the check at the same moment: the reply never says more or less than the check did.

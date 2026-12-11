@@ -17,6 +17,7 @@ import { readPlan } from '../../src/plan-store.js';
 import { ids } from '../support/plan-corpus.js';
 import { runIntent } from '../../src/intents.js';
 import { takeTime } from '../../src/time-off.js';
+import { undo } from '../../src/undo.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -544,6 +545,21 @@ test('taken twice is taken once', () => {
   assert.deepEqual([again.status, again.body.ok, again.body.already, again.body.event.id], [200, true, true, first.body.event.id]);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events').get().n, 1);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal').get().n, 1);
+});
+
+test('an hour taken, then another hour asked for while in it: the time off is made longer, not doubled', () => {
+  const { db, deps } = setup({ tasks: [] });
+  replan(db, 'test', at(0, 9), deps);
+  const first = take(db, deps, at(0, 12), { minutes: 60 });
+  const second = take(db, deps, at(0, 12, 30), { minutes: 60 });
+  assert.equal(second.status, 201);
+  assert.equal(second.body.event.id, first.body.event.id);
+  assert.deepEqual(db.prepare('SELECT id, start_ts, end_ts FROM events').all(), [{ id: first.body.event.id, start_ts: at(0, 12), end_ts: at(0, 13, 30) }]);
+  assert.deepEqual([second.body.event.start_ts, second.body.event.end_ts], [at(0, 12), at(0, 13, 30)]);
+  assert.equal(lineOf(db, second.body.journal.id).summary, 'Time off 12 PM–1:30 PM');
+  // Taken back: the hour as it was first taken.
+  undo(db, second.body.journal.id, at(0, 12, 31), { ...deps, actor: 'user' });
+  assert.deepEqual(db.prepare('SELECT start_ts, end_ts FROM events').all(), [{ start_ts: at(0, 12), end_ts: at(0, 13) }]);
 });
 
 test('taking is asked as the check is; after_current and a force that is not true or false are refused', () => {
