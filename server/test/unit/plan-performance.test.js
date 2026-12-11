@@ -6,7 +6,15 @@ import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
 import { scenario, ids, median, cpuMedian } from '../support/plan-corpus.js';
 
-const BUDGET_MS = 200;
+/**
+ * 200 ms. Under coverage, and only there, the planner is measured against five times that: c8 sets
+ * NODE_V8_COVERAGE for the processes it measures, and V8's counting of every block made the slowest
+ * case about three times slower on the development machine (127 ms → 364 ms), and four times in the
+ * combined coverage run beside the component suite (499 ms). The unit suite run on its own, without
+ * coverage, keeps the budget of 200 ms.
+ */
+const COVERAGE_FACTOR = 5;
+const BUDGET_MS = 200 * (process.env.NODE_V8_COVERAGE ? COVERAGE_FACTOR : 1);
 
 test('200 open tasks over 30 days plan within the budget', () => {
   const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30 });

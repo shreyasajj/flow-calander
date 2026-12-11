@@ -82,6 +82,9 @@ describe('reading', () => {
   });
 
   test('a meeting given a travel buffer pushes the work next to it and the plan says why the gap is there', async () => {
+    // Only this test's task: the tasks of the tests above would take the time around the meeting
+    // at some hours of the day and not at others.
+    await clearSeed(server);
     await server.api('/settings', { method: 'PUT', body: { workHours: everyDay(), personalHours: everyDay(false) } });
     const start = Math.ceil((Date.now() + 3 * H) / H) * H;
     const { data: created } = await post(server, '/events', { title: 'Across town', start_ts: start, end_ts: start + H });
@@ -105,6 +108,9 @@ describe('reading', () => {
   });
 
   test('the plan is described in the status', async () => {
+    // Its own last change, whatever the tests above left: a task added and deleted moves nothing.
+    const { data: added } = await post(server, '/tasks', { title: 'Described', duration_minutes: 30 });
+    await server.api(`/tasks/${added.task.id}`, { method: 'DELETE' });
     const { data: schedule } = await server.api('/schedule');
     const { data } = await server.api('/status');
     assert.equal(data.plan.id, schedule.planId);

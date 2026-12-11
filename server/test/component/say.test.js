@@ -149,7 +149,7 @@ describe('commands', () => {
     assert.equal(data.results[0].type, 'answer');
     assert.ok(data.results[0].items.some((i) => i.type === 'event' && i.id === created.event.id));
     assert.deepEqual(data.capture, { id: data.capture.id, status: 'processed', duplicate: false });
-    assert.equal(ollama.calls.length, 0, 'the model was not asked');
+    assert.equal(modelAsked("I'm awake"), false, 'the model was not asked');
     const inbox = (await server.api('/captures?limit=200')).data;
     assert.equal(inbox.captures.some((c) => c.id === data.capture.id), false, 'not in the inbox');
     const commands = (await server.api('/captures?kind=command')).data.captures;
@@ -266,6 +266,13 @@ test('the server log never contains what was said', async () => {
   for (const sentence of said) assert.ok(!logs.includes(sentence), `"${sentence.slice(0, 30)}" reached the log`);
 });
 
+/**
+ * Whether the model was asked about `text`. A thought that failed in an earlier test is still retried
+ * in the background (with backoff, for as long as the server runs), so the model may be called
+ * during a test about something else: only a call that carries the sentence counts.
+ */
+const modelAsked = (text) => ollama.calls.some((c) => c.text.includes(text));
+
 describe('the day starts (P4 Task 14)', () => {
   test('a thought that begins with good morning is kept as a thought', async () => {
     ollama.on('POST /api/chat', items({ kind: 'event', title: 'Call with Sam', start: null }));
@@ -293,7 +300,7 @@ describe('the day starts (P4 Task 14)', () => {
     const { data: schedule } = await server.api('/schedule');
     assert.equal(data.schedule_changes.plan_id, schedule.planId);
     for (const b of schedule.blocks) assert.ok(b.start_ts >= Date.now() - 15 * MIN, 'nothing before the start');
-    assert.equal(ollama.calls.length, 0, 'the model was not asked');
+    assert.equal(modelAsked("I'm awake"), false, 'the model was not asked');
     // Said again: when the day started, and nothing written.
     const plans = readDb((db) => db.prepare('SELECT COUNT(*) AS n FROM plans').get().n);
     const again = await sayIt({ text: 'good morning' });
@@ -311,6 +318,6 @@ describe('the day starts (P4 Task 14)', () => {
     const { status, data } = await sayIt({ text: 'start my day' });
     assert.equal(status, 200);
     assert.equal(data.results[0].action, 'started');
-    assert.equal(ollama.calls.length, 0);
+    assert.equal(modelAsked('start my day'), false);
   });
 });
