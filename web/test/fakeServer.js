@@ -53,6 +53,31 @@ const dayReply = (day) => (req) => {
   return query.has('day') && day?.range ? day.range(query.get('day'), Number(query.get('count') ?? 1)) : day;
 };
 
+/**
+ * What GET /today answers (a server from P5 on): working on "Write report" until an hour from now,
+ * free from then until three hours from now, when the dentist needs leaving for. `over` changes any
+ * field. The fake answers 404 for /today unless a test routes it (an older server).
+ */
+export function todayInfo(now = Date.now(), over = {}) {
+  return {
+    now, day: localDay(now), status: 'confirmed', unknowns: [],
+    current: { kind: 'task', id: 't1', block_id: 'b1', title: 'Write report', start_ts: now - H, end_ts: now + H },
+    next_action: {
+      kind: 'task', task_id: 't1', title: 'Write report', until: now + H, minutes: 60,
+      reason: [{ term: 'planned_now', start_ts: now - H, end_ts: now + H }, { term: 'deadline', deadline_ts: now + 26 * H, deadline_kind: 'hard' }],
+      alternatives: [{ kind: 'task', task_id: 't2', title: 'Mow the lawn', until: now + H, minutes: 30, reason: [{ term: 'planned_next', start_ts: now + 2 * H }] }],
+    },
+    freedom: {
+      free: false, context: 'work_hours', until: null, because: { kind: 'work_hours', at: now + 2 * H, firm: true },
+      caution: [], open_minutes_today: 135, flexible_minutes_today: 60,
+    },
+    next_transition: { at: now + 2.5 * H, kind: 'event', id: 'e1', title: 'Dentist', firm: true, leave: true },
+    next_commitment: { type: 'event', id: 'e1', title: 'Dentist', start_ts: now + 3 * H, leave_at: now + 2.5 * H },
+    obligations: [], overload: null, firm_until: now + 2 * H,
+    ...over,
+  };
+}
+
 export function sampleData(now = Date.now()) {
   const tasks = [
     { id: 't1', title: 'Write report', status: 'todo', priority: 'high', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, project_id: 'p1', description: '' },
@@ -103,6 +128,9 @@ export function installFakeServer({ data = sampleData(), routes = {}, authRequir
     // Since P4 the days as the owner lives them (day shape, day types, started or not). An older
     // server answers 404: a test overrides it with `undefined`.
     'GET /day': (req) => dayReply(data.day)(req),
+    // Since P5 what to do now (GET /today): `data.today` when a test sets it, else 404 as a server
+    // before P5 answers, so every test of what came before opens on the calendar.
+    'GET /today': () => data.today ?? new Response(JSON.stringify({ error: 'not found' }), { status: 404 }),
   };
   const table = { ...defaults, ...routes };
   const fetchMock = vi.fn(async (input, init = {}) => {

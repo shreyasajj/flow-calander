@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { get, post, put, patch, del, apiUrl } from './api.js';
 import { zoneToFollow } from './timezone.js';
-import { timeAgo, daysToLoad } from './utils.js';
+import { timeAgo, daysToLoad, todayOf, todayValidUntil } from './utils.js';
 import { platform } from './platform.js';
 import {
   flushCaptureQueue, unsentCaptures, waitingCaptures, discardUnsent, holdCapture, heldCaptures, releaseHeld, dropHeld, captureOrQueue, KEPT_ON_DEVICE,
@@ -13,6 +13,7 @@ import VoiceModal from './components/Voice.jsx';
 import { storedRecording } from './recording.js';
 import { TaskModal, EventModal, ProjectModal } from './components/Modals.jsx';
 import { InboxPanel } from './components/Inbox.jsx';
+import Today from './components/Today.jsx';
 
 /** The inbox as GET /captures returns it, or null when `value` is not one. */
 const inboxOf = (value) => (value && Array.isArray(value.captures) && value.counts ? value : null);
@@ -112,7 +113,8 @@ function NotificationsPanel({ notifications, onClose, onClear }) {
 export default function App() {
   const [auth, setAuth] = useState({});
   const [authState, setAuthState] = useState('loading'); // loading | login | ready | error
-  const [view, setView] = useState('calendar');
+  // The view chosen (null: none yet). Unchosen, a server with Today opens on it, an older one on the calendar.
+  const [view, setView] = useState(() => (new URLSearchParams(window.location.search).get('view') === 'today' ? 'today' : null));
   const [tasks, setTasks] = useState([]);
   const [projects, setProjects] = useState([]);
   const [events, setEvents] = useState([]);
@@ -130,6 +132,10 @@ export default function App() {
   const [schedule, setSchedule] = useState({ blocks: [], health: {} });
   // The days from today on, as the owner lives them (GET /day, a server from P4 on); null: an older server.
   const [dayInfo, setDayInfo] = useState(null);
+  // What to do now, free or not and until when (GET /today, a server from P5 on); null: an older server.
+  const [today, setToday] = useState(null);
+  const todayRef = useRef(null); // the last answer known, kept when reading it fails for a moment
+  const dataRef = useRef(null); // the last full load, handed to the host again with a newer today
   const [starting, setStarting] = useState(false); // "Start my day" was tapped and has not been answered
   const [startAsked, setStartAsked] = useState(false); // a host or a link asked to start the day
   const [settings, setSettings] = useState(null);
@@ -144,6 +150,8 @@ export default function App() {
     setTasks(d.tasks); setProjects(d.projects); setEvents(d.events); setSchedule(d.schedule);
     setSettings(d.settings); settingsRef.current = d.settings; setBuddies(d.buddies); setNotifications(d.notifications);
     setDayInfo(dayInfoOf(d.day));
+    todayRef.current = todayOf(d.today);
+    setToday(todayRef.current);
     inboxRef.current = inboxOf(d.captures);
     setInbox(inboxRef.current);
   }, []);
@@ -155,7 +163,7 @@ export default function App() {
     // check loads again; read after them, it could cover a change the lists do not show.
     const revision = await get('/revision').then((r) => (Number.isFinite(r?.revision) ? r.revision : null), () => null);
     const loadDays = daysToLoad(Date.now());
-    const [tasks, projects, events, schedule, settings, buddies, notifications, captures, day] = await Promise.all([
+    const [tasks, projects, events, schedule, settings, buddies, notifications, captures, day, today] = await Promise.all([
       get('/tasks'), get('/projects'), get('/events'), get('/schedule'),
       get('/settings'), get('/buddies'), get('/notifications'),
       // An older server has no inbox (404): hide it rather than fail the whole refresh. Any other
@@ -165,9 +173,13 @@ export default function App() {
       // opens on, today included. An older server has none (404) and any failure here is passing:
       // either way the day's controls are hidden, nothing fails.
       get(`/day?day=${loadDays.day}&count=${loadDays.count}`).then(dayInfoOf, () => null),
+      // What to do now (a server from P5 on). An older server has none (404): no Today, the calendar
+      // comes first. Any other failure is passing: the last answer stays.
+      get('/today').then((t) => todayOf(t) ?? todayRef.current, (e) => (e.status === 404 ? null : todayRef.current)),
     ]);
-    const data = { tasks, projects, events, schedule, settings, buddies, notifications, captures, day };
+    const data = { tasks, projects, events, schedule, settings, buddies, notifications, captures, day, today };
     apply(data);
+    dataRef.current = data;
     loaded.current = { revision, at: Date.now() };
     setOfflineSince(null);
     try {
@@ -209,6 +221,8 @@ export default function App() {
     // `?share=` with nothing in it is the microphone of the widget or the quick-settings tile.
     if (shared) arrive(shared);
     else if (shared !== null) setModal({ type: 'voice', initialText: '' });
+    // ?view=today (the app's "What now?" shortcut) was read when the view was first chosen.
+    if (new URLSearchParams(window.location.search).has('view')) window.history.replaceState(null, '', window.location.pathname);
     if (new URLSearchParams(window.location.search).get('new') === 'task') {
       window.history.replaceState(null, '', window.location.pathname);
       setModal({ type: 'task' });
@@ -226,7 +240,9 @@ export default function App() {
     // Hosts (widget, launcher shortcut, quick-settings tile) open a dialog: { modal: 'voice' | 'task', text? },
     // or ask to start the day: { modal: 'start-day' }.
     const onOpen = (e) => {
-      const { modal: kind, text = '' } = e.detail || {};
+      const { modal: kind, text = '', view: asked } = e.detail || {};
+      // { view: 'today' } (the app's widget and shortcut): Today, on a server that has it.
+      if (asked === 'today') setView('today');
       if (kind === 'voice' && text) arrive(text);
       else if (kind === 'voice') setModal({ type: 'voice', initialText: '' });
       else if (kind === 'task') setModal({ type: 'task' });
@@ -293,6 +309,23 @@ export default function App() {
     })();
   }, [refresh, apply, followDeviceZone]);
 
+  // Today alone, read again when its answer has run out. The host hears of it with the rest of the last
+  // load; so does the saved plan.
+  const readToday = useCallback(async () => {
+    const fresh = await get('/today').then(todayOf, (e) => {
+      if (e.status === 404) return null; // the server was replaced by an older one
+      throw e;
+    });
+    todayRef.current = fresh;
+    setToday(fresh);
+    const data = { ...dataRef.current, today: fresh };
+    dataRef.current = data;
+    try {
+      localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ ...data, saved_at: Date.now() }));
+    } catch { /* storage full */ }
+    platform.onData?.(data);
+  }, []);
+
   // Stay in sync while the app is on screen: every 30 seconds, and at once when it comes back into
   // view, ask the server whether anything changed and load everything only when it did (or when the
   // last full load is an hour old, so reminders never run out of plan). An older server without
@@ -311,7 +344,10 @@ export default function App() {
         if (e.status === 404) return null; // the server was replaced by an older one
         throw e;
       });
-      if (now !== revision || age >= FULL_RELOAD_MS) await refresh();
+      if (now !== revision || age >= FULL_RELOAD_MS) return refresh();
+      // Nothing changed, but Today depends on the clock too: once its answer has run out (its
+      // recommendation or free time ended), it alone is read again, within this same check.
+      if (todayRef.current && Date.now() >= todayValidUntil(todayRef.current)) await readToday();
     };
     const tick = (cameBack = false) => {
       if (busy || document.visibilityState === 'hidden') return;
@@ -325,7 +361,7 @@ export default function App() {
     const onVisible = () => document.visibilityState === 'visible' && tick(true);
     document.addEventListener('visibilitychange', onVisible);
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
-  }, [authState, refresh, offlineSince, followDeviceZone]);
+  }, [authState, refresh, offlineSince, followDeviceZone, readToday]);
 
   const notify = useCallback((msg) => {
     setToast(msg);
@@ -334,8 +370,8 @@ export default function App() {
 
   // Today, as the server describes it, and whether it can be started now: day shape on, not started
   // yet, and the server reachable.
-  const today = dayInfo?.days.find((d) => d.day === dayInfo.today);
-  const canStart = Boolean(dayInfo?.shape.on && today && !today.started_at && !offlineSince);
+  const todayEntry = dayInfo?.days.find((d) => d.day === dayInfo.today);
+  const canStart = Boolean(dayInfo?.shape.on && todayEntry && !todayEntry.started_at && !offlineSince);
   /** The reply of a change to one day ({ day, schedule }): the plan and that day as the server has them now. */
   const dayChanged = useCallback(({ day, schedule: plan }) => {
     setSchedule(plan);
@@ -472,10 +508,13 @@ export default function App() {
     setAuthState('login');
   };
 
+  // What is shown: the view chosen, Today first when the server has it, the calendar when it has not.
+  const shown = (view === 'today' || view === null) ? (today ? 'today' : 'calendar') : view;
   const navItems = (
     <>
-      <button className={view === 'calendar' ? 'active' : ''} onClick={() => setView('calendar')}>🗓 Calendar</button>
-      <button className={view === 'tasks' ? 'active' : ''} onClick={() => setView('tasks')}>
+      {today && <button className={shown === 'today' ? 'active' : ''} onClick={() => setView('today')}>☀ Today</button>}
+      <button className={shown === 'calendar' ? 'active' : ''} onClick={() => setView('calendar')}>🗓 Calendar</button>
+      <button className={shown === 'tasks' ? 'active' : ''} onClick={() => setView('tasks')}>
         ☑ Tasks {atRiskCount > 0 && <span className="risk-badge">{atRiskCount}</span>}
       </button>
       {inbox && (
@@ -486,7 +525,7 @@ export default function App() {
       <button onClick={openNotifications}>
         🔔 Alerts {unreadCount > 0 && <span className="risk-badge">{unreadCount}</span>}
       </button>
-      <button className={view === 'settings' ? 'active' : ''} onClick={() => setView('settings')}>⚙ Settings</button>
+      <button className={shown === 'settings' ? 'active' : ''} onClick={() => setView('settings')}>⚙ Settings</button>
     </>
   );
 
@@ -521,7 +560,7 @@ export default function App() {
             <button className="btn small" onClick={() => refresh().catch(() => notify('Still offline'))}>Retry</button>
           </div>
         )}
-        {view === 'calendar' && dayInfo?.shape.offer && !offlineSince && (
+        {(shown === 'calendar' || shown === 'today') && dayInfo?.shape.offer && !offlineSince && (
           <div className="offer-card" role="region" aria-label="Day shape">
             <p>Flow can shape your day: 2½-hour sessions, 45-minute breaks, 65% of personal time planned, nothing after 23:30.</p>
             <div className="inline-row">
@@ -530,7 +569,16 @@ export default function App() {
             </div>
           </div>
         )}
-        {view === 'calendar' && (
+        {shown === 'today' && (
+          <Today
+            today={today}
+            offline={Boolean(offlineSince)}
+            onOpenTask={(id) => taskMap[id] && setModal({ type: 'task', task: taskMap[id] })}
+            onStartDay={canStart ? startDay : undefined}
+            starting={starting}
+          />
+        )}
+        {shown === 'calendar' && (
           <Calendar
             events={events}
             blocks={schedule.blocks}
@@ -550,7 +598,7 @@ export default function App() {
             notify={notify}
           />
         )}
-        {view === 'tasks' && (
+        {shown === 'tasks' && (
           <Tasks
             tasks={tasks}
             health={schedule.health}
@@ -568,7 +616,7 @@ export default function App() {
             inboxNote={waitingNote}
           />
         )}
-        {view === 'settings' && (
+        {shown === 'settings' && (
           <>
             <Settings settings={settings} buddies={buddies} auth={auth} refresh={refresh} notify={notify} dayInfo={dayInfo} />
             {auth.required && <button className="btn" onClick={signOut}>Sign out</button>}
@@ -577,13 +625,14 @@ export default function App() {
       </main>
 
       <nav className="bottom-nav">
-        <button className={view === 'calendar' ? 'active' : ''} onClick={() => setView('calendar')}>🗓<span>Plan</span></button>
-        <button className={view === 'tasks' ? 'active' : ''} onClick={() => setView('tasks')}>
+        {today && <button className={shown === 'today' ? 'active' : ''} onClick={() => setView('today')}>☀<span>Today</span></button>}
+        <button className={shown === 'calendar' ? 'active' : ''} onClick={() => setView('calendar')}>🗓<span>Plan</span></button>
+        <button className={shown === 'tasks' ? 'active' : ''} onClick={() => setView('tasks')}>
           ☑<span>Tasks</span>{atRiskCount > 0 && <span className="nav-dot" />}
         </button>
         <button className="mic-fab" onClick={() => setModal({ type: 'voice' })}>🎤</button>
         <button onClick={openNotifications}>🔔<span>Alerts</span>{unreadCount > 0 && <span className="nav-dot" />}</button>
-        <button className={view === 'settings' ? 'active' : ''} onClick={() => setView('settings')}>⚙<span>Setup</span></button>
+        <button className={shown === 'settings' ? 'active' : ''} onClick={() => setView('settings')}>⚙<span>Setup</span></button>
       </nav>
 
       {modal?.type === 'task' && (

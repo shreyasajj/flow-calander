@@ -1,0 +1,142 @@
+// The words of Today (a server from P5 on): each built from the fields the server sent; what this
+// UI does not know says nothing. Dates are local, so these pass in any time zone.
+import { describe, it, expect } from 'vitest';
+import {
+  MIN, fmtTime, fmtWhen, fmtMinutes, timeLeft, describeReason, describeWhy, describeAction, describeCurrent, describeUnknown,
+  describeBoundary, describeFreedom, describeCaution, describeCommitment, describeOpen, todayOf, todayValidUntil,
+} from '../../src/utils.js';
+
+const H = 60 * MIN;
+const NOW = new Date(2030, 0, 7, 14, 0).getTime(); // Monday 14:00, local
+const at = (day, h, m = 0) => new Date(2030, 0, 7 + day, h, m).getTime();
+/** Every term the server may give a recommendation (server/src/next-action.js TERMS), each with its fields. */
+const TERMS = {
+  event_now: { end_ts: at(0, 15) }, leave_by: { at: at(0, 15), start_ts: at(0, 15, 30) }, break_due: { end_ts: at(0, 15) }, sleep: { end_ts: at(1, 7, 30) },
+  at_risk: { short_minutes: 90 }, past_recommended_start: { at: at(0, 13) }, deadline: { deadline_ts: at(4, 12), deadline_kind: 'hard' },
+  planned_now: { start_ts: at(0, 13), end_ts: at(0, 15) }, planned_next: { start_ts: at(0, 16) }, in_progress: {}, asap: {},
+  continues_project: { project_id: 'p1' }, fits_before: { at: at(0, 16) }, time_is_yours: { until: at(0, 18, 30) }, work_hours: { end_ts: at(0, 17) }, nothing_fits: {},
+};
+
+describe('the words of Today', () => {
+  it('times are said by the clock today, by the weekday this week, by the date beyond', () => {
+    expect(fmtWhen(at(0, 15), NOW)).toBe(fmtTime(at(0, 15)));
+    expect(fmtWhen(at(4, 12), NOW)).toBe(`Fri ${fmtTime(at(4, 12))}`);
+    expect(fmtWhen(at(10, 9), NOW)).toBe(`Jan 17 ${fmtTime(at(10, 9))}`);
+    expect([fmtMinutes(75), fmtMinutes(45), fmtMinutes(120)]).toEqual(['1 h 15 min', '45 min', '2 h']);
+    expect(timeLeft(NOW + 75 * MIN, NOW)).toBe('1 h 15 min left');
+    expect(timeLeft(NOW + 30 * 1000, NOW)).toBe('1 min left');
+    expect(timeLeft(NOW, NOW)).toBeNull();
+  });
+
+  it('each reason has its words, and an unknown one is skipped', () => {
+    for (const [term, fields] of Object.entries(TERMS)) {
+      const words = describeReason({ term, ...fields }, NOW);
+      expect(words, term).toMatch(/^[A-Z].*\.$/);
+      expect(words, term).not.toMatch(/%|undefined|NaN|null/);
+    }
+    expect(describeReason({ term: 'deadline', deadline_ts: at(4, 12), deadline_kind: 'hard' }, NOW)).toBe(`It must be done by Fri ${fmtTime(at(4, 12))}.`);
+    // A soft date is said more gently than a hard one.
+    expect(describeReason({ term: 'deadline', deadline_ts: at(4, 12), deadline_kind: 'soft' }, NOW)).toBe(`You meant to finish it by Fri ${fmtTime(at(4, 12))}.`);
+    expect(describeReason({ term: 'leave_by', at: NOW, start_ts: at(0, 15) }, NOW)).toBe('Leave now.');
+    expect(describeReason({ term: 'time_is_yours', until: null }, NOW)).toBe('Nothing needs you for the rest of the day.');
+    expect(describeReason({ term: 'a_newer_term' }, NOW)).toBeNull();
+    expect(describeWhy([{ term: 'a_newer_term' }, { term: 'at_risk', short_minutes: 90 }, { term: 'asap' }], NOW))
+      .toBe('It is 1 h 30 min short of its date; it is marked as soon as possible.');
+    expect(describeWhy([{ term: 'a_newer_term' }], NOW)).toBeNull();
+    expect(describeWhy(undefined, NOW)).toBeNull();
+  });
+
+  it('each kind of recommendation has its sentence; an unknown kind has none', () => {
+    const task = { kind: 'task', task_id: 't1', title: 'Write report', until: at(0, 15), reason: [{ term: 'past_recommended_start', at: at(0, 13) }, { term: 'deadline', deadline_ts: at(4, 12), deadline_kind: 'hard' }] };
+    expect(describeAction(task, NOW)).toEqual({ line: 'Write report', why: `It should have been started by ${fmtTime(at(0, 13))}; it must be done by Fri ${fmtTime(at(4, 12))}.` });
+    expect(describeAction({ kind: 'event', title: 'Dentist', until: at(0, 15), reason: [{ term: 'event_now', end_ts: at(0, 15) }] }, NOW)).toEqual({ line: `Dentist until ${fmtTime(at(0, 15))}`, why: null });
+    expect(describeAction({ kind: 'prepare', title: 'Dentist', until: at(0, 15), reason: [{ term: 'leave_by', at: at(0, 14, 45), start_ts: at(0, 15) }] }, NOW))
+      .toEqual({ line: 'Get ready for “Dentist”', why: `Leave by ${fmtTime(at(0, 14, 45))}.` });
+    expect(describeAction({ kind: 'prepare', title: null, until: at(0, 15), reason: [{ term: 'leave_by', at: NOW, start_ts: at(0, 15) }] }, NOW)).toEqual({ line: 'Time to leave', why: 'Leave now.' });
+    expect(describeAction({ kind: 'rest', title: null, until: at(0, 15), reason: [{ term: 'break_due', end_ts: at(0, 15) }] }, NOW)).toEqual({ line: `Take a break until ${fmtTime(at(0, 15))}`, why: null });
+    expect(describeAction({ kind: 'rest', title: null, until: null, reason: [{ term: 'break_due', end_ts: at(0, 15) }] }, NOW).line).toBe('Take a break');
+    expect(describeAction({ kind: 'rest', title: null, until: at(1, 7, 30), reason: [{ term: 'sleep', end_ts: at(1, 7, 30) }] }, NOW))
+      .toEqual({ line: 'Rest: it is the night', why: `Nothing is planned until Tue ${fmtTime(at(1, 7, 30))}.` });
+    expect(describeAction({ kind: 'free', title: null, until: at(0, 18, 30), reason: [{ term: 'time_is_yours', until: at(0, 18, 30) }] }, NOW))
+      .toEqual({ line: `This time is yours until ${fmtTime(at(0, 18, 30))}.`, why: null });
+    expect(describeAction({ kind: 'free', title: null, until: null, reason: [{ term: 'time_is_yours', until: null }, { term: 'nothing_fits' }] }, NOW))
+      .toEqual({ line: 'This time is yours for the rest of the day.', why: 'Nothing planned fits before then.' });
+    // In working hours with nothing planned it is never "free".
+    expect(describeAction({ kind: 'idle', title: null, until: at(0, 17), reason: [{ term: 'work_hours', end_ts: at(0, 17) }] }, NOW))
+      .toEqual({ line: `Working hours until ${fmtTime(at(0, 17))}. Nothing is planned.`, why: null });
+    expect(describeAction({ kind: 'idle', title: null, until: at(0, 16), reason: [{ term: 'nothing_fits' }] }, NOW).line).toBe(`Something is due, but nothing fits before ${fmtTime(at(0, 16))}.`);
+    expect(describeAction({ kind: 'idle', title: null, until: null, reason: [{ term: 'nothing_fits' }] }, NOW).line).toBe('Something is due, but nothing fits now.');
+    expect(describeAction({ kind: 'a_newer_kind', title: 'x', until: null, reason: [] }, NOW)).toBeNull();
+    expect(describeAction(null, NOW)).toBeNull();
+  });
+
+  it('what covers now, and nothing for what this UI does not know', () => {
+    const c = (kind, title = null) => ({ kind, title, start_ts: at(0, 13), end_ts: at(0, 15) });
+    expect(describeCurrent(c('task', 'Write report'), NOW)).toBe(`Write report, until ${fmtTime(at(0, 15))}`);
+    expect(describeCurrent(c('break'), NOW)).toBe(`Break until ${fmtTime(at(0, 15))}`);
+    expect(describeCurrent(c('event', 'Dentist'), NOW)).toBe(`Dentist until ${fmtTime(at(0, 15))}`);
+    expect(describeCurrent(c('travel', 'Dentist'), NOW)).toBe(`On the way to “Dentist” until ${fmtTime(at(0, 15))}`);
+    expect(describeCurrent(c('travel'), NOW)).toBe(`On the way until ${fmtTime(at(0, 15))}`);
+    expect(describeCurrent(c('a_newer_kind'), NOW)).toBeNull();
+    expect(describeCurrent(null, NOW)).toBeNull();
+  });
+
+  it('each unknown has its words; one this UI does not know has none (the answer is still an estimate)', () => {
+    expect(describeUnknown({ type: 'captures_pending', count: 1 })).toBe('1 thing you said is not sorted yet');
+    expect(describeUnknown({ type: 'captures_pending', count: 2 })).toBe('2 things you said are not sorted yet');
+    expect(describeUnknown({ type: 'inbox_open', count: 1 })).toBe('1 item in the inbox is still open');
+    expect(describeUnknown({ type: 'inbox_open', count: 3 })).toBe('3 items in the inbox are still open');
+    expect(describeUnknown({ type: 'calendar_failed', sources: ['Work'] })).toBe('the Work calendar could not be read');
+    expect(describeUnknown({ type: 'calendar_failed', sources: ['Work', 'Family'] })).toBe('the Work, Family calendars could not be read');
+    expect(describeUnknown({ type: 'plan_stale' })).toBe('the plan could not be brought up to date');
+    expect(describeUnknown({ type: 'location_stale' })).toBeNull();
+  });
+
+  it('what ends free time, more gently for a soft date', () => {
+    expect(describeBoundary({ kind: 'event', title: 'Dentist', leave: true })).toBe('then leave for “Dentist”');
+    expect(describeBoundary({ kind: 'event', title: 'Dentist', leave: false })).toBe('then “Dentist” starts');
+    expect(describeBoundary({ kind: 'pin', title: 'Gym' })).toBe('then “Gym”, which you pinned');
+    expect(describeBoundary({ kind: 'obligation', title: 'Tax return', firm: true })).toBe('then start “Tax return” to be safe for its date');
+    expect(describeBoundary({ kind: 'obligation', title: 'Paint', firm: false })).toBe('then start “Paint” to keep it on track');
+    expect(describeBoundary({ kind: 'work_hours' })).toBe('then work starts');
+    expect(describeBoundary({ kind: 'sleep' })).toBe('then it is bedtime');
+    expect(describeBoundary({ kind: 'a_newer_kind' })).toBeNull();
+    expect(describeBoundary(null)).toBeNull();
+  });
+
+  it('free is said only when the server says so; working hours are never free', () => {
+    const f = (fields) => describeFreedom({ caution: [], open_minutes_today: 0, flexible_minutes_today: 0, ...fields }, NOW);
+    expect(f({ free: true, context: 'own_time', until: at(0, 18, 30), because: { kind: 'work_hours' } })).toEqual({ free: true, text: `Free until ${fmtTime(at(0, 18, 30))}` });
+    expect(f({ free: true, context: 'own_time', until: null, because: null })).toEqual({ free: true, text: 'Free for the rest of the day' });
+    expect(f({ free: false, context: 'work_hours', until: null, because: { kind: 'work_hours', at: at(0, 17) } })).toEqual({ free: false, text: `Working hours until ${fmtTime(at(0, 17))}` });
+    expect(f({ free: false, context: 'event', until: null, because: { kind: 'event', title: 'Dentist', at: at(0, 15) } }).text).toBe(`In “Dentist” until ${fmtTime(at(0, 15))}`);
+    expect(f({ free: false, context: 'travel', until: null, because: { kind: 'travel', at: at(0, 15) } }).text).toBe(`On the way until ${fmtTime(at(0, 15))}`);
+    expect(f({ free: false, context: 'sleep', until: null, because: { kind: 'sleep', at: at(1, 7, 30) } }).text).toBe(`Night until Tue ${fmtTime(at(1, 7, 30))}`);
+    expect(f({ free: false, context: 'own_time', until: null, because: { kind: 'obligation', title: 'Report', at: at(0, 13) } }).text).toBe('Not free: “Report” should be started now');
+    expect(f({ free: false, context: 'own_time', until: null, because: { kind: 'obligation', title: 'Report', at: at(0, 16) } }).text).toBe(`Not free: “Report” should be started by ${fmtTime(at(0, 16))}`);
+    expect(f({ free: false, context: 'a_newer_context', until: null, because: {} })).toBeNull();
+    expect(f({ free: false, context: 'own_time', until: null })).toBeNull();
+    expect(describeFreedom(null, NOW)).toBeNull();
+  });
+
+  it('a short deadline, the next commitment and the open time in words', () => {
+    expect(describeCaution({ task_id: 't9', title: 'Report', short_minutes: 90, deadline_ts: at(4, 12) }, NOW)).toBe(`“Report” is 1 h 30 min short for Fri ${fmtTime(at(4, 12))}.`);
+    expect(describeCommitment({ title: 'Dentist', start_ts: at(0, 16), leave_at: at(0, 15, 15) }, NOW)).toBe(`Dentist ${fmtTime(at(0, 16))} · leave by ${fmtTime(at(0, 15, 15))}`);
+    expect(describeCommitment({ title: 'Call', start_ts: at(0, 16), leave_at: at(0, 16) }, NOW)).toBe(`Call ${fmtTime(at(0, 16))}`);
+    expect(describeCommitment(null, NOW)).toBeNull();
+    expect(describeOpen({ open_minutes_today: 135, flexible_minutes_today: 60 })).toBe('2 h 15 min open, 1 h planned for things that can move.');
+    expect(describeOpen({ open_minutes_today: 135, flexible_minutes_today: 0 })).toBe('2 h 15 min open today.');
+    expect(describeOpen({ open_minutes_today: 0, flexible_minutes_today: 45 })).toBe('45 min planned today for things that can move.');
+    expect(describeOpen({ open_minutes_today: 0, flexible_minutes_today: 0 })).toBeNull();
+    expect(describeOpen(undefined)).toBeNull();
+  });
+
+  it('an answer of GET /today is recognised, and holds until its first change', () => {
+    const today = { next_action: { until: NOW + 2 * H }, freedom: { until: NOW + 3 * H }, next_transition: { at: NOW + H }, firm_until: NOW + 2 * H };
+    expect(todayOf(today)).toBe(today);
+    expect([todayOf(null), todayOf({ error: 'not found' }), todayOf({ next_action: {} })]).toEqual([null, null, null]);
+    expect(todayValidUntil(today)).toBe(NOW + H);
+    expect(todayValidUntil({ next_action: { until: null }, freedom: { until: null }, next_transition: null, firm_until: NOW + 2 * H })).toBe(NOW + 2 * H);
+    expect(todayValidUntil({ next_action: {}, freedom: {} })).toBe(Infinity);
+  });
+});

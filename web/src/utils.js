@@ -281,3 +281,178 @@ export function mergeEdit(base, mine, theirs) {
   }
   return { form, changed };
 }
+
+// ---------- Today (a server from P5 on, docs/API.md §4b) ----------
+// Every sentence is built from the fields the server sent. A term, kind, state or unknown this UI
+// does not know yields no words (null) and never breaks the line: a newer server shows what it can.
+
+/** "15:00" today; "Fri 12:00" within the week; a date beyond it. */
+export function fmtWhen(ts, now = Date.now()) {
+  if (localDay(ts) === localDay(now)) return fmtTime(ts);
+  const days = Math.abs(ts - now) / DAY;
+  const day = days < 6 ? new Date(ts).toLocaleDateString([], { weekday: 'short' }) : new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${day} ${fmtTime(ts)}`;
+}
+
+/** "1 h 15 min", "45 min", "2 h": a span of minutes in words. */
+export function fmtMinutes(minutes) {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h && m) return `${h} h ${m} min`;
+  return h ? `${h} h` : `${m} min`;
+}
+
+/** Time left from `now` to `at`, on the minute: "1 h 15 min left", or null once it has passed. */
+export function timeLeft(at, now = Date.now()) {
+  const minutes = Math.ceil((at - now) / MIN);
+  return minutes > 0 ? `${fmtMinutes(minutes)} left` : null;
+}
+
+const quoted = (title) => `“${title}”`;
+const capitalise = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** What a reason of a recommendation says, as a phrase (no capital, no stop). */
+const REASON_PHRASES = {
+  event_now: (r, now) => `you are in it until ${fmtWhen(r.end_ts, now)}`,
+  leave_by: (r, now) => (r.at <= now ? 'leave now' : `leave by ${fmtWhen(r.at, now)}`),
+  break_due: (r, now) => `a break is planned until ${fmtWhen(r.end_ts, now)}`,
+  sleep: (r, now) => `nothing is planned until ${fmtWhen(r.end_ts, now)}`,
+  at_risk: (r) => `it is ${fmtMinutes(r.short_minutes)} short of its date`,
+  past_recommended_start: (r, now) => `it should have been started by ${fmtWhen(r.at, now)}`,
+  // A hard date is a promise; a soft one is a wish, said more gently.
+  deadline: (r, now) => (r.deadline_kind === 'hard' ? `it must be done by ${fmtWhen(r.deadline_ts, now)}` : `you meant to finish it by ${fmtWhen(r.deadline_ts, now)}`),
+  planned_now: (r, now) => `it is planned now, until ${fmtWhen(r.end_ts, now)}`,
+  planned_next: (r, now) => `it is the next thing planned, at ${fmtWhen(r.start_ts, now)}`,
+  in_progress: () => 'you have started it',
+  asap: () => 'it is marked as soon as possible',
+  continues_project: () => 'it carries on the same project',
+  fits_before: (r, now) => `it fits before ${fmtWhen(r.at, now)}`,
+  time_is_yours: (r, now) => (r.until == null ? 'nothing needs you for the rest of the day' : `nothing needs you until ${fmtWhen(r.until, now)}`),
+  work_hours: (r, now) => `working hours until ${fmtWhen(r.end_ts, now)}`,
+  nothing_fits: () => 'nothing planned fits before then',
+};
+
+/** One reason of a recommendation as a sentence, or null for a term this UI does not know. */
+export function describeReason(reason, now = Date.now()) {
+  const phrase = REASON_PHRASES[reason?.term];
+  return phrase ? `${capitalise(phrase(reason, now))}.` : null;
+}
+
+/** The reasons this UI knows, as one sentence ("It should have been started by 14:00; it must be done by Fri 12:00."), or null. */
+export function describeWhy(reasons = [], now = Date.now()) {
+  const phrases = reasons.filter((r) => REASON_PHRASES[r.term]).map((r) => REASON_PHRASES[r.term](r, now));
+  return phrases.length ? `${capitalise(phrases.join('; '))}.` : null;
+}
+
+/**
+ * The next action (or an alternative) in words: { line, why } — `line` the one thing to do, `why`
+ * one sentence or null — or null for a kind this UI does not know. Never "free" in working hours.
+ */
+export function describeAction(action, now = Date.now()) {
+  if (!action) return null;
+  const until = action.until == null ? null : fmtWhen(action.until, now);
+  const known = (term) => action.reason?.some((r) => r.term === term);
+  switch (action.kind) {
+    case 'task': return { line: action.title, why: describeWhy(action.reason, now) };
+    case 'event': return { line: `${action.title} until ${until}`, why: null };
+    case 'prepare': return {
+      line: action.title ? `Get ready for ${quoted(action.title)}` : 'Time to leave',
+      why: describeWhy(action.reason.filter((r) => r.term === 'leave_by'), now),
+    };
+    case 'rest': return known('sleep')
+      ? { line: 'Rest: it is the night', why: describeWhy(action.reason, now) }
+      : { line: until ? `Take a break until ${until}` : 'Take a break', why: null };
+    case 'free': return {
+      line: until ? `This time is yours until ${until}.` : 'This time is yours for the rest of the day.',
+      why: known('nothing_fits') ? 'Nothing planned fits before then.' : null,
+    };
+    case 'idle': return known('work_hours')
+      ? { line: `Working hours until ${fmtWhen(action.reason.find((r) => r.term === 'work_hours').end_ts, now)}. Nothing is planned.`, why: null }
+      : { line: until ? `Something is due, but nothing fits before ${until}.` : 'Something is due, but nothing fits now.', why: null };
+    default: return null;
+  }
+}
+
+/** What covers now: "Write report, until 15:00", "Break until 15:15", or null. */
+export function describeCurrent(current, now = Date.now()) {
+  if (!current) return null;
+  const until = fmtWhen(current.end_ts, now);
+  if (current.kind === 'task') return `${current.title}, until ${until}`;
+  if (current.kind === 'break') return `Break until ${until}`;
+  if (current.kind === 'event') return `${current.title} until ${until}`;
+  if (current.kind === 'travel') return `On the way${current.title ? ` to ${quoted(current.title)}` : ''} until ${until}`;
+  return null;
+}
+
+/** Something Flow does not know, in words ("2 things you said are not sorted yet"), or null for a type this UI does not know. */
+export function describeUnknown(u) {
+  if (u.type === 'captures_pending') return u.count === 1 ? '1 thing you said is not sorted yet' : `${u.count} things you said are not sorted yet`;
+  if (u.type === 'inbox_open') return u.count === 1 ? '1 item in the inbox is still open' : `${u.count} items in the inbox are still open`;
+  if (u.type === 'calendar_failed') return `the ${u.sources.join(', ')} calendar${u.sources.length > 1 ? 's' : ''} could not be read`;
+  if (u.type === 'plan_stale') return 'the plan could not be brought up to date';
+  return null;
+}
+
+/** What ends free time, after its time: "then leave for “Dentist”", or null. A soft date is said more gently. */
+export function describeBoundary(b) {
+  if (!b) return null;
+  if (b.kind === 'event') return b.leave ? `then leave for ${quoted(b.title)}` : `then ${quoted(b.title)} starts`;
+  if (b.kind === 'pin') return `then ${quoted(b.title)}, which you pinned`;
+  if (b.kind === 'obligation') return b.firm ? `then start ${quoted(b.title)} to be safe for its date` : `then start ${quoted(b.title)} to keep it on track`;
+  if (b.kind === 'work_hours') return 'then work starts';
+  if (b.kind === 'sleep') return 'then it is bedtime';
+  return null;
+}
+
+/**
+ * Free or not, in words: { free, text } — "Free until 18:30", "Working hours until 17:00", "In
+ * “Dentist” until 15:00", "Not free: “Report” should be started now" — or null for a context this UI
+ * does not know. Free is said only when the server says so.
+ */
+export function describeFreedom(f, now = Date.now()) {
+  if (!f) return null;
+  const at = (ts) => fmtWhen(ts, now);
+  if (f.free) return { free: true, text: f.until == null ? 'Free for the rest of the day' : `Free until ${at(f.until)}` };
+  const b = f.because ?? {};
+  if (f.context === 'work_hours') return { free: false, text: `Working hours until ${at(b.at)}` };
+  if (f.context === 'event') return { free: false, text: `In ${quoted(b.title)} until ${at(b.at)}` };
+  if (f.context === 'travel') return { free: false, text: `On the way until ${at(b.at)}` };
+  if (f.context === 'sleep') return { free: false, text: `Night until ${at(b.at)}` };
+  if (f.context === 'own_time' && b.kind === 'obligation') {
+    return { free: false, text: `Not free: ${quoted(b.title)} should be started ${b.at <= now ? 'now' : `by ${at(b.at)}`}` };
+  }
+  return null;
+}
+
+/** A hard date the plan cannot meet: "“Report” is 1 h 30 min short for Fri 12:00." */
+export const describeCaution = (c, now = Date.now()) => `${quoted(c.title)} is ${fmtMinutes(c.short_minutes)} short for ${fmtWhen(c.deadline_ts, now)}.`;
+
+/** The next commitment: "Dentist 16:00 · leave by 15:15". */
+export function describeCommitment(c, now = Date.now()) {
+  if (!c) return null;
+  const leave = c.leave_at != null && c.leave_at < c.start_ts ? ` · leave by ${fmtWhen(c.leave_at, now)}` : '';
+  return `${c.title} ${fmtWhen(c.start_ts, now)}${leave}`;
+}
+
+/** Open and flexible time left today: "2 h 15 min open, 1 h planned for things that can move.", or null when both are zero. */
+export function describeOpen(f) {
+  const open = f?.open_minutes_today ?? 0;
+  const flexible = f?.flexible_minutes_today ?? 0;
+  if (!open && !flexible) return null;
+  if (!flexible) return `${fmtMinutes(open)} open today.`;
+  if (!open) return `${fmtMinutes(flexible)} planned today for things that can move.`;
+  return `${fmtMinutes(open)} open, ${fmtMinutes(flexible)} planned for things that can move.`;
+}
+
+/** GET /api/today as a server from P5 on answers it, or null when `value` is not that. */
+export const todayOf = (value) => (value && value.next_action && value.freedom ? value : null);
+
+/**
+ * Until when an answer of GET /api/today holds by the clock alone: the earliest of when its
+ * recommendation stops, the next necessary change, the end of free time and the end of the firm
+ * blocks. After it the answer is read again (the plan itself is followed through the revision).
+ */
+export function todayValidUntil(today) {
+  const ends = [today.next_action?.until, today.next_transition?.at, today.freedom?.until, today.firm_until].filter(Number.isFinite);
+  return ends.length ? Math.min(...ends) : Infinity;
+}

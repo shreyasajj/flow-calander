@@ -3,8 +3,8 @@ import { render, screen, act, waitFor, within, fireEvent, cleanup } from '@testi
 import userEvent from '@testing-library/user-event';
 import App from '../../src/App.jsx';
 import { setPlatform } from '../../src/platform.js';
-import { installFakeServer, sampleData, fail, offline, dayInfo } from '../fakeServer.js';
-import { daysToLoad } from '../../src/utils.js';
+import { installFakeServer, sampleData, fail, offline, dayInfo, todayInfo } from '../fakeServer.js';
+import { daysToLoad, fmtTime } from '../../src/utils.js';
 
 describe('<App>', () => {
   it('loads data, shows the plan and hands data to the host', async () => {
@@ -694,7 +694,7 @@ describe('<App> unhappy paths', () => {
     await screen.findByText(/Auto-scheduled/);
     server.state.down = true;
     act(() => { window.dispatchEvent(new Event('flow:refresh')); });
-    await waitFor(() => expect(server.fetch).toHaveBeenCalledTimes(1 + 10 + 10));
+    await waitFor(() => expect(server.fetch).toHaveBeenCalledTimes(1 + 11 + 11));
     expect(screen.getByText(/Auto-scheduled 1 blocks/)).toBeInTheDocument();
   });
 
@@ -1730,3 +1730,161 @@ describe('<App> kinds of activity and travel time (a server from P4 on)', () => 
     expect(screen.getByText('More')).toBeInTheDocument();
   });
 });
+
+describe('<App> Today (a server from P5 on)', () => {
+  /** Sample data whose server answers GET /today. */
+  const withToday = (over = {}) => ({ ...sampleData(), today: todayInfo(Date.now(), over) });
+  /** Render and wait for Today, the first screen of a server that has it. */
+  async function renderToday(opts) {
+    const server = installFakeServer(opts);
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    return server;
+  }
+  const pass = (ms) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  it('opens on Today, with a Today tab beside the calendar', async () => {
+    await renderToday({ data: withToday() });
+    expect(screen.getByRole('button', { name: 'Write report' })).toBeInTheDocument();
+    expect(sidebar().getByRole('button', { name: /Today/ })).toHaveClass('active');
+    expect(bottomNav().getByRole('button', { name: /Today/ })).toHaveClass('active');
+    await userEvent.click(sidebar().getByRole('button', { name: /Calendar|Plan/ }));
+    expect(await screen.findByText(/Auto-scheduled/)).toBeInTheDocument();
+    await userEvent.click(bottomNav().getByRole('button', { name: /Today/ }));
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    await userEvent.click(sidebar().getByRole('button', { name: /Today/ }));
+    expect(screen.getByRole('heading', { level: 1, name: 'Today' })).toBeInTheDocument();
+  });
+
+  it('an older server (no GET /today) opens on the calendar, with no Today tab', async () => {
+    await renderApp();
+    expect(screen.queryByRole('heading', { level: 1, name: 'Today' })).toBeNull();
+    expect(sidebar().queryByRole('button', { name: /Today/ })).toBeNull();
+    expect(bottomNav().queryByRole('button', { name: /Today/ })).toBeNull();
+  });
+
+  it('a task on Today opens its form; one the lists do not know opens nothing', async () => {
+    const data = withToday();
+    data.today.next_action.alternatives = [{ kind: 'task', task_id: 'gone', title: 'Gone', until: null, minutes: 0, reason: [] }];
+    await renderToday({ data });
+    await userEvent.click(screen.getByRole('button', { name: 'Gone' }));
+    expect(dialog('Edit task')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Write report' }));
+    expect(dialog('Edit task')).toBeInTheDocument();
+  });
+
+  it('the host hears of today with the rest, and the saved plan keeps it', async () => {
+    const seen = [];
+    setPlatform({ onData: (d) => seen.push(d) });
+    const data = withToday();
+    await renderToday({ data });
+    expect(seen[0].today).toEqual(data.today);
+    expect(JSON.parse(localStorage.getItem('flow_snapshot')).today).toEqual(data.today);
+    cleanup();
+    seen.length = 0;
+    await renderApp();
+    expect(seen[0].today).toBeNull();
+  });
+
+  it('today is read again only once its answer has run out, and alone: the lists are not loaded', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const seen = [];
+    setPlatform({ onData: (d) => seen.push(d) });
+    const now = Date.now();
+    const data = withToday({ next_action: { ...todayInfo(now).next_action, until: now + 10 * MIN } });
+    const server = await renderToday({ data });
+    const loads = calls(server, 'GET', '/tasks').length;
+    const reads = calls(server, 'GET', '/today').length;
+    await pass(9 * MIN);
+    expect(calls(server, 'GET', '/today')).toHaveLength(reads);
+    data.today = todayInfo(Date.now(), { next_action: { ...todayInfo(now).next_action, title: 'Write the summary', until: Date.now() + 5 * H_ } });
+    await pass(90 * 1000);
+    expect(calls(server, 'GET', '/today')).toHaveLength(reads + 1);
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads);
+    expect(await screen.findByRole('button', { name: 'Write the summary' })).toBeInTheDocument();
+    expect(seen.at(-1).today.next_action.title).toBe('Write the summary');
+    expect(seen.at(-1).tasks).toHaveLength(3);
+    expect(JSON.parse(localStorage.getItem('flow_snapshot')).today.next_action.title).toBe('Write the summary');
+    await pass(10 * MIN);
+    expect(calls(server, 'GET', '/today')).toHaveLength(reads + 1);
+  });
+
+  it('when the server stops having Today, the calendar is shown and the tab goes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const now = Date.now();
+    const data = withToday({ next_transition: null, firm_until: null, next_action: { ...todayInfo(now).next_action, until: now + MIN } });
+    const server = await renderToday({ data });
+    server.fetch.mockImplementation(((real) => async (input, init) => (String(input).includes('/today')
+      ? new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } })
+      : real(input, init)))(server.fetch.getMockImplementation()));
+    await pass(2 * MIN);
+    expect(await screen.findByText(/Auto-scheduled/)).toBeInTheDocument();
+    expect(sidebar().queryByRole('button', { name: /Today/ })).toBeNull();
+  });
+
+  it('a passing failure to read today keeps the last answer; a full load keeps it too', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const now = Date.now();
+    const data = withToday({ next_action: { ...todayInfo(now).next_action, until: now + MIN } });
+    const server = await renderToday({ data });
+    const real = server.fetch.getMockImplementation();
+    server.fetch.mockImplementation(async (input, init) => (String(input).includes('/today') ? fail(500, 'busy') : real(input, init)));
+    await pass(2 * MIN);
+    expect(screen.getByRole('button', { name: 'Write report' })).toBeInTheDocument();
+    act(() => { window.dispatchEvent(new Event('flow:refresh')); });
+    await pass(1000);
+    expect(screen.getByRole('heading', { level: 1, name: 'Today' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Write report' })).toBeInTheDocument();
+  });
+
+  it('an answer the UI does not recognise keeps the last one', async () => {
+    const data = withToday();
+    const server = await renderToday({ data });
+    data.today = { error: 'odd' };
+    act(() => { window.dispatchEvent(new Event('flow:refresh')); });
+    await waitFor(() => expect(calls(server, 'GET', '/today')).toHaveLength(2));
+    await act(async () => {});
+    expect(screen.getByRole('button', { name: 'Write report' })).toBeInTheDocument();
+  });
+
+  it('?view=today opens Today and is taken off the address; an older server shows the calendar', async () => {
+    window.history.replaceState(null, '', '/?view=today');
+    await renderToday({ data: withToday() });
+    expect(window.location.search).toBe('');
+    cleanup();
+    window.history.replaceState(null, '', '/?view=today');
+    await renderApp();
+    expect(window.location.search).toBe('');
+    expect(screen.queryByRole('heading', { level: 1, name: 'Today' })).toBeNull();
+  });
+
+  it('the host can open Today; on an older server that opens the calendar', async () => {
+    await renderToday({ data: withToday() });
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { view: 'today' } })); });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Today' })).toBeInTheDocument();
+    cleanup();
+    await renderApp();
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { view: 'today' } })); });
+    expect(await screen.findByText(/Auto-scheduled/)).toBeInTheDocument();
+  });
+
+  it('offline, Today is the saved one, as of when it was read, without a countdown', async () => {
+    const read = Date.now() - 20 * MIN;
+    const today = todayInfo(read, { freedom: { free: true, context: 'own_time', until: read + 3 * H_, because: { kind: 'sleep' }, caution: [], open_minutes_today: 0, flexible_minutes_today: 0 } });
+    localStorage.setItem('flow_snapshot', JSON.stringify({ ...sampleData(), today, saved_at: read }));
+    installFakeServer({ routes: { 'GET /auth': () => { throw new TypeError('Failed to fetch'); } } });
+    render(<App />);
+    expect(await screen.findByText(/as of/)).toBeInTheDocument();
+    expect(screen.getByText(`Free until ${fmtTime(read + 3 * H_)} — then it is bedtime`)).toBeInTheDocument();
+  });
+
+  it('"Start my day" is on Today when the day can be started', async () => {
+    const data = withToday();
+    data.day = dayInfo(Date.now(), { shape: { on: true } });
+    await renderToday({ data });
+    expect(screen.getByRole('button', { name: 'Start my day' })).toBeInTheDocument();
+  });
+});
+const H_ = 60 * MIN;
