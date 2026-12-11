@@ -1,0 +1,112 @@
+// Component: today and the obligations over HTTP on a real server (TZ=UTC, the real clock). Work
+// hours are the whole day, every day, and there is no personal time, so what is said does not
+// depend on the hour the suite runs: every moment is fixed work hours.
+import { describe, test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startServer, clearSeed } from '../support/server.js';
+
+const PASSWORD = 'today-secret';
+const MIN = 60 * 1000;
+const GRID = 15 * MIN;
+let server;
+const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+const every = (start, end, enabled = true) => Object.fromEntries(WEEK.map((d) => [d, { enabled, start, end }]));
+
+const get = (p) => server.api(p);
+const post = (p, body) => server.api(p, { method: 'POST', body });
+const del = (p) => server.api(p, { method: 'DELETE' });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+before(async () => {
+  server = await startServer({ APP_PASSWORD: PASSWORD });
+  await clearSeed(server);
+  assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false) } })).status, 200);
+});
+after(() => server?.stop());
+
+describe('today', () => {
+  test('S-22 over HTTP: work done in fixed hours is not free, the answer is idle and no time is open', async () => {
+    const { status, data } = await get('/today');
+    assert.equal(status, 200);
+    assert.deepEqual([data.freedom.free, data.freedom.context, data.next_action.kind], [false, 'work_hours', 'idle']);
+    assert.deepEqual([data.freedom.open_minutes_today, data.freedom.flexible_minutes_today], [0, 0]);
+    assert.deepEqual(data.next_action.reason.map((r) => r.term), ['work_hours']);
+    assert.equal(data.status, 'confirmed');
+    for (const key of ['now', 'day', 'status', 'unknowns', 'current', 'next_action', 'freedom', 'next_transition', 'next_commitment', 'obligations', 'overload', 'firm_until']) {
+      assert.ok(key in data, key);
+    }
+  });
+
+  test('what now, before and after a task is added', async () => {
+    assert.equal((await get('/today')).data.next_action.kind, 'idle');
+    const { data: created } = await post('/tasks', { title: 'Write report', duration_minutes: 60 });
+    const after = (await get('/today')).data;
+    assert.deepEqual([after.next_action.kind, after.next_action.task_id, after.next_action.title], ['task', created.task.id, 'Write report']);
+    await del(`/tasks/${created.task.id}`);
+    assert.equal((await get('/today')).data.next_action.kind, 'idle');
+  });
+
+  test('the latest start moves when a meeting is put in the way', async () => {
+    const now = Date.now();
+    const deadline = Math.ceil(now / GRID) * GRID + 8 * 60 * MIN;
+    const { data: created } = await post('/tasks', { title: 'Slides', duration_minutes: 120, deadline_ts: deadline, deadline_kind: 'hard' });
+    const id = created.task.id;
+    const first = (await get('/obligations')).data.obligations.find((o) => o.id === id);
+    assert.equal(first.latest_start, deadline - 120 * MIN);
+    assert.equal(first.state, 'protected');
+    const { data: meeting } = await post('/events', { title: 'Review', start_ts: deadline - 60 * MIN, end_ts: deadline });
+    const second = (await get('/obligations')).data.obligations.find((o) => o.id === id);
+    assert.equal(second.latest_start, deadline - 180 * MIN, 'an hour earlier');
+    const today = (await get('/today')).data;
+    assert.deepEqual(today.obligations.map((o) => o.id), [id]);
+    assert.deepEqual([today.next_commitment.id, today.next_commitment.title], [meeting.event.id, 'Review']);
+    await del(`/events/${meeting.event.id}`);
+    await del(`/tasks/${id}`);
+  });
+
+  test('a value changes after time passes with no client writing anything', async () => {
+    // An event starting three seconds from now: once it has begun, it is what is happening, and the
+    // answer changes with nothing written in between.
+    const start = Date.now() + 3000;
+    const { data } = await post('/events', { title: 'Call', start_ts: start, end_ts: start + 30 * MIN });
+    const { id } = data.event;
+    const { data: rev } = await get('/revision');
+    const before = (await get('/today')).data;
+    assert.notEqual(before.next_action.kind, 'event');
+    await sleep(Math.max(0, start - Date.now()) + 300);
+    const later = (await get('/today')).data;
+    assert.deepEqual([later.current?.kind, later.current?.id, later.next_action.kind, later.next_action.event_id], ['event', id, 'event', id]);
+    assert.equal((await get('/revision')).data.revision, rev.revision, 'nothing was written');
+    await del(`/events/${id}`);
+  });
+
+  test('asking writes nothing', async () => {
+    const { data: created } = await post('/tasks', { title: 'Expenses', duration_minutes: 30, deadline_ts: Date.now() + 26 * 60 * MIN, deadline_kind: 'soft' });
+    const { data: rev } = await get('/revision');
+    const { data: plan } = await get('/schedule');
+    for (let i = 0; i < 5; i++) {
+      assert.equal((await get('/today')).status, 200);
+      assert.equal((await get('/obligations')).status, 200);
+    }
+    assert.equal((await get('/revision')).data.revision, rev.revision);
+    assert.equal((await get('/schedule')).data.planId, plan.planId);
+    await del(`/tasks/${created.task.id}`);
+  });
+
+  test('the obligations list every open task with a date, with what is not known', async () => {
+    const { data: a } = await post('/tasks', { title: 'Tax', duration_minutes: 60, deadline_ts: Date.now() + 48 * 60 * MIN, deadline_kind: 'hard' });
+    const { status, data } = await get('/obligations');
+    assert.equal(status, 200);
+    assert.deepEqual(Object.keys(data).sort(), ['now', 'obligations', 'status', 'unknowns']);
+    const o = data.obligations.find((x) => x.id === a.task.id);
+    assert.deepEqual(Object.keys(o).sort(), ['class', 'deadline_kind', 'deadline_ts', 'id', 'latest_start', 'margin_minutes', 'planned_end', 'planned_start', 'recommended_start', 'remaining_minutes', 'short_minutes', 'state', 'title', 'type']);
+    assert.deepEqual([o.class, o.deadline_kind, o.remaining_minutes, o.margin_minutes], ['commitment', 'hard', 60, 15]);
+    await del(`/tasks/${a.task.id}`);
+  });
+
+  test('the routes need a sign-in', async () => {
+    for (const p of ['/today', '/obligations']) {
+      assert.equal((await server.api(p, { auth: false })).status, 401, p);
+    }
+  });
+});

@@ -548,14 +548,68 @@ Full sign-in only; no token scope reaches this route (a spoken "good morning" th
 
 ---
 
+## 4b. P5: freedom and the next action (built, firm)
+
+Everything here is **read**: worked out at the moment of the request from the planner's input (`planInput`) and the stored plan (`readPlan`), with one `now`. Nothing is stored, nothing is planned, the revision does not move. No percentage or score appears anywhere. Full sign-in only: no token scope reaches these routes (the spoken door is `POST /api/say`, §3). Clients ignore fields and values they do not know.
+
+**Status and unknowns** (every reply below): `status` is `confirmed` when `unknowns` is empty, else `estimated`. Unknown types: `captures_pending` (`count`: spoken or typed captures not yet sorted; commands are never counted), `inbox_open` (`count`: inbox items of kind task or event still open), `calendar_failed` (`sources`: names of calendars whose last sync failed), `plan_stale` (the last replan failed, or there is no plan yet). A client that does not know a type still treats the answer as an estimate.
+
+### 4b.1 New: `GET /api/today`
+
+```json
+{ "now": 1893999600000, "day": "2030-01-07", "status": "estimated",
+  "unknowns": [ { "type": "captures_pending", "count": 2 } ],
+  "current": { "kind": "task", "id": "t1", "block_id": "b1", "title": "Write report", "start_ts": 0, "end_ts": 0 },
+  "next_action": {
+    "kind": "task", "task_id": "t1", "title": "Write report", "until": 0, "minutes": 90,
+    "reason": [ { "term": "past_recommended_start", "at": 0 }, { "term": "deadline", "deadline_ts": 0, "deadline_kind": "hard" } ],
+    "alternatives": [ { "kind": "task", "task_id": "t2", "title": "Expenses", "until": 0, "minutes": 30, "reason": [ { "term": "planned_next", "start_ts": 0 } ] } ] },
+  "freedom": { "free": false, "context": "own_time", "until": null,
+               "because": { "kind": "obligation", "id": "t1", "title": "Write report", "at": 0, "firm": true },
+               "caution": [ { "task_id": "t9", "title": "Tax return", "short_minutes": 90, "deadline_ts": 0 } ],
+               "open_minutes_today": 135, "flexible_minutes_today": 60 },
+  "next_transition": { "at": 0, "kind": "event", "id": "e1", "title": "Dentist", "firm": true, "leave": true },
+  "next_commitment": { "type": "event", "id": "e1", "title": "Dentist", "start_ts": 0, "leave_at": 0 },
+  "obligations": [ "the first three of GET /api/obligations" ],
+  "overload": null,
+  "firm_until": 0 }
+```
+
+- `200` always for a signed-in owner, also before any plan (`plan_stale`; the next action is then `free` or `idle` by the windows alone).
+- `current`: what covers now, first of: a timed event (`event`: `id`, `title`, `start_ts`, `end_ts`), travel (`travel`: busy travel or commute, or a travel row of the plan; `id`/`title` of its event or task, else `null`), a break (`break`: a recovery row; `start_ts`, `end_ts`), a planned block (`task`: `id` is the task, `block_id`, `title`); else `null`. All-day events are never here, nor anywhere in this section.
+- `next_action.kind`: `event` (stay in it), `prepare` (on the way, or time to leave within 15 minutes: `event_id` or `task_id`, `title`; a commute has `title: null`), `rest` (a break, or the night), `task` (`task_id`, `title`), `free` (own time nothing needs), `idle` (fixed work hours with no work that fits, or something due that cannot start before the next boundary). `until`: when this recommendation stops holding (`null` when nothing ends it); `minutes`: from now to then. `alternatives`: at most two tasks, never for `event`, `prepare`, `rest`. The rule is in `SCHEDULING.md` §9.
+- `reason`: one or two terms, each with the fields its words need: `event_now` (`end_ts`), `leave_by` (`at`, `start_ts`), `break_due` (`end_ts`), `sleep` (`end_ts`), `at_risk` (`short_minutes`), `past_recommended_start` (`at`), `deadline` (`deadline_ts`, `deadline_kind`), `planned_now` (`start_ts`, `end_ts`), `planned_next` (`start_ts`), `in_progress`, `asap`, `continues_project` (`project_id`), `fits_before` (`at`), `time_is_yours` (`until`), `work_hours` (`end_ts`), `nothing_fits`. A client that does not know a term leaves it out.
+- `freedom.context`: `event`, `travel`, `sleep`, `work_hours`, `own_time`. `free` is true only in own time with nothing owed due now; `until` is then the next boundary and `because` that boundary (`{ at, kind: event|pin|obligation|work_hours|sleep, id?, title?, firm, leave? }`); when not free, `until` is `null` and `because` says why (`{ kind: event|travel|sleep|work_hours|obligation, id?, title?, at (when it ends, or the obligation's recommended start), firm }`). `caution`: hard obligations the plan cannot meet, at most three, whatever `free` says. `open_minutes_today`: personal and discretionary time to the end of the owner's day (bedtime with day shape on, else the rollover) with nothing in it; `flexible_minutes_today`: the minutes of blocks there nothing is owed for and not pinned. Fixed work hours count for neither.
+- `next_transition`: the first boundary (shape as `because` above, `title` and `leave` always present), or `null`. `next_commitment`: the next timed event, with `leave_at` (its start less its way there), or `null`.
+- `overload`: `null`, or `{ "work": { "needed_minutes", "available_minutes" }, "personal": { … }, "at_risk", "unplanned_minutes" }` when an area has more work left than free time to the horizon (personal time counted at each day's target with day shape on), or the plan holds a deadline issue: `at_risk` counts `hard_deadline_miss` and `window_too_small` issues, `unplanned_minutes` sums the shortfalls of `no_room_in_horizon`.
+- `firm_until`: now plus the freeze window (120 minutes): a block that starts after it, is not pinned and has no hard deadline may still move.
+
+### 4b.2 New: `GET /api/obligations`
+
+`{ now, status, unknowns, obligations: [...] }`, every open task with a date (events are commitments, not in this list):
+
+```json
+{ "type": "task", "id": "t1", "title": "Write report", "class": "commitment",
+  "deadline_ts": 0, "deadline_kind": "hard", "remaining_minutes": 180, "margin_minutes": 45,
+  "latest_start": 0, "recommended_start": 0, "planned_start": 0, "planned_end": 0,
+  "state": "protected", "short_minutes": 0 }
+```
+
+- `class`: `commitment` (a hard date), `responsibility` (owed to someone else, a soft date, or ASAP), `rest`, `household`, `professional`, `personal_project`, `optional`; derived, never stored.
+- `latest_start`: the latest moment the work left still fits before the date, walked back through the time the task can be worked on (`SCHEDULING.md` §9); `recommended_start` adds the safety margin (`obligation.margin_percent`, default 25%, at least 15 minutes) in that same time. `planned_start` / `planned_end`: the first and last of its blocks, or `null`.
+- `state`: `protected` (the plan meets it), `due_to_start` (protected, its recommended start has passed and nothing of it is running), `at_risk` (the plan misses it: a deadline issue, or a soft date missed), `behind` (what is left no longer fits: `latest_start` and `recommended_start` are `null`, `short_minutes` says by how much), `later` (due after the horizon; not judged, starts `null`). `short_minutes` is also set for `at_risk` (what the plan falls short). The answer follows the plan: one the plan meets is never `at_risk` or `behind`; when the walk gave its time to another due at the same moment, its planned start is its latest start and the row carries `follows_plan: true`.
+- Order: `behind` and `at_risk` first by deadline, then by recommended start, `later` last.
+
+---
+
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
 
 All return the envelope when called by voice surfaces; the UI reads the structured part.
 
 | Phase | Endpoint | Request | Structured result |
 |---|---|---|---|
-| P5 | `GET /api/today` | – | `{ now, current: { block?, session? }, next_action: { task, reason: [terms], alternatives: [] }, free_until, freedom: { status, unknowns: [] }, next_transition: { at, what, why }, next_commitment, discretionary_minutes_left, coaching: [] }` |
-| P5 | `GET /api/obligations` | – | `[{ task or event, deadline_ts, latest_start, recommended_start, margin_minutes, at_risk }]` |
+| P5 | `GET /api/today` | Built: §4b.1 | `coaching` (P7) and `current.session` (P6) are added by their phases |
+| P5 | `GET /api/obligations` | Built: §4b.2 | – |
 | P5 | `POST /api/freedom/check` | `{ minutes, starting?: ts, label? }` | `{ fits: bool, moved: [], issues: [], free_until }`; writes nothing |
 | P5 | `GET /api/explain?type=block|recommendation|issue&id=` | – | `{ reasons: [{ term, detail }], sources: [journal ids] }` |
 | P5 | `POST /api/schedule/what-if` (moved from P3) | `{ "busy": [{ "start_ts", "end_ts" }], "remove_task_ids": [] }`; nothing is written | `{ "moved": [...], "issues": [...], "free_until": … }` |

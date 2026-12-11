@@ -40,8 +40,8 @@ export function contextAt(input, at, plan = null) {
   return 'own_time';
 }
 
-/** The way there before `start`: the busy travel of event `eventId` that ends at it, in ms. */
-const eventTravel = (input, event) => (input.busy ?? []).filter((x) => x.type === 'travel' && x.event_id === event.id && x.end_ts === event.start_ts)
+/** The way there before an event: the busy travel of that event that ends at its start, in ms. */
+export const eventTravel = (input, event) => (input.busy ?? []).filter((x) => x.type === 'travel' && x.event_id === event.id && x.end_ts === event.start_ts)
   .reduce((ms, x) => Math.max(ms, x.end_ts - x.start_ts), 0);
 
 /**
