@@ -1296,7 +1296,7 @@ export function extraCouldHelp(input, result, issue, planFn) {
       const w = extraWindow(option);
       if (w.end_ts > task.deadline_ts || w.end_ts - w.start_ts > 180 * MIN) break;
       if (hard.some((x) => x.start_ts < w.end_ts && w.start_ts < x.end_ts) || list.some(([a, b]) => a < w.end_ts && w.start_ts < b)) break;
-      const after = planFn(applyOption(input, result, issue, option));
+      const after = planFn({ ...applyOption(input, result, issue, option), options: false });
       if (after.issues.some((x) => x.task_id === issue.task_id && x.kind !== 'locked_conflict')) continue;
       if (harmsNone(input, result, after, task.id)) return option;
     }
@@ -1311,6 +1311,46 @@ export function extraCouldHelp(input, result, issue, planFn) {
 export function harmsNone(input, result, after, taskId) {
   const lateIn = (t, r) => t.deadline_ts != null && t.deadline_ts <= horizonOf(input) && minutesBefore(r.blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now)) < Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
   return input.tasks.every((o) => o.id === taskId || ((lateIn(o, result) || !lateIn(o, after)) && after.health[o.id].unscheduledMinutes <= result.health[o.id].unscheduledMinutes));
+}
+
+/**
+ * Rules over the plans after each option offered is taken, judged in one pass over `cases`
+ * ([input, result, variation name or null]): the plan after each option (applyOption) is made once,
+ * however many rules read it, without options of its own (a plan without options is the same plan
+ * with no option listed: the rule "without options the plan is the same and no option is listed"; no
+ * rule reads the options of a plan after one was taken), and each case's plans are let go before
+ * the next, so no more than one case's plans are held at a time. Each rule is (ctx) => void and
+ * throws on a break; ctx = { input, result, name, issue, option, after, back(), count(key, id?) }:
+ * `back()` is the plan after the window is taken away again (removeOption), made once per case;
+ * `count` adds `id` (default: this option) to the set `key`. A rule that threw for one option still
+ * sees the others. → { failures: { [rule]: [message] }, counts: (key) => number }
+ */
+export function judgeOptions(cases, planFn, rules) {
+  const failures = Object.fromEntries(Object.keys(rules).map((name) => [name, []]));
+  const sets = new Map();
+  let seq = 0;
+  cases.forEach(([input, result, name], index) => {
+    let back;
+    for (const issue of result.issues) {
+      for (const option of issue.options) {
+        const after = planFn({ ...applyOption(input, result, issue, option), options: false }, 'o');
+        const id = seq++;
+        const ctx = {
+          input, result, name, issue, option, after, caseIndex: index,
+          back: () => (back ??= planFn({ ...removeOption(input, result), options: false }, 'r')),
+          count: (key, of = id) => sets.set(key, (sets.get(key) ?? new Set()).add(of)),
+        };
+        for (const [rule, fn] of Object.entries(rules)) {
+          try {
+            fn(ctx);
+          } catch (e) {
+            failures[rule].push(e.message);
+          }
+        }
+      }
+    }
+  });
+  return { failures, counts: (key) => sets.get(key)?.size ?? 0 };
 }
 
 export function applyOption(input, result, issue, option) {
@@ -2007,7 +2047,7 @@ export function lostByWaiting(input, result, until, plan) {
   const at = (t) => {
     const later = replanOf({ ...input, now: t }, result, { previous: result.blocks.filter((b) => b.start_ts >= t || b.end_ts > input.now && b.start_ts <= input.now) });
     // Fresh ids, never those of the stored plan's blocks (the server's ids never repeat).
-    return [later, plan(later, 'replan-')];
+    return [later, plan({ ...later, options: false }, 'replan-')];
   };
   const [later, after] = at(until);
   // Planned again right now, without waiting: a date the planner itself drops on replanning is not
@@ -2039,7 +2079,7 @@ export function startsInTime(input, result, task, at, plan, { alone = false } = 
   const running = (b) => at === input.now && b.start_ts <= at && at < b.end_ts;
   const later = replanOf({ ...input, now: at, tasks }, result, { previous: result.blocks.filter((b) => b.task_id !== task.id || b.start_ts >= at || running(b)) });
   // Fresh ids, never those of the stored plan's blocks (the server's ids never repeat).
-  const after = plan(later, 'replan-');
+  const after = plan({ ...later, options: false }, 'replan-');
   const own = after.blocks.filter((b) => b.task_id === task.id);
   return minutesBefore(own, task.deadline_ts, at) >= leftNow(later, after, task);
 }
@@ -2081,9 +2121,15 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false }) {
   }
   test('answers: the corpus is not trivial', () => {
     const count = (fn) => [...answers].filter(([input, a]) => fn(input, a)).length;
+    // Counted until the threshold is reached: what is asserted is only that there are that many.
+    const atLeast = (n, fn) => {
+      let found = 0;
+      for (const [input, a] of answers) if (fn(input, a) && ++found >= n) break;
+      return found;
+    };
     const behind = count((_, a) => a.obligations.some((o) => o.deadline_kind === 'hard' && o.state === 'behind'));
     const due = count((_, a) => a.obligations.some((o) => o.state === 'due_to_start'));
-    const moved = count((input, a) => {
+    const moved = atLeast(20, (input, a) => {
       const hard = a.obligations.filter((o) => o.deadline_kind === 'hard' && o.latest_start !== null);
       if (hard.length < 2) return false;
       const last = Math.max(...hard.map((o) => o.deadline_ts));
@@ -2121,7 +2167,7 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false }) {
     }
     assert.ok(owed >= 30, `${owed} answers not free because something is due`);
     if (rules) {
-      const rested = count((input, a) => {
+      const rested = atLeast(20, (input, a) => {
         const { shape: _, ...plain } = input;
         const without = obligationsOf(plain, all.get(input));
         return a.obligations.some((o) => o.latest_start !== null && without.find((x) => x.id === o.id).latest_start !== o.latest_start);
@@ -2228,8 +2274,9 @@ function spansOf(input, result) {
 export const CHECK_RULES = {
   'a check that says yes, taken as busy time, makes no deadline late that was not'(input, result, span, answer) {
     if (answer.verdict !== 'yes') return;
-    const real = withSpan(input, result, span.from, span.to, true);
-    const base = withSpan(input, result, null, null, true);
+    // Without options: the same plan with no option listed, and only its blocks and issues are read.
+    const real = withSpan(input, result, span.from, span.to, false);
+    const base = withSpan(input, result, null, null, false);
     const deadline = (issues) => new Set(issues.filter((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small').map((i) => i.task_id));
     const before = deadline(base.issues);
     for (const id of deadline(real.issues)) assert.ok(before.has(id), `seed ${input.seed}: ${id} has a new deadline issue after a yes`);

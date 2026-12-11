@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule, taskOrder } from '../../src/plan.js';
-import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, removeOption, checkExtraHours, extraCouldHelp, harmsNone, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, judgeOptions, checkExtraHours, extraCouldHelp, harmsNone, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -179,69 +179,71 @@ test('a break outlives the block it follows', () => {
   assert.ok(checked > 30, `${checked} breaks in progress`);
 });
 
-test('every option offered, once taken, removes the issue', () => {
-  let taken = 0;
-  const cases = [...INPUTS.map((input) => [input, plans.get(input)]), ...variation('twenty minutes later').map(([, input, result]) => [input, result])];
-  for (const [input, result] of cases) {
-    for (const issue of result.issues) {
-      for (const option of issue.options) {
-        const after = plan(applyOption(input, result, issue, option), 'o');
-        const left = option.action === 'unlock'
-          ? after.issues.filter((i) => i.block_id === option.block_id)
-          : after.issues.filter((i) => i.task_id === issue.task_id && i.kind !== 'locked_conflict');
-        assert.deepEqual(left, [], `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`);
-        taken += 1;
-      }
+/** Whether `t` misses a deadline of either kind within the horizon in `result`. */
+const lateIn = (input, t, result) => t.deadline_ts != null && t.deadline_ts <= horizonOf(input)
+  && minutesBefore(result.blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now)) < Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
+
+/**
+ * The rules of an option taken (the three tests below), judged in one pass over the plans of the
+ * corpus and the replans twenty minutes later (the other variations add time, not cases): each plan
+ * after an option is made once, read by all, and let go before the next plan's.
+ */
+const OPTION_RULES = {
+  removes({ input, issue, option, after, count }) {
+    const left = option.action === 'unlock'
+      ? after.issues.filter((i) => i.block_id === option.block_id)
+      : after.issues.filter((i) => i.task_id === issue.task_id && i.kind !== 'locked_conflict');
+    assert.deepEqual(left, [], `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`);
+    count('taken');
+  },
+  extra({ input, result, issue, option, after, back, count, caseIndex }) {
+    if (option.action !== 'add_window') return;
+    count('offering', caseIndex);
+    checkExtraHours(input, result, issue, option);
+    // Taken, it clears the issue and leaves every other task no worse.
+    // As the server takes it (scheduler.js changeDays, nothing released): the plan the option was tried with.
+    assert.deepEqual(after.issues.filter((i) => i.task_id === issue.task_id && i.kind !== 'locked_conflict'), [], `seed ${input.seed}: ${JSON.stringify(option)} leaves ${issue.task_id} short`);
+    assert.ok(harmsNone(input, result, after, issue.task_id), `seed ${input.seed}: ${JSON.stringify(option)} harms another task`);
+    // Taken away again (the server plans from the plan remembered when it was added): the plan before.
+    const where = (r) => r.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]);
+    assert.deepEqual(where(back()), where(result), `seed ${input.seed}: ${JSON.stringify(option)} taken away does not give back the plan before`);
+  },
+  worse({ input, result, issue, option, after, count }) {
+    // As without rules: no other task becomes late or is planned less. The replan after an option
+    // may let go of a kept position that costs a hard deadline (keptCostsNothing); the option was
+    // tried on that replan too, so it still costs nobody. Unpinning is exempt, as without rules.
+    if (option.action === 'unlock') return;
+    for (const t of input.tasks.filter((x) => x.id !== issue.task_id)) {
+      const what = `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`;
+      assert.ok(lateIn(input, t, result) || !lateIn(input, t, after), `${what} makes ${t.id} late`);
+      assert.ok(after.health[t.id].unscheduledMinutes <= result.health[t.id].unscheduledMinutes, `${what} plans less of ${t.id}`);
     }
-  }
-  assert.ok(taken > 150, `${taken} options taken`);
+    count('not worse');
+  },
+};
+let optionsJudged;
+const judged = () => (optionsJudged ??= judgeOptions([
+  ...INPUTS.map((input) => [input, plans.get(input), null]),
+  ...variation('twenty minutes later').map(([name, input, result]) => [input, result, name]),
+], plan, OPTION_RULES));
+const noFailures = (rule) => {
+  const { failures } = judged();
+  assert.equal(failures[rule].length, 0, `${failures[rule].length} options break it; the first: ${failures[rule][0]}`);
+};
+
+test('every option offered, once taken, removes the issue', () => {
+  noFailures('removes');
+  assert.ok(judged().counts('taken') > 150, `${judged().counts('taken')} options taken`);
 });
 
 test('with rules, extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task', () => {
-  let offering = 0;
-  for (const [input, result] of [...INPUTS.map((input) => [input, plans.get(input)]), ...variation('twenty minutes later').map(([, input, result]) => [input, result])]) {
-    const offered = result.issues.flatMap((issue) => issue.options.filter((o) => o.action === 'add_window').map((o) => [issue, o]));
-    for (const [issue, option] of offered) {
-      checkExtraHours(input, result, issue, option);
-      // Taken, it clears the issue and leaves every other task no worse.
-      // As the server takes it (scheduler.js changeDays, nothing released): the plan the option was tried with.
-      const taken = applyOption(input, result, issue, option);
-      const after = plan(taken, 'o');
-      assert.deepEqual(after.issues.filter((i) => i.task_id === issue.task_id && i.kind !== 'locked_conflict'), [], `seed ${input.seed}: ${JSON.stringify(option)} leaves ${issue.task_id} short`);
-      assert.ok(harmsNone(input, result, after, issue.task_id), `seed ${input.seed}: ${JSON.stringify(option)} harms another task`);
-      // Taken away again (the server plans from the plan remembered when it was added): the plan before.
-      const back = plan(removeOption(input, result), 'r');
-      const where = (r) => r.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]);
-      assert.deepEqual(where(back), where(result), `seed ${input.seed}: ${JSON.stringify(option)} taken away does not give back the plan before`);
-    }
-    if (offered.length) offering += 1;
-  }
-  assert.ok(offering >= 20, `${offering} plans offering to work longer on one day`);
+  noFailures('extra');
+  assert.ok(judged().counts('offering') >= 20, `${judged().counts('offering')} plans offering to work longer on one day`);
 });
 
 test('with rules, an option once taken leaves every other task no worse', () => {
-  // As without rules: no other task becomes late or is planned less. The replan after an option
-  // may let go of a kept position that costs a hard deadline (keptCostsNothing); the option was
-  // tried on that replan too, so it still costs nobody. Unpinning is exempt, as without rules.
-  const lateIn = (input, t, result) => t.deadline_ts != null && t.deadline_ts <= horizonOf(input)
-    && minutesBefore(result.blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now)) < Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
-  let taken = 0;
-  // The plans of the corpus and the replans twenty minutes later (the other variations add time, not cases).
-  const cases = [...INPUTS.map((input) => [input, plans.get(input)]), ...variation('twenty minutes later').map(([, input, result]) => [input, result])];
-  for (const [input, result] of cases) {
-    for (const issue of result.issues) {
-      for (const option of issue.options.filter((o) => o.action !== 'unlock')) {
-        const after = plan(applyOption(input, result, issue, option), 'o');
-        for (const t of input.tasks.filter((x) => x.id !== issue.task_id)) {
-          const what = `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`;
-          assert.ok(lateIn(input, t, result) || !lateIn(input, t, after), `${what} makes ${t.id} late`);
-          assert.ok(after.health[t.id].unscheduledMinutes <= result.health[t.id].unscheduledMinutes, `${what} plans less of ${t.id}`);
-        }
-        taken += 1;
-      }
-    }
-  }
-  assert.ok(taken > 150, `${taken} options taken`);
+  noFailures('worse');
+  assert.ok(judged().counts('not worse') > 150, `${judged().counts('not worse')} options taken`);
 });
 
 test('the corpus reaches every shape of a session', () => {
@@ -321,7 +323,7 @@ test('an option is tried as the replan after it runs, ladder and all', () => {
       if (issue.kind !== 'hard_deadline_miss' || result.health[issue.task_id].unscheduledMinutes) continue;
       const to = Math.max(...result.blocks.filter((b) => b.task_id === issue.task_id).map((b) => b.end_ts));
       const option = { action: 'extend_deadline', to };
-      const after = plan(applyOption(input, result, issue, option), 'o');
+      const after = plan({ ...applyOption(input, result, issue, option), options: false }, 'o');
       const beforeLate = onTime(input, result);
       const harmless = input.tasks.every((t) => t.id === issue.task_id
         || ((!beforeLate.has(t.id) || !beforeLate.get(t.id) || onTime(input, after).get(t.id)) && after.health[t.id].unscheduledMinutes <= result.health[t.id].unscheduledMinutes));
@@ -433,8 +435,8 @@ test('a kept position never costs a hard deadline still ahead that a plan from s
     const urgent = { id: 'urgent', title: 'urgent', priority: 'medium', status: 'todo', category: 'work', duration_minutes: 150, min_chunk_minutes: 30, deadline_ts: now + 30 * 60 * MIN, deadline_kind: 'hard', created_at: 9 };
     const next = replanOf(input, first, { now, tasks: [...input.tasks, urgent] });
     if (next.previous.some((b) => !b.locked && b.end_ts > now && b.start_ts > now && b.start_ts < now + 120 * MIN)) continue;
-    const kept = shortOf(next, plan(next, 'k'));
-    const fresh = shortOf(next, plan({ ...next, fresh: true }, 'f'));
+    const kept = shortOf(next, plan({ ...next, options: false }, 'k'));
+    const fresh = shortOf(next, plan({ ...next, fresh: true, options: false }, 'f'));
     compared += 1;
     if ([...kept.values()].some((m) => m > 0)) short += 1;
     const dominates = [...fresh].every(([id, m]) => m <= kept.get(id)) && [...fresh].some(([id, m]) => m < kept.get(id));

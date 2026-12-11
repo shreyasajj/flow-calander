@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, placements, assertPlanValid, applyOption, removeOption, checkExtraHours, extraCouldHelp, harmsNone, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, placements, assertPlanValid, judgeOptions, checkExtraHours, extraCouldHelp, harmsNone, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -242,7 +242,7 @@ test('a kept position never costs a hard deadline that planning afresh would mee
   let met = 0;
   for (const [name, input, result, previous] of VARIATIONS) {
     const held = previous.filter((b) => b.locked || b.start_ts < input.now + 120 * MIN);
-    const afresh = plan({ ...input, previous: held }, 'a');
+    const afresh = plan({ ...input, previous: held, options: false }, 'a');
     if (hardShortfall(input, afresh) > 0) continue;
     assert.equal(hardShortfall(input, result), 0, `seed ${input.seed} ${name}: afresh meets every hard deadline, the kept plan does not`);
     met += 1;
@@ -313,94 +313,89 @@ test('issues are the same on every run', () => {
   }
 });
 
-test('every option offered, once taken, removes the issue', () => {
-  let taken = 0;
-  const actions = new Set();
-  const cases = [...INPUTS.map((input) => [input, plans.get(input)]), ...VARIATIONS.filter(([name]) => name !== 'again').map(([, input, result]) => [input, result])];
-  for (const [input, result] of cases) {
-    for (const issue of result.issues) {
-      for (const option of issue.options) {
-        const after = plan(applyOption(input, result, issue, option), 'o');
-        const left = option.action === 'unlock'
-          ? after.issues.filter((i) => i.block_id === option.block_id)
-          : after.issues.filter((i) => i.task_id === issue.task_id && i.kind !== 'locked_conflict');
-        assert.deepEqual(left, [], `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`);
-        if (option.action === 'defer_task') {
-          assert.ok(after.health[option.task_id].unscheduledMinutes <= result.health[option.task_id].unscheduledMinutes, `seed ${input.seed}: deferring ${option.task_id} leaves it less planned`);
-        }
-        taken += 1;
-        actions.add(option.action);
-      }
-    }
-  }
-  assert.ok(taken > 500, `${taken} options taken`);
-  assert.deepEqual([...actions].sort(), ['add_window', 'defer_task', 'extend_deadline', 'reduce_estimate', 'reduce_min_chunk', 'unlock']);
-});
-
-test('extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task', () => {
-  let offering = 0;
-  for (const [input, result] of [...INPUTS.map((input) => [input, plans.get(input)]), ...VARIATIONS.filter(([name]) => name !== 'again').map(([, input, result]) => [input, result])]) {
-    const offered = result.issues.flatMap((issue) => issue.options.filter((o) => o.action === 'add_window').map((o) => [issue, o]));
-    for (const [issue, option] of offered) {
-      checkExtraHours(input, result, issue, option);
-      // Taken, it clears the issue and leaves every other task no worse.
-      // As the server takes it (scheduler.js changeDays, nothing released): the plan the option was tried with.
-      const taken = applyOption(input, result, issue, option);
-      const after = plan(taken, 'o');
-      assert.deepEqual(after.issues.filter((i) => i.task_id === issue.task_id && i.kind !== 'locked_conflict'), [], `seed ${input.seed}: ${JSON.stringify(option)} leaves ${issue.task_id} short`);
-      assert.ok(harmsNone(input, result, after, issue.task_id), `seed ${input.seed}: ${JSON.stringify(option)} harms another task`);
-      // Taken away again (the server plans from the plan remembered when it was added): the plan before.
-      const back = plan(removeOption(input, result), 'r');
-      const where = (r) => r.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]);
-      assert.deepEqual(where(back), where(result), `seed ${input.seed}: ${JSON.stringify(option)} taken away does not give back the plan before`);
-    }
-    if (offered.length) offering += 1;
-  }
-  // The corpus is not trivial.
-  assert.ok(offering >= 20, `${offering} plans offering to work longer on one day`);
-});
-
 /** Whether `t` misses a deadline of either kind in `result`. */
 const lateIn = (input, t, result) => t.deadline_ts != null
   && minutesBefore(result.blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now)) < Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
 
-test('an option, once taken, leaves every other task no worse', () => {
-  // No other task becomes late or is planned less: nobody pays for an option without being asked.
-  // Unpinning is exempt: it ends a double booking with a fixed event, and is the only remedy for it.
-  let taken = 0;
-  const cases = [...INPUTS.map((input) => [input, plans.get(input)]), ...VARIATIONS.filter(([name]) => name !== 'again').map(([, input, result]) => [input, result])];
-  for (const [input, result] of cases) {
-    for (const issue of result.issues) {
-      for (const option of issue.options.filter((o) => o.action !== 'unlock')) {
-        const after = plan(applyOption(input, result, issue, option), 'o');
-        for (const t of input.tasks.filter((x) => x.id !== issue.task_id)) {
-          const what = `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`;
-          assert.ok(lateIn(input, t, result) || !lateIn(input, t, after), `${what} makes ${t.id} late`);
-          assert.ok(after.health[t.id].unscheduledMinutes <= result.health[t.id].unscheduledMinutes, `${what} plans less of ${t.id}`);
-        }
-        taken += 1;
-      }
+/**
+ * The rules of an option taken (the four tests below), judged in one pass over the plans of the
+ * corpus and their variations (but "again"): each plan after an option is made once and read by all.
+ */
+const OPTION_RULES = {
+  removes({ input, result, issue, option, after, count }) {
+    const left = option.action === 'unlock'
+      ? after.issues.filter((i) => i.block_id === option.block_id)
+      : after.issues.filter((i) => i.task_id === issue.task_id && i.kind !== 'locked_conflict');
+    assert.deepEqual(left, [], `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`);
+    if (option.action === 'defer_task') {
+      assert.ok(after.health[option.task_id].unscheduledMinutes <= result.health[option.task_id].unscheduledMinutes, `seed ${input.seed}: deferring ${option.task_id} leaves it less planned`);
     }
-  }
-  assert.ok(taken > 500, `${taken} options taken`);
+    count('taken');
+    count(`action ${option.action}`, 0);
+  },
+  extra({ input, result, issue, option, after, back, count, caseIndex }) {
+    if (option.action !== 'add_window') return;
+    count('offering', caseIndex);
+    checkExtraHours(input, result, issue, option);
+    // Taken, it clears the issue and leaves every other task no worse.
+    // As the server takes it (scheduler.js changeDays, nothing released): the plan the option was tried with.
+    assert.deepEqual(after.issues.filter((i) => i.task_id === issue.task_id && i.kind !== 'locked_conflict'), [], `seed ${input.seed}: ${JSON.stringify(option)} leaves ${issue.task_id} short`);
+    assert.ok(harmsNone(input, result, after, issue.task_id), `seed ${input.seed}: ${JSON.stringify(option)} harms another task`);
+    // Taken away again (the server plans from the plan remembered when it was added): the plan before.
+    const where = (r) => r.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]);
+    assert.deepEqual(where(back()), where(result), `seed ${input.seed}: ${JSON.stringify(option)} taken away does not give back the plan before`);
+  },
+  worse({ input, result, issue, option, after, count }) {
+    // No other task becomes late or is planned less: nobody pays for an option without being asked.
+    // Unpinning is exempt: it ends a double booking with a fixed event, and is the only remedy for it.
+    if (option.action === 'unlock') return;
+    for (const t of input.tasks.filter((x) => x.id !== issue.task_id)) {
+      const what = `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`;
+      assert.ok(lateIn(input, t, result) || !lateIn(input, t, after), `${what} makes ${t.id} late`);
+      assert.ok(after.health[t.id].unscheduledMinutes <= result.health[t.id].unscheduledMinutes, `${what} plans less of ${t.id}`);
+    }
+    count('not worse');
+  },
+  running({ input, result, name, issue, option, after }) {
+    // A block in progress always stays (docs/SCHEDULING.md §7a): no option is offered that would drop one.
+    if (name === null) return;
+    for (const b of result.blocks.filter((x) => x.start_ts <= input.now && x.end_ts > input.now && x.task_id !== issue.task_id)) {
+      assert.ok(after.blocks.some((x) => x.id === b.id && x.start_ts === b.start_ts), `seed ${input.seed} ${name}: ${JSON.stringify(option)} drops ${b.id} of ${b.task_id}, in progress`);
+    }
+  },
+};
+let optionsJudged;
+const judged = () => (optionsJudged ??= judgeOptions([
+  ...INPUTS.map((input) => [input, plans.get(input), null]),
+  ...VARIATIONS.filter(([name]) => name !== 'again').map(([name, input, result]) => [input, result, name]),
+], plan, OPTION_RULES));
+const noFailures = (rule) => {
+  const { failures } = judged();
+  assert.equal(failures[rule].length, 0, `${failures[rule].length} options break it; the first: ${failures[rule][0]}`);
+};
+
+test('every option offered, once taken, removes the issue', () => {
+  noFailures('removes');
+  const { counts } = judged();
+  assert.ok(counts('taken') > 500, `${counts('taken')} options taken`);
+  const actions = ['add_window', 'defer_task', 'extend_deadline', 'reduce_estimate', 'reduce_min_chunk', 'unlock'];
+  assert.deepEqual(actions.filter((a) => counts(`action ${a}`)), actions);
+});
+
+test('extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task', () => {
+  noFailures('extra');
+  // The corpus is not trivial.
+  assert.ok(judged().counts('offering') >= 20, `${judged().counts('offering')} plans offering to work longer on one day`);
+});
+
+test('an option, once taken, leaves every other task no worse', () => {
+  noFailures('worse');
+  assert.ok(judged().counts('not worse') > 500, `${judged().counts('not worse')} options taken`);
 });
 
 test('taking an option never removes a block in progress of another task', () => {
-  // A block in progress always stays (docs/SCHEDULING.md §7a): no option is offered that would drop one.
-  let running = 0;
-  for (const [name, input, result] of VARIATIONS.filter(([n]) => n !== 'again')) {
-    const inProgress = result.blocks.filter((b) => b.start_ts <= input.now && b.end_ts > input.now);
-    if (!inProgress.length) continue;
-    running += 1;
-    for (const issue of result.issues) {
-      for (const option of issue.options) {
-        const after = plan(applyOption(input, result, issue, option), 'o');
-        for (const b of inProgress.filter((x) => x.task_id !== issue.task_id)) {
-          assert.ok(after.blocks.some((x) => x.id === b.id && x.start_ts === b.start_ts), `seed ${input.seed} ${name}: ${JSON.stringify(option)} drops ${b.id} of ${b.task_id}, in progress`);
-        }
-      }
-    }
-  }
+  noFailures('running');
+  const running = VARIATIONS.filter(([n, input, result]) => n !== 'again' && result.blocks.some((b) => b.start_ts <= input.now && b.end_ts > input.now)).length;
   assert.ok(running > 300, `${running} plans with a block in progress`);
 });
 
@@ -530,11 +525,11 @@ test('a way there that has begun, or its block in progress, keeps the block wher
   let checked = 0;
   for (const [input, a, block, before] of TRAVELLED) {
     for (const now of [block.start_ts - before * MIN + 61 * 1000, block.start_ts - before * MIN + 7 * 1000, block.start_ts + Math.min(61 * 1000, (block.end_ts - block.start_ts) / 2)]) {
-      const r = plan({ ...input, now, previous: a.blocks }, 'u');
+      const r = plan({ ...input, now, previous: a.blocks, options: false }, 'u');
       const kept = r.blocks.find((b) => b.id === block.id);
       assert.deepEqual(kept && [kept.start_ts, kept.end_ts], [block.start_ts, block.end_ts], `seed ${input.seed}: way there ${before} min, now ${new Date(now).toISOString()}`);
       // And planning again from that result with nothing changed changes nothing.
-      assert.deepEqual(plan({ ...input, now, previous: r.blocks }, 'w').blocks, r.blocks, `seed ${input.seed}: planned again at ${new Date(now).toISOString()}`);
+      assert.deepEqual(plan({ ...input, now, previous: r.blocks, options: false }, 'w').blocks, r.blocks, `seed ${input.seed}: planned again at ${new Date(now).toISOString()}`);
       checked += 1;
     }
   }

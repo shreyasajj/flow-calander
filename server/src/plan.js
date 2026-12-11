@@ -132,16 +132,23 @@ export function localAt(y, m, d, minutes) {
  * the moment the local clock reads it on that day (localAt), so a clock change moves nothing. An end
  * past 24:00 runs into the next day; an end not after the start is no window. → [[start, end]], in order
  */
+const dayEdges = new WeakMap();
 export function dayWindows(hoursByDay, from, to) {
   const windows = [];
   const day = new Date(from);
   day.setHours(0, 0, 0, 0);
   day.setDate(day.getDate() - 1); // a window of the day before may run past midnight
+  // The edges of one date's hours are the same every time they are asked for (in one zone): a plan
+  // without windows asks for the same dates on every run, every trial and every check.
+  let edges = dayEdges.get(hoursByDay);
+  if (!edges) dayEdges.set(hoursByDay, (edges = new Map()));
   while (day.getTime() < to) {
     const hours = hoursByDay[WEEKDAYS[day.getDay()]];
     if (hours?.enabled) {
-      const start = localAt(day.getFullYear(), day.getMonth(), day.getDate(), parseHM(hours.start) / MIN);
-      const end = localAt(day.getFullYear(), day.getMonth(), day.getDate(), parseHM(hours.end) / MIN);
+      const key = `${process.env.TZ} ${day.getTime()} ${hours.start} ${hours.end}`;
+      let edge = edges.get(key);
+      if (!edge) edges.set(key, (edge = [hours.start, hours.end].map((hm) => localAt(day.getFullYear(), day.getMonth(), day.getDate(), parseHM(hm) / MIN))));
+      const [start, end] = edge;
       const s = Math.max(start, from);
       const e = Math.min(end, to);
       if (end > start && e > s) windows.push([s, e]);
