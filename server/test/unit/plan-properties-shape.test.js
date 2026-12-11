@@ -355,6 +355,32 @@ test('an obligation ignores the target', () => {
   }
 });
 
+test('a kept position never costs a hard deadline still ahead that a plan from scratch would meet', () => {
+  // Each seed's plan, then a moment later a hard task due tomorrow evening is added and the plan made
+  // again keeping its positions. Where nothing of it starts in the next two hours (frozen), a plan
+  // from scratch at that moment never does better on hard deadlines still ahead without doing worse:
+  // less short for one task and no more for any. (Where it would trade one deadline for another,
+  // the kept positions decide: options offered on the plan stay true.)
+  const shortOf = (input, result) => new Map(input.tasks.filter((t) => t.deadline_kind === 'hard' && t.deadline_ts > input.now && t.deadline_ts <= horizonOf(input))
+    .map((t) => [t.id, Math.max(0, t.duration_minutes - (t.done_minutes ?? 0) - minutesBefore(result.blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now)))]));
+  let compared = 0;
+  let short = 0;
+  for (const input of INPUTS.filter((i) => i.seed < 1000)) {
+    const first = plans.get(input);
+    const now = input.now + 17 * MIN;
+    const urgent = { id: 'urgent', title: 'urgent', priority: 'medium', status: 'todo', category: 'work', duration_minutes: 150, min_chunk_minutes: 30, deadline_ts: now + 30 * 60 * MIN, deadline_kind: 'hard', created_at: 9 };
+    const next = replanOf(input, first, { now, tasks: [...input.tasks, urgent] });
+    if (next.previous.some((b) => !b.locked && b.end_ts > now && b.start_ts > now && b.start_ts < now + 120 * MIN)) continue;
+    const kept = shortOf(next, plan(next, 'k'));
+    const fresh = shortOf(next, plan({ ...next, fresh: true }, 'f'));
+    compared += 1;
+    if ([...kept.values()].some((m) => m > 0)) short += 1;
+    const dominates = [...fresh].every(([id, m]) => m <= kept.get(id)) && [...fresh].some(([id, m]) => m < kept.get(id));
+    assert.ok(!dominates, `seed ${input.seed}: short kept ${JSON.stringify([...kept].filter(([, m]) => m))}, from scratch ${JSON.stringify([...fresh].filter(([, m]) => m))}`);
+  }
+  assert.ok(compared > 50 && short > 10, `${compared} plans compared, ${short} short of a hard deadline`);
+});
+
 test('the target never makes a deadline late', () => {
   // Or the task is listed as planned without the target; or the target held back the tasks before
   // it (the plan is greedy) and the task alone, planned without the target around them, would be

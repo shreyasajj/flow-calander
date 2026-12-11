@@ -776,6 +776,7 @@ export function planSchedule(args) {
     const loose = settle({ ...input, anchored: undefined }, makeId, roundsOf(input));
     if (better(score(input, loose.best), score(input, run1.best))) run1 = loose;
   }
+  run1 = keptCostsNothing(input, run1, makeId);
   const { best, blocks } = run1;
   const rows = shapeRows(input, blocks);
   // An option is tried on the plan just made, as the replan after taking it will be (an ordinary one).
@@ -786,6 +787,25 @@ export function planSchedule(args) {
   // With rules, the blocks that ended a short while ago go with the plan: once they are no longer
   // stored, the next replan still counts them in their session.
   return input.shape ? { ...result, past: input.past } : result;
+}
+
+/**
+ * With rules, a kept position never costs a hard deadline still ahead: when `settled` (settle's
+ * result for `input`) misses some of those minutes and positions beyond the freeze window were
+ * offered, the plan made again from the end of the freeze window (pins, a block in progress and the
+ * next two hours stay) is taken if it misses fewer, and no more for any one task (so an option
+ * checked on `settled` still holds). Settling is greedy, so the two can differ either way.
+ * → settle's result
+ */
+function keptCostsNothing(input, settled, makeId) {
+  const freezeEnd = input.now + FREEZE_MINUTES * MIN;
+  if (!input.shape || !input.previous.some((b) => !b.locked && b.start_ts >= freezeEnd && b.start_ts < input.releaseFrom)) return settled;
+  const short = hardShort(input, settled.best);
+  if (!short.size) return settled;
+  const open = settle({ ...input, anchored: undefined, releaseFrom: freezeEnd }, makeId, roundsOf(input));
+  const openShort = hardShort(input, open.best);
+  const noWorse = [...openShort].every(([id, ms]) => ms <= (short.get(id) ?? 0));
+  return noWorse && total(openShort) < total(short) ? open : settled;
 }
 
 /** With rules a plan takes more rounds to settle: the plan stored is the one the next replan keeps. */
