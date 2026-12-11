@@ -267,3 +267,15 @@ test('time both areas may use goes to the one that has nothing else', () => {
   assert.equal(hopeless.find((o) => o.id === 'p').state, 'behind');
   assert.equal(hopeless.find((o) => o.id === 'w').state, 'protected');
 });
+
+test('a stored plan read after an event covers all the time before the date: its own start is the latest', () => {
+  // The plan puts the hour at 09:00; a meeting 09:00–12:00 arrives before the next replan. No start
+  // the planner could check is left before noon, so the plan's own start stands as the latest.
+  const r = hard('r', 60, at(0, 12));
+  const base = input([r], { now: at(0, 9) });
+  const plan = planSchedule({ ...base, makeId: () => 'b1' });
+  assert.deepEqual(plan.blocks.map((b) => [b.start_ts, b.end_ts]), [[at(0, 9), at(0, 10)]]);
+  const o = one({ ...base, events: [{ id: 'e', title: 'Meeting', start_ts: at(0, 9), end_ts: at(0, 12) }] }, plan)('r');
+  assert.deepEqual([o.latest_start, o.recommended_start, o.follows_plan, o.estimated], [at(0, 9), at(0, 9), true, true]);
+});
+
