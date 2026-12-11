@@ -33,6 +33,7 @@ Minutes are on the 15-minute grid unless the row says otherwise. `null` returns 
 | `day.rollover_minute` | 240 (04:00) | 0–720 | §10 "days that extend past midnight" | When one day ends and the next begins (§4) |
 | `transition.same_context_minutes` | 10 | 0–120, any integer | §14 "similar computer activities: 5–10 minutes" | The gap between two tasks of the same kind of activity (different projects) |
 | `transition.default_minutes` | 15 | 0–120, any integer | §14 | The gap between two kinds of activity no pair names |
+| `obligation.margin_percent` | 25 | 0–100, any integer | §21 "uncertainty"; §11 recommended start | The safety margin before a date: this share of the work left (at least 15 minutes) is added when the recommended start is worked out, counted in time the task could be worked on (`SCHEDULING.md` §9). It moves no block: a change replans nothing from scratch (`NOT_SHAPING`). P11 replaces it with what it learns |
 
 Rules that hold across keys: `focus.min_minutes` ≤ `focus.preferred_minutes` ≤ `focus.max_minutes`, and `recovery.min_minutes` ≤ `recovery.minutes`. A save that would break them is refused and names the fields.
 

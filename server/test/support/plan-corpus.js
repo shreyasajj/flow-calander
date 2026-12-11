@@ -4,7 +4,9 @@ import assert, { AssertionError } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
+import { test } from 'node:test';
 import { GRID_MS, FREEZE_MINUTES, taskOrder, hardOrder } from '../../src/plan.js';
+import { obligationsOf, walksOf } from '../../src/obligations.js';
 
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
@@ -1262,4 +1264,205 @@ export function wakeDay(input) {
   const to = localMoment(y, m, d + 1, 240);
   const starts = input.windows.filter((w) => w.end_ts > from && w.start_ts < to).map((w) => Math.max(w.start_ts, from));
   return { from, to, start: Math.min(input.now, starts.length ? Math.min(...starts) : from) };
+}
+
+// ---------- answers read from a plan (P5): obligations, freedom, the next action ----------
+
+/**
+ * Shapes the answers must meet, from a tenth random stream (the scenario itself never changes; the
+ * answer suites plan these inputs apart): two hard tasks whose later one needs time before the
+ * earlier one's deadline (1 in 2); a soft date between them (1 in 3); a hard personal task, which
+ * shares discretionary windows with work (1 in 3); a dated task with a block in progress and work
+ * reported during it (1 in 3); a dated task with a way there and back (1 in 3); deadlines during the
+ * night, during an event and one minute after now (1 in 3 each).
+ */
+export function withAnswerShapes(seed, input) {
+  const r = seeded(seed * 2147483647 + 13);
+  const pick = (list) => list[Math.floor(r() * list.length)];
+  const base = ceilGrid(input.now);
+  const tasks = [...input.tasks];
+  const add = (id, fields) => tasks.push({ id, title: id, priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, created_at: 7, ...fields });
+  let previous = input.previous;
+  const early = base + pick([1, 2, 3]) * DAY + pick([0, 4, 8]) * 60 * MIN;
+  if (r() < 1 / 2) {
+    add('due-early', { duration_minutes: pick([60, 120, 180]), deadline_ts: early, deadline_kind: 'hard' });
+    add('due-later', { duration_minutes: pick([480, 600, 720]), deadline_ts: early + pick([12, 24]) * 60 * MIN, deadline_kind: 'hard' });
+    if (r() < 1 / 3) add('soft-mid', { duration_minutes: pick([60, 120]), deadline_ts: early + 6 * 60 * MIN, deadline_kind: 'soft' });
+  }
+  if (r() < 1 / 3) add('home-hard', { category: 'personal', duration_minutes: pick([60, 120, 240]), deadline_ts: base + pick([1, 2, 4]) * DAY, deadline_kind: 'hard' });
+  if (r() < 1 / 3) {
+    const start = Math.floor(input.now / GRID_MS) * GRID_MS - 30 * MIN;
+    add('running', { status: 'in_progress', duration_minutes: 180, done_minutes: 15, done_at: input.now - 10 * MIN, deadline_ts: base + 2 * DAY, deadline_kind: pick(['hard', 'soft']) });
+    previous = [...(previous ?? []), { id: 'running-1', task_id: 'running', start_ts: start, end_ts: start + 120 * MIN, seq: 0, locked: 0 }];
+  }
+  if (r() < 1 / 3) add('away', { duration_minutes: 90, travel_before_minutes: 30, travel_after_minutes: 15, deadline_ts: base + pick([1, 3]) * DAY, deadline_kind: pick(['hard', 'soft']) });
+  const night = (input.busy ?? []).find((x) => x.type === 'sleep' && x.start_ts > input.now);
+  if (night && r() < 1 / 3) add('due-at-night', { duration_minutes: 120, deadline_ts: night.start_ts + 60 * MIN, deadline_kind: 'hard' });
+  const event = input.events.find((e) => e.start_ts > input.now);
+  if (event && r() < 1 / 3) add('due-in-event', { duration_minutes: 60, deadline_ts: event.start_ts + 10 * MIN, deadline_kind: 'hard' });
+  if (r() < 1 / 3) add('due-now', { duration_minutes: 30, deadline_ts: input.now + MIN, deadline_kind: 'hard' });
+  return { ...input, tasks, ...(previous ? { previous } : {}) };
+}
+
+const areaOfTask = (t) => (t.category === 'personal' ? 'personal' : 'work');
+/**
+ * A task's workable time in [from, to), worked out here apart from obligations.js: its area list
+ * less events, busy time and the pinned blocks of other tasks with their way there and back, less
+ * `taken`; each stretch from the next grid point, but one from now while a block of it is in
+ * progress. → [[s, e]]
+ */
+export function workableOf(input, result, task, from, to, taken = []) {
+  // A block of the task in progress goes on from now: that stretch is not moved to the grid.
+  const running = result.blocks.some((b) => b.task_id === task.id && b.start_ts <= input.now && b.end_ts > input.now) ? input.now : null;
+  const byId = new Map(input.tasks.map((t) => [t.id, t]));
+  const pins = result.blocks.filter((b) => b.locked && b.task_id !== task.id)
+    .flatMap((b) => [b, ...paddingOf(byId.get(b.task_id) ?? {}, b)]);
+  const blocked = merge([...input.events, ...(input.busy ?? []), ...pins].map((x) => [x.start_ts, x.end_ts]).concat(taken));
+  return areaLists(input)[areaOfTask(task)]
+    .flatMap(([a, b]) => (Math.min(b, to) > Math.max(a, from) ? subtract(Math.max(a, from), Math.min(b, to), blocked) : []))
+    .map(([s, e]) => [s === running ? s : ceilGrid(s), e]).filter(([s, e]) => s < e);
+}
+/** Minutes of `list` ([[s, e]]) inside [from, to). */
+const minutesIn = (list, from, to) => list.reduce((sum, [s, e]) => sum + Math.max(0, Math.min(e, to) - Math.max(s, from)), 0) / MIN;
+const inside = (list, t) => list.some(([s, e]) => s <= t && t < e);
+/** Deep-freeze a copy: a rule that hands it on proves it is only read. */
+export function frozen(value) {
+  const copy = structuredClone(value);
+  const freeze = (x) => {
+    if (x && typeof x === 'object') {
+      Object.freeze(x);
+      for (const v of Object.values(x)) freeze(v);
+    }
+    return x;
+  };
+  return freeze(copy);
+}
+
+/**
+ * The rules every answer keeps, with what they read: (input, result, answers) where `answers` is
+ * what answersOf gives (test/unit/plan-properties*.test.js). Each names the seed when broken.
+ */
+export const ANSWER_RULES = {
+  'the recommended start is never after the latest start, and neither is in the past or in time the task cannot be worked on'(input, result, { obligations }) {
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    for (const o of obligations) {
+      if (o.latest_start === null) continue;
+      const task = byId.get(o.id);
+      const from = Math.max(input.now, task.earliest_start_ts ?? -Infinity);
+      const free = workableOf(input, result, task, from, o.deadline_ts);
+      if (o.recommended_start > o.latest_start) fail(input, 'answers', `${o.id}: recommended ${fmt(o.recommended_start)} after latest ${fmt(o.latest_start)}`);
+      for (const [name, t] of [['latest', o.latest_start], ['recommended', o.recommended_start]]) {
+        if (t < from) fail(input, 'answers', `${o.id}: ${name} start ${fmt(t)} is before ${fmt(from)}`);
+        if (!inside(free, t)) fail(input, 'answers', `${o.id}: ${name} start ${fmt(t)} is not time it can be worked on`);
+      }
+    }
+  },
+  'the time from the latest start to the deadline holds what is left'(input, result, { obligations, walks }) {
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    // The order of the walk, worked out here: hard before soft; the one that may start latest, then
+    // the one due latest; a tie by the planner's order reversed.
+    const fromOf = (t) => Math.max(input.now, t.earliest_start_ts ?? -Infinity);
+    const isHardTask = (t) => t.deadline_kind === 'hard';
+    const canonical = (a, b) => isHardTask(b) - isHardTask(a) || fromOf(b) - fromOf(a) || hardOrder(b, a);
+    // One left short by that order may be walked first in its group (walks.promoted), in that order.
+    const rank = (t) => (walks.promoted.includes(t.id) ? walks.promoted.indexOf(t.id) : Infinity);
+    const expected = walks.order.map((t) => t).sort((a, b) => isHardTask(b) - isHardTask(a) || rank(a) - rank(b) || canonical(a, b)).map((t) => t.id);
+    assert.deepEqual(walks.order.map((t) => t.id), expected, `seed ${input.seed}: the walk's order`);
+    for (const o of obligations) {
+      if (o.latest_start === null) continue;
+      const task = byId.get(o.id);
+      // What the obligations walked before it were given.
+      const before = walks.order.slice(0, walks.order.findIndex((x) => x.id === o.id));
+      const taken = merge(before.flatMap((x) => walks.exact.get(x.id).taken));
+      const from = Math.max(input.now, task.earliest_start_ts ?? -Infinity);
+      const free = workableOf(input, result, task, from, o.deadline_ts, taken);
+      const left = walks.left.get(o.id) / MIN;
+      const holds = minutesIn(free, o.latest_start, o.deadline_ts);
+      if (holds < left) fail(input, 'answers', `${o.id}: from ${fmt(o.latest_start)} only ${holds} of ${left} minutes`);
+      const plain = !input.shape && !task.travel_before_minutes && !task.travel_after_minutes;
+      if (plain && minutesIn(free, o.latest_start + GRID_MS, o.deadline_ts) >= left) fail(input, 'answers', `${o.id}: ${fmt(o.latest_start)} is not the latest start; a quarter hour later still holds ${left} minutes`);
+    }
+  },
+  'when the plan meets every hard deadline, no hard obligation\'s latest start has passed'(input, result, { obligations }) {
+    if ((result.issues ?? []).some((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small')) return;
+    // Met: its blocks from now to the deadline hold what is left (a plan stored a while ago included).
+    const hard = obligations.filter((o) => o.deadline_kind === 'hard' && o.state !== 'later');
+    const met = (o) => minutesBefore(result.blocks.filter((b) => b.task_id === o.id), o.deadline_ts, input.now) >= o.remaining_minutes;
+    if (!hard.every(met)) return;
+    const behind = hard.filter((o) => o.state === 'behind');
+    if (behind.length) fail(input, 'answers', `the plan meets every hard deadline, but ${behind.map((o) => `${o.id} (${o.short_minutes} min short)`).join(', ')} is behind`);
+  },
+  'a soft date never changes a hard obligation\'s starts'(input, result, { obligations, read }) {
+    const hardOnly = read({ ...input, tasks: input.tasks.filter((t) => t.deadline_ts == null || t.deadline_kind === 'hard') }, result).obligations;
+    const starts = (list) => list.filter((o) => o.deadline_kind === 'hard').map((o) => [o.id, o.latest_start, o.recommended_start]).sort();
+    assert.deepEqual(starts(hardOnly), starts(obligations), `seed ${input.seed}: a soft date changed a hard obligation's starts`);
+  },
+  'asked twice, the answer is the same, and the input is untouched'(input, result, answers) {
+    const again = answers.read(frozen(input), frozen(result));
+    const { walks: _w, read: _r, ...first } = answers;
+    const { walks: _w2, read: _r2, ...second } = again;
+    assert.deepEqual(second, first, `seed ${input.seed}: asked twice, answered differently`);
+  },
+};
+
+/** What is read from a plan and its input: the answers the rules judge. `read` is this function. */
+export function answersOf(input, result) {
+  return { obligations: obligationsOf(input, result), walks: walksOf(input, result), read: answersOf };
+}
+
+/**
+ * The same input with `now` just before, at and just after the latest start of its first hard
+ * obligation still ahead, read with `result` (none: no inputs). → [input]
+ */
+export function aroundLatestStart(input, result) {
+  const o = obligationsOf(input, result).find((x) => x.deadline_kind === 'hard' && x.latest_start > input.now);
+  return o ? [-MIN, 0, MIN].map((d) => ({ ...input, now: o.latest_start + d, seed: input.seed })) : [];
+}
+
+/**
+ * Register the answer rules over `inputs` (planned as `plans` holds them) and the shapes of
+ * withAnswerShapes for `shaped` (scenarios planned here with `plan`), and the counts that show the
+ * corpus reaches what the rules are about. `rules`: whether the scenarios carry a day's rules.
+ */
+export function answerSuite({ inputs, plans, plan, shaped, rules = false }) {
+  const extra = shaped.map((input) => withAnswerShapes(input.seed, input));
+  const planned = new Map(extra.map((input) => [input, plan(input)]));
+  for (const input of [...inputs.filter((_, i) => i % 4 === 0), ...extra]) {
+    // Time passes with no replan: the stored plan read at the new moment; and (one in three) planned again then.
+    const stored = planned.get(input) ?? plans.get(input);
+    aroundLatestStart(input, stored).forEach((moved, i) => {
+      planned.set(moved, stored);
+      if (i === 1 && input.seed % 3 === 0) planned.set({ ...moved }, plan(moved));
+    });
+  }
+  const all = new Map([...inputs.map((input) => [input, plans.get(input)]), ...planned]);
+  const answers = new Map([...all].map(([input, result]) => [input, answersOf(input, result)]));
+  for (const [name, rule] of Object.entries(ANSWER_RULES)) {
+    test(`answers: ${name}`, () => {
+      for (const [input, result] of all) rule(input, result, answers.get(input));
+    });
+  }
+  test('answers: the corpus is not trivial', () => {
+    const count = (fn) => [...answers].filter(([input, a]) => fn(input, a)).length;
+    const behind = count((_, a) => a.obligations.some((o) => o.deadline_kind === 'hard' && o.state === 'behind'));
+    const due = count((_, a) => a.obligations.some((o) => o.state === 'due_to_start'));
+    const moved = count((input, a) => {
+      const hard = a.obligations.filter((o) => o.deadline_kind === 'hard' && o.latest_start !== null);
+      if (hard.length < 2) return false;
+      const last = Math.max(...hard.map((o) => o.deadline_ts));
+      const alone = obligationsOf({ ...input, tasks: input.tasks.filter((t) => !(t.deadline_kind === 'hard' && t.deadline_ts === last)) }, all.get(input));
+      return hard.some((o) => o.deadline_ts < last && alone.find((x) => x.id === o.id).latest_start !== o.latest_start);
+    });
+    assert.ok(behind >= 40, `${behind} plans with a hard obligation behind`);
+    assert.ok(due >= 40, `${due} plans with an obligation due to start`);
+    assert.ok(moved >= 20, `${moved} plans where a later deadline moved an earlier latest start`);
+    if (rules) {
+      const rested = count((input, a) => {
+        const { shape: _, ...plain } = input;
+        const without = obligationsOf(plain, all.get(input));
+        return a.obligations.some((o) => o.latest_start !== null && without.find((x) => x.id === o.id).latest_start !== o.latest_start);
+      });
+      assert.ok(rested >= 20, `${rested} plans where the walk left a break free`);
+    }
+  });
 }

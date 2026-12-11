@@ -91,6 +91,7 @@ test('each key refuses what is outside its range', () => {
     'day.rollover_minute': [-15, 735, 250],
     'transition.same_context_minutes': [-1, 121, 2.5],
     'transition.default_minutes': [-1, 121, 'none'],
+    'obligation.margin_percent': [-1, 101, 12.5],
   };
   assert.deepEqual(Object.keys(outside), Object.keys(PROFILE_KEYS), 'every key is tried');
   const db = fresh();
@@ -176,6 +177,7 @@ test('profileValues is what the planner is given', () => {
     sleep: { bedtime: 1410, minutes: 480 },
     rollover: 240,
     transition: { sameContext: 10, fallback: 15, pairs: undefined },
+    margin: 25,
   });
   assert.equal(Object.keys(values.transition.pairs).length, 11);
   assert.equal(values.transition.pairs['errand>*'], 55);
@@ -185,4 +187,16 @@ test('every key either changes where blocks may go or is listed as not doing so'
   // A key missing from SHAPE_KEYS would make a change to it look ignored: kept blocks hide it.
   assert.deepEqual([...SHAPE_KEYS, ...NOT_SHAPING].sort(), Object.keys(PROFILE_KEYS).sort());
   assert.equal(SHAPE_KEYS.filter((k) => NOT_SHAPING.includes(k)).length, 0);
+  // The margin is what Flow says about a deadline, not where a block goes.
+  assert.deepEqual(NOT_SHAPING, ['obligation.margin_percent']);
+});
+
+test('the safety margin is a share of the work left, 25 unless stated, from 0 to 100', () => {
+  const db = fresh();
+  assert.equal(profileValues(db).margin, 25);
+  write(db, { values: { 'obligation.margin_percent': 0 } });
+  assert.equal(profileValues(db).margin, 0);
+  write(db, { values: { 'obligation.margin_percent': 100 } });
+  assert.equal(readProfile(db).values['obligation.margin_percent'].source, 'stated');
+  assert.equal(profileValues(db).margin, 100);
 });

@@ -192,7 +192,7 @@ export function areaLists(windows) {
  * The weekday hours of `settings` as concrete windows over [from, to), as the planner read them
  * before windows were given to it.
  */
-function windowsFromHours(settings, from, to) {
+export function windowsFromHours(settings, from, to) {
   return ['work', 'personal'].flatMap((area) => dayWindows(settings[`${area}Hours`], from, to)
     .map(([start_ts, end_ts]) => ({ start_ts, end_ts, area, discretionary: false })));
 }

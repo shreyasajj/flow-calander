@@ -3,8 +3,9 @@ process.env.TZ = 'UTC';
 // start of everything with a date (obligationsOf).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CLASSES, classOf, isOwed } from '../../src/obligations.js';
+import { CLASSES, classOf, isOwed, obligationsOf, MIN_MARGIN_MINUTES } from '../../src/obligations.js';
 import { CONTEXTS } from '../../src/profile.js';
+import { planSchedule } from '../../src/plan.js';
 
 const task = (fields = {}) => ({ type: 'task', id: 't', category: 'work', priority: 'medium', commitment: 'self', context: null, project_id: null, deadline_ts: null, deadline_kind: 'soft', ...fields });
 
@@ -57,4 +58,181 @@ test('every task has exactly one class', () => {
 
 test('what is owed and what is chosen', () => {
   assert.deepEqual(CLASSES.filter(isOwed), ['commitment', 'responsibility']);
+});
+
+// ---------- the latest and the recommended start ----------
+
+const MIN = 60 * 1000;
+/** Monday 7 January 2030 is day 0; times in UTC. */
+const at = (day, h, m = 0) => Date.UTC(2030, 0, 7 + day, h, m);
+/** Work 09:00–17:00 on weekdays from the week before to two weeks on. */
+const WORK = Array.from({ length: 28 }, (_, i) => i - 7).filter((d) => ![5, 6].includes(((d % 7) + 7) % 7))
+  .map((d) => ({ start_ts: at(d, 9), end_ts: at(d, 17), area: 'work', discretionary: false }));
+const hard = (id, minutes, deadline, fields = {}) => ({
+  id, title: id, priority: 'medium', status: 'todo', category: 'work', duration_minutes: minutes, min_chunk_minutes: 30,
+  deadline_ts: deadline, deadline_kind: 'hard', created_at: 0, ...fields,
+});
+const soft = (id, minutes, deadline, fields = {}) => hard(id, minutes, deadline, { deadline_kind: 'soft', ...fields });
+const input = (tasks, fields = {}) => ({ tasks, events: [], settings: { horizonDays: 7 }, now: at(0, 8), windows: WORK, busy: [], ...fields });
+const EMPTY = { blocks: [], issues: [], health: {} };
+const one = (inp, plan = EMPTY, options) => (id) => obligationsOf(inp, plan, options).find((o) => o.id === id);
+
+test('three hours due Friday noon with a free Friday morning must start by 09:00', () => {
+  const o = one(input([hard('r', 180, at(4, 12))]))('r');
+  assert.equal(o.latest_start, at(4, 9));
+  assert.equal(o.remaining_minutes, 180);
+  assert.equal(o.class, 'commitment');
+  assert.equal(o.deadline_kind, 'hard');
+});
+
+test('with a quarter margin it should be started by Thursday 16:15, not Friday 08:15', () => {
+  const o = one(input([hard('r', 180, at(4, 12))]))('r');
+  assert.equal(o.margin_minutes, 45);
+  assert.equal(o.recommended_start, at(3, 16, 15));
+  assert.equal(o.state, 'protected');
+});
+
+test('a meeting in the way moves the latest start back by its length', () => {
+  const o = one(input([hard('r', 180, at(4, 12))], { events: [{ id: 'm', title: 'Meeting', start_ts: at(4, 10), end_ts: at(4, 11) }] }))('r');
+  assert.equal(o.latest_start, at(3, 16));
+});
+
+test('a later deadline that needs Thursday moves Wednesday\'s latest start back', () => {
+  const alone = one(input([hard('a', 120, at(2, 17))]))('a');
+  assert.equal(alone.latest_start, at(2, 15));
+  const both = one(input([hard('a', 120, at(2, 17)), hard('b', 600, at(3, 17))]))('a');
+  assert.equal(both.latest_start, at(2, 13));
+});
+
+test('what is left no longer fits: behind, with the minutes short', () => {
+  const o = one(input([hard('a', 300, at(0, 12))], { now: at(0, 9) }))('a');
+  assert.deepEqual([o.state, o.latest_start, o.recommended_start, o.short_minutes], ['behind', null, null, 120]);
+  const passed = one(input([hard('p', 60, at(0, 7))]))('p');
+  assert.deepEqual([passed.state, passed.short_minutes], ['behind', 60]);
+});
+
+test('a block in progress counts from when work was last reported', () => {
+  const now = at(0, 10);
+  const task = hard('a', 120, at(4, 17), { done_minutes: 0, done_at: now - 30 * MIN });
+  const plan = { ...EMPTY, blocks: [{ id: 'b', task_id: 'a', start_ts: now - 60 * MIN, end_ts: now + 60 * MIN }] };
+  assert.equal(one(input([task], { now }), plan)('a').remaining_minutes, 90);
+  assert.equal(one(input([{ ...task, done_at: null }], { now }), plan)('a').remaining_minutes, 60);
+  assert.equal(one(input([{ ...task, done_minutes: 150 }], { now }), plan)('a').remaining_minutes, 0);
+});
+
+test('a task due after the horizon is not judged', () => {
+  const o = one(input([hard('far', 60, at(9, 12))]))('far');
+  assert.deepEqual([o.state, o.latest_start, o.recommended_start], ['later', null, null]);
+});
+
+test('nothing left: protected, with nothing to start', () => {
+  const o = one(input([hard('done', 60, at(2, 12), { done_minutes: 60 })]))('done');
+  assert.deepEqual([o.state, o.remaining_minutes, o.margin_minutes, o.latest_start], ['protected', 0, 0, null]);
+});
+
+test('with rules, more than the longest session needs the shortest break in between', () => {
+  const shape = { focus: { preferred: 120, min: 60, max: 180 }, recovery: { minutes: 45, min: 15 } };
+  const tasks = [hard('long', 480, at(4, 17))];
+  assert.equal(one(input(tasks))('long').latest_start, at(4, 9));
+  // Friday: 14:00–17:00, a break, 10:45–13:45, a break, 09:00–10:30; the last half hour on Thursday.
+  assert.equal(one(input(tasks, { shape }))('long').latest_start, at(3, 16, 30));
+});
+
+test('a way there and back is needed in every stretch used', () => {
+  const travel = { travel_before_minutes: 30, travel_after_minutes: 30 };
+  assert.equal(one(input([hard('out', 60, at(4, 12), travel)]))('out').latest_start, at(4, 10, 30));
+  const split = { events: [{ id: 'm', title: 'Meeting', start_ts: at(4, 10), end_ts: at(4, 10, 30) }] };
+  const o = one(input([hard('out', 120, at(4, 12), { travel_before_minutes: 15, travel_after_minutes: 15 })], split))('out');
+  // Friday 10:45–11:45 and 09:15–09:45 hold 90 minutes; the last 30 on Thursday, back by 16:45.
+  assert.equal(o.latest_start, at(3, 16, 15));
+});
+
+test('the margin is at least fifteen minutes and zero percent still leaves fifteen', () => {
+  const tasks = [hard('short', 20, at(4, 12))];
+  assert.equal(one(input(tasks))('short').margin_minutes, MIN_MARGIN_MINUTES);
+  assert.equal(one(input(tasks), EMPTY, { marginPercent: 0 })('short').margin_minutes, 15);
+  assert.equal(one(input([hard('r', 180, at(4, 12))]), EMPTY, { marginPercent: 100 })('r').margin_minutes, 180);
+  assert.equal(one(input([hard('odd', 50, at(4, 12))]), EMPTY, { marginPercent: 50 })('odd').margin_minutes, 30, 'up to the grid');
+});
+
+test('a soft date takes what hard dates leave', () => {
+  const o = obligationsOf(input([hard('h', 180, at(4, 12)), soft('s', 60, at(4, 12))]), EMPTY);
+  assert.equal(o.find((x) => x.id === 's').latest_start, at(3, 16));
+  assert.equal(o.find((x) => x.id === 'h').latest_start, at(4, 9));
+  assert.equal(o.find((x) => x.id === 's').class, 'responsibility');
+});
+
+test('the recommended start is never before the first moment the task can be worked on', () => {
+  // Due at 10:00 with an hour of work: the latest start is 09:00, and the margin does not fit before it.
+  const o = one(input([hard('a', 60, at(0, 10))]))('a');
+  assert.equal(o.latest_start, at(0, 9));
+  assert.equal(o.recommended_start, at(0, 9));
+  assert.equal(o.state, 'protected', 'not yet: it is 08:00');
+  const later = one(input([hard('a', 60, at(0, 10), { earliest_start_ts: at(0, 8, 50) })], { now: at(0, 8, 30) }))('a');
+  assert.equal(later.recommended_start, at(0, 9));
+});
+
+test('the state follows the plan', () => {
+  const tasks = [hard('a', 120, at(0, 17)), soft('s', 60, at(1, 12)), hard('far', 60, at(9, 12))];
+  const now = at(0, 15);
+  // Nothing planned at 15:00 and the recommended start has passed.
+  assert.equal(one(input(tasks, { now }))('a').state, 'due_to_start');
+  // A block of it covers now: protected.
+  const covering = { ...EMPTY, blocks: [{ id: 'b', task_id: 'a', start_ts: now, end_ts: now + 120 * MIN }] };
+  assert.equal(one(input(tasks, { now }), covering)('a').state, 'protected');
+  // The plan holds an issue for it: at risk, by what the plan is short.
+  const issue = { ...covering, blocks: [{ id: 'b', task_id: 'a', start_ts: now, end_ts: now + 60 * MIN }], issues: [{ kind: 'hard_deadline_miss', task_id: 'a' }] };
+  const risky = one(input(tasks, { now }), issue)('a');
+  assert.deepEqual([risky.state, risky.short_minutes], ['at_risk', 60]);
+  // A soft date the plan misses.
+  const missed = { ...EMPTY, health: { s: { missesDeadline: true } } };
+  assert.equal(one(input(tasks, { now }), missed)('s').state, 'at_risk');
+});
+
+test('the list is ordered: what is short first by deadline, then by recommended start, later last', () => {
+  const tasks = [hard('far', 60, at(9, 12)), hard('fri', 60, at(4, 12)), hard('wed', 60, at(2, 12)), hard('gone', 600, at(0, 12)), soft('tue', 60, at(1, 12))];
+  assert.deepEqual(obligationsOf(input(tasks), EMPTY).map((o) => o.id), ['gone', 'tue', 'wed', 'fri', 'far']);
+});
+
+test('the planned start and end are the first and last of the task\'s blocks', () => {
+  const tasks = [hard('r', 180, at(4, 12)), soft('u', 60, null)];
+  const inp = input(tasks.filter((t) => t.deadline_ts));
+  const plan = planSchedule({ ...inp, makeId: () => 'x' });
+  const o = obligationsOf(inp, plan)[0];
+  assert.equal(o.planned_start, Math.min(...plan.blocks.map((b) => b.start_ts)));
+  assert.equal(o.planned_end, Math.max(...plan.blocks.map((b) => b.end_ts)));
+  assert.equal(obligationsOf(input([soft('u', 60, null)]), EMPTY).length, 0, 'a task with no date is no obligation');
+});
+
+test('an input given as weekday hours reads the windows the planner reads', () => {
+  const hours = (start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: !['sat', 'sun'].includes(d), start, end }]));
+  const { windows: _, ...plain } = input([hard('r', 180, at(4, 12))]);
+  const o = obligationsOf({ ...plain, settings: { horizonDays: 7, workHours: hours('09:00', '17:00'), personalHours: hours('18:00', '18:00') } }, EMPTY)[0];
+  assert.equal(o.latest_start, at(4, 9));
+});
+
+test('a pinned block of another task is not time this one can use', () => {
+  const pinned = { ...EMPTY, blocks: [{ id: 'p', task_id: 'other', start_ts: at(4, 10), end_ts: at(4, 11), locked: 1 }] };
+  const tasks = [hard('r', 180, at(4, 12)), { ...hard('other', 60, null), deadline_kind: null, travel_after_minutes: 30 }];
+  // Friday holds 09:00–10:00 and 11:30–12:00 (the pin and its way back take the rest): Thursday the other 90 minutes.
+  assert.equal(one(input(tasks), pinned)('r').latest_start, at(3, 15, 30));
+  // Its own pin is its own time.
+  const own = { ...EMPTY, blocks: [{ id: 'p', task_id: 'r', start_ts: at(4, 10), end_ts: at(4, 11), locked: 1 }] };
+  assert.equal(one(input(tasks), own)('r').latest_start, at(4, 9));
+});
+
+test('time both areas may use goes to the one that has nothing else', () => {
+  // Friday: work 09:00–10:00, then 10:00–12:00 that either area may use. The work task due later
+  // would take 10:00–12:00 and leave the personal one nothing; walked first, the personal one keeps
+  // 10:00–11:00 and both fit.
+  const windows = [{ start_ts: at(4, 9), end_ts: at(4, 10), area: 'work', discretionary: false }, { start_ts: at(4, 10), end_ts: at(4, 12), area: 'work', discretionary: true }];
+  const tasks = [hard('w', 120, at(4, 18)), hard('p', 60, at(4, 11), { category: 'personal' })];
+  const list = obligationsOf(input(tasks, { windows }), EMPTY);
+  const byId = Object.fromEntries(list.map((o) => [o.id, o]));
+  assert.deepEqual([byId.p.state, byId.p.latest_start], ['protected', at(4, 10)]);
+  assert.deepEqual([byId.w.state, byId.w.latest_start], ['protected', at(4, 9)]);
+  // When walking it first helps nothing, the order stays.
+  const hopeless = obligationsOf(input([hard('w', 120, at(4, 18)), hard('p', 600, at(4, 11), { category: 'personal' })], { windows }), EMPTY);
+  assert.equal(hopeless.find((o) => o.id === 'p').state, 'behind');
+  assert.equal(hopeless.find((o) => o.id === 'w').state, 'protected');
 });

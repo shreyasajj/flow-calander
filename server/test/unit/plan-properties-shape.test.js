@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule, taskOrder } from '../../src/plan.js';
-import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, checkFingerprints } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -624,4 +624,14 @@ test('every plan is the plan it was before this phase', () => {
   WAKES.forEach((w, i) => groups.set(`wake ${i} seed ${w.input.seed}`, [w.before, w.after]));
   const compared = checkFingerprints('plan-properties-shape', groups);
   assert.ok(process.env.UPDATE_FINGERPRINTS === '1' || compared === 0 || compared > 2000, `${compared} plans compared`);
+});
+
+// ---------- answers read from the plan (P5): every scenario with rules, and the shapes answers must meet ----------
+
+answerSuite({
+  inputs: INPUTS,
+  plans,
+  plan,
+  shaped: range(1, 120).map((seed) => scenario(seed, { with: FIELDS, day: {}, rules: true })),
+  rules: true,
 });

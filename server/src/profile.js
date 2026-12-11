@@ -24,11 +24,14 @@ export const PROFILE_KEYS = {
   'day.rollover_minute': { default: 240, spec: minutes(0, 720) },
   'transition.same_context_minutes': { default: 10, spec: v.integer({ min: 0, max: 120 }) },
   'transition.default_minutes': { default: 15, spec: v.integer({ min: 0, max: 120 }) },
+  // The safety margin before a date: a share of the work left (at least 15 minutes), counted in
+  // time the task could be worked on (obligations.js). It moves no block.
+  'obligation.margin_percent': { default: 25, spec: v.integer({ min: 0, max: 100 }) },
 };
+/** Keys that change nothing about where blocks go: what is said about the plan, not the plan. */
+export const NOT_SHAPING = ['obligation.margin_percent'];
 /** Keys whose change alters where blocks may go: a change to one of them replans from scratch (Task 12). */
-export const SHAPE_KEYS = Object.keys(PROFILE_KEYS);
-/** Keys that change nothing about where blocks go. None yet; listed so a new key must be placed in one or the other. */
-export const NOT_SHAPING = [];
+export const SHAPE_KEYS = Object.keys(PROFILE_KEYS).filter((key) => !NOT_SHAPING.includes(key));
 
 /** A refused profile write: `fields` names each mistake by key. Nothing was written. */
 export class ProfileError extends Error {
@@ -60,7 +63,7 @@ export function readProfile(db) {
 /**
  * Plain values for code: { day_shape, focus: { preferred, min, max }, recovery: { minutes, min },
  * smallTask, utilisation, sleep: { bedtime, minutes }, rollover, transition: { sameContext, fallback,
- * pairs: { 'from>to': minutes } } }
+ * pairs: { 'from>to': minutes } }, margin (percent) }
  */
 export function profileValues(db) {
   const { values, transitions } = readProfile(db);
@@ -78,6 +81,7 @@ export function profileValues(db) {
       fallback: get('transition.default_minutes'),
       pairs: Object.fromEntries(transitions.map((t) => [pairKey(t.from, t.to), t.minutes])),
     },
+    margin: get('obligation.margin_percent'),
   };
 }
 

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
 import { applyOption, placements } from '../support/plan-corpus.js';
+import { obligationsOf } from '../../src/obligations.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -37,6 +38,18 @@ test('S-20: a task that cannot fit before its deadline is reported, never shown 
   for (const option of issue.options) {
     assert.deepEqual(plan(applyOption(input, r, issue, option)).issues, [], option.action);
   }
+});
+
+test('S-20: a task that cannot fit before its deadline is behind, by the planner\'s own shortfall', () => {
+  const report = task({ title: 'Quarterly report', duration_minutes: 180, deadline_ts: at(4, 17), deadline_kind: 'hard' });
+  const meeting = { id: 'm', title: 'Board meeting', start_ts: at(4, 15), end_ts: at(4, 16, 30) };
+  const input = { tasks: [report], events: [meeting], settings, now: at(4, 14) };
+  const r = plan(input);
+  const [o] = obligationsOf(input, r);
+  assert.deepEqual([o.state, o.latest_start, o.recommended_start], ['behind', null, null]);
+  // The walk is never stricter than the planner: it finds no less time than the plan does.
+  assert.ok(o.short_minutes <= r.issues[0].shortfall_minutes, `${o.short_minutes} > ${r.issues[0].shortfall_minutes}`);
+  assert.equal(o.short_minutes, 90);
 });
 
 test('S-29: more obligations than time — each one reported with options that hold', () => {

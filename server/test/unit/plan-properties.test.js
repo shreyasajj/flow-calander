@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, placements, assertPlanValid, applyOption, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, placements, assertPlanValid, applyOption, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -516,4 +516,13 @@ test('a way there that has begun, or its block in progress, keeps the block wher
     }
   }
   assert.ok(checked > 1500, `${checked} checked`);
+});
+
+// ---------- answers read from the plan (P5): every scenario, and the shapes answers must meet ----------
+
+answerSuite({
+  inputs: INPUTS,
+  plans,
+  plan,
+  shaped: [...range(1, 150).map((seed) => scenario(seed, { with: FIELDS })), ...range(1, 150).map((seed) => scenario(seed, { with: FIELDS, day: {} }))],
 });
