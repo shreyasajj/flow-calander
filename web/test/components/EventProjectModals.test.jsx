@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { EventModal, ProjectModal } from '../../src/components/Modals.jsx';
 import { installFakeServer, fail } from '../fakeServer.js';
@@ -384,3 +384,100 @@ describe('<EventModal> an appointment that keeps its time zone', () => {
     expect(keepsZone()).toBeChecked();
   });
 });
+
+describe('<EventModal> travel time (a server from P4 on)', () => {
+  const more = () => screen.getByText('More').closest('details');
+  const patches = (server) => server.calls.filter((c) => c.method === 'PATCH').map((c) => c.body);
+
+  it('travel before and after are saved with an event', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': { event } } });
+    render(<EventModal dayAware event={{ ...event, travel_before_minutes: 0, travel_after_minutes: 0 }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(more()).not.toHaveAttribute('open');
+    await userEvent.click(screen.getByText('More'));
+    const before = within(more()).getByLabelText('Travel before (minutes)');
+    await userEvent.clear(before);
+    await userEvent.type(before, '45');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)[0]).toMatchObject({ travel_before_minutes: 45, travel_after_minutes: 0 });
+  });
+
+  it('an event that has travel time opens with More open', () => {
+    installFakeServer();
+    render(<EventModal dayAware event={{ ...event, travel_before_minutes: 0, travel_after_minutes: 30 }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(more()).toHaveAttribute('open');
+    expect(screen.getByLabelText('Travel after (minutes)')).toHaveValue(30);
+  });
+
+  it('for a repeating event they follow the chosen scope', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': { event } } });
+    const occurrence = { ...event, series_id: 's1', repeat: { freq: 'weekly', interval: 1, days: ['wed'], until: null }, travel_before_minutes: 0, travel_after_minutes: 0 };
+    render(<EventModal dayAware event={occurrence} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.selectOptions(screen.getByLabelText('Apply to'), 'series');
+    await userEvent.click(screen.getByText('More'));
+    const after = screen.getByLabelText('Travel after (minutes)');
+    await userEvent.clear(after);
+    await userEvent.type(after, '20');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)[0]).toMatchObject({ scope: 'series', travel_before_minutes: 0, travel_after_minutes: 20 });
+  });
+
+  it('a new event is created with its travel time', async () => {
+    const server = installFakeServer({ routes: { 'POST /events': { event: {} } } });
+    render(<EventModal dayAware defaults={{ start_ts: at(9, 14) }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.type(screen.getByPlaceholderText(/Event name/), 'Dentist');
+    await userEvent.click(screen.getByText('More'));
+    await userEvent.type(screen.getByLabelText('Travel before (minutes)'), '30');
+    await userEvent.click(screen.getByRole('button', { name: 'Add event' }));
+    expect(server.calls.find((c) => c.method === 'POST').body).toMatchObject({ title: 'Dentist', travel_before_minutes: 30, travel_after_minutes: 0 });
+  });
+
+  it('an imported event can be given travel time and nothing else', async () => {
+    const synced = { ...event, source_id: 's1', version: 4, travel_before_minutes: 0, travel_after_minutes: 0 };
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': { event: { ...synced, travel_before_minutes: 30 } } } });
+    const onSaved = vi.fn();
+    render(<EventModal dayAware event={synced} onClose={vi.fn()} onSaved={onSaved} />);
+    expect(screen.getByText('Flow keeps this for this event even when the calendar it comes from updates it')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/Event name/)).toBeNull();
+    await userEvent.type(screen.getByLabelText('Travel before (minutes)'), '30');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)).toEqual([{ travel_before_minutes: 30, travel_after_minutes: 0, version: 4 }]);
+    expect(onSaved).toHaveBeenCalledWith({ ...synced, travel_before_minutes: 30 });
+  });
+
+  it('an imported event whose travel cannot be saved says why', async () => {
+    const synced = { ...event, source_id: 's1', travel_before_minutes: 0, travel_after_minutes: 0 };
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': fail(400, 'Invalid travel before minutes') } });
+    const onSaved = vi.fn();
+    render(<EventModal dayAware event={synced} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.type(screen.getByLabelText('Travel before (minutes)'), '30');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Invalid travel before minutes')).toBeInTheDocument();
+    expect(patches(server)[0]).not.toHaveProperty('version');
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('travel time changed on another device is named and merged', async () => {
+    const current = { ...event, travel_before_minutes: 15, travel_after_minutes: 10, version: 3 };
+    installFakeServer({ routes: { 'PATCH /events/e1': () => new Response(JSON.stringify({ error: 'changed', code: 'conflict', current }), { status: 409 }) } });
+    render(<EventModal dayAware event={{ ...event, version: 2, travel_before_minutes: 0, travel_after_minutes: 0 }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect([...alert.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Travel before: 15 min', 'Travel after: 10 min']);
+    expect(screen.getByLabelText('Travel before (minutes)')).toHaveValue(15);
+  });
+
+  it('an older server shows no travel fields', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': { event } } });
+    render(<EventModal event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByText('More')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)[0]).not.toHaveProperty('travel_before_minutes');
+    cleanupSynced();
+  });
+});
+
+/** An imported event on an older server: read-only, as before. */
+function cleanupSynced() {
+  render(<EventModal event={{ ...event, source_id: 's1' }} onClose={vi.fn()} onSaved={vi.fn()} />);
+  expect(screen.queryByLabelText('Travel before (minutes)')).toBeNull();
+}

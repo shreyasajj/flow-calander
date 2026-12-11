@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { post, patch, del } from '../api.js';
 import {
   toLocalInput, fromLocalInput, fmtDuration, fmtDateTime, MIN, describeIssues, durationChoices, mergeEdit,
-  PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS,
+  PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS,
 } from '../utils.js';
 
 function Modal({ title, children, onClose }) {
@@ -59,6 +59,19 @@ const takeTheirs = (form, clash) => ({ ...form, ...Object.fromEntries(clash.chan
 
 const STATUS_LABELS = { todo: 'To do', in_progress: 'In progress', done: 'Done' };
 
+/** Minutes typed in a field (5-minute steps), as a whole number. */
+const minutesOf = (value) => Number(value) || 0;
+
+/** A minutes field of a "More" fold. */
+function MinutesField({ label, value, onChange }) {
+  return (
+    <label>
+      {label}
+      <input type="number" min={0} max={240} step={5} value={value} onChange={(e) => onChange(e.target.value)} />
+    </label>
+  );
+}
+
 /** The task form's fields, from a task (or an AI draft). */
 const taskForm = (src, draft) => ({
   title: src?.title || '',
@@ -72,6 +85,10 @@ const taskForm = (src, draft) => ({
   status: src?.status || 'todo',
   category: src?.category || 'work',
   hard: src?.deadline_kind === 'hard',
+  // A server from P4 on: the kind of activity and the time to get there and back.
+  context: src?.context || '',
+  travel_before: src?.travel_before_minutes || 0,
+  travel_after: src?.travel_after_minutes || 0,
 });
 
 /** The form fields an option changes, from the task the server answered with. */
@@ -86,7 +103,13 @@ const OPTION_FIELDS = {
  * in `issues` that does not fit, why and what would fix it: each option is applied at once with its
  * own request, and the form keeps whatever else was typed.
  */
-export function TaskModal({ task, draft, projects, buddies = [], planning = false, issues, taskMap = {}, onClose, onSaved, onChanged }) {
+/**
+ * `dayAware` (a server from P4 on) adds a "More" fold: the kind of activity and the time to get started
+ * or get there and back. `guessedContext` is the kind a capture guessed for this task, if it did.
+ */
+export function TaskModal({
+  task, draft, projects, buddies = [], planning = false, issues, taskMap = {}, onClose, onSaved, onChanged, dayAware = false, guessedContext,
+}) {
   const [version, setVersion] = useState(task?.version); // the version of the task this form holds
   const [base, setBase] = useState(() => task && taskForm(task)); // the task as that version has it
   const [clash, setClash] = useState(null); // what another device changed, after a 409
@@ -95,6 +118,8 @@ export function TaskModal({ task, draft, projects, buddies = [], planning = fals
   const [target, setTarget] = useState('me');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // "More" opens by itself for a task that has any of its fields set.
+  const [moreOpen] = useState(() => Boolean(form.context || form.travel_before || form.travel_after));
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const issue = useMemo(() => task && describeIssues(issues, { ...taskMap, [task.id]: { ...task, version } })
     .find((d) => d.issue.task_id === task.id), [task, issues, taskMap, version]);
@@ -110,6 +135,11 @@ export function TaskModal({ task, draft, projects, buddies = [], planning = fals
     status: ['Status', (v) => STATUS_LABELS[v]],
     category: ['Life area', (v) => (v === 'personal' ? 'Personal' : 'Work')],
     ...(planning && { hard: ['Must be done by then', (v) => (v ? 'yes' : 'no')] }),
+    ...(dayAware && {
+      context: ['Kind of activity', (v) => CONTEXT_LABELS[v] ?? 'not set'],
+      travel_before: ['Time to get started or get there', (v) => `${minutesOf(v)} min`],
+      travel_after: ['Time to get back', (v) => `${minutesOf(v)} min`],
+    }),
   };
 
   // Another device saved this task since the form opened: show the latest, keep what was typed.
@@ -163,6 +193,12 @@ export function TaskModal({ task, draft, projects, buddies = [], planning = fals
       category: form.category,
     };
     if (planning) body.deadline_kind = form.deadline && form.hard ? 'hard' : 'soft';
+    // Sent only when the form showed them.
+    if (dayAware) {
+      body.context = form.context || null;
+      body.travel_before_minutes = minutesOf(form.travel_before);
+      body.travel_after_minutes = minutesOf(form.travel_after);
+    }
     if (task && version !== undefined) body.version = version;
     if (form.project_id === NEW_PROJECT) body.new_project = draft.new_project;
     try {
@@ -285,6 +321,22 @@ export function TaskModal({ task, draft, projects, buddies = [], planning = fals
             <span>Must be done by then — Flow plans it first and tells you if it can't make it</span>
           </label>
         )}
+        {dayAware && (
+          <details className="more" open={moreOpen}>
+            <summary>More</summary>
+            <div className="form-grid">
+              <label>
+                <span>Kind of activity {guessedContext && form.context === guessedContext && <span className="hint">(guessed)</span>}</span>
+                <select aria-label="Kind of activity" value={form.context} onChange={(e) => set('context', e.target.value)}>
+                  <option value="">Not set</option>
+                  {Object.entries(CONTEXT_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+              </label>
+              <MinutesField label="Time to get started or get there (minutes)" value={form.travel_before} onChange={(v) => set('travel_before', v)} />
+              <MinutesField label="Time to get back (minutes)" value={form.travel_after} onChange={(v) => set('travel_after', v)} />
+            </div>
+          </details>
+        )}
         {!task && buddies.length > 0 && (
           <label>
             Schedule on
@@ -313,11 +365,57 @@ export function TaskModal({ task, draft, projects, buddies = [], planning = fals
  * `changes` + `scope` are AI-proposed edits to `event`, shown for review.
  */
 export function EventModal({ event, onClose, ...rest }) {
-  if (event?.source_id) return <SyncedEventModal event={event} onClose={onClose} />;
+  if (event?.source_id) return <SyncedEventModal event={event} onClose={onClose} {...rest} />;
   return <LocalEventModal event={event} onClose={onClose} {...rest} />;
 }
 
-function SyncedEventModal({ event, onClose }) {
+/** Travel before and after an event, in a "More" fold (a server from P4 on). */
+function TravelFields({ form, set }) {
+  return (
+    <div className="form-grid">
+      <MinutesField label="Travel before (minutes)" value={form.travel_before} onChange={(v) => set('travel_before', v)} />
+      <MinutesField label="Travel after (minutes)" value={form.travel_after} onChange={(v) => set('travel_after', v)} />
+    </div>
+  );
+}
+
+const travelOf = (form) => ({ travel_before_minutes: minutesOf(form.travel_before), travel_after_minutes: minutesOf(form.travel_after) });
+
+/**
+ * An imported event is read-only: its calendar manages it. On a server from P4 on (`dayAware`) its
+ * travel time is Flow's own and can be set here.
+ */
+function SyncedEventModal({ event, onClose, onSaved, dayAware = false }) {
+  const [form, setForm] = useState({ travel_before: event.travel_before_minutes || 0, travel_after: event.travel_after_minutes || 0 });
+  const [error, setError] = useState('');
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const save = async (e) => {
+    e.preventDefault();
+    setError('');
+    try {
+      const res = await patch(`/events/${event.id}`, { ...travelOf(form), ...(event.version !== undefined && { version: event.version }) });
+      onSaved(res.event);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+  if (dayAware) {
+    return (
+      <Modal title={event.title} onClose={onClose}>
+        <form className="form" onSubmit={save}>
+          <p className="hint">⇅ Imported from a synced calendar — edit it in the source calendar and it will update here on the next sync.</p>
+          <TravelFields form={form} set={set} />
+          <p className="hint">Flow keeps this for this event even when the calendar it comes from updates it</p>
+          {error && <div className="error">{error}</div>}
+          <div className="modal-actions">
+            <span className="spacer" />
+            <button type="button" className="btn" onClick={onClose}>Close</button>
+            <button type="submit" className="btn primary">Save</button>
+          </div>
+        </form>
+      </Modal>
+    );
+  }
   return (
     <Modal title={event.title} onClose={onClose}>
       <div className="form">
@@ -353,6 +451,8 @@ const eventForm = (src, defaultStart) => ({
   until: src.repeat?.until || '',
   fixed: Boolean(src.fixed),
   keepZone: Boolean(src.keep_zone),
+  travel_before: src.travel_before_minutes || 0,
+  travel_after: src.travel_after_minutes || 0,
 });
 
 /** How each event field is named when another device changed it. */
@@ -367,9 +467,11 @@ const EVENT_FIELDS = {
   until: ['Until', (v) => v || 'no end'],
   fixed: ['Fixed time', (v) => (v ? 'yes' : 'no')],
   keepZone: ['Stays in its original time zone', (v) => (v ? 'yes' : 'no')],
+  travel_before: ['Travel before', (v) => `${minutesOf(v)} min`],
+  travel_after: ['Travel after', (v) => `${minutesOf(v)} min`],
 };
 
-function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScope, planning = false, onClose, onSaved, onChanged }) {
+function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScope, planning = false, dayAware = false, onClose, onSaved, onChanged }) {
   const defaultStart = defaults?.start_ts || Date.now() + 60 * MIN;
   const [form, setForm] = useState(() => eventForm({ ...event, ...draft, ...changes }, defaultStart));
   // The event as the version this form holds has it (what an AI change proposes counts as typed).
@@ -378,6 +480,7 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
   const inSeries = Boolean(event?.series_id);
   const [scope, setScope] = useState(suggestedScope || 'this');
   const [error, setError] = useState('');
+  const [moreOpen] = useState(() => Boolean(form.travel_before || form.travel_after));
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const toggleDay = (d) => set('days', form.days.includes(d) ? form.days.filter((x) => x !== d) : [...form.days, d]);
   // Only this occurrence → it becomes a one-off, so the repeat settings don't apply.
@@ -402,6 +505,8 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
       if (planning && form.freq !== 'none') body.keep_zone = form.fixed && form.keepZone;
     }
     if (inSeries) body.scope = scope;
+    // A server from P4 on: travel time, following the scope like every other field.
+    if (dayAware) Object.assign(body, travelOf(form));
     if (event && held.version !== undefined) body.version = held.version;
     try {
       const res = event ? await patch(`/events/${event.id}`, body) : await post('/events', body);
@@ -524,6 +629,12 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
               </label>
             )}
           </>
+        )}
+        {dayAware && (
+          <details className="more" open={moreOpen}>
+            <summary>More</summary>
+            <TravelFields form={form} set={set} />
+          </details>
         )}
         <label className="color-row">
           Color

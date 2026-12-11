@@ -487,3 +487,105 @@ describe('<TaskModal> two devices, one task', () => {
     expect(screen.queryByText(/✓/)).toBeNull();
   });
 });
+
+describe('<TaskModal> "More": kind of activity and travel time (a server from P4 on)', () => {
+  const task = {
+    id: 't1', title: 'Pick up parcel', description: '', project_id: null, priority: 'medium', duration_minutes: 30, min_chunk_minutes: 30,
+    deadline_ts: null, status: 'todo', category: 'personal', version: 2, context: null, travel_before_minutes: 0, travel_after_minutes: 0,
+  };
+  const more = () => screen.getByText('More').closest('details');
+  const patches = (server) => server.calls.filter((c) => c.method === 'PATCH').map((c) => c.body);
+
+  it('the kind of activity and travel time are hidden until More is opened', async () => {
+    installFakeServer();
+    render(<TaskModal dayAware task={task} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(more()).not.toHaveAttribute('open');
+    await userEvent.click(screen.getByText('More'));
+    expect(more()).toHaveAttribute('open');
+    expect(within(more()).getByLabelText('Kind of activity')).toHaveValue('');
+    expect(within(more()).getByLabelText('Time to get started or get there (minutes)')).toHaveValue(0);
+    expect(within(more()).getByLabelText('Time to get back (minutes)')).toHaveValue(0);
+  });
+
+  it('they are saved with the task', async () => {
+    const server = installFakeServer({ routes: { 'POST /tasks': { task: {} } } });
+    render(<TaskModal dayAware projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.type(screen.getByPlaceholderText('Task name'), 'Post office');
+    await userEvent.click(screen.getByText('More'));
+    await userEvent.selectOptions(screen.getByLabelText('Kind of activity'), 'errand');
+    const there = screen.getByLabelText('Time to get started or get there (minutes)');
+    await userEvent.clear(there);
+    await userEvent.type(there, '20');
+    const back = screen.getByLabelText('Time to get back (minutes)');
+    await userEvent.clear(back);
+    await userEvent.type(back, '15');
+    await userEvent.click(screen.getByRole('button', { name: 'Add & schedule' }));
+    expect(server.calls.find((c) => c.method === 'POST').body).toMatchObject({ context: 'errand', travel_before_minutes: 20, travel_after_minutes: 15 });
+  });
+
+  it('a task with nothing set sends none set', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': { task } } });
+    render(<TaskModal dayAware task={{ ...task, travel_before_minutes: undefined, travel_after_minutes: undefined }} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)[0]).toMatchObject({ context: null, travel_before_minutes: 0, travel_after_minutes: 0 });
+  });
+
+  it('a guessed kind says so until it is changed', async () => {
+    installFakeServer();
+    render(<TaskModal dayAware guessedContext="household" task={{ ...task, context: 'household' }} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(within(more()).getByText('(guessed)')).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText('Kind of activity'), 'errand');
+    expect(within(more()).queryByText('(guessed)')).toBeNull();
+  });
+
+  it('a kind that is not the guess is not called guessed', () => {
+    installFakeServer();
+    render(<TaskModal dayAware guessedContext="household" task={{ ...task, context: 'errand' }} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByText('(guessed)')).toBeNull();
+  });
+
+  it('a task that has them opens with More open', () => {
+    installFakeServer();
+    render(<TaskModal dayAware task={{ ...task, travel_after_minutes: 10 }} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(more()).toHaveAttribute('open');
+  });
+
+  it('an older server shows no More and the save sends none of them', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': { task } } });
+    render(<TaskModal task={task} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByText('More')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    for (const key of ['context', 'travel_before_minutes', 'travel_after_minutes']) expect(patches(server)[0]).not.toHaveProperty(key);
+  });
+
+  it('another device changing the kind is merged like any field', async () => {
+    let refused = false;
+    const current = { ...task, context: 'household', travel_before_minutes: 15, version: 3 };
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': (req) => {
+      if (refused) return { task: { ...current, ...req.body } };
+      refused = true;
+      return new Response(JSON.stringify({ error: 'changed', code: 'conflict', current }), { status: 409 });
+    } } });
+    render(<TaskModal dayAware task={task} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByText('More'));
+    const back = screen.getByLabelText('Time to get back (minutes)');
+    await userEvent.clear(back);
+    await userEvent.type(back, '25');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect([...alert.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Kind of activity: Housework', 'Time to get started or get there: 15 min']);
+    expect(screen.getByLabelText('Kind of activity')).toHaveValue('household');
+    expect(screen.getByLabelText('Time to get back (minutes)')).toHaveValue(25);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)[1]).toMatchObject({ context: 'household', travel_before_minutes: 15, travel_after_minutes: 25, version: 3 });
+  });
+
+  it('a kind cleared elsewhere is named as not set', async () => {
+    const current = { ...task, context: null, travel_after_minutes: 5, version: 3 };
+    installFakeServer({ routes: { 'PATCH /tasks/t1': () => new Response(JSON.stringify({ error: 'changed', code: 'conflict', current }), { status: 409 }) } });
+    render(<TaskModal dayAware task={{ ...task, context: 'rest' }} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect([...alert.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Kind of activity: not set', 'Time to get back: 5 min']);
+  });
+});

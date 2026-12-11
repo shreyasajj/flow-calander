@@ -5,7 +5,7 @@ const KIND_LABELS = { task: 'Task', event: 'Event', idea: 'Idea', note: 'Note', 
 // How guessed fields are named on screen. The chunk size follows from the duration, so it is not listed.
 const FIELD_WORDS = {
   priority: 'priority', duration_minutes: 'duration', category: 'work or personal', deadline_ts: 'deadline',
-  project_id: 'project', start_ts: 'start time', end_ts: 'end time',
+  project_id: 'project', start_ts: 'start time', end_ts: 'end time', context: 'kind of activity',
 };
 const PREVIEW = 140;
 

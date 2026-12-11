@@ -1674,3 +1674,39 @@ describe('<App> the offer of day shape (a server from P4 on)', () => {
     expect(await screen.findByRole('heading', { name: 'Day shape' })).toBeInTheDocument();
   });
 });
+
+describe('<App> kinds of activity and travel time (a server from P4 on)', () => {
+  it('a task whose kind a capture guessed says so in its form', async () => {
+    const data = sampleData();
+    data.tasks = data.tasks.map((t) => (t.id === 't1' ? { ...t, context: 'household' } : t));
+    data.inbox = {
+      counts: { pending: 0, open_items: 0 },
+      captures: [{
+        id: 'c1', text: 'clean the kitchen', source: 'voice', status: 'processed', attempts: 1, created_at: Date.now(), processed_at: Date.now(),
+        items: [{ id: 'i1', kind: 'task', title: 'Write report', fields: { context: 'household', inferred: ['context'] }, status: 'applied', entity: { type: 'task', id: 't1', exists: true } }],
+      }],
+    };
+    await renderApp({ data });
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    await userEvent.click(screen.getByText('Write report'));
+    expect(screen.getByText('(guessed)')).toBeInTheDocument();
+  });
+
+  it('an older server gives the forms no More', async () => {
+    await renderApp({ routes: { 'GET /day': undefined } });
+    await userEvent.click(sidebar().getByRole('button', { name: '+ New task' }));
+    expect(screen.queryByText('More')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(sidebar().getByRole('button', { name: '+ New event' }));
+    expect(screen.queryByText('More')).toBeNull();
+  });
+
+  it('a server from P4 on gives both forms More', async () => {
+    await renderApp();
+    await userEvent.click(sidebar().getByRole('button', { name: '+ New task' }));
+    expect(screen.getByText('More')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(sidebar().getByRole('button', { name: '+ New event' }));
+    expect(screen.getByText('More')).toBeInTheDocument();
+  });
+});

@@ -407,6 +407,10 @@ export default function App() {
 
   const projectMap = useMemo(() => Object.fromEntries(projects.map((p) => [p.id, p])), [projects]);
   const taskMap = useMemo(() => Object.fromEntries(tasks.map((t) => [t.id, t])), [tasks]);
+  // The kind of activity a capture guessed for the task it became (a server from P4 on): task id → kind.
+  const guessedContext = useMemo(() => Object.fromEntries((inbox?.captures ?? []).flatMap((c) => c.items ?? [])
+    .filter((i) => i.entity?.type === 'task' && i.fields?.context && i.fields.inferred?.includes('context'))
+    .map((i) => [i.entity.id, i.fields.context])), [inbox]);
   // A server from P3 on says what does not fit (and has the controls that go with it).
   const planning = Array.isArray(schedule.issues);
   const atRiskCount = useMemo(
@@ -581,6 +585,8 @@ export default function App() {
           projects={projects}
           buddies={buddies}
           planning={planning}
+          dayAware={dayInfo !== null}
+          guessedContext={modal.task && guessedContext[modal.task.id]}
           issues={schedule.issues}
           taskMap={taskMap}
           onClose={closeForm}
@@ -596,6 +602,7 @@ export default function App() {
           changes={modal.changes}
           scope={modal.scope}
           planning={planning}
+          dayAware={dayInfo !== null}
           onChanged={() => refresh().catch(() => {})}
           onClose={closeForm}
           onSaved={async (event) => {

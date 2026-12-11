@@ -653,3 +653,4 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .shape-field.invalid input { border-color: var(--danger); }
 .link-btn { background: none; border: 0; padding: 0; color: var(--accent); font-size: 12px; cursor: pointer; align-self: flex-start; }
 .workday-row.invalid input { border-color: var(--danger); }
+details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px; margin-bottom: 8px; }

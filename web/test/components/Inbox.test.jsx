@@ -76,6 +76,13 @@ describe('<InboxPanel>', () => {
     expect(heading.textContent).toBe(`${'x'.repeat(140)}…`);
   });
 
+  it('a guessed kind of activity is pointed out', () => {
+    const inbox = sampleInbox();
+    inbox.captures[0].items[1] = item('i2', 'idea', 'Build a weather station', { fields: { context: 'personal_computer', inferred: ['context'] } });
+    setup({ inbox });
+    expect(within(row('Build a weather station')).getByText('guessed: kind of activity')).toBeInTheDocument();
+  });
+
   it('guessed fields are pointed out', () => {
     const inbox = sampleInbox();
     inbox.captures[0].items[1].fields = { priority: 'medium', duration_minutes: 30, min_chunk_minutes: 30, deadline_ts: null, inferred: ['duration_minutes', 'priority', 'min_chunk_minutes', 'deadline_ts'] };
