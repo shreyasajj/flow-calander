@@ -82,7 +82,8 @@ test('S-29: more obligations than time — working longer on one day is among th
     task({ id: 'w2', title: 'Budget', duration_minutes: 240, min_chunk_minutes: 60, deadline_ts: at(0, 18, 30), deadline_kind: 'hard' }),
     task({ id: 'w3', title: 'Minutes', duration_minutes: 90, min_chunk_minutes: 30, deadline_ts: at(0, 18, 30), deadline_kind: 'hard' }),
   ];
-  const input = { tasks, events: [], settings, now: at(0, 9) };
+  // The evening's personal hours from 19:00: work may run on until then (never into them).
+  const input = { tasks, events: [], settings: { ...settings, personalHours: weekdays('19:00', '21:00') }, now: at(0, 9) };
   const r = plan(input);
   const [issue] = r.issues;
   assert.deepEqual([issue.kind, issue.task_id, issue.shortfall_minutes], ['hard_deadline_miss', 'w3', 90]);

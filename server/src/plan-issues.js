@@ -194,14 +194,16 @@ const EXTRA_TRIALS = 3;
  * The days on which working longer could meet `problem`, latest first: for each window of the
  * task's area that ends after now and after the task may start, and before its deadline, the time
  * right after it, as long as it may run: to the deadline, to MAX_EXTRA_MINUTES, up to the first event,
- * busy time (so never the night), pinned block with its way there and back, or time already in the
- * task's own hours. Edges are read on the local clock of the date the extra time starts on, as a
+ * busy time (so never the night), pinned block with its way there and back, time already in the
+ * task's own hours, or the other area's fixed hours (personal time is never taken out of work
+ * hours, nor work out of personal ones). Edges are read on the local clock of the date the extra time starts on, as a
  * window of that date is (day-windows.js). → [{ day, start_minute, area, from, most (minutes, on the grid) }]
  */
 function extraDays(input, result, problem, { hard }) {
   const { task, from } = problem;
   const area = task.category === 'personal' ? 'personal' : 'work';
   const list = input.areas[area];
+  const other = input.fixed[area === 'work' ? 'personal' : 'work'];
   const taskById = new Map(input.tasks.map((t) => [t.id, t]));
   const pins = mergeIntervals(withTravel(input.tasks, result.blocks.filter((b) => b.locked && taskById.has(b.task_id))).map((b) => [b.start_ts, b.end_ts]));
   const days = [];
@@ -216,7 +218,7 @@ function extraDays(input, result, problem, { hard }) {
     for (let minutes = 15; minutes <= MAX_EXTRA_MINUTES; minutes += 15) {
       const end = localAt(y, m, d, startMinute + minutes);
       if (end > task.deadline_ts || end - start > MAX_EXTRA_MINUTES * MIN) break;
-      if (within(hard, start, end) || within(pins, start, end) || within(list, start, end)) break;
+      if (within(hard, start, end) || within(pins, start, end) || within(list, start, end) || within(other, start, end)) break;
       most = minutes;
     }
     if (most) days.push({ day: `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`, start_minute: startMinute, area, from: start, most, at: (minutes) => localAt(y, m, d, startMinute + minutes) });

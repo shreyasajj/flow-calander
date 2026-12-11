@@ -357,7 +357,8 @@ describe('extra hours for one date', () => {
 
   test('a date in the past is refused, and so is a malformed or a fifth window', async () => {
     const [today] = await days(1);
-    const window = { start_minute: 600, end_minute: 660, area: 'personal' };
+    // Late in the evening, after the work hours of this suite (08:00–20:00).
+    const window = { start_minute: 1320, end_minute: 1380, area: 'personal' };
     const cases = [
       [plus(today.day, -1), window, { day: 'out of range' }],
       [plus(today.day, 61), window, { day: 'out of range' }],
@@ -371,8 +372,11 @@ describe('extra hours for one date', () => {
     }
     const day = plus(today.day, 6);
     const ids = [];
-    for (let i = 0; i < 4; i++) ids.push((await post(`/day/${day}/windows`, { ...window, start_minute: 360 + i * 60, end_minute: 390 + i * 60, source: 'manual' })).data.day.extra_windows.at(-1).id);
+    for (let i = 0; i < 4; i++) ids.push((await post(`/day/${day}/windows`, { ...window, start_minute: 1200 + i * 60, end_minute: 1230 + i * 60, source: 'manual' })).data.day.extra_windows.at(-1).id);
     assert.deepEqual((await post(`/day/${day}/windows`, window)).data.fields, { day: 'too many' });
+    // Personal time inside work hours (08:00–20:00 here) is refused: the planner never offers it either.
+    const inside = await post(`/day/${plus(today.day, 5)}/windows`, { start_minute: 600, end_minute: 660, area: 'personal' });
+    assert.deepEqual([inside.status, inside.data.fields], [400, { area: 'inside work hours' }]);
     for (const id of ids) assert.equal((await del(`/day/${day}/windows/${id}`)).status, 200);
   });
 });

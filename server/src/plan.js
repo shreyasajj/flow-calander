@@ -908,9 +908,13 @@ function planInput({
   // its way there, began before now) to the horizon: every later step reads one concrete list either way.
   const taskById = new Map(tasks.map((t) => [t.id, t]));
   const from = Math.min(ceilGrid(now), ...previous.filter((b) => b.end_ts > now).map((b) => b.start_ts - travelOf(taskById.get(b.task_id)).before));
-  const areas = areaLists(windows ?? windowsFromHours(settings, from, horizonEndOf(settings, now)));
+  const given = windows ?? windowsFromHours(settings, from, horizonEndOf(settings, now));
+  const areas = areaLists(given);
+  // Each area's fixed hours (its windows that are not discretionary): the other area's time is never offered inside them.
+  const fixedOf = (area) => mergeIntervals(given.filter((w) => !w.discretionary && w.area === area).map((w) => [w.start_ts, w.end_ts]));
+  const fixed = { work: fixedOf('work'), personal: fixedOf('personal') };
   // Previous positions from this moment on are not offered (pins and a block in progress are).
-  const input = { tasks, events, settings, now, previous, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, busy, merged: new Map(), orders: new WeakMap(), bases: new WeakMap() };
+  const input = { tasks, events, settings, now, previous, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, fixed, busy, merged: new Map(), orders: new WeakMap(), bases: new WeakMap() };
   // The rules are added only when given: without them every step is the plan of P3.
   if (shape) {
     const rules = rulesOf(shape);

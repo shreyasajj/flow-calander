@@ -240,7 +240,8 @@ test('an override can be set, replaced and removed', () => {
 
 // ---------- extra hours for one date (P5) ----------
 
-const WINDOW = { start_minute: 1020, end_minute: 1110, area: 'work' };
+/** Half an hour of work after the usual day, before the evening's personal hours (17:30). */
+const WINDOW = { start_minute: 1020, end_minute: 1050, area: 'work' };
 
 test('an extra window is validated like any window', () => {
   const db = fresh();
@@ -253,18 +254,32 @@ test('an extra window is validated like any window', () => {
   assert.deepEqual(refused(() => addDayWindow(db, '2030-1-10', WINDOW, { id: makeId(), now: NOW })), { day: 'invalid' });
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM day_windows').get().n, 0, 'nothing written');
   const row = addDayWindow(db, '2030-01-10', { ...WINDOW, discretionary: true, source: 'manual' }, { id: 'w1', now: NOW });
-  assert.deepEqual(row, { id: 'w1', start_minute: 1020, end_minute: 1110, area: 'work', discretionary: true, source: 'manual' });
+  assert.deepEqual(row, { id: 'w1', start_minute: 1020, end_minute: 1050, area: 'work', discretionary: true, source: 'manual' });
   assert.equal(addDayWindow(db, '2030-01-10', WINDOW, { id: 'w2', now: NOW }).source, 'option', 'taken from an option unless said');
+});
+
+test("an extra window never lies in the other area's fixed hours", () => {
+  const db = fresh();
+  // Thursday: work 09:00–17:00, personal 17:30–21:30 (the defaults).
+  assert.deepEqual(refused(() => addDayWindow(db, '2030-01-10', { start_minute: 1020, end_minute: 1110, area: 'work' }, { id: 'a', now: NOW })), { area: 'inside personal hours' });
+  assert.deepEqual(refused(() => addDayWindow(db, '2030-01-10', { start_minute: 960, end_minute: 1020, area: 'personal' }, { id: 'b', now: NOW })), { area: 'inside work hours' });
+  assert.deepEqual(refused(() => addDayWindow(db, '2030-01-10', { start_minute: 1380, end_minute: 1440 + 600, area: 'personal' }, { id: 'c', now: NOW })), { area: 'inside work hours' }, 'into the next morning');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM day_windows').get().n, 0, 'nothing written');
+  // Touching them is fine; a discretionary window of the other area is not fixed hours.
+  assert.equal(addDayWindow(db, '2030-01-10', { start_minute: 480, end_minute: 540, area: 'personal' }, { id: 'd', now: NOW }).id, 'd');
+  addDayWindow(db, '2030-01-10', { start_minute: 1320, end_minute: 1380, area: 'personal', discretionary: true }, { id: 'e', now: NOW });
+  assert.equal(addDayWindow(db, '2030-01-10', { start_minute: 1320, end_minute: 1350, area: 'work' }, { id: 'f', now: NOW }).id, 'f');
+  assert.equal(addDayWindow(db, '2030-01-12', { start_minute: 1140, end_minute: 1200, area: 'work' }, { id: 'g', now: NOW }).id, 'g', "after the weekend's personal hours");
 });
 
 test('it is listed for its date from today on', () => {
   const db = fresh();
-  addDayWindow(db, '2030-01-06', WINDOW, { id: 'old', now: NOW });
+  addDayWindow(db, '2030-01-06', { ...WINDOW, start_minute: 1200, end_minute: 1230 }, { id: 'old', now: NOW });
   addDayWindow(db, '2030-01-08', { ...WINDOW, start_minute: 600, end_minute: 660 }, { id: 'b', now: NOW });
   addDayWindow(db, '2030-01-08', WINDOW, { id: 'a', now: NOW });
   assert.deepEqual(readDayModel(db, { fromDay: '2030-01-07' }).extra, { '2030-01-08': [
     { id: 'b', start_minute: 600, end_minute: 660, area: 'work', discretionary: false, source: 'option' },
-    { id: 'a', start_minute: 1020, end_minute: 1110, area: 'work', discretionary: false, source: 'option' },
+    { id: 'a', start_minute: 1020, end_minute: 1050, area: 'work', discretionary: false, source: 'option' },
   ] });
   assert.deepEqual(Object.keys(readDayModel(db).extra), ['2030-01-06', '2030-01-08'], 'the planner reads them all');
   assert.deepEqual(readDayModel(fresh()).extra, {}, 'none on a new database');

@@ -288,7 +288,10 @@ const extraOf = (r, t) => issueOf(r, t)?.options.find((o) => o.action === 'add_w
 
 test('ninety minutes short with a free evening before the deadline: working until 18:30 on Thursday is offered', () => {
   const t = hard(570, at(3, 18, 30), { earliest_start_ts: at(3, 9) });
-  const input = { tasks: [t], events: [], settings, now: at(0, 8), previous: [] };
+  // Personal hours from 18:00: work is never offered inside them, and an hour is not enough.
+  assert.equal(extraOf(planSchedule({ tasks: [t], events: [], settings, now: at(0, 8), previous: [], makeId: () => `b${++n}` }), t), undefined, 'not inside personal hours');
+  const later = { ...settings, personalHours: weekdays('19:00', '21:00') };
+  const input = { tasks: [t], events: [], settings: later, now: at(0, 8), previous: [] };
   const r = planSchedule({ ...input, makeId: () => `b${++n}` });
   assert.equal(issueOf(r, t).shortfall_minutes, 90);
   assert.deepEqual(extraOf(r, t), { action: 'add_window', day: '2030-01-10', start_minute: 1020, end_minute: 1110, area: 'work', minutes: 90 });

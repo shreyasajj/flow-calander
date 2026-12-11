@@ -2,6 +2,8 @@
 // type for one date, and the old hours shape (settings workHours / personalHours) read from and
 // written to the usual week. Takes `db` as an argument; never imports db.js.
 import { check, v } from './validate.js';
+import { expandWindows } from './day-windows.js';
+import { localAt } from './plan.js';
 import { WEEKDAYS, DEFAULT_WORK_HOURS, DEFAULT_PERSONAL_HOURS, dayWindow } from './settings.js';
 
 /** The day types migration 7 seeded: never deleted. */
@@ -115,6 +117,13 @@ export function addDayWindow(db, day, fields, { id, now }) {
   if (result.fields) throw new DayProfileError(result.fields);
   const w = result.value;
   if (w.end_minute <= w.start_minute) throw new DayProfileError({ end_minute: 'not after start_minute' });
+  // Never inside the other area's fixed hours that date: personal time is not taken out of work
+  // hours, nor work out of personal ones (the planner offers none such either).
+  const [y, m, d] = day.split('-').map(Number);
+  const from = localAt(y, m - 1, d, w.start_minute);
+  const to = localAt(y, m - 1, d, w.end_minute);
+  const other = w.area === 'work' ? 'personal' : 'work';
+  if (expandWindows(readDayModel(db), from, to).some((x) => x.area === other && !x.discretionary)) throw new DayProfileError({ area: `inside ${other} hours` });
   if (db.prepare('SELECT COUNT(*) AS n FROM day_windows WHERE day = ?').get(day).n >= MAX_EXTRA_WINDOWS) throw new DayProfileError({ day: 'too many' });
   db.prepare(`INSERT INTO day_windows (id, day, start_minute, end_minute, area, discretionary, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, day, w.start_minute, w.end_minute, w.area, w.discretionary ? 1 : 0, w.source ?? 'option', now);

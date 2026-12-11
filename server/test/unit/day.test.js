@@ -144,9 +144,9 @@ test('a start more than six hours ago, in the future or not a time is refused; s
 
 test('a day lists its extra windows, and its windows hold them', () => {
   const db = setup();
-  addDayWindow(db, '2030-01-08', { start_minute: 17 * 60, end_minute: 19 * 60, area: 'work' }, { id: 'x1', now: 0 });
+  addDayWindow(db, '2030-01-08', { start_minute: 17 * 60, end_minute: 17 * 60 + 30, area: 'work' }, { id: 'x1', now: 0 });
   const [monday, tuesday] = describeDays(db, at(0, 9), { count: 2 }).days;
   assert.deepEqual(monday.extra_windows, []);
-  assert.deepEqual(tuesday.extra_windows, [{ id: 'x1', start_minute: 1020, end_minute: 1140, area: 'work', discretionary: false, source: 'option' }]);
-  assert.ok(tuesday.windows.some((w) => w.area === 'work' && w.end_ts === at(1, 19)));
+  assert.deepEqual(tuesday.extra_windows, [{ id: 'x1', start_minute: 1020, end_minute: 1050, area: 'work', discretionary: false, source: 'option' }]);
+  assert.ok(tuesday.windows.some((w) => w.area === 'work' && w.end_ts === at(1, 17, 30)));
 });

@@ -1259,13 +1259,18 @@ export function checkExtraHours(input, result, issue, option) {
   for (const x of [...input.events, ...(input.busy ?? []), ...pins]) {
     assert.ok(!(x.start_ts < w.end_ts && w.start_ts < x.end_ts), `${say}: touches ${x.type ?? x.id ?? 'a pin'}`);
   }
+  // Never inside the other area's fixed hours: personal time is not taken out of work hours, nor work out of personal ones.
+  const windows = input.windows ?? windowsFromHours(input.settings, input.now - 2 * DAY, horizonOf(input) + DAY);
+  for (const x of windows.filter((x) => !x.discretionary && x.area !== option.area)) {
+    assert.ok(!(x.start_ts < w.end_ts && w.start_ts < x.end_ts), `${say}: inside ${x.area} hours ${fmt(x.start_ts)}–${fmt(x.end_ts)}`);
+  }
 }
 
 /**
  * Whether working longer on one day could clear `issue` (an issue that may carry options, among the
  * first three, for a deadline the task's hours keep it from): some window right after the end of a
  * window of the task's area, on a date from now to the deadline, of 15 to 180 minutes on the grid,
- * ending by the deadline and touching no event, busy time or pin, once added and planned (`planFn`),
+ * ending by the deadline and touching no event, busy time, pin or fixed hours of the other area, once added and planned (`planFn`),
  * leaves the task short no more and no other task late or less planned that was not. Tried size by
  * size, latest date first. → the first such option, or null
  */
@@ -1278,7 +1283,8 @@ export function extraCouldHelp(input, result, issue, planFn) {
   const list = merge(windows.filter((w) => w.discretionary || w.area === area).map((w) => [w.start_ts, w.end_ts]));
   const byId = new Map(input.tasks.map((t) => [t.id, t]));
   const pins = result.blocks.filter((b) => b.locked && byId.has(b.task_id)).flatMap((b) => [b, ...paddingOf(byId.get(b.task_id), b)]);
-  const hard = [...input.events, ...(input.busy ?? []), ...pins];
+  // The other area's fixed hours are never offered (checkExtraHours).
+  const hard = [...input.events, ...(input.busy ?? []), ...pins, ...windows.filter((w) => !w.discretionary && w.area !== area)];
   for (let i = list.length - 1; i >= 0; i--) {
     const start = list[i][1];
     if (start < Math.max(input.now, task.earliest_start_ts ?? -Infinity)) break;
