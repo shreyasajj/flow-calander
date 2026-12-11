@@ -2,6 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   MIN, DAY, startOfWeek, addDays, fmtTime, fmtDateTime, fmtDuration, toLocalInput, fromLocalInput, describeIssue, durationChoices, mergeEdit,
+  localDay, streaksOf, describeShape,
 } from '../../src/utils.js';
 
 describe('utils', () => {
@@ -162,5 +163,35 @@ describe('mergeEdit: an edit made from an older copy', () => {
 
   it('nothing changed elsewhere leaves my edit as it is', () => {
     expect(mergeEdit(base, { ...base, title: 'Mine' }, base)).toEqual({ form: { ...base, title: 'Mine' }, changed: [] });
+  });
+});
+
+describe('the shape of a day (P4)', () => {
+  const at = (h, m = 0) => new Date(2030, 0, 9, h, m).getTime();
+  const block = (id, from, to) => ({ id, task_id: 't', start_ts: from, end_ts: to });
+
+  it('localDay names the local date', () => {
+    expect(localDay(new Date(2030, 0, 9, 23, 59).getTime())).toBe('2030-01-09');
+    expect(localDay(new Date(2030, 10, 30, 0, 0).getTime())).toBe('2030-11-30');
+  });
+
+  it('streaks are found from blocks by their gaps', () => {
+    // 09:00–10:00, 10:10–11:00 (a ten-minute gap joins), 11:15–12:00 (fifteen minutes does not), 14:00–15:00.
+    const blocks = [block('d', at(14), at(15)), block('a', at(9), at(10)), block('c', at(11, 15), at(12)), block('b', at(10, 10), at(11))];
+    expect(streaksOf(blocks).map((s) => s.map((b) => b.id))).toEqual([['a', 'b'], ['c'], ['d']]);
+    expect(streaksOf([])).toEqual([]);
+  });
+
+  it('a shape row is described by its kind, with its times', () => {
+    const times = `${fmtTime(at(11, 30))} to ${fmtTime(at(12, 15))}`;
+    const row = (kind, extra) => ({ kind, start_ts: at(11, 30), end_ts: at(12, 15), ...extra });
+    expect(describeShape(row('recovery', { task_id: 't' }))).toEqual({ kind: 'recovery', label: `Break, ${times}`, text: `Break until ${fmtTime(at(12, 15))}` });
+    expect(describeShape(row('recovery', { relaxed: true }))).toEqual({
+      kind: 'recovery', label: `Shortened break, ${times}`, text: `Break until ${fmtTime(at(12, 15))} · shortened`,
+    });
+    expect(describeShape(row('transition'))).toEqual({ kind: 'transition', label: `Switching, ${times}`, text: '' });
+    expect(describeShape(row('travel'), 'Dentist')).toEqual({ kind: 'travel', label: `Travel for “Dentist”, ${times}`, text: 'Travel' });
+    expect(describeShape(row('travel'))).toEqual({ kind: 'travel', label: `Travel, ${times}`, text: 'Travel' });
+    expect(describeShape(row('lunch'))).toBeNull();
   });
 });

@@ -3,6 +3,7 @@ import { render, screen, fireEvent, act, cleanup, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import Calendar from '../../src/components/Calendar.jsx';
 import { installFakeServer, dayInfo, fail } from '../fakeServer.js';
+import { fmtTime } from '../../src/utils.js';
 
 // Wednesday 9 January 2030, 08:00 local time. jsdom is 1024px wide → week view (Mon 7 – Sun 13).
 const NOW = new Date(2030, 0, 9, 8).getTime();
@@ -413,5 +414,117 @@ describe('<Calendar> the day and its type (a server from P4 on)', () => {
     cleanup();
     setup({ dayInfo: dayInfo(NOW), onStartDay: vi.fn(), starting: true });
     expect(screen.getByRole('button', { name: 'Starting…' })).toBeDisabled();
+  });
+});
+
+describe('<Calendar> breaks, buffers and working hours (a server from P4 on)', () => {
+  const times = (from, to) => `${fmtTime(from)} to ${fmtTime(to)}`;
+  const shaped = (over = {}) => dayInfo(NOW, { shape: { on: true }, ...over });
+
+  it('a break is shown as a break and cannot be opened', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const props = setup({ shape: [{ kind: 'recovery', start_ts: at(9, 11), end_ts: at(9, 11, 45), task_id: 't1' }], dayInfo: shaped() });
+    const brk = screen.getByRole('img', { name: `Break, ${times(at(9, 11), at(9, 11, 45))}` });
+    expect(brk).toHaveTextContent(`Break until ${fmtTime(at(9, 11, 45))}`);
+    expect(brk.style.top).toBe(`${11 * 48}px`);
+    await user.click(brk);
+    expect(props.onEditTask).not.toHaveBeenCalled();
+    expect(props.onCreateEvent).not.toHaveBeenCalled();
+    // It takes no column: the block beside it keeps the whole width.
+    expect(screen.getByTitle('Write report (1h)').style.width).toBe('calc(100% - 4px)');
+  });
+
+  it('a shortened break says so', () => {
+    setup({ shape: [{ kind: 'recovery', start_ts: at(9, 11), end_ts: at(9, 11, 15), task_id: 't1', relaxed: true }], dayInfo: shaped() });
+    expect(screen.getByRole('img', { name: `Shortened break, ${times(at(9, 11), at(9, 11, 15))}` })).toHaveTextContent('shortened');
+  });
+
+  it('travel before a meeting is shown next to it', () => {
+    setup({
+      events: [{ id: 'e1', title: 'Dentist', start_ts: at(9, 14), end_ts: at(9, 15), color: '#000', travel_before_minutes: 45, travel_after_minutes: 30 }],
+      shape: [
+        { kind: 'travel', start_ts: at(9, 13, 15), end_ts: at(9, 14), event_id: 'e1' },
+        { kind: 'travel', start_ts: at(9, 15), end_ts: at(9, 15, 30), event_id: 'e1' },
+        { kind: 'travel', start_ts: at(10, 8), end_ts: at(10, 9), task_id: 't2' },
+      ],
+    });
+    const before = screen.getByRole('img', { name: `Travel for “Dentist”, ${times(at(9, 13, 15), at(9, 14))}` });
+    expect(before.style.top).toBe(`${13.25 * 48}px`);
+    expect(before.style.height).toBe(`${0.75 * 48}px`);
+    expect(screen.getByRole('img', { name: `Travel for “Dentist”, ${times(at(9, 15), at(9, 15, 30))}` })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: `Travel for “Tax return”, ${times(at(10, 8), at(10, 9))}` })).toBeInTheDocument();
+    expect(screen.getByTitle('Dentist · +45 min before · +30 min after')).toBeInTheDocument();
+  });
+
+  it('a switching gap is a thin band named only on hover', () => {
+    setup({ shape: [{ kind: 'transition', start_ts: at(9, 11), end_ts: at(9, 11, 15), task_id: 't2' }], dayInfo: shaped() });
+    const band = screen.getByRole('img', { name: `Switching, ${times(at(9, 11), at(9, 11, 15))}` });
+    expect(band).toHaveTextContent('');
+    expect(band).toHaveAttribute('title', `Switching, ${times(at(9, 11), at(9, 11, 15))}`);
+  });
+
+  it('a kind of row this UI does not know is not drawn', () => {
+    setup({ shape: [{ kind: 'lunch', start_ts: at(9, 12), end_ts: at(9, 13) }] });
+    expect(document.querySelectorAll('.shape-item')).toHaveLength(0);
+  });
+
+  it('a break crossing midnight is drawn in both days', () => {
+    setup({ shape: [{ kind: 'recovery', start_ts: at(9, 23, 30), end_ts: at(10, 0, 15), task_id: 't1' }] });
+    const parts = screen.getAllByRole('img', { name: /^Break,/ });
+    expect(parts).toHaveLength(2);
+    expect(parts[0].style.top).toBe(`${23.5 * 48}px`);
+    expect(parts[1].style.top).toBe('0px');
+  });
+
+  it('work hours, a discretionary window and the night are tinted on a server that describes its days', () => {
+    const day = (d) => ({
+      ...d,
+      windows: [...d.windows, { start_ts: d.windows[0].end_ts, end_ts: d.windows[0].end_ts + 2 * H, area: 'work', discretionary: true },
+        { start_ts: d.windows[0].end_ts + 2 * H, end_ts: d.windows[0].end_ts + 4 * H, area: 'personal', discretionary: false }],
+      // As the server clips it to the day (04:00 to 04:00): the end of last night, the start of tonight.
+      busy: [{ start_ts: d.from, end_ts: d.from + 3.5 * H, type: 'sleep' }, { start_ts: d.from + 19.5 * H, end_ts: d.to, type: 'sleep' }],
+    });
+    setup({ dayInfo: shaped({ days: day }) });
+    const col = document.querySelectorAll('.cal-col')[2]; // Wednesday 9
+    expect(col.querySelectorAll('.avail.work')).toHaveLength(1);
+    expect(col.querySelector('.avail.work').style.top).toBe(`${9 * 48}px`);
+    expect(col.querySelectorAll('.avail.discretionary')).toHaveLength(1);
+    expect(col.querySelectorAll('.avail.sleep')).toHaveLength(2); // the night before ends, this one begins
+    expect(col.querySelectorAll('.avail.personal')).toHaveLength(0); // free personal time is just the background
+    expect(document.querySelectorAll('.cal-col')[0].querySelectorAll('.avail')).toHaveLength(0); // a day it does not describe
+  });
+
+  it('with day shape off nothing is tinted and nothing is joined', () => {
+    setup({
+      dayInfo: dayInfo(NOW),
+      blocks: [{ id: 'a', task_id: 't1', start_ts: at(9, 9), end_ts: at(9, 10) }, { id: 'b', task_id: 't2', start_ts: at(9, 10), end_ts: at(9, 11) }],
+    });
+    expect(document.querySelectorAll('.avail')).toHaveLength(0);
+    expect(document.querySelectorAll('.joined')).toHaveLength(0);
+  });
+
+  it('three blocks of one session are drawn joined and each still opens its task', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const props = setup({
+      dayInfo: shaped(),
+      blocks: [
+        { id: 'a', task_id: 't1', start_ts: at(9, 9), end_ts: at(9, 10) },
+        { id: 'b', task_id: 't2', start_ts: at(9, 10), end_ts: at(9, 10, 30) },
+        { id: 'c', task_id: 't1', start_ts: at(9, 10, 40), end_ts: at(9, 11, 30) },
+        { id: 'd', task_id: 't2', start_ts: at(9, 13), end_ts: at(9, 14) },
+      ],
+    });
+    const items = [...document.querySelectorAll('.cal-item.block')];
+    expect(items.map((el) => [...el.classList].filter((c) => c.startsWith('joined')).join(' '))).toEqual([
+      'joined joined-first', 'joined', 'joined joined-last', '',
+    ]);
+    for (const el of items.slice(0, 3)) await user.click(el);
+    expect(props.onEditTask.mock.calls.map(([t]) => t.id)).toEqual(['t1', 't2', 't1']);
+  });
+
+  it('without a shape the calendar is unchanged', () => {
+    setup({ dayInfo: null });
+    expect(document.querySelectorAll('.shape-item, .avail, .joined')).toHaveLength(0);
+    expect(screen.getByTitle('Standup')).toBeInTheDocument();
   });
 });

@@ -502,6 +502,7 @@ export default function App() {
           <Calendar
             events={events}
             blocks={schedule.blocks}
+            shape={schedule.shape}
             health={schedule.health}
             issues={schedule.issues}
             taskMap={taskMap}

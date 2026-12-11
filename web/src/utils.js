@@ -73,6 +73,43 @@ export function durationChoices(choices, value) {
   return choices.includes(v) ? choices : [...choices, v].sort((a, b) => a - b);
 }
 
+// ---------- The shape of a day (a server from P4 on, docs/API.md §4a.5) ----------
+
+/** Gaps shorter than this between two blocks make them one session (a streak). */
+const STREAK_GAP = 15 * MIN;
+
+/** Blocks in start order, cut into streaks: runs in which each gap is under 15 minutes. → block[][] */
+export function streaksOf(blocks) {
+  const streaks = [];
+  for (const b of [...blocks].sort((x, y) => x.start_ts - y.start_ts)) {
+    const last = streaks.at(-1);
+    if (last && b.start_ts - Math.max(...last.map((x) => x.end_ts)) < STREAK_GAP) last.push(b);
+    else streaks.push([b]);
+  }
+  return streaks;
+}
+
+const SHAPE_NAMES = { recovery: 'Break', transition: 'Switching', travel: 'Travel' };
+
+/**
+ * A row of the plan's `shape` in words: { kind, label (its accessible name, with its times), text (what
+ * is written on it) }, or null for a kind this UI does not know. `owner` names the event or task a
+ * travel row belongs to.
+ */
+export function describeShape(row, owner) {
+  const name = SHAPE_NAMES[row.kind];
+  if (!name) return null;
+  const times = `${fmtTime(row.start_ts)} to ${fmtTime(row.end_ts)}`;
+  if (row.kind === 'recovery') {
+    const until = `Break until ${fmtTime(row.end_ts)}`;
+    return row.relaxed
+      ? { kind: row.kind, label: `Shortened break, ${times}`, text: `${until} · shortened` }
+      : { kind: row.kind, label: `Break, ${times}`, text: until };
+  }
+  if (row.kind === 'travel') return { kind: row.kind, label: `${owner ? `Travel for “${owner}”` : 'Travel'}, ${times}`, text: 'Travel' };
+  return { kind: row.kind, label: `${name}, ${times}`, text: '' };
+}
+
 // What the planner could not fit (GET /api/schedule `issues`, docs/API.md §4.1), in the user's words.
 // A newer server may send a kind, a reason or an option this UI does not know: it is left out.
 const nameOf = (title, fallback) => title || fallback;

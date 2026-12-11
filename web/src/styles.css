@@ -215,6 +215,37 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .cal-item.block:hover { filter: brightness(1.2); }
 .cal-item.block.at-risk { outline: 1px solid var(--danger); }
 .cal-item.event.at-risk { outline: 1px dashed var(--danger); }
+/* The shape of a day (P4): behind events and blocks, in no column, never clickable as a task. */
+.avail { position: absolute; left: 0; right: 0; z-index: 0; pointer-events: none; }
+.avail.work { background: rgba(108, 92, 231, 0.06); }
+.avail.discretionary { background: rgba(0, 184, 148, 0.06); }
+.avail.sleep { background: rgba(0, 0, 0, 0.35); }
+.shape-item {
+  position: absolute;
+  left: 2px;
+  right: 4px;
+  z-index: 1;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+  padding: 2px 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+.shape-item.recovery {
+  background: repeating-linear-gradient(135deg, rgba(138, 144, 166, 0.12) 0 6px, transparent 6px 12px);
+  border: 1px dashed var(--border);
+}
+.shape-item.recovery.relaxed { border-color: var(--danger); }
+.shape-item.transition { padding: 0; background: linear-gradient(transparent 40%, rgba(138, 144, 166, 0.35) 40% 60%, transparent 60%); }
+.shape-item.travel { background: rgba(253, 203, 110, 0.12); border-left: 2px solid rgba(253, 203, 110, 0.6); }
+/* Blocks of one session: one outline. */
+.cal-item.block.joined { border-radius: 0; }
+.cal-item.block.joined-first { border-radius: 6px 6px 0 0; }
+.cal-item.block.joined-last { border-radius: 0 0 6px 6px; }
+.cal-item.block.joined:not(.joined-last) { border-bottom: 1px dashed var(--border); }
 
 /* ---------- Tasks ---------- */
 .tasks-view { display: flex; flex-direction: column; height: 100%; }

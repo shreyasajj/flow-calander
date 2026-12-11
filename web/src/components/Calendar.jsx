@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { get, put } from '../api.js';
-import { startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration, describeIssues, localDay } from '../utils.js';
+import {
+  startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration, describeIssues, localDay, streaksOf, describeShape,
+} from '../utils.js';
 
 const HOUR_PX = 48;
 
@@ -130,6 +132,9 @@ function DayHeader({ dayStart, today, entry, past, open, onOpen, onClose, loadDa
   );
 }
 
+/** Where something from `start` to `end` sits in a day's column. */
+const place = ({ start, end }, dayStart) => ({ top: ((start - dayStart) / (60 * MIN)) * HOUR_PX, height: ((end - start) / (60 * MIN)) * HOUR_PX });
+
 function NowLine({ dayStart }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -144,8 +149,10 @@ function NowLine({ dayStart }) {
 export default function Calendar({
   events, blocks, health, issues, taskMap, projectMap,
   onEditTask, onEditEvent, onCreateEvent, onTogglePin,
-  dayInfo = null, onStartDay, starting = false, onDayChanged, notify,
+  dayInfo = null, onStartDay, starting = false, onDayChanged, notify, shape = [],
 }) {
+  // With day shape on, working hours are tinted and the blocks of one session are drawn joined.
+  const shaped = Boolean(dayInfo?.shape.on);
   // A server from P4 on describes the days from today on (dayInfo); an older one does not (null).
   const dayByDate = useMemo(() => Object.fromEntries((dayInfo?.days ?? []).map((d) => [d.day, d])), [dayInfo]);
   const [menuDay, setMenuDay] = useState(null); // the day whose type menu is open
@@ -187,7 +194,7 @@ export default function Calendar({
   const rangeEnd = addDays(anchor, dayCount);
   const columns = { gridTemplateColumns: `48px repeat(${dayCount}, 1fr)` };
 
-  const { timedByDay, allDayByDay } = useMemo(() => {
+  const { timedByDay, allDayByDay, shapeByDay, availByDay } = useMemo(() => {
     const items = [];
     const allDay = events.filter((e) => e.all_day);
     for (const e of events) {
@@ -201,7 +208,25 @@ export default function Calendar({
         if (task) items.push({ kind: 'block', id: b.id, start: b.start_ts, end: b.end_ts, data: b, task });
       }
     }
+    const eventTitle = Object.fromEntries(events.map((e) => [e.id, e.title]));
+    const shapeItems = shape.flatMap((row) => {
+      const words = describeShape(row, row.event_id ? eventTitle[row.event_id] : taskMap[row.task_id]?.title);
+      return words ? [{ start: row.start_ts, end: row.end_ts, words, relaxed: Boolean(row.relaxed) }] : [];
+    });
+    const availability = !shaped ? [] : dayInfo.days.flatMap((d) => [
+      ...d.windows.filter((w) => w.area === 'work' || w.discretionary)
+        .map((w) => ({ start: w.start_ts, end: w.end_ts, kind: w.discretionary ? 'discretionary' : 'work' })),
+      ...d.busy.filter((b) => b.type === 'sleep').map((b) => ({ start: b.start_ts, end: b.end_ts, kind: 'sleep' })),
+    ]);
+    // Each item that overlaps a day, cut to it.
+    const clip = (list, dayStart) => list
+      .filter((it) => it.end > dayStart && it.start < dayStart + DAY)
+      .map((it) => ({ ...it, start: Math.max(it.start, dayStart), end: Math.min(it.end, dayStart + DAY) }));
     return {
+      // What is not work (breaks, switching, travel) is drawn behind, in no column, never as a task.
+      shapeByDay: days.map((dayStart) => clip(shapeItems, dayStart)),
+      // Working hours, discretionary time and the night, from the days the server describes.
+      availByDay: days.map((dayStart) => clip(availability, dayStart)),
       timedByDay: days.map((dayStart) => {
         const dayEnd = dayStart + DAY;
         const inDay = items
@@ -212,7 +237,17 @@ export default function Calendar({
       allDayByDay: days.map((dayStart) =>
         allDay.filter((e) => e.end_ts > dayStart && e.start_ts < dayStart + DAY)),
     };
-  }, [events, blocks, taskMap, days, anchor, rangeEnd]);
+  }, [events, blocks, taskMap, days, anchor, rangeEnd, shape, shaped, dayInfo]);
+  // Blocks of one session (gaps under 15 minutes), drawn as one: id → the classes of its place in it.
+  const joined = useMemo(() => {
+    const out = {};
+    if (!shaped) return out;
+    for (const streak of streaksOf(blocks.filter((b) => taskMap[b.task_id]))) {
+      if (streak.length < 2) continue;
+      streak.forEach((b, i) => { out[b.id] = `joined${i === 0 ? ' joined-first' : i === streak.length - 1 ? ' joined-last' : ''}`; });
+    }
+    return out;
+  }, [blocks, taskMap, shaped]);
 
   const hasAllDay = allDayByDay.some((list) => list.length > 0);
   const monthLabel = new Date(anchor).toLocaleDateString([], { month: 'long', year: 'numeric' });
@@ -298,6 +333,21 @@ export default function Calendar({
               {Array.from({ length: 24 }, (_, h) => (
                 <div key={h} className="hour-line" style={{ top: h * HOUR_PX }} />
               ))}
+              {availByDay[i].map((it) => (
+                <div key={`${it.kind}${it.start}`} className={`avail ${it.kind}`} aria-hidden="true" style={place(it, dayStart)} />
+              ))}
+              {shapeByDay[i].map((it) => (
+                <div
+                  key={`${it.words.kind}${it.start}`}
+                  className={`shape-item ${it.words.kind} ${it.relaxed ? 'relaxed' : ''}`}
+                  role="img"
+                  aria-label={it.words.label}
+                  title={it.words.label}
+                  style={place(it, dayStart)}
+                >
+                  {it.words.text}
+                </div>
+              ))}
               <NowLine dayStart={dayStart} />
               {timedByDay[i].map((it) => {
                 const top = ((it.start - dayStart) / (60 * MIN)) * HOUR_PX;
@@ -305,13 +355,16 @@ export default function Calendar({
                 const width = 100 / it.ncols;
                 const style = { top, height, left: `${it.col * width}%`, width: `calc(${width}% - 4px)` };
                 if (it.kind === 'event') {
+                  // Travel time a server from P4 on keeps around it.
+                  const travel = [[it.data.travel_before_minutes, 'before'], [it.data.travel_after_minutes, 'after']]
+                    .filter(([m]) => m > 0).map(([m, when]) => ` · +${m} min ${when}`).join('');
                   return (
                     <div
                       key={it.id}
                       className={`cal-item event ${it.data.conflict ? 'at-risk' : ''}`}
                       style={{ ...style, background: it.data.color }}
                       onClick={() => onEditEvent(it.data)}
-                      title={`${it.data.title}${it.data.conflict ? ' — no free time that day, overlaps another event' : ''}`}
+                      title={`${it.data.title}${travel}${it.data.conflict ? ' — no free time that day, overlaps another event' : ''}`}
                     >
                       <span className="item-title">
                         {it.data.conflict ? '⚠ ' : ''}{it.data.source_id ? '⇅ ' : ''}{it.data.series_id ? '↻ ' : ''}{it.data.title}
@@ -331,7 +384,7 @@ export default function Calendar({
                 return (
                   <div
                     key={it.id}
-                    className={`cal-item block ${atRisk ? 'at-risk' : ''} ${pinned ? 'pinned' : ''}`}
+                    className={`cal-item block ${atRisk ? 'at-risk' : ''} ${pinned ? 'pinned' : ''} ${joined[it.id] ?? ''}`}
                     style={{ ...style, borderLeftColor: color, background: `${color}2e` }}
                     onClick={() => onEditTask(it.task)}
                     title={`${it.task.title} (${fmtDuration(it.task.duration_minutes)})${note ? ` — ${note}` : ''}`}
