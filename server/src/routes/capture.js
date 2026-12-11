@@ -14,7 +14,8 @@ import {
 import { say } from '../say.js';
 import { planStatus } from '../plan-store.js';
 import { readProfile } from '../profile.js';
-import { act, quoted, clockOf } from '../journal.js';
+import { quoted, clockOf } from '../journal.js';
+import { actOn } from '../scheduler.js';
 
 const CODES = { 400: 'invalid_request', 404: 'not_found', 409: 'conflict' };
 const PATHS = ['/api/capture', '/api/captures', '/api/capture-items', '/api/say'];
@@ -63,6 +64,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
   const { tickMs, retryBaseMs, timeoutMs } = captureOptions(env);
   const ai = { last_ok_at: null, last_latency_ms: null };
 
+  /** capture id → link(schedule) of its line, until its replan has run. */
+  const sorted = new Map();
   // The kind of activity is copied by name; a captured task never gets travel minutes.
   const createTask = (fields) => insertTask(db, { ...normalizeTask(fields), ...normalizeContext(fields) }, { id: uid(), now: Date.now() });
   const processDeps = {
@@ -80,7 +83,13 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     context: (capture) => ({ ...localNow(capture.created_at), projects: db.prepare('SELECT id, name FROM projects ORDER BY created_at').all() }),
     settings: getSettings,
     createTask,
-    replan: () => replan('capture.processed'),
+    // The plan a sorted thought's replan stores is linked to its line (scheduler.js actOn).
+    replan: (id) => {
+      const link = sorted.get(id);
+      sorted.delete(id);
+      const schedule = replan('capture.processed');
+      link?.(schedule);
+    },
     // The kind of error only: messages can quote the model's answer, which can quote the text.
     onFailure: (id, e) => console.warn('capture', id, 'failed:', e.name),
     // The inbox changed after (or without) an HTTP reply: clients learn it from the revision.
@@ -90,10 +99,15 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     retryBaseMs,
     // Tasks made from what was said are Flow's own act (autonomy.js capture.create_task), linked to the
     // words. With the setting off nothing is made: the items are stored, outside any act.
-    act: (capture, write) => (getSettings().capture.autoCreateTasks ? act(db, {
-      actor: 'system', verb: 'capture.sort', policy: 'capture.create_task', captureId: capture.id,
-      summary: () => sortedSummary(db, capture), entity: () => onlyTask(db, capture.id),
-    }, write, { makeId: uid, now: Date.now }).value : db.transaction(write)()),
+    act: (capture, write) => {
+      if (!getSettings().capture.autoCreateTasks) return db.transaction(write)();
+      const acted = actOn(db, {
+        actor: 'system', verb: 'capture.sort', policy: 'capture.create_task', captureId: capture.id,
+        summary: () => sortedSummary(db, capture), entity: () => onlyTask(db, capture.id),
+      }, write, { makeId: uid, now: Date.now });
+      if (acted.journal) sorted.set(capture.id, acted.link);
+      return acted.value;
+    },
   };
 
   /** Interpret now, waiting up to `waitMs`; the work goes on in the background after that. */

@@ -263,6 +263,11 @@ describe('what a line says', () => {
     const task = (await server.api('/tasks')).data.find((t) => t.title === 'Call the plumber');
     assert.deepEqual([line.entity_type, line.entity_id], ['task', task.id]);
     assert.ok((await server.api(`/journal?entity=task:${task.id}`)).data.entries.some((e) => e.verb === 'capture.sort'));
+    // The plan its replan stored is linked to its line: the block says what placed it, and the line keeps the plan before.
+    const block = await waitFor(async () => (await server.api('/schedule')).data.blocks.find((b) => b.task_id === task.id), { what: 'the task planned' });
+    const { data: why } = await server.api(`/explain?type=block&id=${block.id}`);
+    assert.equal(why.placed?.journal_id, line.id);
+    assert.ok(read((db) => db.prepare('SELECT plan_before FROM journal WHERE id = ?').get(line.id).plan_before));
   });
 
   test('a fresh replan that closes a gap is one act, undone by its plan before; one that moves nothing leaves none', async () => {

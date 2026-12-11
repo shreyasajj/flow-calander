@@ -233,7 +233,7 @@ export function recoverInterrupted(db, now) {
  * Interpret one capture. Safe to call concurrently and repeatedly: only the caller that claims the
  * capture works on it, and items, created tasks and the processed status are written in one
  * transaction after the model has answered.
- * deps = { extract(text, ctx), context(capture), settings(), createTask(fields), replan(), onFailure?(id, error),
+ * deps = { extract(text, ctx), context(capture), settings(), createTask(fields), replan(id), onFailure?(id, error),
  *          onChange?(), makeId(), now(), retryBaseMs, act?(capture, write) → write's value }
  * act, when given, runs the write as one act of Flow's own (routes/capture.js: `capture.sort`):
  * items are stored open and then marked applied, so the act's images hold the tasks made and the
@@ -296,7 +296,7 @@ export async function processCapture(db, id, deps) {
     return retry(e, FAILURES.save);
   }
   if (createdTasks === null) return { outcome: 'skipped', createdTasks: 0 };
-  if (createdTasks) deps.replan();
+  if (createdTasks) deps.replan(id);
   deps.onChange?.();
   return { outcome: 'processed', createdTasks };
 }
