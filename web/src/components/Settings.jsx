@@ -4,19 +4,27 @@ import { get, post, put, del, serverOrigin } from '../api.js';
 import { deviceTimeZone, allTimeZones } from '../timezone.js';
 import { timeAgo } from '../utils.js';
 import { platform } from '../platform.js';
+import DayShape from './DayShape.jsx';
 
 const DAYS = [
   ['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'],
   ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday'],
 ];
 
-function HoursSection({ title, hint, hours, setDay }) {
+/** Whether an hours day ends the next morning: an end at or before its start (a server from P4 on). */
+const endsNextDay = (day) => day.enabled && day.end <= day.start;
+
+/**
+ * `overnight`: a server from P4 on, where an end at or before the start means the next day. `refused`:
+ * the weekdays the server named in a refused save.
+ */
+function HoursSection({ title, hint, hours, setDay, overnight = false, refused = [] }) {
   return (
     <section>
       <h2>{title}</h2>
       <p className="hint">{hint}</p>
       {DAYS.map(([key, label]) => (
-        <div key={key} className="workday-row">
+        <div key={key} className={`workday-row ${refused.includes(key) ? 'invalid' : ''}`}>
           <label className="workday-toggle">
             <input
               type="checkbox"
@@ -30,10 +38,12 @@ function HoursSection({ title, hint, hours, setDay }) {
               <input type="time" value={hours[key].start} onChange={(e) => setDay(key, { start: e.target.value })} />
               <span>to</span>
               <input type="time" value={hours[key].end} onChange={(e) => setDay(key, { end: e.target.value })} />
+              {overnight && endsNextDay(hours[key]) && <span className="hint">ends the next day</span>}
             </div>
           ) : (
             <span className="hint">Off</span>
           )}
+          {refused.includes(key) && <span className="error">Flow can't use these times</span>}
         </div>
       ))}
     </section>
@@ -533,7 +543,16 @@ function BuddiesSection({ buddies, refresh, notify }) {
   );
 }
 
-export default function Settings({ settings, buddies, auth, refresh, notify }) {
+/** Hours as a server from P4 on takes them: a day that ends at or before its start is `overnight`. */
+const withOvernight = (hours) => Object.fromEntries(Object.entries(hours).map(([key, day]) => {
+  const { overnight: _overnight, ...rest } = day;
+  return [key, endsNextDay(rest) ? { ...rest, overnight: true } : rest];
+}));
+
+export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null }) {
+  // A server from P4 on (it describes its days): hours may pass midnight, and day shape has a section.
+  const p4 = dayInfo !== null;
+  const [refused, setRefused] = useState({}); // { workHours: ['mon'], … } named by a refused save
   const [workHours, setWorkHours] = useState(settings.workHours);
   const [personalHours, setPersonalHours] = useState(settings.personalHours);
   const [horizonDays, setHorizonDays] = useState(settings.horizonDays);
@@ -550,11 +569,16 @@ export default function Settings({ settings, buddies, auth, refresh, notify }) {
 
   const save = async () => {
     setSaving(true);
+    setRefused({});
+    const hours = (h) => (p4 ? withOvernight(h) : h);
     try {
-      await put('/settings', { workHours, personalHours, horizonDays: Number(horizonDays), ollama, whisper, timeZone, autoTimeZone });
+      await put('/settings', { workHours: hours(workHours), personalHours: hours(personalHours), horizonDays: Number(horizonDays), ollama, whisper, timeZone, autoTimeZone });
       await refresh();
       notify('Settings saved — schedule replanned');
     } catch (e) {
+      // A refused hours day is marked where it is (fields such as "workHours.mon.end").
+      const named = Object.keys(e.fields ?? {}).map((f) => f.split('.'));
+      setRefused(Object.fromEntries(['workHours', 'personalHours'].map((area) => [area, named.filter(([a]) => a === area).map(([, day]) => day)])));
       notify(`Couldn't save settings: ${e.message}`);
     } finally {
       setSaving(false);
@@ -577,13 +601,18 @@ export default function Settings({ settings, buddies, auth, refresh, notify }) {
           hint="Work tasks are auto-scheduled inside these windows."
           hours={workHours}
           setDay={setWorkDay}
+          overnight={p4}
+          refused={refused.workHours}
         />
         <HoursSection
           title="🏠 Personal hours"
           hint="Home, family, errands and hobby tasks land here — evenings and weekends by default. Work and personal windows may overlap; Flow never double-books a moment."
           hours={personalHours}
           setDay={setPersonalDay}
+          overnight={p4}
+          refused={refused.personalHours}
         />
+        {p4 && <DayShape refresh={refresh} notify={notify} />}
         <TimeZoneSection
           timeZone={timeZone}
           setTimeZone={setTimeZone}

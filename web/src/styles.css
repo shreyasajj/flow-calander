@@ -634,3 +634,22 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 /* ---------- Changed on another device ---------- */
 .conflict-notice { border: 1px solid #f5d27a; border-radius: 10px; padding: 10px 12px; font-size: 13px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .conflict-notice ul { margin: 0; padding-left: 18px; color: var(--text-dim); }
+
+/* ---------- Day shape (P4) ---------- */
+.offer-card {
+  margin: 12px 20px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--bg-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.day-shape details.advanced { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+.day-shape details.advanced summary { cursor: pointer; color: var(--text-dim); margin-bottom: 8px; }
+.day-shape h3 { font-size: 13px; color: var(--text-dim); font-weight: 600; margin: 12px 0 6px; }
+.shape-field { display: flex; flex-direction: column; gap: 2px; }
+.shape-field.invalid input { border-color: var(--danger); }
+.link-btn { background: none; border: 0; padding: 0; color: var(--accent); font-size: 12px; cursor: pointer; align-self: flex-start; }
+.workday-row.invalid input { border-color: var(--danger); }

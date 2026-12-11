@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   MIN, DAY, startOfWeek, addDays, fmtTime, fmtDateTime, fmtDuration, toLocalInput, fromLocalInput, describeIssue, durationChoices, mergeEdit,
-  localDay, streaksOf, describeShape,
+  localDay, streaksOf, describeShape, describeDayShape, clockOf,
 } from '../../src/utils.js';
 
 describe('utils', () => {
@@ -193,5 +193,26 @@ describe('the shape of a day (P4)', () => {
     expect(describeShape(row('travel'), 'Dentist')).toEqual({ kind: 'travel', label: `Travel for “Dentist”, ${times}`, text: 'Travel' });
     expect(describeShape(row('travel'))).toEqual({ kind: 'travel', label: `Travel, ${times}`, text: 'Travel' });
     expect(describeShape(row('lunch'))).toBeNull();
+  });
+});
+
+describe('describeDayShape: what day shape does, in one sentence', () => {
+  const values = (over) => ({
+    'focus.preferred_minutes': 150, 'recovery.minutes': 45, 'utilisation.percent': 65, 'sleep.bedtime_minute': 1410, 'sleep.minutes': 480, ...over,
+  });
+
+  it('says the session, the break, the share and the night', () => {
+    expect(describeDayShape(values())).toBe('Sessions of about 2½ hours, 45-minute breaks, 65% of personal time planned, nothing between 23:30 and 07:30.');
+    expect(describeDayShape(values({ 'focus.preferred_minutes': 45 }))).toMatch(/^Sessions of about 45 minutes,/);
+    expect(describeDayShape(values({ 'focus.preferred_minutes': 60 }))).toMatch(/^Sessions of about 1 hour,/);
+    expect(describeDayShape(values({ 'focus.preferred_minutes': 135 }))).toMatch(/^Sessions of about 2 hours 15 minutes,/);
+    // A bedtime after midnight.
+    expect(describeDayShape(values({ 'sleep.bedtime_minute': 1470, 'sleep.minutes': 450 }))).toMatch(/between 00:30 and 08:00\.$/);
+  });
+
+  it('clockOf reads a minute of the day, past midnight too', () => {
+    expect(clockOf(0)).toBe('00:00');
+    expect(clockOf(1410)).toBe('23:30');
+    expect(clockOf(1470)).toBe('00:30');
   });
 });

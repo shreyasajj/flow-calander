@@ -4,10 +4,10 @@ import userEvent from '@testing-library/user-event';
 import Settings from '../../src/components/Settings.jsx';
 import { installFakeServer, sampleData, fail, offline } from '../fakeServer.js';
 
-function setup({ routes = {}, buddies = [], auth = { required: true, authenticated: true } } = {}) {
+function setup({ routes = {}, buddies = [], auth = { required: true, authenticated: true }, dayInfo, settings } = {}) {
   const data = sampleData();
   const server = installFakeServer({ data, routes });
-  const props = { settings: data.settings, buddies, auth, refresh: vi.fn().mockResolvedValue(), notify: vi.fn() };
+  const props = { settings: settings ?? data.settings, buddies, auth, refresh: vi.fn().mockResolvedValue(), notify: vi.fn(), dayInfo };
   render(<Settings {...props} />);
   return { server, props };
 }
@@ -588,5 +588,68 @@ describe('<Settings> buddy secrets', () => {
     expect(within(buddies).getByText('Sam')).toBeInTheDocument();
     expect(document.body.innerHTML).not.toContain('old-server-secret');
     expect(within(buddies).getByText(/lost the secret\? Remove the buddy and add them again/i)).toBeInTheDocument();
+  });
+});
+
+describe('<Settings> hours past midnight and refused rows (a server from P4 on)', () => {
+  const p4 = () => sampleData().day;
+  const times = (row) => within(row).getAllByDisplayValue(/:/);
+  const rowOf = (area, day) => within(section(area)).getByLabelText(day).closest('.workday-row');
+
+  it('an end before the start means the next day and is sent as overnight', async () => {
+    const { server } = setup({ dayInfo: p4(), routes: { 'PUT /settings': { settings: {}, schedule: {} } } });
+    const monday = rowOf('💼 Work hours', 'Monday');
+    expect(within(monday).queryByText('ends the next day')).toBeNull();
+    const [start, end] = times(monday);
+    fireEvent.change(start, { target: { value: '20:00' } });
+    fireEvent.change(end, { target: { value: '02:00' } });
+    expect(within(monday).getByText('ends the next day')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Save & replan' }));
+    const put = lastCall(server, 'PUT', '/settings');
+    expect(put.body.workHours.mon).toEqual({ enabled: true, start: '20:00', end: '02:00', overnight: true });
+    expect(put.body.workHours.tue).toEqual({ enabled: true, start: '09:00', end: '17:00' });
+  });
+
+  it('on an older server it is sent as it always was', async () => {
+    const { server } = setup({ routes: { 'PUT /settings': { settings: {}, schedule: {} } } });
+    const monday = rowOf('💼 Work hours', 'Monday');
+    fireEvent.change(times(monday)[0], { target: { value: '20:00' } });
+    fireEvent.change(times(monday)[1], { target: { value: '02:00' } });
+    expect(within(monday).queryByText('ends the next day')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save & replan' }));
+    expect(lastCall(server, 'PUT', '/settings').body.workHours.mon).toEqual({ enabled: true, start: '20:00', end: '02:00' });
+    expect(screen.queryByRole('heading', { name: 'Day shape' })).toBeNull();
+  });
+
+  it('a day the server calls overnight shows it, and stops being overnight when its end moves after its start', async () => {
+    const settings = sampleData().settings;
+    settings.personalHours = { ...settings.personalHours, fri: { enabled: true, start: '20:00', end: '02:00', overnight: true } };
+    const { server } = setup({ dayInfo: p4(), settings, routes: { 'PUT /settings': { settings: {}, schedule: {} } } });
+    const friday = rowOf('🏠 Personal hours', 'Friday');
+    expect(within(friday).getByText('ends the next day')).toBeInTheDocument();
+    fireEvent.change(times(friday)[1], { target: { value: '23:00' } });
+    expect(within(friday).queryByText('ends the next day')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save & replan' }));
+    expect(lastCall(server, 'PUT', '/settings').body.personalHours.fri).toEqual({ enabled: true, start: '20:00', end: '23:00' });
+  });
+
+  it('a refused hours row is marked', async () => {
+    const refusal = () => new Response(JSON.stringify({
+      error: 'Invalid setting: workHours.mon.end', code: 'invalid_request', fields: { 'workHours.mon.end': 'invalid' },
+    }), { status: 400 });
+    const { props } = setup({ dayInfo: p4(), routes: { 'PUT /settings': refusal } });
+    await userEvent.click(screen.getByRole('button', { name: 'Save & replan' }));
+    const monday = rowOf('💼 Work hours', 'Monday');
+    await waitFor(() => expect(monday).toHaveClass('invalid'));
+    expect(within(monday).getByText("Flow can't use these times")).toBeInTheDocument();
+    expect(rowOf('🏠 Personal hours', 'Monday')).not.toHaveClass('invalid');
+    expect(props.notify).toHaveBeenCalledWith("Couldn't save settings: Invalid setting: workHours.mon.end");
+  });
+
+  it('the day shape section follows the hours on a server from P4 on', async () => {
+    setup({ dayInfo: p4(), routes: { 'GET /profile': { version: 1, values: { day_shape: { value: false, source: 'migrated', default: true } }, transitions: [] } } });
+    expect(await screen.findByRole('heading', { name: 'Day shape' })).toBeInTheDocument();
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+    expect(headings.indexOf('Day shape')).toBe(headings.indexOf('🏠 Personal hours') + 1);
   });
 });

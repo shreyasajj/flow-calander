@@ -110,6 +110,35 @@ export function describeShape(row, owner) {
   return { kind: row.kind, label: `${name}, ${times}`, text: '' };
 }
 
+/** The kinds of activity a task may have (a server from P4 on), in plain words; null is "not set". */
+export const CONTEXT_LABELS = {
+  work_computer: 'Work on a computer', personal_computer: 'Personal computer', admin: 'Admin', household: 'Housework',
+  exercise: 'Exercise', errand: 'Errand', social: 'Seeing people', travel: 'Travel', eating: 'Eating', rest: 'Rest',
+};
+
+/** 'HH:MM' of a minute of the day (1470 → '00:30': past midnight is the next morning). */
+export const clockOf = (minute) => {
+  const m = ((minute % 1440) + 1440) % 1440;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+};
+
+/** "2½ hours", "1 hour", "45 minutes", "2 hours 15 minutes". */
+function hoursInWords(minutes) {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (!h) return `${m} minutes`;
+  if (m === 30) return `${h}½ hours`;
+  const hours = `${h} hour${h === 1 ? '' : 's'}`;
+  return m ? `${hours} ${m} minutes` : hours;
+}
+
+/** What day shape does, in one sentence, from the profile's values ({ key: number }). */
+export function describeDayShape(v) {
+  const bedtime = v['sleep.bedtime_minute'];
+  return `Sessions of about ${hoursInWords(v['focus.preferred_minutes'])}, ${v['recovery.minutes']}-minute breaks, `
+    + `${v['utilisation.percent']}% of personal time planned, nothing between ${clockOf(bedtime)} and ${clockOf(bedtime + v['sleep.minutes'])}.`;
+}
+
 // What the planner could not fit (GET /api/schedule `issues`, docs/API.md §4.1), in the user's words.
 // A newer server may send a kind, a reason or an option this UI does not know: it is left out.
 const nameOf = (title, fallback) => title || fallback;

@@ -1597,3 +1597,80 @@ describe('<App> the day (a server from P4 on)', () => {
     expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
   });
 });
+
+describe('<App> the offer of day shape (a server from P4 on)', () => {
+  const OFFER = 'Flow can shape your day: 2½-hour sessions, 45-minute breaks, 65% of personal time planned, nothing after 23:30.';
+  /** An upgraded server that has not been answered; PUT /profile answers and ends the offer. */
+  const upgraded = () => {
+    const data = sampleData();
+    data.day = dayInfo(Date.now(), { shape: { offer: true } });
+    const routes = {
+      'PUT /profile': (req) => {
+        data.day = { ...data.day, shape: { on: req.body.values.day_shape, offer: false } };
+        return { version: 2, values: {}, transitions: [], schedule: data.schedule };
+      },
+    };
+    return { data, routes };
+  };
+
+  it('an upgraded server offers day shape once; "Turn on" switches it on and rebuilds the plan', async () => {
+    const server = await renderApp(upgraded());
+    expect(screen.getByText(OFFER)).toBeInTheDocument();
+    const loads = calls(server, 'GET', '/tasks').length;
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    expect(calls(server, 'PUT', '/profile')[0].body).toEqual({ values: { day_shape: true } });
+    expect(await screen.findByText('Day shape is on — plan rebuilt')).toBeInTheDocument();
+    expect(screen.queryByText(OFFER)).toBeNull();
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads + 1);
+    // Now the day can be started.
+    expect(screen.getByRole('button', { name: 'Start my day' })).toBeInTheDocument();
+  });
+
+  it('"Not now" ends the offer and changes nothing else', async () => {
+    const server = await renderApp(upgraded());
+    await userEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    expect(calls(server, 'PUT', '/profile')[0].body).toEqual({ values: { day_shape: false } });
+    await waitFor(() => expect(screen.queryByText(OFFER)).toBeNull());
+    expect(screen.queryByText('Day shape is on — plan rebuilt')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
+  });
+
+  it('no offer on a new server, an older server, or after an answer', async () => {
+    const data = sampleData();
+    data.day = dayInfo(Date.now(), { shape: { on: true } });
+    await renderApp({ data });
+    expect(screen.queryByText(OFFER)).toBeNull();
+    cleanup();
+    await renderApp({ routes: { 'GET /day': undefined } });
+    expect(screen.queryByText(OFFER)).toBeNull();
+    cleanup();
+    await renderApp();
+    expect(screen.queryByText(OFFER)).toBeNull();
+  });
+
+  it('a switch that fails leaves the offer in place', async () => {
+    const { data } = upgraded();
+    await renderApp({ data, routes: { 'PUT /profile': fail(500, 'Something went wrong') } });
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    expect(await screen.findByText("Couldn't turn on day shape: Something went wrong")).toBeInTheDocument();
+    expect(screen.getByText(OFFER)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    expect(await screen.findByText("Couldn't save your answer: Something went wrong")).toBeInTheDocument();
+    expect(screen.getByText(OFFER)).toBeInTheDocument();
+  });
+
+  it('the offer is not made offline', async () => {
+    const { data } = upgraded();
+    localStorage.setItem('flow_snapshot', JSON.stringify({ ...data, saved_at: Date.now() - 5 * MIN }));
+    installFakeServer({ routes: { 'GET /auth': () => { throw new TypeError('Failed to fetch'); } } });
+    render(<App />);
+    expect(await screen.findByText(/Offline — showing your plan/)).toBeInTheDocument();
+    expect(screen.queryByText(OFFER)).toBeNull();
+  });
+
+  it('Settings has the day shape section on a server from P4 on', async () => {
+    await renderApp({ routes: { 'GET /profile': { version: 1, values: { day_shape: { value: false, source: 'stated', default: true } }, transitions: [] } } });
+    await userEvent.click(sidebar().getByRole('button', { name: /Settings/ }));
+    expect(await screen.findByRole('heading', { name: 'Day shape' })).toBeInTheDocument();
+  });
+});

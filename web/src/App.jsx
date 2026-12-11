@@ -347,6 +347,18 @@ export default function App() {
       setStarting(false);
     }
   }, [dayChanged, notify]);
+  // The one offer an upgraded server makes (day shape is off until the owner answers). Either
+  // answer is stored on the server and ends the offer on every device.
+  const answerOffer = async (on) => {
+    try {
+      await put('/profile', { values: { day_shape: on } });
+    } catch (e) {
+      return notify(`${on ? "Couldn't turn on day shape" : "Couldn't save your answer"}: ${e.message}`);
+    }
+    setDayInfo((info) => ({ ...info, shape: { on, offer: false } }));
+    if (on) notify('Day shape is on — plan rebuilt');
+    refresh().catch(() => {});
+  };
   // Asked to start the day (a link, the widget, the shortcut): done once the app is ready, and only
   // when it can be; otherwise the request is dropped.
   useEffect(() => {
@@ -498,6 +510,15 @@ export default function App() {
             <button className="btn small" onClick={() => refresh().catch(() => notify('Still offline'))}>Retry</button>
           </div>
         )}
+        {view === 'calendar' && dayInfo?.shape.offer && !offlineSince && (
+          <div className="offer-card" role="region" aria-label="Day shape">
+            <p>Flow can shape your day: 2½-hour sessions, 45-minute breaks, 65% of personal time planned, nothing after 23:30.</p>
+            <div className="inline-row">
+              <button className="btn primary" onClick={() => answerOffer(true)}>Turn on</button>
+              <button className="btn" onClick={() => answerOffer(false)}>Not now</button>
+            </div>
+          </div>
+        )}
         {view === 'calendar' && (
           <Calendar
             events={events}
@@ -537,7 +558,7 @@ export default function App() {
         )}
         {view === 'settings' && (
           <>
-            <Settings settings={settings} buddies={buddies} auth={auth} refresh={refresh} notify={notify} />
+            <Settings settings={settings} buddies={buddies} auth={auth} refresh={refresh} notify={notify} dayInfo={dayInfo} />
             {auth.required && <button className="btn" onClick={signOut}>Sign out</button>}
           </>
         )}
