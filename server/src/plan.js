@@ -53,10 +53,38 @@ export function subtractBusy(winStart, winEnd, busy) {
   return free;
 }
 
+/** What the local clock reads at `t`, as if that reading were UTC: comparable with Date.UTC(...). */
+function reading(t) {
+  const d = new Date(t);
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds());
+}
+
+/**
+ * The first moment the local clock reads `minutes` after midnight of the local date (y, m, d);
+ * minutes may run past 24:00. A reading the clock skips (the hour it goes forward) is the moment
+ * it resumes, not the reading plus the skipped time as `new Date(...)` gives; a reading it shows
+ * twice (the hour it goes back) is the first time.
+ */
+export function localAt(y, m, d, minutes) {
+  const t = new Date(y, m, d, 0, minutes).getTime();
+  const wall = Date.UTC(y, m, d, 0, minutes);
+  const skipped = reading(t) - wall;
+  if (skipped <= 0) return t;
+  // The clock resumed between t − skipped (it read less) and t: find the first minute it reads `wall` or later.
+  let lo = 0;
+  let hi = skipped / MIN;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (reading(t - skipped + mid * MIN) >= wall) hi = mid;
+    else lo = mid + 1;
+  }
+  return t - skipped + lo * MIN;
+}
+
 /**
  * The availability windows of `hoursByDay` between `from` and `to`, by the local clock: each edge is
- * set with the local-clock setters on that day, so a clock change moves nothing. An end past 24:00
- * runs into the next day; an end not after the start is no window. → [[start, end]], in order
+ * the moment the local clock reads it on that day (localAt), so a clock change moves nothing. An end
+ * past 24:00 runs into the next day; an end not after the start is no window. → [[start, end]], in order
  */
 export function dayWindows(hoursByDay, from, to) {
   const windows = [];
@@ -66,8 +94,8 @@ export function dayWindows(hoursByDay, from, to) {
   while (day.getTime() < to) {
     const hours = hoursByDay[WEEKDAYS[day.getDay()]];
     if (hours?.enabled) {
-      const start = new Date(day).setHours(0, parseHM(hours.start) / MIN, 0, 0);
-      const end = new Date(day).setHours(0, parseHM(hours.end) / MIN, 0, 0);
+      const start = localAt(day.getFullYear(), day.getMonth(), day.getDate(), parseHM(hours.start) / MIN);
+      const end = localAt(day.getFullYear(), day.getMonth(), day.getDate(), parseHM(hours.end) / MIN);
       const s = Math.max(start, from);
       const e = Math.min(end, to);
       if (end > start && e > s) windows.push([s, e]);
