@@ -116,7 +116,10 @@ export function createCapture(db, { text, source, idempotencyKey, capturedAt = n
     if (byKey?.text === text) return { capture: byKey, duplicate: true };
     if (byKey) key = null;
     // Saying the same thing twice in a row (a double tap, a client retry without a key) is one capture.
-    const repeat = db.prepare(`SELECT * FROM captures WHERE text = ? AND source = ? AND kind = ? AND created_at >= ?
+    // A command is compared by when the server received it (processed_at: the server's clock), not
+    // by when the device says it was said.
+    const repeat = db.prepare(`SELECT * FROM captures WHERE text = ? AND source = ? AND kind = ?
+      AND (CASE WHEN kind = 'command' THEN processed_at ELSE created_at END) >= ?
       ORDER BY created_at DESC LIMIT 1`).get(text, source, kind, now - DUPLICATE_WINDOW_MS);
     if (repeat) return { capture: repeat, duplicate: true };
     const id = makeId();

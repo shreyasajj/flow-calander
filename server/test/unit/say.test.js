@@ -453,3 +453,35 @@ test('a command that cannot be carried out is said, noted with its verb, and not
   assert.equal(retried.body.capture.duplicate, true);
   assert.match(retried.body.spoken, /^I planned the rest of today again/);
 });
+
+test('a command that changes something, said more than two minutes before it arrived, is not carried out', async () => {
+  const v = voiced();
+  const plan = v.blocks();
+  const late = await say(v.db, { text: 'reset my day', source: 'voice', captured_at: MONDAY_15 - 3 * MIN }, undefined, { kind: 'session' }, v.deps);
+  assert.equal(late.status, 200);
+  assert.equal(late.body.spoken, 'That was said too long ago for me to act on it now. Nothing was changed.');
+  assert.deepEqual([late.body.results[0].topic, late.body.results[0].action], ['day_reset', 'none']);
+  assert.deepEqual(v.blocks(), plan);
+  assert.equal(v.lines('day.reset').length, 0);
+  // A question said as long ago is still answered; a command said a minute ago is carried out.
+  const asked = await say(v.db, { text: "what's next", source: 'voice', captured_at: MONDAY_15 - 3 * MIN }, undefined, { kind: 'session' }, v.deps);
+  assert.doesNotMatch(asked.body.spoken, /too long ago/);
+  const fresh1 = await say(v.db, { text: 'reset my day', source: 'voice', captured_at: MONDAY_15 - MIN }, undefined, { kind: 'session' }, v.deps);
+  assert.equal(fresh1.body.results[0].action, 'updated');
+});
+
+test('the same command sent again is one sentence by the server clock, whatever the device clock says', async () => {
+  const v = voiced();
+  // A device whose clock is four minutes ahead.
+  const device = () => v.clock.now + 4 * MIN;
+  const sayIt = () => say(v.db, { text: 'clear my evening', source: 'voice', captured_at: device() }, undefined, { kind: 'session' }, v.deps);
+  const first = await sayIt();
+  v.clock.now += 30 * 1000;
+  const again = await sayIt();
+  assert.equal(again.body.capture.id, first.body.capture.id, 'thirty seconds later: the same sentence');
+  assert.match(again.body.spoken, /^I did that a moment ago/);
+  v.clock.now += 3 * MIN;
+  const later = await sayIt();
+  assert.equal(later.body.capture.duplicate, false, 'three minutes later by the server: a new sentence');
+  assert.equal(later.body.spoken, 'Tonight is already yours, until 11:30 PM. Nothing was changed.');
+});

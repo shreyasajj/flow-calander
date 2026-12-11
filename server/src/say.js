@@ -21,6 +21,10 @@ const ACTS = { day_reset: 'day.reset', time_off: 'time.off', undo: 'journal.undo
  * thing said that is not taken back yet, or says that it was (it never takes back twice).
  */
 const ONCE = new Set(['day_start', 'day_reset', 'time_off']);
+/** Commands that change something. */
+const WRITES = new Set([...ONCE, 'undo']);
+/** A command that changes something is carried out only when it was said at most this long before it arrived. */
+export const LATE_COMMAND_MS = 2 * 60 * 1000;
 
 /**
  * One spoken or typed sentence. Stores it, then answers a known command or treats it as a capture.
@@ -57,6 +61,11 @@ export async function say(db, body, headerKey, principal, deps) {
     const line = duplicate && ONCE.has(commanded)
       ? db.prepare("SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' AND undone_at IS NULL ORDER BY ts DESC, rowid DESC LIMIT 1").get(capture.id)
       : undefined;
+    // Said long before it arrived (a device that was offline): what it would change may no longer be meant.
+    if (WRITES.has(commanded) && request.capturedAt !== null && deps.now() - request.capturedAt > LATE_COMMAND_MS) {
+      const spoken = 'That was said too long ago for me to act on it now. Nothing was changed.';
+      return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: commanded, items: [], data: { captured_at: request.capturedAt } }] }) };
+    }
     if (line) {
       const spoken = `I did that a moment ago: ${line.summary.charAt(0).toLowerCase()}${line.summary.slice(1)}. Nothing more was changed.`;
       return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: commanded, items: [], data: { journal: line } }] }) };
