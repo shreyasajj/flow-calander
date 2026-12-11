@@ -88,16 +88,17 @@ Rules for every phase:
 ## P4: Operating profile and day shape
 
 - **Goal:** the plan fits how I actually work: late starts, long sessions, real breaks, protected working hours.
-- **Scope:** `profile` with defaults from spec §3 and §13; day profiles and availability windows (existing hours migrated); day start by voice or button; sleep window; discretionary flag for windows inside working hours; focus-block building, recovery blocks, transition gaps by context; utilisation target; goal floor; per-event and per-task travel buffers; block kinds on the calendar; settings validation.
+- **Scope:** `profile` with defaults from spec §3 and §13; day profiles and availability windows (existing hours migrated); day start by voice or button; sleep window; discretionary flag for windows inside working hours; focus-block building, recovery blocks, transition gaps by context; utilisation target; per-event and per-task travel buffers; block kinds on the calendar; settings validation. The goal floor moved to P8 (goals exist only there); the `add_window` option moved to P5.
 - **Non-goals:** automatic wake detection (P12); learning of durations and gaps (P11); energy (P10); locations (P12).
 - **Dependencies:** P3.
 - **Acceptance:** S-01, S-22, S-04 (with manually entered buffers); a three-hour free morning yields one session and a break, not six small blocks; a hard deadline relaxes breaks before it is missed and says so.
 - **Independently usable because:** the calendar alone shows the benefit.
+- **Plan:** `docs/superpowers/plans/2026-12-10-phase-4.md`. **Status:** server Tasks 1–21 and app tasks A1, A2 and A5 built on `feat/day-shape` in both repositories; every suite passes with 100% of lines covered. What was built against `SCHEDULING.md` §8 is in its §8a; the profile is described in `docs/OPERATING_PROFILE.md`. **Open:** app tasks A3 and A4 (Java: the widget's "Start my day" line and a start with Flow closed; no JDK on the development machine, and A4 needs the catch-up plan's native session), A6 (app release) and the device checklist; the manual check on a copy of the owner's database (start this version on a copy of the data directory; the backup `flow-pre-v7-…` exists; every block keeps its id and time; Settings shows the same hours; the offer appears once; then turn it on, say "good morning", mark tomorrow as a day off, give a meeting travel time, and turn it off again).
 
 ## P5: Freedom and next action
 
 - **Goal:** one glance or one question tells me what to do now, how long I may keep going, and why.
-- **Scope:** latest feasible start and recommended start per obligation; freedom calculation with confirmed or estimated status; what-if; next-best-action with one recommendation and up to two alternatives; overload detection from the plan; Today dashboard as the first screen; `GET /api/today`, `/obligations`, `/freedom/check`, `/explain`; matching intents on `/api/say`.
+- **Scope:** latest feasible start and recommended start per obligation; freedom calculation with confirmed or estimated status; what-if; next-best-action with one recommendation and up to two alternatives; overload detection from the plan; Today dashboard as the first screen; `GET /api/today`, `/obligations`, `/freedom/check`, `/explain`; matching intents on `/api/say`; the `add_window` option on an issue (moved from P3/P4); obligation classes derived from area, deadline kind, commitment and priority (R-11-05, moved from P4).
 - **Non-goals:** acting on the answer (sessions, extension, reset are P6); notifications (P7).
 - **Dependencies:** P4.
 - **Acceptance:** S-30 (explanation lists stored reasons), S-29 (trade-offs offered), S-22 (freedom never includes non-discretionary work hours); "another hour?" answered without writing anything; status is "estimated" while a capture is unprocessed.
@@ -124,7 +125,7 @@ Rules for every phase:
 ## P8: Projects, goals, open loops, checkpoints
 
 - **Goal:** ideas stay ideas until I activate them; I am warned when I take on a fourth project; stopping a project costs one sentence and resuming costs none.
-- **Scope:** project fields and statuses; goals; milestones; task dependencies in the planner; WIP limit with impact preview and override; project detectors (stalled, no next action, scope growth, nearly done); checkpoints from voice, resume briefing; capture kinds `project`, `checkpoint`, `progress`, `blocker`; waiting and delegated items with follow-up; open-loops answer; project and goal views.
+- **Scope:** project fields and statuses; goals; milestones; task dependencies in the planner; WIP limit with impact preview and override; project detectors (stalled, no next action, scope growth, nearly done); checkpoints from voice, resume briefing; capture kinds `project`, `checkpoint`, `progress`, `blocker`; waiting and delegated items with follow-up; open-loops answer; project and goal views; a weekly floor for goals without deadlines in pass 2 (moved from P4).
 - **Non-goals:** automatic decomposition beyond a proposed short list (the assistant in P9 refines it); memory.
 - **Dependencies:** P1, P3.
 - **Acceptance:** S-06 (complete), S-07, S-16; "am I forgetting anything" reports `complete: false` while a capture is unprocessed.

@@ -243,6 +243,32 @@ Discretionary time is planned up to a target share (default 65%) per day: pass 2
 
 Goals without deadlines (§8 of the spec) get a floor: each active goal's top task receives at least a weekly minimum (profile value) in pass 2 before deadline-free tasks are ordered by score.
 
+## 8a. What P4 built, against §8
+
+Built by `docs/superpowers/plans/2026-12-10-phase-4.md`. Where the code differs from §8, the code is right and this list says how. With `day_shape` off every rule below except availability, the commute and travel buffers is absent, and the plan is block for block the plan of P3.
+
+| Planned (§8) | Built |
+|---|---|
+| Availability windows per day profile (§8.1) | Migration 007: `day_profiles`, `availability_windows`, `weekday_profiles`, `day_overrides`, `day_state`, `profile`, `transition_costs`. The settings' hours became the `usual` day type, so an existing database plans the same blocks with the same ids. Day types inherit areas from one other; an office day has a commute (busy time). Windows are local minutes of a date, up to 48:00, read on the local clock (both clock-change days tested) |
+| Day chosen by weekday, overridden per date | `PUT /api/weekdays`, `PUT /api/day/:day/profile`. **Rule (found after the plan):** a date given another day type replans with the positions from the start of that day on released (pins and a block in progress stay; earlier days keep theirs), so a day taken off and given back gets its work back. The weekday map and a change to a day type replan keeping positions, as any change does |
+| The waking day (§8.2) | As written: `POST /api/day/start`, "I'm awake" through `/api/say`, `rebuildDay` with day shape on; with it off the start is only recorded. The day runs from `day.rollover_minute` (04:00) to the next |
+| Sleep window | `sleep.bedtime_minute` (23:30) for `sleep.minutes` (480), hard busy time with day shape on; never relaxed; reason `sleep` |
+| Sessions and recovery (§8.3 steps 1–4) | **The gap rule in place of the sweep.** No separate session-building loop: the greedy placement of P3 stays, and each placement asks for the largest need before it (break, transition, travel). A session is a run of blocks with gaps under 15 minutes; see "Settled for sessions" |
+| Transitions (§8.3 step 5) | `transition_costs` with seeded pairs and the profile's same-kind and default minutes; unknown kind of activity in one area costs 0. Rows of kind `transition` in the plan's shape |
+| One gap, the maximum (§8.3 step 6) | As written, and also for travel of tasks and events |
+| Travel buffers | `travel_before_minutes`, `travel_after_minutes` on events (imported ones too, kept through syncs) and tasks; busy time; rows of kind `travel` |
+| Small-task pass, grouping | As "Settled for transitions…": grouping only in pass 2 and never past something urgent |
+| Relaxation ladder (§8.4), five rungs | **Three attempts:** every rule; breaks at their minimum; breaks at their minimum and no transitions. Only for hard deadlines, and only the gaps around them. Recorded in `schedule.relaxed`; a remaining miss names `breaks` |
+| Utilisation target (§8.5) | Per day, on the time still ahead; personal tasks of pass 2 only; a soft deadline is met past the target and listed (`relaxed` rule `utilisation`); reason `kept_free`. **Known limit:** measured on the time still ahead (no time log until P6) |
+| Goal floor (§8.5, last paragraph) | Not built; moved to P8, where goals exist |
+| `add_window` option (§7a) | Not built; moved to P5 |
+| Plan summary | The stored plan carries `shape` (recovery, transition and travel rows) and `relaxed`; a plan stored before P4 reads both empty |
+| Operating profile | `GET`/`PUT /api/profile`, keys and ranges in `API.md` §4a.6 and `OPERATING_PROFILE.md`. A change that shapes the plan replans from scratch (pins and a block in progress stay) |
+| Turning it on | Off on a database from before P4, with a single offer; on for a new database |
+| Performance | The budgets of P3 hold with day shape on (`plan-performance.test.js`, 200 ms; a whole replan in 300 ms). Under coverage instrumentation the planning budget is five times larger, because instrumentation alone made the cases take up to 2.5 times as long |
+
+Known limits: a break is shown only after a session of at least the minimum length; the target cannot know what was really worked earlier in the day; a kind of activity guessed by the assistant is stored like one the owner chose.
+
 ## 9. Step 7 (P5): latest feasible start, freedom, what-if
 
 **Score for pass 2** (explainable; each term is stored with the placement so "why this?" lists the top two):

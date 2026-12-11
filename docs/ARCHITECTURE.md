@@ -86,7 +86,7 @@ Entity map. The spec's §31 list is on the left; the decision is on the right. F
 
 | Spec entity | Decision | Phase |
 |---|---|---|
-| User operating profile, Preferences | One `profile` table of key → JSON value with `source` (`default`, `stated`, `learned`). The existing `settings.app` blob stays for infrastructure settings (URLs, models, time zone) | P4 |
+| User operating profile, Preferences | One `profile` table of key → JSON value with `source` (`migrated`, `stated`; `learned` from P11; a key never written reads as `default`), and a `transition_costs` table for the cost of changing kind of activity. The existing `settings.app` blob stays for infrastructure settings (URLs, models, time zone). Built in P4 (migration 007, `server/src/profile.js`; keys in `OPERATING_PROFILE.md`) | P4 (built) |
 | Captures | New `captures`, `capture_items` | P1 |
 | Conversations | New `conversations`, `conversation_turns` | P9 |
 | Memories, Memory relationships | New `memories`, `memory_links`, FTS5 index | P9 |
@@ -100,7 +100,7 @@ Entity map. The spec's §31 list is on the left; the decision is on the right. F
 | Activity observations, Activity classifications | One table `signals` (raw reading with source and freshness) and one `activity_log` (classified spans, correctable) | P12 |
 | Project checkpoints | New `checkpoints` | P8 |
 | Locations, Travel estimates | New `locations`, `travel_estimates` (pairwise manual estimates first) | P12 |
-| Day profiles, Availability windows | New `day_profiles`, `availability_windows`; `workHours` and `personalHours` are migrated into them and remain readable through the old settings shape | P4 |
+| Day profiles, Availability windows | New `day_profiles`, `availability_windows`, `weekday_profiles`, `day_overrides`, `day_state`; `workHours` and `personalHours` were copied into the `usual` day type and remain readable and writable through the old settings shape. Built in P4 (migration 007, `server/src/day-profiles.js`) | P4 (built) |
 | Maintenance items, completions | New `maintenance_items`, `maintenance_log` | P10 |
 | Scheduling constraints | **Not a table.** Constraints are columns on tasks, events and blocks plus profile values. A generic constraints table would need an interpreter and would hide what the planner does | P3, P4 |
 | Schedule versions | New `plans` (one row per replan, with reason and summary); `schedule_blocks` gains `plan_id`. The last 20 plans are kept | P3 |
@@ -305,7 +305,7 @@ Multi-device consistency: the server is authoritative. Rows carry `version`; a w
 | Open API when no auth is configured | Unchanged for loopback and private use; the UI shows a standing warning, and integration tokens cannot be created on an open server. The owner decided it does not refuse to start (§13 item 3); it logs a warning at every start | P2 (done) |
 | `GET /api/buddies` returns secrets | Secret returned only at creation | P2 (done) |
 | CalDAV passwords and buddy secrets in clear text | Optional encryption of secret columns with a key from `FLOW_SECRET_KEY`; without the key, behaviour is as today | P14 |
-| `PUT /api/settings` stores arbitrary keys | Known keys only, with value validation | P4 |
+| `PUT /api/settings` stores arbitrary keys | Known keys only, with value validation; a refused save names every field and changes nothing | P4 (done) |
 | Server fetches user-supplied URLs | Accepted for a single-owner server; documented | – |
 
 OIDC, PKCE, origin checks and rate limits are kept as they are.
@@ -374,7 +374,7 @@ Everything else has a documented default. These five change what the product fee
 | 2 | **Which channel delivers notifications when the Flow app is closed?** | Home Assistant companion app | Firebase push inside the Flow app (needs a Firebase project; delivery passes through Google), or a self-hosted ntfy server | P7 |
 | 3 | **Authentication changes.** (a) Replace the password-as-token with session tokens, costing one sign-in per device. (b) Keep allowing a server with no authentication, with a visible warning and no integration tokens | (a) yes; (b) keep allowing | (b) refuse to start without authentication unless `FLOW_ALLOW_OPEN=1` | P2 |
 | 4 | **External model providers.** Build the adapter but keep every data class local unless switched on, with memories requiring a separate switch | As stated | Local models only, no adapter | P9 |
-| 5 | **Personal work during fixed working hours.** Default: never scheduled or suggested there, even when work tasks are finished, unless a window is marked discretionary in the profile | As stated | Allow automatically when no work task is open | P4 |
+| 5 | **Personal work during fixed working hours.** Default: never scheduled or suggested there, even when work tasks are finished, unless a window is marked discretionary in the profile | As stated | Allow automatically when no work task is open | P4 (implemented as recommended: a personal task goes only into personal or discretionary windows) |
 
 ---
 

@@ -79,6 +79,8 @@ Every capability the spec lists was found in code. Details and file references a
 - Missing: focus and recovery durations, WIP limit, utilisation target, coaching intensity, quiet periods, autonomy policy, discretionary-time rules inside working hours, day profiles.
 - Constraint from the code: one window per weekday per category, and a window whose end is not after its start yields nothing, so days that run past midnight cannot be expressed (`server/src/plan.js:43-58`).
 
+*Status after P4:* an editable operating profile (`profile`, `GET`/`PUT /api/profile`, Settings → Day shape) holds focus, recovery, small-task, utilisation, sleep, rollover and transition values with their source; day types with work, personal and discretionary windows, a weekday map and per-date overrides; hours past midnight (`overnight`). WIP limit, coaching intensity, quiet periods and the autonomy policy remain (P7, P8, P6). See `docs/OPERATING_PROFILE.md`.
+
 ### §4 System design
 
 - Exists: a modular monolith in practice. `plan.js` and `recurrence.js` are pure; `scheduler.js` and `series.js` wrap them with the database.
@@ -154,6 +156,8 @@ Defects that matter for the spec (all fixed in P3):
 - Exists: work tasks are confined to work hours and personal tasks to personal hours (`server/src/plan.js:103`). A consequence worth keeping: finishing work early does **not** release working hours to personal tasks, which is what scenario 22 asks for.
 - Missing: day start signal, day profiles, commute, sleep window, latest feasible start, any continuous re-evaluation while no client is connected.
 
+*Status after P4:* day start by button, voice ("I'm awake") and, once A3 is built, the widget; day types with a commute; a sleep window; a day that ends at the rollover (04:00). A late start replans the rest of the day (scenario 1). Continuous re-evaluation exists since P3 (the server tick). Latest feasible start remains (P5); sensor-based wake detection (P12).
+
 ### §12 Freedom Mode, §26 Next action, §27 Reset My Day
 
 Missing. The only related behaviour is the model answering "when am I free tomorrow?" from a text rendering of the plan (`server/src/ai.js:215`), which is not a calculation and cannot be trusted for "can I safely continue".
@@ -162,9 +166,13 @@ Missing. The only related behaviour is the model answering "when am I free tomor
 
 Missing. Blocks are packed back to back with each other and with events; there is no buffer, no session entity and no context category.
 
+*Status after P4:* with day shape on, blocks form sessions of a preferred length with a break after each, gaps between kinds of activity follow a transition table (context categories of §14 on tasks), small tasks wait for what is left, and a hard deadline may shorten breaks and says so. The focus-session lifecycle (start, extend, interrupt) is P6; checkpoints P8; energy P10.
+
 ### §16 Activity, §17 Location and travel
 
 Missing. No location field exists on any table.
+
+*Status after P4:* travel minutes before and after an event or a task, typed in by hand, are kept free (scenario 4 with manual buffers). Locations and estimated travel time remain (P12).
 
 ### §19 Household maintenance
 
@@ -174,6 +182,8 @@ Missing as a model. A flexible repeating event ("clean kitchen, daily, flexible"
 
 - Exists: at-risk count badge in the navigation (`web/src/App.jsx:238-241`).
 - Missing: everything else, including a utilisation target (the planner fills all available time).
+
+*Status after P4:* with day shape on, a share of each day's personal time (65% by default) is planned and the rest left free; a soft deadline may pass the target and says so. Overload detection and trade-offs remain (P5).
 
 ### §22 Learning
 

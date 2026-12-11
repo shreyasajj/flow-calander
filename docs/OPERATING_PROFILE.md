@@ -1,0 +1,95 @@
+# The operating profile
+
+What Flow assumes about how its owner works, in one place. Every number here is a starting assumption the owner can change (Settings → Day shape → Advanced, or `PUT /api/profile`, `API.md` §4a.6). Nothing here is learned yet: learned values come with P11.
+
+Built in P4 (`docs/superpowers/plans/2026-12-10-phase-4.md`). Code: `server/src/profile.js` (keys, ranges, validation), `server/src/day-profiles.js` (day types), `server/src/day-windows.js` (a day's windows by the local clock), `server/src/day.js` (the day and day start), `server/src/migrations/007-profile.js` (tables and seeds).
+
+## 1. The switch: day shape
+
+`day_shape` turns every rule of §2 on or off.
+
+- **Off:** the plan is block for block the plan of P3. Availability still comes from the day types (§3), and travel buffers and an office day's commute are still busy time; there are no sessions, breaks, transitions, utilisation target or night.
+- **On:** the plan has sessions and breaks, transitions between kinds of activity, a share of personal time kept free, and a night nothing is planned in (`SCHEDULING.md` §8).
+- **Default:** on for a new database. A database from before P4 starts with it off (source `migrated`), so nothing moves on the day of the upgrade; the calendar shows one offer ("Turn on" / "Not now") until the owner answers. "Not now" states `false` and moves nothing.
+
+Turning it on or off, or changing any number below, plans again from scratch: pins and a block in progress stay, everything else is placed under the new rules.
+
+## 2. The keys
+
+Minutes are on the 15-minute grid unless the row says otherwise. `null` returns a key to its default. Each value has a `source`: `default` (never written), `migrated` or `stated`.
+
+| Key | Default | Range | From the spec | What it changes |
+|---|---|---|---|---|
+| `day_shape` | on (off after an upgrade) | boolean | §3 "designed around my personal working style" | Every rule below |
+| `focus.preferred_minutes` | 150 | 30–240 | §3, §13: "focus sessions of approximately two to three hours" | How long a session is filled; a session passes it only to finish a task |
+| `focus.min_minutes` | 60 | 15–120 | §13 "minimum useful focus duration" | A session this long earns a break; shorter free time goes to small tasks |
+| `focus.max_minutes` | 180 | 60–300 | §13 "maximum suggested continuous focus duration" | A session never passes it, not even to finish a task |
+| `recovery.minutes` | 45 | 15–120 | §3, §13: "recovery breaks of approximately 45 minutes" | The break after a session of at least the minimum |
+| `recovery.min_minutes` | 15 | 15–120 | §9: breaks are soft constraints; an obligation is not | The shortest a break becomes when a hard deadline would otherwise be missed (`SCHEDULING.md` §8.4) |
+| `small_task.minutes` | 30 | 15–60 | §13 "do not fragment meaningful work merely to fit small unrelated tasks" | Tasks with less than this left (no deadline, not ASAP) wait until everything else is placed, then fill what is left |
+| `utilisation.percent` | 65 | 10–100, any integer | §21 "plan approximately 65% of discretionary time" | The share of each day's personal and discretionary time planned; the rest stays free. A day type may set its own |
+| `sleep.bedtime_minute` | 1410 (23:30) | 1080–1800, any integer (above 1440 is after midnight) | §9, §10 "necessary sleep opportunity", "do not encourage sacrificing necessary sleep" | When the night starts |
+| `sleep.minutes` | 480 | 240–720 | as above | How long the night is; nothing is planned in it, and no rule relaxes it |
+| `day.rollover_minute` | 240 (04:00) | 0–720 | §10 "days that extend past midnight" | When one day ends and the next begins (§4) |
+| `transition.same_context_minutes` | 10 | 0–120, any integer | §14 "similar computer activities: 5–10 minutes" | The gap between two tasks of the same kind of activity (different projects) |
+| `transition.default_minutes` | 15 | 0–120, any integer | §14 | The gap between two kinds of activity no pair names |
+
+Rules that hold across keys: `focus.min_minutes` ≤ `focus.preferred_minutes` ≤ `focus.max_minutes`, and `recovery.min_minutes` ≤ `recovery.minutes`. A save that would break them is refused and names the fields.
+
+### 2.1 Transitions between kinds of activity
+
+A task may have a kind of activity (`context`): `work_computer`, `personal_computer`, `admin`, `household`, `exercise`, `errand`, `social`, `travel`, `eating`, `rest`, or none (§14's list). The assistant may guess one from a spoken capture; the owner can change it in the task form under "More".
+
+Seeded pairs (the spec's §14 ranges at their midpoint, rounded up to five minutes), each editable or removable; `*` is any kind:
+
+| From | To | Minutes |
+|---|---|---|
+| household | work_computer, personal_computer | 15 |
+| work_computer | personal_computer (and back) | 25 |
+| exercise | work_computer, personal_computer | 40 |
+| errand, travel, social | anything | 55 |
+| anything | rest, eating | 0 |
+
+The cost from A to B: 0 within one project; 0 when either kind is unknown and both are in one area; else the pair `A → B`, then `A → *`, then `* → B`; else the same-kind minutes when the kinds match; else the default. Between two blocks the gap is the **largest** of the transition, the break and any travel, never their sum (§14 "avoid double-counting").
+
+## 3. Day types and a day's windows
+
+A **day type** (day profile) is a set of windows: work time, personal time, and discretionary time either may use. Seeded:
+
+| Day type | Kind | Windows |
+|---|---|---|
+| Usual | `usual` | The hours Settings had (by default work Monday to Friday 09:00–17:00; personal 17:30–21:30 on weekdays and 09:00–19:00 at weekends) |
+| Office day | `office_workday` | Usual's work and personal windows, plus a commute before and after work (0 minutes until set) |
+| Day off | `day_off` | Usual's personal windows, plus personal 09:00–17:00 |
+| Travel | `travel_day` | None |
+| Recovery | `recovery_day` | Usual's personal windows; plans 30% of personal time |
+
+More can be made (`POST /api/day-profiles`); the seeded ones and any in use cannot be deleted.
+
+Which day type a date has: the date's own override (`PUT /api/day/:day/profile`, the calendar's day-header menu), else its weekday's (`PUT /api/weekdays`, "Office days" in Settings), else Usual. A window's minutes count from its date's midnight and may run to 48:00, so hours that end after midnight belong to the day they started on. Windows are read on the local clock of the configured time zone, so a clock change moves nothing.
+
+Personal work is never placed in work time, even when work is done early (§3 "do not assume that completing assigned work early…"); only a discretionary window lets it in.
+
+## 4. The day, the rollover and the night
+
+- A **day** runs from the rollover (04:00) on its date to the rollover on the next: 01:30 on Tuesday still belongs to Monday.
+- The **night** begins on each date at the bedtime and lasts `sleep.minutes`. With day shape on it is busy time; with it off there is none.
+- The utilisation target is counted per day, rollover to rollover.
+
+## 5. Starting the day
+
+"Start my day" (the calendar button, `POST /api/day/start`) or "good morning" / "I'm awake" by voice (`/api/say`) records when the day began, once per day.
+
+- **It does:** with day shape on, plan today again from now, so work planned while the owner slept is placed in what is left of the day (pins stay); later days keep their blocks.
+- **It does not:** move fixed work hours or the night (a late start makes the day shorter), guess a start from any signal, or run when the app is merely opened. With day shape off it only records the time.
+
+## 6. Deferred
+
+| What | Phase |
+|---|---|
+| A start of the day from sensors (phone activity, computer login, presence) with confidence thresholds | P12 |
+| Values learned from what really happened (session length, transitions, estimates) | P11 |
+| Energy states ("I'm tired", "something easy") | P10 |
+| A weekly floor for goals without deadlines | P8 |
+| Focus-session extensions, interruption tolerance, notification suppression | P6, P7 |
+| Travel time from locations (instead of minutes typed in) | P12 |

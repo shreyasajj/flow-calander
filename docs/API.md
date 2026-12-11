@@ -252,9 +252,9 @@ Behaviour:
 3. The stored row decides what is answered: a repeat (same key and same text, or the 120-second rule) is answered as what was stored first. A key reused with other text is a new sentence (§1.4): a thought after a command with the same key is captured, a command after a thought is answered.
 4. A command is answered from the calendar as it is now, without a model: `200` with the envelope, `capture.status` `processed`, and `results: [{ "type": "answer", "action": "found", "topic": "plan_today" | "whats_next", "items": [{ "type": "task" | "event", "id", "title", "start_ts", "end_ts" }] }]`. `items` lists exactly the entries named in `spoken` plus those counted as "and N more". A repeated command answers again from the current plan and writes nothing new.
 5. If the plan cannot be read: `500` with the full envelope, `ok: false`, `error: "Could not read the plan"`, `code: "internal"`, `spoken: "I couldn't read your plan just now."`. The sentence is already stored.
-5a. From P4, `day_start` ("good morning", "I'm awake") is the one command that writes: it starts the day as `POST /api/day/start` does (§4a.7) with `source: "voice"`, then reads today's plan. `spoken` is `Good morning. Your day started at 10:40 AM.` followed by the sentences of `plan_today`; said again the same day, `Your day started at 10:40 AM.` followed by the same, and nothing is written. `results`: `[{ "type": "day", "action": "started" | "already_started", "day", "started_at" }, { "type": "answer", "action": "found", "topic": "plan_today", "items" }]`. `schedule_changes` gives `plan_id` (the plan now served), the minutes this start's replan moved (`0` when it moved nothing or the day had started) and `issues: []`. A `say` token may do this: one row per day, nothing from the speaker is stored in it. If the start cannot be written: `500` with the envelope, `error: "Could not start the day"`, `spoken: "I couldn't start your day just now."`; the sentence is already stored.
-6. Anything else is exactly `POST /api/capture`: `201` with the envelope, or `200` with `capture.duplicate: true` for a repeat.
-7. From P9, questions and change requests that extraction identifies go to the assistant, with `conversation_id` continuity.
+6. From P4, `day_start` ("good morning", "I'm awake") is the one command that writes: it starts the day as `POST /api/day/start` does (§4a.7) with `source: "voice"`, then reads today's plan. `spoken` is `Good morning. Your day started at 10:40 AM.` followed by the sentences of `plan_today`; said again the same day, `Your day started at 10:40 AM.` followed by the same, and nothing is written. `results`: `[{ "type": "day", "action": "started" | "already_started", "day", "started_at" }, { "type": "answer", "action": "found", "topic": "plan_today", "items" }]`. `schedule_changes` gives `plan_id` (the plan now served), the minutes this start's replan moved (`0` when it moved nothing or the day had started) and `issues: []`. A `say` token may do this: one row per day, nothing from the speaker is stored in it. If the start cannot be written: `500` with the envelope, `error: "Could not start the day"`, `spoken: "I couldn't start your day just now."`; the sentence is already stored.
+7. Anything else is exactly `POST /api/capture`: `201` with the envelope, or `200` with `capture.duplicate: true` for a repeat.
+8. From P9, questions and change requests that extraction identifies go to the assistant, with `conversation_id` continuity.
 
 Commands are left out of `GET /api/captures` (the inbox); `GET /api/captures?kind=command` lists them. Commands are kept for seven days after they were said, then removed by the background loop; thoughts (`kind = 'capture'`) are never removed by it.
 
@@ -271,7 +271,6 @@ Intents available by phase:
 | Phase | Utterances (patterns, not exact strings) | Service called |
 |---|---|---|
 | P2 | "what's my plan today", "what's next" | The plan as `GET /api/schedule` returns it (replanned on read until P3) |
-| P4 | "I'm awake", "good morning" | Day start (built: item 5a) |
 | P5 | "what should I do next/now", "how long can I keep working", "do I have time to/for …", "why are you recommending this" | Next action, freedom, what-if, explanation |
 | P6 | "give me another hour/N minutes", "I'm starting/stopping/pausing …", "reset/reorganise my day", "clear my evening", "undo that" | Focus sessions, reset, undo |
 | P7 | "snooze that", "got it" (acknowledge latest) | Notification acknowledgement |
@@ -344,6 +343,8 @@ An issue, as built:
 `hard_deadline_miss` and `window_too_small` are raised for a task with `deadline_kind: 'hard'` and a deadline inside the planning horizon whose minutes before its deadline fall short of what is left (`window_too_small`: free time it could not use, because of its minimum block, would have covered the shortfall); `window` runs from the later of now and its earliest start to the deadline. The minutes of a block in progress count from when work on the task was last reported (`done_at`, see the task fields) or its start, whichever is later. `no_room_in_horizon` is any other task with `unscheduledMinutes > 0`, including a hard task due after the end of the horizon (work that is simply not planned yet: it is no deadline miss, and it carries no `reduce_estimate`); `window` runs to the end of the horizon, which is now plus `horizonDays`, down to the quarter hour. A `defer_task` option is offered only when the other task then has no fewer minutes planned and misses no deadline it meets now. `locked_conflict` is a pinned block under an event; the block stays. Order: the deadline kinds by deadline, then pins by start, then the rest in planning order. A soft deadline that is missed shows in `health` only. Clients ignore an unknown kind, reason type or action.
 
 **Calendar entries of planned blocks** (built). The published feed (`GET /api/feed/:token`) and the two-way CalDAV push name a planned block `flow-<taskId>-<seq>` (before P3: `flow-<taskId>-<start_ts>`). A block that moves keeps its UID, so a calendar shows the same entry at the new time and a CalDAV push is one `PUT` to the same address. The first push after the upgrade deletes each entry pushed under the old name and puts each block under its new one, once; a delete the calendar server refuses (anything but a success or `404`) is remembered and tried again at the next sync, so an old entry can show beside its replacement until then, never for good.
+
+From P4 the plan also carries `shape` and `relaxed` (§4a.5), and `because` has more types (§4a.3, §4a.5).
 
 ### 4.2 Changed: tasks and events carry `version`
 
@@ -418,7 +419,9 @@ Full sign-in only: integration tokens are refused both routes.
 
 ---
 
-## 4a. P4: day shape (built so far, firm)
+## 4a. P4: day shape (built, firm)
+
+The whole of P4's interface; it replaces the provisional P4 rows that §5 held.
 
 ### 4a.1 Changed: `PUT /api/settings` is validated; `GET /api/settings` returns known keys only
 
@@ -439,7 +442,7 @@ Full sign-in only: integration tokens are refused both routes.
 
 ### 4a.3 Changed: the reasons of an issue (`because`)
 
-- New types: `sleep`, `travel` and `commute`, each `{ "type", "minutes" }` (no id): hard busy time inside the task's own windows before its deadline, merged per type. Until day shape is on (a later task) only `commute` can appear, on office days with commute minutes.
+- New types: `sleep`, `travel` and `commute`, each `{ "type", "minutes" }` (no id): hard busy time inside the task's own windows before its deadline, merged per type. With day shape off only `travel` (a buffer of §4a.5) and `commute` (office days with commute minutes) can appear; `sleep` needs day shape on, which makes the night busy time. With day shape on two more can appear, `kept_free` and `breaks` (§4a.5).
 - `locked_conflict` is raised for a pinned block in hard busy time too, with a reason of that type next to any `event` reasons. Nothing unpinned is ever planned in busy time.
 
 ### 4a.4 New: day types, the weekday map, a day type for one date, and what a day looks like
@@ -466,7 +469,7 @@ A **day type** (day profile):
 | `PATCH /api/day-profiles/:id` | any of the same; `windows` replaces all of them (ids sent back are ignored) | `{ profile, schedule }`; `404` unknown |
 | `DELETE /api/day-profiles/:id` | – | `{ ok: true, schedule }`; `404`; `409 { code: "conflict", error: "This day type is in use" }` when seeded or used by a weekday or a date from today on |
 | `PUT /api/weekdays` | `{ "2": "office", "4": "office" }` (only the weekdays sent change) | `{ weekdays, schedule }`; `fields` `unknown` (not 0–6) or `not found` |
-| `PUT /api/day/:day/profile` | `{ "day_profile_id": "day_off" }`, or `null` to go back to the weekday's | `{ day, schedule }` with `day` one entry as `GET /api/day` gives it; the date must be from yesterday to 60 days ahead (`400`, `fields.day` `out of range`); unknown day type `404` |
+| `PUT /api/day/:day/profile` | `{ "day_profile_id": "day_off" }`, or `null` to go back to the weekday's | `{ day, schedule }` with `day` one entry as `GET /api/day` gives it; the date must be from yesterday to 60 days ahead (`400`, `fields.day` `out of range`); unknown day type `404`. From the start of that day on, the plan is made again (pins and a block in progress stay; blocks before that day keep their places), so a day taken off and given back gets its work back |
 
 Field messages: `required`, `invalid`, `too long`, `out of range`, `off step`, `not allowed`, `unknown`, `not found`, `not after start_minute` (a window must end after it starts), `inherits itself`, `inherited from` (a day type that others inherit from cannot inherit).
 
@@ -518,7 +521,7 @@ Keys and ranges (minutes on the 15-minute grid unless said): `day_shape` (boolea
 
 ### 4a.7 New: Start my day
 
-Full sign-in only; no token scope reaches this route (a spoken "good morning" through `/api/say` starts the day too, `POST /api/say` item 5a).
+Full sign-in only; no token scope reaches this route (a spoken "good morning" through `/api/say` starts the day too, `POST /api/say` item 6).
 
 | Route | Request | Response |
 |---|---|---|
@@ -530,18 +533,25 @@ Full sign-in only; no token scope reaches this route (a spoken "good morning" th
 - **With day shape on** the first start replans (reason `day.started`): no block of that day carried from the last plan is kept except pins: what was planned while the owner slept is gone, and today is planned again from now under every rule. Later days keep their blocks as in any replan. Work windows and the night do not move: a late start makes the day shorter. **With day shape off** the start is recorded and nothing is planned.
 - Nothing starts the day by itself: opening the app or reading the day never writes it.
 
+### 4a.8 How the web UI and the app use these (built)
+
+- **Is this a P4 server?** The UI reads `GET /api/day?count=7` with every full load; a `404` (or any failure) means "a server before P4": no offer, no "Start my day", no day-type menu, no "Day shape" settings, no "More" fields for kind of activity or travel, and Settings saves hours as before (no `overnight`). A plan without `shape` or `relaxed` and a task without `context` read as empty.
+- **The offer.** While `shape.offer` is true the calendar shows one card (sessions, breaks, the share of personal time, the night) with "Turn on" and "Not now"; each sends `PUT /api/profile { values: { day_shape } }` once. Nothing else about day shape asks for attention while it is off.
+- **Start my day.** Shown in the calendar header while `shape.on` and today's `started_at` is `null`; it sends `POST /api/day/start { source: "button" }`. The app (and the PWA shortcut) opens `/?action=start-day`, or sends the running page a `flow:open` event with `{ modal: "start-day" }`; once the page has loaded, both do what the button does, and only when the button would be shown (otherwise nothing happens).
+- **Day types.** Each day header of the calendar names its day type and opens a menu of them (from today on); a choice is `PUT /api/day/:day/profile`, "Back to usual" sends `null`.
+- **Drawing.** `shape` rows are drawn as breaks, transitions and travel; event titles add their travel minutes. With day shape on, the day's windows and the night are tinted (`GET /api/day`), and blocks less than 15 minutes apart are drawn joined as one session.
+- **Settings.** "Day shape" shows `GET /api/profile` as a switch, a sentence and an "Advanced" fold (the numbers with their defaults, office days through `PUT /api/weekdays`, the office commute through `PATCH /api/day-profiles/office`, and the transition pairs). A `400` marks the fields named in `fields`; a `409` shows the current values. Hours whose end is not after their start are sent with `overnight: true` when the server is from P4 on.
+- **Forms.** The task form's "More" holds the kind of activity and the travel minutes; an imported event's form accepts travel only. `schedule.relaxed` is shown as one sentence on each task it names; the new `because` types have their own words.
+- **The phone.** The widget's items gain `kind: "break"` rows from `shape` (`recovery` rows only); reminders never announce a break. The page passes the widget `day: { can_start, started, day, until }` (`{ can_start: false }` on an older server); see `APP.md` §1.2.
+
 ---
 
-## 5. P4–P8: day, freedom, focus, coaching, portfolio (provisional)
+## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
 
 All return the envelope when called by voice surfaces; the UI reads the structured part.
 
 | Phase | Endpoint | Request | Structured result |
 |---|---|---|---|
-| P4 | `GET /api/profile`, `PUT /api/profile` | Partial map of known keys | `{ profile: { key: { value, source } } }`; unknown keys are `400` |
-| P4 | `GET /api/day?day=YYYY-MM-DD` | – | `{ day, profile, started_at, windows: [...], sleep: { from, to } }` |
-| P4 | `POST /api/day/start` | `{ at?: ts, source?: "voice" }` | `{ day, schedule_changes }`; idempotent per day (second call reports the existing start) |
-| P4 | `PUT /api/day/:day/profile` | `{ day_profile_id }` | `{ day }` |
 | P5 | `GET /api/today` | – | `{ now, current: { block?, session? }, next_action: { task, reason: [terms], alternatives: [] }, free_until, freedom: { status, unknowns: [] }, next_transition: { at, what, why }, next_commitment, discretionary_minutes_left, coaching: [] }` |
 | P5 | `GET /api/obligations` | – | `[{ task or event, deadline_ts, latest_start, recommended_start, margin_minutes, at_risk }]` |
 | P5 | `POST /api/freedom/check` | `{ minutes, starting?: ts, label? }` | `{ fits: bool, moved: [], issues: [], free_until }`; writes nothing |
