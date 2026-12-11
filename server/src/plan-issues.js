@@ -125,14 +125,27 @@ function reasons({ tasks, events, settings }, { blocks }, problem) {
 }
 
 /**
+ * Whether no task but `taskId` is worse off in `after` than in `result`: none that meets its
+ * deadline (of either kind) misses it, and none has less planned.
+ */
+function harmless(input, result, after, taskId) {
+  return input.tasks.every((t) => t.id === taskId || ((late(t, input.now, result) || !late(t, input.now, after))
+    && after.health[t.id].unscheduledMinutes <= result.health[t.id].unscheduledMinutes));
+}
+
+/**
  * Changes that would remove `problem`, each tried with `trial` (the planner run on the changed
- * input, from the plan just made) and listed only when the task then falls short no more.
+ * input, from the plan just made) and listed only when the task then falls short no more and no
+ * other task is worse off for it.
  */
 function options(input, result, problem, because, trial) {
   const { kind, task } = problem;
   if (kind === 'locked_conflict') return [{ action: 'unlock', block_id: problem.block.id }];
   const withTask = (changed) => input.tasks.map((t) => (t.id === task.id ? changed : t));
-  const fixes = (tasks) => !falls(tasks.find((t) => t.id === task.id), input, trial({ ...input, tasks }));
+  const fixes = (tasks) => {
+    const after = trial({ ...input, tasks });
+    return !falls(tasks.find((t) => t.id === task.id), input, after) && harmless(input, result, after, task.id);
+  };
   const found = [];
   const own = ownBlocks(result.blocks, task.id);
   const deadline = DEADLINE_KINDS.has(kind);
@@ -156,11 +169,8 @@ function options(input, result, problem, because, trial) {
     for (const entry of because.filter((b) => b.type === 'task').slice(0, 2)) {
       const other = input.tasks.find((t) => t.id === entry.id);
       const tasks = input.tasks.map((t) => (t.id === other.id ? { ...t, earliest_start_ts: task.deadline_ts } : t));
-      const after = trial({ ...input, tasks });
-      // Never at the price of making that task late when it is not, or of planning less of it.
-      const harmless = (late(other, input.now, result) || !late(other, input.now, after))
-        && after.health[other.id].unscheduledMinutes <= result.health[other.id].unscheduledMinutes;
-      if (harmless && !falls(task, input, after)) found.push({ action: 'defer_task', task_id: other.id, until: task.deadline_ts, frees_minutes: entry.minutes });
+      // Never at the price of making that task (or any other) late when it is not, or of planning less of it.
+      if (fixes(tasks)) found.push({ action: 'defer_task', task_id: other.id, until: task.deadline_ts, frees_minutes: entry.minutes });
     }
   }
   return found;

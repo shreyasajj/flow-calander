@@ -298,6 +298,31 @@ test('every option offered, once taken, removes the issue', () => {
   assert.deepEqual([...actions].sort(), ['defer_task', 'extend_deadline', 'reduce_estimate', 'reduce_min_chunk', 'unlock']);
 });
 
+/** Whether `t` misses a deadline of either kind in `result`. */
+const lateIn = (input, t, result) => t.deadline_ts != null
+  && minutesBefore(result.blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now)) < Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
+
+test('an option, once taken, leaves every other task no worse', () => {
+  // No other task becomes late or is planned less: nobody pays for an option without being asked.
+  // Unpinning is exempt: it ends a double booking with a fixed event, and is the only remedy for it.
+  let taken = 0;
+  const cases = [...INPUTS.map((input) => [input, plans.get(input)]), ...VARIATIONS.filter(([name]) => name !== 'again').map(([, input, result]) => [input, result])];
+  for (const [input, result] of cases) {
+    for (const issue of result.issues) {
+      for (const option of issue.options.filter((o) => o.action !== 'unlock')) {
+        const after = plan(applyOption(input, result, issue, option), 'o');
+        for (const t of input.tasks.filter((x) => x.id !== issue.task_id)) {
+          const what = `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`;
+          assert.ok(lateIn(input, t, result) || !lateIn(input, t, after), `${what} makes ${t.id} late`);
+          assert.ok(after.health[t.id].unscheduledMinutes <= result.health[t.id].unscheduledMinutes, `${what} plans less of ${t.id}`);
+        }
+        taken += 1;
+      }
+    }
+  }
+  assert.ok(taken > 500, `${taken} options taken`);
+});
+
 test('only the first three issues carry options', () => {
   for (const [, input, result] of [...INPUTS.map((i) => [null, i, plans.get(i)]), ...VARIATIONS]) {
     result.issues.slice(3).forEach((i) => assert.deepEqual(i.options, [], `seed ${input.seed}`));
