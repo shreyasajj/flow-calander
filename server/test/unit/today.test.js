@@ -229,6 +229,28 @@ test('after the last window, tonight is over', () => {
   assert.throws(() => check(on.db, on.deps, night.start_ts + MIN, { span: 'tonight' }), (e) => e.fields.span === 'over', 'in the night');
 });
 
+test('tonight never spans work hours, starts at 17:00 on a day without work, and belongs to the day by the rollover', () => {
+  const span = (db, deps, now) => check(db, deps, now, { span: 'tonight' }).span;
+  // A day off (Saturday, personal 18:00–22:00): not the whole day, the evening.
+  const off = setup();
+  replan(off.db, 'test', at(5, 10), off.deps);
+  assert.deepEqual(span(off.db, off.deps, at(5, 10)), { from: at(5, 17), to: at(5, 22), name: 'tonight' });
+  // Work again in the evening (a second window 19:00–20:00 on Monday): tonight starts after it.
+  const split = setup();
+  split.db.prepare("INSERT INTO day_windows (id, day, start_minute, end_minute, area, discretionary, source, created_at) VALUES ('late', '2030-01-07', 1140, 1200, 'work', 0, 'manual', 0)").run();
+  replan(split.db, 'test', at(0, 12), split.deps);
+  assert.deepEqual(span(split.db, split.deps, at(0, 12)), { from: at(0, 20), to: at(0, 22), name: 'tonight' }, 'never over work');
+  // After midnight, before the 04:00 rollover, it is still the day before: over, its windows ended at 22:00.
+  assert.throws(() => check(off.db, off.deps, at(1, 1), { span: 'tonight' }), (e) => e.fields.span === 'over');
+  assert.throws(() => check(off.db, off.deps, at(1, 3, 59), { span: 'tonight' }), (e) => e.fields.span === 'over', 'a minute before the rollover');
+  // From the rollover on, the new day's evening.
+  assert.deepEqual(span(off.db, off.deps, at(1, 4)), { from: at(1, 17), to: at(1, 22), name: 'tonight' }, 'at the rollover');
+  // A personal window past midnight: after midnight, tonight is what is left of it.
+  const late = setup({ settings: { ...SETTINGS, personalHours: hours(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], '18:00', '26:00') } });
+  replan(late.db, 'test', at(0, 12), late.deps);
+  assert.deepEqual(span(late.db, late.deps, at(1, 1)), { from: at(1, 1), to: at(1, 2), name: 'tonight' });
+});
+
 test('another hour starts where the current block ends', () => {
   const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 120 }], events: [{ id: 'm', title: 'Meeting', start_ts: at(0, 14), end_ts: at(0, 15) }] });
   replan(db, 'test', at(0, 9), deps);

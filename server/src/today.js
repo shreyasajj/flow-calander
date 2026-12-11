@@ -5,7 +5,7 @@ import { planInput } from './scheduler.js';
 import { readPlan, getKv } from './plan-store.js';
 import { profileValues } from './profile.js';
 import { dayOf, daySpan } from './day-windows.js';
-import { FREEZE_MINUTES, areaLists, horizonEndOf, mergeIntervals, planSchedule } from './plan.js';
+import { FREEZE_MINUTES, areaLists, horizonEndOf, mergeIntervals, planSchedule, localAt } from './plan.js';
 import { isHard, timeBefore, leftOf, countedFrom } from './plan-issues.js';
 import { obligationsOf, leftAt, windowsOf, minus } from './obligations.js';
 import { freedomOf, boundaries, breakAt, travelBefore, eventTravel } from './freedom.js';
@@ -281,13 +281,23 @@ function minutesOf(raw) {
   return { value: n };
 }
 
-/** Tonight: from the later of now and the end of today's last fixed work window, to the end of the owner's day. */
+/** On a day without fixed work, the evening starts at this minute of the day (17:00). */
+export const EVENING_MINUTE = 17 * 60;
+
+/**
+ * Tonight, of the owner's day by the rollover (after midnight and before the rollover, the day
+ * before): from the latest of now and the end of the day's last fixed work window (on a day without
+ * one, EVENING_MINUTE of the day), so it never spans work, to the end of the owner's day (bedtime
+ * with day shape on, else the end of the day's last window). Over when that is not after the start.
+ */
 function tonightOf(input, profile) {
   const { now } = input;
-  const today = daySpan(dayOf(now, profile.rollover), profile.rollover);
+  const day = dayOf(now, profile.rollover);
+  const today = daySpan(day, profile.rollover);
   const todays = windowsOf(input).filter((w) => w.start_ts < today.to && w.end_ts > today.from);
   const work = todays.filter((w) => w.area === 'work' && !w.discretionary).map((w) => Math.min(w.end_ts, today.to));
-  const from = Math.max(now, ...work);
+  const [y, m, d] = day.split('-').map(Number);
+  const from = Math.max(now, ...(work.length ? work : [localAt(y, m - 1, d, EVENING_MINUTE)]));
   const to = input.shape ? dayEndOf(input, profile) : Math.max(-Infinity, ...todays.map((w) => Math.min(w.end_ts, today.to)));
   return { from, to };
 }
