@@ -634,7 +634,7 @@ describe('<TaskModal> why here (a server from P5 on)', () => {
   it('opened from a block, the form says why the block is where it is', async () => {
     const server = installFakeServer({ routes: { 'GET /explain': explained([{ term: 'order', by: 'priority', task_id: 't2' }, { term: 'tentative' }]) } });
     render(<TaskModal task={task} explainBlock="b 1" taskMap={{ t2: { id: 't2', title: 'Expenses' } }} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
-    expect(await screen.findByText('Why here: it matters more than “Expenses”; it may still move: only the next two hours are fixed.')).toBeInTheDocument();
+    expect(await screen.findByText('Why here: it matters more than “Expenses”, which could also use this time; it may still move: only the next two hours are fixed.')).toBeInTheDocument();
     expect(server.calls.find((c) => c.path === '/explain').url).toMatch(/\/api\/explain\?type=block&id=b%201$/);
   });
 
