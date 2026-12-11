@@ -197,6 +197,10 @@ app.patch('/api/projects/:id', (req, res) => {
   if (!project) return res.status(404).json({ error: 'Not found' });
   const name = req.body?.name?.trim() || project.name;
   const color = req.body?.color || project.color;
+  if (name === project.name && color === project.color) {
+    res.locals.journaled = true;
+    return res.json({ ...project, journal: null });
+  }
   const { journal } = acting(req, res, { verb: 'project.update', summary: `Project ${quoted(name)} changed`, entity: { type: 'project', id: project.id } },
     () => db.prepare('UPDATE projects SET name = ?, color = ? WHERE id = ?').run(name, color, project.id));
   res.json({ ...project, name, color, journal });
@@ -243,6 +247,11 @@ app.patch('/api/tasks/:id', (req, res) => {
     const completed_at = t.status === 'done' ? existing.completed_at ?? Date.now() : null;
     // done_minutes is what was done as of done_at: the planner counts a block in progress from then on.
     const done_at = t.done_minutes !== existing.done_minutes ? Date.now() : existing.done_at;
+    // The same task again (a save of what is stored): nothing is written, no version moves (§4c.1).
+    if (Object.keys(t).every((k) => (existing[k] ?? null) === (t[k] ?? null)) && completed_at === existing.completed_at) {
+      res.locals.journaled = true;
+      return res.json({ task: existing, schedule: readPlan(db), journal: null });
+    }
     const written = { completed_at, done_at, updated_at: Date.now(), version: existing.version + 1 };
     const acted = acting(req, res, { ...taskEdit(existing, t), entity: { type: 'task', id: existing.id } }, () => db.prepare(`UPDATE tasks SET title=@title, description=@description, project_id=@project_id,
       priority=@priority, duration_minutes=@duration_minutes, min_chunk_minutes=@min_chunk_minutes,
@@ -349,6 +358,11 @@ app.patch('/api/events/:id', (req, res) => {
     ...travel,
   };
   if (e.end_ts <= e.start_ts) return res.status(400).json({ error: 'End must be after start' });
+  // A one-off event saved as it is stored: nothing is written, no version moves (§4c.1).
+  if (!series && !body.repeat && Object.keys(e).every((k) => existing[k] === e[k])) {
+    res.locals.journaled = true;
+    return res.json({ event: eventRow(existing.id), schedule: readPlan(db), journal: null });
+  }
   const now = Date.now();
   // An edit through the API is a new version; moves the repeat layout makes are not.
   const update = () => db.prepare(`UPDATE events SET title=@title, start_ts=@start_ts, end_ts=@end_ts, color=@color,

@@ -429,11 +429,36 @@ describe('the audit beside other writes', () => {
       await new Promise((r) => { setTimeout(r, 100); });
       assert.equal((await send('PATCH', `/tasks/${task.id}`, { status: 'done' })).status, 200);
       assert.equal((await syncing).status, 200);
-      const added = lines().slice(from).map((l) => [l.verb, l.summary]);
+      // Only the lines of these two requests (a thought from an earlier test may be sorted meanwhile).
+      const added = lines().slice(from).filter((l) => l.verb === 'task.done' || l.verb === 'audit').map((l) => [l.verb, l.summary]);
       assert.deepEqual(added.sort(), [['audit', 'A calendar was read again'], ['task.done', '‘Done during a sync’ marked done']]);
       await send('DELETE', `/sources/${data.source.id}`);
     } finally {
       await feed.stop();
     }
+  });
+});
+
+describe('a save of what is already stored', () => {
+  test('changes nothing: no version, no revision, no line, for a task, an event and a project', async () => {
+    const task = await newTask('Unchanged', { priority: 'high' });
+    const start = Math.ceil((Date.now() + DAY) / (15 * MIN)) * 15 * MIN;
+    const event = (await send('POST', '/events', { title: 'Same', start_ts: start, end_ts: start + 60 * MIN })).data.event;
+    const project = (await send('POST', '/projects', { name: 'Same' })).data;
+    const from = count();
+    const revision = (await server.api('/revision')).data.revision;
+    const saves = [
+      ['tasks', task.id, await send('PATCH', `/tasks/${task.id}`, { title: 'Unchanged', priority: 'high', version: task.version })],
+      ['events', event.id, await send('PATCH', `/events/${event.id}`, { title: 'Same', start_ts: start, end_ts: start + 60 * MIN })],
+      ['projects', project.id, await send('PATCH', `/projects/${project.id}`, { name: 'Same' })],
+    ];
+    for (const [table, id, reply] of saves) {
+      assert.equal(reply.status, 200, table);
+      assert.equal(reply.data.journal, null, table);
+      if (table !== 'projects') assert.equal(read((db) => db.prepare(`SELECT version FROM ${table} WHERE id = ?`).get(id).version), 1, table);
+    }
+    assert.equal(saves[0][2].data.task.version, 1);
+    assert.equal((await server.api('/revision')).data.revision, revision);
+    assert.equal(count(), from);
   });
 });
