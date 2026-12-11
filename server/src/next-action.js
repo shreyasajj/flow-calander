@@ -1,0 +1,175 @@
+// The one next action — pure, like plan.js: reads no clock and touches no database. One fixed rule
+// read top to bottom over the stored plan, its input, the obligations and freedom; no weights
+// (docs/SCHEDULING.md §9 "The next action").
+import { areaLists, mergeIntervals, taskOrder } from './plan.js';
+import { leftAt, windowsOf, minus } from './obligations.js';
+import { boundaries, breakAt, travelBefore, workableAt } from './freedom.js';
+
+const MIN = 60 * 1000;
+/** A leaving time this close is time to get ready. */
+const LEAVE_SOON_MS = 15 * MIN;
+/** A block that ended this long ago still sets the project a tie goes to. */
+const RECENT_MS = 15 * MIN;
+
+/** Every reason a recommendation may give, each with the fields its words need. */
+export const TERMS = ['event_now', 'leave_by', 'break_due', 'sleep', 'at_risk', 'past_recommended_start', 'deadline', 'planned_now',
+  'planned_next', 'in_progress', 'asap', 'continues_project', 'fits_before', 'time_is_yours', 'work_hours', 'nothing_fits'];
+
+const covers = (x, at) => x.start_ts <= at && at < x.end_ts;
+const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const fixedWork = (input) => windowsOf(input).filter((w) => w.area === 'work' && !w.discretionary);
+
+/**
+ * The one thing to do now. → { kind: 'event'|'prepare'|'rest'|'task'|'free'|'idle', task_id?,
+ * event_id?, title, until, minutes, reason: [term, …] (one or two), alternatives: [same without
+ * alternatives] (at most two) }. The first rung that applies decides:
+ * 1 an event covers now; 2 on the way to an event or a pin, or its leaving time within 15 minutes;
+ * 3 a break of the plan; (the night); 4 an obligation that can be done now and is at risk, behind or
+ * due to start (behind first by deadline, then the earliest latest start), unless the block planned
+ * now is of a hard date the plan meets (the plan is not interrupted for one it already misses: they
+ * are its alternatives); 5 the planned block that covers now, if its task can be done now; 6 in fixed work hours with nothing planned now, the work
+ * task with the earliest planned start, else idle; 7 own time with nothing planned now: free.
+ * A task can be done now when now is in its workable time (a personal one never in fixed work
+ * hours), it has work left, and its minimum block ends before the next boundary other than its own.
+ * Ties between tasks: the project of the block covering now or just ended, the earlier planned
+ * start, the planner's taskOrder, id.
+ */
+export function nextAction(input, plan, obligations, freedom) {
+  const { now } = input;
+  const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+  const minutesTo = (until) => (until === null ? null : Math.max(0, Math.round((until - now) / MIN)));
+  const say = (fields, reason, alternatives = []) => ({ ...fields, minutes: minutesTo(fields.until), reason, alternatives });
+  const inWork = fixedWork(input).some((w) => covers(w, now));
+
+  // 1. In an event.
+  const event = input.events.filter((e) => covers(e, now)).sort((a, b) => b.end_ts - a.end_ts)[0];
+  if (event) return say({ kind: 'event', event_id: event.id, title: event.title, until: event.end_ts }, [{ term: 'event_now', end_ts: event.end_ts }]);
+
+  // 2. On the way, or time to leave.
+  const all = boundaries(input, plan, obligations);
+  const way = travelBefore(input, plan, now);
+  if (way) {
+    const target = way.event_id ? input.events.find((e) => e.id === way.event_id) : null;
+    const task = way.task_id ? taskById.get(way.task_id) : null;
+    const until = target && target.start_ts >= way.end_ts ? target.start_ts : way.end_ts;
+    const fields = target ? { event_id: target.id, title: target.title } : task ? { task_id: task.id, title: task.title } : { title: null };
+    return say({ kind: 'prepare', ...fields, until }, [{ term: 'leave_by', at: now, start_ts: until }]);
+  }
+  const leave = all.find((b) => (b.kind === 'event' || b.kind === 'pin') && b.at - now <= LEAVE_SOON_MS);
+  if (leave) {
+    const start = leave.kind === 'event' ? input.events.find((e) => e.id === leave.id).start_ts : plan.blocks.find((b) => b.id === leave.id).start_ts;
+    const fields = leave.kind === 'event' ? { event_id: leave.id } : { task_id: plan.blocks.find((b) => b.id === leave.id).task_id };
+    return say({ kind: 'prepare', ...fields, title: leave.title, until: start }, [{ term: 'leave_by', at: leave.at, start_ts: start }]);
+  }
+
+  // 3. A break, or the night.
+  const rest = breakAt(plan, now);
+  if (rest) return say({ kind: 'rest', title: null, until: rest.end_ts }, [{ term: 'break_due', end_ts: rest.end_ts }]);
+  const night = (input.busy ?? []).find((x) => x.type === 'sleep' && covers(x, now));
+  if (night) return say({ kind: 'rest', title: null, until: night.end_ts }, [{ term: 'sleep', end_ts: night.end_ts }]);
+
+  // What can be done now, and until when.
+  const areas = areaLists(windowsOf(input));
+  const blocked = mergeIntervals([...input.events, ...(input.busy ?? []), ...(plan.shape ?? []).filter((r) => r.kind === 'travel')].map((x) => [x.start_ts, x.end_ts]));
+  const untilFor = (task) => {
+    const area = task.category === 'personal' ? 'personal' : 'work';
+    const stretch = minus(areas[area], blocked).find(([s, e]) => s <= now && now < e);
+    const next = boundaries(input, plan, obligations, { except: task.id })[0];
+    const ends = [stretch?.[1], next?.at, task.deadline_ts].filter((x) => x != null && x > now);
+    return ends.length ? Math.min(...ends) : null;
+  };
+  const canDo = new Map();
+  const doable = (task) => {
+    if (!canDo.has(task.id)) {
+      const left = leftAt(task, plan, now);
+      const ok = left > 0 && !(task.category === 'personal' && inWork) && workableAt(input, plan, task, now);
+      const until = ok ? untilFor(task) : null;
+      canDo.set(task.id, ok && (until === null || now + Math.min((task.min_chunk_minutes ?? 0) * MIN, left) <= until) ? { until } : null);
+    }
+    return canDo.get(task.id);
+  };
+
+  // The tie-breaks: the project worked on now or just now, the planned start, the planner's order.
+  const current = plan.blocks.find((b) => covers(b, now)) ?? null;
+  const endedBefore = (t) => plan.blocks.filter((b) => b.end_ts <= t && t - b.end_ts <= RECENT_MS).sort((a, b) => b.end_ts - a.end_ts)[0];
+  const projectOf = (b) => (b ? taskById.get(b.task_id)?.project_id ?? null : null);
+  const project = projectOf(current ?? endedBefore(now));
+  // The block just before the one planned now: its project, carried on.
+  const carried = current ? projectOf(endedBefore(current.start_ts)) : null;
+  const plannedStart = (task) => Math.min(Infinity, ...plan.blocks.filter((b) => b.task_id === task.id && b.end_ts > now).map((b) => b.start_ts));
+  const tie = (a, b) => (project ? (b.project_id === project) - (a.project_id === project) : 0)
+    || plannedStart(a) - plannedStart(b) || taskOrder(a, b) || byId(a, b);
+  const asTask = (task, reason) => ({ kind: 'task', task_id: task.id, title: task.title, until: doable(task).until, minutes: minutesTo(doable(task).until), reason });
+  const plannedReason = (task) => (Number.isFinite(plannedStart(task)) ? [{ term: 'planned_next', start_ts: plannedStart(task) }] : [{ term: 'fits_before', at: doable(task).until }]);
+  const owedReason = (o) => [
+    o.state === 'due_to_start' ? { term: 'past_recommended_start', at: o.recommended_start } : { term: 'at_risk', short_minutes: o.short_minutes },
+    { term: 'deadline', deadline_ts: o.deadline_ts, deadline_kind: o.deadline_kind },
+  ];
+  /** Up to two alternatives, never `primary`, each a task that can be done now: `first` in order, then the rest by the ties. */
+  const alternativesTo = (primary, first) => {
+    const own = (t) => (inWork ? t.category !== 'personal' : areas[t.category === 'personal' ? 'personal' : 'work'].some(([s, e]) => s <= now && now < e));
+    const rest = input.tasks.filter((t) => own(t) && doable(t)).sort(tie).map((t) => [t, plannedReason(t)]);
+    const seen = new Set([primary]);
+    const out = [];
+    for (const [task, reason] of [...first, ...rest]) {
+      if (out.length === 2 || seen.has(task.id) || !doable(task)) continue;
+      seen.add(task.id);
+      out.push(asTask(task, reason));
+    }
+    return out;
+  };
+
+  // 4. Something owed that is due now.
+  const owed = obligations.filter((o) => ['at_risk', 'behind', 'due_to_start'].includes(o.state) && doable(taskById.get(o.id)))
+    .sort((a, b) => (a.state === 'behind' ? 0 : 1) - (b.state === 'behind' ? 0 : 1)
+      || (a.state === 'behind' ? a.deadline_ts - b.deadline_ts : a.latest_start - b.latest_start)
+      || tie(taskById.get(a.id), taskById.get(b.id)));
+  const planned = current && taskById.get(current.task_id);
+  const plannedNow = planned && doable(planned) ? planned : null;
+  const nowReason = (task) => {
+    const also = [
+      task.deadline_ts != null && { term: 'deadline', deadline_ts: task.deadline_ts, deadline_kind: task.deadline_kind === 'hard' ? 'hard' : 'soft' },
+      task.status === 'in_progress' && { term: 'in_progress' },
+      task.priority === 'asap' && { term: 'asap' },
+      carried && task.project_id === carried && { term: 'continues_project', project_id: carried },
+    ].find(Boolean);
+    return [{ term: 'planned_now', start_ts: current.start_ts, end_ts: current.end_ts }, ...(also ? [also] : [])];
+  };
+  // The plan working now on a hard date it meets is not interrupted for one it already misses.
+  const guarding = plannedNow && plannedNow.deadline_ts != null && plannedNow.deadline_kind === 'hard'
+    && obligations.some((o) => o.id === plannedNow.id && !['at_risk', 'behind'].includes(o.state));
+  if (owed.length && !guarding) {
+    const [first, ...others] = owed;
+    const task = taskById.get(first.id);
+    const before = [...others.map((o) => [taskById.get(o.id), owedReason(o)]), ...(plannedNow ? [[plannedNow, nowReason(plannedNow)]] : [])];
+    return { ...asTask(task, owedReason(first)), alternatives: alternativesTo(task.id, before) };
+  }
+
+  // 5. The block planned now, until the end of its session or the next boundary.
+  if (plannedNow) {
+    let end = current.end_ts;
+    for (const b of [...plan.blocks].sort((a, c) => a.start_ts - c.start_ts)) if (b.task_id === current.task_id && b.start_ts === end) end = b.end_ts;
+    const until = Math.min(end, doable(plannedNow).until ?? end);
+    const first = owed.map((o) => [taskById.get(o.id), owedReason(o)]);
+    return { kind: 'task', task_id: plannedNow.id, title: plannedNow.title, until, minutes: minutesTo(until), reason: nowReason(plannedNow), alternatives: alternativesTo(plannedNow.id, first) };
+  }
+
+  // 6. Fixed work hours with nothing planned now.
+  if (inWork) {
+    const work = input.tasks.filter((t) => t.category !== 'personal' && doable(t)).sort(tie)[0];
+    if (work) return { ...asTask(work, [...plannedReason(work).filter((r) => r.term === 'planned_next'), { term: 'fits_before', at: doable(work).until }]), alternatives: alternativesTo(work.id, []) };
+    const end = fixedWork(input).filter((w) => covers(w, now)).reduce((e, w) => Math.max(e, w.end_ts), now);
+    return say({ kind: 'idle', title: null, until: Math.min(end, all[0]?.at ?? end) }, [{ term: 'work_hours', end_ts: end }]);
+  }
+
+  // 7. Own time with nothing planned now: the owner's, with what could be started as alternatives.
+  const later = plan.blocks.some((b) => b.start_ts > now);
+  const alternatives = alternativesTo(null, []);
+  const fits = later && !alternatives.length ? [{ term: 'nothing_fits' }] : [];
+  if (!freedom.free) {
+    // Something is due that cannot be started before the next boundary.
+    const next = all[0]?.at ?? null;
+    return say({ kind: 'idle', title: null, until: next }, [{ term: 'nothing_fits' }], alternatives);
+  }
+  return say({ kind: 'free', title: null, until: freedom.until }, [{ term: 'time_is_yours', until: freedom.until }, ...fits], alternatives);
+}

@@ -48,8 +48,9 @@ const eventTravel = (input, event) => (input.busy ?? []).filter((x) => x.type ==
  * Coming boundaries after `now`, in time order (ties: event, pin, obligation, work_hours, sleep;
  * then id): [{ at, kind, id?, title?, firm, leave? }]. event: its start less the way there (`leave:
  * true` when there is one; already on the way, its start). pin: a pinned block's start less its
- * task's way there. obligation: the recommended start of each obligation not behind (firm: hard),
- * except the task `except`. work_hours: the start of each fixed work window. sleep: each bedtime.
+ * task's way there. obligation: the recommended start of each obligation the plan meets (firm: hard;
+ * one it misses is in the caution, and its start is not a moment the plan keeps), except the task
+ * `except`. work_hours: the start of each fixed work window. sleep: each bedtime.
  */
 export function boundaries(input, plan, obligations, { except } = {}) {
   const { now } = input;
@@ -63,7 +64,7 @@ export function boundaries(input, plan, obligations, { except } = {}) {
     if (b.locked && b.start_ts > now) out.push({ ...leaving(b.start_ts, travelOf(taskById.get(b.task_id)).before), kind: 'pin', id: b.id, title: taskById.get(b.task_id)?.title ?? null, firm: true });
   }
   for (const o of obligations) {
-    if (o.id !== except && o.recommended_start !== null && o.recommended_start > now) out.push({ at: o.recommended_start, kind: 'obligation', id: o.id, title: o.title, firm: o.deadline_kind === 'hard' });
+    if (o.id !== except && o.state === 'protected' && o.recommended_start !== null && o.recommended_start > now) out.push({ at: o.recommended_start, kind: 'obligation', id: o.id, title: o.title, firm: o.deadline_kind === 'hard' });
   }
   for (const [s] of fixedWork(input)) if (s > now) out.push({ at: s, kind: 'work_hours', firm: true });
   for (const x of input.busy ?? []) if (x.type === 'sleep' && x.start_ts > now) out.push({ at: x.start_ts, kind: 'sleep', firm: true });

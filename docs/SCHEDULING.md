@@ -298,19 +298,23 @@ At 60 days every case is now inside the 200 ms budget; the heaviest replan (162 
 
 ## 9. Step 7 (P5): latest feasible start, freedom, what-if
 
-**Score for pass 2** (explainable; each term is stored with the placement so "why this?" lists the top two):
+**Score for pass 2: not built** (P5 Decision 2). A weighted score of priority, deadline, goal, milestone, continuity, age and interest would be seven numbers nobody tunes, would move blocks on every database on the day of the upgrade, and no measurement of §10 asks for it. Pass 2 keeps its order (`taskOrder`: in progress, ASAP, deadline, priority, age). What the score was for is served otherwise: continuity by P4's grouping and the next action's tie-break below; goals and milestones arrive with P8, interest with P6. No percentage or score is ever shown; explanations name facts.
 
-```
-score = w_priority · priority_rank
-      + w_deadline · closeness of soft deadline
-      + w_goal     · goal importance
-      + w_finish   · project close to its next milestone
-      + w_continue · same project as the previous session
-      + w_age      · days waiting (capped)
-      + w_interest · stated current interest (set by "I want to work on X")
-```
+**The next action** (built in P5 as `next-action.js`, pure): one fixed rule read top to bottom, no weights. A task *can be done now* when now is in its workable time (a personal task never inside fixed work hours), it has work left, and its minimum block ends before the next boundary other than its own, the end of its stretch and its date.
 
-Weights live in the profile. No percentage is shown to the user; explanations name the terms.
+| # | When | Recommendation | Reason terms |
+|---|---|---|---|
+| 1 | A timed event covers now | `event`, until its end | `event_now` |
+| 2 | On the way (busy travel or commute, or a travel row of the plan), or an event's or a pin's leaving time within 15 minutes | `prepare`, until that start | `leave_by` |
+| 3 | A break of the plan covers now (the night: `sleep`) | `rest`, until it ends | `break_due` / `sleep` |
+| 4 | An obligation that can be done now is `at_risk`, `behind` or `due_to_start` (behind first by deadline, then the earliest latest start); **not** when the block planned now is of a hard date the plan meets: the plan is not interrupted for a date it already misses, and those become its alternatives | `task` | `at_risk` or `past_recommended_start`, then `deadline` |
+| 5 | A planned block covers now and its task can be done now | `task`, until the end of its session or the next boundary | `planned_now`, then the first of `deadline`, `in_progress`, `asap`, `continues_project` |
+| 6 | Fixed work hours, nothing planned now | the work task that can be done now with the earliest planned start; none: `idle` until the window ends (or the next boundary) | `planned_next` + `fits_before`; or `work_hours` |
+| 7 | Own time, nothing planned now | `free`, until free time ends; when something is due that cannot start before the next boundary, `idle` | `time_is_yours` (+ `nothing_fits`); `nothing_fits` |
+
+Ties among tasks: the project of the block covering now or ended in the last 15 minutes, the earlier planned start, `taskOrder`, id. At most two alternatives, never the primary, each a task that can be done now (in work hours only work tasks): the rest of rung 4, then the task of rung 5, then by the ties. So time the plan left open is offered as the owner's, with tasks only as alternatives: protected time is not consumed merely because tasks exist (spec §21).
+
+**The answer follows the plan.** Where the walk and the plan disagree, the plan wins: an obligation the plan meets is never `at_risk` or `behind` (when the walk gave its time to another of the same date, its planned start is its latest and recommended start, `follows_plan`), one it misses always is; and only the recommended starts of obligations the plan meets are boundaries (a start the plan does not keep ends nothing; the obligation is in the caution).
 
 **Latest feasible start (LFS)** for each obligation (an open task with a date, hard or soft, inside the horizon; a timed event is a commitment with a start and the travel before it, not an LFS). Built in P5 as `obligations.js` (`walksOf`, `obligationsOf`), pure, from the planner's input and the stored plan:
 

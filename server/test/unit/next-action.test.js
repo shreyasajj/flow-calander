@@ -1,0 +1,201 @@
+process.env.TZ = 'UTC';
+// Unit: the one next action (next-action.js): one rule, read top to bottom, with its reasons.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { nextAction, TERMS } from '../../src/next-action.js';
+import { obligationsOf } from '../../src/obligations.js';
+import { freedomOf } from '../../src/freedom.js';
+
+/** Monday 7 January 2030 is day 0; times in UTC. */
+const at = (day, h, m = 0) => Date.UTC(2030, 0, 7 + day, h, m);
+const days = Array.from({ length: 21 }, (_, i) => i - 7);
+const weekday = (d) => ![5, 6].includes(((d % 7) + 7) % 7);
+/** Work 09:00–17:00 on weekdays, personal 18:00–22:00 every day, nights 23:00–07:00. */
+const WINDOWS = [
+  ...days.filter(weekday).map((d) => ({ start_ts: at(d, 9), end_ts: at(d, 17), area: 'work', discretionary: false })),
+  ...days.map((d) => ({ start_ts: at(d, 18), end_ts: at(d, 22), area: 'personal', discretionary: false })),
+].sort((a, b) => a.start_ts - b.start_ts);
+const NIGHTS = days.map((d) => ({ start_ts: at(d, 23), end_ts: at(d + 1, 7), type: 'sleep' }));
+const task = (id, fields = {}) => ({
+  id, title: id, priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30,
+  deadline_ts: null, created_at: 0, project_id: null, ...fields,
+});
+const block = (id, task_id, start_ts, end_ts, fields = {}) => ({ id, task_id, start_ts, end_ts, locked: 0, ...fields });
+const input = (fields = {}) => ({ tasks: [], events: [], settings: { horizonDays: 7 }, now: at(0, 18, 15), windows: WINDOWS, busy: NIGHTS, shape: { focus: { preferred: 120, min: 60, max: 180 }, recovery: { minutes: 45, min: 15 } }, ...fields });
+const plan = (fields = {}) => ({ blocks: [], issues: [], health: {}, shape: [], ...fields });
+const ask = (inp, p = plan()) => {
+  const obligations = obligationsOf(inp, p);
+  return nextAction(inp, p, obligations, freedomOf(inp, p, obligations, { dayEnd: at(0, 23) }));
+};
+const terms = (a) => a.reason.map((r) => r.term);
+
+/** Fields each term must carry for its words. */
+const FIELDS = {
+  event_now: ['end_ts'], leave_by: ['at', 'start_ts'], break_due: ['end_ts'], sleep: ['end_ts'], at_risk: ['short_minutes'],
+  past_recommended_start: ['at'], deadline: ['deadline_ts', 'deadline_kind'], planned_now: ['start_ts', 'end_ts'], planned_next: ['start_ts'],
+  in_progress: [], asap: [], continues_project: ['project_id'], fits_before: ['at'], time_is_yours: ['until'], work_hours: ['end_ts'], nothing_fits: [],
+};
+const seen = [];
+const checked = (a) => {
+  seen.push(a);
+  return a;
+};
+
+test('the order of the rule is the order of the table: own time', () => {
+  const tax = task('tax', { title: 'Tax return', category: 'personal', duration_minutes: 120, deadline_ts: at(0, 20, 30), deadline_kind: 'hard' });
+  const guitar = task('guitar', { title: 'Guitar', category: 'personal' });
+  const call = { id: 'call', title: 'Call', start_ts: at(0, 18), end_ts: at(0, 18, 30) };
+  const dinner = { id: 'dinner', title: 'Dinner', start_ts: at(0, 18, 25), end_ts: at(0, 19) };
+  const pause = { kind: 'recovery', start_ts: at(0, 18), end_ts: at(0, 18, 30) };
+  const lesson = block('g1', 'guitar', at(0, 18, 15), at(0, 19, 15));
+  const steps = [
+    [input({ tasks: [tax, guitar], events: [call, dinner] }), plan({ blocks: [lesson], shape: [pause] }), 'event', ['event_now']],
+    [input({ tasks: [tax, guitar], events: [dinner] }), plan({ blocks: [lesson], shape: [pause] }), 'prepare', ['leave_by']],
+    [input({ tasks: [tax, guitar] }), plan({ blocks: [lesson], shape: [pause] }), 'rest', ['break_due']],
+    [input({ tasks: [tax, guitar] }), plan({ blocks: [lesson] }), 'task', ['past_recommended_start', 'deadline']],
+    [input({ tasks: [guitar] }), plan({ blocks: [lesson] }), 'task', ['planned_now']],
+    [input({ tasks: [guitar] }), plan(), 'free', ['time_is_yours']],
+  ];
+  for (const [inp, p, kind, why] of steps) {
+    const a = checked(ask(inp, p));
+    assert.deepEqual([a.kind, terms(a)], [kind, why], kind);
+  }
+  const owed = ask(steps[3][0], steps[3][1]);
+  assert.deepEqual([owed.task_id, owed.until, owed.minutes], ['tax', at(0, 20, 30), 135]);
+  assert.deepEqual(owed.alternatives.map((x) => [x.task_id, x.reason[0].term]), [['guitar', 'planned_now']]);
+  assert.deepEqual(ask(...steps[0].slice(0, 2)), { kind: 'event', event_id: 'call', title: 'Call', until: at(0, 18, 30), minutes: 15, reason: [{ term: 'event_now', end_ts: at(0, 18, 30) }], alternatives: [] });
+  assert.deepEqual(ask(...steps[1].slice(0, 2)).until, at(0, 18, 25));
+  assert.deepEqual(ask(...steps[5].slice(0, 2)).alternatives.map((x) => x.task_id), ['guitar']);
+});
+
+test('the order of the rule is the order of the table: work hours', () => {
+  const report = task('report', { title: 'Report', duration_minutes: 150, deadline_ts: at(0, 17), deadline_kind: 'hard' });
+  const mail = task('mail', { title: 'Mail' });
+  const notes = task('notes', { title: 'Notes' });
+  const now = at(0, 14, 15);
+  const blocks = [block('m', 'mail', at(0, 14), at(0, 15)), block('n', 'notes', at(0, 16), at(0, 17))];
+  const steps = [
+    [input({ now, tasks: [report, mail, notes] }), plan({ blocks }), 'task', 'report', ['past_recommended_start', 'deadline']],
+    [input({ now, tasks: [mail, notes] }), plan({ blocks }), 'task', 'mail', ['planned_now']],
+    [input({ now, tasks: [mail, notes] }), plan({ blocks: blocks.slice(1) }), 'task', 'notes', ['planned_next', 'fits_before']],
+    [input({ now, tasks: [] }), plan(), 'idle', undefined, ['work_hours']],
+  ];
+  for (const [inp, p, kind, id, why] of steps) {
+    const a = checked(ask(inp, p));
+    assert.deepEqual([a.kind, a.task_id, terms(a)], [kind, id, why], `${kind} ${id}`);
+  }
+  // An obligation past its recommended start goes before the block planned now (R-11-06).
+  assert.deepEqual(ask(steps[0][0], steps[0][1]).alternatives.map((x) => x.task_id), ['mail', 'notes']);
+  assert.equal(ask(steps[3][0], steps[3][1]).until, at(0, 17));
+});
+
+test('on the way: a busy way there, a task\'s own way there, a commute', () => {
+  const dentist = { id: 'd', title: 'Dentist', start_ts: at(0, 19), end_ts: at(0, 20) };
+  const way = { start_ts: at(0, 18), end_ts: at(0, 19), type: 'travel', event_id: 'd' };
+  const a = checked(ask(input({ events: [dentist], busy: [...NIGHTS, way] })));
+  assert.deepEqual([a.kind, a.event_id, a.title, a.until], ['prepare', 'd', 'Dentist', at(0, 19)]);
+  const shop = task('shop', { title: 'Shop', category: 'personal', travel_before_minutes: 30 });
+  const own = checked(ask(input({ tasks: [shop] }), plan({ blocks: [block('s', 'shop', at(0, 18, 30), at(0, 19, 30))], shape: [{ kind: 'travel', start_ts: at(0, 18), end_ts: at(0, 18, 30), task_id: 'shop' }] })));
+  assert.deepEqual([own.kind, own.task_id, own.until], ['prepare', 'shop', at(0, 18, 30)]);
+  const commute = checked(ask(input({ now: at(0, 8, 30), busy: [...NIGHTS, { start_ts: at(0, 8), end_ts: at(0, 9), type: 'commute' }] })));
+  assert.deepEqual([commute.kind, commute.title, commute.until], ['prepare', null, at(0, 9)]);
+  // A pinned block in ten minutes: time to get ready for it.
+  const pin = checked(ask(input({ tasks: [shop], now: at(0, 18, 5) }), plan({ blocks: [block('s', 'shop', at(0, 18, 45), at(0, 19, 30), { locked: 1 })] })));
+  assert.deepEqual([pin.kind, pin.task_id, pin.until, pin.reason[0].at], ['prepare', 'shop', at(0, 18, 45), at(0, 18, 15)]);
+});
+
+test('at night: rest until morning', () => {
+  const a = checked(ask(input({ now: at(1, 2) })));
+  assert.deepEqual([a.kind, terms(a), a.until], ['rest', ['sleep'], at(1, 7)]);
+});
+
+test('two obligations due: the earlier latest start first, the other is the first alternative', () => {
+  const a1 = task('a1', { title: 'Taxes', category: 'personal', duration_minutes: 150, deadline_ts: at(0, 21), deadline_kind: 'hard' });
+  const a2 = task('a2', { title: 'Letter', category: 'personal', duration_minutes: 30, deadline_ts: at(0, 22), deadline_kind: 'hard' });
+  const a = checked(ask(input({ tasks: [a2, a1] })));
+  assert.equal(a.task_id, 'a1');
+  assert.deepEqual(a.alternatives.map((x) => x.task_id), ['a2']);
+  // Those already behind go first, the earliest date first.
+  const behind = task('b', { title: 'Overdue', category: 'personal', duration_minutes: 600, deadline_ts: at(0, 20), deadline_kind: 'hard' });
+  const b = checked(ask(input({ tasks: [a1, a2, behind] })));
+  assert.deepEqual([b.task_id, terms(b)], ['b', ['at_risk', 'deadline']]);
+  assert.deepEqual(b.alternatives.map((x) => x.task_id), ['a1', 'a2']);
+});
+
+test('a short gap before the dentist recommends nothing to start', () => {
+  const dentist = { id: 'd', title: 'Dentist', start_ts: at(0, 18, 40), end_ts: at(0, 19, 30) };
+  const tasks = [task('long', { category: 'personal', min_chunk_minutes: 60 })];
+  const a = checked(ask(input({ tasks, events: [dentist] }), plan({ blocks: [block('l', 'long', at(0, 19, 30), at(0, 20, 30))] })));
+  assert.deepEqual([a.kind, terms(a), a.until, a.alternatives], ['free', ['time_is_yours', 'nothing_fits'], at(0, 18, 40), []]);
+});
+
+test('something due that cannot be started before the next boundary leaves the moment idle, not free', () => {
+  const tax = task('tax', { title: 'Tax return', category: 'personal', duration_minutes: 120, min_chunk_minutes: 60, deadline_ts: at(0, 21), deadline_kind: 'hard' });
+  const dentist = { id: 'd', title: 'Dentist', start_ts: at(0, 18, 50), end_ts: at(0, 19) };
+  const a = checked(ask(input({ tasks: [tax], events: [dentist] })));
+  assert.deepEqual([a.kind, terms(a), a.until], ['idle', ['nothing_fits'], at(0, 18, 50)]);
+});
+
+test('after a session on a project its next task wins a tie', () => {
+  const now = at(0, 10, 5);
+  const older = task('older', { title: 'Older', created_at: -5 });
+  const sibling = task('sibling', { title: 'Sibling', project_id: 'p', created_at: 3 });
+  const done = task('done', { title: 'Done', project_id: 'p', duration_minutes: 60, done_minutes: 60 });
+  const p = plan({ blocks: [block('d', 'done', at(0, 9), at(0, 10))] });
+  const a = checked(ask(input({ now, tasks: [older, sibling, done] }), p));
+  assert.equal(a.task_id, 'sibling');
+  assert.deepEqual(a.alternatives.map((x) => x.task_id), ['older']);
+  // With no session just before, the planner's order: the older one.
+  assert.equal(ask(input({ now, tasks: [older, sibling, done] }), plan()).task_id, 'older');
+  // A block now that continues the project says so.
+  const next = checked(ask(input({ now, tasks: [older, sibling, done] }), plan({ blocks: [block('d', 'done', at(0, 9), at(0, 10)), block('s', 'sibling', at(0, 10), at(0, 11))] })));
+  assert.deepEqual([next.task_id, terms(next)], ['sibling', ['planned_now', 'continues_project']]);
+});
+
+test('a block now names what puts it first: a date, work in progress, ASAP, the project', () => {
+  const now = at(0, 10, 5);
+  const p = (id) => plan({ blocks: [block('x', 'prev', at(0, 9), at(0, 10)), block('b', id, at(0, 10), at(0, 11)), block('b2', id, at(0, 11), at(0, 12))] });
+  const prev = task('prev', { project_id: 'p', done_minutes: 60 });
+  const cases = [
+    [task('d', { deadline_ts: at(3, 12) }), 'deadline'],
+    [task('i', { status: 'in_progress' }), 'in_progress'],
+    [task('a', { priority: 'asap' }), 'asap'],
+    [task('c', { project_id: 'p' }), 'continues_project'],
+  ];
+  for (const [t, term] of cases) {
+    const a = checked(ask(input({ now, tasks: [prev, { ...t, duration_minutes: 120 }] }), p(t.id)));
+    assert.deepEqual([a.task_id, terms(a)], [t.id, ['planned_now', term]]);
+    assert.equal(a.until, at(0, 12), 'until the end of its session');
+  }
+});
+
+test('open time is offered as free, with what could be started as alternatives', () => {
+  const tasks = [task('read', { title: 'Read', category: 'personal' }), task('write', { title: 'Write', category: 'personal', created_at: 1 }), task('third', { category: 'personal', created_at: 2 }), task('work')];
+  const a = checked(ask(input({ tasks })));
+  assert.deepEqual([a.kind, a.until], ['free', at(0, 23)]);
+  assert.deepEqual(a.alternatives.map((x) => [x.task_id, x.reason[0].term]), [['read', 'fits_before'], ['write', 'fits_before']]);
+});
+
+test('a personal task is never recommended inside fixed work hours', () => {
+  const overlap = [...WINDOWS, { start_ts: at(0, 12), end_ts: at(0, 20), area: 'personal', discretionary: false }];
+  const a = checked(ask(input({ now: at(0, 14), windows: overlap, tasks: [task('home', { category: 'personal', priority: 'asap' })] })));
+  assert.deepEqual([a.kind, terms(a)], ['idle', ['work_hours']]);
+});
+
+test('asked twice, the answer is the same', () => {
+  const tasks = [task('read', { category: 'personal' })];
+  assert.deepEqual(ask(input({ tasks })), ask(input({ tasks })));
+});
+
+test('every reason is a known term with the fields its words need', () => {
+  assert.ok(seen.length > 20);
+  for (const a of seen) {
+    for (const r of [...a.reason, ...a.alternatives.flatMap((x) => x.reason)]) {
+      assert.ok(TERMS.includes(r.term), r.term);
+      for (const field of FIELDS[r.term]) assert.ok(r[field] !== undefined, `${r.term} has ${field}`);
+    }
+    assert.ok(a.reason.length >= 1 && a.reason.length <= 2);
+    assert.ok(a.alternatives.length <= 2);
+  }
+  assert.deepEqual(Object.keys(FIELDS).sort(), [...TERMS].sort());
+});

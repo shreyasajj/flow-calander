@@ -7,6 +7,7 @@ import { planSchedule } from '../../src/plan.js';
 import { applyOption, placements } from '../support/plan-corpus.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { freedomOf } from '../../src/freedom.js';
+import { nextAction } from '../../src/next-action.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -155,6 +156,32 @@ test('S-22: a discretionary afternoon inside work hours is free time', () => {
   const f = freedomOf(input, r, obligationsOf(input, r), { dayEnd: at(1, 4) });
   assert.deepEqual([f.free, f.context, f.until], [true, 'own_time', at(1, 9)]);
   assert.equal(f.open_minutes_today, 90 + 240);
+});
+
+test('S-22: work finished early — the next action is not a personal project', () => {
+  const win = (area, start_ts, end_ts) => ({ start_ts, end_ts, area, discretionary: false });
+  const personal = [1, 2].map((i) => task({ id: `p${i}`, title: `Project ${i}`, category: 'personal', project_id: 'garden', created_at: i }));
+  const input = { tasks: personal, events: [], settings, now: at(0, 14), windows: [win('work', at(0, 9), at(0, 17)), win('personal', at(0, 12), at(0, 21, 30))] };
+  const r = plan(input);
+  const obligations = obligationsOf(input, r);
+  const f = freedomOf(input, r, obligations, { dayEnd: at(1, 4) });
+  const a = nextAction(input, r, obligations, f);
+  assert.deepEqual([a.kind, a.until, a.alternatives], ['idle', at(0, 17), []]);
+  assert.deepEqual(a.reason, [{ term: 'work_hours', end_ts: at(0, 17) }]);
+});
+
+test('S-29: more obligations than time — the plan\'s work goes on, and the rest are named in the caution', () => {
+  const tasks = Array.from({ length: 5 }, (_, i) => task({ id: `o${i + 1}`, title: `Obligation ${i + 1}`, duration_minutes: 240, min_chunk_minutes: 60, deadline_ts: at(0, 17), deadline_kind: 'hard' }));
+  const input = { tasks, events: [], settings, now: at(0, 9) };
+  const r = plan(input);
+  const obligations = obligationsOf(input, r);
+  assert.deepEqual(obligations.map((o) => [o.id, o.state]), [['o3', 'behind'], ['o4', 'at_risk'], ['o5', 'at_risk'], ['o1', 'protected'], ['o2', 'protected']]);
+  assert.equal(obligations.find((o) => o.id === 'o2').latest_start, at(0, 13), 'the walk gave its time to another: the plan\'s start');
+  const f = freedomOf(input, r, obligations, { dayEnd: at(1, 4) });
+  assert.deepEqual(f.caution.map((c) => [c.task_id, c.short_minutes]), [['o3', 240], ['o4', 240], ['o5', 240]]);
+  const a = nextAction(input, r, obligations, f);
+  assert.deepEqual([a.kind, a.task_id, a.reason[0].term, a.until], ['task', 'o1', 'planned_now', at(0, 13)], 'until o2, whose plan is kept');
+  assert.deepEqual(a.alternatives.map((x) => [x.task_id, x.reason[0].term]), [['o3', 'at_risk'], ['o4', 'at_risk']]);
 });
 
 test('S-04: an appointment across town — nothing planned on the way there, on the way back, or in between', () => {

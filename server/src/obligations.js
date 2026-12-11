@@ -140,7 +140,7 @@ function takenBy(pieces, { before, after }) {
  * Work still to do at `now`, in ms (docs "Left"): the estimate less what is done, less the minutes of
  * a block of it in progress since work was last reported (countedFrom).
  */
-function leftAt(task, plan, now) {
+export function leftAt(task, plan, now) {
   const from = countedFrom(task, now);
   const running = plan.blocks.filter((b) => b.task_id === task.id && b.start_ts <= now && b.end_ts > now)
     .reduce((sum, b) => sum + (now - Math.max(b.start_ts, from)), 0);
@@ -217,8 +217,11 @@ export function walksOf(input, plan, { marginPercent = 25 } = {}) {
  * latest start; the one with the margin (`marginPercent` of what is left, at least 15 minutes, up to
  * the grid) the recommended start (walksOf). With rules, breaks as short as the planner's last rung
  * allows; no transitions, no minimum block, no target: the walk is never stricter than the planner.
+ * The answer follows the plan: one the plan meets is never `at_risk` or `behind` (when the walk gave
+ * its time to another, its planned start is its latest and recommended start, `follows_plan`), and
+ * one the plan misses always is.
  * → [{ type, id, title, class, deadline_ts, deadline_kind, remaining_minutes, margin_minutes,
- *      latest_start, recommended_start, planned_start, planned_end, state, short_minutes }]
+ *      latest_start, recommended_start, planned_start, planned_end, state, short_minutes, follows_plan? }]
  */
 export function obligationsOf(input, plan, options = {}) {
   const { now } = input;
@@ -233,14 +236,23 @@ export function obligationsOf(input, plan, options = {}) {
       planned_start: own.length ? Math.min(...own.map((b) => b.start_ts)) : null,
       planned_end: own.length ? Math.max(...own.map((b) => b.end_ts)) : null,
     };
-    if (!exact.has(task.id)) return { ...base, margin_minutes: 0, latest_start: null, recommended_start: null, state: 'later', short_minutes: 0 };
+    if (!exact.has(task.id)) return { ...base, latest_start: null, recommended_start: null, state: 'later', short_minutes: 0 };
     if (left.get(task.id) === 0) return { ...base, latest_start: null, recommended_start: null, state: 'protected', short_minutes: 0 };
     const latest = exact.get(task.id);
-    if (latest.start === null) return { ...base, latest_start: null, recommended_start: null, state: 'behind', short_minutes: Math.ceil(latest.short / MIN) };
+    const late = issues.has(task.id) || plan.health?.[task.id]?.missesDeadline === true;
+    if (latest.start === null) {
+      // The answer follows the plan: when the plan meets the date (its blocks from now hold what is
+      // left) the walk only gave the time to another one first; start by the plan's own start.
+      const ahead = own.filter((b) => b.end_ts > now);
+      if (!late && timeBefore(ahead, task.deadline_ts, now) >= left.get(task.id)) {
+        const start = Math.max(now, Math.min(...ahead.map((b) => b.start_ts)));
+        return { ...base, latest_start: start, recommended_start: start, state: 'protected', short_minutes: 0, follows_plan: true };
+      }
+      return { ...base, latest_start: null, recommended_start: null, state: 'behind', short_minutes: Math.ceil(latest.short / MIN) };
+    }
     const m = margined.get(task.id);
     // Never after the latest start; never before the first moment it can be worked on ("now").
     const recommended = Math.min(latest.start, m.start ?? m.first ?? latest.start);
-    const late = issues.has(task.id) || plan.health?.[task.id]?.missesDeadline === true;
     const planned = timeBefore(own, task.deadline_ts, countedFrom(task, now));
     const covering = own.some((b) => b.start_ts <= now && b.end_ts > now);
     const state = late ? 'at_risk' : recommended <= now && !covering ? 'due_to_start' : 'protected';
