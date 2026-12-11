@@ -1906,3 +1906,50 @@ describe('<App> Today (a server from P5 on)', () => {
   });
 });
 const H_ = 60 * MIN;
+
+describe('<App> taking a change back (a server from 6a on)', () => {
+  const openTasks = () => userEvent.click(screen.getAllByRole('button', { name: /tasks/i })[0]);
+
+  it('a task marked done on the list shows "… · Undo"; Undo takes it back and the page follows', async () => {
+    const data = sampleData();
+    const undoneSchedule = { ...data.schedule, blocks: [{ id: 'b9', task_id: 't1', start_ts: Date.now() + 3 * 3600e3, end_ts: Date.now() + 4 * 3600e3 }] };
+    const server = await renderApp({ data, routes: {
+      'PATCH /tasks/t1': { task: { ...data.tasks[0], status: 'done' }, schedule: data.schedule, journal: { id: 'j1', summary: '‘Write report’ marked done', undoable: true } },
+      'POST /journal/j1/undo': { ok: true, journal: { id: 'j2', summary: 'Took back: ‘Write report’ marked done', undoable: false }, undone: { id: 'j1' }, notes: [], schedule: undoneSchedule },
+    } });
+    await openTasks();
+    await userEvent.click(within(screen.getByText('Write report').closest('.task-row')).getByTitle('Complete'));
+    const line = await screen.findByRole('status');
+    expect(line).toHaveTextContent('‘Write report’ marked done · Undo');
+    const loads = calls(server, 'GET', '/tasks').length;
+    await userEvent.click(within(line).getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('Taken back')).toBeInTheDocument();
+    expect(calls(server, 'POST', '/journal/j1/undo')).toHaveLength(1);
+    await waitFor(() => expect(calls(server, 'GET', '/tasks').length).toBeGreaterThan(loads));
+  });
+
+  it('an older server shows no undo line after a change, and Settings has no Changes', async () => {
+    const data = sampleData();
+    const server = await renderApp({ data, routes: { 'PATCH /tasks/t1': { task: { ...data.tasks[0], status: 'done' }, schedule: data.schedule } } });
+    await openTasks();
+    await userEvent.click(within(screen.getByText('Write report').closest('.task-row')).getByTitle('Complete'));
+    await waitFor(() => expect(calls(server, 'PATCH', '/tasks/t1')).toHaveLength(1));
+    expect(screen.queryByText(/· Undo/)).toBeNull();
+    await userEvent.click(screen.getAllByRole('button', { name: /settings/i })[0]);
+    await waitFor(() => expect(calls(server, 'GET', '/autonomy')).toHaveLength(1));
+    expect(screen.queryByText('Recent changes')).toBeNull();
+    expect(screen.queryByText('What Flow does by itself')).toBeNull();
+    // The journal is read only when its fold is opened: never by a load.
+    expect(calls(server, 'GET', '/journal')).toHaveLength(0);
+  });
+
+  it('Settings shows Recent changes and what Flow does by itself on a server that has them', async () => {
+    await renderApp({ routes: {
+      'GET /autonomy': { levels: ['auto'], classes: [{ class: 'plan.replan', level: 'auto', does: 'Moves blocks that are not pinned', changeable: false, floor: false }] },
+      'GET /journal': { entries: [], more: false },
+    } });
+    await userEvent.click(screen.getAllByRole('button', { name: /settings/i })[0]);
+    expect(await screen.findByText('Recent changes')).toBeInTheDocument();
+    expect(screen.getByText('What Flow does by itself')).toBeInTheDocument();
+  });
+});

@@ -339,7 +339,7 @@ describe('<Settings> more settings', () => {
 
   it('feeds and the feed URL that fail to load leave their sections empty', async () => {
     setup({ routes: { 'GET /sources': offline(), 'GET /feed-info': fail(500, 'Internal error') } });
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3)); // feeds, feed URL and tokens
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4)); // feeds, feed URL, tokens and what Flow does by itself (6a)
     expect(within(section('Calendar feeds')).queryByRole('button', { name: 'Sync' })).toBeNull();
     expect(within(section('Publish your Flow schedule')).queryByRole('button', { name: 'Copy URL' })).toBeNull();
   });

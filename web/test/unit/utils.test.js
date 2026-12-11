@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   MIN, DAY, startOfWeek, daysToLoad, addDays, fmtTime, fmtDateTime, fmtDuration, toLocalInput, fromLocalInput, describeIssue, durationChoices, mergeEdit,
-  localDay, streaksOf, describeShape, describeDayShape, clockOf, describeRelaxed,
+  localDay, streaksOf, describeShape, describeDayShape, clockOf, describeRelaxed, describePlaced, describeWhyNot, describeActor, describeLevel,
 } from '../../src/utils.js';
 
 describe('utils', () => {
@@ -277,5 +277,53 @@ describe('the reasons and relaxations of day shape (P4)', () => {
 
   it('a relaxed rule this UI does not know is skipped', () => {
     expect(describeRelaxed([{ rule: 'lunch', task_ids: ['t1'] }], tasks)).toEqual({});
+  });
+});
+
+// ---------- The journal (a server from 6a on, docs/API.md §4c) ----------
+describe('the words of recent changes', () => {
+  const NOW = new Date(2030, 0, 10, 14, 0).getTime(); // Thursday 14:00, local
+  const at = (day, h, m = 0) => new Date(2030, 0, 10 + day, h, m).getTime();
+
+  it('each reason a plan was made has its words; one this UI does not know has none', () => {
+    const reasons = ['tick', 'retry', 'startup', 'calendar.synced', 'task.changed', 'event.changed', 'block.locked', 'manual', 'profile.changed',
+      'settings.changed', 'day.profile', 'day.started', 'day.reset', 'time.off', 'journal.undo', 'capture.processed'];
+    const said = reasons.map((reason) => describePlaced({ at: at(-2, 14, 5), reason, journal_id: null }, NOW));
+    for (const words of said) expect(words).toMatch(new RegExp(`^Here since Tue ${fmtTime(at(-2, 14, 5))}, .+\\.$`));
+    expect(new Set(said).size).toBeGreaterThan(10);
+    expect(describePlaced({ at: at(-2, 14, 5), reason: 'calendar.synced' }, NOW)).toBe(`Here since Tue ${fmtTime(at(-2, 14, 5))}, after a calendar changed.`);
+    // Today: the time alone. A reason from a newer server: the time, and no clause.
+    expect(describePlaced({ at: at(0, 9), reason: 'day.started' }, NOW)).toBe(`Here since ${fmtTime(at(0, 9))}, when you started your day.`);
+    expect(describePlaced({ at: at(0, 9), reason: 'something.new' }, NOW)).toBe(`Here since ${fmtTime(at(0, 9))}.`);
+    // An older server (no placed), or a plan no longer kept: nothing.
+    expect(describePlaced(undefined, NOW)).toBeNull();
+    expect(describePlaced(null, NOW)).toBeNull();
+  });
+
+  it('each why-not has its sentence; one this UI does not know has none', () => {
+    const codes = ['repeating', 'calendar', 'audit', 'fact', 'is_undo', 'too_large', 'too_old'];
+    const said = codes.map(describeWhyNot);
+    expect(said.every((s) => typeof s === 'string' && /^[A-Z].*\.$/.test(s))).toBe(true);
+    expect(new Set(said).size).toBe(codes.length);
+    expect(describeWhyNot('repeating')).toBe('Repeating events cannot be taken back here.');
+    expect(describeWhyNot('too_old')).toBe('Older than a week.');
+    expect(describeWhyNot('newer_reason')).toBeNull();
+    expect(describeWhyNot(null)).toBeNull();
+  });
+
+  it('who made a change: nothing for the owner, Flow, a buddy by name, something said or another app', () => {
+    const buddies = [{ id: 'b1', name: 'Sam' }];
+    expect(describeActor({ actor: 'user' }, buddies)).toBeNull();
+    expect(describeActor({ actor: 'system' }, buddies)).toBe('Flow');
+    expect(describeActor({ actor: 'buddy:b1' }, buddies)).toBe('Sam');
+    expect(describeActor({ actor: 'buddy:gone' }, buddies)).toBe('A buddy');
+    expect(describeActor({ actor: 'integration:tok1', capture_id: 'c1' }, buddies)).toBe('Said to Flow');
+    expect(describeActor({ actor: 'integration:tok1', capture_id: null })).toBe('Another app');
+    expect(describeActor({ actor: 'someone:new' })).toBeNull();
+  });
+
+  it('what Flow does by itself, in words for each level; a level this UI does not know has none', () => {
+    expect(['auto', 'notify', 'confirm'].map(describeLevel)).toEqual(['Does it', 'Does it and tells you', 'Never by itself']);
+    expect(describeLevel('later')).toBeNull();
   });
 });

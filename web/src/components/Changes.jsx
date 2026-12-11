@@ -1,0 +1,130 @@
+import { useEffect, useState } from 'react';
+import { get, post, put } from '../api.js';
+import { fmtWhen, describeActor, describeWhyNot, describeLevel } from '../utils.js';
+
+const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
+const PAGE = 50;
+/** The one switch of the table this page has a control for (the others come with their phases). */
+const CAPTURE_SWITCH = 'capture.autoCreateTasks';
+
+/** One change: when, who (nothing for the owner), what, and Undo, "Taken back" or why not. */
+function Change({ line, buddies, busy, note, onUndo }) {
+  let action = null;
+  if (line.undone_at) action = <span className="hint">Taken back</span>;
+  else if (line.kind === 'action' && line.undoable) action = <button type="button" className="link-btn" disabled={busy} onClick={() => onUndo(line)}>Undo</button>;
+  else if (describeWhyNot(line.why_not)) action = <span className="hint">{describeWhyNot(line.why_not)}</span>;
+  const who = describeActor(line, buddies);
+  const parts = [
+    <span key="when" className="change-when">{fmtWhen(line.ts)}</span>,
+    who && <span key="who" className="change-who">{who}</span>,
+    <span key="what" className="change-what">{line.summary}</span>,
+    action,
+  ].filter(Boolean);
+  return (
+    <li className={`change${line.undone_at ? ' undone' : ''}`}>
+      {parts.flatMap((part, i) => (i ? [' ', part] : [part]))}
+      {note && <div className="hint change-note">{note}</div>}
+    </li>
+  );
+}
+
+/** Recent changes, read when the fold is opened (GET /journal), newest first; "Older" reads the next page. */
+function Recent({ buddies, refresh, notify }) {
+  const [entries, setEntries] = useState(null);
+  const [more, setMore] = useState(false);
+  const [state, setState] = useState('idle'); // idle | loading | failed | missing
+  const [busy, setBusy] = useState(null); // the id being taken back
+  const [notes, setNotes] = useState({}); // id → the sentence of a refusal
+  const load = async (before) => {
+    setState('loading');
+    try {
+      const page = await get(`/journal?limit=${PAGE}${before ? `&before=${before}` : ''}`);
+      setEntries((list) => (before ? [...list, ...page.entries] : page.entries));
+      setMore(page.more);
+      setState('idle');
+    } catch (e) {
+      setState(e.status === 404 ? 'missing' : 'failed');
+    }
+  };
+  if (state === 'missing') return null;
+  const undo = async (line) => {
+    setBusy(line.id);
+    try {
+      await post(`/journal/${line.id}/undo`);
+      notify('Taken back');
+      refresh().catch(() => {});
+      await load();
+    } catch (e) {
+      setNotes((n) => ({ ...n, [line.id]: e instanceof TypeError ? OFFLINE : e.message }));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <details className="changes-fold" onToggle={(e) => e.currentTarget.open && entries === null && state !== 'loading' && load()}>
+      <summary>Recent changes</summary>
+      {state === 'failed' && <p className="hint">Couldn't load the recent changes</p>}
+      {entries?.length === 0 && <p className="hint">Nothing has changed yet.</p>}
+      {entries?.length > 0 && (
+        <ul className="changes-list">
+          {entries.map((line) => <Change key={line.id} line={line} buddies={buddies} busy={busy !== null} note={notes[line.id]} onUndo={undo} />)}
+        </ul>
+      )}
+      {more && <button type="button" className="link-btn" disabled={state === 'loading'} onClick={() => load(entries.at(-1).ts)}>Older</button>}
+    </details>
+  );
+}
+
+/** What Flow does by itself (GET /autonomy): the server's words, the level in words, and the switch this page has. */
+function ByItself({ policy, onSwitch }) {
+  const rows = policy.classes.filter((c) => describeLevel(c.level));
+  return (
+    <details className="changes-fold">
+      <summary>What Flow does by itself</summary>
+      <ul className="changes-list">
+        {rows.map((c) => (
+          <li key={c.class} className="autonomy-row">
+            {c.does} — {describeLevel(c.level)}
+            {c.changeable && c.setting?.where === 'settings' && c.setting.key === CAPTURE_SWITCH && (
+              <>
+                {' '}
+                <label className="autonomy-switch">
+                  <input type="checkbox" checked={c.level === 'auto'} onChange={(e) => onSwitch(e.target.checked)} />
+                  Let Flow do this by itself
+                </label>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/**
+ * Settings → Changes (a server from 6a on, docs/API.md §4c): Recent changes, each with Undo or why
+ * not, and what Flow does by itself. GET /autonomy is asked once when Settings opens; a server that
+ * does not answer it (an older one) shows neither fold.
+ */
+export default function Changes({ buddies = [], refresh, notify }) {
+  const [policy, setPolicy] = useState(null);
+  const read = () => get('/autonomy').then(setPolicy, () => {});
+  useEffect(() => { read(); }, []);
+  if (!policy) return null;
+  const onSwitch = async (on) => {
+    try {
+      await put('/settings', { capture: { autoCreateTasks: on } });
+    } catch (e) {
+      return notify(`Couldn't change it: ${e.message}`);
+    }
+    await read();
+    notify(on ? 'Flow makes tasks from what you say by itself again' : 'Tasks from what you say now wait in the Inbox');
+  };
+  return (
+    <section className="changes">
+      <h2>🕘 Changes</h2>
+      <Recent buddies={buddies} refresh={refresh} notify={notify} />
+      <ByItself policy={policy} onSwitch={onSwitch} />
+    </section>
+  );
+}

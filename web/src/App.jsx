@@ -14,6 +14,7 @@ import { storedRecording } from './recording.js';
 import { TaskModal, EventModal, ProjectModal } from './components/Modals.jsx';
 import { InboxPanel } from './components/Inbox.jsx';
 import Today from './components/Today.jsx';
+import UndoBar from './components/UndoBar.jsx';
 
 /** The inbox as GET /captures returns it, or null when `value` is not one. */
 const inboxOf = (value) => (value && Array.isArray(value.captures) && value.counts ? value : null);
@@ -448,6 +449,12 @@ export default function App() {
     notify(locked ? 'Pinned — Flow will plan around it' : 'Unpinned');
   };
 
+  // A change taken back: the plan the undo made at once, then everything else it put back.
+  const undone = (reply) => {
+    if (Array.isArray(reply.schedule?.blocks)) setSchedule(reply.schedule);
+    refresh().catch(() => {});
+  };
+
   const projectMap = useMemo(() => Object.fromEntries(projects.map((p) => [p.id, p])), [projects]);
   const taskMap = useMemo(() => Object.fromEntries(tasks.map((t) => [t.id, t])), [tasks]);
   // The kind of activity a capture guessed for the task it became (a server from P4 on): task id → kind.
@@ -717,6 +724,8 @@ export default function App() {
           })}
         />
       )}
+      {/* After a change this page made that can be taken back (a server from 6a on): "… · Undo". */}
+      <UndoBar onUndone={undone} />
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

@@ -687,3 +687,33 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .why-here { margin-bottom: 8px; }
 .day-type-menu .extra-hours { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); padding: 6px 10px; color: var(--text-dim); font-size: 12px; }
 .day-type-menu .extra-hours button { color: var(--accent); padding: 0; width: auto; }
+
+/* ---------- Taking a change back (6a) ---------- */
+/* One line above the toast, for ten seconds: "‘Report’ deleted · Undo". */
+.undo-bar {
+  position: fixed;
+  bottom: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 16px;
+  font-size: 14px;
+  z-index: 201;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+.undo-bar .link-btn { font-size: 14px; font-weight: 600; padding: 4px 2px; }
+@media (max-width: 760px) {
+  .undo-bar { bottom: calc(72px + env(safe-area-inset-bottom)); }
+}
+.changes-fold { margin-top: 8px; }
+.changes-fold summary { cursor: pointer; }
+.changes-list { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.change-when { color: var(--text-dim); font-size: 12px; }
+.change-who { color: var(--accent); font-size: 12px; }
+.change.undone .change-what { text-decoration: line-through; color: var(--text-dim); }
+.change .hint { margin: 0; display: inline; }
+.change .change-note { display: block; color: #f5d27a; }
+.autonomy-switch { display: block; font-size: 12px; color: var(--text-dim); margin-top: 2px; }

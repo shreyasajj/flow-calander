@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { get, post, patch, del } from '../api.js';
 import {
   toLocalInput, fromLocalInput, fmtDuration, fmtDateTime, MIN, describeIssues, durationChoices, mergeEdit,
-  PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS, describeRelaxed, describeBlockWhy,
+  PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS, describeRelaxed, describeBlockWhy, describePlaced,
 } from '../utils.js';
 
 function Modal({ title, children, onClose }) {
@@ -132,7 +132,8 @@ export function TaskModal({
     if (!explainBlock) return undefined;
     let live = true;
     get(`/explain?type=block&id=${encodeURIComponent(explainBlock)}`)
-      .then((r) => live && setWhyHere(describeBlockWhy(r.reasons, Date.now(), taskMap)), () => {}); // none: nothing is said
+      // Since when it is there (`placed`, a server from 6a on), after the why; neither known: nothing is said.
+      .then((r) => live && setWhyHere([describeBlockWhy(r.reasons, Date.now(), taskMap), describePlaced(r.placed)].filter(Boolean).join(' ') || null), () => {});
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- read once per block, not on every refresh of the lists
   }, [explainBlock]);

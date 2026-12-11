@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { apiUrl, serverOrigin, setServerUrl, getServerUrl, get, post, patch, put, del } from '../../src/api.js';
+import { apiUrl, serverOrigin, setServerUrl, getServerUrl, get, post, patch, put, del, setJournalListener } from '../../src/api.js';
 import { installFakeServer, fail } from '../fakeServer.js';
 
 describe('api client', () => {
@@ -71,5 +71,29 @@ describe('api client', () => {
     expect(await put('/settings', { horizonDays: 7 })).toEqual({ method: 'PUT', body: { horizonDays: 7 } });
     expect(await del('/tasks/t1')).toEqual({ method: 'DELETE', body: null });
     expect(calls.every((c) => c.headers['Content-Type'] === 'application/json')).toBe(true);
+  });
+
+  it('one listener hears every write that can be taken back, and nothing else (a server from 6a on)', async () => {
+    const line = (undoable) => ({ id: 'j1', summary: '‘Report’ deleted', undoable });
+    installFakeServer({ routes: {
+      'DELETE /tasks/t1': { ok: true, journal: line(true) },
+      'PUT /settings': { settings: {}, journal: line(false) },
+      'POST /tasks': { task: { id: 't2' }, journal: null },
+      'PATCH /tasks/t2': { task: { id: 't2' } }, // a server before 6a: no journal at all
+      'GET /journal': { entries: [], more: false, journal: line(true) }, // a read is never an act
+      'POST /journal/j9/undo': () => new Response(JSON.stringify({ error: 'This was already taken back', code: 'already_undone' }), { status: 409 }),
+    } });
+    const heard = vi.fn();
+    setJournalListener(heard);
+    await del('/tasks/t1');
+    await put('/settings', {});
+    await post('/tasks', {});
+    await patch('/tasks/t2', {});
+    await get('/journal');
+    await post('/journal/j9/undo').catch(() => {});
+    expect(heard.mock.calls).toEqual([[line(true)]]);
+    setJournalListener(null);
+    await del('/tasks/t1');
+    expect(heard).toHaveBeenCalledOnce();
   });
 });

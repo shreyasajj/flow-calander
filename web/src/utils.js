@@ -628,3 +628,61 @@ export function describeBlockWhy(reasons = [], now = Date.now(), taskMap = {}) {
   const words = reasons.map((r) => BLOCK_PHRASES[r.term]?.(r, now, taskMap) ?? null).filter(Boolean);
   return words.length ? `Why here: ${words.join('; ')}.` : null;
 }
+
+// ---------- The journal: recent changes, undo, what Flow does by itself (a server from 6a on, docs/API.md §4c) ----------
+// The server writes each change's summary and each refusal's sentence; these say only what it sends as a code.
+
+/** Why a plan was made (`placed.reason`, as GET /api/status names reasons), as the end of a sentence. */
+const PLAN_REASONS = {
+  tick: 'as the day went on',
+  retry: 'as the day went on',
+  startup: 'when Flow started',
+  'calendar.synced': 'after a calendar changed',
+  'task.changed': 'after a task changed',
+  'event.changed': 'after an event changed',
+  'block.locked': 'after a block was pinned or let go',
+  manual: 'when you asked to plan again',
+  'profile.changed': 'after your day shape changed',
+  'settings.changed': 'after your settings changed',
+  'day.profile': 'after a day’s type or hours changed',
+  'day.started': 'when you started your day',
+  'day.reset': 'when you planned the rest of the day again',
+  'time.off': 'when you took time off',
+  'journal.undo': 'after a change was taken back',
+  'capture.processed': 'after something you said was sorted',
+};
+
+/** Since when a block is where it is (GET /explain?type=block `placed`): "Here since Tue 14:05, after a calendar changed.", or null. */
+export function describePlaced(placed, now = Date.now()) {
+  if (!placed) return null;
+  const why = PLAN_REASONS[placed.reason];
+  return `Here since ${fmtWhen(placed.at, now)}${why ? `, ${why}` : ''}.`;
+}
+
+const WHY_NOT = {
+  repeating: 'Repeating events cannot be taken back here.',
+  calendar: 'It happened on a calendar Flow only reads.',
+  audit: 'Flow keeps only a note of this.',
+  fact: 'Time worked stays counted.',
+  is_undo: 'This was an undo.',
+  too_large: 'Too large to take back.',
+  too_old: 'Older than a week.',
+};
+
+/** Why a change cannot be taken back (a line's `why_not`), in one sentence, or null. */
+export const describeWhyNot = (code) => WHY_NOT[code] ?? null;
+
+/** Who made a change: null for the owner, "Flow", a buddy's name, "Said to Flow" or "Another app" for an integration. */
+export function describeActor(line, buddies = []) {
+  const [kind, id] = String(line.actor).split(/:(.*)/);
+  if (kind === 'user') return null;
+  if (kind === 'system') return 'Flow';
+  if (kind === 'buddy') return buddies.find((b) => b.id === id)?.name ?? 'A buddy';
+  if (kind === 'integration') return line.capture_id ? 'Said to Flow' : 'Another app';
+  return null;
+}
+
+const LEVELS = { auto: 'Does it', notify: 'Does it and tells you', confirm: 'Never by itself' };
+
+/** A level of GET /autonomy in words, or null for one this UI does not know. */
+export const describeLevel = (level) => LEVELS[level] ?? null;

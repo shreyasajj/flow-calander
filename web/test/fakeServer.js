@@ -131,6 +131,9 @@ export function installFakeServer({ data = sampleData(), routes = {}, authRequir
     // Since P5 what to do now (GET /today): `data.today` when a test sets it, else 404 as a server
     // before P5 answers, so every test of what came before opens on the calendar.
     'GET /today': () => data.today ?? new Response(JSON.stringify({ error: 'not found' }), { status: 404 }),
+    // From 6a, GET /journal, GET /autonomy, POST /day/reset and POST /freedom/take: not routed here, so
+    // they answer 404 as a server before 6a does, and write replies carry no `journal`. A test of 6a
+    // routes them.
   };
   const table = { ...defaults, ...routes };
   const fetchMock = vi.fn(async (input, init = {}) => {

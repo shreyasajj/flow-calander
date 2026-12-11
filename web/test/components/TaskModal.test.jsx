@@ -3,7 +3,7 @@ import { render, screen, fireEvent, within, waitFor } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { TaskModal } from '../../src/components/Modals.jsx';
 import { installFakeServer, fail, offline } from '../fakeServer.js';
-import { fmtDateTime, toLocalInput } from '../../src/utils.js';
+import { fmtDateTime, toLocalInput, fmtWhen } from '../../src/utils.js';
 
 const projects = [{ id: 'p1', name: 'Launch', color: '#000' }];
 
@@ -652,6 +652,25 @@ describe('<TaskModal> why here (a server from P5 on)', () => {
     const plain = installFakeServer();
     render(<TaskModal task={task} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
     expect(plain.calls.filter((c) => c.path === '/explain')).toHaveLength(0);
+  });
+
+  it('a block says since when it is there; without placed the line is as before', async () => {
+    const at = Date.now();
+    installFakeServer({ routes: { 'GET /explain': { ...explained([{ term: 'pinned' }]), placed: { at, reason: 'calendar.synced', journal_id: null }, newer: 1 } } });
+    const { unmount } = render(<TaskModal task={task} explainBlock="b1" projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(await screen.findByText(`Why here: you put it here. Here since ${fmtWhen(at)}, after a calendar changed.`)).toBeInTheDocument();
+    unmount();
+    // A server from P5 (no placed), or a plan no longer kept (null): the line as it was.
+    for (const placed of [undefined, null]) {
+      installFakeServer({ routes: { 'GET /explain': { ...explained([{ term: 'pinned' }]), placed } } });
+      const again = render(<TaskModal task={task} explainBlock="b1" projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+      expect(await screen.findByText('Why here: you put it here.')).toBeInTheDocument();
+      again.unmount();
+    }
+    // Reasons this UI does not know, but a placed: since when, alone.
+    installFakeServer({ routes: { 'GET /explain': { ...explained([{ term: 'a_newer_term' }]), placed: { at, reason: 'day.reset', journal_id: 'j1' } } } });
+    render(<TaskModal task={task} explainBlock="b1" projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(await screen.findByText(`Here since ${fmtWhen(at)}, when you planned the rest of the day again.`)).toBeInTheDocument();
   });
 
   it('closed before the answer comes, nothing is set', async () => {

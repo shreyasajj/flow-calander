@@ -34,6 +34,14 @@ export function sessionEnded() {
   window.dispatchEvent(new Event('flow:unauthorized'));
 }
 
+// The undo line (components/UndoBar.jsx) hears of every write this page makes that can be taken
+// back: a server from 6a on answers a write with `journal: { id, summary, undoable }`. An older
+// server sends none, and then nothing is heard.
+let journalListener = null;
+export function setJournalListener(listener) {
+  journalListener = listener;
+}
+
 export async function api(path, options = {}) {
   const res = await fetch(apiUrl(path), {
     ...options,
@@ -47,6 +55,7 @@ export async function api(path, options = {}) {
   const data = await res.json().catch(() => ({}));
   // A 409 conflict carries the row as the server has it now (`current`), so the edit can be shown against it.
   if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status, code: data.code, fields: data.fields, current: data.current });
+  if (options.method && data?.journal?.undoable) journalListener?.(data.journal);
   return data;
 }
 

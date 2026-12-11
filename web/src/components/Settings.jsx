@@ -5,6 +5,7 @@ import { deviceTimeZone, allTimeZones } from '../timezone.js';
 import { timeAgo } from '../utils.js';
 import { platform } from '../platform.js';
 import DayShape from './DayShape.jsx';
+import Changes from './Changes.jsx';
 
 const DAYS = [
   ['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'],
@@ -632,6 +633,7 @@ export default function Settings({ settings, buddies, auth, refresh, notify, day
         <PublishSection notify={notify} />
         <IntegrationsSection auth={auth} notify={notify} />
         <BuddiesSection buddies={buddies} refresh={refresh} notify={notify} />
+        <Changes buddies={buddies} refresh={refresh} notify={notify} />
       </div>
     </div>
   );
