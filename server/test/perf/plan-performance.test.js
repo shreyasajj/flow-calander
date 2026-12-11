@@ -1,6 +1,7 @@
-// Unit: the planner's time budget (docs/SCHEDULING.md §10): 200 open tasks over 30 days plan in
-// under 200 ms. The median of seven runs, after one to warm up, so one slow run on a busy machine
-// does not fail it; the budget is far above what the planner needs (a few milliseconds here).
+// Performance: the planner's time budget (docs/SCHEDULING.md §10): 200 open tasks over 30 days plan
+// in under 200 ms. The median of seven runs, after one to warm up, so one slow run does not fail
+// it. Run after the unit files, one file at a time (package.json "test:perf"): beside the property
+// files a case measured at a fraction of its budget could take most of it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';

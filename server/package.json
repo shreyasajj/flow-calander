@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "test": "TZ=UTC node --test 'test/unit/**/*.test.js'",
+    "test": "TZ=UTC node --test 'test/unit/**/*.test.js' && npm run test:perf",
+    "test:perf": "TZ=UTC node --test --test-concurrency=1 'test/perf/**/*.test.js'",
     "test:component": "TZ=UTC node --test 'test/component/**/*.test.js'",
     "test:integration": "TZ=UTC node --test --test-concurrency=1 'test/integration/**/*.test.js'",
     "lint": "eslint ."

@@ -497,6 +497,7 @@ The session stays valid while it is used and ends after `SESSION_DAYS` without u
 | Suite | Command | What it covers |
 |---|---|---|
 | Unit, server | `npm test --prefix server` | Pure logic: the planner, iCal parser/writer, URL helpers and config. **Must cover these files 100% on its own.** |
+| Performance, server | `npm run test:perf --prefix server` (the end of `npm test`) | The time budgets of the planner, the check and Today (`server/test/perf`), one file at a time after the unit files, so no other suite shares the machine while they are measured. |
 | Unit, UI | `npx vitest run test/unit` in `web/` | The API client, date/time helpers and the app's extension points. **Must cover these files 100% on its own.** |
 | Component, server | `npm run test:component --prefix server` | The real server process with a throwaway database, but with every outside service (Ollama, Whisper, calendar feeds, CalDAV, a buddy's instance) replaced by a fake that each test controls. **Happy and unhappy paths.** |
 | Component, UI | `npm test --prefix web` | React components with a fake API (React Testing Library). **Happy and unhappy paths.** |

@@ -14,7 +14,7 @@ import { readToday, readObligations, unknownsOf, checkFreedom, checkSpan, CheckE
 import { obligationsOf } from '../../src/obligations.js';
 import { planInput } from '../../src/scheduler.js';
 import { readPlan } from '../../src/plan-store.js';
-import { scenario, ids, cpuMedian } from '../support/plan-corpus.js';
+import { ids } from '../support/plan-corpus.js';
 import { runIntent } from '../../src/intents.js';
 
 const MIN = 60 * 1000;
@@ -23,8 +23,6 @@ const MONDAY = Date.UTC(2030, 0, 7);
 const at = (day, hh, mm = 0) => MONDAY + day * 24 * H + hh * H + mm * MIN;
 const hours = (days, start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: days.includes(d), start, end }]));
 const SETTINGS = { horizonDays: 7, workHours: hours(['mon', 'tue', 'wed', 'thu', 'fri'], '09:00', '17:00'), personalHours: hours(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], '18:00', '22:00') };
-/** Under c8 every line is counted: budgets of CPU time stretch by this much there. */
-const COVERAGE_FACTOR = process.env.NODE_V8_COVERAGE ? 3 : 1;
 
 /** A database with the usual week's hours, day shape off unless `shape`, and `tasks` and `events`. */
 function setup({ tasks = [], events = [], shape = false, settings = SETTINGS } = {}) {
@@ -203,18 +201,6 @@ test('what covers now: an event, the way there, a break, in that order', () => {
   assert.deepEqual(readToday(db, at(0, 13, 10), deps).current, { kind: 'travel', id: 'nobody', title: null, start_ts: at(0, 13), end_ts: at(0, 13, 30) });
   // At night: the day has ended.
   assert.equal(readToday(db, at(1, 1), deps).freedom.open_minutes_today, 0);
-});
-
-test('today for 200 tasks over 30 days is composed within 30 ms, the whole list of obligations within 150', () => {
-  const input = scenario(1, { tasks: 200, events: 60, horizonDays: 30, with: { hard: 0.5 } });
-  const settings = { ...SETTINGS, horizonDays: 30 };
-  const { db, deps } = setup({ tasks: input.tasks.map((t) => ({ ...t, deadline_kind: t.deadline_kind ?? 'soft' })), events: input.events, settings });
-  replan(db, 'test', input.now, deps);
-  const ms = cpuMedian(() => readToday(db, input.now, deps));
-  assert.ok(ms < 30 * COVERAGE_FACTOR, `${ms.toFixed(1)} ms`);
-  // The whole list checks more of its starts with the planner, and still within 150 ms.
-  const list = cpuMedian(() => readObligations(db, input.now, deps), 3);
-  assert.ok(list < 150 * COVERAGE_FACTOR, `${list.toFixed(1)} ms`);
 });
 
 // ---------- "could I take this time off?" ----------
