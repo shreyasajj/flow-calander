@@ -415,3 +415,25 @@ describe('recent changes and undo over HTTP', () => {
     assert.deepEqual(why.placed, { at: data.schedule.generatedAt, reason: 'task.changed', journal_id: data.journal.id });
   });
 });
+
+describe('the audit beside other writes', () => {
+  test('a calendar read again while a task is marked done: one line each, and none for the other', async () => {
+    const ics = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n';
+    const feed = await startFake({ 'GET /cal.ics': { body: ics, headers: { 'Content-Type': 'text/calendar' } } });
+    try {
+      const { data } = await send('POST', '/sources', { name: 'Slow', url: `${feed.url}/cal.ics` });
+      feed.on('GET /cal.ics', () => new Promise((resolve) => { setTimeout(() => resolve({ body: ics, headers: { 'Content-Type': 'text/calendar' } }), 500); }));
+      const task = await newTask('Done during a sync');
+      const from = count();
+      const syncing = send('POST', `/sources/${data.source.id}/sync`);
+      await new Promise((r) => { setTimeout(r, 100); });
+      assert.equal((await send('PATCH', `/tasks/${task.id}`, { status: 'done' })).status, 200);
+      assert.equal((await syncing).status, 200);
+      const added = lines().slice(from).map((l) => [l.verb, l.summary]);
+      assert.deepEqual(added.sort(), [['audit', 'A calendar was read again'], ['task.done', '‘Done during a sync’ marked done']]);
+      await send('DELETE', `/sources/${data.source.id}`);
+    } finally {
+      await feed.stop();
+    }
+  });
+});
