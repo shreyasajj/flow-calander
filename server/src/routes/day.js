@@ -30,7 +30,7 @@ function refused(res, fn) {
 
 /**
  * @param app  Express app (sign-in already required under /api)
- * @param {{ db, uid, replan, now, startDay }} deps   replan(reason) → the stored schedule; now() → ms;
+ * @param {{ db, uid, replan, now, startDay }} deps   replan(reason, options?) → the stored schedule; now() → ms;
  *   startDay({ at, source }) → { day, started_at, start_source, already_started, schedule } (scheduler.js startMyDay)
  */
 export function installDay(app, { db, uid, replan, now, startDay }) {
@@ -100,7 +100,8 @@ export function installDay(app, { db, uid, replan, now, startDay }) {
       if (!(e instanceof DayProfileError)) throw e;
       return notFound(res, 'Day type'); // the date and the value were checked above: only the day type can be unknown
     }
-    const schedule = replan('day.profile');
+    // From that day on the plan is made again, so taking a day off back gives its work back.
+    const schedule = replan('day.profile', { releaseDay: day });
     res.json({ day: describeDays(db, now(), { day }).days[0], schedule });
   });
 }

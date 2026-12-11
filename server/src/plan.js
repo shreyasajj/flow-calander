@@ -258,14 +258,14 @@ export function contains(list, s, e) {
  * → { blocks: (carried rows | { task_id, start_ts, end_ts })[], health, byTask }
  */
 function run(input, releaseBefore, drop = []) {
-  const { tasks, events, settings, now, previous, fresh, areas, busy: hardBusy, shape } = input;
+  const { tasks, events, settings, now, previous, releaseFrom, areas, busy: hardBusy, shape } = input;
   const startFrom = ceilGrid(now);
   const horizonEnd = horizonEndOf(settings, now);
   const taskById = new Map(tasks.map((t) => [t.id, t]));
   const freezeEnd = now + FREEZE_MINUTES * MIN;
   const classOf = (b) => (b.locked ? PINNED : b.start_ts < freezeEnd ? FROZEN : KEPT);
   const candidates = previous
-    .filter((b) => b.end_ts > now && taskById.has(b.task_id) && (!fresh || b.locked || b.start_ts <= now))
+    .filter((b) => b.end_ts > now && taskById.has(b.task_id) && (b.locked || b.start_ts <= now || b.start_ts < releaseFrom))
     .sort((a, b) => classOf(a) - classOf(b) || byStart(a, b));
 
   // Validity is judged on windows from the start of the earliest offered block (one in progress began
@@ -717,6 +717,8 @@ function assignRows(blocks, previous, makeId) {
  *   free before and after each of its blocks, inside its windows.
  * @param {{ id, task_id, start_ts, end_ts, seq, locked }[]} [p.previous]  the stored blocks
  * @param {boolean} [p.fresh]  ignore previous positions except pinned blocks and a block in progress
+ * @param {number} [p.releaseFrom]  the same for the previous positions that start at or after this
+ *   moment only (a date given another day type: from that day on the plan is made again)
  * @param {() => string} [p.makeId]
  * @param {object} [p.shape]  the rules of a day's shape (minutes): { focus: { preferred, min, max },
  *   recovery: { minutes, min }, smallTask?, transition?: { sameContext, fallback, pairs } }. Absent: none.
@@ -734,7 +736,7 @@ function assignRows(blocks, previous, makeId) {
  *   blocks that ended a short while ago, to be stored with the plan.
  */
 export function planSchedule({
-  tasks, events, settings, now, previous: stored = [], fresh = false, makeId = randomUUID, windows, busy = [], shape, previousShape: storedShape = [],
+  tasks, events, settings, now, previous: stored = [], fresh = false, releaseFrom, makeId = randomUUID, windows, busy = [], shape, previousShape: storedShape = [],
   past: storedPast = [], days, previousRelaxed = [], rebuildDay,
 }) {
   // The day just started is planned again from now: what the plan held in it (not pinned) was
@@ -747,7 +749,8 @@ export function planSchedule({
   // before now) to the horizon: every later step reads one concrete list either way.
   const from = Math.min(ceilGrid(now), ...previous.filter((b) => b.end_ts > now).map((b) => b.start_ts));
   const areas = areaLists(windows ?? windowsFromHours(settings, from, horizonEndOf(settings, now)));
-  const input = { tasks, events, settings, now, previous, fresh, areas, busy };
+  // Previous positions from this moment on are not offered (pins and a block in progress are).
+  const input = { tasks, events, settings, now, previous, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, busy };
   // The rules are added only when given: without them every step is the plan of P3.
   if (shape) {
     const rules = rulesOf(shape);
@@ -764,7 +767,7 @@ export function planSchedule({
   // An option is tried on the plan just made, as the replan after taking it will be.
   let tried = 0;
   const relaxed = relaxedOf(input, best);
-  const trial = (changed) => settle({ ...changed, previous: blocks, previousRelaxed: relaxed, fresh: false }, () => `trial-${tried++}`).best;
+  const trial = (changed) => settle({ ...changed, previous: blocks, previousRelaxed: relaxed, releaseFrom: Infinity }, () => `trial-${tried++}`).best;
   const result = { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial), shape: rows, relaxed };
   // With rules, the blocks that ended a short while ago go with the plan: once they are no longer
   // stored, the next replan still counts them in their session.
@@ -816,7 +819,7 @@ function settle(input, makeId, rounds = SETTLE_ROUNDS) {
   let best = ladderRun(input);
   let blocks = assignRows(best.blocks, input.previous, makeId);
   for (let round = 0; round < rounds; round++) {
-    const next = ladderRun({ ...input, previous: blocks, previousRelaxed: relaxedOf(input, best), fresh: false });
+    const next = ladderRun({ ...input, previous: blocks, previousRelaxed: relaxedOf(input, best), releaseFrom: Infinity });
     // The same places for the same tasks: carried or placed again where they were.
     const at = (list) => list.map((b) => `${b.task_id} ${b.start_ts} ${b.end_ts}`).sort().join();
     const same = at(next.blocks) === at(blocks);

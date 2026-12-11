@@ -38,7 +38,8 @@ function eventTravel(events) {
  * (`shape`), the owner's days by the rollover with each one's target (`days`), the night's sleep
  * as busy time, and from the newest stored plan its shape rows, the blocks that ended a short
  * while ago and what it relaxed. Off, none of these: the planner makes the plan of P3.
- * deps = { getSettings(), makeId() }      options = { fresh?, rebuildDay?: { from, to } (day shape on only) }
+ * deps = { getSettings(), makeId() }      options = { fresh?, releaseDay?: 'YYYY-MM-DD' (a date whose day type
+ * changed: kept positions from the start of that day on are not offered), rebuildDay?: { from, to } (day shape on only) }
  */
 export function planInput(db, now, deps, options = {}) {
   const { horizonDays } = deps.getSettings();
@@ -56,6 +57,7 @@ export function planInput(db, now, deps, options = {}) {
     now,
     previous,
     fresh: Boolean(options.fresh),
+    ...(options.releaseDay ? { releaseFrom: daySpan(options.releaseDay, profile.rollover).from } : {}),
     windows: expandWindows(model, from, to),
     busy: [...expandBusy(model, on ? { sleep: profile.sleep } : {}, from, to), ...eventTravel(events)],
     makeId: deps.makeId,
@@ -91,7 +93,7 @@ export function computePlan(db, now, deps, options = {}) {
  * sets kv plan_dirty and rethrows; on success clears it. Records kv plan_day (the local day of
  * `now`) and plan_shape_day (the owner's day by the rollover) when they change.
  * deps = { getSettings(), refreshSeries(now) → occurrences written, makeId(), emit(type, payload) }
- * options = { fresh?, inputsChanged?, rebuildDay? }
+ * options = { fresh?, inputsChanged?, releaseDay?, rebuildDay? }
  * → the stored schedule (readPlan)
  */
 export function replan(db, reason, now, deps, options = {}) {

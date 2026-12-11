@@ -464,6 +464,32 @@ test('a profile with commute keeps the time around work free', () => {
   assert.deepEqual(spans(computePlan(db, at(0, 6, 30), deps)), [['p', at(0, 9), at(0, 11)]]);
 });
 
+test('a day taken off and given back gets its work back, at any hour of that day', () => {
+  // Monday, work 09:00–17:00: before work starts, at its start, in the middle, near its end, after it.
+  for (const now of [at(0, 6), at(0, 9), at(0, 12, 10), at(0, 15, 50), at(0, 19)]) {
+    const { db, deps } = setup({ tasks: [{ id: 'report', duration_minutes: 60 }] });
+    const before = spans(replan(db, 'task.changed', now, deps));
+    setOverride(db, '2030-01-07', 'day_off', { now });
+    const off = spans(replan(db, 'day.profile', now, deps, { releaseDay: '2030-01-07' }));
+    assert.ok(off.every(([, s]) => s >= at(1, 4)), `no work on the day off (${new Date(now).toISOString()})`);
+    setOverride(db, '2030-01-07', null, { now });
+    assert.deepEqual(spans(replan(db, 'day.profile', now, deps, { releaseDay: '2030-01-07' })), before, `given back at ${new Date(now).toISOString()}`);
+  }
+});
+
+test('a change to one date leaves the blocks before it where they were', () => {
+  // Kept positions before the date stay; from the date on, the plan is made again.
+  const { db, deps } = setup({ tasks: [{ id: 'a', created_at: 1 }, { id: 'b', created_at: 2 }, { id: 'long', duration_minutes: 600, min_chunk_minutes: 60, created_at: 3 }] });
+  replan(db, 'task.changed', at(0, 8), deps);
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'a'").run();
+  const kept = spans(replan(db, 'task.changed', at(0, 8), deps));
+  assert.deepEqual(kept.find(([id]) => id === 'b'), ['b', at(0, 10), at(0, 11)], 'b keeps its place');
+  const tuesday = spans(replan(db, 'day.profile', at(0, 8), deps, { releaseDay: '2030-01-08' }));
+  for (const block of kept.filter(([, s]) => s < at(1, 4))) assert.ok(tuesday.some((b) => b.join() === block.join()), `${block} stays`);
+  // What was kept on Tuesday was planned again: the hour Monday has free since "a" was done is used.
+  assert.ok(tuesday.some(([id, s]) => id === 'long' && s === at(0, 9)), 'the free hour on Monday is used');
+});
+
 // ---------- day shape (P4 Task 12) ----------
 
 /** Turn day shape on or off, as PUT /api/profile does. */
