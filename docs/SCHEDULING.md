@@ -325,15 +325,14 @@ Weights live in the profile. No percentage is shown to the user; explanations na
 
 Known limit: `tasks.duration_minutes` is `NOT NULL DEFAULT 30`, so "an obligation without an estimate" cannot be told from a 30-minute task and is not an unknown.
 
-**Freedom**:
+**Freedom** (built in P5 as `freedom.js`, pure; read from the planner's input, the stored plan and the obligations above):
 
-```
-free_until      = earliest recommended_start among obligations, or the next fixed event minus its travel buffer, or the sleep window, whichever is first
-next_transition = what happens at free_until, and why
-status          = 'confirmed' if nothing is unknown, else 'estimated' with the list of unknowns
-```
-
-Unknowns that downgrade the status: captures not yet processed, obligations without an estimate, a calendar source whose last sync failed, stale location when travel is involved. This is how "do not give false reassurance" is implemented.
+- **The moment** (`contextAt`), first that applies: `event` (a timed event covers it), `travel` (busy travel or commute, or a travel row of the plan's shape), `sleep` (the night, day shape on), `work_hours` (a window of area work that is not discretionary), else `own_time`. A discretionary window inside work hours is own time.
+- **Boundaries** (`boundaries`): the coming moments that are not the owner's to move, in time order (ties: event, pin, obligation, work hours, sleep): an event's start less its way there (`leave`), a pinned block's start less its task's way there, each obligation's recommended start (firm when hard; a soft date ends free time too, said more softly), the start of each fixed work window, each bedtime.
+- **Free** means the moment is own time and nothing owed that could be worked on now is `due_to_start`, `at_risk` or `behind`. Then `free_until` is the first boundary and `because` names it; otherwise `because` names what holds the moment (the event and its end, the way there, the night, the end of the work window, or the obligation with the earliest latest start).
+- **Caution**: hard obligations the plan cannot meet, most urgent first, at most three, whatever `free` says. One that cannot be worked on now (a work task on a personal evening) does not make the evening unfree, but is said with it: never a bare "free".
+- **Open time today**: from now to the end of the owner's day (tonight's bedtime with day shape on, else the rollover), the minutes of personal and discretionary windows outside fixed work hours with no event, busy time, block or shape row in them. **Flexible time today**: the minutes of blocks there whose task is not owed (`obligations.js` `classOf`) and not pinned. Fixed work hours count for neither, with or without work in them (S-22).
+- `status` is `confirmed` when nothing is unknown, else `estimated` with the unknowns (P5 Task 7: captures not processed, an inbox item still open, a calendar whose last sync failed, a plan that could not be made). This is how "do not give false reassurance" is implemented.
 
 **What-if** ("give me another hour", "clear my evening", "do I have time to go out for two hours?"): call the pure planner with one synthetic hard-busy interval added, and compare with the current plan. The answer lists blocks that move, issues that appear, and the new `free_until`. Nothing is written unless the user accepts. Because the planner is pure and fast, this needs no special machinery.
 

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
 import { applyOption, placements } from '../support/plan-corpus.js';
 import { obligationsOf } from '../../src/obligations.js';
+import { freedomOf } from '../../src/freedom.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -131,6 +132,29 @@ test('S-22: work finished early — the rest of fixed hours is not offered to pe
   const after = plan({ tasks: [...personal, urgent], events: [], settings, now: at(0, 11), windows: loose, previous: d.blocks });
   assert.deepEqual(after.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]), [['w', at(0, 15), at(0, 17)], ['p1', at(0, 17, 30), at(0, 18, 30)], ['p2', at(0, 18, 30), at(0, 19, 30)]]);
   assert.deepEqual(after.issues, []);
+});
+
+test('S-22: work finished early — the rest of fixed hours is neither free time nor open time', () => {
+  // Monday 14:00, no open work task, two personal tasks; work 09:00–17:00, personal 17:30–21:30.
+  const win = (area, start_ts, end_ts, discretionary = false) => ({ start_ts, end_ts, area, discretionary });
+  const personal = [1, 2].map((i) => task({ id: `p${i}`, title: `Project ${i}`, category: 'personal', created_at: i }));
+  const input = { tasks: personal, events: [], settings, now: at(0, 14), windows: [win('work', at(0, 9), at(0, 17)), win('personal', at(0, 17, 30), at(0, 21, 30))] };
+  const r = plan(input);
+  const f = freedomOf(input, r, obligationsOf(input, r), { dayEnd: at(1, 4) });
+  assert.deepEqual([f.free, f.context], [false, 'work_hours']);
+  assert.deepEqual(f.because, { kind: 'work_hours', at: at(0, 17), firm: true });
+  // The evening: four hours, two of them planned for projects nothing is owed for.
+  assert.deepEqual([f.open_minutes_today, f.flexible_minutes_today], [120, 120]);
+});
+
+test('S-22: a discretionary afternoon inside work hours is free time', () => {
+  const win = (area, start_ts, end_ts, discretionary = false) => ({ start_ts, end_ts, area, discretionary });
+  const windows = [win('work', at(0, 9), at(0, 15)), win('work', at(0, 15), at(0, 17), true), win('personal', at(0, 17, 30), at(0, 21, 30)), win('work', at(1, 9), at(1, 17))];
+  const input = { tasks: [], events: [], settings, now: at(0, 15, 30), windows };
+  const r = plan(input);
+  const f = freedomOf(input, r, obligationsOf(input, r), { dayEnd: at(1, 4) });
+  assert.deepEqual([f.free, f.context, f.until], [true, 'own_time', at(1, 9)]);
+  assert.equal(f.open_minutes_today, 90 + 240);
 });
 
 test('S-04: an appointment across town — nothing planned on the way there, on the way back, or in between', () => {
