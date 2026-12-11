@@ -75,6 +75,24 @@ test('S-29: more obligations than time — each one reported with options that h
   }
 });
 
+test('S-29: more obligations than time — working longer on one day is among the trade-offs when it helps', () => {
+  // Monday 09:00: two four-hour obligations and one of ninety minutes, all due at 18:30 today.
+  const tasks = [
+    task({ id: 'w1', title: 'Board pack', duration_minutes: 240, min_chunk_minutes: 60, deadline_ts: at(0, 18, 30), deadline_kind: 'hard' }),
+    task({ id: 'w2', title: 'Budget', duration_minutes: 240, min_chunk_minutes: 60, deadline_ts: at(0, 18, 30), deadline_kind: 'hard' }),
+    task({ id: 'w3', title: 'Minutes', duration_minutes: 90, min_chunk_minutes: 30, deadline_ts: at(0, 18, 30), deadline_kind: 'hard' }),
+  ];
+  const input = { tasks, events: [], settings, now: at(0, 9) };
+  const r = plan(input);
+  const [issue] = r.issues;
+  assert.deepEqual([issue.kind, issue.task_id, issue.shortfall_minutes], ['hard_deadline_miss', 'w3', 90]);
+  const extra = issue.options.at(-1);
+  assert.deepEqual(extra, { action: 'add_window', day: '2030-01-07', start_minute: 1020, end_minute: 1110, area: 'work', minutes: 90 });
+  assert.ok(issue.options.length > 1, 'among the other trade-offs');
+  const after = plan(applyOption(input, r, issue, extra));
+  assert.deepEqual(after.issues, [], 'taken, every date is met');
+});
+
 test('S-29 with day shape: more obligations than time — reported with options that hold under the rules', () => {
   // The same five obligations with sessions of at most four hours and breaks of 30 minutes (15 at
   // the least): the breaks may be shortened, the work still does not fit, and every option offered

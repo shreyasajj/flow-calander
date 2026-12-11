@@ -264,7 +264,7 @@ Built by `docs/superpowers/plans/2026-12-10-phase-4.md`. Where the code differs 
 | Relaxation ladder (§8.4), five rungs | **Three attempts:** every rule; breaks at their minimum; breaks at their minimum and no transitions. Only for hard deadlines, and only the gaps around them. Recorded in `schedule.relaxed`; a remaining miss names `breaks` |
 | Utilisation target (§8.5) | Per day, on the time still ahead; personal tasks of pass 2 only; a soft deadline is met past the target and listed (`relaxed` rule `utilisation`); reason `kept_free`. **Known limit:** measured on the time still ahead (no time log until P6) |
 | Goal floor (§8.5, last paragraph) | Not built; moved to P8, where goals exist |
-| `add_window` option (§7a) | Not built; moved to P5 |
+| `add_window` option (§7a) | Built in P5: one candidate day (the window of the task's area that ends latest such that the shortfall, up to the grid and at most 180 minutes, fits right after it before the deadline with no event, busy time or pin in it), tried like any option with the area lists changed, listed after the others; taken as a window of that date (`day_windows`, migration 8) |
 | Plan summary | The stored plan carries `shape` (recovery, transition and travel rows) and `relaxed`; a plan stored before P4 reads both empty |
 | Operating profile | `GET`/`PUT /api/profile`, keys and ranges in `API.md` §4a.6 and `OPERATING_PROFILE.md`. A change that shapes the plan replans from scratch (pins and a block in progress stay) |
 | Turning it on | Off on a database from before P4, with a single offer; on for a new database |

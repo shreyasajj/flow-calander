@@ -66,3 +66,24 @@ test('pin a block, add a task, the pin holds', async () => {
   assert.deepEqual(fresh.data.schedule.blocks.find((b) => b.id === block.id), { ...block, locked: 1 }, 'even a fresh replan leaves it');
   for (const id of [created.task.id, other.task.id]) await server.api(`/tasks/${id}`, { method: 'DELETE' });
 });
+
+test('a deadline the hours cannot hold: take the offer to work longer that day, and the deadline is met', async () => {
+  const own = await startServer({ APP_PASSWORD: 'it-longer' });
+  try {
+    await clearSeed(own);
+    const nineToFive = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '09:00', end: '17:00' }]));
+    const off = Object.fromEntries(Object.keys(nineToFive).map((d) => [d, { enabled: false, start: '09:00', end: '17:00' }]));
+    await own.api('/settings', { method: 'PUT', body: { workHours: nineToFive, personalHours: off } });
+    const [today] = (await own.api('/day')).data.days;
+    const day = new Date(Date.parse(`${today.day}T00:00:00Z`) + 3 * 24 * H).toISOString().slice(0, 10);
+    const at = (h) => Date.parse(`${day}T00:00:00Z`) + h * H;
+    const { data } = await own.api('/tasks', { method: 'POST', body: { title: 'Tender', duration_minutes: 540, earliest_start_ts: at(9), deadline_ts: at(18), deadline_kind: 'hard' } });
+    const option = data.schedule.issues.find((i) => i.task_id === data.task.id).options.find((o) => o.action === 'add_window');
+    assert.deepEqual([option.day, option.start_minute, option.end_minute, option.minutes], [day, 1020, 1080, 60]);
+    const taken = await own.api(`/day/${option.day}/windows`, { method: 'POST', body: { start_minute: option.start_minute, end_minute: option.end_minute, area: option.area, source: 'option' } });
+    assert.equal(taken.status, 201);
+    assert.deepEqual((await own.api('/schedule')).data.issues, []);
+  } finally {
+    await own.stop();
+  }
+});

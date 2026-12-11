@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule, taskOrder } from '../../src/plan.js';
-import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, checkExtraHours, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -195,6 +195,16 @@ test('every option offered, once taken, removes the issue', () => {
     }
   }
   assert.ok(taken > 150, `${taken} options taken`);
+});
+
+test('with rules, extra hours offered never touch the night, an event or a pinned block, never exceed three hours and end by the deadline', () => {
+  let offering = 0;
+  for (const [input, result] of [...INPUTS.map((input) => [input, plans.get(input)]), ...variation('twenty minutes later').map(([, input, result]) => [input, result])]) {
+    const found = result.issues.flatMap((issue) => issue.options.filter((o) => o.action === 'add_window').map((o) => [issue, o]));
+    for (const [issue, option] of found) checkExtraHours(input, result, issue, option);
+    if (found.length) offering += 1;
+  }
+  assert.ok(offering >= 20, `${offering} plans offering to work longer on one day`);
 });
 
 test('with rules, an option once taken leaves every other task no worse', () => {

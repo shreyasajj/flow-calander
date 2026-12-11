@@ -589,3 +589,32 @@ describe('a write whose replan fails', () => {
     }
   });
 });
+
+describe('working longer on one day (P5)', () => {
+  let server;
+  before(async () => {
+    server = await startServer();
+    await clearSeed(server);
+    const hours = Object.fromEntries(DAYS.map((d) => [d, { enabled: true, start: '09:00', end: '17:00' }]));
+    assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: hours, personalHours: everyDay(false) } })).status, 200);
+  });
+  after(() => server?.stop());
+
+  test('take the offer to work longer on a day and the deadline is met', async () => {
+    const [today] = (await server.api('/day')).data.days;
+    const day = new Date(Date.parse(`${today.day}T00:00:00Z`) + 2 * 24 * H).toISOString().slice(0, 10);
+    const at = (h) => Date.parse(`${day}T00:00:00Z`) + h * H;
+    const { data: created } = await post(server, '/tasks', { title: 'Grant report', duration_minutes: 570, min_chunk_minutes: 30, earliest_start_ts: at(9), deadline_ts: at(18.5), deadline_kind: 'hard' });
+    const id = created.task.id;
+    const issue = created.schedule.issues.find((i) => i.task_id === id);
+    assert.deepEqual([issue.kind, issue.shortfall_minutes], ['hard_deadline_miss', 90]);
+    const option = issue.options.find((o) => o.action === 'add_window');
+    assert.deepEqual(option, { action: 'add_window', day, start_minute: 1020, end_minute: 1110, area: 'work', minutes: 90 });
+    const { start_minute, end_minute, area } = option;
+    const taken = await post(server, `/day/${option.day}/windows`, { start_minute, end_minute, area, source: 'option' });
+    assert.equal(taken.status, 201);
+    assert.equal(taken.data.schedule.issues.some((i) => i.task_id === id), false, 'the issue is gone');
+    assert.ok(taken.data.schedule.blocks.some((b) => b.task_id === id && b.end_ts > at(17) && b.end_ts <= at(18.5)), 'work lies in the new hours');
+    assert.deepEqual(taken.data.day.extra_windows.map((w) => [w.start_minute, w.end_minute, w.source]), [[1020, 1110, 'option']]);
+  });
+});

@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, placements, assertPlanValid, applyOption, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, placements, assertPlanValid, applyOption, checkExtraHours, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -334,7 +334,18 @@ test('every option offered, once taken, removes the issue', () => {
     }
   }
   assert.ok(taken > 500, `${taken} options taken`);
-  assert.deepEqual([...actions].sort(), ['defer_task', 'extend_deadline', 'reduce_estimate', 'reduce_min_chunk', 'unlock']);
+  assert.deepEqual([...actions].sort(), ['add_window', 'defer_task', 'extend_deadline', 'reduce_estimate', 'reduce_min_chunk', 'unlock']);
+});
+
+test('extra hours offered never touch the night, an event or a pinned block, never exceed three hours and end by the deadline', () => {
+  let offering = 0;
+  for (const [input, result] of [...INPUTS.map((input) => [input, plans.get(input)]), ...VARIATIONS.filter(([name]) => name !== 'again').map(([, input, result]) => [input, result])]) {
+    const found = result.issues.flatMap((issue) => issue.options.filter((o) => o.action === 'add_window').map((o) => [issue, o]));
+    for (const [issue, option] of found) checkExtraHours(input, result, issue, option);
+    if (found.length) offering += 1;
+  }
+  // The corpus is not trivial.
+  assert.ok(offering >= 20, `${offering} plans offering to work longer on one day`);
 });
 
 /** Whether `t` misses a deadline of either kind in `result`. */

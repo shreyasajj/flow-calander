@@ -833,8 +833,9 @@ export function planSchedule(args) {
   let tried = 0;
   const relaxed = relaxedOf(input, best);
   // `settled` is what the replan keeps; `replanned()` adds keptCostsNothing (a second settle, so it
-  // is asked only for an option that holds on the first). Two options of different issues can ask
-  // for the same change (the same task deferred to the same moment): it is planned once.
+  // is asked only for an option that holds on the first). An option changes the tasks or, working
+  // longer on one day (add_window), the area lists. Two options of different issues can ask for the
+  // same change (the same task deferred to the same moment): it is planned once.
   const trials = new Map();
   const trial = (changed) => {
     const key = JSON.stringify([changed.tasks, changed.areas]);

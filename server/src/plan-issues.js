@@ -1,6 +1,6 @@
 // What does not fit, why, and what would fix it — pure, like plan.js; imports only plan.js and plan-shape.js.
 // Every option is checked by planning again with that one change, from the plan that offers it.
-import { clipWindows, mergeIntervals, subtractBusy, taskOrder, horizonEndOf, firstEndingAfter, GRID_MS } from './plan.js';
+import { clipWindows, mergeIntervals, subtractBusy, taskOrder, horizonEndOf, firstEndingAfter, localAt, GRID_MS } from './plan.js';
 import { travelOf, streaksOf } from './plan-shape.js';
 
 const MIN = 60 * 1000;
@@ -185,20 +185,56 @@ function harmless(input, result, after, taskId) {
     && after.health[t.id].unscheduledMinutes <= result.health[t.id].unscheduledMinutes));
 }
 
+/** The most extra hours an option may offer on one day. */
+const MAX_EXTRA_MINUTES = 180;
+
+/**
+ * The one day on which working longer could meet `problem`: the window of the task's area that
+ * ends latest such that the time right after it, for the shortfall (up to the grid), lies after now
+ * and after the task may start, ends by the deadline, holds no event, no busy time (so never the
+ * night) and no pinned block with its way there and back, is not already the task's time, and is
+ * at most MAX_EXTRA_MINUTES. Edges are read on the local clock of the date the extra time starts
+ * on, as a window of that date is (day-windows.js). → { day, start_minute, end_minute, area,
+ * minutes, from, to } | null
+ */
+function extraHours(input, result, problem, { hard }) {
+  const { task, shortfall, from } = problem;
+  const minutes = Math.ceil(shortfall / GRID_MS) * 15;
+  if (minutes > MAX_EXTRA_MINUTES) return null;
+  const area = task.category === 'personal' ? 'personal' : 'work';
+  const list = input.areas[area];
+  const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+  const pins = mergeIntervals(withTravel(input.tasks, result.blocks.filter((b) => b.locked && taskById.has(b.task_id))).map((b) => [b.start_ts, b.end_ts]));
+  for (let i = list.length - 1; i >= 0; i--) {
+    const start = list[i][1];
+    if (start < Math.max(from, input.now)) break;
+    const t = new Date(start);
+    const [y, m, d] = [t.getFullYear(), t.getMonth(), t.getDate()];
+    const startMinute = t.getHours() * 60 + t.getMinutes();
+    const end = localAt(y, m, d, startMinute + minutes);
+    if (end > task.deadline_ts || end - start > MAX_EXTRA_MINUTES * MIN || t.getSeconds() || t.getMilliseconds()) continue;
+    if (within(hard, start, end) || within(pins, start, end) || within(list, start, end)) continue;
+    const day = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    return { day, start_minute: startMinute, end_minute: startMinute + minutes, area, minutes, from: start, to: end };
+  }
+  return null;
+}
+
 /**
  * Changes that would remove `problem`, each tried with `trial` (the planner run on the changed
  * input, from the plan just made) and listed only when the task then falls short no more and no
- * other task is worse off for it.
+ * other task is worse off for it. Working longer on one day (add_window) comes last, for a deadline
+ * the task's hours keep it from, with one candidate day and one trial.
  */
-function options(input, result, problem, because, trial) {
+function options(input, result, problem, because, trial, merged) {
   const { kind, task } = problem;
   if (kind === 'locked_conflict') return [{ action: 'unlock', block_id: problem.block.id }];
   const withTask = (changed) => input.tasks.map((t) => (t.id === task.id ? changed : t));
   // Checked on the plan the replan keeps, then on the plan it makes once a kept position that
   // costs a hard deadline is let go (plan.js keptCostsNothing): the option holds on both or is not offered.
-  const fixes = (tasks) => {
+  const fixes = (tasks, changes = {}) => {
     const holds = (after) => !falls(tasks.find((t) => t.id === task.id), input, after) && harmless(input, result, after, task.id);
-    const after = trial({ ...input, tasks });
+    const after = trial({ ...input, ...changes, tasks });
     return holds(after) && holds(after.replanned());
   };
   const found = [];
@@ -228,6 +264,12 @@ function options(input, result, problem, because, trial) {
       if (fixes(tasks)) found.push({ action: 'defer_task', task_id: other.id, until: task.deadline_ts, frees_minutes: entry.minutes });
     }
   }
+  const extra = deadline && because.some((b) => b.type === 'outside_hours') ? extraHours(input, result, problem, merged) : null;
+  if (extra) {
+    const areas = { ...input.areas, [extra.area]: mergeIntervals([...input.areas[extra.area], [extra.from, extra.to]]) };
+    const { from: _from, to: _to, ...option } = extra;
+    if (fixes(input.tasks, { areas })) found.push({ action: 'add_window', ...option });
+  }
   return found;
 }
 
@@ -256,7 +298,7 @@ export function findIssues(input, result, trial) {
       required_minutes: Math.round((problem.block ? problem.to - problem.from : leftOf(problem.task)) / MIN),
     };
     issue.because = listed;
-    issue.options = trial && index < ISSUES_WITH_OPTIONS ? options(input, result, problem, listed, trial) : [];
+    issue.options = trial && index < ISSUES_WITH_OPTIONS ? options(input, result, problem, listed, trial, merged) : [];
     return issue;
   });
 }

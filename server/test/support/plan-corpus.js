@@ -10,7 +10,7 @@ import { obligationsOf, walksOf } from '../../src/obligations.js';
 import { freedomOf } from '../../src/freedom.js';
 import { nextAction } from '../../src/next-action.js';
 import { checkSpan } from '../../src/today.js';
-import { planSchedule } from '../../src/plan.js';
+import { planSchedule, localAt as planLocalAt, windowsFromHours } from '../../src/plan.js';
 
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
@@ -1155,7 +1155,10 @@ export const placements = (result) => result.blocks.map((b) => [b.task_id, b.sta
  */
 export function fingerprint(result) {
   const blocks = result.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts, b.seq, b.locked ? 1 : 0]);
-  const text = JSON.stringify([blocks, result.shape ?? null, result.relaxed ?? null, result.health, result.issues]);
+  // Options blanked: an option offered is advice, and a new kind of it (P5's add_window) moves no
+  // block. What is planned, and every issue with its reasons, still is compared.
+  const issues = result.issues.map((i) => ({ ...i, options: [] }));
+  const text = JSON.stringify([blocks, result.shape ?? null, result.relaxed ?? null, result.health, issues]);
   return createHash('sha256').update(text).digest('hex').slice(0, 16);
 }
 
@@ -1230,6 +1233,33 @@ export function cpuMedian(fn, runs = 7) {
  * The input after taking `option` of `issue`, planned from `result` (the plan that offered it), as
  * the server does when the change is saved: a task field is changed, or a block is unpinned.
  */
+/** The time an add_window option adds, as a window: its date's local clock read at both edges. */
+export function extraWindow(option) {
+  const [y, m, d] = option.day.split('-').map(Number);
+  return { start_ts: planLocalAt(y, m - 1, d, option.start_minute), end_ts: planLocalAt(y, m - 1, d, option.end_minute), area: option.area, discretionary: false };
+}
+
+/**
+ * The rule of an add_window option (P5): the time it adds lies after now, ends by the task's
+ * deadline, is at most three hours on the grid, is of the task's area, and touches no event, no
+ * busy time (the night, a commute, travel) and no pinned block with its way there and back. Throws
+ * naming the seed.
+ */
+export function checkExtraHours(input, result, issue, option) {
+  const task = input.tasks.find((t) => t.id === issue.task_id);
+  const w = extraWindow(option);
+  const say = `seed ${input.seed}: ${JSON.stringify(option)} for ${issue.task_id}`;
+  assert.ok(['hard_deadline_miss', 'window_too_small'].includes(issue.kind), `${say}: only for a deadline`);
+  assert.ok(option.minutes <= 180 && option.minutes % 15 === 0 && option.end_minute - option.start_minute === option.minutes, `${say}: at most three hours, on the grid`);
+  assert.equal(option.area, task.category === 'personal' ? 'personal' : 'work', `${say}: the task's area`);
+  assert.ok(w.start_ts >= input.now && w.end_ts <= task.deadline_ts && w.end_ts - w.start_ts <= 180 * MIN, `${say}: after now and by the deadline`);
+  const byId = new Map(input.tasks.map((t) => [t.id, t]));
+  const pins = result.blocks.filter((b) => b.locked && byId.has(b.task_id)).flatMap((b) => [b, ...paddingOf(byId.get(b.task_id), b)]);
+  for (const x of [...input.events, ...(input.busy ?? []), ...pins]) {
+    assert.ok(!(x.start_ts < w.end_ts && w.start_ts < x.end_ts), `${say}: touches ${x.type ?? x.id ?? 'a pin'}`);
+  }
+}
+
 export function applyOption(input, result, issue, option) {
   const tasks = input.tasks.map((t) => {
     if (option.action === 'defer_task' && t.id === option.task_id) return { ...t, earliest_start_ts: option.until };
@@ -1240,8 +1270,11 @@ export function applyOption(input, result, issue, option) {
     return t;
   });
   const previous = result.blocks.map((b) => (option.action === 'unlock' && b.id === option.block_id ? { ...b, locked: 0 } : b));
+  // Working longer on one day: a window of that date, as POST /api/day/:day/windows adds it (an
+  // input in the shape before day profiles gets its weekday hours as windows first).
+  const windows = option.action === 'add_window' ? [...(input.windows ?? windowsFromHours(input.settings, input.now - 2 * DAY, horizonOf(input) + DAY)), extraWindow(option)] : input.windows;
   // With rules the replan also reads the plan's breaks.
-  return { ...input, tasks, previous, fresh: false, ...(input.shape ? { previousShape: result.shape, past: result.past, previousRelaxed: result.relaxed } : {}) };
+  return { ...input, tasks, previous, ...(windows ? { windows } : {}), fresh: false, ...(input.shape ? { previousShape: result.shape, past: result.past, previousRelaxed: result.relaxed } : {}) };
 }
 
 /**

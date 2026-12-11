@@ -281,3 +281,62 @@ test('deferring a task whose block is running is not offered: a block in progres
   const deferred = take(input, r, issue, { action: 'defer_task', task_id: long.id, until: t.deadline_ts, frees_minutes: 120 });
   assert.deepEqual(deferred.blocks.find((b) => b.id === 'run'), running);
 });
+
+// ---------- working longer on one day (P5: add_window) ----------
+
+const extraOf = (r, t) => issueOf(r, t)?.options.find((o) => o.action === 'add_window');
+
+test('ninety minutes short with a free evening before the deadline: working until 18:30 on Thursday is offered', () => {
+  const t = hard(570, at(3, 18, 30), { earliest_start_ts: at(3, 9) });
+  const input = { tasks: [t], events: [], settings, now: at(0, 8), previous: [] };
+  const r = planSchedule({ ...input, makeId: () => `b${++n}` });
+  assert.equal(issueOf(r, t).shortfall_minutes, 90);
+  assert.deepEqual(extraOf(r, t), { action: 'add_window', day: '2030-01-10', start_minute: 1020, end_minute: 1110, area: 'work', minutes: 90 });
+  const after = take(input, r, issueOf(r, t), extraOf(r, t));
+  assert.equal(issueOf(after, t), undefined, 'taken, the deadline is met');
+  assert.ok(after.blocks.some((b) => b.task_id === t.id && b.end_ts === at(3, 18, 30)), 'the work lies in the new hours');
+});
+
+test('the evening holds a concert: not offered', () => {
+  const t = hard(570, at(3, 18, 30), { earliest_start_ts: at(3, 9) });
+  const r = plan([t], [event('Concert', at(3, 17, 30), at(3, 19))]);
+  assert.ok(issueOf(r, t));
+  assert.equal(extraOf(r, t), undefined);
+});
+
+test('it would need four hours: not offered', () => {
+  const t = hard(720, at(3, 21), { earliest_start_ts: at(3, 9) });
+  const r = plan([t]);
+  assert.equal(issueOf(r, t).shortfall_minutes, 240);
+  assert.equal(extraOf(r, t), undefined);
+});
+
+test('the only room is after bedtime: not offered', () => {
+  const t = hard(180, at(3, 23), { category: 'personal', earliest_start_ts: at(3, 18) });
+  const input = { tasks: [t], events: [], settings, now: at(0, 8), previous: [] };
+  const awake = planSchedule({ ...input, makeId: () => `b${++n}` });
+  assert.deepEqual(extraOf(awake, t), { action: 'add_window', day: '2030-01-10', start_minute: 1200, end_minute: 1260, area: 'personal', minutes: 60 }, 'without a night it would be');
+  const night = planSchedule({ ...input, busy: [{ start_ts: at(3, 20), end_ts: at(4, 4), type: 'sleep' }], makeId: () => `b${++n}` });
+  assert.ok(issueOf(night, t));
+  assert.equal(extraOf(night, t), undefined);
+});
+
+test('the deadline is at 17:00 on the day itself: the day before is offered, after the other options', () => {
+  const t = hard(1020, at(3, 17), { earliest_start_ts: at(2, 9) });
+  const r = plan([t]);
+  const { options } = issueOf(r, t);
+  assert.deepEqual(options.at(-1), { action: 'add_window', day: '2030-01-09', start_minute: 1020, end_minute: 1080, area: 'work', minutes: 60 });
+  assert.ok(options.length > 1 && options.slice(0, -1).every((o) => o.action !== 'add_window'), 'it is listed after the other options');
+});
+
+test('a pinned block right after work, or the task\'s own hours going on, leaves no day to offer', () => {
+  const t = hard(570, at(3, 18, 30), { earliest_start_ts: at(3, 9) });
+  const other = task({ category: 'personal' });
+  const pin = { id: 'pin', task_id: other.id, start_ts: at(3, 17, 30), end_ts: at(3, 18), seq: 0, locked: 1 };
+  const pinned = planSchedule({ tasks: [t, other], events: [], settings, now: at(0, 8), previous: [pin], makeId: () => `b${++n}` });
+  assert.ok(issueOf(pinned, t));
+  assert.equal(extraOf(pinned, t), undefined);
+  const long = { ...settings, workHours: weekdays('09:00', '17:00'), personalHours: weekdays('17:00', '20:00') };
+  const own = planSchedule({ tasks: [{ ...t, category: 'personal', earliest_start_ts: at(3, 17), deadline_ts: at(3, 18), duration_minutes: 90 }], events: [], settings: long, now: at(0, 8), previous: [], makeId: () => `b${++n}` });
+  assert.equal(own.issues[0]?.options.find((o) => o.action === 'add_window'), undefined, 'the evening runs on past the deadline');
+});
