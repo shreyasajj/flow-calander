@@ -76,7 +76,7 @@ for (const shape of [false, true]) {
     assert.equal(readPlan(db).planId, out.schedule.planId);
     assert.equal(db.prepare('SELECT reason FROM plans WHERE id = ?').get(out.schedule.planId).reason, 'day.reset');
     const line = getLine(db, out.journal.id);
-    assert.deepEqual([line.verb, line.actor, line.undoable, line.plan_id, line.summary], ['day.reset', 'user', true, out.schedule.planId, 'Planned the rest of today again from 15:00']);
+    assert.deepEqual([line.verb, line.actor, line.undoable, line.plan_id, line.summary], ['day.reset', 'user', true, out.schedule.planId, 'Planned the rest of today again from 3 PM']);
     const kept = JSON.parse(db.prepare('SELECT plan_before FROM journal WHERE id = ?').get(line.id).plan_before);
     assert.deepEqual(placed(kept.blocks), placed(before.blocks));
     // The meeting is kept, nothing is planned over it, and nothing before now is touched.

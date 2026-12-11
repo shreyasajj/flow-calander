@@ -48,7 +48,7 @@ for (const dayShape of [false, true]) {
       // Late at night (day shape on: past bedtime; off: the last hour) nothing is left to plan today.
       if (!data.changed) return assert.ok(dayShape || new Date().getUTCHours() >= 23, 'a gap today is closed');
       assert.deepEqual(data.journal.undoable, true);
-      assert.match(data.journal.summary, /^Planned the rest of today again from \d\d:\d\d$/);
+      assert.match(data.journal.summary, /^Planned the rest of today again from \d{1,2}(:\d\d)? [AP]M$/);
       // Step 3: the pin is where it was; step 8: the work left is planned from now.
       const still = data.schedule.blocks.find((b) => b.id === pin.id);
       assert.deepEqual([still.start_ts, still.end_ts, still.locked], [pin.start_ts, pin.end_ts, 1]);

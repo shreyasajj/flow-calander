@@ -687,7 +687,7 @@ test('each listed command of P6 is recognised, and its near misses are not', () 
   assert.equal(matchIntent('can I take tonight off'), 'evening_off');
 });
 
-const reset = (over) => ({ day: '2030-01-08', changed: true, schedule: { blocks: [] }, moved: [], moved_count: 0, later_minutes: 0, kept: { events: 0, pins: 0 }, short: [], journal: { id: 'j1', summary: 'Planned the rest of today again from 13:00', undoable: true }, ...over });
+const reset = (over) => ({ day: '2030-01-08', changed: true, schedule: { blocks: [] }, moved: [], moved_count: 0, later_minutes: 0, kept: { events: 0, pins: 0 }, short: [], journal: { id: 'j1', summary: 'Planned the rest of today again from 1 PM', undoable: true }, ...over });
 const RESETS = [
   reset({ changed: false, journal: null }),
   reset({
@@ -705,7 +705,7 @@ const RESETS = [
   }),
 ];
 const timeOff = { id: 'e9', title: 'Time off', start_ts: T(18), end_ts: at(0, 23, 30) };
-const taken = (over) => ({ status: 201, body: { ok: true, verdict: 'yes', event: timeOff, moved: [], moved_count: 0, late: [], unplanned_minutes: 0, pinned_inside: [], schedule: { blocks: [] }, journal: { id: 'j2', summary: 'Time off 18:00–23:30', undoable: true }, ...over } });
+const taken = (over) => ({ status: 201, body: { ok: true, verdict: 'yes', event: timeOff, moved: [], moved_count: 0, late: [], unplanned_minutes: 0, pinned_inside: [], schedule: { blocks: [] }, journal: { id: 'j2', summary: 'Time off 6 PM–11:30 PM', undoable: true }, ...over } });
 const TAKES = [
   taken(),
   taken({ verdict: 'yes_but', moved: [{ task_id: 't2', title: 'Expenses', minutes: 60, to_ts: TOMORROW_9, later_day: true }], moved_count: 1 }),

@@ -26,10 +26,15 @@ export class JournalError extends Error {
 export const quoted = (title) => `‘${String(title).length > TITLE_MAX ? `${String(title).slice(0, TITLE_MAX - 1)}…` : title}’`;
 /** The actor of a request (its principal, routes/auth.js): an integration by its token, else the owner. */
 export const actorOf = (principal) => (principal?.kind === 'token' ? `integration:${principal.id}` : 'user');
-/** A moment as a line says it: 14:05, in the planning zone. */
+/**
+ * A moment as a line says it, on the clock voice uses (intents.js sayTime is this): "2:05 PM",
+ * "3 PM", in the planning zone. A summary is also read out ("Took back: …"), so it has one clock.
+ */
 export const clockOf = (ts) => {
   const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const hours = d.getHours();
+  const minutes = d.getMinutes();
+  return `${hours % 12 || 12}${minutes ? `:${String(minutes).padStart(2, '0')}` : ''} ${hours < 12 ? 'AM' : 'PM'}`;
 };
 const cut = (text) => (text.length > SUMMARY_MAX ? `${text.slice(0, SUMMARY_MAX - 1)}…` : text);
 

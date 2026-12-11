@@ -9,6 +9,7 @@
 // Takes the database as an argument; never imports ./db.js; never calls a model.
 
 import { UndoError, describeBlocked } from './undo.js';
+import { clockOf } from './journal.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_WORDS = 8;
@@ -116,13 +117,8 @@ export function lengthOf(text) {
   return { minutes: Math.min(LONGEST, Math.max(SHORTEST, Math.ceil(raw / 15) * 15)), another: /\banother\b/.test(sentence), limited };
 }
 
-/** "9 AM", "9:30 AM", "12 PM", in the server's planning time zone. */
-export function sayTime(ts) {
-  const d = new Date(ts);
-  const hours = d.getHours();
-  const minutes = d.getMinutes();
-  return `${hours % 12 || 12}${minutes ? `:${String(minutes).padStart(2, '0')}` : ''} ${hours < 12 ? 'AM' : 'PM'}`;
-}
+/** "9 AM", "9:30 AM", "12 PM", in the server's planning time zone: the clock of journal lines too. */
+export const sayTime = clockOf;
 
 const midnight = (ts) => new Date(ts).setHours(0, 0, 0, 0);
 const nextMidnight = (ts) => { const d = new Date(ts); d.setHours(24, 0, 0, 0); return d.getTime(); };

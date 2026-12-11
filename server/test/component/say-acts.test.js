@@ -58,7 +58,7 @@ describe('the commands of P6 by voice', () => {
     const line = (await server.api('/journal?limit=1')).data.entries[0];
     assert.deepEqual([line.verb, line.actor], ['day.reset', 'user']);
     const back = await sayIt('undo that');
-    assert.match(back.data.spoken, /^Took back: Planned the rest of today again from \d\d:\d\d\./);
+    assert.match(back.data.spoken, /^Took back: Planned the rest of today again from \d{1,2}(:\d\d)? [AP]M\./);
     assert.equal(back.data.results[0].action, 'updated');
     const after = (await server.api('/schedule')).data;
     // Taken back within the same quarter hour, every block ahead is where it was.
@@ -116,7 +116,7 @@ describe('the commands of P6 by voice', () => {
     const events = (await server.api('/events')).data.filter((e) => e.title === 'Time off');
     if (first.data.results[0].action === 'created') {
       assert.equal(events.length, 1);
-      assert.match(again.data.spoken, /^I did that a moment ago: time off \d\d:\d\d–\d\d:\d\d\. Nothing more was changed\.$/);
+      assert.match(again.data.spoken, /^I did that a moment ago: time off \d{1,2}(:\d\d)? [AP]M–\d{1,2}(:\d\d)? [AP]M\. Nothing more was changed\.$/);
     }
     assert.equal((await server.api('/revision')).data.revision, revision, 'a retry moves no revision');
     assert.equal((await server.api('/journal?limit=200')).data.entries.filter((e) => e.verb === 'time.off').length, events.length);

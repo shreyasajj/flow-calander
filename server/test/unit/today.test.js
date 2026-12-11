@@ -496,7 +496,7 @@ test('taking a free evening makes one event and moves nothing', () => {
   assert.deepEqual([body.event.title, body.event.start_ts, body.event.end_ts], ['Time off', asked.span.from, asked.span.to]);
   assert.deepEqual(db.prepare('SELECT title, start_ts, end_ts, source_id, series_id FROM events').all(), [{ title: 'Time off', start_ts: at(0, 17), end_ts: at(0, 22), source_id: null, series_id: null }]);
   const line = lineOf(db, body.journal.id);
-  assert.deepEqual([line.verb, line.summary, line.undoable, JSON.parse(line.reason)], ['time.off', 'Time off 17:00–22:00', 1, { verdict: 'yes', forced: false, late: [] }]);
+  assert.deepEqual([line.verb, line.summary, line.undoable, JSON.parse(line.reason)], ['time.off', 'Time off 5 PM–10 PM', 1, { verdict: 'yes', forced: false, late: [] }]);
   assert.deepEqual(body.schedule.blocks.map((b) => [b.id, b.start_ts, b.end_ts]), blocks, 'nothing moved');
 });
 

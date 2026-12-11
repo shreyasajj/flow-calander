@@ -9,6 +9,7 @@ import {
   act, note, setPlan, listEntries, getLine, getEntry, prune, quoted, titleOf, JournalError,
   dataChanges, auditSummary, actorOf, clockOf, NOT_AUDITED, MAX_CHANGES, IMAGES_KEPT_MS, ENTRIES_KEPT_MS, ENTRIES_KEPT,
 } from '../../src/journal.js';
+import { sayTime } from '../../src/intents.js';
 
 const NOW = Date.UTC(2030, 0, 7, 10);
 const fresh = () => {
@@ -273,5 +274,14 @@ test('who acted, and when, as a line says it', () => {
   assert.equal(actorOf({ kind: 'session', via: 'header' }), 'user');
   assert.equal(actorOf({ kind: 'open' }), 'user');
   assert.equal(actorOf(undefined), 'user');
-  assert.equal(clockOf(Date.UTC(2030, 0, 7, 9, 5)), '09:05');
+  assert.equal(clockOf(Date.UTC(2030, 0, 7, 9, 5)), '9:05 AM');
+});
+
+test('a line says the time on the clock voice uses: 2:49 PM, 3 PM, 12:15 AM', () => {
+  assert.equal(clockOf(Date.UTC(2030, 0, 7, 14, 49)), '2:49 PM');
+  assert.equal(clockOf(Date.UTC(2030, 0, 7, 15)), '3 PM');
+  assert.equal(clockOf(Date.UTC(2030, 0, 7, 12)), '12 PM');
+  assert.equal(clockOf(Date.UTC(2030, 0, 7, 0, 15)), '12:15 AM');
+  // One clock for every sentence: what a line says and what voice says are the same words.
+  for (const h of [0, 9, 12, 15, 23]) assert.equal(clockOf(Date.UTC(2030, 0, 7, h, 30)), sayTime(Date.UTC(2030, 0, 7, h, 30)));
 });

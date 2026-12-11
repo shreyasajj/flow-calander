@@ -249,7 +249,7 @@ describe('what a line says', () => {
     const { data } = await send('POST', '/capture', { text: 'I need to call the plumber', wait_ms: 3000 });
     const line = await waitFor(() => lines().find((l) => l.capture_id === data.capture.id), { what: 'the sorted capture line' });
     assert.deepEqual([line.actor, line.verb, line.policy, line.undoable], ['system', 'capture.sort', 'capture.create_task', 1]);
-    assert.match(line.summary, /^1 task from what you said at \d\d:\d\d: ‘Call the plumber’$/);
+    assert.match(line.summary, /^1 task from what you said at \d{1,2}(:\d\d)? [AP]M: ‘Call the plumber’$/);
   });
 
   test('a fresh replan that closes a gap is one act, undone by its plan before; one that moves nothing leaves none', async () => {

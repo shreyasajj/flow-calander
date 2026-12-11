@@ -352,7 +352,7 @@ test('"reset my day" is one act of the speaker, linked to the sentence, and "und
   assert.notDeepEqual(v.blocks(), before);
   // Taken back at once, every block is where it was.
   const back = await v.call('undo that', undefined, { kind: 'token', id: 'tok1', scopes: ['say'] });
-  assert.match(back.body.spoken, /^Took back: Planned the rest of today again from 15:00\./);
+  assert.match(back.body.spoken, /^Took back: Planned the rest of today again from 3 PM\./);
   assert.deepEqual(v.blocks(), before);
   assert.equal(v.lines('journal.undo')[0].capture_id, back.body.capture.id);
 });
@@ -362,8 +362,8 @@ test('a retried command acts once: one line, and for undo one thing taken back',
   const first = await v.call('reset my day', 'k1');
   const again = await v.call('reset my day', 'k1');
   assert.equal(again.body.capture.duplicate, true);
-  assert.equal(again.body.spoken, 'I did that a moment ago: planned the rest of today again from 15:00. Nothing more was changed.');
-  assert.deepEqual(again.body.results, [{ type: 'answer', action: 'none', topic: 'day_reset', items: [], data: { journal: { id: v.lines('day.reset')[0].id, summary: 'Planned the rest of today again from 15:00' } } }]);
+  assert.equal(again.body.spoken, 'I did that a moment ago: planned the rest of today again from 3 PM. Nothing more was changed.');
+  assert.deepEqual(again.body.results, [{ type: 'answer', action: 'none', topic: 'day_reset', items: [], data: { journal: { id: v.lines('day.reset')[0].id, summary: 'Planned the rest of today again from 3 PM' } } }]);
   assert.equal(v.lines('day.reset').length, 1);
   assert.equal(dataChanges(v.db), again.changesFrom, 'nothing more written');
   // Undo, retried: the reset is taken back once, and the act before it is never reached.
@@ -386,7 +386,7 @@ test('the same words just now act once; after two minutes they are a new sentenc
   v.clock.now += MIN;
   const again = await v.call('clear my evening');
   assert.equal(again.body.capture.duplicate, true);
-  assert.match(again.body.spoken, /^I did that a moment ago: time off 18:00–23:30\. Nothing more was changed\.$/);
+  assert.match(again.body.spoken, /^I did that a moment ago: time off 6 PM–11:30 PM\. Nothing more was changed\.$/);
   v.clock.now += 2 * MIN;
   const later = await v.call('clear my evening');
   assert.equal(later.body.capture.duplicate, false);

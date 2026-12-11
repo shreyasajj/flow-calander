@@ -546,7 +546,7 @@ describe('a capture sorted is one act', () => {
     const lines = rows('journal');
     assert.equal(lines.length, 1);
     assert.deepEqual([lines[0].actor, lines[0].verb, lines[0].policy, lines[0].capture_id, lines[0].undoable], ['system', 'capture.sort', 'capture.create_task', c.id, 1]);
-    assert.match(lines[0].summary, /^2 tasks from what you said at \d\d:\d\d: ‘Clean the kitchen’, ‘Order an Ethernet cable’$/);
+    assert.match(lines[0].summary, /^2 tasks from what you said at \d{1,2}(:\d\d)? [AP]M: ‘Clean the kitchen’, ‘Order an Ethernet cable’$/);
     // The tasks made and the items they came from; the idea that waits is no change.
     assert.deepEqual(rows('journal_changes').map((r) => [r.tbl, r.op]).sort(), [['capture_items', 'update'], ['capture_items', 'update'], ['tasks', 'insert'], ['tasks', 'insert']]);
     // Taken back: the tasks go and the items are in the inbox again.
@@ -559,7 +559,7 @@ describe('a capture sorted is one act', () => {
     const { db, deps, model, capture, rows } = setup();
     model.answer = { items: [entry({ title: 'Call the plumber' })] };
     await processCapture(db, capture('call the plumber').id, { ...deps, act: acting(db, deps) });
-    assert.match(rows('journal')[0].summary, /^1 task from what you said at \d\d:\d\d: ‘Call the plumber’$/);
+    assert.match(rows('journal')[0].summary, /^1 task from what you said at \d{1,2}(:\d\d)? [AP]M: ‘Call the plumber’$/);
   });
 
   test('with the setting off nothing is made and nothing is journalled', async () => {
