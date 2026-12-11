@@ -187,7 +187,7 @@ test('reading before any plan exists returns the blocks and empty health', () =>
   db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts) VALUES ('old', 'a', 10, 20)").run();
   assert.deepEqual(readPlan(db), {
     blocks: [{ id: 'old', task_id: 'a', start_ts: 10, end_ts: 20, seq: 0, kind: 'task', locked: 0, status: 'planned' }],
-    health: {}, issues: [], generatedAt: null, planId: null,
+    health: {}, issues: [], generatedAt: null, planId: null, shape: [], relaxed: [],
   });
 });
 
@@ -276,4 +276,46 @@ test('after a change made through the API, issues are compared exactly', () => {
   const result = store(plan(three(), { issues: [issueAt(later)] }), { now: later, reason: 'task.changed' });
   assert.equal(result.changed, true, 'the reply shows every reason as it is now');
   assert.deepEqual(readPlan(db).issues, [issueAt(later)]);
+});
+
+// ---------- the shape of the plan (P4) ----------
+
+const row = (start, end, over = {}) => ({ kind: 'travel', start_ts: start, end_ts: end, event_id: 'e', ...over });
+
+test('the shape and what was relaxed are stored and read back', () => {
+  const { db, store } = setup();
+  const shape = [row(NOW + H, NOW + 2 * H), row(NOW + 3 * H, NOW + 4 * H, { event_id: undefined, task_id: 'a' })].map((r) => JSON.parse(JSON.stringify(r)));
+  const relaxed = [{ rule: 'recovery', task_ids: ['a'] }];
+  assert.equal(store(plan(three(), { shape, relaxed })).changed, true);
+  const read = readPlan(db);
+  assert.deepEqual(read.shape, shape);
+  assert.deepEqual(read.relaxed, relaxed);
+});
+
+test('a plan stored before this phase reads with an empty shape', () => {
+  const { db } = setup();
+  db.prepare("INSERT INTO plans (id, created_at, reason, summary, duration_ms) VALUES ('old', 1, 'tick', ?, 1)").run(JSON.stringify({ health: {}, issues: [], counts: {}, moved_minutes: 0 }));
+  const read = readPlan(db);
+  assert.deepEqual([read.shape, read.relaxed, read.planId], [[], [], 'old']);
+});
+
+test('a shape row that only ended does not make a new plan', () => {
+  const { db, store, changes } = setup();
+  const blocks = three();
+  store(plan(blocks, { shape: [row(NOW - 2 * H, NOW - H / 2), row(NOW + H, NOW + 2 * H)] }));
+  const n = changes();
+  // Later, the first row has ended and the planner no longer lists it.
+  const later = store(plan(blocks, { shape: [row(NOW + H, NOW + 2 * H)] }), { now: NOW });
+  assert.equal(later.changed, false);
+  assert.equal(changes(), n);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM plans').get().n, 1);
+});
+
+test('a new shape row with the same blocks is a new plan', () => {
+  const { db, store } = setup();
+  const blocks = three();
+  store(plan(blocks, { shape: [row(NOW + H, NOW + 2 * H)] }));
+  assert.equal(store(plan(blocks, { shape: [row(NOW + H, NOW + 2 * H), row(NOW + 7 * H, NOW + 8 * H)] })).changed, true);
+  assert.equal(readPlan(db).shape.length, 2);
+  assert.equal(store(plan(blocks, { shape: [row(NOW + H, NOW + 2 * H), row(NOW + 7 * H, NOW + 8 * H)], relaxed: [{ rule: 'transitions', task_ids: ['b'] }] })).changed, true, 'what was relaxed counts too');
 });

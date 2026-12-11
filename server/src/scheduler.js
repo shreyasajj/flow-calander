@@ -16,13 +16,23 @@ import { dayKey } from './recurrence.js';
 export const CLOCK_REASONS = new Set(['tick', 'retry', 'startup', 'calendar.synced']);
 
 const DAY = 24 * 60 * 60 * 1000;
+const MIN = 60 * 1000;
+
+/** Each event's travel buffers as busy time of type travel, naming the event: [start − before, start) and [end, end + after). */
+function eventTravel(events) {
+  return events.flatMap((e) => [
+    ...(e.travel_before_minutes ? [{ start_ts: e.start_ts - e.travel_before_minutes * MIN, end_ts: e.start_ts, type: 'travel', event_id: e.id }] : []),
+    ...(e.travel_after_minutes ? [{ start_ts: e.end_ts, end_ts: e.end_ts + e.travel_after_minutes * MIN, type: 'travel', event_id: e.id }] : []),
+  ]);
+}
 
 /**
  * The planner's input, read from the database. Writes nothing. Availability comes from the day
  * profiles (availability_windows, the weekday map, overrides), expanded from 24 hours before now
  * (or the start of an earlier stored block that has not ended) to the horizon: the planner judges a
  * block in progress and a pin against windows that began before now. Busy time is the commute of
- * office days. The weekday hours of the settings are not passed: the tables hold them.
+ * office days and each timed event's travel buffers. The weekday hours of the settings are not
+ * passed: the tables hold them.
  * deps = { getSettings(), makeId() }      options = { fresh? }
  */
 export function planInput(db, now, deps, options = {}) {
@@ -31,15 +41,16 @@ export function planInput(db, now, deps, options = {}) {
   const from = Math.min(now - DAY, ...previous.filter((b) => b.end_ts > now).map((b) => b.start_ts));
   const to = horizonEndOf({ horizonDays }, now);
   const model = readDayModel(db);
+  const events = db.prepare('SELECT id, title, start_ts, end_ts, travel_before_minutes, travel_after_minutes FROM events WHERE all_day = 0').all();
   return {
     tasks: db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all(),
-    events: db.prepare('SELECT id, title, start_ts, end_ts FROM events WHERE all_day = 0').all(),
+    events: events.map(({ travel_before_minutes: _b, travel_after_minutes: _a, ...e }) => e),
     settings: { horizonDays },
     now,
     previous,
     fresh: Boolean(options.fresh),
     windows: expandWindows(model, from, to),
-    busy: expandBusy(model, {}, from, to),
+    busy: [...expandBusy(model, {}, from, to), ...eventTravel(events)],
     makeId: deps.makeId,
   };
 }

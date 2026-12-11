@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { normalizeTask, normalizePlanning, insertTask } from '../../src/tasks.js';
+import { normalizeTask, normalizePlanning, normalizeTravel, insertTask } from '../../src/tasks.js';
 
 test('defaults fill what was not given', () => {
   assert.deepEqual(normalizeTask({ title: ' Buy milk ' }), {
@@ -94,4 +94,19 @@ test('a new task starts at version 1 with the time it was written', () => {
   const plain = insertTask(db, normalizeTask({ title: 'Plain', deadline_ts: 9000 }), { id: 't2', now: 78 });
   assert.deepEqual([plain.deadline_kind, plain.earliest_start_ts, plain.commitment, plain.done_minutes], ['soft', null, 'self', 0]);
   assert.deepEqual(db.prepare("SELECT * FROM tasks WHERE id = 't2'").get(), plain);
+});
+
+test('travel minutes are validated and default to zero', () => {
+  assert.deepEqual(normalizeTravel({}), { travel_before_minutes: 0, travel_after_minutes: 0 });
+  assert.deepEqual(normalizeTravel({ travel_before_minutes: 20, travel_after_minutes: 240 }), { travel_before_minutes: 20, travel_after_minutes: 240 });
+  for (const value of [-1, 241, 1.5, '20', null, true]) {
+    assert.throws(() => normalizeTravel({ travel_before_minutes: value }), /Invalid travel before minutes/, JSON.stringify(value));
+    assert.throws(() => normalizeTravel({ travel_after_minutes: value }), /Invalid travel after minutes/, JSON.stringify(value));
+  }
+});
+
+test('a travel field not mentioned keeps its value', () => {
+  const existing = { travel_before_minutes: 15, travel_after_minutes: 30 };
+  assert.deepEqual(normalizeTravel({ title: 'Renamed' }, existing), existing);
+  assert.deepEqual(normalizeTravel({ travel_after_minutes: 0 }, existing), { travel_before_minutes: 15, travel_after_minutes: 0 });
 });

@@ -315,3 +315,41 @@ describe('the zone of a series', () => {
     assert.ok(listed.filter((e) => e.series_id === routine.event.series_id).every((e) => e.keep_zone === 0 && e.zone === null));
   });
 });
+
+describe('travel around repeating events', () => {
+  test("a repeating event's buffers apply to every occurrence", async () => {
+    const { status, data } = await post('/events', {
+      title: 'Swimming', start_ts: at(1, 18), end_ts: at(1, 19), repeat: { freq: 'weekly' }, fixed: true, travel_before_minutes: 20, travel_after_minutes: 25,
+    });
+    assert.equal(status, 200);
+    const occ = await ofSeries(data.event.series_id);
+    assert.ok(occ.length >= 12);
+    assert.ok(occ.every((e) => e.travel_before_minutes === 20 && e.travel_after_minutes === 25));
+    const rows = data.schedule.shape.filter((r) => occ.some((e) => e.id === r.event_id));
+    assert.ok(rows.some((r) => r.start_ts === at(1, 18) - 20 * 60 * 1000 && r.end_ts === at(1, 18)), 'the way there of the first one');
+    // Changed for the series: every occurrence to come follows; a field not sent keeps its value.
+    const res = await patch(`/events/${occ[1].id}`, { scope: 'series', travel_before_minutes: 40 });
+    assert.equal(res.status, 200);
+    const after = await ofSeries(data.event.series_id);
+    assert.ok(after.every((e) => e.travel_before_minutes === 40 && e.travel_after_minutes === 25));
+    assert.equal((await post('/events', { title: 'Bad', start_ts: at(1, 9), end_ts: at(1, 10), repeat: { freq: 'daily' }, travel_before_minutes: 300 })).status, 400);
+  });
+
+  test('an occurrence edited alone keeps its own', async () => {
+    const { data } = await post('/events', { title: 'Lesson', start_ts: at(2, 16), end_ts: at(2, 17), repeat: { freq: 'weekly' }, fixed: true, travel_after_minutes: 30 });
+    const [first, second] = await ofSeries(data.event.series_id);
+    const res = await patch(`/events/${second.id}`, { travel_after_minutes: 0, travel_before_minutes: 15 });
+    assert.equal(res.status, 200);
+    assert.deepEqual([res.data.event.series_id, res.data.event.travel_before_minutes, res.data.event.travel_after_minutes], [null, 15, 0]);
+    assert.equal(res.data.event.id, second.id);
+    const rest = await ofSeries(data.event.series_id);
+    assert.ok(rest.every((e) => e.travel_after_minutes === 30 && e.travel_before_minutes === 0));
+    assert.ok(rest.some((e) => e.id === first.id));
+    // A one-off event takes travel too, and a later edit without it keeps it.
+    const { data: once } = await post('/events', { title: 'Notary', start_ts: at(3, 11), end_ts: at(3, 12), travel_before_minutes: 35 });
+    assert.equal(once.event.travel_before_minutes, 35);
+    const renamed = await patch(`/events/${once.event.id}`, { title: 'Notary (signing)' });
+    assert.deepEqual([renamed.data.event.travel_before_minutes, renamed.data.event.travel_after_minutes], [35, 0]);
+    assert.equal((await patch(`/events/${once.event.id}`, { travel_after_minutes: 'later' })).status, 400);
+  });
+});

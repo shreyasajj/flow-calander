@@ -26,12 +26,13 @@ export function repeatInfo(series) {
 
 /**
  * Build a series from an event-shaped request: { title, start_ts, end_ts,
- * color, repeat: { freq, interval, days, until }, fixed, keep_zone, zone }. The
+ * color, repeat: { freq, interval, days, until }, fixed, keep_zone, zone, travel_before_minutes,
+ * travel_after_minutes } (the travel is copied to every occurrence). The
  * first occurrence is on start_ts's day, at its time of day: on the clock of
  * `zone` when the series keeps it (only a fixed series can), else on the local
  * clock. Throws on bad input. Returns null when `repeat` says it doesn't repeat.
  */
-export function seriesFromEvent({ title, start_ts, end_ts, color, repeat, fixed, keep_zone = false, zone = null }) {
+export function seriesFromEvent({ title, start_ts, end_ts, color, repeat, fixed, keep_zone = false, zone = null, travel_before_minutes = 0, travel_after_minutes = 0 }) {
   const kept = Boolean(fixed && keep_zone && zone);
   const start_day = kept ? dayKeyIn(start_ts, zone) : dayKey(start_ts);
   const rule = normalizeRepeat(repeat, start_day);
@@ -51,6 +52,8 @@ export function seriesFromEvent({ title, start_ts, end_ts, color, repeat, fixed,
     fixed: fixed ? 1 : 0,
     keep_zone: kept ? 1 : 0,
     zone: kept ? zone : null,
+    travel_before_minutes,
+    travel_after_minutes,
   };
 }
 
@@ -62,8 +65,9 @@ const toRow = (s) => ({ ...s, days: s.days.join(',') });
 export function createSeries(fields, now) {
   const series = { id: uid(), ...fields, created_at: now };
   db.prepare(`INSERT INTO event_series (id, title, color, start_minute, duration_minutes, freq, interval, days,
-    start_day, until_day, fixed, keep_zone, zone, created_at) VALUES (@id, @title, @color, @start_minute, @duration_minutes, @freq,
-    @interval, @days, @start_day, @until_day, @fixed, @keep_zone, @zone, @created_at)`).run(toRow(series));
+    start_day, until_day, fixed, keep_zone, zone, travel_before_minutes, travel_after_minutes, created_at) VALUES (@id, @title, @color,
+    @start_minute, @duration_minutes, @freq, @interval, @days, @start_day, @until_day, @fixed, @keep_zone, @zone,
+    @travel_before_minutes, @travel_after_minutes, @created_at)`).run(toRow(series));
   refreshSeries(now);
   return series;
 }
@@ -76,7 +80,8 @@ export function createSeries(fields, now) {
 export function updateSeries(id, fields, now) {
   db.prepare(`UPDATE event_series SET title=@title, color=@color, start_minute=@start_minute,
     duration_minutes=@duration_minutes, freq=@freq, interval=@interval, days=@days, start_day=@start_day,
-    until_day=@until_day, fixed=@fixed, keep_zone=@keep_zone, zone=@zone WHERE id=@id`).run(toRow({ ...fields, id }));
+    until_day=@until_day, fixed=@fixed, keep_zone=@keep_zone, zone=@zone, travel_before_minutes=@travel_before_minutes,
+    travel_after_minutes=@travel_after_minutes WHERE id=@id`).run(toRow({ ...fields, id }));
   db.prepare('DELETE FROM events WHERE series_id = ? AND start_ts > ?').run(id, now);
   db.prepare('UPDATE events SET version = version + 1, updated_at = ? WHERE series_id = ?').run(now, id);
   refreshSeries(now);
@@ -117,7 +122,7 @@ export function detachOccurrence(event, { keep }) {
 export function refreshSeries(now) {
   const horizon = now + SERIES_DAYS * 24 * 60 * MIN;
   const insert = db.prepare(`INSERT OR IGNORE INTO events (id, title, start_ts, end_ts, color, created_at,
-    series_id, occurrence_day, preferred_start_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    series_id, occurrence_day, preferred_start_ts, travel_before_minutes, travel_after_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const skipped = db.prepare('SELECT 1 FROM series_exceptions WHERE series_id = ? AND day = ?');
   return db.transaction(() => {
     let written = 0;
@@ -125,7 +130,7 @@ export function refreshSeries(now) {
       for (const day of occurrenceDays(s, seriesDay(s, now), seriesDay(s, horizon))) {
         if (skipped.get(s.id, day)) continue;
         const start = s.keep_zone ? atMinuteIn(day, s.start_minute, s.zone) : atMinute(day, s.start_minute);
-        written += insert.run(uid(), s.title, start, start + s.duration_minutes * MIN, s.color, now, s.id, day, start).changes;
+        written += insert.run(uid(), s.title, start, start + s.duration_minutes * MIN, s.color, now, s.id, day, start, s.travel_before_minutes, s.travel_after_minutes).changes;
       }
     }
     return written + layout(now);

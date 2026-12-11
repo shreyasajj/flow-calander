@@ -76,7 +76,32 @@ describe('reading', () => {
       // And the new fields.
       assert.ok(Array.isArray(schedule.issues));
       assert.deepEqual(Object.keys(schedule.blocks[0]).sort(), ['end_ts', 'id', 'kind', 'locked', 'seq', 'start_ts', 'status', 'task_id']);
+      assert.ok(Array.isArray(schedule.shape));
+      assert.ok(Array.isArray(schedule.relaxed));
     }
+  });
+
+  test('a meeting given a travel buffer pushes the work next to it and the plan says why the gap is there', async () => {
+    await server.api('/settings', { method: 'PUT', body: { workHours: everyDay(), personalHours: everyDay(false) } });
+    const start = Math.ceil((Date.now() + 3 * H) / H) * H;
+    const { data: created } = await post(server, '/events', { title: 'Across town', start_ts: start, end_ts: start + H });
+    const { data: task } = await post(server, '/tasks', { title: 'Long work', duration_minutes: 600, min_chunk_minutes: 15 });
+    const busyBefore = task.schedule.blocks.filter((b) => b.task_id === task.task.id && b.end_ts > start - H && b.start_ts < start);
+    assert.ok(busyBefore.length > 0, 'work right before the meeting');
+    const { status, data } = await server.api(`/events/${created.event.id}`, { method: 'PATCH', body: { travel_before_minutes: 60, travel_after_minutes: 30 } });
+    assert.equal(status, 200);
+    assert.deepEqual([data.event.travel_before_minutes, data.event.travel_after_minutes], [60, 30]);
+    for (const b of data.schedule.blocks) assert.ok(b.end_ts <= start - H || b.start_ts >= start + H + 30 * MIN, `block at ${new Date(b.start_ts).toISOString()}`);
+    assert.ok(data.schedule.blocks.some((b) => b.task_id === task.task.id && b.start_ts === start + H + 30 * MIN), 'work starts again when the way back ends');
+    assert.deepEqual(data.schedule.shape.filter((r) => r.event_id === created.event.id), [
+      { kind: 'travel', start_ts: start - H, end_ts: start, event_id: created.event.id },
+      { kind: 'travel', start_ts: start + H, end_ts: start + H + 30 * MIN, event_id: created.event.id },
+    ]);
+    assert.deepEqual((await server.api('/schedule')).data.shape, data.schedule.shape, 'stored as answered');
+    const refused = await server.api(`/events/${created.event.id}`, { method: 'PATCH', body: { travel_after_minutes: 241 } });
+    assert.deepEqual([refused.status, refused.data.error], [400, 'Invalid travel after minutes']);
+    await server.api(`/events/${created.event.id}`, { method: 'DELETE' });
+    await server.api(`/tasks/${task.task.id}`, { method: 'DELETE' });
   });
 
   test('the plan is described in the status', async () => {

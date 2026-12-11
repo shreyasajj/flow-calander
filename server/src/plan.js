@@ -2,6 +2,7 @@
 // feeds it the open tasks, timed events, settings, the time and the stored blocks, and stores the result.
 import { randomUUID } from 'node:crypto';
 import { findIssues, isHard, leftOf, timeBefore, countedFrom } from './plan-issues.js';
+import { shapeRows, travelOf } from './plan-shape.js';
 
 const MIN = 60 * 1000;
 /** Every start the planner chooses is on this grid. */
@@ -203,16 +204,18 @@ export function hardOrder(a, b) {
 /**
  * Place `need` ms of a task into `own` (its area's free list) from `from` on, cutting every piece
  * out of both lists. The minimum block is `m = min(minChunk, need)`: a piece shorter than `m` is
- * skipped, and a piece is shortened when taking all of it would leave a remainder below `m`.
+ * skipped, and a piece is shortened when taking all of it would leave a remainder below `m`. With
+ * travel ({ before, after } in ms), a piece [s, e) needs [s − before, e + after) inside one free
+ * interval of `own`, and that whole span is cut: nothing else lands on the way there or back.
  * → the pieces placed, and what is left unplaced
  */
-function place(need, minChunk, own, other, from) {
+function place(need, minChunk, own, other, from, { before, after } = { before: 0, after: 0 }) {
   const m = Math.min(minChunk, need);
   const pieces = [];
   let i = firstEndingAfter(own, from);
   while (need > 0 && i < own.length) {
-    const start = Math.max(own[i][0], from);
-    const avail = own[i][1] - start;
+    const start = ceilGrid(Math.max(own[i][0] + before, from));
+    const avail = own[i][1] - after - start;
     let take = Math.min(avail, need);
     if (take < need && need - take < m) take = need - m;
     if (take < m) {
@@ -220,8 +223,8 @@ function place(need, minChunk, own, other, from) {
       continue;
     }
     pieces.push([start, start + take]);
-    cut(own, start, start + take);
-    cut(other, start, start + take);
+    cut(own, start - before, start + take + after);
+    cut(other, start - before, start + take + after);
     need -= take;
     i = firstEndingAfter(own, start + take);
   }
@@ -262,8 +265,9 @@ function run({ tasks, events, settings, now, previous, fresh, areas, busy: hardB
     .filter((b) => b.end_ts > now && taskById.has(b.task_id) && (!fresh || b.locked || b.start_ts <= now))
     .sort((a, b) => classOf(a) - classOf(b) || byStart(a, b));
 
-  // Validity is judged on windows from the start of the earliest offered block (one in progress began before now).
-  const windowsFrom = Math.min(startFrom, ...candidates.map((b) => b.start_ts));
+  // Validity is judged on windows from the start of the earliest offered block (one in progress began
+  // before now), counting its way there.
+  const windowsFrom = Math.min(startFrom, ...candidates.map((b) => b.start_ts - travelOf(taskById.get(b.task_id)).before));
   // Sleep, travel and commute are taken like events: nothing new goes there, nothing kept stays there.
   const busy = mergeIntervals(
     [...events, ...hardBusy].filter((e) => e.end_ts > windowsFrom && e.start_ts < horizonEnd).map((e) => [e.start_ts, e.end_ts]),
@@ -291,18 +295,19 @@ function run({ tasks, events, settings, now, previous, fresh, areas, busy: hardB
       const end = Math.min(b.end_ts, counts + rem); // a block takes at most what its task has left
       if (end <= now) continue;
       const cls = classOf(b);
-      // A pin is where the user put it. Anything else must still be free, in hours, after the earliest
-      // start (unless it is in progress: a block in progress always stays, so deferring a task never
-      // removes work under way) and, when kept beyond the freeze window, not released and not past a
-      // hard deadline.
+      const { before, after } = travelOf(task);
+      // A pin is where the user put it. Anything else must still be free, with its way there and
+      // back, in hours, after the earliest start (unless it is in progress: a block in progress
+      // always stays, so deferring a task never removes work under way) and, when kept beyond the
+      // freeze window, not released and not past a hard deadline.
       if (cls !== PINNED && (
         (b.start_ts > now && b.start_ts < (task.earliest_start_ts ?? -Infinity))
-        || !contains(free[areaOf(task)], b.start_ts, end)
+        || !contains(free[areaOf(task)], b.start_ts - before, end + after)
         || (cls === KEPT && (b.start_ts < releaseBefore || (isHard(task) && end > task.deadline_ts)))
       )) continue;
       blocks.push({ id: b.id, task_id: b.task_id, start_ts: b.start_ts, end_ts: end, seq: b.seq, locked: b.locked ? 1 : 0 });
-      cut(free.work, b.start_ts, end);
-      cut(free.personal, b.start_ts, end);
+      cut(free.work, b.start_ts - before, end + after);
+      cut(free.personal, b.start_ts - before, end + after);
       remaining.set(task.id, rem - (end - counts));
       if (cls === KEPT) keptOf.set(task.id, [...(keptOf.get(task.id) ?? []), { id: b.id, ms: end - b.start_ts }]);
     }
@@ -318,9 +323,11 @@ function run({ tasks, events, settings, now, previous, fresh, areas, busy: hardB
   const order = [...tasks.filter(isHard).sort(hardOrder), ...tasks.filter((t) => !isHard(t)).sort(taskOrder)];
   for (const task of order) {
     const area = areaOf(task);
-    const start = Math.max(startFrom, ceilGrid(task.earliest_start_ts ?? startFrom));
+    const travel = travelOf(task);
+    // The way there starts no earlier than now.
+    const start = Math.max(startFrom, ceilGrid(task.earliest_start_ts ?? startFrom), ceilGrid(now + travel.before));
     const { pieces, left } = place(remaining.get(task.id), task.min_chunk_minutes * MIN,
-      free[area], free[area === 'work' ? 'personal' : 'work'], start);
+      free[area], free[area === 'work' ? 'personal' : 'work'], start, travel);
     for (const [start_ts, end_ts] of pieces) blocks.push({ task_id: task.id, start_ts, end_ts });
     remaining.set(task.id, left);
   }
@@ -461,14 +468,16 @@ function assignRows(blocks, previous, makeId) {
  *   availability; absent: built from settings.workHours and personalHours. A work task may go in work
  *   and discretionary windows, a personal task in personal and discretionary windows.
  * @param {{ start_ts, end_ts, type: 'sleep'|'travel'|'commute', event_id? }[]} [p.busy]  hard time
- *   nothing is planned in, like an event; a pin in it stays and is reported.
+ *   nothing is planned in, like an event; a pin in it stays and is reported. Travel with `event_id`
+ *   is an event's buffer. A task's own `travel_before_minutes` / `travel_after_minutes` are kept
+ *   free before and after each of its blocks, inside its windows.
  * @param {{ id, task_id, start_ts, end_ts, seq, locked }[]} [p.previous]  the stored blocks
  * @param {boolean} [p.fresh]  ignore previous positions except pinned blocks and a block in progress
  * @param {() => string} [p.makeId]
- * @returns {{ blocks: { id, task_id, start_ts, end_ts, seq, locked }[], health, issues, shape: [], relaxed: [] }}
+ * @returns {{ blocks: { id, task_id, start_ts, end_ts, seq, locked }[], health, issues, shape, relaxed: [] }}
  *   issues: what does not fit, why, and options that were checked (plan-issues.js). Events should
- *   carry `id` and `title` so the reasons can name them. `shape` and `relaxed` are empty until the
- *   rules of a day's shape are given.
+ *   carry `id` and `title` so the reasons can name them. shape: what is not work (plan-shape.js),
+ *   for now travel. `relaxed` is empty until the rules of a day's shape are given.
  */
 export function planSchedule({ tasks, events, settings, now, previous = [], fresh = false, makeId = randomUUID, windows, busy = [] }) {
   // Without windows, the weekday hours from the earliest block that may still be carried (it began
@@ -480,7 +489,7 @@ export function planSchedule({ tasks, events, settings, now, previous = [], fres
   // An option is tried on the plan just made, as the replan after taking it will be.
   let tried = 0;
   const trial = (changed) => settle({ ...changed, previous: blocks, fresh: false }, () => `trial-${tried++}`).best;
-  return { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial), shape: [], relaxed: [] };
+  return { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial), shape: shapeRows(input, blocks), relaxed: [] };
 }
 
 /** Rounds of planning again from a plan's own result before it is taken as it is. */

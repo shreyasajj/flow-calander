@@ -94,3 +94,26 @@ test('S-22: work finished early — the rest of fixed hours is not offered to pe
   assert.deepEqual(after.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]), [['w', at(0, 15), at(0, 17)], ['p1', at(0, 17, 30), at(0, 18, 30)], ['p2', at(0, 18, 30), at(0, 19, 30)]]);
   assert.deepEqual(after.issues, []);
 });
+
+test('S-04: an appointment across town — nothing planned on the way there, on the way back, or in between', () => {
+  // Monday 12:00. A 14:00–15:00 appointment with 45 minutes there and 30 back (the scheduler turns an
+  // event's buffers into busy time with its id); a day full of work; a two-hour report due at 15:00.
+  const appointment = { id: 'dentist', title: 'Dentist', start_ts: at(0, 14), end_ts: at(0, 15) };
+  const busy = [
+    { start_ts: at(0, 13, 15), end_ts: at(0, 14), type: 'travel', event_id: 'dentist' },
+    { start_ts: at(0, 15), end_ts: at(0, 15, 30), type: 'travel', event_id: 'dentist' },
+  ];
+  const report = task({ id: 'report', title: 'Report', duration_minutes: 120, deadline_ts: at(0, 15), deadline_kind: 'hard' });
+  const backlog = task({ id: 'backlog', title: 'Backlog', duration_minutes: 600 });
+  const r = plan({ tasks: [report, backlog], events: [appointment], busy, settings, now: at(0, 12) });
+  for (const b of r.blocks) assert.ok(b.end_ts <= at(0, 13, 15) || b.start_ts >= at(0, 15, 30), `${b.task_id} at ${new Date(b.start_ts).toISOString()}`);
+  assert.ok(r.blocks.some((b) => b.start_ts === at(0, 15, 30)), 'the next block starts when the way back ends');
+  assert.deepEqual(r.shape, [
+    { kind: 'travel', start_ts: at(0, 13, 15), end_ts: at(0, 14), event_id: 'dentist' },
+    { kind: 'travel', start_ts: at(0, 15), end_ts: at(0, 15, 30), event_id: 'dentist' },
+  ]);
+  const issue = r.issues.find((i) => i.task_id === 'report');
+  assert.equal(issue.kind, 'hard_deadline_miss');
+  assert.equal(issue.shortfall_minutes, 45);
+  assert.deepEqual(issue.because.slice(0, 2), [{ type: 'event', id: 'dentist', title: 'Dentist', minutes: 60 }, { type: 'travel', minutes: 45 }]);
+});

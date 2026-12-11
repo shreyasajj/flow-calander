@@ -476,6 +476,23 @@ Field messages: `required`, `invalid`, `too long`, `out of range`, `off step`, `
 
 `from`/`to` are the day's edges; `windows` and `busy` are clipped to them. `override` is true when the date has its own day type. `shape.on` is the profile's `day_shape`; `offer` is true while it is off because an existing database was migrated and the owner has not answered. `sleep` is the night that begins on that date (`sleep.bedtime_minute` for `sleep.minutes`) and `null` while day shape is off; while it is on, sleep is also in `busy`. `started_at`/`start_source` say when the day was started (filled from a later task). Reading writes nothing.
 
+### 4a.5 New: travel before and after events and tasks; the plan lists what is not work
+
+- **Fields.** Tasks and events carry `travel_before_minutes` and `travel_after_minutes`: whole minutes 0–240, default 0. `POST`/`PATCH /api/tasks` and `POST`/`PATCH /api/events` accept them; a field not sent keeps its value; anything else is `400` (`"Invalid travel before minutes"`). With `scope: "series"` they are stored on the series and copied to every occurrence it makes; an occurrence edited alone keeps its own. Every task and event read returns both.
+- **Imported events** accept a `PATCH` of these two fields (and `version`) and nothing else; any other field still answers `400 { "error": "Synced events are managed by their calendar feed" }`. A sync keeps them: by the event's UID, and when the feed moved a single event (its occurrence UID changes with its start), the travel moves with it. A sync never changes them, and they are not part of what decides whether a sync changed anything.
+- **Planning.** An event's buffers, `[start − before, start)` and `[end, end + after)`, are busy time nothing is planned in (merged with everything else, never added up). A task's way there and back are kept free around each of its blocks, inside that task's windows, and the way there never starts before now. A pin is never moved; one inside a buffer is reported as `locked_conflict` with a reason of type `travel`. A block kept from the last plan that a new buffer covers is planned again.
+- **`GET /api/schedule`** (and every reply's `schedule`) gains `shape` and `relaxed`:
+
+```json
+"shape": [
+  { "kind": "travel", "start_ts": 0, "end_ts": 0, "event_id": "e1" },
+  { "kind": "travel", "start_ts": 0, "end_ts": 0, "task_id": "t1" }
+],
+"relaxed": []
+```
+
+`shape` lists what is not work, in start order (ties: kind, then id): for now one `travel` row per event buffer (with `event_id`; busy travel of no event has neither id) and per task's way there or back (with `task_id`). Rows of one owner that touch are one; a row ends at the horizon at the latest; rows that have ended are left out. Later kinds: `recovery`, `transition`. `relaxed` lists rules a hard deadline relaxed (empty until then). A plan stored before this phase reads with both empty; a row that only ended does not count as a change of plan. The block objects are unchanged.
+
 ---
 
 ## 5. P4–P8: day, freedom, focus, coaching, portfolio (provisional)

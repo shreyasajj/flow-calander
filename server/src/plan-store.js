@@ -100,15 +100,16 @@ const latestPlan = (db) => db.prepare('SELECT * FROM plans ORDER BY created_at D
 
 /**
  * The stored plan, as GET /api/schedule returns it.
- * → { blocks: [{ id, task_id, start_ts, end_ts, seq, kind, locked, status }], health, issues, generatedAt, planId }
- * Blocks in start order (then id). Before any plan row exists: health {}, issues [], generatedAt and planId null.
+ * → { blocks: [{ id, task_id, start_ts, end_ts, seq, kind, locked, status }], health, issues, generatedAt, planId, shape, relaxed }
+ * Blocks in start order (then id). Before any plan row exists: health {}, issues [], generatedAt and
+ * planId null. `shape` and `relaxed` as the planner gave them; [] for a plan stored before P4.
  */
 export function readPlan(db) {
   const blocks = db.prepare('SELECT id, task_id, start_ts, end_ts, seq, kind, locked, status FROM schedule_blocks ORDER BY start_ts, id').all();
   const plan = latestPlan(db);
-  if (!plan) return { blocks, health: {}, issues: [], generatedAt: null, planId: null };
-  const { health, issues } = JSON.parse(plan.summary);
-  return { blocks, health, issues, generatedAt: plan.created_at, planId: plan.id };
+  if (!plan) return { blocks, health: {}, issues: [], generatedAt: null, planId: null, shape: [], relaxed: [] };
+  const { health, issues, shape = [], relaxed = [] } = JSON.parse(plan.summary);
+  return { blocks, health, issues, generatedAt: plan.created_at, planId: plan.id, shape, relaxed };
 }
 
 /**
@@ -125,9 +126,13 @@ export function planStatus(db) {
   };
 }
 
+/** Shape rows that have not ended by `now`, as text: a row that only ended changes nothing. */
+const liveShape = (shape = [], now) => JSON.stringify(shape.filter((r) => r.end_ts > now));
+
 /**
- * Write `plan` ({ blocks, health, issues }) in one transaction. When no block differs and health
- * and issues equal the current plan's, nothing is written at all. With `clock` (a replan nothing
+ * Write `plan` ({ blocks, health, issues, shape?, relaxed? }) in one transaction. When no block
+ * differs and health, issues, the shape rows that have not ended and what was relaxed equal the
+ * current plan's, nothing is written at all. With `clock` (a replan nothing
  * but the clock asked for: the tick, a calendar sync, start-up) issues only need to say the same
  * apart from the passage of time (`sameIssues`), and the stored issues are kept as they were; so a
  * plan that only grew older is not stored again every time the clock is looked at. After a change
@@ -145,12 +150,18 @@ export function storePlan(db, plan, { reason, now, durationMs, makeId, clock = f
     const summary = current && JSON.parse(current.summary);
     const same = current && !diff.insert.length && !diff.update.length && !diff.remove.length
       && JSON.stringify(summary.health) === JSON.stringify(plan.health)
+      && liveShape(summary.shape, now) === liveShape(plan.shape, now)
+      && JSON.stringify(summary.relaxed ?? []) === JSON.stringify(plan.relaxed ?? [])
       && (clock ? sameIssues(summary.issues, plan.issues) : JSON.stringify(summary.issues) === JSON.stringify(plan.issues));
     if (same) return { changed: false, planId: current.id, counts, moved_minutes: 0 };
 
     const planId = makeId();
     db.prepare('INSERT INTO plans (id, created_at, reason, summary, duration_ms) VALUES (?, ?, ?, ?, ?)').run(
-      planId, now, reason, JSON.stringify({ health: plan.health, issues: plan.issues, counts, moved_minutes: diff.moved_minutes }), durationMs,
+      planId, now, reason, JSON.stringify({
+        health: plan.health, issues: plan.issues, counts, moved_minutes: diff.moved_minutes,
+        // Written only when there is something: a plan without them reads as before P4.
+        ...(plan.shape?.length ? { shape: plan.shape } : {}), ...(plan.relaxed?.length ? { relaxed: plan.relaxed } : {}),
+      }), durationMs,
     );
     const remove = db.prepare('DELETE FROM schedule_blocks WHERE id = ?');
     for (const id of diff.remove) remove.run(id);

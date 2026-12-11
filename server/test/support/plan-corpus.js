@@ -279,7 +279,11 @@ function dayShape(seed, input, { sleep: withSleep = true } = {}) {
   const nowKind = NOW_KINDS[seed % NOW_KINDS.length];
   const { windows: today } = expandModel(model, localMoment(base.getFullYear(), base.getMonth(), base.getDate(), 0), localMoment(base.getFullYear(), base.getMonth(), base.getDate(), 1440));
   const at = (minutes) => localMoment(base.getFullYear(), base.getMonth(), base.getDate(), minutes);
-  const work = today.filter((w) => w.area === 'work' && !w.discretionary);
+  // Work of that date, or of the next date that has any (so this kind of now is not lost on a day off).
+  const workOf = (offset) => expandModel(model, localMoment(base.getFullYear(), base.getMonth(), base.getDate() + offset, 0), localMoment(base.getFullYear(), base.getMonth(), base.getDate() + offset, 1440))
+    .windows.filter((w) => w.area === 'work' && !w.discretionary);
+  let work = today.filter((w) => w.area === 'work' && !w.discretionary);
+  for (let offset = 1; nowKind === 'hours after work started' && !work.length && offset < 7; offset++) work = workOf(offset);
   let now = input.now;
   if (nowKind === 'before the first window' && today.length) now = today[0].start_ts - int(1, 90) * MIN;
   else if (nowKind === 'inside sleep' && sleep.length) now = (sleep.find((x) => x.end_ts > input.now) ?? sleep[0]).start_ts + int(1, sleepMinutes - 1) * MIN;
@@ -302,8 +306,50 @@ function dayShape(seed, input, { sleep: withSleep = true } = {}) {
     const t = Math.floor(now / MIN) * MIN + int(1, 48) * 30 * MIN;
     travel.push({ start_ts: t, end_ts: t + 45 * MIN, type: 'travel' }, { start_ts: t + 30 * MIN, end_ts: t + 90 * MIN, type: 'travel' });
   }
-  const busy = [...sleep, ...commute, ...travel].sort((a, b) => a.start_ts - b.start_ts || a.end_ts - b.end_ts);
-  return { model, windows, busy, now, nowKind, sleep: withSleep ? { bedtime, minutes: sleepMinutes } : null };
+  const { events, tasks, buffers } = withTravel(seed, input, { windows, sleep });
+  const busy = [...sleep, ...commute, ...travel, ...buffers].sort((a, b) => a.start_ts - b.start_ts || a.end_ts - b.end_ts);
+  return { model, windows, busy, now, nowKind, events, tasks, sleep: withSleep ? { bedtime, minutes: sleepMinutes } : null };
+}
+
+/** An event's travel buffers as the scheduler gives them to the planner: busy time of type travel with its id. */
+export const buffersOf = (e) => [
+  ...(e.travel_before_minutes ? [{ start_ts: e.start_ts - e.travel_before_minutes * MIN, end_ts: e.start_ts, type: 'travel', event_id: e.id }] : []),
+  ...(e.travel_after_minutes ? [{ start_ts: e.end_ts, end_ts: e.end_ts + e.travel_after_minutes * MIN, type: 'travel', event_id: e.id }] : []),
+];
+
+/**
+ * Travel (P4 Task 7), from a fifth random stream. One seed in four gives events buffers of 0–90
+ * minutes, and adds two events 20 minutes apart whose buffers overlap, one at a window's start whose
+ * way there reaches outside it, one ending at :05 with 20 minutes back, and one whose way back runs
+ * into sleep. One task in ten has a way there or back of 15–60 minutes; some of those have a minimum
+ * block as long as the task, some an earliest start. → { events, tasks, buffers }
+ */
+function withTravel(seed, input, { windows, sleep }) {
+  const r = seeded(seed * 2654435761 + 3);
+  const pick = (list) => list[Math.floor(r() * list.length)];
+  const events = input.events.map((e) => ({ ...e }));
+  if (r() < 1 / 4) {
+    for (const e of events) {
+      if (r() < 0.5) Object.assign(e, { travel_before_minutes: pick([0, 15, 30, 45, 60, 90]), travel_after_minutes: pick([0, 15, 20, 30, 90]) });
+    }
+    const add = (start, minutes, before, after) => events.push({ id: `x${events.length + 1}`, title: `Away ${events.length + 1}`, start_ts: start, end_ts: start + minutes * MIN, travel_before_minutes: before, travel_after_minutes: after });
+    const base = Math.floor(input.now / (60 * MIN)) * 60 * MIN + (1 + Math.floor(r() * 30)) * 60 * MIN;
+    add(base, 60, 0, 30);
+    add(base + 80 * MIN, 45, 30, 0); // 20 minutes after the first: the buffers overlap
+    const edge = windows.find((w) => w.start_ts > input.now && !w.discretionary);
+    if (edge) add(edge.start_ts, 60, 45, 0);
+    add(base + 26 * 60 * MIN + 5 * MIN - 50 * MIN, 50, 0, 20); // ends at :05
+    const night = sleep.find((x) => x.start_ts > input.now);
+    if (night) add(night.start_ts - 90 * MIN, 60, 0, 60);
+  }
+  const tasks = input.tasks.map((t) => {
+    if (r() >= 0.1) return t;
+    const out = { ...t, travel_before_minutes: pick([0, 15, 20, 30, 45, 60]), travel_after_minutes: pick([15, 20, 30, 60]) };
+    if (r() < 0.3) out.min_chunk_minutes = t.duration_minutes;
+    if (r() < 0.3) out.earliest_start_ts = input.now + Math.floor(r() * 3 * DAY / MIN) * MIN;
+    return out;
+  });
+  return { events, tasks, buffers: events.flatMap(buffersOf) };
 }
 
 // ---------- rules ----------
@@ -329,6 +375,11 @@ export function localWindows(hoursByDay, from, to) {
 }
 
 const mergeList = (list) => merge(list.map(([s, e]) => [s, e]));
+/** A task's way there and back around block `b`: [{ start_ts, end_ts }], none when it has no travel. */
+const paddingOf = (task, b) => [
+  ...(task.travel_before_minutes ? [{ start_ts: b.start_ts - task.travel_before_minutes * MIN, end_ts: b.start_ts }] : []),
+  ...(task.travel_after_minutes ? [{ start_ts: b.end_ts, end_ts: b.end_ts + task.travel_after_minutes * MIN }] : []),
+];
 /**
  * The windows of a scenario by kind, merged: `work` and `personal` fixed windows, `discretionary`
  * ones. A scenario in the old shape has its weekday hours (localWindows) and no discretionary time.
@@ -437,6 +488,66 @@ export const RULES = {
       if (!issue) fail(input, rule, `pinned ${describe(b)} in ${x.type} has no locked_conflict`);
       // The reasons are the five largest: the type is named unless five larger ones fill the list.
       if (issue.because.length < 5 && !issue.because.some((r) => r.type === x.type)) fail(input, rule, `pinned ${describe(b)} in ${x.type}: the issue does not name ${x.type}`);
+    }
+  },
+  'nothing is planned inside a travel buffer'(input, { blocks }) {
+    // An event's buffers are busy time (the rule above). A task's way there and back: no other
+    // task's block is in it, and it meets no event and no busy time. Pins are where they were put.
+    const rule = 'nothing is planned inside a travel buffer';
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    const hard = [...input.events, ...(input.busy ?? [])];
+    for (const b of blocks.filter((x) => !x.locked)) {
+      for (const pad of paddingOf(byId.get(b.task_id), b)) {
+        const other = blocks.find((x) => x !== b && x.start_ts < pad.end_ts && pad.start_ts < x.end_ts);
+        if (other) fail(input, rule, `${describe(other)} is on the way to or from ${describe(b)}`);
+        const x = hard.find((h) => h.start_ts < pad.end_ts && pad.start_ts < h.end_ts);
+        if (x) fail(input, rule, `the way to or from ${describe(b)} meets ${x.type ?? x.id} ${fmt(x.start_ts)}–${fmt(x.end_ts)}`);
+      }
+    }
+  },
+  "a task's way there and back lie inside its own hours"(input, { blocks }, { previous } = {}) {
+    // A block carried from the last plan may have its way there under way already.
+    const rule = "a task's way there and back lie inside its own hours";
+    const carried = carriedIds(blocks, previous);
+    const lists = areaLists(input);
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    for (const b of blocks.filter((x) => !x.locked)) {
+      const t = byId.get(b.task_id);
+      const [s, e] = [b.start_ts - (t.travel_before_minutes ?? 0) * MIN, b.end_ts + (t.travel_after_minutes ?? 0) * MIN];
+      if (s === b.start_ts && e === b.end_ts) continue;
+      if (!lists[t.category === 'personal' ? 'personal' : 'work'].some(([ws, we]) => ws <= s && e <= we)) fail(input, rule, `${describe(b)} with ${fmt(s)}–${fmt(e)} leaves its hours`);
+      if (s < input.now && !carried.has(b.id)) fail(input, rule, `the way to ${describe(b)} starts before now`);
+    }
+  },
+  'every buffer in the input appears once in the shape'(input, { blocks, shape = [] }) {
+    // Per owner (an event, a task, or busy travel of no event): the minutes of its rows are its
+    // merged buffers' minutes, each ending at the horizon at the latest, those that ended left out.
+    const rule = 'every buffer in the input appears once in the shape';
+    const horizonEnd = horizonOf(input);
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    const want = new Map();
+    const add = (key, s, e) => want.set(key, [...(want.get(key) ?? []), [s, e]]);
+    for (const x of (input.busy ?? []).filter((y) => y.type === 'travel')) add(`event ${x.event_id ?? '-'}`, x.start_ts, x.end_ts);
+    for (const b of blocks) for (const pad of paddingOf(byId.get(b.task_id), b)) add(`task ${b.task_id}`, pad.start_ts, pad.end_ts);
+    const got = new Map();
+    for (const r of shape) {
+      if (r.kind !== 'travel') continue;
+      const key = r.task_id !== undefined ? `task ${r.task_id}` : `event ${r.event_id ?? '-'}`;
+      got.set(key, (got.get(key) ?? 0) + r.end_ts - r.start_ts);
+    }
+    for (const [key, spans] of want) {
+      const minutes = merge(spans).reduce((sum, [s, e]) => {
+        const end = Math.min(e, horizonEnd);
+        return end > input.now && end > s ? sum + end - s : sum;
+      }, 0);
+      if ((got.get(key) ?? 0) !== minutes) fail(input, rule, `${key}: ${(got.get(key) ?? 0) / MIN} minutes of rows for ${minutes / MIN} of buffers`);
+    }
+    for (const key of got.keys()) if (!want.has(key)) fail(input, rule, `a row for ${key}, which has no buffer`);
+  },
+  'shape rows never overlap a block'(input, { blocks, shape = [] }) {
+    for (const r of shape) {
+      const b = blocks.find((x) => !x.locked && x.start_ts < r.end_ts && r.start_ts < x.end_ts);
+      if (b) fail(input, 'shape rows never overlap a block', `${describe(b)} overlaps ${r.kind} ${fmt(r.start_ts)}–${fmt(r.end_ts)}`);
     }
   },
   'nothing starts in the past or off the grid'(input, { blocks }, { previous } = {}) {

@@ -450,4 +450,14 @@ test('the corpus reaches every shape of a day', () => {
   assert.ok(bySleep > 30, `${bySleep} plans where sleep took time a task would have used`);
   const kinds = new Set(DAYS.map((i) => i.nowKind));
   assert.equal(kinds.size, 7, 'every kind of now');
+  // Travel: blocks right after a buffer (an event's or a task's own way), buffers that overlap.
+  const afterTravel = DAYS.filter((i) => plans.get(i).blocks.some((b) => plans.get(i).shape.some((r) => r.end_ts === b.start_ts))).length;
+  assert.ok(afterTravel > 40, `${afterTravel} plans with a block that starts as a travel buffer ends`);
+  const overlapping = DAYS.filter((i) => {
+    const rows = plans.get(i).shape;
+    return rows.some((a, k) => rows.some((b, j) => j > k && a.start_ts < b.end_ts && b.start_ts < a.end_ts));
+  }).length;
+  assert.ok(overlapping > 20, `${overlapping} plans with buffers that overlap`);
+  const ownWay = DAYS.filter((i) => plans.get(i).shape.some((r) => r.task_id !== undefined)).length;
+  assert.ok(ownWay > 40, `${ownWay} plans with a task's own way there or back`);
 });

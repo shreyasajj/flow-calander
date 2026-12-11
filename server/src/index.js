@@ -13,7 +13,7 @@ import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc
 import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
 import { listEvents, getSeries, repeatInfo, seriesFromEvent, seriesDay, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
 import { trimTrailingSlashes } from './url.js';
-import { normalizeTask, normalizePlanning, insertTask } from './tasks.js';
+import { normalizeTask, normalizePlanning, normalizeTravel, insertTask } from './tasks.js';
 import { installCapture } from './routes/capture.js';
 import { installAuth } from './routes/auth.js';
 import { installSchedule } from './routes/schedule.js';
@@ -102,10 +102,10 @@ installSchedule(app, { db, replan: replanNow });
 installDay(app, { db, uid, replan: replanNow, now: () => Date.now() });
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env });
 
-/** Every task field a client may set: normalizeTask's and the planning fields, validated. */
+/** Every task field a client may set: normalizeTask's, the planning fields and travel, validated. */
 function taskFromBody(body, existing = {}) {
   const t = normalizeTask(body, existing);
-  return { ...t, ...normalizePlanning(body, existing, t.deadline_ts) };
+  return { ...t, ...normalizePlanning(body, existing, t.deadline_ts), ...normalizeTravel(body, existing) };
 }
 
 /**
@@ -197,7 +197,8 @@ app.patch('/api/tasks/:id', (req, res) => {
       priority=@priority, duration_minutes=@duration_minutes, min_chunk_minutes=@min_chunk_minutes,
       deadline_ts=@deadline_ts, status=@status, category=@category, completed_at=@completed_at,
       deadline_kind=@deadline_kind, earliest_start_ts=@earliest_start_ts, commitment=@commitment,
-      done_minutes=@done_minutes, done_at=@done_at, updated_at=@updated_at, version=@version WHERE id=@id`)
+      done_minutes=@done_minutes, done_at=@done_at, travel_before_minutes=@travel_before_minutes,
+      travel_after_minutes=@travel_after_minutes, updated_at=@updated_at, version=@version WHERE id=@id`)
       .run({ ...t, ...written, id: existing.id });
     respondWithSchedule(res, { task: { ...existing, ...t, ...written } }, 'task.changed');
   } catch (e) {
@@ -231,8 +232,10 @@ app.post('/api/events', (req, res) => {
     return res.status(400).json({ error: 'Title, start and end (after start) are required' });
   }
   const now = Date.now();
+  let travel;
   try {
-    const fields = seriesFromEvent({ title: title.trim(), start_ts, end_ts, color, repeat, fixed, keep_zone: keepZone === true, zone: getSettings().timeZone });
+    travel = normalizeTravel(req.body);
+    const fields = seriesFromEvent({ title: title.trim(), start_ts, end_ts, color, repeat, fixed, keep_zone: keepZone === true, zone: getSettings().timeZone, ...travel });
     if (fields) {
       const series = createSeries(fields, now);
       const info = { id: series.id, ...repeatInfo(series), fixed: series.fixed, keep_zone: series.keep_zone };
@@ -241,34 +244,60 @@ app.post('/api/events', (req, res) => {
   } catch (e) {
     return res.status(400).json({ error: e.message });
   }
-  const event = { id: uid(), title: title.trim(), start_ts, end_ts, color, created_at: now, updated_at: now, version: 1 };
-  db.prepare(`INSERT INTO events (id, title, start_ts, end_ts, color, created_at, updated_at, version)
-    VALUES (@id, @title, @start_ts, @end_ts, @color, @created_at, @updated_at, @version)`).run(event);
+  const event = { id: uid(), title: title.trim(), start_ts, end_ts, color, created_at: now, updated_at: now, version: 1, ...travel };
+  db.prepare(`INSERT INTO events (id, title, start_ts, end_ts, color, created_at, updated_at, version, travel_before_minutes, travel_after_minutes)
+    VALUES (@id, @title, @start_ts, @end_ts, @color, @created_at, @updated_at, @version, @travel_before_minutes, @travel_after_minutes)`).run(event);
   respondWithSchedule(res, { event }, 'event.changed');
 });
+
+/** The fields of an event that are Flow's own, not its calendar's: an imported event accepts a change of these. */
+const TRAVEL_FIELDS = ['travel_before_minutes', 'travel_after_minutes'];
 
 // PATCH on an occurrence edits just that one (it becomes a one-off event)
 // unless `scope: 'series'`, which edits it and every later occurrence.
 app.patch('/api/events/:id', (req, res) => {
   const existing = db.prepare('SELECT * FROM events WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
-  if (existing.source_id) return res.status(400).json({ error: 'Synced events are managed by their calendar feed' });
   const body = req.body || {};
+  if (existing.source_id) {
+    // Its calendar owns it; only the travel around it is Flow's (it is carried across syncs).
+    const keys = Object.keys(body).filter((k) => k !== 'version');
+    if (!keys.length || !keys.every((k) => TRAVEL_FIELDS.includes(k))) return res.status(400).json({ error: 'Synced events are managed by their calendar feed' });
+    if (isStale(body, existing)) return conflict(res, 'This event was changed somewhere else', eventRow(existing.id));
+    let travel;
+    try {
+      travel = normalizeTravel(body, existing);
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+    db.prepare(`UPDATE events SET travel_before_minutes=@travel_before_minutes, travel_after_minutes=@travel_after_minutes,
+      version = version + 1, updated_at = @now WHERE id=@id`).run({ ...travel, now: Date.now(), id: existing.id });
+    return respondWithSchedule(res, { event: eventRow(existing.id) }, 'event.changed');
+  }
   // An occurrence regenerated by a series edit is a new row: a device holding the old one got 404 above.
   if (isStale(body, existing)) return conflict(res, 'This event was changed somewhere else', eventRow(existing.id));
+  const series = existing.series_id ? getSeries(existing.series_id) : null;
+  let travel;
+  try {
+    // A series edit starts from the series' travel; an edit of one event from that event's.
+    travel = normalizeTravel(body, series && body.scope === 'series' ? series : existing);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
   const e = {
     title: body.title?.trim() || existing.title,
     start_ts: Number.isFinite(body.start_ts) ? body.start_ts : existing.start_ts,
     end_ts: Number.isFinite(body.end_ts) ? body.end_ts : existing.end_ts,
     color: body.color || existing.color,
+    ...travel,
   };
   if (e.end_ts <= e.start_ts) return res.status(400).json({ error: 'End must be after start' });
   const now = Date.now();
   // An edit through the API is a new version; moves the repeat layout makes are not.
   const update = () => db.prepare(`UPDATE events SET title=@title, start_ts=@start_ts, end_ts=@end_ts, color=@color,
+    travel_before_minutes=@travel_before_minutes, travel_after_minutes=@travel_after_minutes,
     version = version + 1, updated_at = @now WHERE id=@id`).run({ ...e, now, id: existing.id });
   try {
-    const series = existing.series_id ? getSeries(existing.series_id) : null;
     if (series && body.scope === 'series') {
       const fields = seriesFromEvent({
         ...e,

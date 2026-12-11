@@ -52,21 +52,39 @@ export function normalizePlanning(body, existing, deadline) {
   return p;
 }
 
+/** The most minutes of travel before or after a task or an event. */
+export const MAX_TRAVEL_MINUTES = 240;
+
+/**
+ * The way there and back of a task or an event, in whole minutes 0–240: a field not mentioned keeps
+ * its value (or 0). → { travel_before_minutes, travel_after_minutes }; throws on anything else.
+ */
+export function normalizeTravel(body, existing = {}) {
+  const out = {};
+  for (const key of ['travel_before_minutes', 'travel_after_minutes']) {
+    const value = body[key] !== undefined ? body[key] : existing[key] ?? 0;
+    if (!Number.isInteger(value) || value < 0 || value > MAX_TRAVEL_MINUTES) throw new Error(`Invalid ${key.replace(/_/g, ' ')}`);
+    out[key] = value;
+  }
+  return out;
+}
+
 /**
  * Insert a task row. `fields` from normalizeTask, with or without normalizePlanning's (missing
  * planning fields get their defaults). Returns the stored task: every column of the row.
  */
 export function insertTask(db, fields, { id, now }) {
   const task = {
-    id, ...fields, ...normalizePlanning({}, fields, fields.deadline_ts), completed_at: null, created_at: now, updated_at: now, version: 1, done_at: null,
-    // Columns of migration 7, at their defaults until their fields are accepted (P4 Task 7): the reply is the row.
-    context: null, travel_before_minutes: 0, travel_after_minutes: 0,
+    id, ...fields, ...normalizePlanning({}, fields, fields.deadline_ts), ...normalizeTravel({}, fields),
+    completed_at: null, created_at: now, updated_at: now, version: 1, done_at: null,
+    // A column of migration 7 at its default until its field is accepted (a later task): the reply is the row.
+    context: null,
   };
   db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes,
       min_chunk_minutes, deadline_ts, status, category, completed_at, created_at, deadline_kind,
-      earliest_start_ts, commitment, done_minutes, updated_at, version, done_at)
+      earliest_start_ts, commitment, done_minutes, updated_at, version, done_at, travel_before_minutes, travel_after_minutes)
       VALUES (@id, @title, @description, @project_id, @priority, @duration_minutes,
       @min_chunk_minutes, @deadline_ts, @status, @category, @completed_at, @created_at, @deadline_kind,
-      @earliest_start_ts, @commitment, @done_minutes, @updated_at, @version, @done_at)`).run(task);
+      @earliest_start_ts, @commitment, @done_minutes, @updated_at, @version, @done_at, @travel_before_minutes, @travel_after_minutes)`).run(task);
   return task;
 }

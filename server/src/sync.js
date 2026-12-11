@@ -74,22 +74,34 @@ export async function syncSource(source) {
       .filter((o) => !o.uid.startsWith('flow-'));
 
     // An event keeps its row id from sync to sync (by its UID), so what refers to it (an issue's
-    // reasons) stays right; `changed` says whether any event was added, changed or removed.
+    // reasons) stays right, and the travel the owner gave it, which its calendar does not know;
+    // `changed` says whether any event was added, changed or removed (a sync never changes travel).
     const apply = db.transaction(() => {
       const shape = (rows) => JSON.stringify(rows.map((r) => [r.external_uid, r.title, r.start_ts, r.end_ts, r.all_day]).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
-      const before = db.prepare('SELECT id, external_uid, title, start_ts, end_ts, all_day FROM events WHERE source_id = ?').all(source.id);
-      const idOf = new Map(before.map((r) => [r.external_uid, r.id]));
+      const before = db.prepare(`SELECT id, external_uid, title, start_ts, end_ts, all_day, travel_before_minutes, travel_after_minutes
+        FROM events WHERE source_id = ?`).all(source.id);
+      const kept = new Map(before.map((r) => [r.external_uid, r]));
+      // An imported occurrence's UID ends in its start: one that moved is a new UID. When the feed's
+      // event (its UID without the start) had one occurrence and still has one, its travel moves with it.
+      const baseOf = (u) => u.replace(/:-?\d+$/, '');
+      const count = (uids) => uids.reduce((m, u) => m.set(baseOf(u), (m.get(baseOf(u)) ?? 0) + 1), new Map());
+      const oldCount = count(before.map((r) => r.external_uid));
+      const newCount = count([...new Set(occurrences.map((o) => o.uid))]);
+      const single = new Map(before.filter((r) => oldCount.get(baseOf(r.external_uid)) === 1).map((r) => [baseOf(r.external_uid), r]));
       db.prepare('DELETE FROM events WHERE source_id = ?').run(source.id);
       const insert = db.prepare(`INSERT INTO events
-        (id, title, start_ts, end_ts, color, all_day, source_id, external_uid, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+        (id, title, start_ts, end_ts, color, all_day, source_id, external_uid, created_at, travel_before_minutes, travel_after_minutes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       const seen = new Set();
       const after = [];
       for (const o of occurrences) {
         if (seen.has(o.uid)) continue;
         seen.add(o.uid);
         const row = { external_uid: o.uid, title: o.title, start_ts: o.start, end_ts: o.end, all_day: o.allDay ? 1 : 0 };
-        insert.run(idOf.get(o.uid) ?? uid(), row.title, row.start_ts, row.end_ts, '#636e72', row.all_day, source.id, o.uid, Date.now());
+        const old = kept.get(o.uid);
+        const moved = !old && newCount.get(baseOf(o.uid)) === 1 ? single.get(baseOf(o.uid)) : undefined;
+        const travel = old ?? moved;
+        insert.run(old?.id ?? uid(), row.title, row.start_ts, row.end_ts, '#636e72', row.all_day, source.id, o.uid, Date.now(), travel?.travel_before_minutes ?? 0, travel?.travel_after_minutes ?? 0);
         after.push(row);
       }
       db.prepare('UPDATE calendar_sources SET last_sync_ts = ?, last_error = NULL WHERE id = ?')

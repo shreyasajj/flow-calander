@@ -188,6 +188,55 @@ describe('unhappy paths', () => {
     assert.equal((await syncedEvents())[0].title, 'Standup');
   });
 
+  test('a buffer on an imported event survives the next sync', async () => {
+    const t = Math.ceil((tomorrow()) / H) * H;
+    cal.on('GET /feed.ics', { body: ics(['a', 'Client visit', t]) });
+    const { data } = await addSource({ name: 'Work', url: `${cal.url}/feed.ics` });
+    const [event] = await syncedEvents();
+    const set = await server.api(`/events/${event.id}`, { method: 'PATCH', body: { travel_before_minutes: 45, travel_after_minutes: 30, version: event.version } });
+    assert.equal(set.status, 200);
+    assert.deepEqual([set.data.event.travel_before_minutes, set.data.event.travel_after_minutes], [45, 30]);
+    assert.ok(set.data.schedule.shape.some((r) => r.event_id === event.id && r.start_ts === t - 45 * 60 * 1000));
+    const res = await server.api(`/sources/${data.source.id}/sync`, { method: 'POST' });
+    assert.equal(res.data.sync.ok, true);
+    const [after] = await syncedEvents();
+    assert.deepEqual([after.id, after.travel_before_minutes, after.travel_after_minutes], [event.id, 45, 30]);
+  });
+
+  test('an imported event that moved takes its buffer with it', async () => {
+    // S-23, the travel part: the feed moves the visit two hours later; the way there moves with it.
+    const t = Math.ceil((tomorrow()) / H) * H;
+    cal.on('GET /feed.ics', { body: ics(['a', 'Client visit', t]) });
+    const { data } = await addSource({ name: 'Work', url: `${cal.url}/feed.ics` });
+    const [event] = await syncedEvents();
+    const set = await server.api(`/events/${event.id}`, { method: 'PATCH', body: { travel_before_minutes: 60 } });
+    assert.equal(set.status, 200, JSON.stringify(set.data));
+    cal.on('GET /feed.ics', { body: ics(['a', 'Client visit', t + 2 * H]) });
+    await server.api(`/sources/${data.source.id}/sync`, { method: 'POST' });
+    const [moved] = await syncedEvents();
+    assert.deepEqual([moved.start_ts, moved.travel_before_minutes, moved.travel_after_minutes], [t + 2 * H, 60, 0]);
+    const { data: schedule } = await server.api('/schedule');
+    assert.deepEqual(schedule.shape.filter((r) => r.event_id === moved.id), [{ kind: 'travel', start_ts: t + H, end_ts: t + 2 * H, event_id: moved.id }]);
+    assert.deepEqual(schedule.shape.filter((r) => r.event_id === event.id), [], 'none left at the old time');
+  });
+
+  test('any other change to an imported event is still refused', async () => {
+    cal.on('GET /feed.ics', { body: ics(['a', 'Standup', tomorrow()]) });
+    await addSource({ name: 'Work', url: `${cal.url}/feed.ics` });
+    const [event] = await syncedEvents();
+    for (const body of [{ travel_before_minutes: 15, title: 'Mine now' }, { start_ts: event.start_ts + H }, {}, { color: '#000000' }]) {
+      const res = await server.api(`/events/${event.id}`, { method: 'PATCH', body });
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.match(res.data.error, /managed by their calendar feed/);
+    }
+    const bad = await server.api(`/events/${event.id}`, { method: 'PATCH', body: { travel_before_minutes: -5 } });
+    assert.deepEqual([bad.status, bad.data.error], [400, 'Invalid travel before minutes']);
+    const stale = await server.api(`/events/${event.id}`, { method: 'PATCH', body: { travel_before_minutes: 5, version: event.version + 7 } });
+    assert.equal(stale.status, 409);
+    const [unchanged] = await syncedEvents();
+    assert.deepEqual([unchanged.title, unchanged.travel_before_minutes], ['Standup', 0]);
+  });
+
   test('syncing an unknown source is 404', async () => {
     assert.equal((await server.api('/sources/nope/sync', { method: 'POST' })).status, 404);
   });
