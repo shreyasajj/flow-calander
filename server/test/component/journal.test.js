@@ -126,6 +126,7 @@ const WRITES = {
   'POST /journal/x/undo': { leaves: 'act', verb: 'journal.undo', call: async () => send('POST', `/journal/${(await send('POST', '/tasks', { title: 'Undone', duration_minutes: 30 })).data.journal.id}/undo`), before: 1 },
   // A reset that moves nothing (no work hours left today when the suite runs) leaves no line.
   'POST /day/reset': { leaves: 'act', verb: 'day.reset', whenChanged: true, call: () => send('POST', '/day/reset', {}) },
+  'POST /freedom/take': { leaves: 'act', verb: 'time.off', call: () => send('POST', '/freedom/take', { minutes: 30, from: Date.now() + 3 * DAY }) },
   'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
   'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },
 };

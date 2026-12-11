@@ -215,3 +215,47 @@ describe('why', () => {
     await del(`/tasks/${created.task.id}`);
   });
 });
+
+describe('taking the time a check found', () => {
+  const at = (minutes) => Math.ceil((Date.now() + minutes * MIN) / GRID) * GRID;
+  const revision = async () => (await get('/revision')).data.revision;
+
+  test('the reply of taking equals the check asked a moment before, and undo gives the time back to the plan', async () => {
+    for (const t of (await get('/tasks')).data) await del(`/tasks/${t.id}`);
+    const { data: created } = await post('/tasks', { title: 'Inbox', duration_minutes: 60 });
+    const from = (created.schedule.blocks.find((b) => b.task_id === created.task.id)).start_ts;
+    const before = (await get('/schedule')).data;
+    const asked = (await get(`/freedom/check?minutes=60&from=${from}`)).data;
+    const { status, data } = await post('/freedom/take', { minutes: 60, from });
+    assert.equal(status, 201);
+    for (const key of ['verdict', 'moved', 'moved_count', 'late', 'unplanned_minutes', 'pinned_inside']) assert.deepEqual(data[key], asked[key], key);
+    assert.deepEqual([data.event.title, data.event.start_ts, data.event.end_ts], ['Time off', from, from + 60 * MIN]);
+    assert.ok((await get('/events')).data.some((e) => e.id === data.event.id && e.title === 'Time off'), 'an ordinary event, listed');
+    assert.ok(data.schedule.blocks.every((b) => b.end_ts <= from || b.start_ts >= from + 60 * MIN), 'nothing planned in it');
+    const { status: undoStatus, data: undone } = await post(`/journal/${data.journal.id}/undo`);
+    assert.equal(undoStatus, 200);
+    assert.equal((await get('/events')).data.some((e) => e.id === data.event.id), false);
+    const ahead = (blocks) => blocks.filter((b) => b.end_ts > Date.now()).map((b) => [b.id, b.start_ts, b.end_ts]);
+    assert.deepEqual(ahead(undone.schedule.blocks), ahead(before.blocks));
+  });
+
+  test('a refusal leaves the revision; anyway takes it', async () => {
+    for (const t of (await get('/tasks')).data) await del(`/tasks/${t.id}`);
+    const due = at(120);
+    await post('/tasks', { title: 'Filing', duration_minutes: 90, deadline_ts: due, deadline_kind: 'hard' });
+    const rev = await revision();
+    const { status, data } = await post('/freedom/take', { minutes: 120, from: at(0) });
+    assert.deepEqual([status, data.ok, data.code, data.verdict], [200, false, 'not_feasible', 'no']);
+    assert.equal(await revision(), rev);
+    const forced = await post('/freedom/take', { minutes: 120, from: at(0), force: true });
+    assert.deepEqual([forced.status, forced.data.forced, forced.data.verdict], [201, true, 'no']);
+    await post(`/journal/${forced.data.journal.id}/undo`);
+  });
+
+  test('after_current and other fields are refused with their field', async () => {
+    for (const [body, field] of [[{ span: 'after_current', minutes: 60 }, 'span'], [{ minutes: 60, force: 1 }, 'force'], [{}, 'minutes'], [{ span: 'week' }, 'span']]) {
+      const { status, data } = await post('/freedom/take', body);
+      assert.deepEqual([status, data.code, Object.keys(data.fields)], [400, 'invalid_request', [field]], JSON.stringify(body));
+    }
+  });
+});

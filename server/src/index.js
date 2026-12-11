@@ -23,6 +23,7 @@ import { installProfile } from './routes/profile.js';
 import { installToday } from './routes/today.js';
 import { installJournal } from './routes/journal.js';
 import { resetMyDay } from './reset.js';
+import { insertEvent, takeTime } from './time-off.js';
 import { safeEqual } from './auth.js';
 import { validateSettings } from './settings.js';
 import { hoursFromWindows, applyHours } from './day-profiles.js';
@@ -116,7 +117,7 @@ function acting(req, res, meta, fn) {
 installSchedule(app, { db, replan: replanNow, acting, ...journalClock });
 installDay(app, { db, uid, replan: replanNow, acting, changeDays: (change, options) => changeDays(db, Date.now(), planDeps, change, options), now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options), resetDay: (options) => resetMyDay(db, Date.now(), planDeps, options) });
 installProfile(app, { db, replan: replanNow, now: () => Date.now() });
-installToday(app, { db, deps: planDeps, now: () => Date.now() });
+installToday(app, { db, deps: planDeps, now: () => Date.now(), take: (query, who) => takeTime(db, Date.now(), planDeps, query, who), actorOf: (req) => actorOf(req.principal) });
 installJournal(app, { db, now: () => Date.now(), deps: planDeps, actorOf: (req) => actorOf(req.principal) });
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, acting, startDay: (now, options) => startMyDay(db, now, planDeps, options) });
 
@@ -290,15 +291,9 @@ app.post('/api/events', (req, res) => {
     return res.status(400).json({ error: e.message });
   }
   const event = { id: uid(), title: title.trim(), start_ts, end_ts, color, created_at: now, updated_at: now, version: 1, ...travel };
-  const acted = acting(req, res, { verb: 'event.create', summary, entity: { type: 'event', id: event.id } }, () => insertEvent(event));
+  const acted = acting(req, res, { verb: 'event.create', summary, entity: { type: 'event', id: event.id } }, () => insertEvent(db, event));
   respondWithSchedule(res, { event }, 'event.changed', {}, acted);
 });
-
-/** Insert a one-off event Flow owns (POST /api/events; taking time off). */
-function insertEvent(event) {
-  db.prepare(`INSERT INTO events (id, title, start_ts, end_ts, color, created_at, updated_at, version, travel_before_minutes, travel_after_minutes)
-    VALUES (@id, @title, @start_ts, @end_ts, @color, @created_at, @updated_at, @version, @travel_before_minutes, @travel_after_minutes)`).run(event);
-}
 
 /** The fields of an event that are Flow's own, not its calendar's: an imported event accepts a change of these. */
 const TRAVEL_FIELDS = ['travel_before_minutes', 'travel_after_minutes'];

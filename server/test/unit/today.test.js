@@ -16,6 +16,7 @@ import { planInput } from '../../src/scheduler.js';
 import { readPlan } from '../../src/plan-store.js';
 import { ids } from '../support/plan-corpus.js';
 import { runIntent } from '../../src/intents.js';
+import { takeTime } from '../../src/time-off.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -476,4 +477,82 @@ test("placed follows the block's plan, and the act linked to it; once that plan 
   }
   assert.equal(blockOf(db, 'later').id, block.id);
   assert.equal(explainBlock(db, at(0, 9, 30), deps, block.id).placed, null);
+});
+
+// ---------- taking the time a check found (P6 Task 8) ----------
+
+const take = (db, deps, now, query, who) => takeTime(db, now, deps, query, who);
+const lineOf = (db, id) => db.prepare('SELECT * FROM journal WHERE id = ?').get(id);
+
+test('taking a free evening makes one event and moves nothing', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 120 }] });
+  replan(db, 'test', at(0, 9), deps);
+  replan(db, 'tick', at(0, 12), deps);
+  const blocks = readPlan(db).blocks.map((b) => [b.id, b.start_ts, b.end_ts]);
+  const asked = check(db, deps, at(0, 12), { span: 'tonight' });
+  const { status, body } = take(db, deps, at(0, 12), { span: 'tonight' });
+  assert.equal(status, 201);
+  assert.deepEqual([body.ok, body.verdict, body.moved, body.late, body.forced], [true, 'yes', [], [], undefined]);
+  assert.deepEqual([body.event.title, body.event.start_ts, body.event.end_ts], ['Time off', asked.span.from, asked.span.to]);
+  assert.deepEqual(db.prepare('SELECT title, start_ts, end_ts, source_id, series_id FROM events').all(), [{ title: 'Time off', start_ts: at(0, 17), end_ts: at(0, 22), source_id: null, series_id: null }]);
+  const line = lineOf(db, body.journal.id);
+  assert.deepEqual([line.verb, line.summary, line.undoable, JSON.parse(line.reason)], ['time.off', 'Time off 17:00–22:00', 1, { verdict: 'yes', forced: false, late: [] }]);
+  assert.deepEqual(body.schedule.blocks.map((b) => [b.id, b.start_ts, b.end_ts]), blocks, 'nothing moved');
+});
+
+test('an evening a flexible task was in: taken, and the task is named with where it went', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'paint', title: 'Paint', duration_minutes: 120, ...PERSONAL }] });
+  replan(db, 'test', at(0, 12), deps);
+  const asked = check(db, deps, at(0, 12), { span: 'tonight' });
+  const { body } = take(db, deps, at(0, 12), { span: 'tonight' });
+  assert.deepEqual([body.verdict, body.moved, body.moved_count, body.late, body.unplanned_minutes], [asked.verdict, asked.moved, asked.moved_count, asked.late, asked.unplanned_minutes]);
+  assert.ok(body.schedule.blocks.filter((b) => b.task_id === 'paint').every((b) => b.start_ts >= at(1, 0)));
+  assert.equal(lineOf(db, body.journal.id).plan_id, body.schedule.planId);
+});
+
+test('an evening a soft date needs is taken and the slip is said', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'paint', title: 'Paint', duration_minutes: 120, deadline_ts: at(0, 22), deadline_kind: 'soft', ...PERSONAL }] });
+  replan(db, 'test', at(0, 12), deps);
+  const { status, body } = take(db, deps, at(0, 12), { span: 'tonight' });
+  assert.deepEqual([status, body.verdict, body.late.map((l) => l.task_id)], [201, 'yes_but', ['paint']]);
+});
+
+test('an evening a hard deadline needs: refused, nothing written, the 75 minutes that fit are offered', () => {
+  const { db, deps, changes } = setup({ tasks: [{ id: 'tax', title: 'Tax return', duration_minutes: 225, deadline_ts: at(0, 22), deadline_kind: 'hard', ...PERSONAL }] });
+  replan(db, 'test', at(0, 12), deps);
+  const before = changes();
+  const { status, body } = take(db, deps, at(0, 12), { span: 'tonight' });
+  assert.deepEqual([status, body.ok, body.code, body.verdict], [200, false, 'not_feasible', 'no']);
+  assert.deepEqual(body.largest, { from: at(0, 17), to: at(0, 18, 15), minutes: 75, exact: false });
+  assert.equal(changes(), before, 'nothing written');
+});
+
+test('anyway: taken, and the plan reports the date as short', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'tax', title: 'Tax return', duration_minutes: 225, deadline_ts: at(0, 22), deadline_kind: 'hard', ...PERSONAL }] });
+  replan(db, 'test', at(0, 12), deps);
+  const { status, body } = take(db, deps, at(0, 12), { span: 'tonight', force: true });
+  assert.deepEqual([status, body.verdict, body.forced], [201, 'no', true]);
+  assert.ok(body.schedule.issues.some((i) => i.task_id === 'tax' && i.kind === 'hard_deadline_miss'));
+  assert.deepEqual(JSON.parse(lineOf(db, body.journal.id).reason), { verdict: 'no', forced: true, late: ['tax'] });
+});
+
+test('taken twice is taken once', () => {
+  const { db, deps } = setup({ tasks: [] });
+  replan(db, 'test', at(0, 9), deps);
+  const first = take(db, deps, at(0, 12), { span: 'tonight' });
+  const again = take(db, deps, at(0, 12, 5), { span: 'tonight' });
+  assert.deepEqual([again.status, again.body.ok, again.body.already, again.body.event.id], [200, true, true, first.body.event.id]);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events').get().n, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal').get().n, 1);
+});
+
+test('taking is asked as the check is; after_current and a force that is not true or false are refused', () => {
+  const { db, deps } = setup({ tasks: [] });
+  replan(db, 'test', at(0, 9), deps);
+  assert.throws(() => take(db, deps, at(0, 12), { span: 'after_current', minutes: 60 }), (e) => e instanceof CheckError && e.fields.span === 'invalid');
+  assert.throws(() => take(db, deps, at(0, 12), { span: 'tonight', force: 'yes' }), (e) => e instanceof CheckError && e.fields.force === 'invalid');
+  assert.throws(() => take(db, deps, at(0, 12), { minutes: 20 }), (e) => e instanceof CheckError && e.fields.minutes === 'off step');
+  const { body } = take(db, deps, at(0, 12), { minutes: 60, from: at(0, 13) }, { actor: 'integration:t1', captureId: 'c9' });
+  assert.deepEqual([body.event.start_ts, body.event.end_ts], [at(0, 13), at(0, 14)]);
+  assert.deepEqual([lineOf(db, body.journal.id).actor, lineOf(db, body.journal.id).capture_id], ['integration:t1', 'c9']);
 });

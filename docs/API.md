@@ -733,6 +733,21 @@ Body `{}` (optional `scope: "today"`; any other `scope` → `400 invalid_request
 - Nothing to change: `changed: false`, `journal: null`, no plan stored, no line, no revision. A second reset at once is that.
 - Undo (`POST /api/journal/:id/undo`) gives back the plan of before; its `notes` end with "12 of 14 blocks are where they were."
 
+### 4c.5 New: `POST /api/freedom/take`
+
+Body `{ "span": "tonight" }` or `{ "minutes": 60, "from"?: ts }`, optional `"force": true`; validated exactly as `GET /api/freedom/check` (the same resolver), except that `span: "after_current"` is refused (`400`, `fields.span`; that is an extension) and `force` must be `true` or `false` (`fields.force`). Full sign-in only.
+
+| The check says | Reply |
+|---|---|
+| `yes`, `yes_but` | `201 { ok: true, verdict, event, moved, moved_count, late, unplanned_minutes, pinned_inside, schedule, journal }` |
+| `no`, without `force` | `200 { ok: false, code: "not_feasible", …the check's answer (with largest) }`; nothing is written, the revision stays |
+| `no`, with `force` | as `yes`, with `forced: true`; the plan's issues then report what is short |
+| a "Time off" event already covers the span | `200 { ok: true, already: true, event }`; nothing is written |
+
+- The time is held by one ordinary event `{ title: "Time off", start_ts, end_ts }` (as `POST /api/events` makes one: listed, editable, deletable), written as one act (`verb: "time.off"`, `reason: { verdict, forced, late: [task ids] }`), then planned around (reason `time.off`). Pinned blocks inside stay and are named in `pinned_inside`.
+- `verdict`, `moved`, `late`, … are those of the check at the same moment: the reply never says more or less than the check did.
+- Undo (`POST /api/journal/:id/undo`) removes the event and plans again.
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
