@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zone files cover other zones.
 // Unit: what a day looks like (day.js): the day a moment belongs to, its day type, windows, busy
 // time and sleep, and the offer of day shape. In-memory databases; runs in UTC; Monday 2030-01-07.
 import { test } from 'node:test';

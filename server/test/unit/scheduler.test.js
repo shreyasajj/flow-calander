@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zone files cover other zones.
 // Unit: the scheduler service — reads the inputs, plans, stores only differences, and says when
 // the tick should plan. In-memory databases; repeating events are a counter; ids from ids().
 import { test } from 'node:test';

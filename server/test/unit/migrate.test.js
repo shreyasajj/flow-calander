@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zone files cover other zones.
 // Unit: the migration runner and the baseline migration, against in-memory and
 // temporary file databases.
 import { test, after } from 'node:test';

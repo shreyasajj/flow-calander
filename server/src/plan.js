@@ -1,4 +1,5 @@
-// Pure scheduling algorithm — no database, no clock; imports only plan-issues.js. scheduler.js
+// Pure scheduling algorithm — no database, no clock; imports only its pure companions plan-issues.js
+// and plan-shape.js (and node:crypto for ids). scheduler.js
 // feeds it the open tasks, timed events, settings, the time and the stored blocks, and stores the result.
 import { randomUUID } from 'node:crypto';
 import { findIssues, isHard, leftOf, timeBefore, countedFrom } from './plan-issues.js';

@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zone files cover other zones.
 // Unit: the planner given concrete windows, discretionary windows and hard busy time (sleep,
 // travel, commute), with exact times. Runs in UTC; Monday 2030-01-07.
 import { test } from 'node:test';

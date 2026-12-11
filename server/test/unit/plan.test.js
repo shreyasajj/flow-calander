@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zone files cover other zones.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mergeIntervals, subtractBusy, computeFreeSlots, taskOrder, parseHM, planSchedule, dayWindows, GRID_MS, hardOrder, HARD_INPUTS, SOFT_INPUTS, FREEZE_MINUTES } from '../../src/plan.js';

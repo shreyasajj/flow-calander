@@ -1,5 +1,6 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zone files cover other zones.
 // Unit: the two spoken commands answered without a model — recognising them, and answering from
-// the database. Runs in UTC (the npm script sets TZ).
+// the database. Runs in UTC (set on the first line).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';

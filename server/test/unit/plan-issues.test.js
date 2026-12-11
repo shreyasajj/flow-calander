@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zone files cover other zones.
 // Unit: what the planner says when something does not fit — the kind, the exact shortfall, what is
 // in the way, and options that were each checked by planning again. Runs in UTC.
 import { test } from 'node:test';

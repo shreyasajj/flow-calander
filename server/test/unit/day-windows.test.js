@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zone files cover other zones.
 // Unit: concrete availability windows, sleep and commute for any span of days, from the day model
 // (day-windows.js), and the day a moment belongs to. Runs in UTC; the zone files repeat the clock
 // changes in New York and in Lord Howe (a 30-minute change).

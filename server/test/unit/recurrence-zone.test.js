@@ -63,6 +63,7 @@ test('a zone east of the date line and one with a half-hour offset', () => {
 
 test('agrees with the local clock for every quarter hour of a year', () => {
   const before = process.env.TZ;
+  const offset = new Date(0).getTimezoneOffset();
   try {
     for (const zone of ['America/New_York', 'Europe/Berlin', 'Australia/Lord_Howe']) {
       process.env.TZ = zone;
@@ -81,7 +82,7 @@ test('agrees with the local clock for every quarter hour of a year', () => {
   } finally {
     process.env.TZ = before;
   }
-  assert.equal(new Date(0).getTimezoneOffset(), 0, 'UTC again');
+  assert.equal(new Date(0).getTimezoneOffset(), offset, 'the zone it ran in again');
 });
 
 test('the same instant reads the same in every call (the zone clock is cached, not stale)', () => {

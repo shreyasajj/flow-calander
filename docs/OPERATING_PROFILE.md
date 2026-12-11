@@ -10,7 +10,7 @@ Built in P4 (`docs/superpowers/plans/2026-12-10-phase-4.md`). Code: `server/src/
 
 - **Off:** the plan is block for block the plan of P3. Availability still comes from the day types (§3), and travel buffers and an office day's commute are still busy time; there are no sessions, breaks, transitions, utilisation target or night.
 - **On:** the plan has sessions and breaks, transitions between kinds of activity, a share of personal time kept free, and a night nothing is planned in (`SCHEDULING.md` §8).
-- **Default:** on for a new database. A database from before P4 starts with it off (source `migrated`), so nothing moves on the day of the upgrade; the calendar shows one offer ("Turn on" / "Not now") until the owner answers. "Not now" states `false` and moves nothing.
+- **Default:** on for a new database. A database from before P4 starts with it off (source `migrated`), so it plans identically to Phase 3 with the three planner fixes of this phase (054b5b2, ca8dd32, 62f63f6), and nothing else moves on the day of the upgrade; the calendar shows one offer ("Turn on" / "Not now") until the owner answers. "Not now" states `false` and moves nothing.
 
 Turning it on or off, or changing any number below, plans again from scratch: pins and a block in progress stay, everything else is placed under the new rules.
 

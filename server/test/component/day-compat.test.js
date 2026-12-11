@@ -2,6 +2,11 @@
 // usual week (migration 007) and nothing it planned moves; an older Settings page still reads and
 // writes the hours it knows. The data directory is built at schema 6, as Flow left it before this
 // phase, with settings, tasks and a stored plan made by the planner from those settings.
+//
+// Zones: the server under test runs with TZ=UTC (test/support/server.js) and the stored settings
+// name no zone, so it plans in UTC, as the server before this phase did with the same TZ. The plan
+// stored before the upgrade is therefore made in UTC too, whatever zone this test runs in, and the
+// hours checked below are read on the UTC clock. This file passes under any TZ.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -30,6 +35,20 @@ const STORED = {
 };
 /** The hours as the server before this phase read them: stored over the defaults, per day. */
 const OLD_PERSONAL_SAT = day(true, '09:00', '19:00');
+/** The zone the server under test plans in (it starts with TZ=UTC and no zone is stored). */
+const SERVER_ZONE = 'UTC';
+
+/** fn() with this process on the server's clock, as the planner before this phase read it. */
+function inServerZone(fn) {
+  const own = process.env.TZ;
+  process.env.TZ = SERVER_ZONE;
+  try {
+    return fn();
+  } finally {
+    if (own === undefined) delete process.env.TZ;
+    else process.env.TZ = own;
+  }
+}
 
 /** A data directory at schema 6 with STORED, three tasks and the plan stored from them. → { dataDir, blocks } */
 function legacyDir() {
@@ -45,9 +64,9 @@ function legacyDir() {
   insert.run('w2', 'Slides', 'work', 600);
   insert.run('p1', 'Garden', 'personal', 180);
   const settings = { ...STORED, personalHours: { ...STORED.personalHours, sat: OLD_PERSONAL_SAT } };
-  const plan = planSchedule({
+  const plan = inServerZone(() => planSchedule({
     tasks: db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all(), events: [], settings, now, makeId: ids('old-'),
-  });
+  }));
   storePlan(db, plan, { reason: 'task.created', now, durationMs: 1, makeId: ids('plan-') });
   const blocks = db.prepare('SELECT id, task_id, start_ts, end_ts FROM schedule_blocks ORDER BY start_ts').all();
   db.close();
@@ -143,7 +162,8 @@ test('an older Settings page changing Monday changes Monday', async () => {
     const monday = (w) => w.area === 'work' && w.weekday === 1;
     assert.deepEqual(after.filter((w) => !monday(w)), before.filter((w) => !monday(w)), 'every other window as it was');
     assert.deepEqual(after.filter(monday).map((w) => [w.start_minute, w.end_minute]), [[600, 720]]);
-    // The reply's plan: work on a Monday only from 10:00 to 12:00 (or from the night before, until 02:00).
+    // The reply's plan, on the server's (UTC) clock: work on a Monday only from 10:00 to 12:00 (or
+    // from the night before, until 02:00).
     for (const b of res.data.schedule.blocks.filter((x) => x.task_id.startsWith('w'))) {
       const start = new Date(b.start_ts);
       if (start.getUTCDay() !== 1 || start.getUTCHours() < 2) continue;
@@ -156,7 +176,8 @@ test('hours saved with overnight plan across midnight', async () => {
   await withLegacy(async (server) => {
     const nights = Object.fromEntries(WEEKDAYS.map((d) => [d, { enabled: true, start: '21:00', end: '01:00', overnight: true }]));
     const off = Object.fromEntries(WEEKDAYS.map((d) => [d, day(false, '09:00', '17:00')]));
-    // Four hours of personal work in nights of four hours: whenever this runs, one block crosses midnight.
+    // Four hours of personal work in nights of four hours (UTC, the server's clock): whenever this
+    // runs, one block crosses midnight.
     assert.equal((await server.api('/tasks/p1', { method: 'PATCH', body: { duration_minutes: 240 } })).status, 200);
     const res = await server.api('/settings', { method: 'PUT', body: { workHours: off, personalHours: nights } });
     assert.equal(res.status, 200);

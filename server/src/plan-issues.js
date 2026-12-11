@@ -1,4 +1,4 @@
-// What does not fit, why, and what would fix it — pure, like plan.js, and imports nothing else.
+// What does not fit, why, and what would fix it — pure, like plan.js; imports only plan.js and plan-shape.js.
 // Every option is checked by planning again with that one change, from the plan that offers it.
 import { clipWindows, mergeIntervals, subtractBusy, taskOrder, horizonEndOf, firstEndingAfter, GRID_MS } from './plan.js';
 import { travelOf, streaksOf } from './plan-shape.js';

@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zone files cover other zones.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseICS, buildVEvent, icsEscape, toIcsUtc } from '../../src/ics.js';

@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zone files cover other zones.
 // Unit: turning the model's answer about a capture into clean inbox items, and the sentence that
 // reports what was written.
 import { test, describe } from 'node:test';

@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zone files cover other zones.
 // Unit: one sentence said to Flow — stored first, then answered as a command or treated as a
 // capture. The model and the planner are stubs.
 import { test } from 'node:test';

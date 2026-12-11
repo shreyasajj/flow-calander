@@ -91,7 +91,7 @@ Your tasks and settings live in the `flow-data` volume and survive updates. The 
 - **An app build from before this update keeps working** (it reloads every five minutes and its edits go through); update the app to get the pin, the reasons and the two new checkboxes.
 
 **What you will notice after the update that brings day shape.** It changes the database once (schema 7, with its automatic backup `backups/flow-pre-v7-…`); there is nothing to do by hand.
-- **With day shape off, nothing moves.** Your work and personal hours become the *Usual* day type; every block keeps its place and its id, and Settings shows the same hours.
+- **With day shape off, the plan is made as before.** Your work and personal hours become the *Usual* day type and Settings shows the same hours. Flow plans identically to the previous version, apart from three planner fixes of this version (a window whose end the clock skips, an option another task pays for, a block in progress of a deferred task), so a block those fixes do not touch keeps its place and its id.
 - **The calendar offers day shape once.** **Turn on** plans with sessions, breaks and a free night from then on; **Not now** keeps the plan as it is and the offer goes away. You can change your mind under **Settings → Day shape**.
 - **Settings are checked.** A setting Flow does not know, or hours without a time, are refused with the field named, and nothing is saved. Hours whose end is before their start (20:00–02:00) now mean "until the next morning".
 - **An app or a page from before this update keeps working** with the new server; it does not show breaks, day types or the start button until it is updated.

@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zone files cover other zones.
 // Unit: the named scenarios of docs/SCHEDULING.md §11 that belong to this phase, as fixtures in code.
 // Runs in UTC.
 import { test } from 'node:test';
