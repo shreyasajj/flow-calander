@@ -189,7 +189,11 @@ export function nextAction(input, plan, obligations, freedom) {
     const work = input.tasks.filter((t) => t.category !== 'personal' && doable(t)).sort(tie)[0];
     if (work) return { ...asTask(work, [...plannedReason(work).filter((r) => r.term === 'planned_next'), { term: 'fits_before', at: doable(work).until }]), alternatives: alternativesTo(work.id, []) };
     const end = fixedWork(input).filter((w) => covers(w, now)).reduce((e, w) => Math.max(e, w.end_ts), now);
-    // Until the next block of the plan, when one comes first: it is what happens next.
+    // Until the next block of the plan, when one comes first: it is what happens next (a personal
+    // one inside fixed work hours is never offered there, S-22).
+    const inFixed = (t) => fixedWork(input).some((w) => covers(w, t));
+    const nextBlock = plan.blocks.filter((b) => b.start_ts > now && !(taskById.get(b.task_id)?.category === 'personal' && inFixed(b.start_ts)))
+      .sort((a, b) => a.start_ts - b.start_ts || (a.id < b.id ? -1 : 1))[0] ?? null;
     const coming = nextBlock && nextBlock.start_ts < end ? [{ term: 'planned_next', start_ts: nextBlock.start_ts, task_id: nextBlock.task_id, title: taskById.get(nextBlock.task_id)?.title ?? null }] : [];
     return say({ kind: 'idle', title: null, until: Math.min(end, all[0]?.at ?? end, nextBlock?.start_ts ?? end) }, [{ term: 'work_hours', end_ts: end }, ...coming]);
   }

@@ -1713,7 +1713,10 @@ export const ANSWER_RULES = {
   },
   'idle never lasts past the next block of the plan, and names it when it comes first'(input, result, { next }) {
     if (next.kind !== 'idle') return;
-    const coming = result.blocks.filter((b) => b.start_ts > input.now).sort((a, b) => a.start_ts - b.start_ts || (a.id < b.id ? -1 : 1))[0];
+    // A personal block inside fixed work hours is never offered there (S-22): not what comes next.
+    const work = windowsByKind(input).work;
+    const personalInWork = (b) => input.tasks.find((t) => t.id === b.task_id)?.category === 'personal' && work.some(([s, e]) => s <= b.start_ts && b.start_ts < e);
+    const coming = result.blocks.filter((b) => b.start_ts > input.now && !personalInWork(b)).sort((a, b) => a.start_ts - b.start_ts || (a.id < b.id ? -1 : 1))[0];
     if (!coming) return;
     if (next.until === null || next.until > coming.start_ts) fail(input, 'answers', `idle until ${next.until && fmt(next.until)} past the block of ${coming.task_id} at ${fmt(coming.start_ts)}`);
     const named = next.reason.find((r) => r.term === 'planned_next');
