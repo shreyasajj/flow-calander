@@ -503,6 +503,8 @@ The session stays valid while it is used and ends after `SESSION_DAYS` without u
 | Component, UI | `npm test --prefix web` | React components with a fake API (React Testing Library). **Happy and unhappy paths.** |
 | Integration | `npm run test:integration --prefix server` | The real server against **real** services. **Happy paths only.** |
 
+**Memory.** The suites run a few files at a time, not one per CPU: `npm test` runs three unit files at once (`--test-concurrency=3`), `test:component` four (each starts a server), the performance and integration suites one, and the web UI three Vitest workers (`maxWorkers` in `web/vite.config.js`). A property file holds its seeded corpus and the plans read from it, several hundred megabytes, so one process per CPU could exhaust the memory of a 16 GB machine. Run anything by hand the same way: `--test-concurrency=3` for unit files (also under `c8`), and one heavy suite at a time.
+
 **Where a test goes.** Component tests own the unhappy paths: they can make a dependency fail on demand (a 500, garbage JSON, an unreachable host, a wrong secret, a rate limit) and check that the server or UI handles it. Integration tests check that the pieces really work together, so they stick to the paths users take when everything is up. Every failure case has a component test, and integration doesn't repeat it.
 
 The integration suite runs against real services:
@@ -532,7 +534,7 @@ The Radicale and Ollama tests are skipped when those services aren't available.
 
 **Coverage.** The aim is 100% line coverage across all test suites together, for the server and the web UI; code that no test can reach is deleted rather than excluded. Each CI run's summary page shows the coverage per suite and combined, and CI fails when the combined line coverage is below 100%.
 
-- **Server:** `cd server && npx c8 --all --include='src/**' node --test 'test/unit/**/*.test.js'` measures the unit tests (use `test/component` or `test/integration` for the other suites; run them with `TZ=UTC`).
+- **Server:** `cd server && npx c8 --all --include='src/**' node --test --test-concurrency=3 'test/unit/**/*.test.js'` measures the unit tests (use `test/component` or `test/integration` for the other suites; run them with `TZ=UTC`).
 - **Web UI:** `npx vitest run --coverage` in `web/` measures the unit and component tests in one run; `npx vitest run test/unit --coverage` measures the unit tests alone.
 
 **Linting.** `npm run lint` runs ESLint on the server and the web UI (also `npm run lint --prefix server` or `--prefix web`). It uses ESLint's recommended rules plus React's rules of hooks, and CI fails on any error.
