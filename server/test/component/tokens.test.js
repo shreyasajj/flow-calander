@@ -180,6 +180,23 @@ describe('what a token may do', () => {
     });
   });
 
+  test('a say token can say good morning and nothing else new', async () => {
+    const { token } = await create('Bedside speaker', ['say']);
+    const morning = await as(token, '/say', { method: 'POST', body: { text: 'good morning' } });
+    assert.equal(morning.status, 200);
+    assert.equal(morning.data.results[0].type, 'day');
+    const rows = () => {
+      const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+      try { return db.prepare('SELECT day, start_source FROM day_state').all(); } finally { db.close(); }
+    };
+    assert.deepEqual(rows().map((r) => r.start_source), ['voice']);
+    // The same token reaches none of the day's other writes.
+    for (const [method, p] of [['POST', '/day/start'], ['PUT', '/profile'], ['PUT', '/day/x/profile'], ['PUT', '/weekdays']]) {
+      assert.equal((await as(token, p, { method, body: {} })).status, 403, `${method} ${p}`);
+    }
+    assert.equal(rows().length, 1);
+  });
+
   test('the table of protected routes covers every route the server registers', () => {
     const routes = expressRoutes();
     const listed = PROTECTED.map(([m, p]) => `${m} ${p}`);

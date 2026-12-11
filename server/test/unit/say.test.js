@@ -14,13 +14,21 @@ function setup() {
   const db = new Database(':memory:');
   migrate(db, MIGRATIONS);
   let n = 0;
-  const calls = { interpret: [] };
+  const calls = { interpret: [], startDay: [] };
+  const rows = () => db.prepare('SELECT * FROM captures ORDER BY rowid').all();
+  let startedAt = null;
   const deps = {
     makeId: () => `c${++n}`,
     now: () => T0,
     interpret: async (id, waitMs) => { calls.interpret.push([id, waitMs]); },
+    // One start a day, as the scheduler's: what was stored when it was called is kept.
+    startDay: (now, options) => {
+      calls.startDay.push({ now, options, stored: rows().map((r) => [r.kind, r.status]) });
+      const already = startedAt !== null;
+      startedAt ??= now;
+      return { day: '2030-01-08', started_at: startedAt, start_source: 'voice', already_started: already };
+    },
   };
-  const rows = () => db.prepare('SELECT * FROM captures ORDER BY rowid').all();
   const call = (body, { key, principal = { kind: 'session', via: 'header' } } = {}) => say(db, body, key, principal, deps);
   return { db, calls, rows, call };
 }
@@ -175,4 +183,41 @@ test('a time said earlier on the device is kept', async () => {
   const { rows, call } = setup();
   await call({ text: 'said offline', captured_at: T0 - 60_000 });
   assert.equal(rows()[0].created_at, T0 - 60_000);
+});
+
+// ---------- the day starts (P4 Task 14) ----------
+
+test('a day start is stored as a command before the day is started', async () => {
+  const { calls, rows, call } = setup();
+  const { status, body } = await call({ text: "I'm awake" });
+  assert.equal(status, 200);
+  assert.deepEqual(calls.startDay, [{ now: T0, options: { source: 'voice' }, stored: [['command', 'processed']] }]);
+  assert.equal(body.spoken, 'Good morning. Your day started at 1 PM. Nothing else is planned for today.');
+  assert.deepEqual(body.results.map((r) => [r.type, r.action]), [['day', 'started'], ['answer', 'found']]);
+  assert.deepEqual(body.schedule_changes, { plan_id: null, moved_minutes: 0, issues: [] });
+  for (const key of ENVELOPE) assert.ok(key in body, key);
+  assert.deepEqual(calls.interpret, []);
+  assert.equal(rows().length, 1);
+});
+
+test('when the day cannot be started the sentence is still stored and the reply says so', async () => {
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  const deps = { makeId: () => 'c1', now: () => T0, interpret: async () => {}, startDay: () => { throw new Error('disk full'); } };
+  const { status, body } = await say(db, { text: 'good morning' }, undefined, { kind: 'session' }, deps);
+  assert.equal(status, 500);
+  assert.deepEqual([body.ok, body.error, body.code, body.spoken, body.results], [false, 'Could not start the day', 'internal', "I couldn't start your day just now.", []]);
+  for (const key of ENVELOPE) assert.ok(key in body, key);
+  assert.deepEqual(db.prepare('SELECT text, kind FROM captures').all(), [{ text: 'good morning', kind: 'command' }]);
+});
+
+test('a repeat with the same key is answered and writes nothing', async () => {
+  const { rows, call } = setup();
+  await call({ text: 'good morning' }, { key: 'k1' });
+  const again = await call({ text: 'good morning' }, { key: 'k1' });
+  assert.equal(again.status, 200);
+  assert.equal(again.body.capture.duplicate, true);
+  assert.equal(again.body.spoken, 'Your day started at 1 PM. Nothing else is planned for today.');
+  assert.deepEqual(again.body.results[0].action, 'already_started');
+  assert.equal(rows().length, 1);
 });

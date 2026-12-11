@@ -1,5 +1,5 @@
-// Spoken commands answered from the calendar without a model: "what's my plan today" and
-// "what's next". Only a whole sentence counts, so a thought that merely contains such words is
+// Spoken commands answered from the calendar without a model: "what's my plan today", "what's
+// next" and "good morning" (which starts the day). Only a whole sentence counts, so a thought that merely contains such words is
 // captured and interpreted as usual. Everything said names only rows read in the same call.
 // Takes the database as an argument; never imports ./db.js; never calls a model.
 
@@ -38,9 +38,11 @@ const PATTERNS = [
     + '|(?:whats|what is) on(?: for)? today'
     + ')$')],
   ['whats_next', /^(?:whats|what is|what comes|what do i have) (?:up )?next(?: today| on my (?:schedule|calendar|plan))?$/],
+  // The one command that writes: the day's start, once a day.
+  ['day_start', /^(?:(?:im|i am) awake|im up|i (?:just )?woke up|(?:good )?morning|(?:start|im starting) my day|lets start the day)$/],
 ];
 
-/** 'plan_today' | 'whats_next' | null. Only a whole-sentence match counts. */
+/** 'plan_today' | 'whats_next' | 'day_start' | null. Only a whole-sentence match counts. */
 export function matchIntent(text) {
   const sentence = normalizeUtterance(text);
   if (!sentence || sentence.split(' ').length > MAX_WORDS) return null;
@@ -131,11 +133,25 @@ const ANSWERS = { plan_today: planToday, whats_next: whatsNext };
 
 /**
  * Answer an intent from the database as it is now: the stored plan, read as it is (reading never
- * plans; every write and the server's tick do).
- * deps = { now: number }
- * @returns {{ spoken: string, results: [{ type: 'answer', action: 'found', topic, items: [{ type: 'task'|'event', id, title, start_ts, end_ts }] }] }}
+ * plans; every write and the server's tick do). `day_start` first starts the day through
+ * `deps.startDay(now, { source: 'voice' })` (once a day: said again, it only says when), then reads
+ * today's plan.
+ * deps = { now: number, startDay?: (now, { source }) => { day, started_at, already_started } }
+ * @returns {{ spoken: string, results: [{ type: 'day', action: 'started'|'already_started', day, started_at }?, { type: 'answer', action: 'found', topic, items: [{ type: 'task'|'event', id, title, start_ts, end_ts }] }] }}
  */
-export function runIntent(db, intent, { now }) {
+export function runIntent(db, intent, { now, startDay }) {
+  if (intent === 'day_start') {
+    const started = startDay(now, { source: 'voice' });
+    const { spoken, items } = planToday(db, now);
+    const when = `Your day started at ${sayTime(started.started_at)}.`;
+    return {
+      spoken: `${started.already_started ? '' : 'Good morning. '}${when} ${spoken}`,
+      results: [
+        { type: 'day', action: started.already_started ? 'already_started' : 'started', day: started.day, started_at: started.started_at },
+        { type: 'answer', action: 'found', topic: 'plan_today', items },
+      ],
+    };
+  }
   const { spoken, items } = ANSWERS[intent](db, now);
   return { spoken, results: [{ type: 'answer', action: 'found', topic: intent, items }] };
 }

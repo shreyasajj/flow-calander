@@ -250,6 +250,7 @@ Behaviour:
 3. The stored row decides what is answered: a repeat (same key and same text, or the 120-second rule) is answered as what was stored first. A key reused with other text is a new sentence (§1.4): a thought after a command with the same key is captured, a command after a thought is answered.
 4. A command is answered from the calendar as it is now, without a model: `200` with the envelope, `capture.status` `processed`, and `results: [{ "type": "answer", "action": "found", "topic": "plan_today" | "whats_next", "items": [{ "type": "task" | "event", "id", "title", "start_ts", "end_ts" }] }]`. `items` lists exactly the entries named in `spoken` plus those counted as "and N more". A repeated command answers again from the current plan and writes nothing new.
 5. If the plan cannot be read: `500` with the full envelope, `ok: false`, `error: "Could not read the plan"`, `code: "internal"`, `spoken: "I couldn't read your plan just now."`. The sentence is already stored.
+5a. From P4, `day_start` ("good morning", "I'm awake") is the one command that writes: it starts the day as `POST /api/day/start` does (§4a.7) with `source: "voice"`, then reads today's plan. `spoken` is `Good morning. Your day started at 10:40 AM.` followed by the sentences of `plan_today`; said again the same day, `Your day started at 10:40 AM.` followed by the same, and nothing is written. `results`: `[{ "type": "day", "action": "started" | "already_started", "day", "started_at" }, { "type": "answer", "action": "found", "topic": "plan_today", "items" }]`. `schedule_changes` gives `plan_id` (the plan now served), the minutes this start's replan moved (`0` when it moved nothing or the day had started) and `issues: []`. A `say` token may do this: one row per day, nothing from the speaker is stored in it. If the start cannot be written: `500` with the envelope, `error: "Could not start the day"`, `spoken: "I couldn't start your day just now."`; the sentence is already stored.
 6. Anything else is exactly `POST /api/capture`: `201` with the envelope, or `200` with `capture.duplicate: true` for a repeat.
 7. From P9, questions and change requests that extraction identifies go to the assistant, with `conversation_id` continuity.
 
@@ -261,13 +262,14 @@ The P2 intent table (whole-sentence matches only, at most eight words, after low
 |---|---|---|
 | `plan_today` | "what's my plan today", "what does my day look like", "what do I have today", "tell me my plan", "read my plan for today", "show me my schedule" | "my plan for today" (no question word: often a thought cut off by the speech recogniser), "my plan today is to finish the report", "what's my plan tomorrow" |
 | `whats_next` | "what's next", "what's up next", "what's next on my calendar" | "remind me what's next week", "what should I do next" (P5) |
+| `day_start` (P4) | "I'm awake", "I am awake", "I'm up", "I just woke up", "I woke up", "good morning", "morning", "start my day", "I'm starting my day", "let's start the day" | "good morning call with Sam at nine", "I woke up thinking about the report", "I'm up for review next week", "start my day with a run tomorrow" |
 
 Intents available by phase:
 
 | Phase | Utterances (patterns, not exact strings) | Service called |
 |---|---|---|
 | P2 | "what's my plan today", "what's next" | The plan as `GET /api/schedule` returns it (replanned on read until P3) |
-| P4 | "I'm awake", "good morning" | Day start |
+| P4 | "I'm awake", "good morning" | Day start (built: item 5a) |
 | P5 | "what should I do next/now", "how long can I keep working", "do I have time to/for …", "why are you recommending this" | Next action, freedom, what-if, explanation |
 | P6 | "give me another hour/N minutes", "I'm starting/stopping/pausing …", "reset/reorganise my day", "clear my evening", "undo that" | Focus sessions, reset, undo |
 | P7 | "snooze that", "got it" (acknowledge latest) | Notification acknowledgement |
@@ -514,7 +516,7 @@ Keys and ranges (minutes on the 15-minute grid unless said): `day_shape` (boolea
 
 ### 4a.7 New: Start my day
 
-Full sign-in only; no token scope reaches this route (a spoken "good morning" through `/api/say` starts the day too, §4a.8 when built).
+Full sign-in only; no token scope reaches this route (a spoken "good morning" through `/api/say` starts the day too, `POST /api/say` item 5a).
 
 | Route | Request | Response |
 |---|---|---|

@@ -102,7 +102,7 @@ const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, 
 installSchedule(app, { db, replan: replanNow });
 installDay(app, { db, uid, replan: replanNow, now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options) });
 installProfile(app, { db, replan: replanNow, now: () => Date.now() });
-installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env });
+installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, startDay: (now, options) => startMyDay(db, now, planDeps, options) });
 
 /** Every task field a client may set: normalizeTask's, the planning fields, travel and the kind of activity, validated. */
 function taskFromBody(body, existing = {}) {

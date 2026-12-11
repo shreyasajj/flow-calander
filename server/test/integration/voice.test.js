@@ -38,3 +38,24 @@ test('sign in, create a token, speak through it, be refused outside its scope, r
   assert.equal(revoked.code, 1);
   assert.match(revoked.stdout, /^FAILED +1 .*401/m);
 });
+
+test('good morning by voice: the day starts and the reply is today\'s plan', async () => {
+  const own = await startServer({ APP_PASSWORD: 'voice-it-morning', OLLAMA_URL: 'http://127.0.0.1:9' });
+  try {
+    const all = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
+    await own.api('/settings', { method: 'PUT', body: { workHours: all } });
+    assert.equal((await own.api('/profile', { method: 'PUT', body: { values: { day_shape: true } } })).status, 200);
+    const { data: created } = await own.api('/tasks', { method: 'POST', body: { title: 'Inbox zero', duration_minutes: 30 } });
+    const { data: token } = await own.api('/tokens', { method: 'POST', body: { name: 'Speaker', scopes: ['say'] } });
+    const morning = await own.api('/say', { method: 'POST', auth: false, headers: { Authorization: `Bearer ${token.token}` }, body: { text: 'Good morning!' } });
+    assert.equal(morning.status, 200);
+    assert.match(morning.data.spoken, /^Good morning\. Your day started at .*Inbox zero/);
+    const items = morning.data.results[1].items;
+    assert.ok(items.some((i) => i.id === created.task.id));
+    const { data: day } = await own.api('/day?count=1');
+    assert.equal(day.days[0].start_source, 'voice');
+    assert.equal((await own.api('/status')).data.plan.reason, 'day.started');
+  } finally {
+    await own.stop();
+  }
+});

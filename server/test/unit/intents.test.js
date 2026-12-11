@@ -44,7 +44,12 @@ const WHATS_NEXT = [
   "what's next", 'what is next', 'whats next today', "what's up next", 'what comes next', 'what do I have next',
   "what's next on my schedule", "what's next on my calendar",
 ];
+const DAY_START = [
+  "I'm awake", 'I am awake', "I'm up", 'I just woke up', 'I woke up', 'good morning', 'morning', 'start my day',
+  "I'm starting my day", "let's start the day",
+];
 const NOT_COMMANDS = [
+  'good morning call with Sam at nine', 'I woke up thinking about the report', "I'm up for review next week", 'start my day with a run tomorrow',
   "what's my plan for the weather station", 'my plan today is to finish the report', "plan today's dinner with Sam", "what's my plan tomorrow",
   // A thought cut off by the speech recogniser is a thought, not a question.
   'my plan today', 'my plan for today', 'the schedule today', 'the plan for today',
@@ -62,6 +67,8 @@ test('the same words in different dress are one sentence', () => {
 test('each listed phrasing is recognised', () => {
   for (const s of PLAN_TODAY) assert.equal(matchIntent(s), 'plan_today', s);
   for (const s of WHATS_NEXT) assert.equal(matchIntent(s), 'whats_next', s);
+  for (const s of DAY_START) assert.equal(matchIntent(s), 'day_start', s);
+  assert.equal(matchIntent('Hey Flow, good morning!'), 'day_start');
   assert.equal(matchIntent('Hey Flow, what is my plan for today, please?'), 'plan_today');
   assert.equal(matchIntent('Flow: WHAT COMES NEXT'), 'whats_next');
 });
@@ -293,4 +300,56 @@ test('two things running at once are both named', () => {
   const answer = ask('plan_today');
   assert.equal(answer.spoken, 'Right now: Call, until 1:30 PM and Focus block, until 2 PM. Nothing after that today.');
   assert.deepEqual(titles(answer), ['Call', 'Focus block']);
+});
+
+// ---------- the day starts (P4 Task 14) ----------
+
+/** A startDay that keeps one row per day in memory, as the scheduler's does in the database. */
+function starter() {
+  const started = new Map();
+  const calls = [];
+  const startDay = (now, options) => {
+    calls.push([now, options]);
+    const day = new Date(now - 4 * 3600 * 1000).toISOString().slice(0, 10);
+    const row = started.get(day);
+    if (row) return { day, ...row, already_started: true };
+    started.set(day, { started_at: now, start_source: options.source });
+    return { day, started_at: now, start_source: options.source, already_started: false };
+  };
+  return { startDay, calls };
+}
+
+test('good morning starts the day once and reads the plan', () => {
+  const { db, task } = setup();
+  task('Quarterly numbers', at(0, 14), at(0, 15));
+  const { startDay, calls } = starter();
+  const answer = runIntent(db, 'day_start', { now: at(0, 10, 40), startDay });
+  assert.deepEqual(calls, [[at(0, 10, 40), { source: 'voice' }]]);
+  assert.equal(answer.spoken, 'Good morning. Your day started at 10:40 AM. Still to come today: Quarterly numbers at 2 PM.');
+  assert.deepEqual(answer.results, [
+    { type: 'day', action: 'started', day: '2030-01-08', started_at: at(0, 10, 40) },
+    { type: 'answer', action: 'found', topic: 'plan_today', items: [{ type: 'task', id: 't1', title: 'Quarterly numbers', start_ts: at(0, 14), end_ts: at(0, 15) }] },
+  ]);
+});
+
+test('said again, it says when the day started and starts nothing', () => {
+  const { db } = setup();
+  const { startDay } = starter();
+  runIntent(db, 'day_start', { now: at(0, 10, 40), startDay });
+  const again = runIntent(db, 'day_start', { now: at(0, 11), startDay });
+  assert.equal(again.spoken, 'Your day started at 10:40 AM. Nothing else is planned for today.');
+  assert.deepEqual(again.results[0], { type: 'day', action: 'already_started', day: '2030-01-08', started_at: at(0, 10, 40) });
+});
+
+test('the words of a day start name only what the results list', () => {
+  const { db, task, event } = setup();
+  for (const [i, h] of [14, 15, 16, 17].entries()) task(`Block ${i + 1}`, at(0, h), at(0, h, 30));
+  event('Holiday', at(0, 0), at(1, 0), 1);
+  task('Unplanned task');
+  event('Next week', at(7, 10), at(7, 11));
+  const answer = runIntent(db, 'day_start', { now: NOW, startDay: starter().startDay });
+  const listed = answer.results[1].items.map((i) => i.title);
+  const counted = (answer.spoken.match(/and (\d+) more/g) ?? []).reduce((sum, m) => sum + Number(/\d+/.exec(m)[0]), 0);
+  assert.equal(listed.filter((t) => answer.spoken.includes(t)).length + counted, listed.length);
+  for (const title of ['Unplanned task', 'Next week']) assert.ok(!answer.spoken.includes(title), title);
 });

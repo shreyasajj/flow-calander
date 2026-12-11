@@ -43,7 +43,7 @@ const handle = (fn) => async (req, res) => {
  * Reads env.CAPTURE_TICK_MS, env.CAPTURE_RETRY_BASE_MS and env.CAPTURE_LLM_TIMEOUT_MS (see captureOptions).
  * The planning time zone must already be applied: the first pass runs at once.
  */
-export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan, emit, env }) {
+export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan, emit, env, startDay }) {
   const { tickMs, retryBaseMs, timeoutMs } = captureOptions(env);
   const ai = { last_ok_at: null, last_latency_ms: null };
 
@@ -111,7 +111,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
   }));
 
   // Anything said to Flow: a known command is answered, anything else is captured as above.
-  const sayDeps = { makeId: uid, now: Date.now, interpret };
+  // "Good morning" starts the day (recorded, and replanned as POST /api/day/start does).
+  const sayDeps = { makeId: uid, now: Date.now, interpret, startDay };
   app.post('/api/say', handle(async (req, res) => {
     let result;
     try {

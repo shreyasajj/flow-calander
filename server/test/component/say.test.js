@@ -265,3 +265,52 @@ test('the server log never contains what was said', async () => {
   assert.ok(said.length >= 10);
   for (const sentence of said) assert.ok(!logs.includes(sentence), `"${sentence.slice(0, 30)}" reached the log`);
 });
+
+describe('the day starts (P4 Task 14)', () => {
+  test('a thought that begins with good morning is kept as a thought', async () => {
+    ollama.on('POST /api/chat', items({ kind: 'event', title: 'Call with Sam', start: null }));
+    const res = await sayIt({ text: 'good morning call with Sam at nine', wait_ms: 0 });
+    assert.equal(res.status, 201);
+    assert.match(res.data.spoken, /^Saved/);
+    assert.equal(readDb((db) => db.prepare('SELECT COUNT(*) AS n FROM day_state').get().n), 0, 'the day was not started');
+    // Sorted before the next test counts the model's calls.
+    await waitFor(async () => (await server.api(`/captures/${res.data.capture.id}`)).data.status === 'processed', { what: 'the thought to be sorted' });
+  });
+
+  test('"I\'m awake" through /say starts the day and replans it', async () => {
+    const { data: profile } = await server.api('/profile');
+    assert.equal((await server.api('/profile', { method: 'PUT', body: { version: profile.version, values: { day_shape: true } } })).status, 200);
+    const all = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
+    await server.api('/settings', { method: 'PUT', body: { workHours: all } });
+    const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Morning pages', duration_minutes: 60 } });
+    const { status, data } = await sayIt({ text: "I'm awake", source: 'home_assistant' });
+    assert.equal(status, 200);
+    assert.match(data.spoken, /^Good morning\. Your day started at \d{1,2}(:\d\d)? [AP]M\. /);
+    assert.deepEqual(data.results.map((r) => [r.type, r.action]), [['day', 'started'], ['answer', 'found']]);
+    const { data: day } = await server.api('/day?count=1');
+    assert.deepEqual([day.days[0].day, day.days[0].start_source], [data.results[0].day, 'voice']);
+    assert.equal((await server.api('/status')).data.plan.reason, 'day.started');
+    const { data: schedule } = await server.api('/schedule');
+    assert.equal(data.schedule_changes.plan_id, schedule.planId);
+    for (const b of schedule.blocks) assert.ok(b.start_ts >= Date.now() - 15 * MIN, 'nothing before the start');
+    assert.equal(ollama.calls.length, 0, 'the model was not asked');
+    // Said again: when the day started, and nothing written.
+    const plans = readDb((db) => db.prepare('SELECT COUNT(*) AS n FROM plans').get().n);
+    const again = await sayIt({ text: 'good morning' });
+    assert.match(again.data.spoken, /^Your day started at /);
+    assert.equal(again.data.results[0].action, 'already_started');
+    assert.equal(readDb((db) => db.prepare('SELECT COUNT(*) AS n FROM plans').get().n), plans);
+    await server.api(`/tasks/${created.task.id}`, { method: 'DELETE' });
+  });
+
+  test('with the model down the day still starts', async () => {
+    const db = new Database(path.join(dataDir, 'flow.db'));
+    db.prepare('DELETE FROM day_state').run();
+    db.close();
+    ollama.on('POST /api/chat', { status: 500, body: 'model crashed' });
+    const { status, data } = await sayIt({ text: 'start my day' });
+    assert.equal(status, 200);
+    assert.equal(data.results[0].action, 'started');
+    assert.equal(ollama.calls.length, 0);
+  });
+});
