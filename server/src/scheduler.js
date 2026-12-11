@@ -9,6 +9,7 @@ import { startDay } from './day.js';
 import { readPlan, storePlan, getKv, setKv, deleteKv, planMemory } from './plan-store.js';
 import { profileValues } from './profile.js';
 import { dayKey } from './recurrence.js';
+import { act, setPlan, dataChanges, clockOf } from './journal.js';
 
 /**
  * Replans that nothing but the clock asked for: no input was changed through the API. Their issues
@@ -122,7 +123,7 @@ export function changedDay(db, now, deps, change) {
  * deps = as replan's      → { value, schedule, releasedFrom }
  */
 export function changeDays(db, now, deps, change, { release = true, remember, restore, plan, reason = 'day.profile' } = {}) {
-  const wrote = db.prepare('SELECT total_changes() AS n');
+  const wrote = { get: () => ({ n: dataChanges(db) }) };
   const before = wrote.get().n;
   const kept = remember ? JSON.stringify(planBefore(db)) : null;
   const restored = restore ? getKv(db, restore) : undefined;
@@ -144,6 +145,23 @@ export function changeDays(db, now, deps, change, { release = true, remember, re
 export function planBefore(db) {
   const blocks = db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks ORDER BY start_ts, id').all();
   return { blocks, ...planMemory(db), plan_id: latestPlanId(db) };
+}
+
+/**
+ * One act (journal.js act) with the plan before it kept for its undo (not for an act recorded
+ * without images: it cannot be undone). clock = { makeId, now() }
+ * → { value, journal, link(schedule) → schedule }: link records on the line the plan the act's
+ * replan stored, when it stored one (a plan that did not change is not the act's).
+ */
+export function actOn(db, meta, fn, clock) {
+  const before = meta.images === false ? null : planBefore(db);
+  const prior = before ? before.plan_id : latestPlanId(db);
+  const out = act(db, before ? { planBefore: before, ...meta } : meta, fn, clock);
+  const link = (schedule) => {
+    if (out.journal && schedule.planId !== prior) setPlan(db, out.journal.id, schedule.planId);
+    return schedule;
+  };
+  return { ...out, link };
 }
 
 /** The id of the newest stored plan, or null. */
@@ -230,15 +248,19 @@ export function replanIfDue(db, now, deps) {
 }
 
 /**
- * Start my day: record the start (day.js startDay) and, the first time and with day shape on,
- * replan (reason `day.started`) with the day just started planned again from now. With day shape
- * off the start is only recorded. Throws DayStartError for an `at` or `source` that is refused.
- * deps = as replan's      → { day, started_at, start_source, already_started, schedule }
+ * Start my day: record the start (day.js startDay) as one act (`day.start`, by `actor`, linked to
+ * the sentence `captureId` when said) and, the first time and with day shape on, replan (reason
+ * `day.started`) with the day just started planned again from now. With day shape off the start is
+ * only recorded. A day already started writes nothing and leaves no line. Throws DayStartError for
+ * an `at` or `source` that is refused.
+ * deps = as replan's      → { day, started_at, start_source, already_started, schedule, journal }
  */
-export function startMyDay(db, now, deps, { at, source } = {}) {
-  const started = startDay(db, now, { at, source });
+export function startMyDay(db, now, deps, { at, source, actor = 'user', captureId } = {}) {
+  const { value: started, journal, link } = actOn(db, {
+    actor, verb: 'day.start', captureId, summary: (s) => `Day started at ${clockOf(s.started_at)}`,
+  }, () => startDay(db, now, { at, source }), { makeId: deps.makeId, now: () => now });
   const profile = profileValues(db);
   const rebuild = !started.already_started && profile.day_shape === true;
-  const schedule = rebuild ? replan(db, 'day.started', now, deps, { rebuildDay: daySpan(started.day, profile.rollover) }) : readPlan(db);
-  return { ...started, schedule };
+  const schedule = rebuild ? link(replan(db, 'day.started', now, deps, { rebuildDay: daySpan(started.day, profile.rollover) })) : readPlan(db);
+  return { ...started, schedule, journal };
 }

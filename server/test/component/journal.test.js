@@ -1,0 +1,291 @@
+// Component: every write is recorded over HTTP. A write route that is an act leaves one journal
+// line with what it changed and answers with it; any other write that changed rows leaves one audit
+// line that names no value; the writes journal.js leaves out (sign-in, the model, the words said,
+// read marks) leave none. The route table here must name every write the server registers.
+import { describe, test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { startServer, clearSeed, waitFor } from '../support/server.js';
+import { startFake, UNREACHABLE } from '../support/fakes.js';
+import { registeredRoutes } from '../support/routes.js';
+
+const PASSWORD = 'journal-test-password';
+const MIN = 60 * 1000;
+const DAY = 24 * 60 * MIN;
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-journal-'));
+let server;
+let ollama;
+
+before(async () => {
+  ollama = await startFake();
+  server = await startServer({ APP_PASSWORD: PASSWORD, CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100', CAPTURE_LLM_TIMEOUT_MS: '2000' }, { dataDir });
+  await clearSeed(server);
+  await server.api('/settings', { method: 'PUT', body: { ollama: { url: ollama.url, model: 'test-model' } } });
+});
+after(async () => {
+  await server?.stop();
+  await ollama?.stop();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+/** Read the server's database beside it (WAL). */
+function read(fn) {
+  const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+const lines = () => read((db) => db.prepare('SELECT * FROM journal ORDER BY ts, rowid').all());
+const count = () => read((db) => db.prepare('SELECT COUNT(*) AS n FROM journal').get().n);
+/** Write straight into the database beside the server: rows a test needs that no route makes (an inbox item). */
+function write(fn) {
+  const db = new Database(path.join(dataDir, 'flow.db'));
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+const send = (method, p, body) => server.api(p, { method, body });
+const newTask = async (title = 'Report', extra = {}) => (await send('POST', '/tasks', { title, duration_minutes: 60, ...extra })).data.task;
+const dayAhead = (n) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+
+/**
+ * Every write route below /api: how to call it so it succeeds (or, for one left out, how it is
+ * called at all) and what it leaves: 'act' (one line of `verb`), 'audit' (one line that is an audit),
+ * 'none' (left out: journal.js NOT_AUDITED).
+ */
+const WRITES = {
+  // Audit lines say what kind of thing changed (journal.js AUDITED).
+  'POST /projects': { leaves: 'act', verb: 'project.create', call: () => send('POST', '/projects', { name: 'Home' }) },
+  'PATCH /projects/x': { leaves: 'act', verb: 'project.update', call: async () => send('PATCH', `/projects/${(await send('POST', '/projects', { name: 'Garden' })).data.id}`, { name: 'Allotment' }), before: 1 },
+  'DELETE /projects/x': { leaves: 'act', verb: 'project.delete', call: async () => send('DELETE', `/projects/${(await send('POST', '/projects', { name: 'Shed' })).data.id}`), before: 1 },
+  'POST /tasks': { leaves: 'act', verb: 'task.create', call: () => send('POST', '/tasks', { title: 'Write report', duration_minutes: 60 }) },
+  'PATCH /tasks/x': { leaves: 'act', verb: 'task.update', call: async () => send('PATCH', `/tasks/${(await newTask()).id}`, { title: 'Report, final' }), before: 1 },
+  'DELETE /tasks/x': { leaves: 'act', verb: 'task.delete', call: async () => send('DELETE', `/tasks/${(await newTask()).id}`), before: 1 },
+  'POST /events': { leaves: 'act', verb: 'event.create', call: () => send('POST', '/events', { title: 'Dentist', start_ts: Date.now() + DAY, end_ts: Date.now() + DAY + 60 * MIN }) },
+  'PATCH /events/x': { leaves: 'act', verb: 'event.update', call: async () => send('PATCH', `/events/${(await send('POST', '/events', { title: 'Lunch', start_ts: Date.now() + DAY, end_ts: Date.now() + DAY + 60 * MIN })).data.event.id}`, { title: 'Long lunch' }), before: 1 },
+  'DELETE /events/x': { leaves: 'act', verb: 'event.delete', call: async () => send('DELETE', `/events/${(await send('POST', '/events', { title: 'Call', start_ts: Date.now() + DAY, end_ts: Date.now() + DAY + 30 * MIN })).data.event.id}`), before: 1 },
+  'POST /sources': { leaves: 'audit', says: 'A calendar was added', call: () => send('POST', '/sources', { name: 'Work', url: `${UNREACHABLE}/work.ics` }) },
+  'POST /sources/x/sync': { leaves: 'audit', call: async () => send('POST', `/sources/${(await send('POST', '/sources', { name: 'Home', url: `${UNREACHABLE}/home.ics` })).data.source.id}/sync`), before: 1 },
+  'DELETE /sources/x': { leaves: 'audit', call: async () => send('DELETE', `/sources/${(await send('POST', '/sources', { name: 'Old', url: `${UNREACHABLE}/old.ics` })).data.source.id}`), before: 1 },
+  'POST /feed-info/rotate': { leaves: 'audit', call: () => send('POST', '/feed-info/rotate') },
+  'POST /notifications/read': { leaves: 'none', call: () => send('POST', '/notifications/read') },
+  'DELETE /notifications': { leaves: 'none', call: () => send('DELETE', '/notifications') },
+  'POST /ai/task': { leaves: 'none', call: () => send('POST', '/ai/task', { text: 'call mum' }) },
+  'POST /ai/assist': { leaves: 'none', call: () => send('POST', '/ai/assist', { messages: [{ role: 'user', content: 'call mum' }] }) },
+  'POST /ai/speech': { leaves: 'none', call: () => send('POST', '/ai/speech', { text: 'hello' }) },
+  'POST /ai/test': { leaves: 'none', call: () => send('POST', '/ai/test') },
+  'POST /ai/whisper-test': { leaves: 'none', call: () => send('POST', '/ai/whisper-test') },
+  'POST /ai/transcribe': { leaves: 'none', call: () => send('POST', '/ai/transcribe') },
+  'POST /buddies': { leaves: 'audit', call: () => send('POST', '/buddies', { name: 'Sam', url: UNREACHABLE }) },
+  'DELETE /buddies/x': { leaves: 'audit', call: async () => send('DELETE', `/buddies/${(await send('POST', '/buddies', { name: 'Kim', url: UNREACHABLE })).data.id}`), before: 1 },
+  'POST /buddies/x/propose': { leaves: 'audit', call: async () => send('POST', `/buddies/${(await send('POST', '/buddies', { name: 'Lee', url: UNREACHABLE })).data.id}/propose`, { title: 'Help me move' }), before: 1 },
+  'PUT /settings': { leaves: 'audit', says: 'Settings changed', call: () => send('PUT', '/settings', { horizonDays: 12 }) },
+  'POST /schedule/replan': { leaves: 'none', call: () => send('POST', '/schedule/replan', {}) },
+  'PATCH /blocks/x': { leaves: 'act', verb: 'block.pin', call: async () => {
+    const task = await newTask('Pinned work');
+    const block = (await server.api('/schedule')).data.blocks.find((b) => b.task_id === task.id);
+    return send('PATCH', `/blocks/${block.id}`, { locked: true });
+  }, before: 1 },
+  'DELETE /captures/x': { leaves: 'audit', says: 'A captured thought was deleted', call: async () => {
+    const id = write((db) => {
+      db.prepare("INSERT INTO captures (id, text, source, status, attempts, bad_outputs, next_attempt_at, created_at, processed_at, kind) VALUES ('cx1', 'a thought', 'app', 'processed', 1, 0, 0, ?, ?, 'capture')").run(Date.now(), Date.now());
+      return 'cx1';
+    });
+    return send('DELETE', `/captures/${id}`);
+  } },
+  'POST /captures/x/retry': { leaves: 'audit', call: async () => {
+    write((db) => db.prepare("INSERT INTO captures (id, text, source, status, attempts, bad_outputs, next_attempt_at, created_at, kind) VALUES ('cx2', 'later', 'app', 'pending', 1, 0, ?, ?, 'capture')").run(Date.now() + DAY, Date.now()));
+    ollama.on('POST /api/chat', { status: 500, json: {} });
+    return send('POST', '/captures/cx2/retry', { wait_ms: 0 });
+  } },
+  'POST /capture-items/x/apply': { leaves: 'act', verb: 'capture.apply', call: () => send('POST', `/capture-items/${inboxItem('ci1')}/apply`, {}) },
+  'PATCH /capture-items/x': { leaves: 'act', verb: 'capture.item', call: () => send('PATCH', `/capture-items/${inboxItem('ci2')}`, { status: 'dismissed' }) },
+  'POST /tokens': { leaves: 'none', call: () => send('POST', '/tokens', { name: 'Home Assistant', scopes: ['say'] }) },
+  'DELETE /tokens/x': { leaves: 'none', call: async () => send('DELETE', `/tokens/${(await send('POST', '/tokens', { name: 'Old', scopes: ['read'] })).data.id}`) },
+  'POST /day-profiles': { leaves: 'audit', call: () => send('POST', '/day-profiles', { name: 'Trip' }) },
+  'PATCH /day-profiles/x': { leaves: 'audit', call: async () => send('PATCH', `/day-profiles/${(await send('POST', '/day-profiles', { name: 'Fair' })).data.profile.id}`, { name: 'Book fair' }), before: 1 },
+  'DELETE /day-profiles/x': { leaves: 'audit', call: async () => send('DELETE', `/day-profiles/${(await send('POST', '/day-profiles', { name: 'Gone' })).data.profile.id}`), before: 1 },
+  'PUT /weekdays': { leaves: 'audit', call: () => send('PUT', '/weekdays', { 6: 'day_off' }) },
+  'PUT /day/x/profile': { leaves: 'act', verb: 'day.type', call: () => send('PUT', `/day/${dayAhead(3)}/profile`, { day_profile_id: 'day_off' }) },
+  'PUT /profile': { leaves: 'audit', says: 'Day shape settings changed', call: () => send('PUT', '/profile', { values: { day_shape: true } }) },
+  'POST /day/start': { leaves: 'act', verb: 'day.start', call: () => send('POST', '/day/start', {}) },
+  'POST /day/x/windows': { leaves: 'act', verb: 'day.hours', call: () => send('POST', `/day/${dayAhead(2)}/windows`, { start_minute: 300, end_minute: 360, area: 'work' }) },
+  'DELETE /day/x/windows/x': { leaves: 'act', verb: 'day.hours', call: async () => {
+    const day = dayAhead(4);
+    await send('POST', `/day/${day}/windows`, { start_minute: 300, end_minute: 360, area: 'work' });
+    const id = read((db) => db.prepare('SELECT id FROM day_windows WHERE day = ?').get(day).id);
+    return send('DELETE', `/day/${day}/windows/${id}`);
+  }, before: 1 },
+  'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
+  'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },
+};
+
+/** An open inbox item, written beside the server. → its id */
+function inboxItem(id) {
+  write((db) => {
+    db.prepare("INSERT OR IGNORE INTO captures (id, text, source, status, attempts, bad_outputs, next_attempt_at, created_at, processed_at, kind) VALUES ('cbase', 'ideas', 'app', 'processed', 1, 0, 0, ?, ?, 'capture')").run(Date.now(), Date.now());
+    db.prepare("INSERT INTO capture_items (id, capture_id, position, kind, title, detail, fields, status, created_at) VALUES (?, 'cbase', 0, 'idea', ?, '', '{}', 'open', ?)").run(id, `Idea ${id}`, Date.now());
+  });
+  return id;
+}
+
+describe('the route table', () => {
+  test('names every write the server registers', () => {
+    const writes = registeredRoutes().filter((r) => !r.startsWith('GET '));
+    assert.deepEqual(writes.filter((r) => !(r in WRITES)), [], 'add each new write route to WRITES, with what it leaves');
+  });
+});
+
+describe('every write', () => {
+  test('after each write route the journal has one more line, or none for those left out', async () => {
+    for (const [route, { leaves, verb, says, call, before: setupLines = 0 }] of Object.entries(WRITES)) {
+      const start = count();
+      const { status, data } = await call();
+      assert.ok(status < 400 || leaves === 'none', `${route}: ${status} ${JSON.stringify(data).slice(0, 200)}`);
+      // Capture retry and the background model may add their own lines a moment later: the count is read now.
+      const added = lines().slice(start);
+      const own = added.slice(setupLines);
+      if (leaves === 'none') {
+        assert.deepEqual(own.map((l) => [l.verb, l.summary]), [], route);
+        continue;
+      }
+      assert.equal(own.length, 1, `${route}: ${JSON.stringify(own.map((l) => [l.verb, l.summary]))}`);
+      if (leaves === 'audit') {
+        assert.deepEqual([own[0].kind, own[0].verb, own[0].undoable, own[0].why_not], ['action', 'audit', 0, 'audit'], route);
+        assert.doesNotMatch(own[0].summary, /^Something was changed/, `${route} has words of its own`);
+        if (says) assert.equal(own[0].summary, says, route);
+      } else {
+        assert.equal(own[0].verb, verb, route);
+        assert.equal(own[0].actor, 'user', route);
+        assert.deepEqual(data.journal, { id: own[0].id, summary: own[0].summary, undoable: Boolean(own[0].undoable) }, route);
+      }
+    }
+  });
+});
+
+describe('what a line says', () => {
+  test('a line about settings names no value', async () => {
+    const secret = 'caldav-password-71';
+    await send('POST', '/sources', { name: 'Private', type: 'caldav', url: `${UNREACHABLE}/dav/`, username: 'me', password: secret });
+    await send('PUT', '/settings', { ollama: { model: 'secret-model-name-9' } });
+    const text = read((db) => JSON.stringify([db.prepare('SELECT * FROM journal').all(), db.prepare('SELECT * FROM journal_changes').all()]));
+    assert.ok(!text.includes(secret));
+    assert.ok(!text.includes('secret-model-name-9'));
+    assert.ok(!text.includes('Private'));
+  });
+
+  test('deleting a task answers with a line that can be undone', async () => {
+    const task = await newTask('Expenses');
+    const { data } = await send('DELETE', `/tasks/${task.id}`);
+    assert.deepEqual([data.journal.summary, data.journal.undoable], ['‘Expenses’ deleted', true]);
+    const line = lines().find((l) => l.id === data.journal.id);
+    assert.deepEqual([line.entity_type, line.entity_id], ['task', task.id]);
+    assert.equal(read((db) => db.prepare('SELECT op FROM journal_changes WHERE entry_id = ?').all(line.id)).map((c) => c.op).join(), 'delete');
+  });
+
+  test('changing a repeating event answers with a line that cannot, and says repeating', async () => {
+    const start = Date.now() + DAY;
+    const created = await send('POST', '/events', { title: 'Standup', start_ts: start, end_ts: start + 15 * MIN, repeat: { freq: 'daily' } });
+    assert.deepEqual([created.data.journal.undoable, lines().at(-1).why_not], [false, 'repeating']);
+    const { data } = await send('PATCH', `/events/${created.data.event.id}`, { title: 'Daily standup', scope: 'series' });
+    assert.equal(data.journal.undoable, false);
+    assert.equal(lines().at(-1).why_not, 'repeating');
+    assert.equal(read((db) => db.prepare('SELECT COUNT(*) AS n FROM journal_changes WHERE entry_id = ?').get(data.journal.id).n), 0);
+  });
+
+  test('a refused write (400, 409) leaves no line', async () => {
+    const task = await newTask('Versioned');
+    const start = count();
+    assert.equal((await send('POST', '/tasks', { title: '' })).status, 400);
+    assert.equal((await send('PATCH', `/tasks/${task.id}`, { title: 'Old copy', version: task.version + 5 })).status, 409);
+    assert.equal((await send('PUT', '/settings', { horizonDays: 'many' })).status, 400);
+    assert.equal(count(), start);
+  });
+
+  test("the reply's journal is null when a save changed nothing", async () => {
+    const task = await newTask('Same');
+    const start = count();
+    const { data } = await send('PATCH', `/tasks/${task.id}`, { title: 'Same' });
+    assert.equal(data.journal, null);
+    const settings = (await server.api('/settings')).data;
+    await send('PUT', '/settings', { horizonDays: settings.horizonDays });
+    assert.deepEqual(lines().slice(start).map((l) => [l.verb, l.summary]), []);
+  });
+
+  test('a task created with a new project is one act with two images', async () => {
+    const { data } = await send('POST', '/tasks', { title: 'Plant tulips', duration_minutes: 30, new_project: 'Bulbs' });
+    const changes = read((db) => db.prepare('SELECT tbl, op FROM journal_changes WHERE entry_id = ? ORDER BY seq').all(data.journal.id));
+    assert.deepEqual(changes, [{ tbl: 'projects', op: 'insert' }, { tbl: 'tasks', op: 'insert' }]);
+  });
+
+  test('the plan a write caused is linked to its line', async () => {
+    const { data } = await send('POST', '/tasks', { title: 'Linked', duration_minutes: 45 });
+    assert.ok(data.schedule.blocks.some((b) => b.task_id === data.task.id));
+    assert.equal(lines().find((l) => l.id === data.journal.id).plan_id, data.schedule.planId);
+  });
+
+  test('a write with no act open records no image', async () => {
+    const before = read((db) => db.prepare('SELECT COUNT(*) AS n FROM journal_changes').get().n);
+    ollama.on('POST /api/chat', { json: { message: { role: 'assistant', content: JSON.stringify({ items: [{ kind: 'note', title: 'Milk is in the fridge', detail: '', commitment: 'tentative', priority: 'medium', duration_minutes: 30, deadline: null, category: 'personal', project: null, start: null, end: null, stated: ['title'] }] }) } } });
+    const { data } = await send('POST', '/capture', { text: 'the milk is in the fridge', wait_ms: 3000 });
+    await waitFor(async () => (await server.api(`/captures/${data.capture.id}`)).data.status === 'processed', { what: 'the note to be sorted' });
+    assert.equal(read((db) => db.prepare('SELECT COUNT(*) AS n FROM journal_changes').get().n), before);
+    assert.equal(read((db) => db.prepare('SELECT COUNT(*) AS n FROM journal WHERE capture_id = ?').get(data.capture.id).n), 0);
+  });
+
+  test('a task said is one act of Flow, linked to the words', async () => {
+    ollama.on('POST /api/chat', { json: { message: { role: 'assistant', content: JSON.stringify({ items: [{ kind: 'task', title: 'Call the plumber', detail: '', commitment: 'clear', priority: 'medium', duration_minutes: 15, deadline: null, category: 'personal', project: null, start: null, end: null, stated: ['title'] }] }) } } });
+    const { data } = await send('POST', '/capture', { text: 'I need to call the plumber', wait_ms: 3000 });
+    const line = await waitFor(() => lines().find((l) => l.capture_id === data.capture.id), { what: 'the sorted capture line' });
+    assert.deepEqual([line.actor, line.verb, line.policy, line.undoable], ['system', 'capture.sort', 'capture.create_task', 1]);
+    assert.match(line.summary, /^1 task from what you said at \d\d:\d\d: ‘Call the plumber’$/);
+  });
+
+  test('a fresh replan that closes a gap is one act, undone by its plan before; one that moves nothing leaves none', async () => {
+    const first = await newTask('First', { duration_minutes: 120, priority: 'high' });
+    const second = await newTask('Second', { duration_minutes: 60, priority: 'low' });
+    const before = (await server.api('/schedule')).data.blocks.find((b) => b.task_id === second.id);
+    await send('DELETE', `/tasks/${first.id}`);
+    // Deleting the first task leaves a gap; the second keeps its place until asked.
+    assert.equal((await server.api('/schedule')).data.blocks.find((b) => b.task_id === second.id).start_ts, before.start_ts);
+    const start = count();
+    const { data } = await send('POST', '/schedule/replan', { fresh: true });
+    assert.ok(data.schedule.blocks.find((b) => b.task_id === second.id).start_ts < before.start_ts, 'the gap is closed');
+    const [line] = lines().slice(start);
+    assert.deepEqual([line.verb, line.undoable, line.plan_id, data.journal.id], ['plan.fresh', 1, data.schedule.planId, line.id]);
+    assert.equal(JSON.parse(read((db) => db.prepare('SELECT plan_before FROM journal WHERE id = ?').get(line.id).plan_before)).blocks.find((b) => b.task_id === second.id).start_ts, before.start_ts);
+    const again = await send('POST', '/schedule/replan', { fresh: true });
+    assert.equal(again.data.journal, null, 'nothing moved the second time');
+    assert.equal(count(), start + 1);
+  });
+
+  test('a buddy adding a task is an act of the buddy', async () => {
+    const buddy = (await send('POST', '/buddies', { name: 'Ana', url: UNREACHABLE, secret: 'buddy-secret-for-journal' })).data;
+    const r = await fetch(`${server.url}/api/federation/propose`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-flow-secret': 'buddy-secret-for-journal' },
+      body: JSON.stringify({ title: 'Help Ana move', duration_minutes: 30 }),
+    });
+    assert.equal(r.status, 200);
+    const line = lines().at(-1);
+    assert.deepEqual([line.actor, line.verb, line.policy, line.summary, line.undoable], [`buddy:${buddy.id}`, 'buddy.task', 'buddy.create_task', '‘Help Ana move’ added by Ana', 1]);
+  });
+
+  test('a buddy task that does not fit leaves no line and no task', async () => {
+    await send('POST', '/buddies', { name: 'Bo', url: UNREACHABLE, secret: 'buddy-secret-too-big' });
+    const start = count();
+    const r = await fetch(`${server.url}/api/federation/propose`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-flow-secret': 'buddy-secret-too-big' },
+      body: JSON.stringify({ title: 'Impossible', duration_minutes: 600, deadline_ts: Date.now() + 30 * MIN }),
+    });
+    assert.deepEqual(await r.json(), { ok: false, reason: 'no_room' });
+    assert.equal(count(), start);
+    assert.equal((await server.api('/tasks')).data.some((t) => t.title === 'Impossible'), false);
+  });
+});

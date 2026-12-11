@@ -4,6 +4,7 @@
 // (scheduler.js changeDays). Choosing the type a day already has writes nothing and plans nothing.
 // Full sign-in only: no token scope reaches these routes.
 import { describeDays, todayOf, DayStartError } from '../day.js';
+import { quoted, actorOf } from '../journal.js';
 import { readDayModel, createDayProfile, updateDayProfile, deleteDayProfile, setWeekdays, setOverride, isDay, DayProfileError, addDayWindow, removeDayWindow } from '../day-profiles.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -30,16 +31,31 @@ function refused(res, fn) {
   }
 }
 
+/** A date as a line names it: "Thursday 10 January". */
+const dateWords = (day) => new Date(utcOf(day)).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+const hm = (minutes) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+
 /** The kv key of the plan remembered when the extra window `id` was added. */
 const windowPlanKey = (id) => `day_window_plan:${id}`;
 
 /**
  * @param app  Express app (sign-in already required under /api)
- * @param {{ db, uid, replan, changeDays, now, startDay }} deps   replan(reason, options?) → the stored schedule;
+ * @param {{ db, uid, replan, acting, changeDays, now, startDay }} deps   replan(reason, options?) → the stored schedule;
+ *   acting(req, res, meta, fn) → { value, journal, link(schedule) } (one act of the request, index.js);
  *   changeDays(change, { release, remember, restore }?) → { value, schedule } (scheduler.js changeDays); now() → ms;
- *   startDay({ at, source }) → { day, started_at, start_source, already_started, schedule } (scheduler.js startMyDay)
+ *   startDay({ at, source, actor }) → { day, started_at, start_source, already_started, schedule, journal } (scheduler.js startMyDay)
  */
-export function installDay(app, { db, uid, replan, changeDays, now, startDay }) {
+export function installDay(app, { db, uid, replan, acting, changeDays, now, startDay }) {
+  /** changeDays with `write` as one act of the request: → { value, schedule, journal } */
+  const changeAsAct = (req, res, meta, write, options) => {
+    let acted;
+    const changed = changeDays(() => {
+      acted = acting(req, res, meta, write);
+      return acted.value;
+    }, options);
+    return { ...changed, schedule: acted.link(changed.schedule), journal: acted.journal };
+  };
+
   app.get('/api/day', (req, res) => {
     const { day, count } = req.query;
     const fields = {};
@@ -83,12 +99,13 @@ export function installDay(app, { db, uid, replan, changeDays, now, startDay }) 
     const body = req.body ?? {};
     let started;
     try {
-      started = startDay({ at: body.at, source: body.source });
+      res.locals.journaled = true;
+      started = startDay({ at: body.at, source: body.source, actor: actorOf(req.principal) });
     } catch (e) {
       if (!(e instanceof DayStartError)) throw e;
       return invalid(res, e.fields);
     }
-    res.json({ ok: true, day: describeDays(db, now(), { day: started.day }).days[0], already_started: started.already_started, schedule: started.schedule });
+    res.json({ ok: true, day: describeDays(db, now(), { day: started.day }).days[0], already_started: started.already_started, schedule: started.schedule, journal: started.journal });
   });
 
   app.put('/api/day/:day/profile', (req, res) => {
@@ -104,12 +121,16 @@ export function installDay(app, { db, uid, replan, changeDays, now, startDay }) 
     try {
       // From that day on the plan is made again, so taking a day off back gives its work back; the
       // type the day already has writes nothing, and a day before today is history.
-      changed = changeDays(() => setOverride(db, day, body.day_profile_id, { now: at }));
+      const name = body.day_profile_id === null ? null : db.prepare('SELECT name FROM day_profiles WHERE id = ?').get(body.day_profile_id)?.name;
+      changed = changeAsAct(req, res, {
+        verb: 'day.type', entity: { type: 'day', id: day },
+        summary: name ? `${dateWords(day)} is now ${quoted(name)}` : `${dateWords(day)} is back to its usual type`,
+      }, () => setOverride(db, day, body.day_profile_id, { now: at }));
     } catch (e) {
       if (!(e instanceof DayProfileError)) throw e;
       return notFound(res, 'Day type'); // the date and the value were checked above: only the day type can be unknown
     }
-    res.json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule });
+    res.json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule, journal: changed.journal });
   });
 
   // Extra hours for one date, from today to OVERRIDE_DAYS_AHEAD days ahead: taken from an issue's
@@ -124,16 +145,23 @@ export function installDay(app, { db, uid, replan, changeDays, now, startDay }) 
     const ahead = Math.round((utcOf(day) - utcOf(todayOf(db, at))) / DAY_MS);
     if (ahead < 0 || ahead > OVERRIDE_DAYS_AHEAD) return invalid(res, { day: 'out of range' });
     const id = uid();
-    const changed = refused(res, () => changeDays(() => addDayWindow(db, day, req.body ?? {}, { id, now: at }), { release: false, remember: windowPlanKey(id) }));
+    const changed = refused(res, () => changeAsAct(req, res, {
+      verb: 'day.hours', entity: { type: 'day', id: day },
+      summary: (w) => `${dateWords(day)}: ${w.area} ${hm(w.start_minute)}–${hm(w.end_minute)} added`,
+    }, () => addDayWindow(db, day, req.body ?? {}, { id, now: at }), { release: false, remember: windowPlanKey(id) }));
     if (!changed) return undefined;
     // The same window again is the one there: 200, nothing written or planned.
-    res.status(changed.value.id === id ? 201 : 200).json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule });
+    res.status(changed.value.id === id ? 201 : 200).json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule, journal: changed.journal });
   });
 
   app.delete('/api/day/:day/windows/:id', (req, res) => {
     const { day, id } = req.params;
-    const changed = changeDays(() => removeDayWindow(db, day, id), { release: false, restore: windowPlanKey(id) });
-    if (changed.value === 'missing') return notFound(res, 'Window');
-    res.json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule });
+    const window = db.prepare('SELECT area, start_minute, end_minute FROM day_windows WHERE id = ? AND day = ?').get(id, day);
+    if (!window) return notFound(res, 'Window');
+    const changed = changeAsAct(req, res, {
+      verb: 'day.hours', entity: { type: 'day', id: day },
+      summary: `${dateWords(day)}: ${window.area} ${hm(window.start_minute)}–${hm(window.end_minute)} taken away`,
+    }, () => removeDayWindow(db, day, id), { release: false, restore: windowPlanKey(id) });
+    res.json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule, journal: changed.journal });
   });
 }

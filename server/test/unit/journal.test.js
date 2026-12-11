@@ -7,7 +7,7 @@ import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import {
   act, note, setPlan, listEntries, getLine, getEntry, prune, quoted, titleOf, JournalError,
-  MAX_CHANGES, IMAGES_KEPT_MS, ENTRIES_KEPT_MS, ENTRIES_KEPT,
+  dataChanges, auditSummary, actorOf, clockOf, NOT_AUDITED, MAX_CHANGES, IMAGES_KEPT_MS, ENTRIES_KEPT_MS, ENTRIES_KEPT,
 } from '../../src/journal.js';
 
 const NOW = Date.UTC(2030, 0, 7, 10);
@@ -214,4 +214,50 @@ test('the summary is cut, and a title in it at eighty', () => {
   const { journal } = act(db, user('task.update', `${quoted(long)} ${'y'.repeat(300)}`), () => db.prepare("UPDATE tasks SET title = 'q'").run(), deps());
   assert.equal(journal.summary.length, 200);
   assert.ok(journal.summary.endsWith('…'));
+});
+
+// ---------- what the revision counts; the words of an audit line (P6 Task 5) ----------
+
+test('the rows the journal writes itself are not counted as changes', () => {
+  const db = fresh();
+  addTask(db);
+  const start = dataChanges(db);
+  // Changed nothing: its line was written and dropped, and the total is as it was.
+  act(db, user('task.update', 'x'), () => db.prepare("UPDATE tasks SET title = 'Report' WHERE id = 'nobody'").run(), deps());
+  assert.equal(dataChanges(db), start);
+  // Changed one row: one change, whatever the line and its image wrote.
+  act(db, user('task.update', 'x'), () => db.prepare("UPDATE tasks SET title = 'Report v2' WHERE id = 't1'").run(), deps());
+  assert.equal(dataChanges(db), start + 1);
+  note(db, { actor: 'user', verb: 'audit', summary: 'Settings changed', kind: 'action' }, deps());
+  setPlan(db, 'nobody', 'p1');
+  prune(db, NOW);
+  assert.equal(dataChanges(db), start + 1);
+});
+
+test('a plan-only act that says nothing changed leaves no line', () => {
+  const db = fresh();
+  const plan = { blocks: [], plan_id: null };
+  assert.equal(act(db, user('plan.fresh', 'x', { planOnly: true, planBefore: plan, changed: () => false }), () => 'same', deps()).journal, null);
+  assert.equal(act(db, user('plan.fresh', 'x', { planOnly: true, planBefore: plan, changed: () => true }), () => 'moved', deps()).journal.undoable, true);
+  assert.equal(count(db, 'journal'), 1);
+});
+
+test('an audit line has words for what changed, and the writes left out have none', () => {
+  assert.equal(auditSummary('PUT', '/settings'), 'Settings changed');
+  assert.equal(auditSummary('DELETE', '/day-profiles/d1'), 'Day types changed');
+  assert.equal(auditSummary('POST', '/something/new'), 'Something was changed (POST /api/something/new)');
+  for (const [method, path] of [['POST', '/auth/login'], ['POST', '/ai/task'], ['POST', '/capture'], ['POST', '/say'], ['POST', '/notifications/read'],
+    ['DELETE', '/notifications'], ['POST', '/journal/j1/undo'], ['POST', '/tokens'], ['DELETE', '/tokens/t1']]) {
+    assert.equal(auditSummary(method, path), null, `${method} ${path}`);
+  }
+  // Each exclusion says why.
+  for (const [, , why] of NOT_AUDITED) assert.ok(why.length > 5);
+});
+
+test('who acted, and when, as a line says it', () => {
+  assert.equal(actorOf({ kind: 'token', id: 'tok1', scopes: ['say'] }), 'integration:tok1');
+  assert.equal(actorOf({ kind: 'session', via: 'header' }), 'user');
+  assert.equal(actorOf({ kind: 'open' }), 'user');
+  assert.equal(actorOf(undefined), 'user');
+  assert.equal(clockOf(Date.UTC(2030, 0, 7, 9, 5)), '09:05');
 });

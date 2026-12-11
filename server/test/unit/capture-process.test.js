@@ -10,6 +10,9 @@ import { storePlan } from '../../src/plan-store.js';
 import {
   createCapture, deleteCapture, processCapture, processDue, captureReply, applyItem, updateItem,
 } from '../../src/capture.js';
+import { act } from '../../src/journal.js';
+import { undo } from '../../src/undo.js';
+import { sortedSummary } from '../../src/routes/capture.js';
 
 const T0 = 1_800_000_000_000;
 const ENVELOPE_KEYS = ['ok', 'spoken', 'capture', 'conversation_id', 'results', 'schedule_changes', 'follow_up', 'warnings', 'approval_required'];
@@ -524,5 +527,69 @@ describe('what the reply says about the plan', () => {
     storeWith(db, { now: T0, taskHealth: { [gone.id]: { unscheduledMinutes: 30, atRisk: true, missesDeadline: true } } });
     db.prepare('DELETE FROM tasks WHERE id = ?').run(gone.id);
     assert.equal(captureReply(db, c.id).spoken, 'Saved. I added 2 tasks.');
+  });
+});
+
+// ---------- one act of Flow's own (P6 Task 5) ----------
+
+describe('a capture sorted is one act', () => {
+  /** The act deps routes/capture.js gives: Flow's own, linked to the words. */
+  const acting = (db, deps) => (capture, write) => act(db, {
+    actor: 'system', verb: 'capture.sort', policy: 'capture.create_task', captureId: capture.id, summary: () => sortedSummary(db, capture),
+  }, write, { makeId: deps.makeId, now: deps.now }).value;
+
+  test('tasks made from a capture are one system act, linked to the capture', async () => {
+    const { db, deps, model, capture, rows } = setup();
+    model.answer = brainDump;
+    const c = capture('kitchen, weather station, cable');
+    await processCapture(db, c.id, { ...deps, act: acting(db, deps) });
+    const lines = rows('journal');
+    assert.equal(lines.length, 1);
+    assert.deepEqual([lines[0].actor, lines[0].verb, lines[0].policy, lines[0].capture_id, lines[0].undoable], ['system', 'capture.sort', 'capture.create_task', c.id, 1]);
+    assert.match(lines[0].summary, /^2 tasks from what you said at \d\d:\d\d: ‘Clean the kitchen’, ‘Order an Ethernet cable’$/);
+    // The tasks made and the items they came from; the idea that waits is no change.
+    assert.deepEqual(rows('journal_changes').map((r) => [r.tbl, r.op]).sort(), [['capture_items', 'update'], ['capture_items', 'update'], ['tasks', 'insert'], ['tasks', 'insert']]);
+    // Taken back: the tasks go and the items are in the inbox again.
+    undo(db, lines[0].id, T0 + 60_000, { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId: deps.makeId, emit: () => {}, actor: 'user' });
+    assert.equal(rows('tasks').length, 0);
+    assert.deepEqual(rows('capture_items').map((i) => [i.status, i.entity_id]), [['open', null], ['open', null], ['open', null]]);
+  });
+
+  test('one task is said as one', async () => {
+    const { db, deps, model, capture, rows } = setup();
+    model.answer = { items: [entry({ title: 'Call the plumber' })] };
+    await processCapture(db, capture('call the plumber').id, { ...deps, act: acting(db, deps) });
+    assert.match(rows('journal')[0].summary, /^1 task from what you said at \d\d:\d\d: ‘Call the plumber’$/);
+  });
+
+  test('with the setting off nothing is made and nothing is journalled', async () => {
+    const { db, deps, model, capture, rows } = setup({ autoCreateTasks: false });
+    model.answer = brainDump;
+    await processCapture(db, capture('kitchen, weather station, cable').id, { ...deps, act: acting(db, deps) });
+    assert.equal(rows('tasks').length, 0);
+    assert.equal(rows('capture_items').length, 3);
+    assert.deepEqual([rows('journal').length, rows('journal_changes').length], [0, 0]);
+  });
+
+  test('nothing is journalled when applying items throws', async () => {
+    const { db, deps, model, capture, rows } = setup();
+    model.answer = brainDump;
+    const c = capture('kitchen, weather station, cable');
+    const broken = { ...deps, act: acting(db, deps), createTask: () => { throw new Error('disk full'); } };
+    assert.equal((await processCapture(db, c.id, broken)).outcome, 'retry');
+    assert.deepEqual([rows('journal').length, rows('journal_changes').length, rows('tasks').length, rows('capture_items').length], [0, 0, 0, 0]);
+  });
+
+  test('a task made from an inbox item is one act when given', () => {
+    const { db, deps, capture, rows } = setup({ autoCreateTasks: false });
+    const c = capture('an idea');
+    db.prepare(`INSERT INTO capture_items (id, capture_id, position, kind, title, detail, fields, status, created_at)
+      VALUES ('i1', ?, 0, 'idea', 'Build a shed', '', '{}', 'open', ?)`).run(c.id, T0);
+    const { task } = applyItem(db, 'i1', {}, {
+      createTask: deps.createTask, replan: () => {},
+      act: (title, write) => act(db, { actor: 'user', verb: 'capture.apply', summary: `${title} added` }, write, { makeId: deps.makeId, now: deps.now }).value,
+    });
+    assert.equal(task.title, 'Build a shed');
+    assert.deepEqual(rows('journal_changes').map((r) => [r.tbl, r.op]), [['tasks', 'insert'], ['capture_items', 'update']]);
   });
 });

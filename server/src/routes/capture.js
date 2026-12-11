@@ -14,11 +14,18 @@ import {
 import { say } from '../say.js';
 import { planStatus } from '../plan-store.js';
 import { readProfile } from '../profile.js';
+import { act, quoted, clockOf } from '../journal.js';
 
 const CODES = { 400: 'invalid_request', 404: 'not_found', 409: 'conflict' };
 const PATHS = ['/api/capture', '/api/captures', '/api/capture-items', '/api/say'];
 const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const notFound = () => Object.assign(new Error('Capture not found'), { status: 404 });
+
+/** The line of a capture sorted into tasks: "3 tasks from what you said at 14:05: ‘A’, ‘B’, ‘C’". */
+export function sortedSummary(db, capture) {
+  const titles = db.prepare("SELECT title FROM capture_items WHERE capture_id = ? AND status = 'applied' AND entity_type = 'task' ORDER BY position").all(capture.id).map((r) => quoted(r.title));
+  return `${titles.length === 1 ? '1 task' : `${titles.length} tasks`} from what you said at ${clockOf(capture.created_at)}: ${titles.join(', ')}`;
+}
 
 /** What a voice client says when a capture is refused. */
 function spokenRefusal(fields) {
@@ -39,12 +46,13 @@ const handle = (fn) => async (req, res) => {
 
 /**
  * @param app  Express app (auth middleware already installed)
- * @param {{ db, uid, getSettings, aiSettings, localNow, replan, emit, env }} deps   replan(reason) → the stored schedule;
- *   emit(type) tells listeners (here: 'capture.processed' when the background work changed the inbox)
+ * @param {{ db, uid, getSettings, aiSettings, localNow, replan, emit, env, acting, startDay }} deps   replan(reason) → the stored schedule;
+ *   emit(type) tells listeners (here: 'capture.processed' when the background work changed the inbox);
+ *   acting(req, res, meta, fn) → { value, journal, link(schedule) } (one act of the request, index.js)
  * Reads env.CAPTURE_TICK_MS, env.CAPTURE_RETRY_BASE_MS and env.CAPTURE_LLM_TIMEOUT_MS (see captureOptions).
  * The planning time zone must already be applied: the first pass runs at once.
  */
-export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan, emit, env, startDay }) {
+export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan, emit, env, startDay, acting }) {
   const { tickMs, retryBaseMs, timeoutMs } = captureOptions(env);
   const ai = { last_ok_at: null, last_latency_ms: null };
 
@@ -73,6 +81,11 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     makeId: uid,
     now: Date.now,
     retryBaseMs,
+    // Tasks made from what was said are Flow's own act (autonomy.js capture.create_task), linked to the words.
+    act: (capture, write) => act(db, {
+      actor: 'system', verb: 'capture.sort', policy: 'capture.create_task', captureId: capture.id,
+      summary: () => sortedSummary(db, capture),
+    }, write, { makeId: uid, now: Date.now }).value,
   };
 
   /** Interpret now, waiting up to `waitMs`; the work goes on in the background after that. */
@@ -173,15 +186,26 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
 
   app.post('/api/capture-items/:id/apply', handle((req, res) => {
     let schedule;
+    let acted;
     const { item, task } = applyItem(db, req.params.id, req.body || {}, {
       createTask,
-      replan: () => { schedule = replan('task.changed'); },
+      replan: () => { schedule = acted.link(replan('task.changed')); },
+      act: (title, write) => {
+        acted = acting(req, res, { verb: 'capture.apply', summary: (t) => `${quoted(t.title)} added from the inbox`, entity: { type: 'capture_item', id: req.params.id } }, write);
+        return acted.value;
+      },
     });
-    res.json({ item, task, schedule });
+    res.json({ item, task, schedule, journal: acted.journal });
   }));
 
   app.patch('/api/capture-items/:id', handle((req, res) => {
-    res.json(updateItem(db, req.params.id, req.body));
+    const before = db.prepare('SELECT title FROM capture_items WHERE id = ?').get(req.params.id);
+    const status = req.body?.status;
+    const done = { dismissed: 'dismissed', open: 'back in the inbox', applied: 'linked' }[status] ?? 'changed';
+    const { value, journal } = acting(req, res, {
+      verb: 'capture.item', summary: () => `${quoted(before.title)} ${done}`, entity: { type: 'capture_item', id: req.params.id },
+    }, () => updateItem(db, req.params.id, req.body));
+    res.json({ ...value, journal });
   }));
 
   app.get('/api/status', (req, res) => {

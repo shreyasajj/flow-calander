@@ -234,7 +234,10 @@ export function recoverInterrupted(db, now) {
  * capture works on it, and items, created tasks and the processed status are written in one
  * transaction after the model has answered.
  * deps = { extract(text, ctx), context(capture), settings(), createTask(fields), replan(), onFailure?(id, error),
- *          onChange?(), makeId(), now(), retryBaseMs }
+ *          onChange?(), makeId(), now(), retryBaseMs, act?(capture, write) → write's value }
+ * act, when given, runs the write as one act of Flow's own (routes/capture.js: `capture.sort`):
+ * items are stored open and then marked applied, so the act's images hold the tasks made and the
+ * items they came from, and its undo puts them back in the inbox.
  * onChange is called after a capture was processed or put back for a retry: the inbox changed.
  * @returns {Promise<{ outcome: 'processed' | 'retry' | 'skipped', createdTasks: number }>}
  */
@@ -266,7 +269,7 @@ export async function processCapture(db, id, deps) {
 
   let createdTasks;
   try {
-    createdTasks = db.transaction(() => {
+    const write = () => {
       // Deleted while the model was thinking: nothing to write.
       if (!db.prepare("SELECT 1 FROM captures WHERE id = ? AND status = 'processing'").get(id)) return null;
       const autoCreate = deps.settings().capture.autoCreateTasks;
@@ -276,18 +279,19 @@ export async function processCapture(db, id, deps) {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       let created = 0;
       items.forEach((item, position) => {
-        let taskId = null;
+        const itemId = deps.makeId();
+        insert.run(itemId, id, position, item.kind, item.title, item.detail, JSON.stringify(item.fields), 'open', null, null, now);
         if (item.kind === 'task' && autoCreate) {
           const { inferred, ...fields } = item.fields;
-          taskId = deps.createTask({ title: item.title, description: item.detail, ...fields }).id;
+          const taskId = deps.createTask({ title: item.title, description: item.detail, ...fields }).id;
+          db.prepare("UPDATE capture_items SET status = 'applied', entity_type = 'task', entity_id = ? WHERE id = ?").run(taskId, itemId);
           created += 1;
         }
-        insert.run(deps.makeId(), id, position, item.kind, item.title, item.detail, JSON.stringify(item.fields),
-          taskId ? 'applied' : 'open', taskId ? 'task' : null, taskId, now);
       });
       db.prepare("UPDATE captures SET status = 'processed', processed_at = ?, last_error = NULL WHERE id = ?").run(now, id);
       return created;
-    })();
+    };
+    createdTasks = deps.act ? deps.act(capture, write) : db.transaction(write)();
   } catch (e) {
     return retry(e, FAILURES.save);
   }
@@ -390,7 +394,10 @@ export function captureReply(db, id, { duplicate = false } = {}) {
   });
 }
 
-/** Create a task from an open item (kinds task, idea, note, question). → { item, task } */
+/**
+ * Create a task from an open item (kinds task, idea, note, question). deps = { createTask(fields), replan(),
+ * act?(title, write) → write's value (the write as one act) } → { item, task }
+ */
 export function applyItem(db, itemId, overrides, deps) {
   const row = db.prepare('SELECT * FROM capture_items WHERE id = ?').get(itemId);
   if (!row) throw failure(404, 'Item not found');
@@ -400,12 +407,13 @@ export function applyItem(db, itemId, overrides, deps) {
   // The project it was matched to may have been deleted since: the task is made without it.
   if (fields.project_id && !db.prepare('SELECT 1 FROM projects WHERE id = ?').get(fields.project_id)) fields.project_id = null;
   let task;
+  const write = () => {
+    const created = deps.createTask({ title: row.title, description: row.detail, ...fields, ...overrides });
+    db.prepare("UPDATE capture_items SET status = 'applied', entity_type = 'task', entity_id = ? WHERE id = ?").run(created.id, itemId);
+    return created;
+  };
   try {
-    task = db.transaction(() => {
-      const created = deps.createTask({ title: row.title, description: row.detail, ...fields, ...overrides });
-      db.prepare("UPDATE capture_items SET status = 'applied', entity_type = 'task', entity_id = ? WHERE id = ?").run(created.id, itemId);
-      return created;
-    })();
+    task = deps.act ? deps.act(row.title, write) : db.transaction(write)();
   } catch (e) {
     throw failure(400, e.message); // the task's own validation
   }

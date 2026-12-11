@@ -669,6 +669,32 @@ Why. `?type=recommendation` (the default) or `?type=block&id=<block id>`. Reads 
 - **Older servers.** Each feature hides on a `404` or a missing field: no Today tab, no folds, no "Why here", no option it does not know, no extra-hours line. An older UI against this server sees only added fields (`extra_windows`, the margin key, an option `add_window` it skips) and new routes it never calls (`server/test/component/today-compat.test.js`).
 - **The phone.** The page hands the native side a glance of Today with the widget's data (`FlowWidget.update({ items, day, today })`, shape in the app's README, "What the page tells the native side"), and task reminders of today's first deadlines add "must be done by …" or "due …", and "— start now". See `APP.md` §1.2.
 
+## 4c. P6a: the journal, undo, Reset My Day, time off (built, firm)
+
+Everything here is additive: a client that does not know a field leaves it out, and no reply loses one.
+
+### 4c.1 Changed: every write that is an act answers with its line
+
+Each route below is one **act** (one line in the journal, with the rows it changed, `docs/ARCHITECTURE.md` §7.2). Its reply gains `"journal": { "id", "summary", "undoable" }`, or `"journal": null` when nothing changed (a save of what was already stored).
+
+| Route | Verb | Summary |
+|---|---|---|
+| `POST /api/tasks` | `task.create` | "‘T’ added" |
+| `PATCH /api/tasks/:id` | `task.done` / `task.reopen` / `task.update` | "‘T’ marked done" / "‘T’ open again" / "‘T’ changed: deadline, estimate" |
+| `DELETE /api/tasks/:id` | `task.delete` | "‘T’ deleted" |
+| `POST`/`PATCH`/`DELETE /api/projects…` | `project.create` / `.update` / `.delete` | "Project ‘P’ added" … (the reply of `POST` and `PATCH` is the project with `journal` beside its fields; of `DELETE`, `{ ok, journal }`) |
+| `POST`/`PATCH`/`DELETE /api/events…` | `event.create` / `.update` / `.delete` | "‘E’ added" …; a repeating event, or any change to a series, is recorded with `undoable: false` (`why_not: "repeating"`); a change to the travel of an imported event with `why_not: "calendar"` |
+| `PATCH /api/blocks/:id` | `block.pin` / `block.unpin` | "‘T’ 14:00 pinned" / "… free to move again" |
+| `POST /api/schedule/replan` with `fresh: true` | `plan.fresh` | "Planned again from scratch"; `journal: null` when no block moved. Without `fresh` it is not an act and the reply has no `journal` |
+| `PUT /api/day/:day/profile` | `day.type` | "Thursday 10 January is now ‘Day off’" / "… is back to its usual type" |
+| `POST`/`DELETE /api/day/:day/windows…` | `day.hours` | "Thursday 10 January: work 17:00–18:30 added" / "… taken away" |
+| `POST /api/day/start`, "good morning" by voice | `day.start` | "Day started at 10:40" (a day already started: `journal: null`) |
+| `POST /api/capture-items/:id/apply`, `PATCH /api/capture-items/:id` | `capture.apply`, `capture.item` | "‘T’ added from the inbox" / "‘T’ dismissed" (the item reply gains `journal`) |
+
+- The actor is the owner (`user`) or the integration token (`integration:<token id>`). Tasks made from something said are Flow's own act (`actor: "system"`, `verb: "capture.sort"`, `policy: "capture.create_task"`, linked to the capture: "3 tasks from what you said at 14:05: ‘A’, ‘B’, ‘C’"); a task a buddy adds is the buddy's (`buddy:<id>`, `buddy.task`).
+- Any other write that changes rows leaves one **audit** line (`verb: "audit"`, `undoable: false`, `why_not: "audit"`) that says what kind of thing changed and names no value ("Settings changed", "A calendar was added"). Writes that leave none: sign-in and `/api/ai/*`, `POST /api/capture` and `POST /api/say` (the words are their own record; what they cause is an act), `/api/notifications` (read marks), `/api/tokens` (the token list records itself), an undo (it is its own act).
+- A request that is refused (`400`, `404`, `409`) leaves no line. A write whose act changed nothing (no row differs, bookkeeping aside) does not move `GET /api/revision`, as before.
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)

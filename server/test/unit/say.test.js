@@ -8,6 +8,7 @@ import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { say } from '../../src/say.js';
 import { readToday } from '../../src/today.js';
+import { startMyDay } from '../../src/scheduler.js';
 
 const T0 = Date.UTC(2030, 0, 8, 13);
 const ENVELOPE = ['ok', 'spoken', 'capture', 'conversation_id', 'results', 'schedule_changes', 'follow_up', 'warnings', 'approval_required'];
@@ -193,13 +194,28 @@ test('a day start is stored as a command before the day is started', async () =>
   const { calls, rows, call } = setup();
   const { status, body } = await call({ text: "I'm awake" });
   assert.equal(status, 200);
-  assert.deepEqual(calls.startDay, [{ now: T0, options: { source: 'voice' }, stored: [['command', 'processed']] }]);
+  // The start is an act of whoever said it, linked to the sentence (P6 Task 5).
+  assert.deepEqual(calls.startDay, [{ now: T0, options: { source: 'voice', actor: 'user', captureId: 'c1' }, stored: [['command', 'processed']] }]);
   assert.equal(body.spoken, 'Good morning. Your day started at 1 PM. Nothing else is planned for today.');
   assert.deepEqual(body.results.map((r) => [r.type, r.action]), [['day', 'started'], ['answer', 'found']]);
   assert.deepEqual(body.schedule_changes, { plan_id: null, moved_minutes: 0, issues: [] });
   for (const key of ENVELOPE) assert.ok(key in body, key);
   assert.deepEqual(calls.interpret, []);
   assert.equal(rows().length, 1);
+});
+
+test('good morning is an act linked to its sentence', async () => {
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  let n = 0;
+  const planDeps = { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId: () => `id${++n}`, emit: () => {} };
+  const deps = { makeId: planDeps.makeId, now: () => T0, interpret: async () => {}, startDay: (now, options) => startMyDay(db, now, planDeps, options) };
+  const { body } = await say(db, { text: 'good morning' }, undefined, { kind: 'token', id: 'tok1', scopes: ['say'] }, deps);
+  const lines = db.prepare('SELECT actor, verb, capture_id, undoable FROM journal').all();
+  assert.deepEqual(lines, [{ actor: 'integration:tok1', verb: 'day.start', capture_id: body.capture.id, undoable: 1 }]);
+  // Said again: the day is not started twice, and no second line is left.
+  await say(db, { text: 'good morning' }, 'another-key', { kind: 'token', id: 'tok1', scopes: ['say'] }, { ...deps, now: () => T0 + 5 * 60_000 });
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal').get().n, 1);
 });
 
 test('when the day cannot be started the sentence is still stored and the reply says so', async () => {

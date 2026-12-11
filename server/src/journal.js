@@ -24,12 +24,35 @@ export class JournalError extends Error {
 
 /** A title as a line quotes it: cut at eighty characters. */
 export const quoted = (title) => `‘${String(title).length > TITLE_MAX ? `${String(title).slice(0, TITLE_MAX - 1)}…` : title}’`;
+/** The actor of a request (its principal, routes/auth.js): an integration by its token, else the owner. */
+export const actorOf = (principal) => (principal?.kind === 'token' ? `integration:${principal.id}` : 'user');
+/** A moment as a line says it: 14:05, in the planning zone. */
+export const clockOf = (ts) => {
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
 const cut = (text) => (text.length > SUMMARY_MAX ? `${text.slice(0, SUMMARY_MAX - 1)}…` : text);
 
 /** The databases with an act running now: an act inside an act is a wiring mistake. */
 const acting = new WeakSet();
 /** Checks run on every act before its line is kept (autonomy.js adds the guard). (db, meta, changes) => void | throws */
 export const GUARDS = [];
+
+/** Rows the journal wrote itself, per database: they are no change of the owner's data. */
+const overhead = new WeakMap();
+const own = (db, info) => {
+  overhead.set(db, (overhead.get(db) ?? 0) + info.changes);
+  return info;
+};
+
+/**
+ * The connection's total of changed rows (SQLite total_changes), less the rows the journal wrote
+ * itself: what the revision counter and "did this write change anything" compare. An act that
+ * changed nothing leaves this total as it was, though its line was written and dropped.
+ */
+export function dataChanges(db) {
+  return db.prepare('SELECT total_changes() AS n').get().n - (overhead.get(db) ?? 0);
+}
 
 const line = (row) => (row ? {
   id: row.id,
@@ -52,7 +75,8 @@ const line = (row) => (row ? {
  * Run `fn` as one act, synchronously, in one transaction (nested in the caller's when there is one).
  * meta = { actor, verb, kind = 'action', policy?, entity?: { type, id }, summary: string | (value) => string,
  *          reason?, captureId?, images = true, whyNot?, planBefore? (the plan before the act, kept for
- *          its undo), planOnly? (the act changes only the plan: kept, and undone, by its plan before), undoOf? }
+ *          its undo), planOnly? (the act changes only the plan: kept, and undone, by its plan before),
+ *          changed?: (value) => boolean (a plan-only act whose value says nothing changed leaves no line), undoOf? }
  * → { value: fn's result, journal: { id, summary, undoable } | null }
  * No image (and not planOnly): no line is left and `journal` is null (nothing happened); `images:
  * false` keeps the line (undoable 0, why_not = whyNot ?? 'audit') when the act changed any row.
@@ -67,23 +91,25 @@ export function act(db, meta, fn, { makeId, now }) {
   try {
     return db.transaction(() => {
       const ts = now();
-      db.prepare(`INSERT INTO journal (id, ts, actor, kind, verb, policy, entity_type, entity_id, summary, reason, plan_before, capture_id, undo_of)
+      own(db, db.prepare(`INSERT INTO journal (id, ts, actor, kind, verb, policy, entity_type, entity_id, summary, reason, plan_before, capture_id, undo_of)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`)
         .run(id, ts, meta.actor, meta.kind ?? 'action', meta.verb, meta.policy ?? null, meta.entity?.type ?? null, meta.entity?.id ?? null,
-          meta.reason === undefined ? null : JSON.stringify(meta.reason), meta.planBefore ? JSON.stringify(meta.planBefore) : null, meta.captureId ?? null, meta.undoOf ?? null);
+          meta.reason === undefined ? null : JSON.stringify(meta.reason), meta.planBefore ? JSON.stringify(meta.planBefore) : null, meta.captureId ?? null, meta.undoOf ?? null));
       const start = total.get().n;
-      if (images) db.prepare('INSERT INTO journal_open (one, entry_id) VALUES (1, ?)').run(id);
+      if (images) own(db, db.prepare('INSERT INTO journal_open (one, entry_id) VALUES (1, ?)').run(id));
       let value;
       try {
         value = fn();
       } finally {
-        if (images) db.prepare('DELETE FROM journal_open').run();
+        if (images) own(db, db.prepare('DELETE FROM journal_open').run());
       }
       const wrote = total.get().n - start - (images ? 2 : 0);
       const counted = db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(LENGTH(before), 0) + COALESCE(LENGTH(after), 0)), 0) AS bytes FROM journal_changes WHERE entry_id = ?').get(id);
+      // The images the triggers wrote are the journal's own rows, not a change of the owner's data.
+      own(db, { changes: counted.n });
       for (const guard of GUARDS) guard(db, meta, db.prepare('SELECT tbl, row_id, op FROM journal_changes WHERE entry_id = ?').all(id));
       // A plan-only act (planOnly: a reset, a fresh replan) is undone by its plan before; an undo is kept as a line whatever it wrote.
-      let undoable = counted.n > 0 || Boolean(meta.planOnly && meta.planBefore);
+      let undoable = counted.n > 0 || Boolean(meta.planOnly && meta.planBefore && (meta.changed?.(value) ?? true));
       let whyNot = meta.whyNot ?? null;
       if (!images) {
         undoable = false;
@@ -92,7 +118,7 @@ export function act(db, meta, fn, { makeId, now }) {
       } else if (!undoable && !meta.undoOf) {
         return drop(db, id, value);
       } else if (counted.n > MAX_CHANGES || counted.bytes > MAX_IMAGE_BYTES) {
-        db.prepare('DELETE FROM journal_changes WHERE entry_id = ?').run(id);
+        own(db, db.prepare('DELETE FROM journal_changes WHERE entry_id = ?').run(id));
         undoable = false;
         whyNot = 'too_large';
       }
@@ -101,7 +127,7 @@ export function act(db, meta, fn, { makeId, now }) {
         whyNot = 'is_undo';
       }
       const summary = cut(typeof meta.summary === 'function' ? meta.summary(value) : meta.summary);
-      db.prepare('UPDATE journal SET summary = ?, undoable = ?, why_not = ? WHERE id = ?').run(summary, undoable ? 1 : 0, undoable ? null : whyNot, id);
+      own(db, db.prepare('UPDATE journal SET summary = ?, undoable = ?, why_not = ? WHERE id = ?').run(summary, undoable ? 1 : 0, undoable ? null : whyNot, id));
       return { value, journal: { id, summary, undoable } };
     })();
   } finally {
@@ -110,7 +136,7 @@ export function act(db, meta, fn, { makeId, now }) {
 }
 
 function drop(db, id, value) {
-  db.prepare('DELETE FROM journal WHERE id = ?').run(id);
+  own(db, db.prepare('DELETE FROM journal WHERE id = ?').run(id));
   return { value, journal: null };
 }
 
@@ -118,16 +144,16 @@ function drop(db, id, value) {
 export function note(db, meta, { makeId, now }) {
   const id = makeId();
   const summary = cut(meta.summary);
-  db.prepare(`INSERT INTO journal (id, ts, actor, kind, verb, entity_type, entity_id, summary, reason, capture_id, undoable, why_not)
+  own(db, db.prepare(`INSERT INTO journal (id, ts, actor, kind, verb, entity_type, entity_id, summary, reason, capture_id, undoable, why_not)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'audit')`)
     .run(id, now(), meta.actor, meta.kind ?? 'failure', meta.verb, meta.entity?.type ?? null, meta.entity?.id ?? null, summary,
-      meta.reason === undefined ? null : JSON.stringify(meta.reason), meta.captureId ?? null);
+      meta.reason === undefined ? null : JSON.stringify(meta.reason), meta.captureId ?? null));
   return { id, summary, undoable: false };
 }
 
 /** Link the plan an act caused to its line. */
 export function setPlan(db, journalId, planId) {
-  db.prepare('UPDATE journal SET plan_id = ? WHERE id = ?').run(planId, journalId);
+  own(db, db.prepare('UPDATE journal SET plan_id = ? WHERE id = ?').run(planId, journalId));
 }
 
 /** → { entries: [line], more }  newest first; `entity` = 'task:<id>' filters; `before` a ts. */
@@ -171,10 +197,46 @@ export function getEntry(db, id, now) {
  */
 export function prune(db, now) {
   return db.transaction(() => {
-    const images = db.prepare(`DELETE FROM journal_changes WHERE entry_id IN (SELECT id FROM journal WHERE ts < ?)`).run(now - IMAGES_KEPT_MS).changes;
-    db.prepare(`UPDATE journal SET plan_before = NULL WHERE plan_before IS NOT NULL AND ts < ?`).run(now - IMAGES_KEPT_MS);
-    const old = db.prepare('DELETE FROM journal WHERE ts < ?').run(now - ENTRIES_KEPT_MS).changes;
-    const over = db.prepare(`DELETE FROM journal WHERE id IN (SELECT id FROM journal ORDER BY ts DESC, rowid DESC LIMIT -1 OFFSET ?)`).run(ENTRIES_KEPT).changes;
+    const images = own(db, db.prepare(`DELETE FROM journal_changes WHERE entry_id IN (SELECT id FROM journal WHERE ts < ?)`).run(now - IMAGES_KEPT_MS)).changes;
+    own(db, db.prepare(`UPDATE journal SET plan_before = NULL WHERE plan_before IS NOT NULL AND ts < ?`).run(now - IMAGES_KEPT_MS));
+    const old = own(db, db.prepare('DELETE FROM journal WHERE ts < ?').run(now - ENTRIES_KEPT_MS)).changes;
+    const over = own(db, db.prepare(`DELETE FROM journal WHERE id IN (SELECT id FROM journal ORDER BY ts DESC, rowid DESC LIMIT -1 OFFSET ?)`).run(ENTRIES_KEPT)).changes;
     return { images, entries: old + over };
   })();
+}
+
+/**
+ * Writes that are not the owner's data, or that are recorded otherwise, and leave no audit line:
+ * [method or '*', path pattern, why]. Paths are below /api.
+ */
+export const NOT_AUDITED = [
+  ['*', /^\/(auth|ai)(\/|$)/, 'not a change of the owner\'s data'],
+  ['POST', /^\/capture$/, 'the words are their own record; what they cause is an act'],
+  ['POST', /^\/say$/, 'the words are their own record; what they cause is an act'],
+  ['*', /^\/notifications(\/|$)/, 'read marks'],
+  ['POST', /^\/journal\/[^/]+\/undo$/, 'an undo journals itself'],
+  ['*', /^\/tokens(\/|$)/, 'the token list is its own record (when each was made, last used and revoked)'],
+];
+
+/** Words for a write recorded only as an audit line: [method, path pattern, summary]. They name no value. */
+const AUDITED = [
+  ['PUT', /^\/settings$/, 'Settings changed'],
+  ['PUT', /^\/profile$/, 'Day shape settings changed'],
+  ['PUT', /^\/weekdays$/, 'The usual week changed'],
+  ['*', /^\/day-profiles(\/|$)/, 'Day types changed'],
+  ['POST', /^\/sources$/, 'A calendar was added'],
+  ['POST', /^\/sources\/[^/]+\/sync$/, 'A calendar was read again'],
+  ['DELETE', /^\/sources\/[^/]+$/, 'A calendar was removed'],
+  ['*', /^\/buddies(\/|$)/, 'Buddies changed'],
+  ['POST', /^\/feed-info\/rotate$/, 'The calendar feed link was renewed'],
+  ['DELETE', /^\/captures\/[^/]+$/, 'A captured thought was deleted'],
+  ['POST', /^\/captures\/[^/]+\/retry$/, 'A captured thought was sorted again'],
+];
+
+const matches = (method, path) => ([m, pattern]) => (m === '*' || m === method) && pattern.test(path);
+
+/** The summary of the audit line a write that was not an act leaves, or null when it leaves none. */
+export function auditSummary(method, path) {
+  if (NOT_AUDITED.some(matches(method, path))) return null;
+  return AUDITED.find(matches(method, path))?.[2] ?? `Something was changed (${method} /api${path})`;
 }

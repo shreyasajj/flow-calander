@@ -4,7 +4,8 @@ import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, uid, newSecret, getSettings, saveSettings, repairSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken, applyTimeZone } from './db.js';
-import { replan, computePlan, replanIfDue, startMyDay, changeDays, changedDay } from './scheduler.js';
+import { replan, computePlan, replanIfDue, startMyDay, changeDays, changedDay, actOn } from './scheduler.js';
+import { actorOf, quoted, prune, dataChanges } from './journal.js';
 import { bumpRevision, readPlan } from './plan-store.js';
 import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
@@ -99,12 +100,22 @@ for (const type of ['plan.changed', 'events.changed', 'calendar.synced', 'captur
 // Every replan goes through here, naming why it ran (stored with the plan).
 const planDeps = { getSettings, refreshSeries, makeId: uid, emit: events.emit };
 const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
+const journalClock = { makeId: uid, now: () => Date.now() };
+/**
+ * Run `fn`, the write of a request, as one act of the request's actor (the owner, or an
+ * integration by its token), with the plan before it kept for its undo (scheduler.js actOn). Marks
+ * the request as journaled, so it leaves no audit line. → { value, journal, link(schedule) }
+ */
+function acting(req, res, meta, fn) {
+  res.locals.journaled = true;
+  return actOn(db, { actor: actorOf(req.principal), ...meta }, fn, journalClock);
+}
 // First below the sign-in, so its revision counter sees every route after it.
-installSchedule(app, { db, replan: replanNow });
-installDay(app, { db, uid, replan: replanNow, changeDays: (change, options) => changeDays(db, Date.now(), planDeps, change, options), now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options) });
+installSchedule(app, { db, replan: replanNow, acting, ...journalClock });
+installDay(app, { db, uid, replan: replanNow, acting, changeDays: (change, options) => changeDays(db, Date.now(), planDeps, change, options), now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options) });
 installProfile(app, { db, replan: replanNow, now: () => Date.now() });
 installToday(app, { db, deps: planDeps, now: () => Date.now() });
-installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, startDay: (now, options) => startMyDay(db, now, planDeps, options) });
+installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, acting, startDay: (now, options) => startMyDay(db, now, planDeps, options) });
 
 /** Every task field a client may set: normalizeTask's, the planning fields, travel and the kind of activity, validated. */
 function taskFromBody(body, existing = {}) {
@@ -125,17 +136,34 @@ const conflict = (res, error, current) => res.status(409).json({ error, code: 'c
 /**
  * Answer a write with the plan made after it. The write is already stored: when the replan fails,
  * it is still answered as saved, with the stored plan; replan has set kv plan_dirty, so the tick
- * plans again.
+ * plans again. `acted` (the write's act, from acting): the reply gains its `journal`, and the plan
+ * the replan stored is linked to its line.
  */
-function respondWithSchedule(res, extra, reason, options = {}) {
+function respondWithSchedule(res, extra, reason, options = {}, acted = undefined) {
   let schedule;
   try {
     schedule = replanNow(reason, { inputsChanged: true, ...options });
+    acted?.link(schedule);
   } catch (e) {
     console.warn(`replan after ${reason} failed:`, e.name);
     schedule = readPlan(db);
   }
-  res.json({ ...extra, schedule });
+  res.json({ ...extra, schedule, ...(acted ? { journal: acted.journal } : {}) });
+}
+
+/** A task's fields as a line names them when they change. */
+const FIELD_WORDS = {
+  title: 'title', description: 'notes', project_id: 'project', priority: 'priority', duration_minutes: 'estimate',
+  min_chunk_minutes: 'smallest piece', deadline_ts: 'deadline', deadline_kind: 'deadline', earliest_start_ts: 'start date',
+  category: 'category', commitment: 'commitment', done_minutes: 'time done', travel_before_minutes: 'travel',
+  travel_after_minutes: 'travel', context: 'kind of activity',
+};
+/** What a task edit was, as a verb and a summary: marked done, open again, or the fields changed in words. */
+function taskEdit(existing, next) {
+  if (next.status === 'done' && existing.status !== 'done') return { verb: 'task.done', summary: `${quoted(next.title)} marked done` };
+  if (existing.status === 'done' && next.status !== 'done') return { verb: 'task.reopen', summary: `${quoted(next.title)} open again` };
+  const words = [...new Set(Object.keys(FIELD_WORDS).filter((k) => k in next && (existing[k] ?? null) !== (next[k] ?? null)).map((k) => FIELD_WORDS[k]))];
+  return { verb: 'task.update', summary: `${quoted(next.title)} changed${words.length ? `: ${words.join(', ')}` : ''}` };
 }
 
 // ---------- Projects ----------
@@ -146,23 +174,27 @@ app.post('/api/projects', (req, res) => {
   const { name, color = '#6c5ce7' } = req.body || {};
   if (!name?.trim()) return res.status(400).json({ error: 'Name is required' });
   const project = { id: uid(), name: name.trim(), color, created_at: Date.now() };
-  db.prepare('INSERT INTO projects (id, name, color, created_at) VALUES (?, ?, ?, ?)')
-    .run(project.id, project.name, project.color, project.created_at);
-  res.json(project);
+  const { journal } = acting(req, res, { verb: 'project.create', summary: `Project ${quoted(project.name)} added`, entity: { type: 'project', id: project.id } },
+    () => db.prepare('INSERT INTO projects (id, name, color, created_at) VALUES (?, ?, ?, ?)').run(project.id, project.name, project.color, project.created_at));
+  res.json({ ...project, journal });
 });
 app.patch('/api/projects/:id', (req, res) => {
   const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(req.params.id);
   if (!project) return res.status(404).json({ error: 'Not found' });
   const name = req.body?.name?.trim() || project.name;
   const color = req.body?.color || project.color;
-  db.prepare('UPDATE projects SET name = ?, color = ? WHERE id = ?').run(name, color, project.id);
-  res.json({ ...project, name, color });
+  const { journal } = acting(req, res, { verb: 'project.update', summary: `Project ${quoted(name)} changed`, entity: { type: 'project', id: project.id } },
+    () => db.prepare('UPDATE projects SET name = ?, color = ? WHERE id = ?').run(name, color, project.id));
+  res.json({ ...project, name, color, journal });
 });
 app.delete('/api/projects/:id', (req, res) => {
-  // Unassigning is a change to each task: a device holding the old version is told.
-  db.prepare('UPDATE tasks SET project_id = NULL, version = version + 1, updated_at = ? WHERE project_id = ?').run(Date.now(), req.params.id);
-  db.prepare('DELETE FROM projects WHERE id = ?').run(req.params.id);
-  res.json({ ok: true });
+  const project = db.prepare('SELECT name FROM projects WHERE id = ?').get(req.params.id);
+  const { journal } = acting(req, res, { verb: 'project.delete', summary: () => `Project ${quoted(project.name)} deleted`, entity: { type: 'project', id: req.params.id } }, () => {
+    // Unassigning is a change to each task: a device holding the old version is told.
+    db.prepare('UPDATE tasks SET project_id = NULL, version = version + 1, updated_at = ? WHERE project_id = ?').run(Date.now(), req.params.id);
+    db.prepare('DELETE FROM projects WHERE id = ?').run(req.params.id);
+  });
+  res.json({ ok: true, journal });
 });
 
 // ---------- Tasks ----------
@@ -174,15 +206,16 @@ app.post('/api/tasks', (req, res) => {
   // new_project: a project the assistant proposed, created together with the task (or not at all).
   if (body.new_project !== undefined && typeof body.new_project !== 'string') return res.status(400).json({ error: 'Invalid project name' });
   const newProject = body.new_project?.trim().slice(0, 80);
+  const id = uid();
   try {
-    const task = db.transaction(() => {
+    const acted = acting(req, res, { verb: 'task.create', summary: (t) => `${quoted(t.title)} added`, entity: { type: 'task', id } }, () => {
       const fields = taskFromBody(body);
       if (newProject && !fields.project_id) {
         fields.project_id = findOrCreateProject(db, newProject, { makeId: uid, now: Date.now() }).id;
       }
-      return insertTask(db, fields, { id: uid(), now: Date.now() });
-    })();
-    respondWithSchedule(res, { task }, 'task.changed');
+      return insertTask(db, fields, { id, now: Date.now() });
+    });
+    respondWithSchedule(res, { task: acted.value }, 'task.changed', {}, acted);
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
@@ -197,21 +230,23 @@ app.patch('/api/tasks/:id', (req, res) => {
     // done_minutes is what was done as of done_at: the planner counts a block in progress from then on.
     const done_at = t.done_minutes !== existing.done_minutes ? Date.now() : existing.done_at;
     const written = { completed_at, done_at, updated_at: Date.now(), version: existing.version + 1 };
-    db.prepare(`UPDATE tasks SET title=@title, description=@description, project_id=@project_id,
+    const acted = acting(req, res, { ...taskEdit(existing, t), entity: { type: 'task', id: existing.id } }, () => db.prepare(`UPDATE tasks SET title=@title, description=@description, project_id=@project_id,
       priority=@priority, duration_minutes=@duration_minutes, min_chunk_minutes=@min_chunk_minutes,
       deadline_ts=@deadline_ts, status=@status, category=@category, completed_at=@completed_at,
       deadline_kind=@deadline_kind, earliest_start_ts=@earliest_start_ts, commitment=@commitment,
       done_minutes=@done_minutes, done_at=@done_at, travel_before_minutes=@travel_before_minutes,
       travel_after_minutes=@travel_after_minutes, context=@context, updated_at=@updated_at, version=@version WHERE id=@id`)
-      .run({ ...t, ...written, id: existing.id });
-    respondWithSchedule(res, { task: { ...existing, ...t, ...written } }, 'task.changed');
+      .run({ ...t, ...written, id: existing.id }));
+    respondWithSchedule(res, { task: { ...existing, ...t, ...written } }, 'task.changed', {}, acted);
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
 });
 app.delete('/api/tasks/:id', (req, res) => {
-  db.prepare('DELETE FROM tasks WHERE id = ?').run(req.params.id);
-  respondWithSchedule(res, {}, 'task.changed');
+  const task = db.prepare('SELECT title FROM tasks WHERE id = ?').get(req.params.id);
+  const acted = acting(req, res, { verb: 'task.delete', summary: () => `${quoted(task.title)} deleted`, entity: { type: 'task', id: req.params.id } },
+    () => db.prepare('DELETE FROM tasks WHERE id = ?').run(req.params.id));
+  respondWithSchedule(res, {}, 'task.changed', {}, acted);
 });
 
 // ---------- Events ----------
@@ -236,23 +271,31 @@ app.post('/api/events', (req, res) => {
     return res.status(400).json({ error: 'Title, start and end (after start) are required' });
   }
   const now = Date.now();
+  const summary = `${quoted(title.trim())} added`;
   let travel;
   try {
     travel = normalizeTravel(req.body);
     const fields = seriesFromEvent({ title: title.trim(), start_ts, end_ts, color, repeat, fixed, keep_zone: keepZone === true, zone: getSettings().timeZone, ...travel });
     if (fields) {
-      const series = createSeries(fields, now);
+      // A repeat is recorded and cannot be undone here (it would have to undo every occurrence).
+      const acted = acting(req, res, { verb: 'event.create', summary, images: false, whyNot: 'repeating' }, () => createSeries(fields, now));
+      const series = acted.value;
       const info = { id: series.id, ...repeatInfo(series), fixed: series.fixed, keep_zone: series.keep_zone };
-      return respondWithSchedule(res, { event: occurrenceOf(series.id, fields.start_day), series: info }, 'event.changed');
+      return respondWithSchedule(res, { event: occurrenceOf(series.id, fields.start_day), series: info }, 'event.changed', {}, acted);
     }
   } catch (e) {
     return res.status(400).json({ error: e.message });
   }
   const event = { id: uid(), title: title.trim(), start_ts, end_ts, color, created_at: now, updated_at: now, version: 1, ...travel };
+  const acted = acting(req, res, { verb: 'event.create', summary, entity: { type: 'event', id: event.id } }, () => insertEvent(event));
+  respondWithSchedule(res, { event }, 'event.changed', {}, acted);
+});
+
+/** Insert a one-off event Flow owns (POST /api/events; taking time off). */
+function insertEvent(event) {
   db.prepare(`INSERT INTO events (id, title, start_ts, end_ts, color, created_at, updated_at, version, travel_before_minutes, travel_after_minutes)
     VALUES (@id, @title, @start_ts, @end_ts, @color, @created_at, @updated_at, @version, @travel_before_minutes, @travel_after_minutes)`).run(event);
-  respondWithSchedule(res, { event }, 'event.changed');
-});
+}
 
 /** The fields of an event that are Flow's own, not its calendar's: an imported event accepts a change of these. */
 const TRAVEL_FIELDS = ['travel_before_minutes', 'travel_after_minutes'];
@@ -274,9 +317,11 @@ app.patch('/api/events/:id', (req, res) => {
     } catch (err) {
       return res.status(400).json({ error: err.message });
     }
-    db.prepare(`UPDATE events SET travel_before_minutes=@travel_before_minutes, travel_after_minutes=@travel_after_minutes,
-      version = version + 1, updated_at = @now WHERE id=@id`).run({ ...travel, now: Date.now(), id: existing.id });
-    return respondWithSchedule(res, { event: eventRow(existing.id) }, 'event.changed');
+    // Its calendar owns the row: recorded, not undone here.
+    const acted = acting(req, res, { verb: 'event.update', summary: `${quoted(existing.title)} changed: travel`, entity: { type: 'event', id: existing.id }, images: false, whyNot: 'calendar' },
+      () => db.prepare(`UPDATE events SET travel_before_minutes=@travel_before_minutes, travel_after_minutes=@travel_after_minutes,
+      version = version + 1, updated_at = @now WHERE id=@id`).run({ ...travel, now: Date.now(), id: existing.id }));
+    return respondWithSchedule(res, { event: eventRow(existing.id) }, 'event.changed', {}, acted);
   }
   // An occurrence regenerated by a series edit is a new row: a device holding the old one got 404 above.
   if (isStale(body, existing)) return conflict(res, 'This event was changed somewhere else', eventRow(existing.id));
@@ -301,52 +346,60 @@ app.patch('/api/events/:id', (req, res) => {
   const update = () => db.prepare(`UPDATE events SET title=@title, start_ts=@start_ts, end_ts=@end_ts, color=@color,
     travel_before_minutes=@travel_before_minutes, travel_after_minutes=@travel_after_minutes,
     version = version + 1, updated_at = @now WHERE id=@id`).run({ ...e, now, id: existing.id });
+  let acted;
   try {
-    if (series && body.scope === 'series') {
-      const fields = seriesFromEvent({
-        ...e,
-        repeat: body.repeat !== undefined ? body.repeat : repeatInfo(series),
-        fixed: body.fixed !== undefined ? body.fixed : series.fixed,
-        // Not mentioned (an older client): unchanged. A series that keeps a zone keeps that zone.
-        keep_zone: body.keep_zone !== undefined ? body.keep_zone === true : Boolean(series.keep_zone),
-        zone: series.zone ?? getSettings().timeZone,
-      });
-      if (!fields) { // no longer repeats: keep this one as a one-off, drop the rest
+    // A one-off event that starts repeating, as a series.
+    const starts = !series && body.repeat ? seriesFromEvent({ ...e, repeat: body.repeat, fixed: body.fixed, keep_zone: body.keep_zone === true, zone: getSettings().timeZone }) : null;
+    // Anything to do with a repeat is recorded and cannot be undone here.
+    const repeating = series || starts ? { images: false, whyNot: 'repeating' } : {};
+    acted = acting(req, res, { verb: 'event.update', summary: `${quoted(e.title)} changed`, entity: { type: 'event', id: existing.id }, ...repeating }, () => {
+      if (series && body.scope === 'series') {
+        const fields = seriesFromEvent({
+          ...e,
+          repeat: body.repeat !== undefined ? body.repeat : repeatInfo(series),
+          fixed: body.fixed !== undefined ? body.fixed : series.fixed,
+          // Not mentioned (an older client): unchanged. A series that keeps a zone keeps that zone.
+          keep_zone: body.keep_zone !== undefined ? body.keep_zone === true : Boolean(series.keep_zone),
+          zone: series.zone ?? getSettings().timeZone,
+        });
+        if (!fields) { // no longer repeats: keep this one as a one-off, drop the rest
+          detachOccurrence(existing, { keep: true });
+          update();
+          deleteSeries(series.id);
+          return eventRow(existing.id);
+        }
+        // Only the time changed: keep the series' anchor so its rhythm is unchanged.
+        if (fields.start_day === existing.occurrence_day) fields.start_day = series.start_day;
+        updateSeries(series.id, fields, now);
+        return occurrenceOf(series.id, seriesDay(fields, e.start_ts));
+      }
+      if (series) {
         detachOccurrence(existing, { keep: true });
-        update();
-        deleteSeries(series.id);
-        return respondWithSchedule(res, { event: eventRow(existing.id) }, 'event.changed');
-      }
-      // Only the time changed: keep the series' anchor so its rhythm is unchanged.
-      if (fields.start_day === existing.occurrence_day) fields.start_day = series.start_day;
-      updateSeries(series.id, fields, now);
-      return respondWithSchedule(res, { event: occurrenceOf(series.id, seriesDay(fields, e.start_ts)) }, 'event.changed');
-    }
-    if (series) {
-      detachOccurrence(existing, { keep: true });
-    } else if (body.repeat) { // a one-off event starts repeating
-      const fields = seriesFromEvent({ ...e, repeat: body.repeat, fixed: body.fixed, keep_zone: body.keep_zone === true, zone: getSettings().timeZone });
-      if (fields) {
+      } else if (starts) {
         db.prepare('DELETE FROM events WHERE id = ?').run(existing.id);
-        const created = createSeries(fields, now);
-        return respondWithSchedule(res, { event: occurrenceOf(created.id, fields.start_day) }, 'event.changed');
+        const created = createSeries(starts, now);
+        return occurrenceOf(created.id, starts.start_day);
       }
-    }
+      update();
+      return eventRow(existing.id);
+    });
   } catch (err) {
     return res.status(400).json({ error: err.message });
   }
-  update();
-  respondWithSchedule(res, { event: eventRow(existing.id) }, 'event.changed');
+  respondWithSchedule(res, { event: acted.value }, 'event.changed', {}, acted);
 });
 
 // DELETE on an occurrence skips just that day, or with ?scope=series removes the whole series.
 app.delete('/api/events/:id', (req, res) => {
   const existing = db.prepare('SELECT * FROM events WHERE id = ?').get(req.params.id);
   if (existing?.source_id) return res.status(400).json({ error: 'Synced events are managed by their calendar feed' });
-  if (existing?.series_id && req.query.scope === 'series') deleteSeries(existing.series_id);
-  else if (existing?.series_id) detachOccurrence(existing, { keep: false });
-  else db.prepare('DELETE FROM events WHERE id = ?').run(req.params.id);
-  respondWithSchedule(res, {}, 'event.changed');
+  const repeating = existing?.series_id ? { images: false, whyNot: 'repeating' } : {};
+  const acted = acting(req, res, { verb: 'event.delete', summary: () => `${quoted(existing.title)} deleted`, entity: { type: 'event', id: req.params.id }, ...repeating }, () => {
+    if (existing?.series_id && req.query.scope === 'series') deleteSeries(existing.series_id);
+    else if (existing?.series_id) detachOccurrence(existing, { keep: false });
+    else db.prepare('DELETE FROM events WHERE id = ?').run(req.params.id);
+  });
+  respondWithSchedule(res, {}, 'event.changed', {}, acted);
 });
 
 // ---------- Calendar sources (ICS / CalDAV import) ----------
@@ -555,30 +608,44 @@ app.post('/api/buddies/:id/propose', async (req, res) => {
   }
 });
 
+const NO_ROOM = new Error('no room');
 // Incoming: a buddy's instance asks us to find time. Authenticated by shared secret.
 app.post('/api/federation/propose', (req, res) => {
   // Compared in constant time against each buddy (there are a handful), never looked up by value.
   const secret = req.headers['x-flow-secret'];
   const buddy = db.prepare('SELECT * FROM buddies').all().find((b) => safeEqual(secret, b.secret));
   if (!buddy) return res.status(401).json({ ok: false, error: 'Unknown buddy secret' });
+  res.locals.journaled = true;
+  const id = uid();
+  const fields = () => normalizeTask({
+    title: req.body?.title,
+    description: [req.body?.description, `(Requested by ${buddy.name})`].filter(Boolean).join('\n'),
+    priority: req.body?.priority,
+    duration_minutes: req.body?.duration_minutes,
+    deadline_ts: Number.isFinite(req.body?.deadline_ts) ? req.body.deadline_ts : null,
+    category: req.body?.category,
+  });
   try {
-    const task = insertTask(db, normalizeTask({
-      title: req.body?.title,
-      description: [req.body?.description, `(Requested by ${buddy.name})`].filter(Boolean).join('\n'),
-      priority: req.body?.priority,
-      duration_minutes: req.body?.duration_minutes,
-      deadline_ts: Number.isFinite(req.body?.deadline_ts) ? req.body.deadline_ts : null,
-      category: req.body?.category,
-    }), { id: uid(), now: Date.now() });
-
-    // Planned before anything is stored: a task that does not fit is taken back and nothing moved.
+    // One act of the buddy (autonomy.js buddy.create_task). Planned before anything is kept: a task
+    // that does not fit is rolled back with its line, and nothing moved.
     refreshSeries(Date.now());
-    if (computePlan(db, Date.now(), planDeps).health[task.id].atRisk) {
-      db.prepare('DELETE FROM tasks WHERE id = ?').run(task.id);
+    let task;
+    let acted;
+    try {
+      acted = actOn(db, {
+        actor: `buddy:${buddy.id}`, verb: 'buddy.task', policy: 'buddy.create_task', entity: { type: 'task', id },
+        summary: (t) => `${quoted(t.title)} added by ${buddy.name}`,
+      }, () => {
+        task = insertTask(db, fields(), { id, now: Date.now() });
+        if (computePlan(db, Date.now(), planDeps).health[task.id].atRisk) throw NO_ROOM;
+        return task;
+      }, journalClock);
+    } catch (e) {
+      if (e !== NO_ROOM) throw e;
       notify(`${buddy.name} tried to add “${task.title}” but it couldn't fit in your schedule${task.deadline_ts ? ' before the deadline' : ''}.`, 'error');
       return res.json({ ok: false, reason: 'no_room' });
     }
-    const schedule = replanNow('federation');
+    const schedule = acted.link(replanNow('federation'));
     const firstBlock = schedule.blocks
       .filter((b) => b.task_id === task.id)
       .sort((a, b) => a.start_ts - b.start_ts)[0];
@@ -620,7 +687,7 @@ app.put('/api/settings', (req, res) => {
   // Hours that change a day release kept positions from that day, as every route that changes hours
   // does (scheduler.js changeDays).
   const now = Date.now();
-  const wrote = db.prepare('SELECT total_changes() AS n');
+  const wrote = { get: () => ({ n: dataChanges(db) }) };
   const before = wrote.get().n;
   const { releasedFrom } = changedDay(db, now, planDeps, () => db.transaction(() => {
     // Only what was sent is saved: settings sent unchanged, or none, write nothing.
@@ -654,6 +721,8 @@ app.use(express.static(webDist));
 app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(webDist, 'index.html')));
 
 seedIfEmpty();
+// The journal is kept within its bounds at start-up and then once a day (journal.js prune).
+prune(db, Date.now());
 // A plan exists before the first request, and blocks left by an older version are adopted (their
 // ids kept where still valid). If it fails, the stored plan is served, kv plan_dirty records it,
 // and the next replan tries again.
@@ -673,6 +742,7 @@ startTick([
     }),
   },
   { name: 'plan', run: (now) => { replanIfDue(db, now, planDeps); } },
+  { name: 'journal', run: every(24 * 60 * 60 * 1000, (now) => { prune(db, now); }) },
 ], { intervalMs: tickMs });
 const { port, host } = listenOptions(process.env);
 const httpServer = app.listen(port, host, () => {
