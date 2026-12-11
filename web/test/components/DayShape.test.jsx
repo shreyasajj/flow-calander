@@ -123,6 +123,29 @@ describe('<DayShape>', () => {
     expect(screen.getByText('Sessions of about 2 hours, 45-minute breaks, 65% of personal time planned, nothing between 00:30 and 08:00.')).toBeInTheDocument();
   });
 
+  it('a server from P5 on adds the safety margin before a deadline; an older one has no such row', async () => {
+    const withMargin = (version, value = 25) => {
+      const p = profile({ version });
+      p.values['obligation.margin_percent'] = { value, source: value === 25 ? 'default' : 'stated', default: 25 };
+      return p;
+    };
+    const { server } = setup({ prof: withMargin(3), routes: { 'PUT /profile': (req) => ({ ...withMargin(4, req.body.values['obligation.margin_percent']), schedule: {} }) } });
+    const box = await advanced();
+    const margin = within(box).getByLabelText('Safety margin before a deadline (%)');
+    expect(margin).toHaveValue(25);
+    await userEvent.clear(margin);
+    await userEvent.type(margin, '40');
+    await userEvent.click(within(box).getByRole('button', { name: 'Save' }));
+    expect(calls(server, 'PUT', '/profile')[0].body).toEqual({ version: 3, values: { 'obligation.margin_percent': 40 } });
+    expect(await within(box).findByRole('button', { name: 'Default (25)' })).toBeInTheDocument();
+  });
+
+  it('a server before P5 has no safety margin row', async () => {
+    setup();
+    const box = await advanced();
+    expect(within(box).queryByLabelText('Safety margin before a deadline (%)')).toBeNull();
+  });
+
   it('nothing changed saves nothing', async () => {
     const { server, props } = setup();
     const box = await advanced();

@@ -32,7 +32,11 @@ const SWITCHING = [
   ['transition.same_context_minutes', 'Between two tasks of the same kind (minutes)', AS.minutes, 5],
   ['transition.default_minutes', 'Between tasks of different kinds (minutes)', AS.minutes, 5],
 ];
-const KINDS = Object.fromEntries([...SESSIONS, ...NIGHT, ...SWITCHING].map(([key, , as]) => [key, as]));
+// A server from P5 on: how early Flow wants a dated task started. A server without the key has no row.
+const DEADLINES = [
+  ['obligation.margin_percent', 'Safety margin before a deadline (%)', AS.minutes, 1],
+];
+const KINDS = Object.fromEntries([...SESSIONS, ...NIGHT, ...SWITCHING, ...DEADLINES].map(([key, , as]) => [key, as]));
 
 const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [0, 'Sun']];
 const pairKey = (t) => `${t.from}>${t.to}`;
@@ -209,6 +213,9 @@ export default function DayShape({ refresh, notify }) {
             <summary>Advanced</summary>
             <div className="form-grid">{SESSIONS.map(field)}</div>
             <div className="form-grid">{NIGHT.map(field)}</div>
+            {DEADLINES.some(([key]) => key in profile.values) && (
+              <div className="form-grid">{DEADLINES.filter(([key]) => key in profile.values).map(field)}</div>
+            )}
             {model && officeProfile && (
               <>
                 <div className="day-picker" role="group" aria-label="Office days">

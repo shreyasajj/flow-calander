@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Today from '../../src/components/Today.jsx';
-import { todayInfo } from '../fakeServer.js';
+import { todayInfo, installFakeServer, fail } from '../fakeServer.js';
 import { MIN, fmtTime } from '../../src/utils.js';
 
 const H = 60 * MIN;
@@ -96,5 +96,100 @@ describe('<Today>', () => {
     })} onOpenTask={() => {}} />);
     expect(screen.getByRole('heading', { name: 'Today' })).toBeInTheDocument();
     expect(screen.queryByText(/Now|until|free/i)).toBeNull();
+  });
+});
+
+describe('<Today> deadlines and taking time off', () => {
+  const ob = (id, over = {}) => ({ type: 'task', id, title: `Task ${id}`, class: 'commitment', deadline_ts: Date.now() + 26 * H, deadline_kind: 'hard', remaining_minutes: 60, margin_minutes: 15, latest_start: null, recommended_start: null, planned_start: null, planned_end: null, state: 'protected', short_minutes: 0, ...over });
+  const fold = (name) => screen.getByText(name).closest('details');
+  const calls = (server, path) => server.calls.filter((c) => c.path === path);
+
+  it('the first three deadlines sit behind a fold, all of them on asking', async () => {
+    const server = installFakeServer({ routes: { 'GET /obligations': { now: Date.now(), status: 'confirmed', unknowns: [], obligations: [ob('a'), ob('b'), ob('c'), ob('d', { state: 'a_newer_state' }), ob('e', { deadline_kind: 'soft', state: 'at_risk', short_minutes: 30 })] } } });
+    render(<Today today={todayInfo(Date.now(), { obligations: [ob('a'), ob('b', { state: 'behind', short_minutes: 45 }), ob('c')] })} onOpenTask={() => {}} />);
+    const box = fold('Deadlines');
+    expect(box).not.toHaveAttribute('open');
+    expect(within(box).getAllByRole('listitem')).toHaveLength(3);
+    expect(within(box).getByText(/^“Task b” — must be done by .* · no longer fits, 45 min short$/)).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Deadlines'));
+    await userEvent.click(within(box).getByRole('button', { name: 'All deadlines' }));
+    expect(await within(box).findByText(/^“Task e” — meant for .* · the plan falls 30 min short of it$/)).toBeInTheDocument();
+    expect(within(box).getAllByRole('listitem')).toHaveLength(4);
+    expect(within(box).queryByRole('button', { name: 'All deadlines' })).toBeNull();
+    expect(calls(server, '/obligations')).toHaveLength(1);
+  });
+
+  it('a server without GET /obligations loses the button; one that fails says so', async () => {
+    installFakeServer();
+    const { unmount } = render(<Today today={todayInfo(Date.now(), { obligations: [ob('a')] })} onOpenTask={() => {}} />);
+    await userEvent.click(screen.getByText('Deadlines'));
+    await userEvent.click(screen.getByRole('button', { name: 'All deadlines' }));
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'All deadlines' })).toBeNull());
+    unmount();
+    installFakeServer({ routes: { 'GET /obligations': fail(500, 'busy') } });
+    render(<Today today={todayInfo(Date.now(), { obligations: [ob('a')] })} onOpenTask={() => {}} />);
+    await userEvent.click(screen.getByText('Deadlines'));
+    await userEvent.click(screen.getByRole('button', { name: 'All deadlines' }));
+    expect(await screen.findByText("Couldn't load the deadlines")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'All deadlines' })).toBeEnabled();
+  });
+
+  it('overload is said in the fold, even without deadlines; with neither there is no fold; offline there is no button', () => {
+    const overload = { work: { needed_minutes: 600, available_minutes: 300 }, personal: { needed_minutes: 0, available_minutes: 300 }, at_risk: 0, unplanned_minutes: 0 };
+    const { rerender } = render(<Today today={todayInfo(Date.now(), { overload })} onOpenTask={() => {}} />);
+    expect(screen.getByText('More is asked than there is time for: work needs 10 h and 5 h are free.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'All deadlines' })).toBeInTheDocument();
+    rerender(<Today today={todayInfo(Date.now(), { overload, obligations: undefined })} offline onOpenTask={() => {}} />);
+    expect(screen.queryByRole('button', { name: 'All deadlines' })).toBeNull();
+    rerender(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} />);
+    expect(screen.queryByText('Deadlines')).toBeNull();
+  });
+
+  it('"Could I take … off?" asks, answers, and says nothing was changed or reserved', async () => {
+    const now = Date.now();
+    const answer = (query) => ({
+      ok: true, verdict: query.span ? 'no' : 'yes', span: { from: now, to: now + (query.span ? 4 : 1) * H, name: query.span ?? null },
+      moved: [], moved_count: 0, late: query.span ? [{ task_id: 't1', title: 'Report', deadline_ts: now + 5 * H, deadline_kind: 'hard', short_minutes: 60 }] : [],
+      unplanned_minutes: 0, pinned_inside: [], largest: query.span ? { from: now, to: now + H, minutes: 60 } : null, status: 'confirmed', unknowns: [], caution: [],
+    });
+    const server = installFakeServer({ routes: { 'GET /freedom/check': (req) => answer(Object.fromEntries(new URL(req.url).searchParams)) } });
+    render(<Today today={todayInfo(now)} onOpenTask={() => {}} />);
+    await userEvent.click(screen.getByText('Could I take time off?'));
+    await userEvent.click(screen.getByRole('button', { name: 'The next hour' }));
+    const said = await screen.findByRole('status');
+    expect(said).toHaveTextContent(`The next hour, ${fmtTime(now)}–${fmtTime(now + H)}: Yes. Nothing would be late.`);
+    expect(said).toHaveTextContent('Nothing has been changed or reserved.');
+    expect(said).not.toHaveTextContent(/reserved for you|booked|taken off/i);
+    await userEvent.click(screen.getByRole('button', { name: 'Tonight' }));
+    expect(await screen.findByText(/No: “Report” must be done by/)).toBeInTheDocument();
+    expect(screen.getByText(`You could take 1 h, until ${fmtTime(now + H)}.`)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'The next two hours' }));
+    expect(server.calls.filter((c) => c.path === '/freedom/check').map((c) => c.url.split('?')[1])).toEqual(['minutes=60', 'span=tonight', 'minutes=120']);
+    expect(server.calls.every((c) => c.method === 'GET')).toBe(true);
+  });
+
+  it('once tonight has ended, "Tonight" goes; a failure says so; a server without the check has no fold', async () => {
+    const refused = (error, fields) => new Response(JSON.stringify({ error, code: 'invalid_request', fields }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+    let reply = () => refused('Tonight has ended', { span: 'over' });
+    installFakeServer({ routes: { 'GET /freedom/check': () => reply() } });
+    const { unmount } = render(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} />);
+    await userEvent.click(screen.getByText('Could I take time off?'));
+    await userEvent.click(screen.getByRole('button', { name: 'Tonight' }));
+    expect(await screen.findByText('Tonight has already ended.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Tonight' })).toBeNull();
+    reply = () => refused('minutes out of range', { minutes: 'out of range' });
+    await userEvent.click(screen.getByRole('button', { name: 'The next hour' }));
+    expect(await screen.findByText("Couldn't check: minutes out of range")).toBeInTheDocument();
+    unmount();
+    installFakeServer();
+    render(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} />);
+    await userEvent.click(screen.getByText('Could I take time off?'));
+    await userEvent.click(screen.getByRole('button', { name: 'The next hour' }));
+    await vi.waitFor(() => expect(screen.queryByText('Could I take time off?')).toBeNull());
+  });
+
+  it('offline there is nothing to ask', () => {
+    render(<Today today={todayInfo(Date.now())} offline onOpenTask={() => {}} />);
+    expect(screen.queryByText('Could I take time off?')).toBeNull();
   });
 });

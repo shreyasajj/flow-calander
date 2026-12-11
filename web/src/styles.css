@@ -676,3 +676,10 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .today-estimate summary { cursor: pointer; }
 .today-caution { color: #f0b429; }
 .today-commitment, .today-open { color: var(--text-dim); }
+.today-more { border-top: 1px solid var(--border); padding-top: 10px; }
+.today-more summary { cursor: pointer; color: var(--text-dim); }
+.today-more[open] summary { margin-bottom: 8px; }
+.today-overload { margin-bottom: 8px; }
+.today-deadlines { list-style: none; display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.today-deadlines .obligation.behind, .today-deadlines .obligation.at_risk { color: #f0b429; }
+.today-check { margin-top: 10px; background: var(--bg-2); border-radius: 10px; padding: 10px 12px; }

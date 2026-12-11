@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
+import { get } from '../api.js';
 import {
-  MIN, fmtTime, describeAction, describeCurrent, describeFreedom, describeBoundary, describeUnknown, describeCaution,
-  describeCommitment, describeOpen, timeLeft,
+  MIN, fmtTime, fmtWhen, describeAction, describeCurrent, describeFreedom, describeBoundary, describeUnknown, describeCaution,
+  describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, timeLeft,
 } from '../utils.js';
 
 /** The countdown and the "until" words follow the clock: once a minute, on this device only (no request). */
@@ -29,6 +30,89 @@ function Action({ action, now, onOpenTask, small = false }) {
       <p className="today-action">{line}</p>
       {words.why && <p className="today-why">{words.why}</p>}
     </>
+  );
+}
+
+/**
+ * The dates owed, behind a fold: the first three from Today, all of them on asking (GET /obligations;
+ * a server without it loses the button), and the overload sentence when there is one.
+ */
+function Deadlines({ today, now, offline }) {
+  const [all, setAll] = useState(null); // GET /obligations, once asked
+  const [state, setState] = useState('idle'); // idle | loading | missing | failed
+  const overload = describeOverload(today.overload);
+  const rows = (all ?? today.obligations ?? []).map((o) => [o, describeObligation(o, now)]).filter(([, words]) => words);
+  if (!rows.length && !overload) return null;
+  const loadAll = async () => {
+    setState('loading');
+    try {
+      setAll((await get('/obligations')).obligations);
+      setState('idle');
+    } catch (e) {
+      setState(e.status === 404 ? 'missing' : 'failed');
+    }
+  };
+  return (
+    <details className="today-more">
+      <summary>Deadlines</summary>
+      {overload && <p className="today-overload">{overload}</p>}
+      {rows.length > 0 && (
+        <ul className="today-deadlines">
+          {rows.map(([o, words]) => <li key={o.id} className={`obligation ${o.state}`}>{words}</li>)}
+        </ul>
+      )}
+      {!all && !offline && state !== 'missing' && (
+        <button type="button" className="link-btn" onClick={loadAll} disabled={state === 'loading'}>All deadlines</button>
+      )}
+      {state === 'failed' && <p className="hint">Couldn't load the deadlines</p>}
+    </details>
+  );
+}
+
+const CHECKS = [['The next hour', 'minutes=60'], ['The next two hours', 'minutes=120'], ['Tonight', 'span=tonight']];
+
+/**
+ * "Could I take … off?" (GET /freedom/check): a question only. The answer says what would happen and
+ * that nothing was changed or reserved. A server without the check loses the fold; once tonight has
+ * ended, "Tonight" goes.
+ */
+function TakeOff({ now }) {
+  const [asked, setAsked] = useState(null); // { label, answer?, note?, busy? }
+  const [missing, setMissing] = useState(false);
+  const [tonightOver, setTonightOver] = useState(false);
+  if (missing) return null;
+  const ask = async (label, query) => {
+    setAsked({ label, busy: true });
+    try {
+      setAsked({ label, answer: await get(`/freedom/check?${query}`) });
+    } catch (e) {
+      if (e.status === 404) return setMissing(true);
+      if (e.status === 400 && e.fields?.span === 'over') {
+        setTonightOver(true);
+        return setAsked({ label, note: 'Tonight has already ended.' });
+      }
+      setAsked({ label, note: `Couldn't check: ${e.message}` });
+    }
+  };
+  const words = asked?.answer && describeCheck(asked.answer, now);
+  const span = asked?.answer?.span;
+  return (
+    <details className="today-more">
+      <summary>Could I take time off?</summary>
+      <div className="inline-row">
+        {CHECKS.filter(([label]) => !(tonightOver && label === 'Tonight')).map(([label, query]) => (
+          <button key={label} type="button" className="btn" disabled={asked?.busy} onClick={() => ask(label, query)}>{label}</button>
+        ))}
+      </div>
+      {asked?.busy && <p className="hint">Checking…</p>}
+      {asked?.note && <p className="hint">{asked.note}</p>}
+      {words && (
+        <div className="today-check" role="status">
+          <p><strong>{asked.label}, {fmtWhen(span.from, now)}–{fmtWhen(span.to, now)}:</strong> {words.verdict}</p>
+          {words.lines.map((line) => <p key={line} className="today-why">{line}</p>)}
+        </div>
+      )}
+    </details>
   );
 }
 
@@ -82,6 +166,8 @@ export default function Today({ today, offline = false, onOpenTask, onStartDay, 
       {(today.freedom?.caution ?? []).map((c) => <p key={c.task_id} className="today-caution">⚠ {describeCaution(c, now)}</p>)}
       {commitment && <p className="today-commitment"><span className="today-label">Next</span> {commitment}</p>}
       {open && <p className="today-open">{open}</p>}
+      <Deadlines today={today} now={now} offline={offline} />
+      {!offline && <TakeOff now={now} />}
       {children}
     </section>
   );

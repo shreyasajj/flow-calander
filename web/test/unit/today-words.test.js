@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   MIN, fmtTime, fmtWhen, fmtMinutes, timeLeft, describeReason, describeWhy, describeAction, describeCurrent, describeUnknown,
-  describeBoundary, describeFreedom, describeCaution, describeCommitment, describeOpen, todayOf, todayValidUntil,
+  describeBoundary, describeFreedom, describeCaution, describeCommitment, describeOpen, todayOf, todayValidUntil, describeObligation, describeOverload, describeCheck, CHECK_CHANGES_NOTHING,
 } from '../../src/utils.js';
 
 const H = 60 * MIN;
@@ -138,5 +138,62 @@ describe('the words of Today', () => {
     expect(todayValidUntil(today)).toBe(NOW + H);
     expect(todayValidUntil({ next_action: { until: null }, freedom: { until: null }, next_transition: null, firm_until: NOW + 2 * H })).toBe(NOW + 2 * H);
     expect(todayValidUntil({ next_action: {}, freedom: {} })).toBe(Infinity);
+  });
+});
+
+describe('the words of deadlines and of a check', () => {
+  const ob = (over) => ({ id: 't1', title: 'Report', deadline_ts: at(4, 12), deadline_kind: 'hard', planned_start: null, short_minutes: 0, ...over });
+  const fri = `Fri ${fmtTime(at(4, 12))}`;
+
+  it('each state of an obligation in words, a soft date more gently', () => {
+    expect(describeObligation(ob({ state: 'protected', planned_start: at(1, 9) }), NOW)).toBe(`“Report” — must be done by ${fri} · planned from Tue ${fmtTime(at(1, 9))}`);
+    expect(describeObligation(ob({ state: 'protected' }), NOW)).toBe(`“Report” — must be done by ${fri}`);
+    expect(describeObligation(ob({ state: 'due_to_start' }), NOW)).toBe(`“Report” — must be done by ${fri} · start now`);
+    expect(describeObligation(ob({ state: 'at_risk', short_minutes: 90 }), NOW)).toBe(`“Report” — must be done by ${fri} · 1 h 30 min short`);
+    expect(describeObligation(ob({ state: 'at_risk', short_minutes: 90, deadline_kind: 'soft' }), NOW)).toBe(`“Report” — meant for ${fri} · the plan falls 1 h 30 min short of it`);
+    expect(describeObligation(ob({ state: 'behind', short_minutes: 30 }), NOW)).toBe(`“Report” — must be done by ${fri} · no longer fits, 30 min short`);
+    expect(describeObligation(ob({ state: 'behind', short_minutes: 30, deadline_kind: 'soft' }), NOW)).toBe(`“Report” — meant for ${fri} · it no longer fits (30 min short)`);
+    expect(describeObligation(ob({ state: 'later', deadline_ts: at(40, 12) }), NOW)).toMatch(/^“Report” — must be done by Feb 16 .* · after the plan's horizon$/);
+    expect(describeObligation(ob({ state: 'protected', deadline_ts: null, deadline_kind: null }), NOW)).toBe('“Report” — as soon as possible');
+    expect(describeObligation(ob({ state: 'behind', short_minutes: undefined }), NOW)).toBe(`“Report” — must be done by ${fri} · no longer fits, 0 min short`);
+    expect(describeObligation(ob({ state: 'a_newer_state' }), NOW)).toBeNull();
+  });
+
+  it('overload in a sentence or two, nothing when nothing is over', () => {
+    const area = (needed, available) => ({ needed_minutes: needed, available_minutes: available });
+    expect(describeOverload(null)).toBeNull();
+    expect(describeOverload({ work: area(720, 480), personal: area(60, 600), at_risk: 0, unplanned_minutes: 0 }))
+      .toBe('More is asked than there is time for: work needs 12 h and 8 h are free.');
+    expect(describeOverload({ work: area(720, 480), personal: area(120, 1), at_risk: 2, unplanned_minutes: 90 }))
+      .toBe('More is asked than there is time for: work needs 12 h and 8 h are free; personal things need 2 h and 1 min is free. 2 deadlines cannot be met as planned. 1 h 30 min of work has no room yet.');
+    expect(describeOverload({ work: area(60, 600), personal: area(60, 600), at_risk: 1, unplanned_minutes: 0 })).toBe('One deadline cannot be met as planned.');
+    expect(describeOverload({ work: area(60, 600), personal: null, at_risk: 0, unplanned_minutes: 0 })).toBeNull();
+  });
+
+  it('a check says what would happen, and always that nothing was changed or reserved', () => {
+    const base = { ok: true, span: { from: NOW, to: NOW + H, name: null }, moved: [], moved_count: 0, late: [], unplanned_minutes: 0, pinned_inside: [], largest: null, status: 'confirmed', unknowns: [], caution: [] };
+    const late = (kind, short = 90) => ({ task_id: 't1', title: 'Report', deadline_ts: at(4, 12), deadline_kind: kind, short_minutes: short });
+    expect(describeCheck({ ...base, verdict: 'yes' }, NOW)).toEqual({ verdict: 'Yes. Nothing would be late.', lines: [CHECK_CHANGES_NOTHING] });
+    expect(CHECK_CHANGES_NOTHING).toBe('Nothing has been changed or reserved.');
+    expect(describeCheck({ ...base, verdict: 'yes', moved: [{ later_day: false }], moved_count: 1 }, NOW).lines[0]).toBe('1 thing planned then would move.');
+    expect(describeCheck({ ...base, verdict: 'yes', moved: [{ later_day: true }], moved_count: 7 }, NOW).lines[0]).toBe('7 things planned then would move, some to another day.');
+    expect(describeCheck({ ...base, verdict: 'yes_but', late: [late('soft', 30)], unplanned_minutes: 60 }, NOW)).toEqual({
+      verdict: 'Yes, but not everything stays on time.',
+      lines: [`“Report” would miss the date you meant (${fri}) by 30 min.`, '1 h of planned work would find no room.', CHECK_CHANGES_NOTHING],
+    });
+    expect(describeCheck({ ...base, verdict: 'no', late: [late('hard'), late('soft', 15)], largest: { from: NOW, to: NOW + 45 * MIN, minutes: 45 } }, NOW)).toEqual({
+      verdict: `No: “Report” must be done by ${fri} and would be 1 h 30 min short.`,
+      lines: [`You could take 45 min, until ${fmtTime(NOW + 45 * MIN)}.`, `Also: “Report” would miss the date you meant (${fri}) by 15 min.`, CHECK_CHANGES_NOTHING],
+    });
+    const no = describeCheck({
+      ...base, verdict: 'no', late: [late('hard')], status: 'estimated',
+      pinned_inside: [{ block_id: 'b7', task_id: 't7', title: 'Call', start_ts: at(0, 14, 30), end_ts: at(0, 15) }],
+      caution: [{ task_id: 't9', title: 'Tax', short_minutes: 30, deadline_ts: at(4, 12) }],
+    }, NOW);
+    expect(no.lines).toEqual([
+      'Not even 15 minutes is free of that.', `“Call” is pinned at ${fmtTime(at(0, 14, 30))} and stays.`, `⚠ “Tax” is 30 min short for ${fri}.`,
+      'This is an estimate: Flow is missing something.', CHECK_CHANGES_NOTHING,
+    ]);
+    expect(describeCheck({ ...base, verdict: 'yes', pinned_inside: undefined, caution: undefined }, NOW).lines).toEqual([CHECK_CHANGES_NOTHING]);
   });
 });

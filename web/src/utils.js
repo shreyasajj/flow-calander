@@ -456,3 +456,77 @@ export function todayValidUntil(today) {
   const ends = [today.next_action?.until, today.next_transition?.at, today.freedom?.until, today.firm_until].filter(Number.isFinite);
   return ends.length ? Math.min(...ends) : Infinity;
 }
+
+/** A date in words: a hard one must be met, a soft one was meant (said more gently). */
+const owedBy = (o, now) => {
+  if (o.deadline_ts == null) return 'as soon as possible';
+  return o.deadline_kind === 'hard' ? `must be done by ${fmtWhen(o.deadline_ts, now)}` : `meant for ${fmtWhen(o.deadline_ts, now)}`;
+};
+
+/**
+ * One row of GET /obligations (or of today.obligations) in words: its date, and where it stands.
+ * A soft date that slips is said gently; a state this UI does not know says nothing.
+ */
+export function describeObligation(o, now = Date.now()) {
+  const head = `${quoted(o.title)} — ${owedBy(o, now)}`;
+  const hard = o.deadline_kind === 'hard';
+  const short = fmtMinutes(o.short_minutes ?? 0);
+  switch (o.state) {
+    case 'protected': return o.planned_start != null ? `${head} · planned from ${fmtWhen(o.planned_start, now)}` : head;
+    case 'due_to_start': return `${head} · start now`;
+    case 'at_risk': return hard ? `${head} · ${short} short` : `${head} · the plan falls ${short} short of it`;
+    case 'behind': return hard ? `${head} · no longer fits, ${short} short` : `${head} · it no longer fits (${short} short)`;
+    case 'later': return `${head} · after the plan's horizon`;
+    default: return null;
+  }
+}
+
+/** today.overload in one or two plain sentences, or null when there is nothing to say. */
+export function describeOverload(o) {
+  if (!o) return null;
+  const areas = [['work needs', o.work], ['personal things need', o.personal]]
+    .filter(([, a]) => a && a.needed_minutes > a.available_minutes)
+    .map(([name, a]) => `${name} ${fmtMinutes(a.needed_minutes)} and ${fmtMinutes(a.available_minutes)} ${a.available_minutes === 1 ? 'is' : 'are'} free`);
+  const parts = [];
+  if (areas.length) parts.push(`More is asked than there is time for: ${areas.join('; ')}.`);
+  if (o.at_risk) parts.push(o.at_risk === 1 ? 'One deadline cannot be met as planned.' : `${o.at_risk} deadlines cannot be met as planned.`);
+  if (o.unplanned_minutes) parts.push(`${fmtMinutes(o.unplanned_minutes)} of work has no room yet.`);
+  return parts.length ? parts.join(' ') : null;
+}
+
+/** A check changes nothing; every answer says so. */
+export const CHECK_CHANGES_NOTHING = 'Nothing has been changed or reserved.';
+
+/**
+ * The answer of GET /freedom/check in words: { verdict, lines }. The verdict is one sentence; the
+ * lines say what would move, what would be late, what stays, and always that nothing was changed.
+ */
+export function describeCheck(c, now = Date.now()) {
+  const lateWords = (l) => (l.deadline_kind === 'hard'
+    ? `${quoted(l.title)} must be done by ${fmtWhen(l.deadline_ts, now)} and would be ${fmtMinutes(l.short_minutes)} short`
+    : `${quoted(l.title)} would miss the date you meant (${fmtWhen(l.deadline_ts, now)}) by ${fmtMinutes(l.short_minutes)}`);
+  const lines = [];
+  let verdict;
+  if (c.verdict === 'no') {
+    verdict = `No: ${lateWords(c.late[0])}.`;
+    lines.push(c.largest
+      ? `You could take ${fmtMinutes(c.largest.minutes)}, until ${fmtWhen(c.largest.to, now)}.`
+      : 'Not even 15 minutes is free of that.');
+    for (const l of c.late.slice(1)) lines.push(`Also: ${lateWords(l)}.`);
+  } else if (c.verdict === 'yes_but') {
+    verdict = 'Yes, but not everything stays on time.';
+    for (const l of c.late) lines.push(`${lateWords(l)}.`.replace(/^./, (x) => x.toUpperCase()));
+    if (c.unplanned_minutes) lines.push(`${fmtMinutes(c.unplanned_minutes)} of planned work would find no room.`);
+  } else {
+    verdict = 'Yes. Nothing would be late.';
+  }
+  if (c.moved_count) {
+    const later = c.moved.filter((m) => m.later_day).length;
+    lines.push(`${c.moved_count === 1 ? '1 thing' : `${c.moved_count} things`} planned then would move${later ? ', some to another day' : ''}.`);
+  }
+  for (const p of c.pinned_inside ?? []) lines.push(`${quoted(p.title)} is pinned at ${fmtWhen(p.start_ts, now)} and stays.`);
+  for (const x of c.caution ?? []) lines.push(`⚠ ${describeCaution(x, now)}`);
+  if (c.status === 'estimated') lines.push('This is an estimate: Flow is missing something.');
+  lines.push(CHECK_CHANGES_NOTHING);
+  return { verdict, lines };
+}
