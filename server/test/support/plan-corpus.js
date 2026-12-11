@@ -9,7 +9,7 @@ import { GRID_MS, FREEZE_MINUTES, taskOrder, hardOrder } from '../../src/plan.js
 import { obligationsOf, walksOf } from '../../src/obligations.js';
 import { freedomOf } from '../../src/freedom.js';
 import { nextAction } from '../../src/next-action.js';
-import { checkSpan } from '../../src/today.js';
+import { checkSpan, blockReasons } from '../../src/today.js';
 import { runIntent } from '../../src/intents.js';
 import { planSchedule, localAt as planLocalAt, windowsFromHours } from '../../src/plan.js';
 
@@ -1492,10 +1492,67 @@ function doableNow(input, result, obligations, task) {
   return t + Math.min(task.min_chunk_minutes ?? 0, remaining) * MIN <= Math.min(...ends);
 }
 /**
+ * Whether the reason `r` that blockReasons gives for `block` of `result` is true, checked from the
+ * input and the plan by other means. → null, or what is false
+ */
+function falseReason(input, result, block, r) {
+  const byId = new Map(input.tasks.map((t) => [t.id, t]));
+  const task = byId.get(block.task_id);
+  const hard = (t) => t?.deadline_kind === 'hard' && t.deadline_ts != null;
+  const area = (t) => (t.category === 'personal' ? 'personal' : 'work');
+  switch (r.term) {
+    case 'pinned': return block.locked ? null : 'not pinned';
+    case 'in_progress': return block.start_ts <= input.now && input.now < block.end_ts ? null : 'not running';
+    case 'deadline_first': return hard(task) ? null : 'no hard date';
+    case 'relaxed': return (result.relaxed ?? []).some((x) => x.rule === r.rule && x.task_ids.includes(task.id)) ? null : 'nothing relaxed for it';
+    case 'earliest_start': return task.earliest_start_ts != null && block.start_ts === Math.ceil(task.earliest_start_ts / GRID_MS) * GRID_MS ? null : 'not at its earliest start';
+    case 'tentative': return !block.locked && block.start_ts > input.now + FREEZE_MINUTES * MIN && !hard(task) ? null : 'not tentative';
+    case 'placed': return null;
+    case 'order': {
+      const other = byId.get(r.task_id);
+      if (!other || hard(other) || hard(task)) return 'against a hard date';
+      if (area(other) !== area(task)) return `against ${other.id} of the other area`;
+      if (taskOrder(task, other) >= 0) return `${other.id} comes first in the planner's order`;
+      if ((other.earliest_start_ts ?? -Infinity) > block.start_ts) return `${other.id} could not start then`;
+      if (!result.blocks.some((b) => b.task_id === other.id && b.start_ts >= block.end_ts)) return `${other.id} has no block after it`;
+      const hours = merge((input.windows ?? windowsFromHours(input.settings, input.now - 2 * DAY, horizonOf(input) + DAY)).filter((w) => w.discretionary || w.area === area(other)).map((w) => [w.start_ts, w.end_ts]));
+      return hours.some(([a, e]) => a <= block.start_ts && block.end_ts <= e) ? null : `${other.id} has no hours then`;
+    }
+    case 'first_free': {
+      const from = Math.max(input.now, task.earliest_start_ts ?? -Infinity);
+      if (block.start_ts <= from) return null;
+      const need = Math.min(block.end_ts - block.start_ts, task.min_chunk_minutes * MIN);
+      const own = merge((input.windows ?? windowsFromHours(input.settings, input.now - 2 * DAY, horizonOf(input) + DAY)).filter((w) => w.discretionary || w.area === area(task)).map((w) => [w.start_ts, w.end_ts]));
+      const taken = merge([...input.events, ...(input.busy ?? []), ...(result.shape ?? []),
+        ...result.blocks.filter((b) => b.id !== block.id).flatMap((b) => [b, ...paddingOf(byId.get(b.task_id), b)])].map((x) => [x.start_ts, x.end_ts]));
+      // Every start on the grid from `from` whose stretch ends by the block.
+      for (let s = Math.ceil(from / GRID_MS) * GRID_MS; s + need <= block.start_ts; s += GRID_MS) {
+        const inOwn = own.some(([a, e]) => a <= s && s + need <= e);
+        const free = !taken.some(([a, e]) => a < s + need && s < e);
+        if (inOwn && free) return `free from ${fmt(s)} for ${need / MIN} minutes before it`;
+      }
+      return null;
+    }
+    default: return `unknown term ${r.term}`;
+  }
+}
+
+/**
  * The rules every answer keeps, with what they read: (input, result, answers) where `answers` is
  * what answersOf gives (test/unit/plan-properties*.test.js). Each names the seed when broken.
  */
 export const ANSWER_RULES = {
+  'every block of the plan has a reason why it is there, and every reason given is true'(input, result) {
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    for (const block of result.blocks.filter((b) => byId.has(b.task_id) && b.end_ts > input.now)) {
+      const reasons = blockReasons(input, result, block);
+      if (!reasons.some((r) => r.term !== 'tentative')) fail(input, 'answers', `${block.task_id} at ${fmt(block.start_ts)}: no reason`);
+      for (const r of reasons) {
+        const wrong = falseReason(input, result, block, r);
+        if (wrong) fail(input, 'answers', `${block.task_id} at ${fmt(block.start_ts)}: ${r.term} is false: ${wrong}`);
+      }
+    }
+  },
   'the recommended start is never after the latest start, and neither is in the past or in time the task cannot be worked on'(input, result, { obligations }) {
     const byId = new Map(input.tasks.map((t) => [t.id, t]));
     for (const o of obligations) {

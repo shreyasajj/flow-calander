@@ -371,34 +371,87 @@ export function explainRecommendation(db, now, deps) {
 }
 
 /**
- * Why a stored block is where it is: up to two terms, the first that apply, in this order: pinned,
- * in_progress, deadline_first (a hard date), relaxed (the plan went over a rule for its task),
- * earliest_start (it starts at its task's earliest start), kept (it has stood there since an
- * earlier plan), order (the first field of the planner's order that puts it before the next task
- * planned after it), tentative (it may still move). → the explanation, or null for an unknown block
+ * Why `block` of `plan` is where it is, as true statements, in this order: pinned, in_progress,
+ * deadline_first (a hard date: placed first), relaxed (the plan went over a rule for its task),
+ * earliest_start (it starts at its task's earliest start), kept (`keptSince`: it has stood there
+ * since an earlier plan), order (it comes before the next task of its area that could have used
+ * this time and was placed after it, by the first field of the planner's order where they differ),
+ * then, when none of those holds, first_free (no stretch of its hours from now, or its earliest
+ * start, to it was free and long enough for it) or else placed (the plan fitted it around what it
+ * placed before it); last tentative (it may still move). Never empty. Pure. → [{ term, … }]
  */
-export function explainBlock(db, now, deps, id) {
-  const row = db.prepare('SELECT b.plan_id, p.created_at FROM schedule_blocks b LEFT JOIN plans p ON p.id = b.plan_id WHERE b.id = ?').get(id);
-  if (!row) return null;
-  const { input, plan, obligations, unknowns, status } = read(db, now, deps);
-  const block = plan.blocks.find((b) => b.id === id);
+export function blockReasons(input, plan, block, { keptSince = null } = {}) {
+  const { now } = input;
   const tasks = new Map(input.tasks.map((t) => [t.id, t]));
   const task = tasks.get(block.task_id);
   const terms = [];
   if (block.locked) terms.push({ term: 'pinned' });
   if (covers(block, now)) terms.push({ term: 'in_progress' });
   if (task && isHard(task)) terms.push({ term: 'deadline_first', deadline_ts: task.deadline_ts });
-  const relaxed = plan.relaxed.find((r) => r.task_ids.includes(block.task_id));
+  const relaxed = (plan.relaxed ?? []).find((r) => r.task_ids.includes(block.task_id));
   if (relaxed) terms.push({ term: 'relaxed', rule: relaxed.rule });
   if (task?.earliest_start_ts != null && block.start_ts === Math.ceil(task.earliest_start_ts / STEP) * STEP) terms.push({ term: 'earliest_start' });
-  if (row.plan_id && row.plan_id !== plan.planId && row.created_at != null) terms.push({ term: 'kept', since: row.created_at });
-  const after = plan.blocks.filter((b) => b.task_id !== block.task_id && b.start_ts >= block.end_ts && tasks.has(b.task_id)).sort((a, b) => a.start_ts - b.start_ts)[0];
-  if (task && after) {
-    const other = tasks.get(after.task_id);
-    const field = ORDER_FIELDS.find(([, rank]) => rank(task) !== rank(other));
-    if (field && field[1](task) < field[1](other)) terms.push({ term: 'order', by: field[0], task_id: other.id });
+  if (keptSince != null) terms.push({ term: 'kept', since: keptSince });
+  const competitor = task && !isHard(task) ? competitorOf(input, plan, block, task) : null;
+  if (competitor) {
+    const field = ORDER_FIELDS.find(([, rank]) => rank(task) !== rank(competitor));
+    if (field && field[1](task) < field[1](competitor)) terms.push({ term: 'order', by: field[0], task_id: competitor.id });
   }
+  // Nothing above: where it lies is the first free time of its hours, or else where the plan fitted it.
+  if (!terms.length) terms.push({ term: task && firstFree(input, plan, block, task) ? 'first_free' : 'placed' });
   if (!block.locked && block.start_ts > now + FREEZE_MINUTES * MIN && !(task && isHard(task))) terms.push({ term: 'tentative' });
+  return terms;
+}
+
+const areaOfTask = (t) => (t.category === 'personal' ? 'personal' : 'work');
+
+/**
+ * The task of the first block after `block` that competes with it: of the same area, not of a hard
+ * date (those are placed first, whatever the order), and free to use this block's time (its area's
+ * hours hold it, and its earliest start is not after it). → the task, or null
+ */
+function competitorOf(input, plan, block, task) {
+  const tasks = new Map(input.tasks.map((t) => [t.id, t]));
+  const area = areaLists(windowsOf(input))[areaOfTask(task)];
+  const inHours = area.some(([s, e]) => s <= block.start_ts && block.end_ts <= e);
+  const could = (t) => t && t.id !== task.id && !isHard(t) && areaOfTask(t) === areaOfTask(task) && (t.earliest_start_ts ?? -Infinity) <= block.start_ts && inHours;
+  const next = plan.blocks.filter((b) => b.start_ts >= block.end_ts && could(tasks.get(b.task_id))).sort((a, b) => a.start_ts - b.start_ts || (a.id < b.id ? -1 : 1))[0];
+  return next ? tasks.get(next.task_id) : null;
+}
+
+/**
+ * Whether no stretch of the task's hours from now (or its earliest start) to the block, free of
+ * events, busy time, the plan's other blocks (with their way there and back) and its shape rows, is
+ * as long as the block (or its minimum block, when shorter): the block is in the first free time.
+ */
+function firstFree(input, plan, block, task) {
+  const from = Math.max(input.now, task.earliest_start_ts ?? -Infinity);
+  if (block.start_ts <= from) return true;
+  const tasks = new Map(input.tasks.map((t) => [t.id, t]));
+  const area = areaLists(windowsOf(input))[areaOfTask(task)].map(([s, e]) => [Math.max(s, from), Math.min(e, block.start_ts)]).filter(([s, e]) => s < e);
+  const taken = mergeIntervals([
+    ...input.events, ...(input.busy ?? []), ...(plan.shape ?? []),
+    ...plan.blocks.filter((b) => b.id !== block.id).map((b) => {
+      const t = tasks.get(b.task_id);
+      return { start_ts: b.start_ts - (t?.travel_before_minutes ?? 0) * MIN, end_ts: b.end_ts + (t?.travel_after_minutes ?? 0) * MIN };
+    }),
+  ].map((x) => [x.start_ts, x.end_ts]));
+  const need = Math.min(block.end_ts - block.start_ts, (task.min_chunk_minutes ?? 0) * MIN);
+  return minus(area, taken).every(([s, e]) => e - s < need);
+}
+
+/**
+ * Why a stored block is where it is (blockReasons): at most two reasons, the first that apply.
+ * → the explanation, or null for an unknown block
+ */
+export function explainBlock(db, now, deps, id) {
+  const row = db.prepare('SELECT b.plan_id, p.created_at FROM schedule_blocks b LEFT JOIN plans p ON p.id = b.plan_id WHERE b.id = ?').get(id);
+  if (!row) return null;
+  const { input, plan, obligations, unknowns, status } = read(db, now, deps);
+  const block = plan.blocks.find((b) => b.id === id);
+  const task = input.tasks.find((t) => t.id === block.task_id);
+  const keptSince = row.plan_id && row.plan_id !== plan.planId && row.created_at != null ? row.created_at : null;
+  const terms = blockReasons(input, plan, block, { keptSince });
   return {
     type: 'block',
     subject: { kind: 'block', block_id: block.id, task_id: block.task_id, title: task?.title ?? null, start_ts: block.start_ts, end_ts: block.end_ts },

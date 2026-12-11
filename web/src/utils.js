@@ -578,7 +578,13 @@ const BLOCK_PHRASES = {
   relaxed: (r) => RULE_WORDS[r.rule] ?? null,
   earliest_start: () => 'it is the earliest you said it may start',
   kept: (r, now) => `it has stood here since ${fmtWhen(r.since, now)}`,
-  order: (r, now, taskMap) => ORDER_WORDS[r.by]?.(taskMap[r.task_id] ? quoted(taskMap[r.task_id].title) : 'the next task') ?? null,
+  // The server names a task of the same area that could have used this time and was placed after it.
+  order: (r, now, taskMap) => {
+    const words = ORDER_WORDS[r.by]?.(taskMap[r.task_id] ? quoted(taskMap[r.task_id].title) : 'another task');
+    return words ? `${words}, which could also use this time` : null;
+  },
+  first_free: () => 'it is the first free time in your hours',
+  placed: () => 'the plan fitted it around what it placed first',
   tentative: () => 'it may still move: only the next two hours are fixed',
 };
 

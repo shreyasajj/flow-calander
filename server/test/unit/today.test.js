@@ -422,6 +422,24 @@ test('a block that made its date by shorter breaks says so', () => {
   assert.deepEqual(explainBlock(db, at(0, 8), deps, block.id).reasons, [{ term: 'deadline_first', deadline_ts: at(2, 12) }, { term: 'relaxed', rule: 'recovery' }]);
 });
 
+test('the order is said only against a task of the same area that could have used the time; every block has a reason', () => {
+  // A personal block before a work one: they never compete, so no "it matters more".
+  const { db, deps } = setup({ tasks: [
+    { id: 'p', title: 'Piano', duration_minutes: 60, priority: 'high', category: 'personal', earliest_start_ts: at(0, 18) },
+    { id: 'w', title: 'Work', duration_minutes: 60, priority: 'low', earliest_start_ts: at(1, 9) },
+  ] });
+  replan(db, 'test', at(0, 12), deps);
+  const why = explainBlock(db, at(0, 12), deps, blockOf(db, 'p').id).reasons;
+  assert.ok(!why.some((r) => r.term === 'order'), JSON.stringify(why));
+  assert.deepEqual(why, [{ term: 'earliest_start' }, { term: 'tentative' }]);
+  // A work block with only blocks of another area after it, and free time before it it could not
+  // use (shorter than its minimum block): the first free time.
+  const two = setup({ tasks: [{ id: 'a', title: 'A', duration_minutes: 60, min_chunk_minutes: 60 }], events: [{ id: 'e', title: 'Call', start_ts: at(0, 9, 30), end_ts: at(0, 10) }] });
+  replan(two.db, 'test', at(0, 9), two.deps);
+  assert.equal(blockOf(two.db, 'a').start_ts, at(0, 10));
+  assert.deepEqual(explainBlock(two.db, at(0, 9), two.deps, blockOf(two.db, 'a').id).reasons, [{ term: 'first_free' }]);
+});
+
 test('an undated block names what put it before the next one', () => {
   const { db, deps } = setup({ tasks: [
     { id: 'a', title: 'A', duration_minutes: 60, priority: 'high', created_at: 5 },
@@ -431,7 +449,7 @@ test('an undated block names what put it before the next one', () => {
   replan(db, 'test', at(0, 9), deps);
   assert.deepEqual(explainBlock(db, at(0, 6), deps, blockOf(db, 'a').id).reasons, [{ term: 'order', by: 'priority', task_id: 'b' }, { term: 'tentative' }]);
   assert.deepEqual(explainBlock(db, at(0, 6), deps, blockOf(db, 'b').id).reasons, [{ term: 'order', by: 'age', task_id: 'c' }, { term: 'tentative' }]);
-  assert.deepEqual(explainBlock(db, at(0, 6), deps, blockOf(db, 'c').id).reasons, [{ term: 'tentative' }], 'the last: nothing after it');
+  assert.deepEqual(explainBlock(db, at(0, 6), deps, blockOf(db, 'c').id).reasons, [{ term: 'first_free' }, { term: 'tentative' }], 'the last: nothing after it, and the time before it is taken');
   assert.deepEqual(explainBlock(db, at(0, 9), deps, blockOf(db, 'a').id).reasons, [{ term: 'in_progress' }, { term: 'order', by: 'priority', task_id: 'b' }], 'within two hours: not tentative');
   db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'b'").run();
   assert.deepEqual(explainBlock(db, at(0, 8), deps, blockOf(db, 'b').id).subject.title, null, 'a block of a task no longer open');
