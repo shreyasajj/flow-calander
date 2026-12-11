@@ -2158,6 +2158,12 @@ export const CHECK_RULES = {
     }
     assert.equal(checkSpan(input, result, { from: span.from, to: to + STEP_MS }).verdict, 'no', `seed ${input.seed}: fifteen minutes more is not a no`);
   },
+  'a largest stretch said to be exact is the largest: every longer one up to the span asked is a no'(input, result, span, answer) {
+    if (!answer.largest || answer.largest.exact === false) return;
+    for (let to = answer.largest.to + STEP_MS; to < span.to; to += STEP_MS) {
+      assert.equal(checkSpan(input, result, { from: span.from, to }).verdict, 'no', `seed ${input.seed}: ${(to - span.from) / MIN} minutes from ${fmt(span.from)} is not a no, yet ${answer.largest.minutes} is said to be the largest`);
+    }
+  },
   'checking moves nothing that is pinned, and the input is the same after a check'(input, result, span, answer) {
     const from = Math.max(span.from, input.now);
     const inSpan = withSpan(input, result, null, null, false).blocks.filter((b) => b.start_ts < span.to && b.end_ts > from);

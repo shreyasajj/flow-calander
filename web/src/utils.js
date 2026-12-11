@@ -529,7 +529,7 @@ export function describeCheck(c, now = Date.now()) {
   if (c.verdict === 'no') {
     verdict = `No: ${lateWords(c.late[0])}.`;
     lines.push(c.largest
-      ? `You could take ${fmtMinutes(c.largest.minutes)}, until ${fmtWhen(c.largest.to, now)}.`
+      ? `You could take ${c.largest.exact ? 'at most ' : ''}${fmtMinutes(c.largest.minutes)}, until ${fmtWhen(c.largest.to, now)}.`
       : 'Not even 15 minutes is free of that.');
     for (const l of c.late.slice(1)) lines.push(`Also: ${lateWords(l)}.`);
   } else if (c.verdict === 'yes_but') {

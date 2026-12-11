@@ -453,6 +453,7 @@ const CHECKS = [
   check({ verdict: 'no', late: [{ task_id: 't1', title: 'Report', deadline_ts: at(3, 12), deadline_kind: 'hard', short_minutes: 90 }], largest: { from: NOW, to: NOW + 45 * 60000, minutes: 45 } }),
   check({ verdict: 'no', late: [{ task_id: 't1', title: 'Report', deadline_ts: at(3, 12), deadline_kind: 'hard', short_minutes: 90 }], largest: { from: NOW, to: NOW + 60 * 60000, minutes: 60 } }),
   check({ verdict: 'no', late: [{ task_id: 't1', title: 'Report', deadline_ts: at(3, 12), deadline_kind: 'hard', short_minutes: 90 }] }),
+  check({ verdict: 'no', late: [{ task_id: 't1', title: 'Report', deadline_ts: at(3, 12), deadline_kind: 'hard', short_minutes: 90 }], largest: { from: NOW, to: NOW + 45 * 60000, minutes: 45, exact: true } }),
 ];
 const ob = (id, title, state, over = {}) => ({ type: 'task', id, title, class: 'commitment', deadline_ts: at(3, 12), deadline_kind: 'hard', remaining_minutes: 60, margin_minutes: 15, latest_start: at(2, 15), recommended_start: at(2, 14, 45), planned_start: at(1, 9), planned_end: at(1, 10), state, short_minutes: 0, ...over });
 const OBLIGATIONS = [
@@ -535,6 +536,7 @@ test('what the questions say', () => {
   assert.equal(say('time_for', 'do I have an hour', { check: () => CHECKS[0] }), 'Yes, an hour fits. Nothing moves. I have not changed anything.');
   assert.equal(say('time_for', 'do I have two hours', { check: () => CHECKS[1] }), 'Yes, 2 hours fits. ‘Expenses’ moves to tomorrow at 9 AM and ‘Slides’ would find no room. I have not changed anything.');
   assert.equal(say('time_for', 'do I have an hour', { check: () => CHECKS[5] }), 'No. ‘Report’ would miss Friday at 12 PM by 90 minutes. 45 minutes would fit. I have not changed anything.');
+  assert.equal(say('time_for', 'do I have an hour', { check: () => CHECKS[8] }), 'No. ‘Report’ would miss Friday at 12 PM by 90 minutes. At most 45 minutes would fit. I have not changed anything.', 'every longer stretch tried');
   assert.equal(say('evening_off', 'can I take tonight off', { check: () => CHECKS[0] }), 'Yes, you can take the evening off. Nothing moves. I have not changed anything.');
   assert.equal(say('obligations', 'what are my deadlines', { obligations: () => OBLIGATIONS[1] }), '‘Report’ is due on Friday at 12 PM: start by Thursday at 2:45 PM. ‘Tax’ is due on Friday at 12 PM: it is 30 minutes behind. ‘Slides’ is due on Friday at 12 PM: the plan is 45 minutes short. … and 2 more.');
   assert.equal(say('obligations', 'what are my deadlines', { obligations: () => OBLIGATIONS[0] }), 'Nothing with a date is open.');

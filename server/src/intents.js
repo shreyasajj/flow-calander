@@ -271,7 +271,8 @@ function checkWords(c, now, what) {
   const unchanged = 'I have not changed anything.';
   if (c.verdict === 'no') {
     const [first] = c.late;
-    const fit = c.largest ? ` ${capital(minutesWords(c.largest.minutes))} would fit.` : '';
+    // `exact`: every longer stretch up to the one asked was tried: "at most".
+    const fit = c.largest ? ` ${capital(`${c.largest.exact ? 'at most ' : ''}${minutesWords(c.largest.minutes)}`)} would fit.` : '';
     return `No. ${q(first.title)} would miss ${untilTime(first.deadline_ts, now)} by ${first.short_minutes} minutes.${fit} ${unchanged}`;
   }
   const moves = c.moved.slice(0, 2).map((m) => (m.to_ts === null ? `${q(m.title)} would find no room` : `${q(m.title)} moves to ${untilTime(m.to_ts, now)}`));

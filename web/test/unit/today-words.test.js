@@ -194,6 +194,7 @@ describe('the words of deadlines and of a check', () => {
       verdict: `No: “Report” must be done by ${fri} and would be 1 h 30 min short.`,
       lines: [`You could take 45 min, until ${fmtTime(NOW + 45 * MIN)}.`, `Also: “Report” would miss the date you meant (${fri}) by 15 min.`, CHECK_CHANGES_NOTHING],
     });
+    expect(describeCheck({ ...base, verdict: 'no', late: [late('hard')], largest: { from: NOW, to: NOW + 45 * MIN, minutes: 45, exact: true } }, NOW).lines[0]).toBe(`You could take at most 45 min, until ${fmtTime(NOW + 45 * MIN)}.`);
     const no = describeCheck({
       ...base, verdict: 'no', late: [late('hard')], status: 'estimated',
       pinned_inside: [{ block_id: 'b7', task_id: 't7', title: 'Call', start_ts: at(0, 14, 30), end_ts: at(0, 15) }],

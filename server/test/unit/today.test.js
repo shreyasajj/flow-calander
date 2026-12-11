@@ -284,7 +284,11 @@ test('an evening a hard deadline needs: no, the deadline and the minutes short a
   const answer = check(db, deps, at(0, 12), { span: 'tonight' });
   assert.equal(answer.verdict, 'no');
   assert.deepEqual(answer.late, [{ task_id: 'tax', title: 'Tax return', deadline_ts: at(0, 22), deadline_kind: 'hard', short_minutes: 225 }]);
-  assert.deepEqual(answer.largest, { from: at(0, 17), to: at(0, 18, 15), minutes: 75 });
+  // Five hours asked: two quarter hours down are each a no, then halving finds 75 minutes, which
+  // fits with 90 a no, but not every longer stretch was tried.
+  assert.deepEqual(answer.largest, { from: at(0, 17), to: at(0, 18, 15), minutes: 75, exact: false });
+  // Ninety minutes asked: 75 is the first stretch down that fits, so it is the largest.
+  assert.deepEqual(check(db, deps, at(0, 12), { minutes: 90, from: at(0, 17) }).largest, { from: at(0, 17), to: at(0, 18, 15), minutes: 75, exact: true });
   assert.deepEqual(answer.moved, [{ task_id: 'tax', title: 'Tax return', minutes: 225, to_ts: at(1, 18), later_day: true }], 'after its date');
 });
 

@@ -201,6 +201,9 @@ function judge(input, plan, base, span) {
   return { verdict, trial, late, unplanned_minutes: unplannedMinutes };
 }
 
+/** The most stretches tried downward from the span asked before halving (checkSpan `largest`). */
+export const LARGEST_DOWN = 2;
+
 /**
  * Pure core of "could I take this time off?": plan `input` again with [from, to) taken (an event
  * `{ id: 'check', title: 'Time off' }`, options: false) and compare with the plan the same replan
@@ -209,8 +212,9 @@ function judge(input, plan, base, span) {
  * not where they were, largest first (at most five; `moved_count` says how many), each with where it
  * goes next (`to_ts`, null when nowhere) and whether that is a later day (by `rollover`, minutes
  * after midnight). `pinned_inside`: pinned blocks in the span, which stay. `largest`, only with `no`:
- * the longest stretch from `from`, on the 15-minute grid, that is not a `no` while fifteen minutes
- * more is (halving; null when fifteen minutes is a no). Reads no clock, writes nothing, changes
+ * a stretch from `from`, on the 15-minute grid, that is not a `no` while fifteen minutes more is;
+ * `exact` when every longer one up to the span asked was tried and is a `no` (searched downward,
+ * LARGEST_DOWN trials, then halving), null when none was found. Reads no clock, writes nothing, changes
  * neither argument.
  * → { verdict, span: { from, to }, moved, moved_count, late, unplanned_minutes, pinned_inside, largest }
  */
@@ -232,15 +236,27 @@ export function checkSpan(input, plan, { from, to, rollover = 0 }) {
   const pinned = inside.filter((b) => b.locked).map((b) => ({ block_id: b.id, task_id: b.task_id, title: tasks.get(b.task_id).title, start_ts: b.start_ts, end_ts: b.end_ts }));
   let largest = null;
   if (verdict === 'no') {
-    // Invariant: `lo` steps is not a no (0 trivially), `hi` steps is a no.
-    let lo = 0;
-    let hi = Math.ceil((to - from) / STEP);
-    while (hi - lo > 1) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (judge(input, plan, base, { from, to: from + mid * STEP }).verdict === 'no') hi = mid;
-      else lo = mid;
+    // Downward from the span asked, a quarter hour at a time, at most LARGEST_DOWN trials: the first
+    // that is not a no is the largest (every longer one was tried), `exact`. The planner is not
+    // monotone (a shorter stretch can be a no where a longer one is not), so past those trials a
+    // halving finds a stretch that fits, with fifteen minutes more a no, but not that it is the
+    // largest: `exact: false`.
+    const n = Math.ceil((to - from) / STEP);
+    const fits = (k) => judge(input, plan, base, { from, to: from + k * STEP }).verdict !== 'no';
+    const stretch = (k, exact) => ({ from, to: from + k * STEP, minutes: k * 15, exact });
+    const last = Math.max(1, n - LARGEST_DOWN);
+    for (let k = n - 1; k >= last && !largest; k--) if (fits(k)) largest = stretch(k, true);
+    if (!largest && last > 1) {
+      // Invariant: `lo` steps is not a no (0 trivially), `hi` steps is a no.
+      let lo = 0;
+      let hi = last;
+      while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (fits(mid)) lo = mid;
+        else hi = mid;
+      }
+      if (lo > 0) largest = stretch(lo, false);
     }
-    if (lo > 0) largest = { from, to: from + lo * STEP, minutes: lo * 15 };
   }
   return { verdict, span: { from, to }, moved: moved.slice(0, MOVED_LISTED), moved_count: moved.length, late, unplanned_minutes, pinned_inside: pinned, largest };
 }

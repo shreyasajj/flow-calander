@@ -137,7 +137,7 @@ test('a check on the day-shape corpus stays within 50 ms', () => {
 });
 
 test('a no with its largest stretch stays within 250 ms', () => {
-  // Three hours from a block of a hard date: a no, then the halving for the largest stretch.
+  // Three hours from a block of a hard date: a no, then the search for the largest stretch.
   const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30, with: { hard: 0.5 }, day: {}, rules: true });
   const stored = planSchedule({ ...input, makeId: ids('s') });
   const hard = new Set(input.tasks.filter((t) => t.deadline_kind === 'hard').map((t) => t.id));

@@ -629,13 +629,13 @@ Everything here is **read**: worked out at the moment of the request from the pl
   "late": [ { "task_id": "t1", "title": "Write report", "deadline_ts": 0, "deadline_kind": "hard", "short_minutes": 90 } ],
   "unplanned_minutes": 0,
   "pinned_inside": [ { "block_id": "b7", "task_id": "t7", "title": "Call", "start_ts": 0, "end_ts": 0 } ],
-  "largest": { "from": 0, "to": 0, "minutes": 75 },
+  "largest": { "from": 0, "to": 0, "minutes": 75, "exact": true },
   "status": "confirmed", "unknowns": [], "caution": [] }
 ```
 
 - `verdict`: `no` (a hard date is shorter with the time taken), `yes_but` (only a soft date is shorter, or `unplanned_minutes` of planned work find no room), `yes`. Compared with the plan the next replan would make without the span (`SCHEDULING.md` §9).
 - `span.name`: `tonight`, `after_current`, or `null` for a plain length. `moved`: at most five, largest first; `moved_count` is how many there are; `to_ts` is where the work goes next (`null`: nowhere in the horizon), `later_day` whether that is after the owner's day of `from`. `late`: hard first, then by date; `short_minutes` is the shortfall with the time taken. `pinned_inside`: pinned blocks in the span; they stay.
-- `largest`: only with `no`, the longest stretch from `from` that is not a `no` (fifteen minutes more is), or `null` when fifteen minutes is already a `no`.
+- `largest`: only with `no`, a stretch from `from` that is not a `no` while fifteen minutes more is, or `null` when none was found. The planner is not monotone (a shorter stretch can be a `no` where a longer one is not), so it is searched downward from the span asked, a quarter hour at a time, at most two tries: the first that fits is the largest, `exact: true` (every longer one up to the span asked was tried and is a `no`; said "at most"). Past those tries a halving finds one that fits, `exact: false`: it fits, but a longer one might too. `null` means none was found by that search. At most two plus about log₂ of the quarter hours asked more what-if plans (eight for twelve hours). A client that does not know `exact` reads the stretch as one that fits.
 - `caution`, `status`, `unknowns`: as `GET /api/today`.
 - Errors: `400 { "error", "code": "invalid_request", "fields" }`: `minutes` `invalid` (missing or not a whole number), `out of range` (15–720), `off step` (not on the 15-minute grid); `from` `invalid`, `out of range` (more than a minute ago, or past the horizon), `invalid` with `span=after_current`; `span` `invalid` (unknown, or `tonight` with `minutes` or `from`), `over` (tonight has ended: after the last window, or in the night).
 - Full sign-in only.
