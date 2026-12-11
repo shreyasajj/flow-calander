@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, placements, assertPlanValid, applyOption, checkExtraHours, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, placements, assertPlanValid, applyOption, checkExtraHours, extraCouldHelp, harmsNone, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -337,11 +337,17 @@ test('every option offered, once taken, removes the issue', () => {
   assert.deepEqual([...actions].sort(), ['add_window', 'defer_task', 'extend_deadline', 'reduce_estimate', 'reduce_min_chunk', 'unlock']);
 });
 
-test('extra hours offered never touch the night, an event or a pinned block, never exceed three hours and end by the deadline', () => {
+test('extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task', () => {
   let offering = 0;
   for (const [input, result] of [...INPUTS.map((input) => [input, plans.get(input)]), ...VARIATIONS.filter(([name]) => name !== 'again').map(([, input, result]) => [input, result])]) {
     const found = result.issues.flatMap((issue) => issue.options.filter((o) => o.action === 'add_window').map((o) => [issue, o]));
-    for (const [issue, option] of found) checkExtraHours(input, result, issue, option);
+    for (const [issue, option] of found) {
+      checkExtraHours(input, result, issue, option);
+      // Taken, it clears the issue and leaves every other task no worse.
+      const after = plan(applyOption(input, result, issue, option), 'o');
+      assert.deepEqual(after.issues.filter((i) => i.task_id === issue.task_id && i.kind !== 'locked_conflict'), [], `seed ${input.seed}: ${JSON.stringify(option)} leaves ${issue.task_id} short`);
+      assert.ok(harmsNone(input, result, after, issue.task_id), `seed ${input.seed}: ${JSON.stringify(option)} harms another task`);
+    }
     if (found.length) offering += 1;
   }
   // The corpus is not trivial.
@@ -536,4 +542,22 @@ answerSuite({
   plans,
   plan,
   shaped: [...range(1, 150).map((seed) => scenario(seed, { with: FIELDS })), ...range(1, 150).map((seed) => scenario(seed, { with: FIELDS, day: {} }))],
+});
+
+test('working longer on one day is offered in most of the cases where it could help', () => {
+  // Where some window right after the task's hours, within the limits, would clear an issue that
+  // carries options (extraCouldHelp, size by size), the option is offered in most of them: one
+  // day and at most three plans per issue are tried, so not always.
+  let could = 0;
+  let offered = 0;
+  for (const input of INPUTS.filter((x) => x.seed < 1000)) {
+    const result = plans.get(input);
+    for (const issue of result.issues.slice(0, 3)) {
+      if (!extraCouldHelp(input, result, issue, (changed) => plan(changed, 'h'))) continue;
+      could += 1;
+      if (issue.options.some((o) => o.action === 'add_window')) offered += 1;
+    }
+  }
+  assert.ok(could >= 10, `${could} issues working longer could clear`);
+  assert.ok(offered >= Math.ceil(could * 0.8), `offered in ${offered} of ${could}`);
 });

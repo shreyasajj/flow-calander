@@ -1261,6 +1261,51 @@ export function checkExtraHours(input, result, issue, option) {
   }
 }
 
+/**
+ * Whether working longer on one day could clear `issue` (an issue that may carry options, among the
+ * first three, for a deadline the task's hours keep it from): some window right after the end of a
+ * window of the task's area, on a date from now to the deadline, of 15 to 180 minutes on the grid,
+ * ending by the deadline and touching no event, busy time or pin, once added and planned (`planFn`),
+ * leaves the task short no more and no other task late or less planned that was not. Tried size by
+ * size, latest date first. → the first such option, or null
+ */
+export function extraCouldHelp(input, result, issue, planFn) {
+  if (!['hard_deadline_miss', 'window_too_small'].includes(issue.kind) || !issue.because.some((b) => b.type === 'outside_hours')) return null;
+  if (result.issues.indexOf(issue) >= 3) return null;
+  const task = input.tasks.find((t) => t.id === issue.task_id);
+  const area = task.category === 'personal' ? 'personal' : 'work';
+  const windows = input.windows ?? windowsFromHours(input.settings, input.now - 2 * DAY, horizonOf(input) + DAY);
+  const list = merge(windows.filter((w) => w.discretionary || w.area === area).map((w) => [w.start_ts, w.end_ts]));
+  const byId = new Map(input.tasks.map((t) => [t.id, t]));
+  const pins = result.blocks.filter((b) => b.locked && byId.has(b.task_id)).flatMap((b) => [b, ...paddingOf(byId.get(b.task_id), b)]);
+  const hard = [...input.events, ...(input.busy ?? []), ...pins];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const start = list[i][1];
+    if (start < Math.max(input.now, task.earliest_start_ts ?? -Infinity)) break;
+    if (start >= task.deadline_ts) continue;
+    const t = new Date(start);
+    for (let minutes = 15; minutes <= 180; minutes += 15) {
+      const option = { action: 'add_window', day: dateName(t), start_minute: t.getHours() * 60 + t.getMinutes(), end_minute: t.getHours() * 60 + t.getMinutes() + minutes, area, minutes };
+      const w = extraWindow(option);
+      if (w.end_ts > task.deadline_ts || w.end_ts - w.start_ts > 180 * MIN) break;
+      if (hard.some((x) => x.start_ts < w.end_ts && w.start_ts < x.end_ts) || list.some(([a, b]) => a < w.end_ts && w.start_ts < b)) break;
+      const after = planFn(applyOption(input, result, issue, option));
+      if (after.issues.some((x) => x.task_id === issue.task_id && x.kind !== 'locked_conflict')) continue;
+      if (harmsNone(input, result, after, task.id)) return option;
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether no task but `taskId` is worse off in `after` than in `result`: none that meets its date
+ * (of either kind, inside the horizon) misses it, and none has less planned.
+ */
+export function harmsNone(input, result, after, taskId) {
+  const lateIn = (t, r) => t.deadline_ts != null && t.deadline_ts <= horizonOf(input) && minutesBefore(r.blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now)) < Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
+  return input.tasks.every((o) => o.id === taskId || ((lateIn(o, result) || !lateIn(o, after)) && after.health[o.id].unscheduledMinutes <= result.health[o.id].unscheduledMinutes));
+}
+
 export function applyOption(input, result, issue, option) {
   const tasks = input.tasks.map((t) => {
     if (option.action === 'defer_task' && t.id === option.task_id) return { ...t, earliest_start_ts: option.until };

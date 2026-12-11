@@ -340,3 +340,39 @@ test('a pinned block right after work, or the task\'s own hours going on, leaves
   const own = planSchedule({ tasks: [{ ...t, category: 'personal', earliest_start_ts: at(3, 17), deadline_ts: at(3, 18), duration_minutes: 90 }], events: [], settings: long, now: at(0, 8), previous: [], makeId: () => `b${++n}` });
   assert.equal(own.issues[0]?.options.find((o) => o.action === 'add_window'), undefined, 'the evening runs on past the deadline');
 });
+
+// With the rules of a day, the extra time must hold the breaks a longer day needs, not only the
+// shortfall: sized by the plan made with it.
+const RULES = { focus: { preferred: 150, min: 60, max: 180 }, recovery: { minutes: 45, min: 15 } };
+const workWeek = Array.from({ length: 7 }, (_, d) => ({ start_ts: at(d, 9), end_ts: at(d, 17), area: 'work', discretionary: false }));
+const shaped = (t, now) => ({ tasks: [t], events: [], busy: [], settings: { horizonDays: 7, workHours: allOff, personalHours: allOff }, windows: workWeek, now, previous: [], shape: RULES });
+
+test('with sessions and breaks, the extra time holds the break a longer day needs, and taken it meets the date', () => {
+  // 8½ hours from Monday 13:00, due Tuesday noon: two hours short. Two hours more on Monday would
+  // still leave a quarter hour short (the break before the evening's session); two and a half do.
+  const t = hard(510, at(1, 12));
+  const input = shaped(t, at(0, 13));
+  const r = planSchedule({ ...input, makeId: () => `b${++n}` });
+  assert.equal(issueOf(r, t).shortfall_minutes, 120);
+  const option = extraOf(r, t);
+  assert.deepEqual(option, { action: 'add_window', day: '2030-01-07', start_minute: 1020, end_minute: 1170, area: 'work', minutes: 150 });
+  assert.equal(issueOf(take(input, r, issueOf(r, t), option), t), undefined, 'taken, the deadline is met');
+});
+
+test('pieces too short for a block: the extra time that lets one in is offered', () => {
+  const t = hard(420, at(1, 12));
+  const input = shaped(t, at(0, 13));
+  const r = planSchedule({ ...input, makeId: () => `b${++n}` });
+  assert.deepEqual([issueOf(r, t).kind, issueOf(r, t).shortfall_minutes], ['window_too_small', 30]);
+  const option = extraOf(r, t);
+  assert.deepEqual(option, { action: 'add_window', day: '2030-01-07', start_minute: 1020, end_minute: 1080, area: 'work', minutes: 60 });
+  assert.equal(issueOf(take(input, r, issueOf(r, t), option), t), undefined);
+});
+
+test('when no extra time within three hours on one day meets the date, none is offered', () => {
+  // Nine and a half hours from 13:00: even three more hours on Monday leave it short.
+  const t = hard(600, at(1, 12));
+  const r = planSchedule({ ...shaped(t, at(0, 13)), makeId: () => `b${++n}` });
+  assert.ok(issueOf(r, t).because.some((b) => b.type === 'outside_hours'));
+  assert.equal(extraOf(r, t), undefined);
+});

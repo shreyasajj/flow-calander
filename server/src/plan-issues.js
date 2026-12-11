@@ -187,35 +187,66 @@ function harmless(input, result, after, taskId) {
 
 /** The most extra hours an option may offer on one day. */
 const MAX_EXTRA_MINUTES = 180;
+/** The most plans an add_window option may cost one issue. */
+const EXTRA_TRIALS = 3;
 
 /**
- * The one day on which working longer could meet `problem`: the window of the task's area that
- * ends latest such that the time right after it, for the shortfall (up to the grid), lies after now
- * and after the task may start, ends by the deadline, holds no event, no busy time (so never the
- * night) and no pinned block with its way there and back, is not already the task's time, and is
- * at most MAX_EXTRA_MINUTES. Edges are read on the local clock of the date the extra time starts
- * on, as a window of that date is (day-windows.js). → { day, start_minute, end_minute, area,
- * minutes, from, to } | null
+ * The days on which working longer could meet `problem`, latest first: for each window of the
+ * task's area that ends after now and after the task may start, and before its deadline, the time
+ * right after it, as long as it may run: to the deadline, to MAX_EXTRA_MINUTES, up to the first event,
+ * busy time (so never the night), pinned block with its way there and back, or time already in the
+ * task's own hours. Edges are read on the local clock of the date the extra time starts on, as a
+ * window of that date is (day-windows.js). → [{ day, start_minute, area, from, most (minutes, on the grid) }]
  */
-function extraHours(input, result, problem, { hard }) {
-  const { task, shortfall, from } = problem;
-  const minutes = Math.ceil(shortfall / GRID_MS) * 15;
-  if (minutes > MAX_EXTRA_MINUTES) return null;
+function extraDays(input, result, problem, { hard }) {
+  const { task, from } = problem;
   const area = task.category === 'personal' ? 'personal' : 'work';
   const list = input.areas[area];
   const taskById = new Map(input.tasks.map((t) => [t.id, t]));
   const pins = mergeIntervals(withTravel(input.tasks, result.blocks.filter((b) => b.locked && taskById.has(b.task_id))).map((b) => [b.start_ts, b.end_ts]));
+  const days = [];
   for (let i = list.length - 1; i >= 0; i--) {
     const start = list[i][1];
     if (start < Math.max(from, input.now)) break;
     const t = new Date(start);
+    if (start >= task.deadline_ts || t.getSeconds() || t.getMilliseconds()) continue;
     const [y, m, d] = [t.getFullYear(), t.getMonth(), t.getDate()];
     const startMinute = t.getHours() * 60 + t.getMinutes();
-    const end = localAt(y, m, d, startMinute + minutes);
-    if (end > task.deadline_ts || end - start > MAX_EXTRA_MINUTES * MIN || t.getSeconds() || t.getMilliseconds()) continue;
-    if (within(hard, start, end) || within(pins, start, end) || within(list, start, end)) continue;
-    const day = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    return { day, start_minute: startMinute, end_minute: startMinute + minutes, area, minutes, from: start, to: end };
+    let most = 0;
+    for (let minutes = 15; minutes <= MAX_EXTRA_MINUTES; minutes += 15) {
+      const end = localAt(y, m, d, startMinute + minutes);
+      if (end > task.deadline_ts || end - start > MAX_EXTRA_MINUTES * MIN) break;
+      if (within(hard, start, end) || within(pins, start, end) || within(list, start, end)) break;
+      most = minutes;
+    }
+    if (most) days.push({ day: `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`, start_minute: startMinute, area, from: start, most, at: (minutes) => localAt(y, m, d, startMinute + minutes) });
+  }
+  return days;
+}
+
+/**
+ * Working longer on one day: the extra time right after a window of the task's area, on the latest
+ * day it may be added (extraDays), sized so that the plan made with it meets the deadline. The first
+ * try is the shortfall (up to the grid); when the task is still short after it (a longer day needs
+ * its breaks too, a block its minimum), the time it still lacks is added and tried again, while the
+ * day allows; then the day before. At most EXTRA_TRIALS plans. `tryWith(areas)` → the minutes the
+ * task is still short with those area lists, or null when another task is worse off.
+ * → the option { day, start_minute, end_minute, area, minutes } or null
+ */
+function extraHours(input, result, problem, merged, tryWith) {
+  let trials = 0;
+  for (const day of extraDays(input, result, problem, merged)) {
+    let minutes = Math.min(day.most, Math.max(15, Math.ceil(problem.shortfall / GRID_MS) * 15));
+    while (trials < EXTRA_TRIALS) {
+      trials += 1;
+      const areas = { ...input.areas, [day.area]: mergeIntervals([...input.areas[day.area], [day.from, day.at(minutes)]]) };
+      const short = tryWith(areas);
+      if (short === 0) return { day: day.day, start_minute: day.start_minute, end_minute: day.start_minute + minutes, area: day.area, minutes };
+      const more = short === null ? day.most : Math.min(day.most, minutes + Math.ceil(short / GRID_MS) * 15);
+      if (more <= minutes) break;
+      minutes = more;
+    }
+    if (trials >= EXTRA_TRIALS) break;
   }
   return null;
 }
@@ -224,7 +255,7 @@ function extraHours(input, result, problem, { hard }) {
  * Changes that would remove `problem`, each tried with `trial` (the planner run on the changed
  * input, from the plan just made) and listed only when the task then falls short no more and no
  * other task is worse off for it. Working longer on one day (add_window) comes last, for a deadline
- * the task's hours keep it from, with one candidate day and one trial.
+ * the task's hours keep it from, sized by planning with it (extraHours): at most EXTRA_TRIALS plans.
  */
 function options(input, result, problem, because, trial, merged) {
   const { kind, task } = problem;
@@ -236,6 +267,17 @@ function options(input, result, problem, because, trial, merged) {
     const holds = (after) => !falls(tasks.find((t) => t.id === task.id), input, after) && harmless(input, result, after, task.id);
     const after = trial({ ...input, ...changes, tasks });
     return holds(after) && holds(after.replanned());
+  };
+  // How much the task is still short, in ms, with other area lists, on both plans the replan could
+  // make; null when another task is worse off for it.
+  const shortWith = (areas) => {
+    const after = trial({ ...input, areas });
+    let short = 0;
+    for (const plan of [after, after.replanned()]) {
+      if (!harmless(input, result, plan, task.id)) return null;
+      short = Math.max(short, leftOf(task) - timeBefore(ownBlocks(plan.blocks, task.id), task.deadline_ts, countedFrom(task, input.now)));
+    }
+    return short;
   };
   const found = [];
   const own = ownBlocks(result.blocks, task.id);
@@ -264,12 +306,8 @@ function options(input, result, problem, because, trial, merged) {
       if (fixes(tasks)) found.push({ action: 'defer_task', task_id: other.id, until: task.deadline_ts, frees_minutes: entry.minutes });
     }
   }
-  const extra = deadline && because.some((b) => b.type === 'outside_hours') ? extraHours(input, result, problem, merged) : null;
-  if (extra) {
-    const areas = { ...input.areas, [extra.area]: mergeIntervals([...input.areas[extra.area], [extra.from, extra.to]]) };
-    const { from: _from, to: _to, ...option } = extra;
-    if (fixes(input.tasks, { areas })) found.push({ action: 'add_window', ...option });
-  }
+  const extra = deadline && because.some((b) => b.type === 'outside_hours') ? extraHours(input, result, problem, merged, shortWith) : null;
+  if (extra) found.push({ action: 'add_window', ...extra });
   return found;
 }
 
