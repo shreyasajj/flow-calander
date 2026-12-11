@@ -2,6 +2,10 @@
 // feed) on a real server with an empty database and no external services.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
 import { startServer, clearSeed } from '../support/server.js';
 
 const H = 60 * 60 * 1000;
@@ -137,6 +141,32 @@ describe('happy paths', () => {
     const saved = (await server.api('/settings')).data;
     assert.equal(saved.horizonDays, 7);
     await server.api('/settings', { method: 'PUT', body: { horizonDays: 14, workHours: { mon: { enabled: true, start: '09:00', end: '17:00' } } } });
+  });
+
+  test("hours sent for one weekday leave the others' windows alone", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-hours-'));
+    const own = await startServer({}, { dataDir });
+    try {
+      const windows = () => {
+        const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+        try {
+          return db.prepare('SELECT * FROM availability_windows ORDER BY id').all();
+        } finally {
+          db.close();
+        }
+      };
+      const before = windows();
+      const { status } = await own.api('/settings', { method: 'PUT', body: { workHours: { thu: { enabled: true, start: '07:30', end: '15:00' } } } });
+      assert.equal(status, 200);
+      const after = windows();
+      const thursdayWork = (w) => w.area === 'work' && w.weekday === 4;
+      assert.deepEqual(after.filter((w) => !thursdayWork(w)), before.filter((w) => !thursdayWork(w)));
+      assert.deepEqual(after.filter(thursdayWork).map((w) => [w.start_minute, w.end_minute, w.discretionary]), [[450, 900, 0]]);
+      assert.deepEqual((await own.api('/settings')).data.workHours.thu, { enabled: true, start: '07:30', end: '15:00' });
+    } finally {
+      await own.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 
   test('capture settings have a default and can be changed', async () => {

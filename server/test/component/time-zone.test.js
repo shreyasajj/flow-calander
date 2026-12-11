@@ -50,6 +50,25 @@ describe('time zone', () => {
     await del(`/tasks/${data.task.id}`);
   });
 
+  test('after a zone change the windows are the same local hours in the new zone', async () => {
+    // The usual week holds local minutes: a new zone reads them on its own clock, and nothing is rewritten.
+    await put({ personalHours: everyDay('20:00', '23:00') });
+    const before = (await server.api('/settings')).data;
+    assert.equal((await put({ timeZone: 'Pacific/Auckland' })).status, 200);
+    const after = (await server.api('/settings')).data;
+    assert.deepEqual(after.workHours, before.workHours);
+    assert.deepEqual(after.personalHours, before.personalHours);
+    const { data } = await post('/tasks', { title: 'Evening', category: 'personal', duration_minutes: 120 });
+    const own = data.schedule.blocks.filter((b) => b.task_id === data.task.id);
+    assert.ok(own.length > 0);
+    for (const b of own) {
+      const start = hourIn(b.start_ts, 'Pacific/Auckland');
+      assert.ok(start >= 20 && start < 23, `block starts at ${start}:00 Auckland time`);
+    }
+    await del(`/tasks/${data.task.id}`);
+    await put({ personalHours: everyDay('17:30', '21:30') });
+  });
+
   test('repeating events keep their local time in the new zone; one-off events keep their moment', async () => {
     const start = today() + DAY + 7 * H; // tomorrow 07:00 UTC
     const { data: gym } = await post('/events', { title: 'Gym', start_ts: start, end_ts: start + H, repeat: { freq: 'daily' }, fixed: true });

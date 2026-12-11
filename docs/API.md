@@ -424,6 +424,18 @@ Full sign-in only: integration tokens are refused both routes.
 - `GET /api/settings` returns only these keys. Keys an earlier version stored stay in the stored row, unread, and survive later saves.
 - **Stored values that cannot be read.** Before validation a client could store values the planner could not read (a day without times stopped every replan; a horizon that is not a number planned nothing). At start-up such a value is replaced by a safe default, every other key of the row is kept, and one notification (kind `warning`) names the fields: "Some settings could not be read and are back to a safe default: horizonDays, workHours.mon. Check them in Settings." An unreadable hours day becomes switched off with the default times (it gave the planner no time before), an unreadable zone becomes `UTC` (what the server ran in), anything else its default. Odd values the planner always read (an end before the start, `26:00`, `9:00`, a horizon stored as text) are kept. So everything `GET` returns is accepted by `PUT`.
 
+### 4a.2 Changed: the hours are the usual week of the day profiles
+
+- Since migration 007 the planner reads availability from the day profiles (`availability_windows`, the weekday map and per-date overrides), not from the settings row. The migration copied the hours the planner used into the `usual` day profile, so an existing database plans the same blocks, with the same ids, after the upgrade.
+- `GET /api/settings`: `workHours` and `personalHours` are read from the usual week. A day without a window reads `{ "enabled": false, "start", "end" }` with the times the settings row remembers (or the defaults). A window past midnight reads `{ "enabled": true, "start": "20:00", "end": "02:00", "overnight": true }` (an old `26:00` end reads this way); an end of exactly midnight reads `24:00`. A day that ended before it started was never given time; it now reads as switched off, with its times.
+- `PUT /api/settings`: the hours sent are stored in the row as before **and** written to the usual week, in one transaction with the rest of the save, per weekday sent: a day that is unchanged writes nothing (an older Settings page saving its model name rewrites no window), a changed day replaces that weekday's fixed window of that area (discretionary windows and other day profiles are not touched), a day switched off or ending before its start without `overnight` removes it. `overnight: true` with an end at or before the start means the end is the next morning. A body without hours touches no window. The reply's `settings` is what `GET` would return.
+- A change of time zone rewrites nothing: windows are local minutes, read on the new zone's clock.
+
+### 4a.3 Changed: the reasons of an issue (`because`)
+
+- New types: `sleep`, `travel` and `commute`, each `{ "type", "minutes" }` (no id): hard busy time inside the task's own windows before its deadline, merged per type. Until day shape is on (a later task) only `commute` can appear, on office days with commute minutes.
+- `locked_conflict` is raised for a pinned block in hard busy time too, with a reason of that type next to any `event` reasons. Nothing unpinned is ever planned in busy time.
+
 ---
 
 ## 5. P4–P8: day, freedom, focus, coaching, portfolio (provisional)

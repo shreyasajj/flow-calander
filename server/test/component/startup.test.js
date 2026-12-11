@@ -9,6 +9,7 @@ import { startServer, waitFor } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
 import baseline from '../../src/migrations/001-baseline.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
+import { migrate } from '../../src/migrate.js';
 
 const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'flow-restart-'));
 
@@ -71,11 +72,16 @@ test('settings saved by an older version get defaults for newer options', async 
   }
 });
 
-/** Stop `server`, write the settings row `app` as an earlier version might have, start again. */
+/**
+ * Stop `server` and start again on a database an earlier version left: schema 6 (before the hours
+ * became day profiles), holding the settings row `app` as that version stored it.
+ */
 async function withStoredSettings(dataDir, server, stored) {
   await server.stop();
+  for (const file of ['flow.db', 'flow.db-wal', 'flow.db-shm']) fs.rmSync(path.join(dataDir, file), { force: true });
   const db = new Database(path.join(dataDir, 'flow.db'));
-  db.prepare("INSERT INTO settings (key, value) VALUES ('app', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(stored));
+  migrate(db, MIGRATIONS.slice(0, 6));
+  db.prepare("INSERT INTO settings (key, value) VALUES ('app', ?)").run(JSON.stringify(stored));
   db.close();
   return startServer({}, { dataDir });
 }

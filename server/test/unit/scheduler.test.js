@@ -6,11 +6,12 @@ import { performance } from 'node:perf_hooks';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { computePlan, replan, planDue, replanIfDue } from '../../src/scheduler.js';
+import { computePlan, planInput, replan, planDue, replanIfDue } from '../../src/scheduler.js';
 import { planSchedule } from '../../src/plan.js';
 import { startTick } from '../../src/tick.js';
 import { readPlan, getKv } from '../../src/plan-store.js';
 import { scenario, ids } from '../support/plan-corpus.js';
+import { applyHours, setOverride } from '../../src/day-profiles.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -21,10 +22,16 @@ const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from
 const weekdays = Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: !['sat', 'sun'].includes(d), start: '09:00', end: '17:00' }]));
 const SETTINGS = { horizonDays: 7, workHours: weekdays, personalHours: weekdays };
 
-/** A database holding `input` (a corpus scenario or tasks and events), and the service's dependencies. */
+/**
+ * A database holding `input` (a corpus scenario or tasks and events), and the service's dependencies.
+ * The hours of `settings` are written to the usual week, as PUT /api/settings does.
+ */
 function setup({ tasks = [], events = [], settings = SETTINGS } = {}) {
   const db = new Database(':memory:');
   migrate(db, MIGRATIONS);
+  const write = ids('w');
+  applyHours(db, 'work', settings.workHours, { now: 0, makeId: write });
+  applyHours(db, 'personal', settings.personalHours, { now: 0, makeId: write });
   const insertTask = db.prepare(`INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_ts, created_at)
     VALUES (@id, @title, @priority, @status, @category, @duration_minutes, @min_chunk_minutes, @deadline_ts, @created_at)`);
   const insertEvent = db.prepare('INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES (@id, @title, @start_ts, @end_ts, 1)');
@@ -405,4 +412,50 @@ test('a calendar sync that changed events compares the issues exactly', () => {
   assert.equal(title(), 'Standup', 'not told that events changed: compared apart from the clock');
   replan(db, 'calendar.synced', at(0, 8), deps, { inputsChanged: true });
   assert.equal(title(), 'Standup with the client');
+});
+
+// ---------- availability from the day profiles (P4) ----------
+
+const spans = (plan) => plan.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]);
+
+test('the planner is given the windows of the tables, not the settings blob', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a' }] });
+  assert.deepEqual(spans(computePlan(db, at(0, 8), deps)), [['a', at(0, 9), at(0, 10)]]);
+  // Monday's work window now starts at 10:00; the settings the service reads still say 09:00.
+  db.prepare("UPDATE availability_windows SET start_minute = 600 WHERE day_profile_id = 'usual' AND area = 'work' AND weekday = 1").run();
+  assert.deepEqual(spans(computePlan(db, at(0, 8), deps)), [['a', at(0, 10), at(0, 11)]]);
+  assert.equal(deps.getSettings().workHours.mon.start, '09:00');
+  const input = planInput(db, at(0, 8), deps);
+  assert.deepEqual(input.settings, { horizonDays: 7 });
+  assert.ok(input.windows.some((w) => w.area === 'work' && w.start_ts === at(0, 10) && w.end_ts === at(0, 17) && !w.discretionary));
+  assert.deepEqual(input.busy, []);
+});
+
+test("an override for tomorrow changes tomorrow's blocks only", () => {
+  // Three days of work: Monday, Tuesday and Wednesday are full.
+  const tasks = [{ id: 'long', duration_minutes: 3 * 480, min_chunk_minutes: 60 }];
+  const { db, deps } = setup({ tasks });
+  const before = computePlan(db, at(0, 8), deps);
+  assert.ok(setOverride(db, '2030-01-08', 'day_off', { now: 1 }));
+  const after = computePlan(db, at(0, 8), deps);
+  const on = (plan, day) => spans(plan).filter(([, s]) => s >= at(day, 0) && s < at(day + 1, 0));
+  assert.deepEqual(on(after, 0), on(before, 0), 'today is as it was');
+  assert.deepEqual(on(after, 1), [], 'no work on the day off');
+  assert.deepEqual(on(after, 2), on(before, 2));
+  assert.deepEqual(on(after, 3), [['long', at(3, 9), at(3, 17)]], 'the work moves on to Thursday');
+});
+
+test('a profile with commute keeps the time around work free', () => {
+  // Personal hours 07:00–20:00 every day; a two-hour personal task in one piece.
+  const open = Object.fromEntries(Object.keys(weekdays).map((d) => [d, { enabled: true, start: '07:00', end: '20:00' }]));
+  const { db, deps } = setup({ tasks: [{ id: 'p', category: 'personal', duration_minutes: 120, min_chunk_minutes: 120 }], settings: { ...SETTINGS, personalHours: open } });
+  assert.deepEqual(spans(computePlan(db, at(0, 6, 30), deps)), [['p', at(0, 7), at(0, 9)]]);
+  // Monday becomes an office day with an hour each way: 08:00–09:00 and 17:00–18:00 are not free.
+  db.prepare("UPDATE day_profiles SET commute_before_minutes = 60, commute_after_minutes = 60 WHERE id = 'office'").run();
+  db.prepare("UPDATE weekday_profiles SET day_profile_id = 'office' WHERE weekday = 1").run();
+  assert.deepEqual(planInput(db, at(0, 6, 30), deps).busy.filter((b) => b.start_ts < at(1, 0) && b.end_ts > at(0, 0)), [
+    { start_ts: at(0, 8), end_ts: at(0, 9), type: 'commute' },
+    { start_ts: at(0, 17), end_ts: at(0, 18), type: 'commute' },
+  ]);
+  assert.deepEqual(spans(computePlan(db, at(0, 6, 30), deps)), [['p', at(0, 9), at(0, 11)]]);
 });

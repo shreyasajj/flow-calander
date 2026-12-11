@@ -2,7 +2,9 @@
 // every write and when the tick finds a reason; never on a read. Takes the database and the time
 // as arguments; never imports ./db.js.
 import { performance } from 'node:perf_hooks';
-import { planSchedule } from './plan.js';
+import { planSchedule, horizonEndOf } from './plan.js';
+import { readDayModel } from './day-profiles.js';
+import { expandWindows, expandBusy } from './day-windows.js';
 import { readPlan, storePlan, getKv, setKv, deleteKv } from './plan-store.js';
 import { dayKey } from './recurrence.js';
 
@@ -13,21 +15,42 @@ import { dayKey } from './recurrence.js';
  */
 export const CLOCK_REASONS = new Set(['tick', 'retry', 'startup', 'calendar.synced']);
 
+const DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * The planner's input, read from the database. Writes nothing. Availability comes from the day
+ * profiles (availability_windows, the weekday map, overrides), expanded from 24 hours before now
+ * (or the start of an earlier stored block that has not ended) to the horizon: the planner judges a
+ * block in progress and a pin against windows that began before now. Busy time is the commute of
+ * office days. The weekday hours of the settings are not passed: the tables hold them.
+ * deps = { getSettings(), makeId() }      options = { fresh? }
+ */
+export function planInput(db, now, deps, options = {}) {
+  const { horizonDays } = deps.getSettings();
+  const previous = db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks').all();
+  const from = Math.min(now - DAY, ...previous.filter((b) => b.end_ts > now).map((b) => b.start_ts));
+  const to = horizonEndOf({ horizonDays }, now);
+  const model = readDayModel(db);
+  return {
+    tasks: db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all(),
+    events: db.prepare('SELECT id, title, start_ts, end_ts FROM events WHERE all_day = 0').all(),
+    settings: { horizonDays },
+    now,
+    previous,
+    fresh: Boolean(options.fresh),
+    windows: expandWindows(model, from, to),
+    busy: expandBusy(model, {}, from, to),
+    makeId: deps.makeId,
+  };
+}
+
 /**
  * Read the inputs and plan. Writes nothing.
  * deps = { getSettings(), makeId() }      options = { fresh? }
  * → the pure planner's result
  */
 export function computePlan(db, now, deps, options = {}) {
-  return planSchedule({
-    tasks: db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all(),
-    events: db.prepare('SELECT id, title, start_ts, end_ts FROM events WHERE all_day = 0').all(),
-    settings: deps.getSettings(),
-    now,
-    previous: db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks').all(),
-    fresh: Boolean(options.fresh),
-    makeId: deps.makeId,
-  });
+  return planSchedule(planInput(db, now, deps, options));
 }
 
 /**

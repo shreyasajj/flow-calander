@@ -19,6 +19,7 @@ import { installAuth } from './routes/auth.js';
 import { installSchedule } from './routes/schedule.js';
 import { safeEqual } from './auth.js';
 import { validateSettings } from './settings.js';
+import { hoursFromWindows, applyHours } from './day-profiles.js';
 import { findOrCreateProject } from './projects.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -555,23 +556,44 @@ app.post('/api/federation/propose', (req, res) => {
 });
 
 // ---------- Settings & schedule ----------
-app.get('/api/settings', (req, res) => res.json(getSettings()));
+/**
+ * The settings as served: the hours are read from the usual week (availability_windows), where the
+ * planner reads them; a day without a window shows the times the settings row remembers.
+ */
+function servedSettings() {
+  const settings = getSettings();
+  return {
+    ...settings,
+    workHours: hoursFromWindows(db, 'work', settings.workHours),
+    personalHours: hoursFromWindows(db, 'personal', settings.personalHours),
+  };
+}
+
+app.get('/api/settings', (req, res) => res.json(servedSettings()));
 app.put('/api/settings', (req, res) => {
   // Checked whole before anything is saved: a refused request leaves no trace.
   const checked = validateSettings(req.body);
   if (checked.fields) return res.status(400).json({ error: checked.error, code: 'invalid_request', fields: checked.fields });
   const changes = checked.value;
-  const current = getSettings();
+  const current = servedSettings();
   const next = { ...current, ...changes };
   // Hours merge per weekday, services per field.
   for (const key of ['workHours', 'personalHours', 'ollama', 'whisper', 'capture']) next[key] = { ...current[key], ...changes[key] };
-  saveSettings(next);
+  // The hours sent go to the usual week too, in one transaction with the rest: a body without hours
+  // touches no window, and hours sent unchanged write nothing (an older Settings page saving its
+  // model name sends them all).
+  const now = Date.now();
+  db.transaction(() => {
+    saveSettings(next);
+    if (changes.workHours) applyHours(db, 'work', changes.workHours, { now, makeId: uid });
+    if (changes.personalHours) applyHours(db, 'personal', changes.personalHours, { now, makeId: uid });
+  })();
   if (next.timeZone !== current.timeZone) {
     // Work hours and repeats follow you: same local times, in the new zone.
     applyTimeZone(next.timeZone);
     regenerateSeries(Date.now());
   }
-  respondWithSchedule(res, { settings: next }, 'settings.changed');
+  respondWithSchedule(res, { settings: servedSettings() }, 'settings.changed');
 });
 
 // Errors no route answered (a body that is not valid JSON, or something unexpected): answered
