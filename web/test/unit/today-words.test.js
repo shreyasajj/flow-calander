@@ -64,6 +64,9 @@ describe('the words of Today', () => {
     // In working hours with nothing planned it is never "free".
     expect(describeAction({ kind: 'idle', title: null, until: at(0, 17), reason: [{ term: 'work_hours', end_ts: at(0, 17) }] }, NOW))
       .toEqual({ line: `Working hours until ${fmtTime(at(0, 17))}. Nothing is planned.`, why: null });
+    // A block of the plan coming before the window ends is what is next: named, with its time.
+    expect(describeAction({ kind: 'idle', title: null, until: at(0, 11), reason: [{ term: 'work_hours', end_ts: at(0, 17) }, { term: 'planned_next', start_ts: at(0, 11), task_id: 'r', title: 'Review' }] }, NOW))
+      .toEqual({ line: `Working hours. Nothing until “Review” at ${fmtTime(at(0, 11))}.`, why: null });
     expect(describeAction({ kind: 'idle', title: null, until: at(0, 16), reason: [{ term: 'nothing_fits' }] }, NOW).line).toBe(`Something is due, but nothing fits before ${fmtTime(at(0, 16))}.`);
     expect(describeAction({ kind: 'idle', title: null, until: null, reason: [{ term: 'nothing_fits' }] }, NOW).line).toBe('Something is due, but nothing fits now.');
     expect(describeAction({ kind: 'a_newer_kind', title: 'x', until: null, reason: [] }, NOW)).toBeNull();
@@ -138,6 +141,8 @@ describe('the words of Today', () => {
     expect(todayValidUntil(today)).toBe(NOW + H);
     expect(todayValidUntil({ next_action: { until: null }, freedom: { until: null }, next_transition: null, firm_until: NOW + 2 * H })).toBe(NOW + 2 * H);
     expect(todayValidUntil({ next_action: {}, freedom: {} })).toBe(Infinity);
+    // The next planned block ends the answer too (a server that sends next_block).
+    expect(todayValidUntil({ ...today, next_block: { start_ts: NOW + 30 * 60 * 1000 } })).toBe(NOW + 30 * 60 * 1000);
   });
 });
 

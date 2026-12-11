@@ -377,9 +377,14 @@ export function describeAction(action, now = Date.now()) {
       line: until ? `This time is yours until ${until}.` : 'This time is yours for the rest of the day.',
       why: known('nothing_fits') ? 'Nothing planned fits before then.' : null,
     };
-    case 'idle': return known('work_hours')
-      ? { line: `Working hours until ${fmtWhen(action.reason.find((r) => r.term === 'work_hours').end_ts, now)}. Nothing is planned.`, why: null }
-      : { line: until ? `Something is due, but nothing fits before ${until}.` : 'Something is due, but nothing fits now.', why: null };
+    case 'idle': {
+      // A block of the plan coming before the window ends is what is next: named, with its time.
+      const coming = action.reason.find((r) => r.term === 'planned_next' && r.title);
+      if (known('work_hours') && coming) return { line: `Working hours. Nothing until ${quoted(coming.title)} at ${fmtWhen(coming.start_ts, now)}.`, why: null };
+      return known('work_hours')
+        ? { line: `Working hours until ${fmtWhen(action.reason.find((r) => r.term === 'work_hours').end_ts, now)}. Nothing is planned.`, why: null }
+        : { line: until ? `Something is due, but nothing fits before ${until}.` : 'Something is due, but nothing fits now.', why: null };
+    }
     default: return null;
   }
 }
@@ -460,11 +465,11 @@ export const todayOf = (value) => (value && value.next_action && value.freedom ?
 
 /**
  * Until when an answer of GET /api/today holds by the clock alone: the earliest of when its
- * recommendation stops, the next necessary change, the end of free time and the end of the firm
- * blocks. After it the answer is read again (the plan itself is followed through the revision).
+ * recommendation stops, the next necessary change, the end of free time, the end of the firm
+ * blocks and the start of the next planned block (`next_block`, from a newer server). After it the answer is read again (the plan itself is followed through the revision).
  */
 export function todayValidUntil(today) {
-  const ends = [today.next_action?.until, today.next_transition?.at, today.freedom?.until, today.firm_until].filter(Number.isFinite);
+  const ends = [today.next_action?.until, today.next_transition?.at, today.freedom?.until, today.firm_until, today.next_block?.start_ts].filter(Number.isFinite);
   return ends.length ? Math.min(...ends) : Infinity;
 }
 

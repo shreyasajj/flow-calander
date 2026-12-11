@@ -68,6 +68,13 @@ function currentOf(input, plan) {
   return { kind: 'task', id: block.task_id, block_id: block.id, title: task?.title ?? null, start_ts: block.start_ts, end_ts: block.end_ts };
 }
 
+/** The first block of the plan that starts after now: { block_id, task_id, title, start_ts, end_ts }, or null. */
+function nextBlockOf(input, plan) {
+  const block = plan.blocks.filter((b) => b.start_ts > input.now).sort((a, b) => a.start_ts - b.start_ts || (a.id < b.id ? -1 : 1))[0];
+  if (!block) return null;
+  return { block_id: block.id, task_id: block.task_id, title: input.tasks.find((t) => t.id === block.task_id)?.title ?? null, start_ts: block.start_ts, end_ts: block.end_ts };
+}
+
 /**
  * More work than time, or deadlines the plan misses. Per area: the work left of its open tasks, and
  * the free minutes of its area list to the horizon less events and busy time (with day shape on,
@@ -118,6 +125,7 @@ function todayOf({ input, plan, profile, obligations, unknowns, status }, now) {
     next_action: nextAction(input, plan, obligations, freedom),
     freedom,
     next_transition: transition ? { title: null, leave: false, ...transition } : null,
+    next_block: nextBlockOf(input, plan),
     next_commitment: event ? { type: 'event', id: event.id, title: event.title, start_ts: event.start_ts, leave_at: event.start_ts - eventTravel(input, event) } : null,
     obligations: obligations.slice(0, 3),
     overload: overloadOf(input, plan),

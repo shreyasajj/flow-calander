@@ -89,3 +89,18 @@ test('S1: a block running now for a task whose date has passed is still the next
     assert.match(spoken(db, deps, at(0, 15, 30)), /^Keep going on ‘Late’/);
   }
 });
+
+test('S8: in working hours with nothing to do now, the answer lasts until the next planned block and names it', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'review', title: 'Review', earliest_start_ts: at(0, 11) }] });
+  replan(db, 'test', at(0, 9), deps);
+  assert.deepEqual(placed(db), [['review', at(0, 11), at(0, 12)]]);
+  const today = readToday(db, at(0, 9, 30), deps);
+  assert.deepEqual([today.next_action.kind, today.next_action.until], ['idle', at(0, 11)]);
+  assert.deepEqual(today.next_action.reason.map((r) => r.term), ['work_hours', 'planned_next']);
+  assert.deepEqual(today.next_block, { block_id: readPlan(db).blocks[0].id, task_id: 'review', title: 'Review', start_ts: at(0, 11), end_ts: at(0, 12) });
+  assert.equal(spoken(db, deps, at(0, 9, 30)), 'These are working hours. Nothing is planned until ‘Review’ at 11 AM.');
+  // Done, nothing planned later today: until the window ends, said as before.
+  db.prepare("UPDATE tasks SET status = 'done'").run();
+  assert.equal(readToday(db, at(0, 12, 30), deps).next_block, null);
+  assert.equal(spoken(db, deps, at(0, 12, 30)), 'These are working hours until 5 PM, and no work is planned.');
+});

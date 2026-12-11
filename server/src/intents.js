@@ -215,7 +215,10 @@ function actionWords(n, now) {
     const going = n.reason[0].term === 'planned_now' && n.reason[0].start_ts < now;
     return [going ? `Keep going on ${q(n.title)}.` : `Start ${q(n.title)} now.`, ...reasonWords(n.reason, now), ...(others.length ? [`Instead, you could do ${list(others)}.`] : [])].join(' ');
   }
-  if (n.kind === 'idle' && n.reason[0].term === 'work_hours') return `These are working hours until ${until}, and no work is planned.`;
+  if (n.kind === 'idle' && n.reason[0].term === 'work_hours') {
+    const coming = n.reason.find((r) => r.term === 'planned_next');
+    return coming ? `These are working hours. Nothing is planned until ${q(coming.title)} ${atTime(coming.start_ts, now)}.` : `These are working hours until ${until}, and no work is planned.`;
+  }
   if (n.kind === 'idle') return `Something is due, but nothing fits before ${until}.`;
   return until === null ? 'Nothing needs you for the rest of the day.' : `Nothing needs you until ${until}.`;
 }

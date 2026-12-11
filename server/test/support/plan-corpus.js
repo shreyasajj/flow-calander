@@ -1700,6 +1700,14 @@ export const ANSWER_RULES = {
     if (next.kind === 'task' && ['at_risk', 'past_recommended_start'].includes(next.reason[0].term)) return;
     fail(input, 'answers', `${task.id} is planned now at ${fmt(t)}, but the answer is ${next.kind} ${next.task_id ?? ''} (${next.reason.map((r) => r.term).join(', ')})`);
   },
+  'idle never lasts past the next block of the plan, and names it when it comes first'(input, result, { next }) {
+    if (next.kind !== 'idle') return;
+    const coming = result.blocks.filter((b) => b.start_ts > input.now).sort((a, b) => a.start_ts - b.start_ts || (a.id < b.id ? -1 : 1))[0];
+    if (!coming) return;
+    if (next.until === null || next.until > coming.start_ts) fail(input, 'answers', `idle until ${next.until && fmt(next.until)} past the block of ${coming.task_id} at ${fmt(coming.start_ts)}`);
+    const named = next.reason.find((r) => r.term === 'planned_next');
+    if (next.reason[0].term === 'work_hours' && coming.start_ts < next.reason[0].end_ts && named?.task_id !== coming.task_id) fail(input, 'answers', `idle until the block of ${coming.task_id} without naming it`);
+  },
   'at most two alternatives, none the primary, none twice'(input, result, { next }) {
     const ids = next.alternatives.map((a) => a.task_id);
     if (ids.length > 2 || new Set(ids).size !== ids.length || ids.includes(next.task_id)) fail(input, 'answers', `alternatives ${ids.join(', ')} to ${next.task_id}`);
