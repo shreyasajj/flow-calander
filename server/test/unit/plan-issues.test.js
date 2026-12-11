@@ -254,3 +254,19 @@ test('deferring another task is not offered when that task would lose planned ti
   assert.ok(issue, 'the hard task is short');
   assert.equal(issue.options.some((o) => o.action === 'defer_task'), false);
 });
+
+test('deferring a task whose block is running is not offered: a block in progress stays', () => {
+  // Long started at 09:30 and runs to 13:30; the hard task due at noon needs two hours in one piece.
+  const long = task({ title: 'Long', duration_minutes: 240, min_chunk_minutes: 30 });
+  const running = { id: 'run', task_id: long.id, start_ts: at(0, 9, 30), end_ts: at(0, 13, 30), seq: 0, locked: 0 };
+  const t = hard(120, at(0, 12), { min_chunk_minutes: 120 });
+  const r = plan([long, t], [], at(0, 10), [running]);
+  assert.deepEqual(r.blocks.find((b) => b.id === 'run'), running);
+  const issue = issueOf(r, t);
+  assert.ok(issue.because.some((b) => b.type === 'task' && b.id === long.id), 'the running task is in the way');
+  assert.equal(issue.options.some((o) => o.action === 'defer_task'), false);
+  // And a later start set on that task anyway (an option shown before the block began) keeps it.
+  const input = { tasks: [long, t], events: [], settings, now: at(0, 10), previous: r.blocks };
+  const deferred = take(input, r, issue, { action: 'defer_task', task_id: long.id, until: t.deadline_ts, frees_minutes: 120 });
+  assert.deepEqual(deferred.blocks.find((b) => b.id === 'run'), running);
+});

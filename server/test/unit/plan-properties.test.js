@@ -323,6 +323,25 @@ test('an option, once taken, leaves every other task no worse', () => {
   assert.ok(taken > 500, `${taken} options taken`);
 });
 
+test('taking an option never removes a block in progress of another task', () => {
+  // A block in progress always stays (docs/SCHEDULING.md §7a): no option is offered that would drop one.
+  let running = 0;
+  for (const [name, input, result] of VARIATIONS.filter(([n]) => n !== 'again')) {
+    const inProgress = result.blocks.filter((b) => b.start_ts <= input.now && b.end_ts > input.now);
+    if (!inProgress.length) continue;
+    running += 1;
+    for (const issue of result.issues) {
+      for (const option of issue.options) {
+        const after = plan(applyOption(input, result, issue, option), 'o');
+        for (const b of inProgress.filter((x) => x.task_id !== issue.task_id)) {
+          assert.ok(after.blocks.some((x) => x.id === b.id && x.start_ts === b.start_ts), `seed ${input.seed} ${name}: ${JSON.stringify(option)} drops ${b.id} of ${b.task_id}, in progress`);
+        }
+      }
+    }
+  }
+  assert.ok(running > 300, `${running} plans with a block in progress`);
+});
+
 test('only the first three issues carry options', () => {
   for (const [, input, result] of [...INPUTS.map((i) => [null, i, plans.get(i)]), ...VARIATIONS]) {
     result.issues.slice(3).forEach((i) => assert.deepEqual(i.options, [], `seed ${input.seed}`));

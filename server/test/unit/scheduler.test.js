@@ -310,9 +310,10 @@ test('replanning unchanged data writes nothing, with hard deadlines, earliest st
     assert.equal(changes(), n, `seed ${seed}: rows written`);
     assert.equal(calls.emitted.length, 1, `seed ${seed}`);
     assert.equal(count('plans'), 1, `seed ${seed}`);
-    // Twenty minutes later (before any block ends) a new plan is stored only when blocks or health
-    // changed (the horizon gained twenty minutes), never for what only the clock changed in issues.
-    const firstEnd = Math.min(...before.blocks.map((b) => b.end_ts));
+    // Twenty minutes later (before any block starts or ends) a new plan is stored only when blocks or
+    // health changed (the horizon gained twenty minutes), never for what only the clock changed in
+    // issues. (A block that begins is work under way, which is never deferred: the options may change.)
+    const firstEnd = Math.min(...before.blocks.flatMap((b) => (b.start_ts > input.now ? [b.start_ts, b.end_ts] : [b.end_ts])));
     const later = Math.min(input.now + 20 * MIN, firstEnd - 1);
     const after = replan(db, 'tick', later, deps);
     const same = JSON.stringify([after.blocks, after.health]) === JSON.stringify([before.blocks, before.health]);

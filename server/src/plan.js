@@ -262,9 +262,11 @@ function run({ tasks, events, settings, now, previous, fresh }, releaseBefore, d
       if (end <= now) continue;
       const cls = classOf(b);
       // A pin is where the user put it. Anything else must still be free, in hours, after the earliest
-      // start and, when kept beyond the freeze window, not released and not past a hard deadline.
+      // start (unless it is in progress: a block in progress always stays, so deferring a task never
+      // removes work under way) and, when kept beyond the freeze window, not released and not past a
+      // hard deadline.
       if (cls !== PINNED && (
-        b.start_ts < (task.earliest_start_ts ?? -Infinity)
+        (b.start_ts > now && b.start_ts < (task.earliest_start_ts ?? -Infinity))
         || !contains(free[areaOf(task)], b.start_ts, end)
         || (cls === KEPT && (b.start_ts < releaseBefore || (isHard(task) && end > task.deadline_ts)))
       )) continue;
