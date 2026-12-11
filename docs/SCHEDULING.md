@@ -184,6 +184,16 @@ The placement loop changes from "fill each free window with the next task" to "b
 
 Travel buffers on events (`travel_before_minutes`, `travel_after_minutes`) are hard busy time adjacent to the event, entered by hand or filled from the location table in P12.
 
+**Settled for sessions (built in P4, Task 8).** These rules apply only when the planner is given the rules of a day's shape; without them the plan is the P3 plan, unchanged.
+
+- A **session** is a run of blocks whose gaps are under 15 minutes. It may pass the preferred length (N) only to finish a task, and never the maximum. A block continues a session only while the session stays within N.
+- When a session reached the minimum (default 60), the next block starts at least the recovery length after it. An event or busy time already in that gap counts as the break: nothing extra is added after it.
+- A shorter tail is planned rather than nothing: 8 hours of work becomes 150, 150 and 90 minutes, each followed by its break.
+- Each session of at least the minimum shows a `recovery` row of the plan's shape, `[end, end + recovery)`, clipped at the next block (then `relaxed: true`) and left out where an event, busy time or a task's travel already is.
+- The plan remembers blocks that ended within the maximum plus the recovery length (`past`), so a session that began before now still counts, and a break that has begun keeps its time after its blocks are gone: nothing new starts before it ends.
+- A block kept from the last plan is never shortened to fit these rules; when the session it ends cannot otherwise finish its task, it is placed again.
+- A task's travel before its block may lie inside an event's travel after (one journey); it is never inside the event.
+
 ### 8.4 Relaxation ladder
 
 When pass 1 (obligations) cannot fit with all soft rules applied, soft rules are dropped in a fixed order and pass 1 is retried:

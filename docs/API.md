@@ -491,7 +491,7 @@ Field messages: `required`, `invalid`, `too long`, `out of range`, `off step`, `
 "relaxed": []
 ```
 
-`shape` lists what is not work, in start order (ties: kind, then id): for now one `travel` row per event buffer (with `event_id`; busy travel of no event has neither id) and per task's way there or back (with `task_id`). Rows of one owner that touch are one; a row ends at the horizon at the latest; rows that have ended are left out. Later kinds: `recovery`, `transition`. `relaxed` lists rules a hard deadline relaxed (empty until then). A plan stored before this phase reads with both empty; a row that only ended does not count as a change of plan. The block objects are unchanged.
+`shape` lists what is not work, in start order (ties: kind, then id): for now one `travel` row per event buffer (with `event_id`; busy travel of no event has neither id) and per task's way there or back (with `task_id`). Rows of one owner that touch are one; a row ends at the horizon at the latest; rows that have ended are left out. When day shape is on, a `recovery` row follows each focus session of at least the minimum length (`{ "kind": "recovery", "start_ts", "end_ts", "task_id" }`, where `task_id` is the session's last task); a row cut short by the next block also has `"relaxed": true`. See SCHEDULING.md §8.3. Later kind: `transition`. `relaxed` lists rules a hard deadline relaxed (empty until then). A plan stored before this phase reads with both empty; a row that only ended does not count as a change of plan. The block objects are unchanged.
 
 ---
 

@@ -2,7 +2,7 @@
 // feeds it the open tasks, timed events, settings, the time and the stored blocks, and stores the result.
 import { randomUUID } from 'node:crypto';
 import { findIssues, isHard, leftOf, timeBefore, countedFrom } from './plan-issues.js';
-import { shapeRows, travelOf } from './plan-shape.js';
+import { shapeRows, travelOf, rulesOf, shapeContext, occupy, placeShaped, pastBlocks, breaksInProgress, cutExact, streaksOf } from './plan-shape.js';
 
 const MIN = 60 * 1000;
 /** Every start the planner chooses is on this grid. */
@@ -12,7 +12,7 @@ const PRIORITY_RANK = { asap: 0, high: 1, medium: 2, low: 3 };
 
 /** What the planner may never break (it reports instead) and what it may trade away (docs/SCHEDULING.md §4). */
 export const HARD_INPUTS = ['event', 'locked_block', 'frozen_block', 'availability', 'earliest_start', 'hard_deadline', 'sleep', 'travel', 'commute'];
-export const SOFT_INPUTS = ['previous_position', 'soft_deadline', 'priority'];
+export const SOFT_INPUTS = ['previous_position', 'recovery', 'focus_length', 'soft_deadline', 'priority'];
 
 const ceilGrid = (t) => Math.ceil(t / GRID_MS) * GRID_MS;
 const floorGrid = (t) => Math.floor(t / GRID_MS) * GRID_MS;
@@ -153,7 +153,7 @@ function windowsFromHours(settings, from, to) {
 }
 
 /** Index of the first interval of `list` that ends after `t`. */
-function firstEndingAfter(list, t) {
+export function firstEndingAfter(list, t) {
   let lo = 0;
   let hi = list.length;
   while (lo < hi) {
@@ -165,7 +165,7 @@ function firstEndingAfter(list, t) {
 }
 
 /** Remove [s, e) from a free list; what remains after it starts on the next grid point. */
-function cut(list, s, e) {
+export function cut(list, s, e) {
   let i = firstEndingAfter(list, s);
   while (i < list.length && list[i][0] < e) {
     const [a, b] = list[i];
@@ -240,7 +240,7 @@ const KEPT = 2;
 const byStart = (a, b) => a.start_ts - b.start_ts || byId(a, b);
 const areaOf = (t) => (t.category === 'personal' ? 'personal' : 'work');
 /** Whether [s, e) lies inside one interval of a free list. */
-function contains(list, s, e) {
+export function contains(list, s, e) {
   const i = firstEndingAfter(list, s);
   return i < list.length && list[i][0] <= s && e <= list[i][1];
 }
@@ -255,7 +255,8 @@ function contains(list, s, e) {
  * not or none is left. Then the two passes place what is left into the remaining free time.
  * → { blocks: (carried rows | { task_id, start_ts, end_ts })[], health, byTask }
  */
-function run({ tasks, events, settings, now, previous, fresh, areas, busy: hardBusy }, releaseBefore, drop = []) {
+function run(input, releaseBefore, drop = []) {
+  const { tasks, events, settings, now, previous, fresh, areas, busy: hardBusy, shape } = input;
   const startFrom = ceilGrid(now);
   const horizonEnd = horizonEndOf(settings, now);
   const taskById = new Map(tasks.map((t) => [t.id, t]));
@@ -278,11 +279,23 @@ function run({ tasks, events, settings, now, previous, fresh, areas, busy: hardB
   let free;
   let blocks;
   let remaining;
+  // With rules a way there or back may cross an event's travel buffer (one journey); not an event,
+  // sleep or a commute. Blocks are cut from the lists exactly, the gaps between them are the rules'.
+  const padBusy = shape && mergeIntervals(
+    [...events, ...hardBusy.filter((x) => x.type !== 'travel')].filter((e) => e.end_ts > windowsFrom && e.start_ts < horizonEnd).map((e) => [e.start_ts, e.end_ts]),
+  );
+  let pads;
   for (;;) {
     free = {
       work: freeList(areas.work, busy, windowsFrom, horizonEnd),
       personal: freeList(areas.personal, busy, windowsFrom, horizonEnd),
     };
+    if (shape) {
+      pads = {
+        work: clipWindows(areas.work, windowsFrom, horizonEnd).flatMap(([s, e]) => subtractBusy(s, e, padBusy).map((f) => [f.start, f.end])),
+        personal: clipWindows(areas.personal, windowsFrom, horizonEnd).flatMap(([s, e]) => subtractBusy(s, e, padBusy).map((f) => [f.start, f.end])),
+      };
+    }
     blocks = [];
     remaining = new Map(tasks.map((t) => [t.id, leftOf(t)]));
     const keptOf = new Map();
@@ -300,28 +313,38 @@ function run({ tasks, events, settings, now, previous, fresh, areas, busy: hardB
       // back, in hours, after the earliest start (unless it is in progress: a block in progress
       // always stays, so deferring a task never removes work under way) and, when kept beyond the
       // freeze window, not released and not past a hard deadline.
+      const fits = shape
+        ? contains(free[areaOf(task)], b.start_ts, end) && contains(pads[areaOf(task)], b.start_ts - before, end + after)
+        : contains(free[areaOf(task)], b.start_ts - before, end + after);
       if (cls !== PINNED && (
         (b.start_ts > now && b.start_ts < (task.earliest_start_ts ?? -Infinity))
-        || !contains(free[areaOf(task)], b.start_ts - before, end + after)
+        || !fits
         || (cls === KEPT && (b.start_ts < releaseBefore || (isHard(task) && end > task.deadline_ts)))
       )) continue;
       blocks.push({ id: b.id, task_id: b.task_id, start_ts: b.start_ts, end_ts: end, seq: b.seq, locked: b.locked ? 1 : 0 });
-      cut(free.work, b.start_ts - before, end + after);
-      cut(free.personal, b.start_ts - before, end + after);
+      if (shape) {
+        for (const list of [free.work, free.personal]) cut(list, b.start_ts, end);
+        for (const list of [pads.work, pads.personal]) cutExact(list, b.start_ts, end);
+      } else {
+        cut(free.work, b.start_ts - before, end + after);
+        cut(free.personal, b.start_ts - before, end + after);
+      }
       remaining.set(task.id, rem - (end - counts));
       if (cls === KEPT) keptOf.set(task.id, [...(keptOf.get(task.id) ?? []), { id: b.id, ms: end - b.start_ts }]);
     }
     // The minimum block holds for what is left too: release the latest kept block of a task that breaks it.
     const breaking = tasks.find((t) => keptOf.has(t.id) && (
       (remaining.get(t.id) > 0 && remaining.get(t.id) < minOf(t)) || keptOf.get(t.id).some((k) => k.ms < minOf(t))));
-    if (!breaking) break;
-    released.add(keptOf.get(breaking.id).at(-1).id);
+    const release = breaking ? keptOf.get(breaking.id).at(-1).id : shape && unfinishedSession(shape, blocks, remaining, keptOf);
+    if (!release) break;
+    released.add(release);
   }
   cut(free.work, windowsFrom, startFrom); // nothing new starts in the past
   cut(free.personal, windowsFrom, startFrom);
 
   const order = [...tasks.filter(isHard).sort(hardOrder), ...tasks.filter((t) => !isHard(t)).sort(taskOrder)];
-  for (const task of order) {
+  if (shape) placeByRules(input, { free, pads, remaining, blocks, order, startFrom });
+  else for (const task of order) {
     const area = areaOf(task);
     const travel = travelOf(task);
     // The way there starts no earlier than now.
@@ -342,6 +365,48 @@ function run({ tasks, events, settings, now, previous, fresh, areas, busy: hardB
     health[task.id] = { unscheduledMinutes: Math.round(left / MIN), atRisk: missesDeadline || left > 0, missesDeadline };
   }
   return { blocks, health, byTask };
+}
+
+/**
+ * With rules, a session longer than the preferred length is kept only while it finishes its last
+ * task: when that task has work left after every block carried over, the latest kept block of the
+ * session is released (it was planned when the session finished the task). → a block id, or null
+ */
+function unfinishedSession(shape, blocks, remaining, keptOf) {
+  const kept = new Set([...keptOf.values()].flat().map((k) => k.id));
+  for (const streak of streaksOf([...blocks].sort(byStart))) {
+    const last = streak.blocks.at(-1);
+    if (streak.end - streak.start <= shape.preferred || remaining.get(last.task_id) <= 0) continue;
+    const latest = streak.blocks.filter((b) => kept.has(b.id)).at(-1);
+    if (latest) return latest.id;
+  }
+  return null;
+}
+
+/**
+ * The two passes with the rules of a day's shape (plan-shape.js): the timeline holds the blocks
+ * carried over and those that ended a short while ago (their break may still be due); a break in
+ * progress of the last plan whose blocks are gone keeps its time free; then each task in pass
+ * order is placed by the rules.
+ */
+function placeByRules(input, { free, pads, remaining, blocks, order, startFrom }) {
+  const { tasks, now, shape } = input;
+  const taskById = new Map(tasks.map((t) => [t.id, t]));
+  const ctx = shapeContext({ rules: shape, free, pads, remaining });
+  for (const b of input.past) occupy(ctx, taskById.get(b.task_id), b.start_ts, b.end_ts, { past: true });
+  for (const b of blocks) occupy(ctx, taskById.get(b.task_id), b.start_ts, b.end_ts);
+  // Nothing new starts before a break in progress ends (whatever comes before it in the row).
+  for (const r of input.breaks) {
+    cut(free.work, now, r.end_ts);
+    cut(free.personal, now, r.end_ts);
+  }
+  for (const task of order) {
+    const travel = travelOf(task);
+    const from = Math.max(startFrom, ceilGrid(task.earliest_start_ts ?? startFrom), ceilGrid(now + travel.before));
+    const { pieces, left } = placeShaped(ctx, task, remaining.get(task.id), from);
+    for (const [start_ts, end_ts] of pieces) blocks.push({ task_id: task.id, start_ts, end_ts });
+    remaining.set(task.id, left);
+  }
 }
 
 /**
@@ -479,32 +544,49 @@ function assignRows(blocks, previous, makeId) {
  *   carry `id` and `title` so the reasons can name them. shape: what is not work (plan-shape.js),
  *   for now travel. `relaxed` is empty until the rules of a day's shape are given.
  */
-export function planSchedule({ tasks, events, settings, now, previous = [], fresh = false, makeId = randomUUID, windows, busy = [] }) {
+export function planSchedule({
+  tasks, events, settings, now, previous = [], fresh = false, makeId = randomUUID, windows, busy = [], shape, previousShape = [], past: storedPast = [],
+}) {
   // Without windows, the weekday hours from the earliest block that may still be carried (it began
   // before now) to the horizon: every later step reads one concrete list either way.
   const from = Math.min(ceilGrid(now), ...previous.filter((b) => b.end_ts > now).map((b) => b.start_ts));
   const areas = areaLists(windows ?? windowsFromHours(settings, from, horizonEndOf(settings, now)));
   const input = { tasks, events, settings, now, previous, fresh, areas, busy };
-  const { best, blocks } = settle(input, makeId);
+  // The rules are added only when given: without them every step is the plan of P3.
+  if (shape) {
+    const rules = rulesOf(shape);
+    // The blocks that ended a short while ago and the breaks in progress are read once, from what
+    // was stored: the rounds of settle and the trials of options plan from this plan's own blocks.
+    const past = pastBlocks({ previous: [...storedPast, ...previous], now, shape: rules });
+    Object.assign(input, { shape: rules, past, breaks: breaksInProgress({ previousShape, previous: [...past, ...previous], now, shape: rules }) });
+  }
+  // With rules a plan takes more rounds to settle: the plan stored is the one the next replan keeps.
+  const { best, blocks } = settle(input, makeId, input.shape ? SHAPED_SETTLE_ROUNDS : SETTLE_ROUNDS);
+  const rows = shapeRows(input, blocks);
   // An option is tried on the plan just made, as the replan after taking it will be.
   let tried = 0;
   const trial = (changed) => settle({ ...changed, previous: blocks, fresh: false }, () => `trial-${tried++}`).best;
-  return { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial), shape: shapeRows(input, blocks), relaxed: [] };
+  const result = { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial), shape: rows, relaxed: [] };
+  // With rules, the blocks that ended a short while ago go with the plan: once they are no longer
+  // stored, the next replan still counts them in their session.
+  return input.shape ? { ...result, past: input.past } : result;
 }
 
 /** Rounds of planning again from a plan's own result before it is taken as it is. */
 export const SETTLE_ROUNDS = 3;
+/** The same with the rules of a day's shape, for the plan that is stored (an option is still tried with SETTLE_ROUNDS). */
+export const SHAPED_SETTLE_ROUNDS = 8;
 
 /**
  * Plan, then plan again from that result as the next replan would, until it changes nothing (at
- * most SETTLE_ROUNDS more times): keeping and releasing depend on the positions kept, so a first
+ * most `rounds` more times): keeping and releasing depend on the positions kept, so a first
  * plan can differ from the replan after it with nothing changed. What is stored is what the next
  * look at the same input gives. → { best (the run), blocks (with rows) }
  */
-function settle(input, makeId) {
+function settle(input, makeId, rounds = SETTLE_ROUNDS) {
   let best = bestRun(input);
   let blocks = assignRows(best.blocks, input.previous, makeId);
-  for (let round = 0; round < SETTLE_ROUNDS; round++) {
+  for (let round = 0; round < rounds; round++) {
     const next = bestRun({ ...input, previous: blocks, fresh: false });
     const rows = new Map(blocks.map((b) => [b.id, b]));
     const same = next.blocks.length === blocks.length && next.blocks.every((b) => rows.get(b.id)?.start_ts === b.start_ts && rows.get(b.id).end_ts === b.end_ts);

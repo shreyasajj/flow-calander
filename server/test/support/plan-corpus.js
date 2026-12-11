@@ -50,7 +50,7 @@ const hours = (days, start, end) => Object.fromEntries(WEEKDAYS.map((d) => [d, {
  * deadline past the horizon (up to twenty days on) and makes the task long, so some of it cannot
  * be planned yet although the deadline can be met.
  */
-export function scenario(seed, { tasks: taskCount, events: eventCount, horizonDays = 7, with: fields = {}, day } = {}) {
+export function scenario(seed, { tasks: taskCount, events: eventCount, horizonDays = 7, with: fields = {}, day, rules } = {}) {
   const r = seeded(seed);
   const pick = (list) => list[Math.floor(r() * list.length)];
   const int = (lo, hi) => lo + Math.floor(r() * (hi - lo + 1));
@@ -122,7 +122,59 @@ export function scenario(seed, { tasks: taskCount, events: eventCount, horizonDa
   }
 
   const input = { seed, tasks, events, settings, now };
-  return day ? { ...input, ...dayShape(seed, input, day) } : input;
+  const shaped = day ? { ...input, ...dayShape(seed, input, day) } : input;
+  return rules ? { ...shaped, ...withRules(seed, shaped) } : shaped;
+}
+
+// ---------- the rules of a day's shape (P4 Tasks 8–11) ----------
+
+/**
+ * The rules of a scenario and the shapes that test them, from a sixth random stream (the scenario
+ * without rules never changes): sessions of 90, 120 or 150 minutes (minimum 45 or 60, maximum 150,
+ * 180 or 240), breaks of 30, 45 or 60 (shortest 15). Tasks of exactly the preferred length, 15
+ * minutes more, the maximum and 15 more (1 in 4); one task of 600 minutes alone in a free week (1 in
+ * 12); a free morning of exactly three hours before a long meeting (1 in 5); events 15, 30 and 60
+ * minutes after a window starts (1 in 4); work windows shorter than the minimum session (1 in 6); a
+ * hard task due 30 minutes after a full session from the first window (1 in 6).
+ * → { shape, tasks, events, windows }
+ */
+function withRules(seed, input) {
+  const r = seeded(seed * 7368787 + 11);
+  const pick = (list) => list[Math.floor(r() * list.length)];
+  const shape = { focus: { preferred: pick([90, 120, 150]), min: pick([45, 60]), max: pick([150, 180, 240]) }, recovery: { minutes: pick([30, 45, 60]), min: 15 } };
+  let tasks = input.tasks.map((t) => ({ ...t }));
+  let events = input.events.map((e) => ({ ...e }));
+  const windows = input.windows ? [...input.windows] : undefined;
+  const work = (windows ?? []).filter((w) => w.area === 'work' && !w.discretionary && w.end_ts > input.now);
+  const add = (id, fields) => tasks.push({ id, title: id, priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, created_at: 3, ...fields });
+  if (r() < 1 / 4) {
+    const { preferred, max } = shape.focus;
+    for (const [i, minutes] of [preferred, preferred + 15, max, max + 15].entries()) add(`len${i}`, { duration_minutes: minutes, priority: pick(['high', 'medium']) });
+  }
+  if (seed % 12 === 5) {
+    tasks = [{ id: 'long', title: 'Long', priority: 'medium', status: 'todo', category: 'work', duration_minutes: 600, min_chunk_minutes: 30, deadline_ts: null, created_at: 0 }];
+    events = [];
+  }
+  const first = work[0];
+  if (first && r() < 1 / 5) {
+    const start = Math.max(first.start_ts, Math.ceil(input.now / GRID_MS) * GRID_MS);
+    events.push({ id: 'long-meeting', title: 'Long meeting', start_ts: start + 180 * MIN, end_ts: start + 480 * MIN });
+  }
+  if (r() < 1 / 4) {
+    for (const [i, after] of [15, 30, 60].entries()) {
+      const w = work[i];
+      if (w) events.push({ id: `early${i}`, title: `Early ${i}`, start_ts: w.start_ts + after * MIN, end_ts: w.start_ts + (after + 30) * MIN });
+    }
+  }
+  if (windows && r() < 1 / 6) {
+    const at = Math.floor(input.now / GRID_MS) * GRID_MS + 26 * 60 * MIN;
+    windows.push({ start_ts: at, end_ts: at + (shape.focus.min - 15) * MIN, area: 'work', discretionary: false });
+  }
+  if (first && r() < 1 / 6) {
+    const start = Math.max(first.start_ts, Math.ceil(input.now / GRID_MS) * GRID_MS);
+    add('after-session', { duration_minutes: 60, deadline_ts: start + (shape.focus.preferred + 30) * MIN, deadline_kind: 'hard', priority: 'high' });
+  }
+  return { shape, tasks, events, ...(windows ? { windows } : {}) };
 }
 
 // ---------- the shape of a day (P4): concrete windows, busy time and the model they come from ----------
@@ -493,9 +545,10 @@ export const RULES = {
   'nothing is planned inside a travel buffer'(input, { blocks }) {
     // An event's buffers are busy time (the rule above). A task's way there and back: no other
     // task's block is in it, and it meets no event and no busy time. Pins are where they were put.
+    // With rules, the way there or back may cross travel busy time (one journey, not two).
     const rule = 'nothing is planned inside a travel buffer';
     const byId = new Map(input.tasks.map((t) => [t.id, t]));
-    const hard = [...input.events, ...(input.busy ?? [])];
+    const hard = [...input.events, ...(input.busy ?? []).filter((x) => !input.shape || x.type !== 'travel')];
     for (const b of blocks.filter((x) => !x.locked)) {
       for (const pad of paddingOf(byId.get(b.task_id), b)) {
         const other = blocks.find((x) => x !== b && x.start_ts < pad.end_ts && pad.start_ts < x.end_ts);
@@ -638,6 +691,104 @@ export const RULES = {
   },
 };
 
+/** Blocks closer than this are one streak (a session). */
+const STREAK_GAP = 15 * MIN;
+/** The rules of a scenario in ms. */
+const rulesMs = ({ shape }) => ({ preferred: shape.focus.preferred * MIN, min: shape.focus.min * MIN, max: shape.focus.max * MIN, recovery: shape.recovery.minutes * MIN, recoveryMin: shape.recovery.min * MIN });
+/**
+ * The streaks of a plan, from its blocks and the blocks of `previous` that have ended (their break
+ * may still be due), each block marked `placed` when this run placed it (not carried over).
+ * → [{ blocks, start, end, placed }] in time order
+ */
+export function streaksOf(input, { blocks }, previous = []) {
+  const carried = carriedIds(blocks, previous);
+  const past = previous.filter((b) => b.end_ts <= input.now).map((b) => ({ ...b, placed: false }));
+  const all = [...past, ...blocks.map((b) => ({ ...b, placed: !carried.has(b.id) }))].sort((a, b) => a.start_ts - b.start_ts || a.end_ts - b.end_ts);
+  const out = [];
+  for (const b of all) {
+    const last = out.at(-1);
+    if (last && b.start_ts - last.end < STREAK_GAP) {
+      last.blocks.push(b);
+      last.end = Math.max(last.end, b.end_ts);
+      last.placed ||= b.placed;
+    } else {
+      out.push({ blocks: [b], start: b.start_ts, end: b.end_ts, placed: b.placed });
+    }
+  }
+  return out;
+}
+const describeStreak = (s) => `streak ${fmt(s.start)}–${fmt(s.end)} (${s.blocks.map((b) => b.task_id).join(', ')})`;
+
+/** The rules a plan made with the rules of a day's shape keeps. Each takes (input, result, { previous }) and throws naming the seed. */
+export const SHAPE_RULES = {
+  'no streak is longer than the maximum focus length'(input, result, { previous } = {}) {
+    const { max } = rulesMs(input);
+    for (const s of streaksOf(input, result, previous).filter((x) => x.placed)) {
+      if (s.end - s.start > max) fail(input, 'no streak is longer than the maximum focus length', `${describeStreak(s)} is ${(s.end - s.start) / MIN} minutes`);
+    }
+  },
+  'a streak passes the preferred length only to finish a task'(input, result, { previous } = {}) {
+    const rule = 'a streak passes the preferred length only to finish a task';
+    const { preferred } = rulesMs(input);
+    for (const s of streaksOf(input, result, previous).filter((x) => x.placed && x.end - x.start > preferred)) {
+      const last = s.blocks.at(-1);
+      const later = result.blocks.some((b) => b.task_id === last.task_id && b.start_ts > last.start_ts);
+      if (result.health[last.task_id]?.unscheduledMinutes !== 0 || later) fail(input, rule, `${describeStreak(s)} is ${(s.end - s.start) / MIN} minutes and ${last.task_id} is not finished`);
+    }
+  },
+  'a long streak is followed by a break'(input, result, { previous } = {}) {
+    const rule = 'a long streak is followed by a break';
+    const { min, recovery } = rulesMs(input);
+    const list = streaksOf(input, result, previous);
+    list.forEach((s, i) => {
+      const next = list[i + 1];
+      if (!next || s.end - s.start < min || !(s.placed || next.blocks[0].placed)) return;
+      if (next.start - s.end < recovery) fail(input, rule, `${describeStreak(s)} is followed at ${fmt(next.start)} by ${next.blocks[0].task_id}`);
+    });
+  },
+  'every long streak has its recovery row and nothing else does'(input, result, { previous } = {}) {
+    // Judged on plans made without a previous plan's breaks: each row lies after one long streak,
+    // within its break and before the next block; each long streak whose break is not wholly taken
+    // by events, busy time or a way there or back has one.
+    const rule = 'every long streak has its recovery row and nothing else does';
+    const { min, recovery } = rulesMs(input);
+    const list = streaksOf(input, result, previous);
+    // A break of the last plan whose blocks are no longer stored is kept as it was.
+    const inProgress = (input.previousShape ?? []).filter((r) => r.kind === 'recovery' && r.end_ts > input.now);
+    const rows = (result.shape ?? []).filter((r) => r.kind === 'recovery');
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    const pads = result.blocks.flatMap((b) => paddingOf(byId.get(b.task_id), b));
+    const taken = merge([...input.events, ...(input.busy ?? []), ...pads].map((x) => [x.start_ts, x.end_ts]));
+    const horizonEnd = horizonOf(input);
+    const used = new Set();
+    list.forEach((s, i) => {
+      if (s.end - s.start < min) return;
+      const next = list[i + 1];
+      const end = Math.min(s.end + recovery, next ? next.start : Infinity, horizonEnd);
+      // The first stretch of [s.end, end) that nothing takes: the break the row shows.
+      let cursor = s.end;
+      let firstEnd = null;
+      for (const [a, b] of taken) {
+        if (b <= cursor) continue;
+        if (a >= end) break;
+        if (a > cursor) { firstEnd = a; break; }
+        cursor = b;
+      }
+      if (firstEnd === null && cursor < end) firstEnd = end;
+      const row = rows.find((r) => r.start_ts >= s.end && r.end_ts <= end && r.start_ts < end);
+      const due = firstEnd !== null && firstEnd > input.now;
+      if (due && !row) fail(input, rule, `${describeStreak(s)} has no recovery row`);
+      if (row) {
+        if (row.task_id !== s.blocks.at(-1).task_id) fail(input, rule, `the row after ${describeStreak(s)} names ${row.task_id}`);
+        used.add(row);
+      }
+    });
+    for (const r of rows) {
+      if (!used.has(r) && !inProgress.some((p) => p.start_ts === r.start_ts && p.task_id === r.task_id)) fail(input, rule, `a recovery row ${fmt(r.start_ts)}–${fmt(r.end_ts)} follows no long streak`);
+    }
+  },
+};
+
 /** Throws an AssertionError naming the seed and the broken rule. Checks every rule in RULES. */
 export function assertPlanValid(input, result, options = {}) {
   for (const rule of Object.values(RULES)) rule(input, result, options);
@@ -673,5 +824,14 @@ export function applyOption(input, result, issue, option) {
     return t;
   });
   const previous = result.blocks.map((b) => (option.action === 'unlock' && b.id === option.block_id ? { ...b, locked: 0 } : b));
-  return { ...input, tasks, previous, fresh: false };
+  // With rules the replan also reads the plan's breaks.
+  return { ...input, tasks, previous, fresh: false, ...(input.shape ? { previousShape: result.shape, past: result.past } : {}) };
+}
+
+/**
+ * The input of the next replan of `result`, as the server reads it once the plan is stored: its
+ * blocks (a block that had ended is no longer stored) and, with rules, its shape rows.
+ */
+export function replanOf(input, result, changes = {}) {
+  return { ...input, previous: result.blocks, ...(input.shape ? { previousShape: result.shape, past: result.past } : {}), fresh: false, ...changes };
 }

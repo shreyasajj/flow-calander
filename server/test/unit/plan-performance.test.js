@@ -45,3 +45,17 @@ test('the same plans with the shape of a day stay within the budget', () => {
     assert.ok(ms < BUDGET_MS, `median ${ms.toFixed(1)} ms, budget ${BUDGET_MS} ms`);
   }
 });
+
+test('the same plans with sessions and breaks stay within the budget', () => {
+  // The day's shape above with the rules of a day: sessions, breaks and the timeline they need.
+  const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30, day: {}, rules: true });
+  const day = 24 * 60 * 60 * 1000;
+  const hard = Array.from({ length: 40 }, (_, i) => ({
+    id: `h${i}`, title: `Obligation ${i}`, priority: 'high', status: 'todo', category: i % 3 ? 'work' : 'personal',
+    duration_minutes: 240, min_chunk_minutes: 60, deadline_ts: input.now + ((i % 5) + 1) * day, deadline_kind: 'hard', created_at: i,
+  }));
+  for (const tasks of [input.tasks, [...input.tasks, ...hard]]) {
+    const ms = median(() => planSchedule({ ...input, tasks, makeId: ids('b') }));
+    assert.ok(ms < BUDGET_MS, `median ${ms.toFixed(1)} ms, budget ${BUDGET_MS} ms`);
+  }
+});
