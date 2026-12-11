@@ -130,6 +130,9 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     } catch (e) {
       throw e.status === 400 ? Object.assign(e, { spoken: spokenRefusal(e.fields) }) : e;
     }
+    // A command row alone is no change clients need to learn of (see say.js): the revision counts
+    // only what was written after it.
+    if (result.changesFrom !== undefined) res.locals.revisionChangesFrom = result.changesFrom;
     res.status(result.status).json(result.body);
   }));
 

@@ -16,14 +16,15 @@ export function installSchedule(app, { db, replan }) {
   // after its own write sees the new number. A request that wrote nothing to the database (a day
   // started again, settings or weekdays sent unchanged, the type a day already has) leaves it: what
   // it wrote is counted by the connection's total of changed rows (a write by something else in the
-  // meantime only moves it once more).
+  // meantime only moves it once more). A route may set `res.locals.revisionChangesFrom` to count
+  // only what it wrote after that total (POST /api/say: a question's command row is not a change).
   const changes = db.prepare('SELECT total_changes() AS n');
   app.use('/api', (req, res, next) => {
     if (countsAsWrite(req.method, req.path)) {
       const writeHead = res.writeHead;
       const before = changes.get().n;
       res.writeHead = function countedWriteHead(status, ...rest) {
-        if (status < 400 && changes.get().n > before) bumpRevision(db);
+        if (status < 400 && changes.get().n > Math.max(before, res.locals.revisionChangesFrom ?? before)) bumpRevision(db);
         return writeHead.call(this, status, ...rest);
       };
     }

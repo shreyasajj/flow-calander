@@ -401,7 +401,7 @@ Built (firm). Every task and every event has `version` (a whole number, `1` when
 
 It moves:
 
-- on every `/api` request that is not `GET`, `HEAD` or `OPTIONS`, outside `/api/auth` and `/api/ai`, that is answered with a status below `400` (so a refused write does not move it). It moves before the reply is sent: a client that reads the revision after its own write already sees the new number;
+- on every `/api` request that is not `GET`, `HEAD` or `OPTIONS`, outside `/api/auth` and `/api/ai`, that is answered with a status below `400` (so a refused write does not move it) and wrote something. It moves before the reply is sent: a client that reads the revision after its own write already sees the new number. A question answered through `POST /api/say` (any intent of §3 but a day started) writes only its command row, which no client shows: it moves nothing; a day started by voice and a thought captured do;
 - when the server changes something by itself: a replan that changed the plan (the tick, a capture sorted in the background), a replan that changed no task block but added or moved repeat occurrences (a new day topping up a series, a flexible repeat sliding), a calendar sync with at least one source, a capture sorted or put back for a retry after its reply was sent.
 
 Reading moves nothing. Needs a full sign-in: integration tokens are refused (`403`), whatever their scopes.

@@ -289,6 +289,19 @@ describe('questions (P5)', () => {
     }
     assert.deepEqual((await server.api('/schedule')).data, before);
   });
+
+  test('a question moves no revision; a thought captured does', async () => {
+    const revision = async () => (await server.api('/revision')).data.revision;
+    const rev = await revision();
+    for (const text of ['am I free', 'what are my deadlines', 'do I have two hours', "what's my plan today", "what's next", 'why that', 'what should I do now']) {
+      assert.equal((await sayIt({ text })).status, 200, text);
+      assert.equal(await revision(), rev, `"${text}" moved the revision`);
+    }
+    ollama.on('POST /api/chat', items({ title: 'Buy stamps' }));
+    assert.equal((await sayIt({ text: 'buy stamps' })).status, 201);
+    assert.ok(await revision() > rev, 'a thought captured moves it');
+    for (const t of await tasksTitled('Buy stamps')) await server.api(`/tasks/${t.id}`, { method: 'DELETE' });
+  });
 });
 
 describe('refusals', () => {
@@ -392,7 +405,9 @@ describe('the day starts (P4 Task 14)', () => {
     assert.equal(modelAsked("I'm awake"), false, 'the model was not asked');
     // Said again: when the day started, and nothing written.
     const plans = readDb((db) => db.prepare('SELECT COUNT(*) AS n FROM plans').get().n);
+    const rev = (await server.api('/revision')).data.revision;
     const again = await sayIt({ text: 'good morning' });
+    assert.equal((await server.api('/revision')).data.revision, rev, 'said again, it moves no revision');
     assert.match(again.data.spoken, /^Your day started at /);
     assert.equal(again.data.results[0].action, 'already_started');
     assert.equal(readDb((db) => db.prepare('SELECT COUNT(*) AS n FROM plans').get().n), plans);
