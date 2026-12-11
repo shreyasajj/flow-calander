@@ -1,0 +1,157 @@
+process.env.TZ = 'UTC';
+// Unit: the triggers that feed the journal (src/journal-triggers.js), on an in-memory database.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { JOURNALED, BOOKKEEPING, columnsOf, journalTriggers, installJournalTriggers } from '../../src/journal-triggers.js';
+
+const fresh = () => {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  migrate(db, MIGRATIONS);
+  return db;
+};
+/** Open an act by hand (journal.js does this): a line and the row that says it is open. */
+const open = (db, id = 'j1') => {
+  db.prepare("INSERT INTO journal (id, ts, actor, verb, summary) VALUES (?, 1, 'user', 'test', 'test')").run(id);
+  db.prepare('INSERT INTO journal_open (one, entry_id) VALUES (1, ?)').run(id);
+};
+const close = (db) => db.prepare('DELETE FROM journal_open').run();
+const changes = (db) => db.prepare('SELECT entry_id, tbl, row_id, op, before, after FROM journal_changes ORDER BY seq').all()
+  .map((c) => ({ ...c, before: JSON.parse(c.before), after: JSON.parse(c.after) }));
+/** The triggers as installed, against those the tables' columns give now. */
+const installed = (db) => db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'journal\\_%' ESCAPE '\\' ORDER BY name").all();
+const expected = (db) => journalTriggers(db).map(({ name, sql }) => ({ name, sql })).sort((a, b) => a.name.localeCompare(b.name));
+
+test('every column of every journaled table is in its triggers', () => {
+  const db = fresh();
+  assert.deepEqual(installed(db), expected(db));
+  for (const [table, spec] of Object.entries(JOURNALED)) {
+    for (const op of spec.ops) {
+      const { sql } = installed(db).find((t) => t.name === `journal_${table}_${op}`);
+      for (const column of columnsOf(db, table)) assert.ok(sql.includes(`'${column}', `), `${table} ${op}: ${column}`);
+    }
+  }
+  // A migration that adds a column without installing the triggers again is caught here.
+  db.exec('ALTER TABLE tasks ADD COLUMN mood TEXT');
+  assert.notDeepEqual(installed(db), expected(db));
+  installJournalTriggers(db);
+  assert.deepEqual(installed(db), expected(db));
+  installJournalTriggers(db); // idempotent
+  assert.deepEqual(installed(db), expected(db));
+});
+
+test('an insert, an update and a delete each leave one image, in order', () => {
+  const db = fresh();
+  open(db);
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t1', 'Report', 1)").run();
+  db.prepare("UPDATE tasks SET title = 'Report v2', version = version + 1, updated_at = 5 WHERE id = 't1'").run();
+  db.prepare("DELETE FROM tasks WHERE id = 't1'").run();
+  close(db);
+  const list = changes(db);
+  assert.deepEqual(list.map((c) => [c.tbl, c.row_id, c.op]), [['tasks', 't1', 'insert'], ['tasks', 't1', 'update'], ['tasks', 't1', 'delete']]);
+  assert.equal(list[0].before, null);
+  assert.equal(list[0].after.title, 'Report');
+  assert.deepEqual([list[1].before.title, list[1].after.title, list[1].after.version], ['Report', 'Report v2', 2]);
+  assert.equal(list[2].before.title, 'Report v2');
+  assert.equal(list[2].after, null);
+  assert.deepEqual(Object.keys(list[0].after), columnsOf(db, 'tasks'));
+});
+
+test('a write that changes only bookkeeping, or nothing, leaves no image', () => {
+  const db = fresh();
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t1', 'Report', 1)").run();
+  open(db);
+  db.prepare("UPDATE tasks SET version = version + 1, updated_at = 9 WHERE id = 't1'").run();
+  db.prepare("UPDATE tasks SET title = 'Report' WHERE id = 't1'").run();
+  close(db);
+  assert.deepEqual(changes(db), []);
+  assert.deepEqual(BOOKKEEPING, ['version', 'updated_at']);
+});
+
+test('with no act open nothing is recorded', () => {
+  const db = fresh();
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t1', 'Report', 1)").run();
+  db.prepare("UPDATE tasks SET title = 'x' WHERE id = 't1'").run();
+  db.prepare("INSERT INTO day_state (day, started_at, start_source, created_at) VALUES ('2030-01-07', 1, 'app', 1)").run();
+  db.prepare("DELETE FROM tasks").run();
+  assert.deepEqual(changes(db), []);
+});
+
+test('a row removed by a cascade is recorded', () => {
+  // Deleting a project unassigns its tasks (ON DELETE SET NULL): update images of the tasks.
+  const db = fresh();
+  db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p1', 'Home', '#123456', 1)").run();
+  db.prepare("INSERT INTO tasks (id, title, project_id, created_at) VALUES ('t1', 'Gate', 'p1', 1), ('t2', 'Roof', 'p1', 2)").run();
+  open(db);
+  db.prepare("DELETE FROM projects WHERE id = 'p1'").run();
+  close(db);
+  const list = changes(db);
+  assert.deepEqual(list.map((c) => [c.tbl, c.row_id, c.op]).sort(), [['projects', 'p1', 'delete'], ['tasks', 't1', 'update'], ['tasks', 't2', 'update']]);
+  assert.deepEqual(list.filter((c) => c.tbl === 'tasks').map((c) => [c.before.project_id, c.after.project_id]), [['p1', null], ['p1', null]]);
+});
+
+test('an imported event and an occurrence of a series leave no image; an event Flow owns does', () => {
+  const db = fresh();
+  open(db);
+  db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at, source_id, external_uid) VALUES ('imp', 'From work', 1, 2, 1, 'cal1', 'u1')").run();
+  db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at, series_id, occurrence_day) VALUES ('occ', 'Gym', 1, 2, 1, 's1', '2030-01-07')").run();
+  db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES ('own', 'Dentist', 1, 2, 1)").run();
+  db.prepare("UPDATE events SET title = 'Changed'").run();
+  db.prepare('DELETE FROM events').run();
+  close(db);
+  assert.deepEqual(changes(db).map((c) => [c.row_id, c.op]), [['own', 'insert'], ['own', 'update'], ['own', 'delete']]);
+});
+
+test('a replan that moves blocks records nothing; pinning records one image', () => {
+  const db = fresh();
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t', 'Report', 1)").run();
+  db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq, locked) VALUES ('b1', 't', 100, 200, 0, 0), ('b2', 't', 300, 400, 1, 0)").run();
+  open(db);
+  db.prepare("UPDATE schedule_blocks SET start_ts = start_ts + 50, end_ts = end_ts + 50").run();
+  db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq, locked) VALUES ('b3', 't', 500, 600, 2, 0)").run();
+  db.prepare("DELETE FROM schedule_blocks WHERE id = 'b2'").run();
+  db.prepare("UPDATE schedule_blocks SET locked = 1 WHERE id = 'b1'").run();
+  db.prepare("UPDATE schedule_blocks SET locked = 1 WHERE id = 'b1'").run();
+  close(db);
+  const list = changes(db);
+  assert.deepEqual(list.map((c) => [c.tbl, c.row_id, c.op, c.before.locked, c.after.locked]), [['schedule_blocks', 'b1', 'update', 0, 1]]);
+});
+
+test('capture items are recorded when they change, not when they are made', () => {
+  const db = fresh();
+  db.prepare("INSERT INTO captures (id, text, status, next_attempt_at, created_at, kind) VALUES ('c1', 'milk', 'done', 0, 0, 'capture')").run();
+  open(db);
+  db.prepare("INSERT INTO capture_items (id, capture_id, position, kind, title, status, created_at) VALUES ('i1', 'c1', 0, 'task', 'Milk', 'open', 0)").run();
+  db.prepare("UPDATE capture_items SET status = 'applied', entity_type = 'task', entity_id = 't1' WHERE id = 'i1'").run();
+  close(db);
+  assert.deepEqual(changes(db).map((c) => [c.tbl, c.op, c.before.status, c.after.status]), [['capture_items', 'update', 'open', 'applied']]);
+});
+
+test('no journaled table has a secret column', () => {
+  // The tables that hold secrets or credentials: their rows are never copied into the journal.
+  const SECRETS = ['settings', 'calendar_sources', 'api_tokens', 'sessions', 'buddies', 'kv'];
+  assert.deepEqual(Object.keys(JOURNALED).filter((t) => SECRETS.includes(t)), []);
+  const db = fresh();
+  for (const table of Object.keys(JOURNALED)) {
+    assert.deepEqual(columnsOf(db, table).filter((c) => /secret|password|token_hash|api_key|credential/i.test(c)), [], table);
+  }
+});
+
+test('no journaled table is written with REPLACE', () => {
+  // A replaced row would be a delete and an insert the delete trigger does not see as one change.
+  const dir = new URL('../../src/', import.meta.url).pathname;
+  const files = fs.readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.js')).map((f) => path.join(dir, f));
+  const found = [];
+  for (const file of files) {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const m of text.matchAll(/(?:OR\s+REPLACE\s+INTO|REPLACE\s+INTO)\s+"?(\w+)/gi)) {
+      if (Object.keys(JOURNALED).includes(m[1])) found.push(`${path.basename(file)}: ${m[0]}`);
+    }
+  }
+  assert.deepEqual(found, []);
+});

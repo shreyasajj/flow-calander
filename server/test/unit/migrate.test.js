@@ -421,8 +421,7 @@ test('migration 6 records no report time for existing tasks: their blocks in pro
 // ---------- migration 7: the profile and day types ----------
 
 /** A database at migration 6 with a task, an event and a series, and the settings row `app` when given. */
-function atSix(app) {
-  const db = mem();
+function atSix(app, db = mem()) {
   migrate(db, MIGRATIONS.slice(0, 6));
   db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t', 'x', 1)").run();
   db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES ('e', 'Meeting', 1, 2, 3)").run();
@@ -449,7 +448,7 @@ function weekFromRows(rows) {
 test('migration 7 turns the saved hours into windows of the usual week', () => {
   const workHours = { ...DEFAULT_WORK_HOURS, mon: { enabled: true, start: '08:30', end: '16:00' }, sat: { enabled: false, start: '10:00', end: '14:00' } };
   const db = atSix({ horizonDays: 9, workHours, personalHours: DEFAULT_PERSONAL_HOURS });
-  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['profile', 'day-windows']);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 8)).applied, ['profile', 'day-windows']);
   for (const [area, hours] of [['work', workHours], ['personal', DEFAULT_PERSONAL_HOURS]]) {
     assert.deepEqual(weekFromRows(usualWindows(db, area)), dayWindows(hours, MONDAY, MONDAY + 7 * 24 * 60 * MIN), area);
   }
@@ -603,7 +602,7 @@ test('migration 8 adds an empty table and changes no row', () => {
   db.prepare("INSERT INTO day_overrides (day, day_profile_id, created_at) VALUES ('2030-01-08', 'day_off', 1)").run();
   db.prepare("INSERT OR REPLACE INTO profile (key, value, source, updated_at) VALUES ('day_shape', 'true', 'owner', 1)").run();
   const before = snapshot(db);
-  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['day-windows']);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 8)).applied, ['day-windows']);
   const after = snapshot(db);
   assert.deepEqual(Object.keys(after.rows).filter((t) => t !== 'day_windows'), Object.keys(before.rows));
   for (const table of Object.keys(before.rows)) assert.deepEqual(after.rows[table], before.rows[table], table);
@@ -611,4 +610,49 @@ test('migration 8 adds an empty table and changes no row', () => {
   assert.deepEqual(after.schema.filter((x) => !before.schema.some((y) => y.name === x.name)).map((x) => `${x.type} ${x.name}`), ['index day_windows_day', 'index sqlite_autoindex_day_windows_1', 'table day_windows'], 'the table, its key and its index');
   assert.deepEqual(columns(db, 'day_windows'), ['id', 'day', 'start_minute', 'end_minute', 'area', 'discretionary', 'source', 'created_at']);
   assert.ok(indexExists(db, 'day_windows_day'));
+});
+
+// ---------- migration 9: the journal ----------
+
+test('migration 9 adds three empty tables and changes no row', () => {
+  // A database at 8 with rows in every table an act can touch.
+  const db = atSix({ horizonDays: 9 });
+  migrate(db, MIGRATIONS.slice(0, 8));
+  db.prepare("INSERT INTO plans (id, created_at, reason, summary, duration_ms) VALUES ('p1', 5, 'test', '{}', 1)").run();
+  db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq, locked, plan_id) VALUES ('b1', 't', 100, 200, 0, 1, 'p1')").run();
+  db.prepare("INSERT INTO captures (id, text, status, next_attempt_at, created_at, kind) VALUES ('c1', 'buy milk', 'done', 0, 0, 'capture')").run();
+  db.prepare("INSERT INTO capture_items (id, capture_id, position, kind, title, status, created_at) VALUES ('i1', 'c1', 0, 'task', 'Buy milk', 'open', 0)").run();
+  db.prepare("INSERT INTO day_overrides (day, day_profile_id, created_at) VALUES ('2030-01-08', 'day_off', 1)").run();
+  db.prepare("INSERT INTO day_windows (id, day, start_minute, end_minute, area, created_at) VALUES ('w1', '2030-01-08', 1080, 1200, 'work', 1)").run();
+  db.prepare("INSERT INTO day_state (day, started_at, start_source, created_at) VALUES ('2030-01-08', 5, 'app', 5)").run();
+  const before = snapshot(db);
+  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['journal']);
+  const after = snapshot(db);
+  const added = ['journal', 'journal_changes', 'journal_open'];
+  assert.deepEqual(Object.keys(after.rows).filter((t) => !added.includes(t)), Object.keys(before.rows));
+  for (const table of Object.keys(before.rows)) assert.deepEqual(after.rows[table], before.rows[table], table);
+  for (const table of added) assert.deepEqual(after.rows[table], [], table);
+  // The triggers record nothing while no act is open.
+  db.prepare("UPDATE tasks SET title = 'Changed'").run();
+  db.prepare("DELETE FROM day_windows").run();
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal_changes').get().n, 0);
+  assert.ok(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'journal_%'").get().n >= 17);
+});
+
+test('migration 9 failing leaves schema 8, the rows as they were and a backup that opens', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'flow.db');
+  const db = new Database(file);
+  atSix(undefined, db);
+  migrate(db, MIGRATIONS.slice(0, 8));
+  const before = snapshot(db);
+  const broken = { ...MIGRATIONS[8], up(d) { MIGRATIONS[8].up(d); throw new Error('disk full'); } };
+  assert.throws(() => migrate(db, [...MIGRATIONS.slice(0, 8), broken], { backupDir: dir, now: () => 7 }), /Migration 9 journal failed: disk full/);
+  assert.equal(schemaVersion(db), 8);
+  assert.deepEqual(snapshot(db), before);
+  const backup = new Database(path.join(dir, 'flow-pre-v9-7.db'), { readonly: true });
+  assert.equal(schemaVersion(backup), 8);
+  assert.deepEqual(snapshot(backup).rows, before.rows);
+  backup.close();
+  db.close();
 });

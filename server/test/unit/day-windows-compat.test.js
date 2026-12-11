@@ -63,7 +63,7 @@ test('after migration 8 a database at schema 7 plans the same blocks, health and
     const previous = db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks').all();
     const later = [now + 20 * MIN, now + 7 * 60 * MIN].map((at) => [at, planSchedule({ ...schema7Input(db, at, deps()), makeId: ids(`n${seed}-`) })]);
 
-    assert.deepEqual(migrate(db, MIGRATIONS).applied, ['day-windows'], `seed ${seed}`);
+    assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 8)).applied, ['day-windows'], `seed ${seed}`);
     const key = (x) => `${x.id} ${x.task_id} ${x.start_ts}-${x.end_ts} ${x.seq} ${x.locked}`;
     assert.deepEqual(computePlan(db, now, deps()).blocks.map(key).sort(), previous.map(key).sort(), `seed ${seed}: the stored blocks at the moment of the upgrade`);
     for (const [at, old] of later) {
