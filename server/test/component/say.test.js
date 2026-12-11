@@ -35,6 +35,23 @@ const readDb = (fn) => {
   const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
   try { return fn(db); } finally { db.close(); }
 };
+const revisionNow = async () => (await server.api('/revision')).data.revision;
+/**
+ * Before a test counts the revision: thoughts of earlier tests that the model failed on are retried
+ * in the background for as long as the server runs, and each attempt moves the revision. They are
+ * deleted, and the revision is waited on until it holds still for two capture ticks (an attempt
+ * already running ends).
+ */
+async function quietInbox() {
+  for (const c of (await server.api('/captures?limit=200')).data.captures) {
+    if (c.status !== 'processed') await server.api(`/captures/${c.id}`, { method: 'DELETE' });
+  }
+  await waitFor(async () => {
+    const rev = await revisionNow();
+    await new Promise((resolve) => setTimeout(resolve, 2 * Number(CAPTURE_ENV.CAPTURE_TICK_MS)));
+    return rev === await revisionNow();
+  }, { what: 'the revision to hold still' });
+}
 async function token(scopes) {
   const { data } = await server.api('/tokens', { method: 'POST', body: { name: `Token ${scopes.join(' ')}`, scopes } });
   return data;
@@ -291,7 +308,8 @@ describe('questions (P5)', () => {
   });
 
   test('a question moves no revision; a thought captured does', async () => {
-    const revision = async () => (await server.api('/revision')).data.revision;
+    const revision = revisionNow;
+    await quietInbox();
     const rev = await revision();
     for (const text of ['am I free', 'what are my deadlines', 'do I have two hours', "what's my plan today", "what's next", 'why that', 'what should I do now']) {
       assert.equal((await sayIt({ text })).status, 200, text);
@@ -385,6 +403,10 @@ describe('the day starts (P4 Task 14)', () => {
   });
 
   test('"I\'m awake" through /say starts the day and replans it', async () => {
+    // The plan below is made and then kept by the start's replan: not across a quarter hour, where
+    // the planner's grid moves under it. Close to one, wait it out.
+    const toQuarter = 15 * MIN - (Date.now() % (15 * MIN));
+    if (toQuarter < 10_000) await new Promise((resolve) => setTimeout(resolve, toQuarter + 100));
     const { data: profile } = await server.api('/profile');
     assert.equal((await server.api('/profile', { method: 'PUT', body: { version: profile.version, values: { day_shape: true } } })).status, 200);
     const all = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
@@ -404,6 +426,7 @@ describe('the day starts (P4 Task 14)', () => {
     for (const b of schedule.blocks) assert.ok(b.start_ts >= Date.now() - 15 * MIN, 'nothing before the start');
     assert.equal(modelAsked("I'm awake"), false, 'the model was not asked');
     // Said again: when the day started, and nothing written.
+    await quietInbox();
     const plans = readDb((db) => db.prepare('SELECT COUNT(*) AS n FROM plans').get().n);
     const rev = (await server.api('/revision')).data.revision;
     const again = await sayIt({ text: 'good morning' });
