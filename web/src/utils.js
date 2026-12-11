@@ -672,14 +672,15 @@ const WHY_NOT = {
 /** Why a change cannot be taken back (a line's `why_not`), in one sentence, or null. */
 export const describeWhyNot = (code) => WHY_NOT[code] ?? null;
 
-/** Who made a change: null for the owner, "Flow", a buddy's name, "Said to Flow" or "Another app" for an integration. */
+/** Who made a change: null for the owner, "Flow" (also any kind this UI does not know), a buddy's name, "Said to Flow" or "Another app" for an integration. */
 export function describeActor(line, buddies = []) {
   const [kind, id] = String(line.actor).split(/:(.*)/);
   if (kind === 'user') return null;
   if (kind === 'system') return 'Flow';
   if (kind === 'buddy') return buddies.find((b) => b.id === id)?.name ?? 'A buddy';
   if (kind === 'integration') return line.capture_id ? 'Said to Flow' : 'Another app';
-  return null;
+  // A kind this UI does not know (a newer server's) is not the owner: it is Flow's.
+  return 'Flow';
 }
 
 const LEVELS = { auto: 'Does it', notify: 'Does it and tells you', confirm: 'Never by itself' };

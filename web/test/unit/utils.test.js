@@ -319,7 +319,9 @@ describe('the words of recent changes', () => {
     expect(describeActor({ actor: 'buddy:gone' }, buddies)).toBe('A buddy');
     expect(describeActor({ actor: 'integration:tok1', capture_id: 'c1' }, buddies)).toBe('Said to Flow');
     expect(describeActor({ actor: 'integration:tok1', capture_id: null })).toBe('Another app');
-    expect(describeActor({ actor: 'someone:new' })).toBeNull();
+    // An actor this UI does not know (a newer server's) is not shown as the owner.
+    expect(describeActor({ actor: 'someone:new' })).toBe('Flow');
+    expect(describeActor({ actor: 'scheduler' })).toBe('Flow');
   });
 
   it('what Flow does by itself, in words for each level; a level this UI does not know has none', () => {
