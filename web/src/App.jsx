@@ -549,6 +549,7 @@ export default function App() {
             health={schedule.health}
             blocks={schedule.blocks}
             issues={schedule.issues}
+            relaxed={schedule.relaxed}
             projectMap={projectMap}
             refresh={refresh}
             notify={notify}
@@ -587,6 +588,7 @@ export default function App() {
           planning={planning}
           dayAware={dayInfo !== null}
           guessedContext={modal.task && guessedContext[modal.task.id]}
+          relaxed={schedule.relaxed}
           issues={schedule.issues}
           taskMap={taskMap}
           onClose={closeForm}

@@ -159,7 +159,35 @@ const REASONS = {
   outside_hours: (b) => `${fmtDuration(b.minutes)} is outside your hours`,
   too_late: (b) => `it needs ${fmtDuration(b.minutes)} more than the time left`,
   fragments: (b) => `${fmtDuration(b.minutes)} is in pieces too short to use`,
+  // From P4: hard busy time, the share of personal time kept free, and breaks at their shortest.
+  sleep: (b) => `${fmtDuration(b.minutes)} of that is night`,
+  travel: (b) => `${fmtDuration(b.minutes)} is travel${b.title ? ` for “${b.title}”` : ''}`,
+  commute: (b) => `${fmtDuration(b.minutes)} is your commute`,
+  kept_free: (b) => `${fmtDuration(b.minutes)} is kept free: Flow does not plan all of your personal time`,
+  breaks: (b) => `${fmtDuration(b.minutes)} is breaks that cannot be shorter`,
 };
+
+/** "is done by Fri, Jan 9, 4:00 PM", or "is done in time" for a task without a deadline. */
+const doneBy = (task) => (task?.deadline_ts ? `is done by ${fmtDateTime(task.deadline_ts)}` : 'is done in time');
+// What the plan relaxed for a deadline (schedule.relaxed, a server from P4 on), for one task.
+const RELAXED = {
+  recovery: (task, name) => `Breaks are shortened so that “${name}” ${doneBy(task)}`,
+  transitions: (task, name) => `Switching time is dropped so that “${name}” ${doneBy(task)}`,
+  utilisation: (task, name) => `“${name}” uses time Flow would have kept free, to meet its date`,
+};
+
+/**
+ * What the plan relaxed, as sentences for each task it names: { taskId: string[] }, in the plan's
+ * order. Nothing relaxed (or an older server) says nothing; a rule this UI does not know is skipped.
+ */
+export function describeRelaxed(relaxed = [], taskMap = {}) {
+  const out = {};
+  for (const { rule, task_ids: ids } of relaxed) {
+    if (!RELAXED[rule]) continue;
+    for (const id of ids) (out[id] ??= []).push(RELAXED[rule](taskMap[id], taskMap[id]?.title || 'this task'));
+  }
+  return out;
+}
 
 /** A PATCH of a task, naming the version the client holds when it has one. */
 const taskPatch = (id, fields, taskMap) => {

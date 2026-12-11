@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
 import { patch } from '../api.js';
-import { fmtDuration, fmtDateTime, describeIssues, PRIORITY_LABELS, PRIORITY_COLORS } from '../utils.js';
+import { fmtDuration, fmtDateTime, describeIssues, describeRelaxed, PRIORITY_LABELS, PRIORITY_COLORS } from '../utils.js';
 
-function TaskRow({ task, project, health, issue, nextBlock, onEdit, refresh, notify }) {
+function TaskRow({ task, project, health, issue, relaxed, nextBlock, onEdit, refresh, notify }) {
   const done = task.status === 'done';
   const toggle = async (e) => {
     e.stopPropagation();
@@ -43,6 +43,7 @@ function TaskRow({ task, project, health, issue, nextBlock, onEdit, refresh, not
               ⚠ {[issue.headline, issue.reasons.slice(0, 2).join(', ')].filter(Boolean).join(' — ')}
             </span>
           )}
+          {!done && relaxed && <span className="hint relaxed-note">{relaxed.join('. ')}</span>}
           {risk && !issue && (
             <span className="danger">
               ⚠ {health.unscheduledMinutes > 0
@@ -56,7 +57,9 @@ function TaskRow({ task, project, health, issue, nextBlock, onEdit, refresh, not
   );
 }
 
-export default function Tasks({ tasks, health, blocks, issues, projectMap, refresh, notify, onEdit, onNew, onNewProject, onInbox, inboxCount = 0, inboxNote }) {
+export default function Tasks({ tasks, health, blocks, issues, relaxed, projectMap, refresh, notify, onEdit, onNew, onNewProject, onInbox, inboxCount = 0, inboxNote }) {
+  // What the plan relaxed to meet a deadline (a server from P4 on): one quiet line on the task.
+  const relaxedByTask = useMemo(() => describeRelaxed(relaxed, Object.fromEntries(tasks.map((t) => [t.id, t]))), [relaxed, tasks]);
   // What the plan could not fit (a server from P3 on): the first issue of each task, in words.
   const issueByTask = useMemo(() => {
     const taskMap = Object.fromEntries(tasks.map((t) => [t.id, t]));
@@ -98,6 +101,7 @@ export default function Tasks({ tasks, health, blocks, issues, projectMap, refre
             project={t.project_id ? projectMap[t.project_id] : null}
             health={health[t.id]}
             issue={issueByTask[t.id]}
+            relaxed={relaxedByTask[t.id]}
             nextBlock={nextBlockByTask[t.id]}
             onEdit={onEdit}
             refresh={refresh}

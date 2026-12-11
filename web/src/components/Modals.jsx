@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { post, patch, del } from '../api.js';
 import {
   toLocalInput, fromLocalInput, fmtDuration, fmtDateTime, MIN, describeIssues, durationChoices, mergeEdit,
-  PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS,
+  PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS, describeRelaxed,
 } from '../utils.js';
 
 function Modal({ title, children, onClose }) {
@@ -108,7 +108,7 @@ const OPTION_FIELDS = {
  * or get there and back. `guessedContext` is the kind a capture guessed for this task, if it did.
  */
 export function TaskModal({
-  task, draft, projects, buddies = [], planning = false, issues, taskMap = {}, onClose, onSaved, onChanged, dayAware = false, guessedContext,
+  task, draft, projects, buddies = [], planning = false, issues, taskMap = {}, onClose, onSaved, onChanged, dayAware = false, guessedContext, relaxed,
 }) {
   const [version, setVersion] = useState(task?.version); // the version of the task this form holds
   const [base, setBase] = useState(() => task && taskForm(task)); // the task as that version has it
@@ -123,6 +123,8 @@ export function TaskModal({
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const issue = useMemo(() => task && describeIssues(issues, { ...taskMap, [task.id]: { ...task, version } })
     .find((d) => d.issue.task_id === task.id), [task, issues, taskMap, version]);
+  // What the plan relaxed so that this task meets its deadline (a server from P4 on).
+  const relaxedNote = useMemo(() => task && describeRelaxed(relaxed, { ...taskMap, [task.id]: task })[task.id], [task, relaxed, taskMap]);
 
   const fields = {
     title: ['Title', (v) => `“${v}”`],
@@ -250,6 +252,7 @@ export function TaskModal({
             )}
           </section>
         )}
+        {relaxedNote && <div className="hint relaxed-note">{relaxedNote.join('. ')}</div>}
         {applied && <div className="hint ok">✓ {applied}</div>}
         {clash && (
           <ConflictNotice clash={clash} fields={fields} onUseTheirs={() => { setForm((f) => takeTheirs(f, clash)); setClash(null); }} />

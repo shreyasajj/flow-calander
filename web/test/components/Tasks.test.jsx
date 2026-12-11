@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import Tasks from '../../src/components/Tasks.jsx';
 import { installFakeServer, sampleData, fail } from '../fakeServer.js';
 
-function setup({ routes = {}, tasks } = {}) {
+function setup({ routes = {}, tasks, issues, relaxed } = {}) {
   const data = sampleData();
   if (tasks) data.tasks = tasks;
   const server = installFakeServer({ data, routes: { 'PATCH /tasks/t1': (req) => ({ task: { ...data.tasks[0], ...req.body } }), ...routes } });
@@ -18,6 +18,8 @@ function setup({ routes = {}, tasks } = {}) {
     onEdit: vi.fn(),
     onNew: vi.fn(),
     onNewProject: vi.fn(),
+    issues,
+    relaxed,
   };
   render(<Tasks {...props} />);
   return { server, props };
@@ -179,5 +181,25 @@ describe('<Tasks> unhappy paths', () => {
   it('...and shows no inbox button otherwise', () => {
     setup();
     expect(screen.queryByRole('button', { name: /Inbox/ })).toBeNull();
+  });
+});
+
+describe('<Tasks> what day shape did (a server from P4 on)', () => {
+  const row = (title) => screen.getByText(title).closest('.task-row');
+
+  it('a task that made its deadline by shorter breaks says so', () => {
+    setup({ relaxed: [{ rule: 'recovery', task_ids: ['t2'] }] });
+    expect(within(row('Mow the lawn')).getByText(/^Breaks are shortened so that “Mow the lawn” is done by /)).toBeInTheDocument();
+    expect(within(row('Write report')).queryByText(/shortened/)).toBeNull();
+  });
+
+  it('a task that does not fit because of the night says so', () => {
+    setup({ issues: [{ kind: 'no_room_in_horizon', task_id: 't2', shortfall_minutes: 60, window: {}, because: [{ type: 'sleep', minutes: 480 }], options: [] }] });
+    expect(within(row('Mow the lawn')).getByText("⚠ 1h doesn't fit — 8h of that is night")).toBeInTheDocument();
+  });
+
+  it('a plan from an older server shows neither', () => {
+    setup();
+    expect(screen.queryByText(/shortened|dropped|kept free|night/)).toBeNull();
   });
 });

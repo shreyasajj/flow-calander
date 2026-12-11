@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   MIN, DAY, startOfWeek, addDays, fmtTime, fmtDateTime, fmtDuration, toLocalInput, fromLocalInput, describeIssue, durationChoices, mergeEdit,
-  localDay, streaksOf, describeShape, describeDayShape, clockOf,
+  localDay, streaksOf, describeShape, describeDayShape, clockOf, describeRelaxed,
 } from '../../src/utils.js';
 
 describe('utils', () => {
@@ -118,7 +118,7 @@ describe('describeIssue: what does not fit, in words', () => {
     expect(describeIssue(issue({ kind: 'needs_a_nap' }), tasks)).toBeNull();
     const described = describeIssue(issue({
       kind: 'hard_deadline_miss',
-      because: [{ type: 'sleep', minutes: 480 }, { type: 'fragments', minutes: 30 }],
+      because: [{ type: 'daydreaming', minutes: 480 }, { type: 'fragments', minutes: 30 }],
       options: [{ action: 'add_window' }, { action: 'reduce_estimate', minutes: 30 }],
     }), tasks);
     expect(described.reasons).toEqual(['30m is in pieces too short to use']);
@@ -214,5 +214,57 @@ describe('describeDayShape: what day shape does, in one sentence', () => {
     expect(clockOf(0)).toBe('00:00');
     expect(clockOf(1410)).toBe('23:30');
     expect(clockOf(1470)).toBe('00:30');
+  });
+});
+
+describe('the reasons and relaxations of day shape (P4)', () => {
+  const due = new Date(2030, 0, 9, 16).getTime();
+  const tasks = {
+    t1: { id: 't1', title: 'Report', deadline_ts: due },
+    t2: { id: 't2', title: 'Tax return', deadline_ts: due },
+    t3: { id: 't3', title: 'Read', deadline_ts: null },
+  };
+  const reasons = (because) => describeIssue({ kind: 'hard_deadline_miss', task_id: 't1', shortfall_minutes: 30, window: {}, because, options: [] }, tasks).reasons;
+
+  it('each new reason has its sentence', () => {
+    expect(reasons([
+      { type: 'sleep', minutes: 450 }, { type: 'travel', minutes: 45, title: 'Dentist' }, { type: 'travel', minutes: 30 },
+      { type: 'commute', minutes: 60 }, { type: 'kept_free', minutes: 120 }, { type: 'breaks', minutes: 45 },
+    ])).toEqual([
+      '7h 30m of that is night', '45m is travel for “Dentist”', '30m is travel', '1h is your commute',
+      '2h is kept free: Flow does not plan all of your personal time', '45m is breaks that cannot be shorter',
+    ]);
+  });
+
+  it('a reason of a type this UI does not know is skipped', () => {
+    expect(reasons([{ type: 'gravity', minutes: 10 }, { type: 'sleep', minutes: 60 }])).toEqual(['1h of that is night']);
+  });
+
+  it('each relaxed rule has its sentence and names the task', () => {
+    expect(describeRelaxed([
+      { rule: 'recovery', task_ids: ['t1'] },
+      { rule: 'transitions', task_ids: ['t1', 't3'] },
+      { rule: 'utilisation', task_ids: ['t2'] },
+    ], tasks)).toEqual({
+      t1: [
+        `Breaks are shortened so that “Report” is done by ${fmtDateTime(due)}`,
+        `Switching time is dropped so that “Report” is done by ${fmtDateTime(due)}`,
+      ],
+      t3: ['Switching time is dropped so that “Read” is done in time'],
+      t2: ['“Tax return” uses time Flow would have kept free, to meet its date'],
+    });
+  });
+
+  it('a task the list does not know is named all the same', () => {
+    expect(describeRelaxed([{ rule: 'utilisation', task_ids: ['gone'] }], tasks)).toEqual({ gone: ['“this task” uses time Flow would have kept free, to meet its date'] });
+  });
+
+  it('nothing relaxed says nothing', () => {
+    expect(describeRelaxed([], tasks)).toEqual({});
+    expect(describeRelaxed(undefined, tasks)).toEqual({});
+  });
+
+  it('a relaxed rule this UI does not know is skipped', () => {
+    expect(describeRelaxed([{ rule: 'lunch', task_ids: ['t1'] }], tasks)).toEqual({});
   });
 });
