@@ -272,6 +272,30 @@ Built by `docs/superpowers/plans/2026-12-10-phase-4.md`. Where the code differs 
 
 Known limits: a break is shown only after a session of at least the minimum length; the target cannot know what was really worked earlier in the day; a kind of activity guessed by the assistant is stored like one the owner chose.
 
+**Room in the budget (P5 Task 1).** The heaviest case (half the deadlines hard, every rule on) took 175–185 ms of CPU at 30 days, at the budget once the unit suite ran beside it. A profile showed 70% of the time in option trials (each a whole settle with the ladder) and a third of all time in `pieceIn`, where a task with no room left walks every free interval to the horizon; most of those intervals are the breaks between sessions, which end before the task could start. Nothing about placement changed; five things are no longer done twice:
+
+- `pieceIn` rules out an interval before asking anything of its neighbours when the minimum block cannot fit after the earliest start it could take (the break after a long session, or the streak gap, already ends past the interval).
+- The pass order is sorted once per list of tasks and plan, not once per run.
+- The free lists a run starts from are made once per plan and start, and copied.
+- An issue's reasons read events, busy time and blocks merged once per plan, not once per issue.
+- Two options asking for the same change (the same task deferred to the same moment by two issues) are planned once.
+
+`planSchedule({ options: false })` plans without trying any option (every issue lists none; everything else is identical): for a plan that is only compared, never stored (P5's "could I take this off?").
+
+The fingerprints of every plan of the property corpus (all variations and day starts, in UTC, `America/New_York` and `Asia/Kolkata`; `server/test/unit/fixtures/plan-fingerprints.json`) are those recorded from the planner before the change. CPU medians on the development machine, `TZ=UTC`, without coverage (before → after):
+
+| Case (200 tasks, 120 events) | 30 days: plan / replan | 60 days: plan / replan |
+|---|---|---|
+| Plain | 10 / 10 → 5 / 4 | 14 / 14 → 8 / 8 |
+| Plain, forty extra obligations | 19 / 19 → 11 / 9 | 26 / 26 → 14 / 13 |
+| Rules | 15 / 16 → 6 / 6 | 34 / 47 → 16 / 22 |
+| Rules, forty extra obligations | 77 / 84 → 38 / 38 | 177 / 193 → 79 / 86 |
+| Half the deadlines hard, rules | 176 / 183 → 92 / 95 | 257 / 301 → 142 / 162 |
+| The same, forty extra obligations | 133 / 142 → 67 / 71 | 232 / 256 → 113 / 124 |
+| One more plan without options, two hours taken (rules / half hard) | 15 / 136 → 6 / 26 | 45 / 302 → 17 / 45 |
+
+At 60 days every case is now inside the 200 ms budget; the heaviest replan (162 ms) is the bound. What remains is the release loop of a run with many kept positions (each released block plans the carried blocks again from the start), which only a restructuring of `run` would remove.
+
 ## 9. Step 7 (P5): latest feasible start, freedom, what-if
 
 **Score for pass 2** (explainable; each term is stored with the placement so "why this?" lists the top two):

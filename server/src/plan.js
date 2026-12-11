@@ -58,6 +58,32 @@ function mergedBusy(input, from, to, travel) {
   return merged;
 }
 
+/**
+ * The free lists of a run before anything is placed, from `from` to the horizon end `to`: `free`, on
+ * the grid, less events and every kind of busy time (freeList); `pads`, exact, where a block and its
+ * way there and back may lie (with rules a way may cross an event's travel buffer: one journey; not
+ * an event, sleep or a commute; without rules nothing else may be there). Every run of one plan with
+ * the same windows and start reads the same, so each is made once (`input.bases`, made by
+ * planInput). Read only: a run copies them.
+ */
+function freeLists(input, from, to) {
+  let byFrom = input.bases.get(input.areas);
+  if (!byFrom) input.bases.set(input.areas, (byFrom = new Map()));
+  let lists = byFrom.get(from);
+  if (!lists) {
+    const { areas } = input;
+    const busy = mergedBusy(input, from, to, true);
+    const padBusy = input.shape ? mergedBusy(input, from, to, false) : busy;
+    const exact = (list) => clipWindows(list, from, to).flatMap(([s, e]) => subtractBusy(s, e, padBusy).map((f) => [f.start, f.end]));
+    lists = {
+      free: { work: freeList(areas.work, busy, from, to), personal: freeList(areas.personal, busy, from, to) },
+      pads: { work: exact(areas.work), personal: exact(areas.personal) },
+    };
+    byFrom.set(from, lists);
+  }
+  return lists;
+}
+
 // Subtract a sorted, merged list of busy intervals from one window.
 export function subtractBusy(winStart, winEnd, busy) {
   const free = [];
@@ -212,6 +238,20 @@ export function taskOrder(a, b) {
   return a.created_at - b.created_at || byId(a, b);
 }
 
+/**
+ * The order of the two passes: hard deadlines (hardOrder), then everything else (taskOrder). One
+ * plan runs the same list of tasks many times over (rounds, rungs, releases, an option's trial), so
+ * it is sorted once per list and plan (`input.orders`, made by planInput). Read only.
+ */
+function passOrder({ tasks, orders }) {
+  let order = orders.get(tasks);
+  if (!order) {
+    order = [...tasks.filter(isHard).sort(hardOrder), ...tasks.filter((t) => !isHard(t)).sort(taskOrder)];
+    orders.set(tasks, order);
+  }
+  return order;
+}
+
 /** Order of the first pass: hard deadlines, earliest first; ties by priority, age, id. */
 export function hardOrder(a, b) {
   if (a.deadline_ts !== b.deadline_ts) return a.deadline_ts - b.deadline_ts;
@@ -275,7 +315,7 @@ export function contains(list, s, e) {
  * → { blocks: (carried rows | { task_id, start_ts, end_ts })[], health, byTask }
  */
 function run(input, releaseBefore, drop = []) {
-  const { tasks, settings, now, previous, releaseFrom, areas, shape } = input;
+  const { tasks, settings, now, previous, releaseFrom, shape } = input;
   const startFrom = ceilGrid(now);
   const horizonEnd = horizonEndOf(settings, now);
   const taskById = new Map(tasks.map((t) => [t.id, t]));
@@ -289,27 +329,22 @@ function run(input, releaseBefore, drop = []) {
   // Validity is judged on windows from the start of the earliest offered block (one in progress began
   // before now), counting its way there.
   const windowsFrom = Math.min(startFrom, ...candidates.map((b) => b.start_ts - travelOf(taskById.get(b.task_id)).before));
-  // Sleep, travel and commute are taken like events: nothing new goes there, nothing kept stays there.
-  const busy = mergedBusy(input, windowsFrom, horizonEnd, true);
   const minOf = (task) => Math.min(task.min_chunk_minutes * MIN, leftOf(task));
 
   const released = new Set(drop);
   let free;
   let blocks;
   let remaining;
-  // Where a block and its way there and back may lie, exactly (off the grid: a way there of ten
-  // minutes starts ten minutes before a block on it). With rules a way there or back may cross an
-  // event's travel buffer (one journey); not an event, sleep or a commute; blocks are cut from the
-  // lists exactly, the gaps between them are the rules'. Without rules nothing else may be there.
-  const padBusy = shape ? mergedBusy(input, windowsFrom, horizonEnd, false) : busy;
-  const exact = (list) => clipWindows(list, windowsFrom, horizonEnd).flatMap(([s, e]) => subtractBusy(s, e, padBusy).map((f) => [f.start, f.end]));
+  // Sleep, travel and commute are taken like events: nothing new goes there, nothing kept stays
+  // there. Where a block and its way there and back may lie is judged exactly (off the grid: a way
+  // there of ten minutes starts ten minutes before a block on it); blocks are cut from the lists
+  // exactly, the gaps between them are the rules'.
+  const base = freeLists(input, windowsFrom, horizonEnd);
   let pads;
   for (;;) {
-    free = {
-      work: freeList(areas.work, busy, windowsFrom, horizonEnd),
-      personal: freeList(areas.personal, busy, windowsFrom, horizonEnd),
-    };
-    pads = { work: exact(areas.work), personal: exact(areas.personal) };
+    // Copies: placing cuts them (and never changes an interval in place).
+    free = { work: base.free.work.slice(), personal: base.free.personal.slice() };
+    pads = { work: base.pads.work.slice(), personal: base.pads.personal.slice() };
     blocks = [];
     remaining = new Map(tasks.map((t) => [t.id, leftOf(t)]));
     const keptOf = new Map();
@@ -355,7 +390,7 @@ function run(input, releaseBefore, drop = []) {
   cut(free.work, windowsFrom, startFrom); // nothing new starts in the past
   cut(free.personal, windowsFrom, startFrom);
 
-  const order = [...tasks.filter(isHard).sort(hardOrder), ...tasks.filter((t) => !isHard(t)).sort(taskOrder)];
+  const order = passOrder(input);
   const relaxed = shape ? placeByRules(input, { free, pads, remaining, blocks, order, startFrom }) : new Set();
   if (!shape) for (const task of order) {
     const area = areaOf(task);
@@ -754,6 +789,8 @@ function assignRows(blocks, previous, makeId) {
  * @param {{ day, from, to, percent }[]} [p.days]  with rules: the owner's days and each one's target share
  *   of discretionary time
  * @param {{ rule, task_ids }[]} [p.previousRelaxed]  the stored plan's `relaxed`
+ * @param {boolean} [p.options]  false: no option is tried (every issue lists none) and nothing else
+ *   differs; for a plan that is only compared, never stored (a what-if). Default true.
  * @param {{ from, to }} [p.rebuildDay]  the day just started (Start my day): a block of the stored
  *   plan that starts in it before now, unless pinned, did not happen and is not carried, nor are the
  *   day's rows and the blocks it kept as ended; its work is planned again from now. Blocks still
@@ -766,7 +803,7 @@ function assignRows(blocks, previous, makeId) {
  *   blocks that ended a short while ago, to be stored with the plan.
  */
 export function planSchedule(args) {
-  const { makeId = randomUUID, rebuildDay } = args;
+  const { makeId = randomUUID, rebuildDay, options = true } = args;
   // A day start that drops nothing (nothing of the day began before now, or it is all pinned) is an ordinary replan.
   const begun = (b) => b.start_ts >= rebuildDay.from && b.start_ts < rebuildDay.to && b.start_ts <= args.now && !b.locked;
   const dropping = rebuildDay && [...(args.previous ?? []), ...(args.past ?? [])].some(begun);
@@ -796,14 +833,21 @@ export function planSchedule(args) {
   let tried = 0;
   const relaxed = relaxedOf(input, best);
   // `settled` is what the replan keeps; `replanned()` adds keptCostsNothing (a second settle, so it
-  // is asked only for an option that holds on the first).
+  // is asked only for an option that holds on the first). Two options of different issues can ask
+  // for the same change (the same task deferred to the same moment): it is planned once.
+  const trials = new Map();
   const trial = (changed) => {
+    const key = JSON.stringify([changed.tasks, changed.areas]);
+    if (trials.has(key)) return trials.get(key);
     const asked = { ...changed, anchored: undefined, previous: blocks, previousRelaxed: relaxed, releaseFrom: Infinity };
     const trialId = () => `trial-${tried++}`;
     const settled = settle(asked, trialId);
-    return { ...settled.best, replanned: () => keptCostsNothing(asked, settled, trialId, SETTLE_ROUNDS).best };
+    let replanned;
+    const once = { ...settled.best, replanned: () => (replanned ??= keptCostsNothing(asked, settled, trialId, SETTLE_ROUNDS).best) };
+    trials.set(key, once);
+    return once;
   };
-  const result = { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial), shape: rows, relaxed };
+  const result = { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, options ? trial : null), shape: rows, relaxed };
   // With rules, the blocks that ended a short while ago go with the plan: once they are no longer
   // stored, the next replan still counts them in their session.
   return input.shape ? { ...result, past: input.past } : result;
@@ -850,7 +894,7 @@ function planInput({
   const from = Math.min(ceilGrid(now), ...previous.filter((b) => b.end_ts > now).map((b) => b.start_ts - travelOf(taskById.get(b.task_id)).before));
   const areas = areaLists(windows ?? windowsFromHours(settings, from, horizonEndOf(settings, now)));
   // Previous positions from this moment on are not offered (pins and a block in progress are).
-  const input = { tasks, events, settings, now, previous, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, busy, merged: new Map() };
+  const input = { tasks, events, settings, now, previous, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, busy, merged: new Map(), orders: new WeakMap(), bases: new WeakMap() };
   // The rules are added only when given: without them every step is the plan of P3.
   if (shape) {
     const rules = rulesOf(shape);

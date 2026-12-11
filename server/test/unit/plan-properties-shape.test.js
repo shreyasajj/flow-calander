@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule, taskOrder } from '../../src/plan.js';
-import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, checkFingerprints } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -65,9 +65,12 @@ const newcomer = (input) => ({
   id: 'new', title: 'New', priority: 'asap', status: 'todo', category: 'work', duration_minutes: 90, min_chunk_minutes: 30,
   deadline_ts: Math.floor(input.now / MIN) * MIN + 180 * MIN, deadline_kind: 'hard', created_at: 0,
 });
+/** The variations of each input, by the input. */
+const VARIED = new Map();
 const VARIATIONS = INPUTS.flatMap((input) => {
   const a = plans.get(input);
   const out = [];
+  VARIED.set(input, out);
   const add = (name, varied) => out.push([name, varied, plan(varied, 'v')]);
   add('again', replanOf(input, a));
   // The ladder's seeds are only planned again as they are: their other variations move now past
@@ -99,6 +102,18 @@ const VARIATIONS = INPUTS.flatMap((input) => {
   return out;
 });
 const variation = (name) => VARIATIONS.filter(([n]) => n === name);
+
+test('without options the plan is the same and no option is listed', () => {
+  const blank = (result) => ({ ...result, issues: result.issues.map((i) => ({ ...i, options: [] })) });
+  for (const input of INPUTS) {
+    const without = planSchedule({ ...input, makeId: ids('b'), options: false });
+    assert.ok(without.issues.every((i) => i.options.length === 0), `seed ${input.seed}: an option is listed`);
+    assert.equal(fingerprint(without), fingerprint(blank(plans.get(input))), `seed ${input.seed}`);
+  }
+  for (const [name, input, result] of variation('twenty minutes later')) {
+    assert.equal(fingerprint(planSchedule({ ...input, makeId: ids('v'), options: false })), fingerprint(blank(result)), `seed ${input.seed} ${name}`);
+  }
+});
 
 test('planning again from its own result changes nothing', () => {
   for (const [, input, result] of variation('again')) {
@@ -598,4 +613,15 @@ test('the corpus reaches every shape of a late start', () => {
   assert.ok(short > 5, `${short} with a hard task that became short`);
   assert.ok(night > 20, `${night} after midnight, still the day before`);
   assert.ok(pinned > 10, `${pinned} with a pin before and after the start`);
+});
+
+test('every plan is the plan it was before this phase', () => {
+  // Fingerprints recorded from the planner before Phase 5 (UPDATE_FINGERPRINTS=1 records them):
+  // every seed's plan, the same without grouping and the ladder, each variation, and every start of a day.
+  const groups = new Map(INPUTS.map((input, i) => [`${i} seed ${input.seed}`, [
+    plans.get(input), ...UNGROUPED.filter((u) => u.seed === input.seed && u.tasks === input.tasks).map((u) => ungrouped.get(u)), ...VARIED.get(input).map(([, , r]) => r),
+  ]]));
+  WAKES.forEach((w, i) => groups.set(`wake ${i} seed ${w.input.seed}`, [w.before, w.after]));
+  const compared = checkFingerprints('plan-properties-shape', groups);
+  assert.ok(process.env.UPDATE_FINGERPRINTS === '1' || compared === 0 || compared > 2000, `${compared} plans compared`);
 });

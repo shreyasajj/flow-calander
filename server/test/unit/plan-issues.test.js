@@ -47,6 +47,16 @@ test('a hard deadline that cannot be met is reported with the exact shortfall', 
   assert.equal(r.health[t.id].atRisk, true);
 });
 
+test('without options, the same issue lists none and the plan is the same', () => {
+  const t = hard(360, at(0, 12));
+  const input = { tasks: [t], events: [], settings, now: at(0, 8), previous: [] };
+  const withOptions = planSchedule({ ...input, makeId: () => 'b' });
+  const without = planSchedule({ ...input, makeId: () => 'b', options: false });
+  assert.deepEqual(without.issues, withOptions.issues.map((i) => ({ ...i, options: [] })));
+  assert.deepEqual(without.blocks, withOptions.blocks);
+  assert.equal(withOptions.issues[0].options.length, 2);
+});
+
 test('the reasons name the meeting and the task in the way, largest first', () => {
   const first = hard(60, at(0, 12), { title: 'Call notes' });
   const t = hard(240, at(0, 13));

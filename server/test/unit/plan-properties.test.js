@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, placements, assertPlanValid, applyOption, minutesBefore, countsFrom, horizonOf, localWindows, localMoment } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, placements, assertPlanValid, applyOption, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -89,10 +89,12 @@ const newcomer = (input) => ({
   deadline_ts: Math.floor(input.now / MIN) * MIN + 180 * MIN, deadline_kind: 'hard', created_at: 0,
 });
 
-/** Variations of every seed: [name, input, result, previous]. */
+/** Variations of every seed: [name, input, result, previous]; by the input they vary in VARIED. */
+const VARIED = new Map();
 const VARIATIONS = INPUTS.flatMap((input) => {
   const a = plans.get(input).blocks;
   const out = [];
+  VARIED.set(input, out);
   const add = (name, varied, previous, extra = {}) => out.push([name, varied, plan({ ...varied, previous, ...extra }, 'v'), previous]);
   add('again', input, a);
   const withNew = { ...input, tasks: [...input.tasks, newcomer(input)] };
@@ -140,6 +142,27 @@ const VARIATIONS = INPUTS.flatMap((input) => {
   return out;
 });
 const variation = (name) => VARIATIONS.filter(([n]) => n === name);
+
+test('every plan is the plan it was before this phase', () => {
+  // Fingerprints recorded from the planner before Phase 5 (UPDATE_FINGERPRINTS=1 records them):
+  // every seed's plan and each variation planned from it, in this zone.
+  const groups = new Map(INPUTS.map((input, i) => [`${i} seed ${input.seed}`, [plans.get(input), ...VARIED.get(input).map(([, , r]) => r)]]));
+  const compared = checkFingerprints('plan-properties', groups);
+  assert.ok(process.env.UPDATE_FINGERPRINTS === '1' || compared === 0 || compared > 5000, `${compared} plans compared`);
+});
+
+test('without options the plan is the same and no option is listed', () => {
+  const blank = (result) => ({ ...result, issues: result.issues.map((i) => ({ ...i, options: [] })) });
+  for (const input of INPUTS) {
+    const without = planSchedule({ ...input, makeId: ids('b'), options: false });
+    assert.ok(without.issues.every((i) => i.options.length === 0), `seed ${input.seed}: an option is listed`);
+    assert.equal(fingerprint(without), fingerprint(blank(plans.get(input))), `seed ${input.seed}`);
+  }
+  for (const [name, input, result, previous] of VARIATIONS.filter((_, i) => i % 5 === 0)) {
+    const without = planSchedule({ ...input, previous, makeId: ids('v'), options: false });
+    assert.equal(fingerprint(without), fingerprint(blank(result)), `seed ${input.seed} ${name}`);
+  }
+});
 
 test('planning again from its own result changes nothing', () => {
   for (const [, input, result] of variation('again')) {

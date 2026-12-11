@@ -1,6 +1,8 @@
 // Seeded planner inputs and the rules every plan must keep. No Math.random: a seed is a scenario,
 // and every failure names its seed so it can be replayed with `scenario(seed)`.
-import { AssertionError } from 'node:assert';
+import assert, { AssertionError } from 'node:assert';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { GRID_MS, FREEZE_MINUTES, taskOrder, hardOrder } from '../../src/plan.js';
 
@@ -1139,6 +1141,49 @@ export function assertPlanValid(input, result, options = {}) {
 
 /** What a plan placed, without ids: comparable across runs. */
 export const placements = (result) => result.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]);
+
+/**
+ * A short hash of what a plan decides: its blocks (task, start, end, seq, locked), shape rows,
+ * relaxations, health and issues. Two plans with the same fingerprint place the same work at the
+ * same times and say the same about it.
+ */
+export function fingerprint(result) {
+  const blocks = result.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts, b.seq, b.locked ? 1 : 0]);
+  const text = JSON.stringify([blocks, result.shape ?? null, result.relaxed ?? null, result.health, result.issues]);
+  return createHash('sha256').update(text).digest('hex').slice(0, 16);
+}
+
+/** The fingerprints of every corpus plan as the planner made them before Phase 5, per suite and zone. */
+export const FINGERPRINTS_FILE = new URL('../unit/fixtures/plan-fingerprints.json', import.meta.url);
+
+/**
+ * Compare the fingerprints of `groups` (Map key → results, in a fixed order) with those recorded for
+ * `suite` in this process's zone. With UPDATE_FINGERPRINTS=1 they are recorded instead (run the
+ * property files one at a time: each rewrites the file). A zone with nothing recorded is not judged.
+ * → the number of plans compared
+ */
+export function checkFingerprints(suite, groups) {
+  const zone = process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const section = `${suite} ${zone}`;
+  // One hash per group (its plans' fingerprints in order), so the file stays small.
+  const now = Object.fromEntries([...groups].map(([key, results]) => [key, createHash('sha256').update(results.map(fingerprint).join(' ')).digest('hex').slice(0, 16)]));
+  const all = existsSync(FINGERPRINTS_FILE) ? JSON.parse(readFileSync(FINGERPRINTS_FILE, 'utf8')) : {};
+  if (process.env.UPDATE_FINGERPRINTS === '1') {
+    all[section] = now;
+    const sorted = Object.fromEntries(Object.keys(all).sort().map((k) => [k, all[k]]));
+    writeFileSync(FINGERPRINTS_FILE, `${JSON.stringify(sorted, null, 1)}\n`);
+    return 0;
+  }
+  const recorded = all[section];
+  if (!recorded) return 0;
+  assert.deepEqual(Object.keys(now), Object.keys(recorded), `${section}: the same plans are compared`);
+  let compared = 0;
+  for (const [key, hash] of Object.entries(now)) {
+    assert.equal(hash, recorded[key], `${section}: ${key} plans differently from before`);
+    compared += groups.get(key).length;
+  }
+  return compared;
+}
 
 /** Median duration in milliseconds of `runs` calls of `fn`, after one call to warm up. */
 export function median(fn, runs = 7) {

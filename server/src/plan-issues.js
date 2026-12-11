@@ -61,10 +61,25 @@ function withTravel(tasks, blocks) {
   });
 }
 
-/** Free time inside `windows` that no event, no hard busy time and no block of the plan (with its travel) uses, in ms. */
-function unusedIn(windows, events, blocks) {
-  const busy = mergeIntervals([...events, ...blocks].map((x) => [x.start_ts, x.end_ts]));
-  return windows.reduce((sum, [a, b]) => sum + subtractBusy(a, b, busy).reduce((s, f) => s + f.end - f.start, 0), 0);
+/** Free time inside `windows` less the merged list `taken`, in ms. */
+function unusedIn(windows, taken) {
+  return windows.reduce((sum, [a, b]) => sum + subtractBusy(a, b, taken).reduce((s, f) => s + f.end - f.start, 0), 0);
+}
+
+/**
+ * What every issue of one plan reads, merged once: events and hard busy time (`hard`); those with
+ * every block and its way there and back (`taken`: what no other work may use); busy time by type;
+ * the blocks in start order.
+ */
+function lists(input, { blocks }) {
+  const { tasks, events, busy } = input;
+  const spans = (list) => mergeIntervals(list.map((x) => [x.start_ts, x.end_ts]));
+  return {
+    hard: spans([...events, ...busy]),
+    taken: spans([...events, ...busy, ...withTravel(tasks, blocks)]),
+    byType: new Map(BUSY_TYPES.map((type) => [type, spans(busy.filter((x) => x.type === type))])),
+    sorted: [...blocks].sort((a, b) => a.start_ts - b.start_ts),
+  };
 }
 
 /**
@@ -73,7 +88,7 @@ function unusedIn(windows, events, blocks) {
  * room (in pass order), which includes work due after the horizon that is not planned yet.
  * → [{ kind, task, from, to, shortfall (ms), block?, clashes? }]
  */
-function detect(input, { blocks, health }) {
+function detect(input, { blocks, health }, { taken }) {
   const { tasks, events, settings, now, busy } = input;
   const startFrom = ceilGrid(now);
   const horizonEnd = horizonEndOf(settings, now);
@@ -85,7 +100,7 @@ function detect(input, { blocks, health }) {
     if (shortfall <= 0) continue;
     // With the free time it could not use, it would fit: only the minimum block keeps it out.
     const from = Math.max(startFrom, ceilGrid(task.earliest_start_ts ?? startFrom));
-    const unused = task.deadline_ts > from ? unusedIn(windowsOf(input, task, from, task.deadline_ts), [...events, ...busy], withTravel(tasks, blocks)) : 0;
+    const unused = task.deadline_ts > from ? unusedIn(windowsOf(input, task, from, task.deadline_ts), taken) : 0;
     found.push({ kind: unused >= shortfall ? 'window_too_small' : 'hard_deadline_miss', task, shortfall, from, to: task.deadline_ts });
   }
   const taskById = new Map(tasks.map((t) => [t.id, t]));
@@ -112,18 +127,17 @@ function detect(input, { blocks, health }) {
  * kept_free: what the target holds back); with rules, for a missed deadline, the shortest breaks
  * after sessions that no rung of the ladder may shorten further (breaks). → { because, available (ms) }
  */
-function reasons(input, { blocks }, problem) {
-  const { tasks, events, busy } = input;
+function reasons(input, { blocks }, problem, { hard, taken, byType, sorted }) {
+  const { tasks, events } = input;
   const { kind, task, from, to } = problem;
   // Hard busy time counts by type: the merged time of that type inside the given spans.
-  const busyReasons = (list, spans) => BUSY_TYPES.flatMap((type) => {
-    const time = mergeIntervals(list.filter((x) => x.type === type).map((x) => [x.start_ts, x.end_ts]));
-    const ms = spans.reduce((sum, [a, b]) => sum + within(time, a, b), 0);
+  const busyReasons = (merged, spans) => BUSY_TYPES.flatMap((type) => {
+    const ms = spans.reduce((sum, [a, b]) => sum + within(merged(type), a, b), 0);
     return ms > 0 ? [{ type, ms }] : [];
   });
   if (kind === 'locked_conflict') {
     const because = problem.clashes.map((e) => ({ type: 'event', id: e.id, title: e.title, ms: within([[e.start_ts, e.end_ts]], from, to) }));
-    because.push(...busyReasons(problem.busyClashes, [[from, to]]));
+    because.push(...busyReasons((type) => mergeIntervals(problem.busyClashes.filter((x) => x.type === type).map((x) => [x.start_ts, x.end_ts])), [[from, to]]));
     return { because, available: to - from - problem.shortfall };
   }
   const span = Math.max(0, to - from);
@@ -134,10 +148,12 @@ function reasons(input, { blocks }, problem) {
     const ms = within(windows, e.start_ts, e.end_ts);
     if (ms > 0) because.push({ type: 'event', id: e.id, title: e.title, ms });
   }
-  because.push(...busyReasons(busy, windows));
+  because.push(...busyReasons((type) => byType.get(type), windows));
+  // Other tasks' blocks inside the windows (only those that overlap [from, to) can be).
   const byOther = new Map();
-  for (const b of blocks) {
-    if (b.task_id === task.id) continue;
+  for (const b of sorted) {
+    if (b.start_ts >= to) break;
+    if (b.end_ts <= from || b.task_id === task.id) continue;
     const ms = within(windows, b.start_ts, b.end_ts);
     if (ms > 0) byOther.set(b.task_id, (byOther.get(b.task_id) ?? 0) + ms);
   }
@@ -145,7 +161,7 @@ function reasons(input, { blocks }, problem) {
   for (const [id, ms] of byOther) because.push({ type: 'task', id, title: taskById.get(id).title, ms });
   if (span - inHours > 0) because.push({ type: 'outside_hours', ms: span - inHours });
   if (leftOf(task) > span) because.push({ type: 'too_late', ms: leftOf(task) - span });
-  const unused = unusedIn(windows, [...events, ...busy], withTravel(tasks, blocks));
+  const unused = unusedIn(windows, taken);
   // With a target, free time a soft personal task could not use is time the target keeps free.
   const kept = input.days && task.category === 'personal' && !isHard(task);
   if (unused > 0) because.push({ type: kept ? 'kept_free' : 'fragments', ms: unused });
@@ -157,8 +173,7 @@ function reasons(input, { blocks }, problem) {
     const ms = windows.reduce((sum, [a, b]) => sum + within(mergeIntervals(held), a, b), 0);
     if (ms > 0) because.push({ type: 'breaks', ms });
   }
-  const eventTime = mergeIntervals([...events, ...busy].map((e) => [e.start_ts, e.end_ts]));
-  return { because, available: inHours - windows.reduce((sum, [a, b]) => sum + within(eventTime, a, b), 0) };
+  return { because, available: inHours - windows.reduce((sum, [a, b]) => sum + within(hard, a, b), 0) };
 }
 
 /**
@@ -219,11 +234,13 @@ function options(input, result, problem, because, trial) {
 /**
  * The issues of a planned `result` ({ blocks with rows, health }) for `input`: kind, task,
  * shortfall, window, reasons, and for the first ISSUES_WITH_OPTIONS issues options checked with
- * `trial(changedInput) → { blocks, health, replanned() → { blocks, health } }`.
+ * `trial(changedInput) → { blocks, health, replanned() → { blocks, health } }`; without a `trial`
+ * (null) no issue lists an option.
  */
 export function findIssues(input, result, trial) {
-  return detect(input, result).map((problem, index) => {
-    const { because, available } = reasons(input, result, problem);
+  const merged = lists(input, result);
+  return detect(input, result, merged).map((problem, index) => {
+    const { because, available } = reasons(input, result, problem, merged);
     const listed = because
       .map(({ ms, ...b }) => ({ ...b, minutes: reasonMinutes(ms) }))
       // Time the target keeps free is always said, first: the other reasons follow, largest first.
@@ -239,7 +256,7 @@ export function findIssues(input, result, trial) {
       required_minutes: Math.round((problem.block ? problem.to - problem.from : leftOf(problem.task)) / MIN),
     };
     issue.because = listed;
-    issue.options = index < ISSUES_WITH_OPTIONS ? options(input, result, problem, listed, trial) : [];
+    issue.options = trial && index < ISSUES_WITH_OPTIONS ? options(input, result, problem, listed, trial) : [];
     return issue;
   });
 }

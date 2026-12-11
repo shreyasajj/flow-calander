@@ -190,6 +190,11 @@ function pieceIn(ctx, task, [a, b], from, need, m, pads, { before, after }, { ca
   if (s0 >= b) return null;
   const [pa, pb] = pads[firstEndingAfter(pads, s0)]; // the free list lies inside the padding list
   s0 = Math.max(s0, ceilGrid(pa + before));
+  // Every end tried lies within `room`: a start from which the minimum block does not fit there
+  // cannot give a piece. Ruled out before anything is asked of the neighbours (most intervals a
+  // task with no room left walks are the breaks between sessions, which end before it would start).
+  const room = Math.min(b, pb - after, until);
+  if (room - s0 < m) return null;
   const n = lowerBound(timeline, s0);
   const self = { task };
   // The starts to try (at most two: continuing the streak before, then a new one), each with the
@@ -199,10 +204,13 @@ function pieceIn(ctx, task, [a, b], from, need, m, pads, { before, after }, { ca
   if (n > 0) {
     const L = timeline[n - 1];
     const first = streakFirst(timeline, n - 1);
-    const need0 = needBetween(rules, L, self);
     const long = L.end_ts - timeline[first].start_ts >= rules.min;
     // Continue L's streak only while it stays within the preferred length with this piece's minimum block.
-    if (s0 - L.end_ts < STREAK_GAP_MS && s0 - L.end_ts >= need0 && s0 + m - timeline[first].start_ts <= rules.preferred) {
+    const near = s0 - L.end_ts < STREAK_GAP_MS && s0 + m - timeline[first].start_ts <= rules.preferred;
+    // A new streak starts no earlier than the streak gap after L (and its break, after a long one).
+    if (!near && room - Math.max(s0, ceilGrid(L.end_ts + Math.max(STREAK_GAP_MS, long ? ctx.rec : 0))) < m) return null;
+    const need0 = needBetween(rules, L, self);
+    if (near && s0 - L.end_ts >= need0) {
       STARTS[tries] = s0;
       FIRSTS[tries++] = timeline[first].start_ts;
     }
@@ -212,6 +220,7 @@ function pieceIn(ctx, task, [a, b], from, need, m, pads, { before, after }, { ca
     STARTS[tries] = s0;
     FIRSTS[tries++] = null;
   }
+  if (room - STARTS[0] < m) return null; // the starts only grow
   const N = timeline[n];
   const needN = N ? needBetween(rules, self, N) : 0;
   for (let i = 0; i < tries; i++) {
