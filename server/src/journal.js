@@ -239,9 +239,9 @@ export function getEntry(db, id, now) {
 }
 
 /**
- * Delete images past their time, then lines past theirs or beyond ENTRIES_KEPT (oldest first).
- * An image still offered for undo (younger than IMAGES_KEPT_MS) is never deleted while its line
- * stays. On an empty journal it writes nothing. → { images, entries }
+ * Delete images past their time, then lines past theirs, then, while there are more than
+ * ENTRIES_KEPT, the oldest lines past IMAGES_KEPT_MS. A line still offered for undo is never
+ * deleted, nor any of its images. On an empty journal it writes nothing. → { images, entries }
  */
 export function prune(db, now) {
   return db.transaction(() => {
@@ -250,10 +250,10 @@ export function prune(db, now) {
     own(db, db.prepare(`UPDATE journal SET undoable = 0, why_not = 'too_old' WHERE undoable = 1 AND ts < ?`).run(now - IMAGES_KEPT_MS));
     own(db, db.prepare(`UPDATE journal SET plan_before = NULL WHERE plan_before IS NOT NULL AND ts < ?`).run(now - IMAGES_KEPT_MS));
     const old = own(db, db.prepare('DELETE FROM journal WHERE ts < ?').run(now - ENTRIES_KEPT_MS)).changes;
-    const over = own(db, db.prepare(`DELETE FROM journal WHERE id IN (SELECT id FROM journal ORDER BY ts DESC, rowid DESC LIMIT -1 OFFSET ?)`).run(ENTRIES_KEPT)).changes;
-    // The images of a line dropped go with it. The server enforces foreign keys (db.js), so the
-    // cascade already does this; said again so a connection without them is no different.
-    if (over) own(db, db.prepare('DELETE FROM journal_changes WHERE entry_id NOT IN (SELECT id FROM journal)').run());
+    // The cap counts every line but drops only lines past seven days, oldest first: their images
+    // are already gone, so nothing still offered for undo is lost, and a busy week may run over it.
+    const excess = Math.max(0, db.prepare('SELECT COUNT(*) AS n FROM journal').get().n - ENTRIES_KEPT);
+    const over = excess && own(db, db.prepare(`DELETE FROM journal WHERE id IN (SELECT id FROM journal WHERE ts < ? ORDER BY ts, rowid LIMIT ?)`).run(now - IMAGES_KEPT_MS, excess)).changes;
     return { images, entries: old + over };
   })();
 }

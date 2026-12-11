@@ -189,26 +189,32 @@ test('images older than seven days are pruned and the line stays; lines older th
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal_changes WHERE entry_id = ?').get(recent.journal.id).n, 1);
 });
 
-test(`at most ${ENTRIES_KEPT} lines are kept, the newest`, () => {
+test(`beyond ${ENTRIES_KEPT} lines, the oldest of those past seven days go`, () => {
   const db = fresh();
   const insert = db.prepare("INSERT INTO journal (id, ts, actor, verb, summary) VALUES (?, ?, 'user', 'x', 'x')");
-  db.transaction(() => { for (let i = 0; i < ENTRIES_KEPT + 3; i++) insert.run(`l${i}`, NOW - 10_000 + i); })();
+  const weekAgo = NOW - IMAGES_KEPT_MS;
+  db.transaction(() => { for (let i = 0; i < ENTRIES_KEPT + 3; i++) insert.run(`l${i}`, weekAgo - 10_000 + i); })();
   assert.deepEqual(prune(db, NOW), { images: 0, entries: 3 });
   assert.equal(getLine(db, 'l2'), null);
   assert.ok(getLine(db, 'l3'));
 });
 
-test('a line dropped beyond the cap takes its images with it, whether or not foreign keys are on', () => {
+test('a line of the last seven days is never dropped by the cap, so an undo still offered stays whole', () => {
   for (const keys of ['OFF', 'ON']) {
     const db = fresh();
     db.pragma(`foreign_keys = ${keys}`);
-    const insert = db.prepare("INSERT INTO journal (id, ts, actor, verb, summary, undoable) VALUES (?, ?, 'user', 'x', 'x', 1)");
+    const insert = db.prepare("INSERT INTO journal (id, ts, actor, verb, summary, undoable) VALUES (?, ?, 'user', 'x', 'x', ?)");
     const image = db.prepare("INSERT INTO journal_changes (entry_id, tbl, row_id, op, before, after) VALUES (?, 'tasks', 't1', 'update', '{}', '{}')");
-    db.transaction(() => { for (let i = 0; i < ENTRIES_KEPT + 1; i++) { insert.run(`l${i}`, NOW - 10_000 + i); image.run(`l${i}`); } })();
-    assert.deepEqual(prune(db, NOW), { images: 0, entries: 1 }, keys);
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal_changes WHERE entry_id = ?').get('l0').n, 0, keys);
-    // Every line kept keeps every image: an undo still offered is whole.
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal_changes').get().n, ENTRIES_KEPT, keys);
+    const old = NOW - IMAGES_KEPT_MS - 10_000;
+    db.transaction(() => {
+      for (let i = 0; i < 5; i++) insert.run(`old${i}`, old + i, 0);
+      for (let i = 0; i < ENTRIES_KEPT + 1; i++) { insert.run(`l${i}`, NOW - 10_000 + i, 1); image.run(`l${i}`); }
+    })();
+    // Over the cap by 6: the 5 older lines go, and no line of the week, though the total stays over.
+    assert.deepEqual(prune(db, NOW), { images: 0, entries: 5 }, keys);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal').get().n, ENTRIES_KEPT + 1, keys);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal_changes').get().n, ENTRIES_KEPT + 1, keys);
+    assert.equal(getLine(db, 'l0', NOW).undoable, true, keys);
   }
 });
 
