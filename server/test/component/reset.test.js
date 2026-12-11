@@ -52,7 +52,9 @@ for (const dayShape of [false, true]) {
       // Step 3: the pin is where it was; step 8: the work left is planned from now.
       const still = data.schedule.blocks.find((b) => b.id === pin.id);
       assert.deepEqual([still.start_ts, still.end_ts, still.locked], [pin.start_ts, pin.end_ts, 1]);
-      assert.equal(data.kept.pins, pin.start_ts < Date.parse(`${data.day}T00:00:00Z`) + 24 * 60 * MIN ? 1 : 0);
+      // Today ends at the rollover (GET /day gives its edges), not at midnight.
+      const { data: days } = await server.api(`/day?day=${data.day}`);
+      assert.equal(data.kept.pins, pin.start_ts < days.days[0].to ? 1 : 0);
       const was = before.blocks.find((b) => b.task_id === second.id);
       const now = data.schedule.blocks.find((b) => b.task_id === second.id);
       assert.ok(now.start_ts <= was.start_ts, 'the gap is closed');
