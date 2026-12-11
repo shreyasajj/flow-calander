@@ -10,7 +10,7 @@ import { replan } from '../../src/scheduler.js';
 import { setKv } from '../../src/plan-store.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
-import { readToday, readObligations, unknownsOf, checkFreedom, checkSpan, CheckError } from '../../src/today.js';
+import { readToday, readObligations, unknownsOf, checkFreedom, checkSpan, CheckError, explainRecommendation, explainBlock } from '../../src/today.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { planInput } from '../../src/scheduler.js';
 import { readPlan } from '../../src/plan-store.js';
@@ -33,10 +33,10 @@ function setup({ tasks = [], events = [], shape = false, settings = SETTINGS } =
   const write = ids('w');
   applyHours(db, 'work', settings.workHours, { now: 0, makeId: write });
   applyHours(db, 'personal', settings.personalHours, { now: 0, makeId: write });
-  const insertTask = db.prepare(`INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, created_at)
-    VALUES (@id, @title, @priority, @status, @category, @duration_minutes, @min_chunk_minutes, @deadline_ts, @deadline_kind, @created_at)`);
+  const insertTask = db.prepare(`INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, earliest_start_ts, created_at)
+    VALUES (@id, @title, @priority, @status, @category, @duration_minutes, @min_chunk_minutes, @deadline_ts, @deadline_kind, @earliest_start_ts, @created_at)`);
   const insertEvent = db.prepare('INSERT INTO events (id, title, start_ts, end_ts, all_day, created_at) VALUES (@id, @title, @start_ts, @end_ts, @all_day, 1)');
-  for (const t of tasks) insertTask.run({ title: t.id, priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, deadline_kind: 'soft', created_at: 1, ...t });
+  for (const t of tasks) insertTask.run({ title: t.id, priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, deadline_kind: 'soft', earliest_start_ts: null, created_at: 1, ...t });
   for (const e of events) insertEvent.run({ all_day: 0, ...e });
   const deps = { getSettings: () => settings, refreshSeries: () => {}, makeId: ids('id'), emit: () => {} };
   const changes = () => db.prepare('SELECT total_changes() AS n').get().n;
@@ -316,4 +316,83 @@ test('the pure check changes neither argument, and fifteen minutes that are a no
   const answer = checkSpan(input, plan, { from: at(0, 18), to: at(0, 20) });
   assert.deepEqual([answer.verdict, answer.largest], ['no', null]);
   assert.equal(JSON.stringify([input.tasks, input.events, input.previous, plan]), copies);
+});
+
+// ---------- why ----------
+
+const blockOf = (db, taskId) => readPlan(db).blocks.find((b) => b.task_id === taskId);
+
+test('the explanation of the recommendation is the recommendation\'s reasons', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 120, deadline_ts: at(1, 12), deadline_kind: 'hard' }] });
+  replan(db, 'test', at(0, 9), deps);
+  const why = explainRecommendation(db, at(0, 9, 30), deps);
+  const today = readToday(db, at(0, 9, 30), deps);
+  assert.deepEqual(why.reasons, today.next_action.reason);
+  assert.deepEqual(why.subject, { kind: 'task', task_id: 'report', title: 'Report' });
+  const o = today.obligations[0];
+  assert.deepEqual(why.facts, { remaining_minutes: o.remaining_minutes, latest_start: o.latest_start, recommended_start: o.recommended_start, planned_start: o.planned_start, deadline_ts: o.deadline_ts, deadline_kind: 'hard', state: o.state });
+  assert.deepEqual([why.type, why.status, why.unknowns], ['recommendation', 'confirmed', []]);
+  const empty = setup();
+  replan(empty.db, 'test', at(0, 9), empty.deps);
+  const idle = explainRecommendation(empty.db, at(0, 12), empty.deps);
+  assert.deepEqual([idle.subject, idle.facts], [{ kind: 'idle', title: null }, null], 'nothing to do: no facts');
+  const { db: db2, deps: deps2 } = setup({ tasks: [{ id: 'paint', title: 'Paint', duration_minutes: 60 }], events: [{ id: 'm', title: 'Meeting', start_ts: at(0, 9), end_ts: at(0, 10) }] });
+  replan(db2, 'test', at(0, 8), deps2);
+  assert.deepEqual(explainRecommendation(db2, at(0, 9, 30), deps2).subject, { kind: 'event', event_id: 'm', title: 'Meeting' });
+  assert.equal(explainRecommendation(db2, at(0, 10, 30), deps2).facts, null, 'an undated task is not an obligation');
+});
+
+test('a pinned block says the owner put it there; at most two reasons', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 120, deadline_ts: at(1, 12), deadline_kind: 'hard' }] });
+  replan(db, 'test', at(0, 9), deps);
+  const block = blockOf(db, 'report');
+  db.prepare('UPDATE schedule_blocks SET locked = 1 WHERE id = ?').run(block.id);
+  const why = explainBlock(db, at(0, 9, 30), deps, block.id);
+  assert.deepEqual(why.reasons, [{ term: 'pinned' }, { term: 'in_progress' }], 'pinned, in progress and of a hard date: the first two');
+  assert.deepEqual(why.subject, { kind: 'block', block_id: block.id, task_id: 'report', title: 'Report', start_ts: block.start_ts, end_ts: block.end_ts });
+  assert.equal(why.facts.deadline_kind, 'hard');
+});
+
+test('a block of a hard deadline says so before anything else', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 60, deadline_ts: at(2, 12), deadline_kind: 'hard', earliest_start_ts: at(1, 13) }] });
+  replan(db, 'test', at(0, 9), deps);
+  const block = blockOf(db, 'report');
+  assert.equal(block.start_ts, at(1, 13));
+  assert.deepEqual(explainBlock(db, at(0, 9), deps, block.id).reasons, [{ term: 'deadline_first', deadline_ts: at(2, 12) }, { term: 'earliest_start' }]);
+});
+
+test('a block that has stood since yesterday\'s plan says since when', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'paint', title: 'Paint', duration_minutes: 60, earliest_start_ts: at(1, 15) }] });
+  replan(db, 'test', at(0, 9), deps);
+  const block = blockOf(db, 'paint');
+  db.prepare("INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, created_at) VALUES ('more', 'More', 'medium', 'todo', 'work', 60, 30, 2)").run();
+  replan(db, 'test', at(1, 9), deps);
+  assert.equal(blockOf(db, 'paint').id, block.id, 'it stayed');
+  const why = explainBlock(db, at(1, 9), deps, block.id);
+  assert.deepEqual(why.reasons, [{ term: 'earliest_start' }, { term: 'kept', since: at(0, 9) }]);
+  assert.equal(why.facts, null);
+});
+
+test('a block that made its date by shorter breaks says so', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 60, deadline_ts: at(2, 12), deadline_kind: 'hard' }] });
+  replan(db, 'test', at(0, 9), deps);
+  db.prepare("UPDATE plans SET summary = json_set(summary, '$.relaxed', json('[{\"rule\":\"recovery\",\"task_ids\":[\"report\"]}]'))").run();
+  const block = blockOf(db, 'report');
+  assert.deepEqual(explainBlock(db, at(0, 8), deps, block.id).reasons, [{ term: 'deadline_first', deadline_ts: at(2, 12) }, { term: 'relaxed', rule: 'recovery' }]);
+});
+
+test('an undated block names what put it before the next one', () => {
+  const { db, deps } = setup({ tasks: [
+    { id: 'a', title: 'A', duration_minutes: 60, priority: 'high', created_at: 5 },
+    { id: 'b', title: 'B', duration_minutes: 60, priority: 'medium', created_at: 1 },
+    { id: 'c', title: 'C', duration_minutes: 60, priority: 'medium', created_at: 2 },
+  ] });
+  replan(db, 'test', at(0, 9), deps);
+  assert.deepEqual(explainBlock(db, at(0, 6), deps, blockOf(db, 'a').id).reasons, [{ term: 'order', by: 'priority', task_id: 'b' }, { term: 'tentative' }]);
+  assert.deepEqual(explainBlock(db, at(0, 6), deps, blockOf(db, 'b').id).reasons, [{ term: 'order', by: 'age', task_id: 'c' }, { term: 'tentative' }]);
+  assert.deepEqual(explainBlock(db, at(0, 6), deps, blockOf(db, 'c').id).reasons, [{ term: 'tentative' }], 'the last: nothing after it');
+  assert.deepEqual(explainBlock(db, at(0, 9), deps, blockOf(db, 'a').id).reasons, [{ term: 'in_progress' }, { term: 'order', by: 'priority', task_id: 'b' }], 'within two hours: not tentative');
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'b'").run();
+  assert.deepEqual(explainBlock(db, at(0, 8), deps, blockOf(db, 'b').id).subject.title, null, 'a block of a task no longer open');
+  assert.equal(explainBlock(db, at(0, 8), deps, 'nope'), null);
 });

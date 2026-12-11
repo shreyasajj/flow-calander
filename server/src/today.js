@@ -101,7 +101,11 @@ function overloadOf(input, plan) {
  * deps = { getSettings(), makeId() } (as planInput)
  */
 export function readToday(db, now, deps) {
-  const { input, plan, profile, obligations, unknowns, status } = read(db, now, deps);
+  return todayOf(read(db, now, deps), now);
+}
+
+/** readToday from what `read` gave. */
+function todayOf({ input, plan, profile, obligations, unknowns, status }, now) {
   const freedom = freedomOf(input, plan, obligations, { dayEnd: dayEndOf(input, profile) });
   const event = input.events.filter((e) => e.start_ts > now).sort((a, b) => a.start_ts - b.start_ts || (a.id < b.id ? -1 : 1))[0];
   const transition = boundaries(input, plan, obligations)[0];
@@ -291,4 +295,74 @@ export function checkFreedom(db, now, deps, { minutes, from, span }) {
   const answer = checkSpan(input, plan, { ...range, rollover: profile.rollover });
   const freedom = freedomOf(input, plan, obligations, { dayEnd: dayEndOf(input, profile) });
   return { ok: true, ...answer, span: { ...answer.span, name: span ?? null }, status, unknowns, caution: freedom.caution };
+}
+
+// ---------- why (docs/API.md §4b.4) ----------
+
+const PRIORITY = { asap: 0, high: 1, medium: 2, low: 3 };
+/** The fields of the planner's order (plan.js taskOrder), each as a rank: lower comes first. */
+const ORDER_FIELDS = [
+  ['in_progress', (t) => (t.status === 'in_progress' ? 0 : 1)],
+  ['asap', (t) => (t.priority === 'asap' ? 0 : 1)],
+  ['deadline', (t) => t.deadline_ts ?? Infinity],
+  ['priority', (t) => PRIORITY[t.priority]],
+  ['age', (t) => t.created_at],
+];
+const REASONS_PER_BLOCK = 2;
+
+/** The obligation's facts, when the subject is one. */
+const factsOf = (obligations, taskId) => {
+  const o = obligations.find((x) => x.id === taskId);
+  return o ? { remaining_minutes: o.remaining_minutes, latest_start: o.latest_start, recommended_start: o.recommended_start, planned_start: o.planned_start, deadline_ts: o.deadline_ts, deadline_kind: o.deadline_kind, state: o.state } : null;
+};
+
+/**
+ * Why today's next action is recommended: its reasons as GET /api/today gives them at this moment
+ * (the same function, so the two cannot disagree), and the obligation's row when it is one.
+ * → { type: 'recommendation', subject: { kind, task_id? | event_id?, title }, reasons, facts, status, unknowns }
+ */
+export function explainRecommendation(db, now, deps) {
+  const r = read(db, now, deps);
+  const n = todayOf(r, now).next_action;
+  const subject = { kind: n.kind, ...(n.task_id !== undefined ? { task_id: n.task_id } : {}), ...(n.event_id !== undefined ? { event_id: n.event_id } : {}), title: n.title ?? null };
+  return { type: 'recommendation', subject, reasons: n.reason, facts: n.task_id ? factsOf(r.obligations, n.task_id) : null, status: r.status, unknowns: r.unknowns };
+}
+
+/**
+ * Why a stored block is where it is: up to two terms, the first that apply, in this order: pinned,
+ * in_progress, deadline_first (a hard date), relaxed (the plan went over a rule for its task),
+ * earliest_start (it starts at its task's earliest start), kept (it has stood there since an
+ * earlier plan), order (the first field of the planner's order that puts it before the next task
+ * planned after it), tentative (it may still move). → the explanation, or null for an unknown block
+ */
+export function explainBlock(db, now, deps, id) {
+  const row = db.prepare('SELECT b.plan_id, p.created_at FROM schedule_blocks b LEFT JOIN plans p ON p.id = b.plan_id WHERE b.id = ?').get(id);
+  if (!row) return null;
+  const { input, plan, obligations, unknowns, status } = read(db, now, deps);
+  const block = plan.blocks.find((b) => b.id === id);
+  const tasks = new Map(input.tasks.map((t) => [t.id, t]));
+  const task = tasks.get(block.task_id);
+  const terms = [];
+  if (block.locked) terms.push({ term: 'pinned' });
+  if (covers(block, now)) terms.push({ term: 'in_progress' });
+  if (task && isHard(task)) terms.push({ term: 'deadline_first', deadline_ts: task.deadline_ts });
+  const relaxed = plan.relaxed.find((r) => r.task_ids.includes(block.task_id));
+  if (relaxed) terms.push({ term: 'relaxed', rule: relaxed.rule });
+  if (task?.earliest_start_ts != null && block.start_ts === Math.ceil(task.earliest_start_ts / STEP) * STEP) terms.push({ term: 'earliest_start' });
+  if (row.plan_id && row.plan_id !== plan.planId && row.created_at != null) terms.push({ term: 'kept', since: row.created_at });
+  const after = plan.blocks.filter((b) => b.task_id !== block.task_id && b.start_ts >= block.end_ts && tasks.has(b.task_id)).sort((a, b) => a.start_ts - b.start_ts)[0];
+  if (task && after) {
+    const other = tasks.get(after.task_id);
+    const field = ORDER_FIELDS.find(([, rank]) => rank(task) !== rank(other));
+    if (field && field[1](task) < field[1](other)) terms.push({ term: 'order', by: field[0], task_id: other.id });
+  }
+  if (!block.locked && block.start_ts > now + FREEZE_MINUTES * MIN && !(task && isHard(task))) terms.push({ term: 'tentative' });
+  return {
+    type: 'block',
+    subject: { kind: 'block', block_id: block.id, task_id: block.task_id, title: task?.title ?? null, start_ts: block.start_ts, end_ts: block.end_ts },
+    reasons: terms.slice(0, REASONS_PER_BLOCK),
+    facts: factsOf(obligations, block.task_id),
+    status,
+    unknowns,
+  };
 }

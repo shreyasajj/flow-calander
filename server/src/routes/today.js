@@ -1,8 +1,8 @@
-// Today, the obligations and "could I take this time off?" over HTTP: read from the stored plan and
+// Today, the obligations, "could I take this time off?" and why, over HTTP: read from the stored plan and
 // its input at the moment of the request. Reading writes nothing; the check plans in memory and
 // stores nothing. Full sign-in only: no token scope reaches these routes (the spoken door is POST
 // /api/say).
-import { readToday, readObligations, checkFreedom, CheckError } from '../today.js';
+import { readToday, readObligations, checkFreedom, CheckError, explainRecommendation, explainBlock } from '../today.js';
 
 /**
  * @param app  Express app (sign-in already required under /api)
@@ -19,5 +19,15 @@ export function installToday(app, { db, deps, now }) {
       if (!(e instanceof CheckError)) throw e;
       res.status(400).json({ error: e.message, code: 'invalid_request', fields: e.fields });
     }
+  });
+  app.get('/api/explain', (req, res) => {
+    const { type = 'recommendation', id } = req.query;
+    const invalid = (fields) => res.status(400).json({ error: `Invalid ${Object.keys(fields)[0]}`, code: 'invalid_request', fields });
+    if (type === 'recommendation') return res.json(explainRecommendation(db, now(), deps));
+    if (type !== 'block') return invalid({ type: 'invalid' });
+    if (typeof id !== 'string' || !id) return invalid({ id: 'required' });
+    const answer = explainBlock(db, now(), deps, id);
+    if (!answer) return res.status(404).json({ error: 'Block not found', code: 'not_found' });
+    return res.json(answer);
   });
 }

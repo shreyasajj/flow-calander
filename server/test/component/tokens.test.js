@@ -58,7 +58,7 @@ const PROTECTED = [
   ['GET', '/tokens'], ['POST', '/tokens'], ['DELETE', '/tokens/x'],
   ['GET', '/day'], ['GET', '/day-profiles'], ['POST', '/day-profiles'], ['PATCH', '/day-profiles/x'], ['DELETE', '/day-profiles/x'],
   ['PUT', '/weekdays'], ['PUT', '/day/x/profile'], ['GET', '/profile'], ['PUT', '/profile'], ['POST', '/day/start'],
-  ['GET', '/today'], ['GET', '/obligations'], ['GET', '/freedom/check'],
+  ['GET', '/today'], ['GET', '/obligations'], ['GET', '/freedom/check'], ['GET', '/explain'],
 ];
 const PUBLIC = /^\/api\/(health|auth|auth\/.*|federation\/.*|feed\/.*)$/;
 const SAY_ALLOWED = ['POST /say', 'POST /capture'];

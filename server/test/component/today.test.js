@@ -105,7 +105,7 @@ describe('today', () => {
   });
 
   test('the routes need a sign-in', async () => {
-    for (const p of ['/today', '/obligations', '/freedom/check?minutes=60']) {
+    for (const p of ['/today', '/obligations', '/freedom/check?minutes=60', '/explain']) {
       assert.equal((await server.api(p, { auth: false })).status, 401, p);
     }
   });
@@ -159,5 +159,59 @@ describe('could I take this time off?', () => {
       const { status, data } = await get(`/freedom/check${query}`);
       assert.deepEqual([status, data.code, data.fields], [400, 'invalid_request', fields], query);
     }
+  });
+});
+
+describe('why', () => {
+  test('S-30: why was this recommended — the answer cites what is stored, and changing the task changes the answer', async () => {
+    const deadline = Math.ceil(Date.now() / GRID) * GRID + 6 * 60 * MIN;
+    const { data: created } = await post('/tasks', { title: 'Board pack', duration_minutes: 120, deadline_ts: deadline, deadline_kind: 'hard' });
+    const id = created.task.id;
+    const why = (await get('/explain')).data;
+    const today = (await get('/today')).data;
+    assert.deepEqual(why.subject, { kind: 'task', task_id: id, title: 'Board pack' });
+    assert.deepEqual(why.reasons, today.next_action.reason);
+    // Every time it names is stored: the planned start, the deadline (the hour of the run decides which terms apply).
+    const cites = (answer, kind) => {
+      for (const r of answer.reasons) {
+        if (r.term === 'deadline') assert.deepEqual(r, { term: 'deadline', deadline_ts: deadline, deadline_kind: kind });
+        if (r.start_ts !== undefined) assert.equal(r.start_ts, answer.facts?.planned_start ?? r.start_ts);
+      }
+    };
+    cites(why, 'hard');
+    assert.deepEqual([why.facts.deadline_ts, why.facts.deadline_kind, why.facts.remaining_minutes], [deadline, 'hard', 120]);
+    assert.equal((await server.api(`/tasks/${id}`, { method: 'PATCH', body: { deadline_kind: 'soft' } })).status, 200);
+    const soft = (await get('/explain')).data;
+    cites(soft, 'soft');
+    assert.equal(soft.facts.deadline_kind, 'soft');
+    assert.equal((await server.api(`/tasks/${id}`, { method: 'PATCH', body: { deadline_ts: null } })).status, 200);
+    const undated = (await get('/explain')).data;
+    assert.equal(undated.reasons.some((r) => r.term === 'deadline'), false);
+    assert.equal(undated.facts, null);
+    const block = (await get('/schedule')).data.blocks.find((b) => b.task_id === id);
+    const of = (await get(`/explain?type=block&id=${block.id}`)).data;
+    assert.deepEqual([of.type, of.subject.block_id, of.subject.task_id], ['block', block.id, id]);
+    assert.ok(of.reasons.length <= 2);
+    await del(`/tasks/${id}`);
+  });
+
+  test('an unknown block is not found, and a malformed question names its field', async () => {
+    assert.deepEqual([(await get('/explain?type=block&id=nope')).status, (await get('/explain?type=block&id=nope')).data.code], [404, 'not_found']);
+    for (const [query, fields] of [['?type=issue', { type: 'invalid' }], ['?type=block', { id: 'required' }]]) {
+      const { status, data } = await get(`/explain${query}`);
+      assert.deepEqual([status, data.code, data.fields], [400, 'invalid_request', fields], query);
+    }
+  });
+
+  test('asking why writes nothing', async () => {
+    const { data: created } = await post('/tasks', { title: 'Expenses', duration_minutes: 30 });
+    const { data: rev } = await get('/revision');
+    const { data: plan } = await get('/schedule');
+    const block = plan.blocks.find((b) => b.task_id === created.task.id);
+    assert.equal((await get('/explain?type=recommendation')).status, 200);
+    assert.equal((await get(`/explain?type=block&id=${block.id}`)).status, 200);
+    assert.equal((await get('/revision')).data.revision, rev.revision);
+    assert.equal((await get('/schedule')).data.planId, plan.planId);
+    await del(`/tasks/${created.task.id}`);
   });
 });

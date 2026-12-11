@@ -621,6 +621,21 @@ Everything here is **read**: worked out at the moment of the request from the pl
 - Errors: `400 { "error", "code": "invalid_request", "fields" }`: `minutes` `invalid` (missing or not a whole number), `out of range` (15–720), `off step` (not on the 15-minute grid); `from` `invalid`, `out of range` (more than a minute ago, or past the horizon), `invalid` with `span=after_current`; `span` `invalid` (unknown, or `tonight` with `minutes` or `from`), `over` (tonight has ended: after the last window, or in the night).
 - Full sign-in only.
 
+### 4b.4 New: `GET /api/explain`
+
+Why. `?type=recommendation` (the default) or `?type=block&id=<block id>`. Reads only.
+
+```json
+{ "type": "recommendation", "subject": { "kind": "task", "task_id": "t1", "title": "Write report" },
+  "reasons": [ { "term": "past_recommended_start", "at": 0 }, { "term": "deadline", "deadline_ts": 0, "deadline_kind": "hard" } ],
+  "facts": { "remaining_minutes": 180, "latest_start": 0, "recommended_start": 0, "planned_start": 0, "deadline_ts": 0, "deadline_kind": "hard", "state": "due_to_start" },
+  "status": "confirmed", "unknowns": [] }
+```
+
+- **Recommendation**: `subject` is today's next action (`kind` as `next_action.kind`, with `task_id` or `event_id` when it has one, `title` or `null`); `reasons` are its reason terms as `GET /api/today` gives them at the same moment (one function: they cannot disagree); `facts` is its obligation row (§4b.2, the fields above) when it is one, else `null`.
+- **Block**: `subject` is `{ kind: "block", block_id, task_id, title, start_ts, end_ts }`; `reasons` are up to two terms, the first that apply in this order: `pinned` (the owner put it there), `in_progress`, `deadline_first` (`deadline_ts`: its task has a hard date), `relaxed` (`rule`: `recovery`, `transitions` or `utilisation`; the plan went over that rule for its task), `earliest_start` (it starts at its task's earliest start), `kept` (`since`: it has stood there since the plan made then), `order` (`by`: `in_progress`, `asap`, `deadline`, `priority` or `age`, the first field of the planner's order that puts it before `task_id`, the next task planned after it), `tentative` (after `firm_until`, not pinned, no hard date: it may still move). `facts` as above for its task.
+- Errors: `400 invalid_request` with `fields.type: "invalid"` (another type) or `fields.id: "required"`; `404 not_found` for an unknown block. Full sign-in only. A client that does not know a term leaves it out.
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
@@ -632,7 +647,7 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 | P5 | `GET /api/today` | Built: §4b.1 | `coaching` (P7) and `current.session` (P6) are added by their phases |
 | P5 | `GET /api/obligations` | Built: §4b.2 | – |
 | P5 | `GET /api/freedom/check` (was a POST) | Built: §4b.3 | – |
-| P5 | `GET /api/explain?type=block|recommendation|issue&id=` | – | `{ reasons: [{ term, detail }], sources: [journal ids] }` |
+| P5 | `GET /api/explain` | Built: §4b.4 (`type=issue` and journal `sources` are not built: an issue already carries its `because`) | – |
 | P5 | `POST /api/schedule/what-if` (moved from P3) | `{ "busy": [{ "start_ts", "end_ts" }], "remove_task_ids": [] }`; nothing is written | `{ "moved": [...], "issues": [...], "free_until": … }` |
 | P6 | `POST /api/focus/start` | `{ task_id? , project_id?, minutes? }` | `{ session, schedule_changes }` |
 | P6 | `POST /api/focus/:id/extend` | `{ minutes }` | `{ session, granted_minutes, issues }`; when it does not fit: `ok: false` with `spoken` explaining the conflict and `results` offering the largest extension that does fit |
