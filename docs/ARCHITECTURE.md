@@ -246,7 +246,7 @@ As built (P6a, migration 009, `src/journal.js`, `src/journal-triggers.js`):
 
 - `journal` holds the line; `journal_changes` holds the images: one row per row changed, with `before` and `after` as JSON. They are written by triggers on the journaled tables (`tasks`, `projects`, `events` Flow owns, the `locked` column of `schedule_blocks`, `day_overrides`, `day_windows`, `day_state`, updates of `capture_items`) only while `journal_open` names an act, so a write outside an act (the planner, a calendar sync, the capture loop storing items) records nothing.
 - `act(db, meta, fn)` runs `fn` in one transaction as one act; an act that changed no row leaves no line. Every write route is an act or leaves an audit line (`routes/schedule.js`, beside the revision counter; the list of writes left out is `NOT_AUDITED` in code, each with its reason). The revision counter and "did this write change anything" count the connection's changed rows less the journal's own (`dataChanges`), so an act that changed nothing moves no revision.
-- Bounds: images are kept 7 days (then the line stays and cannot be undone), lines 90 days and at most 5,000 (`prune`, at start-up and once a day on the tick).
+- Bounds: images are kept 7 days (then the line stays and cannot be undone), lines 90 days and at most 5,000, the newest (`prune`, at start-up and once a day on the tick). A line dropped takes its images with it, also with foreign keys off (the server's default); a line kept keeps every image, so an undo still offered is whole.
 
 ### 7.3 Undo
 

@@ -197,6 +197,20 @@ test(`at most ${ENTRIES_KEPT} lines are kept, the newest`, () => {
   assert.ok(getLine(db, 'l3'));
 });
 
+test('a line dropped beyond the cap takes its images with it, whether or not foreign keys are on', () => {
+  for (const keys of ['OFF', 'ON']) {
+    const db = fresh();
+    db.pragma(`foreign_keys = ${keys}`);
+    const insert = db.prepare("INSERT INTO journal (id, ts, actor, verb, summary, undoable) VALUES (?, ?, 'user', 'x', 'x', 1)");
+    const image = db.prepare("INSERT INTO journal_changes (entry_id, tbl, row_id, op, before, after) VALUES (?, 'tasks', 't1', 'update', '{}', '{}')");
+    db.transaction(() => { for (let i = 0; i < ENTRIES_KEPT + 1; i++) { insert.run(`l${i}`, NOW - 10_000 + i); image.run(`l${i}`); } })();
+    assert.deepEqual(prune(db, NOW), { images: 0, entries: 1 }, keys);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal_changes WHERE entry_id = ?').get('l0').n, 0, keys);
+    // Every line kept keeps every image: an undo still offered is whole.
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal_changes').get().n, ENTRIES_KEPT, keys);
+  }
+});
+
 test('pruning an empty journal writes nothing', () => {
   const db = fresh();
   const total = () => db.prepare('SELECT total_changes() AS n').get().n;

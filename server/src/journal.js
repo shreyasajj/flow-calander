@@ -206,6 +206,8 @@ export function prune(db, now) {
     own(db, db.prepare(`UPDATE journal SET plan_before = NULL WHERE plan_before IS NOT NULL AND ts < ?`).run(now - IMAGES_KEPT_MS));
     const old = own(db, db.prepare('DELETE FROM journal WHERE ts < ?').run(now - ENTRIES_KEPT_MS)).changes;
     const over = own(db, db.prepare(`DELETE FROM journal WHERE id IN (SELECT id FROM journal ORDER BY ts DESC, rowid DESC LIMIT -1 OFFSET ?)`).run(ENTRIES_KEPT)).changes;
+    // The images of a line dropped go with it, also when foreign keys are off (the server's default).
+    if (over) own(db, db.prepare('DELETE FROM journal_changes WHERE entry_id NOT IN (SELECT id FROM journal)').run());
     return { images, entries: old + over };
   })();
 }
