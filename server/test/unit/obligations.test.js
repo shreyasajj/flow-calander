@@ -202,6 +202,16 @@ test('the state follows the plan', () => {
   // A soft date the plan misses.
   const missed = { ...EMPTY, health: { s: { missesDeadline: true } } };
   assert.equal(one(input(tasks, { now }), missed)('s').state, 'at_risk');
+  // Known to the plan but left unplaced (no room in the horizon): never protected, short by what is unplaced.
+  const unplaced = { ...EMPTY, health: { s: { unscheduledMinutes: 60, missesDeadline: false } }, issues: [{ kind: 'no_room_in_horizon', task_id: 's', shortfall_minutes: 60 }] };
+  const s = one(input(tasks, { now }), unplaced)('s');
+  assert.deepEqual([s.state, s.short_minutes, s.planned_start], ['at_risk', 60, null]);
+  // Known to the plan, half placed before its date and no issue: still not protected.
+  const half = { ...EMPTY, blocks: [{ id: 'h', task_id: 's', start_ts: at(1, 9), end_ts: at(1, 9, 30) }], health: { s: { unscheduledMinutes: 0, missesDeadline: false } } };
+  assert.deepEqual(['state', 'short_minutes'].map((k) => one(input(tasks, { now }), half)('s')[k]), ['at_risk', 30]);
+  // Placed whole before its date: protected.
+  const whole = { ...EMPTY, blocks: [{ id: 'w', task_id: 's', start_ts: at(1, 9), end_ts: at(1, 10) }], health: { s: { unscheduledMinutes: 0, missesDeadline: false } } };
+  assert.equal(one(input(tasks, { now }), whole)('s').state, 'protected');
 });
 
 test('the list is ordered: what is short first by deadline, then by recommended start, later last', () => {

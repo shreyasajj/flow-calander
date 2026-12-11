@@ -230,7 +230,20 @@ export function obligationsOf(input, plan, options = {}) {
   // The plan's deadline issues, by task, with what each says the task is short: where the walk and
   // the plan disagree, the answer follows the plan, so every "N minutes short" is the issue's.
   const issues = new Map((plan.issues ?? []).filter((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small').map((i) => [i.task_id, i.shortfall_minutes]));
-  const shortOf = (task, ms) => (issues.has(task.id) ? issues.get(task.id) : Math.ceil(ms / MIN));
+  // Any issue of the plan for a task (no room, a pin in the way) also keeps it from being protected.
+  const anyIssue = new Map((plan.issues ?? []).map((i) => [i.task_id, i.shortfall_minutes]));
+  // What the plan leaves short of the date, in ms, as the planner counts it (plan-issues.js): what is
+  // left less its blocks before the date since work was last reported.
+  const unplacedOf = (task, own) => Math.max(0, leftOf(task) - timeBefore(own, task.deadline_ts, countedFrom(task, now)));
+  // What a late task is short: the plan's deadline issue when it has one; else, for a task the plan
+  // knows, what it leaves unplaced before the date (or, all placed, what its other issue says);
+  // else what the walk found. Never "0 minutes short": under a minute is said as one.
+  const shortOf = (task, own, walked) => {
+    if (issues.has(task.id)) return issues.get(task.id);
+    if (plan.health?.[task.id] === undefined) return Math.max(1, Math.ceil(walked / MIN));
+    const ms = unplacedOf(task, own);
+    return Math.max(1, ms > 0 ? Math.ceil(ms / MIN) : anyIssue.get(task.id) ?? 1);
+  };
   const rows = input.tasks.filter((t) => t.deadline_ts != null).map((task) => {
     const own = plan.blocks.filter((b) => b.task_id === task.id);
     const base = {
@@ -243,7 +256,10 @@ export function obligationsOf(input, plan, options = {}) {
     if (!exact.has(task.id)) return { ...base, latest_start: null, recommended_start: null, state: 'later', short_minutes: 0 };
     if (left.get(task.id) === 0) return { ...base, latest_start: null, recommended_start: null, state: 'protected', short_minutes: 0 };
     const latest = exact.get(task.id);
-    const late = issues.has(task.id) || plan.health?.[task.id]?.missesDeadline === true;
+    // Late: the plan says so (an issue for it, or it misses the date), or, for a task the plan knows,
+    // it does not place every minute left before the date. A task the plan does not know yet (no plan,
+    // or added since) is judged by the walk alone, and the answer is an estimate (unknownsOf).
+    const late = issues.has(task.id) || (plan.health?.[task.id] !== undefined && (anyIssue.has(task.id) || unplacedOf(task, own) > 0));
     if (latest.start === null) {
       // The answer follows the plan: when the plan meets the date (its blocks from now hold what is
       // left) the walk only gave the time to another one first; start by the plan's own start.
@@ -252,15 +268,14 @@ export function obligationsOf(input, plan, options = {}) {
         const start = Math.max(now, Math.min(...ahead.map((b) => b.start_ts)));
         return { ...base, latest_start: start, recommended_start: start, state: 'protected', short_minutes: 0, follows_plan: true };
       }
-      return { ...base, latest_start: null, recommended_start: null, state: 'behind', short_minutes: shortOf(task, latest.short) };
+      return { ...base, latest_start: null, recommended_start: null, state: 'behind', short_minutes: shortOf(task, own, latest.short) };
     }
     const m = margined.get(task.id);
     // Never after the latest start; never before the first moment it can be worked on ("now").
     const recommended = Math.min(latest.start, m.start ?? m.first ?? latest.start);
-    const planned = timeBefore(own, task.deadline_ts, countedFrom(task, now));
     const covering = own.some((b) => b.start_ts <= now && b.end_ts > now);
     const state = late ? 'at_risk' : recommended <= now && !covering ? 'due_to_start' : 'protected';
-    return { ...base, latest_start: latest.start, recommended_start: recommended, state, short_minutes: late ? shortOf(task, Math.max(0, leftOf(task) - planned)) : 0 };
+    return { ...base, latest_start: latest.start, recommended_start: recommended, state, short_minutes: late ? shortOf(task, own, unplacedOf(task, own)) : 0 };
   });
   const urgent = (o) => o.state === 'behind' || o.state === 'at_risk';
   const rank = (o) => (urgent(o) ? 0 : o.state === 'later' ? 2 : 1);

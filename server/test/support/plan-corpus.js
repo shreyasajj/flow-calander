@@ -1538,6 +1538,17 @@ export const ANSWER_RULES = {
       if (o.follows_plan && (!meets || o.latest_start !== Math.max(input.now, Math.min(...own.filter((b) => b.end_ts > input.now).map((b) => b.start_ts))))) fail(input, 'answers', `${o.id} follows the plan wrongly`);
     }
   },
+  'protected only when the plan places every minute left before the date, with no issue for the task'(input, result, { obligations }) {
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    for (const o of obligations.filter((x) => x.state === 'protected' && x.remaining_minutes > 0 && result.health?.[x.id])) {
+      const issue = (result.issues ?? []).find((i) => i.task_id === o.id);
+      if (issue) fail(input, 'answers', `${o.id} is protected with a ${issue.kind} issue`);
+      // Placed as the planner counts it: its blocks before the date since work was last reported.
+      const task = byId.get(o.id);
+      const placed = minutesBefore(result.blocks.filter((b) => b.task_id === o.id), o.deadline_ts, countsFrom(task, input.now));
+      if (placed < left(task)) fail(input, 'answers', `${o.id} is protected with ${placed} of ${left(task)} minutes placed before its date`);
+    }
+  },
   'a spoken or returned shortfall for a task equals its plan issue\'s shortfall when there is one'(input, result, { obligations, freedom, next }) {
     const issueShort = new Map((result.issues ?? []).filter((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small').map((i) => [i.task_id, i.shortfall_minutes]));
     const returned = [
@@ -1792,7 +1803,15 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false }) {
   const answers = new Map([...all].map(([input, result]) => [input, answersOf(input, result)]));
   for (const [name, rule] of Object.entries(ANSWER_RULES)) {
     test(`answers: ${name}`, () => {
-      for (const [input, result] of all) rule(input, result, answers.get(input));
+      const failures = [];
+      for (const [input, result] of all) {
+        try {
+          rule(input, result, answers.get(input));
+        } catch (e) {
+          failures.push(e.message);
+        }
+      }
+      assert.equal(failures.length, 0, `${failures.length} of ${all.size} answers fail; the first: ${failures[0]}`);
     });
   }
   test('answers: the corpus is not trivial', () => {
@@ -1958,7 +1977,15 @@ function checkSuite(pairs) {
   const asked = pairs.flatMap(([input, result]) => spansOf(input, result).map((span) => ({ input, result, span, answer: checkSpan(input, result, span) })));
   for (const [name, rule] of Object.entries(CHECK_RULES)) {
     test(`check: ${name}`, () => {
-      for (const { input, result, span, answer } of asked) rule(input, result, span, answer);
+      const failures = [];
+      for (const { input, result, span, answer } of asked) {
+        try {
+          rule(input, result, span, answer);
+        } catch (e) {
+          failures.push(e.message);
+        }
+      }
+      assert.equal(failures.length, 0, `${failures.length} of ${asked.length} checks fail; the first: ${failures[0]}`);
     });
   }
   test('check: the corpus is not trivial', () => {

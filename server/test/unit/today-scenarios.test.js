@@ -1,0 +1,51 @@
+process.env.TZ = 'UTC';
+// Unit: Today, the obligations and the check read from a real schema in memory, in the scenarios an
+// independent review found untrue (S1–S11): work Mon–Fri 09:00–17:00, personal daily 18:00–22:00,
+// Monday 7 January 2030, day shape off unless said.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { replan } from '../../src/scheduler.js';
+import { applyHours } from '../../src/day-profiles.js';
+import { writeProfile } from '../../src/profile.js';
+import { readPlan } from '../../src/plan-store.js';
+import { readToday, readObligations } from '../../src/today.js';
+import { ids } from '../support/plan-corpus.js';
+
+const MIN = 60 * 1000;
+const H = 60 * MIN;
+const MONDAY = Date.UTC(2030, 0, 7);
+const at = (day, hh, mm = 0) => MONDAY + day * 24 * H + hh * H + mm * MIN;
+const hours = (days, start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: days.includes(d), start, end }]));
+const SETTINGS = { horizonDays: 7, workHours: hours(['mon', 'tue', 'wed', 'thu', 'fri'], '09:00', '17:00'), personalHours: hours(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], '18:00', '22:00') };
+
+/** A database with the usual week, day shape off unless `shape`; `add(task)` inserts a task (60 min, chunk 30, work, medium). */
+export function setup({ tasks = [], shape = false, settings = SETTINGS } = {}) {
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  writeProfile(db, { values: { day_shape: shape } }, { now: 0 });
+  const write = ids('w');
+  applyHours(db, 'work', settings.workHours, { now: 0, makeId: write });
+  applyHours(db, 'personal', settings.personalHours, { now: 0, makeId: write });
+  const insert = db.prepare(`INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, earliest_start_ts, created_at)
+    VALUES (@id, @title, @priority, @status, @category, @duration_minutes, @min_chunk_minutes, @deadline_ts, @deadline_kind, @earliest_start_ts, @created_at)`);
+  const add = (t) => insert.run({ title: t.id, priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, deadline_kind: 'soft', earliest_start_ts: null, created_at: 1, ...t });
+  tasks.forEach(add);
+  const deps = { getSettings: () => settings, refreshSeries: () => {}, makeId: ids('id'), emit: () => {} };
+  return { db, deps, add };
+}
+const placed = (db) => readPlan(db).blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]);
+
+test('S7: a soft date with no room in the horizon is short, not protected', () => {
+  const { db, deps } = setup({
+    settings: { ...SETTINGS, horizonDays: 2 },
+    tasks: [{ id: 'big', title: 'Asap big', priority: 'asap', duration_minutes: 960 }, { id: 'soft', title: 'Soft one', deadline_ts: at(1, 12) }],
+  });
+  replan(db, 'test', at(0, 9), deps);
+  assert.ok(!placed(db).some(([id]) => id === 'soft'), 'nothing of it is placed');
+  const o = readObligations(db, at(0, 9), deps).obligations.find((x) => x.id === 'soft');
+  assert.deepEqual([o.state, o.short_minutes, o.planned_start], ['at_risk', 60, null]);
+  assert.notEqual(readToday(db, at(0, 9), deps).obligations.find((x) => x.id === 'soft')?.state, 'protected');
+});
