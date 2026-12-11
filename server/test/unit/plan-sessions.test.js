@@ -125,6 +125,17 @@ test('a break outlives the block it follows', () => {
   assert.deepEqual(spans(later), [['x', at(0, 11, 45), at(0, 12, 45)]]);
 });
 
+test('a break that has not begun holds nothing once its session is gone', () => {
+  // The session of this evening's break was deleted (its task too): the stored row is not a break
+  // in progress, and today's work is planned from 09:00 as if it had never been there.
+  const r = plan({
+    now: at(0, 7), tasks: [task({ id: 'w', duration_minutes: 60 })],
+    previousShape: [{ kind: 'recovery', start_ts: at(0, 21), end_ts: at(0, 21, 45), task_id: 'deleted' }],
+  });
+  assert.deepEqual(spans(r), [['w', at(0, 9), at(0, 10)]]);
+  assert.deepEqual(rows(r), [{ start_ts: at(0, 10), end_ts: at(0, 10, 45), task_id: 'w' }], 'only the break of its own session');
+});
+
 test('a way there may be spent in a break, and the gap is the larger of the two', () => {
   // After a session ending 11:30, a task with 30 minutes to get there: the break (45) decides.
   const a = task({ id: 'a', duration_minutes: 150 });

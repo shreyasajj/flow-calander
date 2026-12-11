@@ -328,10 +328,13 @@ export function pastBlocks({ previous, now, shape }) {
 /**
  * Breaks in progress: recovery rows of the last plan that have not ended and whose session is no
  * longer stored (its blocks were removed once they ended). A row whose session is still stored is
- * worked out again from it (or dropped with it, when a fresh plan drops it).
+ * worked out again from it (or dropped with it, when a fresh plan drops it). A row that has not
+ * begun counts only while its task is open: one of a task deleted since (its session with it) holds
+ * nothing.
  */
-export function breaksInProgress({ previousShape, previous, now, shape }) {
-  return previousShape.filter((r) => r.kind === 'recovery' && r.end_ts > now
+export function breaksInProgress({ previousShape, previous, now, shape, tasks }) {
+  const open = new Set(tasks.map((t) => t.id));
+  return previousShape.filter((r) => r.kind === 'recovery' && r.end_ts > now && (r.start_ts <= now || open.has(r.task_id))
     && !previous.some((b) => b.end_ts <= r.start_ts && b.end_ts >= r.start_ts - shape.recovery));
 }
 

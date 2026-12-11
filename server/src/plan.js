@@ -754,7 +754,7 @@ export function planSchedule({
     // The blocks that ended a short while ago and the breaks in progress are read once, from what
     // was stored: the rounds of settle and the trials of options plan from this plan's own blocks.
     const past = pastBlocks({ previous: [...storedPast, ...previous], now, shape: rules });
-    Object.assign(input, { shape: rules, past, breaks: breaksInProgress({ previousShape, previous: [...past, ...previous], now, shape: rules }), previousRelaxed });
+    Object.assign(input, { shape: rules, past, breaks: breaksInProgress({ previousShape, previous: [...past, ...previous], now, shape: rules, tasks }), previousRelaxed });
     // The target applies only on days below 100%; none such, no target.
     if (days?.some((d) => d.percent < 100)) input.days = days;
   }

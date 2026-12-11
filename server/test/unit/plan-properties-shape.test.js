@@ -78,6 +78,12 @@ const VARIATIONS = INPUTS.flatMap((input) => {
   add('twenty minutes later', replanOf(input, a, { now: input.now + 20 * MIN }));
   const pinned = a.blocks.map((b, i) => (i % 7 === 0 ? { ...b, locked: 1 } : b));
   add('pinned', { ...replanOf(input, a), previous: pinned });
+  // The task of a later session deleted: its stored blocks and break are gone with it.
+  const laterSession = streaksOf(input, a).find((s) => s.start > input.now && s.end - s.start >= input.shape.focus.min * MIN);
+  if (laterSession) {
+    const gone = laterSession.blocks.at(-1).task_id;
+    add('a task deleted', replanOf(input, a, { tasks: input.tasks.filter((t) => t.id !== gone), previous: a.blocks.filter((b) => b.task_id !== gone) }));
+  }
   // A plan made without rules, planned again with them twenty minutes later: kept blocks next to new ones.
   const { shape: _, ...plain } = input;
   add('from a plan without rules', { ...input, now: input.now + 20 * MIN, previous: plan(plain, 'w').blocks });
@@ -113,6 +119,16 @@ test('every rule holds on every variation', () => {
       }
     }
   }
+});
+
+test('a deleted task leaves no break behind', () => {
+  const deleted = variation('a task deleted');
+  for (const [, input, result] of deleted) {
+    const known = new Set(input.tasks.map((t) => t.id));
+    const left = result.shape.filter((r) => r.kind === 'recovery' && r.start_ts > input.now && !known.has(r.task_id));
+    assert.deepEqual(left, [], `seed ${input.seed}: the break of a deleted task's session is still there`);
+  }
+  assert.ok(deleted.length > 100, `${deleted.length} plans with a task deleted`);
 });
 
 test('planning again with nothing changed moves nothing and says the same', () => {
