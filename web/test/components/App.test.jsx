@@ -517,6 +517,30 @@ describe('<App> staying in sync', () => {
     expect(await screen.findByText('Call the plumber')).toBeInTheDocument();
   });
 
+  it('a change that lands between reading the lists and reading the revision still shows up', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const data = sampleData();
+    const server = await renderApp({ data });
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    // The next load is slow to read the revision: by the time it does, a change has landed after
+    // the lists were read. Whatever order the answers come in, the change must not be missed.
+    let late = true;
+    const real = server.fetch.getMockImplementation();
+    server.fetch.mockImplementation(async (input, init) => {
+      if (late && String(input).endsWith('/revision')) {
+        late = false;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        data.tasks = [...data.tasks, { ...data.tasks[0], id: 't9', title: 'Call the plumber' }];
+        data.revision = 2;
+      }
+      return real(input, init);
+    });
+    act(() => { window.dispatchEvent(new Event('flow:refresh')); });
+    await pass(1000);
+    await pass(30 * 1000);
+    expect(await screen.findByText('Call the plumber')).toBeInTheDocument();
+  });
+
   it('nothing is reloaded while nothing changes', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const server = await renderApp();

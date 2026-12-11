@@ -142,10 +142,12 @@ export default function App() {
   }, []);
 
   const refresh = useCallback(async () => {
-    const [revision, tasks, projects, events, schedule, settings, buddies, notifications, captures] = await Promise.all([
-      // Since P3 one small number says whether anything changed (see the polling below). An older
-      // server has none (404), and a failure here is the same as any other: the lists decide.
-      get('/revision').then((r) => (Number.isFinite(r?.revision) ? r.revision : null), () => null),
+    // Since P3 one small number says whether anything changed (see the polling below). An older
+    // server has none (404), and a failure here is the same as any other: the lists decide. It is
+    // read before the lists, so a change landing while they load leaves it behind them and the next
+    // check loads again; read after them, it could cover a change the lists do not show.
+    const revision = await get('/revision').then((r) => (Number.isFinite(r?.revision) ? r.revision : null), () => null);
+    const [tasks, projects, events, schedule, settings, buddies, notifications, captures] = await Promise.all([
       get('/tasks'), get('/projects'), get('/events'), get('/schedule'),
       get('/settings'), get('/buddies'), get('/notifications'),
       // An older server has no inbox (404): hide it rather than fail the whole refresh. Any other
