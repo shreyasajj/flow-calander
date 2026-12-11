@@ -58,13 +58,13 @@ export function normalizePlanning(body, existing, deadline) {
  */
 export function insertTask(db, fields, { id, now }) {
   const task = {
-    id, ...fields, ...normalizePlanning({}, fields, fields.deadline_ts), completed_at: null, created_at: now, updated_at: now, version: 1,
+    id, ...fields, ...normalizePlanning({}, fields, fields.deadline_ts), completed_at: null, created_at: now, updated_at: now, version: 1, done_at: null,
   };
   db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes,
       min_chunk_minutes, deadline_ts, status, category, completed_at, created_at, deadline_kind,
-      earliest_start_ts, commitment, done_minutes, updated_at, version)
+      earliest_start_ts, commitment, done_minutes, updated_at, version, done_at)
       VALUES (@id, @title, @description, @project_id, @priority, @duration_minutes,
       @min_chunk_minutes, @deadline_ts, @status, @category, @completed_at, @created_at, @deadline_kind,
-      @earliest_start_ts, @commitment, @done_minutes, @updated_at, @version)`).run(task);
+      @earliest_start_ts, @commitment, @done_minutes, @updated_at, @version, @done_at)`).run(task);
   return task;
 }

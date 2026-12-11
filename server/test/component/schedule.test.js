@@ -309,6 +309,51 @@ describe('hard deadlines over HTTP', () => {
     assert.deepEqual((await server.api('/schedule')).data.issues, data.schedule.issues, 'what was answered is what is stored');
   });
 
+  test('CASE 1 over HTTP: a hard miss in a reply is never one the next replan takes back', async () => {
+    // Beyond the freeze window: B (16 h, due in 24 h) and C (4 h, held to after B) are planned; C is
+    // let go but keeps its place; then A (8 h, due in 8 h) arrives. All three fit: A, then B, then C.
+    const f = quarter() + 3 * H;
+    const { data: b } = await post(server, '/tasks', { title: 'B', duration_minutes: 960, deadline_ts: f + 24 * H, deadline_kind: 'hard', earliest_start_ts: f });
+    const { data: c } = await post(server, '/tasks', { title: 'C', duration_minutes: 240, earliest_start_ts: f + 16 * H });
+    await server.api(`/tasks/${c.task.id}`, { method: 'PATCH', body: { earliest_start_ts: null, version: c.task.version } });
+    const { data: a } = await post(server, '/tasks', { title: 'A', duration_minutes: 480, deadline_ts: f + 8 * H, deadline_kind: 'hard', earliest_start_ts: f });
+    assert.deepEqual(a.schedule.issues, [], 'the reply says everything fits');
+    const again = await post(server, '/schedule/replan', {});
+    assert.deepEqual(again.data.schedule.issues, a.schedule.issues);
+    assert.deepEqual(again.data.schedule.blocks, a.schedule.blocks);
+    assert.ok(b.task.id);
+  });
+
+  test('CASE 5 over HTTP: work reported during a block is counted once', async () => {
+    const dataDir = tempDir();
+    const own = await startServer({}, { dataDir });
+    try {
+      await clearSeed(own);
+      await own.api('/settings', { method: 'PUT', body: { workHours: ALL_DAY, personalHours: ALL_DAY } });
+      const end = quarter() + H;
+      const { data } = await post(own, '/tasks', { title: 'Write', duration_minutes: 120, deadline_ts: end, deadline_kind: 'hard' });
+      // Its block has been running for about an hour (written beside the server: no clock to wait for).
+      const started = quarter() - H;
+      const side = new Database(path.join(dataDir, 'flow.db'));
+      side.prepare('UPDATE schedule_blocks SET start_ts = ?, end_ts = ? WHERE task_id = ?').run(started, end, data.task.id);
+      side.close();
+      const res = await own.api(`/tasks/${data.task.id}`, { method: 'PATCH', body: { done_minutes: 60, version: data.task.version } });
+      assert.equal(res.status, 200);
+      assert.ok(res.data.task.done_at >= started, 'when the work was reported is stored');
+      const blocks = res.data.schedule.blocks.filter((b) => b.task_id === data.task.id);
+      const reported = Math.floor(res.data.task.done_at / MIN) * MIN;
+      assert.deepEqual(blocks.map((b) => [b.start_ts, b.end_ts]), [[started, reported + H]], 'the block runs on for the hour that is left');
+      assert.ok(reported + H > Date.now(), 'and ends after now');
+      assert.deepEqual(res.data.schedule.issues, [], '60 done, 60 to come before the deadline');
+      // Reported again without a change of minutes: nothing moves.
+      const same = await own.api(`/tasks/${data.task.id}`, { method: 'PATCH', body: { title: 'Write it', done_minutes: 60 } });
+      assert.equal(same.data.task.done_at, res.data.task.done_at);
+    } finally {
+      await own.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
   test('S-29 over HTTP: three obligations too many are each reported with options', async () => {
     const t0 = quarter();
     const deadline = t0 + 8 * H;

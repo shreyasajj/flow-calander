@@ -504,3 +504,162 @@ test('fresh planning repacks everything except pins and the block in progress', 
   const r = again(previous, tasks, [], at(0, 9, 7), { fresh: true });
   assert.deepEqual(r.blocks, [previous[0], { ...previous[1], start_ts: at(0, 10), end_ts: at(0, 11) }, previous[2]]);
 });
+
+// ---------- keeping positions: released while it helps, never at the price of a hard deadline ----------
+
+/** Minutes short of hard deadlines, summed over `tasks`. */
+const hardShort = (r, tasks) => tasks.filter((t) => t.deadline_kind === 'hard').reduce((sum, t) => {
+  const before = blocksOf(r, t.id).reduce((s, b) => s + Math.max(0, Math.min(b.end_ts, t.deadline_ts) - b.start_ts), 0);
+  return sum + Math.max(0, t.duration_minutes * MIN - before);
+}, 0);
+/** B (hard, 16 h due Wednesday 17:00) and C (no deadline, `cHours`) planned on Saturday with C held to Wednesday; then C is let go and A (hard, 8 h due Tuesday 17:00) arrives. */
+function obligationsArrive(cHours) {
+  const saturday = at(-2, 10);
+  const b = task({ id: 'B', duration_minutes: 960, deadline_ts: at(2, 17), deadline_kind: 'hard', created_at: 1 });
+  const c = task({ id: 'C', duration_minutes: cHours * 60, earliest_start_ts: at(2, 9), created_at: 1 });
+  const first = again([], [b, c], [], saturday);
+  assert.deepEqual(spans(first, 'C'), [[at(2, 9), at(2, 9 + cHours)]]);
+  const a = task({ id: 'A', duration_minutes: 480, deadline_ts: at(1, 17), deadline_kind: 'hard', created_at: 2 });
+  const tasks = [b, { ...c, earliest_start_ts: null }, a];
+  return { tasks, now: saturday + MIN, result: again(first.blocks, tasks, [], saturday + MIN), first };
+}
+
+test('CASE 1: positions are released again when the released plan makes a later hard deadline late', () => {
+  const { tasks, now, result } = obligationsArrive(4);
+  assert.deepEqual(result.issues, [], 'A Monday, B Tuesday and Wednesday, C after');
+  assert.deepEqual(spans(result, 'A'), [[at(0, 9), at(0, 17)]]);
+  assert.deepEqual(spans(result, 'B'), [[at(1, 9), at(1, 17)], [at(2, 9), at(2, 17)]]);
+  // The very next replan with nothing changed says the same.
+  const next = again(result.blocks, tasks, [], now + 30 * 1000);
+  assert.deepEqual(next.blocks, result.blocks);
+  assert.deepEqual(next.issues, result.issues);
+});
+
+test('CASE 2: a position kept for a task with no deadline never makes a hard deadline miss', () => {
+  const { tasks, now, result, first } = obligationsArrive(8);
+  assert.equal(hardShort(result, tasks), 0);
+  assert.deepEqual(result.issues, []);
+  assert.deepEqual(spans(result, 'C'), [[at(3, 9), at(3, 17)]]);
+  // As good as planning afresh, and it holds.
+  assert.equal(hardShort(again(first.blocks, tasks, [], now, { fresh: true }), tasks), 0);
+  assert.deepEqual(again(result.blocks, tasks, [], now + 60 * 1000).blocks, result.blocks);
+});
+
+test('a released plan that is no better is not used (the release loop stops)', () => {
+  // Releasing gains nothing here: the far task keeps its place although two deadlines are late.
+  const busy = [{ id: 'w', title: 'Workshop', start_ts: at(0, 9), end_ts: at(1, 17) }];
+  const far = task({ id: 'far', duration_minutes: 60 });
+  const first = again([], [far], busy, at(0, 8));
+  const tasks = [far, task({ id: 'x', duration_minutes: 600, deadline_ts: at(1, 12), deadline_kind: 'hard' }), task({ id: 'y', duration_minutes: 600, deadline_ts: at(1, 16), deadline_kind: 'hard' })];
+  const r = again(first.blocks, tasks, busy, at(0, 8));
+  assert.ok(same(r, first.blocks[0]), 'kept');
+  assert.equal(hardShort(r, tasks), 1200 * MIN);
+});
+
+// ---------- work done and the block in progress ----------
+
+/** Minutes of a task's blocks that count: from when work was last reported (before it, done_minutes covers a block in progress). */
+const counted = (r, t, now) => blocksOf(r, t.id).reduce((s, b) => s + b.end_ts - Math.max(b.start_ts, Math.min(t.done_at ?? -Infinity, now)), 0) / MIN;
+
+test('CASE 5: work reported during a block is not counted twice', () => {
+  const w = task({ duration_minutes: 120, deadline_ts: at(0, 11), deadline_kind: 'hard' });
+  const running = row('w1', w, at(0, 9), at(0, 11));
+  const now = at(0, 10);
+  // 60 of 120 reported done at 10:00: the hour still to come covers what is left; nothing is missed and nothing ends now.
+  const sixty = { ...w, done_minutes: 60, done_at: now };
+  const half = again([running], [sixty], [], now);
+  assert.deepEqual(half.blocks, [running]);
+  assert.deepEqual(half.issues, []);
+  assert.deepEqual(again(half.blocks, [sixty], [], now + 30 * 1000).blocks, half.blocks, 'and it holds');
+  // 30 of 120 reported: 90 left, one hour before the deadline: 30 minutes short, said at once and still 30 s later.
+  const thirty = { ...w, done_minutes: 30, done_at: now };
+  const quarter = again([running], [thirty], [], now);
+  assert.ok(quarter.blocks.every((b) => b.end_ts > now), 'no block that has ended');
+  assert.equal(counted(quarter, thirty, now) + 30 + quarter.health[w.id].unscheduledMinutes, 120);
+  assert.equal(quarter.issues.find((i) => i.task_id === w.id)?.shortfall_minutes, 30);
+  assert.equal(again(quarter.blocks, [thirty], [], now + 30 * 1000).issues.find((i) => i.task_id === w.id)?.shortfall_minutes, 30);
+});
+
+test('a block in progress counts from its start until work is reported, so time passing moves nothing', () => {
+  const a = task({ duration_minutes: 120, deadline_ts: at(0, 11), deadline_kind: 'hard' });
+  const running = row('run', a, at(0, 9), at(0, 11));
+  for (const now of [at(0, 9, 7), at(0, 10), at(0, 10, 50)]) {
+    const r = again([running], [a], [], now);
+    assert.deepEqual(r.blocks, [running], 'nothing reported: the block is taken as being worked');
+    assert.deepEqual(r.issues, []);
+  }
+  // Reported at 10:00 that only 30 minutes were done: from then on the block counts, before it done_minutes does.
+  const reported = { ...a, done_minutes: 30, done_at: at(0, 10) };
+  for (const now of [at(0, 10), at(0, 10, 20), at(0, 10, 40)]) {
+    const r = again([running], [reported], [], now);
+    assert.equal(r.issues.find((i) => i.task_id === a.id)?.shortfall_minutes, 30, 'the same 30 minutes, however late it is looked at');
+  }
+});
+
+test('a block in progress that its task no longer needs is not kept as time in the past', () => {
+  // Reported at 10:00 that 100 of 120 are done: 20 minutes are left, after now.
+  const a = task({ duration_minutes: 120, done_minutes: 100, done_at: at(0, 10) });
+  const r = again([row('run', a, at(0, 9), at(0, 11))], [a], [], at(0, 10));
+  assert.deepEqual(spans(r, a.id), [[at(0, 9), at(0, 10, 20)]]);
+  // A pin of the same task taking all that is left: the running block goes rather than ending in the past.
+  const pinned = task({ duration_minutes: 60 });
+  const r2 = again([row('run2', pinned, at(0, 9), at(0, 11)), row('pin', pinned, at(0, 14), at(0, 15), { locked: 1 })], [pinned], [], at(0, 10));
+  assert.deepEqual(spans(r2, pinned.id), [[at(0, 14), at(0, 15)]]);
+});
+
+// ---------- the minimum block when part of a task is kept ----------
+
+test('what is left after a kept block is never planned as a sliver below the minimum', () => {
+  // 125 minutes left, a kept 120-minute block: the 5 left over are planned with it, not alone.
+  const t = task({ duration_minutes: 150, done_minutes: 25, min_chunk_minutes: 30 });
+  const kept = row('k', t, at(2, 9), at(2, 11));
+  const r = again([kept], [t], [], at(0, 8));
+  assert.equal(r.health[t.id].unscheduledMinutes, 0);
+  for (const b of blocksOf(r, t.id)) assert.ok(b.end_ts - b.start_ts >= 30 * MIN, `${(b.end_ts - b.start_ts) / MIN} minutes`);
+  assert.equal(blocksOf(r, t.id).reduce((s, b) => s + b.end_ts - b.start_ts, 0), 125 * MIN);
+  assert.ok(r.blocks.some((b) => b.id === 'k'), 'the row is reused');
+});
+
+test('a kept block cut below the minimum by a shrinking task is planned again', () => {
+  const t = task({ duration_minutes: 75, min_chunk_minutes: 30 });
+  const r = again([row('a', t, at(1, 9), at(1, 10)), row('b', t, at(2, 9), at(2, 10), { seq: 1 })], [t]);
+  for (const b of blocksOf(r, t.id)) assert.ok(b.end_ts - b.start_ts >= 30 * MIN, `${(b.end_ts - b.start_ts) / MIN} minutes`);
+  assert.equal(r.health[t.id].unscheduledMinutes, 0);
+});
+
+// ---------- the horizon ----------
+
+test('the horizon ends on the grid, so a block at its edge holds still', () => {
+  const s = settings({ horizonDays: 1, workHours: Object.fromEntries(Object.keys(allOff).map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }])) });
+  const t = task({ duration_minutes: 2000, min_chunk_minutes: 15 });
+  const now = at(0, 8, 7) + 13 * 1000;
+  const first = planSchedule({ tasks: [t], events: [], settings: s, now, makeId: () => `h${++n}` });
+  for (const b of first.blocks) assert.equal(b.end_ts % GRID_MS, 0, 'every end on the grid');
+  const later = planSchedule({ tasks: [t], events: [], settings: s, now: now + 30 * 1000, previous: first.blocks, makeId: () => `h${++n}` });
+  assert.deepEqual(later.blocks, first.blocks);
+});
+
+// ---------- the freeze window and the task's own deadline ----------
+
+test("CASE 3: a frozen block after its own task's new hard deadline is planned again before it", () => {
+  const y = task({ id: 'Y', created_at: 0 });
+  const x = task({ id: 'X', created_at: 1 });
+  const now = at(0, 9, 1);
+  const first = again([], [y, x], [], now);
+  assert.deepEqual(spans(first, 'X'), [[at(0, 10, 15), at(0, 11, 15)]]);
+  const due = { ...x, deadline_ts: at(0, 10, 15), deadline_kind: 'hard' };
+  const moved = { ...y, earliest_start_ts: at(0, 12) };
+  const r = again(first.blocks, [moved, due], [], now + 1000);
+  assert.deepEqual(spans(r, 'X'), [[at(0, 9, 15), at(0, 10, 15)]]);
+  assert.deepEqual(r.issues, []);
+  // A frozen block of another task stays: an unrelated deadline does not move it.
+  const other = task({ id: 'Z', deadline_ts: at(0, 10, 15), deadline_kind: 'hard', created_at: 2 });
+  const r2 = again(first.blocks, [y, x, other], [], now + 1000);
+  assert.ok(same(r2, blocksOf(first, 'X')[0]) && same(r2, blocksOf(first, 'Y')[0]));
+});
+
+test('a block in progress stays even when it runs past its own hard deadline', () => {
+  const x = task({ deadline_ts: at(0, 9, 30), deadline_kind: 'hard' });
+  const running = row('r', x, at(0, 9), at(0, 10));
+  assert.deepEqual(again([running], [x], [], at(0, 9, 10)).blocks, [running]);
+});

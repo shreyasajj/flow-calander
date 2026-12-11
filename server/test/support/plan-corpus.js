@@ -2,7 +2,7 @@
 // and every failure names its seed so it can be replayed with `scenario(seed)`.
 import { AssertionError } from 'node:assert';
 import { performance } from 'node:perf_hooks';
-import { GRID_MS } from '../../src/plan.js';
+import { GRID_MS, FREEZE_MINUTES } from '../../src/plan.js';
 
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
@@ -45,8 +45,10 @@ const hours = (days, start, end) => Object.fromEntries(WEEKDAYS.map((d) => [d, {
  *
  * Every fifth seed is "tight": events every hour or so and minimums up to five hours, larger than
  * any gap. Every seventh is "overloaded": long tasks that cannot all fit.
- * Later tasks add fields through `with`: { hard, earliest, done } (fractions of tasks), drawn
- * from a second random stream so the base scenario of a seed never changes.
+ * Later tasks add fields through `with`: { hard, earliest, done, beyond } (fractions of tasks), drawn
+ * from a second random stream so the base scenario of a seed never changes. `beyond` moves a hard
+ * deadline past the horizon (up to twenty days on) and makes the task long, so some of it cannot
+ * be planned yet although the deadline can be met.
  */
 export function scenario(seed, { tasks: taskCount, events: eventCount, horizonDays = 7, with: fields = {} } = {}) {
   const r = seeded(seed);
@@ -111,6 +113,13 @@ export function scenario(seed, { tasks: taskCount, events: eventCount, horizonDa
     if (fields.earliest && extra() < fields.earliest) task.earliest_start_ts = now + Math.floor(extra() * horizonDays * DAY);
     if (fields.done && extra() < fields.done) task.done_minutes = Math.floor(extra() * task.duration_minutes * 1.3);
   }
+  // A third stream, so the scenarios above stay as they were.
+  const far = seeded(seed * 104729 + 7);
+  for (const task of tasks) {
+    if (fields.beyond && far() < fields.beyond) {
+      Object.assign(task, { deadline_ts: horizonEnd + Math.floor(far() * 20 * DAY), deadline_kind: 'hard', duration_minutes: 600 + Math.floor(far() * 60) * 60, earliest_start_ts: undefined });
+    }
+  }
 
   return { seed, tasks, events, settings, now };
 }
@@ -144,8 +153,19 @@ export function carriedIds(blocks, previous = []) {
 }
 
 const minutes = (b) => (b.end_ts - b.start_ts) / MIN;
-/** Minutes before `deadline` in `blocks` (a block across it counts up to it). */
-export const minutesBefore = (blocks, deadline) => blocks.reduce((sum, b) => sum + Math.max(0, Math.min(b.end_ts, deadline) - b.start_ts), 0) / MIN;
+/**
+ * Where a task's planned time counts from: when work was last reported (`done_at`, to the minute),
+ * or now if later. A block in progress counts from there on; what was done before is `done_minutes`.
+ */
+export const countsFrom = (task, now) => Math.min(task.done_at == null ? -Infinity : Math.floor(task.done_at / MIN) * MIN, now);
+/** Minutes of `blocks` from `from` on (a block in progress counts from there). */
+export const minutesFrom = (blocks, from) => blocks.reduce((sum, b) => sum + Math.max(0, b.end_ts - Math.max(b.start_ts, from)), 0) / MIN;
+/** Minutes before `deadline` in `blocks`, from `from` on (a block across either edge counts up to it). */
+export const minutesBefore = (blocks, deadline, from = -Infinity) => blocks.reduce((sum, b) => sum + Math.max(0, Math.min(b.end_ts, deadline) - Math.max(b.start_ts, from)), 0) / MIN;
+/** The end of the horizon: on the grid. */
+export const horizonOf = (input) => Math.floor((input.now + input.settings.horizonDays * DAY) / GRID_MS) * GRID_MS;
+/** Whether a task's hard deadline is judged in this plan: one after the horizon is not yet. */
+const judgedHard = (input, t) => t.deadline_kind === 'hard' && t.deadline_ts != null && t.deadline_ts <= horizonOf(input);
 const left = (t) => Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
 const fmt = (ts) => new Date(ts).toString().slice(0, 24);
 const describe = (b) => `${b.task_id} ${fmt(b.start_ts)}–${fmt(b.end_ts)}`;
@@ -174,7 +194,7 @@ export const RULES = {
     }
   },
   "nothing is planned outside the task's hours"(input, { blocks }) {
-    const horizonEnd = input.now + input.settings.horizonDays * DAY;
+    const horizonEnd = horizonOf(input);
     const windows = {
       work: localWindows(input.settings.workHours, input.now, horizonEnd),
       personal: localWindows(input.settings.personalHours, input.now, horizonEnd),
@@ -184,7 +204,7 @@ export const RULES = {
       if (!windows[area[b.task_id]].some(([s, e]) => s <= b.start_ts && b.end_ts <= e)) {
         fail(input, "nothing is planned outside the task's hours", `${describe(b)} is outside the ${area[b.task_id]} hours`);
       }
-      if (b.end_ts > horizonEnd) fail(input, "nothing is planned outside the task's hours", `${describe(b)} ends after the horizon`);
+      if (b.end_ts > horizonEnd) fail(input, "nothing is planned outside the task's hours", `${describe(b)} ends after the horizon (on the grid)`);
     }
   },
   'nothing starts in the past or off the grid'(input, { blocks }, { previous } = {}) {
@@ -197,8 +217,9 @@ export const RULES = {
     }
   },
   'a task never gets more minutes than it has left'(input, { blocks, health }) {
+    // Counted from when work was last reported: planned, done and unplaced add up to the estimate.
     for (const t of input.tasks) {
-      const placed = blocks.filter((b) => b.task_id === t.id).reduce((sum, b) => sum + minutes(b), 0);
+      const placed = minutesFrom(blocks.filter((b) => b.task_id === t.id), countsFrom(t, input.now));
       if (placed > left(t)) fail(input, 'a task never gets more minutes than it has left', `${t.id} has ${placed} minutes for ${left(t)}`);
       if (health[t.id]?.unscheduledMinutes !== left(t) - placed) {
         fail(input, 'a task never gets more minutes than it has left', `${t.id}: ${left(t) - placed} minutes unplaced but health says ${health[t.id]?.unscheduledMinutes}`);
@@ -206,16 +227,20 @@ export const RULES = {
     }
     const known = new Set(input.tasks.map((t) => t.id));
     for (const b of blocks) if (!known.has(b.task_id)) fail(input, 'a task never gets more minutes than it has left', `${describe(b)} belongs to no open task`);
+    for (const b of blocks) if (b.end_ts <= input.now) fail(input, 'a task never gets more minutes than it has left', `${describe(b)} has ended`);
   },
-  'no block is shorter than the minimum unless it is the whole task'(input, { blocks, health }, { previous } = {}) {
-    // Judged on the blocks planned in this run; a carried block may have been shortened.
+  'no block is shorter than the minimum unless it is the whole task'(input, { blocks }, { previous } = {}) {
+    // Judged on every block but those carried in place that may not move (pinned, in the freeze
+    // window, running), which may have been shortened. The whole task is what those leave.
     const carried = carriedIds(blocks, previous);
+    const freezeEnd = input.now + FREEZE_MINUTES * MIN;
+    const fixed = (b) => carried.has(b.id) && (b.locked || b.start_ts < freezeEnd);
     for (const t of input.tasks) {
-      const own = blocks.filter((b) => b.task_id === t.id && !carried.has(b.id));
-      const need = own.reduce((sum, b) => sum + minutes(b), 0) + health[t.id].unscheduledMinutes;
+      const own = blocks.filter((b) => b.task_id === t.id);
+      const need = left(t) - minutesFrom(own.filter(fixed), countsFrom(t, input.now));
       const m = Math.min(t.min_chunk_minutes, need);
-      for (const b of own) {
-        if (minutes(b) < m) fail(input, 'no block is shorter than the minimum unless it is the whole task', `${describe(b)} is ${minutes(b)} minutes, minimum ${m}`);
+      for (const b of own.filter((x) => !fixed(x))) {
+        if (minutes(b) < m - 1e-6) fail(input, 'no block is shorter than the minimum unless it is the whole task', `${describe(b)} is ${minutes(b)} minutes, minimum ${m}`);
       }
     }
   },
@@ -239,9 +264,10 @@ export const RULES = {
   },
   'a hard deadline is met or reported, never silently missed'(input, { blocks, health, issues = [] }) {
     // An issue of a deadline kind exists exactly when the minutes before the deadline fall short, with that shortfall.
+    // A deadline after the horizon is not judged yet: work that does not fit is not yet planned.
     const rule = 'a hard deadline is met or reported, never silently missed';
-    for (const t of input.tasks.filter((task) => task.deadline_kind === 'hard' && task.deadline_ts != null)) {
-      const short = left(t) - minutesBefore(blocks.filter((b) => b.task_id === t.id), t.deadline_ts);
+    for (const t of input.tasks.filter((task) => judgedHard(input, task))) {
+      const short = left(t) - minutesBefore(blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now));
       const issue = issues.find((i) => i.task_id === t.id && ['hard_deadline_miss', 'window_too_small'].includes(i.kind));
       if (short > 0 && !health[t.id].atRisk) fail(input, rule, `${t.id} misses ${fmt(t.deadline_ts)} and is not at risk`);
       if (short > 0 && issue?.shortfall_minutes !== short) fail(input, rule, `${t.id} is ${short} minutes short, issue says ${issue?.shortfall_minutes}`);
@@ -249,7 +275,7 @@ export const RULES = {
     }
     for (const i of issues.filter((x) => ['hard_deadline_miss', 'window_too_small'].includes(x.kind))) {
       const t = input.tasks.find((task) => task.id === i.task_id);
-      if (t?.deadline_kind !== 'hard') fail(input, rule, `${i.kind} for ${i.task_id}, which has no hard deadline`);
+      if (!t || !judgedHard(input, t)) fail(input, rule, `${i.kind} for ${i.task_id}, which has no hard deadline inside the horizon`);
     }
   },
   'every issue says what is in the way'(input, { issues = [] }) {
@@ -258,10 +284,10 @@ export const RULES = {
       if (i.because.some((b) => !(b.minutes > 0))) fail(input, 'every issue says what is in the way', `${i.kind} ${i.task_id}: a reason of no minutes`);
     }
   },
-  'work that does not fit is reported'(input, { health, issues = [] }) {
+  'work that does not fit is reported'(input, { blocks, health, issues = [] }) {
     for (const t of input.tasks) {
       const reported = issues.some((i) => i.task_id === t.id && i.kind !== 'locked_conflict');
-      const hardShort = t.deadline_kind === 'hard' && t.deadline_ts != null && health[t.id].atRisk;
+      const hardShort = judgedHard(input, t) && minutesBefore(blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now)) < left(t);
       if ((health[t.id].unscheduledMinutes > 0 || hardShort) !== reported) {
         fail(input, 'work that does not fit is reported', `${t.id}: ${health[t.id].unscheduledMinutes} minutes unplaced, reported: ${reported}`);
       }

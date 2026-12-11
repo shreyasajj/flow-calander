@@ -386,7 +386,7 @@ test('migration 5 makes every existing task a soft, self-made commitment with no
   db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES ('ev', 'Meeting', 1, 2, 333)").run();
   db.prepare(`INSERT INTO event_series (id, title, start_minute, duration_minutes, freq, interval, days, start_day, created_at)
     VALUES ('s', 'Gym', 420, 60, 'daily', 1, '', '2030-01-07', 444)`).run();
-  const result = migrate(db, MIGRATIONS);
+  const result = migrate(db, MIGRATIONS.slice(0, 5));
   assert.deepEqual(result.applied, ['task-planning-fields']);
   assert.deepEqual(db.prepare('SELECT id, deadline_kind, earliest_start_ts, commitment, done_minutes, updated_at, version FROM tasks ORDER BY id').all(), [
     { id: 'due', deadline_kind: 'soft', earliest_start_ts: null, commitment: 'self', done_minutes: 0, updated_at: 111, version: 1 },
@@ -399,9 +399,18 @@ test('migration 5 makes every existing task a soft, self-made commitment with no
 
 test('migration 5 runs on an empty database, and new rows get the defaults', () => {
   const db = mem();
-  migrate(db, MIGRATIONS);
+  migrate(db, MIGRATIONS.slice(0, 5));
   assert.equal(schemaVersion(db), 5);
   db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t', 'x', 1)").run();
   assert.deepEqual(db.prepare('SELECT deadline_kind, commitment, done_minutes, version, updated_at FROM tasks').get(),
     { deadline_kind: 'soft', commitment: 'self', done_minutes: 0, version: 1, updated_at: null });
+});
+
+test('migration 6 records no report time for existing tasks: their blocks in progress count as before', () => {
+  const db = mem();
+  migrate(db, MIGRATIONS.slice(0, 5));
+  db.prepare("INSERT INTO tasks (id, title, created_at, done_minutes) VALUES ('t', 'x', 1, 30)").run();
+  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['task-done-at']);
+  assert.equal(schemaVersion(db), 6);
+  assert.deepEqual(db.prepare('SELECT done_minutes, done_at FROM tasks').get(), { done_minutes: 30, done_at: null });
 });

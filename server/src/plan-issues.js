@@ -1,9 +1,8 @@
 // What does not fit, why, and what would fix it — pure, like plan.js, and imports nothing else.
 // Every option is checked by planning again with that one change, from the plan that offers it.
-import { dayWindows, mergeIntervals, subtractBusy, taskOrder, GRID_MS } from './plan.js';
+import { dayWindows, mergeIntervals, subtractBusy, taskOrder, horizonEndOf, GRID_MS } from './plan.js';
 
 const MIN = 60 * 1000;
-const DAY = 24 * 60 * MIN;
 /** Only the first issues carry options: each option costs a plan. */
 export const ISSUES_WITH_OPTIONS = 3;
 const MAX_REASONS = 5;
@@ -16,8 +15,19 @@ const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 export const isHard = (t) => t.deadline_ts != null && t.deadline_kind === 'hard';
 /** Work still to plan, in ms: the estimate less what is already done, never below zero. */
 export const leftOf = (t) => Math.max(0, t.duration_minutes - (t.done_minutes ?? 0)) * MIN;
-/** Time of `blocks` before `deadline`, in ms; a block across it counts up to it. */
-export const timeBefore = (blocks, deadline) => blocks.reduce((sum, b) => sum + Math.max(0, Math.min(b.end_ts, deadline) - b.start_ts), 0);
+/**
+ * Where a task's planned time starts to count: when its `done_minutes` was last changed (`done_at`,
+ * down to the minute, as `done_minutes` counts), or now if that is later. `done_minutes` is what
+ * was done up to then; time in a block in progress after it is taken as being worked. So a block
+ * in progress counts from its start, until work is reported during it, and from that report on
+ * afterwards; a task with no `done_at` counts every block from its start.
+ */
+export const countedFrom = (task, now) => Math.min(task.done_at == null ? -Infinity : Math.floor(task.done_at / MIN) * MIN, now);
+/**
+ * Time of `blocks` before `deadline` and from `from` on (countedFrom), in ms; a block across either
+ * edge counts up to it.
+ */
+export const timeBefore = (blocks, deadline, from = -Infinity) => blocks.reduce((sum, b) => sum + Math.max(0, Math.min(b.end_ts, deadline) - Math.max(b.start_ts, from)), 0);
 
 /** Time of the sorted, disjoint `list` ([[s, e]]) inside [s, e), in ms. */
 function within(list, s, e) {
@@ -26,12 +36,14 @@ function within(list, s, e) {
   return sum;
 }
 const ownBlocks = (blocks, taskId) => blocks.filter((b) => b.task_id === taskId);
-/** Whether a task falls short of what it must do: its hard deadline, or (any task) its estimate. */
-function falls(task, { blocks, health }) {
-  return isHard(task) ? timeBefore(ownBlocks(blocks, task.id), task.deadline_ts) < leftOf(task) : health[task.id].unscheduledMinutes > 0;
+/** Whether a hard deadline lies inside the planning horizon: one after it is not judged yet. */
+const judged = (task, { settings, now }) => isHard(task) && task.deadline_ts <= horizonEndOf(settings, now);
+/** Whether a task falls short of what it must do: its hard deadline inside the horizon, or (any task) its estimate. */
+function falls(task, input, { blocks, health }) {
+  return judged(task, input) ? timeBefore(ownBlocks(blocks, task.id), task.deadline_ts, countedFrom(task, input.now)) < leftOf(task) : health[task.id].unscheduledMinutes > 0;
 }
 /** Whether a task with a deadline of either kind misses it. */
-const late = (task, { blocks }) => task.deadline_ts != null && timeBefore(ownBlocks(blocks, task.id), task.deadline_ts) < leftOf(task);
+const late = (task, now, { blocks }) => task.deadline_ts != null && timeBefore(ownBlocks(blocks, task.id), task.deadline_ts, countedFrom(task, now)) < leftOf(task);
 const reasonMinutes = (ms) => Math.max(1, Math.round(ms / MIN));
 const hoursOf = (settings, task) => settings[task.category === 'personal' ? 'personalHours' : 'workHours'];
 
@@ -42,16 +54,19 @@ function unusedIn(windows, events, blocks) {
 }
 
 /**
- * The problems of a plan, in a fixed order: hard deadlines that are missed (by deadline, then task
- * id), pinned blocks under an event (by start), then other work that has no room (in pass order).
+ * The problems of a plan, in a fixed order: hard deadlines inside the horizon that are missed (by
+ * deadline, then task id), pinned blocks under an event (by start), then other work that has no
+ * room (in pass order), which includes work due after the horizon that is not planned yet.
  * → [{ kind, task, from, to, shortfall (ms), block?, clashes? }]
  */
-function detect({ tasks, events, settings, now }, { blocks, health }) {
+function detect(input, { blocks, health }) {
+  const { tasks, events, settings, now } = input;
   const startFrom = ceilGrid(now);
+  const horizonEnd = horizonEndOf(settings, now);
   const found = [];
-  const deadlines = tasks.filter(isHard).sort((a, b) => a.deadline_ts - b.deadline_ts || byText(a.id, b.id));
+  const deadlines = tasks.filter((t) => judged(t, input)).sort((a, b) => a.deadline_ts - b.deadline_ts || byText(a.id, b.id));
   for (const task of deadlines) {
-    const placed = timeBefore(ownBlocks(blocks, task.id), task.deadline_ts);
+    const placed = timeBefore(ownBlocks(blocks, task.id), task.deadline_ts, countedFrom(task, now));
     const shortfall = leftOf(task) - placed;
     if (shortfall <= 0) continue;
     // With the free time it could not use, it would fit: only the minimum block keeps it out.
@@ -66,10 +81,10 @@ function detect({ tasks, events, settings, now }, { blocks, health }) {
     const covered = within(mergeIntervals(clashes.map((e) => [e.start_ts, e.end_ts])), block.start_ts, block.end_ts);
     found.push({ kind: 'locked_conflict', task: taskById.get(block.task_id), block, clashes, shortfall: covered, from: block.start_ts, to: block.end_ts });
   }
-  for (const task of tasks.filter((t) => !isHard(t)).sort(taskOrder)) {
+  for (const task of tasks.filter((t) => !judged(t, input)).sort(taskOrder)) {
     if (health[task.id].unscheduledMinutes <= 0) continue;
     const from = Math.max(startFrom, ceilGrid(task.earliest_start_ts ?? startFrom));
-    found.push({ kind: 'no_room_in_horizon', task, shortfall: health[task.id].unscheduledMinutes * MIN, from, to: now + settings.horizonDays * DAY });
+    found.push({ kind: 'no_room_in_horizon', task, shortfall: health[task.id].unscheduledMinutes * MIN, from, to: horizonEnd });
   }
   return found;
 }
@@ -117,7 +132,7 @@ function options(input, result, problem, because, trial) {
   const { kind, task } = problem;
   if (kind === 'locked_conflict') return [{ action: 'unlock', block_id: problem.block.id }];
   const withTask = (changed) => input.tasks.map((t) => (t.id === task.id ? changed : t));
-  const fixes = (tasks) => !falls(tasks.find((t) => t.id === task.id), trial({ ...input, tasks }));
+  const fixes = (tasks) => !falls(tasks.find((t) => t.id === task.id), input, trial({ ...input, tasks }));
   const found = [];
   const own = ownBlocks(result.blocks, task.id);
   const deadline = DEADLINE_KINDS.has(kind);
@@ -126,9 +141,11 @@ function options(input, result, problem, because, trial) {
     const to = Math.max(...own.map((b) => b.end_ts));
     if (fixes(withTask({ ...task, deadline_ts: to }))) found.push({ action: 'extend_deadline', to });
   }
-  const fit = deadline ? timeBefore(own, task.deadline_ts) : leftOf(task) - result.health[task.id].unscheduledMinutes * MIN;
+  const fit = deadline ? timeBefore(own, task.deadline_ts, countedFrom(task, input.now)) : leftOf(task) - result.health[task.id].unscheduledMinutes * MIN;
   const fit15 = Math.floor(fit / (15 * MIN)) * 15;
-  if (fit15 >= 15) {
+  // Work due after the horizon is planned as the horizon moves on: there is nothing to cut.
+  const beyond = task.deadline_ts != null && task.deadline_ts > horizonEndOf(input.settings, input.now);
+  if (fit15 >= 15 && !beyond) {
     const minutes = (task.done_minutes ?? 0) + fit15;
     if (fixes(withTask({ ...task, duration_minutes: minutes, min_chunk_minutes: Math.min(task.min_chunk_minutes, minutes) }))) {
       found.push({ action: 'reduce_estimate', minutes });
@@ -140,9 +157,10 @@ function options(input, result, problem, because, trial) {
       const other = input.tasks.find((t) => t.id === entry.id);
       const tasks = input.tasks.map((t) => (t.id === other.id ? { ...t, earliest_start_ts: task.deadline_ts } : t));
       const after = trial({ ...input, tasks });
-      // Never at the price of making that task late when it is not.
-      const harmless = late(other, result) || !late(other, after);
-      if (harmless && !falls(task, after)) found.push({ action: 'defer_task', task_id: other.id, until: task.deadline_ts, frees_minutes: entry.minutes });
+      // Never at the price of making that task late when it is not, or of planning less of it.
+      const harmless = (late(other, input.now, result) || !late(other, input.now, after))
+        && after.health[other.id].unscheduledMinutes <= result.health[other.id].unscheduledMinutes;
+      if (harmless && !falls(task, input, after)) found.push({ action: 'defer_task', task_id: other.id, until: task.deadline_ts, frees_minutes: entry.minutes });
     }
   }
   return found;

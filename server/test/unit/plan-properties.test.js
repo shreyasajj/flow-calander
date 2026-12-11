@@ -4,13 +4,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, placements, assertPlanValid, applyOption } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, placements, assertPlanValid, applyOption, minutesBefore, countsFrom, horizonOf } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
-/** About half the deadlines hard, 15% of tasks with an earliest start, 15% with work done (some more than all). */
-const FIELDS = { hard: 0.5, earliest: 0.15, done: 0.15 };
+/**
+ * About half the deadlines hard, 15% of tasks with an earliest start, 15% with work done (some more
+ * than all), 3% long with a hard deadline after the horizon.
+ */
+const FIELDS = { hard: 0.5, earliest: 0.15, done: 0.15, beyond: 0.03 };
 /** Every scenario the rules are checked on: 300 ordinary seeds, then 100 dense and overloaded ones. */
 const INPUTS = [
   ...range(1, 300).map((seed) => scenario(seed, { with: FIELDS })),
@@ -63,6 +66,9 @@ test('the corpus is not trivial', () => {
   assert.ok(hard.length > tasks.filter((t) => t.deadline_ts != null).length / 3, 'about half the deadlines are hard');
   assert.ok(tasks.filter((t) => t.done_minutes > t.duration_minutes).length > 20, 'some tasks are already over-done');
   assert.ok(tasks.filter((t) => t.earliest_start_ts != null).length > tasks.length / 10, 'some tasks start later');
+  const pastHorizon = INPUTS.filter((i) => i.tasks.some((t) => t.deadline_kind === 'hard' && t.deadline_ts > horizonOf(i)
+    && plans.get(i).issues.some((x) => x.task_id === t.id && x.kind === 'no_room_in_horizon'))).length;
+  assert.ok(pastHorizon > 10, `${pastHorizon} plans leave work due after the horizon not yet planned`);
   const hardShort = INPUTS.filter((i) => i.tasks.some((t) => t.deadline_kind === 'hard' && plans.get(i).health[t.id].atRisk)).length;
   assert.ok(hardShort > 20, `${hardShort} plans flag a hard deadline`);
 });
@@ -89,6 +95,32 @@ const VARIATIONS = INPUTS.flatMap((input) => {
   const events = input.seed % 2 && onPin ? [...input.events, { id: 'over', title: 'Over the pin', start_ts: onPin.start_ts - 15 * MIN, end_ts: onPin.end_ts }] : input.events;
   add('pinned', { ...withNew, events }, pinned);
   add('twenty minutes later', { ...input, now: input.now + 20 * MIN }, a);
+  add('thirty seconds later', { ...input, now: input.now + 30 * 1000 }, a);
+  // Obligations arrive while the plan holds places the tasks would no longer take: the earliest
+  // starts that put them there are gone, and two long hard tasks are due tomorrow and the day after.
+  // (No variation above has kept positions beyond the freeze window that a deadline needs.)
+  const loose = input.tasks.map(({ earliest_start_ts: _, ...t }) => t);
+  const due = (id, days, hours) => ({
+    id, title: id, priority: 'medium', status: 'todo', category: 'work', duration_minutes: hours * 60, min_chunk_minutes: 30,
+    deadline_ts: input.now + days * 24 * 60 * MIN, deadline_kind: 'hard', created_at: 9,
+  });
+  add('obligations arrive', { ...input, tasks: [...loose, due('due1', 1, 6), due('due2', 2, 8)] }, a);
+  // Work reported in the middle of a block: the first block that starts after now is half over,
+  // and its task reports the half (or a quarter, or nothing).
+  const running = [...a].sort((x, y) => x.start_ts - y.start_ts).find((b) => b.start_ts >= input.now && b.end_ts - b.start_ts >= 30 * MIN);
+  if (running) {
+    const mid = running.start_ts + Math.floor((running.end_ts - running.start_ts) / 2 / MIN) * MIN + (input.seed % 3) * 7000;
+    const reported = [Math.round((mid - running.start_ts) / MIN), Math.round((mid - running.start_ts) / MIN / 2), 0][input.seed % 3];
+    // A report sets done_at, as the server records it; no report leaves the task as it was.
+    const tasks = input.tasks.map((t) => (t.id === running.task_id && reported ? { ...t, done_minutes: (t.done_minutes ?? 0) + reported, done_at: mid } : t));
+    add('work reported mid-block', { ...input, now: mid, tasks }, a);
+  }
+  // A hard deadline set inside the freeze window on the task whose next block is frozen after it.
+  const frozen = a.find((b) => b.start_ts > input.now && b.start_ts < input.now + 120 * MIN);
+  if (frozen) {
+    const tasks = input.tasks.map((t) => (t.id === frozen.task_id ? { ...t, deadline_ts: frozen.end_ts - 15 * MIN, deadline_kind: 'hard' } : t));
+    add('own deadline in the freeze window', { ...input, tasks }, a);
+  }
   return out;
 });
 const variation = (name) => VARIATIONS.filter(([n]) => n === name);
@@ -148,6 +180,76 @@ test('every rule holds on every variation', () => {
   }
 });
 
+test('planning again with nothing changed adds or removes no issue and moves nothing', () => {
+  // The second look at the same input says what the first said: no deadline is missed in a reply
+  // that the next replan takes back.
+  let checked = 0;
+  for (const [name, input, result] of VARIATIONS) {
+    const next = plan({ ...input, previous: result.blocks }, 'z');
+    assert.deepEqual(next.blocks, result.blocks, `seed ${input.seed} ${name}: blocks`);
+    assert.equal(JSON.stringify(next.issues), JSON.stringify(result.issues), `seed ${input.seed} ${name}: issues`);
+    checked += 1;
+  }
+  assert.ok(checked > 2000, `${checked} checked`);
+});
+
+/** Minutes short of hard deadlines inside the horizon. */
+const hardShortfall = (input, result) => input.tasks
+  .filter((t) => t.deadline_kind === 'hard' && t.deadline_ts != null && t.deadline_ts <= horizonOf(input))
+  .reduce((sum, t) => sum + Math.max(0, Math.max(0, t.duration_minutes - (t.done_minutes ?? 0)) - minutesBefore(result.blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now))), 0);
+
+test('a kept position never costs a hard deadline that planning afresh would meet', () => {
+  // Afresh: only the pins and the freeze window of the previous plan, as `fresh` but keeping the freeze.
+  let met = 0;
+  for (const [name, input, result, previous] of VARIATIONS) {
+    const held = previous.filter((b) => b.locked || b.start_ts < input.now + 120 * MIN);
+    const afresh = plan({ ...input, previous: held }, 'a');
+    if (hardShortfall(input, afresh) > 0) continue;
+    assert.equal(hardShortfall(input, result), 0, `seed ${input.seed} ${name}: afresh meets every hard deadline, the kept plan does not`);
+    met += 1;
+  }
+  assert.ok(met > 400, `${met} checked`);
+  const arrivals = variation('obligations arrive');
+  assert.ok(arrivals.filter(([, input, , previous]) => previous.some((b) => b.start_ts >= input.now + 120 * MIN)).length > 300, 'kept positions are in play');
+});
+
+test('work reported during a block is counted once', () => {
+  // Planned from when work was last reported, done, and unplaced add up to the estimate; nothing that has ended is planned.
+  let checked = 0;
+  for (const [, input, result] of variation('work reported mid-block')) {
+    for (const t of input.tasks) {
+      const left = Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
+      const own = result.blocks.filter((b) => b.task_id === t.id);
+      const planned = own.reduce((sum, b) => sum + b.end_ts - Math.max(b.start_ts, countsFrom(t, input.now)), 0) / MIN;
+      assert.equal(planned + result.health[t.id].unscheduledMinutes, left, `seed ${input.seed} ${t.id}`);
+      for (const b of own) assert.ok(b.end_ts > input.now, `seed ${input.seed}: a block that has ended`);
+    }
+    checked += 1;
+  }
+  assert.ok(checked > 300, `${checked} checked`);
+});
+
+test('thirty seconds later with nothing changed, nothing moves', () => {
+  for (const [, input, result] of variation('thirty seconds later')) {
+    const original = plans.get(INPUTS.find((i) => i.seed === input.seed && i.tasks === input.tasks));
+    if (original.blocks.some((b) => b.end_ts <= input.now)) continue;
+    assert.deepEqual(result.blocks, original.blocks, `seed ${input.seed}`);
+  }
+});
+
+test("a frozen block that has not started never ends after its own task's hard deadline when earlier time would do", () => {
+  // Compared with planning that task afresh around everything else that is pinned or frozen.
+  let checked = 0;
+  for (const [, input, result, previous] of variation('own deadline in the freeze window')) {
+    const own = input.tasks.find((t) => t.deadline_kind === 'hard' && previous.some((b) => b.task_id === t.id && b.start_ts > input.now && b.start_ts < input.now + 120 * MIN && b.end_ts - 15 * MIN === t.deadline_ts));
+    const held = previous.filter((b) => b.locked || (b.start_ts < input.now + 120 * MIN && (b.task_id !== own.id || b.start_ts <= input.now)));
+    const afresh = plan({ ...input, previous: held }, 'f');
+    assert.ok(hardShortfall(input, result) <= hardShortfall(input, afresh), `seed ${input.seed}: ${hardShortfall(input, result)} vs ${hardShortfall(input, afresh)}`);
+    checked += 1;
+  }
+  assert.ok(checked > 100, `${checked} checked`);
+});
+
 test('fresh planning equals planning from nothing when nothing is pinned or running', () => {
   let checked = 0;
   for (const input of INPUTS) {
@@ -184,6 +286,9 @@ test('every option offered, once taken, removes the issue', () => {
           ? after.issues.filter((i) => i.block_id === option.block_id)
           : after.issues.filter((i) => i.task_id === issue.task_id && i.kind !== 'locked_conflict');
         assert.deepEqual(left, [], `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`);
+        if (option.action === 'defer_task') {
+          assert.ok(after.health[option.task_id].unscheduledMinutes <= result.health[option.task_id].unscheduledMinutes, `seed ${input.seed}: deferring ${option.task_id} leaves it less planned`);
+        }
         taken += 1;
         actions.add(option.action);
       }
@@ -203,6 +308,7 @@ test('the corpus reaches every kind of issue', () => {
   const all = [...plans.values(), ...VARIATIONS.map(([, , r]) => r)].flatMap((r) => r.issues);
   const count = (kind) => all.filter((i) => i.kind === kind).length;
   for (const kind of ['hard_deadline_miss', 'window_too_small', 'no_room_in_horizon', 'locked_conflict']) assert.ok(count(kind) > 10, `${kind}: ${count(kind)}`);
+
   const reasons = new Set(all.flatMap((i) => i.because.map((b) => b.type)));
   assert.deepEqual([...reasons].sort(), ['event', 'fragments', 'outside_hours', 'task', 'too_late']);
 });

@@ -1,7 +1,7 @@
 // Pure scheduling algorithm — no database, no clock; imports only plan-issues.js. scheduler.js
 // feeds it the open tasks, timed events, settings, the time and the stored blocks, and stores the result.
 import { randomUUID } from 'node:crypto';
-import { findIssues, isHard, leftOf, timeBefore } from './plan-issues.js';
+import { findIssues, isHard, leftOf, timeBefore, countedFrom } from './plan-issues.js';
 
 const MIN = 60 * 1000;
 /** Every start the planner chooses is on this grid. */
@@ -14,6 +14,11 @@ export const HARD_INPUTS = ['event', 'locked_block', 'frozen_block', 'availabili
 export const SOFT_INPUTS = ['previous_position', 'soft_deadline', 'priority'];
 
 const ceilGrid = (t) => Math.ceil(t / GRID_MS) * GRID_MS;
+const floorGrid = (t) => Math.floor(t / GRID_MS) * GRID_MS;
+const DAY = 24 * 60 * MIN;
+
+/** The end of the planning horizon: `horizonDays` after now, down to the grid, so it holds still as the clock moves. */
+export const horizonEndOf = (settings, now) => floorGrid(now + settings.horizonDays * DAY);
 
 export function parseHM(hm) {
   const [h, m] = hm.split(':').map(Number);
@@ -168,7 +173,6 @@ function place(need, minChunk, own, other, from) {
 
 /** Blocks that start before now + this are kept where they are while they stay valid. */
 export const FREEZE_MINUTES = 120;
-const DAY = 24 * 60 * MIN;
 const PINNED = 0;
 const FROZEN = 1;
 const KEPT = 2;
@@ -184,14 +188,17 @@ function contains(list, s, e) {
 /**
  * One run of the planner. Previous blocks that have not ended are offered their place first, class
  * by class (pinned, frozen, kept), each in start order; kept blocks starting before `releaseBefore`
- * are not offered. Then the two passes place what is left into the remaining free time.
+ * are not offered, nor are the blocks in `drop`. A block in progress counts from its task's last
+ * change on (plan-issues.js countedFrom); one that would end by now that way is not offered. When
+ * what a task has left after its offered blocks is below its minimum block (or one of its kept
+ * blocks was cut below it), its latest kept block is released too, until it is
+ * not or none is left. Then the two passes place what is left into the remaining free time.
  * → { blocks: (carried rows | { task_id, start_ts, end_ts })[], health, byTask }
  */
-function run({ tasks, events, settings, now, previous, fresh }, releaseBefore) {
+function run({ tasks, events, settings, now, previous, fresh }, releaseBefore, drop = []) {
   const startFrom = ceilGrid(now);
-  const horizonEnd = now + settings.horizonDays * DAY;
+  const horizonEnd = horizonEndOf(settings, now);
   const taskById = new Map(tasks.map((t) => [t.id, t]));
-  const remaining = new Map(tasks.map((t) => [t.id, leftOf(t)]));
   const freezeEnd = now + FREEZE_MINUTES * MIN;
   const classOf = (b) => (b.locked ? PINNED : b.start_ts < freezeEnd ? FROZEN : KEPT);
   const candidates = previous
@@ -203,41 +210,57 @@ function run({ tasks, events, settings, now, previous, fresh }, releaseBefore) {
   const busy = mergeIntervals(
     events.filter((e) => e.end_ts > windowsFrom && e.start_ts < horizonEnd).map((e) => [e.start_ts, e.end_ts]),
   );
-  const free = {
-    work: freeList(settings.workHours, busy, windowsFrom, horizonEnd),
-    personal: freeList(settings.personalHours, busy, windowsFrom, horizonEnd),
-  };
-  const take = (s, e) => {
-    cut(free.work, s, e);
-    cut(free.personal, s, e);
-  };
+  const minOf = (task) => Math.min(task.min_chunk_minutes * MIN, leftOf(task));
 
-  const blocks = [];
-  for (const b of candidates) {
-    const task = taskById.get(b.task_id);
-    const rem = remaining.get(task.id);
-    const end = Math.min(b.end_ts, b.start_ts + rem); // a block takes at most what its task has left
-    if (rem <= 0) continue;
-    const cls = classOf(b);
-    // A pin is where the user put it. Anything else must still be free, in hours, after the earliest
-    // start and, when kept beyond the freeze window, not released and not past a hard deadline.
-    if (cls !== PINNED && (
-      b.start_ts < (task.earliest_start_ts ?? -Infinity)
-      || !contains(free[areaOf(task)], b.start_ts, end)
-      || (cls === KEPT && (b.start_ts < releaseBefore || (isHard(task) && end > task.deadline_ts)))
-    )) continue;
-    blocks.push({ id: b.id, task_id: b.task_id, start_ts: b.start_ts, end_ts: end, seq: b.seq, locked: b.locked ? 1 : 0 });
-    take(b.start_ts, end);
-    remaining.set(task.id, rem - (end - b.start_ts));
+  const released = new Set(drop);
+  let free;
+  let blocks;
+  let remaining;
+  for (;;) {
+    free = {
+      work: freeList(settings.workHours, busy, windowsFrom, horizonEnd),
+      personal: freeList(settings.personalHours, busy, windowsFrom, horizonEnd),
+    };
+    blocks = [];
+    remaining = new Map(tasks.map((t) => [t.id, leftOf(t)]));
+    const keptOf = new Map();
+    for (const b of candidates) {
+      if (released.has(b.id)) continue;
+      const task = taskById.get(b.task_id);
+      const rem = remaining.get(task.id);
+      if (rem <= 0) continue;
+      const counts = Math.max(b.start_ts, countedFrom(task, now));
+      const end = Math.min(b.end_ts, counts + rem); // a block takes at most what its task has left
+      if (end <= now) continue;
+      const cls = classOf(b);
+      // A pin is where the user put it. Anything else must still be free, in hours, after the earliest
+      // start and, when kept beyond the freeze window, not released and not past a hard deadline.
+      if (cls !== PINNED && (
+        b.start_ts < (task.earliest_start_ts ?? -Infinity)
+        || !contains(free[areaOf(task)], b.start_ts, end)
+        || (cls === KEPT && (b.start_ts < releaseBefore || (isHard(task) && end > task.deadline_ts)))
+      )) continue;
+      blocks.push({ id: b.id, task_id: b.task_id, start_ts: b.start_ts, end_ts: end, seq: b.seq, locked: b.locked ? 1 : 0 });
+      cut(free.work, b.start_ts, end);
+      cut(free.personal, b.start_ts, end);
+      remaining.set(task.id, rem - (end - counts));
+      if (cls === KEPT) keptOf.set(task.id, [...(keptOf.get(task.id) ?? []), { id: b.id, ms: end - b.start_ts }]);
+    }
+    // The minimum block holds for what is left too: release the latest kept block of a task that breaks it.
+    const breaking = tasks.find((t) => keptOf.has(t.id) && (
+      (remaining.get(t.id) > 0 && remaining.get(t.id) < minOf(t)) || keptOf.get(t.id).some((k) => k.ms < minOf(t))));
+    if (!breaking) break;
+    released.add(keptOf.get(breaking.id).at(-1).id);
   }
-  take(windowsFrom, startFrom); // nothing new starts in the past
+  cut(free.work, windowsFrom, startFrom); // nothing new starts in the past
+  cut(free.personal, windowsFrom, startFrom);
 
   const order = [...tasks.filter(isHard).sort(hardOrder), ...tasks.filter((t) => !isHard(t)).sort(taskOrder)];
   for (const task of order) {
     const area = areaOf(task);
-    const from = Math.max(startFrom, ceilGrid(task.earliest_start_ts ?? startFrom));
+    const start = Math.max(startFrom, ceilGrid(task.earliest_start_ts ?? startFrom));
     const { pieces, left } = place(remaining.get(task.id), task.min_chunk_minutes * MIN,
-      free[area], free[area === 'work' ? 'personal' : 'work'], from);
+      free[area], free[area === 'work' ? 'personal' : 'work'], start);
     for (const [start_ts, end_ts] of pieces) blocks.push({ task_id: task.id, start_ts, end_ts });
     remaining.set(task.id, left);
   }
@@ -254,30 +277,64 @@ function run({ tasks, events, settings, now, previous, fresh }, releaseBefore) {
   return { blocks, health, byTask };
 }
 
-/** Tasks with a deadline whose minutes before it fall short of what they have left. */
-const lateTasks = (tasks, { byTask }) => tasks.filter((t) => t.deadline_ts != null && timeBefore(byTask.get(t.id), t.deadline_ts) < leftOf(t));
+/**
+ * Tasks with a deadline inside the horizon whose minutes before it fall short of what they have
+ * left. Work due after the horizon is not late: it is planned as the horizon moves on.
+ */
+const lateTasks = ({ tasks, settings, now }, { byTask }) => tasks.filter((t) => t.deadline_ts != null
+  && t.deadline_ts <= horizonEndOf(settings, now) && timeBefore(byTask.get(t.id), t.deadline_ts, countedFrom(t, now)) < leftOf(t));
 /** (hard shortfall in minutes, tasks that miss a deadline): lower is better, compared in that order. */
-function score(tasks, result) {
-  const late = lateTasks(tasks, result);
-  const shortfall = late.filter(isHard).reduce((sum, t) => sum + leftOf(t) - timeBefore(result.byTask.get(t.id), t.deadline_ts), 0);
+function score(input, result) {
+  const late = lateTasks(input, result);
+  const shortfall = late.filter(isHard).reduce((sum, t) => sum + leftOf(t) - timeBefore(result.byTask.get(t.id), t.deadline_ts, countedFrom(t, input.now)), 0);
   return [shortfall, late.length];
 }
+const better = (a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
 
 /**
- * Plan with every valid kept position (K). When a deadline is late in K, plan again with the kept
- * positions before the latest such deadline released (F; pins and the freeze window stay), and use
- * F only when it scores strictly better.
+ * Plan with every valid kept position (K). While a deadline is late, plan again with the kept
+ * positions before the latest late deadline released (pins and the freeze window stay), and take
+ * that plan when it scores strictly better; the late set is then read from it, so a later deadline
+ * it makes late releases further. Each round releases further than the last, so there are at most
+ * as many rounds as tasks. Then, if a hard deadline is still missed, plan with every kept position
+ * released and take that when it misses fewer hard minutes: a kept position never costs a hard
+ * deadline (docs/SCHEDULING.md §6). Last, a frozen block that has not started and ends after its
+ * own task's hard deadline is planned again when that task then misses less and the plan scores
+ * no worse; so a change to that task can move it, an unrelated change cannot.
  */
 function bestRun(input) {
-  const kept = run(input, -Infinity);
-  const late = lateTasks(input.tasks, kept);
-  if (!late.length) return kept;
-  const latest = Math.max(...late.map((t) => t.deadline_ts));
-  const freezeEnd = input.now + FREEZE_MINUTES * MIN;
-  if (!input.previous.some((b) => !b.locked && b.start_ts >= freezeEnd && b.start_ts < latest)) return kept;
-  const released = run(input, latest);
-  const [a, b] = [score(input.tasks, released), score(input.tasks, kept)];
-  return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]) ? released : kept;
+  const { now, previous, tasks } = input;
+  const freezeEnd = now + FREEZE_MINUTES * MIN;
+  const releasable = (until) => previous.some((b) => !b.locked && b.start_ts >= freezeEnd && b.start_ts < until);
+  let best = run(input, -Infinity);
+  let bestScore = score(input, best);
+  let releasedTo = -Infinity;
+  for (let round = 0; round < tasks.length; round++) {
+    const late = lateTasks(input, best);
+    if (!late.length) return best;
+    const latest = Math.max(...late.map((t) => t.deadline_ts));
+    if (latest <= releasedTo || !releasable(latest)) break;
+    const released = run(input, latest);
+    const s = score(input, released);
+    if (!better(s, bestScore)) break;
+    [best, bestScore, releasedTo] = [released, s, latest];
+  }
+  if (bestScore[0] > 0 && releasable(Infinity)) {
+    const all = run(input, Infinity);
+    const s = score(input, all);
+    if (s[0] < bestScore[0]) [best, bestScore, releasedTo] = [all, s, Infinity];
+  }
+  if (bestScore[0] === 0) return best;
+  const shortOf = (result, ids) => score({ ...input, tasks: tasks.filter((t) => ids.has(t.id)) }, result)[0];
+  const lateHard = new Set(lateTasks(input, best).filter(isHard).map((t) => t.id));
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const drop = best.blocks.filter((b) => b.id !== undefined && !b.locked && b.start_ts > now && b.start_ts < freezeEnd
+    && lateHard.has(b.task_id) && b.end_ts > byId.get(b.task_id).deadline_ts);
+  if (!drop.length) return best;
+  const own = new Set(drop.map((b) => b.task_id));
+  const moved = run(input, releasedTo, drop.map((b) => b.id));
+  const s = score(input, moved);
+  return shortOf(moved, own) < shortOf(best, own) && !better(bestScore, s) ? moved : best;
 }
 
 /**
@@ -349,9 +406,32 @@ function assignRows(blocks, previous, makeId) {
  */
 export function planSchedule({ tasks, events, settings, now, previous = [], fresh = false, makeId = randomUUID }) {
   const input = { tasks, events, settings, now, previous, fresh };
-  const best = bestRun(input);
-  const blocks = assignRows(best.blocks, previous, makeId);
+  const { best, blocks } = settle(input, makeId);
   // An option is tried on the plan just made, as the replan after taking it will be.
-  const trial = (changed) => bestRun({ ...changed, previous: blocks, fresh: false });
+  let tried = 0;
+  const trial = (changed) => settle({ ...changed, previous: blocks, fresh: false }, () => `trial-${tried++}`).best;
   return { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial) };
+}
+
+/** Rounds of planning again from a plan's own result before it is taken as it is. */
+export const SETTLE_ROUNDS = 3;
+
+/**
+ * Plan, then plan again from that result as the next replan would, until it changes nothing (at
+ * most SETTLE_ROUNDS more times): keeping and releasing depend on the positions kept, so a first
+ * plan can differ from the replan after it with nothing changed. What is stored is what the next
+ * look at the same input gives. → { best (the run), blocks (with rows) }
+ */
+function settle(input, makeId) {
+  let best = bestRun(input);
+  let blocks = assignRows(best.blocks, input.previous, makeId);
+  for (let round = 0; round < SETTLE_ROUNDS; round++) {
+    const next = bestRun({ ...input, previous: blocks, fresh: false });
+    const rows = new Map(blocks.map((b) => [b.id, b]));
+    const same = next.blocks.length === blocks.length && next.blocks.every((b) => rows.get(b.id)?.start_ts === b.start_ts && rows.get(b.id).end_ts === b.end_ts);
+    if (same) break;
+    best = next;
+    blocks = assignRows(next.blocks, blocks, makeId);
+  }
+  return { best, blocks };
 }

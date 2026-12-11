@@ -5,5 +5,6 @@ import captures from './002-captures.js';
 import tokensSessions from './003-tokens-sessions.js';
 import plans from './004-plans.js';
 import taskPlanningFields from './005-task-planning-fields.js';
+import taskDoneAt from './006-task-done-at.js';
 
-export const MIGRATIONS = [baseline, captures, tokensSessions, plans, taskPlanningFields];
+export const MIGRATIONS = [baseline, captures, tokensSessions, plans, taskPlanningFields, taskDoneAt];

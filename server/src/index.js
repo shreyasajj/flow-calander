@@ -174,12 +174,14 @@ app.patch('/api/tasks/:id', (req, res) => {
   try {
     const t = taskFromBody(req.body || {}, existing);
     const completed_at = t.status === 'done' ? existing.completed_at ?? Date.now() : null;
-    const written = { completed_at, updated_at: Date.now(), version: existing.version + 1 };
+    // done_minutes is what was done as of done_at: the planner counts a block in progress from then on.
+    const done_at = t.done_minutes !== existing.done_minutes ? Date.now() : existing.done_at;
+    const written = { completed_at, done_at, updated_at: Date.now(), version: existing.version + 1 };
     db.prepare(`UPDATE tasks SET title=@title, description=@description, project_id=@project_id,
       priority=@priority, duration_minutes=@duration_minutes, min_chunk_minutes=@min_chunk_minutes,
       deadline_ts=@deadline_ts, status=@status, category=@category, completed_at=@completed_at,
       deadline_kind=@deadline_kind, earliest_start_ts=@earliest_start_ts, commitment=@commitment,
-      done_minutes=@done_minutes, updated_at=@updated_at, version=@version WHERE id=@id`)
+      done_minutes=@done_minutes, done_at=@done_at, updated_at=@updated_at, version=@version WHERE id=@id`)
       .run({ ...t, ...written, id: existing.id });
     respondWithSchedule(res, { task: { ...existing, ...t, ...written } }, 'task.changed');
   } catch (e) {

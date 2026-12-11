@@ -225,3 +225,32 @@ test('issues come in a fixed order: deadlines, then pins, then work that has no 
 test('a healthy plan has no issues', () => {
   assert.deepEqual(plan([task(), hard(60, at(0, 17)), task({ category: 'personal' })]).issues, []);
 });
+
+test('CASE 4: work beyond the horizon, due after it, is not yet planned rather than missed', () => {
+  const thesis = hard(60 * 60, at(20, 0));
+  const r = plan([thesis]);
+  const issue = issueOf(r, thesis);
+  assert.equal(issue.kind, 'no_room_in_horizon');
+  assert.equal(issue.shortfall_minutes, 20 * 60);
+  assert.equal(issue.window.to, at(7, 8), 'the window ends at the horizon');
+  assert.equal(issue.because.some((b) => b.type === 'fragments'), false);
+  assert.deepEqual(issue.options, [], 'nothing to cut: the deadline can be met');
+  assert.equal(r.health[thesis.id].missesDeadline, false);
+});
+
+test('a hard deadline inside the horizon is still a hard miss', () => {
+  const t = hard(60 * 60, at(6, 0));
+  assert.equal(issueOf(plan([t]), t).kind, 'hard_deadline_miss');
+});
+
+test('deferring another task is not offered when that task would lose planned time', () => {
+  // Deferring Other to noon frees the morning for the hard task, but Other has no room after noon.
+  const other = task({ title: 'Other', duration_minutes: 180, min_chunk_minutes: 180 });
+  const s = { ...settings, horizonDays: 1, workHours: weekdays('09:00', '14:00') };
+  const first = planSchedule({ tasks: [other], events: [], settings: s, now: at(0, 8, 30), makeId: () => `d${++n}` });
+  const t = hard(180, at(0, 12, 0), { min_chunk_minutes: 180 });
+  const r = planSchedule({ tasks: [other, t], events: [], settings: s, now: at(0, 8, 30), previous: first.blocks, makeId: () => `d${++n}` });
+  const issue = issueOf(r, t);
+  assert.ok(issue, 'the hard task is short');
+  assert.equal(issue.options.some((o) => o.action === 'defer_task'), false);
+});
