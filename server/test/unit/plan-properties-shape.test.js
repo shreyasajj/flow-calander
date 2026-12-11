@@ -231,3 +231,62 @@ test('the corpus reaches every shape of a transition, a group and a small task',
   }).length;
   assert.ok(later > 60, `${later} plans with a small task after a larger one`);
 });
+
+// ---------- the utilisation target ----------
+
+/** Every third input with a target, planned again at another share. */
+const TARGETED = INPUTS.filter((input, i) => input.days && i % 3 === 0);
+const atShare = (input, percent) => plan({ ...input, days: input.days.map((d) => ({ ...d, percent })) }, 'u');
+
+test('the target is applied to discretionary time only', () => {
+  for (const input of TARGETED) {
+    const [low, full] = [atShare(input, 30), atShare(input, 100)];
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    const personal = (b) => byId.get(b.task_id).category === 'personal';
+    // Work blocks before the first block that could differ (a personal one, or work in discretionary time) are the same.
+    const firstPersonal = (r) => Math.min(...r.blocks.filter(personal).map((b) => b.start_ts));
+    const until = Math.min(firstPersonal(low), firstPersonal(full));
+    const work = (r) => placements({ blocks: r.blocks.filter((b) => !personal(b) && b.end_ts <= until) });
+    assert.deepEqual(work(low), work(full), `seed ${input.seed}`);
+  }
+});
+
+test('an obligation ignores the target', () => {
+  for (const input of TARGETED) {
+    const [low, full] = [onTime(input, atShare(input, 30)), onTime(input, atShare(input, 100))];
+    for (const t of input.tasks.filter((x) => x.deadline_kind === 'hard')) if (full.get(t.id)) assert.ok(low.get(t.id), `seed ${input.seed}: ${t.id}`);
+  }
+});
+
+test('the target never makes a deadline late', () => {
+  // Or, where placing it without the target could not undo what the target did to the tasks before
+  // it (the plan is greedy), the task is listed as having been planned without the target.
+  for (const input of TARGETED) {
+    const full = onTime(input, atShare(input, 100));
+    for (const result of [atShare(input, 30), plans.get(input)]) {
+      const given = onTime(input, result);
+      const relaxed = result.relaxed.find((x) => x.rule === 'utilisation')?.task_ids ?? [];
+      for (const [id, ok] of full) if (ok) assert.ok(given.get(id) || relaxed.includes(id), `seed ${input.seed}: ${id}`);
+    }
+  }
+});
+
+test('the corpus reaches every shape of the target', () => {
+  let moved = 0;
+  let protectedTime = 0;
+  let keptFree = 0;
+  for (const input of INPUTS.filter((x) => x.days)) {
+    const r = plans.get(input);
+    if (r.relaxed.some((x) => x.rule === 'utilisation')) protectedTime += 1;
+    if (r.issues.some((i) => i.because.some((b) => b.type === 'kept_free'))) keptFree += 1;
+  }
+  for (const input of TARGETED) {
+    // A personal task starts later with the target than without it.
+    const full = atShare(input, 100);
+    const first = (r, id) => Math.min(...r.blocks.filter((b) => b.task_id === id).map((b) => b.start_ts));
+    if (input.tasks.some((t) => t.category === 'personal' && first(plans.get(input), t.id) > first(full, t.id))) moved += 1;
+  }
+  assert.ok(moved > 30, `${moved} plans where the target moved a personal task to later`);
+  assert.ok(protectedTime > 30, `${protectedTime} plans where a deadline used protected time`);
+  assert.ok(keptFree > 20, `${keptFree} plans with time kept free given as a reason`);
+});

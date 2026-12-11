@@ -108,7 +108,8 @@ function detect(input, { blocks, health }) {
 /**
  * What is in the way of `problem`, largest first, at most five: events, hard busy time by type
  * (sleep, travel, commute), other tasks' blocks and the time outside the task's hours inside its window; the time it lacks even with the whole window
- * (too_late); and free time it could not use (fragments). → { because, available (ms) }
+ * (too_late); and free time it could not use (fragments; for a soft personal task under a target,
+ * kept_free: what the target holds back). → { because, available (ms) }
  */
 function reasons(input, { blocks }, problem) {
   const { tasks, events, busy } = input;
@@ -144,7 +145,9 @@ function reasons(input, { blocks }, problem) {
   if (span - inHours > 0) because.push({ type: 'outside_hours', ms: span - inHours });
   if (leftOf(task) > span) because.push({ type: 'too_late', ms: leftOf(task) - span });
   const unused = unusedIn(windows, [...events, ...busy], withTravel(tasks, blocks));
-  if (unused > 0) because.push({ type: 'fragments', ms: unused });
+  // With a target, free time a soft personal task could not use is time the target keeps free.
+  const kept = input.days && task.category === 'personal' && !isHard(task);
+  if (unused > 0) because.push({ type: kept ? 'kept_free' : 'fragments', ms: unused });
   const eventTime = mergeIntervals([...events, ...busy].map((e) => [e.start_ts, e.end_ts]));
   return { because, available: inHours - windows.reduce((sum, [a, b]) => sum + within(eventTime, a, b), 0) };
 }
@@ -211,7 +214,8 @@ export function findIssues(input, result, trial) {
     const { because, available } = reasons(input, result, problem);
     const listed = because
       .map(({ ms, ...b }) => ({ ...b, minutes: reasonMinutes(ms) }))
-      .sort((a, b) => b.minutes - a.minutes || byText(a.type, b.type) || byText(a.id ?? '', b.id ?? ''))
+      // Time the target keeps free is always said, first: the other reasons follow, largest first.
+      .sort((a, b) => (b.type === 'kept_free') - (a.type === 'kept_free') || b.minutes - a.minutes || byText(a.type, b.type) || byText(a.id ?? '', b.id ?? ''))
       .slice(0, MAX_REASONS);
     const issue = { kind: problem.kind, task_id: problem.task.id };
     if (problem.block) issue.block_id = problem.block.id;

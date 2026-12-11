@@ -6,7 +6,7 @@
 // person, one timeline), including blocks that ended a short while ago. Blocks less than 15 minutes
 // apart form a streak (a session). Where a piece may go is narrowed by its neighbours on the
 // timeline, by rules on the gap between blocks; carried blocks are never judged by them.
-import { horizonEndOf, mergeIntervals, subtractBusy, firstEndingAfter, cut, contains, GRID_MS } from './plan.js';
+import { horizonEndOf, mergeIntervals, subtractBusy, firstEndingAfter, cut, contains, clipWindows, GRID_MS } from './plan.js';
 
 const MIN = 60 * 1000;
 /** Blocks closer than this are one streak. */
@@ -117,8 +117,8 @@ export function needBetween(rules, a, b) {
  * timeline and what each task has left.
  * → ctx used by placeShaped and occupy
  */
-export function shapeContext({ rules, free, pads, remaining }) {
-  return { rules, free, pads, remaining, timeline: [], lastEnd: new Map(), rec: rules.recovery };
+export function shapeContext({ rules, free, pads, remaining, days }) {
+  return { rules, free, pads, remaining, days, timeline: [], lastEnd: new Map(), rec: rules.recovery };
 }
 
 /** Put a block on the timeline (carried, past or placed): it is cut from the free lists. */
@@ -161,9 +161,10 @@ function keeps(ctx, task, s, e, { start, n, finishing, pads, before, after }) {
  * The piece of `task` that may go in the free interval [a, b), from `from` on: continuing the
  * streak before it when the rules allow, else starting a new one after the gap it needs; capped
  * at the preferred length (the maximum when that finishes the task); leaving the block after it
- * its gap. The minimum-block arithmetic is applied inside. → [s, e] or null
+ * its gap; at most `cap` long and ending by `until` (a day's budget). The minimum-block arithmetic is
+ * applied inside. → [s, e] or null
  */
-function pieceIn(ctx, task, [a, b], from, need, m, pads, { before, after }) {
+function pieceIn(ctx, task, [a, b], from, need, m, pads, { before, after }, { cap = Infinity, until = Infinity } = {}) {
   const { rules, timeline } = ctx;
   let s0 = ceilGrid(Math.max(a, from));
   if (s0 >= b) return null;
@@ -186,7 +187,7 @@ function pieceIn(ctx, task, [a, b], from, need, m, pads, { before, after }) {
   for (const [s, first] of starts) {
     const start = first ?? s;
     let eMax = Math.min(b, pb - after, s + need);
-    eMax = Math.min(eMax, s + need <= start + rules.max ? start + rules.max : start + rules.preferred);
+    eMax = Math.min(eMax, s + need <= start + rules.max ? start + rules.max : start + rules.preferred, until, s + cap);
     // When the free time ends before the task can be finished, the preferred length is the cap.
     const ends = [eMax, Math.min(eMax, start + rules.preferred)];
     if (N) {
@@ -209,10 +210,10 @@ function pieceIn(ctx, task, [a, b], from, need, m, pads, { before, after }) {
  * pieceIn finds it, put on the timeline and cut from both areas' lists.
  * → { pieces, left }
  */
-export function placeShaped(ctx, task, need, from) {
+export function placeShaped(ctx, task, need, from, limited = false) {
   const pieces = [];
   let left = need;
-  for (let piece = left > 0 && nextPiece(ctx, task, left, from); piece; piece = left > 0 && nextPiece(ctx, task, left, piece[1])) {
+  for (let piece = left > 0 && nextPiece(ctx, task, left, from, limited); piece; piece = left > 0 && nextPiece(ctx, task, left, piece[1], limited)) {
     const [s, e] = piece;
     pieces.push(piece);
     left -= e - s;
@@ -222,17 +223,67 @@ export function placeShaped(ctx, task, need, from) {
   return { pieces, left };
 }
 
-/** The next piece of `task` placeShaped would place, from `from` on, without placing it. → [s, e] or null */
-export function nextPiece(ctx, task, need, from) {
+/**
+ * The next piece of `task` placeShaped would place, from `from` on, without placing it. `limited`:
+ * each piece takes at most what is left of its day's budget and ends with the day; a day whose
+ * budget is below the minimum block is skipped. → [s, e] or null
+ */
+export function nextPiece(ctx, task, need, from, limited = false) {
   const area = task.category === 'personal' ? 'personal' : 'work';
   const own = ctx.free[area];
   const m = Math.min(task.min_chunk_minutes * MIN, need);
-  for (let i = firstEndingAfter(own, from); i < own.length; i++) {
+  let at = from;
+  for (let i = firstEndingAfter(own, at); i < own.length;) {
+    let limits;
+    if (limited) {
+      const day = dayAt(ctx, ceilGrid(Math.max(own[i][0], at)));
+      const budget = day && budgetOf(ctx, day);
+      if (day && budget < m) {
+        at = day.to;
+        i = firstEndingAfter(own, at);
+        continue;
+      }
+      if (day) limits = { cap: budget, until: day.to };
+    }
     // An interval shorter than the minimum block cannot hold a piece, whatever its neighbours.
-    const piece = own[i][1] - ceilGrid(Math.max(own[i][0], from)) >= m && pieceIn(ctx, task, own[i], from, need, m, ctx.pads[area], travelOf(task));
+    const piece = own[i][1] - ceilGrid(Math.max(own[i][0], at)) >= m && pieceIn(ctx, task, own[i], at, need, m, ctx.pads[area], travelOf(task), limits);
     if (piece) return piece;
+    if (limits && limits.until < own[i][1]) at = limits.until; // the rest of the interval is another day
+    else i += 1;
   }
   return null;
+}
+
+// ---------- the utilisation target ----------
+
+const floor15 = (ms) => Math.floor(ms / (15 * MIN)) * 15 * MIN;
+
+/**
+ * The days of the target, each with the discretionary time still ahead in it: personal and
+ * discretionary windows (`personal`, the area list of personal tasks) from the grid-rounded now,
+ * less events and busy time. Days at 100% have no target and are left out.
+ * → [{ from, to, percent, disc: [[s, e]], open (ms) }] in time order
+ */
+export function targetDays({ days, personal, hard, now }) {
+  return days.filter((d) => d.percent < 100).map((d) => {
+    const disc = clipWindows(personal, Math.max(d.from, ceilGrid(now)), d.to).flatMap(([s, e]) => subtractBusy(s, e, hard).map((f) => [f.start, f.end]));
+    return { from: d.from, to: d.to, percent: d.percent, disc, open: disc.reduce((sum, [s, e]) => sum + e - s, 0) };
+  }).sort((a, b) => a.from - b.from);
+}
+
+/** The target day holding `t`, or undefined. */
+function dayAt(ctx, t) {
+  return ctx.days?.find((d) => d.from <= t && t < d.to);
+}
+
+/** What is left of a day's budget: its share of the open time, less every block planned in it. In ms. */
+export function budgetOf(ctx, day) {
+  let planned = 0;
+  for (let i = lowerBound(ctx.timeline, day.from - 12 * 60 * MIN); i < ctx.timeline.length && ctx.timeline[i].start_ts < day.to; i++) {
+    const b = ctx.timeline[i];
+    for (const [s, e] of day.disc) planned += Math.max(0, Math.min(e, b.end_ts) - Math.max(s, b.start_ts));
+  }
+  return floor15(day.open * day.percent / 100) - planned;
 }
 
 /**

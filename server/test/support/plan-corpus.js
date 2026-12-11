@@ -220,7 +220,34 @@ function withActivities(seed, shaped, input) {
     for (let i = 0; i < 4; i++) add(`small${i}`, { duration_minutes: 15, priority: pick(['asap', 'high', 'high', 'medium']), context: kind(), project_id: null, ...(i === 3 ? { deadline_ts: due } : {}) });
   }
   if (r() < 1 / 5) add('lead-in', { duration_minutes: 60, travel_before_minutes: 60, context: kind(), project_id: null, priority: 'high' });
-  return { ...shaped, shape, tasks };
+  return withTarget(seed, { ...shaped, shape, tasks }, input);
+}
+
+/**
+ * The utilisation target (Task 10), from an eighth random stream, for scenarios with windows: the
+ * owner's days from 04:00 to 04:00 by the local clock, each at 30, 65 or 100% (one day at 30, a
+ * recovery day, 1 in 5). Shapes: personal tasks with soft deadlines this evening and tomorrow (1 in
+ * 3); a personal hard task that needs a whole evening (1 in 5); a work task in personal time (1 in 4).
+ */
+function withTarget(seed, shaped, input) {
+  if (!shaped.windows) return shaped;
+  const r = seeded(seed * 104729 + 7);
+  const pick = (list) => list[Math.floor(r() * list.length)];
+  const percent = pick([30, 65, 65, 100]);
+  const base = new Date(input.now);
+  const day = (i) => localMoment(base.getFullYear(), base.getMonth(), base.getDate() + i, 240);
+  const recovery = r() < 1 / 5 ? Math.floor(r() * 3) : null;
+  const days = [];
+  for (let i = -2; i <= input.settings.horizonDays + 1; i++) days.push({ day: dateName(new Date(day(i))), from: day(i), to: day(i + 1), percent: i === recovery ? 30 : percent });
+  const tasks = [...shaped.tasks];
+  const add = (id, fields) => tasks.push({ id, title: id, priority: 'medium', status: 'todo', category: 'personal', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, created_at: 5, ...fields });
+  if (r() < 1 / 3) {
+    add('soft-tonight', { duration_minutes: pick([60, 120, 180]), deadline_ts: day(1) - 60 * MIN });
+    add('soft-tomorrow', { duration_minutes: pick([120, 240, 360]), deadline_ts: day(1) + 6 * 60 * MIN });
+  }
+  if (r() < 1 / 5) add('evening', { duration_minutes: 240, deadline_ts: day(2), deadline_kind: 'hard', priority: 'high' });
+  if (r() < 1 / 4) add('work-at-home', { category: 'work', duration_minutes: pick([60, 120]) });
+  return { ...shaped, tasks, days };
 }
 
 // ---------- the shape of a day (P4): concrete windows, busy time and the model they come from ----------
@@ -859,6 +886,40 @@ export const SHAPE_RULES = {
       if (b.start_ts !== ceilGrid(a.end_ts)) fail(input, 'the same project never costs a gap', `${describe(b)} does not follow ${describe(a)} at ${fmt(ceilGrid(a.end_ts))}`);
     }
   },
+  'soft personal work never takes a day past its target'(input, result, { previous } = {}) {
+    if (!input.days) return;
+    const carried = carriedIds(result.blocks, previous);
+    const relaxed = new Set(result.relaxed.find((x) => x.rule === 'utilisation')?.task_ids ?? []);
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    const limited = (b) => !carried.has(b.id) && byId.get(b.task_id).category === 'personal' && !planHard(byId.get(b.task_id)) && !relaxed.has(b.task_id);
+    for (const d of input.days.filter((x) => x.percent < 100)) {
+      const disc = discretionaryOf(input, d);
+      const open = disc.reduce((sum, [a, b]) => sum + b - a, 0);
+      const inside = (list) => list.reduce((sum, b) => sum + disc.reduce((t, [a, z]) => t + Math.max(0, Math.min(z, b.end_ts) - Math.max(a, b.start_ts)), 0), 0);
+      const mine = inside(result.blocks.filter(limited));
+      // Blocks carried over count against the budget. (A block placed in the same run may come after:
+      // work, a task the target relaxed, or an obligation placed again in a later round of settling
+      // next to a personal block kept from an earlier one.)
+      const others = inside(result.blocks.filter((b) => carried.has(b.id)));
+      const budget = Math.max(0, Math.floor(open * d.percent / 100 / GRID_MS) * GRID_MS - others);
+      if (mine > budget) fail(input, 'soft personal work never takes a day past its target', `${d.day}: ${mine / MIN} minutes of personal work, budget ${budget / MIN}`);
+    }
+  },
+  'time kept free is said, not hidden'(input, result) {
+    if (!input.days) return;
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    const taken = merge([...result.blocks, ...result.blocks.flatMap((b) => paddingOf(byId.get(b.task_id), b))].map((x) => [x.start_ts, x.end_ts]));
+    for (const issue of result.issues.filter((i) => i.kind === 'no_room_in_horizon')) {
+      const t = byId.get(issue.task_id);
+      if (t.category !== 'personal' || planHard(t)) continue;
+      // Free discretionary time inside its window, on a day with a target.
+      const free = input.days.filter((d) => d.percent < 100).flatMap((d) => discretionaryOf(input, d))
+        .flatMap(([a, b]) => subtract(Math.max(a, issue.window.from), Math.min(b, issue.window.to), taken));
+      if (free.reduce((sum, [a, b]) => sum + b - a, 0) >= GRID_MS && !issue.because.some((x) => x.type === 'kept_free')) {
+        fail(input, 'time kept free is said, not hidden', `${t.id} has no room, free time is kept and its reasons do not say so`);
+      }
+    }
+  },
   'one row per gap'(input, result) {
     // Travel rows may overlap each other: a way there may lie in an event's way back (one journey).
     const rows = [...(result.shape ?? [])].sort((x, y) => x.start_ts - y.start_ts);
@@ -871,6 +932,25 @@ export const SHAPE_RULES = {
 };
 
 const ceilGrid = (t) => Math.ceil(t / GRID_MS) * GRID_MS;
+/** [a, b) less the sorted, merged `taken` list: [[s, e]]. */
+function subtract(a, b, taken) {
+  const out = [];
+  let cursor = a;
+  for (const [s, e] of taken) {
+    if (e <= cursor) continue;
+    if (s >= b) break;
+    if (s > cursor) out.push([cursor, s]);
+    cursor = Math.max(cursor, e);
+  }
+  if (cursor < b) out.push([cursor, b]);
+  return out;
+}
+/** The discretionary time of day `d` still ahead: personal and discretionary windows from the grid-rounded now, less events and busy time. */
+function discretionaryOf(input, d) {
+  const hard = merge([...input.events, ...(input.busy ?? [])].map((x) => [x.start_ts, x.end_ts]));
+  const from = Math.max(d.from, ceilGrid(input.now));
+  return areaLists(input).personal.flatMap(([a, b]) => (Math.min(b, d.to) > Math.max(a, from) ? subtract(Math.max(a, from), Math.min(b, d.to), hard) : []));
+}
 /** Tasks a plan with rules sets aside until the rest of the second pass is placed. */
 const planHard = (t) => t.deadline_kind === 'hard' && t.deadline_ts != null;
 export const isSmall = (input, t) => !planHard(t) && left(t) > 0 && left(t) < (input.shape.smallTask ?? 0)
@@ -987,13 +1067,14 @@ export function applyOption(input, result, issue, option) {
   });
   const previous = result.blocks.map((b) => (option.action === 'unlock' && b.id === option.block_id ? { ...b, locked: 0 } : b));
   // With rules the replan also reads the plan's breaks.
-  return { ...input, tasks, previous, fresh: false, ...(input.shape ? { previousShape: result.shape, past: result.past } : {}) };
+  return { ...input, tasks, previous, fresh: false, ...(input.shape ? { previousShape: result.shape, past: result.past, previousRelaxed: result.relaxed } : {}) };
 }
 
 /**
  * The input of the next replan of `result`, as the server reads it once the plan is stored: its
- * blocks (a block that had ended is no longer stored) and, with rules, its shape rows.
+ * blocks (a block that had ended is no longer stored) and, with rules, its shape rows, the blocks
+ * that ended a short while ago and what it relaxed.
  */
 export function replanOf(input, result, changes = {}) {
-  return { ...input, previous: result.blocks, ...(input.shape ? { previousShape: result.shape, past: result.past } : {}), fresh: false, ...changes };
+  return { ...input, previous: result.blocks, ...(input.shape ? { previousShape: result.shape, past: result.past, previousRelaxed: result.relaxed } : {}), fresh: false, ...changes };
 }

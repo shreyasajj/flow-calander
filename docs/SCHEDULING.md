@@ -218,6 +218,14 @@ Sleep, fixed events, locked blocks, availability and travel buffers are never re
 
 Discretionary time is planned up to a target share (default 65%) per day: pass 2 stops placing into a day's personal windows when the share is reached and moves to the next day. Pass 1 ignores the target. The unplanned remainder is shown as free time, not as failure.
 
+**Settled (built in P4, Task 10).** Only with the rules of a day's shape and the owner's days (rollover to rollover, each with its share: the day profile's own, else `utilisation.percent`):
+
+- For each day, `open` is its discretionary time still ahead (personal and discretionary windows from the grid-rounded now, less events and busy time), and `planned` the minutes of every block of the plan inside that time, whoever placed it. The day's budget is `floor15(open × percent / 100) − planned`.
+- Only new pieces of personal tasks in the second pass are limited: a piece takes at most the day's budget and ends with the day; a day whose budget is below the piece's minimum block is skipped. Obligations (hard deadlines), work tasks (their minutes in discretionary time still count as planned) and carried blocks are never limited. A day at 100% has no target.
+- A soft deadline is not made late by the target: a personal task with a deadline still ahead is placed with the budget first; if it then ends after its deadline or is not wholly placed, that placement is undone and it is placed without the budget. The plan lists it under `relaxed` as `{ rule: 'utilisation', task_ids }`, and keeps listing it while its blocks are kept.
+- A soft personal task left without room gets the reason `kept_free` (listed first) for the free time in its window that it could not use; time held back is not an issue by itself.
+- **Known limit:** the budget is measured on the time still ahead, because nothing records how much of the elapsed day was really worked (P6's time log). When planned work ends on time, a long day can be topped up late by roughly a tenth of the elapsed time. `Reset My Day` in P6 uses the same function with the time log.
+
 Goals without deadlines (§8 of the spec) get a floor: each active goal's top task receives at least a weekly minimum (profile value) in pass 2 before deadline-free tasks are ordered by score.
 
 ## 9. Step 7 (P5): latest feasible start, freedom, what-if

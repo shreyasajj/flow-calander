@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { findIssues, isHard, leftOf, timeBefore, countedFrom } from './plan-issues.js';
 import {
-  shapeRows, travelOf, rulesOf, shapeContext, occupy, placeShaped, nextPiece, sessionAfter, needBetween, pastBlocks, breaksInProgress, cutExact, streaksOf,
+  shapeRows, travelOf, rulesOf, shapeContext, occupy, placeShaped, nextPiece, sessionAfter, needBetween, pastBlocks, breaksInProgress, cutExact, streaksOf, targetDays,
 } from './plan-shape.js';
 
 const MIN = 60 * 1000;
@@ -14,7 +14,7 @@ const PRIORITY_RANK = { asap: 0, high: 1, medium: 2, low: 3 };
 
 /** What the planner may never break (it reports instead) and what it may trade away (docs/SCHEDULING.md §4). */
 export const HARD_INPUTS = ['event', 'locked_block', 'frozen_block', 'availability', 'earliest_start', 'hard_deadline', 'sleep', 'travel', 'commute'];
-export const SOFT_INPUTS = ['previous_position', 'recovery', 'transition', 'focus_length', 'soft_deadline', 'priority'];
+export const SOFT_INPUTS = ['previous_position', 'recovery', 'transition', 'utilisation_target', 'focus_length', 'soft_deadline', 'priority'];
 
 const ceilGrid = (t) => Math.ceil(t / GRID_MS) * GRID_MS;
 const floorGrid = (t) => Math.floor(t / GRID_MS) * GRID_MS;
@@ -345,8 +345,8 @@ function run(input, releaseBefore, drop = []) {
   cut(free.personal, windowsFrom, startFrom);
 
   const order = [...tasks.filter(isHard).sort(hardOrder), ...tasks.filter((t) => !isHard(t)).sort(taskOrder)];
-  if (shape) placeByRules(input, { free, pads, remaining, blocks, order, startFrom });
-  else for (const task of order) {
+  const relaxed = shape ? placeByRules(input, { free, pads, remaining, blocks, order, startFrom }) : new Set();
+  if (!shape) for (const task of order) {
     const area = areaOf(task);
     const travel = travelOf(task);
     // The way there starts no earlier than now.
@@ -366,7 +366,10 @@ function run(input, releaseBefore, drop = []) {
     const missesDeadline = task.deadline_ts != null && lastEnd > task.deadline_ts;
     health[task.id] = { unscheduledMinutes: Math.round(left / MIN), atRisk: missesDeadline || left > 0, missesDeadline };
   }
-  return { blocks, health, byTask };
+  // A task placed past the target keeps that mark while its blocks are kept from the plan that placed it.
+  const carriedIds = new Set(blocks.filter((b) => b.id !== undefined).map((b) => b.task_id));
+  for (const id of input.previousRelaxed?.find((r) => r.rule === 'utilisation')?.task_ids ?? []) if (carriedIds.has(id) && taskById.get(id)?.deadline_ts != null) relaxed.add(id);
+  return { blocks, health, byTask, relaxed };
 }
 
 /**
@@ -407,7 +410,8 @@ function brokenSession(shape, blocks, remaining, keptOf) {
 function placeByRules(input, { free, pads, remaining, blocks, order, startFrom }) {
   const { tasks, now, shape } = input;
   const taskById = new Map(tasks.map((t) => [t.id, t]));
-  const ctx = shapeContext({ rules: shape, free, pads, remaining });
+  const days = input.days && targetDays({ days: input.days, personal: input.areas.personal, hard: mergeIntervals([...input.events, ...input.busy].map((x) => [x.start_ts, x.end_ts])), now });
+  const ctx = shapeContext({ rules: shape, free, pads, remaining, days });
   for (const b of input.past) occupy(ctx, taskById.get(b.task_id), b.start_ts, b.end_ts, { past: true });
   for (const b of blocks) occupy(ctx, taskById.get(b.task_id), b.start_ts, b.end_ts);
   // Nothing new starts before a break in progress ends (whatever comes before it in the row).
@@ -416,13 +420,23 @@ function placeByRules(input, { free, pads, remaining, blocks, order, startFrom }
     cut(free.personal, now, r.end_ts);
   }
   const fromOf = (task) => Math.max(startFrom, ceilGrid(task.earliest_start_ts ?? startFrom), ceilGrid(now + travelOf(task).before));
-  const placeTask = (task, from = fromOf(task)) => {
-    const { pieces, left } = placeShaped(ctx, task, remaining.get(task.id), from);
+  const relaxed = new Set();
+  const placeTask = (task, from = fromOf(task), pass2 = true) => {
+    // The target limits new pieces of personal tasks in the second pass. A task with a deadline that
+    // the target would make late (or leave short) is placed again without it, and the plan says so.
+    const limited = Boolean(days) && pass2 && task.category === 'personal';
+    const saved = limited && task.deadline_ts > from && saveState(ctx, task);
+    let { pieces, left } = placeShaped(ctx, task, remaining.get(task.id), from, limited);
+    if (saved && (left > 0 || pieces.some(([, e]) => e > task.deadline_ts))) {
+      restoreState(ctx, task, saved);
+      ({ pieces, left } = placeShaped(ctx, task, remaining.get(task.id), from));
+      relaxed.add(task.id);
+    }
     for (const [start_ts, end_ts] of pieces) blocks.push({ task_id: task.id, start_ts, end_ts });
     remaining.set(task.id, left);
     return pieces;
   };
-  for (const task of order.filter(isHard)) placeTask(task);
+  for (const task of order.filter(isHard)) placeTask(task, fromOf(task), false);
 
   const soft = order.filter((t) => !isHard(t));
   const small = new Set(soft.filter((t) => remaining.get(t.id) > 0 && remaining.get(t.id) < shape.smallTask && !isUrgent(t)));
@@ -443,6 +457,20 @@ function placeByRules(input, { free, pads, remaining, blocks, order, startFrom }
       pieces = placeTask(next.task, next.from);
     }
   }
+  return relaxed;
+}
+
+/** What placing `task` may change: the free lists, the timeline and the task's own counts. */
+function saveState(ctx, task) {
+  const lists = ['free', 'pads'].flatMap((k) => ['work', 'personal'].map((a) => [ctx[k][a], ctx[k][a].slice()]));
+  return { lists, timeline: ctx.timeline.slice(), remaining: ctx.remaining.get(task.id), lastEnd: ctx.lastEnd.get(task.id) };
+}
+function restoreState(ctx, task, saved) {
+  for (const [list, copy] of saved.lists) list.splice(0, list.length, ...copy);
+  ctx.timeline.splice(0, ctx.timeline.length, ...saved.timeline);
+  ctx.remaining.set(task.id, saved.remaining);
+  if (saved.lastEnd === undefined) ctx.lastEnd.delete(task.id);
+  else ctx.lastEnd.set(task.id, saved.lastEnd);
 }
 
 /** A task that cannot wait behind others: it has a deadline, is ASAP or is in progress. */
@@ -610,13 +638,22 @@ function assignRows(blocks, previous, makeId) {
  * @param {{ id, task_id, start_ts, end_ts, seq, locked }[]} [p.previous]  the stored blocks
  * @param {boolean} [p.fresh]  ignore previous positions except pinned blocks and a block in progress
  * @param {() => string} [p.makeId]
- * @returns {{ blocks: { id, task_id, start_ts, end_ts, seq, locked }[], health, issues, shape, relaxed: [] }}
+ * @param {object} [p.shape]  the rules of a day's shape (minutes): { focus: { preferred, min, max },
+ *   recovery: { minutes, min }, smallTask?, transition?: { sameContext, fallback, pairs } }. Absent: none.
+ * @param {{ kind, start_ts, end_ts, task_id }[]} [p.previousShape]  the stored plan's shape rows (its breaks)
+ * @param {{ id, task_id, start_ts, end_ts }[]} [p.past]  blocks the stored plan kept after they ended
+ * @param {{ day, from, to, percent }[]} [p.days]  with rules: the owner's days and each one's target share
+ *   of discretionary time
+ * @param {{ rule, task_ids }[]} [p.previousRelaxed]  the stored plan's `relaxed`
+ * @returns {{ blocks: { id, task_id, start_ts, end_ts, seq, locked }[], health, issues, shape, relaxed, past? }}
  *   issues: what does not fit, why, and options that were checked (plan-issues.js). Events should
- *   carry `id` and `title` so the reasons can name them. shape: what is not work (plan-shape.js),
- *   for now travel. `relaxed` is empty until the rules of a day's shape are given.
+ *   carry `id` and `title` so the reasons can name them. shape: what is not work (plan-shape.js).
+ *   relaxed: the rules a deadline relaxed, [{ rule: 'utilisation', task_ids }]. past (with rules):
+ *   blocks that ended a short while ago, to be stored with the plan.
  */
 export function planSchedule({
   tasks, events, settings, now, previous = [], fresh = false, makeId = randomUUID, windows, busy = [], shape, previousShape = [], past: storedPast = [],
+  days, previousRelaxed = [],
 }) {
   // Without windows, the weekday hours from the earliest block that may still be carried (it began
   // before now) to the horizon: every later step reads one concrete list either way.
@@ -629,19 +666,25 @@ export function planSchedule({
     // The blocks that ended a short while ago and the breaks in progress are read once, from what
     // was stored: the rounds of settle and the trials of options plan from this plan's own blocks.
     const past = pastBlocks({ previous: [...storedPast, ...previous], now, shape: rules });
-    Object.assign(input, { shape: rules, past, breaks: breaksInProgress({ previousShape, previous: [...past, ...previous], now, shape: rules }) });
+    Object.assign(input, { shape: rules, past, breaks: breaksInProgress({ previousShape, previous: [...past, ...previous], now, shape: rules }), previousRelaxed });
+    // The target applies only on days below 100%; none such, no target.
+    if (days?.some((d) => d.percent < 100)) input.days = days;
   }
   // With rules a plan takes more rounds to settle: the plan stored is the one the next replan keeps.
   const { best, blocks } = settle(input, makeId, input.shape ? SHAPED_SETTLE_ROUNDS : SETTLE_ROUNDS);
   const rows = shapeRows(input, blocks);
   // An option is tried on the plan just made, as the replan after taking it will be.
   let tried = 0;
-  const trial = (changed) => settle({ ...changed, previous: blocks, fresh: false }, () => `trial-${tried++}`).best;
-  const result = { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial), shape: rows, relaxed: [] };
+  const relaxed = relaxedOf(best);
+  const trial = (changed) => settle({ ...changed, previous: blocks, previousRelaxed: relaxed, fresh: false }, () => `trial-${tried++}`).best;
+  const result = { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial), shape: rows, relaxed };
   // With rules, the blocks that ended a short while ago go with the plan: once they are no longer
   // stored, the next replan still counts them in their session.
   return input.shape ? { ...result, past: input.past } : result;
 }
+
+/** What a run relaxed, as the plan lists it: [{ rule, task_ids }]. */
+const relaxedOf = (result) => (result.relaxed.size ? [{ rule: 'utilisation', task_ids: [...result.relaxed].sort() }] : []);
 
 /** Rounds of planning again from a plan's own result before it is taken as it is. */
 export const SETTLE_ROUNDS = 3;
@@ -658,7 +701,7 @@ function settle(input, makeId, rounds = SETTLE_ROUNDS) {
   let best = bestRun(input);
   let blocks = assignRows(best.blocks, input.previous, makeId);
   for (let round = 0; round < rounds; round++) {
-    const next = bestRun({ ...input, previous: blocks, fresh: false });
+    const next = bestRun({ ...input, previous: blocks, previousRelaxed: relaxedOf(best), fresh: false });
     const rows = new Map(blocks.map((b) => [b.id, b]));
     const same = next.blocks.length === blocks.length && next.blocks.every((b) => rows.get(b.id)?.start_ts === b.start_ts && rows.get(b.id).end_ts === b.end_ts);
     if (same) break;
