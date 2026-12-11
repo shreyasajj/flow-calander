@@ -260,6 +260,7 @@ As built (`src/undo.js`, P6a):
 - When the checks pass, the images are applied backwards inside one new act (`journal.undo`, `undo_of` set), so the undo itself is journaled; the original line gets `undone_at`. A second undo of the same line answers `already_undone` and changes nothing.
 - The plan: when the act changed only the plan (a reset, a fresh replan), or when no other plan has been stored since the act, the stored blocks from before the act are given back through `changeDays(..., { plan })`. If the planner cannot place them exactly where they were, the undo is refused (`moved_on`, `why: 'plan'`) rather than leaving a third plan. Otherwise the restored inputs are replanned like any other change.
 - Time worked (`done_minutes`, `done_at`) is bookkeeping that only moves forward: a change to it after the act makes the undo refuse, and an undo never sets it back.
+- A row an image points at may be gone since: a task whose project was deleted comes back without it (a note says so), whether the act deleted the task or changed its project; a date whose day type was deleted cannot be given back (`missing`). Any other constraint the database refuses rolls the undo back whole and is answered as `moved_on`, never as a failure.
 - Images older than 7 days are pruned; a line without images is no longer undoable (`too_old`).
 
 ---

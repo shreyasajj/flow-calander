@@ -49,12 +49,26 @@ function check(db, images) {
       const fields = compared(image.after).filter((k) => !same(image.before[k], image.after[k]));
       if (!row) block('missing');
       else if (fields.some((k) => !same(row[k], image.after[k]))) block('changed', fields.filter((k) => !same(row[k], image.after[k])));
+      else if (goneType(db, image)) block('missing');
     } else if (row) {
       block('exists');
+    } else if (goneType(db, image)) {
+      block('missing');
     }
     state.set(`${image.tbl} ${image.row_id}`, image.before);
   }
   return blocked;
+}
+
+/** A date given back to a day type deleted since: it cannot be (a task's project can: it comes back without it). */
+const goneType = (db, image) => image.tbl === 'day_overrides' && image.before?.day_profile_id != null
+  && !db.prepare('SELECT 1 FROM day_profiles WHERE id = ?').get(image.before.day_profile_id);
+
+/** A task's project deleted since: the task comes back without it, and a note says so. → the row to write */
+function withoutGoneProject(db, row, notes) {
+  if (!row.project_id || db.prepare('SELECT 1 FROM projects WHERE id = ?').get(row.project_id)) return row;
+  notes.push(`${quoted(row.title)} came back without its project, which was deleted since.`);
+  return { ...row, project_id: null };
 }
 
 /** Apply the images backwards (checked first). → notes */
@@ -73,15 +87,13 @@ function apply(db, images, now) {
     } else if (image.op === 'update') {
       const current = db.prepare(`SELECT * FROM ${image.tbl} WHERE "${key}" = ?`).get(image.row_id);
       const fields = compared(image.after).filter((k) => !same(image.before[k], image.after[k]));
-      const set = stamp({ ...Object.fromEntries(fields.map((k) => [k, image.before[k]])), version: current.version, updated_at: current.updated_at });
+      let back = Object.fromEntries(fields.map((k) => [k, image.before[k]]));
+      if (image.tbl === 'tasks' && 'project_id' in back) back = withoutGoneProject(db, { ...back, title: current.title }, notes);
+      const set = stamp({ ...back, version: current.version, updated_at: current.updated_at });
       const names = Object.keys(set).filter((k) => columns.includes(k));
       db.prepare(`UPDATE ${image.tbl} SET ${names.map((k) => `"${k}" = @${k}`).join(', ')} WHERE "${key}" = @__key`).run({ ...pick(set, names), __key: image.row_id });
     } else {
-      const row = stamp(image.before);
-      if (image.tbl === 'tasks' && row.project_id && !db.prepare('SELECT 1 FROM projects WHERE id = ?').get(row.project_id)) {
-        row.project_id = null;
-        notes.push(`${quoted(row.title)} came back without its project, which was deleted since.`);
-      }
+      const row = image.tbl === 'tasks' ? withoutGoneProject(db, stamp(image.before), notes) : stamp(image.before);
       const names = Object.keys(row).filter((k) => columns.includes(k));
       db.prepare(`INSERT INTO ${image.tbl} (${names.map((k) => `"${k}"`).join(', ')}) VALUES (${names.map((k) => `@${k}`).join(', ')})`).run(pick(row, names));
     }
@@ -104,6 +116,7 @@ function undoable(db, id, now) {
 /** Words for what blocks an undo: "‘Report’ was changed after it". */
 export function describeBlocked(blocked) {
   const [first] = blocked;
+  if (!first) return 'Something it changed is no longer as it was.';
   const name = first.title ? quoted(first.title) : 'Something it changed';
   if (first.why === 'plan') return 'The plan could not be given back as it was.';
   const what = { changed: 'was changed after it', missing: 'is gone', exists: 'is back' }[first.why];
@@ -116,7 +129,16 @@ export function describeBlocked(blocked) {
  * Throws UndoError: refused, nothing written.
  */
 export function undo(db, id, now, deps) {
-  return db.transaction(() => undoNow(db, id, now, deps))();
+  try {
+    return db.transaction(() => undoNow(db, id, now, deps))();
+  } catch (e) {
+    // A constraint the checks do not know of (a row an image points at, gone since): the
+    // transaction is rolled back, so it is a refusal like any other, never a failure.
+    if (String(e?.code).startsWith('SQLITE_CONSTRAINT')) {
+      throw new UndoError('moved_on', `Not taken back: ${describeBlocked([])} Nothing was changed.`, { blocked: [] });
+    }
+    throw e;
+  }
 }
 
 function undoNow(db, id, now, deps) {

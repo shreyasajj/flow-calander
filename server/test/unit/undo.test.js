@@ -386,3 +386,52 @@ test('changeDays replans with the reason it is given, and releases no day when a
   changeDays(db, T0 + 2 * MIN, deps(), () => db.prepare("DELETE FROM day_overrides").run());
   assert.equal(db.prepare('SELECT reason FROM plans ORDER BY created_at DESC, rowid DESC LIMIT 1').get().reason, 'day.profile');
 });
+
+// ---------- a row the image points at is gone (foreign keys are on) ----------
+
+test('a task unassigned from a project deleted since: the undo succeeds without the project, and says so', () => {
+  const db = fresh();
+  db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p1', 'Home', '#fff', 1)").run();
+  addTask(db, T0, { id: 't1', title: 'Report' });
+  db.prepare("UPDATE tasks SET project_id = 'p1' WHERE id = 't1'").run();
+  const unassigned = edit(db, T0 + MIN, 't1', { project_id: null });
+  db.prepare("DELETE FROM projects WHERE id = 'p1'").run();
+  const out = undo(db, unassigned.journal.id, T0 + 2 * MIN, deps());
+  assert.equal(db.prepare("SELECT project_id FROM tasks WHERE id = 't1'").get().project_id, null);
+  assert.deepEqual(out.notes, ['‘Report’ came back without its project, which was deleted since.']);
+});
+
+test('a date whose day type was deleted since: the undo is refused as missing, and the database is unchanged', () => {
+  const db = fresh();
+  db.prepare("INSERT INTO day_profiles (id, name, kind, created_at) VALUES ('x', 'Conference', 'custom', 1)").run();
+  const past = '2030-01-01';
+  db.prepare("INSERT INTO day_overrides (day, day_profile_id, created_at) VALUES (?, 'x', 1)").run(past);
+  const usual = doing(db, T0, 'day.type', 'back to its usual type', () => db.prepare('DELETE FROM day_overrides WHERE day = ?').run(past));
+  db.prepare("DELETE FROM day_profiles WHERE id = 'x'").run();
+  const before = dump(db);
+  const total = db.prepare('SELECT total_changes() AS n');
+  const was = total.get().n;
+  assert.throws(() => undo(db, usual.journal.id, T0 + MIN, deps()), (e) => {
+    assert.ok(e instanceof UndoError, e.message);
+    assert.equal(e.code, 'moved_on');
+    assert.deepEqual(e.blocked, [{ table: 'day_overrides', row_id: past, title: past, why: 'missing' }]);
+    return true;
+  });
+  assert.equal(total.get().n, was);
+  assert.deepEqual(dump(db), before);
+});
+
+test('a write the database refuses for a reason the checks do not know is an UndoError, and nothing is written', () => {
+  const db = fresh();
+  addTask(db, T0, { id: 't1', title: 'Report' });
+  const e = edit(db, T0 + MIN, 't1', { title: 'B' });
+  // A trigger that refuses the write stands for any constraint a later table may add.
+  db.exec("CREATE TRIGGER refuse BEFORE UPDATE ON tasks WHEN NEW.title = 'Report' BEGIN SELECT RAISE(ABORT, 'constraint failed'); END");
+  const before = dump(db);
+  assert.throws(() => undo(db, e.journal.id, T0 + 2 * MIN, deps()), (err) => err instanceof UndoError && err.code === 'moved_on' && /Nothing was changed\.$/.test(err.message));
+  assert.deepEqual(dump(db), before);
+});
+
+test('a refusal that names no row still says what happened', () => {
+  assert.equal(describeBlocked([]), 'Something it changed is no longer as it was.');
+});
