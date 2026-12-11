@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, median, cpuMedian } from '../support/plan-corpus.js';
+import { scenario, ids, median, cpuMedian, resetDay } from '../support/plan-corpus.js';
 import { checkSpan } from '../../src/today.js';
 
 /**
@@ -148,5 +148,19 @@ test('a no with its largest stretch stays within 250 ms', () => {
   assert.equal(checkSpan(input, stored, span).verdict, 'no', 'a no with a largest stretch');
   const ms = cpuBest(() => checkSpan(input, stored, span));
   const budget = 250 * (process.env.NODE_V8_COVERAGE ? COVERAGE_FACTOR : 1);
+  assert.ok(ms < budget, `median ${ms.toFixed(1)} ms of CPU, budget ${budget} ms`);
+});
+
+test('a reset on the half-hard corpus stays within the whole-replan budget', () => {
+  // Reset My Day (docs/SCHEDULING.md §9): the plan made at the day's start, then the rest of the day
+  // planned again from now, every unpinned block of it let go; with options, as the server stores it.
+  const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30, with: { hard: 0.5 }, day: {}, rules: true });
+  const day = resetDay(input);
+  const stored = planSchedule({ ...input, now: day.start, makeId: ids('s') });
+  const reset = { ...input, previous: stored.blocks.filter((b) => b.end_ts > input.now), previousShape: stored.shape, past: stored.past, previousRelaxed: stored.relaxed, rebuildDay: { from: day.from, to: day.to, ahead: true } };
+  const result = planSchedule({ ...reset, makeId: ids('r') });
+  assert.ok(stored.blocks.some((b) => b.start_ts >= day.from && b.start_ts < day.to && b.end_ts > input.now) && result.blocks.length > 100, 'a day with blocks to let go');
+  const ms = cpuBest(() => planSchedule({ ...reset, makeId: ids('r') }));
+  const budget = 300 * (process.env.NODE_V8_COVERAGE ? COVERAGE_FACTOR : 1);
   assert.ok(ms < budget, `median ${ms.toFixed(1)} ms of CPU, budget ${budget} ms`);
 });

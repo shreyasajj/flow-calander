@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule, taskOrder } from '../../src/plan.js';
-import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, judgeOptions, checkExtraHours, extraCouldHelp, harmsNone, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, judgeOptions, checkExtraHours, extraCouldHelp, harmsNone, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, checkFingerprints, answerSuite, judgeResets, RESET_RULES } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -648,6 +648,31 @@ test('every plan is the plan it was before this phase', () => {
   WAKES.forEach((w, i) => groups.set(`wake ${i} seed ${w.input.seed}`, [w.before, w.after]));
   const compared = checkFingerprints('plan-properties-shape', groups);
   assert.ok(process.env.UPDATE_FINGERPRINTS === '1' || compared === 0 || compared > 2000, `${compared} plans compared`);
+});
+
+// ---------- Reset My Day (P6 Task 1): the rest of today planned again from now ----------
+
+/** Every scenario, and one in four with a hard task due tonight, with rules. */
+const RESET_INPUTS = [
+  ...INPUTS,
+  ...INPUTS.filter((input) => input.seed < 1000 && input.seed % 4 === 1).map(dueTonight),
+];
+const RESET_READ = ALL_RULES;
+const MOVED = 40;
+let resetsJudged;
+const resets = () => (resetsJudged ??= judgeResets(RESET_INPUTS, plan, RESET_READ));
+for (const name of Object.keys(RESET_RULES)) {
+  test(`reset: ${name}`, () => {
+    const { failures } = resets();
+    assert.equal(failures[name].length, 0, `${failures[name].length} resets break it; the first: ${failures[name][0]}`);
+  });
+}
+
+test('reset: the corpus is not trivial', () => {
+  const { counts } = resets();
+  assert.ok(counts.moved >= MOVED, `${counts.moved} of ${counts.resets} resets move a block of today`);
+  assert.ok(counts.later >= 20, `${counts.later} resets move work to a later day`);
+  assert.ok(counts.pinKept >= 20, `${counts.pinKept} resets keep a pin inside today`);
 });
 
 // ---------- answers read from the plan (P5): every scenario with rules, and the shapes answers must meet ----------

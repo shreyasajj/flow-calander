@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, placements, assertPlanValid, judgeOptions, checkExtraHours, extraCouldHelp, harmsNone, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, placements, assertPlanValid, judgeOptions, checkExtraHours, extraCouldHelp, harmsNone, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints, answerSuite, judgeResets, RESET_RULES } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -534,6 +534,28 @@ test('a way there that has begun, or its block in progress, keeps the block wher
     }
   }
   assert.ok(checked > 1500, `${checked} checked`);
+});
+
+// ---------- Reset My Day (P6 Task 1): the rest of today planned again from now ----------
+
+/** Every scenario, old shape and with windows, without rules. */
+const RESET_INPUTS = INPUTS;
+const RESET_READ = RULES;
+const MOVED = 20;
+let resetsJudged;
+const resets = () => (resetsJudged ??= judgeResets(RESET_INPUTS, plan, RESET_READ));
+for (const name of Object.keys(RESET_RULES)) {
+  test(`reset: ${name}`, () => {
+    const { failures } = resets();
+    assert.equal(failures[name].length, 0, `${failures[name].length} resets break it; the first: ${failures[name][0]}`);
+  });
+}
+
+test('reset: the corpus is not trivial', () => {
+  const { counts } = resets();
+  assert.ok(counts.moved >= MOVED, `${counts.moved} of ${counts.resets} resets move a block of today`);
+  assert.ok(counts.later >= 20, `${counts.later} resets move work to a later day`);
+  assert.ok(counts.pinKept >= 20, `${counts.pinKept} resets keep a pin inside today`);
 });
 
 // ---------- answers read from the plan (P5): every scenario, and the shapes answers must meet ----------

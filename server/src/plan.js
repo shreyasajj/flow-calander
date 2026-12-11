@@ -612,6 +612,16 @@ function score(input, result) {
   return [shortfall, late.length];
 }
 const better = (a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+/**
+ * score, counting only time from the grid after now: how the plans a reset may take are compared
+ * (each lets go of different time before now, and none of that time was worked).
+ */
+function scoreFromNow(input, result) {
+  const from = ceilGrid(input.now);
+  const short = (t) => leftOf(t) - timeBefore(result.byTask.get(t.id), t.deadline_ts, from);
+  const late = input.tasks.filter((t) => t.deadline_ts != null && t.deadline_ts <= horizonEndOf(input.settings, input.now) && short(t) > 0);
+  return [late.filter(isHard).reduce((sum, t) => sum + short(t), 0), late.length];
+}
 
 /**
  * Plan with every valid kept position (K). While a deadline is late, plan again with the kept
@@ -798,11 +808,13 @@ function assignRows(blocks, previous, makeId) {
  * @param {{ rule, task_ids }[]} [p.previousRelaxed]  the stored plan's `relaxed`
  * @param {boolean} [p.options]  false: no option is tried (every issue lists none) and nothing else
  *   differs; for a plan that is only compared, never stored (a what-if). Default true.
- * @param {{ from, to }} [p.rebuildDay]  the day just started (Start my day): a block of the stored
+ * @param {{ from, to, ahead? }} [p.rebuildDay]  the day just started (Start my day): a block of the stored
  *   plan that starts in it before now, unless pinned, did not happen and is not carried, nor are the
  *   day's rows and the blocks it kept as ended; its work is planned again from now. Blocks still
  *   ahead are kept as in any replan, and those of later days that an ordinary replan keeps are held
- *   in the first run (docs/SCHEDULING.md §8.2). Nothing to drop: an ordinary replan.
+ *   in the first run (docs/SCHEDULING.md §8.2). With `ahead` (Reset My Day, §9) the blocks of the
+ *   day still ahead are let go too: every unpinned block that starts in it. Nothing to drop: an
+ *   ordinary replan.
  * @returns {{ blocks: { id, task_id, start_ts, end_ts, seq, locked }[], health, issues, shape, relaxed, past? }}
  *   issues: what does not fit, why, and options that were checked (plan-issues.js). Events should
  *   carry `id` and `title` so the reasons can name them. shape: what is not work (plan-shape.js).
@@ -811,29 +823,21 @@ function assignRows(blocks, previous, makeId) {
  */
 export function planSchedule(args) {
   const { makeId = randomUUID, rebuildDay, options = true } = args;
-  // A day start that drops nothing (nothing of the day began before now, or it is all pinned) is an ordinary replan.
-  const begun = (b) => b.start_ts >= rebuildDay.from && b.start_ts < rebuildDay.to && b.start_ts <= args.now && !b.locked;
-  const dropping = rebuildDay && [...(args.previous ?? []), ...(args.past ?? [])].some(begun);
-  let input = planInput(dropping ? args : { ...args, rebuildDay: undefined });
-  if (dropping) {
-    // Later days keep what an ordinary replan at this moment keeps: those blocks are held like
-    // frozen ones in the first run, so the work planned again from now does not push them about.
-    // The rounds of settling are ordinary replans (what is stored is what the next look keeps):
-    // they let one go where a deadline needs it or where the work planned again comes first.
-    let k = 0;
-    const ordinary = settle(planInput({ ...args, rebuildDay: undefined }), () => `ordinary-${k++}`, roundsOf(input)).blocks;
-    const storedById = new Map((args.previous ?? []).map((b) => [b.id, b]));
-    const same = (b) => storedById.get(b.id)?.start_ts === b.start_ts && storedById.get(b.id)?.end_ts === b.end_ts;
-    input = { ...input, anchored: new Set(ordinary.filter((b) => b.start_ts >= rebuildDay.to && same(b)).map((b) => b.id)) };
+  const first = firstRun(args, rebuildDay, makeId);
+  let { input, run1 } = first;
+  const { dropping } = first;
+  if (dropping && rebuildDay.ahead) {
+    // Letting go never costs a deadline: when the day started again with the blocks still ahead
+    // kept (a day start) meets more, that plan is taken; and when, besides, keeping what was in
+    // progress (as a position from now: the time before now is not counted as worked) meets more
+    // again, that one. Pure greed can give an overdue task the hours another deadline needed.
+    const from = ceilGrid(args.now);
+    const carried = (args.previous ?? []).map((b) => (!b.locked && b.start_ts <= args.now && b.end_ts > from ? { ...b, start_ts: from } : b));
+    for (const alternative of [args, { ...args, previous: carried }]) {
+      const kept = firstRun(alternative, { ...rebuildDay, ahead: false }, makeId);
+      if (better(scoreFromNow(kept.input, kept.run1.best), scoreFromNow(input, run1.best))) ({ input, run1 } = kept);
+    }
   }
-  let run1 = settle(input, makeId, roundsOf(input));
-  if (input.anchored) {
-    // Holding later days never costs a deadline: when the start planned without holding them meets
-    // more (fewer hard minutes short, then fewer dates missed), that plan is taken.
-    const loose = settle({ ...input, anchored: undefined }, makeId, roundsOf(input));
-    if (better(score(input, loose.best), score(input, run1.best))) run1 = loose;
-  }
-  run1 = keptCostsNothing(input, run1, makeId);
   const { best, blocks } = run1;
   const rows = shapeRows(input, blocks);
   // An option is tried on the plan just made, as the replan after taking it will be (an ordinary one).
@@ -877,6 +881,38 @@ export function planSchedule(args) {
 }
 
 /**
+ * The first run of planSchedule: the input and its settled plan, with the day of `rebuildDay`
+ * planned again from now (its later days held, unless that costs a deadline) and kept positions
+ * that cost a hard deadline let go. → { input, run1, dropping }
+ */
+function firstRun(args, rebuildDay, makeId) {
+  // A day start that drops nothing (nothing of the day began before now, or it is all pinned) is an ordinary replan.
+  // Reset My Day (`ahead`): every unpinned block of the day is let go, begun or still ahead.
+  const begun = (b) => b.start_ts >= rebuildDay.from && b.start_ts < rebuildDay.to && (rebuildDay.ahead || b.start_ts <= args.now) && !b.locked;
+  const dropping = Boolean(rebuildDay) && [...(args.previous ?? []), ...(args.past ?? [])].some(begun);
+  let input = planInput(dropping ? { ...args, rebuildDay } : { ...args, rebuildDay: undefined });
+  if (dropping) {
+    // Later days keep what an ordinary replan at this moment keeps: those blocks are held like
+    // frozen ones in the first run, so the work planned again from now does not push them about.
+    // The rounds of settling are ordinary replans (what is stored is what the next look keeps):
+    // they let one go where a deadline needs it or where the work planned again comes first.
+    let k = 0;
+    const ordinary = settle(planInput({ ...args, rebuildDay: undefined }), () => `ordinary-${k++}`, roundsOf(input)).blocks;
+    const storedById = new Map((args.previous ?? []).map((b) => [b.id, b]));
+    const same = (b) => storedById.get(b.id)?.start_ts === b.start_ts && storedById.get(b.id)?.end_ts === b.end_ts;
+    input = { ...input, anchored: new Set(ordinary.filter((b) => b.start_ts >= rebuildDay.to && same(b)).map((b) => b.id)) };
+  }
+  let run1 = settle(input, makeId, roundsOf(input));
+  if (input.anchored) {
+    // Holding later days never costs a deadline: when the start planned without holding them meets
+    // more (fewer hard minutes short, then fewer dates missed), that plan is taken.
+    const loose = settle({ ...input, anchored: undefined }, makeId, roundsOf(input));
+    if (better(score(input, loose.best), score(input, run1.best))) run1 = loose;
+  }
+  return { input, run1: keptCostsNothing(input, run1, makeId), dropping };
+}
+
+/**
  * With rules, a kept position never costs a hard deadline still ahead: when `settled` (settle's
  * result for `input`) misses some of those minutes and positions beyond the freeze window were
  * offered, the plan made again from the end of the freeze window (pins, a block in progress and the
@@ -908,7 +944,7 @@ function planInput({
   // its work is planned again from now; nor are the day's rows and the blocks it kept as ended.
   // What starts later is kept as in any replan.
   const inDay = (x) => rebuildDay && x.start_ts >= rebuildDay.from && x.start_ts < rebuildDay.to && !x.locked;
-  const previous = stored.filter((b) => !inDay(b) || b.start_ts > now);
+  const previous = stored.filter((b) => !inDay(b) || (!rebuildDay.ahead && b.start_ts > now));
   const previousShape = storedShape.filter((r) => !inDay(r));
   const pastStored = storedPast.filter((b) => !inDay(b));
   // Without windows, the weekday hours from the earliest block that may still be carried (it, or

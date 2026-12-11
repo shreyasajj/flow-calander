@@ -1407,6 +1407,181 @@ export function wakeDay(input) {
   return { from, to, start: Math.min(input.now, starts.length ? Math.min(...starts) : from) };
 }
 
+// ---------- Reset My Day (P6 Task 1): the rest of today planned again from now ----------
+
+/**
+ * The day `input.now` belongs to by a 04:00 rollover, as wakeDay, for an input with or without
+ * windows (the old shape plans from the weekday hours). → { from, to, start }
+ */
+export function resetDay(input) {
+  return wakeDay({ ...input, windows: input.windows ?? windowsFromHours(input.settings, input.now - 2 * DAY, input.now + 2 * DAY) });
+}
+
+/** [hard minutes short, deadlines missed] inside the horizon, as the planner weighs a plan: lower is better, in that order. */
+export function deadlineScore(input, result) {
+  const late = input.tasks.filter((t) => t.deadline_ts != null && t.deadline_ts <= horizonOf(input)).map((t) => ({
+    t, short: left(t) - minutesBefore(result.blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now)),
+  })).filter((x) => x.short > 0);
+  return [late.filter((x) => planHard(x.t)).reduce((sum, x) => sum + x.short, 0), late.length];
+}
+
+/**
+ * One reset per input: the plan made at the start of the day (`before`, stored with one block of
+ * the day before now and one after it pinned in one pair of two; in one of five every block of the
+ * day pinned, so nothing is let go), then the day reset at `input.now` (`after`), beside the
+ * ordinary replan at the same moment (`ordinary`). → { input, day, before, pins, started, after, ordinary }
+ */
+export function resetOf(input, planFn) {
+  const day = resetDay(input);
+  const before = planFn({ ...input, now: day.start, options: false }, 'w');
+  const inDay = before.blocks.filter((b) => b.start_ts >= day.from && b.start_ts < day.to);
+  const all = input.seed % 5 === 0;
+  const pins = all ? inDay.map((b) => b.id)
+    : input.seed % 2 ? [] : [inDay.find((b) => b.start_ts < input.now), inDay.findLast((b) => b.start_ts >= input.now)].filter(Boolean).map((b) => b.id);
+  // What the server stores: blocks that have ended are no longer stored.
+  const stored = { ...before, blocks: before.blocks.filter((b) => b.end_ts > input.now).map((b) => (pins.includes(b.id) ? { ...b, locked: 1 } : b)) };
+  const started = replanOf(input, stored, { rebuildDay: { from: day.from, to: day.to, ahead: true }, options: false });
+  return { input, day, before: stored, pins, started, after: planFn(started, 'a'), ordinary: planFn(replanOf(input, stored, { options: false }), 'o') };
+}
+
+const inSpan = (b, day) => b.start_ts >= day.from && b.start_ts < day.to;
+/**
+ * The dense seeds (1001–1999, more work than time) and the ladder's (2001–2999, obligations built to
+ * collide): blocks move from one round of settling to the next, so two plans of the same moment may
+ * differ days ahead (as in plan-properties-shape.test.js, UNGROUPED). They are judged by every reset
+ * rule but these two.
+ */
+const collides = (input) => input.seed > 1000 && input.seed < 3000;
+
+/**
+ * The rules of a reset (docs/SCHEDULING.md §9), each over one reset (resetOf). With `rules` (the
+ * rules of every plan), each of those holds on the reset as the planner read it: what of the day
+ * is let go is not in its input (a reset plans no more of today than the target allows is the
+ * target rule of SHAPE_RULES, read so).
+ */
+export const RESET_RULES = {
+  'a reset moves no event and no pin'({ before, after, pins }) {
+    for (const id of pins) {
+      const pin = before.blocks.find((b) => b.id === id);
+      if (!pin) continue; // ended: no longer stored
+      assert.ok(after.blocks.some((b) => b.id === id && b.start_ts === pin.start_ts && b.end_ts === pin.end_ts && b.locked), `pin ${id} moved`);
+    }
+  },
+  'every rule of a plan holds after a reset'({ started, before, after, ordinary, day, input }, rules) {
+    // Nothing to let go, or nothing better found: the ordinary replan (the rule below), whose rules
+    // the variations check.
+    if (!before.blocks.some((b) => inSpan(b, day) && !b.locked) || JSON.stringify(placements(after)) === JSON.stringify(placements(ordinary))) return;
+    // As the planner read it: the day let go (a reset), or, where letting go would have cost a
+    // deadline, the day started again with what was ahead kept (a day start), or that and the
+    // block in progress kept from the grid after now. The rules hold for the one it took.
+    // (`reads` is built below and holds every one.)
+    const from = Math.ceil(input.now / GRID_MS) * GRID_MS;
+    const carried = started.previous.map((b) => (!b.locked && b.start_ts <= input.now && b.end_ts > from ? { ...b, start_ts: from } : b));
+    const reads = [
+      (x) => x.locked || !inSpan(x, day),
+      (x) => x.locked || !inSpan(x, day) || x.start_ts > input.now,
+    ].flatMap((keep) => [started.previous, carried].map((previous) => ({ ...started, previous: previous.filter(keep), previousShape: (started.previousShape ?? []).filter((r) => !inSpan(r, day)), past: (started.past ?? []).filter((r) => !inSpan(r, day)) })));
+    // Nothing to let go: an ordinary replan, which reads everything.
+    reads.push(started);
+    const broken = reads.map((read) => {
+      try {
+        for (const rule of Object.values(rules)) rule(read, after, { previous: read.previous });
+        return null;
+      } catch (e) {
+        return e;
+      }
+    });
+    if (broken.every(Boolean)) throw broken[0];
+    const early = after.blocks.filter((b) => b.start_ts < input.now && !b.locked);
+    assert.deepEqual(early, [], 'a block before now that is not pinned');
+  },
+  "what leaves today is planned later or reported, never dropped"({ input, before, after, day }) {
+    for (const t of input.tasks) {
+      const todayBefore = before.blocks.some((b) => b.task_id === t.id && inSpan(b, day));
+      const todayAfter = after.blocks.some((b) => b.task_id === t.id && inSpan(b, day));
+      if (!todayBefore || todayAfter || left(t) === 0) continue;
+      const later = after.blocks.some((b) => b.task_id === t.id && b.start_ts >= day.to);
+      const reported = after.health[t.id].unscheduledMinutes > 0 || after.issues.some((i) => i.task_id === t.id);
+      assert.ok(later || reported,`${t.id} left today and is neither planned nor reported`);
+    }
+  },
+  'a reset never plans less of a hard obligation than an ordinary replan at the same moment'({ input, before, after, ordinary }) {
+    // From the grid after now (a plan made from now starts there): the block the ordinary replan
+    // thinks in progress counts the time before now as worked; the reset says it was not. The reset
+    // lets that block go (Decision 5) and may find no better use for what was left of it: by at most
+    // those minutes, it may plan less.
+    const from = Math.ceil(input.now / GRID_MS) * GRID_MS;
+    const fromNow = (r) => ({ ...r, blocks: r.blocks.map((b) => ({ ...b, start_ts: Math.min(b.end_ts, Math.max(b.start_ts, from)) })) });
+    const tasks = input.tasks.map((t) => ({ ...t, done_at: null }));
+    const [mine] = deadlineScore({ ...input, tasks }, fromNow(after));
+    const [theirs] = deadlineScore({ ...input, tasks }, fromNow(ordinary));
+    // (What was left, shorter than the task's minimum block, frees no time another block can use: up to that.)
+    const minimum = (b) => input.tasks.find((t) => t.id === b.task_id)?.min_chunk_minutes ?? 0;
+    const running = before.blocks.filter((b) => !b.locked && b.start_ts <= input.now && b.end_ts > from).reduce((sum, b) => sum + Math.max((b.end_ts - from) / MIN, minimum(b)), 0);
+    assert.ok(mine <= theirs + running, `${mine} hard minutes short after the reset, ${theirs} after an ordinary replan (${running} minutes were in progress)`);
+  },
+  'a reset twice is a reset once'({ input, started, after }, _rules, planFn) {
+    if (collides(input)) return;
+    const again = planFn(replanOf(started, after, { rebuildDay: started.rebuildDay, options: false }), 'a');
+    // The ladder remembers what it relaxed (previousRelaxed): a second reset may take a rung back or
+    // give it, as the next replan after any plan may.
+    const laddered = (r) => r.relaxed?.length || r.shape?.some((x) => x.relaxed);
+    if (laddered(again) || laddered(after)) return;
+    // `seq` aside: a block's number follows the ids the stored plan gave its task, not its place.
+    const placed = (r) => fingerprint({ ...r, blocks: r.blocks.map((b) => ({ ...b, seq: 0 })) });
+    if (placed(again) === placed(after)) return;
+    // Where settling is greedy, the second may place differently: then never worse for a deadline.
+    const [a, b] = [deadlineScore(started, after), deadlineScore(started, again)];
+    assert.ok(b[0] < a[0] || (b[0] === a[0] && b[1] <= a[1]), `reset again at once plans differently and worse: ${b} after ${a}`);
+  },
+  'a reset with nothing to let go is the ordinary replan'({ before, day, after, ordinary }) {
+    if (before.blocks.some((b) => inSpan(b, day) && !b.locked)) return;
+    assert.equal(fingerprint(after), fingerprint(ordinary), 'a reset with nothing to let go differs from an ordinary replan');
+  },
+  'later days are held: a block of a later day moves only if the ordinary replan moves it or a deadline needs its time'({ input, before, after, ordinary, day }) {
+    // By task and time: a task with fewer blocks today numbers its later blocks from its first id.
+    const where = (r, b) => r.blocks.some((x) => x.task_id === b.task_id && x.start_ts === b.start_ts && x.end_ts === b.end_ts);
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    const due = (id) => byId.get(id)?.deadline_ts ?? Infinity;
+    // A deadline needs its time: the reset gives (part of) it to work due no later than the block's
+    // own, or to any dated work when the block lies past its own date (it meets nothing there).
+    const needed = (b) => after.blocks.some((x) => x.start_ts < b.end_ts && b.start_ts < x.end_ts && x.task_id !== b.task_id && due(x.task_id) !== Infinity
+      && (due(x.task_id) <= due(b.task_id) || due(b.task_id) <= b.start_ts));
+    // A block in progress let go gives its task more to plan than an ordinary replan (that one counts
+    // the time before now as worked): that work may take later days' time, and what it pushes along.
+    if (collides(input) || before.blocks.some((b) => !b.locked && b.start_ts < input.now && b.end_ts > input.now)) return;
+    // So may a rung of the ladder the ordinary replan keeps and the reset does not (breaks grow back).
+    if (JSON.stringify(after.relaxed) !== JSON.stringify(ordinary.relaxed) || after.shape?.some((x) => x.relaxed)) return;
+    const moved = before.blocks.filter((b) => b.start_ts >= day.to && !where(after, b) && where(ordinary, b) && !needed(b));
+    assert.deepEqual(moved.map((b) => b.id), [], 'blocks of later days moved that the ordinary replan keeps, and no deadline took their time');
+  },
+};
+
+/**
+ * RESET_RULES over one reset per input, judged in one pass (each reset let go before the next).
+ * → { failures: { rule: [message] }, counts: { moved, later, pinKept, resets } }
+ */
+export function judgeResets(inputs, planFn, rules) {
+  const failures = Object.fromEntries(Object.keys(RESET_RULES).map((name) => [name, []]));
+  const counts = { resets: 0, moved: 0, later: 0, pinKept: 0 };
+  for (const input of inputs) {
+    const r = resetOf(input, planFn);
+    counts.resets += 1;
+    const todayBefore = r.before.blocks.filter((b) => inSpan(b, r.day) && !b.locked && b.end_ts > input.now);
+    if (todayBefore.some((b) => !r.after.blocks.some((x) => x.id === b.id && x.start_ts === b.start_ts))) counts.moved += 1;
+    if (todayBefore.some((b) => !r.after.blocks.some((x) => x.task_id === b.task_id && inSpan(x, r.day)) && r.after.blocks.some((x) => x.task_id === b.task_id && x.start_ts >= r.day.to))) counts.later += 1;
+    if (r.pins.some((id) => r.after.blocks.some((b) => b.id === id && inSpan(b, r.day) && b.end_ts > input.now))) counts.pinKept += 1;
+    for (const [name, rule] of Object.entries(RESET_RULES)) {
+      try {
+        rule(r, rules, planFn);
+      } catch (e) {
+        failures[name].push(`seed ${input.seed} (${input.nowKind ?? 'old shape'}): ${e.message}`);
+      }
+    }
+  }
+  return { failures, counts };
+}
+
 // ---------- answers read from a plan (P5): obligations, freedom, the next action ----------
 
 /**
