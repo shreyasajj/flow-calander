@@ -12,7 +12,7 @@ Built in P4 (`docs/superpowers/plans/2026-12-10-phase-4.md`). Code: `server/src/
 - **On:** the plan has sessions and breaks, transitions between kinds of activity, a share of personal time kept free, and a night nothing is planned in (`SCHEDULING.md` §8).
 - **Default:** on for a new database. A database from before P4 starts with it off (source `migrated`), so it plans identically to Phase 3 with the three planner fixes of this phase (054b5b2, ca8dd32, 62f63f6), and nothing else moves on the day of the upgrade; the calendar shows one offer ("Turn on" / "Not now") until the owner answers. "Not now" states `false` and moves nothing.
 
-Turning it on or off, or changing any number below, plans again from scratch: pins and a block in progress stay, everything else is placed under the new rules.
+Turning it on or off, or changing any number below, plans again from scratch: pins and a block in progress stay, everything else is placed under the new rules. So turning it off again does not bring back the plan from before it was turned on: that plan carried positions kept from earlier replans, and the new one is placed from scratch under the old rules (the same hours, the same order of tasks). Flow keeps no copy of an earlier plan to return to; a block that matters where it is can be pinned first.
 
 ## 2. The keys
 
