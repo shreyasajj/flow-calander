@@ -67,7 +67,13 @@ export function dataChanges(db) {
   return db.prepare('SELECT total_changes() AS n').get().n - (overhead.get(db) ?? 0);
 }
 
-const line = (row) => (row ? {
+/** A line as read at `now` (undefined: as stored): one whose images are past their time is not undoable. */
+const line = (row, now) => {
+  if (!row) return null;
+  const old = now !== undefined && row.undoable && row.ts < now - IMAGES_KEPT_MS;
+  return view(old ? { ...row, undoable: 0, why_not: 'too_old' } : row);
+};
+const view = (row) => ({
   id: row.id,
   ts: row.ts,
   actor: row.actor,
@@ -82,7 +88,7 @@ const line = (row) => (row ? {
   plan_id: row.plan_id,
   policy: row.policy,
   capture_id: row.capture_id,
-} : null);
+});
 
 /**
  * Run `fn` as one act, synchronously, in one transaction (nested in the caller's when there is one).
@@ -170,17 +176,20 @@ export function setPlan(db, journalId, planId) {
   own(db, db.prepare('UPDATE journal SET plan_id = ? WHERE id = ?').run(planId, journalId));
 }
 
-/** → { entries: [line], more }  newest first; `entity` = 'task:<id>' filters; `before` a ts. */
-export function listEntries(db, { limit = 50, before, entity } = {}) {
+/**
+ * → { entries: [line], more }  newest first; `entity` = 'task:<id>' filters; `before` a ts; `now`:
+ * a line older than IMAGES_KEPT_MS is read as not undoable (`too_old`), pruned yet or not.
+ */
+export function listEntries(db, { limit = 50, before, entity, now } = {}) {
   const [type, id] = entity ? [entity.slice(0, entity.indexOf(':')), entity.slice(entity.indexOf(':') + 1)] : [];
   const rows = db.prepare(`SELECT * FROM journal WHERE (? IS NULL OR ts < ?) AND (? IS NULL OR (entity_type = ? AND entity_id = ?))
     ORDER BY ts DESC, rowid DESC LIMIT ?`).all(before ?? null, before ?? null, type ?? null, type ?? null, id ?? null, limit + 1);
-  return { entries: rows.slice(0, limit).map(line), more: rows.length > limit };
+  return { entries: rows.slice(0, limit).map((row) => line(row, now)), more: rows.length > limit };
 }
 
-/** One line as stored, or null. */
-export function getLine(db, id) {
-  return line(db.prepare('SELECT * FROM journal WHERE id = ?').get(id));
+/** One line, or null; read at `now` as listEntries reads it (undefined: as stored). */
+export function getLine(db, id, now) {
+  return line(db.prepare('SELECT * FROM journal WHERE id = ?').get(id), now);
 }
 
 /** The title a row is known by, from an image. */
@@ -191,7 +200,7 @@ export const titleOf = (table, row) => row?.title ?? row?.name ?? row?.day ?? nu
  * Images older than IMAGES_KEPT_MS are not read: `changes` is then empty.
  */
 export function getEntry(db, id, now) {
-  const entry = getLine(db, id);
+  const entry = getLine(db, id, now);
   if (!entry) return null;
   const rows = entry.ts >= now - IMAGES_KEPT_MS ? db.prepare('SELECT tbl, row_id, op, before, after FROM journal_changes WHERE entry_id = ? ORDER BY seq').all(id) : [];
   const changes = rows.map((c) => {
@@ -212,6 +221,8 @@ export function getEntry(db, id, now) {
 export function prune(db, now) {
   return db.transaction(() => {
     const images = own(db, db.prepare(`DELETE FROM journal_changes WHERE entry_id IN (SELECT id FROM journal WHERE ts < ?)`).run(now - IMAGES_KEPT_MS)).changes;
+    // Without its images a line cannot be taken back: stored so, not offered.
+    own(db, db.prepare(`UPDATE journal SET undoable = 0, why_not = 'too_old' WHERE undoable = 1 AND ts < ?`).run(now - IMAGES_KEPT_MS));
     own(db, db.prepare(`UPDATE journal SET plan_before = NULL WHERE plan_before IS NOT NULL AND ts < ?`).run(now - IMAGES_KEPT_MS));
     const old = own(db, db.prepare('DELETE FROM journal WHERE ts < ?').run(now - ENTRIES_KEPT_MS)).changes;
     const over = own(db, db.prepare(`DELETE FROM journal WHERE id IN (SELECT id FROM journal ORDER BY ts DESC, rowid DESC LIMIT -1 OFFSET ?)`).run(ENTRIES_KEPT)).changes;

@@ -293,3 +293,19 @@ test('hours of a day are said on the same clock, and the end of the day is midni
   assert.equal(clockOfMinute(12 * 60), '12 PM');
   assert.equal(clockOfMinute(1440), '12 AM');
 });
+
+test('a line older than seven days is no longer offered for undo: pruned or not, it says too_old', () => {
+  const db = fresh();
+  addTask(db);
+  const old = act(db, user('task.update', 'old'), () => db.prepare("UPDATE tasks SET title = 'a'").run(), deps(NOW - IMAGES_KEPT_MS - 1));
+  const kept = act(db, user('task.update', 'kept'), () => db.prepare("UPDATE tasks SET title = 'b'").run(), deps(NOW - IMAGES_KEPT_MS));
+  // Read before any prune: the time alone decides.
+  const listed = () => Object.fromEntries(listEntries(db, { now: NOW }).entries.map((l) => [l.summary, [l.undoable, l.why_not]]));
+  assert.deepEqual(listed(), { old: [false, 'too_old'], kept: [true, null] });
+  assert.deepEqual([getLine(db, old.journal.id, NOW).undoable, getEntry(db, old.journal.id, NOW).why_not], [false, 'too_old']);
+  prune(db, NOW);
+  assert.deepEqual(listed(), { old: [false, 'too_old'], kept: [true, null] });
+  // Stored so: a reader without a clock is told the same.
+  assert.deepEqual([getLine(db, old.journal.id).undoable, getLine(db, old.journal.id).why_not], [false, 'too_old']);
+  assert.equal(getLine(db, kept.journal.id).undoable, true);
+});

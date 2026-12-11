@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { act, getLine, quoted, IMAGES_KEPT_MS } from '../../src/journal.js';
+import { act, getLine, quoted, prune, IMAGES_KEPT_MS } from '../../src/journal.js';
 import { undo, UndoError, COMPENSATORS, describeBlocked } from '../../src/undo.js';
 import { replan, planBefore, changeDays, latestPlanId } from '../../src/scheduler.js';
 import { JOURNALED } from '../../src/journal-triggers.js';
@@ -195,6 +195,9 @@ test('refusals: unknown, not undoable, an undo, twice, and too old', () => {
   assert.deepEqual(code(() => undo(db, e.journal.id, T0 + 3 * MIN, deps())), ['already_undone', null]);
   assert.deepEqual(code(() => undo(db, first.journal.id, T0 + 3 * MIN, deps())), ['not_undoable', 'is_undo']);
   const late = edit(db, T0 + 4 * MIN, 't1', { title: 'C' });
+  assert.deepEqual(code(() => undo(db, late.journal.id, T0 + 4 * MIN + IMAGES_KEPT_MS + 1, deps())), ['too_old', 'too_old']);
+  // Pruned: its images are gone and it is stored as not undoable; still too old, not "cannot".
+  prune(db, T0 + 4 * MIN + IMAGES_KEPT_MS + 1);
   assert.deepEqual(code(() => undo(db, late.journal.id, T0 + 4 * MIN + IMAGES_KEPT_MS + 1, deps())), ['too_old', 'too_old']);
 });
 

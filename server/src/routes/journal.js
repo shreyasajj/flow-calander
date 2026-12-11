@@ -25,7 +25,7 @@ export function installJournal(app, { db, now, deps, actorOf, autonomy }) {
     if (before !== undefined && !whole(before)) fields.before = 'invalid';
     if (entity !== undefined && (typeof entity !== 'string' || !ENTITY.test(entity))) fields.entity = 'invalid';
     if (Object.keys(fields).length) return invalid(res, fields);
-    res.json(listEntries(db, { limit: limit === undefined ? 50 : Number(limit), before: before === undefined ? undefined : Number(before), entity }));
+    res.json(listEntries(db, { limit: limit === undefined ? 50 : Number(limit), before: before === undefined ? undefined : Number(before), entity, now: now() }));
   });
 
   app.get('/api/journal/:id', (req, res) => {

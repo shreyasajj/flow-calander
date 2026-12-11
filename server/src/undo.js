@@ -108,8 +108,10 @@ function undoable(db, id, now) {
   if (!entry) throw new UndoError('not_found', 'No such change');
   if (entry.undone_at !== null) throw new UndoError('already_undone', 'This was already taken back');
   if (entry.undo_of !== null) throw new UndoError('not_undoable', 'An undo cannot be taken back', { why: 'is_undo' });
-  if (entry.kind !== 'action' || !entry.undoable) throw new UndoError('not_undoable', 'This cannot be taken back', { why: entry.why_not ?? 'audit' });
-  if (entry.ts < now - IMAGES_KEPT_MS) throw new UndoError('too_old', 'This is too old to take back', { why: 'too_old' });
+  // Pruned (journal.js prune): stored as not undoable, and still too old.
+  const pruned = entry.why_not === 'too_old';
+  if (entry.kind !== 'action' || (!entry.undoable && !pruned)) throw new UndoError('not_undoable', 'This cannot be taken back', { why: entry.why_not ?? 'audit' });
+  if (pruned || entry.ts < now - IMAGES_KEPT_MS) throw new UndoError('too_old', 'This is too old to take back', { why: 'too_old' });
   return entry;
 }
 
