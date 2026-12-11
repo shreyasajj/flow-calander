@@ -451,6 +451,14 @@ describe('recent changes and undo over HTTP', () => {
     assert.deepEqual(data.changes[0].fields.map((f) => [f.name, f.before, f.after]).sort(), [['duration_minutes', 60, 75], ['priority', 'medium', 'high']]);
   });
 
+  test('a task moved to in progress, or back, says its status changed', async () => {
+    const task = await newTask('Started');
+    const { data: started } = await send('PATCH', `/tasks/${task.id}`, { status: 'in_progress' });
+    assert.equal(started.journal.summary, '‘Started’ changed: status');
+    const { data: back } = await send('PATCH', `/tasks/${task.id}`, { status: 'todo' });
+    assert.equal(back.journal.summary, '‘Started’ changed: status');
+  });
+
   test('a block says which plan placed it and what caused it', async () => {
     const { data } = await send('POST', '/tasks', { title: 'Placed', duration_minutes: 30 });
     const block = data.schedule.blocks.find((b) => b.task_id === data.task.id);

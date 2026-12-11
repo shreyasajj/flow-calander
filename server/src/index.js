@@ -171,7 +171,7 @@ const FIELD_WORDS = {
   title: 'title', description: 'notes', project_id: 'project', priority: 'priority', duration_minutes: 'estimate',
   min_chunk_minutes: 'smallest piece', deadline_ts: 'deadline', deadline_kind: 'deadline', earliest_start_ts: 'start date',
   category: 'category', commitment: 'commitment', done_minutes: 'time done', travel_before_minutes: 'travel',
-  travel_after_minutes: 'travel', context: 'kind of activity',
+  travel_after_minutes: 'travel', context: 'kind of activity', status: 'status',
 };
 /** What a task edit was, as a verb and a summary: marked done, open again, or the fields changed in words. */
 function taskEdit(existing, next) {
