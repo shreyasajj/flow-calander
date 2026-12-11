@@ -3,7 +3,7 @@
 // never written to the log.
 import { chatJson } from '../llm.js';
 import { extractionPrompt, EXTRACT_SCHEMA } from '../extract.js';
-import { normalizeTask, insertTask } from '../tasks.js';
+import { normalizeTask, normalizeContext, insertTask } from '../tasks.js';
 import { schemaVersion } from '../migrate.js';
 import { captureOptions } from '../config.js';
 import {
@@ -47,7 +47,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
   const { tickMs, retryBaseMs, timeoutMs } = captureOptions(env);
   const ai = { last_ok_at: null, last_latency_ms: null };
 
-  const createTask = (fields) => insertTask(db, normalizeTask(fields), { id: uid(), now: Date.now() });
+  // The kind of activity is copied by name; a captured task never gets travel minutes.
+  const createTask = (fields) => insertTask(db, { ...normalizeTask(fields), ...normalizeContext(fields) }, { id: uid(), now: Date.now() });
   const processDeps = {
     async extract(text, ctx) {
       const { ollamaBase: base, ollamaModel: model } = aiSettings();

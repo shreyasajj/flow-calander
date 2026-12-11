@@ -1,5 +1,6 @@
 // Splitting captured text into items (task, event, idea, note, question). The model proposes;
 // the code here decides what is kept. Pure: no database, no network.
+import { CONTEXTS } from './profile.js';
 
 export const ITEM_KINDS = ['task', 'event', 'idea', 'note', 'question'];
 export const MAX_ITEMS = 12;
@@ -30,6 +31,8 @@ export const EXTRACT_SCHEMA = {
           duration_minutes: { type: ['integer', 'null'] },
           deadline: { type: ['string', 'null'] },
           category: { type: 'string', enum: ['work', 'personal'] },
+          // Optional: the kind of activity, which decides the gap a change of activity needs.
+          context: { type: ['string', 'null'], enum: [...CONTEXTS, null] },
           project: { type: ['string', 'null'] },
           start: { type: ['string', 'null'] },
           end: { type: ['string', 'null'] },
@@ -57,6 +60,7 @@ For each item:
 - duration_minutes: estimate realistically if not stated (simple errand 15-30, focused work 60-120). Round to a multiple of 15, minimum 15.
 - deadline: resolve relative phrases ("by Friday", "tomorrow evening", "end of month") against the current date above, as local time 'YYYY-MM-DDTHH:MM'. Use 17:00 when only a day is given. null if no deadline is implied.
 - category: "personal" for home, family, errands, chores, health, hobbies and social life; "work" for job and professional tasks.
+- context: for tasks and ideas, the kind of activity when it is clear: ${CONTEXTS.map((c) => `"${c}"`).join(', ')}; null when unsure.
 - project: the name of one of the existing projects above if the item clearly belongs to it (case-insensitive), otherwise null. Never invent a project.
 - start and end: for events, local time 'YYYY-MM-DDTHH:MM' resolved like deadlines; null otherwise or when not said.
 - stated: list only the fields the user explicitly said (for example "deadline" when they named a day, "duration_minutes" when they said how long).
@@ -112,6 +116,8 @@ function taskFields(e, ctx) {
     deadline_ts: parseNear(e.deadline, ctx),
     category: e.category === 'personal' ? 'personal' : 'work',
     project_id: ctx.projects.find((p) => p.name.toLowerCase() === name)?.id ?? null,
+    // Copied by name, and only a kind Flow knows; a capture never sets travel minutes.
+    ...(CONTEXTS.includes(e.context) ? { context: e.context } : {}),
   };
 }
 

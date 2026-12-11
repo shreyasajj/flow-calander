@@ -177,6 +177,8 @@ Newest first. `entity.exists` is `false` when the linked task or event has since
 
 `last_error` is why the last attempt failed, as a short reason, never an error message (messages can quote the model's answer and through it the text): `model unreachable`, `model timed out`, `model failed` (the model server answered with an error), `model answer unreadable` (not JSON, or no item list; after three such answers the text is kept as one note), `could not save`. `null` once processed.
 
+From P4 a task or idea may carry `context` in its `fields`: the kind of activity the model named (one of the kinds of §4a.5), listed in `inferred` unless the speaker said it; a kind Flow does not know is dropped, and no kind is the same as none. A task created from the item gets it; a capture never sets travel minutes.
+
 The model's values are bounded before they are stored: a duration is at most 8 hours (480 minutes); a deadline, start or end must be a full local date and time (`YYYY-MM-DDTHH:MM`, seconds allowed, no zone) between a day before the capture and two years after it. Anything else counts as not given; the item is kept.
 
 ### `GET /api/captures/:id`

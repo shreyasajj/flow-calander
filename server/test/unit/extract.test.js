@@ -224,3 +224,31 @@ describe('saying when what was added does not fit', () => {
     assert.equal(summarize({ status: 'processed', items: [], createdTasks: 1 }), 'Saved. I added 1 task.', 'no risks given');
   });
 });
+
+// ---------- the kind of activity (P4 Task 15) ----------
+
+test('a kind of activity the model names is kept and marked as inferred', () => {
+  const item = one({ title: 'Clean the kitchen', category: 'personal', context: 'household' });
+  assert.equal(item.fields.context, 'household');
+  assert.ok(item.fields.inferred.includes('context'));
+  assert.equal(one({ kind: 'idea', commitment: 'tentative', context: 'exercise' }).fields.context, 'exercise');
+  // Said by the speaker ("a chore"), it is not a guess.
+  assert.ok(!one({ context: 'household', stated: ['title', 'context'] }).fields.inferred.includes('context'));
+  assert.equal(EXTRACT_SCHEMA.properties.items.items.properties.context.enum.includes('household'), true);
+  assert.equal(EXTRACT_SCHEMA.properties.items.items.required.includes('context'), false, 'optional');
+});
+
+test('a kind Flow does not know is dropped', () => {
+  for (const context of ['gardening', 'HOUSEHOLD', '', 42, { toString: () => 'household' }, ['household']]) {
+    const item = one({ context });
+    assert.equal('context' in item.fields, false, String(context));
+    assert.equal(item.fields.inferred.includes('context'), false);
+  }
+});
+
+test('no kind is fine', () => {
+  const item = one({});
+  assert.equal('context' in item.fields, false);
+  assert.deepEqual(one({ kind: 'event', start: '2030-01-08T10:00', context: 'social' }).fields.context, undefined, 'events carry no kind');
+  assert.ok(extractionPrompt(ctx).includes('household'));
+});

@@ -220,6 +220,30 @@ describe('capturing', () => {
     assert.equal((await server.api('/schedule')).data.blocks.length, blocksBefore);
   });
 
+  test('a spoken chore becomes a task of kind household', async () => {
+    ollama.on('POST /api/chat', items({ title: 'Do the laundry', category: 'personal', context: 'household' }));
+    const { data } = await capture({ text: 'I need to do the laundry', wait_ms: 3000 });
+    assert.equal(data.capture.status, 'processed');
+    const [task] = await tasksTitled('Do the laundry');
+    assert.deepEqual([task.context, task.travel_before_minutes, task.travel_after_minutes], ['household', 0, 0]);
+    const [item] = (await getCapture(data.capture.id)).items;
+    assert.ok(item.fields.inferred.includes('context'), 'marked as a guess');
+    // The schema sent to the model offers the kinds.
+    const sent = modelCallsFor('I need to do the laundry')[0].json;
+    assert.ok(sent.format.properties.items.items.properties.context.enum.includes('household'));
+    await server.api(`/tasks/${task.id}`, { method: 'DELETE' });
+  });
+
+  test('a hostile kind is ignored and the task is still created', async () => {
+    ollama.on('POST /api/chat', items({ title: 'Book the dentist', category: 'personal', context: "household'; DROP TABLE tasks; --", travel_before_minutes: 240 }));
+    const { data } = await capture({ text: 'remind me to book the dentist', wait_ms: 3000 });
+    assert.equal(data.capture.status, 'processed');
+    const [task] = await tasksTitled('Book the dentist');
+    assert.deepEqual([task.context, task.travel_before_minutes], [null, 0]);
+    assert.equal('context' in (await getCapture(data.capture.id)).items[0].fields, false);
+    await server.api(`/tasks/${task.id}`, { method: 'DELETE' });
+  });
+
   test('with automatic tasks off the inbox holds everything', async () => {
     await server.api('/settings', { method: 'PUT', body: { capture: { autoCreateTasks: false } } });
     try {
