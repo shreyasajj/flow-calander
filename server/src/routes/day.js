@@ -1,0 +1,92 @@
+// Day types over HTTP: the day types and their windows, which day type each weekday uses, a day type
+// for one date, and what a day looks like. Every write replans (reason `day.profile`) and answers
+// with the schedule. Full sign-in only: no token scope reaches these routes.
+import { describeDays, todayOf } from '../day.js';
+import { readDayModel, createDayProfile, updateDayProfile, deleteDayProfile, setWeekdays, setOverride, isDay, DayProfileError } from '../day-profiles.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** A date's day type may be set from yesterday to this many days ahead. */
+export const OVERRIDE_DAYS_AHEAD = 60;
+/** The most days GET /api/day describes at once. */
+export const MAX_DAYS = 14;
+
+const invalid = (res, fields) => res.status(400).json({ error: `Invalid ${Object.keys(fields)[0] || 'request'}`, code: 'invalid_request', fields });
+/** Midnight UTC of a 'YYYY-MM-DD': for counting whole days between dates. */
+const utcOf = (day) => Date.UTC(...day.split('-').map((n, i) => Number(n) - (i === 1 ? 1 : 0)));
+const notFound = (res, what) => res.status(404).json({ error: `${what} not found`, code: 'not_found' });
+
+/**
+ * Run `fn` and answer with what it gives, or 400 with the fields of a refused change.
+ */
+function refused(res, fn) {
+  try {
+    return fn();
+  } catch (e) {
+    if (!(e instanceof DayProfileError)) throw e;
+    invalid(res, e.fields);
+    return undefined;
+  }
+}
+
+/**
+ * @param app  Express app (sign-in already required under /api)
+ * @param {{ db, uid, replan, now }} deps   replan(reason) → the stored schedule; now() → ms
+ */
+export function installDay(app, { db, uid, replan, now }) {
+  app.get('/api/day', (req, res) => {
+    const { day, count } = req.query;
+    const fields = {};
+    if (day !== undefined && !isDay(day)) fields.day = 'invalid';
+    const n = count === undefined ? 1 : Number(count);
+    if (count !== undefined && (typeof count !== 'string' || !/^\d+$/.test(count) || n < 1 || n > MAX_DAYS)) fields.count = 'out of range';
+    if (Object.keys(fields).length) return invalid(res, fields);
+    res.json(describeDays(db, now(), { day, count: n }));
+  });
+
+  app.get('/api/day-profiles', (req, res) => res.json(readDayModel(db, { fromDay: todayOf(db, now()) })));
+
+  app.post('/api/day-profiles', (req, res) => {
+    const profile = refused(res, () => createDayProfile(db, req.body ?? {}, { id: uid(), now: now(), makeId: uid }));
+    if (!profile) return undefined;
+    res.status(201).json({ profile, schedule: replan('day.profile') });
+  });
+
+  app.patch('/api/day-profiles/:id', (req, res) => {
+    const profile = refused(res, () => updateDayProfile(db, req.params.id, req.body ?? {}, { now: now(), makeId: uid }));
+    if (profile === null) return notFound(res, 'Day type');
+    if (!profile) return undefined;
+    res.json({ profile, schedule: replan('day.profile') });
+  });
+
+  app.delete('/api/day-profiles/:id', (req, res) => {
+    const result = deleteDayProfile(db, req.params.id, { fromDay: todayOf(db, now()) });
+    if (result === 'missing') return notFound(res, 'Day type');
+    if (result !== 'deleted') return res.status(409).json({ error: 'This day type is in use', code: 'conflict' });
+    res.json({ ok: true, schedule: replan('day.profile') });
+  });
+
+  app.put('/api/weekdays', (req, res) => {
+    const weekdays = refused(res, () => setWeekdays(db, req.body));
+    if (!weekdays) return undefined;
+    res.json({ weekdays, schedule: replan('day.profile') });
+  });
+
+  app.put('/api/day/:day/profile', (req, res) => {
+    const { day } = req.params;
+    const body = req.body ?? {};
+    if (!isDay(day)) return invalid(res, { day: 'invalid' });
+    const at = now();
+    // From yesterday (a day is not over until the rollover) to OVERRIDE_DAYS_AHEAD days ahead.
+    const ahead = Math.round((utcOf(day) - utcOf(todayOf(db, at))) / DAY_MS);
+    if (ahead < -1 || ahead > OVERRIDE_DAYS_AHEAD) return invalid(res, { day: 'out of range' });
+    if (!('day_profile_id' in body) || (body.day_profile_id !== null && typeof body.day_profile_id !== 'string')) return invalid(res, { day_profile_id: 'invalid' });
+    try {
+      setOverride(db, day, body.day_profile_id, { now: at });
+    } catch (e) {
+      if (!(e instanceof DayProfileError)) throw e;
+      return notFound(res, 'Day type'); // the date and the value were checked above: only the day type can be unknown
+    }
+    const schedule = replan('day.profile');
+    res.json({ day: describeDays(db, now(), { day }).days[0], schedule });
+  });
+}

@@ -436,6 +436,46 @@ Full sign-in only: integration tokens are refused both routes.
 - New types: `sleep`, `travel` and `commute`, each `{ "type", "minutes" }` (no id): hard busy time inside the task's own windows before its deadline, merged per type. Until day shape is on (a later task) only `commute` can appear, on office days with commute minutes.
 - `locked_conflict` is raised for a pinned block in hard busy time too, with a reason of that type next to any `event` reasons. Nothing unpinned is ever planned in busy time.
 
+### 4a.4 New: day types, the weekday map, a day type for one date, and what a day looks like
+
+Full sign-in only: no token scope reaches these routes. Every write replans (reason `day.profile`) and answers with `schedule` (as `GET /api/schedule`). A refused write is `400 { error, code: "invalid_request", fields }` and changes nothing.
+
+A **day** runs from the rollover (`day.rollover_minute` of the profile, default 04:00) on its date to the rollover on the next date: 01:30 on Tuesday belongs to Monday. A window belongs to the date it starts on; its minutes count from that date's midnight and may run to 2880 (48:00).
+
+A **day type** (day profile):
+
+```json
+{ "id": "office", "name": "Office day", "kind": "office_workday", "inherit_id": "usual", "inherit_areas": "work,personal",
+  "commute_before_minutes": 0, "commute_after_minutes": 0, "utilisation_percent": null,
+  "windows": [{ "id": "…", "weekday": 1, "start_minute": 540, "end_minute": 1020, "area": "work", "discretionary": false }] }
+```
+
+`kind`: `usual`, `remote_workday`, `office_workday`, `day_off`, `weekend`, `travel_day`, `recovery_day`, `custom`. `weekday` is 0 (Sunday) to 6, or `null` for every day. A window of `area` `work` or `personal` is fixed time for that area; `discretionary: true` is time either area may use. A day type uses its own windows and, from `inherit_id` (which must not itself inherit), the windows of the areas in `inherit_areas` (`""`, `"work"`, `"personal"`, `"work,personal"`). An office day's commute (minutes before its first work window and after its last) is busy time nothing is planned in. Seeded: `usual` (the hours the settings had), `office` (inherits both areas), `day_off` (inherits personal, plus personal 09:00–17:00), `travel` (nothing), `recovery` (inherits personal, utilisation 30). The seeded ones and any in use cannot be deleted; `usual` cannot inherit.
+
+| Route | Request | Reply |
+|---|---|---|
+| `GET /api/day?day=YYYY-MM-DD&count=N` | `day` defaults to today; `count` 1–14, default 1 | see below; `400` with `fields.day` `invalid` or `fields.count` `out of range` |
+| `GET /api/day-profiles` | – | `{ profiles: [day type], weekdays: { "0": id, …, "6": id }, overrides: { "YYYY-MM-DD": id } }` (overrides from today on) |
+| `POST /api/day-profiles` | `{ name, kind?, inherit_id?, inherit_areas?, commute_before_minutes?, commute_after_minutes?, utilisation_percent?, windows? }` | `201 { profile, schedule }` |
+| `PATCH /api/day-profiles/:id` | any of the same; `windows` replaces all of them (ids sent back are ignored) | `{ profile, schedule }`; `404` unknown |
+| `DELETE /api/day-profiles/:id` | – | `{ ok: true, schedule }`; `404`; `409 { code: "conflict", error: "This day type is in use" }` when seeded or used by a weekday or a date from today on |
+| `PUT /api/weekdays` | `{ "2": "office", "4": "office" }` (only the weekdays sent change) | `{ weekdays, schedule }`; `fields` `unknown` (not 0–6) or `not found` |
+| `PUT /api/day/:day/profile` | `{ "day_profile_id": "day_off" }`, or `null` to go back to the weekday's | `{ day, schedule }` with `day` one entry as `GET /api/day` gives it; the date must be from yesterday to 60 days ahead (`400`, `fields.day` `out of range`); unknown day type `404` |
+
+Field messages: `required`, `invalid`, `too long`, `out of range`, `off step`, `not allowed`, `unknown`, `not found`, `not after start_minute` (a window must end after it starts), `inherits itself`, `inherited from` (a day type that others inherit from cannot inherit).
+
+`GET /api/day` answers:
+
+```json
+{ "today": "2030-01-07", "shape": { "on": false, "offer": true },
+  "days": [{ "day": "2030-01-07", "from": 0, "to": 0, "profile": { "id": "usual", "name": "Usual", "kind": "usual" },
+             "override": false, "started_at": null, "start_source": null,
+             "windows": [{ "start_ts": 0, "end_ts": 0, "area": "work", "discretionary": false }],
+             "busy": [{ "start_ts": 0, "end_ts": 0, "type": "commute" }], "sleep": null }] }
+```
+
+`from`/`to` are the day's edges; `windows` and `busy` are clipped to them. `override` is true when the date has its own day type. `shape.on` is the profile's `day_shape`; `offer` is true while it is off because an existing database was migrated and the owner has not answered. `sleep` is the night that begins on that date (`sleep.bedtime_minute` for `sleep.minutes`) and `null` while day shape is off; while it is on, sleep is also in `busy`. `started_at`/`start_source` say when the day was started (filled from a later task). Reading writes nothing.
+
 ---
 
 ## 5. P4–P8: day, freedom, focus, coaching, portfolio (provisional)

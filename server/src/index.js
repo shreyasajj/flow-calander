@@ -17,6 +17,7 @@ import { normalizeTask, normalizePlanning, insertTask } from './tasks.js';
 import { installCapture } from './routes/capture.js';
 import { installAuth } from './routes/auth.js';
 import { installSchedule } from './routes/schedule.js';
+import { installDay } from './routes/day.js';
 import { safeEqual } from './auth.js';
 import { validateSettings } from './settings.js';
 import { hoursFromWindows, applyHours } from './day-profiles.js';
@@ -98,6 +99,7 @@ const planDeps = { getSettings, refreshSeries, makeId: uid, emit: events.emit };
 const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
 // First below the sign-in, so its revision counter sees every route after it.
 installSchedule(app, { db, replan: replanNow });
+installDay(app, { db, uid, replan: replanNow, now: () => Date.now() });
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env });
 
 /** Every task field a client may set: normalizeTask's and the planning fields, validated. */

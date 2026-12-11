@@ -1,0 +1,99 @@
+// Unit: what a day looks like (day.js): the day a moment belongs to, its day type, windows, busy
+// time and sleep, and the offer of day shape. In-memory databases; runs in UTC; Monday 2030-01-07.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { describeDays, todayOf } from '../../src/day.js';
+import { setOverride } from '../../src/day-profiles.js';
+import { writeProfile } from '../../src/profile.js';
+
+const MIN = 60 * 1000;
+const H = 60 * MIN;
+const MONDAY = Date.UTC(2030, 0, 7);
+const at = (day, hh, mm = 0) => MONDAY + day * 24 * H + hh * H + mm * MIN;
+
+/** A database migrated as a new installation, or (existing) one that held a task before migration 7. */
+function setup({ existing = false } = {}) {
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS.slice(0, 6));
+  if (existing) db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t', 'Old', 1)").run();
+  migrate(db, MIGRATIONS);
+  return db;
+}
+
+test('today is the day the clock is in, by the rollover', () => {
+  const db = setup();
+  assert.equal(todayOf(db, at(1, 2)), '2030-01-07', '02:00 on Tuesday is still Monday');
+  assert.equal(todayOf(db, at(1, 4)), '2030-01-08');
+  assert.equal(describeDays(db, at(1, 3, 59)).today, '2030-01-07');
+  writeProfile(db, { values: { 'day.rollover_minute': 0 } }, { now: 1 });
+  assert.equal(todayOf(db, at(1, 2)), '2030-01-08');
+});
+
+test('seven days are described with their profiles, windows and busy time', () => {
+  const db = setup({ existing: true }); // day shape off: busy time is the commute only
+  db.prepare("UPDATE day_profiles SET commute_before_minutes = 30, commute_after_minutes = 45 WHERE id = 'office'").run();
+  db.prepare("UPDATE weekday_profiles SET day_profile_id = 'office' WHERE weekday = 2").run();
+  const { today, days } = describeDays(db, at(0, 10), { count: 7 });
+  assert.equal(today, '2030-01-07');
+  assert.deepEqual(days.map((d) => [d.day, d.profile.id]), [
+    ['2030-01-07', 'usual'], ['2030-01-08', 'office'], ['2030-01-09', 'usual'], ['2030-01-10', 'usual'],
+    ['2030-01-11', 'usual'], ['2030-01-12', 'usual'], ['2030-01-13', 'usual'],
+  ]);
+  const [monday, tuesday, , , , saturday] = days;
+  assert.deepEqual([monday.from, monday.to], [at(0, 4), at(1, 4)]);
+  assert.deepEqual(monday.profile, { id: 'usual', name: 'Usual', kind: 'usual' });
+  assert.deepEqual(monday.windows, [
+    { start_ts: at(0, 9), end_ts: at(0, 17), area: 'work', discretionary: false },
+    { start_ts: at(0, 17, 30), end_ts: at(0, 21, 30), area: 'personal', discretionary: false },
+  ]);
+  assert.deepEqual(monday.busy, []);
+  assert.deepEqual(tuesday.busy, [
+    { start_ts: at(1, 8, 30), end_ts: at(1, 9), type: 'commute' },
+    { start_ts: at(1, 17), end_ts: at(1, 17, 45), type: 'commute' },
+  ]);
+  assert.deepEqual(saturday.windows, [{ start_ts: at(5, 9), end_ts: at(5, 19), area: 'personal', discretionary: false }]);
+  assert.ok(days.every((d) => d.override === false && d.started_at === null && d.start_source === null));
+});
+
+test('an overridden day says so', () => {
+  const db = setup();
+  setOverride(db, '2030-01-08', 'day_off', { now: 1 });
+  const [monday, tuesday] = describeDays(db, at(0, 10), { count: 2 }).days;
+  assert.equal(monday.override, false);
+  assert.equal(tuesday.override, true);
+  assert.equal(tuesday.profile.id, 'day_off');
+  // Its own personal day, and the evening it takes from the usual week; no work.
+  assert.deepEqual(tuesday.windows, [
+    { start_ts: at(1, 9), end_ts: at(1, 17), area: 'personal', discretionary: false },
+    { start_ts: at(1, 17, 30), end_ts: at(1, 21, 30), area: 'personal', discretionary: false },
+  ]);
+  // A day asked for by name, and a day that has started.
+  db.prepare("INSERT INTO day_state (day, started_at, start_source, created_at) VALUES ('2030-01-08', ?, 'tap', 1)").run(at(1, 7, 12));
+  const [one] = describeDays(db, at(0, 10), { day: '2030-01-08' }).days;
+  assert.deepEqual([one.day, one.started_at, one.start_source], ['2030-01-08', at(1, 7, 12), 'tap']);
+});
+
+test('the offer is made only to a migrated database that has not answered', () => {
+  assert.deepEqual(describeDays(setup(), at(0, 10)).shape, { on: true, offer: false }, 'a new installation has it on');
+  const existing = setup({ existing: true });
+  assert.deepEqual(describeDays(existing, at(0, 10)).shape, { on: false, offer: true });
+  writeProfile(existing, { values: { day_shape: false } }, { now: 1 });
+  assert.deepEqual(describeDays(existing, at(0, 10)).shape, { on: false, offer: false }, 'answered no');
+});
+
+test('sleep is absent while day shape is off', () => {
+  const existing = setup({ existing: true });
+  const [off] = describeDays(existing, at(0, 10)).days;
+  assert.equal(off.sleep, null);
+  assert.ok(off.busy.every((b) => b.type !== 'sleep'));
+  // On (a new installation): the night that begins on that date, 23:30 for eight hours, in busy time too.
+  const [on] = describeDays(setup(), at(0, 10)).days;
+  assert.deepEqual(on.sleep, { from: at(0, 23, 30), to: at(1, 7, 30) });
+  assert.deepEqual(on.busy.filter((b) => b.type === 'sleep'), [
+    { start_ts: at(0, 4), end_ts: at(0, 7, 30), type: 'sleep' },
+    { start_ts: at(0, 23, 30), end_ts: at(1, 4), type: 'sleep' },
+  ]);
+});
