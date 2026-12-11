@@ -771,7 +771,7 @@ Full sign-in only; reads only (nothing is stored).
     { "class": "record.delete", "level": "confirm", "floor": true, … }, … ] }
 ```
 
-- `auto`: done, journaled, undoable. `notify`: the same, and a line in the in-app notification list. `confirm`: never done by Flow; it waits for the owner's own act.
+- `auto`: done without asking. A change of a record (a task made from something said) is journaled and can be undone; the plan following the clock (`plan.replan`: the tick, a calendar read, start-up) leaves no line and is not undone: pin a block to keep it. `notify`: done, journaled and undoable, and a line in the in-app notification list. `confirm`: never done by Flow; it waits for the owner's own act.
 - `changeable`: the owner has a switch for it, named by `setting` (`where`: `settings` or `profile`); a floor class is `confirm` whatever is stored. A client that does not know a class leaves it out.
 - Every act of Flow's own or of a buddy names its class in its journal line (`policy`) and never deletes a task, an event or a project.
 
