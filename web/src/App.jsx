@@ -587,7 +587,8 @@ export default function App() {
             issues={schedule.issues}
             taskMap={taskMap}
             projectMap={projectMap}
-            onEditTask={(task) => setModal({ type: 'task', task })}
+            onEditTask={(task, block) => setModal({ type: 'task', task, block })}
+            firmUntil={today?.firm_until ?? null}
             onEditEvent={(event) => setModal({ type: 'event', event })}
             onCreateEvent={(start_ts) => setModal({ type: 'event', defaults: { start_ts } })}
             onTogglePin={togglePin}
@@ -645,6 +646,7 @@ export default function App() {
           dayAware={dayInfo !== null}
           guessedContext={modal.task && guessedContext[modal.task.id]}
           relaxed={schedule.relaxed}
+          explainBlock={today ? modal.block?.id : undefined}
           issues={schedule.issues}
           taskMap={taskMap}
           onClose={closeForm}

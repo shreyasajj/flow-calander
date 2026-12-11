@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { get, put } from '../api.js';
 import {
-  startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration, describeIssues, localDay, streaksOf, describeShape,
+  startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration, describeIssues, localDay, streaksOf, describeShape, isTentative,
 } from '../utils.js';
 
 const HOUR_PX = 48;
@@ -151,7 +151,7 @@ function NowLine({ dayStart }) {
 
 export default function Calendar({
   events, blocks, health, issues, taskMap, projectMap,
-  onEditTask, onEditEvent, onCreateEvent, onTogglePin,
+  onEditTask, onEditEvent, onCreateEvent, onTogglePin, firmUntil = null,
   dayInfo = null, onStartDay, starting = false, onDayChanged, notify, shape = [],
 }) {
   // With day shape on, working hours are tinted and the blocks of one session are drawn joined.
@@ -406,13 +406,15 @@ export default function Calendar({
                 // A block from a server that can pin (P3 on) has `locked`; an older one has no pin.
                 const pinnable = it.data.locked !== undefined;
                 const pinned = Boolean(it.data.locked);
-                const note = conflict || (atRisk ? 'misses deadline' : pinned ? 'pinned' : '');
+                // Past the next two hours, not pinned and without a hard date, it may still move (P5).
+                const tentative = isTentative(it.data, it.task, firmUntil);
+                const note = conflict || (atRisk ? 'misses deadline' : pinned ? 'pinned' : tentative ? 'may still move' : '');
                 return (
                   <div
                     key={it.id}
-                    className={`cal-item block ${atRisk ? 'at-risk' : ''} ${pinned ? 'pinned' : ''} ${joined[it.id] ?? ''}`}
+                    className={`cal-item block ${atRisk ? 'at-risk' : ''} ${pinned ? 'pinned' : ''} ${tentative ? 'tentative' : ''} ${joined[it.id] ?? ''}`}
                     style={{ ...style, borderLeftColor: color, background: `${color}2e` }}
-                    onClick={() => onEditTask(it.task)}
+                    onClick={() => onEditTask(it.task, it.data)}
                     title={`${it.task.title} (${fmtDuration(it.task.duration_minutes)})${note ? ` — ${note}` : ''}`}
                   >
                     {pinnable && (

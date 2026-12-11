@@ -1,8 +1,8 @@
-import { useMemo, useState } from 'react';
-import { post, patch, del } from '../api.js';
+import { useEffect, useMemo, useState } from 'react';
+import { get, post, patch, del } from '../api.js';
 import {
   toLocalInput, fromLocalInput, fmtDuration, fmtDateTime, MIN, describeIssues, durationChoices, mergeEdit,
-  PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS, describeRelaxed,
+  PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS, describeRelaxed, describeBlockWhy,
 } from '../utils.js';
 
 function Modal({ title, children, onClose }) {
@@ -109,6 +109,7 @@ const OPTION_FIELDS = {
  */
 export function TaskModal({
   task, draft, projects, buddies = [], planning = false, issues, taskMap = {}, onClose, onSaved, onChanged, dayAware = false, guessedContext, relaxed,
+  explainBlock,
 }) {
   const [version, setVersion] = useState(task?.version); // the version of the task this form holds
   const [base, setBase] = useState(() => task && taskForm(task)); // the task as that version has it
@@ -125,6 +126,16 @@ export function TaskModal({
     .find((d) => d.issue.task_id === task.id), [task, issues, taskMap, version]);
   // What the plan relaxed so that this task meets its deadline (a server from P4 on).
   const relaxedNote = useMemo(() => task && describeRelaxed(relaxed, { ...taskMap, [task.id]: task })[task.id], [task, relaxed, taskMap]);
+  // Opened from a block of the calendar (a server from P5 on): why the block is where it is, read once.
+  const [whyHere, setWhyHere] = useState(null);
+  useEffect(() => {
+    if (!explainBlock) return undefined;
+    let live = true;
+    get(`/explain?type=block&id=${encodeURIComponent(explainBlock)}`)
+      .then((r) => live && setWhyHere(describeBlockWhy(r.reasons, Date.now(), taskMap)), () => {}); // none: nothing is said
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read once per block, not on every refresh of the lists
+  }, [explainBlock]);
 
   const fields = {
     title: ['Title', (v) => `“${v}”`],
@@ -252,6 +263,7 @@ export function TaskModal({
             )}
           </section>
         )}
+        {whyHere && <div className="hint why-here">{whyHere}</div>}
         {relaxedNote && <div className="hint relaxed-note">{relaxedNote.join('. ')}</div>}
         {applied && <div className="hint ok">✓ {applied}</div>}
         {clash && (

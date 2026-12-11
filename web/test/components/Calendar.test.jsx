@@ -106,7 +106,8 @@ describe('<Calendar> happy paths', () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const props = setup();
     await user.click(screen.getByTitle('Write report (1h)'));
-    expect(props.onEditTask).toHaveBeenCalledWith(tasks.t1);
+    // The block clicked comes too, so the form can say why it is there (P5).
+    expect(props.onEditTask).toHaveBeenCalledWith(tasks.t1, expect.objectContaining({ id: 'b1' }));
     await user.click(screen.getByTitle('Standup'));
     expect(props.onEditEvent).toHaveBeenCalledWith(expect.objectContaining({ id: 'e1' }));
     await user.click(screen.getByRole('button', { name: 'Holiday' }));
@@ -597,5 +598,29 @@ describe('<Calendar> breaks, buffers and working hours (a server from P4 on)', (
     setup({ dayInfo: null });
     expect(document.querySelectorAll('.shape-item, .avail, .joined')).toHaveLength(0);
     expect(screen.getByTitle('Standup')).toBeInTheDocument();
+  });
+});
+
+describe('<Calendar> blocks that may still move (a server from P5 on)', () => {
+  const blocks = [
+    { id: 'b1', task_id: 't1', start_ts: at(9, 9), end_ts: at(9, 10), locked: 0 }, // within the next two hours
+    { id: 'b2', task_id: 't1', start_ts: at(9, 13), end_ts: at(9, 14), locked: 0 }, // later: may still move
+    { id: 'b3', task_id: 't1', start_ts: at(9, 15), end_ts: at(9, 16), locked: 1 }, // pinned
+    { id: 'b4', task_id: 't3', start_ts: at(9, 17), end_ts: at(9, 18), locked: 0 }, // a hard date
+  ];
+  const taskMap = { ...tasks, t3: { id: 't3', title: 'Filing', duration_minutes: 60, project_id: null, deadline_ts: at(10, 12), deadline_kind: 'hard' } };
+
+  it('past the next two hours, a block not pinned and without a hard date is drawn lighter and says it may still move', async () => {
+    const props = setup({ blocks, taskMap, firmUntil: NOW + 2 * H });
+    const items = [...document.querySelectorAll('.cal-item.block')];
+    expect(items.map((el) => el.classList.contains('tentative'))).toEqual([false, true, false, false]);
+    expect(items[1]).toHaveAttribute('title', 'Write report (1h) — may still move');
+    fireEvent.click(items[1]);
+    expect(props.onEditTask).toHaveBeenCalledWith(taskMap.t1, blocks[1]);
+  });
+
+  it('without Today (an older server) nothing is said to move', () => {
+    setup({ blocks, taskMap });
+    expect(document.querySelectorAll('.cal-item.block.tentative')).toHaveLength(0);
   });
 });

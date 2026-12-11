@@ -683,3 +683,5 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .today-deadlines { list-style: none; display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
 .today-deadlines .obligation.behind, .today-deadlines .obligation.at_risk { color: #f0b429; }
 .today-check { margin-top: 10px; background: var(--bg-2); border-radius: 10px; padding: 10px 12px; }
+.cal-item.block.tentative { border-left-style: dashed; opacity: .8; }
+.why-here { margin-bottom: 8px; }

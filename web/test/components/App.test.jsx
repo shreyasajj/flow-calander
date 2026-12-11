@@ -1880,6 +1880,24 @@ describe('<App> Today (a server from P5 on)', () => {
     expect(screen.getByText(`Free until ${fmtTime(read + 3 * H_)} — then it is bedtime`)).toBeInTheDocument();
   });
 
+  it('on the calendar, a block past firm_until may still move, and its form says why it is there', async () => {
+    const data = withToday({ firm_until: Date.now() });
+    const server = await renderToday({ data, routes: { 'GET /explain': { type: 'block', reasons: [{ term: 'tentative' }], facts: null, status: 'confirmed', unknowns: [] } } });
+    await userEvent.click(sidebar().getByRole('button', { name: /Calendar/ }));
+    const block = await screen.findByTitle('Write report (1h) — may still move');
+    expect(block).toHaveClass('tentative');
+    await userEvent.click(block);
+    expect(await screen.findByText('Why here: it may still move: only the next two hours are fixed.')).toBeInTheDocument();
+    expect(calls(server, 'GET', '/explain')[0].url).toMatch(/type=block&id=b1$/);
+  });
+
+  it('on an older server a block opens its form without asking why', async () => {
+    const server = await renderApp();
+    await userEvent.click(screen.getByTitle(/^Write report/));
+    expect(await screen.findByRole('heading', { level: 2, name: 'Edit task' })).toBeInTheDocument();
+    expect(calls(server, 'GET', '/explain')).toHaveLength(0);
+  });
+
   it('"Start my day" is on Today when the day can be started', async () => {
     const data = withToday();
     data.day = dayInfo(Date.now(), { shape: { on: true } });

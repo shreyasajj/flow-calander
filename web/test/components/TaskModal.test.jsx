@@ -606,3 +606,41 @@ describe('<TaskModal> what day shape did (a server from P4 on)', () => {
     expect(screen.queryByText(/shortened|dropped|kept free/)).toBeNull();
   });
 });
+
+describe('<TaskModal> why here (a server from P5 on)', () => {
+  const task = { id: 't1', title: 'Report', description: '', project_id: null, priority: 'high', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, status: 'todo', category: 'work', version: 2 };
+  const explained = (reasons) => ({ type: 'block', subject: { kind: 'block', block_id: 'b1', task_id: 't1' }, reasons, facts: null, status: 'confirmed', unknowns: [] });
+
+  it('opened from a block, the form says why the block is where it is', async () => {
+    const server = installFakeServer({ routes: { 'GET /explain': explained([{ term: 'order', by: 'priority', task_id: 't2' }, { term: 'tentative' }]) } });
+    render(<TaskModal task={task} explainBlock="b 1" taskMap={{ t2: { id: 't2', title: 'Expenses' } }} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(await screen.findByText('Why here: it matters more than “Expenses”; it may still move: only the next two hours are fixed.')).toBeInTheDocument();
+    expect(server.calls.find((c) => c.path === '/explain').url).toMatch(/\/api\/explain\?type=block&id=b%201$/);
+  });
+
+  it('a server without it, or reasons this UI does not know, say nothing; opened otherwise nothing is asked', async () => {
+    const server = installFakeServer();
+    const { unmount } = render(<TaskModal task={task} explainBlock="b1" projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await waitFor(() => expect(server.calls.filter((c) => c.path === '/explain')).toHaveLength(1));
+    expect(screen.queryByText(/Why here/)).toBeNull();
+    unmount();
+    installFakeServer({ routes: { 'GET /explain': explained([{ term: 'a_newer_term' }]) } });
+    const again = render(<TaskModal task={task} explainBlock="b1" projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText(/Why here/)).toBeNull();
+    again.unmount();
+    const plain = installFakeServer();
+    render(<TaskModal task={task} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(plain.calls.filter((c) => c.path === '/explain')).toHaveLength(0);
+  });
+
+  it('closed before the answer comes, nothing is set', async () => {
+    let answer;
+    installFakeServer({ routes: { 'GET /explain': () => new Promise((resolve) => { answer = resolve; }) } });
+    const { unmount } = render(<TaskModal task={task} explainBlock="b1" projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await waitFor(() => expect(answer).toBeDefined());
+    unmount();
+    answer(explained([{ term: 'pinned' }]));
+    await new Promise((r) => setTimeout(r, 20));
+  });
+});

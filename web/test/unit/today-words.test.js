@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   MIN, fmtTime, fmtWhen, fmtMinutes, timeLeft, describeReason, describeWhy, describeAction, describeCurrent, describeUnknown,
-  describeBoundary, describeFreedom, describeCaution, describeCommitment, describeOpen, todayOf, todayValidUntil, describeObligation, describeOverload, describeCheck, CHECK_CHANGES_NOTHING,
+  describeBoundary, describeFreedom, describeCaution, describeCommitment, describeOpen, todayOf, todayValidUntil, describeObligation, describeOverload, describeCheck, CHECK_CHANGES_NOTHING, isTentative, describeBlockWhy,
 } from '../../src/utils.js';
 
 const H = 60 * MIN;
@@ -195,5 +195,41 @@ describe('the words of deadlines and of a check', () => {
       'This is an estimate: Flow is missing something.', CHECK_CHANGES_NOTHING,
     ]);
     expect(describeCheck({ ...base, verdict: 'yes', pinned_inside: undefined, caution: undefined }, NOW).lines).toEqual([CHECK_CHANGES_NOTHING]);
+  });
+});
+
+describe('the words of a block', () => {
+  it('a block may still move past firm_until, unless pinned or owed by a hard date; without Today never', () => {
+    const block = { start_ts: NOW + 3 * H, locked: 0 };
+    expect(isTentative(block, { deadline_ts: null }, NOW + 2 * H)).toBe(true);
+    expect(isTentative({ ...block, start_ts: NOW + H }, {}, NOW + 2 * H)).toBe(false);
+    expect(isTentative({ ...block, locked: 1 }, {}, NOW + 2 * H)).toBe(false);
+    expect(isTentative(block, { deadline_ts: at(4, 12), deadline_kind: 'hard' }, NOW + 2 * H)).toBe(false);
+    expect(isTentative(block, { deadline_ts: at(4, 12), deadline_kind: 'soft' }, NOW + 2 * H)).toBe(true);
+    expect(isTentative(block, undefined, NOW + 2 * H)).toBe(true);
+    expect(isTentative(block, {}, null)).toBe(false);
+  });
+
+  it('each reason for a block has its words; what this UI does not know is skipped', () => {
+    const taskMap = { t2: { title: 'Expenses' } };
+    const one = (r) => describeBlockWhy([r], NOW, taskMap);
+    expect(one({ term: 'pinned' })).toBe('Why here: you put it here.');
+    expect(one({ term: 'in_progress' })).toBe('Why here: it is under way.');
+    expect(one({ term: 'deadline_first', deadline_ts: at(4, 12) })).toBe(`Why here: it must be done by Fri ${fmtTime(at(4, 12))}, so it goes first.`);
+    expect(one({ term: 'relaxed', rule: 'recovery' })).toBe('Why here: a break next to it was shortened for a deadline.');
+    expect(one({ term: 'relaxed', rule: 'transitions' })).toBe('Why here: switching time next to it was dropped for a deadline.');
+    expect(one({ term: 'relaxed', rule: 'utilisation' })).toBe('Why here: it uses time Flow would have kept free, for a deadline.');
+    expect(one({ term: 'relaxed', rule: 'a_newer_rule' })).toBeNull();
+    expect(one({ term: 'earliest_start' })).toBe('Why here: it is the earliest you said it may start.');
+    expect(one({ term: 'kept', since: at(-1, 9) })).toBe(`Why here: it has stood here since Sun ${fmtTime(at(-1, 9))}.`);
+    expect(one({ term: 'order', by: 'in_progress', task_id: 't2' })).toBe('Why here: it was started and “Expenses” was not.');
+    expect(one({ term: 'order', by: 'asap', task_id: 't2' })).toBe('Why here: it is marked as soon as possible and “Expenses” is not.');
+    expect(one({ term: 'order', by: 'deadline', task_id: 't2' })).toBe('Why here: its date comes before that of “Expenses”.');
+    expect(one({ term: 'order', by: 'priority', task_id: 'gone' })).toBe('Why here: it matters more than the next task.');
+    expect(one({ term: 'order', by: 'age', task_id: 't2' })).toBe('Why here: it was added before “Expenses”.');
+    expect(one({ term: 'order', by: 'a_newer_field', task_id: 't2' })).toBeNull();
+    expect(one({ term: 'tentative' })).toBe('Why here: it may still move: only the next two hours are fixed.');
+    expect(one({ term: 'a_newer_term' })).toBeNull();
+    expect(describeBlockWhy()).toBeNull();
   });
 });

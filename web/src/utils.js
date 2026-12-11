@@ -530,3 +530,41 @@ export function describeCheck(c, now = Date.now()) {
   lines.push(CHECK_CHANGES_NOTHING);
   return { verdict, lines };
 }
+
+/**
+ * Whether a planned block may still move (a server from P5 on): it starts after `firmUntil` (Today's
+ * firm_until), is not pinned, and its task has no hard date. Without Today nothing is said to move.
+ */
+export function isTentative(block, task, firmUntil) {
+  if (firmUntil == null) return false;
+  return block.start_ts > firmUntil && !block.locked && !(task?.deadline_ts != null && task.deadline_kind === 'hard');
+}
+
+const ORDER_WORDS = {
+  in_progress: (other) => `it was started and ${other} was not`,
+  asap: (other) => `it is marked as soon as possible and ${other} is not`,
+  deadline: (other) => `its date comes before that of ${other}`,
+  priority: (other) => `it matters more than ${other}`,
+  age: (other) => `it was added before ${other}`,
+};
+const RULE_WORDS = {
+  recovery: 'a break next to it was shortened for a deadline',
+  transitions: 'switching time next to it was dropped for a deadline',
+  utilisation: 'it uses time Flow would have kept free, for a deadline',
+};
+const BLOCK_PHRASES = {
+  pinned: () => 'you put it here',
+  in_progress: () => 'it is under way',
+  deadline_first: (r, now) => `it must be done by ${fmtWhen(r.deadline_ts, now)}, so it goes first`,
+  relaxed: (r) => RULE_WORDS[r.rule] ?? null,
+  earliest_start: () => 'it is the earliest you said it may start',
+  kept: (r, now) => `it has stood here since ${fmtWhen(r.since, now)}`,
+  order: (r, now, taskMap) => ORDER_WORDS[r.by]?.(taskMap[r.task_id] ? quoted(taskMap[r.task_id].title) : 'the next task') ?? null,
+  tentative: () => 'it may still move: only the next two hours are fixed',
+};
+
+/** The reasons of GET /explain?type=block in one sentence ("Why here: …"), or null when none is known. */
+export function describeBlockWhy(reasons = [], now = Date.now(), taskMap = {}) {
+  const words = reasons.map((r) => BLOCK_PHRASES[r.term]?.(r, now, taskMap) ?? null).filter(Boolean);
+  return words.length ? `Why here: ${words.join('; ')}.` : null;
+}
