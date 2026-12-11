@@ -123,6 +123,7 @@ const WRITES = {
     const id = read((db) => db.prepare('SELECT id FROM day_windows WHERE day = ?').get(day).id);
     return send('DELETE', `/day/${day}/windows/${id}`);
   }, before: 1 },
+  'POST /journal/x/undo': { leaves: 'act', verb: 'journal.undo', call: async () => send('POST', `/journal/${(await send('POST', '/tasks', { title: 'Undone', duration_minutes: 30 })).data.journal.id}/undo`), before: 1 },
   'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
   'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },
 };
@@ -287,5 +288,106 @@ describe('what a line says', () => {
     assert.deepEqual(await r.json(), { ok: false, reason: 'no_room' });
     assert.equal(count(), start);
     assert.equal((await server.api('/tasks')).data.some((t) => t.title === 'Impossible'), false);
+  });
+});
+
+describe('recent changes and undo over HTTP', () => {
+  const revision = async () => (await server.api('/revision')).data.revision;
+  const blocksOf = (schedule, taskId) => schedule.blocks.filter((b) => b.task_id === taskId).map((b) => [b.id, b.start_ts, b.end_ts]);
+
+  test('delete a task, undo, and it is planned again where it was', async () => {
+    const task = await newTask('Tax return', { duration_minutes: 90 });
+    const planned = blocksOf((await server.api('/schedule')).data, task.id);
+    const { data: deleted } = await send('DELETE', `/tasks/${task.id}`);
+    assert.deepEqual(blocksOf(deleted.schedule, task.id), []);
+    const { status, data } = await send('POST', `/journal/${deleted.journal.id}/undo`);
+    assert.equal(status, 200);
+    assert.equal(data.ok, true);
+    assert.deepEqual(data.undone, { id: deleted.journal.id, summary: '‘Tax return’ deleted' });
+    assert.deepEqual([data.journal.summary, data.journal.undoable], ['Took back: ‘Tax return’ deleted', false]);
+    assert.deepEqual(blocksOf(data.schedule, task.id), planned);
+    const back = (await server.api('/tasks')).data.find((t) => t.id === task.id);
+    assert.deepEqual({ ...back, version: 0, updated_at: 0 }, { ...task, version: 0, updated_at: 0 });
+  });
+
+  test('undo twice: the second is refused and nothing changes', async () => {
+    const { data: created } = await send('POST', '/tasks', { title: 'Once', duration_minutes: 30 });
+    assert.equal((await send('POST', `/journal/${created.journal.id}/undo`)).status, 200);
+    const rev = await revision();
+    const start = count();
+    const again = await send('POST', `/journal/${created.journal.id}/undo`);
+    assert.deepEqual([again.status, again.data.code], [409, 'already_undone']);
+    assert.equal(await revision(), rev);
+    assert.equal(count(), start);
+  });
+
+  test('edit after delete-undo with the old version: refused with the current row', async () => {
+    const task = await newTask('Versioned again');
+    const { data: deleted } = await send('DELETE', `/tasks/${task.id}`);
+    await send('POST', `/journal/${deleted.journal.id}/undo`);
+    const stale = await send('PATCH', `/tasks/${task.id}`, { title: 'From an old copy', version: task.version });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.data.code, 'conflict');
+    assert.equal(stale.data.current.title, 'Versioned again');
+    assert.equal(stale.data.current.version, task.version + 1);
+  });
+
+  test('a task edited since its change: 409 with what changed, and the task untouched', async () => {
+    const task = await newTask('Slides');
+    const { data: first } = await send('PATCH', `/tasks/${task.id}`, { duration_minutes: 120 });
+    await send('PATCH', `/tasks/${task.id}`, { duration_minutes: 150 });
+    const before = (await server.api('/tasks')).data.find((t) => t.id === task.id);
+    const rev = await revision();
+    const { status, data } = await send('POST', `/journal/${first.journal.id}/undo`);
+    assert.equal(status, 409);
+    assert.equal(data.code, 'moved_on');
+    assert.equal(data.error, 'Not taken back: ‘Slides’ was changed after it. Nothing was changed.');
+    assert.deepEqual(data.blocked, [{ table: 'tasks', row_id: task.id, title: 'Slides', why: 'changed', fields: ['duration_minutes'] }]);
+    assert.deepEqual((await server.api('/tasks')).data.find((t) => t.id === task.id), before);
+    assert.equal(await revision(), rev, 'the revision moves on an undo and not on a refused one');
+  });
+
+  test('what cannot be undone says why, and an unknown change is 404', async () => {
+    await send('PUT', '/settings', { horizonDays: 13 });
+    const audit = lines().at(-1);
+    const refused = await send('POST', `/journal/${audit.id}/undo`);
+    assert.deepEqual([refused.status, refused.data.code, refused.data.why], [409, 'not_undoable', 'audit']);
+    const { data: created } = await send('POST', '/tasks', { title: 'Undo me', duration_minutes: 30 });
+    const { data: undone } = await send('POST', `/journal/${created.journal.id}/undo`);
+    const ofUndo = await send('POST', `/journal/${undone.journal.id}/undo`);
+    assert.deepEqual([ofUndo.status, ofUndo.data.code, ofUndo.data.why], [409, 'not_undoable', 'is_undo']);
+    assert.deepEqual([(await send('POST', '/journal/nope/undo')).status, (await server.api('/journal/nope')).status], [404, 404]);
+  });
+
+  test('the list is newest first, pages by time and filters by task', async () => {
+    const task = await newTask('Filtered');
+    await send('PATCH', `/tasks/${task.id}`, { title: 'Filtered, renamed' });
+    const { data } = await server.api(`/journal?entity=task:${task.id}`);
+    assert.deepEqual(data.entries.map((e) => e.verb), ['task.update', 'task.create']);
+    assert.equal(data.more, false);
+    const page = (await server.api('/journal?limit=1')).data;
+    assert.deepEqual([page.entries.length, page.more], [1, true]);
+    const older = (await server.api(`/journal?limit=200&before=${page.entries[0].ts}`)).data;
+    assert.ok(older.entries.every((e) => e.ts < page.entries[0].ts));
+    for (const [query, field] of [['limit=0', 'limit'], ['limit=201', 'limit'], ['limit=x', 'limit'], ['before=soon', 'before'], ['entity=task', 'entity'], ['entity=buddy:1', 'entity']]) {
+      const r = await server.api(`/journal?${query}`);
+      assert.deepEqual([r.status, r.data.code, Object.keys(r.data.fields)], [400, 'invalid_request', [field]], query);
+    }
+  });
+
+  test('an entry shows the fields that changed', async () => {
+    const task = await newTask('Fields');
+    const { data: edited } = await send('PATCH', `/tasks/${task.id}`, { duration_minutes: 75, priority: 'high' });
+    const { data } = await server.api(`/journal/${edited.journal.id}`);
+    assert.equal(data.summary, '‘Fields’ changed: priority, estimate');
+    assert.deepEqual(data.changes.map((c) => [c.table, c.row_id, c.op, c.title]), [['tasks', task.id, 'update', 'Fields']]);
+    assert.deepEqual(data.changes[0].fields.map((f) => [f.name, f.before, f.after]).sort(), [['duration_minutes', 60, 75], ['priority', 'medium', 'high']]);
+  });
+
+  test('a block says which plan placed it and what caused it', async () => {
+    const { data } = await send('POST', '/tasks', { title: 'Placed', duration_minutes: 30 });
+    const block = data.schedule.blocks.find((b) => b.task_id === data.task.id);
+    const { data: why } = await server.api(`/explain?type=block&id=${block.id}`);
+    assert.deepEqual(why.placed, { at: data.schedule.generatedAt, reason: 'task.changed', journal_id: data.journal.id });
   });
 });

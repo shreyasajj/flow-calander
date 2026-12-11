@@ -21,6 +21,7 @@ import { installSchedule } from './routes/schedule.js';
 import { installDay } from './routes/day.js';
 import { installProfile } from './routes/profile.js';
 import { installToday } from './routes/today.js';
+import { installJournal } from './routes/journal.js';
 import { safeEqual } from './auth.js';
 import { validateSettings } from './settings.js';
 import { hoursFromWindows, applyHours } from './day-profiles.js';
@@ -115,6 +116,7 @@ installSchedule(app, { db, replan: replanNow, acting, ...journalClock });
 installDay(app, { db, uid, replan: replanNow, acting, changeDays: (change, options) => changeDays(db, Date.now(), planDeps, change, options), now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options) });
 installProfile(app, { db, replan: replanNow, now: () => Date.now() });
 installToday(app, { db, deps: planDeps, now: () => Date.now() });
+installJournal(app, { db, now: () => Date.now(), deps: planDeps, actorOf: (req) => actorOf(req.principal) });
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, acting, startDay: (now, options) => startMyDay(db, now, planDeps, options) });
 
 /** Every task field a client may set: normalizeTask's, the planning fields, travel and the kind of activity, validated. */

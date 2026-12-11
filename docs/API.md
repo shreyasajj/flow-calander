@@ -695,6 +695,27 @@ Each route below is one **act** (one line in the journal, with the rows it chang
 - Any other write that changes rows leaves one **audit** line (`verb: "audit"`, `undoable: false`, `why_not: "audit"`) that says what kind of thing changed and names no value ("Settings changed", "A calendar was added"). Writes that leave none: sign-in and `/api/ai/*`, `POST /api/capture` and `POST /api/say` (the words are their own record; what they cause is an act), `/api/notifications` (read marks), `/api/tokens` (the token list records itself), an undo (it is its own act).
 - A request that is refused (`400`, `404`, `409`) leaves no line. A write whose act changed nothing (no row differs, bookkeeping aside) does not move `GET /api/revision`, as before.
 
+### 4c.2 New: recent changes and undo
+
+Full sign-in only: no token scope reaches these routes.
+
+| Route | Request | Reply |
+|---|---|---|
+| `GET /api/journal` | `limit` 1–200 (default 50), `before` (a `ts`: older lines), `entity` (`task:<id>`, `event:<id>`, `project:<id>`) | `{ entries: [line], more }`, newest first; `400 invalid_request` with `fields` |
+| `GET /api/journal/:id` | – | the line with `changes: [{ table, row_id, op, title, fields: [{ name, before, after }] }]` (`fields` for an update only; `changes` is empty once the images are older than 7 days); `404 not_found` |
+| `POST /api/journal/:id/undo` | – | `200 { ok: true, journal, undone: { id, summary }, notes: [string], schedule }`; `404 not_found`; `409` with `code` and `error` (a sentence): `already_undone`, `not_undoable` (with `why`: `repeating`, `calendar`, `audit`, `too_large`, `is_undo`), `too_old` (`why: "too_old"`), `moved_on` (with `blocked: [{ table, row_id, title, why: "changed" \| "missing" \| "exists" \| "plan", fields? }]`) |
+
+A line: `{ id, ts, actor, kind, verb, summary, entity: { type, id } | null, undoable, why_not, undone_at, undo_of, plan_id, policy, capture_id }`.
+
+- **All or nothing.** An undo is applied only when every row the act changed is still as the act left it; otherwise it is refused with `moved_on`, names what changed ("Not taken back: ‘Report’ was changed after it. Nothing was changed."), and writes nothing: no row, no line, no revision. The plan of before is given back when the undo comes before any other plan (block ids and times as they were); when the planner cannot give it back exactly, the undo is refused (`why: "plan"`) rather than leaving a third plan. Later, the rows are given back and the plan is made again.
+- An undo is itself a line (`verb: "journal.undo"`, `undo_of`, `undoable: false`); the line undone gets `undone_at`. A second undo of the same line (a retried request) answers `409 already_undone` and changes nothing.
+- Undone rows get a new `version`: a device holding an older copy is told (`409 conflict` with the current row, §4.2).
+- Time worked (`done_minutes`, `done_at`) recorded after an act is never set back: such an undo is refused.
+
+### 4c.3 Changed: `GET /api/explain?type=block` gains `placed`
+
+`placed: { at, reason, journal_id } | null`: the plan that last placed or moved the block (when it was made and its reason, as `GET /api/status` names reasons), and the line of the act that caused it (`null` when it was the clock, a sync or start-up). `null` once that plan is no longer stored (the newest 20 are).
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)

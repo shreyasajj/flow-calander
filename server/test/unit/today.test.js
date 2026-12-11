@@ -458,3 +458,22 @@ test('an undated block names what put it before the next one', () => {
   assert.deepEqual(explainBlock(db, at(0, 8), deps, blockOf(db, 'b').id).subject.title, null, 'a block of a task no longer open');
   assert.equal(explainBlock(db, at(0, 8), deps, 'nope'), null);
 });
+
+test("placed follows the block's plan, and the act linked to it; once that plan is pruned it is null", () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 60 }, { id: 'later', title: 'Later', duration_minutes: 60, earliest_start_ts: at(3, 9) }] });
+  replan(db, 'task.changed', at(0, 9), deps);
+  const plan = readPlan(db);
+  db.prepare("INSERT INTO journal (id, ts, actor, kind, verb, summary, plan_id) VALUES ('j1', ?, 'user', 'action', 'task.create', '‘Report’ added', ?)").run(at(0, 9), plan.planId);
+  const block = blockOf(db, 'later');
+  assert.deepEqual(explainBlock(db, at(0, 9), deps, block.id).placed, { at: plan.generatedAt, reason: 'task.changed', journal_id: 'j1' });
+  // A plan no act caused: placed says its reason and no line.
+  db.prepare("UPDATE journal SET plan_id = NULL WHERE id = 'j1'").run();
+  assert.equal(explainBlock(db, at(0, 9), deps, block.id).placed.journal_id, null);
+  // Twenty more plans (the block is kept where it is): the plan that placed it is no longer stored.
+  for (let i = 1; i <= 20; i += 1) {
+    db.prepare("INSERT INTO tasks (id, title, duration_minutes, min_chunk_minutes, created_at) VALUES (?, ?, 15, 15, 2)").run(`x${i}`, `Extra ${i}`);
+    replan(db, 'task.changed', at(0, 9) + i * MIN, deps);
+  }
+  assert.equal(blockOf(db, 'later').id, block.id);
+  assert.equal(explainBlock(db, at(0, 9, 30), deps, block.id).placed, null);
+});

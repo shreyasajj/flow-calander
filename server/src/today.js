@@ -443,10 +443,10 @@ function firstFree(input, plan, block, task) {
 
 /**
  * Why a stored block is where it is (blockReasons): at most two reasons, the first that apply.
- * → the explanation, or null for an unknown block
+ * → the explanation (with `placed`: placedBy), or null for an unknown block
  */
 export function explainBlock(db, now, deps, id) {
-  const row = db.prepare('SELECT b.plan_id, p.created_at FROM schedule_blocks b LEFT JOIN plans p ON p.id = b.plan_id WHERE b.id = ?').get(id);
+  const row = db.prepare('SELECT b.plan_id, p.created_at, p.reason FROM schedule_blocks b LEFT JOIN plans p ON p.id = b.plan_id WHERE b.id = ?').get(id);
   if (!row) return null;
   const { input, plan, obligations, unknowns, status } = read(db, now, deps);
   const block = plan.blocks.find((b) => b.id === id);
@@ -460,5 +460,16 @@ export function explainBlock(db, now, deps, id) {
     facts: factsOf(obligations, block.task_id),
     status,
     unknowns,
+    placed: placedBy(db, row),
   };
+}
+
+/**
+ * The plan that last placed or moved a block, its reason, and the act that caused it (the journal
+ * line linked to that plan), or null once that plan is no longer stored. → { at, reason, journal_id } | null
+ */
+function placedBy(db, row) {
+  if (row.created_at == null) return null;
+  const line = db.prepare('SELECT id FROM journal WHERE plan_id = ? ORDER BY ts DESC, rowid DESC LIMIT 1').get(row.plan_id);
+  return { at: row.created_at, reason: row.reason, journal_id: line?.id ?? null };
 }
