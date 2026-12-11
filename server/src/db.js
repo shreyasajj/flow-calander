@@ -11,6 +11,8 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 
 export const db = new Database(path.join(DATA_DIR, 'flow.db'));
 db.pragma('journal_mode = WAL');
+// Foreign keys are enforced (better-sqlite3's default too; said here so no one has to know that).
+db.pragma('foreign_keys = ON');
 // Throws (and so stops startup) when the database is from a newer Flow or a migration fails. The
 // journal triggers are installed again afterwards (docs/MIGRATIONS.md §5 rule 8).
 upgrade(db, undefined, { backupDir: path.join(DATA_DIR, 'backups') });

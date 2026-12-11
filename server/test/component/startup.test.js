@@ -202,3 +202,24 @@ test('a restart with nothing to migrate makes no backup', async () => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('the server enforces foreign keys: a day type deleted takes the past dates set to it with it', async () => {
+  const dataDir = tempDir();
+  const server = await startServer({}, { dataDir });
+  try {
+    const { data } = await server.api('/day-profiles', { method: 'POST', body: { name: 'Conference', windows: [] } });
+    const id = data.profile.id;
+    // A date long past set to it, beside the running server (WAL): it does not keep the type in use.
+    const side = new Database(path.join(dataDir, 'flow.db'));
+    side.prepare("INSERT INTO day_overrides (day, day_profile_id, created_at) VALUES ('2001-01-01', ?, 1)").run(id);
+    side.close();
+    assert.equal((await server.api(`/day-profiles/${id}`, { method: 'DELETE' })).status, 200);
+    // ON DELETE CASCADE ran on the server's own connection: only with foreign keys on.
+    const after = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+    assert.equal(after.prepare("SELECT COUNT(*) AS n FROM day_overrides WHERE day = '2001-01-01'").get().n, 0);
+    after.close();
+  } finally {
+    await server.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
