@@ -412,6 +412,20 @@ Full sign-in only: integration tokens are refused both routes.
 
 ---
 
+## 4a. P4: day shape (built so far, firm)
+
+### 4a.1 Changed: `PUT /api/settings` is validated; `GET /api/settings` returns known keys only
+
+- The whole body is checked **before** anything is saved; a refused request changes nothing and does not move the revision. Every mistake is named:
+  `400 { "error": "Unknown setting: theme", "code": "invalid_request", "fields": { "theme": "unknown" } }`. Field messages: `unknown`, `required`, `invalid`, `too long`, `unknown zone`. The `error` names the first field (`Unknown setting: <path>`, `Invalid setting: <path>`, `Unknown time zone: <name>`, or `The settings must be an object`).
+- Known keys: `timeZone`, `autoTimeZone`, `horizonDays`, `workHours`, `personalHours`, `ollama` (`url`, `model`), `whisper` (`url`, `model`, `ttsModel`, `ttsVoice`), `capture` (`autoCreateTasks`). Any other key, at either level (also a weekday name that is not `mon`…`sun`, or a key inside a day), is refused.
+- An hours day sent must be whole: `{ "enabled": bool, "start": "HH:MM", "end": "HH:MM", "overnight"?: bool }`. `start` is `00:00`–`23:59` (one digit for the hour is read too, `9:30`); `end` is a time of day or the old form past midnight up to `47:59` (`26:00` is 02:00 the next morning, which the planner has always read and an older client may send back). A partial map of weekdays is still merged per day. An end not after the start (without `overnight`) is accepted and still means "no time that day".
+- Kept as before: `horizonDays` is clamped to 1–60 (a numeric string is read; `null` keeps the stored value; anything that is not a number is `invalid`); `capture.autoCreateTasks` changes only for a real boolean and is otherwise ignored; `autoTimeZone` is coerced to a boolean; an empty body changes nothing and answers `200`. Strings are capped: URLs 2000 characters, model and voice names 200.
+- `GET /api/settings` returns only these keys. Keys an earlier version stored stay in the stored row, unread, and survive later saves.
+- **Stored values that cannot be read.** Before validation a client could store values the planner could not read (a day without times stopped every replan; a horizon that is not a number planned nothing). At start-up such a value is replaced by a safe default, every other key of the row is kept, and one notification (kind `warning`) names the fields: "Some settings could not be read and are back to a safe default: horizonDays, workHours.mon. Check them in Settings." An unreadable hours day becomes switched off with the default times (it gave the planner no time before), an unreadable zone becomes `UTC` (what the server ran in), anything else its default. Odd values the planner always read (an end before the start, `26:00`, `9:00`, a horizon stored as text) are kept. So everything `GET` returns is accepted by `PUT`.
+
+---
+
 ## 5. P4–P8: day, freedom, focus, coaching, portfolio (provisional)
 
 All return the envelope when called by voice surfaces; the UI reads the structured part.

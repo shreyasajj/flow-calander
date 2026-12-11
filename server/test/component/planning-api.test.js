@@ -258,6 +258,27 @@ describe('unhappy paths', () => {
     await server.api('/settings', { method: 'PUT', body: { horizonDays: 14 } });
   });
 
+  test('a setting Flow does not know is refused and nothing is saved', async () => {
+    const before = (await server.api('/settings')).data;
+    const revision = (await server.api('/revision')).data.revision;
+    const { status, data } = await server.api('/settings', { method: 'PUT', body: { horizonDays: 9, theme: 'dark' } });
+    assert.equal(status, 400);
+    assert.deepEqual(data, { error: 'Unknown setting: theme', code: 'invalid_request', fields: { theme: 'unknown' } });
+    assert.deepEqual((await server.api('/settings')).data, before, 'not even the horizon sent with it');
+    assert.equal((await server.api('/revision')).data.revision, revision);
+  });
+
+  test('a day saved without its times is refused, and the plan still replans', async () => {
+    const { status, data } = await server.api('/settings', { method: 'PUT', body: { workHours: { mon: { enabled: true } } } });
+    assert.equal(status, 400);
+    assert.deepEqual(data.fields, { 'workHours.mon.start': 'required', 'workHours.mon.end': 'required' });
+    assert.equal(data.code, 'invalid_request');
+    const { status: created, data: task } = await post('/tasks', { title: 'Still planned', duration_minutes: 30 });
+    assert.equal(created, 200);
+    assert.equal(task.schedule.blocks.filter((b) => b.task_id === task.task.id).length, 1);
+    await del(`/tasks/${task.task.id}`);
+  });
+
   test('the feed is 404 for a wrong token and for the old token after rotating', async () => {
     assert.equal((await fetch(`${server.url}/api/feed/guess.ics`)).status, 404);
     const { data: before } = await server.api('/feed-info');

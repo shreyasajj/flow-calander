@@ -71,6 +71,75 @@ test('settings saved by an older version get defaults for newer options', async 
   }
 });
 
+/** Stop `server`, write the settings row `app` as an earlier version might have, start again. */
+async function withStoredSettings(dataDir, server, stored) {
+  await server.stop();
+  const db = new Database(path.join(dataDir, 'flow.db'));
+  db.prepare("INSERT INTO settings (key, value) VALUES ('app', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(stored));
+  db.close();
+  return startServer({}, { dataDir });
+}
+const storedSettings = (dataDir) => {
+  const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+  const row = JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'app'").get().value);
+  db.close();
+  return row;
+};
+
+test('a key an older version stored is not returned and not lost', async () => {
+  const dataDir = tempDir();
+  let server = await startServer({}, { dataDir });
+  try {
+    server = await withStoredSettings(dataDir, server, { horizonDays: 9, theme: 'dark', ollama: { model: 'big', key: 'kept' } });
+    const { data } = await server.api('/settings');
+    assert.equal(data.theme, undefined);
+    assert.deepEqual(Object.keys(data.ollama).sort(), ['model', 'url']);
+    assert.equal((await server.api('/settings', { method: 'PUT', body: { horizonDays: 10 } })).status, 200);
+    const row = storedSettings(dataDir);
+    assert.equal(row.horizonDays, 10);
+    assert.equal(row.theme, 'dark', 'still in the row, unread');
+    assert.equal(row.ollama.key, 'kept');
+  } finally {
+    await server.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('settings an earlier version stored that cannot be read are served safely, and the owner is told which', async () => {
+  const dataDir = tempDir();
+  let server = await startServer({}, { dataDir });
+  try {
+    // Accepted before validation: a day without times stopped every plan; a horizon that is not a number planned nothing.
+    server = await withStoredSettings(dataDir, server, {
+      horizonDays: 'soon', workHours: { mon: { enabled: true }, tue: { enabled: true, start: '08:00', end: '16:00' } }, theme: 'dark',
+    });
+    const { data: settings } = await server.api('/settings');
+    assert.deepEqual(settings.workHours.mon, { enabled: false, start: '09:00', end: '17:00' });
+    assert.deepEqual(settings.workHours.tue, { enabled: true, start: '08:00', end: '16:00' }, 'what could be read is kept');
+    assert.equal(settings.horizonDays, 14);
+    const notes = (await server.api('/notifications')).data.filter((n) => /could not be read/.test(n.message));
+    assert.equal(notes.length, 1);
+    assert.match(notes[0].message, /: horizonDays, workHours\.mon\. /);
+    assert.equal(notes[0].kind, 'warning');
+    // The row now holds what is served; unknown keys stay.
+    const row = storedSettings(dataDir);
+    assert.deepEqual(row.workHours.mon, settings.workHours.mon);
+    assert.equal(row.theme, 'dark');
+    // The plan is made, and an older Settings page can save what it was shown.
+    const task = (await server.api('/tasks', { method: 'POST', body: { title: 'Planned', duration_minutes: 30 } })).data;
+    assert.equal(task.schedule.blocks.filter((b) => b.task_id === task.task.id).length, 1);
+    const { workHours, personalHours, horizonDays, ollama, whisper, timeZone, autoTimeZone } = settings;
+    assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours, personalHours, horizonDays, ollama, whisper, timeZone, autoTimeZone } })).status, 200);
+    // Told once: a restart finds nothing to repair.
+    await server.stop();
+    server = await startServer({}, { dataDir });
+    assert.equal((await server.api('/notifications')).data.filter((n) => /could not be read/.test(n.message)).length, 1);
+  } finally {
+    await server.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('a database from before migrations is adopted with its data', async () => {
   const dataDir = tempDir();
   // What the server wrote before it had migrations: the tables, no schema_migrations.

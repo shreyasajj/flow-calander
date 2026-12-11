@@ -3,12 +3,12 @@ import { createOidc } from './oidc.js';
 import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken, applyTimeZone } from './db.js';
+import { db, uid, newSecret, getSettings, saveSettings, repairSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken, applyTimeZone } from './db.js';
 import { replan, computePlan, replanIfDue } from './scheduler.js';
 import { bumpRevision, readPlan } from './plan-store.js';
 import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
-import { trustProxySetting, listenOptions, isValidTimeZone, tickOptions } from './config.js';
+import { trustProxySetting, listenOptions, tickOptions } from './config.js';
 import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape, blockUid } from './sync.js';
 import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
 import { listEvents, getSeries, repeatInfo, seriesFromEvent, seriesDay, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
@@ -18,6 +18,7 @@ import { installCapture } from './routes/capture.js';
 import { installAuth } from './routes/auth.js';
 import { installSchedule } from './routes/schedule.js';
 import { safeEqual } from './auth.js';
+import { validateSettings } from './settings.js';
 import { findOrCreateProject } from './projects.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -83,7 +84,9 @@ oidc?.install(app, loginLimiter);
 // Lets the app's "connect to server" screen verify it found a Flow server.
 app.get('/api/health', (req, res) => res.json({ app: 'flow-calendar', ok: true, authRequired }));
 
-// The planning zone first: the capture loop's first pass runs at once and reads local times.
+// Stored settings an earlier version could not have read are put right (and the owner told) before
+// anything uses them. Then the planning zone: the capture loop's first pass runs at once and reads local times.
+repairSettings();
 applyTimeZone(getSettings().timeZone);
 // Background changes (a replan, a calendar sync, a capture sorted after its reply) move the
 // revision; HTTP writes move it through the counter installSchedule adds.
@@ -554,23 +557,14 @@ app.post('/api/federation/propose', (req, res) => {
 // ---------- Settings & schedule ----------
 app.get('/api/settings', (req, res) => res.json(getSettings()));
 app.put('/api/settings', (req, res) => {
+  // Checked whole before anything is saved: a refused request leaves no trace.
+  const checked = validateSettings(req.body);
+  if (checked.fields) return res.status(400).json({ error: checked.error, code: 'invalid_request', fields: checked.fields });
+  const changes = checked.value;
   const current = getSettings();
-  const next = {
-    ...current,
-    ...(req.body || {}),
-    horizonDays: Math.min(60, Math.max(1, Number(req.body?.horizonDays ?? current.horizonDays))),
-    workHours: { ...current.workHours, ...(req.body?.workHours || {}) },
-    personalHours: { ...current.personalHours, ...(req.body?.personalHours || {}) },
-    ollama: { ...current.ollama, ...(req.body?.ollama || {}) },
-    whisper: { ...current.whisper, ...(req.body?.whisper || {}) },
-    // Only a real boolean switches it: Boolean("false") would be true.
-    capture: {
-      ...current.capture,
-      autoCreateTasks: typeof req.body?.capture?.autoCreateTasks === 'boolean' ? req.body.capture.autoCreateTasks : current.capture.autoCreateTasks,
-    },
-    autoTimeZone: req.body?.autoTimeZone !== undefined ? Boolean(req.body.autoTimeZone) : current.autoTimeZone,
-  };
-  if (!isValidTimeZone(next.timeZone)) return res.status(400).json({ error: `Unknown time zone: ${next.timeZone}` });
+  const next = { ...current, ...changes };
+  // Hours merge per weekday, services per field.
+  for (const key of ['workHours', 'personalHours', 'ollama', 'whisper', 'capture']) next[key] = { ...current[key], ...changes[key] };
   saveSettings(next);
   if (next.timeZone !== current.timeZone) {
     // Work hours and repeats follow you: same local times, in the new zone.

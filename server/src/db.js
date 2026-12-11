@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { dataDir, isValidTimeZone } from './config.js';
 import { migrate } from './migrate.js';
 import { MIGRATIONS } from './migrations/index.js';
+import { DEFAULT_WORK_HOURS, DEFAULT_PERSONAL_HOURS, readSettings } from './settings.js';
 
 const DATA_DIR = dataDir(process.env, process.cwd());
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -24,24 +25,8 @@ const DEFAULT_SETTINGS = {
   timeZone: [process.env.TZ, Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC'].find(isValidTimeZone),
   autoTimeZone: true,
   horizonDays: 14,
-  workHours: {
-    mon: { enabled: true, start: '09:00', end: '17:00' },
-    tue: { enabled: true, start: '09:00', end: '17:00' },
-    wed: { enabled: true, start: '09:00', end: '17:00' },
-    thu: { enabled: true, start: '09:00', end: '17:00' },
-    fri: { enabled: true, start: '09:00', end: '17:00' },
-    sat: { enabled: false, start: '10:00', end: '14:00' },
-    sun: { enabled: false, start: '10:00', end: '14:00' },
-  },
-  personalHours: {
-    mon: { enabled: true, start: '17:30', end: '21:30' },
-    tue: { enabled: true, start: '17:30', end: '21:30' },
-    wed: { enabled: true, start: '17:30', end: '21:30' },
-    thu: { enabled: true, start: '17:30', end: '21:30' },
-    fri: { enabled: true, start: '17:30', end: '21:30' },
-    sat: { enabled: true, start: '09:00', end: '19:00' },
-    sun: { enabled: true, start: '09:00', end: '19:00' },
-  },
+  workHours: DEFAULT_WORK_HOURS,
+  personalHours: DEFAULT_PERSONAL_HOURS,
   ollama: {
     url: process.env.OLLAMA_URL || 'http://localhost:11434',
     model: process.env.OLLAMA_MODEL || 'llama3.2',
@@ -64,20 +49,29 @@ export function defaultSettings() {
   return structuredClone(DEFAULT_SETTINGS);
 }
 
-export function getSettings() {
+/** The settings row as stored (parsed), or undefined. Keys Flow no longer knows stay in it. */
+function storedSettings() {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('app');
-  const base = structuredClone(DEFAULT_SETTINGS);
-  if (!row) return base;
-  const saved = JSON.parse(row.value);
-  return {
-    ...base,
-    ...saved,
-    workHours: { ...base.workHours, ...(saved.workHours || {}) },
-    personalHours: { ...base.personalHours, ...(saved.personalHours || {}) },
-    ollama: { ...base.ollama, ...(saved.ollama || {}) },
-    whisper: { ...base.whisper, ...(saved.whisper || {}) },
-    capture: { ...base.capture, ...(saved.capture || {}) },
-  };
+  return row ? JSON.parse(row.value) : undefined;
+}
+
+/** The settings, known keys only, over the defaults; a stored value that cannot be read is served as a safe default (settings.js readSettings). */
+export function getSettings() {
+  return readSettings(storedSettings(), DEFAULT_SETTINGS).value;
+}
+
+/**
+ * At startup: when the stored settings hold values that cannot be read (an earlier version stored
+ * them unchecked), write what is served in their place, keep every other key of the row, and tell
+ * the owner which fields. → the paths repaired
+ */
+export function repairSettings() {
+  const stored = storedSettings();
+  const { value, repaired } = readSettings(stored, DEFAULT_SETTINGS);
+  if (!repaired.length) return repaired;
+  saveSettings(value);
+  notify(`Some settings could not be read and are back to a safe default: ${repaired.map((p) => p || 'all').join(', ')}. Check them in Settings.`, 'warning');
+  return repaired;
 }
 
 /** Plan in `tz` from now on: Node re-reads TZ, so every local-time calculation follows. */
@@ -100,9 +94,17 @@ export function rotateFeedToken() {
   return token;
 }
 
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+/**
+ * Store `settings` (known keys) over the stored row: keys an earlier version stored are kept, unread,
+ * at the top level and inside the hours and service objects; a weekday's hours are replaced whole.
+ */
 export function saveSettings(settings) {
+  const stored = storedSettings();
+  const row = isObject(stored) ? { ...stored } : {};
+  for (const [key, value] of Object.entries(settings)) row[key] = isObject(value) && isObject(row[key]) ? { ...row[key], ...value } : value;
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-    .run('app', JSON.stringify(settings));
+    .run('app', JSON.stringify(row));
 }
 
 export function notify(message, kind = 'info') {
