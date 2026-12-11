@@ -13,7 +13,7 @@ describe('<Today>', () => {
     const now = Date.now();
     const onOpenTask = vi.fn();
     const onStartDay = vi.fn();
-    const alternatives = ['A', 'B', 'C'].map((t, i) => ({ kind: 'task', task_id: `a${i}`, title: t, until: now + H, minutes: i ? 30 : 0, reason: [] }));
+    const alternatives = ['A', 'B', 'C'].map((t, i) => ({ kind: 'task', task_id: `a${i}`, title: t, until: i ? now + H : null, minutes: i ? 60 : null, reason: [] }));
     const today = todayInfo(now);
     render(<Today today={{ ...today, next_action: { ...today.next_action, alternatives } }} onOpenTask={onOpenTask} onStartDay={onStartDay} />);
     expect(screen.getByRole('heading', { name: 'Today' })).toBeInTheDocument();
@@ -22,7 +22,9 @@ describe('<Today>', () => {
     expect(screen.getByText(`Working hours until ${fmtTime(now + 2 * H)}`)).toBeInTheDocument();
     expect(screen.getByText(`Dentist ${fmtTime(now + 3 * H)} · leave by ${fmtTime(now + 2.5 * H)}`)).toBeInTheDocument();
     expect(screen.getByText('2 h 15 min open, 1 h planned for things that can move.')).toBeInTheDocument();
-    expect(screen.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['or: A', 'or: B · 30 min']);
+    expect(screen.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['or: A', `or: B · until ${fmtTime(now + H)}`]);
+    // The time it could take, not its length: "until", never "N min".
+    expect(screen.queryByText(/ min$/)).toBeNull();
     expect(screen.getAllByRole('button', { name: /start my day/i })).toHaveLength(1);
     await userEvent.click(screen.getByRole('button', { name: 'Write report' }));
     await userEvent.click(screen.getByRole('button', { name: 'B' }));

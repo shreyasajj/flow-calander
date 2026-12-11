@@ -23,7 +23,8 @@ function Action({ action, now, onOpenTask, small = false }) {
     ? <button type="button" className="link-btn" onClick={() => onOpenTask(action.task_id)}>{words.line}</button>
     : words.line;
   if (small) {
-    return <li className="today-alt">or: {line}{action.minutes ? ` · ${action.minutes} min` : ''}</li>;
+    // `minutes` is the time it could take before it must stop, not its length: said as "until".
+    return <li className="today-alt">or: {line}{action.until ? ` · until ${fmtWhen(action.until, now)}` : ''}</li>;
   }
   return (
     <>
