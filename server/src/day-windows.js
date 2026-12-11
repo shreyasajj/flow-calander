@@ -80,15 +80,16 @@ const byStart = (a, b) => a.start_ts - b.start_ts || a.end_ts - b.end_ts;
 
 /**
  * Concrete windows of [from, to): for each date from the one before `from`, the windows of its day
- * type (and the inherited ones), each edge set by the local clock on that date, clipped to [from,
- * to); windows of one area and one flag that touch or overlap are merged.
+ * type (and the inherited ones) and its extra windows (`model.extra`, when there are any), each edge
+ * set by the local clock on that date, clipped to [from, to); windows of one area and one flag that
+ * touch or overlap are merged.
  * → [{ start_ts, end_ts, area, discretionary }] in start order
  */
 export function expandWindows(model, from, to) {
   const byId = new Map(model.profiles.map((p) => [p.id, p]));
   const groups = new Map();
   eachDate(from, to, (y, m, d) => {
-    for (const w of windowsOfDate(model, byId, y, m, d).windows) {
+    for (const w of [...windowsOfDate(model, byId, y, m, d).windows, ...(model.extra?.[nameOf(y, m, d)] ?? [])]) {
       const s = Math.max(from, localAt(y, m, d, w.start_minute));
       const e = Math.min(to, localAt(y, m, d, w.end_minute));
       if (e <= s) continue;

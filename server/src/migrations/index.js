@@ -7,5 +7,6 @@ import plans from './004-plans.js';
 import taskPlanningFields from './005-task-planning-fields.js';
 import taskDoneAt from './006-task-done-at.js';
 import profile from './007-profile.js';
+import dayWindows from './008-day-windows.js';
 
-export const MIGRATIONS = [baseline, captures, tokensSessions, plans, taskPlanningFields, taskDoneAt, profile];
+export const MIGRATIONS = [baseline, captures, tokensSessions, plans, taskPlanningFields, taskDoneAt, profile, dayWindows];

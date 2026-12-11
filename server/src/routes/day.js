@@ -1,10 +1,10 @@
 // Day types over HTTP: the day types and their windows, which day type each weekday uses, a day type
-// for one date, and what a day looks like. Every write replans (reason `day.profile`) and answers
+// for one date, extra hours for one date, and what a day looks like. Every write replans (reason `day.profile`) and answers
 // with the schedule; one that changes hours releases kept positions from the first day it changed
 // (scheduler.js changeDays). Choosing the type a day already has writes nothing and plans nothing.
 // Full sign-in only: no token scope reaches these routes.
 import { describeDays, todayOf, DayStartError } from '../day.js';
-import { readDayModel, createDayProfile, updateDayProfile, deleteDayProfile, setWeekdays, setOverride, isDay, DayProfileError } from '../day-profiles.js';
+import { readDayModel, createDayProfile, updateDayProfile, deleteDayProfile, setWeekdays, setOverride, isDay, DayProfileError, addDayWindow, removeDayWindow } from '../day-profiles.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A date's day type may be set from yesterday to this many days ahead. */
@@ -106,6 +106,27 @@ export function installDay(app, { db, uid, replan, changeDays, now, startDay }) 
       if (!(e instanceof DayProfileError)) throw e;
       return notFound(res, 'Day type'); // the date and the value were checked above: only the day type can be unknown
     }
+    res.json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule });
+  });
+
+  // Extra hours for one date, from today to OVERRIDE_DAYS_AHEAD days ahead: taken from an issue's
+  // add_window option, or by hand. Both ways replan from that date (changeDays releases it), so
+  // hours taken away give their work back to the plan.
+  app.post('/api/day/:day/windows', (req, res) => {
+    const { day } = req.params;
+    if (!isDay(day)) return invalid(res, { day: 'invalid' });
+    const at = now();
+    const ahead = Math.round((utcOf(day) - utcOf(todayOf(db, at))) / DAY_MS);
+    if (ahead < 0 || ahead > OVERRIDE_DAYS_AHEAD) return invalid(res, { day: 'out of range' });
+    const changed = refused(res, () => changeDays(() => addDayWindow(db, day, req.body ?? {}, { id: uid(), now: at })));
+    if (!changed) return undefined;
+    res.status(201).json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule });
+  });
+
+  app.delete('/api/day/:day/windows/:id', (req, res) => {
+    const { day, id } = req.params;
+    const changed = changeDays(() => removeDayWindow(db, day, id));
+    if (changed.value === 'missing') return notFound(res, 'Window');
     res.json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule });
   });
 }

@@ -70,18 +70,60 @@ const toProfile = (p, windows) => ({
   windows: windows.filter((w) => w.day_profile_id === p.id).map(toWindow),
 });
 
+const toExtra = (w) => ({ id: w.id, start_minute: w.start_minute, end_minute: w.end_minute, area: w.area, discretionary: Boolean(w.discretionary), source: w.source });
+
+/** The extra windows of each date from `fromDay` on. → { 'YYYY-MM-DD': [{ id, start_minute, end_minute, area, discretionary, source }] } */
+function extraWindows(db, fromDay) {
+  const extra = {};
+  for (const w of db.prepare('SELECT * FROM day_windows WHERE day >= ? ORDER BY day, start_minute, id').all(fromDay ?? '')) (extra[w.day] ??= []).push(toExtra(w));
+  return extra;
+}
+
 /**
  * → { profiles: [{ id, name, kind, inherit_id, inherit_areas, commute_before_minutes,
  *     commute_after_minutes, utilisation_percent, windows: [{ id, weekday, start_minute, end_minute,
- *     area, discretionary }] }], weekdays: { 0: id, … 6: id }, overrides: { 'YYYY-MM-DD': id } }
- * Profiles in the order they were made; overrides of days before `fromDay` are left out.
+ *     area, discretionary }] }], weekdays: { 0: id, … 6: id }, overrides: { 'YYYY-MM-DD': id },
+ *     extra: { 'YYYY-MM-DD': [{ id, start_minute, end_minute, area, discretionary, source }] } }
+ * Profiles in the order they were made; overrides and extra windows of days before `fromDay` are left out.
  */
 export function readDayModel(db, { fromDay } = {}) {
   const windows = windowRows(db);
   const profiles = db.prepare('SELECT * FROM day_profiles ORDER BY rowid').all().map((p) => toProfile(p, windows));
   const weekdays = Object.fromEntries(db.prepare('SELECT weekday, day_profile_id FROM weekday_profiles ORDER BY weekday').all().map((r) => [r.weekday, r.day_profile_id]));
   const overrides = Object.fromEntries(db.prepare('SELECT day, day_profile_id FROM day_overrides WHERE day >= ? ORDER BY day').all(fromDay ?? '').map((r) => [r.day, r.day_profile_id]));
-  return { profiles, weekdays, overrides };
+  return { profiles, weekdays, overrides, extra: extraWindows(db, fromDay) };
+}
+
+/** The most extra windows one date may have. */
+export const MAX_EXTRA_WINDOWS = 4;
+const EXTRA_SOURCES = ['option', 'manual'];
+const extraSpec = v.object({
+  start_minute: v.integer({ min: 0, max: 1439 }),
+  end_minute: v.integer({ min: 1, max: 2880 }),
+  area: v.oneOf(['work', 'personal']),
+  discretionary: v.optional(v.boolean),
+  source: v.optional(v.oneOf(EXTRA_SOURCES)),
+});
+
+/**
+ * Add a window to one date (`day`), validated as a day type's window is (without a weekday), at
+ * most MAX_EXTRA_WINDOWS a date. Throws DayProfileError. → the row as readDayModel lists it
+ */
+export function addDayWindow(db, day, fields, { id, now }) {
+  if (!isDay(day)) throw new DayProfileError({ day: 'invalid' });
+  const result = check(fields, extraSpec);
+  if (result.fields) throw new DayProfileError(result.fields);
+  const w = result.value;
+  if (w.end_minute <= w.start_minute) throw new DayProfileError({ end_minute: 'not after start_minute' });
+  if (db.prepare('SELECT COUNT(*) AS n FROM day_windows WHERE day = ?').get(day).n >= MAX_EXTRA_WINDOWS) throw new DayProfileError({ day: 'too many' });
+  db.prepare(`INSERT INTO day_windows (id, day, start_minute, end_minute, area, discretionary, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, day, w.start_minute, w.end_minute, w.area, w.discretionary ? 1 : 0, w.source ?? 'option', now);
+  return toExtra(db.prepare('SELECT * FROM day_windows WHERE id = ?').get(id));
+}
+
+/** Remove the extra window `id` of `day`. → 'deleted' | 'missing' */
+export function removeDayWindow(db, day, id) {
+  return db.prepare('DELETE FROM day_windows WHERE id = ? AND day = ?').run(id, day).changes ? 'deleted' : 'missing';
 }
 
 /** Check the fields of a profile `id` (null when new); a new one needs a name. → clean fields */

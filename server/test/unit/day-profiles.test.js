@@ -8,6 +8,7 @@ import { MIGRATIONS } from '../../src/migrations/index.js';
 import { DEFAULT_WORK_HOURS, DEFAULT_PERSONAL_HOURS } from '../../src/settings.js';
 import {
   readDayModel, createDayProfile, updateDayProfile, deleteDayProfile, setWeekdays, setOverride, hoursFromWindows, applyHours, DayProfileError,
+  addDayWindow, removeDayWindow, MAX_EXTRA_WINDOWS,
 } from '../../src/day-profiles.js';
 
 const NOW = 1_900_000_000_000;
@@ -235,4 +236,53 @@ test('an override can be set, replaced and removed', () => {
   assert.deepEqual(readDayModel(db).overrides, { '2030-01-09': 'usual' });
   assert.deepEqual(refused(() => setOverride(db, '7 Jan', 'travel')), { day: 'invalid' });
   assert.deepEqual(refused(() => setOverride(db, '2030-02-30', 'travel')), { day: 'invalid' });
+});
+
+// ---------- extra hours for one date (P5) ----------
+
+const WINDOW = { start_minute: 1020, end_minute: 1110, area: 'work' };
+
+test('an extra window is validated like any window', () => {
+  const db = fresh();
+  const cases = [
+    [{ ...WINDOW, start_minute: -1 }, 'start_minute'], [{ ...WINDOW, end_minute: 2881 }, 'end_minute'], [{ ...WINDOW, area: 'play' }, 'area'],
+    [{ ...WINDOW, discretionary: 'yes' }, 'discretionary'], [{ ...WINDOW, source: 'model' }, 'source'], [{ ...WINDOW, end_minute: 1020 }, 'end_minute'],
+    [{ start_minute: 1020, area: 'work' }, 'end_minute'],
+  ];
+  for (const [fields, key] of cases) assert.ok(key in refused(() => addDayWindow(db, '2030-01-10', fields, { id: makeId(), now: NOW })), JSON.stringify(fields));
+  assert.deepEqual(refused(() => addDayWindow(db, '2030-1-10', WINDOW, { id: makeId(), now: NOW })), { day: 'invalid' });
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM day_windows').get().n, 0, 'nothing written');
+  const row = addDayWindow(db, '2030-01-10', { ...WINDOW, discretionary: true, source: 'manual' }, { id: 'w1', now: NOW });
+  assert.deepEqual(row, { id: 'w1', start_minute: 1020, end_minute: 1110, area: 'work', discretionary: true, source: 'manual' });
+  assert.equal(addDayWindow(db, '2030-01-10', WINDOW, { id: 'w2', now: NOW }).source, 'option', 'taken from an option unless said');
+});
+
+test('it is listed for its date from today on', () => {
+  const db = fresh();
+  addDayWindow(db, '2030-01-06', WINDOW, { id: 'old', now: NOW });
+  addDayWindow(db, '2030-01-08', { ...WINDOW, start_minute: 600, end_minute: 660 }, { id: 'b', now: NOW });
+  addDayWindow(db, '2030-01-08', WINDOW, { id: 'a', now: NOW });
+  assert.deepEqual(readDayModel(db, { fromDay: '2030-01-07' }).extra, { '2030-01-08': [
+    { id: 'b', start_minute: 600, end_minute: 660, area: 'work', discretionary: false, source: 'option' },
+    { id: 'a', start_minute: 1020, end_minute: 1110, area: 'work', discretionary: false, source: 'option' },
+  ] });
+  assert.deepEqual(Object.keys(readDayModel(db).extra), ['2030-01-06', '2030-01-08'], 'the planner reads them all');
+  assert.deepEqual(readDayModel(fresh()).extra, {}, 'none on a new database');
+});
+
+test('a fifth on one date is refused', () => {
+  const db = fresh();
+  for (let i = 0; i < MAX_EXTRA_WINDOWS; i++) addDayWindow(db, '2030-01-10', { ...WINDOW, start_minute: 600 + i * 60, end_minute: 630 + i * 60 }, { id: `w${i}`, now: NOW });
+  assert.deepEqual(refused(() => addDayWindow(db, '2030-01-10', WINDOW, { id: 'w9', now: NOW })), { day: 'too many' });
+  addDayWindow(db, '2030-01-11', WINDOW, { id: 'other', now: NOW });
+});
+
+test('removing it removes only it', () => {
+  const db = fresh();
+  addDayWindow(db, '2030-01-10', WINDOW, { id: 'a', now: NOW });
+  addDayWindow(db, '2030-01-10', { ...WINDOW, start_minute: 600, end_minute: 660 }, { id: 'b', now: NOW });
+  assert.equal(removeDayWindow(db, '2030-01-11', 'a'), 'missing', 'not of that date');
+  assert.equal(removeDayWindow(db, '2030-01-10', 'a'), 'deleted');
+  assert.equal(removeDayWindow(db, '2030-01-10', 'a'), 'missing');
+  assert.deepEqual(readDayModel(db).extra['2030-01-10'].map((w) => w.id), ['b']);
 });

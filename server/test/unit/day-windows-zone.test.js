@@ -80,3 +80,13 @@ test('a window edge in the repeated hour is the first time the clock reads it', 
   assert.equal(dayOf(firstHalfPast + 40 * 60 * 1000, 90), '2030-11-03');
   assert.equal(dayOf(firstHalfPast - 60 * 1000, 90), '2030-11-02');
 });
+
+test('an extra window keeps its local times on the day the clocks change', () => {
+  for (const [y, m, d] of [FORWARD, BACK]) {
+    const day = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const model = { ...modelWith([]), extra: { [day]: [{ id: 'x', start_minute: 60, end_minute: 18 * 60, area: 'personal', discretionary: false, source: 'manual' }] } };
+    const [w] = expandWindows(model, local(y, m, d), local(y, m, d + 1));
+    assert.deepEqual([clock(w.start_ts), clock(w.end_ts)], ['1:00', '18:00'], day);
+    assert.equal(w.end_ts - w.start_ts, (y === FORWARD[0] && m === FORWARD[1] ? 16 : 18) * H, `${day}: elapsed time follows the clock`);
+  }
+});

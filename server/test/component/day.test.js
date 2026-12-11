@@ -183,6 +183,8 @@ describe('reading', () => {
   });
 
   test('the routes need a sign-in', async () => {
+    assert.equal((await server.api('/day/2030-01-10/windows', { method: 'POST', body: {}, auth: false })).status, 401);
+    assert.equal((await server.api('/day/2030-01-10/windows/x', { method: 'DELETE', auth: false })).status, 401);
     for (const [method, p] of [['GET', '/day'], ['GET', '/day-profiles'], ['POST', '/day-profiles'], ['PATCH', '/day-profiles/usual'], ['DELETE', '/day-profiles/x'], ['PUT', '/weekdays'], ['PUT', '/day/2030-01-07/profile']]) {
       const res = await server.api(p, { method, auth: false, body: ['GET', 'DELETE'].includes(method) ? undefined : {} });
       assert.equal(res.status, 401, `${method} ${p}`);
@@ -305,5 +307,72 @@ describe('start my day before the day is shaped', () => {
     assert.equal(typeof res.data.day.started_at, 'number');
     assert.deepEqual(res.data.schedule.blocks, before.blocks);
     assert.equal(res.data.schedule.planId, before.planId);
+  });
+});
+
+describe('extra hours for one date', () => {
+  const H = 60 * 60 * 1000;
+  /** The local midnight of `day` (UTC here). */
+  const midnight = (day) => Date.parse(`${day}T00:00:00Z`);
+
+  test('two more hours on a date let its overflow in, and taking them away gives the work back to later days', async () => {
+    const [today] = await days(1);
+    const day = plus(today.day, 2);
+    const at = (h) => midnight(day) + h * H;
+    const { data: created } = await post('/tasks', { title: 'Late filing', duration_minutes: 60, earliest_start_ts: at(20), deadline_ts: at(22), deadline_kind: 'hard' });
+    const id = created.task.id;
+    assert.ok(created.schedule.issues.some((i) => i.task_id === id), 'nothing fits before its date');
+    const added = await post(`/day/${day}/windows`, { start_minute: 20 * 60, end_minute: 21 * 60 + 30, area: 'work' });
+    assert.equal(added.status, 201);
+    const [extra] = added.data.day.extra_windows;
+    assert.deepEqual({ ...extra, id: undefined }, { id: undefined, start_minute: 1200, end_minute: 1290, area: 'work', discretionary: false, source: 'option' });
+    assert.ok(added.data.day.windows.some((w) => w.area === 'work' && w.end_ts === at(21.5)), 'the day\'s windows hold it');
+    assert.deepEqual(blocksOf(added.data.schedule, id).map((b) => [b.start_ts, b.end_ts]), [[at(20), at(21)]]);
+    assert.equal(added.data.schedule.issues.some((i) => i.task_id === id), false, 'the deadline is met');
+    assert.deepEqual((await get(`/day?day=${day}`)).data.days[0].extra_windows.map((w) => w.id), [extra.id]);
+
+    const removed = await del(`/day/${day}/windows/${extra.id}`);
+    assert.equal(removed.status, 200);
+    assert.deepEqual(removed.data.day.extra_windows, []);
+    const back = blocksOf(removed.data.schedule, id);
+    assert.ok(back.length && back.every((b) => b.start_ts >= at(22)), 'later days');
+    assert.ok(removed.data.schedule.issues.some((i) => i.task_id === id));
+    assert.equal((await del(`/day/${day}/windows/${extra.id}`)).status, 404);
+    await del(`/tasks/${id}`);
+  });
+
+  test('extra hours at night are still night', async () => {
+    const [today] = await days(1);
+    const day = plus(today.day, 3);
+    const at = (h) => midnight(day) + h * H;
+    const { data: created } = await post('/tasks', { title: 'Night owl', duration_minutes: 60, earliest_start_ts: at(23), deadline_ts: at(26), deadline_kind: 'hard' });
+    const added = await post(`/day/${day}/windows`, { start_minute: 23 * 60, end_minute: 26 * 60, area: 'work' });
+    assert.equal(added.status, 201);
+    const night = added.data.day.busy.find((b) => b.type === 'sleep');
+    assert.ok(night, 'the night is busy time');
+    for (const b of blocksOf(added.data.schedule, created.task.id)) assert.ok(!overlaps(b, night), 'no block at night');
+    await del(`/day/${day}/windows/${added.data.day.extra_windows[0].id}`);
+    await del(`/tasks/${created.task.id}`);
+  });
+
+  test('a date in the past is refused, and so is a malformed or a fifth window', async () => {
+    const [today] = await days(1);
+    const window = { start_minute: 600, end_minute: 660, area: 'personal' };
+    const cases = [
+      [plus(today.day, -1), window, { day: 'out of range' }],
+      [plus(today.day, 61), window, { day: 'out of range' }],
+      ['2030-13-01', window, { day: 'invalid' }],
+      [plus(today.day, 5), { ...window, area: 'play' }, { area: 'not allowed' }],
+      [plus(today.day, 5), { ...window, end_minute: 600 }, { end_minute: 'not after start_minute' }],
+    ];
+    for (const [day, body, fields] of cases) {
+      const { status, data } = await post(`/day/${day}/windows`, body);
+      assert.deepEqual([status, data.code, data.fields], [400, 'invalid_request', fields], `${day} ${JSON.stringify(body)}`);
+    }
+    const day = plus(today.day, 6);
+    const ids = [];
+    for (let i = 0; i < 4; i++) ids.push((await post(`/day/${day}/windows`, { ...window, start_minute: 360 + i * 60, end_minute: 390 + i * 60, source: 'manual' })).data.day.extra_windows.at(-1).id);
+    assert.deepEqual((await post(`/day/${day}/windows`, window)).data.fields, { day: 'too many' });
+    for (const id of ids) assert.equal((await del(`/day/${day}/windows/${id}`)).status, 200);
   });
 });

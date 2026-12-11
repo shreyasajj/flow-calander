@@ -23,9 +23,10 @@ export function todayOf(db, now) {
  * `count` days from `day` (default: today).
  * → { today, shape: { on, offer }, days: [{ day, from, to, profile: { id, name, kind }, override,
  *     started_at, start_source, windows: [{ start_ts, end_ts, area, discretionary }],
+ *     extra_windows: [{ id, start_minute, end_minute, area, discretionary, source }],
  *     busy: [{ start_ts, end_ts, type }], sleep: { from, to } | null }] }
  * `override` is true when the day type was set for that date. `windows` and `busy` are clipped to
- * the day. `sleep` is the night that begins on that date, and null while day shape is off (busy
+ * the day; `windows` include the date's extra windows, listed as they were added in `extra_windows`. `sleep` is the night that begins on that date, and null while day shape is off (busy
  * time then holds only the commute).
  */
 export function describeDays(db, now, { day, count = 1 } = {}) {
@@ -53,6 +54,7 @@ export function describeDays(db, now, { day, count = 1 } = {}) {
       started_at: state?.started_at ?? null,
       start_source: state?.start_source ?? null,
       windows: expandWindows(model, from, to),
+      extra_windows: model.extra[name] ?? [],
       busy: expandBusy(model, { sleep }, from, to),
       sleep: sleep ? { from: bed, to: bed + sleep.minutes * MIN } : null,
     });

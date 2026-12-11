@@ -149,3 +149,23 @@ test('sixty days are expanded within the budget', () => {
   times.sort((a, b) => a - b);
   assert.ok(times[3] < 5, `median ${times[3].toFixed(2)} ms`);
 });
+
+// ---------- extra hours for one date (P5) ----------
+
+const extra = (day, ...windows) => ({ [day]: windows.map((w, i) => ({ id: `e${i}`, discretionary: false, source: 'option', ...w })) });
+
+test('an extra window is expanded on its date and no other', () => {
+  const model = { ...seededModel(), extra: extra('2030-01-10', { start_minute: 17 * 60, end_minute: 18 * 60 + 30, area: 'work' }) };
+  const work = expandWindows(model, at(7), at(14)).filter((w) => w.area === 'work').map(span);
+  assert.deepEqual(work, [[at(7, 9), at(7, 17)], [at(8, 9), at(8, 17)], [at(9, 9), at(9, 17)], [at(10, 9), at(10, 18, 30)], [at(11, 9), at(11, 17)]], 'it joins the day\'s own window');
+  const saturday = { ...seededModel(), extra: extra('2030-01-12', { start_minute: 20 * 60, end_minute: 26 * 60, area: 'work', discretionary: true }) };
+  const late = expandWindows(saturday, at(7), at(14)).filter((w) => w.discretionary);
+  assert.deepEqual(late.map(span), [[at(12, 20), at(13, 2)]], 'past midnight it runs into the next date, and keeps its flag');
+});
+
+test('with no extra windows the expansion is what it was', () => {
+  const base = seededModel();
+  const before = expandWindows(base, at(7), at(21));
+  assert.deepEqual(expandWindows({ ...base, extra: {} }, at(7), at(21)), before);
+  assert.deepEqual(expandWindows({ ...base, extra: extra('2030-02-01', { start_minute: 600, end_minute: 700, area: 'work' }) }, at(7), at(21)), before, 'a window of a date outside the span');
+});

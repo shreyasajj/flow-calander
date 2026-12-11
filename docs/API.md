@@ -477,14 +477,16 @@ A **day type** (day profile):
 | Route | Request | Reply |
 |---|---|---|
 | `GET /api/day?day=YYYY-MM-DD&count=N` | `day` defaults to today; `count` 1–14, default 1 | see below; `400` with `fields.day` `invalid` or `fields.count` `out of range` |
-| `GET /api/day-profiles` | – | `{ profiles: [day type], weekdays: { "0": id, …, "6": id }, overrides: { "YYYY-MM-DD": id } }` (overrides from today on) |
+| `GET /api/day-profiles` | – | `{ profiles: [day type], weekdays: { "0": id, …, "6": id }, overrides: { "YYYY-MM-DD": id }, extra: { "YYYY-MM-DD": [extra window] } }` (overrides and, from P5, extra windows from today on) |
 | `POST /api/day-profiles` | `{ name, kind?, inherit_id?, inherit_areas?, commute_before_minutes?, commute_after_minutes?, utilisation_percent?, windows? }` | `201 { profile, schedule }` |
 | `PATCH /api/day-profiles/:id` | any of the same; `windows` replaces all of them (ids sent back are ignored) | `{ profile, schedule }`; `404` unknown |
 | `DELETE /api/day-profiles/:id` | – | `{ ok: true, schedule }`; `404`; `409 { code: "conflict", error: "This day type is in use" }` when seeded or used by a weekday or a date from today on |
 | `PUT /api/weekdays` | `{ "2": "office", "4": "office" }` (only the weekdays sent change) | `{ weekdays, schedule }`; `fields` `unknown` (not 0–6) or `not found` |
+| `POST /api/day/:day/windows` (P5) | `{ start_minute, end_minute, area, discretionary?, source? }` (`source`: `option`, the default, when taken from an issue's `add_window` option; `manual`) | `201 { day, schedule }`; the date from today to 60 days ahead (`400`, `fields.day` `out of range`); a window refused as a day type's is (`400` with `fields`); at most four per date (`400`, `fields.day` `too many`). Replans from that date, as a change of its day type does. Sleep, commute and travel stay busy time: extra hours never open the night |
+| `DELETE /api/day/:day/windows/:id` (P5) | – | `{ day, schedule }`; `404` for a window that date does not have. Replans from that date, so the hours taken away give their work back to the plan |
 | `PUT /api/day/:day/profile` | `{ "day_profile_id": "day_off" }`, or `null` to go back to the weekday's | `{ day, schedule }` with `day` one entry as `GET /api/day` gives it; the date must be from yesterday to 60 days ahead (`400`, `fields.day` `out of range`); unknown day type `404`. The type the day already has (by its weekday, or its own), or `null` on a day without its own, writes nothing, plans nothing and leaves the revision; the weekday's own type removes the date's override. Otherwise, from the start of that day on, the plan is made again (pins and a block in progress stay; blocks before that day keep their places), so a day taken off and given back gets its work back. Yesterday is accepted as history: it changes no day from today on and releases nothing |
 
-Every write that changes the hours of a day (`PATCH /api/day-profiles/:id`, `PUT /api/weekdays`, `PUT /api/day/:day/profile`, and the hours of `PUT /api/settings`) replans the same way: the positions are released from the first day, today or later, whose windows or commute it changed, through the horizon (pins and a block in progress stay; earlier days keep their blocks). So a day taken off and given back gets its work back whichever way it was done. A write that leaves every day as it was releases nothing.
+Every write that changes the hours of a day (`PATCH /api/day-profiles/:id`, `PUT /api/weekdays`, `PUT /api/day/:day/profile`, `POST` and `DELETE /api/day/:day/windows`, and the hours of `PUT /api/settings`) replans the same way: the positions are released from the first day, today or later, whose windows or commute it changed, through the horizon (pins and a block in progress stay; earlier days keep their blocks). So a day taken off and given back gets its work back whichever way it was done. A write that leaves every day as it was releases nothing.
 
 Field messages: `required`, `invalid`, `too long`, `out of range`, `off step`, `not allowed`, `unknown`, `not found`, `not after start_minute` (a window must end after it starts), `inherits itself`, `inherited from` (a day type that others inherit from cannot inherit).
 
@@ -495,8 +497,11 @@ Field messages: `required`, `invalid`, `too long`, `out of range`, `off step`, `
   "days": [{ "day": "2030-01-07", "from": 0, "to": 0, "profile": { "id": "usual", "name": "Usual", "kind": "usual" },
              "override": false, "started_at": null, "start_source": null,
              "windows": [{ "start_ts": 0, "end_ts": 0, "area": "work", "discretionary": false }],
+             "extra_windows": [{ "id": "w1", "start_minute": 1020, "end_minute": 1110, "area": "work", "discretionary": false, "source": "option" }],
              "busy": [{ "start_ts": 0, "end_ts": 0, "type": "commute" }], "sleep": null }] }
 ```
+
+`extra_windows` (P5): the date's extra hours as they were added; `windows` already hold them. A client before P5 ignores the field and still sees the hours in `windows`.
 
 `from`/`to` are the day's edges; `windows` and `busy` are clipped to them. `override` is true when the date has its own day type. `shape.on` is the profile's `day_shape`; `offer` is true while it is off because an existing database was migrated and the owner has not answered. `sleep` is the night that begins on that date (`sleep.bedtime_minute` for `sleep.minutes`) and `null` while day shape is off; while it is on, sleep is also in `busy`. `started_at`/`start_source` say when and how the day was started (`button`, `voice` or `widget`; §4a.7), `null` until it is. Reading writes nothing.
 
