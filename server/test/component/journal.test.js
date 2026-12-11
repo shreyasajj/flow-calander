@@ -11,6 +11,7 @@ import Database from 'better-sqlite3';
 import { startServer, clearSeed, waitFor } from '../support/server.js';
 import { startFake, UNREACHABLE } from '../support/fakes.js';
 import { registeredRoutes } from '../support/routes.js';
+import { JOURNALED } from '../../src/journal-triggers.js';
 
 const PASSWORD = 'journal-test-password';
 const MIN = 60 * 1000;
@@ -52,6 +53,29 @@ function write(fn) {
   }
 }
 const send = (method, p, body) => server.api(p, { method, body });
+
+/** A trigger on every table, recording each insert, update and delete in `probe_writes`. Removed by removeProbe. */
+function installProbe(db) {
+  db.exec('CREATE TABLE probe_writes (tbl TEXT NOT NULL, op TEXT NOT NULL)');
+  for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'probe_writes'").all()) {
+    for (const op of ['insert', 'update', 'delete']) {
+      db.exec(`CREATE TRIGGER "probe_${name}_${op}" AFTER ${op.toUpperCase()} ON "${name}" BEGIN INSERT INTO probe_writes VALUES ('${name}', '${op}'); END`);
+    }
+  }
+}
+function removeProbe(db) {
+  for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'probe\\_%' ESCAPE '\\'").all()) db.exec(`DROP TRIGGER "${name}"`);
+  db.exec('DROP TABLE probe_writes');
+}
+/**
+ * Tables an undoable act may write that its undo does not give back, and why that is right:
+ * `journal`, `journal_changes`, `journal_open`: the record of the act itself (an undo is an act of
+ * its own). `plans`: the plan made after it (`schedule_blocks` is journaled for its pins; an undo
+ * gives back the plan before from `plan_before`, or plans again). `kv`: the revision and the plan's
+ * memory, which follow the plan. `captures`: the words said and their queue state (pending,
+ * processed), never taken back; the capture loop also writes them beside any request.
+ */
+const BOOKKEEPING = new Set(['journal', 'journal_changes', 'journal_open', 'plans', 'kv', 'captures']);
 const newTask = async (title = 'Report', extra = {}) => (await send('POST', '/tasks', { title, duration_minutes: 60, ...extra })).data.task;
 const dayAhead = (n) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
 
@@ -134,7 +158,6 @@ const WRITES = {
 /** An open inbox item, written beside the server. → its id */
 function inboxItem(id) {
   write((db) => {
-    db.prepare("INSERT OR IGNORE INTO captures (id, text, source, status, attempts, bad_outputs, next_attempt_at, created_at, processed_at, kind) VALUES ('cbase', 'ideas', 'app', 'processed', 1, 0, 0, ?, ?, 'capture')").run(Date.now(), Date.now());
     db.prepare("INSERT INTO capture_items (id, capture_id, position, kind, title, detail, fields, status, created_at) VALUES (?, 'cbase', 0, 'idea', ?, '', '{}', 'open', ?)").run(id, `Idea ${id}`, Date.now());
   });
   return id;
@@ -149,9 +172,23 @@ describe('the route table', () => {
 
 describe('every write', () => {
   test('after each write route the journal has one more line, or none for those left out', async () => {
+    // Beside it, what each write touched: a trigger on every table records (table, op) while it runs.
+    write(installProbe);
+    // The capture the inbox items below come from, made before any write is watched.
+    write((db) => db.prepare("INSERT INTO captures (id, text, source, status, attempts, bad_outputs, next_attempt_at, created_at, processed_at, kind) VALUES ('cbase', 'ideas', 'app', 'processed', 1, 0, 0, ?, ?, 'capture')").run(Date.now(), Date.now()));
+    const unjournaled = [];
+    const watched = new Set();
     for (const [route, { leaves, verb, says, whenChanged, call, before: setupLines = 0 }] of Object.entries(WRITES)) {
       const start = count();
+      write((db) => db.exec('DELETE FROM probe_writes'));
       const { status, data } = await call();
+      // An act offered for undo wrote only what its undo gives back, and bookkeeping.
+      if (data?.journal?.undoable) {
+        const touched = write((db) => db.prepare('SELECT DISTINCT tbl, op FROM probe_writes ORDER BY tbl, op').all());
+        for (const { tbl } of touched) watched.add(tbl);
+        const outside = touched.filter(({ tbl }) => !(tbl in JOURNALED) && !BOOKKEEPING.has(tbl));
+        if (outside.length) unjournaled.push(`${route}: ${outside.map(({ tbl, op }) => `${op} ${tbl}`).join(', ')}`);
+      }
       assert.ok(status < 400 || leaves === 'none', `${route}: ${status} ${JSON.stringify(data).slice(0, 200)}`);
       // Capture retry and the background model may add their own lines a moment later: the count is read now.
       const added = lines().slice(start);
@@ -171,6 +208,10 @@ describe('every write', () => {
         assert.deepEqual(data.journal, { id: own[0].id, summary: own[0].summary, undoable: Boolean(own[0].undoable) }, route);
       }
     }
+    write(removeProbe);
+    assert.deepEqual(unjournaled, []);
+    // The probe saw the writes: tasks, events, projects, the day's rows and the plan.
+    for (const table of ['tasks', 'events', 'projects', 'day_overrides', 'day_windows', 'day_state', 'capture_items', 'plans', 'journal']) assert.ok(watched.has(table), table);
     // No write, of these or in the background, fell back to words of no route.
     assert.deepEqual(lines().filter((l) => /^Something was changed/.test(l.summary)).map((l) => l.summary), []);
   });
