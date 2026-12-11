@@ -136,3 +136,30 @@ test('relaxed names a task only when time over the target is what met, or came c
   assert.ok(minutesIn(c, at(0, 4), at(1, 4)) > 390);
   assert.deepEqual(c.relaxed, [{ rule: 'utilisation', task_ids: ['close'] }]);
 });
+
+test('an overdue soft task keeps its blocks as its date passes', () => {
+  // Due at 06:30 with fourteen hours of work and no personal time before it: it was out of reach
+  // before the date passed as after, so it is planned inside the budget both times and the plan
+  // made at 05:41 is the plan at 06:42. A task with a date still ahead goes past the target and is named.
+  const overdue = task({ id: 'overdue', duration_minutes: 870, min_chunk_minutes: 60, deadline_ts: at(0, 6, 30), priority: 'low' });
+  const soon = task({ id: 'soon', duration_minutes: 60, deadline_ts: at(1, 10, 30) });
+  const base = { windows: week('personal', 17, 23), tasks: [overdue, soon] };
+  const a = plan({ ...base, now: at(0, 5, 41) });
+  const b = plan({ ...base, now: at(0, 6, 42), previous: a.blocks, previousShape: a.shape, past: a.past, previousRelaxed: a.relaxed });
+  assert.deepEqual(b.blocks, a.blocks);
+  assert.equal(minutesIn(a, at(0, 4), at(1, 4), ['overdue']), 225);
+  assert.deepEqual(a.relaxed, [{ rule: 'utilisation', task_ids: ['soon'] }]);
+  assert.deepEqual(b.relaxed, a.relaxed);
+});
+
+test('a task placed past the target is no longer named once its date has passed', () => {
+  // Due at 18:00 with 500 minutes: placed past today's budget (450 minutes by 18:00 instead of 390)
+  // and named. At 18:30 its blocks of tomorrow are kept, but nothing is relaxed for a date gone.
+  const tight = task({ id: 'tight', duration_minutes: 500, deadline_ts: at(0, 18) });
+  const a = plan({ tasks: [tight] });
+  assert.equal(minutesIn(a, at(0, 4), at(0, 18), ['tight']), 450);
+  assert.deepEqual(a.relaxed, [{ rule: 'utilisation', task_ids: ['tight'] }]);
+  const b = plan({ tasks: [tight], now: at(0, 18, 30), previous: a.blocks, previousShape: a.shape, past: a.past, previousRelaxed: a.relaxed });
+  assert.ok(b.blocks.some((x) => a.blocks.some((y) => y.id === x.id && y.start_ts === x.start_ts)), 'blocks kept');
+  assert.deepEqual(b.relaxed, []);
+});

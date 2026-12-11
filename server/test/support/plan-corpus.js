@@ -1094,12 +1094,12 @@ function unheld(input, result, previous) {
 
 /**
  * The transition from task a to task b in minutes, by the scenario's costs: worked out here apart
- * from the planner. Same project 0; an unknown kind in one area 0; the pair, then `a>*`, then `*>b`;
+ * from the planner. Same task 0; same project 0; an unknown kind in one area 0; the pair, then `a>*`, then `*>b`;
  * the same kind; else the fallback.
  */
 export function transitionOf(input, a, b) {
   const t = input.shape?.transition;
-  if (!t || !a || !b) return 0;
+  if (!t || !a || !b || a.id === b.id) return 0;
   if (a.project_id && a.project_id === b.project_id) return 0;
   const area = (x) => (x.category === 'personal' ? 'personal' : 'work');
   if ((!a.context || !b.context) && area(a) === area(b)) return 0;

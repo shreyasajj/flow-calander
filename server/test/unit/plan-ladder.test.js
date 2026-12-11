@@ -100,3 +100,26 @@ test('a session still ends at the maximum', () => {
 test('the ladder is in the order of the soft inputs', () => {
   assert.deepEqual(SOFT_INPUTS.slice(0, 3), ['previous_position', 'recovery', 'transition']);
 });
+
+test('no rung is tried for a deadline that has already passed', () => {
+  // The old task was due yesterday and was worked 07:00–09:00 (a session that ended before its date
+  // passed). It is short whatever the plan: its sessions keep their full breaks and nothing is named.
+  const windows = Array.from({ length: 7 }, (_, d) => win('work', at(d, 7), at(d, 23)));
+  const old = task({ id: 'old', duration_minutes: 300, min_chunk_minutes: 30, deadline_ts: at(0, 9, 30), deadline_kind: 'hard' });
+  const past = [{ id: 'p', task_id: 'old', start_ts: at(0, 7), end_ts: at(0, 9) }];
+  const r = plan({ tasks: [old], windows, now: at(0, 10), past });
+  assert.deepEqual(spans(r, 'old').slice(0, 2), [['old', at(0, 10), at(0, 12, 30)], ['old', at(0, 13, 15), at(0, 15, 45)]]);
+  assert.deepEqual(r.relaxed, []);
+});
+
+test('a rung tried for a deadline still ahead eases the gaps of every obligation', () => {
+  // The report is due at 17:00 and short by ten minutes with full breaks: rung 1 is taken for it, and
+  // pass 1 is planned under it as a whole, so the overdue task's break is shortened too.
+  const windows = Array.from({ length: 7 }, (_, d) => win('work', at(d, 9), at(d, 23)));
+  const due = task({ id: 'due', duration_minutes: 400, min_chunk_minutes: 30, deadline_ts: at(0, 17), deadline_kind: 'hard' });
+  const old = task({ id: 'old', duration_minutes: 300, min_chunk_minutes: 30, deadline_ts: at(-1, 17), deadline_kind: 'hard', earliest_start_ts: at(0, 18) });
+  const r = plan({ tasks: [due, old], windows });
+  assert.deepEqual(spans(r, 'due'), [['due', at(0, 9), at(0, 11, 30)], ['due', at(0, 11, 45), at(0, 14, 15)], ['due', at(0, 14, 30), at(0, 16, 10)]]);
+  assert.deepEqual(spans(r, 'old').slice(0, 2), [['old', at(0, 18), at(0, 20, 30)], ['old', at(0, 20, 45), at(0, 22, 45)]]);
+  assert.deepEqual(r.relaxed, [{ rule: 'recovery', task_ids: ['due', 'old'] }]);
+});

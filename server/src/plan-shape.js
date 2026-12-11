@@ -40,12 +40,14 @@ const areaOf = (task) => (task.category === 'personal' ? 'personal' : 'work');
 
 /**
  * The transition from task A to task B, in minutes, by the costs `transition` ({ sameContext,
- * fallback, pairs: { 'from>to': minutes } }): 0 when they share a project; else 0 when either kind
+ * fallback, pairs: { 'from>to': minutes } }): 0 between two blocks of one task (the activity goes
+ * on); else 0 when they share a project; else 0 when either kind
  * is unknown and they share an area; else the pair A>B; else A>*; else *>B; else `sameContext` when
  * the kinds are equal; else `fallback`. No costs: 0.
  */
 export function transitionMinutes(transition, a, b) {
   if (!transition) return 0;
+  if (a.id !== undefined && a.id === b.id) return 0;
   if (a.project_id != null && a.project_id === b.project_id) return 0;
   const ka = a.context ?? null;
   const kb = b.context ?? null;

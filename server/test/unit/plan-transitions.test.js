@@ -161,3 +161,13 @@ test('a wildcard pair applies when no exact pair exists; an exact pair wins', ()
 test('a transition is a soft input', () => {
   assert.ok(SOFT_INPUTS.includes('transition'));
 });
+
+test('two blocks of the same task need no transition between them, and show none', () => {
+  // A call 09:30–09:35 splits the morning: the second piece of the same task starts at the next
+  // grid point, with no switching time and no transition row (the same activity goes on).
+  assert.equal(transitionMinutes(TRANSITION, { id: 'x', context: 'admin' }, { id: 'x', context: 'admin' }), 0);
+  const call = { id: 'm', title: 'Call', start_ts: at(0, 9, 30), end_ts: at(0, 9, 35) };
+  const r = plan({ tasks: [task({ id: 'same', context: 'admin', duration_minutes: 90, min_chunk_minutes: 30 })], events: [call], shape: { ...RULES, transition: { ...TRANSITION, sameContext: 30 } } });
+  assert.deepEqual(spans(r), [['same', at(0, 9), at(0, 9, 30)], ['same', at(0, 9, 45), at(0, 10, 45)]]);
+  assert.deepEqual(rows(r, 'transition'), []);
+});

@@ -365,7 +365,8 @@ function run(input, releaseBefore, drop = []) {
   }
   // A task placed past the target keeps that mark while its blocks are kept from the plan that placed it.
   const carriedIds = new Set(blocks.filter((b) => b.id !== undefined).map((b) => b.task_id));
-  for (const id of input.previousRelaxed?.find((r) => r.rule === 'utilisation')?.task_ids ?? []) if (carriedIds.has(id) && taskById.get(id)?.deadline_ts != null) relaxed.add(id);
+  // Not once its date has passed: nothing is relaxed on behalf of a date already gone.
+  for (const id of input.previousRelaxed?.find((r) => r.rule === 'utilisation')?.task_ids ?? []) if (carriedIds.has(id) && taskById.get(id)?.deadline_ts > now) relaxed.add(id);
   // How it was asked (what was released), so a rung of the ladder plans with the same.
   return { blocks, health, byTask, relaxed, asked: [releaseBefore, drop] };
 }
@@ -374,6 +375,12 @@ function run(input, releaseBefore, drop = []) {
 const rungRules = (shape, attempt) => (attempt
   ? { ...shape, recovery: shape.recoveryMin, ...(attempt === 2 ? { transition: undefined } : {}) }
   : shape);
+/**
+ * An obligation the ladder is tried for: a hard deadline still ahead. One already passed is late
+ * whatever the plan, so no rung is tried on its behalf (a rung tried for another obligation eases
+ * the gaps of every obligation, as pass 1 is planned as a whole).
+ */
+const pressing = (task, now) => Boolean(task) && isHard(task) && task.deadline_ts > now;
 
 /**
  * With rules, blocks carried over are judged by validity alone, so blocks kept from different plans
@@ -596,9 +603,9 @@ function bestRun(input) {
   return shortOf(moved, own) < shortOf(best, own) && !better(bestScore, s) ? moved : best;
 }
 
-/** Hard tasks short of their deadline inside the horizon: Map(id → ms short). */
+/** Hard tasks short of a deadline still ahead, inside the horizon: Map(id → ms short). What is short of a passed deadline stays so. */
 function hardShort(input, result) {
-  return new Map(lateTasks(input, result).filter(isHard)
+  return new Map(lateTasks(input, result).filter((t) => pressing(t, input.now))
     .map((t) => [t.id, leftOf(t) - timeBefore(result.byTask.get(t.id), t.deadline_ts, countedFrom(t, input.now))]));
 }
 const total = (short) => [...short.values()].reduce((a, b) => a + b, 0);
@@ -611,7 +618,7 @@ const total = (short) => [...short.values()].reduce((a, b) => a + b, 0);
 function gapToShorten(input, result, level, until) {
   const timeline = [...input.past, ...result.blocks].sort(byStart);
   const taskById = new Map(input.tasks.map((t) => [t.id, t]));
-  const hard = (b) => b && taskById.has(b.task_id) && isHard(taskById.get(b.task_id));
+  const hard = (b) => b && pressing(taskById.get(b.task_id), input.now);
   if (level === 1) {
     return streaksOf(timeline).some((s) => s.end - s.start >= input.shape.min && s.end < until
       && (s.blocks.some(hard) || hard(timeline[s.last + 1])));
