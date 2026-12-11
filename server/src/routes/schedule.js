@@ -13,13 +13,17 @@ const invalid = (res, name) => res.status(400).json({ error: `${name} must be tr
 export function installSchedule(app, { db, replan }) {
   // Every change that succeeds moves the revision, so a route nobody remembered still counts. It
   // moves as the status is written, before the reply leaves: a client that reads the revision
-  // after its own write sees the new number. A route that wrote nothing says so
-  // (res.locals.wroteNothing), and the revision stays (a change of plan still moves it, by its event).
+  // after its own write sees the new number. A request that wrote nothing to the database (a day
+  // started again, settings or weekdays sent unchanged, the type a day already has) leaves it: what
+  // it wrote is counted by the connection's total of changed rows (a write by something else in the
+  // meantime only moves it once more).
+  const changes = db.prepare('SELECT total_changes() AS n');
   app.use('/api', (req, res, next) => {
     if (countsAsWrite(req.method, req.path)) {
       const writeHead = res.writeHead;
+      const before = changes.get().n;
       res.writeHead = function countedWriteHead(status, ...rest) {
-        if (status < 400 && !res.locals.wroteNothing) bumpRevision(db);
+        if (status < 400 && changes.get().n > before) bumpRevision(db);
         return writeHead.call(this, status, ...rest);
       };
     }

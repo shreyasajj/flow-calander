@@ -618,8 +618,11 @@ app.put('/api/settings', (req, res) => {
   // Hours that change a day release kept positions from that day, as every route that changes hours
   // does (scheduler.js changeDays).
   const now = Date.now();
+  const wrote = db.prepare('SELECT total_changes() AS n');
+  const before = wrote.get().n;
   const { releasedFrom } = changedDay(db, now, planDeps, () => db.transaction(() => {
-    saveSettings(next);
+    // Only what was sent is saved: settings sent unchanged, or none, write nothing.
+    saveSettings(Object.fromEntries(Object.keys(changes).map((key) => [key, next[key]])));
     if (changes.workHours) applyHours(db, 'work', changes.workHours, { now, makeId: uid });
     if (changes.personalHours) applyHours(db, 'personal', changes.personalHours, { now, makeId: uid });
   })());
@@ -628,6 +631,8 @@ app.put('/api/settings', (req, res) => {
     applyTimeZone(next.timeZone);
     regenerateSeries(Date.now());
   }
+  // Nothing written (settings sent unchanged, or none): nothing to plan.
+  if (wrote.get().n === before) return res.json({ settings: servedSettings(), schedule: readPlan(db) });
   respondWithSchedule(res, { settings: servedSettings() }, 'settings.changed', releasedFrom ? { releaseDay: releasedFrom } : {});
 });
 

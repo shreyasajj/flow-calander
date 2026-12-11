@@ -120,10 +120,16 @@ export function createDayProfile(db, fields, { id, now, makeId }) {
   return profileById(db, id);
 }
 
-/** Change a day type; `windows`, when given, replaces all of its windows. → the profile, or null when unknown. */
+/**
+ * Change a day type; `windows`, when given, replaces all of its windows (none is a day with no fixed
+ * time). A seeded one keeps its kind. → the profile, or null when unknown. Throws DayProfileError.
+ */
 export function updateDayProfile(db, id, fields, { now, makeId }) {
-  if (!rowOf(db, id)) return null;
+  const row = rowOf(db, id);
+  if (!row) return null;
   const { windows, ...clean } = checkProfile(db, id, fields, { partial: true });
+  // A seeded day type keeps its kind: clients find it by its kind.
+  if (SEEDED_PROFILES.includes(id) && clean.kind !== undefined && clean.kind !== row.kind) throw new DayProfileError({ kind: 'not allowed' });
   db.transaction(() => {
     for (const [key, value] of Object.entries(clean)) db.prepare(`UPDATE day_profiles SET ${key} = ? WHERE id = ?`).run(value, id);
     if (windows) {

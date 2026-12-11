@@ -109,13 +109,15 @@ export function changedDay(db, now, deps, change) {
  * released from the first day whose hours it changed (changedDay): that day's work is planned
  * again, and work that left it comes back when it is given back, whichever way it was changed (a
  * date, the weekday map, a day type's windows, the hours of the settings). Nothing changed, nothing
- * released. Pins and a block in progress are kept, as always. A change that gives `false` wrote
- * nothing: no replan, the stored plan.
+ * released. Pins and a block in progress are kept, as always. A change that wrote nothing to the
+ * database plans nothing: the stored plan.
  * deps = as replan's      → { value, schedule, releasedFrom }
  */
 export function changeDays(db, now, deps, change) {
+  const wrote = db.prepare('SELECT total_changes() AS n');
+  const before = wrote.get().n;
   const { value, releasedFrom } = changedDay(db, now, deps, change);
-  if (value === false) return { value, schedule: readPlan(db), releasedFrom };
+  if (wrote.get().n === before) return { value, schedule: readPlan(db), releasedFrom };
   return { value, schedule: replan(db, 'day.profile', now, deps, releasedFrom ? { releaseDay: releasedFrom } : {}), releasedFrom };
 }
 

@@ -106,7 +106,6 @@ export function installDay(app, { db, uid, replan, changeDays, now, startDay }) 
       if (!(e instanceof DayProfileError)) throw e;
       return notFound(res, 'Day type'); // the date and the value were checked above: only the day type can be unknown
     }
-    if (changed.value === false) res.locals.wroteNothing = true;
     res.json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule });
   });
 }

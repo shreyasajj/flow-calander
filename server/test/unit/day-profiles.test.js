@@ -157,6 +157,12 @@ test('profiles are created and changed with their fields validated', () => {
   assert.deepEqual(refused(() => createDayProfile(db, 'x', { id: 'x', now: NOW, makeId })), { '': 'invalid' });
   updateDayProfile(db, 'studio', { utilisation_percent: null, inherit_id: null }, { now: NOW, makeId });
   assert.deepEqual(readDayModel(db).profiles.find((p) => p.id === 'studio').utilisation_percent, null);
+  // A seeded day type keeps its kind (other clients name it by its kind); stating the same kind is fine.
+  assert.deepEqual(refused(() => updateDayProfile(db, 'office', { kind: 'day_off' }, { now: NOW, makeId })), { kind: 'not allowed' });
+  assert.equal(updateDayProfile(db, 'office', { kind: 'office_workday', name: 'Office' }, { now: NOW, makeId }).name, 'Office');
+  assert.equal(updateDayProfile(db, 'studio', { kind: 'remote_workday' }, { now: NOW, makeId }).kind, 'remote_workday', 'one of your own may change');
+  // No windows at all is a day type too: a day with no fixed time (travel is seeded so).
+  assert.deepEqual(updateDayProfile(db, 'studio', { windows: [] }, { now: NOW, makeId }).windows, []);
 });
 
 test('a profile cannot inherit from one that inherits', () => {

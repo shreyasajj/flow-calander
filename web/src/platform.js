@@ -15,6 +15,10 @@ export const platform = {
   // Optional () => Promise: signs in with Authelia outside the page (the Android app opens the
   // system browser and gets a token back). Without it, "Sign in with Authelia" is a plain link.
   oidcLogin: null,
+  // What the host was launched to do, taken once: 'start-day' (the app's widget, a launcher or PWA
+  // shortcut). The page's own address never starts the day: a link to /?action=start-day from
+  // anywhere else does nothing.
+  launch: null,
 };
 
 export function setPlatform(patch) {

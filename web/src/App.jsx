@@ -211,10 +211,14 @@ export default function App() {
       window.history.replaceState(null, '', window.location.pathname);
       setModal({ type: 'task' });
     }
-    // The app's widget and the PWA shortcut open Flow to start the day.
-    if (new URLSearchParams(window.location.search).get('action') === 'start-day') {
-      window.history.replaceState(null, '', window.location.pathname);
+    // The app's widget and its shortcuts launch Flow to start the day (platform.launch, set by the
+    // app itself). A link with ?action=start-day from anywhere else starts nothing and is removed;
+    // the app's own is removed once acted on.
+    if (platform.launch === 'start-day') {
+      platform.launch = null;
       setStartAsked(true);
+    } else if (new URLSearchParams(window.location.search).get('action') === 'start-day') {
+      window.history.replaceState(null, '', window.location.pathname);
     }
     const onShare = (e) => e.detail && arrive(String(e.detail));
     // Hosts (widget, launcher shortcut, quick-settings tile) open a dialog: { modal: 'voice' | 'task', text? },
@@ -359,12 +363,13 @@ export default function App() {
     if (on) notify('Day shape is on — plan rebuilt');
     refresh().catch(() => {});
   };
-  // Asked to start the day (a link, the widget, the shortcut): done once the app is ready, and only
+  // Asked to start the day (the app launched for it, or a host asking): done once the app is ready, and only
   // when it can be; otherwise the request is dropped.
   useEffect(() => {
     if (!startAsked || authState !== 'ready' || !settings) return;
     setStartAsked(false);
     if (canStart) startDay();
+    if (new URLSearchParams(window.location.search).get('action') === 'start-day') window.history.replaceState(null, '', window.location.pathname);
   }, [startAsked, authState, settings, canStart, startDay]);
 
   // The form the AI made from shared text was closed without saving: the text goes to the inbox

@@ -76,8 +76,9 @@ export class DayStartError extends Error {
 }
 
 /**
- * Record that the day `now` belongs to (by the rollover) has started. One row per day: a second
- * call the same day changes nothing and says so. `at` defaults to now and must lie within the last
+ * Record that the day `at` belongs to (by the rollover) has started: the owner got up then, so up
+ * at 03:50 and sent at 04:20 starts the day before. One row per day: a second call the same day
+ * changes nothing and says so. `at` defaults to now and must lie within the last
  * six hours and not in the future. → { day, started_at, start_source, already_started }
  */
 export function startDay(db, now, { at, source = 'button' } = {}) {
@@ -86,7 +87,8 @@ export function startDay(db, now, { at, source = 'button' } = {}) {
   if (!Number.isInteger(when) || when > now || when < now - START_WITHIN_MS) fields.at = 'out of range';
   if (!START_SOURCES.includes(source)) fields.source = 'invalid';
   if (Object.keys(fields).length) throw new DayStartError(fields);
-  const day = todayOf(db, now);
+  // The day of the moment the owner got up: up before the rollover is the day before.
+  const day = todayOf(db, when);
   const existing = db.prepare('SELECT started_at, start_source FROM day_state WHERE day = ?').get(day);
   if (existing) return { day, started_at: existing.started_at, start_source: existing.start_source, already_started: true };
   db.prepare('INSERT INTO day_state (day, started_at, start_source, created_at) VALUES (?, ?, ?, ?)').run(day, when, source, now);

@@ -45,10 +45,12 @@ const WHATS_NEXT = [
   "what's next on my schedule", "what's next on my calendar",
 ];
 const DAY_START = [
-  "I'm awake", 'I am awake', "I'm up", 'I just woke up', 'I woke up', 'good morning', 'morning', 'start my day',
-  "I'm starting my day", "let's start the day",
+  "I'm awake", 'I am awake', "I'm awake now", "I'm up", 'I am up', "I'm up now", 'I just woke up', 'I woke up', 'good morning',
+  'start my day', 'start the day', "let's start my day", "I'm starting my day", 'I am starting the day', "let's start the day",
 ];
 const NOT_COMMANDS = [
+  // "Morning" alone is too little to write anything: it may be the first word of a thought.
+  'morning', 'Morning!',
   'good morning call with Sam at nine', 'I woke up thinking about the report', "I'm up for review next week", 'start my day with a run tomorrow',
   "what's my plan for the weather station", 'my plan today is to finish the report', "plan today's dinner with Sam", "what's my plan tomorrow",
   // A thought cut off by the speech recogniser is a thought, not a question.

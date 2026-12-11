@@ -1549,18 +1549,29 @@ describe('<App> the day (a server from P4 on)', () => {
     expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
   });
 
-  it('opening Flow with the start-day action starts the day once', async () => {
+  it('launched by the app to start the day (its widget or shortcut), the day starts once and the link goes', async () => {
     window.history.replaceState(null, '', '/?action=start-day');
+    setPlatform({ launch: 'start-day' });
     const data = shaped();
     const server = await renderApp({ data, routes: { 'POST /day/start': () => started(data) } });
     expect(await screen.findByText('Good morning — today is planned from now')).toBeInTheDocument();
     expect(window.location.search).toBe('');
+    expect(window.history.state).toBeNull();
     expect(calls(server, 'POST', '/day/start')).toHaveLength(1);
     expect(calls(server, 'POST', '/day/start')[0].body).toEqual({ source: 'button' });
     // A host asking again (the widget, the shortcut) once the day has started changes nothing.
     act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'start-day' } })); });
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull());
     expect(calls(server, 'POST', '/day/start')).toHaveLength(1);
+  });
+
+  it('a link that asks to start the day, not from the app, starts nothing and is removed', async () => {
+    window.history.replaceState(null, '', '/?action=start-day');
+    const data = shaped();
+    const server = await renderApp({ data, routes: { 'POST /day/start': () => started(data) } });
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(screen.getByRole('button', { name: 'Start my day' })).toBeInTheDocument();
+    expect(calls(server, 'POST', '/day/start')).toHaveLength(0);
   });
 
   it('a host asking to start the day starts it', async () => {
@@ -1578,6 +1589,7 @@ describe('<App> the day (a server from P4 on)', () => {
       { routes: { 'GET /day': undefined } },
     ]) {
       window.history.replaceState(null, '', '/?action=start-day');
+      setPlatform({ launch: 'start-day' });
       const server = await renderApp(opts);
       await waitFor(() => expect(window.location.search).toBe(''));
       expect(calls(server, 'POST', '/day/start')).toHaveLength(0);

@@ -114,6 +114,9 @@ test('values that are out of range, crossed or unknown are refused with their fi
   assert.equal((await put('/profile', { values: null })).status, 400);
   assert.equal((await put('/profile', { version: 'one' })).status, 400);
   assert.equal((await put('/profile', [])).status, 400);
+  // A key the profile does not have, beside values and transitions (a value sent at the top level).
+  const top = await put('/profile', { day_shape: true, values: {} });
+  assert.deepEqual([top.status, top.data.code, top.data.fields], [400, 'invalid_request', { day_shape: 'unknown' }]);
   assert.equal(await revision(), rev);
   assert.deepEqual((await get('/profile')).data, profile);
 });

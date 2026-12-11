@@ -92,6 +92,9 @@ test('the horizon is clamped, not refused', () => {
   assert.deepEqual(validateSettings({ horizonDays: '7' }).value, { horizonDays: 7 });
   assert.deepEqual(fieldsOf({ horizonDays: 'soon' }), { horizonDays: 'invalid' }, 'but a number it must be');
   assert.deepEqual(fieldsOf({ horizonDays: true }), { horizonDays: 'invalid' });
+  assert.deepEqual(fieldsOf({ horizonDays: 7.5 }), { horizonDays: 'invalid' }, 'whole days only');
+  assert.deepEqual(fieldsOf({ horizonDays: '2.25' }), { horizonDays: 'invalid' });
+  assert.deepEqual(validateSettings({ horizonDays: 99.5 }).value, { horizonDays: 60 }, 'clamped first: past the limit is the limit');
 });
 
 test('a capture switch that is not a boolean is dropped, not refused', () => {

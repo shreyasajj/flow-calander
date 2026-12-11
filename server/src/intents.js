@@ -38,8 +38,9 @@ const PATTERNS = [
     + '|(?:whats|what is) on(?: for)? today'
     + ')$')],
   ['whats_next', /^(?:whats|what is|what comes|what do i have) (?:up )?next(?: today| on my (?:schedule|calendar|plan))?$/],
-  // The one command that writes: the day's start, once a day.
-  ['day_start', /^(?:(?:im|i am) awake|im up|i (?:just )?woke up|(?:good )?morning|(?:start|im starting) my day|lets start the day)$/],
+  // The one command that writes: the day's start, once a day. "Morning" alone does not: it is too
+  // little to write on (it may be the first word of a thought the recogniser cut off).
+  ['day_start', /^(?:(?:im|i am) (?:awake|up)(?: now)?|i (?:just )?woke up|good morning|(?:lets )?start (?:my|the) day|(?:im|i am) starting (?:my|the) day)$/],
 ];
 
 /** 'plan_today' | 'whats_next' | 'day_start' | null. Only a whole-sentence match counts. */

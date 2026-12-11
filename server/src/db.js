@@ -103,6 +103,8 @@ export function saveSettings(settings) {
   const stored = storedSettings();
   const row = isObject(stored) ? { ...stored } : {};
   for (const [key, value] of Object.entries(settings)) row[key] = isObject(value) && isObject(row[key]) ? { ...row[key], ...value } : value;
+  // The same settings again (or none, over none stored) write nothing.
+  if (JSON.stringify(row) === JSON.stringify(stored ?? {})) return;
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     .run('app', JSON.stringify(row));
 }

@@ -124,6 +124,14 @@ test('01:00 belongs to the day before; 04:01 starts a new one', () => {
   assert.deepEqual([startDay(db, at(1, 4, 1)).day, startDay(db, at(1, 4, 2)).already_started], ['2030-01-08', true]);
 });
 
+test('a start is recorded on the day of the moment the owner got up, not of the moment it was sent', () => {
+  // Up at 03:50 on Tuesday (still Monday by the 04:00 rollover), the button pressed at 04:20.
+  const db = setup();
+  const r = startDay(db, at(1, 4, 20), { at: at(1, 3, 50) });
+  assert.deepEqual([r.day, r.started_at, r.already_started], ['2030-01-07', at(1, 3, 50), false]);
+  assert.equal(startDay(db, at(1, 4, 30)).already_started, false, 'Tuesday has not started');
+});
+
 test('a start more than six hours ago, in the future or not a time is refused; so is an unknown source', () => {
   const db = setup();
   for (const [options, field] of [[{ at: at(0, 3, 59) }, 'at'], [{ at: at(0, 10, 1) }, 'at'], [{ at: '09:00' }, 'at'], [{ source: 'sensor' }, 'source']]) {

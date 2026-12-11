@@ -16,6 +16,8 @@ export function installProfile(app, { db, replan, now }) {
   app.put('/api/profile', (req, res) => {
     const body = req.body ?? {};
     if (typeof body !== 'object' || Array.isArray(body)) return invalid(res, { request: 'invalid' });
+    const unknown = Object.keys(body).filter((key) => !['version', 'values', 'transitions'].includes(key));
+    if (unknown.length) return invalid(res, Object.fromEntries(unknown.map((key) => [key, 'unknown'])));
     const { version, values, transitions } = body;
     if (version !== undefined && !Number.isInteger(version)) return invalid(res, { version: 'invalid' });
     const before = readProfile(db);

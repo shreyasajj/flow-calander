@@ -51,6 +51,11 @@ const horizon = (value, path) => {
   if (value === '' || !Number.isFinite(n)) return { fields: { [path]: 'invalid' } };
   return { value: Math.min(60, Math.max(1, n)) };
 };
+/** A horizon sent: whole days only (a stored one that is not, the planner always read, is kept by readSettings). */
+const wholeHorizon = (value, path) => {
+  const read = horizon(value, path);
+  return read.value === undefined || Number.isInteger(read.value) ? read : { fields: { [path]: 'invalid' } };
+};
 const zone = (value, path) => (isValidTimeZone(value) ? { value } : { fields: { [path]: 'unknown zone' } });
 // Kept from before validation: any value switches it, by its truth.
 const coerced = (value) => ({ value: Boolean(value) });
@@ -62,7 +67,7 @@ const NAME_MAX = 200;
 const SETTINGS = v.object({
   timeZone: zone,
   autoTimeZone: coerced,
-  horizonDays: horizon,
+  horizonDays: wholeHorizon,
   workHours: hoursWeek,
   personalHours: hoursWeek,
   ollama: v.object({ url: v.string({ max: URL_MAX }), model: v.string({ max: NAME_MAX }) }, { partial: true }),

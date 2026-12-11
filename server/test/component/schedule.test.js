@@ -273,6 +273,24 @@ describe('the tick and the revision', () => {
     assert.equal(await revision(), afterProject, 'refused writes');
   });
 
+  test('a write that changes nothing leaves the revision: no settings, no weekdays, a day started again', async () => {
+    const send = (method, p, body) => server.api(p, { method, body });
+    assert.equal((await send('POST', '/day/start', { source: 'button' })).status, 200);
+    const r = await revision();
+    assert.deepEqual((await send('PUT', '/settings', {})).status, 200);
+    assert.equal(await revision(), r, 'settings {}');
+    assert.deepEqual((await send('PUT', '/weekdays', {})).status, 200);
+    assert.equal(await revision(), r, 'weekdays {}');
+    const again = await send('POST', '/day/start', { source: 'widget' });
+    assert.deepEqual([again.status, again.data.already_started], [200, true]);
+    assert.equal(await revision(), r, 'started again');
+    // A change still counts.
+    const { data: shown } = await server.api('/settings');
+    assert.equal((await send('PUT', '/settings', { horizonDays: shown.horizonDays + 1 })).status, 200);
+    assert.ok(await revision() > r);
+    await send('PUT', '/settings', { horizonDays: shown.horizonDays });
+  });
+
   test('an idle server leaves the revision and the plan alone', async () => {
     await post(server, '/tasks', { title: 'Idle', duration_minutes: 60 });
     const r = await revision();
