@@ -26,10 +26,13 @@ test('turn day shape on, add a day\'s work, and the plan has sessions with break
   const reading = (await post('/tasks', { title: 'Novel', category: 'personal', duration_minutes: 900, min_chunk_minutes: 30 })).data.task;
   const { data: schedule } = await server.api('/schedule');
 
-  // Sessions of at most two hours, each long one followed by a break row.
+  // Sessions of at most two hours, each long one followed by a break row. Only the block that
+  // finishes the task may run past two hours, up to the maximum of three (docs/SCHEDULING.md §8.2):
+  // whether it does depends on the hour, as the day's end may leave its last three hours for tomorrow.
   const own = schedule.blocks.filter((b) => b.task_id === work.id);
   assert.ok(own.length >= 4, `${own.length} work blocks`);
-  for (const b of own) assert.ok(b.end_ts - b.start_ts <= 120 * MIN);
+  const last = own.reduce((a, b) => (b.end_ts > a.end_ts ? b : a));
+  for (const b of own) assert.ok(b.end_ts - b.start_ts <= (b === last ? 180 : 120) * MIN, `a block of ${(b.end_ts - b.start_ts) / MIN} minutes`);
   assert.ok(schedule.shape.some((r) => r.kind === 'recovery' && r.task_id === work.id), 'a break after a session');
 
   // The evening (20:00–23:00, 180 minutes) is planned up to 65%: at most 105 minutes a night.

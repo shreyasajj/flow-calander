@@ -45,14 +45,20 @@ test('good morning by voice: the day starts and the reply is today\'s plan', asy
     const all = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
     await own.api('/settings', { method: 'PUT', body: { workHours: all } });
     assert.equal((await own.api('/profile', { method: 'PUT', body: { values: { day_shape: true } } })).status, 200);
+    // Only this task, so that the reply names it whatever the hour (the sample tasks would come first).
+    for (const t of (await own.api('/tasks')).data) await own.api(`/tasks/${t.id}`, { method: 'DELETE' });
     const { data: created } = await own.api('/tasks', { method: 'POST', body: { title: 'Inbox zero', duration_minutes: 30 } });
     const { data: token } = await own.api('/tokens', { method: 'POST', body: { name: 'Speaker', scopes: ['say'] } });
     const { data: planned } = await own.api('/schedule');
     const morning = await own.api('/say', { method: 'POST', auth: false, headers: { Authorization: `Bearer ${token.token}` }, body: { text: 'Good morning!' } });
     assert.equal(morning.status, 200);
-    assert.match(morning.data.spoken, /^Good morning\. Your day started at .*Inbox zero/);
+    // The reply is today's plan: the task when it is planned before midnight (the server's zone,
+    // UTC), else that nothing more is planned today (late in the evening it waits for the morning).
+    const midnight = new Date(Date.now()).setUTCHours(24, 0, 0, 0);
+    const today = (await own.api('/schedule')).data.blocks.some((b) => b.task_id === created.task.id && b.start_ts < midnight);
+    assert.match(morning.data.spoken, today ? /^Good morning\. Your day started at .*Inbox zero/ : /^Good morning\. Your day started at .*Nothing else is planned for today\./);
     const items = morning.data.results[1].items;
-    assert.ok(items.some((i) => i.id === created.task.id));
+    assert.equal(items.some((i) => i.id === created.task.id), today);
     const { data: day } = await own.api('/day?count=1');
     assert.equal(day.days[0].start_source, 'voice');
     // Nothing of the plan made a moment ago began before now: the start keeps it.

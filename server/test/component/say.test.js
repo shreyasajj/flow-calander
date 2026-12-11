@@ -228,15 +228,32 @@ describe('questions (P5)', () => {
 
   test('"can I take tonight off" with a hard deadline in the evening is a no that names it', async () => {
     await personalAllDay(async () => {
-      const deadline = Math.ceil(Date.now() / (15 * MIN)) * 15 * MIN + 3 * 60 * MIN;
-      const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Tax return', category: 'personal', duration_minutes: 150, deadline_ts: deadline, deadline_kind: 'hard' } });
-      const { status, data } = await sayIt({ text: 'can I take tonight off' });
-      assert.equal(status, 200);
-      assert.equal(data.results[0].topic, 'evening_off');
-      assert.equal(data.results[0].data.verdict, 'no');
-      assert.match(data.spoken, /^No\. ‘Tax return’ would miss .* by \d+ minutes\./);
-      assert.match(data.spoken, /I have not changed anything\./);
-      await server.api(`/tasks/${created.task.id}`, { method: 'DELETE' });
+      // Nothing else competes for the time before the deadline, whatever the hour: the open tasks of
+      // the earlier tests wait until after it (as the option defer_task would put them), so none of
+      // them holds a block in the next two hours that the deadline cannot take back.
+      const grid = (t) => Math.ceil(t / (15 * MIN)) * 15 * MIN;
+      const deadline = grid(Date.now()) + 3 * 60 * MIN;
+      const others = (await server.api('/tasks')).data.filter((t) => t.status === 'todo' || t.status === 'in_progress');
+      for (const t of others) await server.api(`/tasks/${t.id}`, { method: 'PATCH', body: { earliest_start_ts: deadline } });
+      // Three hours of work due in three hours: every quarter hour before the deadline is needed.
+      const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Tax return', category: 'personal', duration_minutes: 180, deadline_ts: deadline, deadline_kind: 'hard' } });
+      try {
+        const { status, data } = await sayIt({ text: 'can I take tonight off' });
+        assert.equal(status, 200);
+        assert.equal(data.results[0].topic, 'evening_off');
+        const { span } = data.results[0].data;
+        if (span.to <= grid(span.from)) {
+          // In the last quarter hour before the day rolls over, tonight holds no time work could use.
+          assert.deepEqual([data.results[0].data.verdict, data.results[0].data.late], ['yes', []]);
+        } else {
+          assert.equal(data.results[0].data.verdict, 'no');
+          assert.match(data.spoken, /^No\. ‘Tax return’ would miss .* by \d+ minutes\./);
+        }
+        assert.match(data.spoken, /I have not changed anything\./);
+      } finally {
+        await server.api(`/tasks/${created.task.id}`, { method: 'DELETE' });
+        for (const t of others) await server.api(`/tasks/${t.id}`, { method: 'PATCH', body: { earliest_start_ts: t.earliest_start_ts ?? null } });
+      }
     });
   });
 

@@ -379,7 +379,8 @@ describe('partial updates and empty requests', () => {
 
 describe('the published feed', () => {
   test('planned blocks keep their feed UID when they move', async () => {
-    const { data } = await post('/tasks', { title: 'Feed me', duration_minutes: 60 });
+    // One block whatever the hour: never split where the working day ends.
+    const { data } = await post('/tasks', { title: 'Feed me', duration_minutes: 60, min_chunk_minutes: 60 });
     const [block] = data.schedule.blocks.filter((b) => b.task_id === data.task.id);
     const { data: info } = await server.api('/feed-info');
     const read = async () => (await (await fetch(`${server.url}/api/feed/${info.token}.ics`)).text()).split('BEGIN:VEVENT').find((v) => v.includes('SUMMARY:Feed me'));

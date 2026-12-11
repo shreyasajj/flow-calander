@@ -18,6 +18,18 @@ const patch = (p, body) => server.api(p, { method: 'PATCH', body });
 const del = (p) => server.api(p, { method: 'DELETE' });
 const blocksOf = (schedule, id) => schedule.blocks.filter((b) => b.task_id === id);
 const revision = async () => (await get('/revision')).data.revision;
+/**
+ * A task's blocks keep to the preferred length; only the block that finishes the task may pass it,
+ * up to the maximum (180, the default): docs/SCHEDULING.md §8.2. Where that last block falls (and so
+ * how long it is) depends on the hour the suite runs.
+ */
+function assertSessions(blocks, preferred) {
+  const last = blocks.reduce((a, b) => (b.end_ts > a.end_ts ? b : a));
+  for (const b of blocks) {
+    const minutes = (b.end_ts - b.start_ts) / MIN;
+    assert.ok(minutes <= (b === last ? 180 : preferred), `a block of ${minutes} minutes`);
+  }
+}
 
 before(async () => {
   server = await startServer({ APP_PASSWORD: PASSWORD }, { dayShape: true });
@@ -52,8 +64,7 @@ test('changing the preferred session length changes the next plan', async () => 
   assert.equal(data.values['focus.preferred_minutes'].source, 'stated');
   const blocks = blocksOf(data.schedule, id);
   assert.ok(blocks.length >= 4);
-  // Sessions of 120 minutes, the last perhaps shorter: never longer.
-  for (const b of blocks) assert.ok(b.end_ts - b.start_ts <= 120 * MIN, `a block of ${(b.end_ts - b.start_ts) / MIN} minutes`);
+  assertSessions(blocks, 120);
   await del(`/tasks/${id}`);
   await reset();
 });

@@ -115,8 +115,9 @@ export function detachOccurrence(event, { keep }) {
 }
 
 /**
- * Generate missing occurrences up to SERIES_DAYS ahead, then lay out the flexible ones. A series
- * that keeps its zone counts its days and places its time on that zone's clock.
+ * Generate missing occurrences up to SERIES_DAYS ahead (from today, and an earlier day's occurrence
+ * that is still under way), then lay out the flexible ones. A series that keeps its zone counts its
+ * days and places its time on that zone's clock.
  * → how many occurrences were added or moved
  */
 export function refreshSeries(now) {
@@ -127,9 +128,13 @@ export function refreshSeries(now) {
   return db.transaction(() => {
     let written = 0;
     for (const s of db.prepare('SELECT * FROM event_series').all().map(rowToSeries)) {
-      for (const day of occurrenceDays(s, seriesDay(s, now), seriesDay(s, horizon))) {
+      // From the day of the earliest occurrence that may still be under way: one that began before
+      // midnight and has not ended is made too; one of an earlier day that has ended is not.
+      const today = seriesDay(s, now);
+      for (const day of occurrenceDays(s, seriesDay(s, now - s.duration_minutes * MIN), seriesDay(s, horizon))) {
         if (skipped.get(s.id, day)) continue;
         const start = s.keep_zone ? atMinuteIn(day, s.start_minute, s.zone) : atMinute(day, s.start_minute);
+        if (day < today && start + s.duration_minutes * MIN <= now) continue;
         written += insert.run(uid(), s.title, start, start + s.duration_minutes * MIN, s.color, now, s.id, day, start, s.travel_before_minutes, s.travel_after_minutes).changes;
       }
     }

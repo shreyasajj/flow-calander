@@ -39,10 +39,12 @@ describe('reading', () => {
   after(() => server?.stop());
 
   test('reading the plan twice returns the same block ids', async () => {
-    for (const title of ['Write report', 'Review budget', 'Plan offsite']) await post(server, '/tasks', { title, duration_minutes: 90 });
+    const ids = [];
+    for (const title of ['Write report', 'Review budget', 'Plan offsite']) ids.push((await post(server, '/tasks', { title, duration_minutes: 90 })).data.task.id);
     const first = (await server.api('/schedule')).data;
     const second = (await server.api('/schedule')).data;
-    assert.equal(first.blocks.length, 3);
+    // Every task is planned; one may be split where the working day ends, depending on the hour.
+    assert.deepEqual([...new Set(first.blocks.map((b) => b.task_id))].sort(), ids.sort());
     assert.deepEqual(second, first);
     assert.ok(first.planId && first.generatedAt);
   });

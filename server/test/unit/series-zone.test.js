@@ -91,3 +91,16 @@ test('when the planning zone changes, a kept series keeps its moments and a rout
     process.env.TZ = 'America/New_York';
   }
 });
+
+test('a series made while its first occurrence is under way since the day before has that occurrence', () => {
+  // 00:05 in New York: a daily shift that began at 23:35 yesterday and runs to 00:35.
+  const now = Date.parse('2030-05-15T04:05:00Z');
+  const start = now - H / 2;
+  const series = make({ title: 'Night shift', start_ts: start, end_ts: start + H }, now);
+  const all = occurrences(series.id);
+  assert.deepEqual([all[0].occurrence_day, all[0].start_ts, all[0].end_ts], ['2030-05-14', start, start + H], 'the one under way');
+  assert.equal(all[1].occurrence_day, '2030-05-15');
+  // One that already ended the day before is not made, as before.
+  const morning = make({ title: 'Morning run', start_ts: now - 18 * H, end_ts: now - 17 * H }, now);
+  assert.equal(occurrences(morning.id)[0].occurrence_day, '2030-05-15');
+});
