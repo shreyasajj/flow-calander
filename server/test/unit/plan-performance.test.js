@@ -59,3 +59,19 @@ test('the same plans with sessions and breaks stay within the budget', () => {
     assert.ok(ms < BUDGET_MS, `median ${ms.toFixed(1)} ms, budget ${BUDGET_MS} ms`);
   }
 });
+
+test('an overloaded plan with rules, the ladder, reasons and options stays within the budget', () => {
+  // Half the deadlines hard, kinds of activity, transitions, small tasks and a target, and forty
+  // four-hour obligations: the ladder tries its rungs in every round of settling and in every option.
+  const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30, with: { hard: 0.5 }, day: {}, rules: true });
+  const day = 24 * 60 * 60 * 1000;
+  const tasks = [...input.tasks, ...Array.from({ length: 40 }, (_, i) => ({
+    id: `h${i}`, title: `Obligation ${i}`, priority: 'high', status: 'todo', category: i % 3 ? 'work' : 'personal',
+    duration_minutes: 240, min_chunk_minutes: 60, deadline_ts: input.now + ((i % 5) + 1) * day, deadline_kind: 'hard', created_at: i,
+  }))];
+  assert.ok(input.shape.transition && input.days, 'every feature is on');
+  const result = planSchedule({ ...input, tasks, makeId: ids('o') });
+  assert.ok(result.issues.slice(0, 3).some((i) => i.options.length), 'options were computed');
+  const ms = median(() => planSchedule({ ...input, tasks, makeId: ids('b') }));
+  assert.ok(ms < BUDGET_MS, `median ${ms.toFixed(1)} ms, budget ${BUDGET_MS} ms`);
+});

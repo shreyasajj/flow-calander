@@ -59,6 +59,30 @@ test('S-29: more obligations than time — each one reported with options that h
   }
 });
 
+test('S-29 with day shape: more obligations than time — reported with options that hold under the rules', () => {
+  // The same five obligations with sessions of at most four hours and breaks of 30 minutes (15 at
+  // the least): the breaks may be shortened, the work still does not fit, and every option offered
+  // is tried the way the replan after it runs, ladder and all.
+  const tasks = Array.from({ length: 5 }, (_, i) => task({ id: `s${i + 1}`, title: `Obligation ${i + 1}`, duration_minutes: 240, min_chunk_minutes: 60, deadline_ts: at(0, 17), deadline_kind: 'hard' }));
+  const shape = { focus: { preferred: 240, min: 60, max: 240 }, recovery: { minutes: 30, min: 15 } };
+  const input = { tasks, events: [], settings, now: at(0, 9), shape };
+  const r = plan(input);
+  // The second gets three hours after a full break: a shorter one would leave it 15 minutes, less
+  // than its minimum block, so no rung helps and nothing is relaxed; the break is said.
+  assert.deepEqual(r.relaxed, []);
+  assert.deepEqual(r.issues.map((i) => [i.kind, i.task_id, i.shortfall_minutes]), [
+    ['window_too_small', 's2', 60], ['hard_deadline_miss', 's3', 240], ['hard_deadline_miss', 's4', 240], ['hard_deadline_miss', 's5', 240],
+  ]);
+  assert.ok(r.issues.every((i) => i.because.some((b) => b.type === 'breaks' && b.minutes === 30)));
+  // The first three issues carry options (as without rules); each, once taken, removes its issue.
+  const offered = r.issues.slice(0, 3);
+  assert.ok(offered.every((i) => i.options.length > 0), 'each of the first three has an option');
+  for (const issue of offered) {
+    const after = plan(applyOption(input, r, issue, issue.options[0]));
+    assert.equal(after.issues.some((i) => i.task_id === issue.task_id), false, issue.task_id);
+  }
+});
+
 test('S-23: a meeting that moves onto planned work moves only that work', () => {
   const [a, b, c] = ['A', 'B', 'C'].map((title, i) => task({ id: title, title, created_at: i }));
   const before = plan({ tasks: [a, b, c], events: [], settings, now: at(0, 8) });

@@ -214,6 +214,17 @@ When pass 1 (obligations) cannot fit with all soft rules applied, soft rules are
 
 Sleep, fixed events, locked blocks, availability and travel buffers are never relaxed. If the obligation still does not fit, it is an issue (§5). The plan records which rungs were used, so the explanation "I shortened your break because the report is due at five" comes from data.
 
+**Settled (P4 Task 11).** What was built differs from the list above where the list met the rules of §8.3 and §8.5:
+
+- The whole of the planning (carry, release of kept positions, both passes) is one **attempt**. Attempts, in order: every rule; **recovery** (the breaks of obligations at `recovery.min`); **recovery and transitions** (the transitions of obligations at zero as well; travel and lead-ins stay). Rungs 1, 2 and 4 of the list are not rungs: releasing kept positions is already part of every attempt (§6), the target never applies to obligations (§8.5), and grouping never moves an obligation (§8.3).
+- A rung eases only pass 1: the gaps of a session that holds an obligation (the break after it), of the block of an obligation and the one after it. Work without a hard deadline keeps every break and transition, so a soft deadline never shortens a break.
+- The next attempt is made only while a hard deadline is still short and a gap that rung would shorten lies before the latest short deadline. An attempt is taken only when it leaves strictly less hard work short and makes no hard task short that was not; otherwise the plan with every rule stands (on a tie, the unrelaxed plan). A rung plans keeping every valid position, and also with the positions the plan with every rule released, and takes the one with less work short.
+- Every round of settling and every option tried runs the whole ladder, so the plan stored is the one the next replan makes and an option is tried as the replan after it will run. Settling stops when a round puts the same tasks in the same places.
+- **Never relaxed:** events, pinned and frozen blocks, windows, sleep, travel and commute, earliest starts, the maximum focus length, the minimum break.
+- `relaxed` is read from the plan's own blocks, so the same blocks always say the same: `{ rule: 'recovery', task_ids }` lists the obligations of every session followed by a break shorter than the profile's (and of the block after it), `{ rule: 'transitions', task_ids }` the obligations either side of a gap shorter than its transition. A shortened break kept from an earlier plan (frozen since) is therefore still said. Its recovery row carries `relaxed: true` and its shortened length.
+- A hard miss that remains gets the reason `breaks`: the minutes inside the task's window that the shortest breaks after its long sessions still hold (the maximum focus length is not counted).
+- A kept block closer to its neighbour than the transition between them is released (so a rung's positions do not outlive the rung), as one inside a break already was.
+
 ### 8.5 Utilisation target
 
 Discretionary time is planned up to a target share (default 65%) per day: pass 2 stops placing into a day's personal windows when the share is reached and moves to the next day. Pass 1 ignores the target. The unplanned remainder is shown as free time, not as failure.

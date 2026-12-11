@@ -174,7 +174,7 @@ function withRules(seed, input) {
     const start = Math.max(first.start_ts, Math.ceil(input.now / GRID_MS) * GRID_MS);
     add('after-session', { duration_minutes: 60, deadline_ts: start + (shape.focus.preferred + 30) * MIN, deadline_kind: 'hard', priority: 'high' });
   }
-  return withActivities(seed, { shape, tasks, events, ...(windows ? { windows } : {}) }, input);
+  return withLadder(seed, withActivities(seed, { shape, tasks, events, ...(windows ? { windows } : {}) }, input), input);
 }
 
 /** The kinds of activity a task may have (tasks.context). */
@@ -248,6 +248,45 @@ function withTarget(seed, shaped, input) {
   if (r() < 1 / 5) add('evening', { duration_minutes: 240, deadline_ts: day(2), deadline_kind: 'hard', priority: 'high' });
   if (r() < 1 / 4) add('work-at-home', { category: 'work', duration_minutes: pick([60, 120]) });
   return { ...shaped, tasks, days };
+}
+
+/**
+ * The relaxation ladder (Task 11), from a ninth random stream, for scenarios with windows and seeds
+ * from 2001 (the seeds before keep their inputs): from the first work window still ahead, an
+ * obligation of the preferred length due when it ends, then a second due exactly when it fits after
+ * the shortest break; two in three of them with a transition of an hour between their kinds, so that only
+ * dropping transitions makes it fit; a deadline an hour and a half into the night's sleep for four
+ * hours of work (1 in 3).
+ */
+function withLadder(seed, shaped, input) {
+  if (!shaped.windows || seed <= 2000) return shaped;
+  const r = seeded(seed * 15485863 + 3);
+  const pick = (list) => list[Math.floor(r() * list.length)];
+  const { preferred, min } = shaped.shape.focus;
+  // A shortest break of 30 minutes where the break is longer (1 in 2): above the 15 minutes that
+  // part two sessions anyway, so a break shortened below it shows.
+  const recovery = shaped.shape.recovery.minutes > 30 && r() < 1 / 2 ? { ...shaped.shape.recovery, min: 30 } : shaped.shape.recovery;
+  const shortest = recovery.min;
+  const tasks = [...shaped.tasks];
+  const shape = { ...shaped.shape, recovery, transition: { ...shaped.shape.transition, pairs: { ...shaped.shape.transition.pairs } } };
+  const add = (id, fields) => tasks.push({ id, title: id, priority: 'high', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_kind: 'hard', created_at: 6, project_id: null, ...fields });
+  const tight = pick([min, preferred - 15, preferred]);
+  // The first stretch of work time, free of events and busy time, that holds both with the shortest break.
+  const taken = merge([...shaped.events, ...(input.busy ?? [])].map((x) => [x.start_ts, x.end_ts]));
+  const free = shaped.windows.filter((w) => w.area === 'work' && !w.discretionary && w.end_ts > input.now)
+    .flatMap((w) => subtract(Math.max(w.start_ts, ceilGrid(input.now)), w.end_ts, taken))
+    .find(([a, b]) => b - ceilGrid(a) >= (preferred + shortest + tight) * MIN);
+  const start = free && ceilGrid(free[0]);
+  const switching = r() < 2 / 3;
+  if (start) {
+    const [a, b] = [pick(KINDS), pick(KINDS)];
+    if (switching) shape.transition.pairs[`${a}>${b}`] = 60;
+    add('ladder-lead', { priority: 'asap', duration_minutes: preferred, min_chunk_minutes: preferred, deadline_ts: start + preferred * MIN, context: a });
+    add('ladder-tight', { duration_minutes: tight, min_chunk_minutes: tight, deadline_ts: start + (preferred + shortest + tight) * MIN, context: b });
+  }
+  const night = (input.busy ?? []).find((x) => x.type === 'sleep' && x.start_ts > input.now);
+  if (night && r() < 1 / 3) add('ladder-night', { duration_minutes: 240, min_chunk_minutes: 60, deadline_ts: night.start_ts + 90 * MIN });
+  return { ...shaped, shape, tasks };
 }
 
 // ---------- the shape of a day (P4): concrete windows, busy time and the model they come from ----------
@@ -810,13 +849,15 @@ export const SHAPE_RULES = {
     }
   },
   'a long streak is followed by a break'(input, result, { previous } = {}) {
+    // A break the plan says it shortened (the ladder) may be as short as the shortest, next to an obligation.
     const rule = 'a long streak is followed by a break';
-    const { min, recovery } = rulesMs(input);
+    const { min, recovery, recoveryMin } = rulesMs(input);
     const list = streaksOf(input, result, previous);
     list.forEach((s, i) => {
       const next = list[i + 1];
       if (!next || s.end - s.start < min || !(s.placed || next.blocks[0].placed)) return;
-      if (next.start - s.end < recovery) fail(input, rule, `${describeStreak(s)} is followed at ${fmt(next.start)} by ${next.blocks[0].task_id}`);
+      const least = saidFor(result, 'recovery', ...s.blocks, next.blocks[0]) ? recoveryMin : recovery;
+      if (next.start - s.end < least) fail(input, rule, `${describeStreak(s)} is followed at ${fmt(next.start)} by ${next.blocks[0].task_id}`);
     });
   },
   'every long streak has its recovery row and nothing else does'(input, result, { previous } = {}) {
@@ -862,7 +903,7 @@ export const SHAPE_RULES = {
   },
   'the gap between two blocks covers the transition between them'(input, result, { previous } = {}) {
     for (const { a, b, ta, tb } of neighbours(input, result, previous)) {
-      if (!(a.placed || b.placed)) continue;
+      if (!(a.placed || b.placed) || saidFor(result, 'transitions', a, b)) continue;
       const cost = transitionOf(input, ta, tb);
       if (b.start_ts - a.end_ts < cost * MIN) fail(input, 'the gap between two blocks covers the transition between them', `${describe(b)} starts ${(b.start_ts - a.end_ts) / MIN} minutes after ${describe(a)}; the transition is ${cost}`);
     }
@@ -920,6 +961,22 @@ export const SHAPE_RULES = {
       }
     }
   },
+  'a break shorter than the profile\'s is always announced'(input, result, { previous } = {}) {
+    // The ladder may shorten the break after a session to the shortest; the plan then names an
+    // obligation of that session (or the one after it) under `relaxed` and the row says `relaxed`.
+    const rule = 'a break shorter than the profile\'s is always announced';
+    const { min, recovery, recoveryMin } = rulesMs(input);
+    const list = streaksOf(input, result, previous);
+    list.forEach((s, i) => {
+      const next = list[i + 1];
+      if (!next || s.end - s.start < min || !(s.placed || next.blocks[0].placed) || next.start - s.end >= recovery) return;
+      const what = `${describeStreak(s)} is followed at ${fmt(next.start)} by ${next.blocks[0].task_id}`;
+      if (!saidFor(result, 'recovery', ...s.blocks, next.blocks[0])) fail(input, rule, `${what} and relaxed does not say so`);
+      if (next.start - s.end < recoveryMin) fail(input, rule, `${what}, under the shortest break`);
+      const row = (result.shape ?? []).find((x) => x.kind === 'recovery' && x.start_ts >= s.end && x.end_ts <= next.start);
+      if (row && !row.relaxed) fail(input, rule, `${what} and its row is not marked relaxed`);
+    });
+  },
   'one row per gap'(input, result) {
     // Travel rows may overlap each other: a way there may lie in an event's way back (one journey).
     const rows = [...(result.shape ?? [])].sort((x, y) => x.start_ts - y.start_ts);
@@ -932,6 +989,11 @@ export const SHAPE_RULES = {
 };
 
 const ceilGrid = (t) => Math.ceil(t / GRID_MS) * GRID_MS;
+/** Whether the plan says it relaxed `rule` (recovery, transitions) for the task of any of the blocks. */
+function saidFor(result, rule, ...blocks) {
+  const ids = result.relaxed?.find((x) => x.rule === rule)?.task_ids ?? [];
+  return blocks.some((b) => ids.includes(b.task_id));
+}
 /** [a, b) less the sorted, merged `taken` list: [[s, e]]. */
 function subtract(a, b, taken) {
   const out = [];
@@ -970,9 +1032,10 @@ export function passRank(input) {
  * → neighbours, each with `continues` (the second joins the first's streak)
  */
 function unheld(input, result, previous) {
-  // With grouping a task may be placed before others that come earlier in the pass order, which a
-  // plan does not show: these rules are judged on plans made with grouping off (`group: false`).
-  if (input.shape.group !== false) return [];
+  // With grouping a task may be placed before others that come earlier in the pass order, and the
+  // ladder's rungs leave positions the next round keeps, which a plan does not show: these rules are
+  // judged on plans made with both off (`group: false`, `ladder: false`).
+  if (input.shape.group !== false || input.shape.ladder !== false) return [];
   const rank = passRank(input);
   const lists = areaLists(input);
   const taken = merge([...input.events, ...(input.busy ?? [])].map((x) => [x.start_ts, x.end_ts]));

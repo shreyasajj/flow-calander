@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { findIssues, isHard, leftOf, timeBefore, countedFrom } from './plan-issues.js';
 import {
-  shapeRows, travelOf, rulesOf, shapeContext, occupy, placeShaped, nextPiece, sessionAfter, needBetween, pastBlocks, breaksInProgress, cutExact, streaksOf, targetDays,
+  shapeRows, travelOf, rulesOf, transitionMinutes, shapeContext, occupy, placeShaped, nextPiece, sessionAfter, needBetween, pastBlocks, breaksInProgress, cutExact, streaksOf, targetDays,
 } from './plan-shape.js';
 
 const MIN = 60 * 1000;
@@ -337,7 +337,7 @@ function run(input, releaseBefore, drop = []) {
     // The minimum block holds for what is left too: release the latest kept block of a task that breaks it.
     const breaking = tasks.find((t) => keptOf.has(t.id) && (
       (remaining.get(t.id) > 0 && remaining.get(t.id) < minOf(t)) || keptOf.get(t.id).some((k) => k.ms < minOf(t))));
-    const release = breaking ? keptOf.get(breaking.id).at(-1).id : shape && brokenSession(shape, blocks, remaining, keptOf);
+    const release = breaking ? keptOf.get(breaking.id).at(-1).id : shape && brokenSession(shape, input.attempt, blocks, remaining, keptOf, taskById);
     if (!release) break;
     released.add(release);
   }
@@ -369,27 +369,44 @@ function run(input, releaseBefore, drop = []) {
   // A task placed past the target keeps that mark while its blocks are kept from the plan that placed it.
   const carriedIds = new Set(blocks.filter((b) => b.id !== undefined).map((b) => b.task_id));
   for (const id of input.previousRelaxed?.find((r) => r.rule === 'utilisation')?.task_ids ?? []) if (carriedIds.has(id) && taskById.get(id)?.deadline_ts != null) relaxed.add(id);
-  return { blocks, health, byTask, relaxed };
+  // How it was asked (what was released), so a rung of the ladder plans with the same.
+  return { blocks, health, byTask, relaxed, asked: [releaseBefore, drop] };
 }
+
+/** The rules of rung `attempt` of the ladder: 1, breaks at their minimum; 2, also no transitions. */
+const rungRules = (shape, attempt) => (attempt
+  ? { ...shape, recovery: shape.recoveryMin, ...(attempt === 2 ? { transition: undefined } : {}) }
+  : shape);
 
 /**
  * With rules, blocks carried over are judged by validity alone, so blocks kept from different plans
  * can together break a session's rules. The latest kept block of a session is released when the
  * session is longer than the preferred length and does not finish its last task (that task has work
  * left, or a later block), or when it is at least the minimum length and the next session starts
- * within the break (then the first block of the next session, when kept, goes instead).
+ * within the break (then the first block of the next session, when kept, goes instead). First, a
+ * kept block closer to its neighbour than the transition between them (kept from a plan that
+ * shortened it) is released. In a rung of the ladder (`attempt`) the gaps next to an obligation
+ * are judged by that rung's rules.
  * → a block id, or null
  */
-function brokenSession(shape, blocks, remaining, keptOf) {
+function brokenSession(shape, attempt, blocks, remaining, keptOf, taskById) {
   const kept = new Set([...keptOf.values()].flat().map((k) => k.id));
   const sorted = [...blocks].sort(byStart);
+  // A rung eases only the gaps next to an obligation (a break: after a session that holds one, or before one).
+  const rulesAt = (...list) => (list.some((x) => isHard(taskById.get(x.task_id))) ? rungRules(shape, attempt) : shape);
+  for (const [i, b] of sorted.entries()) {
+    const a = sorted[i - 1];
+    if (!a || b.start_ts - a.end_ts >= transitionMinutes(rulesAt(a, b).transition, taskById.get(a.task_id), taskById.get(b.task_id)) * MIN) continue;
+    const loose = [b, a].find((x) => kept.has(x.id));
+    if (loose) return loose.id;
+  }
   const streaks = streaksOf(sorted);
   for (const [k, streak] of streaks.entries()) {
     const last = streak.blocks.at(-1);
     const len = streak.end - streak.start;
     const unfinished = remaining.get(last.task_id) > 0 || sorted.some((b) => b.task_id === last.task_id && b.start_ts > last.start_ts);
     const next = streaks[k + 1];
-    const tooClose = len >= shape.min && next && next.start - streak.end < shape.recovery;
+    const tooClose = len >= shape.min && next && next.start - streak.end < rulesAt(...streak.blocks, next.blocks[0]).recovery;
     if (!(len > shape.preferred && unfinished) && !tooClose) continue;
     if (tooClose && kept.has(next.blocks[0].id)) return next.blocks[0].id;
     const latest = streak.blocks.filter((b) => kept.has(b.id)).at(-1);
@@ -436,7 +453,12 @@ function placeByRules(input, { free, pads, remaining, blocks, order, startFrom }
     remaining.set(task.id, left);
     return pieces;
   };
+  // The ladder (relaxed attempts) shortens the breaks, then the transitions, of obligations only.
+  ctx.rules = rungRules(shape, input.attempt);
+  ctx.rec = ctx.rules.recovery;
   for (const task of order.filter(isHard)) placeTask(task, fromOf(task), false);
+  ctx.rec = shape.recovery;
+  ctx.rules = shape;
 
   const soft = order.filter((t) => !isHard(t));
   const small = new Set(soft.filter((t) => remaining.get(t.id) > 0 && remaining.get(t.id) < shape.smallTask && !isUrgent(t)));
@@ -568,6 +590,58 @@ function bestRun(input) {
   return shortOf(moved, own) < shortOf(best, own) && !better(bestScore, s) ? moved : best;
 }
 
+/** Hard tasks short of their deadline inside the horizon: Map(id → ms short). */
+function hardShort(input, result) {
+  return new Map(lateTasks(input, result).filter(isHard)
+    .map((t) => [t.id, leftOf(t) - timeBefore(result.byTask.get(t.id), t.deadline_ts, countedFrom(t, input.now))]));
+}
+const total = (short) => [...short.values()].reduce((a, b) => a + b, 0);
+
+/**
+ * Whether the plan has, before `until`, a gap the ladder's rung `level` would shorten: a break after
+ * a session of at least the minimum (1), or a transition above zero (2).
+ */
+function gapToShorten(input, result, level, until) {
+  const timeline = [...input.past, ...result.blocks].sort(byStart);
+  if (level === 1) return streaksOf(timeline).some((s) => s.end - s.start >= input.shape.min && s.end < until);
+  const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+  return timeline.some((a, i) => {
+    const b = timeline[i + 1];
+    return b && a.end_ts < until && taskById.has(a.task_id) && taskById.has(b.task_id) && needBetween(input.shape, { task: taskById.get(a.task_id) }, { task: taskById.get(b.task_id) }) > 0;
+  });
+}
+
+/**
+ * The relaxation ladder (docs/SCHEDULING.md §8.4): the whole of an attempt (bestRun) with every
+ * rule, then, while a hard deadline is short and a gap the next rung would shorten lies before the
+ * latest short deadline, with the breaks of obligations at their minimum (1), then also without
+ * their transitions (2). A rung is taken only when it leaves less hard work short and makes no hard
+ * task late that was not. → the run taken
+ */
+function ladderRun(input) {
+  const first = bestRun(input);
+  if (!input.shape?.ladder) return first;
+  let best = first;
+  let short = hardShort(input, first);
+  for (const level of [1, 2]) {
+    if (!total(short)) break;
+    const until = Math.max(...[...short.keys()].map((id) => input.tasks.find((t) => t.id === id).deadline_ts));
+    if (!gapToShorten(input, best, level, until)) continue;
+    // The rung plans keeping every valid position, and with the kept positions the plan with every
+    // rule released (when it released any): the one with less hard work short (keeping, on a tie).
+    const relaxedInput = { ...input, attempt: level };
+    let next = run(relaxedInput, -Infinity);
+    if (total(hardShort(input, next)) && (first.asked[0] !== -Infinity || first.asked[1].length)) {
+      const released = run(relaxedInput, ...first.asked);
+      if (total(hardShort(input, released)) < total(hardShort(input, next))) next = released;
+    }
+    const nextShort = hardShort(input, next);
+    if (total(nextShort) >= total(short) || [...nextShort.keys()].some((id) => !short.has(id))) continue;
+    [best, short] = [next, nextShort];
+  }
+  return best;
+}
+
 /**
  * Give every block a row: a carried block keeps its own; a task's new blocks, in time order, take
  * over that task's previous rows that were not carried, in time order (unpinned); any other block
@@ -675,7 +749,7 @@ export function planSchedule({
   const rows = shapeRows(input, blocks);
   // An option is tried on the plan just made, as the replan after taking it will be.
   let tried = 0;
-  const relaxed = relaxedOf(best);
+  const relaxed = relaxedOf(input, best);
   const trial = (changed) => settle({ ...changed, previous: blocks, previousRelaxed: relaxed, fresh: false }, () => `trial-${tried++}`).best;
   const result = { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial), shape: rows, relaxed };
   // With rules, the blocks that ended a short while ago go with the plan: once they are no longer
@@ -683,8 +757,35 @@ export function planSchedule({
   return input.shape ? { ...result, past: input.past } : result;
 }
 
-/** What a run relaxed, as the plan lists it: [{ rule, task_ids }]. */
-const relaxedOf = (result) => (result.relaxed.size ? [{ rule: 'utilisation', task_ids: [...result.relaxed].sort() }] : []);
+/**
+ * What a run relaxed, as the plan lists it: [{ rule, task_ids }]. Read from the plan itself, so the
+ * same blocks always say the same: the obligations of a session followed by a shorter break than
+ * the profile's (or of the block after it), and either side of a shorter transition; then the
+ * tasks placed past the target.
+ */
+function relaxedOf(input, result) {
+  const recovery = new Set();
+  const transitions = new Set();
+  if (input.shape) {
+    const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+    const timeline = [...input.past, ...result.blocks].sort(byStart);
+    const hardOf = (...list) => list.map((b) => taskById.get(b.task_id)).filter((t) => t && isHard(t)).map((t) => t.id);
+    for (const streak of streaksOf(timeline)) {
+      const next = timeline[streak.last + 1];
+      if (next && streak.end - streak.start >= input.shape.min && next.start_ts - streak.end < input.shape.recovery) {
+        for (const id of hardOf(...streak.blocks, next)) recovery.add(id);
+      }
+    }
+    timeline.forEach((b, i) => {
+      const [ta, tb] = [timeline[i - 1], b].map((x) => x && taskById.get(x.task_id));
+      if (ta && tb && b.start_ts - timeline[i - 1].end_ts < transitionMinutes(input.shape.transition, ta, tb) * MIN) {
+        for (const id of hardOf(timeline[i - 1], b)) transitions.add(id);
+      }
+    });
+  }
+  const said = (rule, ids) => (ids.size ? [{ rule, task_ids: [...ids].sort() }] : []);
+  return [...said('recovery', recovery), ...said('transitions', transitions), ...said('utilisation', result.relaxed)];
+}
 
 /** Rounds of planning again from a plan's own result before it is taken as it is. */
 export const SETTLE_ROUNDS = 3;
@@ -698,12 +799,13 @@ export const SHAPED_SETTLE_ROUNDS = 8;
  * look at the same input gives. → { best (the run), blocks (with rows) }
  */
 function settle(input, makeId, rounds = SETTLE_ROUNDS) {
-  let best = bestRun(input);
+  let best = ladderRun(input);
   let blocks = assignRows(best.blocks, input.previous, makeId);
   for (let round = 0; round < rounds; round++) {
-    const next = bestRun({ ...input, previous: blocks, previousRelaxed: relaxedOf(best), fresh: false });
-    const rows = new Map(blocks.map((b) => [b.id, b]));
-    const same = next.blocks.length === blocks.length && next.blocks.every((b) => rows.get(b.id)?.start_ts === b.start_ts && rows.get(b.id).end_ts === b.end_ts);
+    const next = ladderRun({ ...input, previous: blocks, previousRelaxed: relaxedOf(input, best), fresh: false });
+    // The same places for the same tasks: carried or placed again where they were.
+    const at = (list) => list.map((b) => `${b.task_id} ${b.start_ts} ${b.end_ts}`).sort().join();
+    const same = at(next.blocks) === at(blocks);
     if (same) break;
     best = next;
     blocks = assignRows(next.blocks, blocks, makeId);

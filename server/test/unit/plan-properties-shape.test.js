@@ -10,17 +10,22 @@ import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, replanOf, s
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 const FIELDS = { hard: 0.5, earliest: 0.15, done: 0.15, beyond: 0.03 };
-/** 250 ordinary seeds and 50 dense ones, each with a day's shape and rules. */
+/** 250 ordinary seeds and 50 dense ones, each with a day's shape and rules; 90 more with obligations that need the ladder. */
 const INPUTS = [
   ...range(1, 250).map((seed) => scenario(seed, { with: FIELDS, day: {}, rules: true })),
   ...range(1001, 1050).map((seed) => scenario(seed, { tasks: 60, events: 40, horizonDays: 10, with: FIELDS, day: {}, rules: true })),
+  ...range(2001, 2090).map((seed) => scenario(seed, { with: FIELDS, day: {}, rules: true })),
 ];
 const ALL_RULES = { ...RULES, ...SHAPE_RULES };
 
 const plan = (input, prefix = 'b') => planSchedule({ ...input, makeId: ids(prefix) });
 const plans = new Map(INPUTS.map((input) => [input, plan(input)]));
-/** The same inputs with grouping off: where the pass order is the order of placement. */
-const UNGROUPED = INPUTS.map((input) => ({ ...input, shape: { ...input.shape, group: false } }));
+/**
+ * The same inputs with grouping and the ladder off: where the pass order is the order of placement.
+ * Not the ladder's seeds: their obligations, built to collide, move blocks from one round of
+ * settling to the next, and a block kept from an earlier round is not where the pass order puts it.
+ */
+const UNGROUPED = INPUTS.filter((input) => input.seed < 2000).map((input) => ({ ...input, shape: { ...input.shape, group: false, ladder: false } }));
 const ungrouped = new Map(UNGROUPED.map((input) => [input, plan(input)]));
 
 for (const [name, rule] of Object.entries(ALL_RULES)) {
@@ -65,6 +70,10 @@ const VARIATIONS = INPUTS.flatMap((input) => {
   const out = [];
   const add = (name, varied) => out.push([name, varied, plan(varied, 'v')]);
   add('again', replanOf(input, a));
+  // The ladder's seeds are only planned again as they are: their other variations move now past
+  // obligations already late, and a block settling has just placed can then fall in the freeze
+  // window next to one that is released and moved.
+  if (input.seed > 2000) return out;
   add('new task', replanOf(input, a, { tasks: [...input.tasks, newcomer(input)] }));
   add('twenty minutes later', replanOf(input, a, { now: input.now + 20 * MIN }));
   const pinned = a.blocks.map((b, i) => (i % 7 === 0 ? { ...b, locked: 1 } : b));
@@ -180,20 +189,90 @@ const onTime = (input, result) => new Map(input.tasks.filter((t) => t.deadline_t
   minutesBefore(result.blocks.filter((b) => b.task_id === t.id), t.deadline_ts) >= t.duration_minutes - (t.done_minutes ?? 0)]));
 
 test('grouping never makes a deadline late', () => {
-  for (const [i, input] of INPUTS.entries()) {
-    const grouped = onTime(input, plans.get(input));
+  // Both with the ladder off: a rung taken in one and not the other would be what differs.
+  for (const [i, input] of INPUTS.filter((x) => x.seed < 2000).entries()) {
+    const grouped = onTime(input, plan({ ...input, shape: { ...input.shape, ladder: false } }));
     for (const [id, ok] of onTime(input, ungrouped.get(UNGROUPED[i]))) {
       if (ok) assert.ok(grouped.get(id), `seed ${input.seed}: ${id} is on time without grouping and late with it`);
     }
   }
 });
 
+// ---------- the relaxation ladder (Task 11) ----------
+
+/** Minutes each hard task inside the horizon is short of its deadline. */
+const hardShort = (input, result) => new Map(input.tasks.filter((t) => t.deadline_kind === 'hard' && t.deadline_ts != null && t.deadline_ts <= input.now + input.settings.horizonDays * 24 * 60 * MIN)
+  .map((t) => [t.id, Math.max(0, t.duration_minutes - (t.done_minutes ?? 0) - minutesBefore(result.blocks.filter((b) => b.task_id === t.id), t.deadline_ts))]));
+const sum = (map) => [...map.values()].reduce((a, b) => a + b, 0);
+const rungs = (result) => result.relaxed.filter((x) => x.rule === 'recovery' || x.rule === 'transitions');
+/** The plans that took a rung, each with the plan of the same input without the ladder. */
+const LADDERED = INPUTS.filter((input) => rungs(plans.get(input)).length)
+  .map((input) => [input, plans.get(input), plan({ ...input, shape: { ...input.shape, ladder: false } }, 'n')]);
+
+test('breaks are not shortened for nothing', () => {
+  // A plan that says it relaxed a break or a transition leaves less hard work short than the plan
+  // without the ladder; one that does not, holds every break (a long streak is followed by a break).
+  for (const [input, withLadder, without] of LADDERED) {
+    assert.ok(sum(hardShort(input, withLadder)) < sum(hardShort(input, without)), `seed ${input.seed}: relaxed ${JSON.stringify(rungs(withLadder))} for nothing`);
+  }
+});
+
+test('a relaxation never makes another obligation worse', () => {
+  for (const [input, withLadder, without] of LADDERED) {
+    const before = hardShort(input, without);
+    for (const [id, short] of hardShort(input, withLadder)) {
+      assert.ok(!short || before.get(id), `seed ${input.seed}: ${id} is on time without the ladder and late with it`);
+    }
+  }
+});
+
+test('no rung of the ladder touches sleep, travel or availability', () => {
+  // Every rule of a plan without rules (windows, events, busy time, travel) and the maximum focus
+  // length, on the plans that took a rung.
+  const rules = [...Object.values(RULES), SHAPE_RULES['no streak is longer than the maximum focus length']];
+  for (const [input, result] of LADDERED) for (const rule of rules) rule(input, result);
+});
+
+test('an option is tried as the replan after it runs, ladder and all', () => {
+  // A late obligation planned in full, among the issues with options, in a plan that took a rung:
+  // when moving its deadline to its last block's end makes the replan (ladder and all) meet it
+  // and costs no other task, that option is offered. Tried without the ladder it would be missed.
+  let checked = 0;
+  for (const [input, result] of LADDERED) {
+    for (const issue of result.issues.slice(0, 3)) {
+      if (issue.kind !== 'hard_deadline_miss' || result.health[issue.task_id].unscheduledMinutes) continue;
+      const to = Math.max(...result.blocks.filter((b) => b.task_id === issue.task_id).map((b) => b.end_ts));
+      const option = { action: 'extend_deadline', to };
+      const after = plan(applyOption(input, result, issue, option), 'o');
+      const beforeLate = onTime(input, result);
+      const harmless = input.tasks.every((t) => t.id === issue.task_id
+        || ((!beforeLate.has(t.id) || !beforeLate.get(t.id) || onTime(input, after).get(t.id)) && after.health[t.id].unscheduledMinutes <= result.health[t.id].unscheduledMinutes));
+      if (after.issues.some((i) => i.task_id === issue.task_id) || !harmless) continue;
+      checked += 1;
+      assert.ok(issue.options.some((o) => o.action === 'extend_deadline' && o.to === to), `seed ${input.seed}: ${issue.task_id} is not offered ${JSON.stringify(option)}`);
+    }
+  }
+  assert.ok(checked > 10, `${checked} options checked`);
+});
+
+test('the corpus reaches every rung of the ladder', () => {
+  const all = [...plans.values()];
+  const said = (r) => new Set(rungs(r).map((x) => x.rule));
+  const first = all.filter((r) => said(r).has('recovery') && !said(r).has('transitions')).length;
+  const both = all.filter((r) => said(r).has('recovery') && said(r).has('transitions')).length;
+  const none = all.filter((r) => r.issues.some((i) => i.because.some((b) => b.type === 'breaks'))).length;
+  assert.ok(first > 40, `${first} plans with shorter breaks only`);
+  assert.ok(both > 20, `${both} plans with shorter breaks and no transitions`);
+  assert.ok(none > 20, `${none} plans where no rung was enough and the breaks are said`);
+});
+
 test('a small task is never the reason a session starts later', () => {
   // Small tasks of no project (grouping may pull one of a project into its session) are removed and
   // the plan made again from nothing. Settling keeps positions from round to round, so a block may
   // start elsewhere; but no other task has less time planned or misses a deadline it met without them.
+  // The ladder off (and not its seeds): a rung's positions, kept by the next round, would be what differs.
   let removed = 0;
-  for (const input of INPUTS) {
+  for (const input of UNGROUPED.map((i) => ({ ...i, shape: { ...i.shape, group: undefined } }))) {
     const small = new Set(input.tasks.filter((t) => isSmall(input, t) && !t.project_id).map((t) => t.id));
     if (!small.size) continue;
     removed += small.size;
@@ -219,7 +298,7 @@ test('the corpus reaches every shape of a transition, a group and a small task',
   const leadIn = all.filter(([i, r]) => neighbours(i, r).some((n) => n.long && n.tb?.travel_before_minutes
     && n.b.start_ts - n.tb.travel_before_minutes * MIN < n.a.end_ts + i.shape.recovery.minutes * MIN)).length;
   assert.ok(leadIn > 40, `${leadIn} plans with a way there inside a break's time`);
-  const pulled = INPUTS.filter((input, i) => JSON.stringify(placements(plans.get(input))) !== JSON.stringify(placements(ungrouped.get(UNGROUPED[i])))).length;
+  const pulled = INPUTS.filter((input) => input.seed < 2000).filter((input, i) => JSON.stringify(placements(plans.get(input))) !== JSON.stringify(placements(ungrouped.get(UNGROUPED[i])))).length;
   assert.ok(pulled > 60, `${pulled} plans changed by grouping`);
   const later = all.filter(([i, r]) => {
     // In the plain pass order the small task comes first; it is placed after the larger one.

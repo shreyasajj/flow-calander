@@ -1,7 +1,7 @@
 // What does not fit, why, and what would fix it — pure, like plan.js, and imports nothing else.
 // Every option is checked by planning again with that one change, from the plan that offers it.
 import { clipWindows, mergeIntervals, subtractBusy, taskOrder, horizonEndOf, firstEndingAfter, GRID_MS } from './plan.js';
-import { travelOf } from './plan-shape.js';
+import { travelOf, streaksOf } from './plan-shape.js';
 
 const MIN = 60 * 1000;
 /** Only the first issues carry options: each option costs a plan. */
@@ -109,7 +109,8 @@ function detect(input, { blocks, health }) {
  * What is in the way of `problem`, largest first, at most five: events, hard busy time by type
  * (sleep, travel, commute), other tasks' blocks and the time outside the task's hours inside its window; the time it lacks even with the whole window
  * (too_late); and free time it could not use (fragments; for a soft personal task under a target,
- * kept_free: what the target holds back). → { because, available (ms) }
+ * kept_free: what the target holds back); with rules, for a missed deadline, the shortest breaks
+ * after sessions that no rung of the ladder may shorten further (breaks). → { because, available (ms) }
  */
 function reasons(input, { blocks }, problem) {
   const { tasks, events, busy } = input;
@@ -148,6 +149,14 @@ function reasons(input, { blocks }, problem) {
   // With a target, free time a soft personal task could not use is time the target keeps free.
   const kept = input.days && task.category === 'personal' && !isHard(task);
   if (unused > 0) because.push({ type: kept ? 'kept_free' : 'fragments', ms: unused });
+  // With rules: the shortest break after each session of at least the minimum, inside the window.
+  if (input.shape && DEADLINE_KINDS.has(kind)) {
+    const held = streaksOf([...input.past, ...blocks].sort((a, b) => a.start_ts - b.start_ts))
+      .filter((s) => s.end - s.start >= input.shape.min)
+      .map((s) => [s.end, s.end + input.shape.recoveryMin]);
+    const ms = windows.reduce((sum, [a, b]) => sum + within(mergeIntervals(held), a, b), 0);
+    if (ms > 0) because.push({ type: 'breaks', ms });
+  }
   const eventTime = mergeIntervals([...events, ...busy].map((e) => [e.start_ts, e.end_ts]));
   return { because, available: inHours - windows.reduce((sum, [a, b]) => sum + within(eventTime, a, b), 0) };
 }

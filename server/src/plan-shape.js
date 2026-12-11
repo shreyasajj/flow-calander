@@ -27,10 +27,12 @@ export function rulesOf(shape) {
     max: shape.focus.max * MIN,
     recovery: shape.recovery.minutes * MIN,
     recoveryMin: shape.recovery.min * MIN,
-    // Absent: no transition gaps, no small-task pass. `group: false` turns grouping off (tests).
+    // Absent: no transition gaps, no small-task pass. `group: false` turns grouping off and
+    // `ladder: false` the relaxation ladder (tests).
     transition: shape.transition,
     smallTask: (shape.smallTask ?? 0) * MIN,
     group: shape.group !== false,
+    ladder: shape.ladder !== false,
   };
 }
 
