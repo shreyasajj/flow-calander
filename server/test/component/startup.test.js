@@ -223,3 +223,26 @@ test('the server enforces foreign keys: a day type deleted takes the past dates 
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('an act left open by a crash is closed at start-up: writes work and record nothing into it', async () => {
+  const dataDir = tempDir();
+  let server = await startServer({}, { dataDir });
+  try {
+    await server.stop();
+    const side = new Database(path.join(dataDir, 'flow.db'));
+    side.prepare("INSERT INTO journal (id, ts, actor, verb, summary) VALUES ('crashed', 1, 'user', 'x', 'x')").run();
+    side.prepare("INSERT INTO journal_open (one, entry_id) VALUES (1, 'crashed')").run();
+    side.close();
+    server = await startServer({}, { dataDir });
+    const made = await server.api('/tasks', { method: 'POST', body: { title: 'After the crash' } });
+    assert.equal(made.status, 200, JSON.stringify(made.data));
+    assert.equal(made.data.journal.undoable, true);
+    const after = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+    assert.equal(after.prepare("SELECT COUNT(*) AS n FROM journal_changes WHERE entry_id = 'crashed'").get().n, 0);
+    assert.equal(after.prepare('SELECT COUNT(*) AS n FROM journal_open').get().n, 0);
+    after.close();
+  } finally {
+    await server.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

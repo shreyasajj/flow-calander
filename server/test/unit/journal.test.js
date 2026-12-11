@@ -6,7 +6,7 @@ import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import {
-  act, note, setPlan, listEntries, getLine, getEntry, prune, quoted, titleOf, JournalError,
+  act, note, setPlan, listEntries, getLine, getEntry, prune, quoted, titleOf, JournalError, closeOpenActs,
   dataChanges, auditSummary, actorOf, clockOf, clockOfMinute, NOT_AUDITED, MAX_CHANGES, IMAGES_KEPT_MS, ENTRIES_KEPT_MS, ENTRIES_KEPT,
 } from '../../src/journal.js';
 import { sayTime } from '../../src/intents.js';
@@ -345,4 +345,13 @@ test('paging by the last line read loses no line that shares its millisecond', (
   assert.equal(seen.size, 120);
   // A line no longer stored (pruned meanwhile): its time alone is the cursor.
   assert.equal(listEntries(db, { limit: 200, before: NOW - 1, beforeId: 'gone' }).entries.length, 80);
+});
+
+test('closing open acts clears a row left in journal_open, and says whether there was one', () => {
+  const db = fresh();
+  assert.equal(closeOpenActs(db), false);
+  db.prepare("INSERT INTO journal (id, ts, actor, verb, summary) VALUES ('x', 1, 'user', 'x', 'x')").run();
+  db.prepare("INSERT INTO journal_open (one, entry_id) VALUES (1, 'x')").run();
+  assert.equal(closeOpenActs(db), true);
+  assert.equal(count(db, 'journal_open'), 0);
 });

@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { dataDir, isValidTimeZone } from './config.js';
 import { upgrade } from './migrations/index.js';
+import { closeOpenActs } from './journal.js';
 import { DEFAULT_WORK_HOURS, DEFAULT_PERSONAL_HOURS, readSettings } from './settings.js';
 
 const DATA_DIR = dataDir(process.env, process.cwd());
@@ -16,6 +17,8 @@ db.pragma('foreign_keys = ON');
 // Throws (and so stops startup) when the database is from a newer Flow or a migration fails. The
 // journal triggers are installed again afterwards (docs/MIGRATIONS.md §5 rule 8).
 upgrade(db, undefined, { backupDir: path.join(DATA_DIR, 'backups') });
+// No act runs before anything else does: one left open is closed (journal.js closeOpenActs).
+closeOpenActs(db);
 
 export const uid = () => crypto.randomBytes(8).toString('hex');
 export const newSecret = () => crypto.randomBytes(16).toString('hex');

@@ -175,6 +175,15 @@ export function note(db, meta, { makeId, now }) {
   return { id, summary, undoable: false };
 }
 
+/**
+ * At start-up, no act is running: a row left in journal_open (an act is always closed in its own
+ * transaction, so only a hand edit or a fault leaves one) would make every act fail and every
+ * write record into it. → whether one was cleared
+ */
+export function closeOpenActs(db) {
+  return own(db, db.prepare('DELETE FROM journal_open').run()).changes > 0;
+}
+
 /** Link the plan an act caused to its line. */
 export function setPlan(db, journalId, planId) {
   own(db, db.prepare('UPDATE journal SET plan_id = ? WHERE id = ?').run(planId, journalId));
