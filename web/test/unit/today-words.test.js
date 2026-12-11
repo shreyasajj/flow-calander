@@ -101,6 +101,7 @@ describe('the words of Today', () => {
     expect(describeBoundary({ kind: 'pin', title: 'Gym' })).toBe('then “Gym”, which you pinned');
     expect(describeBoundary({ kind: 'obligation', title: 'Tax return', firm: true })).toBe('then start “Tax return” to be safe for its date');
     expect(describeBoundary({ kind: 'obligation', title: 'Paint', firm: false })).toBe('then start “Paint” to keep it on track');
+    expect(describeBoundary({ kind: 'planned', title: 'Tax', firm: true })).toBe('then “Tax” is planned');
     expect(describeBoundary({ kind: 'work_hours' })).toBe('then work starts');
     expect(describeBoundary({ kind: 'sleep' })).toBe('then it is bedtime');
     expect(describeBoundary({ kind: 'a_newer_kind' })).toBeNull();
@@ -117,6 +118,8 @@ describe('the words of Today', () => {
     expect(f({ free: false, context: 'sleep', until: null, because: { kind: 'sleep', at: at(1, 7, 30) } }).text).toBe(`Night until Tue ${fmtTime(at(1, 7, 30))}`);
     expect(f({ free: false, context: 'own_time', until: null, because: { kind: 'obligation', title: 'Report', at: at(0, 13) } }).text).toBe('Not free: “Report” should be started now');
     expect(f({ free: false, context: 'own_time', until: null, because: { kind: 'obligation', title: 'Report', at: at(0, 16) } }).text).toBe(`Not free: “Report” should be started by ${fmtTime(at(0, 16))}`);
+    // A block of the plan running now is never free.
+    expect(f({ free: false, context: 'own_time', until: null, because: { kind: 'block', id: 'p', title: 'Paint', at: at(0, 20), firm: false } }).text).toBe(`“Paint” is planned until ${fmtTime(at(0, 20))}`);
     expect(f({ free: false, context: 'a_newer_context', until: null, because: {} })).toBeNull();
     expect(f({ free: false, context: 'own_time', until: null })).toBeNull();
     expect(describeFreedom(null, NOW)).toBeNull();

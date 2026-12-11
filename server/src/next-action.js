@@ -38,7 +38,7 @@ const fixedWork = (input) => windowsOf(input).filter((w) => w.area === 'work' &&
  * before the end of its stretch and the next boundary the owner cannot move (an event, a pin, work
  * hours, bedtime): another obligation's recommended start is not one, so the answer does not flip
  * as the clock nears it; one short of its date (at risk or behind) needs no more than a minute. Its `until` is the first of those, its date, and the next obligation's
- * start (a soft one's never ends a hard one).
+ * start or planned block of another dated task (a soft one's never ends a hard one).
  * Ties between tasks: the project of the block covering now or just ended, the earlier planned
  * start, the planner's taskOrder (which ends on id).
  */
@@ -87,7 +87,8 @@ export function nextAction(input, plan, obligations, freedom) {
     const area = task.category === 'personal' ? 'personal' : 'work';
     const stretch = minus(areas[area], blocked).find(([s, e]) => s <= now && now < e);
     const hard = task.deadline_ts != null && task.deadline_kind === 'hard';
-    const next = boundaries(input, plan, obligations, { except: task.id }).find((b) => b.kind !== 'obligation' || (!fit && (b.firm || !hard)));
+    const movable = (b) => b.kind === 'obligation' || b.kind === 'planned';
+    const next = boundaries(input, plan, obligations, { except: task.id }).find((b) => !movable(b) || (!fit && (b.firm || !hard)));
     const ends = [stretch?.[1], next?.at, fit ? null : task.deadline_ts].filter((x) => x != null && x > now);
     return ends.length ? Math.min(...ends) : null;
   };

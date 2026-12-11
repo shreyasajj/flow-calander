@@ -415,6 +415,7 @@ export function describeBoundary(b) {
   if (b.kind === 'event') return b.leave ? `then leave for ${quoted(b.title)}` : `then ${quoted(b.title)} starts`;
   if (b.kind === 'pin') return `then ${quoted(b.title)}, which you pinned`;
   if (b.kind === 'obligation') return b.firm ? `then start ${quoted(b.title)} to be safe for its date` : `then start ${quoted(b.title)} to keep it on track`;
+  if (b.kind === 'planned') return `then ${quoted(b.title)} is planned`;
   if (b.kind === 'work_hours') return 'then work starts';
   if (b.kind === 'sleep') return 'then it is bedtime';
   return null;
@@ -434,6 +435,7 @@ export function describeFreedom(f, now = Date.now()) {
   if (f.context === 'event') return { free: false, text: `In ${quoted(b.title)} until ${at(b.at)}` };
   if (f.context === 'travel') return { free: false, text: `On the way until ${at(b.at)}` };
   if (f.context === 'sleep') return { free: false, text: `Night until ${at(b.at)}` };
+  if (f.context === 'own_time' && b.kind === 'block') return { free: false, text: `${quoted(b.title)} is planned until ${at(b.at)}` };
   if (f.context === 'own_time' && b.kind === 'obligation') {
     return { free: false, text: `Not free: ${quoted(b.title)} should be started ${b.at <= now ? 'now' : `by ${at(b.at)}`}` };
   }

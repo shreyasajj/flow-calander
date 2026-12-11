@@ -1618,7 +1618,13 @@ export const ANSWER_RULES = {
     if (what) fail(input, 'answers', `free at ${fmt(t)}, inside ${what.type ?? what.kind ?? what.title}`);
     if (windowsByKind(input).work.some(([s, e]) => s <= t && t < e)) fail(input, 'answers', `free at ${fmt(t)}, in fixed work hours`);
   },
-  'free until is never after the next event\'s leaving time, the next pin, the next recommended start or the next fixed work window'(input, result, { freedom, obligations }) {
+  'free is never said while a block of the plan with work left is running'(input, result, { freedom }) {
+    if (!freedom.free) return;
+    const block = result.blocks.find((b) => b.start_ts <= input.now && input.now < b.end_ts);
+    const task = block && input.tasks.find((t) => t.id === block.task_id);
+    if (task && leftNow(input, result, task) > 0) fail(input, 'answers', `free at ${fmt(input.now)} inside the block of ${task.id}`);
+  },
+  'free until is never after the next event\'s leaving time, the next pin, the next recommended start, the next planned block of a dated task or the next fixed work window'(input, result, { freedom, obligations }) {
     if (!freedom.free) return;
     const t = input.now;
     const byId = new Map(input.tasks.map((x) => [x.id, x]));
@@ -1629,6 +1635,7 @@ export const ANSWER_RULES = {
       ...result.blocks.filter((b) => b.locked && b.start_ts > t).map((b) => leave(b.start_ts, (byId.get(b.task_id)?.travel_before_minutes ?? 0) * MIN)),
       ...obligations.filter((o) => o.state === 'protected' && o.recommended_start > t).map((o) => o.recommended_start),
       ...windowsByKind(input).work.filter(([s]) => s > t).map(([s]) => s),
+      ...result.blocks.filter((b) => b.start_ts > t && byId.get(b.task_id)?.deadline_ts != null).map((b) => b.start_ts),
     ];
     if (!limits.length) return;
     const first = Math.min(...limits);
@@ -1872,6 +1879,28 @@ export function flips(steps, { within = 60 * MIN } = {}) {
 }
 
 /**
+ * The owner does nothing from now until `until` and then follows the plan: the stored plan read at
+ * `until` without the blocks that would have begun before it (they did not happen), planned again
+ * then (`plan`). → the ids of hard dates inside the horizon the stored plan met, and a replan right
+ * now still meets, that the plan made at `until` does not.
+ */
+export function lostByWaiting(input, result, until, plan) {
+  const at = (t) => {
+    const later = replanOf({ ...input, now: t }, result, { previous: result.blocks.filter((b) => b.start_ts >= t || b.end_ts > input.now && b.start_ts <= input.now) });
+    return [later, plan(later)];
+  };
+  const [later, after] = at(until);
+  // Planned again right now, without waiting: a date the planner itself drops on replanning is not
+  // the wait's doing.
+  const [again, still] = at(input.now);
+  // Met: its blocks from that moment to the date hold what is left then (a block of a plan stored
+  // earlier that has already ended is not counted).
+  const met = (t, inp, res) => minutesBefore(res.blocks.filter((b) => b.task_id === t.id), t.deadline_ts, inp.now) >= leftNow(inp, res, t);
+  return input.tasks.filter((t) => t.deadline_kind === 'hard' && t.deadline_ts != null && t.deadline_ts > until && t.deadline_ts <= horizonOf(input)
+    && met(t, input, result) && met(t, again, still) && !met(t, later, after)).map((t) => t.id);
+}
+
+/**
  * Register the answer rules over `inputs` (planned as `plans` holds them) and the shapes of
  * withAnswerShapes for `shaped` (scenarios planned here with `plan`), and the counts that show the
  * corpus reaches what the rules are about. `rules`: whether the scenarios carry a day's rules.
@@ -1955,6 +1984,17 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false }) {
       });
       assert.ok(rested >= 20, `${rested} plans where the walk left a break free`);
     }
+  });
+  test('answers: waiting until free time ends and then following the plan loses no hard date the plan met', () => {
+    const free = [...answers].filter(([, a]) => a.freedom.free && a.freedom.until !== null);
+    const sample = free.filter((_, i) => i % Math.max(1, Math.floor(free.length / 300)) === 0);
+    const failures = [];
+    for (const [input, a] of sample) {
+      const lost = lostByWaiting(input, all.get(input), a.freedom.until, plan);
+      if (lost.length) failures.push(`seed ${input.seed}: free at ${fmt(input.now)} until ${fmt(a.freedom.until)}, then ${lost.join(', ')} is late`);
+    }
+    assert.ok(sample.length >= 200, `${sample.length} free answers waited out`);
+    assert.equal(failures.length, 0, `${failures.length} of ${sample.length} free answers lose a hard date; the first: ${failures[0]}`);
   });
   test('answers: stepping the clock with nothing changed, the recommendation never flips back and forth', () => {
     // Every eighth scenario and every fourth shaped one, read every five minutes for eight hours.

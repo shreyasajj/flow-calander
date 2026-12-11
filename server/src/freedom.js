@@ -3,11 +3,11 @@
 // stored plan and the obligations (obligations.js) worked out from them.
 import { areaLists, mergeIntervals } from './plan.js';
 import { travelOf } from './plan-shape.js';
-import { classOf, isOwed, windowsOf, minus } from './obligations.js';
+import { classOf, isOwed, leftAt, windowsOf, minus } from './obligations.js';
 
 const MIN = 60 * 1000;
 /** The kinds of boundary, in the order a tie is broken. */
-const KINDS = ['event', 'pin', 'obligation', 'work_hours', 'sleep'];
+const KINDS = ['event', 'pin', 'obligation', 'planned', 'work_hours', 'sleep'];
 const TRAVEL = new Set(['travel', 'commute']);
 
 const covers = (x, at) => x.start_ts <= at && at < x.end_ts;
@@ -50,7 +50,9 @@ export const eventTravel = (input, event) => (input.busy ?? []).filter((x) => x.
  * true` when there is one; already on the way, its start). pin: a pinned block's start less its
  * task's way there. obligation: the recommended start of each obligation the plan meets (firm: hard;
  * one it misses is in the caution, and its start is not a moment the plan keeps), except the task
- * `except`. work_hours: the start of each fixed work window. sleep: each bedtime.
+ * `except`. planned: the start of each planned block of a task with a date (hard or soft; firm: hard),
+ * where the plan works on it, except the task `except` and the blocks running now. work_hours: the
+ * start of each fixed work window. sleep: each bedtime.
  */
 export function boundaries(input, plan, obligations, { except } = {}) {
   const { now } = input;
@@ -65,6 +67,10 @@ export function boundaries(input, plan, obligations, { except } = {}) {
   }
   for (const o of obligations) {
     if (o.id !== except && o.state === 'protected' && o.recommended_start !== null && o.recommended_start > now) out.push({ at: o.recommended_start, kind: 'obligation', id: o.id, title: o.title, firm: o.deadline_kind === 'hard' });
+  }
+  for (const b of plan.blocks) {
+    const task = taskById.get(b.task_id);
+    if (task?.deadline_ts != null && b.task_id !== except && !b.locked && b.start_ts > now) out.push({ at: b.start_ts, kind: 'planned', id: task.id, title: task.title, firm: task.deadline_kind === 'hard' });
   }
   for (const [s] of fixedWork(input)) if (s > now) out.push({ at: s, kind: 'work_hours', firm: true });
   for (const x of input.busy ?? []) if (x.type === 'sleep' && x.start_ts > now) out.push({ at: x.start_ts, kind: 'sleep', firm: true });
@@ -108,7 +114,8 @@ function notOwn(input, plan, context) {
 
 /**
  * → { free, context, until, because, caution, open_minutes_today, flexible_minutes_today } as in
- * GET /api/today. Free means: the moment is the owner's own time, and nothing owed that could be
+ * GET /api/today. Free means: the moment is the owner's own time, no block of the plan with work
+ * left is running now (because: `block`, until its session ends), and nothing owed that could be
  * worked on now is due to start, at risk or behind. `until`: the first boundary (null when not free
  * or there is none); `because`: that boundary, or why it is not free. `caution`: hard obligations
  * the plan cannot meet, most urgent first, at most three, whatever `free` says. Open time: from now
@@ -136,6 +143,14 @@ export function freedomOf(input, plan, obligations, { dayEnd }) {
   const today = { caution, open_minutes_today: minutesOf(open), flexible_minutes_today: minutesOf(minus(own, minus(own, flexible))) };
 
   if (context !== 'own_time') return { free: false, context, until: null, because: notOwn(input, plan, context), ...today };
+  // A block of the plan running now is not free time, whatever it is for: until its session ends.
+  const running = plan.blocks.find((b) => covers(b, now) && taskById.has(b.task_id) && leftAt(taskById.get(b.task_id), plan, now) > 0);
+  if (running) {
+    const task = taskById.get(running.task_id);
+    let end = running.end_ts;
+    for (const b of [...plan.blocks].sort((a, c) => a.start_ts - c.start_ts)) if (b.task_id === running.task_id && b.start_ts === end) end = b.end_ts;
+    return { free: false, context, until: null, because: { kind: 'block', id: task.id, title: task.title, at: end, firm: Boolean(running.locked) || task.deadline_ts != null }, ...today };
+  }
   // Owed and due now: the one with the earliest latest start (behind first, by deadline).
   const due = obligations.filter((o) => (urgent(o) || o.state === 'due_to_start') && workableAt(input, plan, taskById.get(o.id), now))
     .sort((a, b) => (a.latest_start ?? -Infinity) - (b.latest_start ?? -Infinity) || a.deadline_ts - b.deadline_ts)[0];

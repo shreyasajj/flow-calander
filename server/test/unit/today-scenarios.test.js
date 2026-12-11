@@ -144,3 +144,33 @@ test('S11: with a hard date behind, never "no work is planned", and the answer s
   assert.deepEqual([...new Set(steps.map(([, k]) => k))], ['task report'], JSON.stringify(steps));
   for (const t of [at(4, 15, 18), at(4, 16), at(4, 16, 30)]) assert.doesNotMatch(spoken(db, deps, t), /no work is planned|Start ‘Explore’/);
 });
+
+test('S6: free time ends at the next planned block of a dated task; a block of an undated one is said as flexible', () => {
+  const { db, deps } = setup({ tasks: [
+    { id: 'guitar', title: 'Guitar', category: 'personal', earliest_start_ts: at(0, 20) },
+    { id: 'tax', title: 'Tax', category: 'personal', deadline_ts: at(2, 22), deadline_kind: 'hard', earliest_start_ts: at(0, 20, 30) },
+  ] });
+  replan(db, 'test', at(0, 17, 30), deps);
+  const tax = placed(db).find(([id]) => id === 'tax');
+  assert.ok(tax[1] >= at(0, 20) && tax[2] <= at(0, 22), 'both tonight');
+  const { freedom, next_action: next } = readToday(db, at(0, 18, 30), deps);
+  assert.deepEqual([freedom.free, freedom.until, freedom.because.kind, freedom.because.id], [true, tax[1], 'planned', 'tax']);
+  assert.equal(freedom.flexible_minutes_today, 60);
+  assert.equal(next.until, tax[1]);
+  const words = runIntent(db, 'freedom', { now: at(0, 18, 30), today: (t) => readToday(db, t, deps) }).spoken;
+  assert.match(words, /until 8(:30)? PM, when ‘Tax’ is planned/);
+  assert.doesNotMatch(words, /tomorrow/);
+});
+
+test('S3: a block of the plan running now is never free time, pinned or not, for a date or not', () => {
+  for (const fields of [{}, { deadline_ts: at(1, 22), deadline_kind: 'hard' }]) {
+    const { db, deps } = setup({ tasks: [{ id: 'paint', title: 'Paint', category: 'personal', earliest_start_ts: at(0, 19), ...fields }] });
+    replan(db, 'test', at(0, 17, 30), deps);
+    for (const locked of [0, 1]) {
+      db.prepare('UPDATE schedule_blocks SET locked = ?').run(locked);
+      const { freedom, next_action: next } = readToday(db, at(0, 19, 20), deps);
+      assert.deepEqual([freedom.free, freedom.because.kind, freedom.because.id, freedom.because.at], [false, 'block', 'paint', at(0, 20)], JSON.stringify(fields));
+      assert.deepEqual([next.kind, next.task_id], ['task', 'paint']);
+    }
+  }
+});

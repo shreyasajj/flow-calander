@@ -196,6 +196,7 @@ function boundaryWords(b) {
   if (b.kind === 'event') return b.leave ? `, when you need to leave for ${q(b.title)}` : `, when ${q(b.title)} starts`;
   if (b.kind === 'pin') return `, when ${q(b.title)} is pinned`;
   if (b.kind === 'obligation') return `, when ${q(b.title)} should be started`;
+  if (b.kind === 'planned') return `, when ${q(b.title)} is planned`;
   if (b.kind === 'work_hours') return ', when work starts';
   return ', when it is bedtime';
 }
@@ -257,6 +258,7 @@ function freedomAnswer(today, now) {
     else if (b.kind === 'travel') spoken = `No: you are on the way${end}.`;
     else if (b.kind === 'sleep') spoken = `No: it is the night${end}.`;
     else if (b.kind === 'work_hours') spoken = `No: these are working hours${end}.`;
+    else if (b.kind === 'block') spoken = `No: ${q(b.title)} is planned now${end}.`;
     else spoken = `No: ${q(b.title)} should be started ${b.at <= now ? 'now' : `by ${untilTime(b.at, now)}`}.`;
   }
   const caution = f.caution.map((c) => `${q(c.title)} is ${c.short_minutes} minutes short for ${untilTime(c.deadline_ts, now)}`);
