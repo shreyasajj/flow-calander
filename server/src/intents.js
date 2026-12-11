@@ -454,15 +454,23 @@ function timeOffAnswer(text, deps) {
   return { spoken: sentences.join(' '), topic: 'time_off', action: 'created', items, data };
 }
 
+/** The sources of a sentence spoken aloud (docs/API.md §2): what "undo that" can reach. Typed words are not. */
+export const SPOKEN_SOURCES = ['voice', 'home_assistant', 'assist_fallback'];
+
 /**
- * The newest act said (a line with a sentence) within SAID_UNDO_MS, never an undo itself; when it
- * cannot be taken back, nothing older is reached.
+ * The last thing said: the act of the newest sentence spoken aloud (SPOKEN_SOURCES) within
+ * SAID_UNDO_MS, by when the sentence was said (not when its act was written: a thought is sorted
+ * later), never an undo itself; when it cannot be taken back, nothing older is reached.
  */
 function undoAnswer(db, deps) {
   const { now } = deps;
   const none = (spoken, data = null) => ({ spoken, topic: 'undo', action: 'none', items: [], data });
-  const line = db.prepare(`SELECT id, summary, undone_at FROM journal WHERE capture_id IS NOT NULL AND kind = 'action' AND undo_of IS NULL AND ts >= ?
-    ORDER BY ts DESC, rowid DESC LIMIT 1`).get(now - SAID_UNDO_MS);
+  // When it was said: a command acts in the request that says it (said again, it acts again then);
+  // a thought is sorted later, so its sentence's own time.
+  const line = db.prepare(`SELECT j.id, j.summary, j.undone_at, CASE WHEN c.kind = 'command' THEN j.ts ELSE c.created_at END AS said
+    FROM journal j JOIN captures c ON c.id = j.capture_id
+    WHERE j.kind = 'action' AND j.undo_of IS NULL AND c.source IN (${SPOKEN_SOURCES.map(() => '?').join(', ')}) AND said >= ?
+    ORDER BY said DESC, j.ts DESC, j.rowid DESC LIMIT 1`).get(...SPOKEN_SOURCES, now - SAID_UNDO_MS);
   if (!line) return none(`Nothing you said in the last 15 minutes can be taken back. ${UNCHANGED}`);
   if (line.undone_at !== null) return none(`That was already taken back. ${UNCHANGED}`, { journal_id: line.id });
   let done;

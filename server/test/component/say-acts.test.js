@@ -4,7 +4,7 @@
 // said. Work hours span the whole day, so the outcome does not depend on when the suite runs.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer, clearSeed } from '../support/server.js';
+import { startServer, clearSeed, waitFor } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
 
 const MIN = 60 * 1000;
@@ -139,6 +139,25 @@ describe('the commands of P6 by voice', () => {
     assert.ok(lines.find((l) => l.verb === 'day.reset').undone_at, 'the reset was taken back');
     const third = await sayIt('undo that');
     assert.equal(third.data.spoken, 'That was already taken back. Nothing was changed.');
+  });
+
+  test('"undo that" takes back the last thing said, not a typed thought the model sorted after it', async () => {
+    ollama.on('POST /api/chat', () => new Promise((resolve) => { setTimeout(() => resolve(items({ title: 'Buy milk' })), 1000); }));
+    const first = await send('POST', '/tasks', { title: 'First', duration_minutes: 60, priority: 'high' });
+    await send('POST', '/tasks', { title: 'Second', duration_minutes: 45 });
+    await send('DELETE', `/tasks/${first.data.task.id}`);
+    // Typed, sorted a second later: its line is written after the reset's.
+    const typed = await server.api('/capture', { method: 'POST', body: { text: 'buy milk', source: 'app', wait_ms: 0 } });
+    assert.equal(typed.status, 201);
+    const reset = await sayIt('replan my day');
+    await waitFor(async () => (await server.api('/tasks')).data.some((t) => t.title === 'Buy milk'), { what: 'the thought sorted' });
+    if (reset.data.results[0].action === 'none') return; // the last minutes of the day
+    const back = await sayIt('undo what you just did');
+    assert.match(back.data.spoken, /^Took back: Planned the rest of today again from /);
+    const lines = (await server.api('/journal?limit=10')).data.entries;
+    assert.ok(lines.find((l) => l.verb === 'day.reset').undone_at, 'the reset is the line taken back');
+    assert.equal(lines.find((l) => l.verb === 'capture.sort').undone_at, null);
+    assert.ok((await server.api('/tasks')).data.some((t) => t.title === 'Buy milk'), 'the typed thought stays');
   });
 
   test('a retried "clear the next hour" with the same key is one event, one line, and one revision', async () => {

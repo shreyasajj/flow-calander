@@ -326,7 +326,7 @@ function voiced() {
     take: (now, query, who) => takeTime(db, now, planDeps, query, who),
     undo: (id, now, who) => undo(db, id, now, { ...planDeps, ...who }),
   };
-  const call = (text, key, principal = { kind: 'session' }) => say(db, { text }, key, principal, deps);
+  const call = (text, key, principal = { kind: 'session' }, source = 'voice') => say(db, { text, source }, key, principal, deps);
   const lines = (verb) => db.prepare('SELECT * FROM journal WHERE verb = ? ORDER BY ts, rowid').all(verb);
   /** A task typed in the app: an act with no sentence. */
   const typed = (title) => {
@@ -449,7 +449,7 @@ test('a command that cannot be carried out is said, noted with its verb, and not
   assert.deepEqual(v.blocks(), plan);
   // A retry asks again: a failure is no act.
   v.deps.reset = (now, who) => resetMyDay(v.db, now, { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId: ids('r'), emit: () => {} }, who);
-  const retried = await say(v.db, { text: 'reset my day' }, undefined, { kind: 'session' }, v.deps);
+  const retried = await v.call('reset my day');
   assert.equal(retried.body.capture.duplicate, true);
   assert.match(retried.body.spoken, /^I planned the rest of today again/);
 });

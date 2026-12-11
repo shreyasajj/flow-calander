@@ -722,6 +722,11 @@ const TAKES = [
 function journaled() {
   const { db, task } = setup();
   task('Report', T(15), T(16));
+  // c0: a command said aloud; ct: a thought typed in the app; cv: a thought said aloud a while ago.
+  const capture = db.prepare("INSERT INTO captures (id, text, source, status, next_attempt_at, created_at, kind) VALUES (?, 'x', ?, 'processed', 0, ?, ?)");
+  capture.run('c0', 'voice', NOW - 30 * 60000, 'command');
+  capture.run('ct', 'app', NOW - 1000, 'capture');
+  capture.run('cv', 'voice', NOW - 90000, 'capture');
   const line = (id, over = {}) => db.prepare(`INSERT INTO journal (id, ts, actor, kind, verb, summary, capture_id, undoable, undone_at, undo_of)
     VALUES (@id, @ts, 'user', @kind, 'task.create', @summary, @capture_id, 1, @undone_at, @undo_of)`)
     .run({ id, ts: NOW - 60000, kind: 'action', summary: `Created ‘${id}’`, capture_id: 'c0', undone_at: null, undo_of: null, ...over });
@@ -818,8 +823,11 @@ test('"undo that" takes back the newest act said, and reaches nothing older', ()
   assert.equal(say(j, j.undo({})).spoken, 'Nothing you said in the last 15 minutes can be taken back. Nothing was changed.');
   j.line('too old', { ts: NOW - SAID_UNDO_MS - 1 });
   j.line('typed', { capture_id: null, ts: NOW - 1000 });
+  j.line('typed thought', { capture_id: 'ct', ts: NOW - 500 });
   j.line('refused', { kind: 'failure', ts: NOW - 1000 });
-  assert.equal(say(j, j.undo({})).results[0].action, 'none', 'neither a line older than 15 minutes, nor one not said, nor a failure');
+  assert.equal(say(j, j.undo({})).results[0].action, 'none', 'neither a line older than 15 minutes, nor one not said, nor a thought typed, nor a failure');
+  // A thought said 90 seconds ago, sorted only now, is older than a command said a minute ago.
+  j.line('sorted late', { capture_id: 'cv', ts: NOW - 10 });
   j.line('Expenses', { ts: NOW - 60000 });
   j.line('the undo', { ts: NOW - 500, undo_of: 'x' });
   const a = say(j, j.undo({ notes: ['One note.'] }));
@@ -827,6 +835,7 @@ test('"undo that" takes back the newest act said, and reaches nothing older', ()
   assert.deepEqual(j.asked, [['Expenses', NOW]]);
   j.db.prepare('UPDATE journal SET undone_at = ? WHERE id = ?').run(NOW, 'Expenses');
   j.line('older', { ts: NOW - 120000 });
+  assert.equal(j.asked.length, 1);
   assert.equal(say(j, j.undo({})).spoken, 'That was already taken back. Nothing was changed.', 'an undone line is not reached past');
   assert.equal(j.asked.length, 1);
   j.line('Report', { ts: NOW - 100 });

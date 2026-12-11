@@ -97,7 +97,7 @@ test('reset by voice, hear what moved, undo by voice', async () => {
     await own.api(`/tasks/${first.task.id}`, { method: 'DELETE' });
     const before = (await own.api('/schedule')).data.blocks.filter((b) => b.end_ts > Date.now());
     const { data: token } = await own.api('/tokens', { method: 'POST', body: { name: 'Speaker', scopes: ['say'] } });
-    const speak = (text) => own.api('/say', { method: 'POST', auth: false, headers: { Authorization: `Bearer ${token.token}` }, body: { text } });
+    const speak = (text) => own.api('/say', { method: 'POST', auth: false, headers: { Authorization: `Bearer ${token.token}` }, body: { text, source: 'home_assistant' } });
     const reset = await speak('Reset my day');
     assert.equal(reset.status, 200);
     if (reset.data.results[0].action === 'none') return; // the last minutes of the day: nothing is left to plan
