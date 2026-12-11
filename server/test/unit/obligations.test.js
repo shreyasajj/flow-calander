@@ -149,8 +149,11 @@ test('with rules, more than the longest session needs the shortest break in betw
   const shape = { focus: { preferred: 120, min: 60, max: 180 }, recovery: { minutes: 45, min: 15 } };
   const tasks = [hard('long', 480, at(4, 17))];
   assert.equal(one(input(tasks))('long').latest_start, at(4, 9));
-  // Friday: 14:00–17:00, a break, 10:45–13:45, a break, 09:00–10:30; the last half hour on Thursday.
-  assert.equal(one(input(tasks, { shape }))('long').latest_start, at(3, 16, 30));
+  // Friday: 14:00–17:00, a break, 10:45–13:45, a break, 09:00–10:30; the last half hour on Thursday
+  // by the minutes alone (16:30). The planner itself, started then, keeps its sessions shorter and
+  // leaves half an hour unplaced: the latest start said is the one it makes the date from.
+  assert.equal(one(input(tasks, { shape }))('long').latest_start, at(3, 16, 15));
+  assert.equal(one(input(tasks, { shape }), EMPTY, { checks: 0 })('long').latest_start, at(3, 16, 30), 'the walk alone');
 });
 
 test('a way there and back is needed in every stretch used', () => {
@@ -158,8 +161,11 @@ test('a way there and back is needed in every stretch used', () => {
   assert.equal(one(input([hard('out', 60, at(4, 12), travel)]))('out').latest_start, at(4, 10, 30));
   const split = { events: [{ id: 'm', title: 'Meeting', start_ts: at(4, 10), end_ts: at(4, 10, 30) }] };
   const o = one(input([hard('out', 120, at(4, 12), { travel_before_minutes: 15, travel_after_minutes: 15 })], split))('out');
-  // Friday 10:45–11:45 and 09:15–09:45 hold 90 minutes; the last 30 on Thursday, back by 16:45.
-  assert.equal(o.latest_start, at(3, 16, 15));
+  // Friday 10:45–11:45 and 09:15–09:45 hold 90 minutes; the last 30 on Thursday, back by 16:45: 16:15
+  // by the minutes alone. The planner, started then, does not use Thursday and misses the date; from
+  // 16:00 it makes it: the latest start said is the one the planner makes the date from.
+  assert.equal(o.latest_start, at(3, 16));
+  assert.equal(one(input([hard('out', 120, at(4, 12), { travel_before_minutes: 15, travel_after_minutes: 15 })], split), EMPTY, { checks: 0 })('out').latest_start, at(3, 16, 15), 'the walk alone');
 });
 
 test('the margin is at least fifteen minutes and zero percent still leaves fifteen', () => {

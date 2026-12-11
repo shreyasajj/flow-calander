@@ -1,6 +1,6 @@
 // What kind of thing each record is, and when everything with a date must be started — pure, like
 // plan.js: reads no clock and touches no database (docs/SCHEDULING.md §9).
-import { GRID_MS, areaLists, clipWindows, hardOrder, horizonEndOf, mergeIntervals, windowsFromHours } from './plan.js';
+import { GRID_MS, areaLists, clipWindows, hardOrder, horizonEndOf, mergeIntervals, planSchedule, windowsFromHours } from './plan.js';
 import { isHard, leftOf, countedFrom, timeBefore } from './plan-issues.js';
 import { travelOf } from './plan-shape.js';
 
@@ -94,33 +94,39 @@ function workable(input, plan, task, from, to, taken, areas, running = null) {
 
 /**
  * Walk back from the end of `free` (a task's workable time up to its deadline) and take `need` ms,
- * as late as possible: each piece starts on the grid; with travel, the way there and back is kept
- * free inside each stretch used; with rules (`run` = the longest session, `rest` = the shortest
- * break) no more than `run` is taken without `rest` left free before it. A gap of a quarter hour
- * ends a session, as it does for the planner. A stretch that starts at `running` (now, while a block
- * of the task is in progress) is used from then on. → { start (the earliest piece's start, or null
- * when `need` does not fit), short (ms not found), pieces: [[s, e]] }
+ * as late as possible, in pieces the planner could place: each piece starts on the grid and is at
+ * least `least` (the minimum block, or all there is to do when that is less), and no piece leaves a
+ * remainder below it; with travel, the way there and back is kept free inside each stretch used;
+ * with rules (`run` = the longest session, `rest` = the shortest break) no more than `run` is taken
+ * without `rest` left free before it. A gap of a quarter hour ends a session, as it does for the
+ * planner. A stretch that starts at `running` (now, while a block of the task is in progress) is
+ * used from then on, however short. → { start (the earliest piece's start, or null when `need`
+ * does not fit), short (ms not found), pieces: [[s, e]] }
  */
-function walkBack(free, need, { before, after }, rules, running = null) {
+function walkBack(free, need, { before, after }, rules, running = null, least = 0) {
   const pieces = [];
   let left = need;
   let run = 0;
   let edge = Infinity; // the start of the last piece taken, going back
   for (let i = free.length - 1; i >= 0 && left > 0; i--) {
-    // A block in progress goes on from now: no way there, no grid.
-    const lo = free[i][0] === running ? running : ceilGrid(free[i][0] + before);
+    // A block in progress goes on from now: no way there, no grid, no minimum.
+    const now = free[i][0] === running;
+    const lo = now ? running : ceilGrid(free[i][0] + before);
     let t = free[i][1] - after;
     if (edge - t >= STREAK_GAP_MS) run = 0;
     while (left > 0 && t > lo) {
-      if (rules && run >= rules.run) {
+      const smallest = now ? 0 : Math.min(least, left);
+      if (rules && (run >= rules.run || rules.run - run < smallest)) {
         t -= rules.rest;
         run = 0;
         continue;
       }
-      const want = Math.min(left, rules ? rules.run - run : Infinity);
-      const s = Math.max(lo, floorGrid(t - want));
-      if (s >= t) break;
-      const len = Math.min(want, t - s);
+      // As much as fits, the session allows and leaves no remainder below the minimum.
+      let len = Math.min(left, rules ? rules.run - run : Infinity, t - lo);
+      if (left - len > 0 && left - len < least) len = left - least;
+      const s = Math.max(lo, floorGrid(t - len));
+      len = Math.min(len, t - s);
+      if (len <= 0 || len < smallest) break;
       pieces.push([s, s + len]);
       left -= len;
       run += len;
@@ -182,7 +188,7 @@ export function walksOf(input, plan, { marginPercent = 25 } = {}) {
     for (const task of order) {
       const own = minus(free.get(task.id), taken).map(([s, e]) => [s === runningFrom(task) ? s : ceilGrid(s), e]).filter(([s, e]) => s < e);
       const travel = travelOf(task);
-      const walk = walkBack(own, needOf(task), travel, rules, runningFrom(task));
+      const walk = walkBack(own, needOf(task), travel, rules, runningFrom(task), Math.min((task.min_chunk_minutes ?? 0) * MIN, left.get(task.id)));
       const mine = takenBy(walk.pieces, travel);
       // The first moment it can be worked on: in the first stretch that holds its way there and back.
       const usable = own.find(([a, e]) => a === runningFrom(task) || ceilGrid(a + travel.before) < e - travel.after);
@@ -208,7 +214,92 @@ export function walksOf(input, plan, { marginPercent = 25 } = {}) {
     order = ordered;
     exact = again;
   }
-  return { order, promoted, left, margin, exact, margined: walkAll(order, (t) => left.get(t.id) + margin.get(t.id)) };
+  // The recommended start's first guess: each walked alone through what the rest of the plan leaves
+  // (other tasks' blocks with their way there and back are busy), with the margin; null when the
+  // margin does not fit (then as soon as it can be worked on).
+  const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+  const gaps = new Map(judged.map((task) => {
+    const others = mergeIntervals(plan.blocks.filter((b) => b.task_id !== task.id && taskById.has(b.task_id)).map((b) => {
+      const { before, after } = travelOf(taskById.get(b.task_id));
+      return [b.start_ts - before, b.end_ts + after];
+    }));
+    const own = minus(free.get(task.id), others).map(([s, e]) => [s === runningFrom(task) ? s : ceilGrid(s), e]).filter(([s, e]) => s < e);
+    const least = Math.min((task.min_chunk_minutes ?? 0) * MIN, left.get(task.id));
+    const walk = (need) => walkBack(own, need, travelOf(task), rules, runningFrom(task), least).start;
+    return [task.id, walk(left.get(task.id) + margin.get(task.id))];
+  }));
+  return { order, promoted, left, margin, exact, margined: walkAll(order, (t) => left.get(t.id) + margin.get(t.id)), free, gaps, running: runningFrom };
+}
+
+/** The most what-if plans one reading of the obligations makes to check its starts (one task each: well under a millisecond). */
+export const CHECK_PLANS = 400;
+
+/**
+ * Whether `task` still makes its date when it is not started before `at`: the planner, run from
+ * `at` with `task` alone (its blocks from `at` on kept as in any replan, no options), and with
+ * `others` the blocks of every other task (with their way there and back) as busy time, the rest of
+ * the plan followed. Met: its blocks from `at` to the date hold what is left.
+ */
+function makesIt(input, plan, task, at, { others = false } = {}) {
+  const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+  const busy = others ? plan.blocks.filter((b) => b.task_id !== task.id && taskById.has(b.task_id)).map((b) => {
+    const { before, after } = travelOf(taskById.get(b.task_id));
+    return { id: `rest-of-plan:${b.id}`, title: '', start_ts: b.start_ts - before, end_ts: b.end_ts + after };
+  }).filter((x) => x.end_ts > at) : [];
+  // The stored blocks as the next replan reads them, less the task's own before `at` (it was not
+  // started before then), unless `at` is now and one of them is running: it has been started.
+  // Other tasks' blocks that have ended still count for the breaks (with rules).
+  const running = (b) => at === input.now && b.start_ts <= at && at < b.end_ts;
+  const previous = plan.blocks.filter((b) => b.task_id !== task.id || b.start_ts >= at || running(b));
+  const result = planSchedule({
+    ...input, now: at, tasks: [task], events: [...input.events, ...busy], previous,
+    ...(input.shape ? { previousShape: plan.shape ?? [], previousRelaxed: plan.relaxed ?? [], past: plan.past ?? input.past } : {}),
+    options: false, makeId: () => 'what-if',
+  });
+  return timeBefore(result.blocks, task.deadline_ts, at) >= leftAt(task, result, at);
+}
+
+/**
+ * Whether `task`, not started before `at`, still makes its date with the rest of the plan followed
+ * until then, by the whole planner: every other task's blocks from now to `at` are reported done at
+ * `at`, and the stored plan is planned again from `at` (no options), as the next replan would.
+ */
+function makesItFollowed(input, plan, task, at) {
+  const doneBy = (t) => plan.blocks.filter((b) => b.task_id === t.id).reduce((sum, b) => sum + Math.max(0, Math.min(b.end_ts, at) - Math.max(b.start_ts, input.now)), 0);
+  const tasks = input.tasks.map((t) => {
+    const ms = t.id === task.id ? 0 : doneBy(t);
+    return ms > 0 ? { ...t, done_minutes: (t.done_minutes ?? 0) + ms / MIN, done_at: at } : t;
+  });
+  const running = (b) => at === input.now && b.start_ts <= at && at < b.end_ts;
+  const result = planSchedule({
+    ...input, now: at, tasks, previous: plan.blocks.filter((b) => b.task_id !== task.id || b.start_ts >= at || running(b)), fresh: false,
+    ...(input.shape ? { previousShape: plan.shape, past: plan.past, previousRelaxed: plan.relaxed } : {}),
+    options: false, makeId: () => 'what-if',
+  });
+  const own = result.blocks.filter((b) => b.task_id === task.id);
+  return timeBefore(own, task.deadline_ts, at) >= leftAt(task, result, at);
+}
+
+/**
+ * The latest moment no later than `candidate`, among the grid points of `free` from now (and now
+ * itself while a block of the task runs), from which `test` holds: `candidate` itself when it does,
+ * else by halving between the first point (which must hold) and it. → the moment, or null when not
+ * even the first holds
+ */
+function latestHolding(free, candidate, test, running) {
+  const points = [];
+  for (const [s, e] of free) for (let t = s === running ? s : ceilGrid(s); t < e && t <= candidate; t = t === running ? ceilGrid(t + 1) : t + GRID_MS) points.push(t);
+  if (!points.length) return null;
+  if (test(points.at(-1))) return points.at(-1);
+  if (points.length === 1 || !test(points[0])) return null;
+  let lo = 0;
+  let hi = points.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (test(points[mid])) lo = mid;
+    else hi = mid;
+  }
+  return points[lo];
 }
 
 /**
@@ -216,17 +307,19 @@ export function walksOf(input, plan, { marginPercent = 25 } = {}) {
  * planner's input and the stored plan. Pure: reads no clock. The exact walk (what is left) gives the
  * latest start; the one with the margin (`marginPercent` of what is left, at least 15 minutes, up to
  * the grid) the recommended start (walksOf). With rules, breaks as short as the planner's last rung
- * allows; no transitions, no minimum block, no target: the walk is never stricter than the planner.
+ * allows, each piece at least the minimum block. The walk is a first guess: each start is checked
+ * with the planner (makesIt; whole-planner confirmation for the first rows shown, makesItFollowed)
+ * within `checks` / `wholePlans` / `confirm`; a row past the budget carries `estimated: true`.
  * The answer follows the plan: one the plan meets is never `at_risk` or `behind` (when the walk gave
  * its time to another, its planned start is its latest and recommended start, `follows_plan`), and
  * one the plan misses always is. Where the plan holds a deadline issue for a task, its
  * `short_minutes` is the issue's `shortfall_minutes`, whatever the walk found.
  * → [{ type, id, title, class, deadline_ts, deadline_kind, remaining_minutes, margin_minutes,
- *      latest_start, recommended_start, planned_start, planned_end, state, short_minutes, follows_plan? }]
+ *      latest_start, recommended_start, planned_start, planned_end, state, short_minutes, follows_plan?, estimated? }]
  */
 export function obligationsOf(input, plan, options = {}) {
   const { now } = input;
-  const { left, margin, exact, margined } = walksOf(input, plan, options);
+  const { left, margin, exact, free, gaps, running } = walksOf(input, plan, options);
   // The plan's deadline issues, by task, with what each says the task is short: where the walk and
   // the plan disagree, the answer follows the plan, so every "N minutes short" is the issue's.
   const issues = new Map((plan.issues ?? []).filter((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small').map((i) => [i.task_id, i.shortfall_minutes]));
@@ -244,7 +337,15 @@ export function obligationsOf(input, plan, options = {}) {
     const ms = unplacedOf(task, own);
     return Math.max(1, ms > 0 ? Math.ceil(ms / MIN) : anyIssue.get(task.id) ?? 1);
   };
-  const rows = input.tasks.filter((t) => t.deadline_ts != null).map((task) => {
+  // Every start said is checked with the planner itself, one task at a time, while the budget lasts
+  // (most urgent dates first); a row past it keeps the walk's guess and says it is an estimate.
+  let budget = options.checks ?? CHECK_PLANS;
+  const check = (task, at, how) => {
+    budget -= 1;
+    return makesIt(input, plan, task, at, how);
+  };
+  const byDate = input.tasks.filter((t) => t.deadline_ts != null).sort((a, b) => a.deadline_ts - b.deadline_ts || byId(a, b));
+  const rows = byDate.map((task) => {
     const own = plan.blocks.filter((b) => b.task_id === task.id);
     const base = {
       type: 'task', id: task.id, title: task.title, class: classOf({ type: 'task', ...task }),
@@ -255,31 +356,79 @@ export function obligationsOf(input, plan, options = {}) {
     };
     if (!exact.has(task.id)) return { ...base, latest_start: null, recommended_start: null, state: 'later', short_minutes: 0 };
     if (left.get(task.id) === 0) return { ...base, latest_start: null, recommended_start: null, state: 'protected', short_minutes: 0 };
-    const latest = exact.get(task.id);
+    const walked = exact.get(task.id);
     // Late: the plan says so (an issue for it, or it misses the date), or, for a task the plan knows,
     // it does not place every minute left before the date. A task the plan does not know yet (no plan,
     // or added since) is judged by the walk alone, and the answer is an estimate (unknownsOf).
     const late = issues.has(task.id) || (plan.health?.[task.id] !== undefined && (anyIssue.has(task.id) || unplacedOf(task, own) > 0));
-    if (latest.start === null) {
-      // The answer follows the plan: when the plan meets the date (its blocks from now hold what is
-      // left) the walk only gave the time to another one first; start by the plan's own start.
-      const ahead = own.filter((b) => b.end_ts > now);
-      if (!late && timeBefore(ahead, task.deadline_ts, now) >= left.get(task.id)) {
-        const start = Math.max(now, Math.min(...ahead.map((b) => b.start_ts)));
-        return { ...base, latest_start: start, recommended_start: start, state: 'protected', short_minutes: 0, follows_plan: true };
-      }
-      return { ...base, latest_start: null, recommended_start: null, state: 'behind', short_minutes: shortOf(task, own, latest.short) };
-    }
-    const m = margined.get(task.id);
-    // Never after the latest start; never before the first moment it can be worked on ("now").
-    const recommended = Math.min(latest.start, m.start ?? m.first ?? latest.start);
     const covering = own.some((b) => b.start_ts <= now && b.end_ts > now);
+    // When the plan meets the date, its own first block from now is a start it keeps.
+    const ahead = own.filter((b) => b.end_ts > now);
+    const planned = !late && ahead.length && timeBefore(ahead, task.deadline_ts, now) >= left.get(task.id) ? Math.max(now, Math.min(...ahead.map((b) => b.start_ts))) : null;
+    const guess = walked.start ?? planned;
+    if (guess === null) return { ...base, latest_start: null, recommended_start: null, state: 'behind', short_minutes: shortOf(task, own, walked.short) };
+    const list = free.get(task.id);
+    const from = running(task);
+    // The latest start: the walk's, or earlier, until the planner alone makes the date from it.
+    const checked = budget > 0;
+    let latest = checked ? latestHolding(list, guess, (at) => check(task, at, { others: false }), from) : guess;
+    if (latest === null) {
+      if (planned === null) return { ...base, latest_start: null, recommended_start: null, state: 'behind', short_minutes: shortOf(task, own, Math.max(walked.short, MIN)) };
+      latest = planned;
+    }
+    // The recommended start: with the margin, through what the rest of the plan leaves, never after
+    // the latest; then earlier until the planner makes the date from it with the rest of the plan
+    // followed (only for a date the plan meets: one it misses keeps the guess).
+    const first = list.find(([a, e]) => a < e)?.[0] ?? latest;
+    // Where the margin does not fit: the plan's own start when it meets the date, else the first moment.
+    const want = Math.min(latest, gaps.get(task.id) ?? planned ?? first);
+    let recommended = want;
+    // With the rest of the plan held where it is, no start makes the date and the plan has no start of
+    // its own from now (a block it counted has passed): the rest would have to move, which a replan
+    // does. Start as soon as it can be worked on, said as an estimate until the whole planner confirms.
+    let unsure = false;
+    if (!late && budget > 0) {
+      recommended = latestHolding(list, want, (at) => check(task, at, { others: true }), from) ?? planned;
+      unsure = recommended === null;
+      recommended ??= Math.min(first, latest);
+    }
+    const estimated = !checked || budget < 0 || unsure;
     const state = late ? 'at_risk' : recommended <= now && !covering ? 'due_to_start' : 'protected';
-    return { ...base, latest_start: latest.start, recommended_start: recommended, state, short_minutes: late ? shortOf(task, own, unplacedOf(task, own)) : 0 };
+    const short = late ? shortOf(task, own, unplacedOf(task, own)) : 0;
+    return {
+      ...base, latest_start: latest, recommended_start: recommended, state, short_minutes: short,
+      ...(walked.start === null ? { follows_plan: true } : {}), ...(estimated ? { estimated: true } : {}),
+    };
   });
   const urgent = (o) => o.state === 'behind' || o.state === 'at_risk';
   const rank = (o) => (urgent(o) ? 0 : o.state === 'later' ? 2 : 1);
-  return rows.sort((a, b) => rank(a) - rank(b)
+  const order = (list) => list.sort((a, b) => rank(a) - rank(b)
     || (rank(a) === 1 ? (a.recommended_start ?? a.deadline_ts) - (b.recommended_start ?? b.deadline_ts) : 0)
     || a.deadline_ts - b.deadline_ts || byId(a, b));
+  // The first rows a reader sees (`confirm`) have their recommended start confirmed by the whole
+  // planner with the rest of the plan followed, within `wholePlans` plans; every other recommended
+  // start of a date the plan meets is the quick check's, said as "about" (`estimated`).
+  let whole = options.wholePlans ?? WHOLE_PLANS;
+  const shown = order(rows).filter((o) => o.state === 'protected' || o.state === 'due_to_start');
+  for (const [i, o] of shown.entries()) {
+    if (o.recommended_start === null || o.remaining_minutes === 0) continue;
+    const task = input.tasks.find((t) => t.id === o.id);
+    const test = (at) => {
+      whole -= 1;
+      return whole >= 0 && makesItFollowed(input, plan, task, at);
+    };
+    const confirmed = i < (options.confirm ?? Infinity) && whole > 0 ? latestHolding(free.get(o.id), o.recommended_start, test, running(task)) : null;
+    if (confirmed === null || whole < 0) {
+      o.estimated = true;
+      continue;
+    }
+    delete o.estimated;
+    o.recommended_start = confirmed;
+    const covering = plan.blocks.some((b) => b.task_id === o.id && b.start_ts <= now && b.end_ts > now);
+    if (confirmed <= now && !covering) o.state = 'due_to_start';
+  }
+  return order(rows);
 }
+
+/** The most whole-planner what-ifs one reading makes to confirm recommended starts. */
+export const WHOLE_PLANS = 8;

@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { replan } from '../../src/scheduler.js';
+import { replan, planInput } from '../../src/scheduler.js';
+import { planSchedule } from '../../src/plan.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { readPlan } from '../../src/plan-store.js';
@@ -173,4 +174,30 @@ test('S3: a block of the plan running now is never free time, pinned or not, for
       assert.deepEqual([next.kind, next.task_id], ['task', 'paint']);
     }
   }
+});
+
+test('S4: a latest start said is one the planner makes the date from; what it could not check is said as an estimate', () => {
+  // With day shape on, a day's work in sessions with breaks due Friday at five, and thirty hard dates of
+  // two hours each: more starts than a reading checks.
+  const tasks = [{ id: 'long', title: 'Long', duration_minutes: 480, deadline_ts: at(4, 17), deadline_kind: 'hard' },
+    ...Array.from({ length: 30 }, (_, i) => ({ id: `h${String(i).padStart(2, '0')}`, title: `Hard ${i}`, duration_minutes: 120, deadline_ts: at(7 + Math.floor(i / 6), 10 + (i % 6)), deadline_kind: 'hard' }))];
+  const { db, deps } = setup({ settings: { ...SETTINGS, horizonDays: 14 }, tasks, shape: true });
+  replan(db, 'test', at(0, 8), deps);
+  const list = readObligations(db, at(0, 8), deps).obligations;
+  const today = readToday(db, at(0, 8), deps);
+  const input = planInput(db, at(0, 8), deps);
+  const plan = readPlan(db);
+  for (const o of list.filter((x) => x.latest_start !== null && !x.estimated)) {
+    // Not started before its latest start, alone, the planner still makes the date.
+    const task = input.tasks.find((t) => t.id === o.id);
+    const from = planSchedule({ ...input, now: o.latest_start, tasks: [task], previous: plan.blocks.filter((b) => b.task_id !== o.id || b.start_ts >= o.latest_start), options: false, makeId: ids('x') });
+    const met = from.blocks.filter((b) => b.end_ts <= o.deadline_ts).reduce((sum, b) => sum + b.end_ts - b.start_ts, 0);
+    assert.ok(met >= task.duration_minutes * MIN, `${o.id} from ${new Date(o.latest_start).toISOString()}`);
+  }
+  // Today confirms the first row it shows with the whole plan and says the rest as estimates; the
+  // list confirms the first eight; the long tail is "about".
+  assert.deepEqual(today.obligations.map((o) => [o.id, o.estimated ?? false]), [['long', false], ['h00', true], ['h01', true]]);
+  assert.deepEqual(list.filter((o) => !o.estimated).map((o) => o.id), ['long', 'h00', 'h01', 'h02', 'h03', 'h04', 'h05', 'h06']);
+  // The voice names the first three of the list: each checked, none "about".
+  assert.doesNotMatch(runIntent(db, 'obligations', { now: at(0, 8), obligations: (t) => readObligations(db, t, deps) }).spoken, /about/);
 });

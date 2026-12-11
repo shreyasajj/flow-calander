@@ -157,6 +157,7 @@ describe('the words of deadlines and of a check', () => {
     expect(describeObligation(ob({ state: 'protected', planned_start: at(1, 9) }), NOW)).toBe(`“Report” — must be done by ${fri} · planned from Tue ${fmtTime(at(1, 9))}`);
     expect(describeObligation(ob({ state: 'protected' }), NOW)).toBe(`“Report” — must be done by ${fri}`);
     expect(describeObligation(ob({ state: 'due_to_start' }), NOW)).toBe(`“Report” — must be done by ${fri} · start now`);
+    expect(describeObligation(ob({ state: 'due_to_start', estimated: true }), NOW)).toBe(`“Report” — must be done by ${fri} · about time to start`);
     expect(describeObligation(ob({ state: 'at_risk', short_minutes: 90 }), NOW)).toBe(`“Report” — must be done by ${fri} · 1 h 30 min short`);
     expect(describeObligation(ob({ state: 'at_risk', short_minutes: 90, deadline_kind: 'soft' }), NOW)).toBe(`“Report” — meant for ${fri} · the plan falls 1 h 30 min short of it`);
     expect(describeObligation(ob({ state: 'behind', short_minutes: 30 }), NOW)).toBe(`“Report” — must be done by ${fri} · no longer fits, 30 min short`);

@@ -460,6 +460,7 @@ const OBLIGATIONS = [
   { now: NOW, status: 'confirmed', unknowns: [], obligations: [ob('t1', 'Report', 'protected'), ob('t2', 'Tax', 'behind', { latest_start: null, recommended_start: null, short_minutes: 30 }),
     ob('t3', 'Slides', 'at_risk', { short_minutes: 45 }), ob('t4', 'Grant', 'later', { latest_start: null, recommended_start: null }), ob('t5', 'Visa', 'protected')] },
   { now: NOW, status: 'confirmed', unknowns: [], obligations: [ob('t4', 'Grant', 'later', { latest_start: null, recommended_start: null, deadline_ts: at(40, 12) })] },
+  { now: NOW, status: 'confirmed', unknowns: [], obligations: [ob('t1', 'Report', 'protected', { estimated: true })] },
 ];
 const why = (subject, reasons = []) => ({ type: 'recommendation', subject, reasons, facts: null, status: 'confirmed', unknowns: [] });
 const WHYS = [
@@ -537,6 +538,7 @@ test('what the questions say', () => {
   assert.equal(say('evening_off', 'can I take tonight off', { check: () => CHECKS[0] }), 'Yes, you can take the evening off. Nothing moves. I have not changed anything.');
   assert.equal(say('obligations', 'what are my deadlines', { obligations: () => OBLIGATIONS[1] }), '‘Report’ is due on Friday at 12 PM: start by Thursday at 2:45 PM. ‘Tax’ is due on Friday at 12 PM: it is 30 minutes behind. ‘Slides’ is due on Friday at 12 PM: the plan is 45 minutes short. … and 2 more.');
   assert.equal(say('obligations', 'what are my deadlines', { obligations: () => OBLIGATIONS[0] }), 'Nothing with a date is open.');
+  assert.equal(say('obligations', 'what are my deadlines', { obligations: () => OBLIGATIONS[3] }), '‘Report’ is due on Friday at 12 PM: start by about Thursday at 2:45 PM.', 'a start not checked with the planner');
   assert.equal(say('why', 'why that', { explain: () => WHYS[0] }), 'I recommended ‘Write report’. It should have been started by 12 PM. It is due on Friday at 12 PM.');
 });
 

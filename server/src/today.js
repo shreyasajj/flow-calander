@@ -31,12 +31,20 @@ export function unknownsOf(db) {
   return out;
 }
 
+/**
+ * How many what-if plans a reading may make to check the starts it says (obligationsOf): Today and
+ * the answers built on it check the nearest dates and confirm the first row it shows; the list of
+ * obligations checks more and confirms what it can. Any start left unchecked is said as "about".
+ */
+export const TODAY_CHECKS = { checks: 40, wholePlans: 1, confirm: 1 };
+export const LIST_CHECKS = { checks: 400, wholePlans: 8 };
+
 /** The input, the plan and what is read from them, at `now`. */
-function read(db, now, deps) {
+function read(db, now, deps, checks = TODAY_CHECKS) {
   const input = planInput(db, now, deps);
   const plan = readPlan(db);
   const profile = profileValues(db);
-  const obligations = obligationsOf(input, plan, { marginPercent: profile.margin });
+  const obligations = obligationsOf(input, plan, { marginPercent: profile.margin, ...checks });
   const unknowns = unknownsOf(db);
   return { input, plan, profile, obligations, unknowns, status: unknowns.length ? 'estimated' : 'confirmed' };
 }
@@ -135,7 +143,7 @@ function todayOf({ input, plan, profile, obligations, unknowns, status }, now) {
 
 /** The body of GET /api/obligations: { now, status, unknowns, obligations } with every obligation. */
 export function readObligations(db, now, deps) {
-  const { obligations, unknowns, status } = read(db, now, deps);
+  const { obligations, unknowns, status } = read(db, now, deps, LIST_CHECKS);
   return { now, status, unknowns, obligations };
 }
 

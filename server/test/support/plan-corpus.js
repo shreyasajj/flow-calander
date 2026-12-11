@@ -1514,8 +1514,18 @@ export const ANSWER_RULES = {
       const left = walks.left.get(o.id) / MIN;
       const holds = minutesIn(free, o.latest_start, o.deadline_ts);
       if (holds < left) fail(input, 'answers', `${o.id}: from ${fmt(o.latest_start)} only ${holds} of ${left} minutes`);
-      const plain = !input.shape && !task.travel_before_minutes && !task.travel_after_minutes;
-      if (plain && minutesIn(free, o.latest_start + GRID_MS, o.deadline_ts) >= left) fail(input, 'answers', `${o.id}: ${fmt(o.latest_start)} is not the latest start; a quarter hour later still holds ${left} minutes`);
+      // The latest start is the walk's, or earlier where the planner itself could not make the date
+      // from it; the walk is as late as the minutes allow (where pieces of any size can be used).
+      const walked = walks.exact.get(o.id).start;
+      if (o.latest_start > walked) fail(input, 'answers', `${o.id}: latest ${fmt(o.latest_start)} after the walk's ${fmt(walked)}`);
+      // Exact where every piece is whole quarter hours: a piece cut to leave no remainder below the
+      // minimum block makes the walk start earlier than the minutes alone would (early is safe; the
+      // oracle judges whether it is true).
+      const whole = walks.exact.get(o.id).pieces.every(([s, e]) => (e - s) % GRID_MS === 0);
+      const plain = !input.shape && !task.travel_before_minutes && !task.travel_after_minutes && task.min_chunk_minutes <= 15 && whole;
+      // A stretch shorter than the minimum block holds nothing the planner could use.
+      const usable = free.filter(([a, b]) => b - Math.max(a, walked + GRID_MS) >= Math.min(task.min_chunk_minutes, left) * MIN);
+      if (plain && minutesIn(usable, walked + GRID_MS, o.deadline_ts) >= left) fail(input, 'answers', `${o.id}: ${fmt(walked)} is not the latest start; a quarter hour later still holds ${left} minutes`);
     }
   },
   'when the plan meets every hard deadline, no hard obligation\'s latest start has passed'(input, result, { obligations }) {
@@ -1579,9 +1589,10 @@ export const ANSWER_RULES = {
       }
     }
   },
-  'a soft date never changes a hard obligation\'s starts'(input, result, { obligations, read }) {
+  'a soft date never changes a hard obligation\'s latest start'(input, result, { obligations, read }) {
     const hardOnly = read({ ...input, tasks: input.tasks.filter((t) => t.deadline_ts == null || t.deadline_kind === 'hard') }, result).obligations;
-    const starts = (list) => list.filter((o) => o.deadline_kind === 'hard').map((o) => [o.id, o.latest_start, o.recommended_start]).sort();
+    // The latest start (walked hard dates first, checked alone); the recommended start reads the rest of the plan, soft dates and all.
+    const starts = (list) => list.filter((o) => o.deadline_kind === 'hard').map((o) => [o.id, o.latest_start]).sort();
     assert.deepEqual(starts(hardOnly), starts(obligations), `seed ${input.seed}: a soft date changed a hard obligation's starts`);
   },
   'asked twice, the answer is the same, and the input is untouched'(input, result, answers) {
@@ -1904,6 +1915,29 @@ export function lostByWaiting(input, result, until, plan) {
 }
 
 /**
+ * Whether `task` still makes its date when it is not started before `at`, planned again then
+ * (`plan`), the stored plan `result` read as the next replan reads it.
+ * - alone: every other task is done (their blocks and pins go with them).
+ * - followed: every other task followed the plan until `at` (the minutes of its blocks from now to
+ *   `at` are reported done at `at`).
+ * Met: its blocks from `at` to the date hold what is left then.
+ */
+export function startsInTime(input, result, task, at, plan, { alone = false } = {}) {
+  const before = (t) => result.blocks.filter((b) => b.task_id === t.id).reduce((sum, b) => sum + Math.max(0, Math.min(b.end_ts, at) - Math.max(b.start_ts, input.now)), 0) / MIN;
+  const tasks = alone ? input.tasks.filter((t) => t.id === task.id) : input.tasks.map((t) => {
+    if (t.id === task.id) return t;
+    const done = before(t);
+    return done > 0 ? { ...t, done_minutes: (t.done_minutes ?? 0) + done, done_at: at } : t;
+  });
+  // Its own blocks before `at` did not happen; one running now, when `at` is now, has begun.
+  const running = (b) => at === input.now && b.start_ts <= at && at < b.end_ts;
+  const later = replanOf({ ...input, now: at, tasks }, result, { previous: result.blocks.filter((b) => b.task_id !== task.id || b.start_ts >= at || running(b)) });
+  const after = plan(later);
+  const own = after.blocks.filter((b) => b.task_id === task.id);
+  return minutesBefore(own, task.deadline_ts, at) >= leftNow(later, after, task);
+}
+
+/**
  * Register the answer rules over `inputs` (planned as `plans` holds them) and the shapes of
  * withAnswerShapes for `shaped` (scenarios planned here with `plan`), and the counts that show the
  * corpus reaches what the rules are about. `rules`: whether the scenarios carry a day's rules.
@@ -1998,6 +2032,27 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false }) {
     }
     assert.ok(sample.length >= 200, `${sample.length} free answers waited out`);
     assert.equal(failures.length, 0, `${failures.length} of ${sample.length} free answers lose a hard date; the first: ${failures[0]}`);
+  });
+  test('answers: started at its latest start, an obligation alone still makes its date', () => {
+    const rows = [...answers].flatMap(([input, a]) => a.obligations.filter((o) => o.latest_start !== null && o.latest_start >= input.now && o.remaining_minutes > 0 && o.deadline_ts > input.now).map((o) => [input, o]));
+    const sample = rows.filter((_, i) => i % Math.max(1, Math.floor(rows.length / 400)) === 0);
+    const failures = [];
+    for (const [input, o] of sample) {
+      if (!startsInTime(input, all.get(input), input.tasks.find((t) => t.id === o.id), o.latest_start, plan, { alone: true })) failures.push(`seed ${input.seed}: ${o.id} (${o.deadline_kind}) from ${fmt(o.latest_start)} misses ${fmt(o.deadline_ts)}`);
+    }
+    assert.ok(sample.length >= 200, `${sample.length} latest starts tried`);
+    assert.equal(failures.length, 0, `${failures.length} of ${sample.length} latest starts miss alone; the first: ${failures[0]}`);
+  });
+  test('answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date', () => {
+    // Every row not said to be an estimate ("about").
+    const rows = [...answers].flatMap(([input, a]) => a.obligations.filter((o) => o.state === 'protected' && !o.estimated && o.recommended_start !== null && o.recommended_start >= input.now && o.remaining_minutes > 0).map((o) => [input, o]));
+    const sample = rows.filter((_, i) => i % Math.max(1, Math.floor(rows.length / 300)) === 0);
+    const failures = [];
+    for (const [input, o] of sample) {
+      if (!startsInTime(input, all.get(input), input.tasks.find((t) => t.id === o.id), o.recommended_start, plan)) failures.push(`seed ${input.seed}: ${o.id} (${o.deadline_kind}) from ${fmt(o.recommended_start)} misses ${fmt(o.deadline_ts)}`);
+    }
+    assert.ok(sample.length >= 200, `${sample.length} recommended starts tried`);
+    assert.equal(failures.length, 0, `${failures.length} of ${sample.length} recommended starts miss; the first: ${failures[0]}`);
   });
   test('answers: stepping the clock with nothing changed, the recommendation never flips back and forth', () => {
     // Every eighth scenario and every fourth shaped one, read every five minutes for eight hours.

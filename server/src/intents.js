@@ -310,7 +310,8 @@ function obligationsAnswer(read, now) {
     if (o.state === 'behind') return `${due}: it is ${o.short_minutes} minutes behind.`;
     if (o.state === 'at_risk') return `${due}: the plan is ${o.short_minutes} minutes short.`;
     if (o.recommended_start === null) return `${due}.`;
-    return `${due}: start by ${untilTime(o.recommended_start, now)}.`;
+    // A start the planner has not checked (`estimated`) is said as "about".
+    return `${due}: start by ${o.estimated ? 'about ' : ''}${untilTime(o.recommended_start, now)}.`;
   });
   const more = all.length - first.length;
   const items = first.map((o) => ({ type: 'task', id: o.id, title: o.title, start_ts: o.recommended_start, end_ts: o.deadline_ts }));

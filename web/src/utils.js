@@ -491,7 +491,8 @@ export function describeObligation(o, now = Date.now()) {
   const short = fmtMinutes(o.short_minutes ?? 0);
   switch (o.state) {
     case 'protected': return o.planned_start != null ? `${head} · planned from ${fmtWhen(o.planned_start, now)}` : head;
-    case 'due_to_start': return `${head} · start now`;
+    // A start the server could not check with its planner (`estimated`) is said as "about".
+    case 'due_to_start': return o.estimated ? `${head} · about time to start` : `${head} · start now`;
     case 'at_risk': return hard ? `${head} · ${short} short` : `${head} · the plan falls ${short} short of it`;
     case 'behind': return hard ? `${head} · no longer fits, ${short} short` : `${head} · it no longer fits (${short} short)`;
     case 'later': return `${head} · after the plan's horizon`;

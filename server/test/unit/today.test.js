@@ -205,13 +205,16 @@ test('what covers now: an event, the way there, a break, in that order', () => {
   assert.equal(readToday(db, at(1, 1), deps).freedom.open_minutes_today, 0);
 });
 
-test('today for 200 tasks over 30 days is composed within 30 ms', () => {
+test('today for 200 tasks over 30 days is composed within 30 ms, the whole list of obligations within 150', () => {
   const input = scenario(1, { tasks: 200, events: 60, horizonDays: 30, with: { hard: 0.5 } });
   const settings = { ...SETTINGS, horizonDays: 30 };
   const { db, deps } = setup({ tasks: input.tasks.map((t) => ({ ...t, deadline_kind: t.deadline_kind ?? 'soft' })), events: input.events, settings });
   replan(db, 'test', input.now, deps);
   const ms = cpuMedian(() => readToday(db, input.now, deps));
   assert.ok(ms < 30 * COVERAGE_FACTOR, `${ms.toFixed(1)} ms`);
+  // The whole list checks more of its starts with the planner, and still within 150 ms.
+  const list = cpuMedian(() => readObligations(db, input.now, deps), 3);
+  assert.ok(list < 150 * COVERAGE_FACTOR, `${list.toFixed(1)} ms`);
 });
 
 // ---------- "could I take this time off?" ----------
