@@ -2006,7 +2006,8 @@ export function flips(steps, { within = 60 * MIN } = {}) {
 export function lostByWaiting(input, result, until, plan) {
   const at = (t) => {
     const later = replanOf({ ...input, now: t }, result, { previous: result.blocks.filter((b) => b.start_ts >= t || b.end_ts > input.now && b.start_ts <= input.now) });
-    return [later, plan(later)];
+    // Fresh ids, never those of the stored plan's blocks (the server's ids never repeat).
+    return [later, plan(later, 'replan-')];
   };
   const [later, after] = at(until);
   // Planned again right now, without waiting: a date the planner itself drops on replanning is not
@@ -2037,7 +2038,8 @@ export function startsInTime(input, result, task, at, plan, { alone = false } = 
   // Its own blocks before `at` did not happen; one running now, when `at` is now, has begun.
   const running = (b) => at === input.now && b.start_ts <= at && at < b.end_ts;
   const later = replanOf({ ...input, now: at, tasks }, result, { previous: result.blocks.filter((b) => b.task_id !== task.id || b.start_ts >= at || running(b)) });
-  const after = plan(later);
+  // Fresh ids, never those of the stored plan's blocks (the server's ids never repeat).
+  const after = plan(later, 'replan-');
   const own = after.blocks.filter((b) => b.task_id === task.id);
   return minutesBefore(own, task.deadline_ts, at) >= leftNow(later, after, task);
 }
