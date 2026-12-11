@@ -184,16 +184,20 @@ export function setPlan(db, journalId, planId) {
 const ENTITY_TABLES = { task: 'tasks', event: 'events', project: 'projects' };
 
 /**
- * → { entries: [line], more }  newest first; `entity` = 'task:<id>' filters; `before` a ts; `now`:
+ * → { entries: [line], more }  newest first; `entity` = 'task:<id>' filters; `before` a ts, with
+ * `beforeId` the id of the last line read (older lines, and those of its millisecond after it); `now`:
  * a line older than IMAGES_KEPT_MS is read as not undoable (`too_old`), pruned yet or not.
  */
-export function listEntries(db, { limit = 50, before, entity, now } = {}) {
+export function listEntries(db, { limit = 50, before, beforeId, entity, now } = {}) {
   const [type, id] = entity ? [entity.slice(0, entity.indexOf(':')), entity.slice(entity.indexOf(':') + 1)] : [];
   // A line is the entity's when it names it, or when it changed its row under another name (a
   // project deleted unassigns its tasks; something said makes several; an undo of either).
-  const rows = db.prepare(`SELECT * FROM journal WHERE (? IS NULL OR ts < ?) AND (? IS NULL OR (entity_type = ? AND entity_id = ?)
+  // The cursor is (ts, rowid) of the last line read: lines of the same millisecond are not skipped.
+  const rows = db.prepare(`SELECT * FROM journal WHERE (? IS NULL OR ts < ? OR (ts = ? AND rowid < (SELECT rowid FROM journal WHERE id = ?)))
+      AND (? IS NULL OR (entity_type = ? AND entity_id = ?)
       OR EXISTS (SELECT 1 FROM journal_changes c WHERE c.entry_id = journal.id AND c.tbl = ? AND c.row_id = ?))
-    ORDER BY ts DESC, rowid DESC LIMIT ?`).all(before ?? null, before ?? null, type ?? null, type ?? null, id ?? null, ENTITY_TABLES[type] ?? null, id ?? null, limit + 1);
+    ORDER BY ts DESC, rowid DESC LIMIT ?`).all(before ?? null, before ?? null, before ?? null, beforeId ?? null,
+    type ?? null, type ?? null, id ?? null, ENTITY_TABLES[type] ?? null, id ?? null, limit + 1);
   return { entries: rows.slice(0, limit).map((row) => line(row, now)), more: rows.length > limit };
 }
 

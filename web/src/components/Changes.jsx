@@ -35,11 +35,12 @@ function Recent({ buddies, refresh, notify }) {
   const [state, setState] = useState('idle'); // idle | loading | failed | missing
   const [busy, setBusy] = useState(null); // the id being taken back
   const [notes, setNotes] = useState({}); // id → the sentence of a refusal
-  const load = async (before) => {
+  // `last`: the last line shown; the next page starts right after it (its time, and its id for lines of the same millisecond).
+  const load = async (last) => {
     setState('loading');
     try {
-      const page = await get(`/journal?limit=${PAGE}${before ? `&before=${before}` : ''}`);
-      setEntries((list) => (before ? [...list, ...page.entries] : page.entries));
+      const page = await get(`/journal?limit=${PAGE}${last ? `&before=${last.ts}&before_id=${encodeURIComponent(last.id)}` : ''}`);
+      setEntries((list) => (last ? [...list, ...page.entries] : page.entries));
       setMore(page.more);
       setState('idle');
     } catch (e) {
@@ -70,7 +71,7 @@ function Recent({ buddies, refresh, notify }) {
           {entries.map((line) => <Change key={line.id} line={line} buddies={buddies} busy={busy !== null} note={notes[line.id]} onUndo={undo} />)}
         </ul>
       )}
-      {more && <button type="button" className="link-btn" disabled={state === 'loading'} onClick={() => load(entries.at(-1).ts)}>Older</button>}
+      {more && <button type="button" className="link-btn" disabled={state === 'loading'} onClick={() => load(entries.at(-1))}>Older</button>}
     </details>
   );
 }

@@ -19,13 +19,14 @@ export function installJournal(app, { db, now, deps, actorOf, autonomy }) {
   app.get('/api/autonomy', (req, res) => res.json(autonomy()));
 
   app.get('/api/journal', (req, res) => {
-    const { limit, before, entity } = req.query;
+    const { limit, before, before_id: beforeId, entity } = req.query;
     const fields = {};
     if (limit !== undefined && (!whole(limit) || Number(limit) < 1 || Number(limit) > MAX_LIMIT)) fields.limit = 'out of range';
     if (before !== undefined && !whole(before)) fields.before = 'invalid';
     if (entity !== undefined && (typeof entity !== 'string' || !ENTITY.test(entity))) fields.entity = 'invalid';
+    if (beforeId !== undefined && (typeof beforeId !== 'string' || before === undefined)) fields.before_id = 'invalid';
     if (Object.keys(fields).length) return invalid(res, fields);
-    res.json(listEntries(db, { limit: limit === undefined ? 50 : Number(limit), before: before === undefined ? undefined : Number(before), entity, now: now() }));
+    res.json(listEntries(db, { limit: limit === undefined ? 50 : Number(limit), before: before === undefined ? undefined : Number(before), beforeId, entity, now: now() }));
   });
 
   app.get('/api/journal/:id', (req, res) => {

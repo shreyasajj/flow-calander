@@ -329,3 +329,20 @@ test("a task's history holds every line that changed it, under whatever entity i
   assert.deepEqual(listEntries(db, { entity: 'task:t1', now: NOW }).entries.map((l) => l.id), [sorted.journal.id, project.journal.id, own.journal.id]);
   assert.deepEqual(listEntries(db, { entity: 'project:p1', now: NOW }).entries.map((l) => l.id), [project.journal.id]);
 });
+
+test('paging by the last line read loses no line that shares its millisecond', () => {
+  const db = fresh();
+  const insert = db.prepare("INSERT INTO journal (id, ts, actor, verb, summary) VALUES (?, ?, 'user', 'x', 'x')");
+  db.transaction(() => { for (let i = 0; i < 120; i++) insert.run(`l${i}`, NOW - 3 + (i % 3)); })();
+  const seen = new Set();
+  let page = listEntries(db, { limit: 50 });
+  for (;;) {
+    for (const l of page.entries) seen.add(l.id);
+    if (!page.more) break;
+    const last = page.entries.at(-1);
+    page = listEntries(db, { limit: 50, before: last.ts, beforeId: last.id });
+  }
+  assert.equal(seen.size, 120);
+  // A line no longer stored (pruned meanwhile): its time alone is the cursor.
+  assert.equal(listEntries(db, { limit: 200, before: NOW - 1, beforeId: 'gone' }).entries.length, 80);
+});

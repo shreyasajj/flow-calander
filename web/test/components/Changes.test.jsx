@@ -111,7 +111,7 @@ describe('<Changes>', () => {
     answer();
     await waitFor(() => expect(rowsOf('Recent changes')).toHaveLength(3));
     const reads = server.calls.filter((c) => c.path === '/journal');
-    expect(reads.map((c) => new URL(c.url).search)).toEqual(['?limit=50', `?limit=50&before=${NOW - 5000}`]);
+    expect(reads.map((c) => new URL(c.url).search)).toEqual(['?limit=50', `?limit=50&before=${NOW - 5000}&before_id=j2`]);
     expect(screen.queryByRole('button', { name: 'Older' })).toBeNull();
   });
 
