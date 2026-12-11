@@ -619,4 +619,22 @@ describe('working longer on one day (P5)', () => {
     assert.ok(taken.data.schedule.blocks.some((b) => b.task_id === id && b.end_ts > at(17) && b.end_ts <= at(18.5)), 'work lies in the new hours');
     assert.deepEqual(taken.data.day.extra_windows.map((w) => [w.start_minute, w.end_minute, w.source]), [[1020, 1110, 'option']]);
   });
+
+  test('taking the extra hours away gives back the plan from before they were added', async () => {
+    const [today] = (await server.api('/day')).data.days;
+    const day = new Date(Date.parse(`${today.day}T00:00:00Z`) + 4 * 24 * H).toISOString().slice(0, 10);
+    const at = (h) => Date.parse(`${day}T00:00:00Z`) + h * H;
+    for (const title of ['Inbox zero', 'Reading', 'Expenses']) await post(server, '/tasks', { title, duration_minutes: 240, min_chunk_minutes: 60 });
+    const { data: created } = await post(server, '/tasks', { title: 'Audit', duration_minutes: 540, min_chunk_minutes: 30, earliest_start_ts: at(9), deadline_ts: at(18), deadline_kind: 'hard' });
+    const option = created.schedule.issues.find((i) => i.task_id === created.task.id).options.find((o) => o.action === 'add_window');
+    const where = (schedule) => schedule.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]).sort();
+    const before = where((await server.api('/schedule')).data);
+    const { start_minute, end_minute, area } = option;
+    const taken = await post(server, `/day/${option.day}/windows`, { start_minute, end_minute, area, source: 'option' });
+    assert.equal(taken.data.schedule.issues.some((i) => i.task_id === created.task.id), false, 'the issue is gone');
+    const window = taken.data.day.extra_windows.find((w) => w.start_minute === start_minute);
+    const back = await server.api(`/day/${option.day}/windows/${window.id}`, { method: 'DELETE' });
+    assert.equal(back.status, 200);
+    assert.deepEqual(where(back.data.schedule), before, 'the plan before');
+  });
 });

@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, placements, assertPlanValid, applyOption, checkExtraHours, extraCouldHelp, harmsNone, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, placements, assertPlanValid, applyOption, removeOption, checkExtraHours, extraCouldHelp, harmsNone, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints, answerSuite } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -340,15 +340,21 @@ test('every option offered, once taken, removes the issue', () => {
 test('extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task', () => {
   let offering = 0;
   for (const [input, result] of [...INPUTS.map((input) => [input, plans.get(input)]), ...VARIATIONS.filter(([name]) => name !== 'again').map(([, input, result]) => [input, result])]) {
-    const found = result.issues.flatMap((issue) => issue.options.filter((o) => o.action === 'add_window').map((o) => [issue, o]));
-    for (const [issue, option] of found) {
+    const offered = result.issues.flatMap((issue) => issue.options.filter((o) => o.action === 'add_window').map((o) => [issue, o]));
+    for (const [issue, option] of offered) {
       checkExtraHours(input, result, issue, option);
       // Taken, it clears the issue and leaves every other task no worse.
-      const after = plan(applyOption(input, result, issue, option), 'o');
+      // As the server takes it (scheduler.js changeDays, nothing released): the plan the option was tried with.
+      const taken = applyOption(input, result, issue, option);
+      const after = plan(taken, 'o');
       assert.deepEqual(after.issues.filter((i) => i.task_id === issue.task_id && i.kind !== 'locked_conflict'), [], `seed ${input.seed}: ${JSON.stringify(option)} leaves ${issue.task_id} short`);
       assert.ok(harmsNone(input, result, after, issue.task_id), `seed ${input.seed}: ${JSON.stringify(option)} harms another task`);
+      // Taken away again (the server plans from the plan remembered when it was added): the plan before.
+      const back = plan(removeOption(input, result), 'r');
+      const where = (r) => r.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]);
+      assert.deepEqual(where(back), where(result), `seed ${input.seed}: ${JSON.stringify(option)} taken away does not give back the plan before`);
     }
-    if (found.length) offering += 1;
+    if (offered.length) offering += 1;
   }
   // The corpus is not trivial.
   assert.ok(offering >= 20, `${offering} plans offering to work longer on one day`);

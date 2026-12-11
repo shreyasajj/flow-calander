@@ -1317,10 +1317,21 @@ export function applyOption(input, result, issue, option) {
   });
   const previous = result.blocks.map((b) => (option.action === 'unlock' && b.id === option.block_id ? { ...b, locked: 0 } : b));
   // Working longer on one day: a window of that date, as POST /api/day/:day/windows adds it (an
-  // input in the shape before day profiles gets its weekday hours as windows first).
+  // input in the shape before day profiles gets its weekday hours as windows first), replanned with
+  // nothing released, as the server does (scheduler.js changeDays, release: false).
   const windows = option.action === 'add_window' ? [...(input.windows ?? windowsFromHours(input.settings, input.now - 2 * DAY, horizonOf(input) + DAY)), extraWindow(option)] : input.windows;
   // With rules the replan also reads the plan's breaks.
   return { ...input, tasks, previous, ...(windows ? { windows } : {}), fresh: false, ...(input.shape ? { previousShape: result.shape, past: result.past, previousRelaxed: result.relaxed } : {}) };
+}
+
+/**
+ * The input of the replan after the window an add_window option added is taken away again
+ * (DELETE /api/day/:day/windows/:id): the server plans from the plan remembered when the window was
+ * added (scheduler.js changeDays `restore`), `result`, for `input` (without the window), nothing
+ * released: with nothing else changed, the plan before.
+ */
+export function removeOption(input, result) {
+  return replanOf(input, result);
 }
 
 /**

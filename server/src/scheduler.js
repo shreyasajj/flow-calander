@@ -39,11 +39,14 @@ function eventTravel(events) {
  * as busy time, and from the newest stored plan its shape rows, the blocks that ended a short
  * while ago and what it relaxed. Off, none of these: the planner makes the plan of P3.
  * deps = { getSettings(), makeId() }      options = { fresh?, releaseDay?: 'YYYY-MM-DD' (a date whose day type
- * changed: kept positions from the start of that day on are not offered), rebuildDay?: { from, to } (day shape on only) }
+ * changed: kept positions from the start of that day on are not offered), rebuildDay?: { from, to } (day shape on only),
+ * restore?: { blocks, shape, past, relaxed } (a plan remembered by changeDays: its blocks are the kept
+ * positions, with the pins and a block in progress as they are now, and its breaks are read) }
  */
 export function planInput(db, now, deps, options = {}) {
   const { horizonDays } = deps.getSettings();
-  const previous = db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks').all();
+  const stored = db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks').all();
+  const previous = options.restore ? restoredBlocks(stored, options.restore.blocks, now) : stored;
   const from = Math.min(now - DAY, ...previous.filter((b) => b.end_ts > now).map((b) => b.start_ts));
   const to = horizonEndOf({ horizonDays }, now);
   const model = readDayModel(db);
@@ -64,7 +67,7 @@ export function planInput(db, now, deps, options = {}) {
   };
   // Day shape off: nothing more, the plan of P3 (docs/SCHEDULING.md §8).
   if (!on) return input;
-  const memory = planMemory(db);
+  const memory = options.restore ? { shape: options.restore.shape, past: options.restore.past, relaxed: options.restore.relaxed } : planMemory(db);
   return {
     ...input,
     shape: { focus: profile.focus, recovery: profile.recovery, smallTask: profile.smallTask, transition: profile.transition },
@@ -110,15 +113,41 @@ export function changedDay(db, now, deps, change) {
  * again, and work that left it comes back when it is given back, whichever way it was changed (a
  * date, the weekday map, a day type's windows, the hours of the settings). Nothing changed, nothing
  * released. Pins and a block in progress are kept, as always. A change that wrote nothing to the
- * database plans nothing: the stored plan.
+ * database plans nothing: the stored plan. `release: false` (an extra window of one date, added or
+ * taken away): nothing is released, every kept position stays, as the add_window option was tried
+ * (plan.js): only work with no place takes the new time. `remember: key` keeps the plan before the
+ * change in kv under `key`; `restore: key` plans from the plan kept there (and forgets it): taking a
+ * window away gives back the plan from before it was added, with pins and a block in progress as
+ * they are now.
  * deps = as replan's      → { value, schedule, releasedFrom }
  */
-export function changeDays(db, now, deps, change) {
+export function changeDays(db, now, deps, change, { release = true, remember, restore } = {}) {
   const wrote = db.prepare('SELECT total_changes() AS n');
   const before = wrote.get().n;
+  const kept = remember ? JSON.stringify(planBefore(db)) : null;
+  const restored = restore ? getKv(db, restore) : undefined;
   const { value, releasedFrom } = changedDay(db, now, deps, change);
   if (wrote.get().n === before) return { value, schedule: readPlan(db), releasedFrom };
-  return { value, schedule: replan(db, 'day.profile', now, deps, releasedFrom ? { releaseDay: releasedFrom } : {}), releasedFrom };
+  if (remember) setKv(db, remember, kept);
+  if (restore) deleteKv(db, restore);
+  const options = { ...(release && releasedFrom ? { releaseDay: releasedFrom } : {}), ...(restored ? { restore: JSON.parse(restored) } : {}) };
+  return { value, schedule: replan(db, 'day.profile', now, deps, options), releasedFrom };
+}
+
+/** The stored plan as the next replan reads it: { blocks, shape, past, relaxed } (changeDays `remember`). */
+function planBefore(db) {
+  const blocks = db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks ORDER BY start_ts, id').all();
+  return { blocks, ...planMemory(db) };
+}
+
+/**
+ * The blocks a replan keeps when a remembered plan is restored (planInput `restore`): the pins and a
+ * block in progress as they are now, and the remembered plan's other blocks where none of those is.
+ */
+function restoredBlocks(stored, remembered, now) {
+  const keep = stored.filter((b) => b.locked || (b.start_ts <= now && now < b.end_ts));
+  const free = (b) => !keep.some((k) => k.id === b.id || (k.start_ts < b.end_ts && b.start_ts < k.end_ts));
+  return [...keep, ...remembered.filter((b) => !b.locked && free(b))];
 }
 
 /**
@@ -136,7 +165,7 @@ export function computePlan(db, now, deps, options = {}) {
  * sets kv plan_dirty and rethrows; on success clears it. Records kv plan_day (the local day of
  * `now`) and plan_shape_day (the owner's day by the rollover) when they change.
  * deps = { getSettings(), refreshSeries(now) → occurrences written, makeId(), emit(type, payload) }
- * options = { fresh?, inputsChanged?, releaseDay?, rebuildDay? }
+ * options = { fresh?, inputsChanged?, releaseDay?, rebuildDay?, restore? } (as planInput's)
  * → the stored schedule (readPlan)
  */
 export function replan(db, reason, now, deps, options = {}) {

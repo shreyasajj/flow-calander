@@ -7,9 +7,9 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { replan, planInput } from '../../src/scheduler.js';
+import { replan, planInput, changeDays } from '../../src/scheduler.js';
 import { planSchedule } from '../../src/plan.js';
-import { applyHours } from '../../src/day-profiles.js';
+import { applyHours, addDayWindow, removeDayWindow } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { readPlan } from '../../src/plan-store.js';
 import { readToday, readObligations } from '../../src/today.js';
@@ -200,4 +200,30 @@ test('S4: a latest start said is one the planner makes the date from; what it co
   assert.deepEqual(list.filter((o) => !o.estimated).map((o) => o.id), ['long', 'h00', 'h01', 'h02', 'h03', 'h04', 'h05', 'h06']);
   // The voice names the first three of the list: each checked, none "about".
   assert.doesNotMatch(runIntent(db, 'obligations', { now: at(0, 8), obligations: (t) => readObligations(db, t, deps) }).spoken, /about/);
+});
+
+test('S5: extra hours taken from an option and taken away again: the plan the option promised, then the plan before', () => {
+  // Nine hours due Monday at 18:00 with eight hours of work: an hour after work is offered.
+  const { db, deps } = setup({ tasks: [{ id: 'audit', title: 'Audit', duration_minutes: 540, deadline_ts: at(0, 18), deadline_kind: 'hard' }, { id: 'read', title: 'Reading', duration_minutes: 240, min_chunk_minutes: 60 }] });
+  replan(db, 'test', at(0, 9), deps);
+  const before = readPlan(db);
+  const option = before.issues.find((i) => i.task_id === 'audit').options.find((o) => o.action === 'add_window');
+  assert.deepEqual(option, { action: 'add_window', day: '2030-01-07', start_minute: 1020, end_minute: 1080, area: 'work', minutes: 60 });
+  // What the option was tried with: the stored plan, the window, the next replan.
+  const input = planInput(db, at(0, 9), deps);
+  const promised = planSchedule({ ...input, windows: [...input.windows, { start_ts: at(0, 17), end_ts: at(0, 18), area: 'work', discretionary: false }], options: false, makeId: ids('p') });
+  // Taken as POST /api/day/:day/windows takes it (routes/day.js).
+  const at9 = at(0, 9);
+  changeDays(db, at9, deps, () => addDayWindow(db, option.day, { start_minute: 1020, end_minute: 1080, area: 'work', source: 'option' }, { id: 'w1', now: at9 }), { release: false, remember: 'day_window_plan:w1' });
+  const where = (blocks) => blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]).sort();
+  assert.deepEqual(where(readPlan(db).blocks), where(promised.blocks), 'the plan the option promised');
+  assert.equal(readPlan(db).issues.length, 0);
+  // A pin made meanwhile stays where it is when the window is taken away.
+  const pin = readPlan(db).blocks.find((b) => b.task_id === 'read');
+  db.prepare('UPDATE schedule_blocks SET locked = 1 WHERE id = ?').run(pin.id);
+  changeDays(db, at9, deps, () => removeDayWindow(db, option.day, 'w1'), { release: false, restore: 'day_window_plan:w1' });
+  const after = readPlan(db);
+  assert.ok(after.blocks.some((b) => b.id === pin.id && b.locked && b.start_ts === pin.start_ts), 'the pin stays');
+  assert.deepEqual(where(after.blocks.filter((b) => b.task_id === 'audit')), where(before.blocks.filter((b) => b.task_id === 'audit')), 'the audit as before');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM kv WHERE key LIKE 'day_window_plan:%'").get().n, 0, 'the remembered plan is forgotten');
 });

@@ -30,10 +30,13 @@ function refused(res, fn) {
   }
 }
 
+/** The kv key of the plan remembered when the extra window `id` was added. */
+const windowPlanKey = (id) => `day_window_plan:${id}`;
+
 /**
  * @param app  Express app (sign-in already required under /api)
  * @param {{ db, uid, replan, changeDays, now, startDay }} deps   replan(reason, options?) → the stored schedule;
- *   changeDays(change) → { value, schedule } (scheduler.js changeDays); now() → ms;
+ *   changeDays(change, { release, remember, restore }?) → { value, schedule } (scheduler.js changeDays); now() → ms;
  *   startDay({ at, source }) → { day, started_at, start_source, already_started, schedule } (scheduler.js startMyDay)
  */
 export function installDay(app, { db, uid, replan, changeDays, now, startDay }) {
@@ -110,22 +113,25 @@ export function installDay(app, { db, uid, replan, changeDays, now, startDay }) 
   });
 
   // Extra hours for one date, from today to OVERRIDE_DAYS_AHEAD days ahead: taken from an issue's
-  // add_window option, or by hand. Both ways replan from that date (changeDays releases it), so
-  // hours taken away give their work back to the plan.
+  // add_window option, or by hand. Both ways replan with every kept position kept (no release), the
+  // same plan the option was tried with (plan.js): only work with no place takes the new time. The
+  // plan before is remembered; taking the window away plans from it again, so the plan comes back
+  // as it was (pins and a block in progress as they are then).
   app.post('/api/day/:day/windows', (req, res) => {
     const { day } = req.params;
     if (!isDay(day)) return invalid(res, { day: 'invalid' });
     const at = now();
     const ahead = Math.round((utcOf(day) - utcOf(todayOf(db, at))) / DAY_MS);
     if (ahead < 0 || ahead > OVERRIDE_DAYS_AHEAD) return invalid(res, { day: 'out of range' });
-    const changed = refused(res, () => changeDays(() => addDayWindow(db, day, req.body ?? {}, { id: uid(), now: at })));
+    const id = uid();
+    const changed = refused(res, () => changeDays(() => addDayWindow(db, day, req.body ?? {}, { id, now: at }), { release: false, remember: windowPlanKey(id) }));
     if (!changed) return undefined;
     res.status(201).json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule });
   });
 
   app.delete('/api/day/:day/windows/:id', (req, res) => {
     const { day, id } = req.params;
-    const changed = changeDays(() => removeDayWindow(db, day, id));
+    const changed = changeDays(() => removeDayWindow(db, day, id), { release: false, restore: windowPlanKey(id) });
     if (changed.value === 'missing') return notFound(res, 'Window');
     res.json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule });
   });

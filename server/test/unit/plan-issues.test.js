@@ -348,14 +348,15 @@ const workWeek = Array.from({ length: 7 }, (_, d) => ({ start_ts: at(d, 9), end_
 const shaped = (t, now) => ({ tasks: [t], events: [], busy: [], settings: { horizonDays: 7, workHours: allOff, personalHours: allOff }, windows: workWeek, now, previous: [], shape: RULES });
 
 test('with sessions and breaks, the extra time holds the break a longer day needs, and taken it meets the date', () => {
-  // 8½ hours from Monday 13:00, due Tuesday noon: two hours short. Two hours more on Monday would
-  // still leave a quarter hour short (the break before the evening's session); two and a half do.
+  // 8½ hours from Monday 13:00, due Tuesday noon: two hours short. Tried as the server takes it (the
+  // plan stored, the window added, the next replan with its breaks), two hours more on Monday are
+  // enough: the replan lays the sessions out around the break the longer day needs.
   const t = hard(510, at(1, 12));
   const input = shaped(t, at(0, 13));
   const r = planSchedule({ ...input, makeId: () => `b${++n}` });
   assert.equal(issueOf(r, t).shortfall_minutes, 120);
   const option = extraOf(r, t);
-  assert.deepEqual(option, { action: 'add_window', day: '2030-01-07', start_minute: 1020, end_minute: 1170, area: 'work', minutes: 150 });
+  assert.deepEqual(option, { action: 'add_window', day: '2030-01-07', start_minute: 1020, end_minute: 1140, area: 'work', minutes: 120 });
   assert.equal(issueOf(take(input, r, issueOf(r, t), option), t), undefined, 'taken, the deadline is met');
 });
 
@@ -365,7 +366,8 @@ test('pieces too short for a block: the extra time that lets one in is offered',
   const r = planSchedule({ ...input, makeId: () => `b${++n}` });
   assert.deepEqual([issueOf(r, t).kind, issueOf(r, t).shortfall_minutes], ['window_too_small', 30]);
   const option = extraOf(r, t);
-  assert.deepEqual(option, { action: 'add_window', day: '2030-01-07', start_minute: 1020, end_minute: 1080, area: 'work', minutes: 60 });
+  // Half an hour more on Monday lets the last block in, as the replan that takes it plans.
+  assert.deepEqual(option, { action: 'add_window', day: '2030-01-07', start_minute: 1020, end_minute: 1050, area: 'work', minutes: 30 });
   assert.equal(issueOf(take(input, r, issueOf(r, t), option), t), undefined);
 });
 

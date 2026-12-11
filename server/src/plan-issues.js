@@ -229,8 +229,8 @@ function extraDays(input, result, problem, { hard }) {
  * day it may be added (extraDays), sized so that the plan made with it meets the deadline. The first
  * try is the shortfall (up to the grid); when the task is still short after it (a longer day needs
  * its breaks too, a block its minimum), the time it still lacks is added and tried again, while the
- * day allows; then the day before. At most EXTRA_TRIALS plans. `tryWith(areas)` → the minutes the
- * task is still short with those area lists, or null when another task is worse off.
+ * day allows; then the day before. At most EXTRA_TRIALS plans. `tryWith(window)` → the minutes the
+ * task is still short with that window added, or null when another task is worse off.
  * → the option { day, start_minute, end_minute, area, minutes } or null
  */
 function extraHours(input, result, problem, merged, tryWith) {
@@ -239,8 +239,7 @@ function extraHours(input, result, problem, merged, tryWith) {
     let minutes = Math.min(day.most, Math.max(15, Math.ceil(problem.shortfall / GRID_MS) * 15));
     while (trials < EXTRA_TRIALS) {
       trials += 1;
-      const areas = { ...input.areas, [day.area]: mergeIntervals([...input.areas[day.area], [day.from, day.at(minutes)]]) };
-      const short = tryWith(areas);
+      const short = tryWith({ start_ts: day.from, end_ts: day.at(minutes), area: day.area });
       if (short === 0) return { day: day.day, start_minute: day.start_minute, end_minute: day.start_minute + minutes, area: day.area, minutes };
       const more = short === null ? day.most : Math.min(day.most, minutes + Math.ceil(short / GRID_MS) * 15);
       if (more <= minutes) break;
@@ -268,16 +267,12 @@ function options(input, result, problem, because, trial, merged) {
     const after = trial({ ...input, ...changes, tasks });
     return holds(after) && holds(after.replanned());
   };
-  // How much the task is still short, in ms, with other area lists, on both plans the replan could
-  // make; null when another task is worse off for it.
-  const shortWith = (areas) => {
-    const after = trial({ ...input, areas });
-    let short = 0;
-    for (const plan of [after, after.replanned()]) {
-      if (!harmless(input, result, plan, task.id)) return null;
-      short = Math.max(short, leftOf(task) - timeBefore(ownBlocks(plan.blocks, task.id), task.deadline_ts, countedFrom(task, input.now)));
-    }
-    return short;
+  // How much the task is still short, in ms, with one more window, in the plan taking it makes
+  // (trial.withWindow); null when another task is worse off for it.
+  const shortWith = (window) => {
+    const after = trial.withWindow(window);
+    if (!harmless(input, result, after, task.id)) return null;
+    return leftOf(task) - timeBefore(ownBlocks(after.blocks, task.id), task.deadline_ts, countedFrom(task, input.now));
   };
   const found = [];
   const own = ownBlocks(result.blocks, task.id);

@@ -848,6 +848,21 @@ export function planSchedule(args) {
     trials.set(key, once);
     return once;
   };
+  // Working longer on one day (add_window) is tried as the server takes it: the plan just made is
+  // stored, the window is added to the date, and the next replan reads them (scheduler.js changeDays,
+  // nothing released), with no options. The same computation, so the plan the option promises is the
+  // one taking it gives.
+  trial.withWindow = (window) => {
+    const key = JSON.stringify(window);
+    if (trials.has(key)) return trials.get(key);
+    const windows = [...(args.windows ?? windowsFromHours(args.settings, args.now - 2 * DAY, horizonEndOf(args.settings, args.now) + DAY)), { ...window, discretionary: false }];
+    const next = planSchedule({
+      ...args, windows, previous: blocks, fresh: false, releaseFrom: undefined, rebuildDay: undefined, options: false, makeId: () => `trial-${tried++}`,
+      ...(input.shape ? { previousShape: rows, past: input.past, previousRelaxed: relaxed } : {}),
+    });
+    trials.set(key, next);
+    return next;
+  };
   const result = { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, options ? trial : null), shape: rows, relaxed };
   // With rules, the blocks that ended a short while ago go with the plan: once they are no longer
   // stored, the next replan still counts them in their session.

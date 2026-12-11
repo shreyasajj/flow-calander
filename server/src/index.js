@@ -101,7 +101,7 @@ const planDeps = { getSettings, refreshSeries, makeId: uid, emit: events.emit };
 const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
 // First below the sign-in, so its revision counter sees every route after it.
 installSchedule(app, { db, replan: replanNow });
-installDay(app, { db, uid, replan: replanNow, changeDays: (change) => changeDays(db, Date.now(), planDeps, change), now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options) });
+installDay(app, { db, uid, replan: replanNow, changeDays: (change, options) => changeDays(db, Date.now(), planDeps, change, options), now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options) });
 installProfile(app, { db, replan: replanNow, now: () => Date.now() });
 installToday(app, { db, deps: planDeps, now: () => Date.now() });
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, startDay: (now, options) => startMyDay(db, now, planDeps, options) });
