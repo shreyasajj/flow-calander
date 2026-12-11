@@ -9,8 +9,15 @@ import { readToday, readObligations, checkFreedom, CheckError, explainRecommenda
  * @param {{ db, deps, now, take, actorOf }} deps   deps = { getSettings(), makeId() } (as planInput); now() → ms;
  *   take(query, { actor }) → { status, body } (time-off.js takeTime); actorOf(req) → the actor of the request
  */
+/**
+ * What this server can do beyond reading, said with Today so a page knows without asking again:
+ * take a change back (POST /api/journal/:id/undo), plan the rest of the day again (POST
+ * /api/day/reset) and take time off (POST /api/freedom/take). A server without `can` has none of them.
+ */
+export const CAN = Object.freeze({ undo: true, reset: true, take: true });
+
 export function installToday(app, { db, deps, now, take, actorOf }) {
-  app.get('/api/today', (req, res) => res.json(readToday(db, now(), deps)));
+  app.get('/api/today', (req, res) => res.json({ ...readToday(db, now(), deps), can: CAN }));
   app.get('/api/obligations', (req, res) => res.json(readObligations(db, now(), deps)));
   app.get('/api/freedom/check', (req, res) => {
     const { minutes, from, span } = req.query;

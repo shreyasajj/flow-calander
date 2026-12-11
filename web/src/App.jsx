@@ -139,10 +139,6 @@ export default function App() {
   const dataRef = useRef(null); // the last full load, handed to the host again with a newer today
   const [starting, setStarting] = useState(false); // "Start my day" was tapped and has not been answered
   const [startAsked, setStartAsked] = useState(false); // a host or a link asked to start the day
-  // Whether the server can take changes back and act on the day (6a: GET /autonomy answers): null until
-  // known. Asked once, when Today is first shown; an older server answers 404 and nothing of 6a shows.
-  const [acts, setActs] = useState(null);
-  const actsAsked = useRef(false);
   const [resetAsked, setResetAsked] = useState(false); // the app was launched to reset the day
   const [resetting, setResetting] = useState(false);
   const [resetNote, setResetNote] = useState(null); // what the last reset did, shown for a minute
@@ -423,19 +419,8 @@ export default function App() {
     if (new URLSearchParams(window.location.search).get('action') === 'start-day') window.history.replaceState(null, '', window.location.pathname);
   }, [startAsked, authState, settings, canStart, startDay]);
 
-  // Does this server act on the day and take changes back (6a)? Asked once, when Today is known; a
-  // failure other than 404 (offline for a moment) is asked again at the next load.
-  useEffect(() => {
-    if (authState !== 'ready' || !today || offlineSince || actsAsked.current) return;
-    actsAsked.current = true;
-    get('/autonomy').then(() => setActs(true), (e) => {
-      if (e.status === 404) setActs(false);
-      else actsAsked.current = false;
-    });
-  }, [authState, today, offlineSince]);
-
   // Plan the rest of today again (POST /day/reset, 6a): the answer replaces the link for a minute, and
-  // the undo line follows as for any change. A server that turns out not to have it loses the link.
+  // the undo line follows as for any change.
   const resetDay = useCallback(async () => {
     setResetting(true);
     try {
@@ -444,8 +429,7 @@ export default function App() {
       setResetNote(describeReset(reply, Date.now()));
       refresh().catch(() => {});
     } catch (e) {
-      if (e.status === 404) setActs(false);
-      else notify(`Couldn't plan the day again: ${e.message}`);
+      notify(`Couldn't plan the day again: ${e.message}`);
     } finally {
       setResetting(false);
     }
@@ -455,16 +439,19 @@ export default function App() {
     const id = setTimeout(() => setResetNote(null), 60 * 1000);
     return () => clearTimeout(id);
   }, [resetNote]);
-  const canReset = acts === true && !offlineSince;
-  // Launched to reset the day: done once the app knows whether the server can, on Today; otherwise dropped.
+  // What this server can do beyond reading (6a), said with Today (GET /today `can`): an older
+  // server says nothing, and then no reset link and no Take it are shown.
+  const can = today?.can ?? {};
+  const canReset = can.reset === true && !offlineSince;
+  // Launched to reset the day: done once the app is loaded, if the server can; otherwise dropped.
   useEffect(() => {
-    if (!resetAsked || authState !== 'ready' || !settings || (today && acts === null && !offlineSince)) return;
+    if (!resetAsked || authState !== 'ready' || !settings) return;
     setResetAsked(false);
     if (new URLSearchParams(window.location.search).get('action') === 'reset-day') window.history.replaceState(null, '', window.location.pathname);
     if (!canReset) return;
     setView('today');
     resetDay();
-  }, [resetAsked, authState, settings, today, acts, offlineSince, canReset, resetDay]);
+  }, [resetAsked, authState, settings, canReset, resetDay]);
 
   // The form the AI made from shared text was closed without saving: the text goes to the inbox
   // (a server without one has nowhere to keep it). Saved, the form replaces it.
@@ -641,7 +628,7 @@ export default function App() {
             onReset={canReset ? resetDay : undefined}
             resetting={resetting}
             resetNote={resetNote}
-            canTake={acts === true}
+            canTake={can.take === true}
             onChanged={() => refresh().catch(() => {})}
           />
         )}

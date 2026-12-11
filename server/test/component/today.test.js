@@ -37,6 +37,11 @@ describe('today', () => {
     }
   });
 
+  test('Today says what this server can do (6a): take a change back, plan the day again, take time off', async () => {
+    const { data } = await get('/today');
+    assert.deepEqual(data.can, { undo: true, reset: true, take: true });
+  });
+
   test('what now, before and after a task is added', async () => {
     assert.equal((await get('/today')).data.next_action.kind, 'idle');
     const { data: created } = await post('/tasks', { title: 'Write report', duration_minutes: 60 });
