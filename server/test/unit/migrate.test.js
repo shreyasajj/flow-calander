@@ -10,6 +10,8 @@ import { migrate, schemaVersion } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import baseline from '../../src/migrations/001-baseline.js';
 import { legacySchema } from '../support/legacy-schema.js';
+import { dayWindows } from '../../src/plan.js';
+import { DEFAULT_WORK_HOURS, DEFAULT_PERSONAL_HOURS } from '../../src/settings.js';
 
 const mem = () => new Database(':memory:');
 const dirs = [];
@@ -410,7 +412,159 @@ test('migration 6 records no report time for existing tasks: their blocks in pro
   const db = mem();
   migrate(db, MIGRATIONS.slice(0, 5));
   db.prepare("INSERT INTO tasks (id, title, created_at, done_minutes) VALUES ('t', 'x', 1, 30)").run();
-  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['task-done-at']);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 6)).applied, ['task-done-at']);
   assert.equal(schemaVersion(db), 6);
   assert.deepEqual(db.prepare('SELECT done_minutes, done_at FROM tasks').get(), { done_minutes: 30, done_at: null });
+});
+
+// ---------- migration 7: the profile and day types ----------
+
+/** A database at migration 6 with a task, an event and a series, and the settings row `app` when given. */
+function atSix(app) {
+  const db = mem();
+  migrate(db, MIGRATIONS.slice(0, 6));
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t', 'x', 1)").run();
+  db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES ('e', 'Meeting', 1, 2, 3)").run();
+  db.prepare(`INSERT INTO event_series (id, title, start_minute, duration_minutes, freq, interval, days, start_day, created_at)
+    VALUES ('s', 'Gym', 420, 60, 'daily', 1, '', '2030-01-07', 4)`).run();
+  if (app !== undefined) db.prepare("INSERT INTO settings (key, value) VALUES ('app', ?)").run(typeof app === 'string' ? app : JSON.stringify(app));
+  return db;
+}
+const usualWindows = (db, area) => db.prepare(`SELECT weekday, start_minute, end_minute FROM availability_windows
+  WHERE day_profile_id = 'usual' AND area = ? ORDER BY weekday`).all(area);
+const MIN = 60 * 1000;
+const MONDAY = Date.UTC(2030, 0, 7); // the tests run in UTC
+/** The windows of the table rows over the week of MONDAY, as the planner sees time: [[start, end]] by local midnight. */
+function weekFromRows(rows) {
+  const out = [];
+  for (let i = -1; i < 7; i++) {
+    const midnight = MONDAY + i * 24 * 60 * MIN;
+    const weekday = new Date(midnight).getUTCDay();
+    for (const r of rows.filter((x) => x.weekday === weekday)) out.push([midnight + r.start_minute * MIN, midnight + r.end_minute * MIN]);
+  }
+  return out.map(([a, b]) => [Math.max(a, MONDAY), Math.min(b, MONDAY + 7 * 24 * 60 * MIN)]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+}
+
+test('migration 7 turns the saved hours into windows of the usual week', () => {
+  const workHours = { ...DEFAULT_WORK_HOURS, mon: { enabled: true, start: '08:30', end: '16:00' }, sat: { enabled: false, start: '10:00', end: '14:00' } };
+  const db = atSix({ horizonDays: 9, workHours, personalHours: DEFAULT_PERSONAL_HOURS });
+  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['profile']);
+  for (const [area, hours] of [['work', workHours], ['personal', DEFAULT_PERSONAL_HOURS]]) {
+    assert.deepEqual(weekFromRows(usualWindows(db, area)), dayWindows(hours, MONDAY, MONDAY + 7 * 24 * 60 * MIN), area);
+  }
+  assert.deepEqual(usualWindows(db, 'work')[0], { weekday: 1, start_minute: 510, end_minute: 960 });
+  assert.equal(usualWindows(db, 'work').some((w) => w.weekday === 6), false, 'Saturday is off');
+  assert.deepEqual(db.prepare("SELECT DISTINCT discretionary FROM availability_windows WHERE day_profile_id = 'usual'").all(), [{ discretionary: 0 }]);
+});
+
+test('a database that never saved settings gets the default hours', () => {
+  const db = atSix();
+  migrate(db, MIGRATIONS);
+  assert.deepEqual(weekFromRows(usualWindows(db, 'work')), dayWindows(DEFAULT_WORK_HOURS, MONDAY, MONDAY + 7 * 24 * 60 * MIN));
+  assert.deepEqual(weekFromRows(usualWindows(db, 'personal')), dayWindows(DEFAULT_PERSONAL_HOURS, MONDAY, MONDAY + 7 * 24 * 60 * MIN));
+  assert.equal(usualWindows(db, 'work').length, 5);
+  assert.equal(usualWindows(db, 'personal').length, 7);
+});
+
+test('a day disabled, a day ending before it starts and a day with an unreadable time get no window', () => {
+  const db = atSix({
+    workHours: {
+      mon: { enabled: false, start: '09:00', end: '17:00' }, tue: { enabled: true, start: '17:00', end: '09:00' }, wed: { enabled: true, start: 'nine', end: '17:00' },
+      thu: { enabled: true }, fri: 'all day', sat: { enabled: true, start: '09:00', end: '09:00' },
+    },
+    personalHours: { fri: { enabled: true, start: '20:00', end: '26:00' }, sat: null },
+  });
+  migrate(db, MIGRATIONS);
+  assert.deepEqual(usualWindows(db, 'work'), [], 'and Sunday is off by default');
+  const personal = usualWindows(db, 'personal');
+  assert.deepEqual(personal.find((w) => w.weekday === 5), { weekday: 5, start_minute: 1200, end_minute: 1560 }, 'past midnight in the old form');
+  assert.equal(personal.some((w) => w.weekday === 6), false, 'a day stored as null gave no time');
+  assert.equal(personal.length, 6);
+  // A row that is not an object of hours at all: the defaults, as the planner had them.
+  const odd = atSix({ workHours: 'evenings', personalHours: [1] });
+  migrate(odd, MIGRATIONS);
+  assert.equal(usualWindows(odd, 'work').length, 5);
+  const none = atSix('null');
+  migrate(none, MIGRATIONS);
+  assert.equal(usualWindows(none, 'work').length, 5);
+});
+
+test('an existing database starts with day shape off and marked as migrated', () => {
+  const db = atSix();
+  migrate(db, MIGRATIONS);
+  assert.deepEqual(db.prepare('SELECT key, value, source FROM profile').all(), [{ key: 'day_shape', value: 'false', source: 'migrated' }]);
+  // Settings alone (no task) count as existing too.
+  const settingsOnly = mem();
+  migrate(settingsOnly, MIGRATIONS.slice(0, 6));
+  settingsOnly.prepare("INSERT INTO settings (key, value) VALUES ('seeded', '1')").run();
+  migrate(settingsOnly, MIGRATIONS);
+  assert.equal(settingsOnly.prepare("SELECT source FROM profile WHERE key = 'day_shape'").get().source, 'migrated');
+});
+
+test('a new database has no day_shape row', () => {
+  const db = mem();
+  migrate(db, MIGRATIONS);
+  assert.deepEqual(db.prepare('SELECT * FROM profile').all(), []);
+});
+
+test('the five day profiles, the weekday map and the transition pairs are seeded', () => {
+  const db = mem();
+  migrate(db, MIGRATIONS);
+  assert.deepEqual(db.prepare('SELECT id, name, kind, inherit_id, inherit_areas, commute_before_minutes, commute_after_minutes, utilisation_percent FROM day_profiles ORDER BY rowid').all(), [
+    { id: 'usual', name: 'Usual', kind: 'usual', inherit_id: null, inherit_areas: '', commute_before_minutes: 0, commute_after_minutes: 0, utilisation_percent: null },
+    { id: 'office', name: 'Office day', kind: 'office_workday', inherit_id: 'usual', inherit_areas: 'work,personal', commute_before_minutes: 0, commute_after_minutes: 0, utilisation_percent: null },
+    { id: 'day_off', name: 'Day off', kind: 'day_off', inherit_id: 'usual', inherit_areas: 'personal', commute_before_minutes: 0, commute_after_minutes: 0, utilisation_percent: null },
+    { id: 'travel', name: 'Travel day', kind: 'travel_day', inherit_id: null, inherit_areas: '', commute_before_minutes: 0, commute_after_minutes: 0, utilisation_percent: null },
+    { id: 'recovery', name: 'Recovery day', kind: 'recovery_day', inherit_id: 'usual', inherit_areas: 'personal', commute_before_minutes: 0, commute_after_minutes: 0, utilisation_percent: 30 },
+  ]);
+  assert.deepEqual(db.prepare("SELECT weekday, start_minute, end_minute, area, discretionary FROM availability_windows WHERE day_profile_id = 'day_off'").all(),
+    [{ weekday: null, start_minute: 540, end_minute: 1020, area: 'personal', discretionary: 0 }]);
+  assert.deepEqual(db.prepare('SELECT weekday, day_profile_id FROM weekday_profiles ORDER BY weekday').all(),
+    [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, day_profile_id: 'usual' })));
+  assert.deepEqual(db.prepare('SELECT * FROM day_overrides').all(), []);
+  assert.deepEqual(db.prepare('SELECT * FROM day_state').all(), []);
+});
+
+test('the seeded pairs are the spec\'s midpoints', () => {
+  const db = mem();
+  migrate(db, MIGRATIONS);
+  const pairs = Object.fromEntries(db.prepare('SELECT from_context, to_context, minutes, source FROM transition_costs').all()
+    .map((r) => [`${r.from_context} > ${r.to_context}`, [r.minutes, r.source]]));
+  assert.deepEqual(pairs, {
+    'household > work_computer': [15, 'default'], // 10–20
+    'household > personal_computer': [15, 'default'],
+    'work_computer > personal_computer': [25, 'default'], // 20–30
+    'personal_computer > work_computer': [25, 'default'],
+    'exercise > work_computer': [40, 'default'], // 30–45 → 37.5, up to five minutes
+    'exercise > personal_computer': [40, 'default'],
+    'errand > *': [55, 'default'], // 45–60 → 52.5
+    'travel > *': [55, 'default'],
+    'social > *': [55, 'default'],
+    '* > rest': [0, 'default'],
+    '* > eating': [0, 'default'],
+  });
+});
+
+test('tasks, events and series gain their columns with zero travel and no kind', () => {
+  const db = atSix();
+  migrate(db, MIGRATIONS);
+  assert.deepEqual(db.prepare('SELECT context, travel_before_minutes, travel_after_minutes FROM tasks').get(), { context: null, travel_before_minutes: 0, travel_after_minutes: 0 });
+  assert.deepEqual(db.prepare('SELECT travel_before_minutes, travel_after_minutes FROM events').get(), { travel_before_minutes: 0, travel_after_minutes: 0 });
+  assert.deepEqual(db.prepare('SELECT travel_before_minutes, travel_after_minutes FROM event_series').get(), { travel_before_minutes: 0, travel_after_minutes: 0 });
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('new', 'y', 5)").run();
+  assert.deepEqual(db.prepare("SELECT context, travel_before_minutes FROM tasks WHERE id = 'new'").get(), { context: null, travel_before_minutes: 0 });
+});
+
+test('the profile version starts at 1', () => {
+  const db = atSix();
+  migrate(db, MIGRATIONS);
+  assert.equal(db.prepare("SELECT value FROM kv WHERE key = 'profile_version'").get().value, '1');
+  assert.equal(schemaVersion(db), 7);
+});
+
+test('migration 7 leaves the settings row as it was', () => {
+  const text = '{"horizonDays":9,"theme":"dark","workHours":{"mon":{"enabled":true}}}';
+  const db = atSix(text);
+  migrate(db, MIGRATIONS);
+  assert.equal(db.prepare("SELECT value FROM settings WHERE key = 'app'").get().value, text);
 });

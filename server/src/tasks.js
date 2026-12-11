@@ -59,6 +59,8 @@ export function normalizePlanning(body, existing, deadline) {
 export function insertTask(db, fields, { id, now }) {
   const task = {
     id, ...fields, ...normalizePlanning({}, fields, fields.deadline_ts), completed_at: null, created_at: now, updated_at: now, version: 1, done_at: null,
+    // Columns of migration 7, at their defaults until their fields are accepted (P4 Task 7): the reply is the row.
+    context: null, travel_before_minutes: 0, travel_after_minutes: 0,
   };
   db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes,
       min_chunk_minutes, deadline_ts, status, category, completed_at, created_at, deadline_kind,
