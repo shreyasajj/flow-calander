@@ -68,12 +68,17 @@ export function createSeries(fields, now) {
   return series;
 }
 
-/** Change the rule; occurrences still to come are regenerated, past ones stay. */
+/**
+ * Change the rule; occurrences still to come are regenerated, past ones stay. Those that stay show
+ * the new rule, so each is a new version: a device holding one cannot edit the series from it
+ * without seeing the change (docs/API.md §4.2).
+ */
 export function updateSeries(id, fields, now) {
   db.prepare(`UPDATE event_series SET title=@title, color=@color, start_minute=@start_minute,
     duration_minutes=@duration_minutes, freq=@freq, interval=@interval, days=@days, start_day=@start_day,
     until_day=@until_day, fixed=@fixed, keep_zone=@keep_zone, zone=@zone WHERE id=@id`).run(toRow({ ...fields, id }));
   db.prepare('DELETE FROM events WHERE series_id = ? AND start_ts > ?').run(id, now);
+  db.prepare('UPDATE events SET version = version + 1, updated_at = ? WHERE series_id = ?').run(now, id);
   refreshSeries(now);
 }
 

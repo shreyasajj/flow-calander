@@ -275,6 +275,25 @@ describe('versions of repeating events', () => {
     assert.equal((await patch(`/events/${first.id}`, { title: 'Regenerated away', version: 1 })).status, 404, 'a second device holding a regenerated occurrence gets 404');
   });
 
+  test('editing a series through an occurrence another device has since changed is refused', async () => {
+    // Today's occurrence is under way, so a series edit keeps it: its version says the series changed.
+    const now = Date.now();
+    const { data } = await post('/events', { title: 'Shift', start_ts: now - H / 2, end_ts: now + H / 2, repeat: { freq: 'daily' }, fixed: true });
+    const [running, next] = await ofSeries(data.event.series_id);
+    assert.ok(running.start_ts <= now && next.start_ts > now);
+    const edited = await patch(`/events/${next.id}`, { title: 'Late shift', start_ts: next.start_ts + H, end_ts: next.end_ts + H, scope: 'series', version: 1 });
+    assert.equal(edited.status, 200);
+    const stale = await patch(`/events/${running.id}`, { title: 'Early shift', scope: 'series', version: running.version });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.data.code, 'conflict');
+    assert.equal(stale.data.current.repeat.freq, 'daily');
+    assert.equal(stale.data.current.version, running.version + 1);
+    assert.ok((await ofSeries(data.event.series_id)).filter((e) => e.start_ts > now).every((e) => e.title === 'Late shift'), 'nothing was written');
+    // With the current version, or with none, the edit goes through.
+    assert.equal((await patch(`/events/${running.id}`, { title: 'Early shift', scope: 'series', version: stale.data.current.version })).status, 200);
+    assert.equal((await patch(`/events/${running.id}`, { title: 'Any shift', scope: 'series' })).status, 200);
+  });
+
   test('an occurrence that moved to avoid a clash keeps its version', async () => {
     const { data } = await post('/events', { title: 'Walk', start_ts: at(2, 12), end_ts: at(2, 13), repeat: { freq: 'daily' } });
     const before = (await ofSeries(data.event.series_id))[0];
