@@ -1,22 +1,29 @@
 // POST /api/say: one spoken or typed sentence. It is stored first, then answered as a known
 // command ("what's my plan today", "what's next", "good morning", "what should I do now", "am I
-// free", "can I take tonight off", …) or treated exactly like POST /api/capture.
+// free", "can I take tonight off", "reset my day", "clear my evening", "undo that", …) or treated
+// exactly like POST /api/capture. A command that changes something does it once per sentence: said
+// again (a retry, or the same words just now), it is answered from what was done.
 // What is said back names only what was read or written in this request.
 // Takes the database as an argument; never imports ./db.js.
 import { parseCaptureRequest, createCapture, captureReply, replyEnvelope } from './capture.js';
 import { matchIntent, runIntent } from './intents.js';
 import { readPlan, planStatus } from './plan-store.js';
-import { actorOf, dataChanges } from './journal.js';
+import { actorOf, dataChanges, note } from './journal.js';
 
 const DEFAULT_WAIT_MS = 5000;
 /** The questions of P5: answered from today.js. */
 const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why']);
+/** The commands of P6 and the verb of their act (a failure is noted with it), and the replan reason. */
+const ACTS = { day_reset: 'day.reset', time_off: 'time.off', undo: 'journal.undo' };
+/** Commands that write: done once per sentence. */
+const ONCE = new Set(['day_start', ...Object.keys(ACTS)]);
 
 /**
  * One spoken or typed sentence. Stores it, then answers a known command or treats it as a capture.
  * `device` and `conversation_id` in the body are accepted and ignored, whatever their type.
  * deps = { makeId, now(), interpret(id, waitMs): Promise<void>, startDay(now, { source, actor, captureId }), today(now),
- *   obligations(now), check(now, query), explain(now) } (the last four: today.js, bound to the database)
+ *   obligations(now), check(now, query), explain(now) (today.js, bound to the database),
+ *   reset(now, who), take(now, query, who), undo(id, now, who) } (reset.js, time-off.js, undo.js; who = { actor, captureId })
  * @returns {Promise<{ status: number, body: object, changesFrom?: number }>}   never throws for a valid
  *   request. `changesFrom` (a command): the connection's total of changed rows once the command row
  *   was stored; only what was written after it (a day started) is a change clients need to learn of.
@@ -40,13 +47,33 @@ export async function say(db, body, headerKey, principal, deps) {
     const changesFrom = dataChanges(db);
     const stored = { id: capture.id, status: 'processed', duplicate };
     const commanded = matchIntent(capture.text);
+    const who = { actor, captureId: capture.id };
+    // Done once: a repeat of a sentence that already acted is answered from its line.
+    const line = duplicate && ONCE.has(commanded)
+      ? db.prepare("SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' ORDER BY ts DESC, rowid DESC LIMIT 1").get(capture.id)
+      : undefined;
+    if (line) {
+      const spoken = `I did that a moment ago: ${line.summary.charAt(0).toLowerCase()}${line.summary.slice(1)}. Nothing more was changed.`;
+      return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: commanded, items: [], data: { journal: line } }] }) };
+    }
     try {
-      const { spoken, results } = runIntent(db, commanded, { now: deps.now(), startDay: (now, options) => deps.startDay(now, { ...options, actor, captureId: capture.id }), today: deps.today, obligations: deps.obligations, check: deps.check, explain: deps.explain, text: capture.text });
-      return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results, ...(commanded === 'day_start' ? { scheduleChanges: dayChanges(db, results[0]) } : {}) }) };
+      const { spoken, results } = runIntent(db, commanded, {
+        now: deps.now(), text: capture.text,
+        startDay: (now, options) => deps.startDay(now, { ...options, ...who }),
+        today: deps.today, obligations: deps.obligations, check: deps.check, explain: deps.explain,
+        reset: (now) => deps.reset(now, who), take: (now, query) => deps.take(now, query, who), undo: (id, now) => deps.undo(id, now, who),
+      });
+      const scheduleChanges = commanded === 'day_start' ? dayChanges(db, results[0].action === 'started' && 'day.started')
+        : ACTS[commanded] ? dayChanges(db, results[0].action !== 'none' && ACTS[commanded]) : undefined;
+      return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results, ...(scheduleChanges ? { scheduleChanges } : {}) }) };
     } catch {
+      if (ACTS[commanded]) {
+        note(db, { actor, verb: ACTS[commanded], summary: `Could not carry out ‘${capture.text}’`, captureId: capture.id }, { makeId: deps.makeId, now: deps.now });
+        return failed(stored, "I couldn't do that just now. Nothing was changed.", 'Could not do that');
+      }
       const [spoken, error] = commanded === 'day_start' ? ["I couldn't start your day just now.", 'Could not start the day']
         : QUESTIONS.has(commanded) ? ["I couldn't work that out just now.", 'Could not answer the question'] : ["I couldn't read your plan just now.", 'Could not read the plan'];
-      return { status: 500, body: { ...replyEnvelope({ spoken, capture: stored, results: [] }), ok: false, error, code: 'internal' } };
+      return failed(stored, spoken, error);
     }
   }
   if (duplicate) return { status: 200, body: captureReply(db, capture.id, { duplicate: true }) };
@@ -54,13 +81,15 @@ export async function say(db, body, headerKey, principal, deps) {
   return { status: 201, body: captureReply(db, capture.id) };
 }
 
+const failed = (stored, spoken, error) => ({ status: 500, body: { ...replyEnvelope({ spoken, capture: stored, results: [] }), ok: false, error, code: 'internal' } });
+
 /**
- * schedule_changes of a day start, as a capture's reply gives them: the plan now served and, when
- * this request started the day, the minutes its replan moved. No task was created, so no issue is
- * its own.
+ * schedule_changes of a command that writes, as a capture's reply gives them: the plan now served
+ * and, when this request's replan (reason `reason`; false: it changed nothing) made it, the minutes
+ * it moved. No task was created, so no issue is its own.
  */
-function dayChanges(db, started) {
+function dayChanges(db, reason) {
   const status = planStatus(db);
-  const own = started.action === 'started' && status.reason === 'day.started';
+  const own = reason && status.reason === reason;
   return { plan_id: readPlan(db).planId, moved_minutes: own ? status.moved_minutes : 0, issues: [] };
 }

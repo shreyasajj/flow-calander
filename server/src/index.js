@@ -24,6 +24,7 @@ import { installToday } from './routes/today.js';
 import { installJournal } from './routes/journal.js';
 import { resetMyDay } from './reset.js';
 import { insertEvent, takeTime } from './time-off.js';
+import { undo } from './undo.js';
 import { installGuard, policyOf, LEVELS } from './autonomy.js';
 import { safeEqual } from './auth.js';
 import { validateSettings } from './settings.js';
@@ -122,7 +123,13 @@ installDay(app, { db, uid, replan: replanNow, acting, changeDays: (change, optio
 installProfile(app, { db, replan: replanNow, now: () => Date.now() });
 installToday(app, { db, deps: planDeps, now: () => Date.now(), take: (query, who) => takeTime(db, Date.now(), planDeps, query, who), actorOf: (req) => actorOf(req.principal) });
 installJournal(app, { db, now: () => Date.now(), deps: planDeps, actorOf: (req) => actorOf(req.principal), autonomy: () => ({ levels: LEVELS, classes: policyOf(db, { getSettings }) }) });
-installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, acting, startDay: (now, options) => startMyDay(db, now, planDeps, options) });
+installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, acting, startDay: (now, options) => startMyDay(db, now, planDeps, options),
+  // The commands of P6 said aloud: each one act of the speaker, linked to the sentence.
+  voice: {
+    reset: (now, who) => resetMyDay(db, now, planDeps, who),
+    take: (now, query, who) => takeTime(db, now, planDeps, query, who),
+    undo: (id, now, who) => undo(db, id, now, { ...planDeps, ...who }),
+  } });
 
 /** Every task field a client may set: normalizeTask's, the planning fields, travel and the kind of activity, validated. */
 function taskFromBody(body, existing = {}) {

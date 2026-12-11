@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { normalizeUtterance, matchIntent, sayTime, runIntent, lengthOf } from '../../src/intents.js';
+import { normalizeUtterance, matchIntent, sayTime, runIntent, lengthOf, SAID_UNDO_MS } from '../../src/intents.js';
+import { UndoError } from '../../src/undo.js';
 
 /** Tuesday 8 January 2030, 13:00 UTC. */
 const NOW = Date.UTC(2030, 0, 8, 13);
@@ -658,4 +659,180 @@ test('times are said as the server\'s zone reads them', () => {
   // Under UTC here; the -zone files run the same words in other zones (sayTime reads the local clock).
   const a = answer('next_action', 'what now', { now: NOW, today: () => today(ACTIONS[0]) });
   assert.match(a.spoken, new RegExp(sayTime(T(15))));
+});
+
+// ---------- the commands of P6: each one act ----------
+
+const P6_COMMANDS = {
+  day_reset: ['reset my day', 'Reset the day', 'replan my day', 'rebuild the day', 'reorganize my day', 'reorganise the day',
+    'reorganize the rest of my day', 'replan the rest of the day', 'redo the rest of my day', 'plan the rest of my day again',
+    'plan the rest of today again', 'plan the rest of the day again', 'plan today again', 'Flow, reset my day!'],
+  undo: ['undo that', 'Undo that!', 'undo the last thing', 'undo my last change', 'undo the last one', 'take that back', 'undo what you did',
+    'undo what you just did', "I didn't mean that", 'Hey Flow, undo that'],
+  time_off: ['clear my evening', 'clear the evening', 'clear my night', "I'm taking tonight off", 'I am taking the evening off', 'take tonight off',
+    'take the evening off', 'clear the next hour', 'clear the next two hours', 'clear the next 30 minutes', "I'm taking an hour off", 'I am taking 2 hours off'],
+};
+/** Near misses of the commands of P6: each stays a thought (or the question it was). */
+const P6_THOUGHTS = [
+  'reset my password', 'I need to reset the router today', 'reorganize the garage', 'plan the rest of the trip again', 'reset', 'reset the day after tomorrow',
+  'undo', 'undo the damage to the fence', 'take that back to the store', 'take back the library books', "I didn't mean that as an insult",
+  'clear my desk this evening', 'take the evening train', 'clear the gutters', 'I took the evening off', 'clear my evenings',
+  'take tonight off and see a film with Sam', 'clear the next two hours on Friday', "I'm taking Friday off",
+];
+
+test('each listed command of P6 is recognised, and its near misses are not', () => {
+  for (const [intent, list] of Object.entries(P6_COMMANDS)) for (const s of list) assert.equal(matchIntent(s), intent, s);
+  for (const s of P6_THOUGHTS) assert.equal(matchIntent(s), null, s);
+  // Asked, the evening is still a question: nothing is taken.
+  assert.equal(matchIntent('can I take tonight off'), 'evening_off');
+});
+
+const reset = (over) => ({ day: '2030-01-08', changed: true, schedule: { blocks: [] }, moved: [], moved_count: 0, later_minutes: 0, kept: { events: 0, pins: 0 }, short: [], journal: { id: 'j1', summary: 'Planned the rest of today again from 13:00', undoable: true }, ...over });
+const RESETS = [
+  reset({ changed: false, journal: null }),
+  reset({
+    schedule: { blocks: [{ id: 'b1', task_id: 't1', start_ts: T(12, 30), end_ts: T(17) }, { id: 'b2', task_id: 't2', start_ts: TOMORROW_9, end_ts: at(1, 10) }] },
+    moved: [{ task_id: 't1', title: 'Report', minutes: 30, to_ts: T(12, 30), later_day: false }, { task_id: 't2', title: 'Expenses', minutes: 60, to_ts: TOMORROW_9, later_day: true },
+      { task_id: 't3', title: 'Slides', minutes: 30, to_ts: at(1, 10), later_day: true }],
+    moved_count: 3,
+    short: [{ task_id: 't9', title: 'Tax return', deadline_ts: at(3, 12), short_minutes: 60 }],
+  }),
+  reset({
+    schedule: { blocks: [{ id: 'b1', task_id: 't1', start_ts: T(15), end_ts: T(16) }] },
+    moved: [{ task_id: 't2', title: 'Expenses', minutes: 60, to_ts: TOMORROW_9, later_day: true }, { task_id: 't3', title: 'Slides', minutes: 30, to_ts: at(3, 9), later_day: true },
+      { task_id: 't4', title: 'Tax', minutes: 30, to_ts: null, later_day: false }],
+    moved_count: 3,
+  }),
+];
+const timeOff = { id: 'e9', title: 'Time off', start_ts: T(18), end_ts: at(0, 23, 30) };
+const taken = (over) => ({ status: 201, body: { ok: true, verdict: 'yes', event: timeOff, moved: [], moved_count: 0, late: [], unplanned_minutes: 0, pinned_inside: [], schedule: { blocks: [] }, journal: { id: 'j2', summary: 'Time off 18:00–23:30', undoable: true }, ...over } });
+const TAKES = [
+  taken(),
+  taken({ verdict: 'yes_but', moved: [{ task_id: 't2', title: 'Expenses', minutes: 60, to_ts: TOMORROW_9, later_day: true }], moved_count: 1 }),
+  taken({ verdict: 'yes_but', late: [{ task_id: 't4', title: 'Tax', deadline_ts: at(1, 12), deadline_kind: 'soft', short_minutes: 60 }],
+    moved: [{ task_id: 't2', title: 'Expenses', minutes: 60, to_ts: TOMORROW_9, later_day: true }, { task_id: 't3', title: 'Slides', minutes: 30, to_ts: null, later_day: false }, { task_id: 't5', title: 'Fence', minutes: 30, to_ts: at(1, 11), later_day: true }],
+    moved_count: 3 }),
+  taken({ verdict: 'yes_but', unplanned_minutes: 45 }),
+  { status: 200, body: { ...CHECKS[5], ok: false, code: 'not_feasible' } },
+  { status: 200, body: { ...CHECKS[7], ok: false, code: 'not_feasible' } },
+  { status: 200, body: { ok: true, already: true, event: timeOff } },
+];
+
+/** A database with lines in the journal, and an undo that records what it was asked. */
+function journaled() {
+  const { db, task } = setup();
+  task('Report', T(15), T(16));
+  const line = (id, over = {}) => db.prepare(`INSERT INTO journal (id, ts, actor, kind, verb, summary, capture_id, undoable, undone_at, undo_of)
+    VALUES (@id, @ts, 'user', @kind, 'task.create', @summary, @capture_id, 1, @undone_at, @undo_of)`)
+    .run({ id, ts: NOW - 60000, kind: 'action', summary: `Created ‘${id}’`, capture_id: 'c0', undone_at: null, undo_of: null, ...over });
+  const asked = [];
+  const undo = (result) => (id, now) => { asked.push([id, now]); if (result instanceof Error) throw result; return { journal: { id: 'u1', summary: 'Took back', undoable: false }, undone: { id, summary: `Created ‘${id}’` }, notes: [], schedule: { blocks: [] }, ...result }; };
+  return { db, line, asked, undo };
+}
+
+/** Every command of P6 with what its service did. → [[intent, text, db, deps]] */
+function commanded() {
+  const { db, task } = setup();
+  task('Report');
+  const out = [];
+  for (const r of RESETS) out.push(['day_reset', 'reset my day', db, { now: NOW, reset: () => r }]);
+  for (const t of TAKES) {
+    out.push(['time_off', 'clear my evening', db, { now: NOW, take: () => t }]);
+    out.push(['time_off', 'clear the next two hours', db, { now: NOW, take: () => t }]);
+  }
+  const j = journaled();
+  j.line('Expenses');
+  out.push(['undo', 'undo that', j.db, { now: NOW, undo: j.undo({}) }]);
+  out.push(['undo', 'undo that', j.db, { now: NOW, undo: j.undo({ notes: ['‘Expenses’ came back without its project, which was deleted since.'] }) }]);
+  out.push(['undo', 'undo that', j.db, { now: NOW, undo: j.undo(new UndoError('moved_on', 'x', { blocked: [{ table: 'tasks', row_id: 't1', title: 'Expenses', why: 'changed' }] })) }]);
+  out.push(['undo', 'undo that', j.db, { now: NOW, undo: j.undo(new UndoError('not_undoable', 'x', { why: 'repeating' })) }]);
+  out.push(['undo', 'undo that', setup().db, { now: NOW, undo: () => assert.fail('nothing to reach') }]);
+  return out;
+}
+
+test('a command of P6 says what it did, and names only what its results list', () => {
+  for (const [intent, text, db, deps] of commanded()) {
+    const a = runIntent(db, intent, { ...deps, text });
+    const [result] = a.results;
+    assert.deepEqual([result.type, result.topic], ['answer', intent]);
+    assert.ok(['updated', 'created', 'none'].includes(result.action), result.action);
+    const listed = JSON.stringify([result.items, result.data]);
+    for (const [, title] of a.spoken.matchAll(/‘([^’]*)’/g)) if (title !== 'undo that') assert.ok(listed.includes(JSON.stringify(title)) || listed.includes(title), `${intent}: ‘${title}’ is said but not listed: ${a.spoken}`);
+    const numbers = [NOW];
+    JSON.stringify([result.items, result.data], (k, v) => { if (typeof v === 'number') numbers.push(v); return v; });
+    const times = new Set(numbers.filter((n) => n > 1e12).map(sayTime));
+    for (const [said] of a.spoken.matchAll(/\d{1,2}(?::\d{2})? [AP]M/g)) assert.ok(times.has(said), `${intent}: ${said} is said but is no field: ${a.spoken}`);
+    for (const item of result.items) assert.deepEqual(Object.keys(item), ['type', 'id', 'title', 'start_ts', 'end_ts']);
+    assert.ok(!('schedule' in (result.data ?? {})), 'the plan itself is not in the answer');
+    // What changed offers its undo; what did not says so.
+    if (result.action === 'none') assert.doesNotMatch(a.spoken, /undo that/);
+    if (result.action !== 'none' && intent !== 'undo') assert.match(a.spoken, /Say ‘undo that’ to go back\.$/);
+    // No blame, no penalty, no score.
+    assert.doesNotMatch(a.spoken, /\b(?:fail\w*|overdue|lazy|should have|wasted|penalt\w*|blame|score|percent)\b|%/i, a.spoken);
+  }
+});
+
+test('a refusal always says that nothing was changed', () => {
+  for (const [intent, text, db, deps] of commanded()) {
+    const a = runIntent(db, intent, { ...deps, text });
+    if (a.results[0].action === 'none' && !/Nothing moved\.$/.test(a.spoken)) assert.match(a.spoken, /Nothing was changed\.|I have not changed anything\./, a.spoken);
+  }
+});
+
+test('what the commands of P6 say', () => {
+  const say = (intent, text, deps, db = setup().db) => runIntent(db, intent, { now: NOW, text, ...deps }).spoken;
+  const { db, task } = setup();
+  task('Report');
+  assert.equal(say('day_reset', 'reset my day', { reset: () => RESETS[0] }), "Today's plan already fits from now. Nothing moved.");
+  assert.equal(say('day_reset', 'reset my day', { reset: () => RESETS[1] }),
+    'I planned the rest of today again from 1 PM. Next: ‘Report’ until 5 PM. ‘Expenses’ and 1 more moved to tomorrow. ‘Tax return’ is 60 minutes short for Friday at 12 PM. Say ‘undo that’ to go back.');
+  assert.equal(say('day_reset', 'reset my day', { reset: () => RESETS[2] }, db),
+    'I planned the rest of today again from 1 PM. Next: ‘Report’ at 3 PM. ‘Expenses’ and 1 more moved to later days. ‘Tax’ found no room. Say ‘undo that’ to go back.');
+  const evening = (t) => say('time_off', 'clear my evening', { take: () => t });
+  assert.equal(evening(TAKES[0]), 'Tonight is yours until 11:30 PM. Nothing moved. Say ‘undo that’ to go back.');
+  assert.equal(evening(TAKES[1]), 'Tonight is yours until 11:30 PM. ‘Expenses’ moved to tomorrow at 9 AM. Say ‘undo that’ to go back.');
+  assert.equal(evening(TAKES[2]), 'Tonight is yours until 11:30 PM. ‘Tax’ will be later than you meant, by 60 minutes. ‘Expenses’ moved to tomorrow at 9 AM, ‘Slides’ found no room and 1 more. Say ‘undo that’ to go back.');
+  assert.equal(evening(TAKES[3]), 'Tonight is yours until 11:30 PM. 45 minutes of planned work found no room. Nothing moved. Say ‘undo that’ to go back.');
+  assert.equal(evening(TAKES[4]), 'I have not changed anything. ‘Report’ would miss Friday at 12 PM by 90 minutes. 45 minutes would fit.');
+  assert.equal(evening(TAKES[5]), 'I have not changed anything. ‘Report’ would miss Friday at 12 PM by 90 minutes.');
+  assert.equal(evening(TAKES[6]), 'Tonight is already yours, until 11:30 PM. Nothing was changed.');
+  assert.equal(say('time_off', 'clear the next two hours', { take: () => TAKES[0] }), 'The next 2 hours are yours until 11:30 PM. Nothing moved. Say ‘undo that’ to go back.');
+  assert.equal(say('time_off', "I'm taking an hour off", { take: () => TAKES[0] }), 'The next hour is yours until 11:30 PM. Nothing moved. Say ‘undo that’ to go back.');
+  assert.equal(say('time_off', 'clear the next 30 minutes', { take: () => TAKES[6] }), 'That time is already yours, until 11:30 PM. Nothing was changed.');
+  assert.equal(say('time_off', 'clear the next 20 hours', { take: () => TAKES[0] }), 'The longest I can take is 12 hours. The next 12 hours are yours until 11:30 PM. Nothing moved. Say ‘undo that’ to go back.');
+  const over = Object.assign(new Error('Invalid span'), { fields: { span: 'over' } });
+  assert.equal(say('time_off', 'clear my evening', { take: () => { throw over; } }), 'The evening is already over. Nothing was changed.');
+  assert.throws(() => say('time_off', 'clear my evening', { take: () => { throw new Error('disk'); } }), /disk/);
+});
+
+test('the evening is taken as the check reads it, a length from now; never with force', () => {
+  const asks = [];
+  const take = (now, query) => { asks.push([now, query]); return TAKES[0]; };
+  for (const text of ['clear my evening', 'take tonight off', 'clear the next two hours', "I'm taking 90 minutes off", 'clear the next hour']) runIntent(null, 'time_off', { now: NOW, text, take });
+  assert.deepEqual(asks, [[NOW, { span: 'tonight' }], [NOW, { span: 'tonight' }], [NOW, { minutes: 120 }], [NOW, { minutes: 90 }], [NOW, { minutes: 60 }]]);
+});
+
+test('"undo that" takes back the newest act said, and reaches nothing older', () => {
+  const say = (j, undo) => runIntent(j.db, 'undo', { now: NOW, text: 'undo that', undo });
+  const j = journaled();
+  assert.equal(say(j, j.undo({})).spoken, 'Nothing you said in the last 15 minutes can be taken back. Nothing was changed.');
+  j.line('too old', { ts: NOW - SAID_UNDO_MS - 1 });
+  j.line('typed', { capture_id: null, ts: NOW - 1000 });
+  j.line('refused', { kind: 'failure', ts: NOW - 1000 });
+  assert.equal(say(j, j.undo({})).results[0].action, 'none', 'neither a line older than 15 minutes, nor one not said, nor a failure');
+  j.line('Expenses', { ts: NOW - 60000 });
+  j.line('the undo', { ts: NOW - 500, undo_of: 'x' });
+  const a = say(j, j.undo({ notes: ['One note.'] }));
+  assert.deepEqual([a.spoken, a.results[0].action, a.results[0].data.undone.id], ['Took back: Created ‘Expenses’. One note.', 'updated', 'Expenses']);
+  assert.deepEqual(j.asked, [['Expenses', NOW]]);
+  j.db.prepare('UPDATE journal SET undone_at = ? WHERE id = ?').run(NOW, 'Expenses');
+  j.line('older', { ts: NOW - 120000 });
+  assert.equal(say(j, j.undo({})).spoken, 'That was already taken back. Nothing was changed.', 'an undone line is not reached past');
+  assert.equal(j.asked.length, 1);
+  j.line('Report', { ts: NOW - 100 });
+  const refused = say(j, j.undo(new UndoError('moved_on', 'x', { blocked: [{ table: 'tasks', row_id: 't1', title: 'Report', why: 'changed' }] })));
+  assert.equal(refused.spoken, 'I could not take that back: ‘Report’ was changed after it. Nothing was changed.');
+  assert.deepEqual(refused.results[0].data, { journal_id: 'Report', code: 'moved_on', blocked: [{ table: 'tasks', row_id: 't1', title: 'Report', why: 'changed' }] });
+  assert.equal(say(j, j.undo(new UndoError('too_old', 'x'))).spoken, 'I could not take that back: it cannot be taken back. Nothing was changed.');
+  assert.throws(() => say(j, j.undo(new Error('disk'))), /disk/);
 });

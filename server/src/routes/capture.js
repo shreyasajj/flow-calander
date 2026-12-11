@@ -46,13 +46,14 @@ const handle = (fn) => async (req, res) => {
 
 /**
  * @param app  Express app (auth middleware already installed)
- * @param {{ db, uid, getSettings, aiSettings, localNow, replan, emit, env, acting, startDay }} deps   replan(reason) → the stored schedule;
+ * @param {{ db, uid, getSettings, aiSettings, localNow, replan, emit, env, acting, startDay, voice }} deps   replan(reason) → the stored schedule;
+ *   voice = { reset, take, undo }: the commands of P6 said aloud (say.js deps);
  *   emit(type) tells listeners (here: 'capture.processed' when the background work changed the inbox);
  *   acting(req, res, meta, fn) → { value, journal, link(schedule) } (one act of the request, index.js)
  * Reads env.CAPTURE_TICK_MS, env.CAPTURE_RETRY_BASE_MS and env.CAPTURE_LLM_TIMEOUT_MS (see captureOptions).
  * The planning time zone must already be applied: the first pass runs at once.
  */
-export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan, emit, env, startDay, acting }) {
+export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan, emit, env, startDay, acting, voice }) {
   const { tickMs, retryBaseMs, timeoutMs } = captureOptions(env);
   const ai = { last_ok_at: null, last_latency_ms: null };
 
@@ -131,7 +132,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
   // The questions of P5 are read from today.js, with the planner's deps; they write nothing.
   const planDeps = { getSettings, makeId: uid };
   const sayDeps = {
-    makeId: uid, now: Date.now, interpret, startDay,
+    makeId: uid, now: Date.now, interpret, startDay, ...voice,
     today: (now) => readToday(db, now, planDeps),
     obligations: (now) => readObligations(db, now, planDeps),
     check: (now, query) => checkFreedom(db, now, planDeps, query),

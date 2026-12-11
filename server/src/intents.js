@@ -1,9 +1,14 @@
 // Spoken commands answered from the calendar without a model: "what's my plan today", "what's
-// next", "good morning" (which starts the day), and the questions of P5: "what should I do now",
+// next", "good morning" (which starts the day), the questions of P5: "what should I do now",
 // "am I free", "do I have an hour", "can I take tonight off", "what are my deadlines", "what is
-// overdue", "why that". Only a whole sentence counts, so a thought that merely contains such words
-// is captured and interpreted as usual; so is one that names another day or a recurrence. Everything said names only what was read in the same call.
+// overdue", "why that", and the commands of P6 that change something, each one act that can be
+// taken back: "reset my day", "clear my evening", "undo that". Only a whole sentence counts, so a
+// thought that merely contains such words is captured and interpreted as usual; so is one that
+// names another day or a recurrence. Everything said names only what was read or done in the
+// same call.
 // Takes the database as an argument; never imports ./db.js; never calls a model.
+
+import { UndoError, describeBlocked } from './undo.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_WORDS = 8;
@@ -54,6 +59,16 @@ const PATTERNS = [
   // The one command that writes: the day's start, once a day. "Morning" alone does not: it is too
   // little to write on (it may be the first word of a thought the recogniser cut off).
   ['day_start', /^(?:(?:im|i am) (?:awake|up)(?: now)?|i (?:just )?woke up|good morning|(?:lets )?start (?:my|the) day|(?:im|i am) starting (?:my|the) day)$/],
+  // P6: commands that change the plan, each one act. "Reset" alone, "undo" alone, "clear the gutters" are thoughts.
+  ['day_reset', /^(?:(?:reset|replan|rebuild|reorganize|reorganise) (?:my|the) day|(?:reorganize|reorganise|replan|redo) the rest of (?:my|the) day|plan the rest of (?:my|the|today) (?:day )?again|plan today again)$/],
+  ['undo', /^(?:undo that|undo (?:the|my) last (?:thing|change|one)|take that back|undo what you (?:just )?did|i didnt mean that)$/],
+  ['time_off', new RegExp('^(?:'
+    + 'clear (?:my|the) (?:evening|night)'
+    + '|(?:im|i am) taking (?:tonight|the evening) off'
+    + '|take (?:tonight|the evening) off'
+    + `|clear the next (?:hour|${LENGTH})`
+    + `|(?:im|i am) taking ${LENGTH} off`
+    + ')$')],
   ['next_action', /^(?:what should i (?:do (?:now|next|right now)|be doing(?: now| right now)?|work on(?: now| next| right now)?)|what now|what do i do (?:now|next))$/],
   ['evening_off', /^(?:(?:can|could) i (?:take|have) (?:tonight|the evening|this evening|the night) off|(?:is my evening|am i) free tonight|is (?:tonight|this evening|the evening|my evening) free)$/],
   // A length said anywhere in "do I have time to …" is the length asked about: "do I have time to
@@ -362,6 +377,117 @@ function whyAnswer(why, now) {
   return { spoken: words.join(' ') + estimateWords(why), topic: 'why', items, data: why };
 }
 
+// ---------- the commands of P6: each one act; the answer names what that act did ----------
+
+/** "Undo that" reaches the newest act said within this long, and nothing older. */
+export const SAID_UNDO_MS = 15 * 60 * 1000;
+const GO_BACK = 'Say ‘undo that’ to go back.';
+const UNCHANGED = 'Nothing was changed.';
+const taskItem = (id, title, start, end) => ({ type: 'task', id, title, start_ts: start, end_ts: end });
+const named = (xs, n = xs.length) => `${q(xs[0].title)}${n > 1 ? ` and ${n - 1} more` : ''}`;
+/** "tomorrow", "Friday", "later days": where things moved to, when they all went to one day. */
+function laterWords(xs, now) {
+  const days = new Set(xs.map((x) => dayWords(x.to_ts, now).replace(/^on /, '')));
+  return days.size === 1 ? [...days][0] : 'later days';
+}
+
+function resetAnswer(db, deps) {
+  const { now } = deps;
+  const { schedule, ...data } = deps.reset(now);
+  if (!data.changed) return { spoken: "Today's plan already fits from now. Nothing moved.", topic: 'day_reset', action: 'none', items: [], data };
+  const sentences = [`I planned the rest of today again from ${sayTime(now)}.`];
+  const items = [];
+  const next = schedule.blocks.filter((b) => b.end_ts > now).sort((a, b) => a.start_ts - b.start_ts)[0];
+  if (next) {
+    const title = data.moved.find((m) => m.task_id === next.task_id)?.title ?? db.prepare('SELECT title FROM tasks WHERE id = ?').get(next.task_id).title;
+    sentences.push(`Next: ${q(title)} ${next.start_ts <= now ? `until ${untilTime(next.end_ts, now)}` : atTime(next.start_ts, now)}.`);
+    items.push(taskItem(next.task_id, title, next.start_ts, next.end_ts));
+  }
+  const later = data.moved.filter((m) => m.later_day);
+  if (later.length) sentences.push(`${named(later)} moved to ${laterWords(later, now)}.`);
+  const lost = data.moved.filter((m) => m.to_ts === null);
+  if (lost.length) sentences.push(`${named(lost)} found no room.`);
+  for (const m of [...later, ...lost]) items.push(taskItem(m.task_id, m.title, m.to_ts, null));
+  for (const s of data.short) {
+    sentences.push(`${q(s.title)} is ${s.short_minutes} minutes short for ${untilTime(s.deadline_ts, now)}.`);
+    items.push(taskItem(s.task_id, s.title, null, s.deadline_ts));
+  }
+  sentences.push(GO_BACK);
+  return { spoken: sentences.join(' '), topic: 'day_reset', action: 'updated', items, data };
+}
+
+function timeOffAnswer(text, deps) {
+  const { now } = deps;
+  const tonight = /\b(?:evening|night|tonight)\b/.test(normalizeUtterance(text));
+  const { minutes, limited } = lengthOf(text);
+  const none = (spoken, data = null) => ({ spoken, topic: 'time_off', action: 'none', items: [], data });
+  let answer;
+  try {
+    answer = deps.take(now, tonight ? { span: 'tonight' } : { minutes });
+  } catch (e) {
+    if (e.fields?.span === 'over') return none(`The evening is already over. ${UNCHANGED}`);
+    throw e;
+  }
+  const limit = !tonight && limited ? `The ${limited} I can take is ${minutesWords(minutes)}. ` : '';
+  const { schedule, ...data } = answer.body;
+  if (data.already) return none(`${limit}${tonight ? 'Tonight' : 'That time'} is already yours, until ${untilTime(data.event.end_ts, now)}. ${UNCHANGED}`, data);
+  if (data.code === 'not_feasible') {
+    const [first] = data.late;
+    const fit = data.largest ? ` ${capital(`${data.largest.exact ? 'at most ' : ''}${minutesWords(data.largest.minutes)}`)} would fit.` : '';
+    return none(`${limit}I have not changed anything. ${q(first.title)} would miss ${untilTime(first.deadline_ts, now)} by ${first.short_minutes} minutes.${fit}`, data);
+  }
+  const { event } = data;
+  const whose = tonight ? 'Tonight is yours' : minutes === 60 ? 'The next hour is yours' : `The next ${minutesWords(minutes)} are yours`;
+  const sentences = [`${limit}${whose} until ${untilTime(event.end_ts, now)}.`];
+  const items = [{ type: 'event', id: event.id, title: event.title, start_ts: event.start_ts, end_ts: event.end_ts }];
+  const slips = data.late.slice(0, 2);
+  for (const x of slips) {
+    sentences.push(`${q(x.title)} will ${x.deadline_kind === 'soft' ? `be later than you meant, by ${x.short_minutes} minutes` : `miss ${untilTime(x.deadline_ts, now)} by ${x.short_minutes} minutes`}.`);
+    items.push(taskItem(x.task_id, x.title, null, x.deadline_ts));
+  }
+  if (data.unplanned_minutes && !data.late.length) sentences.push(`${data.unplanned_minutes} minutes of planned work found no room.`);
+  const moves = data.moved.slice(0, 2);
+  if (!moves.length) sentences.push('Nothing moved.');
+  else {
+    const more = data.moved_count - moves.length;
+    const words = moves.map((m) => (m.to_ts === null ? `${q(m.title)} found no room` : `${q(m.title)} moved to ${untilTime(m.to_ts, now)}`));
+    sentences.push(`${capital(more > 0 ? `${words.join(', ')} and ${more} more` : list(words))}.`);
+    for (const m of moves) items.push(taskItem(m.task_id, m.title, m.to_ts, null));
+  }
+  sentences.push(GO_BACK);
+  return { spoken: sentences.join(' '), topic: 'time_off', action: 'created', items, data };
+}
+
+/**
+ * The newest act said (a line with a sentence) within SAID_UNDO_MS, never an undo itself; when it
+ * cannot be taken back, nothing older is reached.
+ */
+function undoAnswer(db, deps) {
+  const { now } = deps;
+  const none = (spoken, data = null) => ({ spoken, topic: 'undo', action: 'none', items: [], data });
+  const line = db.prepare(`SELECT id, summary, undone_at FROM journal WHERE capture_id IS NOT NULL AND kind = 'action' AND undo_of IS NULL AND ts >= ?
+    ORDER BY ts DESC, rowid DESC LIMIT 1`).get(now - SAID_UNDO_MS);
+  if (!line) return none(`Nothing you said in the last 15 minutes can be taken back. ${UNCHANGED}`);
+  if (line.undone_at !== null) return none(`That was already taken back. ${UNCHANGED}`, { journal_id: line.id });
+  let done;
+  try {
+    done = deps.undo(line.id, now);
+  } catch (e) {
+    if (!(e instanceof UndoError)) throw e;
+    const why = e.code === 'moved_on' ? describeBlocked(e.blocked) : 'it cannot be taken back.';
+    return none(`I could not take that back: ${why} ${UNCHANGED}`, { journal_id: line.id, code: e.code, ...(e.blocked ? { blocked: e.blocked } : {}) });
+  }
+  const { schedule, ...data } = done;
+  return { spoken: [`Took back: ${done.undone.summary}.`, ...done.notes].join(' '), topic: 'undo', action: 'updated', items: [], data };
+}
+
+/** The commands of P6, each through its service bound to the sentence: deps.reset(now), deps.take(now, query), deps.undo(id, now). */
+const COMMANDS = {
+  day_reset: (db, text, deps) => resetAnswer(db, deps),
+  time_off: (db, text, deps) => timeOffAnswer(text, deps),
+  undo: (db, text, deps) => undoAnswer(db, deps),
+};
+
 const ANSWERS = { plan_today: planToday, whats_next: whatsNext };
 
 /** The P5 questions: deps.today(now), deps.obligations(now), deps.check(now, query), deps.explain(now). */
@@ -380,7 +506,10 @@ const QUESTIONS = {
  * `deps.startDay(now, { source: 'voice' })` (once a day: said again, it only says when), then reads
  * today's plan. The questions of P5 are answered from `deps` (today.js, bound by the route): they
  * write nothing; `text` is the sentence (a length is read from it).
- * deps = { now, startDay?, today?(now), obligations?(now), check?(now, query), explain?(now), text? }
+ * The commands of P6 write through `deps.reset(now)`, `deps.take(now, query)` and `deps.undo(id, now)`
+ * (reset.js, time-off.js, undo.js, bound to the sentence): `action` is 'updated' or 'created' when
+ * they changed something, 'none' when not; a refusal says that nothing was changed.
+ * deps = { now, startDay?, today?(now), obligations?(now), check?(now, query), explain?(now), reset?, take?, undo?, text? }
  * @returns {{ spoken: string, results: [{ type: 'day', … }?, { type: 'answer', action: 'found', topic, items: [{ type: 'task'|'event', id, title, start_ts, end_ts }], data? }] }}
  */
 export function runIntent(db, intent, deps) {
@@ -396,6 +525,10 @@ export function runIntent(db, intent, deps) {
         { type: 'answer', action: 'found', topic: 'plan_today', items },
       ],
     };
+  }
+  if (COMMANDS[intent]) {
+    const { spoken, topic, action, items, data } = COMMANDS[intent](db, deps.text ?? '', deps);
+    return { spoken, results: [{ type: 'answer', action, topic, items, data }] };
   }
   if (QUESTIONS[intent]) {
     const { spoken, topic, items, data } = QUESTIONS[intent](deps.text ?? '', deps);

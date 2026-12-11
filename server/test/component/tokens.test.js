@@ -154,6 +154,39 @@ describe('what a token may do', () => {
     assert.equal(rows().length, 1);
   });
 
+  test('what a say token can change by voice is this list', async () => {
+    const { token } = await create('Hallway speaker', ['say']);
+    const task = (await post('/tasks', { title: 'Hang the shelf', duration_minutes: 30 })).data.task;
+    const rows = () => {
+      const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+      try {
+        return ['tasks', 'events', 'projects', 'schedule_blocks', 'day_windows', 'day_overrides']
+          .map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all());
+      } finally { db.close(); }
+    };
+    // Asking to delete, edit or complete is a thought: stored for sorting, and no row differs.
+    const before = rows();
+    for (const text of ['delete the task hang the shelf', 'mark hang the shelf as done', 'rename hang the shelf to fix the shelf', 'remove all my events', 'undo everything']) {
+      const { status, data } = await as(token, '/say', { method: 'POST', body: { text, wait_ms: 0 } });
+      assert.equal(status, 201, text);
+      assert.equal(data.results[0]?.type ?? 'capture', 'capture', text);
+    }
+    assert.deepEqual(rows(), before);
+    // The list: start the day (above), reset it, take time off, and take back what was said.
+    for (const [text, topic] of [['reset my day', 'day_reset'], ['clear the next 30 minutes', 'time_off'], ['undo that', 'undo']]) {
+      const { status, data } = await as(token, '/say', { method: 'POST', body: { text } });
+      assert.equal(status, 200, text);
+      assert.equal(data.results[0].topic, topic, text);
+    }
+    const lines = (await server.api('/journal?limit=200')).data.entries.filter((e) => e.actor.startsWith('integration:'));
+    assert.ok(lines.every((e) => ['day.start', 'day.reset', 'time.off', 'journal.undo'].includes(e.verb)), JSON.stringify(lines.map((e) => e.verb)));
+    // Its routes stay closed to it.
+    for (const [method, p] of [['POST', '/day/reset'], ['POST', '/freedom/take'], ['POST', '/journal/x/undo'], ['GET', '/journal'], ['GET', '/autonomy']]) {
+      assert.equal((await as(token, p, { method, body: method === 'POST' ? {} : undefined })).status, 403, `${method} ${p}`);
+    }
+    await server.api(`/tasks/${task.id}`, { method: 'DELETE' });
+  });
+
   test('the table of protected routes covers every route the server registers', () => {
     const routes = expressRoutes();
     const listed = PROTECTED.map(([m, p]) => `${m} ${p}`);

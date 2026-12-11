@@ -8,7 +8,15 @@ import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { say } from '../../src/say.js';
 import { readToday } from '../../src/today.js';
-import { startMyDay } from '../../src/scheduler.js';
+import { startMyDay, replan } from '../../src/scheduler.js';
+import { resetMyDay } from '../../src/reset.js';
+import { takeTime, TIME_OFF_TITLE } from '../../src/time-off.js';
+import { undo } from '../../src/undo.js';
+import { act, dataChanges } from '../../src/journal.js';
+import { readPlan, planStatus } from '../../src/plan-store.js';
+import { applyHours } from '../../src/day-profiles.js';
+import { SAID_UNDO_MS } from '../../src/intents.js';
+import { ids } from '../support/plan-corpus.js';
 
 const T0 = Date.UTC(2030, 0, 8, 13);
 const ENVELOPE = ['ok', 'spoken', 'capture', 'conversation_id', 'results', 'schedule_changes', 'follow_up', 'warnings', 'approval_required'];
@@ -279,4 +287,168 @@ test('a failure to read is said, and the sentence is kept', async () => {
   assert.equal(status, 500);
   assert.deepEqual([body.ok, body.code, body.error, body.spoken], [false, 'internal', 'Could not answer the question', "I couldn't work that out just now."]);
   assert.deepEqual(rows().map((r) => [r.kind, r.text]), [['command', 'give me another hour']]);
+});
+
+// ---------- the commands of P6: done once, by whoever said them ----------
+
+const MIN = 60_000;
+const MONDAY_15 = Date.UTC(2030, 0, 7, 15);
+
+/**
+ * Monday 15:00 on the real services, behind: planned at 09:00, the task planned next dropped since,
+ * so a reset has something to change. `clock.now` is the time of every call.
+ */
+function voiced() {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  migrate(db, MIGRATIONS);
+  const write = ids('w');
+  const week = (start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: !['sat', 'sun'].includes(d), start, end }]));
+  applyHours(db, 'work', week('09:00', '18:00'), { now: 0, makeId: write });
+  applyHours(db, 'personal', week('19:00', '22:00'), { now: 0, makeId: write });
+  const insert = db.prepare(`INSERT INTO tasks (id, title, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, created_at)
+    VALUES (?, ?, ?, 30, ?, ?, 1)`);
+  insert.run('report', 'Report', 240, Date.UTC(2030, 0, 9, 12), 'hard');
+  insert.run('expenses', 'Expenses', 120, null, 'soft');
+  insert.run('slides', 'Slides', 180, null, 'soft');
+  const makeId = ids('id');
+  const planDeps = { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId, emit: () => {} };
+  replan(db, 'task.changed', Date.UTC(2030, 0, 7, 9), planDeps);
+  replan(db, 'tick', MONDAY_15, planDeps);
+  const next = db.prepare('SELECT task_id FROM schedule_blocks WHERE start_ts >= ? ORDER BY start_ts LIMIT 1').get(MONDAY_15);
+  db.prepare('DELETE FROM tasks WHERE id = ?').run(next.task_id);
+  replan(db, 'task.changed', MONDAY_15, planDeps);
+  const clock = { now: MONDAY_15 };
+  const deps = {
+    makeId, now: () => clock.now, interpret: async () => {},
+    startDay: (now, options) => startMyDay(db, now, planDeps, options),
+    reset: (now, who) => resetMyDay(db, now, planDeps, who),
+    take: (now, query, who) => takeTime(db, now, planDeps, query, who),
+    undo: (id, now, who) => undo(db, id, now, { ...planDeps, ...who }),
+  };
+  const call = (text, key, principal = { kind: 'session' }) => say(db, { text }, key, principal, deps);
+  const lines = (verb) => db.prepare('SELECT * FROM journal WHERE verb = ? ORDER BY ts, rowid').all(verb);
+  /** A task typed in the app: an act with no sentence. */
+  const typed = (title) => {
+    act(db, { actor: 'user', verb: 'task.create', entity: { type: 'task', id: title }, summary: `Created ‘${title}’` },
+      () => db.prepare('INSERT INTO tasks (id, title, created_at) VALUES (?, ?, ?)').run(title, title, clock.now), { makeId, now: () => clock.now });
+    replan(db, 'task.changed', clock.now, planDeps);
+  };
+  const blocks = () => db.prepare('SELECT id, task_id, start_ts, end_ts FROM schedule_blocks ORDER BY id').all();
+  return { db, clock, deps, call, lines, typed, blocks, planDeps };
+}
+
+test('"reset my day" is one act of the speaker, linked to the sentence, and "undo that" gives the plan back', async () => {
+  const v = voiced();
+  const before = v.blocks();
+  const reset = await v.call('reset my day', undefined, { kind: 'token', id: 'tok1', scopes: ['say'] });
+  assert.equal(reset.status, 200);
+  assert.match(reset.body.spoken, /^I planned the rest of today again from 3 PM\. .*Say ‘undo that’ to go back\.$/);
+  assert.deepEqual([reset.body.results[0].topic, reset.body.results[0].action], ['day_reset', 'updated']);
+  assert.deepEqual(reset.body.schedule_changes, { plan_id: readPlan(v.db).planId, moved_minutes: planStatus(v.db).moved_minutes, issues: [] });
+  assert.equal(planStatus(v.db).reason, 'day.reset');
+  const [line] = v.lines('day.reset');
+  assert.deepEqual([line.actor, line.capture_id], ['integration:tok1', reset.body.capture.id]);
+  assert.notDeepEqual(v.blocks(), before);
+  // Taken back at once, every block is where it was.
+  const back = await v.call('undo that', undefined, { kind: 'token', id: 'tok1', scopes: ['say'] });
+  assert.match(back.body.spoken, /^Took back: Planned the rest of today again from 15:00\./);
+  assert.deepEqual(v.blocks(), before);
+  assert.equal(v.lines('journal.undo')[0].capture_id, back.body.capture.id);
+});
+
+test('a retried command acts once: one line, and for undo one thing taken back', async () => {
+  const v = voiced();
+  const first = await v.call('reset my day', 'k1');
+  const again = await v.call('reset my day', 'k1');
+  assert.equal(again.body.capture.duplicate, true);
+  assert.equal(again.body.spoken, 'I did that a moment ago: planned the rest of today again from 15:00. Nothing more was changed.');
+  assert.deepEqual(again.body.results, [{ type: 'answer', action: 'none', topic: 'day_reset', items: [], data: { journal: { id: v.lines('day.reset')[0].id, summary: 'Planned the rest of today again from 15:00' } } }]);
+  assert.equal(v.lines('day.reset').length, 1);
+  assert.equal(dataChanges(v.db), again.changesFrom, 'nothing more written');
+  // Undo, retried: the reset is taken back once, and the act before it is never reached.
+  v.typed('Typed');
+  await v.call('clear my evening', 'k2');
+  const undone = await v.call('undo that', 'k3');
+  const plan = v.blocks();
+  const retried = await v.call('undo that', 'k3');
+  assert.match(undone.body.spoken, /^Took back: Time off/);
+  assert.match(retried.body.spoken, /^I did that a moment ago: took back: Time off/);
+  assert.equal(v.lines('journal.undo').length, 1);
+  assert.deepEqual(v.blocks(), plan);
+  assert.equal(v.db.prepare('SELECT COUNT(*) AS n FROM journal WHERE undone_at IS NOT NULL').get().n, 1);
+  assert.ok(first.body.results[0].data.changed);
+});
+
+test('the same words just now act once; after two minutes they are a new sentence', async () => {
+  const v = voiced();
+  await v.call('clear my evening');
+  v.clock.now += MIN;
+  const again = await v.call('clear my evening');
+  assert.equal(again.body.capture.duplicate, true);
+  assert.match(again.body.spoken, /^I did that a moment ago: time off 18:00–23:30\. Nothing more was changed\.$/);
+  v.clock.now += 2 * MIN;
+  const later = await v.call('clear my evening');
+  assert.equal(later.body.capture.duplicate, false);
+  assert.equal(later.body.spoken, 'Tonight is already yours, until 11:30 PM. Nothing was changed.');
+  assert.equal(v.db.prepare('SELECT COUNT(*) AS n FROM events WHERE title = ?').get(TIME_OFF_TITLE).n, 1);
+  assert.equal(v.lines('time.off').length, 1);
+});
+
+test('"undo that" reaches only what was said, and nothing older than 15 minutes', async () => {
+  const v = voiced();
+  v.typed('Typed');
+  const none = await v.call('undo that');
+  assert.equal(none.body.spoken, 'Nothing you said in the last 15 minutes can be taken back. Nothing was changed.');
+  assert.ok(v.db.prepare('SELECT 1 FROM tasks WHERE id = ?').get('Typed'), 'what was typed is not reached');
+  await v.call('reset my day');
+  v.clock.now += 3 * MIN;
+  v.typed('Typed later');
+  v.clock.now += SAID_UNDO_MS - 3 * MIN + 1;
+  const late = await v.call('undo that');
+  assert.equal(late.body.spoken, none.body.spoken);
+  assert.deepEqual(v.db.prepare('SELECT COUNT(*) AS n FROM journal WHERE undone_at IS NOT NULL').get(), { n: 0 });
+  assert.equal(v.lines('journal.undo').length, 0);
+});
+
+test('a refused undo by voice names what changed and changes nothing', async () => {
+  const v = voiced();
+  await v.call('clear my evening');
+  const event = v.db.prepare('SELECT id FROM events WHERE title = ?').get(TIME_OFF_TITLE);
+  v.db.prepare('UPDATE events SET end_ts = end_ts - ? WHERE id = ?').run(30 * MIN, event.id);
+  const before = v.blocks();
+  const refused = await v.call('undo that');
+  assert.equal(refused.body.spoken, 'I could not take that back: ‘Time off’ was changed after it. Nothing was changed.');
+  assert.equal(refused.body.results[0].action, 'none');
+  assert.deepEqual(v.blocks(), before);
+  assert.equal(v.lines('journal.undo').length, 0);
+});
+
+test('"clear my evening" with a hard date in it is refused by voice; force is never said', async () => {
+  const v = voiced();
+  // Two personal hours due at 10 PM: planned in the evening.
+  v.db.prepare("UPDATE tasks SET deadline_ts = ?, category = 'personal', duration_minutes = 120 WHERE id = ?").run(Date.UTC(2030, 0, 7, 22), 'report');
+  replan(v.db, 'task.changed', MONDAY_15, v.planDeps);
+  const before = v.blocks();
+  const { body } = await v.call("I'm taking tonight off");
+  assert.match(body.spoken, /^I have not changed anything\. ‘Report’ would miss 10 PM by \d+ minutes\./);
+  assert.deepEqual(v.blocks(), before);
+  assert.equal(v.db.prepare('SELECT COUNT(*) AS n FROM events').get().n, 0);
+  assert.equal(v.lines('time.off').length, 0);
+});
+
+test('a command that cannot be carried out is said, noted with its verb, and nothing else is written', async () => {
+  const v = voiced();
+  const plan = v.blocks();
+  v.deps.reset = () => { throw new Error('disk'); };
+  const { status, body } = await v.call('reset my day');
+  assert.equal(status, 500);
+  assert.deepEqual([body.ok, body.code, body.error, body.spoken, body.results], [false, 'internal', 'Could not do that', "I couldn't do that just now. Nothing was changed.", []]);
+  assert.deepEqual(v.db.prepare('SELECT kind, verb, capture_id FROM journal').all(), [{ kind: 'failure', verb: 'day.reset', capture_id: body.capture.id }]);
+  assert.deepEqual(v.blocks(), plan);
+  // A retry asks again: a failure is no act.
+  v.deps.reset = (now, who) => resetMyDay(v.db, now, { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId: ids('r'), emit: () => {} }, who);
+  const retried = await say(v.db, { text: 'reset my day' }, undefined, { kind: 'session' }, v.deps);
+  assert.equal(retried.body.capture.duplicate, true);
+  assert.match(retried.body.spoken, /^I planned the rest of today again/);
 });

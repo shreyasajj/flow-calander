@@ -84,3 +84,32 @@ test('ask what to do now by voice and hear the planned task', async () => {
     await own.stop();
   }
 });
+
+test('reset by voice, hear what moved, undo by voice', async () => {
+  const own = await startServer({ APP_PASSWORD: 'voice-it-reset', OLLAMA_URL: 'http://127.0.0.1:9' });
+  try {
+    const all = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '23:45' }]));
+    await own.api('/settings', { method: 'PUT', body: { workHours: all } });
+    for (const t of (await own.api('/tasks')).data) await own.api(`/tasks/${t.id}`, { method: 'DELETE' });
+    // Behind a gap: the task planned first is gone, the next waits where it was.
+    const { data: first } = await own.api('/tasks', { method: 'POST', body: { title: 'Call the bank', duration_minutes: 60, priority: 'high' } });
+    const { data: second } = await own.api('/tasks', { method: 'POST', body: { title: 'Write report', duration_minutes: 45 } });
+    await own.api(`/tasks/${first.task.id}`, { method: 'DELETE' });
+    const before = (await own.api('/schedule')).data.blocks.filter((b) => b.end_ts > Date.now());
+    const { data: token } = await own.api('/tokens', { method: 'POST', body: { name: 'Speaker', scopes: ['say'] } });
+    const speak = (text) => own.api('/say', { method: 'POST', auth: false, headers: { Authorization: `Bearer ${token.token}` }, body: { text } });
+    const reset = await speak('Reset my day');
+    assert.equal(reset.status, 200);
+    if (reset.data.results[0].action === 'none') return; // the last minutes of the day: nothing is left to plan
+    assert.match(reset.data.spoken, /^I planned the rest of today again from .*Next: ‘Write report’ .*Say ‘undo that’ to go back\.$/);
+    const moved = (await own.api('/schedule')).data.blocks.find((b) => b.task_id === second.task.id);
+    assert.ok(moved.start_ts < before.find((b) => b.task_id === second.task.id).start_ts, 'the gap is closed');
+    const back = await speak('Undo that');
+    assert.equal(back.status, 200);
+    assert.match(back.data.spoken, /^Took back: Planned the rest of today again from /);
+    const line = (await own.api('/journal?limit=5')).data.entries;
+    assert.deepEqual(line.slice(0, 2).map((e) => [e.verb, e.actor]), [['journal.undo', `integration:${token.id}`], ['day.reset', `integration:${token.id}`]]);
+  } finally {
+    await own.stop();
+  }
+});

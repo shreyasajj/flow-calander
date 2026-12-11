@@ -1,0 +1,124 @@
+// Component: the commands of P6 said through POST /api/say on a real server (TZ=UTC, the real
+// clock) with a fake Ollama: "reset my day", "clear my evening" and "undo that" are carried out
+// without the model, each as one act linked to the sentence, and "undo that" reaches only what was
+// said. Work hours span the whole day, so the outcome does not depend on when the suite runs.
+import { describe, test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { startServer, clearSeed } from '../support/server.js';
+import { startFake } from '../support/fakes.js';
+
+const MIN = 60 * 1000;
+const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+const every = (start, end, enabled = true) => Object.fromEntries(WEEK.map((d) => [d, { enabled, start, end }]));
+const full = (over) => ({
+  kind: 'task', title: '', detail: '', commitment: 'clear', priority: 'medium', duration_minutes: 30, deadline: null,
+  category: 'work', project: null, start: null, end: null, stated: ['title'], ...over,
+});
+const items = (...list) => ({ json: { message: { role: 'assistant', content: JSON.stringify({ items: list.map(full) }) } } });
+
+let server;
+let ollama;
+const send = (method, p, body) => server.api(p, { method, body });
+const sayIt = (text, headers) => server.api('/say', { method: 'POST', body: { text, wait_ms: 3000 }, headers });
+const ahead = (blocks, now) => blocks.filter((b) => b.end_ts > now).map((b) => [b.id, b.task_id, b.start_ts, b.end_ts]).sort();
+const quarter = (t) => Math.floor(t / (15 * MIN));
+
+before(async () => {
+  ollama = await startFake();
+  server = await startServer({ APP_PASSWORD: 'say-acts-secret', CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100' });
+  await clearSeed(server);
+  assert.equal((await send('PUT', '/settings', { workHours: every('00:00', '23:45'), personalHours: every('06:00', '23:00', false), ollama: { url: ollama.url, model: 'test-model' } })).status, 200);
+});
+after(async () => {
+  await server?.stop();
+  await ollama?.stop();
+});
+beforeEach(async () => {
+  ollama.reset();
+  for (const t of (await server.api('/tasks')).data) await send('DELETE', `/tasks/${t.id}`);
+  for (const e of (await server.api('/events')).data) await send('DELETE', `/events/${e.id}`);
+});
+
+describe('the commands of P6 by voice', () => {
+  test('"reset my day" works without the model, and "undo that" gives the plan back', async () => {
+    // Three tasks one after another, the first deleted: the others wait behind a gap.
+    const first = (await send('POST', '/tasks', { title: 'First', duration_minutes: 60, priority: 'high' })).data.task;
+    await send('POST', '/tasks', { title: 'Second', duration_minutes: 45 });
+    await send('POST', '/tasks', { title: 'Third', duration_minutes: 30, priority: 'low' });
+    await send('DELETE', `/tasks/${first.id}`);
+    const before = (await server.api('/schedule')).data;
+    const start = Date.now();
+    const { status, data } = await sayIt('reset my day');
+    assert.equal(status, 200);
+    assert.equal(ollama.calls.length, 0, 'the model was not asked');
+    assert.equal(data.results[0].topic, 'day_reset');
+    // In the last minutes of the day nothing is left to plan today.
+    if (data.results[0].action === 'none') return assert.equal(data.spoken, "Today's plan already fits from now. Nothing moved.");
+    assert.match(data.spoken, /^I planned the rest of today again from \d{1,2}(?::\d\d)? [AP]M\. .*Say ‘undo that’ to go back\.$/);
+    const line = (await server.api('/journal?limit=1')).data.entries[0];
+    assert.deepEqual([line.verb, line.actor], ['day.reset', 'user']);
+    const back = await sayIt('undo that');
+    assert.match(back.data.spoken, /^Took back: Planned the rest of today again from \d\d:\d\d\./);
+    assert.equal(back.data.results[0].action, 'updated');
+    const after = (await server.api('/schedule')).data;
+    // Taken back within the same quarter hour, every block ahead is where it was.
+    if (quarter(start) === quarter(Date.now())) assert.deepEqual(ahead(after.blocks, Date.now()), ahead(before.blocks, Date.now()));
+    assert.equal(ollama.calls.length, 0);
+  });
+
+  test('"clear my evening" with a hard date in it changes nothing and names it', async () => {
+    const { data: settings } = await server.api('/settings');
+    await send('PUT', '/settings', { workHours: every('09:00', '17:00', false), personalHours: every('00:00', '24:00') });
+    try {
+      const grid = (t) => Math.ceil(t / (15 * MIN)) * 15 * MIN;
+      const deadline = grid(Date.now()) + 3 * 60 * MIN;
+      await send('POST', '/tasks', { title: 'Tax return', category: 'personal', duration_minutes: 180, deadline_ts: deadline, deadline_kind: 'hard' });
+      const before = (await server.api('/schedule')).data;
+      const { status, data } = await sayIt('clear my evening');
+      assert.equal(status, 200);
+      assert.equal(data.results[0].topic, 'time_off');
+      if (data.results[0].action === 'none' && /already over/.test(data.spoken)) return;
+      if (data.results[0].data?.verdict === 'yes') return; // the last quarter hour before the day rolls over
+      assert.match(data.spoken, /^I have not changed anything\. ‘Tax return’ would miss .* by \d+ minutes\./);
+      assert.equal(data.results[0].action, 'none');
+      assert.deepEqual((await server.api('/schedule')).data, before, 'plan and revision unchanged');
+      assert.deepEqual((await server.api('/events')).data, []);
+    } finally {
+      await send('PUT', '/settings', { workHours: settings.workHours, personalHours: settings.personalHours });
+    }
+  });
+
+  test('"undo that" after a thought removes its task and keeps the words, the item back in the inbox', async () => {
+    ollama.on('POST /api/chat', items({ title: 'Call the plumber' }));
+    const thought = await sayIt('I need to call the plumber');
+    assert.equal(thought.status, 201);
+    const [task] = (await server.api('/tasks')).data.filter((t) => t.title === 'Call the plumber');
+    assert.ok(task);
+    // Other words than the last test's "undo that": the same words within two minutes are one sentence.
+    const back = await sayIt('take that back');
+    assert.match(back.data.spoken, /^Took back: /);
+    assert.deepEqual((await server.api('/tasks')).data.filter((t) => t.title === 'Call the plumber'), []);
+    const capture = (await server.api(`/captures/${thought.data.capture.id}`)).data;
+    assert.equal(capture.text, 'I need to call the plumber', 'the words are kept');
+    assert.deepEqual(capture.items.map((i) => [i.title, i.status]), [['Call the plumber', 'open']]);
+    assert.equal(ollama.calls.length, 1, 'the thought is not sorted again');
+    // Said again just now: it is not done twice.
+    const again = await sayIt('take that back');
+    assert.match(again.data.spoken, /^I did that a moment ago: took back: /);
+  });
+
+  test('a retried "clear the next hour" with the same key is one event, one line, and one revision', async () => {
+    const headers = { 'Idempotency-Key': 'ha-clear-1' };
+    const first = await sayIt('clear the next hour', headers);
+    const revision = (await server.api('/revision')).data.revision;
+    const again = await sayIt('clear the next hour', headers);
+    assert.equal(again.data.capture.duplicate, true);
+    const events = (await server.api('/events')).data.filter((e) => e.title === 'Time off');
+    if (first.data.results[0].action === 'created') {
+      assert.equal(events.length, 1);
+      assert.match(again.data.spoken, /^I did that a moment ago: time off \d\d:\d\d–\d\d:\d\d\. Nothing more was changed\.$/);
+    }
+    assert.equal((await server.api('/revision')).data.revision, revision, 'a retry moves no revision');
+    assert.equal((await server.api('/journal?limit=200')).data.entries.filter((e) => e.verb === 'time.off').length, events.length);
+  });
+});
