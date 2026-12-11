@@ -957,7 +957,10 @@ function planInput({
   const fixedOf = (area) => mergeIntervals(given.filter((w) => !w.discretionary && w.area === area).map((w) => [w.start_ts, w.end_ts]));
   const fixed = { work: fixedOf('work'), personal: fixedOf('personal') };
   // Previous positions from this moment on are not offered (pins and a block in progress are).
-  const input = { tasks, events, settings, now, previous, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, fixed, busy, merged: new Map(), orders: new WeakMap(), bases: new WeakMap() };
+  // Reset My Day: the rows let go are not positions, but a block placed again takes its task's row
+  // (assignRows), so work placed again where it was keeps its id and nothing changes for nothing.
+  const released = rebuildDay?.ahead ? stored.filter((b) => !previous.includes(b)) : [];
+  const input = { tasks, events, settings, now, previous, released, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, fixed, busy, merged: new Map(), orders: new WeakMap(), bases: new WeakMap() };
   // The rules are added only when given: without them every step is the plan of P3.
   if (shape) {
     const rules = rulesOf(shape);
@@ -1018,7 +1021,7 @@ export const SHAPED_SETTLE_ROUNDS = 8;
  */
 function settle(input, makeId, rounds = SETTLE_ROUNDS) {
   let best = ladderRun(input);
-  let blocks = assignRows(best.blocks, input.previous, makeId);
+  let blocks = assignRows(best.blocks, [...input.previous, ...(input.released ?? [])], makeId);
   for (let round = 0; round < rounds; round++) {
     const next = ladderRun({ ...input, anchored: undefined, previous: blocks, previousRelaxed: relaxedOf(input, best), releaseFrom: Infinity });
     // The same places for the same tasks: carried or placed again where they were.

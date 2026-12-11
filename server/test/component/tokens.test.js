@@ -59,6 +59,7 @@ const PROTECTED = [
   ['PUT', '/weekdays'], ['PUT', '/day/x/profile'], ['GET', '/profile'], ['PUT', '/profile'], ['POST', '/day/start'],
   ['GET', '/today'], ['GET', '/obligations'], ['GET', '/freedom/check'], ['GET', '/explain'], ['POST', '/day/x/windows'], ['DELETE', '/day/x/windows/x'],
   ['GET', '/journal'], ['GET', '/journal/x'], ['POST', '/journal/x/undo'],
+  ['POST', '/day/reset'],
 ];
 const SAY_ALLOWED = ['POST /say', 'POST /capture'];
 

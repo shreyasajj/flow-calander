@@ -124,6 +124,8 @@ const WRITES = {
     return send('DELETE', `/day/${day}/windows/${id}`);
   }, before: 1 },
   'POST /journal/x/undo': { leaves: 'act', verb: 'journal.undo', call: async () => send('POST', `/journal/${(await send('POST', '/tasks', { title: 'Undone', duration_minutes: 30 })).data.journal.id}/undo`), before: 1 },
+  // A reset that moves nothing (no work hours left today when the suite runs) leaves no line.
+  'POST /day/reset': { leaves: 'act', verb: 'day.reset', whenChanged: true, call: () => send('POST', '/day/reset', {}) },
   'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
   'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },
 };
@@ -146,14 +148,14 @@ describe('the route table', () => {
 
 describe('every write', () => {
   test('after each write route the journal has one more line, or none for those left out', async () => {
-    for (const [route, { leaves, verb, says, call, before: setupLines = 0 }] of Object.entries(WRITES)) {
+    for (const [route, { leaves, verb, says, whenChanged, call, before: setupLines = 0 }] of Object.entries(WRITES)) {
       const start = count();
       const { status, data } = await call();
       assert.ok(status < 400 || leaves === 'none', `${route}: ${status} ${JSON.stringify(data).slice(0, 200)}`);
       // Capture retry and the background model may add their own lines a moment later: the count is read now.
       const added = lines().slice(start);
       const own = added.slice(setupLines);
-      if (leaves === 'none') {
+      if (leaves === 'none' || (whenChanged && data.journal === null)) {
         assert.deepEqual(own.map((l) => [l.verb, l.summary]), [], route);
         continue;
       }

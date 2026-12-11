@@ -72,3 +72,23 @@ test('start the day, read the day, read the plan: today is planned from now', as
   assert.deepEqual([again.status, again.data.already_started, again.data.schedule.planId], [200, true, schedule.planId]);
   await server.api(`/tasks/${created.task.id}`, { method: 'DELETE' });
 });
+
+test('fall behind, reset, read today, undo', async () => {
+  const put = (p, body) => server.api(p, { method: 'PUT', body });
+  const post = (p, body) => server.api(p, { method: 'POST', body });
+  assert.equal((await put('/settings', { workHours: every('00:00', '23:45') })).status, 200);
+  for (const t of (await server.api('/tasks')).data) await server.api(`/tasks/${t.id}`, { method: 'DELETE' });
+  const first = (await post('/tasks', { title: 'Inbox zero', duration_minutes: 60, priority: 'high' })).data.task;
+  const second = (await post('/tasks', { title: 'Budget', duration_minutes: 45 })).data.task;
+  // The first is dropped: the second keeps its place behind the gap until the day is planned again.
+  await server.api(`/tasks/${first.id}`, { method: 'DELETE' });
+  const before = (await server.api('/schedule')).data;
+  const { status, data } = await post('/day/reset', {});
+  assert.equal(status, 200);
+  if (!data.changed) return; // the last quarter hour of a day: nothing is left to plan today
+  const today = (await server.api('/today')).data;
+  assert.equal(today.next_action.task_id ?? today.current?.id, second.id);
+  const { data: undone } = await post(`/journal/${data.journal.id}/undo`);
+  const ahead = (blocks) => blocks.filter((b) => b.end_ts > Date.now()).map((b) => [b.id, b.start_ts, b.end_ts]);
+  assert.deepEqual(ahead(undone.schedule.blocks), ahead(before.blocks));
+});

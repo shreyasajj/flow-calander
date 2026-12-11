@@ -40,7 +40,8 @@ function eventTravel(events) {
  * as busy time, and from the newest stored plan its shape rows, the blocks that ended a short
  * while ago and what it relaxed. Off, none of these: the planner makes the plan of P3.
  * deps = { getSettings(), makeId() }      options = { fresh?, releaseDay?: 'YYYY-MM-DD' (a date whose day type
- * changed: kept positions from the start of that day on are not offered), rebuildDay?: { from, to } (day shape on only),
+ * changed: kept positions from the start of that day on are not offered), rebuildDay?: { from, to, ahead? } (the day
+ * planned again from now: Start my day, with day shape on; Reset My Day, on or off),
  * restore?: { blocks, shape, past, relaxed } (a plan remembered by changeDays: its blocks are the kept
  * positions, with the pins and a block in progress as they are now, and its breaks are read) }
  */
@@ -62,6 +63,8 @@ export function planInput(db, now, deps, options = {}) {
     previous,
     fresh: Boolean(options.fresh),
     ...(options.releaseDay ? { releaseFrom: daySpan(options.releaseDay, profile.rollover).from } : {}),
+    // Start my day (day shape on) and Reset My Day (on or off): the day is planned again from now (plan.js planSchedule).
+    ...(options.rebuildDay ? { rebuildDay: options.rebuildDay } : {}),
     windows: expandWindows(model, from, to),
     busy: [...expandBusy(model, on ? { sleep: profile.sleep } : {}, from, to), ...eventTravel(events)],
     makeId: deps.makeId,
@@ -77,8 +80,6 @@ export function planInput(db, now, deps, options = {}) {
     previousShape: memory.shape,
     past: memory.past,
     previousRelaxed: memory.relaxed,
-    // Start my day: the day just started is planned again from now (plan.js planSchedule).
-    ...(options.rebuildDay ? { rebuildDay: options.rebuildDay } : {}),
   };
 }
 
@@ -174,7 +175,8 @@ export const latestPlanId = (db) => db.prepare('SELECT id FROM plans ORDER BY cr
  * back) is a pin again; one still stored is as it is now (unpinned since: unpinned).
  */
 function restoredBlocks(stored, remembered, now) {
-  const keep = stored.filter((b) => b.locked || (b.start_ts <= now && now < b.end_ts));
+  // In progress: begun before now. A block that starts this very moment has had no work yet: the remembered plan's own place wins.
+  const keep = stored.filter((b) => b.locked || (b.start_ts < now && now < b.end_ts));
   const free = (b) => !keep.some((k) => k.id === b.id || (k.start_ts < b.end_ts && b.start_ts < k.end_ts));
   const gone = (b) => !stored.some((x) => x.id === b.id);
   return [...keep, ...remembered.filter((b) => (!b.locked || gone(b)) && free(b))];

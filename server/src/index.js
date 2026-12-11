@@ -22,6 +22,7 @@ import { installDay } from './routes/day.js';
 import { installProfile } from './routes/profile.js';
 import { installToday } from './routes/today.js';
 import { installJournal } from './routes/journal.js';
+import { resetMyDay } from './reset.js';
 import { safeEqual } from './auth.js';
 import { validateSettings } from './settings.js';
 import { hoursFromWindows, applyHours } from './day-profiles.js';
@@ -113,7 +114,7 @@ function acting(req, res, meta, fn) {
 }
 // First below the sign-in, so its revision counter sees every route after it.
 installSchedule(app, { db, replan: replanNow, acting, ...journalClock });
-installDay(app, { db, uid, replan: replanNow, acting, changeDays: (change, options) => changeDays(db, Date.now(), planDeps, change, options), now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options) });
+installDay(app, { db, uid, replan: replanNow, acting, changeDays: (change, options) => changeDays(db, Date.now(), planDeps, change, options), now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options), resetDay: (options) => resetMyDay(db, Date.now(), planDeps, options) });
 installProfile(app, { db, replan: replanNow, now: () => Date.now() });
 installToday(app, { db, deps: planDeps, now: () => Date.now() });
 installJournal(app, { db, now: () => Date.now(), deps: planDeps, actorOf: (req) => actorOf(req.principal) });

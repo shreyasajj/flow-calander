@@ -716,6 +716,23 @@ A line: `{ id, ts, actor, kind, verb, summary, entity: { type, id } | null, undo
 
 `placed: { at, reason, journal_id } | null`: the plan that last placed or moved the block (when it was made and its reason, as `GET /api/status` names reasons), and the line of the act that caused it (`null` when it was the clock, a sync or start-up). `null` once that plan is no longer stored (the newest 20 are).
 
+### 4c.4 New: `POST /api/day/reset` (Reset My Day)
+
+Body `{}` (optional `scope: "today"`; any other `scope` → `400 invalid_request`, `fields.scope`). Full sign-in only. With day shape on or off.
+
+```json
+{ "ok": true, "day": "2030-01-07", "changed": true, "schedule": { … },
+  "moved": [{ "task_id": "t2", "title": "Expenses", "minutes": 60, "to_ts": 1894110000000, "later_day": true }],
+  "moved_count": 1, "later_minutes": 60, "kept": { "events": 1, "pins": 1 },
+  "short": [{ "task_id": "t1", "title": "Tax return", "deadline_ts": 1894122000000, "short_minutes": 60 }],
+  "journal": { "id": "j7", "summary": "Planned the rest of today again from 15:00", "undoable": true } }
+```
+
+- The rest of today (the owner's day by the rollover) is planned again from now: today's unpinned blocks, begun or ahead, are let go; events, pins and `done_minutes` are kept; later days move only as an ordinary replan would (`docs/SCHEDULING.md` §9). Reason `day.reset`.
+- `moved`: tasks whose blocks today are not where they were, largest first (at most five; `moved_count` says how many), with where each goes next (`to_ts`, `null` when nowhere) and whether that is a later day. `later_minutes`: minutes planned for the rest of today before that are not today now. `short`: hard dates the new plan cannot meet, most urgent first (at most three).
+- Nothing to change: `changed: false`, `journal: null`, no plan stored, no line, no revision. A second reset at once is that.
+- Undo (`POST /api/journal/:id/undo`) gives back the plan of before; its `notes` end with "12 of 14 blocks are where they were."
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)

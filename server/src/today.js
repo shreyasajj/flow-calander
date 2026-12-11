@@ -223,17 +223,9 @@ export function checkSpan(input, plan, { from, to, rollover = 0 }) {
   const base = replanOf(input, plan, null);
   const { verdict, trial, late, unplanned_minutes } = judge(input, plan, base, { from, to });
   const tasks = new Map(input.tasks.map((t) => [t.id, t]));
-  const key = (b) => `${b.id}|${b.start_ts}|${b.end_ts}`;
-  const stays = new Set(trial.blocks.map(key));
-  const was = new Set(base.blocks.map(key));
   const inside = base.blocks.filter((b) => overlap(b, Math.max(from, input.now), to) > 0);
-  const byTask = new Map();
-  for (const b of inside.filter((x) => !x.locked && !stays.has(key(x)))) byTask.set(b.task_id, (byTask.get(b.task_id) ?? 0) + overlap(b, Math.max(from, input.now), to));
   const dayEnd = daySpan(dayOf(from, rollover), rollover).to;
-  const moved = [...byTask].map(([id, ms]) => {
-    const next = trial.blocks.filter((b) => b.task_id === id && b.start_ts >= to && !was.has(key(b))).sort((a, b) => a.start_ts - b.start_ts)[0];
-    return { task_id: id, title: tasks.get(id).title, minutes: Math.round(ms / MIN), to_ts: next?.start_ts ?? null, later_day: next ? next.start_ts >= dayEnd : false };
-  }).sort((a, b) => b.minutes - a.minutes || (a.task_id < b.task_id ? -1 : 1));
+  const moved = movedBetween(base.blocks, trial.blocks, tasks, { from: Math.max(from, input.now), to, next: to, dayEnd });
   const pinned = inside.filter((b) => b.locked).map((b) => ({ block_id: b.id, task_id: b.task_id, title: tasks.get(b.task_id).title, start_ts: b.start_ts, end_ts: b.end_ts }));
   let largest = null;
   if (verdict === 'no') {
@@ -260,6 +252,25 @@ export function checkSpan(input, plan, { from, to, rollover = 0 }) {
     }
   }
   return { verdict, span: { from, to }, moved: moved.slice(0, MOVED_LISTED), moved_count: moved.length, late, unplanned_minutes, pinned_inside: pinned, largest };
+}
+
+/**
+ * The tasks whose unpinned blocks of `before` in [from, to) are not where they were in `after` (same
+ * id and times), largest first: each with the minutes of it that moved, where it goes next (its first
+ * block of `after` from `next` on that `before` did not have; `to_ts` null when none) and whether that
+ * is on a later day (from `dayEnd`). Pure. tasks = Map(id → task)
+ * → [{ task_id, title, minutes, to_ts, later_day }]
+ */
+export function movedBetween(before, after, tasks, { from, to, next, dayEnd }) {
+  const key = (b) => `${b.id}|${b.start_ts}|${b.end_ts}`;
+  const stays = new Set(after.map(key));
+  const was = new Set(before.map(key));
+  const byTask = new Map();
+  for (const b of before.filter((x) => !x.locked && !stays.has(key(x)) && overlap(x, from, to) > 0)) byTask.set(b.task_id, (byTask.get(b.task_id) ?? 0) + overlap(b, from, to));
+  return [...byTask].map(([id, ms]) => {
+    const first = after.filter((b) => b.task_id === id && b.start_ts >= next && !was.has(key(b))).sort((a, b) => a.start_ts - b.start_ts)[0];
+    return { task_id: id, title: tasks.get(id)?.title ?? null, minutes: Math.round(ms / MIN), to_ts: first?.start_ts ?? null, later_day: first ? first.start_ts >= dayEnd : false };
+  }).sort((a, b) => b.minutes - a.minutes || (a.task_id < b.task_id ? -1 : 1));
 }
 
 /** A request to check that cannot be answered: `fields` names each part and what is wrong with it. */

@@ -43,9 +43,10 @@ const windowPlanKey = (id) => `day_window_plan:${id}`;
  * @param {{ db, uid, replan, acting, changeDays, now, startDay }} deps   replan(reason, options?) → the stored schedule;
  *   acting(req, res, meta, fn) → { value, journal, link(schedule) } (one act of the request, index.js);
  *   changeDays(change, { release, remember, restore }?) → { value, schedule } (scheduler.js changeDays); now() → ms;
- *   startDay({ at, source, actor }) → { day, started_at, start_source, already_started, schedule, journal } (scheduler.js startMyDay)
+ *   startDay({ at, source, actor }) → { day, started_at, start_source, already_started, schedule, journal } (scheduler.js startMyDay);
+ *   resetDay({ actor }) → Reset My Day's answer (reset.js resetMyDay)
  */
-export function installDay(app, { db, uid, replan, acting, changeDays, now, startDay }) {
+export function installDay(app, { db, uid, replan, acting, changeDays, now, startDay, resetDay }) {
   /** changeDays with `write` as one act of the request: → { value, schedule, journal } */
   const changeAsAct = (req, res, meta, write, options) => {
     let acted;
@@ -106,6 +107,14 @@ export function installDay(app, { db, uid, replan, acting, changeDays, now, star
       return invalid(res, e.fields);
     }
     res.json({ ok: true, day: describeDays(db, now(), { day: started.day }).days[0], already_started: started.already_started, schedule: started.schedule, journal: started.journal });
+  });
+
+  // Reset My Day: the rest of today planned again from now, as one act; with day shape on or off.
+  app.post('/api/day/reset', (req, res) => {
+    const body = req.body ?? {};
+    if (body.scope !== undefined && body.scope !== 'today') return invalid(res, { scope: 'invalid' });
+    res.locals.journaled = true;
+    res.json({ ok: true, ...resetDay({ actor: actorOf(req.principal) }) });
   });
 
   app.put('/api/day/:day/profile', (req, res) => {
