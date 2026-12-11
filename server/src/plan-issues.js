@@ -1,6 +1,6 @@
 // What does not fit, why, and what would fix it — pure, like plan.js, and imports nothing else.
 // Every option is checked by planning again with that one change, from the plan that offers it.
-import { clipWindows, mergeIntervals, subtractBusy, taskOrder, horizonEndOf, GRID_MS } from './plan.js';
+import { clipWindows, mergeIntervals, subtractBusy, taskOrder, horizonEndOf, firstEndingAfter, GRID_MS } from './plan.js';
 import { travelOf } from './plan-shape.js';
 
 const MIN = 60 * 1000;
@@ -35,7 +35,7 @@ export const timeBefore = (blocks, deadline, from = -Infinity) => blocks.reduce(
 /** Time of the sorted, disjoint `list` ([[s, e]]) inside [s, e), in ms. */
 function within(list, s, e) {
   let sum = 0;
-  for (const [a, b] of list) sum += Math.max(0, Math.min(b, e) - Math.max(a, s));
+  for (let i = firstEndingAfter(list, s); i < list.length && list[i][0] < e; i++) sum += Math.min(list[i][1], e) - Math.max(list[i][0], s);
   return sum;
 }
 const ownBlocks = (blocks, taskId) => blocks.filter((b) => b.task_id === taskId);
@@ -129,14 +129,14 @@ function reasons(input, { blocks }, problem) {
   const inHours = within(windows, from, to);
   const because = [];
   for (const e of events) {
-    const ms = windows.reduce((sum, [a, b]) => sum + within([[e.start_ts, e.end_ts]], a, b), 0);
+    const ms = within(windows, e.start_ts, e.end_ts);
     if (ms > 0) because.push({ type: 'event', id: e.id, title: e.title, ms });
   }
   because.push(...busyReasons(busy, windows));
   const byOther = new Map();
   for (const b of blocks) {
     if (b.task_id === task.id) continue;
-    const ms = windows.reduce((sum, [a, z]) => sum + within([[b.start_ts, b.end_ts]], a, z), 0);
+    const ms = within(windows, b.start_ts, b.end_ts);
     if (ms > 0) byOther.set(b.task_id, (byOther.get(b.task_id) ?? 0) + ms);
   }
   const taskById = new Map(tasks.map((t) => [t.id, t]));

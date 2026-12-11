@@ -2,7 +2,7 @@
 // and every failure names its seed so it can be replayed with `scenario(seed)`.
 import { AssertionError } from 'node:assert';
 import { performance } from 'node:perf_hooks';
-import { GRID_MS, FREEZE_MINUTES } from '../../src/plan.js';
+import { GRID_MS, FREEZE_MINUTES, taskOrder, hardOrder } from '../../src/plan.js';
 
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
@@ -174,7 +174,53 @@ function withRules(seed, input) {
     const start = Math.max(first.start_ts, Math.ceil(input.now / GRID_MS) * GRID_MS);
     add('after-session', { duration_minutes: 60, deadline_ts: start + (shape.focus.preferred + 30) * MIN, deadline_kind: 'hard', priority: 'high' });
   }
-  return { shape, tasks, events, ...(windows ? { windows } : {}) };
+  return withActivities(seed, { shape, tasks, events, ...(windows ? { windows } : {}) }, input);
+}
+
+/** The kinds of activity a task may have (tasks.context). */
+export const KINDS = ['work_computer', 'personal_computer', 'admin', 'household', 'exercise', 'errand', 'social', 'travel', 'eating', 'rest'];
+
+/**
+ * Transitions, grouping and small tasks (Task 9), from a seventh random stream: a transition table
+ * per seed (same kind 0, 10 or 15, otherwise 5, 15 or 30; three to six random pairs of 0–60, the
+ * wildcards `errand>*` and `*>rest`, and one pair longer than the break); small tasks under 15 to
+ * 60 minutes. Every task gets a kind (40% unknown) and a project of five (or none). Shapes: a switch
+ * storm of twenty 15- to 45-minute tasks alternating between two kinds whose pair costs 55 (1 in 8);
+ * a light week of up to four tasks without deadlines and three to six tasks of one project scattered
+ * through the order by priority and age (1 in 3); small tasks with and without deadlines (2 in 3); a
+ * task with a 60-minute lead-in (1 in 5).
+ */
+function withActivities(seed, shaped, input) {
+  const r = seeded(seed * 9301 + 49297);
+  const pick = (list) => list[Math.floor(r() * list.length)];
+  const kind = () => (r() < 0.4 ? null : pick(KINDS));
+  const pairs = { 'errand>*': 55, '*>rest': 0 };
+  for (let i = 0, n = 3 + Math.floor(r() * 4); i < n; i++) pairs[`${pick(KINDS)}>${pick(KINDS)}`] = Math.floor(r() * 61);
+  pairs[`${pick(KINDS)}>${pick(KINDS)}`] = shaped.shape.recovery.minutes + 15;
+  const shape = { ...shaped.shape, smallTask: pick([15, 30, 45, 60]), transition: { sameContext: pick([0, 10, 15]), fallback: pick([5, 15, 30]), pairs } };
+  let tasks = shaped.tasks.map((t) => ({ ...t, context: kind(), project_id: pick(['p1', 'p2', 'p3', 'p4', 'p5', null]) }));
+  const light = r() < 1 / 3;
+  const add = (id, fields) => tasks.push({ id, title: id, priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 15, deadline_ts: null, created_at: 4, ...fields });
+  if (r() < 1 / 8) {
+    const [a, b] = [pick(KINDS), pick(KINDS)];
+    shape.transition.pairs[`${a}>${b}`] = 55;
+    shape.transition.pairs[`${b}>${a}`] = 55;
+    for (let i = 0; i < 20; i++) add(`storm${i}`, { duration_minutes: pick([15, 30, 45]), context: i % 2 ? b : a, project_id: null, created_at: 4 + i });
+  }
+  if (light) {
+    // A light week: a few tasks without deadlines and three to six of one project among them, so
+    // the order of placement shows.
+    const level = (i) => PRIORITIES[1 + (i % 3)];
+    tasks = tasks.filter((t) => t.deadline_ts == null && t.status !== 'in_progress').slice(0, 4)
+      .map(({ earliest_start_ts: _e, done_minutes: _d, done_at: _a, ...t }, i) => ({ ...t, duration_minutes: pick([60, 90, 120]), min_chunk_minutes: 15, priority: level(i), created_at: 2 * i + 1 }));
+    for (let i = 0, n = 3 + Math.floor(r() * 4); i < n; i++) add(`proj${i}`, { duration_minutes: pick([60, 75, 90]), project_id: 'pg', priority: level(i), created_at: 2 * i, context: kind() });
+  }
+  if (r() < 2 / 3) {
+    const due = Math.ceil(input.now / GRID_MS) * GRID_MS + pick([2, 6, 30]) * 60 * MIN;
+    for (let i = 0; i < 4; i++) add(`small${i}`, { duration_minutes: 15, priority: pick(['asap', 'high', 'high', 'medium']), context: kind(), project_id: null, ...(i === 3 ? { deadline_ts: due } : {}) });
+  }
+  if (r() < 1 / 5) add('lead-in', { duration_minutes: 60, travel_before_minutes: 60, context: kind(), project_id: null, priority: 'high' });
+  return { ...shaped, shape, tasks };
 }
 
 // ---------- the shape of a day (P4): concrete windows, busy time and the model they come from ----------
@@ -787,7 +833,123 @@ export const SHAPE_RULES = {
       if (!used.has(r) && !inProgress.some((p) => p.start_ts === r.start_ts && p.task_id === r.task_id)) fail(input, rule, `a recovery row ${fmt(r.start_ts)}–${fmt(r.end_ts)} follows no long streak`);
     }
   },
+  'the gap between two blocks covers the transition between them'(input, result, { previous } = {}) {
+    for (const { a, b, ta, tb } of neighbours(input, result, previous)) {
+      if (!(a.placed || b.placed)) continue;
+      const cost = transitionOf(input, ta, tb);
+      if (b.start_ts - a.end_ts < cost * MIN) fail(input, 'the gap between two blocks covers the transition between them', `${describe(b)} starts ${(b.start_ts - a.end_ts) / MIN} minutes after ${describe(a)}; the transition is ${cost}`);
+    }
+  },
+  'the gap is the largest single need, never the sum'(input, result, { previous } = {}) {
+    const { recovery } = rulesMs(input);
+    for (const n of unheld(input, result, previous)) {
+      const { a, b, need, long } = n;
+      const expected = n.continues ? ceilGrid(a.end_ts + need) : ceilGrid(a.end_ts + Math.max(STREAK_GAP, need, long ? recovery : 0));
+      if (b.start_ts !== expected) fail(input, 'the gap is the largest single need, never the sum', `${describe(b)} after ${describe(a)}: expected ${fmt(expected)} (need ${need / MIN}, long ${long})`);
+    }
+  },
+  'the same project never costs a gap'(input, result, { previous } = {}) {
+    const { preferred } = rulesMs(input);
+    for (const n of unheld(input, result, previous)) {
+      const { a, b, ta, tb, need, streakStart } = n;
+      if (!ta?.project_id || ta.project_id !== tb.project_id || need > 0) continue;
+      if (a.end_ts - streakStart + Math.min(tb.min_chunk_minutes * MIN, b.end_ts - b.start_ts) > preferred) continue;
+      // The block after it may hold it back: joining that session instead, or leaving it its gap.
+      if (result.blocks.some((x) => x.start_ts >= b.end_ts && x.start_ts - b.end_ts < rulesMs(input).recovery + 60 * MIN)) continue;
+      if (b.start_ts !== ceilGrid(a.end_ts)) fail(input, 'the same project never costs a gap', `${describe(b)} does not follow ${describe(a)} at ${fmt(ceilGrid(a.end_ts))}`);
+    }
+  },
+  'one row per gap'(input, result) {
+    // Travel rows may overlap each other: a way there may lie in an event's way back (one journey).
+    const rows = [...(result.shape ?? [])].sort((x, y) => x.start_ts - y.start_ts);
+    rows.forEach((r, i) => {
+      for (let j = i + 1; j < rows.length && rows[j].start_ts < r.end_ts; j++) {
+        if (r.kind !== 'travel' || rows[j].kind !== 'travel') fail(input, 'one row per gap', `${r.kind} ${fmt(r.start_ts)}–${fmt(r.end_ts)} overlaps ${rows[j].kind} ${fmt(rows[j].start_ts)}–${fmt(rows[j].end_ts)}`);
+      }
+    });
+  },
 };
+
+const ceilGrid = (t) => Math.ceil(t / GRID_MS) * GRID_MS;
+/** Tasks a plan with rules sets aside until the rest of the second pass is placed. */
+const planHard = (t) => t.deadline_kind === 'hard' && t.deadline_ts != null;
+export const isSmall = (input, t) => !planHard(t) && left(t) > 0 && left(t) < (input.shape.smallTask ?? 0)
+  && t.deadline_ts == null && t.priority !== 'asap' && t.status !== 'in_progress';
+/** Where each task comes in the planner's passes: hard deadlines, then the rest, then small tasks. → Map(id → index) */
+export function passRank(input) {
+  const hard = input.tasks.filter(planHard).sort(hardOrder);
+  const soft = input.tasks.filter((t) => !planHard(t)).sort(taskOrder);
+  const order = [...hard, ...soft.filter((t) => !isSmall(input, t)), ...soft.filter((t) => isSmall(input, t))];
+  return new Map(order.map((t, i) => [t.id, i]));
+}
+/**
+ * Neighbours whose second block was placed in this run and nothing but the first held back: one
+ * unbroken stretch of the second task's windows from the first's end (or the second's way there,
+ * when earlier) to the second's start, with no event, busy time or break in progress in it, and
+ * neither now, the earliest start nor the way there later than the first's end.
+ * → neighbours, each with `continues` (the second joins the first's streak)
+ */
+function unheld(input, result, previous) {
+  // With grouping a task may be placed before others that come earlier in the pass order, which a
+  // plan does not show: these rules are judged on plans made with grouping off (`group: false`).
+  if (input.shape.group !== false) return [];
+  const rank = passRank(input);
+  const lists = areaLists(input);
+  const taken = merge([...input.events, ...(input.busy ?? [])].map((x) => [x.start_ts, x.end_ts]));
+  const breaks = (input.previousShape ?? []).filter((r) => r.kind === 'recovery' && r.end_ts > input.now);
+  return neighbours(input, result, previous).filter((n) => {
+    const { a, b, tb } = n;
+    // The first was placed after the second (later in the pass order): the second did not wait for it.
+    if (!b.placed || !tb || (a.placed && rank.get(a.task_id) > rank.get(b.task_id))) return false;
+    const before = (tb.travel_before_minutes ?? 0) * MIN;
+    const from = Math.max(ceilGrid(input.now), ceilGrid(tb.earliest_start_ts ?? -Infinity), ceilGrid(input.now + before));
+    if (from > ceilGrid(a.end_ts)) return false;
+    const lo = Math.min(a.end_ts, b.start_ts - before);
+    const own = lists[tb.category === 'personal' ? 'personal' : 'work'];
+    if (!own.some(([s, e]) => s <= lo && b.start_ts <= e)) return false;
+    if (taken.some(([s, e]) => s < b.start_ts && e > lo)) return false;
+    if (breaks.some((r) => r.start_ts < b.start_ts && r.end_ts > a.end_ts)) return false;
+    n.continues = b.start_ts - a.end_ts < STREAK_GAP;
+    return true;
+  });
+}
+
+/**
+ * The transition from task a to task b in minutes, by the scenario's costs: worked out here apart
+ * from the planner. Same project 0; an unknown kind in one area 0; the pair, then `a>*`, then `*>b`;
+ * the same kind; else the fallback.
+ */
+export function transitionOf(input, a, b) {
+  const t = input.shape?.transition;
+  if (!t || !a || !b) return 0;
+  if (a.project_id && a.project_id === b.project_id) return 0;
+  const area = (x) => (x.category === 'personal' ? 'personal' : 'work');
+  if ((!a.context || !b.context) && area(a) === area(b)) return 0;
+  const keys = [a.context && b.context && `${a.context}>${b.context}`, a.context && `${a.context}>*`, b.context && `*>${b.context}`];
+  for (const k of keys) if (k && t.pairs[k] !== undefined) return t.pairs[k];
+  return a.context && a.context === b.context ? t.sameContext : t.fallback;
+}
+
+/**
+ * Neighbouring blocks of a plan's timeline (its blocks and those of `previous` that ended), each
+ * pair with what the gap must hold: { a, b, ta, tb, need (ms: the largest of travel and transition),
+ * long (a ends a streak of at least the minimum session), streakStart (of a's streak) }.
+ */
+export function neighbours(input, result, previous = []) {
+  const { min } = rulesMs(input);
+  const byId = new Map(input.tasks.map((t) => [t.id, t]));
+  const out = [];
+  const list = streaksOf(input, result, previous).flatMap((s) => s.blocks.map((b, i) => ({ b, s, last: i === s.blocks.length - 1 })));
+  for (let i = 1; i < list.length; i++) {
+    const { b: a, s, last } = list[i - 1];
+    const { b } = list[i];
+    const ta = byId.get(a.task_id);
+    const tb = byId.get(b.task_id);
+    const need = Math.max((ta?.travel_after_minutes ?? 0) * MIN, (tb?.travel_before_minutes ?? 0) * MIN, transitionOf(input, ta, tb) * MIN);
+    out.push({ a, b, ta, tb, need, long: last && s.end - s.start >= min, streakStart: s.start });
+  }
+  return out;
+}
 
 /** Throws an AssertionError naming the seed and the broken rule. Checks every rule in RULES. */
 export function assertPlanValid(input, result, options = {}) {

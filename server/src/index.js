@@ -13,7 +13,7 @@ import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc
 import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
 import { listEvents, getSeries, repeatInfo, seriesFromEvent, seriesDay, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
 import { trimTrailingSlashes } from './url.js';
-import { normalizeTask, normalizePlanning, normalizeTravel, insertTask } from './tasks.js';
+import { normalizeTask, normalizePlanning, normalizeTravel, normalizeContext, insertTask } from './tasks.js';
 import { installCapture } from './routes/capture.js';
 import { installAuth } from './routes/auth.js';
 import { installSchedule } from './routes/schedule.js';
@@ -102,10 +102,10 @@ installSchedule(app, { db, replan: replanNow });
 installDay(app, { db, uid, replan: replanNow, now: () => Date.now() });
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env });
 
-/** Every task field a client may set: normalizeTask's, the planning fields and travel, validated. */
+/** Every task field a client may set: normalizeTask's, the planning fields, travel and the kind of activity, validated. */
 function taskFromBody(body, existing = {}) {
   const t = normalizeTask(body, existing);
-  return { ...t, ...normalizePlanning(body, existing, t.deadline_ts), ...normalizeTravel(body, existing) };
+  return { ...t, ...normalizePlanning(body, existing, t.deadline_ts), ...normalizeTravel(body, existing), ...normalizeContext(body, existing) };
 }
 
 /**
@@ -198,7 +198,7 @@ app.patch('/api/tasks/:id', (req, res) => {
       deadline_ts=@deadline_ts, status=@status, category=@category, completed_at=@completed_at,
       deadline_kind=@deadline_kind, earliest_start_ts=@earliest_start_ts, commitment=@commitment,
       done_minutes=@done_minutes, done_at=@done_at, travel_before_minutes=@travel_before_minutes,
-      travel_after_minutes=@travel_after_minutes, updated_at=@updated_at, version=@version WHERE id=@id`)
+      travel_after_minutes=@travel_after_minutes, context=@context, updated_at=@updated_at, version=@version WHERE id=@id`)
       .run({ ...t, ...written, id: existing.id });
     respondWithSchedule(res, { task: { ...existing, ...t, ...written } }, 'task.changed');
   } catch (e) {

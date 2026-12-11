@@ -194,6 +194,14 @@ Travel buffers on events (`travel_before_minutes`, `travel_after_minutes`) are h
 - A block kept from the last plan is never shortened to fit these rules; when the session it ends cannot otherwise finish its task, it is placed again.
 - A task's travel before its block may lie inside an event's travel after (one journey); it is never inside the event.
 
+**Settled for transitions, grouping and small tasks (built in P4, Task 9).**
+
+- **Transition cost** from task A to task B: 0 when they share a project; else 0 when either kind of activity (`tasks.context`) is unknown and both are in one area; else the pair `A>B` of `transition_costs`; else `A>*`; else `*>B`; else the same-kind cost when the kinds are equal; else the default.
+- **One gap, the largest need.** The gap before a block is the largest of: the transition into it, the way back from the block before, its own way there, and the break when the session before reached the minimum. Never a sum. A block continues a session only when that need is zero. Travel buffers of events are busy time; the gap is measured from the last *block*, so a way there may lie in an event's way back.
+- **Grouping** (second pass only). After a task is placed, while the session it ends has at least 15 minutes left to the preferred length, the first later task that shares its project (failing that, its known kind of activity) and can start right after the session is placed there, if it is finished before its deadline (when it has one). The search stops at the first task in the way that has a deadline, is ASAP or in progress: grouping never jumps over something urgent. Obligations stay in deadline order.
+- **Small tasks.** A second-pass task with less than the small-task length left (default 30), no deadline, not ASAP and not in progress waits until every other task is placed, then goes into what is left, grouped by kind of activity. Grouping may still pull one into a session of its own project.
+- **Rows.** Between two sessions, when the first is shorter than the minimum (otherwise the gap is a break), the gap is at most an hour and the transition is the largest need above zero, the plan's shape shows a `transition` row over the gap, named after the block it leads to. Rows never overlap, except two travel rows (one journey).
+
 ### 8.4 Relaxation ladder
 
 When pass 1 (obligations) cannot fit with all soft rules applied, soft rules are dropped in a fixed order and pass 1 is retried:

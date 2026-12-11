@@ -1,4 +1,5 @@
 // Task validation and insertion, shared by the task API, federation and captures.
+import { CONTEXTS } from './profile.js';
 
 export const PRIORITIES = new Set(['asap', 'high', 'medium', 'low']);
 export const STATUSES = new Set(['todo', 'in_progress', 'done']);
@@ -70,21 +71,29 @@ export function normalizeTravel(body, existing = {}) {
 }
 
 /**
- * Insert a task row. `fields` from normalizeTask, with or without normalizePlanning's (missing
- * planning fields get their defaults). Returns the stored task: every column of the row.
+ * The kind of activity of a task: one of CONTEXTS, or null (unknown). A field not mentioned keeps its
+ * value (or null). → { context }; throws Error('Invalid context') on anything else.
+ */
+export function normalizeContext(body, existing = {}) {
+  const context = body.context !== undefined ? body.context : existing.context ?? null;
+  if (context !== null && !CONTEXTS.includes(context)) throw new Error('Invalid context');
+  return { context };
+}
+
+/**
+ * Insert a task row. `fields` from normalizeTask, with or without normalizePlanning's, travel and a
+ * context (missing ones get their defaults). Returns the stored task: every column of the row.
  */
 export function insertTask(db, fields, { id, now }) {
   const task = {
-    id, ...fields, ...normalizePlanning({}, fields, fields.deadline_ts), ...normalizeTravel({}, fields),
+    id, ...fields, ...normalizePlanning({}, fields, fields.deadline_ts), ...normalizeTravel({}, fields), ...normalizeContext({}, fields),
     completed_at: null, created_at: now, updated_at: now, version: 1, done_at: null,
-    // A column of migration 7 at its default until its field is accepted (a later task): the reply is the row.
-    context: null,
   };
   db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes,
       min_chunk_minutes, deadline_ts, status, category, completed_at, created_at, deadline_kind,
-      earliest_start_ts, commitment, done_minutes, updated_at, version, done_at, travel_before_minutes, travel_after_minutes)
+      earliest_start_ts, commitment, done_minutes, updated_at, version, done_at, travel_before_minutes, travel_after_minutes, context)
       VALUES (@id, @title, @description, @project_id, @priority, @duration_minutes,
       @min_chunk_minutes, @deadline_ts, @status, @category, @completed_at, @created_at, @deadline_kind,
-      @earliest_start_ts, @commitment, @done_minutes, @updated_at, @version, @done_at, @travel_before_minutes, @travel_after_minutes)`).run(task);
+      @earliest_start_ts, @commitment, @done_minutes, @updated_at, @version, @done_at, @travel_before_minutes, @travel_after_minutes, @context)`).run(task);
   return task;
 }

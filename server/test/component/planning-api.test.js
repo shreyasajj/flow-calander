@@ -457,6 +457,43 @@ describe('planning fields', () => {
     await del(`/tasks/${data.task.id}`);
   });
 
+  test("a task's kind of activity and travel minutes are saved and returned", async () => {
+    const { status, data } = await post('/tasks', { title: 'Gym', context: 'exercise', travel_before_minutes: 20, travel_after_minutes: 15 });
+    assert.equal(status, 200);
+    assert.deepEqual([data.task.context, data.task.travel_before_minutes, data.task.travel_after_minutes], ['exercise', 20, 15]);
+    const stored = (await server.api('/tasks')).data.find((t) => t.id === data.task.id);
+    assert.deepEqual([stored.context, stored.travel_before_minutes, stored.travel_after_minutes], ['exercise', 20, 15]);
+    const cleared = await patch(`/tasks/${data.task.id}`, { context: null });
+    assert.equal(cleared.data.task.context, null);
+    assert.equal((await server.api('/tasks')).data.find((t) => t.id === data.task.id).context, null);
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test("an older client's edit leaves the kind of activity and travel alone", async () => {
+    const { data } = await post('/tasks', { title: 'Shopping', context: 'errand', travel_before_minutes: 10 });
+    // Exactly what the task form sent before this phase.
+    const res = await patch(`/tasks/${data.task.id}`, {
+      title: 'Shopping (big)', description: '', project_id: null, priority: 'high', duration_minutes: 60,
+      min_chunk_minutes: 30, deadline_ts: null, status: 'todo', category: 'personal',
+    });
+    assert.equal(res.status, 200);
+    const stored = (await server.api('/tasks')).data.find((t) => t.id === data.task.id);
+    for (const task of [res.data.task, stored]) assert.deepEqual([task.context, task.travel_before_minutes], ['errand', 10]);
+    await del(`/tasks/${data.task.id}`);
+  });
+
+  test('an unknown kind of activity is refused and nothing is saved', async () => {
+    const before = await count('/tasks');
+    const res = await post('/tasks', { title: 'x', context: 'gym' });
+    assert.deepEqual([res.status, res.data.error], [400, 'Invalid context']);
+    assert.equal(await count('/tasks'), before);
+    const { data } = await post('/tasks', { title: 'Kept', context: 'admin' });
+    const bad = await patch(`/tasks/${data.task.id}`, { context: 'Admin' });
+    assert.deepEqual([bad.status, bad.data.error], [400, 'Invalid context']);
+    assert.equal((await server.api('/tasks')).data.find((t) => t.id === data.task.id).context, 'admin');
+    await del(`/tasks/${data.task.id}`);
+  });
+
   test('time already done shortens what is planned', async () => {
     const { data } = await post('/tasks', { title: 'Half done', duration_minutes: 120, done_minutes: 60 });
     assert.equal(minutesOf(data.schedule, data.task.id), 60);

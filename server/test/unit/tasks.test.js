@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { normalizeTask, normalizePlanning, normalizeTravel, insertTask } from '../../src/tasks.js';
+import { normalizeTask, normalizePlanning, normalizeTravel, normalizeContext, insertTask } from '../../src/tasks.js';
 
 test('defaults fill what was not given', () => {
   assert.deepEqual(normalizeTask({ title: ' Buy milk ' }), {
@@ -109,4 +109,27 @@ test('a travel field not mentioned keeps its value', () => {
   const existing = { travel_before_minutes: 15, travel_after_minutes: 30 };
   assert.deepEqual(normalizeTravel({ title: 'Renamed' }, existing), existing);
   assert.deepEqual(normalizeTravel({ travel_after_minutes: 0 }, existing), { travel_before_minutes: 15, travel_after_minutes: 0 });
+});
+
+test('a kind of activity must be one Flow knows', () => {
+  assert.deepEqual(normalizeContext({}), { context: null });
+  assert.deepEqual(normalizeContext({ context: 'exercise' }), { context: 'exercise' });
+  for (const value of ['gym', '', 'Exercise', 3, true, ['admin']]) {
+    assert.throws(() => normalizeContext({ context: value }), /Invalid context/, JSON.stringify(value));
+  }
+});
+
+test('null clears a kind of activity', () => {
+  assert.deepEqual(normalizeContext({ context: null }, { context: 'errand' }), { context: null });
+});
+
+test('a kind of activity not mentioned keeps its value, and is stored with the task', () => {
+  assert.deepEqual(normalizeContext({ title: 'Renamed' }, { context: 'admin' }), { context: 'admin' });
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  const task = insertTask(db, { ...normalizeTask({ title: 'Run' }), context: 'exercise' }, { id: 't1', now: 1 });
+  assert.equal(task.context, 'exercise');
+  assert.deepEqual(db.prepare('SELECT * FROM tasks').get(), task);
+  // Fields without one (federation, captures without a kind) store none.
+  assert.equal(insertTask(db, normalizeTask({ title: 'Plain' }), { id: 't2', now: 2 }).context, null);
 });

@@ -4,8 +4,8 @@
 // UTC here and, through the -zone and -halfhour files, where the clocks change and half an hour off.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, replanOf, streaksOf } from '../support/plan-corpus.js';
+import { planSchedule, taskOrder } from '../../src/plan.js';
+import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, replanOf, streaksOf, isSmall, neighbours, minutesBefore } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -19,10 +19,14 @@ const ALL_RULES = { ...RULES, ...SHAPE_RULES };
 
 const plan = (input, prefix = 'b') => planSchedule({ ...input, makeId: ids(prefix) });
 const plans = new Map(INPUTS.map((input) => [input, plan(input)]));
+/** The same inputs with grouping off: where the pass order is the order of placement. */
+const UNGROUPED = INPUTS.map((input) => ({ ...input, shape: { ...input.shape, group: false } }));
+const ungrouped = new Map(UNGROUPED.map((input) => [input, plan(input)]));
 
 for (const [name, rule] of Object.entries(ALL_RULES)) {
   test(name, () => {
     for (const input of INPUTS) rule(input, plans.get(input));
+    for (const input of UNGROUPED) rule(input, ungrouped.get(input));
   });
 }
 
@@ -126,7 +130,10 @@ test('a break outlives the block it follows', () => {
     if (!row) continue;
     const carried = new Set(input.previous.map((b) => b.id));
     for (const b of result.blocks.filter((x) => !carried.has(x.id))) assert.ok(b.start_ts >= row.end_ts, `seed ${input.seed}: ${b.task_id} starts ${new Date(b.start_ts).toISOString()} inside the break to ${new Date(row.end_ts).toISOString()}`);
-    assert.ok(result.shape.some((r) => r.kind === 'recovery' && r.start_ts === row.start_ts), `seed ${input.seed}: the break in progress is still shown`);
+    // Still shown, from where a way there that is spent in it ends.
+    const ways = result.shape.filter((r) => r.kind === 'travel' && r.task_id && r.start_ts <= row.start_ts && r.end_ts > row.start_ts);
+    const from = Math.max(row.start_ts, ...ways.map((r) => r.end_ts));
+    if (from < row.end_ts) assert.ok(result.shape.some((r) => r.kind === 'recovery' && r.start_ts === from), `seed ${input.seed}: the break in progress is still shown`);
     checked += 1;
   }
   assert.ok(checked > 30, `${checked} breaks in progress`);
@@ -164,4 +171,63 @@ test('the corpus reaches every shape of a session', () => {
     return r.blocks.some((b) => kept.has(b.id)) && r.blocks.some((b) => !kept.has(b.id));
   }).length;
   assert.ok(mixed > 30, `${mixed} plans with a kept block from a plan without rules next to new ones`);
+});
+
+// ---------- transitions, grouping and small tasks ----------
+
+/** Whether each task with a deadline gets its minutes before it. */
+const onTime = (input, result) => new Map(input.tasks.filter((t) => t.deadline_ts != null).map((t) => [t.id,
+  minutesBefore(result.blocks.filter((b) => b.task_id === t.id), t.deadline_ts) >= t.duration_minutes - (t.done_minutes ?? 0)]));
+
+test('grouping never makes a deadline late', () => {
+  for (const [i, input] of INPUTS.entries()) {
+    const grouped = onTime(input, plans.get(input));
+    for (const [id, ok] of onTime(input, ungrouped.get(UNGROUPED[i]))) {
+      if (ok) assert.ok(grouped.get(id), `seed ${input.seed}: ${id} is on time without grouping and late with it`);
+    }
+  }
+});
+
+test('a small task is never the reason a session starts later', () => {
+  // Small tasks of no project (grouping may pull one of a project into its session) are removed and
+  // the plan made again from nothing. Settling keeps positions from round to round, so a block may
+  // start elsewhere; but no other task has less time planned or misses a deadline it met without them.
+  let removed = 0;
+  for (const input of INPUTS) {
+    const small = new Set(input.tasks.filter((t) => isSmall(input, t) && !t.project_id).map((t) => t.id));
+    if (!small.size) continue;
+    removed += small.size;
+    const fresh = { ...input, previous: [], previousShape: [], past: [] };
+    const all = plan(fresh, 's');
+    const without = plan({ ...fresh, tasks: input.tasks.filter((t) => !small.has(t.id)) }, 's');
+    const late = onTime(input, all);
+    for (const [id, ok] of onTime(input, without)) assert.ok(!ok || late.get(id), `seed ${input.seed}: ${id} is late because of the small tasks`);
+    for (const t of input.tasks.filter((x) => !small.has(x.id))) {
+      assert.ok(all.health[t.id].unscheduledMinutes <= without.health[t.id].unscheduledMinutes, `seed ${input.seed}: ${t.id} has less time planned because of the small tasks`);
+    }
+  }
+  assert.ok(removed > 100, `${removed} small tasks removed`);
+});
+
+test('the corpus reaches every shape of a transition, a group and a small task', () => {
+  const all = [...plans.entries()];
+  const withRow = all.filter(([, r]) => r.shape.some((x) => x.kind === 'transition')).length;
+  assert.ok(withRow > 60, `${withRow} plans with a transition row`);
+  // Recovery and a transition were both due and the gap is the larger of the two.
+  const both = all.filter(([i, r]) => neighbours(i, r).some((n) => n.long && n.need > 0 && n.b.start_ts - n.a.end_ts === Math.ceil(Math.max(n.need, i.shape.recovery.minutes * MIN) / (15 * MIN)) * 15 * MIN)).length;
+  assert.ok(both > 40, `${both} plans where a break and a transition share a gap`);
+  const leadIn = all.filter(([i, r]) => neighbours(i, r).some((n) => n.long && n.tb?.travel_before_minutes
+    && n.b.start_ts - n.tb.travel_before_minutes * MIN < n.a.end_ts + i.shape.recovery.minutes * MIN)).length;
+  assert.ok(leadIn > 40, `${leadIn} plans with a way there inside a break's time`);
+  const pulled = INPUTS.filter((input, i) => JSON.stringify(placements(plans.get(input))) !== JSON.stringify(placements(ungrouped.get(UNGROUPED[i])))).length;
+  assert.ok(pulled > 60, `${pulled} plans changed by grouping`);
+  const later = all.filter(([i, r]) => {
+    // In the plain pass order the small task comes first; it is placed after the larger one.
+    const plain = new Map([...i.tasks].sort(taskOrder).map((t, k) => [t.id, k]));
+    const first = (id) => Math.min(...r.blocks.filter((b) => b.task_id === id).map((b) => b.start_ts));
+    const placed = (t) => r.blocks.some((b) => b.task_id === t.id);
+    const small = i.tasks.filter((t) => isSmall(i, t) && placed(t));
+    return small.some((s) => i.tasks.some((t) => !isSmall(i, t) && placed(t) && plain.get(t.id) > plain.get(s.id) && first(s.id) > first(t.id)));
+  }).length;
+  assert.ok(later > 60, `${later} plans with a small task after a larger one`);
 });

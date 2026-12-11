@@ -27,7 +27,30 @@ export function rulesOf(shape) {
     max: shape.focus.max * MIN,
     recovery: shape.recovery.minutes * MIN,
     recoveryMin: shape.recovery.min * MIN,
+    // Absent: no transition gaps, no small-task pass. `group: false` turns grouping off (tests).
+    transition: shape.transition,
+    smallTask: (shape.smallTask ?? 0) * MIN,
+    group: shape.group !== false,
   };
+}
+
+const areaOf = (task) => (task.category === 'personal' ? 'personal' : 'work');
+
+/**
+ * The transition from task A to task B, in minutes, by the costs `transition` ({ sameContext,
+ * fallback, pairs: { 'from>to': minutes } }): 0 when they share a project; else 0 when either kind
+ * is unknown and they share an area; else the pair A>B; else A>*; else *>B; else `sameContext` when
+ * the kinds are equal; else `fallback`. No costs: 0.
+ */
+export function transitionMinutes(transition, a, b) {
+  if (!transition) return 0;
+  if (a.project_id != null && a.project_id === b.project_id) return 0;
+  const ka = a.context ?? null;
+  const kb = b.context ?? null;
+  if ((ka === null || kb === null) && areaOf(a) === areaOf(b)) return 0;
+  const { pairs = {} } = transition;
+  const pair = (key) => pairs[key] ?? null;
+  return (ka && kb && pair(`${ka}>${kb}`)) ?? (ka && pair(`${ka}>*`)) ?? (kb && pair(`*>${kb}`)) ?? (ka && ka === kb ? transition.sameContext : transition.fallback);
 }
 
 /** Remove [s, e) from a sorted, disjoint list exactly (no rounding to the grid). */
@@ -81,10 +104,11 @@ export function streaksOf(timeline) {
 
 /**
  * The gap two neighbouring blocks need apart from any break, in ms: the largest of the way back
- * from A and the way to B. Never a sum.
+ * from A, the way to B and the transition from A's kind of activity to B's. Never a sum.
  */
-export function needBetween(a, b) {
-  return Math.max(travelOf(a.task).after, travelOf(b.task).before);
+export function needBetween(rules, a, b) {
+  const transition = a.task && b.task ? transitionMinutes(rules.transition, a.task, b.task) * MIN : 0;
+  return Math.max(travelOf(a.task).after, travelOf(b.task).before, transition);
 }
 
 /**
@@ -121,7 +145,7 @@ function keeps(ctx, task, s, e, { start, n, finishing, pads, before, after }) {
   if (N && N.start_ts - e < STREAK_GAP_MS) {
     // It joins N's streak: the whole is within the maximum, past the preferred length only to
     // finish a task, and the block after it still gets its break.
-    if (N.start_ts - e < needBetween({ task }, N)) return false;
+    if (N.start_ts - e < needBetween(rules, { task }, N)) return false;
     const last = streakLast(timeline, n);
     const len = timeline[last].end_ts - start;
     if (len > rules.max || (len > rules.preferred && !finishedAt(ctx, timeline[last]))) return false;
@@ -130,7 +154,7 @@ function keeps(ctx, task, s, e, { start, n, finishing, pads, before, after }) {
   }
   const len = e - start;
   if (len > rules.max || (len > rules.preferred && !finished)) return false;
-  return !(N && N.start_ts - e < Math.max(needBetween({ task }, N), len >= rules.min ? ctx.rec : 0));
+  return !(N && N.start_ts - e < Math.max(needBetween(rules, { task }, N), len >= rules.min ? ctx.rec : 0));
 }
 
 /**
@@ -150,7 +174,7 @@ function pieceIn(ctx, task, [a, b], from, need, m, pads, { before, after }) {
   if (n > 0) {
     const L = timeline[n - 1];
     const first = streakFirst(timeline, n - 1);
-    const need0 = needBetween(L, { task });
+    const need0 = needBetween(rules, L, { task });
     const long = L.end_ts - timeline[first].start_ts >= rules.min;
     // Continue L's streak only while it stays within the preferred length with this piece's minimum block.
     if (s0 - L.end_ts < STREAK_GAP_MS && s0 - L.end_ts >= need0 && s0 + m - timeline[first].start_ts <= rules.preferred) starts.push([s0, timeline[first].start_ts]);
@@ -163,9 +187,10 @@ function pieceIn(ctx, task, [a, b], from, need, m, pads, { before, after }) {
     const start = first ?? s;
     let eMax = Math.min(b, pb - after, s + need);
     eMax = Math.min(eMax, s + need <= start + rules.max ? start + rules.max : start + rules.preferred);
-    const ends = [eMax];
+    // When the free time ends before the task can be finished, the preferred length is the cap.
+    const ends = [eMax, Math.min(eMax, start + rules.preferred)];
     if (N) {
-      const needN = needBetween({ task }, N);
+      const needN = needBetween(rules, { task }, N);
       const apart = Math.min(eMax, N.start_ts - Math.max(STREAK_GAP_MS, needN));
       ends.push(Math.min(eMax, N.start_ts - Math.max(STREAK_GAP_MS, needN, ctx.rec)), apart, Math.min(apart, start + rules.min - GRID_MS));
     }
@@ -185,29 +210,40 @@ function pieceIn(ctx, task, [a, b], from, need, m, pads, { before, after }) {
  * → { pieces, left }
  */
 export function placeShaped(ctx, task, need, from) {
-  const area = task.category === 'personal' ? 'personal' : 'work';
-  const own = ctx.free[area];
-  const pads = ctx.pads[area];
-  const travel = travelOf(task);
-  const m = Math.min(task.min_chunk_minutes * MIN, need);
   const pieces = [];
   let left = need;
-  let i = firstEndingAfter(own, from);
-  while (left > 0 && i < own.length) {
-    // An interval shorter than the minimum block cannot hold a piece, whatever its neighbours.
-    const piece = own[i][1] - ceilGrid(Math.max(own[i][0], from)) >= m && pieceIn(ctx, task, own[i], from, left, m, pads, travel);
-    if (!piece) {
-      i += 1;
-      continue;
-    }
+  for (let piece = left > 0 && nextPiece(ctx, task, left, from); piece; piece = left > 0 && nextPiece(ctx, task, left, piece[1])) {
     const [s, e] = piece;
     pieces.push(piece);
     left -= e - s;
     ctx.remaining.set(task.id, left);
     occupy(ctx, task, s, e);
-    i = firstEndingAfter(own, e);
   }
   return { pieces, left };
+}
+
+/** The next piece of `task` placeShaped would place, from `from` on, without placing it. → [s, e] or null */
+export function nextPiece(ctx, task, need, from) {
+  const area = task.category === 'personal' ? 'personal' : 'work';
+  const own = ctx.free[area];
+  const m = Math.min(task.min_chunk_minutes * MIN, need);
+  for (let i = firstEndingAfter(own, from); i < own.length; i++) {
+    // An interval shorter than the minimum block cannot hold a piece, whatever its neighbours.
+    const piece = own[i][1] - ceilGrid(Math.max(own[i][0], from)) >= m && pieceIn(ctx, task, own[i], from, need, m, ctx.pads[area], travelOf(task));
+    if (piece) return piece;
+  }
+  return null;
+}
+
+/**
+ * Where the streak ending with the last placed block of a task could take one more task right
+ * after it: the streak's end and the room left to the preferred length. → { task, end, room } or null
+ */
+export function sessionAfter(ctx, piece) {
+  const i = lowerBound(ctx.timeline, piece[0]);
+  const last = streakLast(ctx.timeline, i);
+  const end = ctx.timeline[last].end_ts;
+  return { task: ctx.timeline[last].task, end, room: ctx.rules.preferred - (end - ctx.timeline[streakFirst(ctx.timeline, i)].start_ts) };
 }
 
 /**
@@ -239,13 +275,14 @@ const idOf = (row) => row.task_id ?? row.event_id ?? '';
  * The rows of a recovery after each streak of at least the minimum session: from the streak's end
  * for the break's length, ending at the next block at the latest (then it is `relaxed`), less events,
  * busy time and ways there and back; the first piece that is left. Breaks in progress of the last
- * plan whose streak is gone are kept, ending at the next block at the latest.
+ * plan whose streak is gone are kept, ending at the next block at the latest. With them, the rows
+ * of transitions (transitionRows).
  */
 function recoveryRows(input, blocks, paddings) {
   const { shape, events, busy, now } = input;
   const timeline = [...input.past, ...blocks].sort((a, b) => a.start_ts - b.start_ts || a.end_ts - b.end_ts);
   const hard = mergeIntervals([...events, ...busy, ...paddings].map((x) => [x.start_ts, x.end_ts]));
-  const rows = [];
+  const rows = transitionRows(input, timeline, hard);
   for (const streak of streaksOf(timeline)) {
     if (streak.end - streak.start < shape.min) continue;
     const next = timeline[streak.last + 1];
@@ -258,9 +295,37 @@ function recoveryRows(input, blocks, paddings) {
   }
   for (const r of input.breaks) {
     const next = timeline.find((b) => b.start_ts >= now && b.start_ts < r.end_ts);
-    rows.push({ ...r, end_ts: next ? Math.max(next.start_ts, r.start_ts) : r.end_ts, ...(next ? { relaxed: true } : {}) });
+    // A way there may be spent in it: the first stretch that is left is shown.
+    const [piece] = subtractBusy(r.start_ts, next ? Math.max(next.start_ts, r.start_ts) : r.end_ts, hard);
+    if (piece) rows.push({ ...r, start_ts: piece.start, end_ts: piece.end, ...(next ? { relaxed: true } : {}) });
   }
   return rows.filter((r) => r.end_ts > r.start_ts);
+}
+
+/**
+ * The rows of a transition: between two neighbouring streaks, when the first is shorter than the
+ * minimum session (else the gap is a break), the gap is at most an hour, and the transition between
+ * the two tasks is above zero and above either's way there or back (else the gap is travel): from
+ * the first's end to the second's start, less events, busy time and ways there and back; the first
+ * piece that is left, named after the block it leads to.
+ */
+function transitionRows(input, timeline, hard) {
+  const { shape } = input;
+  const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+  const rows = [];
+  const streaks = streaksOf(timeline);
+  streaks.forEach((streak, k) => {
+    const next = streaks[k + 1];
+    if (!next || streak.end - streak.start >= shape.min || next.start - streak.end > 60 * MIN) return;
+    const a = taskById.get(timeline[streak.last].task_id);
+    const b = taskById.get(timeline[next.first].task_id);
+    if (!a || !b) return;
+    const cost = transitionMinutes(shape.transition, a, b) * MIN;
+    if (cost <= Math.max(travelOf(a).after, travelOf(b).before)) return;
+    const [piece] = subtractBusy(streak.end, next.start, hard);
+    if (piece) rows.push({ kind: 'transition', start_ts: piece.start, end_ts: piece.end, task_id: b.id });
+  });
+  return rows;
 }
 
 /**
@@ -268,7 +333,7 @@ function recoveryRows(input, blocks, paddings) {
  * `event_id` when it has one) and per task's way there or back around each of its blocks (with
  * `task_id`); rows of one owner that touch or overlap are one; each ends at the horizon at the
  * latest; rows that have ended are left out. With rules (`input.shape`), a `recovery` row after each
- * long streak (recoveryRows).
+ * long streak and a `transition` row where a change of activity is the gap (recoveryRows).
  * → [{ kind, start_ts, end_ts, task_id? | event_id?, relaxed? }] in start order (ties: kind, then id)
  */
 export function shapeRows(input, blocks) {

@@ -2,7 +2,9 @@
 // feeds it the open tasks, timed events, settings, the time and the stored blocks, and stores the result.
 import { randomUUID } from 'node:crypto';
 import { findIssues, isHard, leftOf, timeBefore, countedFrom } from './plan-issues.js';
-import { shapeRows, travelOf, rulesOf, shapeContext, occupy, placeShaped, pastBlocks, breaksInProgress, cutExact, streaksOf } from './plan-shape.js';
+import {
+  shapeRows, travelOf, rulesOf, shapeContext, occupy, placeShaped, nextPiece, sessionAfter, needBetween, pastBlocks, breaksInProgress, cutExact, streaksOf,
+} from './plan-shape.js';
 
 const MIN = 60 * 1000;
 /** Every start the planner chooses is on this grid. */
@@ -12,7 +14,7 @@ const PRIORITY_RANK = { asap: 0, high: 1, medium: 2, low: 3 };
 
 /** What the planner may never break (it reports instead) and what it may trade away (docs/SCHEDULING.md §4). */
 export const HARD_INPUTS = ['event', 'locked_block', 'frozen_block', 'availability', 'earliest_start', 'hard_deadline', 'sleep', 'travel', 'commute'];
-export const SOFT_INPUTS = ['previous_position', 'recovery', 'focus_length', 'soft_deadline', 'priority'];
+export const SOFT_INPUTS = ['previous_position', 'recovery', 'transition', 'focus_length', 'soft_deadline', 'priority'];
 
 const ceilGrid = (t) => Math.ceil(t / GRID_MS) * GRID_MS;
 const floorGrid = (t) => Math.floor(t / GRID_MS) * GRID_MS;
@@ -335,7 +337,7 @@ function run(input, releaseBefore, drop = []) {
     // The minimum block holds for what is left too: release the latest kept block of a task that breaks it.
     const breaking = tasks.find((t) => keptOf.has(t.id) && (
       (remaining.get(t.id) > 0 && remaining.get(t.id) < minOf(t)) || keptOf.get(t.id).some((k) => k.ms < minOf(t))));
-    const release = breaking ? keptOf.get(breaking.id).at(-1).id : shape && unfinishedSession(shape, blocks, remaining, keptOf);
+    const release = breaking ? keptOf.get(breaking.id).at(-1).id : shape && brokenSession(shape, blocks, remaining, keptOf);
     if (!release) break;
     released.add(release);
   }
@@ -368,15 +370,25 @@ function run(input, releaseBefore, drop = []) {
 }
 
 /**
- * With rules, a session longer than the preferred length is kept only while it finishes its last
- * task: when that task has work left after every block carried over, the latest kept block of the
- * session is released (it was planned when the session finished the task). → a block id, or null
+ * With rules, blocks carried over are judged by validity alone, so blocks kept from different plans
+ * can together break a session's rules. The latest kept block of a session is released when the
+ * session is longer than the preferred length and does not finish its last task (that task has work
+ * left, or a later block), or when it is at least the minimum length and the next session starts
+ * within the break (then the first block of the next session, when kept, goes instead).
+ * → a block id, or null
  */
-function unfinishedSession(shape, blocks, remaining, keptOf) {
+function brokenSession(shape, blocks, remaining, keptOf) {
   const kept = new Set([...keptOf.values()].flat().map((k) => k.id));
-  for (const streak of streaksOf([...blocks].sort(byStart))) {
+  const sorted = [...blocks].sort(byStart);
+  const streaks = streaksOf(sorted);
+  for (const [k, streak] of streaks.entries()) {
     const last = streak.blocks.at(-1);
-    if (streak.end - streak.start <= shape.preferred || remaining.get(last.task_id) <= 0) continue;
+    const len = streak.end - streak.start;
+    const unfinished = remaining.get(last.task_id) > 0 || sorted.some((b) => b.task_id === last.task_id && b.start_ts > last.start_ts);
+    const next = streaks[k + 1];
+    const tooClose = len >= shape.min && next && next.start - streak.end < shape.recovery;
+    if (!(len > shape.preferred && unfinished) && !tooClose) continue;
+    if (tooClose && kept.has(next.blocks[0].id)) return next.blocks[0].id;
     const latest = streak.blocks.filter((b) => kept.has(b.id)).at(-1);
     if (latest) return latest.id;
   }
@@ -387,7 +399,10 @@ function unfinishedSession(shape, blocks, remaining, keptOf) {
  * The two passes with the rules of a day's shape (plan-shape.js): the timeline holds the blocks
  * carried over and those that ended a short while ago (their break may still be due); a break in
  * progress of the last plan whose blocks are gone keeps its time free; then each task in pass
- * order is placed by the rules.
+ * order is placed by the rules. In the second pass small tasks (less than `smallTask` left, no
+ * deadline, not ASAP, not in progress) wait until every other task is placed, grouped by kind of
+ * activity; and after each task the session it ends is filled with tasks of its project, or failing
+ * that of its kind of activity (pullNext).
  */
 function placeByRules(input, { free, pads, remaining, blocks, order, startFrom }) {
   const { tasks, now, shape } = input;
@@ -400,13 +415,69 @@ function placeByRules(input, { free, pads, remaining, blocks, order, startFrom }
     cut(free.work, now, r.end_ts);
     cut(free.personal, now, r.end_ts);
   }
-  for (const task of order) {
-    const travel = travelOf(task);
-    const from = Math.max(startFrom, ceilGrid(task.earliest_start_ts ?? startFrom), ceilGrid(now + travel.before));
+  const fromOf = (task) => Math.max(startFrom, ceilGrid(task.earliest_start_ts ?? startFrom), ceilGrid(now + travelOf(task).before));
+  const placeTask = (task, from = fromOf(task)) => {
     const { pieces, left } = placeShaped(ctx, task, remaining.get(task.id), from);
     for (const [start_ts, end_ts] of pieces) blocks.push({ task_id: task.id, start_ts, end_ts });
     remaining.set(task.id, left);
+    return pieces;
+  };
+  for (const task of order.filter(isHard)) placeTask(task);
+
+  const soft = order.filter((t) => !isHard(t));
+  const small = new Set(soft.filter((t) => remaining.get(t.id) > 0 && remaining.get(t.id) < shape.smallTask && !isUrgent(t)));
+  const groups = new Map();
+  for (const t of soft.filter((x) => small.has(x))) groups.set(t.context ?? null, [...(groups.get(t.context ?? null) ?? []), t]);
+  const queue = [...soft.filter((t) => !small.has(t)), ...[...groups.values()].flat()];
+  const placed = new Set();
+  for (const task of queue) {
+    if (placed.has(task)) continue;
+    placed.add(task);
+    let current = task;
+    let pieces = placeTask(task);
+    while (shape.group && pieces.length) {
+      const next = pullNext(ctx, { task: current, piece: pieces.at(-1), queue, placed, small, fromOf });
+      if (!next) break;
+      placed.add(next.task);
+      current = next.task;
+      pieces = placeTask(next.task, next.from);
+    }
   }
+}
+
+/** A task that cannot wait behind others: it has a deadline, is ASAP or is in progress. */
+const isUrgent = (t) => t.deadline_ts != null || t.priority === 'asap' || t.status === 'in_progress';
+
+/**
+ * Grouping: while the session that `piece` of `task` ends has at least 15 minutes left to the
+ * preferred length, the first task later in the pass order that shares its project (failing that,
+ * its known kind of activity; a small task only by project) and may be planned right after the
+ * session, its minimum block within the room, and finished before its deadline if it has one. The search stops at the first task in the way that
+ * is urgent and does not qualify: grouping never jumps over something urgent.
+ * → { task, from } or null
+ */
+function pullNext(ctx, { task, piece, queue, placed, small, fromOf }) {
+  const session = sessionAfter(ctx, piece);
+  if (session.room < GRID_MS) return null;
+  const matches = [
+    (c) => task.project_id != null && c.project_id === task.project_id,
+    (c) => task.context != null && c.context === task.context && !small.has(c),
+  ];
+  for (const match of matches) {
+    for (const c of queue) {
+      const left = ctx.remaining.get(c.id);
+      if (placed.has(c) || left <= 0) continue;
+      if (match(c) && Math.min(c.min_chunk_minutes * MIN, left) <= session.room) {
+        const from = Math.max(fromOf(c), session.end);
+        const first = nextPiece(ctx, c, left, from);
+        const right = ceilGrid(session.end + needBetween(ctx.rules, { task: session.task }, { task: c }));
+        // A task with a deadline is pulled only where it is finished by then.
+        if (first?.[0] === right && (c.deadline_ts == null || right + left <= c.deadline_ts)) return { task: c, from };
+      }
+      if (isUrgent(c)) break;
+    }
+  }
+  return null;
 }
 
 /**
