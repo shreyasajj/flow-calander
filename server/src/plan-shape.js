@@ -125,8 +125,9 @@ export function streaksOf(timeline) {
  * from A, the way to B and the transition from A's kind of activity to B's. Never a sum.
  */
 export function needBetween(rules, a, b) {
+  // Read in place rather than through travelOf: the planner asks this for every piece it tries.
   const transition = a.task && b.task ? transitionMinutes(rules.transition, a.task, b.task) * MIN : 0;
-  return Math.max(travelOf(a.task).after, travelOf(b.task).before, transition);
+  return Math.max((a.task?.travel_after_minutes ?? 0) * MIN, (b.task?.travel_before_minutes ?? 0) * MIN, transition);
 }
 
 /**
@@ -153,9 +154,10 @@ const finishedAt = (ctx, entry) => entry.task !== undefined && ctx.remaining.get
 
 /**
  * Whether a piece [s, e) of `task` keeps the rules with its neighbours: `start` is the first start
- * of its streak (L's when it continues it), N the next block on the timeline (index `n`).
+ * of its streak (L's when it continues it), N the next block on the timeline (index `n`), `needN`
+ * the gap the piece needs before N (needBetween). Positional: it runs for every piece tried.
  */
-function keeps(ctx, task, s, e, { start, n, finishing, pads, before, after }) {
+function keeps(ctx, task, s, e, start, n, finishing, pads, before, after, needN) {
   const { rules, timeline } = ctx;
   if (!contains(pads, s - before, e + after)) return false;
   const finished = finishing && !(ctx.lastEnd.get(task.id) > e);
@@ -163,7 +165,7 @@ function keeps(ctx, task, s, e, { start, n, finishing, pads, before, after }) {
   if (N && N.start_ts - e < STREAK_GAP_MS) {
     // It joins N's streak: the whole is within the maximum, past the preferred length only to
     // finish a task, and the block after it still gets its break.
-    if (N.start_ts - e < needBetween(rules, { task }, N)) return false;
+    if (N.start_ts - e < needN) return false;
     const last = streakLast(timeline, n);
     const len = timeline[last].end_ts - start;
     if (len > rules.max || (len > rules.preferred && !finishedAt(ctx, timeline[last]))) return false;
@@ -172,7 +174,7 @@ function keeps(ctx, task, s, e, { start, n, finishing, pads, before, after }) {
   }
   const len = e - start;
   if (len > rules.max || (len > rules.preferred && !finished)) return false;
-  return !(N && N.start_ts - e < Math.max(needBetween(rules, { task }, N), len >= rules.min ? ctx.rec : 0));
+  return !(N && N.start_ts - e < Math.max(needN, len >= rules.min ? ctx.rec : 0));
 }
 
 /**
@@ -189,39 +191,58 @@ function pieceIn(ctx, task, [a, b], from, need, m, pads, { before, after }, { ca
   const [pa, pb] = pads[firstEndingAfter(pads, s0)]; // the free list lies inside the padding list
   s0 = Math.max(s0, ceilGrid(pa + before));
   const n = lowerBound(timeline, s0);
-  const starts = [];
+  const self = { task };
+  // The starts to try (at most two: continuing the streak before, then a new one), each with the
+  // first start of its streak (null: its own). Scratch arrays, not new ones: this runs for every
+  // piece the planner tries.
+  let tries = 0;
   if (n > 0) {
     const L = timeline[n - 1];
     const first = streakFirst(timeline, n - 1);
-    const need0 = needBetween(rules, L, { task });
+    const need0 = needBetween(rules, L, self);
     const long = L.end_ts - timeline[first].start_ts >= rules.min;
     // Continue L's streak only while it stays within the preferred length with this piece's minimum block.
-    if (s0 - L.end_ts < STREAK_GAP_MS && s0 - L.end_ts >= need0 && s0 + m - timeline[first].start_ts <= rules.preferred) starts.push([s0, timeline[first].start_ts]);
-    starts.push([Math.max(s0, ceilGrid(L.end_ts + Math.max(STREAK_GAP_MS, need0, long ? ctx.rec : 0))), null]);
+    if (s0 - L.end_ts < STREAK_GAP_MS && s0 - L.end_ts >= need0 && s0 + m - timeline[first].start_ts <= rules.preferred) {
+      STARTS[tries] = s0;
+      FIRSTS[tries++] = timeline[first].start_ts;
+    }
+    STARTS[tries] = Math.max(s0, ceilGrid(L.end_ts + Math.max(STREAK_GAP_MS, need0, long ? ctx.rec : 0)));
+    FIRSTS[tries++] = null;
   } else {
-    starts.push([s0, null]);
+    STARTS[tries] = s0;
+    FIRSTS[tries++] = null;
   }
   const N = timeline[n];
-  for (const [s, first] of starts) {
-    const start = first ?? s;
+  const needN = N ? needBetween(rules, self, N) : 0;
+  for (let i = 0; i < tries; i++) {
+    const s = STARTS[i];
+    const start = FIRSTS[i] ?? s;
     let eMax = Math.min(b, pb - after, s + need);
     eMax = Math.min(eMax, s + need <= start + rules.max ? start + rules.max : start + rules.preferred, until, s + cap);
     // When the free time ends before the task can be finished, the preferred length is the cap.
-    const ends = [eMax, Math.min(eMax, start + rules.preferred)];
+    ENDS[0] = eMax;
+    ENDS[1] = Math.min(eMax, start + rules.preferred);
+    let ends = 2;
     if (N) {
-      const needN = needBetween(rules, { task }, N);
       const apart = Math.min(eMax, N.start_ts - Math.max(STREAK_GAP_MS, needN));
-      ends.push(Math.min(eMax, N.start_ts - Math.max(STREAK_GAP_MS, needN, ctx.rec)), apart, Math.min(apart, start + rules.min - GRID_MS));
+      ENDS[2] = Math.min(eMax, N.start_ts - Math.max(STREAK_GAP_MS, needN, ctx.rec));
+      ENDS[3] = apart;
+      ENDS[4] = Math.min(apart, start + rules.min - GRID_MS);
+      ends = 5;
     }
-    for (const e of ends) {
-      let take = Math.min(e - s, need);
+    for (let j = 0; j < ends; j++) {
+      let take = Math.min(ENDS[j] - s, need);
       if (take < need && need - take < m) take = need - m;
       if (take < m) continue;
-      if (keeps(ctx, task, s, s + take, { start, n, finishing: take === need, pads, before, after })) return [s, s + take];
+      if (keeps(ctx, task, s, s + take, start, n, take === need, pads, before, after, needN)) return [s, s + take];
     }
   }
   return null;
 }
+/** pieceIn's scratch: the starts it tries, their streaks' first starts, and the ends. */
+const STARTS = [0, 0];
+const FIRSTS = [null, null];
+const ENDS = [0, 0, 0, 0, 0];
 
 /**
  * Place `need` ms of `task` by the rules, from `from` on, into its area's free time: each piece as

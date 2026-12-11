@@ -189,7 +189,8 @@ test('with rules, an option once taken leaves every other task no worse', () => 
   const lateIn = (input, t, result) => t.deadline_ts != null && t.deadline_ts <= horizonOf(input)
     && minutesBefore(result.blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now)) < Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
   let taken = 0;
-  const cases = [...INPUTS.map((input) => [input, plans.get(input)]), ...VARIATIONS.filter(([name]) => name !== 'again').map(([, input, result]) => [input, result])];
+  // The plans of the corpus and the replans twenty minutes later (the other variations add time, not cases).
+  const cases = [...INPUTS.map((input) => [input, plans.get(input)]), ...variation('twenty minutes later').map(([, input, result]) => [input, result])];
   for (const [input, result] of cases) {
     for (const issue of result.issues) {
       for (const option of issue.options.filter((o) => o.action !== 'unlock')) {

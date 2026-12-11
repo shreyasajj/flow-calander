@@ -42,6 +42,22 @@ export function mergeIntervals(intervals) {
   return out;
 }
 
+/**
+ * The input's events and hard busy time in [from, to), merged (with travel buffers, or without
+ * them: `travel`). Every run of one plan, its rounds of settling and its trials ask for the same
+ * lists, so each is merged once per plan (`input.merged`, made by planInput). Read only.
+ */
+function mergedBusy(input, from, to, travel) {
+  const key = `${from} ${to} ${travel}`;
+  let merged = input.merged.get(key);
+  if (!merged) {
+    merged = mergeIntervals([...input.events, ...(travel ? input.busy : input.busy.filter((x) => x.type !== 'travel'))]
+      .filter((e) => e.end_ts > from && e.start_ts < to).map((e) => [e.start_ts, e.end_ts]));
+    input.merged.set(key, merged);
+  }
+  return merged;
+}
+
 // Subtract a sorted, merged list of busy intervals from one window.
 export function subtractBusy(winStart, winEnd, busy) {
   const free = [];
@@ -259,7 +275,7 @@ export function contains(list, s, e) {
  * → { blocks: (carried rows | { task_id, start_ts, end_ts })[], health, byTask }
  */
 function run(input, releaseBefore, drop = []) {
-  const { tasks, events, settings, now, previous, releaseFrom, areas, busy: hardBusy, shape } = input;
+  const { tasks, settings, now, previous, releaseFrom, areas, shape } = input;
   const startFrom = ceilGrid(now);
   const horizonEnd = horizonEndOf(settings, now);
   const taskById = new Map(tasks.map((t) => [t.id, t]));
@@ -274,9 +290,7 @@ function run(input, releaseBefore, drop = []) {
   // before now), counting its way there.
   const windowsFrom = Math.min(startFrom, ...candidates.map((b) => b.start_ts - travelOf(taskById.get(b.task_id)).before));
   // Sleep, travel and commute are taken like events: nothing new goes there, nothing kept stays there.
-  const busy = mergeIntervals(
-    [...events, ...hardBusy].filter((e) => e.end_ts > windowsFrom && e.start_ts < horizonEnd).map((e) => [e.start_ts, e.end_ts]),
-  );
+  const busy = mergedBusy(input, windowsFrom, horizonEnd, true);
   const minOf = (task) => Math.min(task.min_chunk_minutes * MIN, leftOf(task));
 
   const released = new Set(drop);
@@ -287,9 +301,7 @@ function run(input, releaseBefore, drop = []) {
   // minutes starts ten minutes before a block on it). With rules a way there or back may cross an
   // event's travel buffer (one journey); not an event, sleep or a commute; blocks are cut from the
   // lists exactly, the gaps between them are the rules'. Without rules nothing else may be there.
-  const padBusy = shape ? mergeIntervals(
-    [...events, ...hardBusy.filter((x) => x.type !== 'travel')].filter((e) => e.end_ts > windowsFrom && e.start_ts < horizonEnd).map((e) => [e.start_ts, e.end_ts]),
-  ) : busy;
+  const padBusy = shape ? mergedBusy(input, windowsFrom, horizonEnd, false) : busy;
   const exact = (list) => clipWindows(list, windowsFrom, horizonEnd).flatMap(([s, e]) => subtractBusy(s, e, padBusy).map((f) => [f.start, f.end]));
   let pads;
   for (;;) {
@@ -433,7 +445,7 @@ function brokenSession(shape, attempt, blocks, remaining, keptOf, taskById) {
 function placeByRules(input, { free, pads, remaining, blocks, order, startFrom }) {
   const { tasks, now, shape } = input;
   const taskById = new Map(tasks.map((t) => [t.id, t]));
-  const days = input.days && targetDays({ days: input.days, personal: input.areas.personal, hard: mergeIntervals([...input.events, ...input.busy].map((x) => [x.start_ts, x.end_ts])), now });
+  const days = input.days && targetDays({ days: input.days, personal: input.areas.personal, hard: mergedBusy(input, -Infinity, Infinity, true), now });
   const ctx = shapeContext({ rules: shape, free, pads, remaining, days });
   for (const b of input.past) occupy(ctx, taskById.get(b.task_id), b.start_ts, b.end_ts, { past: true });
   for (const b of blocks) occupy(ctx, taskById.get(b.task_id), b.start_ts, b.end_ts);
@@ -838,7 +850,7 @@ function planInput({
   const from = Math.min(ceilGrid(now), ...previous.filter((b) => b.end_ts > now).map((b) => b.start_ts - travelOf(taskById.get(b.task_id)).before));
   const areas = areaLists(windows ?? windowsFromHours(settings, from, horizonEndOf(settings, now)));
   // Previous positions from this moment on are not offered (pins and a block in progress are).
-  const input = { tasks, events, settings, now, previous, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, busy };
+  const input = { tasks, events, settings, now, previous, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, busy, merged: new Map() };
   // The rules are added only when given: without them every step is the plan of P3.
   if (shape) {
     const rules = rulesOf(shape);
