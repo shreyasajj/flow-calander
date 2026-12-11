@@ -55,6 +55,14 @@ export async function startServer(env = {}, { dataDir: keptDir } = {}) {
   child.stdout.on('data', (d) => logs.push(String(d)));
   child.stderr.on('data', (d) => logs.push(String(d)));
   child.on('exit', (code, signal) => logs.push(`[flow server exited code=${code} signal=${signal}]\n`));
+  // The server must never hold the test process open, nor outlive it. When every test of a file is
+  // filtered out (--test-name-pattern), node:test runs the file's `after` hooks before an async
+  // `before` has finished starting the server: `stop` is then never called on it. So the child and
+  // its pipes do not keep the process alive (stop takes them back), and it is killed on exit.
+  const holds = [child, child.stdout, child.stderr];
+  for (const h of holds) h.unref();
+  const killOnExit = () => child.kill('SIGKILL');
+  process.once('exit', killOnExit);
 
   let port;
   try {
@@ -105,7 +113,9 @@ export async function startServer(env = {}, { dataDir: keptDir } = {}) {
     logs,
     setToken: (t) => { token = t; },
     async stop() {
+      process.removeListener('exit', killOnExit);
       if (child.exitCode === null) {
+        for (const h of holds) h.ref();
         const exited = new Promise((r) => child.once('exit', r));
         child.kill('SIGTERM');
         await exited;

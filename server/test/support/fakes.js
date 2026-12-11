@@ -41,6 +41,8 @@ export async function startFake(routes = {}) {
     }
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  // Never what holds the test process open (see startServer in server.js).
+  server.unref();
   const url = `http://127.0.0.1:${server.address().port}`;
   return {
     url,
