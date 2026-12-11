@@ -1,6 +1,8 @@
 // Day types over HTTP: the day types and their windows, which day type each weekday uses, a day type
 // for one date, and what a day looks like. Every write replans (reason `day.profile`) and answers
-// with the schedule. Full sign-in only: no token scope reaches these routes.
+// with the schedule; one that changes hours releases kept positions from the first day it changed
+// (scheduler.js changeDays). Choosing the type a day already has writes nothing and plans nothing.
+// Full sign-in only: no token scope reaches these routes.
 import { describeDays, todayOf, DayStartError } from '../day.js';
 import { readDayModel, createDayProfile, updateDayProfile, deleteDayProfile, setWeekdays, setOverride, isDay, DayProfileError } from '../day-profiles.js';
 
@@ -30,10 +32,11 @@ function refused(res, fn) {
 
 /**
  * @param app  Express app (sign-in already required under /api)
- * @param {{ db, uid, replan, now, startDay }} deps   replan(reason, options?) → the stored schedule; now() → ms;
+ * @param {{ db, uid, replan, changeDays, now, startDay }} deps   replan(reason, options?) → the stored schedule;
+ *   changeDays(change) → { value, schedule } (scheduler.js changeDays); now() → ms;
  *   startDay({ at, source }) → { day, started_at, start_source, already_started, schedule } (scheduler.js startMyDay)
  */
-export function installDay(app, { db, uid, replan, now, startDay }) {
+export function installDay(app, { db, uid, replan, changeDays, now, startDay }) {
   app.get('/api/day', (req, res) => {
     const { day, count } = req.query;
     const fields = {};
@@ -53,10 +56,10 @@ export function installDay(app, { db, uid, replan, now, startDay }) {
   });
 
   app.patch('/api/day-profiles/:id', (req, res) => {
-    const profile = refused(res, () => updateDayProfile(db, req.params.id, req.body ?? {}, { now: now(), makeId: uid }));
-    if (profile === null) return notFound(res, 'Day type');
-    if (!profile) return undefined;
-    res.json({ profile, schedule: replan('day.profile') });
+    const changed = refused(res, () => changeDays(() => updateDayProfile(db, req.params.id, req.body ?? {}, { now: now(), makeId: uid }) ?? false));
+    if (!changed) return undefined;
+    if (changed.value === false) return notFound(res, 'Day type');
+    res.json({ profile: changed.value, schedule: changed.schedule });
   });
 
   app.delete('/api/day-profiles/:id', (req, res) => {
@@ -67,9 +70,9 @@ export function installDay(app, { db, uid, replan, now, startDay }) {
   });
 
   app.put('/api/weekdays', (req, res) => {
-    const weekdays = refused(res, () => setWeekdays(db, req.body));
-    if (!weekdays) return undefined;
-    res.json({ weekdays, schedule: replan('day.profile') });
+    const changed = refused(res, () => changeDays(() => setWeekdays(db, req.body)));
+    if (!changed) return undefined;
+    res.json({ weekdays: changed.value, schedule: changed.schedule });
   });
 
   // Start my day: once per day; a retry answers the same and writes nothing.
@@ -94,14 +97,16 @@ export function installDay(app, { db, uid, replan, now, startDay }) {
     const ahead = Math.round((utcOf(day) - utcOf(todayOf(db, at))) / DAY_MS);
     if (ahead < -1 || ahead > OVERRIDE_DAYS_AHEAD) return invalid(res, { day: 'out of range' });
     if (!('day_profile_id' in body) || (body.day_profile_id !== null && typeof body.day_profile_id !== 'string')) return invalid(res, { day_profile_id: 'invalid' });
+    let changed;
     try {
-      setOverride(db, day, body.day_profile_id, { now: at });
+      // From that day on the plan is made again, so taking a day off back gives its work back; the
+      // type the day already has writes nothing, and a day before today is history.
+      changed = changeDays(() => setOverride(db, day, body.day_profile_id, { now: at }));
     } catch (e) {
       if (!(e instanceof DayProfileError)) throw e;
       return notFound(res, 'Day type'); // the date and the value were checked above: only the day type can be unknown
     }
-    // From that day on the plan is made again, so taking a day off back gives its work back.
-    const schedule = replan('day.profile', { releaseDay: day });
-    res.json({ day: describeDays(db, now(), { day }).days[0], schedule });
+    if (changed.value === false) res.locals.wroteNothing = true;
+    res.json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule });
   });
 }

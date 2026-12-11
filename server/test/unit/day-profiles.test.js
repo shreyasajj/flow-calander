@@ -207,6 +207,16 @@ test('an override can be set, replaced and removed', () => {
   assert.deepEqual(readDayModel(db).overrides, {});
   assert.equal(setOverride(db, '2030-01-07', null), false, 'nothing to remove');
   assert.deepEqual(refused(() => setOverride(db, '2030-01-07', 'nope')), { day_profile_id: 'not found' });
+  assert.equal(setOverride(db, '2030-01-07', 'travel'), true);
+  assert.equal(setOverride(db, '2030-01-07', 'travel'), false, 'the type the day already has');
+  assert.equal(setOverride(db, '2030-01-07', 'usual'), true, "the weekday's own type: the override goes");
+  assert.deepEqual(readDayModel(db).overrides, {});
+  assert.equal(setOverride(db, '2030-01-08', 'usual'), false, "a Tuesday is the weekday's type already: nothing is stored");
+  assert.deepEqual(readDayModel(db).overrides, {});
+  setWeekdays(db, { 3: 'day_off' });
+  assert.equal(setOverride(db, '2030-01-09', 'day_off'), false);
+  assert.equal(setOverride(db, '2030-01-09', 'usual'), true, 'a weekday off made a working day');
+  assert.deepEqual(readDayModel(db).overrides, { '2030-01-09': 'usual' });
   assert.deepEqual(refused(() => setOverride(db, '7 Jan', 'travel')), { day: 'invalid' });
   assert.deepEqual(refused(() => setOverride(db, '2030-02-30', 'travel')), { day: 'invalid' });
 });

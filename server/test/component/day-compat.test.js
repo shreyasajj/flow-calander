@@ -116,9 +116,10 @@ test('a day that ended before it started reads as off', async () => {
   });
 });
 
-test('an older Settings page saving the model name rewrites no window', async () => {
+test('an older Settings page saving the model name rewrites no window and moves no block', async () => {
   await withLegacy(async (server, dataDir) => {
     const before = windows(dataDir);
+    const { data: plan } = await server.api('/schedule');
     const { data: shown } = await server.api('/settings');
     // The whole body an older Settings page sends, with only the model changed.
     const { workHours, personalHours, horizonDays, ollama, whisper, timeZone, autoTimeZone } = shown;
@@ -126,6 +127,8 @@ test('an older Settings page saving the model name rewrites no window', async ()
     assert.equal(res.status, 200);
     assert.equal(res.data.settings.ollama.model, 'qwen2.5');
     assert.deepEqual(windows(dataDir), before);
+    // Nothing released: the plan is the one stored, block for block.
+    assert.deepEqual(res.data.schedule.blocks.map((b) => [b.id, b.start_ts, b.end_ts]), plan.blocks.map((b) => [b.id, b.start_ts, b.end_ts]));
   });
 });
 

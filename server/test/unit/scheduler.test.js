@@ -6,12 +6,12 @@ import { performance } from 'node:perf_hooks';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { computePlan, planInput, replan, planDue, replanIfDue, startMyDay } from '../../src/scheduler.js';
+import { computePlan, planInput, replan, planDue, replanIfDue, startMyDay, changeDays } from '../../src/scheduler.js';
 import { planSchedule } from '../../src/plan.js';
 import { startTick } from '../../src/tick.js';
 import { readPlan, getKv } from '../../src/plan-store.js';
 import { scenario, ids } from '../support/plan-corpus.js';
-import { applyHours, setOverride } from '../../src/day-profiles.js';
+import { applyHours, setOverride, setWeekdays, updateDayProfile, readDayModel } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 
 const MIN = 60 * 1000;
@@ -488,6 +488,79 @@ test('a change to one date leaves the blocks before it where they were', () => {
   for (const block of kept.filter(([, s]) => s < at(1, 4))) assert.ok(tuesday.some((b) => b.join() === block.join()), `${block} stays`);
   // What was kept on Tuesday was planned again: the hour Monday has free since "a" was done is used.
   assert.ok(tuesday.some(([id, s]) => id === 'long' && s === at(0, 9)), 'the free hour on Monday is used');
+});
+
+/** The four ways to change the hours of Wednesday 9 January 2030 (work 09:00–17:00): off, then back. */
+const WEDNESDAY = '2030-01-09';
+const ROUTES = {
+  'a date': [(db) => setOverride(db, WEDNESDAY, 'day_off'), (db) => setOverride(db, WEDNESDAY, null)],
+  'the weekday map': [(db) => setWeekdays(db, { 3: 'day_off' }), (db) => setWeekdays(db, { 3: 'usual' })],
+  "a day type's windows": [
+    (db) => {
+      const windows = readDayModel(db).profiles.find((p) => p.id === 'usual').windows.map(({ id: _id, ...w }) => w);
+      updateDayProfile(db, 'usual', { windows: windows.filter((w) => !(w.weekday === 3 && w.area === 'work')) }, { now: 0, makeId: ids('x') });
+    },
+    (db) => {
+      const windows = readDayModel(db).profiles.find((p) => p.id === 'usual').windows.map(({ id: _id, ...w }) => w);
+      updateDayProfile(db, 'usual', { windows: [...windows, { weekday: 3, start_minute: 540, end_minute: 1020, area: 'work', discretionary: false }] }, { now: 0, makeId: ids('y') });
+    },
+  ],
+  'the hours of the settings': [
+    (db) => applyHours(db, 'work', { wed: { enabled: false, start: '09:00', end: '17:00' } }, { now: 0, makeId: ids('s') }),
+    (db) => applyHours(db, 'work', { wed: { enabled: true, start: '09:00', end: '17:00' } }, { now: 0, makeId: ids('t') }),
+  ],
+};
+
+for (const on of [false, true]) {
+  test(`every way of taking a day off and giving it back gives its work back; a pin and the block in progress stay (day shape ${on ? 'on' : 'off'})`, () => {
+    for (const [route, [off, back]] of Object.entries(ROUTES)) {
+      const { db, deps } = setup({ tasks: [{ id: 'long', duration_minutes: 1500, min_chunk_minutes: 30 }] });
+      dayShape(db, on);
+      const now = at(0, 10, 20);
+      replan(db, 'task.changed', at(0, 8), deps);
+      db.prepare('UPDATE schedule_blocks SET locked = 1 WHERE id = ?').run(workOf(db).find((b) => b.start_ts >= at(3, 4)).id);
+      replan(db, 'block.locked', now, deps);
+      const pin = workOf(db).find((b) => b.locked);
+      const inProgress = workOf(db).find((b) => b.start_ts <= now && b.end_ts > now);
+      assert.ok(inProgress, 'a block in progress');
+      const before = spans(readPlan(db));
+      const taken = changeDays(db, now, deps, () => off(db)).schedule;
+      assert.equal(taken.blocks.some((b) => b.start_ts >= at(2, 4) && b.start_ts < at(3, 4)), false, `${route}: no work on the day off`);
+      assert.deepEqual(changeDays(db, now, deps, () => back(db)).schedule.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]), before, `${route}: given back`);
+      assert.deepEqual(workOf(db).find((b) => b.id === pin.id), pin, `${route}: the pin`);
+      assert.deepEqual(workOf(db).find((b) => b.id === inProgress.id), inProgress, `${route}: the block in progress`);
+    }
+  });
+}
+
+test('a change that leaves every day as it was releases nothing: the plan stays as it is', () => {
+  // A plan with history (a task done since, so a fresh plan would differ), then each route sets what
+  // is already there: nothing moves.
+  const { db, deps } = setup({ tasks: [{ id: 'a', created_at: 1 }, { id: 'b', created_at: 2 }, { id: 'long', duration_minutes: 900, min_chunk_minutes: 60, created_at: 3 }] });
+  replan(db, 'task.changed', at(0, 8), deps);
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'a'").run();
+  const kept = spans(replan(db, 'task.changed', at(0, 8), deps));
+  assert.notDeepEqual(spans(computePlan(db, at(0, 8), deps, { fresh: true })), kept, 'a fresh plan differs');
+  const same = [
+    () => setOverride(db, WEDNESDAY, 'usual'),
+    () => setOverride(db, '2030-01-10', null),
+    () => setWeekdays(db, { 3: 'usual' }),
+    () => applyHours(db, 'work', { wed: { enabled: true, start: '09:00', end: '17:00' } }, { now: 0, makeId: ids('u') }),
+    () => updateDayProfile(db, 'day_off', { name: 'Day off' }, { now: 0, makeId: ids('v') }),
+  ];
+  for (const change of same) assert.deepEqual(spans(changeDays(db, at(0, 8), deps, change).schedule), kept);
+  // Yesterday's day type is history: changing it changes no day from today on, and releases nothing.
+  assert.deepEqual(spans(changeDays(db, at(0, 8), deps, () => setOverride(db, '2030-01-06', 'day_off')).schedule), kept);
+});
+
+test('a change releases from the first day whose hours it changed: the days before keep their blocks', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', created_at: 1 }, { id: 'b', created_at: 2 }, { id: 'long', duration_minutes: 900, min_chunk_minutes: 60, created_at: 3 }] });
+  replan(db, 'task.changed', at(0, 8), deps);
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'a'").run();
+  const kept = spans(replan(db, 'task.changed', at(0, 8), deps));
+  const r = changeDays(db, at(0, 8), deps, () => setWeekdays(db, { 3: 'day_off' }));
+  for (const block of kept.filter(([, s]) => s < at(2, 4))) assert.ok(spans(r.schedule).some((b) => b.join() === block.join()), `${block} stays`);
+  assert.deepEqual([r.releasedFrom, r.value], [WEDNESDAY, readDayModel(db).weekdays]);
 });
 
 // ---------- day shape (P4 Task 12) ----------

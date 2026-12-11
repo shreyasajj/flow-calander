@@ -79,6 +79,47 @@ export function planInput(db, now, deps, options = {}) {
 }
 
 /**
+ * The windows and busy time of each of the owner's days from today to the horizon, as a string per
+ * day: what a change to day types can change. Reads only. → Map(day → string)
+ */
+function hoursByDay(db, now, deps) {
+  const { rollover } = profileValues(db);
+  const from = daySpan(dayOf(now, rollover), rollover).from;
+  const to = horizonEndOf(deps.getSettings(), now);
+  const model = readDayModel(db);
+  const items = [...expandWindows(model, from, to), ...expandBusy(model, {}, from, to)];
+  return new Map(daysBetween(from, to, rollover).map((d) => [d.day, JSON.stringify(items.filter((x) => x.start_ts < d.to && x.end_ts > d.from))]));
+}
+
+/**
+ * Run `change` (a write to day types or hours) and say which day, today or later, is the first
+ * whose hours it changed: the day a replan releases kept positions from. A change that leaves every
+ * day as it was gives null, and so does one to a day before today (history).
+ * deps = { getSettings() }      → { value (what `change` gave), releasedFrom: day | null }
+ */
+export function changedDay(db, now, deps, change) {
+  const before = hoursByDay(db, now, deps);
+  const value = change();
+  const after = hoursByDay(db, now, deps);
+  return { value, releasedFrom: [...after.keys()].find((day) => before.get(day) !== after.get(day)) ?? null };
+}
+
+/**
+ * Change day types (`change`, a write), then replan (reason `day.profile`) with the kept positions
+ * released from the first day whose hours it changed (changedDay): that day's work is planned
+ * again, and work that left it comes back when it is given back, whichever way it was changed (a
+ * date, the weekday map, a day type's windows, the hours of the settings). Nothing changed, nothing
+ * released. Pins and a block in progress are kept, as always. A change that gives `false` wrote
+ * nothing: no replan, the stored plan.
+ * deps = as replan's      → { value, schedule, releasedFrom }
+ */
+export function changeDays(db, now, deps, change) {
+  const { value, releasedFrom } = changedDay(db, now, deps, change);
+  if (value === false) return { value, schedule: readPlan(db), releasedFrom };
+  return { value, schedule: replan(db, 'day.profile', now, deps, releasedFrom ? { releaseDay: releasedFrom } : {}), releasedFrom };
+}
+
+/**
  * Read the inputs and plan. Writes nothing.
  * deps = { getSettings(), makeId() }      options = { fresh? }
  * → the pure planner's result

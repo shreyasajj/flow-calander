@@ -4,7 +4,7 @@ import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, uid, newSecret, getSettings, saveSettings, repairSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken, applyTimeZone } from './db.js';
-import { replan, computePlan, replanIfDue, startMyDay } from './scheduler.js';
+import { replan, computePlan, replanIfDue, startMyDay, changeDays, changedDay } from './scheduler.js';
 import { bumpRevision, readPlan } from './plan-store.js';
 import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
@@ -100,7 +100,7 @@ const planDeps = { getSettings, refreshSeries, makeId: uid, emit: events.emit };
 const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
 // First below the sign-in, so its revision counter sees every route after it.
 installSchedule(app, { db, replan: replanNow });
-installDay(app, { db, uid, replan: replanNow, now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options) });
+installDay(app, { db, uid, replan: replanNow, changeDays: (change) => changeDays(db, Date.now(), planDeps, change), now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options) });
 installProfile(app, { db, replan: replanNow, now: () => Date.now() });
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, startDay: (now, options) => startMyDay(db, now, planDeps, options) });
 
@@ -125,10 +125,10 @@ const conflict = (res, error, current) => res.status(409).json({ error, code: 'c
  * it is still answered as saved, with the stored plan; replan has set kv plan_dirty, so the tick
  * plans again.
  */
-function respondWithSchedule(res, extra, reason) {
+function respondWithSchedule(res, extra, reason, options = {}) {
   let schedule;
   try {
-    schedule = replanNow(reason, { inputsChanged: true });
+    schedule = replanNow(reason, { inputsChanged: true, ...options });
   } catch (e) {
     console.warn(`replan after ${reason} failed:`, e.name);
     schedule = readPlan(db);
@@ -615,18 +615,20 @@ app.put('/api/settings', (req, res) => {
   // The hours sent go to the usual week too, in one transaction with the rest: a body without hours
   // touches no window, and hours sent unchanged write nothing (an older Settings page saving its
   // model name sends them all).
+  // Hours that change a day release kept positions from that day, as every route that changes hours
+  // does (scheduler.js changeDays).
   const now = Date.now();
-  db.transaction(() => {
+  const { releasedFrom } = changedDay(db, now, planDeps, () => db.transaction(() => {
     saveSettings(next);
     if (changes.workHours) applyHours(db, 'work', changes.workHours, { now, makeId: uid });
     if (changes.personalHours) applyHours(db, 'personal', changes.personalHours, { now, makeId: uid });
-  })();
+  })());
   if (next.timeZone !== current.timeZone) {
     // Work hours and repeats follow you: same local times, in the new zone.
     applyTimeZone(next.timeZone);
     regenerateSeries(Date.now());
   }
-  respondWithSchedule(res, { settings: servedSettings() }, 'settings.changed');
+  respondWithSchedule(res, { settings: servedSettings() }, 'settings.changed', releasedFrom ? { releaseDay: releasedFrom } : {});
 });
 
 // Errors no route answered (a body that is not valid JSON, or something unexpected): answered

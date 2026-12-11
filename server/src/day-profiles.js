@@ -171,12 +171,20 @@ export function isDay(day) {
   return date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
 }
 
-/** Use `profileId` on `day` instead of its weekday's day type; null removes that. → whether anything changed */
+/**
+ * Use `profileId` on `day` instead of its weekday's day type; null, or the weekday's own type, removes
+ * that. Choosing the type the day already has changes nothing. → whether anything was written
+ */
 export function setOverride(db, day, profileId, { now = 0 } = {}) {
   if (!isDay(day)) throw new DayProfileError({ day: 'invalid' });
-  if (profileId === null) return db.prepare('DELETE FROM day_overrides WHERE day = ?').run(day).changes > 0;
-  if (typeof profileId !== 'string' || !rowOf(db, profileId)) throw new DayProfileError({ day_profile_id: 'not found' });
-  db.prepare(`INSERT INTO day_overrides (day, day_profile_id, created_at) VALUES (?, ?, ?)
+  if (profileId !== null && (typeof profileId !== 'string' || !rowOf(db, profileId))) throw new DayProfileError({ day_profile_id: 'not found' });
+  const [y, m, d] = day.split('-').map(Number);
+  const weekday = db.prepare('SELECT day_profile_id AS id FROM weekday_profiles WHERE weekday = ?').get(new Date(Date.UTC(y, m - 1, d)).getUTCDay()).id;
+  const stored = db.prepare('SELECT day_profile_id AS id FROM day_overrides WHERE day = ?').get(day)?.id;
+  const wanted = profileId ?? weekday;
+  if (wanted === (stored ?? weekday)) return false;
+  if (wanted === weekday) db.prepare('DELETE FROM day_overrides WHERE day = ?').run(day);
+  else db.prepare(`INSERT INTO day_overrides (day, day_profile_id, created_at) VALUES (?, ?, ?)
     ON CONFLICT(day) DO UPDATE SET day_profile_id = excluded.day_profile_id`).run(day, profileId, now);
   return true;
 }

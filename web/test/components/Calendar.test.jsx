@@ -348,6 +348,18 @@ describe('<Calendar> the day and its type (a server from P4 on)', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
+  it('choosing the type the day already has closes the menu and asks nothing', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const server = installFakeServer({ routes: { 'GET /day-profiles': PROFILES } });
+    const props = setup({ dayInfo: dayInfo(NOW), onDayChanged: vi.fn(), notify: vi.fn() });
+    await user.click(within(header(10)).getByRole('button'));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Usual' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(server.calls.filter((c) => c.method === 'PUT')).toEqual([]);
+    expect(props.onDayChanged).not.toHaveBeenCalled();
+    expect(props.notify).not.toHaveBeenCalled();
+  });
+
   it('back to usual sends no day type', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const reply = { day: dayInfo(NOW).days[1], schedule: { blocks: [], health: {} } };

@@ -53,6 +53,19 @@ describe('a day type for one date', () => {
     await del(`/tasks/${id}`);
   });
 
+  test('choosing the type a day already has writes nothing, plans nothing and moves no revision', async () => {
+    const [, tomorrow] = await days();
+    const { data: before } = await get('/revision');
+    const { data: plan } = await get('/schedule');
+    const same = await put(`/day/${tomorrow.day}/profile`, { day_profile_id: tomorrow.profile.id });
+    assert.equal(same.status, 200);
+    assert.deepEqual([same.data.day.override, same.data.schedule.planId], [false, plan.planId]);
+    const none = await put(`/day/${tomorrow.day}/profile`, { day_profile_id: null });
+    assert.deepEqual([none.status, none.data.day.override], [200, false]);
+    assert.deepEqual((await get('/revision')).data, before);
+    assert.deepEqual((await get('/day-profiles')).data.overrides, {});
+  });
+
   test('an office day keeps the commute free', async () => {
     const office = await patch('/day-profiles/office', { commute_before_minutes: 60, commute_after_minutes: 60 });
     assert.equal(office.status, 200);

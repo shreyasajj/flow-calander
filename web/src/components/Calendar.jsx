@@ -54,7 +54,8 @@ const aDayType = (name) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name.toLowe
 
 /**
  * The menu of one day's header (a server from P4 on): the day types, the current one marked, and
- * "Back to usual" when the day has its own. A choice asks the server and hands its reply on.
+ * "Back to usual" when the day has its own. A choice asks the server and hands its reply on; the
+ * type the day already has asks nothing.
  */
 function DayTypeMenu({ entry, label, trigger, loadDayTypes, onClose, onDayChanged, notify }) {
   const [types, setTypes] = useState(null); // null while loading
@@ -71,6 +72,8 @@ function DayTypeMenu({ entry, label, trigger, loadDayTypes, onClose, onDayChange
   const weekday = new Date(entry.from).toLocaleDateString([], { weekday: 'long' });
   const choose = async (id) => {
     onClose();
+    // The type the day already has: nothing to change.
+    if (id === entry.profile.id) return;
     try {
       const reply = await put(`/day/${entry.day}/profile`, { day_profile_id: id });
       onDayChanged(reply);
