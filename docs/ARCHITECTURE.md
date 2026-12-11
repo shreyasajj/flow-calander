@@ -61,6 +61,8 @@ The spec names eighteen logical engines. They are responsibilities, and several 
 | `journal.js` (shared) | 18 Decision auditing and recovery | `journal` | One append function and one undo function used by every module |
 | `integrations` (shared) | 17 Home Assistant layer; existing sync and federation | `api_tokens`; existing `calendar_sources`, `pushed_blocks`, `buddies` | Thin adapters only; no logic of their own |
 
+**As built in P5,** the `planner` module gained three pure files and one that composes them: `obligations.js` (class of a record, latest and recommended start: `classOf`, `walksOf`, `obligationsOf`), `freedom.js` (the moment, its boundaries, free or not: `contextAt`, `boundaries`, `freedomOf`), `next-action.js` (`nextAction`, one fixed rule), and `today.js` (reads `planInput` and `readPlan` once and composes Today, the obligations, a check and an explanation; nothing is stored). Its routes are `server/src/routes/today.js`; the spoken questions are intents in `intents.js`. Extra hours of one date live in `day_windows` (migration 8), read by `day-windows.js` `expandWindows` and written through `server/src/routes/day.js`.
+
 Rules that keep the monolith modular:
 
 - A module exposes functions; other modules call those functions and never write another module's tables.
@@ -101,6 +103,7 @@ Entity map. The spec's §31 list is on the left; the decision is on the right. F
 | Project checkpoints | New `checkpoints` | P8 |
 | Locations, Travel estimates | New `locations`, `travel_estimates` (pairwise manual estimates first) | P12 |
 | Day profiles, Availability windows | New `day_profiles`, `availability_windows`, `weekday_profiles`, `day_overrides`, `day_state`; `workHours` and `personalHours` were copied into the `usual` day type and remain readable and writable through the old settings shape. Built in P4 (migration 007, `server/src/day-profiles.js`) | P4 (built) |
+| Extra hours of one date | New `day_windows(id, day, start_minute, end_minute, area, discretionary, source)`: a window that belongs to a date, next to its day type's own; added by taking an issue's `add_window` option or by hand, removed from the day's menu. Built in P5 (migration 008, `server/src/day-windows.js`, `server/src/routes/day.js`) | P5 (built) |
 | Maintenance items, completions | New `maintenance_items`, `maintenance_log` | P10 |
 | Scheduling constraints | **Not a table.** Constraints are columns on tasks, events and blocks plus profile values. A generic constraints table would need an interpreter and would hide what the planner does | P3, P4 |
 | Schedule versions | New `plans` (one row per replan, with reason and summary); `schedule_blocks` gains `plan_id`. The last 20 plans are kept | P3 |
@@ -361,6 +364,7 @@ Each item states the assumption, the problem, and the recommendation. "Spec" and
 | 23 | Code: the app compiles the server's UI source with no version pin | A UI change can break the app unnoticed | Keep the arrangement (one UI codebase is valuable) and add two rules: new UI calls tolerate older servers, and each phase runs the app's suites against the server branch before merging |
 | 24 | Code: occurrences of repeating events are materialised 90 days ahead | Looks wasteful | Keep. It is what lets the planner, feed and push treat occurrences as ordinary events |
 | 25 | Code: buddy federation can create tasks on this server | It is an external party writing to the plan | Keep, classify as `notify` in the autonomy policy; out of scope otherwise |
+| 26 | Spec §9: "explainable, configurable scoring" of eleven objectives | A weighted score is seven numbers nobody tunes; it would move blocks on every database on the day of the upgrade; no measurement of `SCHEDULING.md` §10 asks for it; the heaviest planner case was already at the budget | No score (P5 Decision 2). Pass 2 keeps its order; the next action is one fixed rule; explanations name the facts that decided; each objective names the mechanism that serves it (`SCHEDULING.md` §9a). Revisit only on the "soft quality" trigger of §10 (P13) |
 
 ---
 

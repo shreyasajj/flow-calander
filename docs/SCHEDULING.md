@@ -349,6 +349,42 @@ Known limit: `tasks.duration_minutes` is `NOT NULL DEFAULT 30`, so "an obligatio
 
 **Reset My Day** (P6) is a replan with: `done_minutes` updated from the time log, the freeze window emptied, today's keep-if-valid positions discarded, utilisation applied to what is left of today, and overflow moved to later days instead of into the evening. It is recorded as one journal entry whose undo restores the inputs.
 
+## 9a. What P5 built, against §9
+
+Built by `docs/superpowers/plans/2026-12-11-phase-5.md`. Where the code differs from §9 as first written, the code is right and this list says how. Everything here is read: nothing is stored, nothing is planned for real, the revision does not move.
+
+| Planned (§9) | Built |
+|---|---|
+| A weighted score for pass 2, weights configurable | **Not built** (P5 Decision 2; `ARCHITECTURE.md` §12). Pass 2 keeps its order; explanations name the terms that decided (`GET /api/explain`), so the plan is explainable but not configurable (R-09-09 stays Partial) |
+| LFS walking back "skipping the time owed to obligations with earlier deadlines" | The walk goes the **latest deadline first** (time taken from an obligation is what those due later need before its deadline), hard before soft, with a repair for time both areas may use (`obligations.js` `walksOf`) |
+| One walk | **Two walks**: one for the latest start (what is left), one for the recommended start (left plus the margin, `obligation.margin_percent`, at least 15 minutes, in workable time) |
+| Rules in the walk | Breaks at their shortest (`recovery.min` after `focus.max`), the most the planner's last rung may do, so the walk is never stricter than the plan; no transitions, no minimum block, no target |
+| LFS "computed with every plan and stored in `plans.summary`" | **Computed on read** from `planInput` and `readPlan` (`today.js`); it changes as time passes with no client, and an upgraded database plans nothing new. P7's coach will call the same pure function from the tick |
+| The answer and the plan | The plan wins where they disagree: an obligation the plan meets is never `at_risk` or `behind`; every "N minutes short" for a task with a deadline issue is that issue's `shortfall_minutes` |
+| Freedom | As §9 (`freedom.js`): context, boundaries (a soft date ends free time too, said more softly), free, caution, open and flexible time; `status` `estimated` with named unknowns |
+| What-if: `POST /api/schedule/what-if { busy, remove_task_ids }` | **One check**, `GET /api/freedom/check` (`today.js` `checkSpan`): one more plan **without options** (`planSchedule({ options: false })`) with the span taken as a hard event, compared with the plan the next replan would make; `largest` by halving on the grid. Nothing is written |
+| The next action | One fixed rule read top to bottom (the table above), `next-action.js`; at most two alternatives; asked twice, the same answer |
+| `add_window` option (moved from P3/P4) | Sized by planning with it (at most three plans per issue), offered only when the deadline is then met and nobody is worse off; a window of that date only (`day_windows`, migration 8). See §8a |
+| Explanations | `GET /api/explain` for the recommendation (its reason terms and its obligation row) and for a block (up to two of `pinned`, `in_progress`, `deadline_first`, `relaxed`, `earliest_start`, `kept`, `order`, `tentative`). `type=issue` is **not built**: an issue already carries its `because` and options |
+
+**The eleven objectives of spec §9, each with what serves it** (R-09-08; no weighted score):
+
+| # | Objective | Mechanism |
+|---|---|---|
+| 1 | Fulfilment of obligations | Pass 1 places hard deadlines first (`hardOrder`); issues with options when a date cannot be met (§5); the obligations list with latest and recommended starts (§9) |
+| 2 | Deadline risk reduction | Recommended start with a margin; `due_to_start`, `at_risk`, `behind` lead the next action (rung 4); the relaxation ladder only for hard dates (§8.4); `add_window` |
+| 3 | Long-term goal progress | Not yet: goals exist from P8 (the weekly floor moved there) |
+| 4 | Sustained focus | Sessions of `focus.preferred_minutes` built by the gap rule (§8.3); the next action stays with the block planned now until its session ends |
+| 5 | Reduced context switching | Transition costs by kind of activity (§8.3); grouping in pass 2; the next action's tie-break prefers the project just worked on |
+| 6 | Project completion | Pass order: in progress first; `continues_project` reason. Project status and limits arrive with P8 |
+| 7 | Realistic workload | Utilisation target (§8.5); overload detection on Today (work left against time available, per area); infeasibility reported, never hidden |
+| 8 | Current interest | Not yet: stated interest is an act and arrives with sessions (P6) |
+| 9 | Recovery | Breaks after sessions, the night as busy time (§8.3, §8.2); `rest` is a recommendation (rung 3) |
+| 10 | Discretionary freedom | Freedom and open time (§9): own time nothing needs is offered as the owner's, with tasks only as alternatives; fixed work hours are never free (S-22) |
+| 11 | Schedule stability | Keep-if-valid positions, the freeze window, pins (§6); a check never writes; "may still move" marks only what is past `firm_until` |
+
+**Measured** (CPU medians on the development machine, `TZ=UTC`, no coverage; `plan-performance.test.js`): a check on the day-shape corpus 10.8 ms (budget 50 ms, test `a check on the day-shape corpus stays within 50 ms`); a `no` with its largest stretch 144 ms (budget 250 ms); one more plan without options from a stored plan 5.4 ms, on the half-hard corpus 25 ms; `GET /api/today` for 200 tasks over 30 days within 30 ms (`today.test.js`); after `add_window` was sized by planning, the heaviest case (half the deadlines hard, rules, 30 days) 89 ms and an overloaded plan with rules and the ladder 65 ms (both were 92 and 67 before).
+
 ## 10. When to move beyond greedy
 
 Greedy stays until **one** of these is measured. Each is computed from data the system already records.
@@ -356,7 +392,7 @@ Greedy stays until **one** of these is measured. Each is computed from data the 
 | Trigger | Measurement | Threshold |
 |---|---|---|
 | False infeasibility | For each plan with a `hard_deadline_miss`, run a relaxed check: chunk minimums, focus grouping and gaps ignored, pure earliest-deadline-first. Count plans where the relaxed check fits everything but the real planner did not, after the relaxation ladder | More than 5% of plans with obligations over four weeks of real use |
-| Cost | `plans.duration_ms` on the owner's server | 95th percentile above 200 ms, or above 50 ms per what-if, at 200 open tasks and a 30-day horizon (also checked by a benchmark test with a generated corpus) |
+| Cost | `plans.duration_ms` on the owner's server | 95th percentile above 200 ms, or above 50 ms per what-if, at 200 open tasks and a 30-day horizon (also checked by a benchmark test with a generated corpus; the what-if threshold is the test `a check on the day-shape corpus stays within 50 ms` since P5) |
 | Soft quality | On recorded input snapshots, a simple improver (swap two sessions, shift one block) is run offline in a test | Median improvement of the soft score above 15% |
 | Churn | `moved_minutes` outside the freeze window caused by a change that did not involve the moved tasks | More than 60 minutes on more than one replan in five |
 

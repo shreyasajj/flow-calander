@@ -423,7 +423,7 @@ Body `{ "locked": true | false }`. Pins a planned block where it is, or lets Flo
 
 Full sign-in only: integration tokens are refused both routes.
 
-`POST /api/schedule/what-if` moved to P5 (§5).
+`POST /api/schedule/what-if` was planned here, then for P5; it is not built: `GET /api/freedom/check` (§4b.3) answers every question it was for without a write.
 
 #### How the web UI and the app use these (built)
 
@@ -655,6 +655,18 @@ Why. `?type=recommendation` (the default) or `?type=block&id=<block id>`. Reads 
 - **Block**: `subject` is `{ kind: "block", block_id, task_id, title, start_ts, end_ts }`; `reasons` are up to two terms, the first that apply in this order: `pinned` (the owner put it there), `in_progress`, `deadline_first` (`deadline_ts`: its task has a hard date), `relaxed` (`rule`: `recovery`, `transitions` or `utilisation`; the plan went over that rule for its task), `earliest_start` (it starts at its task's earliest start), `kept` (`since`: it has stood there since the plan made then), `order` (`by`: `in_progress`, `asap`, `deadline`, `priority` or `age`, the first field of the planner's order that puts it before `task_id`, the next task planned after it), `tentative` (after `firm_until`, not pinned, no hard date: it may still move). `facts` as above for its task.
 - Errors: `400 invalid_request` with `fields.type: "invalid"` (another type) or `fields.id: "required"`; `404 not_found` for an unknown block. Full sign-in only. A client that does not know a term leaves it out.
 
+
+### 4b.5 How the web UI and the app use these (built)
+
+- **Today first.** A server that answers `GET /api/today` opens on **Today**, with a Today tab before the calendar (sidebar and bottom bar); one that answers `404` opens on the calendar with no tab, as before P5. `/?view=today` (the app's "What now?" launch and PWA shortcut) and the page event `flow:open { view: "today" }` open it; on an older server they show the calendar.
+- **What it shows.** What covers now; the one next action in one line with one sentence of why (a task opens its form) and at most two alternatives; free or not and until when ("Free until 18:30 · 1 h 30 min left — then leave for “Dinner”", "Working hours until 17:00", never "free" in fixed work hours); a hard date the plan cannot meet as a caution; the next commitment; the open time left. "Start my day" is its one primary button when the day can be started. With `status: "estimated"` an "Estimate" fold says what Flow is missing. Everything else sits behind two folds: **Deadlines** (the first three of `obligations`, all of `GET /api/obligations` on asking, and the overload sentence; a soft date is said more gently: "meant for Fri 12:00" against "must be done by Fri 12:00") and **Could I take time off?** (the next hour, the next two hours, tonight: `GET /api/freedom/check`; the answer always ends "Nothing has been changed or reserved."). No percentage or score is shown.
+- **No new polling.** Today is read with every full load (in the same `Promise.all` as the lists) and again, alone, inside the existing 30-second revision check once its answer has run out (the first of `next_action.until`, `next_transition.at`, `freedom.until`, `firm_until`). The countdown and the "until" words follow the device clock once a minute with no request. Offline, the saved answer is shown "as of" its time, without a countdown.
+- **Calendar.** With Today known, a block that starts after `firm_until`, is not pinned and has no hard date is drawn with a dashed edge and its title says "may still move". A task form opened from a block reads `GET /api/explain?type=block&id=…` once and shows "Why here: …"; a `404` shows nothing.
+- **Extra hours.** An `add_window` option is offered as "Work until 18:30 on Thursday (1 h 30 min more)" and taken with `POST /api/day/:day/windows` (`source: "option"`). The day's menu lists each of its `extra_windows` as "Extra hours 17:00–18:30" with **Remove** (`DELETE /api/day/:day/windows/:id`).
+- **Settings.** Day shape → Advanced (shown while day shape is on) gains "Safety margin before a deadline (%)" (`obligation.margin_percent`) when the profile has the key.
+- **Older servers.** Each feature hides on a `404` or a missing field: no Today tab, no folds, no "Why here", no option it does not know, no extra-hours line. An older UI against this server sees only added fields (`extra_windows`, the margin key, an option `add_window` it skips) and new routes it never calls (`server/test/component/today-compat.test.js`).
+- **The phone.** The page hands the native side a glance of Today with the widget's data (`FlowWidget.update({ items, day, today })`, shape in the app's README, "What the page tells the native side"), and task reminders of today's first deadlines add "must be done by …" or "due …", and "— start now". See `APP.md` §1.2.
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
@@ -667,7 +679,8 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 | P5 | `GET /api/obligations` | Built: §4b.2 | – |
 | P5 | `GET /api/freedom/check` (was a POST) | Built: §4b.3 | – |
 | P5 | `GET /api/explain` | Built: §4b.4 (`type=issue` and journal `sources` are not built: an issue already carries its `because`) | – |
-| P5 | `POST /api/schedule/what-if` (moved from P3) | `{ "busy": [{ "start_ts", "end_ts" }], "remove_task_ids": [] }`; nothing is written | `{ "moved": [...], "issues": [...], "free_until": … }` |
+
+`POST /api/schedule/what-if { busy, remove_task_ids }` is not built: one check (§4b.3) covers every question of `SCHEDULING.md` §9, and P6 calls the same function when it acts on an answer.
 | P6 | `POST /api/focus/start` | `{ task_id? , project_id?, minutes? }` | `{ session, schedule_changes }` |
 | P6 | `POST /api/focus/:id/extend` | `{ minutes }` | `{ session, granted_minutes, issues }`; when it does not fit: `ok: false` with `spoken` explaining the conflict and `results` offering the largest extension that does fit |
 | P6 | `POST /api/focus/:id/pause`, `/resume`, `/complete`, `/abandon`, `/interrupt` | `{ note?, done_minutes? }` | `{ session }` |

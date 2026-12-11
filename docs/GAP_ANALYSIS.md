@@ -158,9 +158,13 @@ Defects that matter for the spec (all fixed in P3):
 
 *Status after P4:* day start by button, voice ("I'm awake") and, once A3 is built, the widget; day types with a commute; a sleep window; a day that ends at the rollover (04:00). A late start replans the rest of the day (scenario 1). Continuous re-evaluation exists since P3 (the server tick). Latest feasible start remains (P5); sensor-based wake detection (P12).
 
+*Status after P5:* every open task with a date has a latest feasible start and a recommended start (with a safety margin), worked out on read from the plan's own input so they follow time with no client (`GET /api/obligations`, `server/src/obligations.js`); classes (commitment, responsibility, rest, household, professional, personal project, optional) are derived, never stored. An obligation past its recommended start leads the next action. Escalation (P7) and prerequisites (P8) remain.
+
 ### §12 Freedom Mode, §26 Next action, §27 Reset My Day
 
 Missing. The only related behaviour is the model answering "when am I free tomorrow?" from a text rendering of the plan (`server/src/ai.js:215`), which is not a calculation and cannot be trusted for "can I safely continue".
+
+*Status after P5:* "what now", "am I free and until when", "could I take this time off" and "why" are calculations (`GET /api/today`, `/api/freedom/check`, `/api/explain`; `freedom.js`, `next-action.js`, `today.js`), answered on the Today screen (the first screen) and by voice through `/api/say`, with no model. Fixed work hours are never free (scenario 22); every answer says `estimated` while something is unknown; a check writes nothing. Acting on an answer (sessions, extension, Reset My Day) is P6.
 
 ### §13 Focus, §14 Context switching, §15 Checkpoints, §18 Energy
 
@@ -185,6 +189,8 @@ Missing as a model. A flexible repeating event ("clean kitchen, daily, flexible"
 
 *Status after P4:* with day shape on, a share of each day's personal time (65% by default) is planned and the rest left free; a soft deadline may pass the target and says so. Overload detection and trade-offs remain (P5).
 
+*Status after P5:* overload is detected from the plan (work left against free time to the horizon, per area, and the deadline issues) and said in one sentence on Today; working longer on one day is offered as a checked option (`add_window`, extra hours of one date). Delegating and pausing (P8) and the project count (P8) remain.
+
 ### §22 Learning
 
 Missing. There is no record of actual time spent, so there is nothing to learn from yet. This is why focus sessions (P6) must precede learning (P11).
@@ -205,10 +211,14 @@ Missing. There is no record of actual time spent, so there is nothing to learn f
 - Exists: calendar (1, 3 or 7 days by width), task list, settings, alerts, offline banner, PWA, Android widget.
 - Missing: Today dashboard, inbox, memory view, project and goal views, visual distinction between block kinds (there is only one kind of generated block).
 
+*Status after P5:* the Today screen is the first screen on a server that has it (current activity, next action with why, free or not and until when, next commitment, open time, deadlines and the check behind folds); blocks that may still move are drawn lighter. Inbox (P1) and block kinds (P4) exist; memory (P9), project and goal views (P8) and reviews (P11) remain.
+
 ### §30 Autonomy, §33 Explainability and undo
 
 - Exists: a strict "review everything" stance, which is the opposite end from the spec's "high autonomy".
 - Missing: policy, audit trail, undo, the distinction between user, assistant and scheduler actions.
+
+*Status after P5:* "why was this recommended" and "why is this block here" are answered from stored and current facts (`GET /api/explain`, "Why here" on a block, "why" by voice); nothing is shown as a percentage or a score. An explanation of an issue is its `because` (no `type=issue`). The audit trail, undo and the autonomy policy remain (P6).
 
 ### §31 Data model
 
