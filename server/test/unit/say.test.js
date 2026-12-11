@@ -373,7 +373,8 @@ test('a retried command acts once: one line, and for undo one thing taken back',
   const plan = v.blocks();
   const retried = await v.call('undo that', 'k3');
   assert.match(undone.body.spoken, /^Took back: Time off/);
-  assert.match(retried.body.spoken, /^I did that a moment ago: took back: Time off/);
+  // Not done once: said again it looks for the newest thing said that still stands, and there is none.
+  assert.equal(retried.body.spoken, 'That was already taken back. Nothing was changed.');
   assert.equal(v.lines('journal.undo').length, 1);
   assert.deepEqual(v.blocks(), plan);
   assert.equal(v.db.prepare('SELECT COUNT(*) AS n FROM journal WHERE undone_at IS NOT NULL').get().n, 1);

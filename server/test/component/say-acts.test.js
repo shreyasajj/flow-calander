@@ -19,7 +19,8 @@ const items = (...list) => ({ json: { message: { role: 'assistant', content: JSO
 let server;
 let ollama;
 const send = (method, p, body) => server.api(p, { method, body });
-const sayIt = (text, headers) => server.api('/say', { method: 'POST', body: { text, wait_ms: 3000 }, headers });
+// Said aloud (source voice): "undo that" reaches only what was said.
+const sayIt = (text, headers) => server.api('/say', { method: 'POST', body: { text, source: 'voice', wait_ms: 3000 }, headers });
 const ahead = (blocks, now) => blocks.filter((b) => b.end_ts > now).map((b) => [b.id, b.task_id, b.start_ts, b.end_ts]).sort();
 const quarter = (t) => Math.floor(t / (15 * MIN));
 
@@ -102,13 +103,47 @@ describe('the commands of P6 by voice', () => {
     assert.equal(capture.text, 'I need to call the plumber', 'the words are kept');
     assert.deepEqual(capture.items.map((i) => [i.title, i.status]), [['Call the plumber', 'open']]);
     assert.equal(ollama.calls.length, 1, 'the thought is not sorted again');
-    // Said again just now: it is not done twice.
+    // Said again just now: nothing is taken back twice.
     const again = await sayIt('take that back');
-    assert.match(again.data.spoken, /^I did that a moment ago: took back: /);
+    assert.equal(again.data.spoken, 'That was already taken back. Nothing was changed.');
+    assert.equal(ollama.calls.length, 1);
+  });
+
+  test('an hour taken, taken back, then asked for again is taken again: an undone act is not "done a moment ago"', async () => {
+    const first = await sayIt("I'm taking an hour off");
+    if (first.data.results[0].action !== 'created') return; // nothing to take (the check said no)
+    const back = await sayIt('undo that');
+    assert.match(back.data.spoken, /^Took back: Time off /);
+    assert.deepEqual((await server.api('/events')).data.filter((e) => e.title === 'Time off'), []);
+    const again = await sayIt("I'm taking an hour off");
+    assert.equal(again.data.capture.duplicate, true, 'the same words within two minutes are the same sentence');
+    assert.doesNotMatch(again.data.spoken, /a moment ago/);
+    assert.equal(again.data.results[0].action, 'created');
+    assert.equal((await server.api('/events')).data.filter((e) => e.title === 'Time off').length, 1);
+  });
+
+  test('"undo that" said again after something newer takes back the newer thing; with nothing newer it says so', async () => {
+    const first = await send('POST', '/tasks', { title: 'First', duration_minutes: 60, priority: 'high' });
+    await send('POST', '/tasks', { title: 'Second', duration_minutes: 45 });
+    await send('DELETE', `/tasks/${first.data.task.id}`);
+    const hour = await sayIt('clear the next hour');
+    if (hour.data.results[0].action !== 'created') return;
+    assert.match((await sayIt('undo that')).data.spoken, /^Took back: Time off /);
+    await send('POST', '/tasks', { title: 'Third', duration_minutes: 30, priority: 'high' });
+    const reset = await sayIt('reset my day');
+    if (reset.data.results[0].action === 'none') return; // the last minutes of the day
+    const again = await sayIt('undo that');
+    assert.equal(again.data.capture.duplicate, true);
+    assert.match(again.data.spoken, /^Took back: Planned the rest of today again from /);
+    const lines = (await server.api('/journal?limit=10')).data.entries;
+    assert.ok(lines.find((l) => l.verb === 'day.reset').undone_at, 'the reset was taken back');
+    const third = await sayIt('undo that');
+    assert.equal(third.data.spoken, 'That was already taken back. Nothing was changed.');
   });
 
   test('a retried "clear the next hour" with the same key is one event, one line, and one revision', async () => {
     const headers = { 'Idempotency-Key': 'ha-clear-1' };
+    const start = Date.now();
     const first = await sayIt('clear the next hour', headers);
     const revision = (await server.api('/revision')).data.revision;
     const again = await sayIt('clear the next hour', headers);
@@ -119,6 +154,6 @@ describe('the commands of P6 by voice', () => {
       assert.match(again.data.spoken, /^I did that a moment ago: time off \d{1,2}(:\d\d)? [AP]M–\d{1,2}(:\d\d)? [AP]M\. Nothing more was changed\.$/);
     }
     assert.equal((await server.api('/revision')).data.revision, revision, 'a retry moves no revision');
-    assert.equal((await server.api('/journal?limit=200')).data.entries.filter((e) => e.verb === 'time.off').length, events.length);
+    assert.equal((await server.api('/journal?limit=200')).data.entries.filter((e) => e.verb === 'time.off' && e.ts >= start).length, events.length);
   });
 });

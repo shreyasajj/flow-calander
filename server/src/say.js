@@ -2,7 +2,8 @@
 // command ("what's my plan today", "what's next", "good morning", "what should I do now", "am I
 // free", "can I take tonight off", "reset my day", "clear my evening", "undo that", …) or treated
 // exactly like POST /api/capture. A command that changes something does it once per sentence: said
-// again (a retry, or the same words just now), it is answered from what was done.
+// again (a retry, or the same words just now), it is answered from what was done, unless that was
+// taken back since. "Undo that" said again takes back the next newest thing said, or says it was.
 // What is said back names only what was read or written in this request.
 // Takes the database as an argument; never imports ./db.js.
 import { parseCaptureRequest, createCapture, captureReply, replyEnvelope } from './capture.js';
@@ -15,8 +16,11 @@ const DEFAULT_WAIT_MS = 5000;
 const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why']);
 /** The commands of P6 and the verb of their act (a failure is noted with it), and the replan reason. */
 const ACTS = { day_reset: 'day.reset', time_off: 'time.off', undo: 'journal.undo' };
-/** Commands that write: done once per sentence. */
-const ONCE = new Set(['day_start', ...Object.keys(ACTS)]);
+/**
+ * Commands that write: done once per sentence. Not "undo that": said again it takes back the newest
+ * thing said that is not taken back yet, or says that it was (it never takes back twice).
+ */
+const ONCE = new Set(['day_start', 'day_reset', 'time_off']);
 
 /**
  * One spoken or typed sentence. Stores it, then answers a known command or treats it as a capture.
@@ -48,9 +52,10 @@ export async function say(db, body, headerKey, principal, deps) {
     const stored = { id: capture.id, status: 'processed', duplicate };
     const commanded = matchIntent(capture.text);
     const who = { actor, captureId: capture.id };
-    // Done once: a repeat of a sentence that already acted is answered from its line.
+    // Done once: a repeat of a sentence whose act still stands is answered from its line. An act
+    // taken back since is not "done a moment ago": asked again, it is done again.
     const line = duplicate && ONCE.has(commanded)
-      ? db.prepare("SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' ORDER BY ts DESC, rowid DESC LIMIT 1").get(capture.id)
+      ? db.prepare("SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' AND undone_at IS NULL ORDER BY ts DESC, rowid DESC LIMIT 1").get(capture.id)
       : undefined;
     if (line) {
       const spoken = `I did that a moment ago: ${line.summary.charAt(0).toLowerCase()}${line.summary.slice(1)}. Nothing more was changed.`;
