@@ -783,7 +783,14 @@ export function planSchedule(args) {
   // An option is tried on the plan just made, as the replan after taking it will be (an ordinary one).
   let tried = 0;
   const relaxed = relaxedOf(input, best);
-  const trial = (changed) => settle({ ...changed, anchored: undefined, previous: blocks, previousRelaxed: relaxed, releaseFrom: Infinity }, () => `trial-${tried++}`).best;
+  // `settled` is what the replan keeps; `replanned()` adds keptCostsNothing (a second settle, so it
+  // is asked only for an option that holds on the first).
+  const trial = (changed) => {
+    const asked = { ...changed, anchored: undefined, previous: blocks, previousRelaxed: relaxed, releaseFrom: Infinity };
+    const trialId = () => `trial-${tried++}`;
+    const settled = settle(asked, trialId);
+    return { ...settled.best, replanned: () => keptCostsNothing(asked, settled, trialId, SETTLE_ROUNDS).best };
+  };
   const result = { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial), shape: rows, relaxed };
   // With rules, the blocks that ended a short while ago go with the plan: once they are no longer
   // stored, the next replan still counts them in their session.
@@ -798,12 +805,12 @@ export function planSchedule(args) {
  * checked on `settled` still holds). Settling is greedy, so the two can differ either way.
  * → settle's result
  */
-function keptCostsNothing(input, settled, makeId) {
+function keptCostsNothing(input, settled, makeId, rounds = roundsOf(input)) {
   const freezeEnd = input.now + FREEZE_MINUTES * MIN;
   if (!input.shape || !input.previous.some((b) => !b.locked && b.start_ts >= freezeEnd && b.start_ts < input.releaseFrom)) return settled;
   const short = hardShort(input, settled.best);
   if (!short.size) return settled;
-  const open = settle({ ...input, anchored: undefined, releaseFrom: freezeEnd }, makeId, roundsOf(input));
+  const open = settle({ ...input, anchored: undefined, releaseFrom: freezeEnd }, makeId, rounds);
   const openShort = hardShort(input, open.best);
   const noWorse = [...openShort].every(([id, ms]) => ms <= (short.get(id) ?? 0));
   return noWorse && total(openShort) < total(short) ? open : settled;

@@ -179,9 +179,12 @@ function options(input, result, problem, because, trial) {
   const { kind, task } = problem;
   if (kind === 'locked_conflict') return [{ action: 'unlock', block_id: problem.block.id }];
   const withTask = (changed) => input.tasks.map((t) => (t.id === task.id ? changed : t));
+  // Checked on the plan the replan keeps, then on the plan it makes once a kept position that
+  // costs a hard deadline is let go (plan.js keptCostsNothing): the option holds on both or is not offered.
   const fixes = (tasks) => {
+    const holds = (after) => !falls(tasks.find((t) => t.id === task.id), input, after) && harmless(input, result, after, task.id);
     const after = trial({ ...input, tasks });
-    return !falls(tasks.find((t) => t.id === task.id), input, after) && harmless(input, result, after, task.id);
+    return holds(after) && holds(after.replanned());
   };
   const found = [];
   const own = ownBlocks(result.blocks, task.id);
@@ -216,7 +219,7 @@ function options(input, result, problem, because, trial) {
 /**
  * The issues of a planned `result` ({ blocks with rows, health }) for `input`: kind, task,
  * shortfall, window, reasons, and for the first ISSUES_WITH_OPTIONS issues options checked with
- * `trial(changedInput) → { blocks, health }`.
+ * `trial(changedInput) → { blocks, health, replanned() → { blocks, health } }`.
  */
 export function findIssues(input, result, trial) {
   return detect(input, result).map((problem, index) => {

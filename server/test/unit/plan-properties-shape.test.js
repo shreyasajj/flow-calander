@@ -182,6 +182,30 @@ test('every option offered, once taken, removes the issue', () => {
   assert.ok(taken > 150, `${taken} options taken`);
 });
 
+test('with rules, an option once taken leaves every other task no worse', () => {
+  // As without rules: no other task becomes late or is planned less. The replan after an option
+  // may let go of a kept position that costs a hard deadline (keptCostsNothing); the option was
+  // tried on that replan too, so it still costs nobody. Unpinning is exempt, as without rules.
+  const lateIn = (input, t, result) => t.deadline_ts != null && t.deadline_ts <= horizonOf(input)
+    && minutesBefore(result.blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now)) < Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
+  let taken = 0;
+  const cases = [...INPUTS.map((input) => [input, plans.get(input)]), ...VARIATIONS.filter(([name]) => name !== 'again').map(([, input, result]) => [input, result])];
+  for (const [input, result] of cases) {
+    for (const issue of result.issues) {
+      for (const option of issue.options.filter((o) => o.action !== 'unlock')) {
+        const after = plan(applyOption(input, result, issue, option), 'o');
+        for (const t of input.tasks.filter((x) => x.id !== issue.task_id)) {
+          const what = `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`;
+          assert.ok(lateIn(input, t, result) || !lateIn(input, t, after), `${what} makes ${t.id} late`);
+          assert.ok(after.health[t.id].unscheduledMinutes <= result.health[t.id].unscheduledMinutes, `${what} plans less of ${t.id}`);
+        }
+        taken += 1;
+      }
+    }
+  }
+  assert.ok(taken > 150, `${taken} options taken`);
+});
+
 test('the corpus reaches every shape of a session', () => {
   const all = [...plans.entries()];
   const rows = (r) => r.shape.filter((x) => x.kind === 'recovery');
