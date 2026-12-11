@@ -12,18 +12,19 @@ export const localDay = (ts) => {
 };
 
 /**
- * What GET /day?count=7 answers (a server from P4 on): seven days from today, each the usual day
- * type with work 09:00–17:00, not started. Default: day shape off and no offer. `shape` and `days`
- * (a function of each day) change it.
+ * What GET /day answers (a server from P4 on): seven days from today, each the usual day type with
+ * work 09:00–17:00, not started. Default: day shape off and no offer. `shape` and `days` (a function
+ * of each day and its offset from today) change it. Asked with `?day=&count=`, the fake answers
+ * those days instead, made the same way (`range`, not sent as JSON).
  */
 export function dayInfo(now = Date.now(), { shape = {}, days = (d) => d } = {}) {
   const midnight = new Date(now);
   midnight.setHours(0, 0, 0, 0);
   // Before the rollover (04:00) the day is still yesterday's.
   if (now < midnight.getTime() + 4 * H) midnight.setDate(midnight.getDate() - 1);
-  const list = Array.from({ length: 7 }, (_, i) => {
+  const entry = (offset) => {
     const date = new Date(midnight);
-    date.setDate(date.getDate() + i);
+    date.setDate(date.getDate() + offset);
     const start = date.getTime();
     const next = new Date(date);
     next.setDate(next.getDate() + 1);
@@ -31,10 +32,26 @@ export function dayInfo(now = Date.now(), { shape = {}, days = (d) => d } = {}) 
       day: localDay(start), from: start + 4 * H, to: next.getTime() + 4 * H,
       profile: { id: 'usual', name: 'Usual', kind: 'usual' }, override: false, started_at: null, start_source: null,
       windows: [{ start_ts: start + 9 * H, end_ts: start + 17 * H, area: 'work', discretionary: false }], busy: [], sleep: null,
-    }, i);
+    }, offset);
+  };
+  const list = Array.from({ length: 7 }, (_, i) => entry(i));
+  const info = { today: list[0].day, shape: { on: false, offer: false, ...shape }, days: list };
+  // Whole days from today to the local date `day` (noon to noon, so a clock change does not count).
+  const offsetOf = (day) => {
+    const [y, m, d] = day.split('-').map(Number);
+    return Math.round((new Date(y, m - 1, d, 12).getTime() - new Date(midnight).setHours(12)) / (24 * H));
+  };
+  Object.defineProperty(info, 'range', {
+    value: (day, count) => ({ today: info.today, shape: info.shape, days: Array.from({ length: count }, (_, i) => entry(offsetOf(day) + i)) }),
   });
-  return { today: list[0].day, shape: { on: false, offer: false, ...shape }, days: list };
+  return info;
 }
+
+/** GET /day as a server from P4 on answers it: the days asked for, or `day` as it is when it has no range. */
+const dayReply = (day) => (req) => {
+  const query = new URL(req.url).searchParams;
+  return query.has('day') && day?.range ? day.range(query.get('day'), Number(query.get('count') ?? 1)) : day;
+};
 
 export function sampleData(now = Date.now()) {
   const tasks = [
@@ -85,7 +102,7 @@ export function installFakeServer({ data = sampleData(), routes = {}, authRequir
     'GET /revision': () => ({ revision: data.revision ?? 1 }),
     // Since P4 the days as the owner lives them (day shape, day types, started or not). An older
     // server answers 404: a test overrides it with `undefined`.
-    'GET /day': () => data.day,
+    'GET /day': (req) => dayReply(data.day)(req),
   };
   const table = { ...defaults, ...routes };
   const fetchMock = vi.fn(async (input, init = {}) => {

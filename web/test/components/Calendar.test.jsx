@@ -415,6 +415,65 @@ describe('<Calendar> the day and its type (a server from P4 on)', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
+  it("Monday's day type shows on a Wednesday", async () => {
+    // The days the page loaded start today (Wednesday); Monday and Tuesday are read for the week shown.
+    const info = dayInfo(NOW, { days: (d) => (d.day === '2030-01-07' ? { ...d, profile: OFFICE, override: true } : d) });
+    const server = installFakeServer({ data: { day: info } });
+    setup({ dayInfo: info });
+    expect(await screen.findByText('Office day')).toBeInTheDocument();
+    expect(header(7)).toHaveTextContent('Office day');
+    expect(server.calls.filter((c) => c.path === '/day').map((c) => new URL(c.url).search)).toEqual(['?day=2030-01-07&count=7']);
+  });
+
+  it('moving to the week after next reads those days once and shows their day types', async () => {
+    const info = dayInfo(NOW, { days: (d) => (d.day === '2030-01-22' ? { ...d, profile: OFF, override: true } : d) });
+    const loaded = info.range('2030-01-07', 14);
+    const server = installFakeServer({ data: { day: info } });
+    setup({ dayInfo: loaded });
+    const reads = () => server.calls.filter((c) => c.path === '/day').map((c) => new URL(c.url).search);
+    fireEvent.click(screen.getByText('›'));
+    expect(reads()).toEqual([]);
+    fireEvent.click(screen.getByText('›'));
+    expect(await screen.findByText('Day off')).toBeInTheDocument();
+    expect(header(22)).toHaveTextContent('Day off');
+    expect(reads()).toEqual(['?day=2030-01-21&count=7']);
+    // Back and forth: nothing is read again.
+    fireEvent.click(screen.getByText('‹'));
+    fireEvent.click(screen.getByText('›'));
+    expect(await screen.findByText('Day off')).toBeInTheDocument();
+    expect(reads()).toEqual(['?day=2030-01-21&count=7']);
+  });
+
+  it('moving back reads nothing again', async () => {
+    const info = dayInfo(NOW);
+    const server = installFakeServer({ data: { day: info } });
+    setup({ dayInfo: info.range('2030-01-07', 14) });
+    fireEvent.click(screen.getByText('‹'));
+    await screen.findAllByRole('button', { name: /^Day type for/ }).catch(() => []);
+    fireEvent.click(screen.getByText('›'));
+    fireEvent.click(screen.getByText('‹'));
+    const reads = server.calls.filter((c) => c.path === '/day').map((c) => new URL(c.url).search);
+    expect(reads).toEqual(['?day=2029-12-31&count=7']);
+  });
+
+  it('a failed read for a later week shows the week without day types', async () => {
+    const server = installFakeServer({ routes: { 'GET /day': fail(500, 'Something went wrong') } });
+    setup({ dayInfo: dayInfo(NOW).range('2030-01-07', 14) });
+    fireEvent.click(screen.getByText('›'));
+    fireEvent.click(screen.getByText('›'));
+    await vi.waitFor(() => expect(server.calls.filter((c) => c.path === '/day')).toHaveLength(1));
+    expect(shownDates()).toEqual([21, 22, 23, 24, 25, 26, 27]);
+    expect(screen.queryAllByRole('button', { name: /^Day type for/ })).toEqual([]);
+  });
+
+  it('an older server is asked nothing more', () => {
+    const server = installFakeServer();
+    setup({ dayInfo: null });
+    fireEvent.click(screen.getByText('›'));
+    fireEvent.click(screen.getByText('›'));
+    expect(server.calls).toEqual([]);
+  });
+
   it('"Start my day" is offered only when asked for, and starts it', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     setup();

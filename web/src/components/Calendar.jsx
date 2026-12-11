@@ -101,7 +101,7 @@ function DayTypeMenu({ entry, label, trigger, loadDayTypes, onClose, onDayChange
   );
 }
 
-/** One day's header: as before, and on a day the server describes from today on, its day type and menu. */
+/** One day's header: as before, and on a day the server describes, its day type and (today and later) its menu. */
 function DayHeader({ dayStart, today, entry, past, open, onOpen, onClose, loadDayTypes, onDayChanged, notify }) {
   const trigger = useRef(null);
   const date = new Date(dayStart);
@@ -156,8 +156,15 @@ export default function Calendar({
 }) {
   // With day shape on, working hours are tinted and the blocks of one session are drawn joined.
   const shaped = Boolean(dayInfo?.shape.on);
-  // A server from P4 on describes the days from today on (dayInfo); an older one does not (null).
-  const dayByDate = useMemo(() => Object.fromEntries((dayInfo?.days ?? []).map((d) => [d.day, d])), [dayInfo]);
+  // A server from P4 on describes the days of the full load (dayInfo: this week and the next); an
+  // older one does not (null). Days shown outside them are read once per range (`more`, by date)
+  // and kept until the next full load (a new dayInfo) drops them.
+  const [more, setMore] = useState({ of: dayInfo, byDate: {} });
+  const asked = useRef({ of: dayInfo, ranges: new Set() });
+  const dayByDate = useMemo(() => ({
+    ...(more.of === dayInfo ? more.byDate : {}),
+    ...Object.fromEntries((dayInfo?.days ?? []).map((d) => [d.day, d])),
+  }), [dayInfo, more]);
   const [menuDay, setMenuDay] = useState(null); // the day whose type menu is open
   // The day types are the same for every day: loaded when a menu is first opened, again after a failure.
   const dayTypes = useRef(null);
@@ -194,6 +201,22 @@ export default function Calendar({
   }, []);
 
   const days = useMemo(() => Array.from({ length: dayCount }, (_, i) => addDays(anchor, i)), [anchor, dayCount]);
+
+  // The days shown that the full load did not cover: read once for this range. A failure leaves
+  // them without a day type, as an older server does.
+  useEffect(() => {
+    if (!dayInfo) return;
+    const shown = days.map(localDay);
+    if (shown.every((d) => dayByDate[d])) return;
+    if (asked.current.of !== dayInfo) asked.current = { of: dayInfo, ranges: new Set() };
+    const range = `${shown[0]} ${shown.length}`;
+    if (asked.current.ranges.has(range)) return;
+    asked.current.ranges.add(range);
+    get(`/day?day=${shown[0]}&count=${shown.length}`).then((reply) => {
+      const entries = Object.fromEntries((reply?.days ?? []).map((d) => [d.day, d]));
+      setMore((prev) => ({ of: dayInfo, byDate: { ...(prev.of === dayInfo ? prev.byDate : {}), ...entries } }));
+    }, () => {});
+  }, [days, dayInfo, dayByDate]);
   const rangeEnd = addDays(anchor, dayCount);
   const columns = { gridTemplateColumns: `48px repeat(${dayCount}, 1fr)` };
 
@@ -216,7 +239,7 @@ export default function Calendar({
       const words = describeShape(row, row.event_id ? eventTitle[row.event_id] : taskMap[row.task_id]?.title);
       return words ? [{ start: row.start_ts, end: row.end_ts, words, relaxed: Boolean(row.relaxed) }] : [];
     });
-    const availability = !shaped ? [] : dayInfo.days.flatMap((d) => [
+    const availability = !shaped ? [] : Object.values(dayByDate).flatMap((d) => [
       ...d.windows.filter((w) => w.area === 'work' || w.discretionary)
         .map((w) => ({ start: w.start_ts, end: w.end_ts, kind: w.discretionary ? 'discretionary' : 'work' })),
       ...d.busy.filter((b) => b.type === 'sleep').map((b) => ({ start: b.start_ts, end: b.end_ts, kind: 'sleep' })),
@@ -240,7 +263,7 @@ export default function Calendar({
       allDayByDay: days.map((dayStart) =>
         allDay.filter((e) => e.end_ts > dayStart && e.start_ts < dayStart + DAY)),
     };
-  }, [events, blocks, taskMap, days, anchor, rangeEnd, shape, shaped, dayInfo]);
+  }, [events, blocks, taskMap, days, anchor, rangeEnd, shape, shaped, dayByDate]);
   // Blocks of one session (gaps under 15 minutes), drawn as one: id → the classes of its place in it.
   const joined = useMemo(() => {
     const out = {};

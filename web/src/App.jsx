@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { get, post, put, patch, del, apiUrl } from './api.js';
 import { zoneToFollow } from './timezone.js';
-import { timeAgo } from './utils.js';
+import { timeAgo, daysToLoad } from './utils.js';
 import { platform } from './platform.js';
 import {
   flushCaptureQueue, unsentCaptures, waitingCaptures, discardUnsent, holdCapture, heldCaptures, releaseHeld, dropHeld, captureOrQueue, KEPT_ON_DEVICE,
@@ -154,15 +154,17 @@ export default function App() {
     // read before the lists, so a change landing while they load leaves it behind them and the next
     // check loads again; read after them, it could cover a change the lists do not show.
     const revision = await get('/revision').then((r) => (Number.isFinite(r?.revision) ? r.revision : null), () => null);
+    const loadDays = daysToLoad(Date.now());
     const [tasks, projects, events, schedule, settings, buddies, notifications, captures, day] = await Promise.all([
       get('/tasks'), get('/projects'), get('/events'), get('/schedule'),
       get('/settings'), get('/buddies'), get('/notifications'),
       // An older server has no inbox (404): hide it rather than fail the whole refresh. Any other
       // failure is passing: keep showing the inbox as it was last seen.
       get('/captures').then((c) => inboxOf(c) ?? inboxRef.current, (e) => (e.status === 404 ? null : inboxRef.current)),
-      // The week ahead as the owner lives it (a server from P4 on). An older server has none (404)
-      // and any failure here is passing: either way the day's controls are hidden, nothing fails.
-      get('/day?count=7').then(dayInfoOf, () => null),
+      // This week and the next as the owner lives them (a server from P4 on): what the calendar
+      // opens on, today included. An older server has none (404) and any failure here is passing:
+      // either way the day's controls are hidden, nothing fails.
+      get(`/day?day=${loadDays.day}&count=${loadDays.count}`).then(dayInfoOf, () => null),
     ]);
     const data = { tasks, projects, events, schedule, settings, buddies, notifications, captures, day };
     apply(data);

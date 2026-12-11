@@ -1,11 +1,22 @@
 // Date, time and duration helpers. Dates are built in local time, so these pass in any time zone.
 import { describe, it, expect } from 'vitest';
 import {
-  MIN, DAY, startOfWeek, addDays, fmtTime, fmtDateTime, fmtDuration, toLocalInput, fromLocalInput, describeIssue, durationChoices, mergeEdit,
+  MIN, DAY, startOfWeek, daysToLoad, addDays, fmtTime, fmtDateTime, fmtDuration, toLocalInput, fromLocalInput, describeIssue, durationChoices, mergeEdit,
   localDay, streaksOf, describeShape, describeDayShape, clockOf, describeRelaxed,
 } from '../../src/utils.js';
 
 describe('utils', () => {
+  it('the first day of this week as a local date, and the day before until noon on it', () => {
+    expect(daysToLoad(new Date(2026, 11, 9, 15, 30).getTime())).toEqual({ day: '2026-12-07', count: 14 }); // Wednesday
+    expect(daysToLoad(new Date(2026, 11, 13, 23, 59).getTime())).toEqual({ day: '2026-12-07', count: 14 }); // Sunday night
+    expect(daysToLoad(new Date(2026, 11, 7, 12).getTime())).toEqual({ day: '2026-12-07', count: 14 }); // Monday noon
+    // Monday morning: by a rollover up to 12:00 the server's today may still be Sunday.
+    expect(daysToLoad(new Date(2026, 11, 7, 2).getTime())).toEqual({ day: '2026-12-06', count: 14 });
+    // A week the clocks change in (wherever the tests run, the dates are local).
+    expect(daysToLoad(new Date(2030, 2, 13, 9).getTime())).toEqual({ day: '2030-03-11', count: 14 });
+    expect(daysToLoad(new Date(2030, 9, 30, 9).getTime())).toEqual({ day: '2030-10-28', count: 14 });
+  });
+
   it('startOfWeek is Monday at midnight, also from a Sunday', () => {
     const monday = new Date(2026, 11, 7).getTime(); // Mon 7 Dec 2026
     expect(startOfWeek(new Date(2026, 11, 9, 15, 30).getTime())).toBe(monday); // Wednesday afternoon

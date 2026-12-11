@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import App from '../../src/App.jsx';
 import { setPlatform } from '../../src/platform.js';
 import { installFakeServer, sampleData, fail, offline, dayInfo } from '../fakeServer.js';
+import { daysToLoad } from '../../src/utils.js';
 
 describe('<App>', () => {
   it('loads data, shows the plan and hands data to the host', async () => {
@@ -1501,14 +1502,21 @@ describe('<App> the day (a server from P4 on)', () => {
     return { ok: true, already_started: false, day, schedule: data.schedule };
   };
 
-  it('the host is handed the day with the rest of the data, and null by an older server', async () => {
+  it('the page asks for this week and the next', async () => {
+    const server = await renderApp({ data: shaped() });
+    const { day } = daysToLoad(Date.now());
+    expect(calls(server, 'GET', '/day')[0].url).toMatch(new RegExp(`/api/day\\?day=${day}&count=14$`));
+  });
+
+  it('the widget still learns about today, and null from an older server', async () => {
     const seen = [];
     setPlatform({ onData: (d) => seen.push(d) });
     const data = shaped();
-    const server = await renderApp({ data });
-    expect(seen[0].day).toEqual(data.day);
-    expect(calls(server, 'GET', '/day')[0].url).toMatch(/\/api\/day\?count=7$/);
-    expect(JSON.parse(localStorage.getItem('flow_snapshot')).day).toEqual(data.day);
+    await renderApp({ data });
+    expect(seen[0].day.today).toBe(data.day.today);
+    expect(seen[0].day.days).toHaveLength(14);
+    expect(seen[0].day.days.find((d) => d.day === data.day.today)).toEqual(data.day.days[0]);
+    expect(JSON.parse(localStorage.getItem('flow_snapshot')).day).toEqual(seen[0].day);
     cleanup();
     seen.length = 0;
     await renderApp({ routes: { 'GET /day': undefined } });

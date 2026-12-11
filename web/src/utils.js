@@ -9,6 +9,19 @@ export function startOfWeek(ts) {
   return d.getTime();
 }
 
+/**
+ * The days a full load reads from GET /day: this week and the next, from the week's first day (a
+ * local date). Before noon on that day the day before is read too (it is then fourteen days from it):
+ * by the server's rollover (at most 12:00) today may still be the last day of the week before.
+ * → { day: 'YYYY-MM-DD', count: 14 }
+ */
+export function daysToLoad(now) {
+  const first = startOfWeek(now);
+  const noon = new Date(first);
+  noon.setHours(12);
+  return { day: localDay(now < noon.getTime() ? addDays(first, -1) : first), count: 14 };
+}
+
 /** 'YYYY-MM-DD' of a moment, by the local clock: how the server names a day. */
 export function localDay(ts) {
   const d = new Date(ts);
