@@ -977,6 +977,41 @@ export const SHAPE_RULES = {
       if (row && !row.relaxed) fail(input, rule, `${what} and its row is not marked relaxed`);
     });
   },
+  'every entry of relaxed is something that happened'(input, result, { previous } = {}) {
+    // recovery: an obligation of a session of at least the minimum followed by a shorter break than
+    // the profile's, or of the block after it; transitions: an obligation either side of a gap
+    // shorter than its transition; utilisation: a personal task with a deadline and a block, placed
+    // (when not carried) where a day holds more than its budget.
+    const rule = 'every entry of relaxed is something that happened';
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    const named = (r) => result.relaxed.find((x) => x.rule === r)?.task_ids ?? [];
+    const { min, recovery } = rulesMs(input);
+    const list = streaksOf(input, result, previous);
+    for (const id of named('recovery')) {
+      const ok = planHard(byId.get(id)) && list.some((s, i) => list[i + 1] && s.end - s.start >= min && list[i + 1].start - s.end < recovery
+        && [...s.blocks, list[i + 1].blocks[0]].some((b) => b.task_id === id));
+      if (!ok) fail(input, rule, `${id} is named under recovery and no break of its was shortened`);
+    }
+    const pairs = neighbours(input, result, previous);
+    for (const id of named('transitions')) {
+      const ok = planHard(byId.get(id)) && pairs.some(({ a, b, ta, tb }) => (a.task_id === id || b.task_id === id) && b.start_ts - a.end_ts < transitionOf(input, ta, tb) * MIN);
+      if (!ok) fail(input, rule, `${id} is named under transitions and no transition of its was shortened`);
+    }
+    const carried = carriedIds(result.blocks, previous);
+    for (const id of named('utilisation')) {
+      const t = byId.get(id);
+      const own = result.blocks.filter((b) => b.task_id === id);
+      if (!t || t.category !== 'personal' || t.deadline_ts == null || !own.length) fail(input, rule, `${id} is named under utilisation without a deadline or a block`);
+      if (own.some((b) => carried.has(b.id))) continue; // kept from the plan that placed it past the target
+      const over = (input.days ?? []).filter((d) => d.percent < 100).some((d) => {
+        const disc = discretionaryOf(input, d);
+        const inside = (blocks) => blocks.reduce((sum, b) => sum + disc.reduce((x, [a, z]) => x + Math.max(0, Math.min(z, b.end_ts) - Math.max(a, b.start_ts)), 0), 0);
+        const open = disc.reduce((sum, [a, b]) => sum + b - a, 0);
+        return inside(own) > 0 && inside(result.blocks) > Math.floor(open * d.percent / 100 / GRID_MS) * GRID_MS;
+      });
+      if (!over) fail(input, rule, `${id} is named under utilisation and no day it is in holds more than its budget`);
+    }
+  },
   'one row per gap'(input, result) {
     // Travel rows may overlap each other: a way there may lie in an event's way back (one journey).
     const rows = [...(result.shape ?? [])].sort((x, y) => x.start_ts - y.start_ts);

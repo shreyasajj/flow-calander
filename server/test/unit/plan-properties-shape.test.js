@@ -338,9 +338,11 @@ test('the target is applied to discretionary time only', () => {
     const [low, full] = [atShare(input, 30), atShare(input, 100)];
     const byId = new Map(input.tasks.map((t) => [t.id, t]));
     const personal = (b) => byId.get(b.task_id).category === 'personal';
-    // Work blocks before the first block that could differ (a personal one, or work in discretionary time) are the same.
+    // Work blocks before the first block that could differ (a personal one, or work in discretionary
+    // time) are the same, from further back than a session and its break: a block placed before a
+    // personal one leaves it its gap or joins its session.
     const firstPersonal = (r) => Math.min(...r.blocks.filter(personal).map((b) => b.start_ts));
-    const until = Math.min(firstPersonal(low), firstPersonal(full));
+    const until = Math.min(firstPersonal(low), firstPersonal(full)) - (input.shape.focus.max + input.shape.recovery.minutes) * MIN;
     const work = (r) => placements({ blocks: r.blocks.filter((b) => !personal(b) && b.end_ts <= until) });
     assert.deepEqual(work(low), work(full), `seed ${input.seed}`);
   }
@@ -354,16 +356,25 @@ test('an obligation ignores the target', () => {
 });
 
 test('the target never makes a deadline late', () => {
-  // Or, where placing it without the target could not undo what the target did to the tasks before
-  // it (the plan is greedy), the task is listed as having been planned without the target.
+  // Or the task is listed as planned without the target; or the target held back the tasks before
+  // it (the plan is greedy) and the task alone, planned without the target around them, would be
+  // late too: then nothing was relaxed for it, and it is not listed.
+  let alone = 0;
   for (const input of TARGETED) {
     const full = onTime(input, atShare(input, 100));
     for (const result of [atShare(input, 30), plans.get(input)]) {
       const given = onTime(input, result);
       const relaxed = result.relaxed.find((x) => x.rule === 'utilisation')?.task_ids ?? [];
-      for (const [id, ok] of full) if (ok) assert.ok(given.get(id) || relaxed.includes(id), `seed ${input.seed}: ${id}`);
+      for (const [id, ok] of full) {
+        if (!ok || given.get(id) || relaxed.includes(id)) continue;
+        const around = result.blocks.filter((b) => b.task_id !== id).map((b) => ({ ...b, locked: 1 }));
+        const without = plan({ ...input, previous: around, days: input.days.map((d) => ({ ...d, percent: 100 })) }, 'l');
+        assert.equal(onTime(input, without).get(id), false, `seed ${input.seed}: ${id} is late, would not be without the target, and is not listed`);
+        alone += 1;
+      }
     }
   }
+  assert.ok(alone < 20, `${alone} tasks late behind the tasks the target held back`);
 });
 
 test('the corpus reaches every shape of the target', () => {

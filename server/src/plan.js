@@ -437,14 +437,23 @@ function placeByRules(input, { free, pads, remaining, blocks, order, startFrom }
   const relaxed = new Set();
   const placeTask = (task, from = fromOf(task), pass2 = true) => {
     // The target limits new pieces of personal tasks in the second pass. A task with a deadline that
-    // the target would make late (or leave short) is placed again without it, and the plan says so.
+    // the target would make late (or leave short) is placed again without it; that placement is
+    // taken, and the plan says so, only when it has more of the task done by its date: time over
+    // the target that changes nothing for the date (one already passed, or out of reach) is not taken.
     const limited = Boolean(days) && pass2 && task.category === 'personal';
     const saved = limited && task.deadline_ts > from && saveState(ctx, task);
     let { pieces, left } = placeShaped(ctx, task, remaining.get(task.id), from, limited);
     if (saved && (left > 0 || pieces.some(([, e]) => e > task.deadline_ts))) {
+      const within = saveState(ctx, task);
       restoreState(ctx, task, saved);
-      ({ pieces, left } = placeShaped(ctx, task, remaining.get(task.id), from));
-      relaxed.add(task.id);
+      const free = placeShaped(ctx, task, remaining.get(task.id), from);
+      const byDate = (list) => list.reduce((sum, [s, e]) => sum + Math.max(0, Math.min(e, task.deadline_ts) - s), 0);
+      if (byDate(free.pieces) > byDate(pieces)) {
+        ({ pieces, left } = free);
+        relaxed.add(task.id);
+      } else {
+        restoreState(ctx, task, within);
+      }
     }
     for (const [start_ts, end_ts] of pieces) blocks.push({ task_id: task.id, start_ts, end_ts });
     remaining.set(task.id, left);

@@ -593,10 +593,10 @@ describe('<TaskModal> "More": kind of activity and travel time (a server from P4
 describe('<TaskModal> what day shape did (a server from P4 on)', () => {
   const task = { id: 't1', title: 'Report', description: '', project_id: null, priority: 'high', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: new Date(2030, 0, 9, 16).getTime(), status: 'todo', category: 'work', version: 2 };
 
-  it('a task that made its deadline by shorter breaks says so', () => {
+  it('a task next to a shortened break says so', () => {
     installFakeServer();
     render(<TaskModal task={task} relaxed={[{ rule: 'recovery', task_ids: ['t1'] }, { rule: 'utilisation', task_ids: ['t9'] }]} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
-    expect(screen.getByText(`Breaks are shortened so that “Report” is done by ${fmtDateTime(task.deadline_ts)}`)).toBeInTheDocument();
+    expect(screen.getByText('Breaks next to “Report” are shortened, so that more work with a deadline is done in time')).toBeInTheDocument();
     expect(screen.queryByText(/kept free/)).toBeNull();
   });
 

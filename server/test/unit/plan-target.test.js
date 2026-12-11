@@ -115,3 +115,24 @@ test('time kept free is said: a task left without room says the target holds it 
 test('the target is a soft input', () => {
   assert.ok(SOFT_INPUTS.includes('utilisation_target'));
 });
+
+test('relaxed names a task only when time over the target is what met, or came closer to, its date', () => {
+  // Due at noon with no personal time before it: late whatever the target, and tonight's half hour
+  // is inside the budget, so nothing was relaxed for it. One that cannot be placed at all is not named.
+  const late = task({ id: 'late', duration_minutes: 30, deadline_ts: at(0, 12) });
+  const r = plan({ tasks: [late], windows: week('personal', 18, 22) });
+  assert.deepEqual(spans(r), [['late', at(0, 18), at(0, 18, 30)]]);
+  assert.deepEqual(r.relaxed, []);
+  const never = task({ id: 'never', duration_minutes: 30, deadline_ts: at(1, 12), earliest_start_ts: at(9, 0) });
+  assert.deepEqual(plan({ tasks: [never], windows: week('personal', 18, 22) }).relaxed, []);
+  // Past its date it is planned inside the budget like any personal task, and not named.
+  const overdue = task({ id: 'overdue', duration_minutes: 600, deadline_ts: at(0, 8) });
+  const o = plan({ tasks: [overdue] });
+  assert.equal(minutesIn(o, at(0, 4), at(1, 4)), 390);
+  assert.deepEqual(o.relaxed, []);
+  // Due tomorrow at 10:00 and more than today's budget: the time over it brings the date closer. Named.
+  const close = task({ id: 'close', duration_minutes: 900, deadline_ts: at(1, 10) });
+  const c = plan({ tasks: [close] });
+  assert.ok(minutesIn(c, at(0, 4), at(1, 4)) > 390);
+  assert.deepEqual(c.relaxed, [{ rule: 'utilisation', task_ids: ['close'] }]);
+});

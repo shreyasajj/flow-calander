@@ -169,11 +169,13 @@ const REASONS = {
 
 /** "is done by Fri, Jan 9, 4:00 PM", or "is done in time" for a task without a deadline. */
 const doneBy = (task) => (task?.deadline_ts ? `is done by ${fmtDateTime(task.deadline_ts)}` : 'is done in time');
-// What the plan relaxed for a deadline (schedule.relaxed, a server from P4 on), for one task.
+// What the plan relaxed for a deadline (schedule.relaxed, a server from P4 on), for one task. A
+// break or a switch is shortened next to the task named, for whichever obligation needed the time
+// (it may be another); the time over the target is taken only when more of that task is then done by its date.
 const RELAXED = {
-  recovery: (task, name) => `Breaks are shortened so that “${name}” ${doneBy(task)}`,
-  transitions: (task, name) => `Switching time is dropped so that “${name}” ${doneBy(task)}`,
-  utilisation: (task, name) => `“${name}” uses time Flow would have kept free, to meet its date`,
+  recovery: (task, name) => `Breaks next to “${name}” are shortened, so that more work with a deadline is done in time`,
+  transitions: (task, name) => `Switching time next to “${name}” is dropped, so that more work with a deadline is done in time`,
+  utilisation: (task, name) => `“${name}” uses time Flow would have kept free, so that more of it ${doneBy(task)}`,
 };
 
 /**

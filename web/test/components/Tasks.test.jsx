@@ -187,9 +187,9 @@ describe('<Tasks> unhappy paths', () => {
 describe('<Tasks> what day shape did (a server from P4 on)', () => {
   const row = (title) => screen.getByText(title).closest('.task-row');
 
-  it('a task that made its deadline by shorter breaks says so', () => {
+  it('a task next to a shortened break says so', () => {
     setup({ relaxed: [{ rule: 'recovery', task_ids: ['t2'] }] });
-    expect(within(row('Mow the lawn')).getByText(/^Breaks are shortened so that “Mow the lawn” is done by /)).toBeInTheDocument();
+    expect(within(row('Mow the lawn')).getByText(/^Breaks next to “Mow the lawn” are shortened/)).toBeInTheDocument();
     expect(within(row('Write report')).queryByText(/shortened/)).toBeNull();
   });
 

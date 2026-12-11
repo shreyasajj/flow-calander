@@ -247,16 +247,16 @@ describe('the reasons and relaxations of day shape (P4)', () => {
       { rule: 'utilisation', task_ids: ['t2'] },
     ], tasks)).toEqual({
       t1: [
-        `Breaks are shortened so that “Report” is done by ${fmtDateTime(due)}`,
-        `Switching time is dropped so that “Report” is done by ${fmtDateTime(due)}`,
+        'Breaks next to “Report” are shortened, so that more work with a deadline is done in time',
+        'Switching time next to “Report” is dropped, so that more work with a deadline is done in time',
       ],
-      t3: ['Switching time is dropped so that “Read” is done in time'],
-      t2: ['“Tax return” uses time Flow would have kept free, to meet its date'],
+      t3: ['Switching time next to “Read” is dropped, so that more work with a deadline is done in time'],
+      t2: [`“Tax return” uses time Flow would have kept free, so that more of it is done by ${fmtDateTime(tasks.t2.deadline_ts)}`],
     });
   });
 
   it('a task the list does not know is named all the same', () => {
-    expect(describeRelaxed([{ rule: 'utilisation', task_ids: ['gone'] }], tasks)).toEqual({ gone: ['“this task” uses time Flow would have kept free, to meet its date'] });
+    expect(describeRelaxed([{ rule: 'utilisation', task_ids: ['gone'] }], tasks)).toEqual({ gone: ['“this task” uses time Flow would have kept free, so that more of it is done in time'] });
   });
 
   it('nothing relaxed says nothing', () => {
