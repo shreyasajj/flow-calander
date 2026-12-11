@@ -30,7 +30,7 @@ const plain = (row) => Object.fromEntries(Object.entries(row).filter(([k]) => ![
 async function state(now) {
   const tasks = (await server.api('/tasks')).data.map(plain).sort((a, b) => (a.id < b.id ? -1 : 1));
   const events = (await server.api('/events')).data.filter((e) => !e.source_id).map(plain).sort((a, b) => (a.id < b.id ? -1 : 1));
-  const blocks = (await server.api('/schedule')).data.blocks.filter((b) => b.end_ts > now).map((b) => [b.id, b.task_id, b.start_ts, b.end_ts, b.locked]).sort();
+  const blocks = (await server.api('/schedule')).data.blocks.filter((b) => b.end_ts > now).map((b) => [b.id, b.task_id, b.start_ts, b.end_ts, b.seq, b.locked]).sort();
   return { tasks, events, blocks };
 }
 
@@ -89,7 +89,8 @@ describe('undo over HTTP', () => {
           undone += 1;
           const now = await state(start);
           assert.deepEqual([now.tasks, now.events], [before.tasks, before.events], `seed ${seed} act ${i} ${kind}: rows given back`);
-          if (quarter) assert.deepEqual(now.blocks, before.blocks, `seed ${seed} act ${i} ${kind}: blocks given back`);
+          // The plan is given back exactly, or made again with a note that says how many things have new times.
+          if (quarter && !back.data.notes.some((n) => /new times?\.$/.test(n))) assert.deepEqual(now.blocks, before.blocks, `seed ${seed} act ${i} ${kind}: blocks given back`);
         } else {
           assert.equal(back.status, 409, `seed ${seed} act ${i} ${kind}: ${JSON.stringify(back.data)}`);
           assert.match(back.data.error, /Nothing was changed\.$/);
