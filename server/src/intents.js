@@ -211,7 +211,9 @@ function actionWords(n, now) {
   if (n.kind === 'rest') return n.reason[0].term === 'sleep' ? `It is time to sleep. Nothing is planned until ${until}.` : `Take a break until ${until}.`;
   if (n.kind === 'task') {
     const others = n.alternatives.map((a) => q(a.title));
-    return [`Start ${q(n.title)} now.`, ...reasonWords(n.reason, now), ...(others.length ? [`Instead, you could do ${list(others)}.`] : [])].join(' ');
+    // A block of the plan that began before now is kept going, not started again.
+    const going = n.reason[0].term === 'planned_now' && n.reason[0].start_ts < now;
+    return [going ? `Keep going on ${q(n.title)}.` : `Start ${q(n.title)} now.`, ...reasonWords(n.reason, now), ...(others.length ? [`Instead, you could do ${list(others)}.`] : [])].join(' ');
   }
   if (n.kind === 'idle' && n.reason[0].term === 'work_hours') return `These are working hours until ${until}, and no work is planned.`;
   if (n.kind === 'idle') return `Something is due, but nothing fits before ${until}.`;

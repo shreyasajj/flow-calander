@@ -26,7 +26,8 @@ const fixedWork = (input) => windowsOf(input).filter((w) => w.area === 'work' &&
  * 3 a break of the plan; (the night); 4 an obligation that can be done now and is at risk, behind or
  * due to start (behind first by deadline, then the earliest latest start), unless the block planned
  * now is of a hard date the plan meets (the plan is not interrupted for one it already misses: they
- * are its alternatives); 5 the planned block that covers now, if its task can be done now; 6 in fixed work hours with nothing planned now, the work
+ * are its alternatives); 5 the planned block that covers now, if its task has work left and can be
+ * worked on here (however little of the block is left, and even past its date); 6 in fixed work hours with nothing planned now, the work
  * task with the earliest planned start, else idle; 7 own time with nothing planned now: free.
  * A task can be done now when now is in its workable time (a personal one never in fixed work
  * hours), it has work left, and its minimum block ends before the next boundary other than its own.
@@ -123,8 +124,11 @@ export function nextAction(input, plan, obligations, freedom) {
     .sort((a, b) => (a.state === 'behind' ? 0 : 1) - (b.state === 'behind' ? 0 : 1)
       || (a.state === 'behind' ? a.deadline_ts - b.deadline_ts : a.latest_start - b.latest_start)
       || tie(taskById.get(a.id), taskById.get(b.id)));
+  // The plan's block running now: its task, whatever is left of the block, and even when its date
+  // has passed, as long as it has work left and can be worked on here.
   const planned = current && taskById.get(current.task_id);
-  const plannedNow = planned && doable(planned) ? planned : null;
+  const running = (task) => leftAt(task, plan, now) > 0 && !(task.category === 'personal' && inWork) && workableAt(input, plan, task, now, { overdue: true });
+  const plannedNow = planned && running(planned) ? planned : null;
   const nowReason = (task) => {
     const also = [
       task.deadline_ts != null && { term: 'deadline', deadline_ts: task.deadline_ts, deadline_kind: task.deadline_kind === 'hard' ? 'hard' : 'soft' },
@@ -148,7 +152,7 @@ export function nextAction(input, plan, obligations, freedom) {
   if (plannedNow) {
     let end = current.end_ts;
     for (const b of [...plan.blocks].sort((a, c) => a.start_ts - c.start_ts)) if (b.task_id === current.task_id && b.start_ts === end) end = b.end_ts;
-    const until = Math.min(end, doable(plannedNow).until ?? end);
+    const until = Math.min(end, untilFor(plannedNow) ?? end);
     const first = owed.map((o) => [taskById.get(o.id), owedReason(o)]);
     return { kind: 'task', task_id: plannedNow.id, title: plannedNow.title, until, minutes: minutesTo(until), reason: nowReason(plannedNow), alternatives: alternativesTo(plannedNow.id, first) };
   }

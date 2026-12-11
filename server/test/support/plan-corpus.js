@@ -1431,9 +1431,9 @@ function leftNow(input, result, task) {
     .reduce((sum, b) => sum + (input.now - Math.max(b.start_ts, from)), 0) / MIN;
   return left(task) - running;
 }
-/** Whether `task` can be worked on at `t`: its area list, not an event, busy time or another task's pin, its earliest start passed and its date not, a personal one never in fixed work hours. */
-function canWorkAt(input, result, task, t) {
-  if ((task.earliest_start_ts ?? -Infinity) > t || (task.deadline_ts ?? Infinity) <= t) return false;
+/** Whether `task` can be worked on at `t`: its area list, not an event, busy time or another task's pin, its earliest start passed and its date not (with `overdue`, a passed date does not stop it), a personal one never in fixed work hours. */
+function canWorkAt(input, result, task, t, overdue = false) {
+  if ((task.earliest_start_ts ?? -Infinity) > t || (!overdue && (task.deadline_ts ?? Infinity) <= t)) return false;
   const byId = new Map(input.tasks.map((x) => [x.id, x]));
   const inside = (x) => x.start_ts <= t && t < x.end_ts;
   const pins = result.blocks.filter((b) => b.locked && b.task_id !== task.id).flatMap((b) => [b, ...paddingOf(byId.get(b.task_id) ?? {}, b)]);
@@ -1650,7 +1650,8 @@ export const ANSWER_RULES = {
     const byId = new Map(input.tasks.map((t) => [t.id, t]));
     for (const a of [next, ...next.alternatives].filter((x) => x.kind === 'task')) {
       const task = byId.get(a.task_id);
-      if (!canWorkAt(input, result, task, input.now)) fail(input, 'answers', `${a.task_id} is recommended at ${fmt(input.now)} but cannot be worked on then`);
+      // Work whose date has passed is still work to do: overdue, it may be recommended.
+      if (!canWorkAt(input, result, task, input.now, true)) fail(input, 'answers', `${a.task_id} is recommended at ${fmt(input.now)} but cannot be worked on then`);
       if (leftNow(input, result, task) <= 0) fail(input, 'answers', `${a.task_id} is recommended with nothing left`);
     }
   },
@@ -1687,6 +1688,17 @@ export const ANSWER_RULES = {
       const task = byId.get(o.id);
       if (doableNow(input, result, obligations, task)) fail(input, 'answers', `${next.task_id} (chosen) is recommended while ${o.id} is ${o.state} and could be done now`);
     }
+  },
+  'a block of the plan running now is the next action, unless an event, the way, a rest or something owed outranks it'(input, result, { next }) {
+    const t = input.now;
+    const block = result.blocks.find((b) => b.start_ts <= t && t < b.end_ts);
+    const task = block && input.tasks.find((x) => x.id === block.task_id);
+    if (!task || leftNow(input, result, task) <= 0) return;
+    // A personal block where a personal window overlaps fixed work hours is never recommended there (S-22).
+    if (task.category === 'personal' && windowsByKind(input).work.some(([s, e]) => s <= t && t < e)) return;
+    if (['event', 'prepare', 'rest'].includes(next.kind) || (next.kind === 'task' && next.task_id === task.id)) return;
+    if (next.kind === 'task' && ['at_risk', 'past_recommended_start'].includes(next.reason[0].term)) return;
+    fail(input, 'answers', `${task.id} is planned now at ${fmt(t)}, but the answer is ${next.kind} ${next.task_id ?? ''} (${next.reason.map((r) => r.term).join(', ')})`);
   },
   'at most two alternatives, none the primary, none twice'(input, result, { next }) {
     const ids = next.alternatives.map((a) => a.task_id);

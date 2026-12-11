@@ -73,10 +73,11 @@ export function boundaries(input, plan, obligations, { except } = {}) {
 
 /**
  * Whether `task` can be worked on at `at`: inside its area list, not in an event, busy time or
- * another task's pin (with its way there and back), its earliest start passed and its date not.
+ * another task's pin (with its way there and back), its earliest start passed and its date not
+ * (with `overdue`, a date that has passed does not stop it: work late is still work to do).
  */
-export function workableAt(input, plan, task, at) {
-  if ((task.earliest_start_ts ?? -Infinity) > at || (task.deadline_ts ?? Infinity) <= at) return false;
+export function workableAt(input, plan, task, at, { overdue = false } = {}) {
+  if ((task.earliest_start_ts ?? -Infinity) > at || (!overdue && (task.deadline_ts ?? Infinity) <= at)) return false;
   const area = task.category === 'personal' ? 'personal' : 'work';
   if (!areaLists(windowsOf(input))[area].some(([s, e]) => s <= at && at < e)) return false;
   if ([...input.events, ...(input.busy ?? [])].some((x) => covers(x, at))) return false;

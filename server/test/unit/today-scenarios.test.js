@@ -12,6 +12,7 @@ import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { readPlan } from '../../src/plan-store.js';
 import { readToday, readObligations } from '../../src/today.js';
+import { runIntent } from '../../src/intents.js';
 import { ids } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
@@ -59,4 +60,32 @@ test('a date missed by less than a minute is short by one minute, never zero', (
   const today = readToday(db, at(0, 10, 15), deps);
   assert.deepEqual(today.obligations.map((o) => [o.id, o.short_minutes]), [['r', 1]]);
   assert.deepEqual(today.freedom.caution.map((c) => c.short_minutes), [1]);
+});
+
+/** What Flow says to "what should I do now" at `now`. */
+const spoken = (db, deps, now) => runIntent(db, 'next_action', { now, today: (t) => readToday(db, t, deps) }).spoken;
+
+test('S1: a block running now with less than its minimum block left is still the next action', () => {
+  // Four hours in blocks of at least two, from 15:00: the block 15:00–17:00, then tomorrow.
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 240, min_chunk_minutes: 120, earliest_start_ts: at(0, 15) }] });
+  replan(db, 'test', at(0, 9), deps);
+  assert.deepEqual(placed(db)[0], ['report', at(0, 15), at(0, 17)]);
+  const today = readToday(db, at(0, 15, 30), deps);
+  assert.equal(today.current.id, 'report');
+  assert.deepEqual([today.next_action.kind, today.next_action.task_id, today.next_action.until, today.next_action.reason[0].term], ['task', 'report', at(0, 17), 'planned_now']);
+  assert.match(spoken(db, deps, at(0, 15, 30)), /^Keep going on ‘Report’/);
+  assert.doesNotMatch(spoken(db, deps, at(0, 15, 30)), /no work is planned|Start/);
+  // At the block's first minute it is started, not kept going.
+  assert.match(spoken(db, deps, at(0, 15)), /^Start ‘Report’ now/);
+});
+
+test('S1: a block running now for a task whose date has passed is still the next action', () => {
+  for (const deadline_kind of ['hard', 'soft']) {
+    const { db, deps } = setup({ tasks: [{ id: 'late', title: 'Late', duration_minutes: 60, earliest_start_ts: at(0, 15), deadline_ts: at(0, 15, 15), deadline_kind }] });
+    replan(db, 'test', at(0, 9), deps);
+    assert.deepEqual(placed(db)[0], ['late', at(0, 15), at(0, 16)]);
+    const today = readToday(db, at(0, 15, 30), deps);
+    assert.deepEqual([today.next_action.kind, today.next_action.task_id], ['task', 'late'], deadline_kind);
+    assert.match(spoken(db, deps, at(0, 15, 30)), /^Keep going on ‘Late’/);
+  }
 });

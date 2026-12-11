@@ -308,7 +308,7 @@ At 60 days every case is now inside the 200 ms budget; the heaviest replan (162 
 | 2 | On the way (busy travel or commute, or a travel row of the plan), or an event's or a pin's leaving time within 15 minutes | `prepare`, until that start | `leave_by` |
 | 3 | A break of the plan covers now (the night: `sleep`) | `rest`, until it ends | `break_due` / `sleep` |
 | 4 | An obligation that can be done now is `at_risk`, `behind` or `due_to_start` (behind first by deadline, then the earliest latest start); **not** when the block planned now is of a hard date the plan meets: the plan is not interrupted for a date it already misses, and those become its alternatives | `task` | `at_risk` or `past_recommended_start`, then `deadline` |
-| 5 | A planned block covers now and its task can be done now | `task`, until the end of its session or the next boundary | `planned_now`, then the first of `deadline`, `in_progress`, `asap`, `continues_project` |
+| 5 | A planned block covers now and its task has work left and can be worked on here (however little of the block is left, even below its minimum block, and even when its date has passed) | `task`, until the end of its session or the next boundary; said "keep going on …" once the block has begun | `planned_now`, then the first of `deadline`, `in_progress`, `asap`, `continues_project` |
 | 6 | Fixed work hours, nothing planned now | the work task that can be done now with the earliest planned start; none: `idle` until the window ends (or the next boundary) | `planned_next` + `fits_before`; or `work_hours` |
 | 7 | Own time, nothing planned now | `free`, until free time ends; when something is due that cannot start before the next boundary, `idle` | `time_is_yours` (+ `nothing_fits`); `nothing_fits` |
 
