@@ -239,7 +239,7 @@ export function obligationsOf(input, plan, options = {}) {
   // knows, what it leaves unplaced before the date (or, all placed, what its other issue says);
   // else what the walk found. Never "0 minutes short": under a minute is said as one.
   const shortOf = (task, own, walked) => {
-    if (issues.has(task.id)) return issues.get(task.id);
+    if (issues.has(task.id)) return Math.max(1, issues.get(task.id));
     if (plan.health?.[task.id] === undefined) return Math.max(1, Math.ceil(walked / MIN));
     const ms = unplacedOf(task, own);
     return Math.max(1, ms > 0 ? Math.ceil(ms / MIN) : anyIssue.get(task.id) ?? 1);

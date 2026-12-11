@@ -49,3 +49,14 @@ test('S7: a soft date with no room in the horizon is short, not protected', () =
   assert.deepEqual([o.state, o.short_minutes, o.planned_start], ['at_risk', 60, null]);
   assert.notEqual(readToday(db, at(0, 9), deps).obligations.find((x) => x.id === 'soft')?.state, 'protected');
 });
+
+test('a date missed by less than a minute is short by one minute, never zero', () => {
+  // Due 11:14:40 (a date said as "in an hour"), one hour from 10:15: the block ends at 11:15, the
+  // plan's issue rounds the 20 seconds to 0.
+  const { db, deps } = setup({ tasks: [{ id: 'r', title: 'Report', deadline_ts: at(0, 11, 14) + 40 * 1000, deadline_kind: 'hard' }] });
+  replan(db, 'test', at(0, 10, 15), deps);
+  assert.equal(readPlan(db).issues[0].shortfall_minutes, 0);
+  const today = readToday(db, at(0, 10, 15), deps);
+  assert.deepEqual(today.obligations.map((o) => [o.id, o.short_minutes]), [['r', 1]]);
+  assert.deepEqual(today.freedom.caution.map((c) => c.short_minutes), [1]);
+});

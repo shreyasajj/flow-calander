@@ -1357,7 +1357,7 @@ export function wakeDay(input) {
  * earlier one's deadline (1 in 2); a soft date between them (1 in 3); a hard personal task, which
  * shares discretionary windows with work (1 in 3); a dated task with a block in progress and work
  * reported during it (1 in 3); a dated task with a way there and back (1 in 3); deadlines during the
- * night, during an event and one minute after now (1 in 3 each).
+ * night, during an event, one minute after now and twenty seconds before an hour is done (1 in 3 each).
  */
 export function withAnswerShapes(seed, input) {
   const r = seeded(seed * 2147483647 + 13);
@@ -1384,6 +1384,8 @@ export function withAnswerShapes(seed, input) {
   const event = input.events.find((e) => e.start_ts > input.now);
   if (event && r() < 1 / 3) add('due-in-event', { duration_minutes: 60, deadline_ts: event.start_ts + 10 * MIN, deadline_kind: 'hard' });
   if (r() < 1 / 3) add('due-now', { duration_minutes: 30, deadline_ts: input.now + MIN, deadline_kind: 'hard' });
+  // A date said as "in an hour", seconds and all: an hour from the next grid point misses it by 20 seconds.
+  if (r() < 1 / 3) add('due-in-seconds', { duration_minutes: 60, deadline_ts: base + 60 * MIN - 20 * 1000, deadline_kind: 'hard' });
   return { ...input, tasks, ...(previous ? { previous } : {}) };
 }
 
@@ -1549,6 +1551,11 @@ export const ANSWER_RULES = {
       if (placed < left(task)) fail(input, 'answers', `${o.id} is protected with ${placed} of ${left(task)} minutes placed before its date`);
     }
   },
+  'a returned shortfall is never zero'(input, result, { obligations, freedom }) {
+    for (const [id, minutes] of [...obligations.filter((o) => o.state === 'at_risk' || o.state === 'behind').map((o) => [o.id, o.short_minutes]), ...freedom.caution.map((c) => [c.task_id, c.short_minutes])]) {
+      if (!(minutes >= 1)) fail(input, 'answers', `${id} is said to be ${minutes} minutes short`);
+    }
+  },
   'a spoken or returned shortfall for a task equals its plan issue\'s shortfall when there is one'(input, result, { obligations, freedom, next }) {
     const issueShort = new Map((result.issues ?? []).filter((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small').map((i) => [i.task_id, i.shortfall_minutes]));
     const returned = [
@@ -1557,7 +1564,8 @@ export const ANSWER_RULES = {
       ...[next, ...(next.alternatives ?? [])].flatMap((a) => a.reason.filter((r) => r.term === 'at_risk').map((r) => [a.task_id, r.short_minutes, 'reason'])),
     ];
     for (const [id, minutes, where] of returned) {
-      if (issueShort.has(id) && minutes !== issueShort.get(id)) fail(input, 'answers', `${id}: the ${where} says ${minutes} minutes short, the plan's issue ${issueShort.get(id)}`);
+      // A plan short by less than a minute says 0; the answer says it as the minute it is.
+      if (issueShort.has(id) && minutes !== Math.max(1, issueShort.get(id))) fail(input, 'answers', `${id}: the ${where} says ${minutes} minutes short, the plan's issue ${issueShort.get(id)}`);
     }
     // What is said is built from what is returned: every "N minutes short" spoken is one of them.
     const today = { next_action: next, freedom, current: null, next_transition: null, status: 'confirmed', unknowns: [] };
