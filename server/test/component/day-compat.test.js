@@ -93,6 +93,21 @@ test('a database from before this phase plans the same blocks after the upgrade'
   });
 });
 
+test('an upgraded database still has day shape off and the offer pending', async () => {
+  await withLegacy(async (server) => {
+    const { data: profile } = await server.api('/profile');
+    assert.deepEqual([profile.values.day_shape.value, profile.values.day_shape.source], [false, 'migrated']);
+    assert.deepEqual((await server.api('/day')).data.shape, { on: false, offer: true });
+    assert.equal((await server.api('/status')).data.profile.day_shape, false);
+    // Not now: the value becomes stated and the offer ends, with nothing planned differently.
+    const { data: before } = await server.api('/schedule');
+    const declined = await server.api('/profile', { method: 'PUT', body: { values: { day_shape: false } } });
+    assert.equal(declined.status, 200);
+    assert.deepEqual((await server.api('/day')).data.shape, { on: false, offer: false });
+    assert.deepEqual(declined.data.schedule.blocks.map((b) => [b.id, b.start_ts, b.end_ts]), before.blocks.map((b) => [b.id, b.start_ts, b.end_ts]));
+  });
+});
+
 test('a day that ended before it started reads as off', async () => {
   await withLegacy(async (server, dataDir) => {
     const { data: settings } = await server.api('/settings');

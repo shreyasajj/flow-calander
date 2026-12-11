@@ -223,7 +223,9 @@ From P3 it also has `plan`, the plan currently stored (every value `null` before
 "plan": { "id": "…", "generated_at": 1765300000000, "reason": "task.changed", "duration_ms": 4, "moved_minutes": 0, "issues": 0 }
 ```
 
-`reason` is why that plan was made (`task.changed`, `event.changed`, `settings.changed`, `calendar.synced`, `capture.processed`, `federation`, `startup`, `tick`, `retry`, `manual`, `block.locked`). `issues` is a count. A replan that changes nothing stores no plan, so these describe the last plan that changed something.
+`reason` is why that plan was made (`task.changed`, `event.changed`, `settings.changed`, `calendar.synced`, `capture.processed`, `federation`, `startup`, `tick`, `retry`, `manual`, `block.locked`; from P4 also `day.profile`, `profile.changed`). `issues` is a count. A replan that changes nothing stores no plan, so these describe the last plan that changed something.
+
+From P4 it also has `profile: { "version": 7, "day_shape": true }`: the operating profile's version and whether day shape is on (§4a.6).
 
 Later phases add keys (`plan`, `notifications`, `integrations`). Clients must ignore unknown keys.
 
@@ -493,6 +495,22 @@ Field messages: `required`, `invalid`, `too long`, `out of range`, `off step`, `
 ```
 
 `shape` lists what is not work, in start order (ties: kind, then id): for now one `travel` row per event buffer (with `event_id`; busy travel of no event has neither id) and per task's way there or back (with `task_id`). Rows of one owner that touch are one; a row ends at the horizon at the latest; rows that have ended are left out. When day shape is on, a `recovery` row follows each focus session of at least the minimum length (`{ "kind": "recovery", "start_ts", "end_ts", "task_id" }`, where `task_id` is the session's last task); a row cut short by the next block also has `"relaxed": true`. See SCHEDULING.md §8.3. A `transition` row (`{ "kind": "transition", "start_ts", "end_ts", "task_id" }`, naming the block it leads to) covers a gap that a change of kind of activity decides. `relaxed` lists what a deadline relaxed, as `[{ "rule": "utilisation", "task_ids": ["t1"] }]`: with day shape on, a personal task with a soft deadline that used time the day's target keeps free (SCHEDULING.md §8.5). When an obligation (a hard deadline) would otherwise be missed, the plan may shorten breaks to the profile's shortest, then drop transitions (SCHEDULING.md §8.4): `{ "rule": "recovery", "task_ids" }` names the obligations of each session followed by a break shorter than the profile's (and of the block after it), `{ "rule": "transitions", "task_ids" }` the obligations either side of a gap shorter than its transition. `relaxed` is in the order recovery, transitions, utilisation; a rule with no task is left out. An issue for a missed deadline may give `{ "type": "breaks", "minutes" }`: the time the shortest breaks still hold in the task's window. An issue's `because` may then hold `{ "type": "kept_free", "minutes" }`, listed first: free time in the task's window that the target holds back. A plan stored before this phase reads with both empty; a row that only ended does not count as a change of plan. The block objects are unchanged.
+
+### 4a.6 New: the operating profile, and turning day shape on
+
+Full sign-in only; no token scope reaches these routes.
+
+| Route | Request | Response |
+|---|---|---|
+| `GET /api/profile` | – | `{ version, values: { key: { value, source, default } }, transitions: [{ from, to, minutes, source }] }` |
+| `PUT /api/profile` | `{ version?, values?: { key: value \| null }, transitions?: [{ from, to, minutes \| null }] }` | the profile as `GET` gives it, plus `schedule` |
+
+Keys and ranges (minutes on the 15-minute grid unless said): `day_shape` (boolean; `true` on a new database, `false` with source `migrated` on one from before P4), `focus.preferred_minutes` 30–240 (default 150), `focus.min_minutes` 15–120 (60), `focus.max_minutes` 60–300 (180), `recovery.minutes` 15–120 (45), `recovery.min_minutes` 15–120 (15), `small_task.minutes` 15–60 (30), `utilisation.percent` 10–100 (65, any integer), `sleep.bedtime_minute` 1080–1800 (1410 = 23:30; above 1440 is after midnight, any integer), `sleep.minutes` 240–720 (480), `day.rollover_minute` 0–720 (240 = 04:00), `transition.same_context_minutes` 0–120 (10, any integer), `transition.default_minutes` 0–120 (15, any integer). `source` is `default` (never written), `migrated` or `stated`. `null` returns a key to its default. A transition pair (`from`, `to`: a kind of activity or `*`, not both `*`; `minutes` 0–240) is stated; `minutes: null` removes a stated pair, and a seeded pair goes back to its seed.
+
+- `400 { code: "invalid_request", fields }` names every mistake (`unknown` for a key Flow does not know; `above focus.max_minutes` and the like when min ≤ preferred ≤ max or `recovery.min_minutes` ≤ `recovery.minutes` would not hold on the result); nothing is written.
+- `409 { code: "conflict", current }` when `version` is sent and is not the current one; without `version` a write is never stale (§4.2).
+- Every write replans (reason `profile.changed`). When a value that shapes the plan changes (any key above, or a transition), the replan is fresh: pins and a block in progress stay, everything else is planned again under the new rules. Stating the value a key already has (as "Not now" on the offer does with `day_shape: false`) moves nothing.
+- With `day_shape` on the plan uses sessions, breaks, transitions, the share of personal time and the night's sleep (SCHEDULING.md §8); with it off the plan is block for block the plan of P3. `GET /api/day` reports `shape: { on, offer }`, `offer` being true while the value is `false` with source `migrated`.
 
 ---
 

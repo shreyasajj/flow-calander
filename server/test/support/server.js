@@ -7,6 +7,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
 
 const serverDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -40,8 +41,13 @@ export async function waitFor(fn, { timeout = 15000, interval = 100, what = 'con
 /**
  * Start a real Flow server. With `dataDir`, it uses (and keeps) that data
  * directory, so a test can restart a server on the same database.
+ *
+ * A new database has day shape on (P4). Unless `dayShape` is true, a database that has not said
+ * (no day_shape row: a new one) has it turned off before the first request, as on a database from
+ * before P4, so the tests of what came before keep testing exactly that; the tests of day shape
+ * ask for it. A database that has said (an upgraded one, or a restart) is left as it is.
  */
-export async function startServer(env = {}, { dataDir: keptDir } = {}) {
+export async function startServer(env = {}, { dataDir: keptDir, dayShape = false } = {}) {
   const dataDir = keptDir || fs.mkdtempSync(path.join(os.tmpdir(), 'flow-test-'));
   const logs = [];
   // Don't leak the test runner's own context into the server process.
@@ -75,6 +81,15 @@ export async function startServer(env = {}, { dataDir: keptDir } = {}) {
     throw new Error(`${e.message}\n${logs.join('')}`, { cause: e });
   }
   const url = `http://127.0.0.1:${port}`;
+  if (!dayShape) {
+    // Straight into the table, beside the running server (WAL): no request, no replan, no revision.
+    const db = new Database(path.join(dataDir, 'flow.db'));
+    try {
+      db.prepare("INSERT OR IGNORE INTO profile (key, value, source, updated_at) VALUES ('day_shape', 'false', 'migrated', 0)").run();
+    } finally {
+      db.close();
+    }
+  }
 
   let token = null;
   const api = async (p, { method = 'GET', body, headers = {}, auth = true } = {}) => {

@@ -599,15 +599,21 @@ const total = (short) => [...short.values()].reduce((a, b) => a + b, 0);
 
 /**
  * Whether the plan has, before `until`, a gap the ladder's rung `level` would shorten: a break after
- * a session of at least the minimum (1), or a transition above zero (2).
+ * a session of at least the minimum that holds an obligation or is followed by one (1), or a
+ * transition above zero next to an obligation (2). A rung changes nothing else.
  */
 function gapToShorten(input, result, level, until) {
   const timeline = [...input.past, ...result.blocks].sort(byStart);
-  if (level === 1) return streaksOf(timeline).some((s) => s.end - s.start >= input.shape.min && s.end < until);
   const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+  const hard = (b) => b && taskById.has(b.task_id) && isHard(taskById.get(b.task_id));
+  if (level === 1) {
+    return streaksOf(timeline).some((s) => s.end - s.start >= input.shape.min && s.end < until
+      && (s.blocks.some(hard) || hard(timeline[s.last + 1])));
+  }
   return timeline.some((a, i) => {
     const b = timeline[i + 1];
-    return b && a.end_ts < until && taskById.has(a.task_id) && taskById.has(b.task_id) && needBetween(input.shape, { task: taskById.get(a.task_id) }, { task: taskById.get(b.task_id) }) > 0;
+    return b && a.end_ts < until && (hard(a) || hard(b)) && taskById.has(a.task_id) && taskById.has(b.task_id)
+      && transitionMinutes(input.shape.transition, taskById.get(a.task_id), taskById.get(b.task_id)) > 0;
   });
 }
 

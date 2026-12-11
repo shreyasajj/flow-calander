@@ -12,6 +12,7 @@ import { startTick } from '../../src/tick.js';
 import { readPlan, getKv } from '../../src/plan-store.js';
 import { scenario, ids } from '../support/plan-corpus.js';
 import { applyHours, setOverride } from '../../src/day-profiles.js';
+import { writeProfile } from '../../src/profile.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -24,11 +25,14 @@ const SETTINGS = { horizonDays: 7, workHours: weekdays, personalHours: weekdays 
 
 /**
  * A database holding `input` (a corpus scenario or tasks and events), and the service's dependencies.
- * The hours of `settings` are written to the usual week, as PUT /api/settings does.
+ * The hours of `settings` are written to the usual week, as PUT /api/settings does. Day shape is
+ * off, as on a database from before P4: the tests of the service as P3 built it hold unchanged; the
+ * tests of day shape turn it on.
  */
 function setup({ tasks = [], events = [], settings = SETTINGS } = {}) {
   const db = new Database(':memory:');
   migrate(db, MIGRATIONS);
+  writeProfile(db, { values: { day_shape: false } }, { now: 0 });
   const write = ids('w');
   applyHours(db, 'work', settings.workHours, { now: 0, makeId: write });
   applyHours(db, 'personal', settings.personalHours, { now: 0, makeId: write });
@@ -458,4 +462,129 @@ test('a profile with commute keeps the time around work free', () => {
     { start_ts: at(0, 17), end_ts: at(0, 18), type: 'commute' },
   ]);
   assert.deepEqual(spans(computePlan(db, at(0, 6, 30), deps)), [['p', at(0, 9), at(0, 11)]]);
+});
+
+// ---------- day shape (P4 Task 12) ----------
+
+/** Turn day shape on or off, as PUT /api/profile does. */
+const dayShape = (db, on) => writeProfile(db, { values: { day_shape: on } }, { now: 0 });
+
+test('with day shape off the planner is given no rules', () => {
+  // Fifty databases with day shape off and every other number of the profile changed: the input is
+  // the one Task 5 built, key for key; no rules, no days, no sleep, nothing from the stored plan.
+  const KEYS = ['tasks', 'events', 'settings', 'now', 'previous', 'fresh', 'windows', 'busy', 'makeId'];
+  for (const seed of range(1, 50)) {
+    const { input, db, deps } = corpus(seed);
+    dayShape(db, false);
+    writeProfile(db, { values: { 'focus.preferred_minutes': 90, 'recovery.minutes': 30, 'utilisation.percent': 40, 'sleep.bedtime_minute': 1320 }, transitions: [{ from: 'admin', to: 'rest', minutes: 50 }] }, { now: 0 });
+    replan(db, 'task.changed', input.now, deps);
+    const given = planInput(db, input.now, deps);
+    assert.deepEqual(Object.keys(given).sort(), [...KEYS].sort(), `seed ${seed}`);
+    assert.ok(given.busy.every((b) => b.type !== 'sleep'), `seed ${seed}: sleep`);
+  }
+});
+
+test('with it on the planner is given the profile\'s numbers, the days and the night', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a' }] });
+  dayShape(db, true);
+  writeProfile(db, { values: { 'focus.preferred_minutes': 90, 'recovery.minutes': 30, 'small_task.minutes': 45 }, transitions: [{ from: 'admin', to: 'rest', minutes: 50 }] }, { now: 0 });
+  const given = planInput(db, at(0, 8), deps);
+  assert.deepEqual(given.shape.focus, { preferred: 90, min: 60, max: 180 });
+  assert.deepEqual(given.shape.recovery, { minutes: 30, min: 15 });
+  assert.equal(given.shape.smallTask, 45);
+  assert.equal(given.shape.transition.pairs['admin>rest'], 50);
+  assert.deepEqual([given.shape.transition.sameContext, given.shape.transition.fallback], [10, 15]);
+  // Days by the 04:00 rollover, at the profile's 65%; the night from 23:30 for eight hours.
+  const monday = given.days.find((d) => d.day === '2030-01-07');
+  assert.deepEqual([monday.from, monday.to, monday.percent], [at(0, 4), at(1, 4), 65]);
+  assert.ok(given.busy.some((b) => b.type === 'sleep' && b.start_ts === at(0, 23, 30) && b.end_ts === at(1, 7, 30)));
+  assert.deepEqual([given.previousShape, given.past, given.previousRelaxed], [[], [], []]);
+});
+
+test('a day profile\'s own target reaches the planner', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a' }] });
+  dayShape(db, true);
+  setOverride(db, '2030-01-08', 'recovery', { now: 0 });
+  const { days } = planInput(db, at(0, 8), deps);
+  assert.deepEqual(days.filter((d) => ['2030-01-07', '2030-01-08'].includes(d.day)).map((d) => d.percent), [65, 30]);
+});
+
+test('replanning unchanged data writes nothing, with day shape on', () => {
+  for (const seed of range(1, 60)) {
+    const { input, db, deps, changes, count } = corpus(seed);
+    dayShape(db, true);
+    replan(db, 'task.changed', input.now, deps);
+    const n = changes();
+    const before = readPlan(db);
+    replan(db, 'tick', input.now, deps);
+    assert.equal(changes(), n, `seed ${seed}: rows written`);
+    assert.deepEqual(readPlan(db), before, `seed ${seed}`);
+    assert.equal(count('plans'), 1, `seed ${seed}`);
+  }
+});
+
+test('replanning every 30 seconds for six hours with day shape on writes a plan only when a block or a break ends', () => {
+  const { db, deps, count } = setup({ tasks: [{ id: 'long', duration_minutes: 600, min_chunk_minutes: 30 }] });
+  dayShape(db, true);
+  replan(db, 'task.changed', at(0, 8), deps);
+  const ends = new Set();
+  const stored = () => readPlan(db);
+  for (let t = at(0, 8, 0.5); t <= at(0, 14); t += 30 * 1000) {
+    const before = stored();
+    const boundaries = [...before.blocks.map((b) => b.end_ts), ...before.shape.map((r) => r.end_ts)];
+    const why = replanIfDue(db, t, deps);
+    if (why) ends.add(t);
+    // A plan is written only when a block's end has passed (the tick's reason) or a row ended.
+    if (count('plans') > 0 && why) assert.ok(boundaries.some((e) => e <= t), `a plan at ${new Date(t).toISOString()} with nothing ended`);
+  }
+  assert.ok(ends.size >= 1 && ends.size <= 6, `${ends.size} replans`);
+});
+
+test('the rollover is a reason to plan; midnight alone is not a second one', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 30 }] });
+  dayShape(db, true);
+  // Planned at 22:00 on Monday: its block is tomorrow, nothing ends tonight.
+  replan(db, 'task.changed', at(0, 22), deps);
+  assert.equal(planDue(db, at(0, 23)), null);
+  // Midnight: a new calendar date (P3's reason), planned once.
+  assert.equal(planDue(db, at(1, 0, 1)), 'new_day');
+  replanIfDue(db, at(1, 0, 1), deps);
+  assert.equal(planDue(db, at(1, 3, 59)), null);
+  // 04:00: the owner's new day.
+  assert.equal(planDue(db, at(1, 4, 1)), 'new_day');
+  replanIfDue(db, at(1, 4, 1), deps);
+  assert.equal(planDue(db, at(1, 4, 2)), null);
+  assert.equal(getKv(db, 'plan_shape_day'), '2030-01-08');
+  // Off, the rollover is not read.
+  dayShape(db, false);
+  db.prepare("UPDATE kv SET value = 'old' WHERE key = 'plan_shape_day'").run();
+  assert.equal(planDue(db, at(1, 4, 3)), null);
+});
+
+test('a break in progress is read from the last plan and kept', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 300, min_chunk_minutes: 30 }] });
+  dayShape(db, true);
+  const first = replan(db, 'task.changed', at(0, 9), deps);
+  const row = first.shape.find((r) => r.kind === 'recovery');
+  assert.ok(row, 'a break after the first session');
+  // In the middle of that break the plan still holds it, and the next block starts after it.
+  const mid = row.start_ts + 5 * MIN;
+  const given = planInput(db, mid, deps);
+  assert.ok(given.previousShape.some((r) => r.kind === 'recovery' && r.start_ts === row.start_ts));
+  const next = replan(db, 'tick', mid, deps);
+  assert.ok(next.blocks.every((b) => b.start_ts <= row.start_ts || b.start_ts >= row.end_ts));
+});
+
+test('a whole replan of 200 tasks with day shape on stays within the budget', () => {
+  const times = [];
+  for (let i = 0; i < 6; i++) {
+    const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30 });
+    const { db, deps } = setup({ tasks: input.tasks, events: input.events, settings: input.settings });
+    dayShape(db, true);
+    const started = performance.now();
+    replan(db, 'startup', input.now, deps);
+    if (i > 0) times.push(performance.now() - started);
+  }
+  times.sort((a, b) => a - b);
+  assert.ok(times[2] < 300, `median ${times[2].toFixed(1)} ms for a whole replan, budget 300 ms`);
 });

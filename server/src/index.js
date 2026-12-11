@@ -18,6 +18,7 @@ import { installCapture } from './routes/capture.js';
 import { installAuth } from './routes/auth.js';
 import { installSchedule } from './routes/schedule.js';
 import { installDay } from './routes/day.js';
+import { installProfile } from './routes/profile.js';
 import { safeEqual } from './auth.js';
 import { validateSettings } from './settings.js';
 import { hoursFromWindows, applyHours } from './day-profiles.js';
@@ -100,6 +101,7 @@ const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, 
 // First below the sign-in, so its revision counter sees every route after it.
 installSchedule(app, { db, replan: replanNow });
 installDay(app, { db, uid, replan: replanNow, now: () => Date.now() });
+installProfile(app, { db, replan: replanNow, now: () => Date.now() });
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env });
 
 /** Every task field a client may set: normalizeTask's, the planning fields, travel and the kind of activity, validated. */

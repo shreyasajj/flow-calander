@@ -113,6 +113,17 @@ export function readPlan(db) {
 }
 
 /**
+ * What the next plan with day shape on reads from the newest stored plan: its shape rows (a break
+ * in progress is kept), the blocks that had ended a short while ago when it was made, and what it
+ * relaxed. → { shape, past, relaxed }, each [] when there is none
+ */
+export function planMemory(db) {
+  const plan = latestPlan(db);
+  const { shape = [], past = [], relaxed = [] } = plan ? JSON.parse(plan.summary) : {};
+  return { shape, past, relaxed };
+}
+
+/**
  * The current plan, as GET /api/status describes it. Every value is null before the first plan.
  * → { id, generated_at, reason, duration_ms, moved_minutes, issues: <count> }
  */
@@ -130,7 +141,7 @@ export function planStatus(db) {
 const liveShape = (shape = [], now) => JSON.stringify(shape.filter((r) => r.end_ts > now));
 
 /**
- * Write `plan` ({ blocks, health, issues, shape?, relaxed? }) in one transaction. When no block
+ * Write `plan` ({ blocks, health, issues, shape?, relaxed?, past? }) in one transaction. When no block
  * differs and health, issues, the shape rows that have not ended and what was relaxed equal the
  * current plan's, nothing is written at all. With `clock` (a replan nothing
  * but the clock asked for: the tick, a calendar sync, start-up) issues only need to say the same
@@ -161,6 +172,9 @@ export function storePlan(db, plan, { reason, now, durationMs, makeId, clock = f
         health: plan.health, issues: plan.issues, counts, moved_minutes: diff.moved_minutes,
         // Written only when there is something: a plan without them reads as before P4.
         ...(plan.shape?.length ? { shape: plan.shape } : {}), ...(plan.relaxed?.length ? { relaxed: plan.relaxed } : {}),
+        // The blocks that ended a short while ago, with day shape on: once no longer stored, the
+        // next plan still counts them in their session. Not compared: they only age.
+        ...(plan.past?.length ? { past: plan.past } : {}),
       }), durationMs,
     );
     const remove = db.prepare('DELETE FROM schedule_blocks WHERE id = ?');

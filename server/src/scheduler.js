@@ -4,8 +4,9 @@
 import { performance } from 'node:perf_hooks';
 import { planSchedule, horizonEndOf } from './plan.js';
 import { readDayModel } from './day-profiles.js';
-import { expandWindows, expandBusy } from './day-windows.js';
-import { readPlan, storePlan, getKv, setKv, deleteKv } from './plan-store.js';
+import { expandWindows, expandBusy, daysBetween, dayOf, profileFor } from './day-windows.js';
+import { readPlan, storePlan, getKv, setKv, deleteKv, planMemory } from './plan-store.js';
+import { profileValues } from './profile.js';
 import { dayKey } from './recurrence.js';
 
 /**
@@ -32,7 +33,10 @@ function eventTravel(events) {
  * (or the start of an earlier stored block that has not ended) to the horizon: the planner judges a
  * block in progress and a pin against windows that began before now. Busy time is the commute of
  * office days and each timed event's travel buffers. The weekday hours of the settings are not
- * passed: the tables hold them.
+ * passed: the tables hold them. With day shape on (profile `day_shape`), also: the rules of a day
+ * (`shape`), the owner's days by the rollover with each one's target (`days`), the night's sleep
+ * as busy time, and from the newest stored plan its shape rows, the blocks that ended a short
+ * while ago and what it relaxed. Off, none of these: the planner makes the plan of P3.
  * deps = { getSettings(), makeId() }      options = { fresh? }
  */
 export function planInput(db, now, deps, options = {}) {
@@ -42,7 +46,9 @@ export function planInput(db, now, deps, options = {}) {
   const to = horizonEndOf({ horizonDays }, now);
   const model = readDayModel(db);
   const events = db.prepare('SELECT id, title, start_ts, end_ts, travel_before_minutes, travel_after_minutes FROM events WHERE all_day = 0').all();
-  return {
+  const profile = profileValues(db);
+  const on = profile.day_shape === true;
+  const input = {
     tasks: db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all(),
     events: events.map(({ travel_before_minutes: _b, travel_after_minutes: _a, ...e }) => e),
     settings: { horizonDays },
@@ -50,8 +56,20 @@ export function planInput(db, now, deps, options = {}) {
     previous,
     fresh: Boolean(options.fresh),
     windows: expandWindows(model, from, to),
-    busy: [...expandBusy(model, {}, from, to), ...eventTravel(events)],
+    busy: [...expandBusy(model, on ? { sleep: profile.sleep } : {}, from, to), ...eventTravel(events)],
     makeId: deps.makeId,
+  };
+  // Day shape off: nothing more, the plan of P3 (docs/SCHEDULING.md §8).
+  if (!on) return input;
+  const memory = planMemory(db);
+  return {
+    ...input,
+    shape: { focus: profile.focus, recovery: profile.recovery, smallTask: profile.smallTask, transition: profile.transition },
+    // Each day by the rollover at its day type's own target, else the profile's.
+    days: daysBetween(from, to, profile.rollover).map((d) => ({ ...d, percent: profileFor(model, d.day)?.utilisation_percent ?? profile.utilisation })),
+    previousShape: memory.shape,
+    past: memory.past,
+    previousRelaxed: memory.relaxed,
   };
 }
 
@@ -68,7 +86,7 @@ export function computePlan(db, now, deps, options = {}) {
  * Top up repeating events, plan, store the differences, tell listeners: 'plan.changed' when the
  * plan changed, else 'events.changed' when only repeat occurrences were added or moved. On failure
  * sets kv plan_dirty and rethrows; on success clears it. Records kv plan_day (the local day of
- * `now`) when it changes.
+ * `now`) and plan_shape_day (the owner's day by the rollover) when they change.
  * deps = { getSettings(), refreshSeries(now) → occurrences written, makeId(), emit(type, payload) }
  * options = { fresh?, inputsChanged? }
  * → the stored schedule (readPlan)
@@ -84,6 +102,8 @@ export function replan(db, reason, now, deps, options = {}) {
     stored = storePlan(db, plan, { reason, now, durationMs: Math.round(performance.now() - started), makeId: deps.makeId, clock });
     deleteKv(db, 'plan_dirty');
     setKv(db, 'plan_day', dayKey(now));
+    // The owner's day by the rollover: with day shape on, a new one is a reason to plan.
+    setKv(db, 'plan_shape_day', dayOf(now, profileValues(db).rollover));
   } catch (e) {
     setKv(db, 'plan_dirty', '1');
     throw e;
@@ -95,12 +115,16 @@ export function replan(db, reason, now, deps, options = {}) {
 
 /**
  * Why the tick should plan now: 'dirty' (a replan failed), 'block_ended' (a stored block's end has
- * passed), 'new_day' (the local day differs from kv plan_day), or null. Reads only.
+ * passed), 'new_day' (the local day differs from kv plan_day; with day shape on, also the owner's
+ * day by the rollover from kv plan_shape_day, so the day's budget follows the owner's day), or
+ * null. Reads only.
  */
 export function planDue(db, now) {
   if (getKv(db, 'plan_dirty')) return 'dirty';
   if (db.prepare('SELECT 1 FROM schedule_blocks WHERE end_ts <= ? LIMIT 1').get(now)) return 'block_ended';
   if (getKv(db, 'plan_day') !== dayKey(now)) return 'new_day';
+  const profile = profileValues(db);
+  if (profile.day_shape === true && getKv(db, 'plan_shape_day') !== dayOf(now, profile.rollover)) return 'new_day';
   return null;
 }
 

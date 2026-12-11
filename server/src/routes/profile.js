@@ -1,0 +1,40 @@
+// The operating profile over HTTP: read it, change it. A change replans (reason `profile.changed`);
+// one that changes where blocks may go (a key of SHAPE_KEYS, or a transition) replans from scratch,
+// pins and a block in progress kept, so positions made under the old rules do not hold the old
+// shape in place. Full sign-in only: no token scope reaches these routes.
+import { readProfile, writeProfile, ProfileError, SHAPE_KEYS } from '../profile.js';
+
+const invalid = (res, fields) => res.status(400).json({ error: `Invalid ${Object.keys(fields)[0] || 'request'}`, code: 'invalid_request', fields });
+
+/**
+ * @param app  Express app (sign-in already required under /api)
+ * @param {{ db, replan, now }} deps   replan(reason, { fresh }) → the stored schedule; now() → ms
+ */
+export function installProfile(app, { db, replan, now }) {
+  app.get('/api/profile', (req, res) => res.json(readProfile(db)));
+
+  app.put('/api/profile', (req, res) => {
+    const body = req.body ?? {};
+    if (typeof body !== 'object' || Array.isArray(body)) return invalid(res, { request: 'invalid' });
+    const { version, values, transitions } = body;
+    if (version !== undefined && !Number.isInteger(version)) return invalid(res, { version: 'invalid' });
+    const before = readProfile(db);
+    // A version sent and stale is a conflict; no version is never stale (API.md §4.2).
+    if (version !== undefined && version !== before.version) {
+      return res.status(409).json({ error: 'The profile changed since it was read', code: 'conflict', current: before });
+    }
+    try {
+      writeProfile(db, { values: values === undefined ? {} : values, transitions: transitions === undefined ? [] : transitions }, { now: now() });
+    } catch (e) {
+      if (!(e instanceof ProfileError)) throw e;
+      return invalid(res, e.fields);
+    }
+    // From scratch only when a value that shapes the plan is now different: stating the value a key
+    // already had ("Not now" on the offer) keeps every block where it is.
+    const after = readProfile(db);
+    const pairs = (p) => JSON.stringify(p.transitions.map(({ from, to, minutes }) => [from, to, minutes]));
+    const fresh = SHAPE_KEYS.some((key) => before.values[key].value !== after.values[key].value) || pairs(before) !== pairs(after);
+    const schedule = replan('profile.changed', { fresh });
+    res.json({ ...after, schedule });
+  });
+}

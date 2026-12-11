@@ -12,6 +12,7 @@ import {
 } from '../capture.js';
 import { say } from '../say.js';
 import { planStatus } from '../plan-store.js';
+import { readProfile } from '../profile.js';
 
 const CODES = { 400: 'invalid_request', 404: 'not_found', 409: 'conflict' };
 const PATHS = ['/api/capture', '/api/captures', '/api/capture-items', '/api/say'];
@@ -178,6 +179,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       captures: { pending: queue.pending, oldest_pending_at: queue.oldest, last_error: failed?.last_error ?? null },
       ai: { ...ai },
       plan: planStatus(db),
+      profile: (({ version, values }) => ({ version, day_shape: values.day_shape.value }))(readProfile(db)),
     });
   });
 

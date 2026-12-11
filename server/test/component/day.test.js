@@ -22,7 +22,7 @@ const blocksOf = (schedule, id) => schedule.blocks.filter((b) => b.task_id === i
 const plus = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 
 before(async () => {
-  server = await startServer({ APP_PASSWORD: PASSWORD });
+  server = await startServer({ APP_PASSWORD: PASSWORD }, { dayShape: true });
   await clearSeed(server);
   assert.equal((await put('/settings', { workHours: every('08:00', '20:00'), personalHours: every('06:00', '23:00', false) })).status, 200);
 });
