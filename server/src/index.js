@@ -671,13 +671,19 @@ app.post('/api/federation/propose', (req, res) => {
       notify(`${buddy.name} tried to add “${task.title}” but it couldn't fit in your schedule${task.deadline_ts ? ' before the deadline' : ''}.`, 'error');
       return res.json({ ok: false, reason: 'no_room' });
     }
-    const schedule = acted.link(replanNow('federation'));
+    // The task is kept from here on: whatever the replan does, it is answered as added.
+    let schedule;
+    try {
+      schedule = acted.link(replanNow('federation'));
+    } catch (e) {
+      console.warn('replan after federation failed:', e.name);
+      schedule = readPlan(db);
+    }
     const firstBlock = schedule.blocks
       .filter((b) => b.task_id === task.id)
       .sort((a, b) => a.start_ts - b.start_ts)[0];
-    // Not at risk means it was planned in full, so it has a first block.
-    notify(`${buddy.name} added “${task.title}” to your schedule, starting ${new Date(firstBlock.start_ts).toLocaleString()}.`, 'success');
-    res.json({ ok: true, scheduled_start: firstBlock.start_ts });
+    notify(`${buddy.name} added “${task.title}” to your schedule${firstBlock ? `, starting ${new Date(firstBlock.start_ts).toLocaleString()}` : ''}.`, 'success');
+    return res.json({ ok: true, scheduled_start: firstBlock?.start_ts ?? null });
   } catch (e) {
     res.status(400).json({ ok: false, error: e.message });
   }

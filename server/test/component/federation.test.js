@@ -3,6 +3,10 @@
 // to each other is covered by test/integration/federation.test.js.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
 import { startServer, clearSeed } from '../support/server.js';
 import { startFake, UNREACHABLE } from '../support/fakes.js';
 
@@ -205,5 +209,26 @@ describe('edge cases', () => {
     assert.deepEqual(data, { ok: false, reason: 'no_room' });
     assert.equal(await taskTitled('Read every book'), undefined);
     assert.equal((await lastNotification()).message, "Sam tried to add “Read every book” but it couldn't fit in your schedule.");
+  });
+
+  test('a task added whose plan cannot be stored at once is still answered as added', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-buddy-'));
+    const own = await startServer({}, { dataDir });
+    try {
+      await clearSeed(own);
+      await own.api('/buddies', { method: 'POST', body: { name: 'Sam', url: buddyFake.url, secret: SECRET } });
+      // Beside the server: storing a plan fails for a moment (the check before the task is kept plans in memory only).
+      const side = new Database(path.join(dataDir, 'flow.db'));
+      side.exec("CREATE TRIGGER no_plan BEFORE INSERT ON plans BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+      const r = await fetch(`${own.url}/api/federation/propose`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-flow-secret': SECRET }, body: JSON.stringify({ title: 'Kept anyway', duration_minutes: 30 }) });
+      side.exec('DROP TRIGGER no_plan');
+      side.close();
+      assert.equal(r.status, 200);
+      assert.deepEqual(await r.json(), { ok: true, scheduled_start: null });
+      assert.ok((await own.api('/tasks')).data.some((t) => t.title === 'Kept anyway'));
+    } finally {
+      await own.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });
