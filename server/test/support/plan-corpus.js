@@ -1637,6 +1637,14 @@ export const ANSWER_RULES = {
       if (placed < left(task)) fail(input, 'answers', `${o.id} is protected with ${placed} of ${left(task)} minutes placed before its date`);
     }
   },
+  'a soft date\'s shortfall is what the plan leaves unplaced before it, when it leaves any'(input, result, { obligations }) {
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    for (const o of obligations.filter((x) => x.deadline_kind === 'soft' && (x.state === 'at_risk' || x.state === 'behind') && result.health?.[x.id])) {
+      const task = byId.get(o.id);
+      const unplaced = left(task) - minutesBefore(result.blocks.filter((b) => b.task_id === o.id), o.deadline_ts, countsFrom(task, input.now));
+      if (unplaced > 0 && o.short_minutes !== Math.ceil(unplaced)) fail(input, 'answers', `${o.id} (soft) is said ${o.short_minutes} minutes short; the plan leaves ${unplaced} unplaced before its date`);
+    }
+  },
   'a returned shortfall is never zero'(input, result, { obligations, freedom }) {
     for (const [id, minutes] of [...obligations.filter((o) => o.state === 'at_risk' || o.state === 'behind').map((o) => [o.id, o.short_minutes]), ...freedom.caution.map((c) => [c.task_id, c.short_minutes])]) {
       if (!(minutes >= 1)) fail(input, 'answers', `${id} is said to be ${minutes} minutes short`);
