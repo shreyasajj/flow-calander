@@ -1664,6 +1664,13 @@ export const ANSWER_RULES = {
       }
     }
   },
+  'asked what is overdue, the answer names the first open tasks whose date has passed, and only them'(input, result, { obligations }) {
+    const deps = { now: input.now, obligations: () => ({ obligations, status: 'confirmed', unknowns: [] }) };
+    const { spoken, results: [{ items }] } = runIntent(null, 'obligations', { ...deps, text: 'what is overdue' });
+    const passed = obligations.filter((o) => o.deadline_ts <= input.now).slice(0, 3).map((o) => o.id);
+    if (JSON.stringify(items.map((i) => i.id)) !== JSON.stringify(passed)) fail(input, 'answers', `asked what is overdue, named ${items.map((i) => i.id)} for ${passed}`);
+    if (/overdue/i.test(spoken) || (passed.length && / is due /.test(spoken))) fail(input, 'answers', `asked what is overdue: "${spoken}"`);
+  },
   'a soft date never changes a hard obligation\'s latest start'(input, result, { obligations, read }) {
     const hardOnly = read({ ...input, tasks: input.tasks.filter((t) => t.deadline_ts == null || t.deadline_kind === 'hard') }, result).obligations;
     // The latest start (walked hard dates first, checked alone); the recommended start reads the rest of the plan, soft dates and all.

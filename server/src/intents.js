@@ -1,8 +1,8 @@
 // Spoken commands answered from the calendar without a model: "what's my plan today", "what's
 // next", "good morning" (which starts the day), and the questions of P5: "what should I do now",
-// "am I free", "do I have an hour", "can I take tonight off", "what are my deadlines", "why that".
-// Only a whole sentence counts, so a thought that merely contains such words is captured and
-// interpreted as usual. Everything said names only what was read in the same call.
+// "am I free", "do I have an hour", "can I take tonight off", "what are my deadlines", "what is
+// overdue", "why that". Only a whole sentence counts, so a thought that merely contains such words
+// is captured and interpreted as usual; so is one that names another day or a recurrence. Everything said names only what was read in the same call.
 // Takes the database as an argument; never imports ./db.js; never calls a model.
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -38,6 +38,9 @@ const LONG = 12;
  * often the start of a thought the speech recogniser cut off, so it is captured, not answered; so
  * is a lone "why" or "morning".
  */
+/** Another day or a recurrence: "tomorrow", "on Friday", "next week", "every morning". */
+const OTHER_DAY = /\b(?:tomorrow|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekends?|weekdays?|week|month|year|every|each|daily|weekly|monthly|mornings|evenings|nights)\b/;
+
 const PATTERNS = [
   ['plan_today', new RegExp('^(?:'
     + '(?:whats|what is) (?:my|the) (?:plan|schedule|agenda)(?:(?: for)? today)?'
@@ -52,16 +55,19 @@ const PATTERNS = [
   // little to write on (it may be the first word of a thought the recogniser cut off).
   ['day_start', /^(?:(?:im|i am) (?:awake|up)(?: now)?|i (?:just )?woke up|good morning|(?:lets )?start (?:my|the) day|(?:im|i am) starting (?:my|the) day)$/],
   ['next_action', /^(?:what should i (?:do (?:now|next|right now)|be doing(?: now| right now)?|work on(?: now| next| right now)?)|what now|what do i do (?:now|next))$/],
-  ['evening_off', /^(?:can i (?:take|have) (?:tonight|the evening|this evening|the night) off|(?:is my evening|am i) free tonight|is (?:tonight|this evening) free)$/],
+  ['evening_off', /^(?:(?:can|could) i (?:take|have) (?:tonight|the evening|this evening|the night) off|(?:is my evening|am i) free tonight|is (?:tonight|this evening|the evening|my evening) free)$/],
+  // A length said anywhere in "do I have time to …" is the length asked about: "do I have time to
+  // go out for two hours" checks two hours (without one it is `freedom`).
   ['time_for', new RegExp('^(?:'
     + `do i have (?:time for )?${LENGTH}(?: free| to spare| left)?`
-    + `|can i (?:have|take) (?:another (?:hour|${LENGTH})|${LENGTH})(?: off| more)?`
+    + `|(?:can|could) i (?:have|take) (?:another (?:hour|${LENGTH})|${LENGTH})(?: off| more)?`
+    + `|(?:can|could) i (?:go out|head out|step out|go) for ${LENGTH}`
     + `|(?:is there room for|give me) another (?:hour|${LENGTH})`
-    + `|do i have time for an? (?:\\d+|${NUMBER_WORDS.join('|')}) (?:minute|hour) [a-z0-9 ]+`
+    + `|do i have time (?:to|for) (?:[a-z0-9]+ )*${LENGTH}(?: [a-z0-9]+)*`
     + ')$'), LONG],
   ['freedom', /^(?:am i free(?: now| right now)?|how long can i keep (?:going|working)|how long do i have(?: now| left)?|how much time do i have(?: now| left)?|when do i have to stop|do i have time (?:to|for) [a-z0-9 ]+)$/, LONG],
-  ['obligations', /^(?:what are my deadlines|(?:whats|what is) (?:at risk|protected|due)|what do i have to do)$/],
-  ['why', /^(?:why (?:that|this)|why are you recommending (?:this|that)|why should i do (?:that|this))$/],
+  ['obligations', /^(?:what are my deadlines|(?:whats|what is) (?:at risk|protected|due|overdue|past due|past its date)|what do i have to do)$/],
+  ['why', /^(?:why (?:that|this|now)|why are you recommending (?:this|that)|why should i do (?:that|this))$/],
 ];
 
 /** The intent of a whole sentence, or null. Only a whole-sentence match counts. */
@@ -69,23 +75,30 @@ export function matchIntent(text) {
   const sentence = normalizeUtterance(text);
   if (!sentence) return null;
   const words = sentence.split(' ').length;
+  if (OTHER_DAY.test(sentence)) return null;
   return PATTERNS.find(([, pattern, max = MAX_WORDS]) => words <= max && pattern.test(sentence))?.[0] ?? null;
 }
 
+/** The shortest and longest stretch a sentence may ask about, in minutes. */
+const SHORTEST = 15;
+const LONGEST = 720;
+
 /**
  * The length a sentence asks for, in minutes, on the 15-minute grid (rounded up, 15 to 720; "another
- * hour" and anything without a length: an hour), and whether it is "another" (after what is
- * happening now). → { minutes, another }
+ * hour" and anything without a length: an hour), whether it is "another" (after what is happening
+ * now), and which limit was applied when the length said was outside them.
+ * → { minutes, another, limited: null | 'shortest' | 'longest' }
  */
 export function lengthOf(text) {
   const sentence = normalizeUtterance(text);
-  const m = sentence.match(/(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half an|an?) (minutes?|mins?|hours?|hrs?)/);
+  const m = sentence.match(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half an|an?) (minutes?|mins?|hours?|hrs?)/);
   let raw = 60;
   if (m) {
     const n = m[1] === 'half an' ? 0.5 : m[1] === 'a' || m[1] === 'an' ? 1 : /^\d+$/.test(m[1]) ? Number(m[1]) : NUMBER_WORDS.indexOf(m[1]) + 1;
     raw = m[2].startsWith('h') ? n * 60 : n;
   }
-  return { minutes: Math.min(720, Math.max(15, Math.ceil(raw / 15) * 15)), another: /\banother\b/.test(sentence) };
+  const limited = raw > LONGEST ? 'longest' : raw < SHORTEST ? 'shortest' : null;
+  return { minutes: Math.min(LONGEST, Math.max(SHORTEST, Math.ceil(raw / 15) * 15)), another: /\banother\b/.test(sentence), limited };
 }
 
 /** "9 AM", "9:30 AM", "12 PM", in the server's planning time zone. */
@@ -104,9 +117,10 @@ function dayWords(ts, now) {
   const days = Math.round((midnight(ts) - midnight(now)) / DAY);
   if (days === 0) return '';
   if (days === 1) return 'tomorrow';
+  if (days === -1) return 'yesterday';
   const d = new Date(ts);
   const weekday = d.toLocaleDateString('en-US', { weekday: 'long' });
-  if (days < NEXT_WINDOW_DAYS) return `on ${weekday}`;
+  if (Math.abs(days) < NEXT_WINDOW_DAYS) return `on ${weekday}`;
   return `on ${weekday} ${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'long' })}`;
 }
 /** "at 9 AM", "tomorrow at 9 AM", "on Friday at 9 AM". */
@@ -286,9 +300,11 @@ function checkWords(c, now, what) {
 const checkItems = (c) => c.moved.map((m) => ({ type: 'task', id: m.task_id, title: m.title, start_ts: m.to_ts, end_ts: null }));
 
 function timeForAnswer(text, deps) {
-  const { minutes, another } = lengthOf(text);
+  const { minutes, another, limited } = lengthOf(text);
   const c = deps.check(deps.now, another ? { span: 'after_current', minutes } : { minutes });
-  return { spoken: checkWords(c, deps.now, minutesWords(minutes)) + estimateWords(c), topic: 'time_for', items: checkItems(c), data: c };
+  // A length outside what is checked is said with the limit used, before the answer.
+  const limit = limited ? `The ${limited} I can check is ${minutesWords(minutes)}. ` : '';
+  return { spoken: limit + checkWords(c, deps.now, minutesWords(minutes)) + estimateWords(c), topic: 'time_for', items: checkItems(c), data: c };
 }
 
 function eveningAnswer(deps) {
@@ -302,12 +318,18 @@ function eveningAnswer(deps) {
   return { spoken: checkWords(c, deps.now, 'the evening off').replace(/^Yes, the evening off fits\./, 'Yes, you can take the evening off.') + estimateWords(c), topic: 'evening_off', items: checkItems(c), data: c };
 }
 
-function obligationsAnswer(read, now) {
-  const all = read.obligations;
-  if (!all.length) return { spoken: `Nothing with a date is open.${estimateWords(read)}`, topic: 'obligations', items: [], data: { obligations: [] } };
+/**
+ * The open tasks with a date, the first three said; asked what is overdue (or past due), only those
+ * whose date has passed, said as "was due" (never "overdue": no penalty wording).
+ */
+function obligationsAnswer(read, now, text) {
+  const passed = /\b(?:overdue|past)\b/.test(normalizeUtterance(text));
+  const all = passed ? read.obligations.filter((o) => o.deadline_ts <= now) : read.obligations;
+  const none = passed ? 'Nothing is past its date.' : 'Nothing with a date is open.';
+  if (!all.length) return { spoken: `${none}${estimateWords(read)}`, topic: 'obligations', items: [], data: { obligations: [] } };
   const first = all.slice(0, NAMED_LATER);
   const said = first.map((o) => {
-    const due = `${q(o.title)} is due ${atTime(o.deadline_ts, now)}`;
+    const due = `${q(o.title)} ${o.deadline_ts <= now ? 'was' : 'is'} due ${atTime(o.deadline_ts, now)}`;
     if (o.state === 'behind') return `${due}: it is ${o.short_minutes} minutes behind.`;
     if (o.state === 'at_risk') return `${due}: the plan is ${o.short_minutes} minutes short.`;
     if (o.recommended_start === null) return `${due}.`;
@@ -336,7 +358,7 @@ const QUESTIONS = {
   freedom: (text, deps) => freedomAnswer(deps.today(deps.now), deps.now),
   time_for: timeForAnswer,
   evening_off: (text, deps) => eveningAnswer(deps),
-  obligations: (text, deps) => obligationsAnswer(deps.obligations(deps.now), deps.now),
+  obligations: (text, deps) => obligationsAnswer(deps.obligations(deps.now), deps.now, text),
   why: (text, deps) => whyAnswer(deps.explain(deps.now), deps.now),
 };
 

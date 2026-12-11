@@ -367,11 +367,15 @@ const QUESTIONS = {
     'do I have time for a walk', 'do I have time to finish the slides before the meeting starts'],
   time_for: ['do I have an hour', 'do I have time for two hours', 'do I have 30 minutes free', 'do I have half an hour', 'do I have twelve hours to spare',
     'can I have another hour', 'can I take 2 hours', 'can I take another 30 minutes', 'can I take two hours off', 'is there room for another hour',
-    'give me another hour', 'give me another 45 minutes', 'do I have time for a 30 minute walk', 'do I have time for an 2 hour nap before dinner'],
+    'give me another hour', 'give me another 45 minutes', 'do I have time for a 30 minute walk', 'do I have time for an 2 hour nap before dinner',
+    // A length said anywhere in "do I have time to …" is the length asked about.
+    'do I have time to go out for two hours', 'can I go out for two hours', 'could I go out for an hour', 'could I take an hour off', 'could I have another hour'],
   evening_off: ['can I take tonight off', 'can I take the evening off', 'can I have this evening off', 'can I take the night off', 'is my evening free tonight',
-    'am I free tonight', 'can I have tonight off', 'is tonight free'],
-  obligations: ['what are my deadlines', 'what is at risk', "what's at risk", 'what is protected', 'what do I have to do', "what's due"],
-  why: ['why that', 'why this', 'why are you recommending this', 'why are you recommending that', 'why should I do that', 'Why that?'],
+    'am I free tonight', 'can I have tonight off', 'is tonight free', 'is my evening free', 'is the evening free', 'is this evening free',
+    'could I take tonight off', 'could I have the evening off'],
+  obligations: ['what are my deadlines', 'what is at risk', "what's at risk", 'what is protected', 'what do I have to do', "what's due",
+    'what is overdue', "what's overdue", 'what is past due', 'whats past its date'],
+  why: ['why that', 'why this', 'why are you recommending this', 'why are you recommending that', 'why should I do that', 'Why that?', 'why now', 'Why now?'],
 };
 /** Near misses: each stays a thought, captured and interpreted as usual. */
 const STILL_THOUGHTS = [
@@ -383,6 +387,15 @@ const STILL_THOUGHTS = [
   "what's due on the invoice", 'deadlines for the grant are in March', "what's at risk if the roof leaks",
   "what's next week's plan for the kitchen", 'what do I have to do to renew the passport before the trip next month',
   'do I have time to call the plumber and then go to the shop and buy milk', 'am I free tonight to see Sam',
+  // Another day or a recurrence: a plan for later, not a question about now (captured, interpreted as usual).
+  'do I have time to call the plumber tomorrow', 'do I have time for a walk on Saturday', 'do I have time to go running every morning',
+  'do I have time for a 30 minute walk tomorrow', 'can I take an hour off on Friday', 'can I go out for two hours on Sunday',
+  'how much time do I have this weekend', 'am I free next week', 'do I have time to read each evening', 'do I have an hour daily',
+  'what should I do tomorrow', 'what is due next Monday', 'what are my deadlines this month',
+  // Near misses of the questions added in review.
+  'what is overdue on the car insurance', 'overdue', 'the library books are overdue', 'is my evening free on Friday', 'my evening is free',
+  'could I take an hour off work to see the doctor next week', 'could I', 'why now of all times did the boiler break', 'now why',
+  'what am I behind on with the garden', 'go out for two hours',
 ];
 
 test('each listed question is recognised', () => {
@@ -398,8 +411,68 @@ test('a length is read from digits and from words', () => {
     ['do I have two hours', 120, false], ['do I have 90 minutes', 90, false], ['do I have half an hour', 30, false], ['do I have an hour', 60, false],
     ['do I have 10 minutes', 15, false], ['do I have 20 hours', 720, false], ['do I have a minute', 15, false], ['do I have eleven hours', 660, false],
     ['can I take another 30 minutes', 30, true], ['give me another hour', 60, true], ['do I have 2 hrs', 120, false], ['do I have 40 mins', 45, false],
+    ['do I have time to go out for two hours', 120, false], ['can I go out for two hours', 120, false], ['do I have time to plan hours of work', 60, false],
   ];
-  for (const [text, minutes, another] of cases) assert.deepEqual(lengthOf(text), { minutes, another }, text);
+  for (const [text, minutes, another] of cases) assert.deepEqual([lengthOf(text).minutes, lengthOf(text).another], [minutes, another], text);
+});
+
+test('a length beyond what is checked says the limit', () => {
+  assert.equal(lengthOf('do I have 20 hours').limited, 'longest');
+  assert.equal(lengthOf('do I have a minute').limited, 'shortest');
+  assert.equal(lengthOf('do I have 10 minutes').limited, 'shortest');
+  for (const text of ['do I have 12 hours', 'do I have 15 minutes', 'do I have 40 mins', 'give me another hour']) assert.equal(lengthOf(text).limited, null, text);
+  const say = (text) => answer('time_for', text, { now: NOW, check: () => CHECKS[0] }).spoken;
+  assert.equal(say('do I have 20 hours'), 'The longest I can check is 12 hours. Yes, 12 hours fits. Nothing moves. I have not changed anything.');
+  assert.equal(say('do I have a minute'), 'The shortest I can check is 15 minutes. Yes, 15 minutes fits. Nothing moves. I have not changed anything.');
+  assert.equal(say('do I have two hours'), 'Yes, 2 hours fits. Nothing moves. I have not changed anything.');
+});
+
+test('a length said inside "do I have time to …" is checked, not the free time now', () => {
+  const asks = [];
+  const deps = { now: NOW, check: (now, query) => { asks.push(query); return CHECKS[0]; } };
+  const said = 'do I have time to go out for two hours';
+  answer(matchIntent(said), said, deps);
+  answer(matchIntent('can I go out for two hours'), 'can I go out for two hours', deps);
+  assert.deepEqual(asks, [{ minutes: 120 }, { minutes: 120 }]);
+});
+
+test('property: any question said with another day or a recurrence after it is a thought', () => {
+  const later = ['tomorrow', 'on Friday', 'next week', 'every morning', 'each evening', 'this weekend', 'daily', 'on Sunday'];
+  for (const [, list] of Object.entries(QUESTIONS)) {
+    for (const s of list) for (const when of later) assert.equal(matchIntent(`${s.replace(/[?!]$/, '')} ${when}`), null, `${s} ${when}`);
+  }
+});
+
+test('property: every length said is checked on the grid, at least what was said, and the limit is said when it is not', () => {
+  const say = (n, unit) => answer('time_for', `do I have time to go out for ${n} ${unit}`, { now: NOW, check: () => CHECKS[0] }).spoken;
+  for (const [unit, per] of [['minutes', 1], ['hours', 60]]) {
+    for (let n = 1; n <= (unit === 'hours' ? 30 : 900); n += 1) {
+      const sentence = `do I have time to go out for ${n} ${unit}`;
+      if (sentence.split(' ').length <= 12) assert.equal(matchIntent(sentence), 'time_for', sentence);
+      const { minutes, limited } = lengthOf(sentence);
+      const raw = n * per;
+      assert.equal(minutes % 15, 0, sentence);
+      assert.ok(minutes >= 15 && minutes <= 720, sentence);
+      assert.equal(limited, raw > 720 ? 'longest' : raw < 15 ? 'shortest' : null, sentence);
+      if (!limited) assert.ok(minutes >= raw && minutes - raw < 15, sentence);
+      assert.equal(/^The (?:longest|shortest) I can check is/.test(say(n, unit)), limited !== null, sentence);
+    }
+  }
+});
+
+test('what has passed its date is said on its own, without the word "overdue"', () => {
+  const passed = { now: NOW, status: 'confirmed', unknowns: [], obligations: [
+    ob('t1', 'Report', 'protected'),
+    ob('t2', 'Tax', 'behind', { deadline_ts: at(-1, 12), latest_start: null, recommended_start: null, short_minutes: 30 }),
+    ob('t3', 'Visa', 'behind', { deadline_ts: at(-20, 9), latest_start: null, recommended_start: null, short_minutes: 60 }),
+  ] };
+  const a = answer('obligations', 'what is overdue', { now: NOW, obligations: () => passed });
+  assert.equal(a.spoken, '‘Tax’ was due yesterday at 12 PM: it is 30 minutes behind. ‘Visa’ was due on Wednesday 19 December at 9 AM: it is 60 minutes behind.');
+  assert.deepEqual(a.results[0].items.map((i) => i.id), ['t2', 't3']);
+  assert.deepEqual(a.results[0].data.obligations.map((o) => o.id), ['t2', 't3']);
+  assert.doesNotMatch(a.spoken, /overdue/);
+  assert.equal(answer('obligations', 'what is past due', { now: NOW, obligations: () => OBLIGATIONS[1] }).spoken, 'Nothing is past its date.');
+  assert.equal(answer('obligations', 'what are my deadlines', { now: NOW, obligations: () => passed }).results[0].items.length, 3, 'the whole list otherwise');
 });
 
 // Fixtures: what today.js returns, written out, so that every way of saying it is reached.
