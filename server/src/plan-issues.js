@@ -217,7 +217,8 @@ function extraDays(input, result, problem, { hard }) {
     let most = 0;
     for (let minutes = 15; minutes <= MAX_EXTRA_MINUTES; minutes += 15) {
       const end = localAt(y, m, d, startMinute + minutes);
-      if (end > task.deadline_ts || end - start > MAX_EXTRA_MINUTES * MIN) break;
+      // Within the date (a window of one date ends by its midnight: POST /api/day/:day/windows).
+      if (end > task.deadline_ts || end - start > MAX_EXTRA_MINUTES * MIN || startMinute + minutes > 24 * 60) break;
       if (within(hard, start, end) || within(pins, start, end) || within(list, start, end) || within(other, start, end)) break;
       most = minutes;
     }

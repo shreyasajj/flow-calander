@@ -1252,6 +1252,7 @@ export function checkExtraHours(input, result, issue, option) {
   const say = `seed ${input.seed}: ${JSON.stringify(option)} for ${issue.task_id}`;
   assert.ok(['hard_deadline_miss', 'window_too_small'].includes(issue.kind), `${say}: only for a deadline`);
   assert.ok(option.minutes <= 180 && option.minutes % 15 === 0 && option.end_minute - option.start_minute === option.minutes, `${say}: at most three hours, on the grid`);
+  assert.ok(option.start_minute % 15 === 0 && option.end_minute <= 24 * 60, `${say}: on the quarter hours of its date, ending by its midnight`);
   assert.equal(option.area, task.category === 'personal' ? 'personal' : 'work', `${say}: the task's area`);
   assert.ok(w.start_ts >= input.now && w.end_ts <= task.deadline_ts && w.end_ts - w.start_ts <= 180 * MIN, `${say}: after now and by the deadline`);
   const byId = new Map(input.tasks.map((t) => [t.id, t]));
@@ -1290,7 +1291,7 @@ export function extraCouldHelp(input, result, issue, planFn) {
     if (start < Math.max(input.now, task.earliest_start_ts ?? -Infinity)) break;
     if (start >= task.deadline_ts) continue;
     const t = new Date(start);
-    for (let minutes = 15; minutes <= 180; minutes += 15) {
+    for (let minutes = 15; minutes <= 180 && t.getHours() * 60 + t.getMinutes() + minutes <= 24 * 60; minutes += 15) {
       const option = { action: 'add_window', day: dateName(t), start_minute: t.getHours() * 60 + t.getMinutes(), end_minute: t.getHours() * 60 + t.getMinutes() + minutes, area, minutes };
       const w = extraWindow(option);
       if (w.end_ts > task.deadline_ts || w.end_ts - w.start_ts > 180 * MIN) break;

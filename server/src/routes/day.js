@@ -126,7 +126,8 @@ export function installDay(app, { db, uid, replan, changeDays, now, startDay }) 
     const id = uid();
     const changed = refused(res, () => changeDays(() => addDayWindow(db, day, req.body ?? {}, { id, now: at }), { release: false, remember: windowPlanKey(id) }));
     if (!changed) return undefined;
-    res.status(201).json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule });
+    // The same window again is the one there: 200, nothing written or planned.
+    res.status(changed.value.id === id ? 201 : 200).json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule });
   });
 
   app.delete('/api/day/:day/windows/:id', (req, res) => {

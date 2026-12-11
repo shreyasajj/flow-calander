@@ -99,9 +99,11 @@ export function readDayModel(db, { fromDay } = {}) {
 /** The most extra windows one date may have. */
 export const MAX_EXTRA_WINDOWS = 4;
 const EXTRA_SOURCES = ['option', 'manual'];
+/** The longest extra window an add_window option offers (plan-issues.js MAX_EXTRA_MINUTES). */
+const MAX_OPTION_MINUTES = 180;
 const extraSpec = v.object({
   start_minute: v.integer({ min: 0, max: 1439 }),
-  end_minute: v.integer({ min: 1, max: 2880 }),
+  end_minute: v.integer({ min: 1, max: 1440 }),
   area: v.oneOf(['work', 'personal']),
   discretionary: v.optional(v.boolean),
   source: v.optional(v.oneOf(EXTRA_SOURCES)),
@@ -117,16 +119,26 @@ export function addDayWindow(db, day, fields, { id, now }) {
   if (result.fields) throw new DayProfileError(result.fields);
   const w = result.value;
   if (w.end_minute <= w.start_minute) throw new DayProfileError({ end_minute: 'not after start_minute' });
-  // Never inside the other area's fixed hours that date: personal time is not taken out of work
-  // hours, nor work out of personal ones (the planner offers none such either).
+  // On the planner's quarter hours, within the date.
+  if (w.start_minute % 15) throw new DayProfileError({ start_minute: 'off step' });
+  if (w.end_minute % 15) throw new DayProfileError({ end_minute: 'off step' });
+  const source = w.source ?? 'option';
+  if (source === 'option' && w.end_minute - w.start_minute > MAX_OPTION_MINUTES) throw new DayProfileError({ end_minute: 'too long' });
+  // The same window again: the one there, nothing written.
+  const same = db.prepare('SELECT * FROM day_windows WHERE day = ? AND start_minute = ? AND end_minute = ? AND area = ? AND discretionary = ? AND source = ?')
+    .get(day, w.start_minute, w.end_minute, w.area, w.discretionary ? 1 : 0, source);
+  if (same) return toExtra(same);
   const [y, m, d] = day.split('-').map(Number);
-  const from = localAt(y, m - 1, d, w.start_minute);
-  const to = localAt(y, m - 1, d, w.end_minute);
+  const windows = expandWindows(readDayModel(db), localAt(y, m - 1, d, w.start_minute), localAt(y, m - 1, d, w.end_minute));
+  // Time its area already has that date (its own hours, a discretionary window, another extra window) is not added again.
+  if (windows.some((x) => x.area === w.area || x.discretionary)) throw new DayProfileError({ start_minute: `overlaps ${w.area} hours` });
+  // Never inside the other area's fixed hours: personal time is not taken out of work hours, nor
+  // work out of personal ones (the planner offers none such either).
   const other = w.area === 'work' ? 'personal' : 'work';
-  if (expandWindows(readDayModel(db), from, to).some((x) => x.area === other && !x.discretionary)) throw new DayProfileError({ area: `inside ${other} hours` });
+  if (windows.some((x) => x.area === other && !x.discretionary)) throw new DayProfileError({ area: `inside ${other} hours` });
   if (db.prepare('SELECT COUNT(*) AS n FROM day_windows WHERE day = ?').get(day).n >= MAX_EXTRA_WINDOWS) throw new DayProfileError({ day: 'too many' });
   db.prepare(`INSERT INTO day_windows (id, day, start_minute, end_minute, area, discretionary, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(id, day, w.start_minute, w.end_minute, w.area, w.discretionary ? 1 : 0, w.source ?? 'option', now);
+    .run(id, day, w.start_minute, w.end_minute, w.area, w.discretionary ? 1 : 0, source, now);
   return toExtra(db.prepare('SELECT * FROM day_windows WHERE id = ?').get(id));
 }
 

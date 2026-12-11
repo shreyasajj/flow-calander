@@ -345,8 +345,8 @@ describe('extra hours for one date', () => {
     const [today] = await days(1);
     const day = plus(today.day, 3);
     const at = (h) => midnight(day) + h * H;
-    const { data: created } = await post('/tasks', { title: 'Night owl', duration_minutes: 60, earliest_start_ts: at(23), deadline_ts: at(26), deadline_kind: 'hard' });
-    const added = await post(`/day/${day}/windows`, { start_minute: 23 * 60, end_minute: 26 * 60, area: 'work' });
+    const { data: created } = await post('/tasks', { title: 'Night owl', duration_minutes: 60, earliest_start_ts: at(22), deadline_ts: at(24), deadline_kind: 'hard' });
+    const added = await post(`/day/${day}/windows`, { start_minute: 22 * 60, end_minute: 24 * 60, area: 'work' });
     assert.equal(added.status, 201);
     const night = added.data.day.busy.find((b) => b.type === 'sleep');
     assert.ok(night, 'the night is busy time');
@@ -373,10 +373,19 @@ describe('extra hours for one date', () => {
     const day = plus(today.day, 6);
     const ids = [];
     for (let i = 0; i < 4; i++) ids.push((await post(`/day/${day}/windows`, { ...window, start_minute: 1200 + i * 60, end_minute: 1230 + i * 60, source: 'manual' })).data.day.extra_windows.at(-1).id);
-    assert.deepEqual((await post(`/day/${day}/windows`, window)).data.fields, { day: 'too many' });
+    assert.deepEqual((await post(`/day/${day}/windows`, { ...window, start_minute: 1410, end_minute: 1440 })).data.fields, { day: 'too many' });
+    // Off the quarter hours, past midnight, more than three hours from an option.
+    for (const [body, fields] of [
+      [{ ...window, start_minute: 1325 }, { start_minute: 'off step' }], [{ ...window, end_minute: 1500 }, { end_minute: 'out of range' }],
+      [{ ...window, start_minute: 1200, end_minute: 1440 }, { end_minute: 'too long' }],
+    ]) assert.deepEqual((await post(`/day/${plus(today.day, 5)}/windows`, body)).data.fields, fields, JSON.stringify(body));
     // Personal time inside work hours (08:00–20:00 here) is refused: the planner never offers it either.
     const inside = await post(`/day/${plus(today.day, 5)}/windows`, { start_minute: 600, end_minute: 660, area: 'personal' });
     assert.deepEqual([inside.status, inside.data.fields], [400, { area: 'inside work hours' }]);
+    assert.deepEqual((await post(`/day/${day}/windows`, { ...window, start_minute: 1200, end_minute: 1215 })).data.fields, { start_minute: 'overlaps personal hours' }, 'time its area has');
+    // The same window again: 200 with the one there, nothing more.
+    const again = await post(`/day/${day}/windows`, { ...window, start_minute: 1200, end_minute: 1230, source: 'manual' });
+    assert.deepEqual([again.status, again.data.day.extra_windows.length, again.data.day.extra_windows[0].id], [200, 4, ids[0]]);
     for (const id of ids) assert.equal((await del(`/day/${day}/windows/${id}`)).status, 200);
   });
 });
