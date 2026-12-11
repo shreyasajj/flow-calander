@@ -32,8 +32,12 @@ export const actorOf = (principal) => (principal?.kind === 'token' ? `integratio
  */
 export const clockOf = (ts) => {
   const d = new Date(ts);
-  const hours = d.getHours();
-  const minutes = d.getMinutes();
+  return clockOfMinute(d.getHours() * 60 + d.getMinutes());
+};
+/** A minute of the day (as day hours are stored; 1440, the end of the day, is midnight) on the same clock: 1050 → "5:30 PM". */
+export const clockOfMinute = (minute) => {
+  const hours = Math.floor(minute / 60) % 24;
+  const minutes = minute % 60;
   return `${hours % 12 || 12}${minutes ? `:${String(minutes).padStart(2, '0')}` : ''} ${hours < 12 ? 'AM' : 'PM'}`;
 };
 const cut = (text) => (text.length > SUMMARY_MAX ? `${text.slice(0, SUMMARY_MAX - 1)}…` : text);

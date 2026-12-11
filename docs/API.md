@@ -694,7 +694,7 @@ Each route below is one **act** (one line in the journal, with the rows it chang
 | `PATCH /api/blocks/:id` | `block.pin` / `block.unpin` | "‘T’ 2 PM pinned" / "… free to move again" |
 | `POST /api/schedule/replan` with `fresh: true` | `plan.fresh` | "Planned again from scratch"; `journal: null` when no block moved. Without `fresh` it is not an act and the reply has no `journal` |
 | `PUT /api/day/:day/profile` | `day.type` | "Thursday 10 January is now ‘Day off’" / "… is back to its usual type" |
-| `POST`/`DELETE /api/day/:day/windows…` | `day.hours` | "Thursday 10 January: work 17:00–18:30 added" / "… taken away" |
+| `POST`/`DELETE /api/day/:day/windows…` | `day.hours` | "Thursday 10 January: work 5 PM–6:30 PM added" / "… taken away" |
 | `POST /api/day/start`, "good morning" by voice | `day.start` | "Day started at 10:40 AM" (a day already started: `journal: null`) |
 | `POST /api/capture-items/:id/apply`, `PATCH /api/capture-items/:id` | `capture.apply`, `capture.item` | "‘T’ added from the inbox" / "‘T’ dismissed" (the item reply gains `journal`) |
 

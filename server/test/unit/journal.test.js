@@ -7,7 +7,7 @@ import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import {
   act, note, setPlan, listEntries, getLine, getEntry, prune, quoted, titleOf, JournalError,
-  dataChanges, auditSummary, actorOf, clockOf, NOT_AUDITED, MAX_CHANGES, IMAGES_KEPT_MS, ENTRIES_KEPT_MS, ENTRIES_KEPT,
+  dataChanges, auditSummary, actorOf, clockOf, clockOfMinute, NOT_AUDITED, MAX_CHANGES, IMAGES_KEPT_MS, ENTRIES_KEPT_MS, ENTRIES_KEPT,
 } from '../../src/journal.js';
 import { sayTime } from '../../src/intents.js';
 
@@ -284,4 +284,12 @@ test('a line says the time on the clock voice uses: 2:49 PM, 3 PM, 12:15 AM', ()
   assert.equal(clockOf(Date.UTC(2030, 0, 7, 0, 15)), '12:15 AM');
   // One clock for every sentence: what a line says and what voice says are the same words.
   for (const h of [0, 9, 12, 15, 23]) assert.equal(clockOf(Date.UTC(2030, 0, 7, h, 30)), sayTime(Date.UTC(2030, 0, 7, h, 30)));
+});
+
+test('hours of a day are said on the same clock, and the end of the day is midnight', () => {
+  assert.equal(clockOfMinute(0), '12 AM');
+  assert.equal(clockOfMinute(5 * 60), '5 AM');
+  assert.equal(clockOfMinute(17 * 60 + 30), '5:30 PM');
+  assert.equal(clockOfMinute(12 * 60), '12 PM');
+  assert.equal(clockOfMinute(1440), '12 AM');
 });

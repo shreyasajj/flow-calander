@@ -185,6 +185,15 @@ describe('what a line says', () => {
     assert.ok(!text.includes('Private'));
   });
 
+  test('hours added to a day and taken away are said on the clock voice uses', async () => {
+    const day = dayAhead(3);
+    const added = await send('POST', `/day/${day}/windows`, { start_minute: 5 * 60, end_minute: 6 * 60 + 30, area: 'work' });
+    assert.match(added.data.journal.summary, /: work 5 AM–6:30 AM added$/);
+    const id = read((db) => db.prepare('SELECT id FROM day_windows WHERE day = ? AND start_minute = ?').get(day, 5 * 60).id);
+    const gone = await send('DELETE', `/day/${day}/windows/${id}`);
+    assert.match(gone.data.journal.summary, /: work 5 AM–6:30 AM taken away$/);
+  });
+
   test('deleting a task answers with a line that can be undone', async () => {
     const task = await newTask('Expenses');
     const { data } = await send('DELETE', `/tasks/${task.id}`);

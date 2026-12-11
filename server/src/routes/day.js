@@ -4,7 +4,7 @@
 // (scheduler.js changeDays). Choosing the type a day already has writes nothing and plans nothing.
 // Full sign-in only: no token scope reaches these routes.
 import { describeDays, todayOf, DayStartError } from '../day.js';
-import { quoted, actorOf } from '../journal.js';
+import { quoted, actorOf, clockOfMinute } from '../journal.js';
 import { readDayModel, createDayProfile, updateDayProfile, deleteDayProfile, setWeekdays, setOverride, isDay, DayProfileError, addDayWindow, removeDayWindow } from '../day-profiles.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -33,7 +33,6 @@ function refused(res, fn) {
 
 /** A date as a line names it: "Thursday 10 January". */
 const dateWords = (day) => new Date(utcOf(day)).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
-const hm = (minutes) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 
 /** The kv key of the plan remembered when the extra window `id` was added. */
 const windowPlanKey = (id) => `day_window_plan:${id}`;
@@ -156,7 +155,7 @@ export function installDay(app, { db, uid, replan, acting, changeDays, now, star
     const id = uid();
     const changed = refused(res, () => changeAsAct(req, res, {
       verb: 'day.hours', entity: { type: 'day', id: day },
-      summary: (w) => `${dateWords(day)}: ${w.area} ${hm(w.start_minute)}–${hm(w.end_minute)} added`,
+      summary: (w) => `${dateWords(day)}: ${w.area} ${clockOfMinute(w.start_minute)}–${clockOfMinute(w.end_minute)} added`,
     }, () => addDayWindow(db, day, req.body ?? {}, { id, now: at }), { release: false, remember: windowPlanKey(id) }));
     if (!changed) return undefined;
     // The same window again is the one there: 200, nothing written or planned.
@@ -169,7 +168,7 @@ export function installDay(app, { db, uid, replan, acting, changeDays, now, star
     if (!window) return notFound(res, 'Window');
     const changed = changeAsAct(req, res, {
       verb: 'day.hours', entity: { type: 'day', id: day },
-      summary: `${dateWords(day)}: ${window.area} ${hm(window.start_minute)}–${hm(window.end_minute)} taken away`,
+      summary: `${dateWords(day)}: ${window.area} ${clockOfMinute(window.start_minute)}–${clockOfMinute(window.end_minute)} taken away`,
     }, () => removeDayWindow(db, day, id), { release: false, restore: windowPlanKey(id) });
     res.json({ day: describeDays(db, now(), { day }).days[0], schedule: changed.schedule, journal: changed.journal });
   });
