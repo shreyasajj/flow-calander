@@ -29,3 +29,19 @@ test('an overloaded plan with reasons and options stays within the budget', () =
   const ms = median(() => planSchedule({ ...input, tasks, makeId: ids('b') }));
   assert.ok(ms < BUDGET_MS, `median ${ms.toFixed(1)} ms, budget ${BUDGET_MS} ms`);
 });
+
+test('the same plans with the shape of a day stay within the budget', () => {
+  // Windows from day profiles for 30 days, sleep every night, commute, travel and forty more busy intervals.
+  const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30, day: {} });
+  const busy = [...input.busy, ...Array.from({ length: 40 }, (_, i) => ({ start_ts: input.now + i * 17 * 60 * 60 * 1000, end_ts: input.now + (i * 17 + 1) * 60 * 60 * 1000, type: 'travel' }))];
+  assert.ok(input.windows.length > 30 && busy.length >= 70, `${input.windows.length} windows, ${busy.length} busy`);
+  const day = 24 * 60 * 60 * 1000;
+  const hard = Array.from({ length: 40 }, (_, i) => ({
+    id: `h${i}`, title: `Obligation ${i}`, priority: 'high', status: 'todo', category: i % 3 ? 'work' : 'personal',
+    duration_minutes: 240, min_chunk_minutes: 60, deadline_ts: input.now + ((i % 5) + 1) * day, deadline_kind: 'hard', created_at: i,
+  }));
+  for (const tasks of [input.tasks, [...input.tasks, ...hard]]) {
+    const ms = median(() => planSchedule({ ...input, tasks, busy, makeId: ids('b') }));
+    assert.ok(ms < BUDGET_MS, `median ${ms.toFixed(1)} ms, budget ${BUDGET_MS} ms`);
+  }
+});

@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, placements, assertPlanValid, applyOption, minutesBefore, countsFrom, horizonOf } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, placements, assertPlanValid, applyOption, minutesBefore, countsFrom, horizonOf, localWindows, localMoment } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -14,11 +14,18 @@ const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from
  * than all), 3% long with a hard deadline after the horizon.
  */
 const FIELDS = { hard: 0.5, earliest: 0.15, done: 0.15, beyond: 0.03 };
-/** Every scenario the rules are checked on: 300 ordinary seeds, then 100 dense and overloaded ones. */
-const INPUTS = [
+/** The scenarios in the old shape (weekday hours): 300 ordinary seeds, then 100 dense and overloaded ones. */
+const OLD = [
   ...range(1, 300).map((seed) => scenario(seed, { with: FIELDS })),
   ...range(1001, 1100).map((seed) => scenario(seed, { tasks: 60, events: 40, horizonDays: 10, with: FIELDS })),
 ];
+/** The same seeds with the shape of a day: windows from day profiles, sleep, commute and travel. */
+const DAYS = [
+  ...range(1, 300).map((seed) => scenario(seed, { with: FIELDS, day: {} })),
+  ...range(1001, 1100).map((seed) => scenario(seed, { tasks: 60, events: 40, horizonDays: 10, with: FIELDS, day: {} })),
+];
+/** Every scenario the rules are checked on. */
+const INPUTS = [...OLD, ...DAYS];
 
 const plan = (input, prefix = 'b') => planSchedule({ ...input, makeId: ids(prefix) });
 const plans = new Map(INPUTS.map((input) => [input, plan(input)]));
@@ -79,7 +86,7 @@ const key = (b) => `${b.id} ${b.task_id} ${b.start_ts}-${b.end_ts}`;
 /** A hard ASAP task due in three hours that nothing else depends on. */
 const newcomer = (input) => ({
   id: 'new', title: 'New', priority: 'asap', status: 'todo', category: 'work', duration_minutes: 90, min_chunk_minutes: 30,
-  deadline_ts: input.now + 180 * MIN, deadline_kind: 'hard', created_at: 0,
+  deadline_ts: Math.floor(input.now / MIN) * MIN + 180 * MIN, deadline_kind: 'hard', created_at: 0,
 });
 
 /** Variations of every seed: [name, input, result, previous]. */
@@ -94,6 +101,11 @@ const VARIATIONS = INPUTS.flatMap((input) => {
   const onPin = pinned.find((b) => b.locked);
   const events = input.seed % 2 && onPin ? [...input.events, { id: 'over', title: 'Over the pin', start_ts: onPin.start_ts - 15 * MIN, end_ts: onPin.end_ts }] : input.events;
   add('pinned', { ...withNew, events }, pinned);
+  if (input.busy && input.seed % 6 === 0 && onPin) {
+    // The new input puts a pin inside sleep or a travel buffer: it stays, and is reported.
+    const type = input.seed % 12 ? 'travel' : 'sleep';
+    add('pinned under busy time', { ...withNew, busy: [...input.busy, { start_ts: onPin.start_ts + 15 * MIN, end_ts: onPin.end_ts + 30 * MIN, type }] }, pinned);
+  }
   add('twenty minutes later', { ...input, now: input.now + 20 * MIN }, a);
   add('thirty seconds later', { ...input, now: input.now + 30 * 1000 }, a);
   // Obligations arrive while the plan holds places the tasks would no longer take: the earliest
@@ -102,7 +114,7 @@ const VARIATIONS = INPUTS.flatMap((input) => {
   const loose = input.tasks.map(({ earliest_start_ts: _, ...t }) => t);
   const due = (id, days, hours) => ({
     id, title: id, priority: 'medium', status: 'todo', category: 'work', duration_minutes: hours * 60, min_chunk_minutes: 30,
-    deadline_ts: input.now + days * 24 * 60 * MIN, deadline_kind: 'hard', created_at: 9,
+    deadline_ts: Math.floor(input.now / MIN) * MIN + days * 24 * 60 * MIN, deadline_kind: 'hard', created_at: 9, // a deadline is set to the minute
   });
   add('obligations arrive', { ...input, tasks: [...loose, due('due1', 1, 6), due('due2', 2, 8)] }, a);
   // Work reported in the middle of a block: the first block that starts after now is half over,
@@ -120,6 +132,10 @@ const VARIATIONS = INPUTS.flatMap((input) => {
   if (frozen) {
     const tasks = input.tasks.map((t) => (t.id === frozen.task_id ? { ...t, deadline_ts: frozen.end_ts - 15 * MIN, deadline_kind: 'hard' } : t));
     add('own deadline in the freeze window', { ...input, tasks }, a);
+  }
+  // A travel buffer arrives over the block about to start (frozen): the block gives way.
+  if (input.busy && frozen) {
+    add('travel over a frozen block', { ...input, busy: [...input.busy, { start_ts: frozen.start_ts - 15 * MIN, end_ts: frozen.start_ts + 30 * MIN, type: 'travel' }] }, a);
   }
   return out;
 });
@@ -354,5 +370,84 @@ test('the corpus reaches every kind of issue', () => {
   for (const kind of ['hard_deadline_miss', 'window_too_small', 'no_room_in_horizon', 'locked_conflict']) assert.ok(count(kind) > 10, `${kind}: ${count(kind)}`);
 
   const reasons = new Set(all.flatMap((i) => i.because.map((b) => b.type)));
-  assert.deepEqual([...reasons].sort(), ['event', 'fragments', 'outside_hours', 'task', 'too_late']);
+  assert.deepEqual([...reasons].sort(), ['commute', 'event', 'fragments', 'outside_hours', 'sleep', 'task', 'too_late', 'travel']);
+});
+
+// ---------- the shape of a day: concrete windows, discretionary windows, hard busy time ----------
+
+const DAY_MS = 24 * 60 * MIN;
+/** The weekday hours of an old-shape scenario as concrete windows, built by the corpus, not the planner. */
+const concrete = (input) => ['work', 'personal'].flatMap((area) => localWindows(input.settings[`${area}Hours`], input.now - DAY_MS, horizonOf(input))
+  .map(([start_ts, end_ts]) => ({ start_ts, end_ts, area, discretionary: false })));
+
+test('the plan from concrete windows is the plan from weekday hours', () => {
+  for (const input of OLD) {
+    const windows = concrete(input);
+    const fromHours = plans.get(input);
+    const fromWindows = plan({ ...input, windows });
+    assert.deepEqual(placements(fromWindows), placements(fromHours), `seed ${input.seed}`);
+    assert.deepEqual(fromWindows.health, fromHours.health, `seed ${input.seed}`);
+    assert.deepEqual(fromWindows.issues, fromHours.issues, `seed ${input.seed}`);
+    // And from a previous plan, twenty minutes on.
+    const later = { ...input, now: input.now + 20 * MIN, previous: fromHours.blocks };
+    const a = plan(later, 'p');
+    const b = plan({ ...later, windows }, 'p');
+    assert.deepEqual(b.blocks, a.blocks, `seed ${input.seed}, from a previous plan`);
+    assert.deepEqual(b.health, a.health, `seed ${input.seed}, from a previous plan`);
+    assert.deepEqual(b.issues, a.issues, `seed ${input.seed}, from a previous plan`);
+  }
+});
+
+test('adding a discretionary window never moves a work task later', () => {
+  // 07:00–08:00 every day, discretionary: more room. Planned alone, no work task starts later;
+  // planned together, no less work is planned. A task's end is not promised: with the minimum
+  // block, taking the new hour can leave a remainder that fits only a later gap (seed 8, t7, alone),
+  // and tasks earlier in the pass order take the new time and leave other gaps (seeds 55 and 270).
+  let earlier = 0;
+  for (const input of OLD) {
+    const windows = concrete(input);
+    const extra = [];
+    const first = new Date(input.now);
+    for (let i = 0; i <= input.settings.horizonDays; i++) {
+      const at = localMoment(first.getFullYear(), first.getMonth(), first.getDate() + i, 420);
+      extra.push({ start_ts: at, end_ts: localMoment(first.getFullYear(), first.getMonth(), first.getDate() + i, 480), area: 'work', discretionary: true });
+    }
+    const work = input.tasks.filter((x) => x.category !== 'personal');
+    const unplaced = (r) => work.reduce((sum, t) => sum + r.health[t.id].unscheduledMinutes, 0);
+    assert.ok(unplaced(plan({ ...input, windows: [...windows, ...extra] })) <= unplaced(plan({ ...input, windows })), `seed ${input.seed}: less work is planned with more time`);
+    const start = (r) => Math.min(...r.blocks.map((b) => b.start_ts));
+    for (const t of work) {
+      const before = plan({ ...input, tasks: [t], windows });
+      const after = plan({ ...input, tasks: [t], windows: [...windows, ...extra] });
+      if (!before.blocks.length) continue;
+      assert.ok(start(after) <= start(before), `seed ${input.seed}: ${t.id} starts later with more time`);
+      if (start(after) < start(before)) earlier += 1;
+    }
+  }
+  assert.ok(earlier > 100, `${earlier} work tasks start earlier`);
+});
+
+/** The local date of `t`, as a string. */
+const dateOf = (t) => new Date(t).toDateString();
+
+test('the corpus reaches every shape of a day', () => {
+  const crossed = DAYS.filter((i) => plans.get(i).blocks.some((b) => i.windows.some((w) => dateOf(w.start_ts) !== dateOf(w.end_ts - 1) && w.start_ts <= b.start_ts && b.end_ts <= w.end_ts && dateOf(b.start_ts) !== dateOf(w.end_ts - 1)))).length;
+  assert.ok(crossed > 40, `${crossed} plans with a block in a window that crossed midnight`);
+  const discretionary = DAYS.filter((i) => plans.get(i).blocks.some((b) => i.windows.some((w) => w.discretionary && w.start_ts < b.end_ts && b.start_ts < w.end_ts))).length;
+  assert.ok(discretionary > 40, `${discretionary} plans with a block in a discretionary window`);
+  const work = (i) => new Set(i.tasks.filter((t) => t.category !== 'personal').map((t) => t.id));
+  const afterStart = DAYS.filter((i) => i.nowKind === 'hours after work started' && plans.get(i).blocks.some((b) => work(i).has(b.task_id) && dateOf(b.start_ts) === dateOf(i.now))).length;
+  assert.ok(afterStart > 40, `${afterStart} plans place work today after work started`);
+  const pins = variation('pinned under busy time').filter(([, i, r]) => r.blocks.some((b) => b.locked && i.busy.some((x) => x.start_ts < b.end_ts && b.start_ts < x.end_ts))).length;
+  assert.ok(pins > 20, `${pins} plans with a pin under busy time`);
+  const today = (i) => { const d = new Date(i.now); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const overridden = DAYS.filter((i) => i.model.overrides[today(i)]).length;
+  assert.ok(overridden > 30, `${overridden} scenarios override today`);
+  const bySleep = DAYS.filter((i) => {
+    const awake = plan({ ...i, busy: i.busy.filter((x) => x.type !== 'sleep') }, 's');
+    return awake.blocks.some((b) => i.busy.some((x) => x.type === 'sleep' && x.start_ts < b.end_ts && b.start_ts < x.end_ts));
+  }).length;
+  assert.ok(bySleep > 30, `${bySleep} plans where sleep took time a task would have used`);
+  const kinds = new Set(DAYS.map((i) => i.nowKind));
+  assert.equal(kinds.size, 7, 'every kind of now');
 });

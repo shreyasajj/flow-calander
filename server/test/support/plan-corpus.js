@@ -50,7 +50,7 @@ const hours = (days, start, end) => Object.fromEntries(WEEKDAYS.map((d) => [d, {
  * deadline past the horizon (up to twenty days on) and makes the task long, so some of it cannot
  * be planned yet although the deadline can be met.
  */
-export function scenario(seed, { tasks: taskCount, events: eventCount, horizonDays = 7, with: fields = {} } = {}) {
+export function scenario(seed, { tasks: taskCount, events: eventCount, horizonDays = 7, with: fields = {}, day } = {}) {
   const r = seeded(seed);
   const pick = (list) => list[Math.floor(r() * list.length)];
   const int = (lo, hi) => lo + Math.floor(r() * (hi - lo + 1));
@@ -121,14 +121,196 @@ export function scenario(seed, { tasks: taskCount, events: eventCount, horizonDa
     }
   }
 
-  return { seed, tasks, events, settings, now };
+  const input = { seed, tasks, events, settings, now };
+  return day ? { ...input, ...dayShape(seed, input, day) } : input;
+}
+
+// ---------- the shape of a day (P4): concrete windows, busy time and the model they come from ----------
+
+/**
+ * The first moment the local clock reads `minutes` after midnight of the local date (y, m, d), found
+ * independently of the planner: `new Date(y, m, d, 0, minutes)`, then, when the clock skipped that
+ * reading (it reads later than asked), back minute by minute to where it resumed.
+ */
+export function localMoment(y, m, d, minutes) {
+  let t = new Date(y, m, d, 0, minutes).getTime();
+  const wanted = Date.UTC(y, m, d, 0, minutes);
+  const reads = (x) => {
+    const z = new Date(x);
+    return Date.UTC(z.getFullYear(), z.getMonth(), z.getDate(), z.getHours(), z.getMinutes());
+  };
+  if (reads(t) === wanted) return t;
+  while (reads(t - MIN) >= wanted) t -= MIN;
+  return t;
+}
+
+const W = (weekday, start, end, area, discretionary = false) => ({ weekday, start_minute: start, end_minute: end, area, discretionary });
+const dayProfile = (id, kind, fields = {}) => ({
+  id, name: id, kind, inherit_id: null, inherit_areas: '', commute_before_minutes: 0, commute_after_minutes: 0, utilisation_percent: null, windows: [], ...fields,
+});
+const dateName = (t) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+
+/**
+ * The windows and the commute of `model` over [from, to), built here (not with day-windows.js): for
+ * each local date from the one before `from`, its day type (override, else weekday) with its own
+ * windows for that weekday and the inherited ones of the allowed areas, edges by localMoment,
+ * clipped, merged per area and flag. → { windows, commute }
+ */
+export function expandModel(model, from, to) {
+  const byId = new Map(model.profiles.map((p) => [p.id, p]));
+  const groups = new Map();
+  const commute = [];
+  const first = new Date(from);
+  for (let i = -1; ; i++) {
+    const date = new Date(first.getFullYear(), first.getMonth(), first.getDate() + i);
+    const [y, m, d] = [date.getFullYear(), date.getMonth(), date.getDate()];
+    if (localMoment(y, m, d, 0) >= to) break;
+    const profile = byId.get(model.overrides[dateName(date)] ?? model.weekdays[date.getDay()]);
+    const forDay = (w) => w.weekday === null || w.weekday === date.getDay();
+    const inherited = profile.inherit_id ? byId.get(profile.inherit_id).windows.filter((w) => forDay(w) && profile.inherit_areas.split(',').includes(w.area)) : [];
+    const all = [...profile.windows.filter(forDay), ...inherited];
+    for (const w of all) {
+      const s = Math.max(from, localMoment(y, m, d, w.start_minute));
+      const e = Math.min(to, localMoment(y, m, d, w.end_minute));
+      if (e <= s) continue;
+      const key = `${w.area}:${w.discretionary}`;
+      groups.set(key, [...(groups.get(key) ?? []), [s, e]]);
+    }
+    const work = all.filter((w) => w.area === 'work');
+    if (work.length && profile.commute_before_minutes) {
+      const at = localMoment(y, m, d, Math.min(...work.map((w) => w.start_minute)));
+      commute.push({ start_ts: at - profile.commute_before_minutes * MIN, end_ts: at, type: 'commute' });
+    }
+    if (work.length && profile.commute_after_minutes) {
+      const at = localMoment(y, m, d, Math.max(...work.map((w) => w.end_minute)));
+      commute.push({ start_ts: at, end_ts: at + profile.commute_after_minutes * MIN, type: 'commute' });
+    }
+  }
+  const windows = [];
+  for (const [key, list] of groups) {
+    const [area, flag] = key.split(':');
+    for (const [start_ts, end_ts] of merge(list)) windows.push({ start_ts, end_ts, area, discretionary: flag === 'true' });
+  }
+  windows.sort((a, b) => a.start_ts - b.start_ts || a.end_ts - b.end_ts || (a.area < b.area ? -1 : a.area > b.area ? 1 : 0) || a.discretionary - b.discretionary);
+  return { windows, commute: commute.filter((c) => c.end_ts > from && c.start_ts < to) };
+}
+
+/** Sorted, touching and overlapping intervals joined. */
+function merge(list) {
+  const out = [];
+  for (const [s, e] of [...list].sort((a, b) => a[0] - b[0])) {
+    if (out.length && s <= out.at(-1)[1]) out.at(-1)[1] = Math.max(out.at(-1)[1], e);
+    else out.push([s, e]);
+  }
+  return out;
+}
+
+/** Where `now` is put on its day, one kind per seed in turn. */
+export const NOW_KINDS = ['before the first window', 'inside sleep', 'hours after work started', 'after every window', '00:30', '03:59', '04:01'];
+
+/**
+ * The P4 additions of a scenario, from a fourth random stream (the base scenario of a seed never
+ * changes): a day model (usual hours per weekday, office with commute, day off, an empty travel day,
+ * a random weekday map; overrides on today and tomorrow; windows past midnight, split and off the
+ * grid; discretionary windows, or no personal window at all), `now` moved on its date (NOW_KINDS),
+ * and busy time: sleep when `day.sleep` (bedtime 22:00, 23:30, 01:00 or 03:30; 6, 8 or 10 hours),
+ * commute, and travel overlapping events, window edges, sleep and each other.
+ * → { model, windows, busy, now, nowKind }
+ */
+function dayShape(seed, input, { sleep: withSleep = true } = {}) {
+  const r = seeded(seed * 15485863 + 29);
+  const pick = (list) => list[Math.floor(r() * list.length)];
+  const int = (lo, hi) => lo + Math.floor(r() * (hi - lo + 1));
+  const split = r() < 1 / 3;
+  const offGrid = r() < 1 / 3;
+  const pastMidnight = r() < 1 / 3;
+  const discretionary = r() < 1 / 4;
+  const noPersonal = seed % 10 === 3;
+
+  const usual = [];
+  for (let weekday = 1; weekday <= 5; weekday++) {
+    const start = pick([480, 540, 570]) + (offGrid ? pick([0, 10, 20, 50]) : 0);
+    const end = pick([990, 1020, 1080]);
+    if (split) usual.push(W(weekday, start, 720, 'work'), W(weekday, 780, Math.max(end, 1050), 'work'));
+    else usual.push(W(weekday, start, end, 'work'));
+    if (discretionary) usual.push(r() < 0.5 ? W(weekday, 720, 780, 'work', true) : W(weekday, 780, 1020, 'work', true));
+  }
+  for (let weekday = 0; weekday <= 6; weekday++) {
+    const weekend = weekday === 0 || weekday === 6;
+    if (pastMidnight && (weekend || r() < 0.5)) usual.push(W(weekday, ...pick([[1200, 1530], [1320, 1590]]), 'personal'));
+    else if (weekend) usual.push(W(weekday, 540, 1140, 'personal'));
+    else usual.push(W(weekday, pick([1050, 1080]) + (offGrid ? pick([0, 20]) : 0), pick([1260, 1290]), 'personal'));
+  }
+  const profiles = [dayProfile('usual', 'usual', { windows: usual })];
+  const extra = [
+    dayProfile('office', 'office_workday', { inherit_id: 'usual', inherit_areas: 'work,personal', commute_before_minutes: pick([30, 45, 60]), commute_after_minutes: pick([30, 45, 60]) }),
+    dayProfile('day_off', 'day_off', { inherit_id: 'usual', inherit_areas: 'personal', windows: [W(null, 540, 1020, 'personal')] }),
+    dayProfile('travel', 'travel_day'),
+  ];
+  const count = int(1, 3);
+  profiles.push(...extra.filter((_, i) => i < count || r() < 0.2));
+  if (noPersonal) for (const p of profiles) p.windows = p.windows.filter((w) => w.area !== 'personal');
+  const ids = profiles.map((p) => p.id);
+  const weekdays = Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((w) => [w, r() < 0.6 ? 'usual' : pick(ids)]));
+
+  const base = new Date(input.now);
+  const dateOf = (offset) => dateName(new Date(base.getFullYear(), base.getMonth(), base.getDate() + offset));
+  const overrides = {};
+  if (r() < 0.5) {
+    overrides[dateOf(r() < 0.5 ? 0 : 1)] = pick(ids);
+    for (let i = int(0, 2); i > 0; i--) overrides[dateOf(int(0, 6))] = pick(ids);
+  }
+  const model = { profiles, weekdays, overrides };
+
+  // Sleep first: `now` may be put inside it.
+  const bedtime = pick([1320, 1410, 1500, 1650]);
+  const sleepMinutes = pick([360, 480, 600]);
+  const horizonEnd = input.now + input.settings.horizonDays * DAY + DAY;
+  const from = input.now - 2 * DAY;
+  const sleep = [];
+  if (withSleep) {
+    for (let i = -3; i <= input.settings.horizonDays + 1; i++) {
+      const at = localMoment(base.getFullYear(), base.getMonth(), base.getDate() + i, bedtime);
+      sleep.push({ start_ts: at, end_ts: at + sleepMinutes * MIN, type: 'sleep' });
+    }
+  }
+
+  // `now` on its own date, by kind; the windows of that date decide most kinds.
+  const nowKind = NOW_KINDS[seed % NOW_KINDS.length];
+  const { windows: today } = expandModel(model, localMoment(base.getFullYear(), base.getMonth(), base.getDate(), 0), localMoment(base.getFullYear(), base.getMonth(), base.getDate(), 1440));
+  const at = (minutes) => localMoment(base.getFullYear(), base.getMonth(), base.getDate(), minutes);
+  const work = today.filter((w) => w.area === 'work' && !w.discretionary);
+  let now = input.now;
+  if (nowKind === 'before the first window' && today.length) now = today[0].start_ts - int(1, 90) * MIN;
+  else if (nowKind === 'inside sleep' && sleep.length) now = (sleep.find((x) => x.end_ts > input.now) ?? sleep[0]).start_ts + int(1, sleepMinutes - 1) * MIN;
+  else if (nowKind === 'hours after work started' && work.length) now = work[0].start_ts + int(60, 300) * MIN + int(0, 59) * 1000;
+  else if (nowKind === 'after every window' && today.length) now = Math.max(...today.map((w) => w.end_ts)) + int(0, 60) * MIN;
+  else if (nowKind === '00:30') now = at(30);
+  else if (nowKind === '03:59') now = at(239);
+  else if (nowKind === '04:01') now = at(241);
+
+  const { windows, commute } = expandModel(model, Math.min(from, now - 2 * DAY), horizonEnd);
+  // Travel (1 in 3): before an event, across a window edge, inside sleep, and two that overlap.
+  const travel = [];
+  if (r() < 1 / 3) {
+    const event = input.events.length ? pick(input.events) : null;
+    if (event) travel.push({ start_ts: event.start_ts - int(1, 6) * 15 * MIN, end_ts: event.start_ts, type: 'travel', event_id: event.id });
+    const edge = pick(windows);
+    if (edge) travel.push({ start_ts: edge.start_ts - 20 * MIN, end_ts: edge.start_ts + int(1, 4) * 10 * MIN, type: 'travel' });
+    const night = sleep.length ? pick(sleep) : null;
+    if (night) travel.push({ start_ts: night.start_ts - 30 * MIN, end_ts: night.start_ts + 30 * MIN, type: 'travel' });
+    const t = Math.floor(now / MIN) * MIN + int(1, 48) * 30 * MIN;
+    travel.push({ start_ts: t, end_ts: t + 45 * MIN, type: 'travel' }, { start_ts: t + 30 * MIN, end_ts: t + 90 * MIN, type: 'travel' });
+  }
+  const busy = [...sleep, ...commute, ...travel].sort((a, b) => a.start_ts - b.start_ts || a.end_ts - b.end_ts);
+  return { model, windows, busy, now, nowKind, sleep: withSleep ? { bedtime, minutes: sleepMinutes } : null };
 }
 
 // ---------- rules ----------
 
 /**
  * The windows of `hoursByDay` from the local day before `from` to `to`, built independently of the
- * planner: each edge is `new Date(y, m, d, 0, minutes)` on the local clock. → [[start, end]]
+ * planner: each edge is the moment the local clock reads it on that day (localMoment). → [[start, end]]
  */
 export function localWindows(hoursByDay, from, to) {
   const out = [];
@@ -139,11 +321,35 @@ export function localWindows(hoursByDay, from, to) {
     const h = hoursByDay[WEEKDAYS[day.getDay()]];
     if (!h.enabled) continue;
     const mins = (hm) => hm.split(':').reduce((hh, mm) => Number(hh) * 60 + Number(mm));
-    const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, mins(h.start)).getTime();
-    const end = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, mins(h.end)).getTime();
+    const start = localMoment(day.getFullYear(), day.getMonth(), day.getDate(), mins(h.start));
+    const end = localMoment(day.getFullYear(), day.getMonth(), day.getDate(), mins(h.end));
     if (end > start) out.push([start, end]);
   }
   return out;
+}
+
+const mergeList = (list) => merge(list.map(([s, e]) => [s, e]));
+/**
+ * The windows of a scenario by kind, merged: `work` and `personal` fixed windows, `discretionary`
+ * ones. A scenario in the old shape has its weekday hours (localWindows) and no discretionary time.
+ */
+export function windowsByKind(input) {
+  const from = input.now - 2 * DAY;
+  const to = horizonOf(input) + DAY;
+  if (!input.windows) {
+    return { work: mergeList(localWindows(input.settings.workHours, from, to)), personal: mergeList(localWindows(input.settings.personalHours, from, to)), discretionary: [] };
+  }
+  const of = (fn) => mergeList(input.windows.filter(fn).map((w) => [w.start_ts, w.end_ts]));
+  return {
+    work: of((w) => w.area === 'work' && !w.discretionary),
+    personal: of((w) => w.area === 'personal' && !w.discretionary),
+    discretionary: of((w) => w.discretionary),
+  };
+}
+/** Where a task of each area may be planned: its own windows and the discretionary ones, merged. */
+export function areaLists(input) {
+  const { work, personal, discretionary } = windowsByKind(input);
+  return { work: mergeList([...work, ...discretionary]), personal: mergeList([...personal, ...discretionary]) };
 }
 
 /** Ids of the blocks of `blocks` carried over from `previous`: same id, same start. */
@@ -193,18 +399,44 @@ export const RULES = {
       }
     }
   },
-  "nothing is planned outside the task's hours"(input, { blocks }) {
+  'a task is only planned where its area or a discretionary window allows'(input, { blocks }) {
+    const rule = 'a task is only planned where its area or a discretionary window allows';
     const horizonEnd = horizonOf(input);
-    const windows = {
-      work: localWindows(input.settings.workHours, input.now, horizonEnd),
-      personal: localWindows(input.settings.personalHours, input.now, horizonEnd),
-    };
+    const lists = areaLists(input);
     const area = Object.fromEntries(input.tasks.map((t) => [t.id, t.category === 'personal' ? 'personal' : 'work']));
     for (const b of blocks.filter((x) => !x.locked)) {
-      if (!windows[area[b.task_id]].some(([s, e]) => s <= b.start_ts && b.end_ts <= e)) {
-        fail(input, "nothing is planned outside the task's hours", `${describe(b)} is outside the ${area[b.task_id]} hours`);
+      if (!lists[area[b.task_id]].some(([s, e]) => s <= b.start_ts && b.end_ts <= e)) {
+        fail(input, rule, `${describe(b)} is outside the ${area[b.task_id]} hours`);
       }
-      if (b.end_ts > horizonEnd) fail(input, "nothing is planned outside the task's hours", `${describe(b)} ends after the horizon (on the grid)`);
+      if (b.end_ts > horizonEnd) fail(input, rule, `${describe(b)} ends after the horizon (on the grid)`);
+    }
+  },
+  'no personal task inside fixed work hours'(input, { blocks }) {
+    // The owner's rule (S-22): fixed work hours are not offered to personal work, unless a personal
+    // or discretionary window covers that time too.
+    const rule = 'no personal task inside fixed work hours';
+    const { work, personal, discretionary } = windowsByKind(input);
+    const open = mergeList([...personal, ...discretionary]);
+    const personalTask = new Set(input.tasks.filter((t) => t.category === 'personal').map((t) => t.id));
+    for (const b of blocks.filter((x) => !x.locked && personalTask.has(x.task_id))) {
+      for (const [ws, we] of work) {
+        const s = Math.max(ws, b.start_ts);
+        const e = Math.min(we, b.end_ts);
+        if (e > s && !open.some(([ps, pe]) => ps <= s && e <= pe)) fail(input, rule, `${describe(b)} is inside work hours ${fmt(ws)}–${fmt(we)}`);
+      }
+    }
+  },
+  'nothing is planned in hard busy time'(input, { blocks, issues = [] }) {
+    // Sleep, travel and commute are like events: only a pin may sit in them, and it is reported with that reason.
+    const rule = 'nothing is planned in hard busy time';
+    for (const b of blocks) {
+      const x = (input.busy ?? []).find((busy) => busy.start_ts < b.end_ts && b.start_ts < busy.end_ts);
+      if (!x) continue;
+      if (!b.locked) fail(input, rule, `${describe(b)} is inside ${x.type} ${fmt(x.start_ts)}–${fmt(x.end_ts)}`);
+      const issue = issues.find((i) => i.kind === 'locked_conflict' && i.block_id === b.id);
+      if (!issue) fail(input, rule, `pinned ${describe(b)} in ${x.type} has no locked_conflict`);
+      // The reasons are the five largest: the type is named unless five larger ones fill the list.
+      if (issue.because.length < 5 && !issue.because.some((r) => r.type === x.type)) fail(input, rule, `pinned ${describe(b)} in ${x.type}: the issue does not name ${x.type}`);
     }
   },
   'nothing starts in the past or off the grid'(input, { blocks }, { previous } = {}) {

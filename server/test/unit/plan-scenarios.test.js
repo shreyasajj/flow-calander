@@ -76,3 +76,21 @@ test('S-23: a meeting that moves onto planned work moves only that work', () => 
     ['locked_conflict', bb.id, [{ type: 'event', id: 'imported', title: 'Moved client call', minutes: 60 }]],
   ]);
 });
+
+test('S-22: work finished early — the rest of fixed hours is not offered to personal projects', () => {
+  // Monday 11:00, no open work task, two personal tasks; work 09:00–17:00, personal 17:30–21:30.
+  const win = (area, start_ts, end_ts, discretionary = false) => ({ start_ts, end_ts, area, discretionary });
+  const personal = [1, 2].map((i) => task({ id: `p${i}`, title: `Project ${i}`, category: 'personal', created_at: i }));
+  const fixed = [win('work', at(0, 9), at(0, 17)), win('personal', at(0, 17, 30), at(0, 21, 30))];
+  const r = plan({ tasks: personal, events: [], settings, now: at(0, 11), windows: fixed });
+  assert.deepEqual(r.blocks.map((b) => [b.task_id, b.start_ts]), [['p1', at(0, 17, 30)], ['p2', at(0, 18, 30)]]);
+  // 15:00–17:00 marked discretionary: personal work may go there.
+  const loose = [win('work', at(0, 9), at(0, 15)), win('work', at(0, 15), at(0, 17), true), win('personal', at(0, 17, 30), at(0, 21, 30))];
+  const d = plan({ tasks: personal, events: [], settings, now: at(0, 11), windows: loose });
+  assert.deepEqual(d.blocks.map((b) => [b.task_id, b.start_ts]), [['p1', at(0, 15)], ['p2', at(0, 16)]]);
+  // A work task added later, due at 17:00 and not before 15:00, still takes that time first.
+  const urgent = task({ id: 'w', title: 'Release notes', duration_minutes: 120, min_chunk_minutes: 60, earliest_start_ts: at(0, 15), deadline_ts: at(0, 17), deadline_kind: 'hard' });
+  const after = plan({ tasks: [...personal, urgent], events: [], settings, now: at(0, 11), windows: loose, previous: d.blocks });
+  assert.deepEqual(after.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]), [['w', at(0, 15), at(0, 17)], ['p1', at(0, 17, 30), at(0, 18, 30)], ['p2', at(0, 18, 30), at(0, 19, 30)]]);
+  assert.deepEqual(after.issues, []);
+});

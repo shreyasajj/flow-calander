@@ -10,7 +10,7 @@ const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const PRIORITY_RANK = { asap: 0, high: 1, medium: 2, low: 3 };
 
 /** What the planner may never break (it reports instead) and what it may trade away (docs/SCHEDULING.md §4). */
-export const HARD_INPUTS = ['event', 'locked_block', 'frozen_block', 'availability', 'earliest_start', 'hard_deadline'];
+export const HARD_INPUTS = ['event', 'locked_block', 'frozen_block', 'availability', 'earliest_start', 'hard_deadline', 'sleep', 'travel', 'commute'];
 export const SOFT_INPUTS = ['previous_position', 'soft_deadline', 'priority'];
 
 const ceilGrid = (t) => Math.ceil(t / GRID_MS) * GRID_MS;
@@ -105,21 +105,50 @@ export function dayWindows(hoursByDay, from, to) {
   return mergeIntervals(windows);
 }
 
-/** Free time as a sorted list of disjoint [start, end], every start on the grid. */
-function freeList(hoursByDay, busy, from, to) {
-  const list = [];
-  for (const [ws, we] of dayWindows(hoursByDay, from, to)) {
+/** The merged windows `list` ([[start, end]]) clipped to [from, to). */
+export function clipWindows(list, from, to) {
+  const out = [];
+  for (const [ws, we] of list) {
+    const s = Math.max(ws, from);
+    const e = Math.min(we, to);
+    if (e > s) out.push([s, e]);
+  }
+  return out;
+}
+
+/** Free time of the merged windows `list` in [from, to) less `busy`: sorted, disjoint [start, end], every start on the grid. */
+function freeList(list, busy, from, to) {
+  const out = [];
+  for (const [ws, we] of clipWindows(list, from, to)) {
     for (const f of subtractBusy(ws, we, busy)) {
       const start = ceilGrid(f.start);
-      if (start < f.end) list.push([start, f.end]);
+      if (start < f.end) out.push([start, f.end]);
     }
   }
-  return list;
+  return out;
 }
 
 // Free slots inside the given hours config over the horizon, minus events and elapsed time.
 export function computeFreeSlots(hoursByDay, busy, startFrom, horizonEnd) {
-  return freeList(hoursByDay, busy, startFrom, horizonEnd).map(([start, end]) => ({ start, end }));
+  return freeList(dayWindows(hoursByDay, startFrom, horizonEnd), busy, startFrom, horizonEnd).map(([start, end]) => ({ start, end }));
+}
+
+/**
+ * Where tasks of each area may go (docs "Area list"): work windows and discretionary windows for
+ * work, personal and discretionary windows for personal, each merged. → { work, personal } of [[start, end]]
+ */
+export function areaLists(windows) {
+  const of = (area) => mergeIntervals(windows.filter((w) => w.discretionary || w.area === area).map((w) => [w.start_ts, w.end_ts]));
+  return { work: of('work'), personal: of('personal') };
+}
+
+/**
+ * The weekday hours of `settings` as concrete windows over [from, to), as the planner read them
+ * before windows were given to it.
+ */
+function windowsFromHours(settings, from, to) {
+  return ['work', 'personal'].flatMap((area) => dayWindows(settings[`${area}Hours`], from, to)
+    .map(([start_ts, end_ts]) => ({ start_ts, end_ts, area, discretionary: false })));
 }
 
 /** Index of the first interval of `list` that ends after `t`. */
@@ -223,7 +252,7 @@ function contains(list, s, e) {
  * not or none is left. Then the two passes place what is left into the remaining free time.
  * → { blocks: (carried rows | { task_id, start_ts, end_ts })[], health, byTask }
  */
-function run({ tasks, events, settings, now, previous, fresh }, releaseBefore, drop = []) {
+function run({ tasks, events, settings, now, previous, fresh, areas, busy: hardBusy }, releaseBefore, drop = []) {
   const startFrom = ceilGrid(now);
   const horizonEnd = horizonEndOf(settings, now);
   const taskById = new Map(tasks.map((t) => [t.id, t]));
@@ -235,8 +264,9 @@ function run({ tasks, events, settings, now, previous, fresh }, releaseBefore, d
 
   // Validity is judged on windows from the start of the earliest offered block (one in progress began before now).
   const windowsFrom = Math.min(startFrom, ...candidates.map((b) => b.start_ts));
+  // Sleep, travel and commute are taken like events: nothing new goes there, nothing kept stays there.
   const busy = mergeIntervals(
-    events.filter((e) => e.end_ts > windowsFrom && e.start_ts < horizonEnd).map((e) => [e.start_ts, e.end_ts]),
+    [...events, ...hardBusy].filter((e) => e.end_ts > windowsFrom && e.start_ts < horizonEnd).map((e) => [e.start_ts, e.end_ts]),
   );
   const minOf = (task) => Math.min(task.min_chunk_minutes * MIN, leftOf(task));
 
@@ -246,8 +276,8 @@ function run({ tasks, events, settings, now, previous, fresh }, releaseBefore, d
   let remaining;
   for (;;) {
     free = {
-      work: freeList(settings.workHours, busy, windowsFrom, horizonEnd),
-      personal: freeList(settings.personalHours, busy, windowsFrom, horizonEnd),
+      work: freeList(areas.work, busy, windowsFrom, horizonEnd),
+      personal: freeList(areas.personal, busy, windowsFrom, horizonEnd),
     };
     blocks = [];
     remaining = new Map(tasks.map((t) => [t.id, leftOf(t)]));
@@ -425,22 +455,32 @@ function assignRows(blocks, previous, makeId) {
  * @param {object[]} p.tasks   open tasks (todo / in_progress); optional deadline_kind ('hard' | 'soft'),
  *   earliest_start_ts, done_minutes
  * @param {{start_ts:number,end_ts:number}[]} p.events  timed (non all-day) events
- * @param {object} p.settings  { horizonDays, workHours, personalHours }
+ * @param {object} p.settings  { horizonDays, workHours, personalHours }; the hours are read only when `windows` is absent
  * @param {number} p.now
+ * @param {{ start_ts, end_ts, area: 'work'|'personal', discretionary: boolean }[]} [p.windows]  concrete
+ *   availability; absent: built from settings.workHours and personalHours. A work task may go in work
+ *   and discretionary windows, a personal task in personal and discretionary windows.
+ * @param {{ start_ts, end_ts, type: 'sleep'|'travel'|'commute', event_id? }[]} [p.busy]  hard time
+ *   nothing is planned in, like an event; a pin in it stays and is reported.
  * @param {{ id, task_id, start_ts, end_ts, seq, locked }[]} [p.previous]  the stored blocks
  * @param {boolean} [p.fresh]  ignore previous positions except pinned blocks and a block in progress
  * @param {() => string} [p.makeId]
- * @returns {{ blocks: { id, task_id, start_ts, end_ts, seq, locked }[], health, issues }}
+ * @returns {{ blocks: { id, task_id, start_ts, end_ts, seq, locked }[], health, issues, shape: [], relaxed: [] }}
  *   issues: what does not fit, why, and options that were checked (plan-issues.js). Events should
- *   carry `id` and `title` so the reasons can name them.
+ *   carry `id` and `title` so the reasons can name them. `shape` and `relaxed` are empty until the
+ *   rules of a day's shape are given.
  */
-export function planSchedule({ tasks, events, settings, now, previous = [], fresh = false, makeId = randomUUID }) {
-  const input = { tasks, events, settings, now, previous, fresh };
+export function planSchedule({ tasks, events, settings, now, previous = [], fresh = false, makeId = randomUUID, windows, busy = [] }) {
+  // Without windows, the weekday hours from the earliest block that may still be carried (it began
+  // before now) to the horizon: every later step reads one concrete list either way.
+  const from = Math.min(ceilGrid(now), ...previous.filter((b) => b.end_ts > now).map((b) => b.start_ts));
+  const areas = areaLists(windows ?? windowsFromHours(settings, from, horizonEndOf(settings, now)));
+  const input = { tasks, events, settings, now, previous, fresh, areas, busy };
   const { best, blocks } = settle(input, makeId);
   // An option is tried on the plan just made, as the replan after taking it will be.
   let tried = 0;
   const trial = (changed) => settle({ ...changed, previous: blocks, fresh: false }, () => `trial-${tried++}`).best;
-  return { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial) };
+  return { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial), shape: [], relaxed: [] };
 }
 
 /** Rounds of planning again from a plan's own result before it is taken as it is. */

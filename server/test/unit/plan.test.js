@@ -298,7 +298,7 @@ test('the mapping of the six deadline kinds', () => {
 });
 
 test('the hard and soft lists are what the documents say', () => {
-  assert.deepEqual(HARD_INPUTS, ['event', 'locked_block', 'frozen_block', 'availability', 'earliest_start', 'hard_deadline']);
+  assert.deepEqual(HARD_INPUTS, ['event', 'locked_block', 'frozen_block', 'availability', 'earliest_start', 'hard_deadline', 'sleep', 'travel', 'commute']);
   assert.deepEqual(SOFT_INPUTS, ['previous_position', 'soft_deadline', 'priority']);
 });
 

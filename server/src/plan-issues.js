@@ -1,12 +1,14 @@
 // What does not fit, why, and what would fix it — pure, like plan.js, and imports nothing else.
 // Every option is checked by planning again with that one change, from the plan that offers it.
-import { dayWindows, mergeIntervals, subtractBusy, taskOrder, horizonEndOf, GRID_MS } from './plan.js';
+import { clipWindows, mergeIntervals, subtractBusy, taskOrder, horizonEndOf, GRID_MS } from './plan.js';
 
 const MIN = 60 * 1000;
 /** Only the first issues carry options: each option costs a plan. */
 export const ISSUES_WITH_OPTIONS = 3;
 const MAX_REASONS = 5;
 const DEADLINE_KINDS = new Set(['hard_deadline_miss', 'window_too_small']);
+/** The kinds of hard busy time, in the order their reasons are built. */
+const BUSY_TYPES = ['sleep', 'travel', 'commute'];
 
 const ceilGrid = (t) => Math.ceil(t / GRID_MS) * GRID_MS;
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -45,9 +47,11 @@ function falls(task, input, { blocks, health }) {
 /** Whether a task with a deadline of either kind misses it. */
 const late = (task, now, { blocks }) => task.deadline_ts != null && timeBefore(ownBlocks(blocks, task.id), task.deadline_ts, countedFrom(task, now)) < leftOf(task);
 const reasonMinutes = (ms) => Math.max(1, Math.round(ms / MIN));
-const hoursOf = (settings, task) => settings[task.category === 'personal' ? 'personalHours' : 'workHours'];
+/** The windows a task may use (its area list, plan.js areaLists) inside [from, to). */
+const windowsOf = ({ areas }, task, from, to) => clipWindows(areas[task.category === 'personal' ? 'personal' : 'work'], from, to);
+const overlaps = (x, s, e) => x.start_ts < e && s < x.end_ts;
 
-/** Free time inside `windows` that no event and no block of the plan uses, in ms. */
+/** Free time inside `windows` that no event, no hard busy time and no block of the plan uses, in ms. */
 function unusedIn(windows, events, blocks) {
   const busy = mergeIntervals([...events, ...blocks].map((x) => [x.start_ts, x.end_ts]));
   return windows.reduce((sum, [a, b]) => sum + subtractBusy(a, b, busy).reduce((s, f) => s + f.end - f.start, 0), 0);
@@ -55,12 +59,12 @@ function unusedIn(windows, events, blocks) {
 
 /**
  * The problems of a plan, in a fixed order: hard deadlines inside the horizon that are missed (by
- * deadline, then task id), pinned blocks under an event (by start), then other work that has no
+ * deadline, then task id), pinned blocks under an event or in hard busy time (by start), then other work that has no
  * room (in pass order), which includes work due after the horizon that is not planned yet.
  * → [{ kind, task, from, to, shortfall (ms), block?, clashes? }]
  */
 function detect(input, { blocks, health }) {
-  const { tasks, events, settings, now } = input;
+  const { tasks, events, settings, now, busy } = input;
   const startFrom = ceilGrid(now);
   const horizonEnd = horizonEndOf(settings, now);
   const found = [];
@@ -71,15 +75,17 @@ function detect(input, { blocks, health }) {
     if (shortfall <= 0) continue;
     // With the free time it could not use, it would fit: only the minimum block keeps it out.
     const from = Math.max(startFrom, ceilGrid(task.earliest_start_ts ?? startFrom));
-    const unused = task.deadline_ts > from ? unusedIn(dayWindows(hoursOf(settings, task), from, task.deadline_ts), events, blocks) : 0;
+    const unused = task.deadline_ts > from ? unusedIn(windowsOf(input, task, from, task.deadline_ts), [...events, ...busy], blocks) : 0;
     found.push({ kind: unused >= shortfall ? 'window_too_small' : 'hard_deadline_miss', task, shortfall, from, to: task.deadline_ts });
   }
   const taskById = new Map(tasks.map((t) => [t.id, t]));
   for (const block of blocks.filter((b) => b.locked).sort((a, b) => a.start_ts - b.start_ts || byText(a.id, b.id))) {
-    const clashes = events.filter((e) => e.start_ts < block.end_ts && block.start_ts < e.end_ts);
-    if (!clashes.length) continue;
-    const covered = within(mergeIntervals(clashes.map((e) => [e.start_ts, e.end_ts])), block.start_ts, block.end_ts);
-    found.push({ kind: 'locked_conflict', task: taskById.get(block.task_id), block, clashes, shortfall: covered, from: block.start_ts, to: block.end_ts });
+    // A pin under an event or in hard busy time (sleep, travel, commute) stays where it is, and is reported.
+    const clashes = events.filter((e) => overlaps(e, block.start_ts, block.end_ts));
+    const busyClashes = busy.filter((x) => overlaps(x, block.start_ts, block.end_ts));
+    if (!clashes.length && !busyClashes.length) continue;
+    const covered = within(mergeIntervals([...clashes, ...busyClashes].map((e) => [e.start_ts, e.end_ts])), block.start_ts, block.end_ts);
+    found.push({ kind: 'locked_conflict', task: taskById.get(block.task_id), block, clashes, busyClashes, shortfall: covered, from: block.start_ts, to: block.end_ts });
   }
   for (const task of tasks.filter((t) => !judged(t, input)).sort(taskOrder)) {
     if (health[task.id].unscheduledMinutes <= 0) continue;
@@ -90,24 +96,33 @@ function detect(input, { blocks, health }) {
 }
 
 /**
- * What is in the way of `problem`, largest first, at most five: events, other tasks' blocks and the
- * time outside the task's hours inside its window; the time it lacks even with the whole window
+ * What is in the way of `problem`, largest first, at most five: events, hard busy time by type
+ * (sleep, travel, commute), other tasks' blocks and the time outside the task's hours inside its window; the time it lacks even with the whole window
  * (too_late); and free time it could not use (fragments). → { because, available (ms) }
  */
-function reasons({ tasks, events, settings }, { blocks }, problem) {
+function reasons(input, { blocks }, problem) {
+  const { tasks, events, busy } = input;
   const { kind, task, from, to } = problem;
+  // Hard busy time counts by type: the merged time of that type inside the given spans.
+  const busyReasons = (list, spans) => BUSY_TYPES.flatMap((type) => {
+    const time = mergeIntervals(list.filter((x) => x.type === type).map((x) => [x.start_ts, x.end_ts]));
+    const ms = spans.reduce((sum, [a, b]) => sum + within(time, a, b), 0);
+    return ms > 0 ? [{ type, ms }] : [];
+  });
   if (kind === 'locked_conflict') {
     const because = problem.clashes.map((e) => ({ type: 'event', id: e.id, title: e.title, ms: within([[e.start_ts, e.end_ts]], from, to) }));
+    because.push(...busyReasons(problem.busyClashes, [[from, to]]));
     return { because, available: to - from - problem.shortfall };
   }
   const span = Math.max(0, to - from);
-  const windows = span ? dayWindows(hoursOf(settings, task), from, to) : [];
+  const windows = span ? windowsOf(input, task, from, to) : [];
   const inHours = within(windows, from, to);
   const because = [];
   for (const e of events) {
     const ms = windows.reduce((sum, [a, b]) => sum + within([[e.start_ts, e.end_ts]], a, b), 0);
     if (ms > 0) because.push({ type: 'event', id: e.id, title: e.title, ms });
   }
+  because.push(...busyReasons(busy, windows));
   const byOther = new Map();
   for (const b of blocks) {
     if (b.task_id === task.id) continue;
@@ -118,9 +133,9 @@ function reasons({ tasks, events, settings }, { blocks }, problem) {
   for (const [id, ms] of byOther) because.push({ type: 'task', id, title: taskById.get(id).title, ms });
   if (span - inHours > 0) because.push({ type: 'outside_hours', ms: span - inHours });
   if (leftOf(task) > span) because.push({ type: 'too_late', ms: leftOf(task) - span });
-  const unused = unusedIn(windows, events, blocks);
+  const unused = unusedIn(windows, [...events, ...busy], blocks);
   if (unused > 0) because.push({ type: 'fragments', ms: unused });
-  const eventTime = mergeIntervals(events.map((e) => [e.start_ts, e.end_ts]));
+  const eventTime = mergeIntervals([...events, ...busy].map((e) => [e.start_ts, e.end_ts]));
   return { because, available: inHours - windows.reduce((sum, [a, b]) => sum + within(eventTime, a, b), 0) };
 }
 
