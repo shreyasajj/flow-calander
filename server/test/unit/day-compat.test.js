@@ -1,7 +1,8 @@
 // Unit: the promise of this phase — a database from before it plans exactly as it did once migration
 // 007 has turned its hours into the usual week: the same block ids at the same times, the same
 // health and the same issues. Seeded hours include what older versions stored without checking (an
-// end before the start, 24:00, 26:00, 47:59, missing days, one-digit hours), and the moments include
+// end before the start, 24:00, 26:00, 47:59, missing days, one-digit hours and minutes,
+// seconds, a start at or after 24:00, words), and the moments include
 // days the clocks change. Runs in UTC here and, through the day-compat-*.test.js files, in New York,
 // Lord Howe (half-hour change) and Kolkata (half-hour offset). A failure names the seed.
 import { test } from 'node:test';
@@ -41,8 +42,11 @@ const oldSettings = (saved) => ({
  * 2030-04-07 and 10-06), and ordinary weeks.
  */
 const DATES = [[2030, 2, 9], [2030, 2, 10], [2030, 10, 2], [2030, 10, 3], [2030, 3, 6], [2030, 3, 7], [2030, 9, 5], [2030, 9, 6], [2030, 0, 7], [2030, 5, 12]];
-const STARTS = ['08:00', '09:00', '9:30', '00:00', '23:45', '12:10', '02:15', '17:30'];
-const ENDS = ['17:00', '26:00', '24:00', '47:59', '02:00', '09:00', '21:30', '25:30', '17:00'];
+// Also what the old server read without checking: seconds ('09:00:00'), one-digit minutes ('9:5'),
+// and a start at or after 24:00 (the next day's small hours). (An end past 48:00 is cut to 48:00,
+// the most a window holds: not compared.)
+const STARTS = ['08:00', '09:00', '9:30', '00:00', '23:45', '12:10', '02:15', '17:30', '09:00:00', '9:5', '24:00', '25:30', 'nine'];
+const ENDS = ['17:00', '26:00', '24:00', '47:59', '02:00', '09:00', '21:30', '25:30', '17:00', '17:00:00', '18:5', '27:00'];
 
 /** Stored settings from a seed, as an older version kept them: odd values included. */
 function legacy(seed) {

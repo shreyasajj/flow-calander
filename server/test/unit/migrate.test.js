@@ -489,6 +489,27 @@ test('a day disabled, a day ending before it starts and a day with an unreadable
   assert.equal(usualWindows(none, 'work').length, 5);
 });
 
+test('hours stored with seconds, one-digit minutes or a start past midnight give the windows the planner read', () => {
+  // As the planner before this phase read them: '09:00:00' is 9:00, '9:5' is 9:05, a start of 25:30
+  // is 1:30 the next morning; an end past 48:00 is cut to 48:00.
+  const db = atSix({
+    workHours: {
+      mon: { enabled: true, start: '09:00:00', end: '17:00:00' }, tue: { enabled: true, start: '9:5', end: '17:0' },
+      wed: { enabled: true, start: '24:00', end: '26:00' }, thu: { enabled: true, start: '25:30', end: '27:00' },
+      fri: { enabled: true, start: '20:00', end: '50:00' }, sat: { enabled: 'yes', start: '10:00', end: '14:00' },
+    },
+  });
+  migrate(db, MIGRATIONS, { now: () => 1234 });
+  assert.deepEqual(usualWindows(db, 'work'), [
+    { weekday: 1, start_minute: 540, end_minute: 1020 }, { weekday: 2, start_minute: 545, end_minute: 1020 },
+    { weekday: 3, start_minute: 1440, end_minute: 1560 }, { weekday: 4, start_minute: 1530, end_minute: 1620 },
+    { weekday: 5, start_minute: 1200, end_minute: 2880 }, { weekday: 6, start_minute: 600, end_minute: 840 },
+  ]);
+  // The rows are dated by the runner's clock.
+  assert.deepEqual(db.prepare('SELECT DISTINCT created_at FROM day_profiles').all(), [{ created_at: 1234 }]);
+  assert.deepEqual(db.prepare('SELECT DISTINCT updated_at FROM profile').all(), [{ updated_at: 1234 }]);
+});
+
 test('an existing database starts with day shape off and marked as migrated', () => {
   const db = atSix();
   migrate(db, MIGRATIONS);

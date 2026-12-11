@@ -196,10 +196,14 @@ export function setOverride(db, day, profileId, { now = 0 } = {}) {
 }
 
 const hm = (minutes) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-/** The usual week's first non-discretionary window of `area` on each weekday (one for every day counts too). */
+/**
+ * The usual week's first non-discretionary window of `area` on each weekday (one for every day counts
+ * too) that the old hours shape can show: one that starts after its day's midnight (an old row such
+ * as 25:30–27:00, the small hours of the next day, kept from before P4) is left out.
+ */
 function shownWindows(db, area) {
   const rows = db.prepare(`SELECT id, weekday, start_minute, end_minute FROM availability_windows
-    WHERE day_profile_id = 'usual' AND area = ? AND discretionary = 0 ORDER BY start_minute, id`).all(area);
+    WHERE day_profile_id = 'usual' AND area = ? AND discretionary = 0 AND start_minute < 1440 ORDER BY start_minute, id`).all(area);
   return Object.fromEntries(WEEKDAYS.map((d) => [d, rows.find((r) => r.weekday === NUMBER_OF[d] || r.weekday === null) ?? null]));
 }
 

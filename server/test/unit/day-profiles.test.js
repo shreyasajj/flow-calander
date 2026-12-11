@@ -94,6 +94,16 @@ test('changing Monday replaces Monday\'s window and nothing else', () => {
   assert.equal(db.prepare("SELECT created_at FROM availability_windows WHERE start_minute = 600").get().created_at, NOW);
 });
 
+test('a window that starts after its day\'s midnight (kept from before P4) is not shown as that day\'s hours', () => {
+  const db = fresh();
+  db.prepare("DELETE FROM availability_windows WHERE day_profile_id = 'usual' AND area = 'work' AND weekday = 4").run();
+  db.prepare("INSERT INTO availability_windows (id, day_profile_id, weekday, start_minute, end_minute, area, discretionary, created_at) VALUES ('late', 'usual', 4, 1530, 1620, 'work', 0, 0)").run();
+  assert.deepEqual(hoursFromWindows(db, 'work', { thu: { enabled: false, start: '25:30', end: '27:00' } }).thu, { enabled: false, start: '25:30', end: '27:00' });
+  assert.deepEqual(hoursFromWindows(db, 'work').thu, { enabled: false, start: '09:00', end: '17:00' });
+  // Sent back as shown, nothing is rewritten.
+  assert.deepEqual(applyHours(db, 'work', { thu: { enabled: false, start: '09:00', end: '17:00' } }, { now: NOW, makeId }), []);
+});
+
 test('a discretionary window survives a change to that day\'s hours', () => {
   const db = fresh();
   updateDayProfile(db, 'usual', { windows: [...windowsOf(db, 'usual'), { weekday: 1, start_minute: 720, end_minute: 780, area: 'work', discretionary: true }] }, { now: NOW, makeId });

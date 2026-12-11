@@ -23,7 +23,7 @@ function pruneBackups(dir, keep) {
 /**
  * Bring `db` up to the newest migration.
  * @param {import('better-sqlite3').Database} db
- * @param {{version:number, name:string, up:(db)=>void}[]} migrations  ascending, no gaps, starting at 1
+ * @param {{version:number, name:string, up:(db, { now })=>void}[]} migrations  ascending, no gaps, starting at 1; `now` is the runner clock's reading
  * @param {{backupDir?:string, now?:()=>number, keep?:number}} [options]  keep = backups retained (default 5)
  * @returns {{from:number, to:number, applied:string[], backup:string|null}}
  */
@@ -53,7 +53,7 @@ export function migrate(db, migrations, { backupDir, now = Date.now, keep = 5 } 
     for (const m of pending) {
       try {
         db.transaction(() => {
-          m.up(db);
+          m.up(db, { now: now() });
           record.run(m.version, m.name, now());
         })();
       } catch (e) {

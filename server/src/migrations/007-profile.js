@@ -16,21 +16,26 @@ for (const d of ['mon', 'tue', 'wed', 'thu', 'fri']) {
   PERSONAL[d] = day(true, '17:30', '21:30');
 }
 
-/** Minutes of `H:MM`/`HH:MM` up to `maxHour`:59, or null. */
-function clock(hm, maxHour) {
-  const match = typeof hm === 'string' ? /^(\d{1,2}):(\d{2})$/.exec(hm) : null;
-  if (!match) return null;
-  const [h, m] = [Number(match[1]), Number(match[2])];
-  return h <= maxHour && m <= 59 ? h * 60 + m : null;
+/**
+ * Minutes from midnight of a stored time, read as the planner before this phase read it: the
+ * numbers before and after the first colon, anything after a second one ignored ('09:00:00' is
+ * 9:00, '9:5' is 9:05, '25:30' is 1:30 the next morning). Null where that gave no number.
+ */
+function clock(hm) {
+  if (typeof hm !== 'string') return null;
+  const [h, m] = hm.split(':').map(Number);
+  const minutes = h * 60 + m;
+  return Number.isFinite(minutes) ? minutes : null;
 }
 
 /** The window a stored hours day gave the planner, in minutes from that day's midnight, or null. */
 function windowOf(hours) {
   if (hours === null || typeof hours !== 'object' || !hours.enabled) return null;
-  const start = clock(hours.start, 23);
-  const end = clock(hours.end, 47);
+  const start = clock(hours.start);
+  const end = clock(hours.end);
   if (start === null || end === null || (hours.overnight !== undefined && typeof hours.overnight !== 'boolean')) return null;
-  const until = hours.overnight === true && end <= start ? end + 1440 : end;
+  // An end past 48:00 is cut to it: the most a window holds (the next day's midnight).
+  const until = Math.min(2880, hours.overnight === true && end <= start ? end + 1440 : end);
   return until > start ? { start, end: until } : null;
 }
 
@@ -47,8 +52,8 @@ export const SEEDED_TRANSITIONS = [
 export default {
   version: 7,
   name: 'profile',
-  up(db) {
-    const now = Date.now();
+  // `now` is the runner's clock (migrate.js), for the rows' created_at.
+  up(db, { now = Date.now() } = {}) {
     const existing = Boolean(db.prepare('SELECT 1 FROM tasks LIMIT 1').get() || db.prepare('SELECT 1 FROM settings LIMIT 1').get());
     db.exec(`
 CREATE TABLE profile (key TEXT PRIMARY KEY, value TEXT NOT NULL, source TEXT NOT NULL, updated_at INTEGER NOT NULL);
