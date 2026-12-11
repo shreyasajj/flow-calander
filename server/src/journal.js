@@ -181,6 +181,8 @@ export function note(db, meta, { makeId, now }) {
  * write record into it. → whether one was cleared
  */
 export function closeOpenActs(db) {
+  // Read first: start-up writes nothing when there is nothing to close.
+  if (!db.prepare('SELECT 1 FROM journal_open').get()) return false;
   return own(db, db.prepare('DELETE FROM journal_open').run()).changes > 0;
 }
 

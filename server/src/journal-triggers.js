@@ -74,12 +74,16 @@ END`,
   return out;
 }
 
-/** Drop and create every journal trigger from each table's own columns. Idempotent. */
+/**
+ * Drop and create every journal trigger from each table's own columns. Idempotent; when the
+ * triggers installed are already those, it writes nothing (start-up calls it every time).
+ */
 export function installJournalTriggers(db) {
+  const installed = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'journal\\_%' ESCAPE '\\' ORDER BY name").all();
+  const wanted = journalTriggers(db).sort((a, b) => (a.name < b.name ? -1 : 1));
+  if (JSON.stringify(installed.map((t) => [t.name, t.sql])) === JSON.stringify(wanted.map((t) => [t.name, t.sql]))) return;
   db.transaction(() => {
-    for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'journal\\_%' ESCAPE '\\'").all()) {
-      db.exec(`DROP TRIGGER "${name}"`);
-    }
-    for (const { sql } of journalTriggers(db)) db.exec(sql);
+    for (const { name } of installed) db.exec(`DROP TRIGGER "${name}"`);
+    for (const { sql } of wanted) db.exec(sql);
   })();
 }
