@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, uid, newSecret, getSettings, saveSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken, applyTimeZone } from './db.js';
 import { replan, computePlan, replanIfDue } from './scheduler.js';
-import { bumpRevision } from './plan-store.js';
+import { bumpRevision, readPlan } from './plan-store.js';
 import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
 import { trustProxySetting, listenOptions, isValidTimeZone, tickOptions } from './config.js';
@@ -112,9 +112,19 @@ const isStale = (body, row) => body.version !== undefined && body.version !== nu
 /** 409 for a stale edit, with the row as it is now (docs/API.md §4.2). */
 const conflict = (res, error, current) => res.status(409).json({ error, code: 'conflict', current });
 
-/** Answer a write with the plan made after it. */
+/**
+ * Answer a write with the plan made after it. The write is already stored: when the replan fails,
+ * it is still answered as saved, with the stored plan; replan has set kv plan_dirty, so the tick
+ * plans again.
+ */
 function respondWithSchedule(res, extra, reason) {
-  const schedule = replanNow(reason);
+  let schedule;
+  try {
+    schedule = replanNow(reason, { inputsChanged: true });
+  } catch (e) {
+    console.warn(`replan after ${reason} failed:`, e.name);
+    schedule = readPlan(db);
+  }
   res.json({ ...extra, schedule });
 }
 

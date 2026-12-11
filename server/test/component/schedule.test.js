@@ -509,3 +509,34 @@ describe('pinning and asking for a replan', () => {
     assert.equal(raw.status, 200, 'no body is a plain replan');
   });
 });
+
+describe('a write whose replan fails', () => {
+  test('is answered as saved, with the stored plan, and the tick plans it', async () => {
+    const dataDir = tempDir();
+    const server = await startServer({ TICK_MS: '200' }, { dataDir });
+    try {
+      await clearSeed(server);
+      const { data } = await post(server, '/tasks', { title: 'Saved', duration_minutes: 60 });
+      const stored = (await server.api('/schedule')).data;
+      const side = new Database(path.join(dataDir, 'flow.db'));
+      side.exec("CREATE TRIGGER no_plans BEFORE INSERT ON plans BEGIN SELECT RAISE(ABORT, 'disk is full'); END;");
+      const res = await server.api(`/tasks/${data.task.id}`, { method: 'PATCH', body: { duration_minutes: 120, version: data.task.version } });
+      assert.equal(res.status, 200, 'the edit was saved');
+      assert.equal(res.data.task.version, data.task.version + 1);
+      assert.equal(res.data.task.duration_minutes, 120);
+      assert.deepEqual(res.data.schedule, stored, 'the plan as stored: the replan failed');
+      assert.equal(side.prepare("SELECT value FROM kv WHERE key = 'plan_dirty'").get().value, '1');
+      const created = await post(server, '/tasks', { title: 'Also saved', duration_minutes: 30 });
+      assert.equal(created.status, 200);
+      assert.ok((await server.api('/tasks')).data.some((t) => t.id === created.data.task.id));
+      side.exec('DROP TRIGGER no_plans');
+      side.close();
+      await waitFor(async () => (await server.api('/schedule')).data.blocks.some((b) => b.task_id === created.data.task.id), { what: 'the tick to plan the saved tasks' });
+      const after = (await server.api('/schedule')).data;
+      assert.equal(after.blocks.filter((b) => b.task_id === data.task.id).reduce((m, b) => m + b.end_ts - b.start_ts, 0), 120 * MIN);
+    } finally {
+      await server.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});
