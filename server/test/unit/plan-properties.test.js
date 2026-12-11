@@ -461,3 +461,36 @@ test('the corpus reaches every shape of a day', () => {
   const ownWay = DAYS.filter((i) => plans.get(i).shape.some((r) => r.task_id !== undefined)).length;
   assert.ok(ownWay > 40, `${ownWay} plans with a task's own way there or back`);
 });
+
+// ---------- a task's own way there, of any length ----------
+
+/**
+ * Each seed with one planned task given a way there off the quarter hour (5–100 minutes) and a way
+ * back, planned from nothing; then the clock moved into that way there, and into the block it leads
+ * to. → [input, first plan, the block, its way there in minutes]
+ */
+const TRAVELLED = INPUTS.flatMap((input) => {
+  const first = [...plans.get(input).blocks].sort((x, y) => x.start_ts - y.start_ts).find((b) => b.start_ts > input.now + 30 * MIN);
+  if (!first) return [];
+  const before = [10, 20, 25, 40, 50, 5, 70, 100][input.seed % 8];
+  const tasks = input.tasks.map((t) => (t.id === first.task_id ? { ...t, travel_before_minutes: before, travel_after_minutes: [0, 5, 20][input.seed % 3] } : t));
+  const varied = { ...input, tasks };
+  const a = plan(varied, 't');
+  const block = [...a.blocks].sort((x, y) => x.start_ts - y.start_ts).find((b) => b.task_id === first.task_id && b.start_ts - before * MIN > input.now);
+  return block ? [[varied, a, block, before]] : [];
+});
+
+test('a way there that has begun, or its block in progress, keeps the block where it is', () => {
+  let checked = 0;
+  for (const [input, a, block, before] of TRAVELLED) {
+    for (const now of [block.start_ts - before * MIN + 61 * 1000, block.start_ts - before * MIN + 7 * 1000, block.start_ts + Math.min(61 * 1000, (block.end_ts - block.start_ts) / 2)]) {
+      const r = plan({ ...input, now, previous: a.blocks }, 'u');
+      const kept = r.blocks.find((b) => b.id === block.id);
+      assert.deepEqual(kept && [kept.start_ts, kept.end_ts], [block.start_ts, block.end_ts], `seed ${input.seed}: way there ${before} min, now ${new Date(now).toISOString()}`);
+      // And planning again from that result with nothing changed changes nothing.
+      assert.deepEqual(plan({ ...input, now, previous: r.blocks }, 'w').blocks, r.blocks, `seed ${input.seed}: planned again at ${new Date(now).toISOString()}`);
+      checked += 1;
+    }
+  }
+  assert.ok(checked > 1500, `${checked} checked`);
+});

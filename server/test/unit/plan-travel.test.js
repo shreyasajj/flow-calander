@@ -109,3 +109,21 @@ test('sleep and commute are not travel: they are not in the shape', () => {
   const r = plan({ tasks: [], busy: [{ start_ts: at(0, 8), end_ts: at(0, 9), type: 'commute' }, { start_ts: at(0, 23), end_ts: at(1, 7), type: 'sleep' }], windows: workday, now: at(0, 6) });
   assert.deepEqual(r.shape, []);
 });
+
+test('a way there of any length keeps its block in place as the clock moves, and in progress', () => {
+  // A way there off the quarter hour starts off the grid: once it has begun, the block it leads to
+  // is still where it was, with or without the rules of a day's shape, the block in progress too.
+  for (const before of [5, 10, 20, 25, 40, 50, 7, 239]) {
+    for (const shape of [undefined, { focus: { preferred: 150, min: 60, max: 180 }, recovery: { minutes: 45, min: 15 } }]) {
+      const t = task({ id: `w${before}`, duration_minutes: 60, min_chunk_minutes: 60, earliest_start_ts: at(0, 13), travel_before_minutes: before, travel_after_minutes: before % 2 ? 5 : 0 });
+      const input = { tasks: [t], windows: [win('work', at(0, 8), at(0, 18))], shape };
+      let previous = plan({ ...input, now: at(0, 8) }).blocks;
+      assert.deepEqual(spans({ blocks: previous }), [[t.id, at(0, 13), at(0, 14)]], `${before}: first plan`);
+      for (const now of [at(0, 13) - before * MIN - 1000, at(0, 13) - before * MIN + 61 * 1000, at(0, 13) - 7 * MIN, at(0, 13) + 1000, at(0, 13) + 16 * MIN, at(0, 13) + 59 * MIN]) {
+        const r = plan({ ...input, previous, now });
+        assert.deepEqual(r.blocks, previous, `way there ${before} min, ${shape ? 'shaped' : 'legacy'}, at ${new Date(now).toISOString()}`);
+        previous = r.blocks;
+      }
+    }
+  }
+});

@@ -281,23 +281,21 @@ function run(input, releaseBefore, drop = []) {
   let free;
   let blocks;
   let remaining;
-  // With rules a way there or back may cross an event's travel buffer (one journey); not an event,
-  // sleep or a commute. Blocks are cut from the lists exactly, the gaps between them are the rules'.
-  const padBusy = shape && mergeIntervals(
+  // Where a block and its way there and back may lie, exactly (off the grid: a way there of ten
+  // minutes starts ten minutes before a block on it). With rules a way there or back may cross an
+  // event's travel buffer (one journey); not an event, sleep or a commute; blocks are cut from the
+  // lists exactly, the gaps between them are the rules'. Without rules nothing else may be there.
+  const padBusy = shape ? mergeIntervals(
     [...events, ...hardBusy.filter((x) => x.type !== 'travel')].filter((e) => e.end_ts > windowsFrom && e.start_ts < horizonEnd).map((e) => [e.start_ts, e.end_ts]),
-  );
+  ) : busy;
+  const exact = (list) => clipWindows(list, windowsFrom, horizonEnd).flatMap(([s, e]) => subtractBusy(s, e, padBusy).map((f) => [f.start, f.end]));
   let pads;
   for (;;) {
     free = {
       work: freeList(areas.work, busy, windowsFrom, horizonEnd),
       personal: freeList(areas.personal, busy, windowsFrom, horizonEnd),
     };
-    if (shape) {
-      pads = {
-        work: clipWindows(areas.work, windowsFrom, horizonEnd).flatMap(([s, e]) => subtractBusy(s, e, padBusy).map((f) => [f.start, f.end])),
-        personal: clipWindows(areas.personal, windowsFrom, horizonEnd).flatMap(([s, e]) => subtractBusy(s, e, padBusy).map((f) => [f.start, f.end])),
-      };
-    }
+    pads = { work: exact(areas.work), personal: exact(areas.personal) };
     blocks = [];
     remaining = new Map(tasks.map((t) => [t.id, leftOf(t)]));
     const keptOf = new Map();
@@ -314,10 +312,9 @@ function run(input, releaseBefore, drop = []) {
       // A pin is where the user put it. Anything else must still be free, with its way there and
       // back, in hours, after the earliest start (unless it is in progress: a block in progress
       // always stays, so deferring a task never removes work under way) and, when kept beyond the
-      // freeze window, not released and not past a hard deadline.
-      const fits = shape
-        ? contains(free[areaOf(task)], b.start_ts, end) && contains(pads[areaOf(task)], b.start_ts - before, end + after)
-        : contains(free[areaOf(task)], b.start_ts - before, end + after);
+      // freeze window, not released and not past a hard deadline. Judged on the exact lists: a way
+      // there that began off the grid still counts as free.
+      const fits = contains(pads[areaOf(task)], b.start_ts - before, end + after) && (!shape || contains(free[areaOf(task)], b.start_ts, end));
       if (cls !== PINNED && (
         (b.start_ts > now && b.start_ts < (task.earliest_start_ts ?? -Infinity))
         || !fits
@@ -328,8 +325,8 @@ function run(input, releaseBefore, drop = []) {
         for (const list of [free.work, free.personal]) cut(list, b.start_ts, end);
         for (const list of [pads.work, pads.personal]) cutExact(list, b.start_ts, end);
       } else {
-        cut(free.work, b.start_ts - before, end + after);
-        cut(free.personal, b.start_ts - before, end + after);
+        for (const list of [free.work, free.personal]) cut(list, b.start_ts - before, end + after);
+        for (const list of [pads.work, pads.personal]) cutExact(list, b.start_ts - before, end + after);
       }
       remaining.set(task.id, rem - (end - counts));
       if (cls === KEPT) keptOf.set(task.id, [...(keptOf.get(task.id) ?? []), { id: b.id, ms: end - b.start_ts }]);
@@ -745,9 +742,10 @@ export function planSchedule({
   const previous = stored.filter((b) => !inDay(b));
   const previousShape = storedShape.filter((r) => !inDay(r));
   storedPast = storedPast.filter((b) => !inDay(b));
-  // Without windows, the weekday hours from the earliest block that may still be carried (it began
-  // before now) to the horizon: every later step reads one concrete list either way.
-  const from = Math.min(ceilGrid(now), ...previous.filter((b) => b.end_ts > now).map((b) => b.start_ts));
+  // Without windows, the weekday hours from the earliest block that may still be carried (it, or
+  // its way there, began before now) to the horizon: every later step reads one concrete list either way.
+  const taskById = new Map(tasks.map((t) => [t.id, t]));
+  const from = Math.min(ceilGrid(now), ...previous.filter((b) => b.end_ts > now).map((b) => b.start_ts - travelOf(taskById.get(b.task_id)).before));
   const areas = areaLists(windows ?? windowsFromHours(settings, from, horizonEndOf(settings, now)));
   // Previous positions from this moment on are not offered (pins and a block in progress are).
   const input = { tasks, events, settings, now, previous, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, busy };
