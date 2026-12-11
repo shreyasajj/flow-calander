@@ -847,3 +847,11 @@ test('"undo that" takes back the newest act said, and reaches nothing older', ()
   assert.equal(say(j, j.undo(new UndoError('too_old', 'x'))).spoken, 'I could not take that back: it cannot be taken back. Nothing was changed.');
   assert.throws(() => say(j, j.undo(new Error('disk'))), /disk/);
 });
+
+test('a day with no evening after work: said plainly, asked or told', () => {
+  const noEvening = () => { throw Object.assign(new Error('Invalid span'), { fields: { span: 'none' } }); };
+  const asked = runIntent(null, 'evening_off', { now: NOW, text: 'can I take tonight off', check: noEvening });
+  assert.equal(asked.spoken, 'Your hours today have no evening after work.');
+  const told = runIntent(null, 'time_off', { now: NOW, text: 'clear my evening', take: noEvening });
+  assert.deepEqual([told.spoken, told.results[0].action], ['Your hours today have no evening after work. Nothing was changed.', 'none']);
+});

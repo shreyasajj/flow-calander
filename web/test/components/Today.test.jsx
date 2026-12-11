@@ -205,6 +205,15 @@ describe('<Today> deadlines and taking time off', () => {
     expect(server.calls.every((c) => c.method === 'GET')).toBe(true);
   });
 
+  it('a day with no evening after work says so, and "Tonight" goes', async () => {
+    installFakeServer({ routes: { 'GET /freedom/check': () => new Response(JSON.stringify({ error: 'Invalid span', code: 'invalid_request', fields: { span: 'none' } }), { status: 400, headers: { 'Content-Type': 'application/json' } }) } });
+    render(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} />);
+    await userEvent.click(screen.getByText('Could I take time off?'));
+    await userEvent.click(screen.getByRole('button', { name: 'Tonight' }));
+    expect(await screen.findByText('Your hours today have no evening after work.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Tonight' })).toBeNull();
+  });
+
   it('once tonight has ended, "Tonight" goes; a failure says so; a server without the check has no fold', async () => {
     const refused = (error, fields) => new Response(JSON.stringify({ error, code: 'invalid_request', fields }), { status: 400, headers: { 'Content-Type': 'application/json' } });
     let reply = () => refused('Tonight has ended', { span: 'over' });

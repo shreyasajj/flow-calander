@@ -300,7 +300,8 @@ export const EVENING_MINUTE = 17 * 60;
  * Tonight, of the owner's day by the rollover (after midnight and before the rollover, the day
  * before): from the latest of now and the end of the day's last fixed work window (on a day without
  * one, EVENING_MINUTE of the day), so it never spans work, to the end of the owner's day (bedtime
- * with day shape on, else the end of the day's last window). Over when that is not after the start.
+ * with day shape on, else the end of the day's last window). Over when that is not after the start
+ * and has passed; when it has not (no hours after work today), there is no evening.
  */
 function tonightOf(input, profile) {
   const { now } = input;
@@ -332,7 +333,8 @@ export function checkFreedom(db, now, deps, { minutes, from, span }) {
   let range;
   if (span === 'tonight') {
     range = tonightOf(input, profile);
-    if (range.to <= range.from) throw new CheckError({ span: 'over' });
+    // Over: the day's last hour (or bedtime) has passed. None: the day has no hours after its work.
+    if (range.to <= range.from) throw new CheckError({ span: Number.isFinite(range.to) && now >= range.to ? 'over' : 'none' });
   } else {
     let start = now;
     if (from !== undefined) {

@@ -572,3 +572,19 @@ test('taking is asked as the check is; after_current and a force that is not tru
   assert.deepEqual([body.event.start_ts, body.event.end_ts], [at(0, 13), at(0, 14)]);
   assert.deepEqual([lineOf(db, body.journal.id).actor, lineOf(db, body.journal.id).capture_id], ['integration:t1', 'c9']);
 });
+
+test('tonight on a day with no hours after work is no evening, not an evening already over', () => {
+  const none = (enabled) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled, start: '09:00', end: '17:00' }]));
+  // Day shape off; work until 17:00 and no personal hours: at noon there is no evening to take.
+  const { db, deps } = setup({ settings: { ...SETTINGS, workHours: none(true), personalHours: none(false) } });
+  replan(db, 'test', at(0, 9), deps);
+  assert.throws(() => check(db, deps, at(0, 12), { span: 'tonight' }), (e) => e instanceof CheckError && e.fields.span === 'none');
+  // No hours at all that day: the same.
+  const empty = setup({ settings: { ...SETTINGS, workHours: none(false), personalHours: none(false) } });
+  replan(empty.db, 'test', at(0, 9), empty.deps);
+  assert.throws(() => check(empty.db, empty.deps, at(0, 12), { span: 'tonight' }), (e) => e.fields.span === 'none');
+  // After the last hour of a day that had an evening, it is over.
+  const evening = setup();
+  replan(evening.db, 'test', at(0, 9), evening.deps);
+  assert.throws(() => check(evening.db, evening.deps, at(0, 23, 59), { span: 'tonight' }), (e) => e.fields.span === 'over');
+});

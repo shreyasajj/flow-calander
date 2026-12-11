@@ -90,6 +90,10 @@ function TakeOff({ now, canTake = false, onChanged }) {
       setTonightOver(true);
       return setAsked({ label, note: 'Tonight has already ended.' });
     }
+    if (e.status === 400 && e.fields?.span === 'none') {
+      setTonightOver(true);
+      return setAsked({ label, note: 'Your hours today have no evening after work.' });
+    }
     return setAsked({ label, note: `Couldn't ${what}: ${e.message}` });
   };
   const ask = async (label, query, body) => {

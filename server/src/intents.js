@@ -333,6 +333,7 @@ function eveningAnswer(deps) {
     c = deps.check(deps.now, { span: 'tonight' });
   } catch (e) {
     if (e.fields?.span === 'over') return { spoken: 'The evening is already over.', topic: 'evening_off', items: [], data: null };
+    if (e.fields?.span === 'none') return { spoken: NO_EVENING, topic: 'evening_off', items: [], data: null };
     throw e;
   }
   return { spoken: checkWords(c, deps.now, 'the evening off', true) + estimateWords(c), topic: 'evening_off', items: checkItems(c), data: c };
@@ -378,6 +379,8 @@ function whyAnswer(why, now) {
 /** "Undo that" reaches the newest act said within this long, and nothing older. */
 export const SAID_UNDO_MS = 15 * 60 * 1000;
 const GO_BACK = 'Say ‘undo that’ to go back.';
+/** A day whose hours end with its work (or that has none): there is no evening to take. */
+const NO_EVENING = 'Your hours today have no evening after work.';
 const UNCHANGED = 'Nothing was changed.';
 const taskItem = (id, title, start, end) => ({ type: 'task', id, title, start_ts: start, end_ts: end });
 const named = (xs, n = xs.length) => `${q(xs[0].title)}${n > 1 ? ` and ${n - 1} more` : ''}`;
@@ -423,6 +426,7 @@ function timeOffAnswer(text, deps) {
     answer = deps.take(now, tonight ? { span: 'tonight' } : { minutes });
   } catch (e) {
     if (e.fields?.span === 'over') return none(`The evening is already over. ${UNCHANGED}`);
+    if (e.fields?.span === 'none') return none(`${NO_EVENING} ${UNCHANGED}`);
     throw e;
   }
   const limit = !tonight && limited ? `The ${limited} I can take is ${minutesWords(minutes)}. ` : '';
