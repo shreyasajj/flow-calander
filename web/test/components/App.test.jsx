@@ -3,7 +3,7 @@ import { render, screen, act, waitFor, within, fireEvent, cleanup } from '@testi
 import userEvent from '@testing-library/user-event';
 import App from '../../src/App.jsx';
 import { setPlatform } from '../../src/platform.js';
-import { installFakeServer, sampleData, fail, offline } from '../fakeServer.js';
+import { installFakeServer, sampleData, fail, offline, dayInfo } from '../fakeServer.js';
 
 describe('<App>', () => {
   it('loads data, shows the plan and hands data to the host', async () => {
@@ -693,7 +693,7 @@ describe('<App> unhappy paths', () => {
     await screen.findByText(/Auto-scheduled/);
     server.state.down = true;
     act(() => { window.dispatchEvent(new Event('flow:refresh')); });
-    await waitFor(() => expect(server.fetch).toHaveBeenCalledTimes(1 + 9 + 9));
+    await waitFor(() => expect(server.fetch).toHaveBeenCalledTimes(1 + 10 + 10));
     expect(screen.getByText(/Auto-scheduled 1 blocks/)).toBeInTheDocument();
   });
 
@@ -1483,5 +1483,117 @@ describe('<App> a recording waiting to be written down', () => {
     await act(async () => {});
     expect(dialog('Ask Flow AI')).toBeNull();
     expect(localStorage.getItem('flow_voice_recording')).not.toBeNull();
+  });
+});
+
+describe('<App> the day (a server from P4 on)', () => {
+  /** Data whose day has day shape on and today not started. */
+  const shaped = (over = {}) => {
+    const data = sampleData();
+    data.day = dayInfo(Date.now(), { shape: { on: true }, ...over });
+    return data;
+  };
+  /** POST /day/start as the server answers it; the server's data then says the day has started. */
+  const started = (data, at = Date.now()) => {
+    const day = { ...data.day.days[0], started_at: at, start_source: 'button' };
+    data.day = { ...data.day, days: [day, ...data.day.days.slice(1)] };
+    data.schedule = { ...data.schedule, blocks: [{ id: 'b2', task_id: 't1', start_ts: at + 30 * MIN, end_ts: at + 90 * MIN }] };
+    return { ok: true, already_started: false, day, schedule: data.schedule };
+  };
+
+  it('the host is handed the day with the rest of the data, and null by an older server', async () => {
+    const seen = [];
+    setPlatform({ onData: (d) => seen.push(d) });
+    const data = shaped();
+    const server = await renderApp({ data });
+    expect(seen[0].day).toEqual(data.day);
+    expect(calls(server, 'GET', '/day')[0].url).toMatch(/\/api\/day\?count=7$/);
+    expect(JSON.parse(localStorage.getItem('flow_snapshot')).day).toEqual(data.day);
+    cleanup();
+    seen.length = 0;
+    await renderApp({ routes: { 'GET /day': undefined } });
+    expect(seen[0].day).toBeNull();
+  });
+
+  it('the day can be started with one tap and the button goes', async () => {
+    const data = shaped();
+    const server = await renderApp({ data, routes: { 'POST /day/start': () => started(data) } });
+    await userEvent.click(screen.getByRole('button', { name: 'Start my day' }));
+    expect(calls(server, 'POST', '/day/start')[0].body).toEqual({ source: 'button' });
+    expect(await screen.findByText('Good morning — today is planned from now')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
+    expect(screen.getByText(/Auto-scheduled 1 blocks/)).toBeInTheDocument();
+  });
+
+  it('no button once the day has started, with day shape off, or on an older server', async () => {
+    const data = shaped({ days: (d, i) => (i === 0 ? { ...d, started_at: Date.now() - 60 * MIN, start_source: 'voice' } : d) });
+    await renderApp({ data });
+    expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
+    cleanup();
+    await renderApp();
+    expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
+    cleanup();
+    await renderApp({ routes: { 'GET /day': undefined } });
+    expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
+  });
+
+  it('a start that fails says why and can be tried again', async () => {
+    const data = shaped();
+    let down = true;
+    await renderApp({ data, routes: { 'POST /day/start': () => (down ? fail(500, 'Something went wrong')() : started(data)) } });
+    await userEvent.click(screen.getByRole('button', { name: 'Start my day' }));
+    expect(await screen.findByText("Couldn't start the day: Something went wrong")).toBeInTheDocument();
+    down = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Start my day' }));
+    expect(await screen.findByText('Good morning — today is planned from now')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
+  });
+
+  it('opening Flow with the start-day action starts the day once', async () => {
+    window.history.replaceState(null, '', '/?action=start-day');
+    const data = shaped();
+    const server = await renderApp({ data, routes: { 'POST /day/start': () => started(data) } });
+    expect(await screen.findByText('Good morning — today is planned from now')).toBeInTheDocument();
+    expect(window.location.search).toBe('');
+    expect(calls(server, 'POST', '/day/start')).toHaveLength(1);
+    expect(calls(server, 'POST', '/day/start')[0].body).toEqual({ source: 'button' });
+    // A host asking again (the widget, the shortcut) once the day has started changes nothing.
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'start-day' } })); });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull());
+    expect(calls(server, 'POST', '/day/start')).toHaveLength(1);
+  });
+
+  it('a host asking to start the day starts it', async () => {
+    const data = shaped();
+    const server = await renderApp({ data, routes: { 'POST /day/start': () => started(data) } });
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'start-day' } })); });
+    expect(await screen.findByText('Good morning — today is planned from now')).toBeInTheDocument();
+    expect(calls(server, 'POST', '/day/start')).toHaveLength(1);
+  });
+
+  it('the start-day action does nothing when the day has started, with day shape off, or on an older server', async () => {
+    for (const opts of [
+      { data: shaped({ days: (d, i) => (i === 0 ? { ...d, started_at: Date.now() - 60 * MIN } : d) }) },
+      {},
+      { routes: { 'GET /day': undefined } },
+    ]) {
+      window.history.replaceState(null, '', '/?action=start-day');
+      const server = await renderApp(opts);
+      await waitFor(() => expect(window.location.search).toBe(''));
+      expect(calls(server, 'POST', '/day/start')).toHaveLength(0);
+      cleanup();
+    }
+  });
+
+  it('offline, the days are kept with the plan but the day cannot be started', async () => {
+    const off = { id: 'day_off', name: 'Day off', kind: 'day_off' };
+    localStorage.setItem('flow_snapshot', JSON.stringify({
+      ...shaped({ days: (d) => ({ ...d, profile: off, override: true }) }), saved_at: Date.now() - 5 * MIN,
+    }));
+    installFakeServer({ routes: { 'GET /auth': () => { throw new TypeError('Failed to fetch'); } } });
+    render(<App />);
+    expect(await screen.findByText(/Offline — showing your plan/)).toBeInTheDocument();
+    expect(screen.getAllByText('Day off').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
   });
 });

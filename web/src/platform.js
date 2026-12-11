@@ -4,7 +4,9 @@
 export const platform = {
   // Native speech recognition: { available(): Promise<bool>, listen({ onPartial }): Promise<string>, stop() }
   speech: null,
-  // Called after every successful data refresh with { tasks, events, schedule, settings }.
+  // Called after every successful data refresh with { tasks, events, schedule, settings, day, … }.
+  // `day` is GET /day?count=7 (today first: day shape on or off, started or not, until when), or
+  // null from a server before P4; the app's widget reads it.
   onData: null,
   // Optional React component rendered at the top of Settings (e.g. "Switch server", reminders).
   SettingsExtra: null,

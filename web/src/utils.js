@@ -9,6 +9,13 @@ export function startOfWeek(ts) {
   return d.getTime();
 }
 
+/** 'YYYY-MM-DD' of a moment, by the local clock: how the server names a day. */
+export function localDay(ts) {
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export function addDays(ts, days) {
   const d = new Date(ts);
   d.setDate(d.getDate() + days);

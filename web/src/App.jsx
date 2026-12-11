@@ -16,6 +16,8 @@ import { InboxPanel } from './components/Inbox.jsx';
 
 /** The inbox as GET /captures returns it, or null when `value` is not one. */
 const inboxOf = (value) => (value && Array.isArray(value.captures) && value.counts ? value : null);
+/** The days as GET /day returns them (a server from P4 on), or null when `value` is not that. */
+const dayInfoOf = (value) => (value && Array.isArray(value.days) && value.shape ? value : null);
 
 function Login({ onLogin, auth }) {
   const [password, setPassword] = useState('');
@@ -126,6 +128,10 @@ export default function App() {
     setWaiting(waitingCaptures());
   }, []);
   const [schedule, setSchedule] = useState({ blocks: [], health: {} });
+  // The days from today on, as the owner lives them (GET /day, a server from P4 on); null: an older server.
+  const [dayInfo, setDayInfo] = useState(null);
+  const [starting, setStarting] = useState(false); // "Start my day" was tapped and has not been answered
+  const [startAsked, setStartAsked] = useState(false); // a host or a link asked to start the day
   const [settings, setSettings] = useState(null);
   const [modal, setModal] = useState(null);
   const [toast, setToast] = useState('');
@@ -137,6 +143,7 @@ export default function App() {
   const apply = useCallback((d) => {
     setTasks(d.tasks); setProjects(d.projects); setEvents(d.events); setSchedule(d.schedule);
     setSettings(d.settings); settingsRef.current = d.settings; setBuddies(d.buddies); setNotifications(d.notifications);
+    setDayInfo(dayInfoOf(d.day));
     inboxRef.current = inboxOf(d.captures);
     setInbox(inboxRef.current);
   }, []);
@@ -147,14 +154,17 @@ export default function App() {
     // read before the lists, so a change landing while they load leaves it behind them and the next
     // check loads again; read after them, it could cover a change the lists do not show.
     const revision = await get('/revision').then((r) => (Number.isFinite(r?.revision) ? r.revision : null), () => null);
-    const [tasks, projects, events, schedule, settings, buddies, notifications, captures] = await Promise.all([
+    const [tasks, projects, events, schedule, settings, buddies, notifications, captures, day] = await Promise.all([
       get('/tasks'), get('/projects'), get('/events'), get('/schedule'),
       get('/settings'), get('/buddies'), get('/notifications'),
       // An older server has no inbox (404): hide it rather than fail the whole refresh. Any other
       // failure is passing: keep showing the inbox as it was last seen.
       get('/captures').then((c) => inboxOf(c) ?? inboxRef.current, (e) => (e.status === 404 ? null : inboxRef.current)),
+      // The week ahead as the owner lives it (a server from P4 on). An older server has none (404)
+      // and any failure here is passing: either way the day's controls are hidden, nothing fails.
+      get('/day?count=7').then(dayInfoOf, () => null),
     ]);
-    const data = { tasks, projects, events, schedule, settings, buddies, notifications, captures };
+    const data = { tasks, projects, events, schedule, settings, buddies, notifications, captures, day };
     apply(data);
     loaded.current = { revision, at: Date.now() };
     setOfflineSince(null);
@@ -201,13 +211,20 @@ export default function App() {
       window.history.replaceState(null, '', window.location.pathname);
       setModal({ type: 'task' });
     }
+    // The app's widget and the PWA shortcut open Flow to start the day.
+    if (new URLSearchParams(window.location.search).get('action') === 'start-day') {
+      window.history.replaceState(null, '', window.location.pathname);
+      setStartAsked(true);
+    }
     const onShare = (e) => e.detail && arrive(String(e.detail));
-    // Hosts (widget, launcher shortcut, quick-settings tile) open a dialog: { modal: 'voice' | 'task', text? }
+    // Hosts (widget, launcher shortcut, quick-settings tile) open a dialog: { modal: 'voice' | 'task', text? },
+    // or ask to start the day: { modal: 'start-day' }.
     const onOpen = (e) => {
       const { modal: kind, text = '' } = e.detail || {};
       if (kind === 'voice' && text) arrive(text);
       else if (kind === 'voice') setModal({ type: 'voice', initialText: '' });
       else if (kind === 'task') setModal({ type: 'task' });
+      else if (kind === 'start-day') setStartAsked(true);
     };
     window.addEventListener('flow:share', onShare);
     window.addEventListener('flow:open', onOpen);
@@ -304,10 +321,39 @@ export default function App() {
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
   }, [authState, refresh, offlineSince, followDeviceZone]);
 
-  const notify = (msg) => {
+  const notify = useCallback((msg) => {
     setToast(msg);
     setTimeout(() => setToast(''), 3000);
-  };
+  }, []);
+
+  // Today, as the server describes it, and whether it can be started now: day shape on, not started
+  // yet, and the server reachable.
+  const today = dayInfo?.days.find((d) => d.day === dayInfo.today);
+  const canStart = Boolean(dayInfo?.shape.on && today && !today.started_at && !offlineSince);
+  /** The reply of a change to one day ({ day, schedule }): the plan and that day as the server has them now. */
+  const dayChanged = useCallback(({ day, schedule: plan }) => {
+    setSchedule(plan);
+    setDayInfo((info) => info && { ...info, days: info.days.map((d) => (d.day === day.day ? day : d)) });
+    refresh().catch(() => {}); // the host (the phone's widget) hears of it too
+  }, [refresh]);
+  const startDay = useCallback(async () => {
+    setStarting(true);
+    try {
+      dayChanged(await post('/day/start', { source: 'button' }));
+      notify('Good morning — today is planned from now');
+    } catch (e) {
+      notify(`Couldn't start the day: ${e.message}`);
+    } finally {
+      setStarting(false);
+    }
+  }, [dayChanged, notify]);
+  // Asked to start the day (a link, the widget, the shortcut): done once the app is ready, and only
+  // when it can be; otherwise the request is dropped.
+  useEffect(() => {
+    if (!startAsked || authState !== 'ready' || !settings) return;
+    setStartAsked(false);
+    if (canStart) startDay();
+  }, [startAsked, authState, settings, canStart, startDay]);
 
   // The form the AI made from shared text was closed without saving: the text goes to the inbox
   // (a server without one has nowhere to keep it). Saved, the form replaces it.
@@ -464,6 +510,11 @@ export default function App() {
             onEditEvent={(event) => setModal({ type: 'event', event })}
             onCreateEvent={(start_ts) => setModal({ type: 'event', defaults: { start_ts } })}
             onTogglePin={togglePin}
+            dayInfo={dayInfo}
+            onStartDay={canStart ? startDay : undefined}
+            starting={starting}
+            onDayChanged={dayChanged}
+            notify={notify}
           />
         )}
         {view === 'tasks' && (

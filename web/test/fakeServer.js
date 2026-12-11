@@ -5,6 +5,37 @@ import { vi } from 'vitest';
 
 export const H = 60 * 60 * 1000;
 
+/** 'YYYY-MM-DD' of a moment, by the local clock. */
+export const localDay = (ts) => {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+/**
+ * What GET /day?count=7 answers (a server from P4 on): seven days from today, each the usual day
+ * type with work 09:00–17:00, not started. Default: day shape off and no offer. `shape` and `days`
+ * (a function of each day) change it.
+ */
+export function dayInfo(now = Date.now(), { shape = {}, days = (d) => d } = {}) {
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  // Before the rollover (04:00) the day is still yesterday's.
+  if (now < midnight.getTime() + 4 * H) midnight.setDate(midnight.getDate() - 1);
+  const list = Array.from({ length: 7 }, (_, i) => {
+    const date = new Date(midnight);
+    date.setDate(date.getDate() + i);
+    const start = date.getTime();
+    const next = new Date(date);
+    next.setDate(next.getDate() + 1);
+    return days({
+      day: localDay(start), from: start + 4 * H, to: next.getTime() + 4 * H,
+      profile: { id: 'usual', name: 'Usual', kind: 'usual' }, override: false, started_at: null, start_source: null,
+      windows: [{ start_ts: start + 9 * H, end_ts: start + 17 * H, area: 'work', discretionary: false }], busy: [], sleep: null,
+    }, i);
+  });
+  return { today: list[0].day, shape: { on: false, offer: false, ...shape }, days: list };
+}
+
 export function sampleData(now = Date.now()) {
   const tasks = [
     { id: 't1', title: 'Write report', status: 'todo', priority: 'high', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, project_id: 'p1', description: '' },
@@ -27,6 +58,7 @@ export function sampleData(now = Date.now()) {
     buddies: [],
     notifications: [{ id: 'n1', message: 'Bob added a task', kind: 'success', read: 0, created_at: now }],
     inbox: { captures: [], counts: { pending: 0, open_items: 0 } },
+    day: dayInfo(now),
   };
 }
 
@@ -51,6 +83,9 @@ export function installFakeServer({ data = sampleData(), routes = {}, authRequir
     'GET /tokens': [],
     // Since P3 the server says whether anything changed; `data.revision` moves it in a test.
     'GET /revision': () => ({ revision: data.revision ?? 1 }),
+    // Since P4 the days as the owner lives them (day shape, day types, started or not). An older
+    // server answers 404: a test overrides it with `undefined`.
+    'GET /day': () => data.day,
   };
   const table = { ...defaults, ...routes };
   const fetchMock = vi.fn(async (input, init = {}) => {

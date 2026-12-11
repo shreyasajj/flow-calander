@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration, describeIssues } from '../utils.js';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { get, put } from '../api.js';
+import { startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration, describeIssues, localDay } from '../utils.js';
 
 const HOUR_PX = 48;
 
@@ -42,6 +43,93 @@ function layoutDay(items) {
   return out;
 }
 
+const longDate = (ts) => {
+  const d = new Date(ts);
+  return `${d.toLocaleDateString([], { weekday: 'long' })} ${d.getDate()} ${d.toLocaleDateString([], { month: 'long' })}`;
+};
+/** "a day off", "an office day": a day type's name inside a sentence. */
+const aDayType = (name) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name.toLowerCase()}`;
+
+/**
+ * The menu of one day's header (a server from P4 on): the day types, the current one marked, and
+ * "Back to usual" when the day has its own. A choice asks the server and hands its reply on.
+ */
+function DayTypeMenu({ entry, label, trigger, loadDayTypes, onClose, onDayChanged, notify }) {
+  const [types, setTypes] = useState(null); // null while loading
+  const [failed, setFailed] = useState(false);
+  const menu = useRef(null);
+  useEffect(() => {
+    let live = true;
+    loadDayTypes().then((list) => live && setTypes(list), () => live && setFailed(true));
+    return () => { live = false; };
+  }, [loadDayTypes]);
+  useEffect(() => {
+    (menu.current.querySelector('[aria-checked="true"]') ?? menu.current.querySelector('button'))?.focus();
+  }, [types]);
+  const weekday = new Date(entry.from).toLocaleDateString([], { weekday: 'long' });
+  const choose = async (id) => {
+    onClose();
+    try {
+      const reply = await put(`/day/${entry.day}/profile`, { day_profile_id: id });
+      onDayChanged(reply);
+      const name = types?.find((t) => t.id === id)?.name;
+      notify(id ? `${weekday} is now ${aDayType(name)} — plan updated` : `${weekday} is back to usual — plan updated`);
+    } catch (e) {
+      notify(`Couldn't change the day: ${e.message}`);
+    }
+  };
+  const close = (e) => {
+    if (e.key !== 'Escape') return;
+    onClose();
+    trigger.current?.focus();
+  };
+  return (
+    <div className="day-type-menu" role="menu" aria-label={label} ref={menu} onKeyDown={close}>
+      {failed && <div className="hint">Couldn't load the day types</div>}
+      {types?.map((t) => (
+        <button key={t.id} type="button" role="menuitemradio" aria-checked={t.id === entry.profile.id} onClick={() => choose(t.id)}>
+          {t.name}
+        </button>
+      ))}
+      {entry.override && <button type="button" role="menuitem" onClick={() => choose(null)}>Back to usual</button>}
+    </div>
+  );
+}
+
+/** One day's header: as before, and on a day the server describes from today on, its day type and menu. */
+function DayHeader({ dayStart, today, entry, past, open, onOpen, onClose, loadDayTypes, onDayChanged, notify }) {
+  const trigger = useRef(null);
+  const date = new Date(dayStart);
+  const face = (
+    <>
+      <span className="dow">{date.toLocaleDateString([], { weekday: 'short' })}</span>
+      <span className="dom">{date.getDate()}</span>
+      {entry && entry.profile.id !== 'usual' && <span className="day-type">{entry.profile.name}</span>}
+    </>
+  );
+  const label = `Day type for ${longDate(dayStart)}`;
+  return (
+    <div className={`cal-day-header ${today ? 'today' : ''}`}>
+      {entry && !past ? (
+        <button
+          type="button"
+          ref={trigger}
+          className="day-type-btn"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={`${label}: ${entry.profile.name}`}
+          onClick={open ? onClose : onOpen}
+        >
+          {face}
+        </button>
+      ) : face}
+      {open && (
+        <DayTypeMenu entry={entry} label={label} trigger={trigger} loadDayTypes={loadDayTypes} onClose={onClose} onDayChanged={onDayChanged} notify={notify} />
+      )}
+    </div>
+  );
+}
+
 function NowLine({ dayStart }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -56,7 +144,20 @@ function NowLine({ dayStart }) {
 export default function Calendar({
   events, blocks, health, issues, taskMap, projectMap,
   onEditTask, onEditEvent, onCreateEvent, onTogglePin,
+  dayInfo = null, onStartDay, starting = false, onDayChanged, notify,
 }) {
+  // A server from P4 on describes the days from today on (dayInfo); an older one does not (null).
+  const dayByDate = useMemo(() => Object.fromEntries((dayInfo?.days ?? []).map((d) => [d.day, d])), [dayInfo]);
+  const [menuDay, setMenuDay] = useState(null); // the day whose type menu is open
+  // The day types are the same for every day: loaded when a menu is first opened, again after a failure.
+  const dayTypes = useRef(null);
+  const loadDayTypes = useCallback(() => {
+    dayTypes.current ??= get('/day-profiles').then((model) => model.profiles, (e) => {
+      dayTypes.current = null;
+      throw e;
+    });
+    return dayTypes.current;
+  }, []);
   // A pinned block that an event now covers (a server from P3 on): flagged, with the reason.
   const conflictByBlock = useMemo(() => Object.fromEntries(describeIssues(issues, taskMap)
     .filter((d) => d.issue.kind === 'locked_conflict')
@@ -132,6 +233,9 @@ export default function Calendar({
       <header className="cal-header">
         <h1>{monthLabel}</h1>
         <div className="cal-nav">
+          {onStartDay && (
+            <button className="btn primary" onClick={onStartDay} disabled={starting}>{starting ? 'Starting…' : 'Start my day'}</button>
+          )}
           <button className="btn" onClick={() => move(-1)}>‹</button>
           <button className="btn" onClick={goToday}>Today</button>
           <button className="btn" onClick={() => move(1)}>›</button>
@@ -141,12 +245,21 @@ export default function Calendar({
       <div className="cal-day-headers" style={columns}>
         <div />
         {days.map((d) => {
-          const date = new Date(d);
+          const day = localDay(d);
           return (
-            <div key={d} className={`cal-day-header ${d === todayTs ? 'today' : ''}`}>
-              <span className="dow">{date.toLocaleDateString([], { weekday: 'short' })}</span>
-              <span className="dom">{date.getDate()}</span>
-            </div>
+            <DayHeader
+              key={d}
+              dayStart={d}
+              today={d === todayTs}
+              entry={dayByDate[day]}
+              past={day < dayInfo?.today}
+              open={menuDay === day}
+              onOpen={() => setMenuDay(day)}
+              onClose={() => setMenuDay(null)}
+              loadDayTypes={loadDayTypes}
+              onDayChanged={onDayChanged}
+              notify={notify}
+            />
           );
         })}
       </div>

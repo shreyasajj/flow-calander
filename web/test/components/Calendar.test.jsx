@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, cleanup, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Calendar from '../../src/components/Calendar.jsx';
+import { installFakeServer, dayInfo, fail } from '../fakeServer.js';
 
 // Wednesday 9 January 2030, 08:00 local time. jsdom is 1024px wide → week view (Mon 7 – Sun 13).
 const NOW = new Date(2030, 0, 9, 8).getTime();
@@ -293,5 +294,124 @@ describe('<Calendar> layout details', () => {
     expect(line().style.top).toBe(`${8 * 48}px`);
     act(() => { vi.advanceTimersByTime(30 * 60 * 1000); });
     expect(line().style.top).toBe(`${8.5 * 48}px`);
+  });
+});
+
+describe('<Calendar> the day and its type (a server from P4 on)', () => {
+  const OFF = { id: 'day_off', name: 'Day off', kind: 'day_off' };
+  const OFFICE = { id: 'office', name: 'Office day', kind: 'office_workday' };
+  const PROFILES = {
+    profiles: [{ id: 'usual', name: 'Usual', kind: 'usual' }, OFFICE, OFF, { id: 'travel', name: 'Travel day', kind: 'travel_day' }],
+    weekdays: {}, overrides: {},
+  };
+  const header = (dom) => [...document.querySelectorAll('.cal-day-header')].find((h) => h.querySelector('.dom').textContent === String(dom));
+
+  it('an ordinary week shows the day headers as before', () => {
+    setup({ dayInfo: dayInfo(NOW) });
+    expect(shownDates()).toEqual([7, 8, 9, 10, 11, 12, 13]);
+    for (const dom of [7, 8, 9, 10, 11, 12, 13]) expect(header(dom).textContent).toMatch(/^[A-Z][a-z]{2}\d+$/);
+    expect(document.querySelector('.cal-day-header.today .dom')).toHaveTextContent('9');
+  });
+
+  it('a past day has no menu', () => {
+    setup({ dayInfo: dayInfo(NOW) });
+    expect(within(header(8)).queryByRole('button')).toBeNull();
+    expect(within(header(7)).queryByRole('button')).toBeNull();
+    expect(within(header(9)).getByRole('button')).toHaveAttribute('aria-haspopup', 'menu');
+  });
+
+  it('a day off shows its name and offers the way back', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const server = installFakeServer({ routes: { 'GET /day-profiles': PROFILES } });
+    setup({ dayInfo: dayInfo(NOW, { days: (d) => (d.day === '2030-01-10' ? { ...d, profile: OFF, override: true } : d) }) });
+    expect(header(10)).toHaveTextContent('Day off');
+    await user.click(within(header(10)).getByRole('button'));
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getByRole('menuitemradio', { name: 'Day off' })).toHaveAttribute('aria-checked', 'true');
+    expect(within(menu).getByRole('menuitemradio', { name: 'Usual' })).toHaveAttribute('aria-checked', 'false');
+    expect(within(menu).getByRole('menuitem', { name: 'Back to usual' })).toBeInTheDocument();
+    expect(server.calls.filter((c) => c.path === '/day-profiles')).toHaveLength(1);
+  });
+
+  it('choosing "Office day" for tomorrow asks the server and shows the new plan', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const reply = { day: { ...dayInfo(NOW).days[1], profile: OFFICE }, schedule: { blocks: [], health: {} } };
+    const server = installFakeServer({ routes: { 'GET /day-profiles': PROFILES, 'PUT /day/2030-01-10/profile': reply } });
+    const props = setup({ dayInfo: dayInfo(NOW), onDayChanged: vi.fn(), notify: vi.fn() });
+    await user.click(within(header(10)).getByRole('button'));
+    expect(screen.queryByRole('menuitem', { name: 'Back to usual' })).toBeNull();
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Office day' }));
+    expect(server.calls.find((c) => c.method === 'PUT').body).toEqual({ day_profile_id: 'office' });
+    expect(props.onDayChanged).toHaveBeenCalledWith(reply);
+    expect(props.notify).toHaveBeenCalledWith('Thursday is now an office day — plan updated');
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('back to usual sends no day type', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const reply = { day: dayInfo(NOW).days[1], schedule: { blocks: [], health: {} } };
+    const server = installFakeServer({ routes: { 'GET /day-profiles': PROFILES, 'PUT /day/2030-01-10/profile': reply } });
+    const props = setup({ dayInfo: dayInfo(NOW, { days: (d) => (d.day === '2030-01-10' ? { ...d, profile: OFF, override: true } : d) }), onDayChanged: vi.fn(), notify: vi.fn() });
+    await user.click(within(header(10)).getByRole('button'));
+    await user.click(await screen.findByRole('menuitem', { name: 'Back to usual' }));
+    expect(server.calls.find((c) => c.method === 'PUT').body).toEqual({ day_profile_id: null });
+    expect(props.notify).toHaveBeenCalledWith('Thursday is back to usual — plan updated');
+  });
+
+  it('a change that fails is reported and nothing changes', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    installFakeServer({ routes: { 'GET /day-profiles': PROFILES, 'PUT /day/2030-01-10/profile': fail(500, 'Something went wrong') } });
+    const props = setup({ dayInfo: dayInfo(NOW), onDayChanged: vi.fn(), notify: vi.fn() });
+    await user.click(within(header(10)).getByRole('button'));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Day off' }));
+    expect(props.notify).toHaveBeenCalledWith("Couldn't change the day: Something went wrong");
+    expect(props.onDayChanged).not.toHaveBeenCalled();
+  });
+
+  it('day types that cannot be loaded leave only the way back', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    installFakeServer({ routes: { 'GET /day-profiles': fail(500, 'Something went wrong') } });
+    setup({ dayInfo: dayInfo(NOW, { days: (d) => (d.day === '2030-01-10' ? { ...d, profile: OFF, override: true } : d) }), onDayChanged: vi.fn(), notify: vi.fn() });
+    await user.click(within(header(10)).getByRole('button'));
+    const menu = await screen.findByRole('menu');
+    expect(await within(menu).findByText("Couldn't load the day types")).toBeInTheDocument();
+    expect(within(menu).getByRole('menuitem', { name: 'Back to usual' })).toBeInTheDocument();
+  });
+
+  it('the menu is reachable by keyboard and names the day', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    installFakeServer({ routes: { 'GET /day-profiles': PROFILES } });
+    setup({ dayInfo: dayInfo(NOW), onDayChanged: vi.fn(), notify: vi.fn() });
+    const trigger = screen.getByRole('button', { name: 'Day type for Thursday 10 January: Usual' });
+    trigger.focus();
+    await user.keyboard('{Enter}');
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    const menu = await screen.findByRole('menu', { name: 'Day type for Thursday 10 January' });
+    await within(menu).findByRole('menuitemradio', { name: 'Office day' });
+    expect(within(menu).getByRole('menuitemradio', { name: 'Usual' })).toHaveFocus();
+    await user.keyboard('{Tab}');
+    expect(within(menu).getByRole('menuitemradio', { name: 'Office day' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(trigger).toHaveFocus();
+    // A second menu replaces the first; opening the same one again closes it.
+    await user.click(trigger);
+    await user.click(screen.getByRole('button', { name: 'Day type for Friday 11 January: Usual' }));
+    expect(screen.getAllByRole('menu')).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Day type for Friday 11 January: Usual' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('"Start my day" is offered only when asked for, and starts it', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    setup();
+    expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
+    cleanup();
+    const props = setup({ dayInfo: dayInfo(NOW), onStartDay: vi.fn() });
+    await user.click(screen.getByRole('button', { name: 'Start my day' }));
+    expect(props.onStartDay).toHaveBeenCalled();
+    cleanup();
+    setup({ dayInfo: dayInfo(NOW), onStartDay: vi.fn(), starting: true });
+    expect(screen.getByRole('button', { name: 'Starting…' })).toBeDisabled();
   });
 });
