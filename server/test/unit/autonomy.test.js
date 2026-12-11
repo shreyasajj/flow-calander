@@ -1,0 +1,104 @@
+process.env.TZ = 'UTC';
+// Unit: what Flow does by itself (src/autonomy.js): the table, the switch read where it is, the floor,
+// and the guard every act that is not the owner's passes (journal.js act).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { act, GUARDS } from '../../src/journal.js';
+import { LEVELS, policyOf, levelOf, AutonomyError, installGuard } from '../../src/autonomy.js';
+
+const on = { getSettings: () => ({ capture: { autoCreateTasks: true } }) };
+const off = { getSettings: () => ({ capture: { autoCreateTasks: false } }) };
+let n = 0;
+const clock = { makeId: () => `j${++n}`, now: () => 1 };
+const fresh = () => {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  migrate(db, MIGRATIONS);
+  return db;
+};
+const count = (db, table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+/** Run `fn` with the guard installed for `deps`, and take it away after. */
+function guarded(db, deps, fn) {
+  const guard = installGuard(db, deps);
+  try {
+    return fn();
+  } finally {
+    GUARDS.splice(GUARDS.indexOf(guard), 1);
+  }
+}
+
+test('the table: one row per class, its level, its floor and whether the owner has a switch', () => {
+  assert.deepEqual(LEVELS, ['auto', 'notify', 'confirm']);
+  const rows = policyOf(null, on);
+  assert.deepEqual(rows.map((r) => [r.class, r.level, r.floor, r.changeable]), [
+    ['plan.replan', 'auto', false, false],
+    ['capture.create_task', 'auto', false, true],
+    ['buddy.create_task', 'notify', false, false],
+    ['record.delete', 'confirm', true, false],
+    ['commitment.change', 'confirm', true, false],
+    ['availability.change', 'confirm', true, false],
+    ['monitoring.enable', 'confirm', true, false],
+    ['external.share', 'confirm', true, false],
+  ]);
+  assert.deepEqual(rows[1].setting, { where: 'settings', key: 'capture.autoCreateTasks' });
+  for (const r of rows) assert.ok(r.does && r.owner_can, r.class);
+});
+
+test('tasks from captures follow the setting, both ways', () => {
+  assert.equal(levelOf(null, on, 'capture.create_task'), 'auto');
+  assert.equal(levelOf(null, off, 'capture.create_task'), 'confirm');
+  assert.equal(policyOf(null, off)[1].level, 'confirm');
+  // A database that never stored the setting reads the default it always had.
+  assert.equal(levelOf(null, { getSettings: () => ({}) }, 'capture.create_task'), 'auto');
+});
+
+test('a floor class is confirm whatever is stored; an unknown class is refused', () => {
+  for (const cls of ['record.delete', 'commitment.change', 'availability.change', 'monitoring.enable', 'external.share']) assert.equal(levelOf(null, on, cls), 'confirm');
+  assert.throws(() => levelOf(null, on, 'world.domination'), (e) => e instanceof AutonomyError && e.class === 'world.domination');
+});
+
+test('a system act without a class is refused, and nothing is written', () => {
+  const db = fresh();
+  guarded(db, on, () => {
+    assert.throws(() => act(db, { actor: 'system', verb: 'x', summary: 'x' }, () => db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t', 'T', 1)").run(), clock), AutonomyError);
+  });
+  assert.deepEqual([count(db, 'tasks'), count(db, 'journal')], [0, 0]);
+});
+
+test('a class at confirm cannot be done by the system, and nothing is written', () => {
+  const db = fresh();
+  let ran = false;
+  guarded(db, off, () => {
+    assert.throws(() => act(db, { actor: 'system', verb: 'capture.sort', policy: 'capture.create_task', summary: 'x' }, () => { ran = true; }, clock), /waits for the owner/);
+    assert.throws(() => act(db, { actor: 'buddy:b1', verb: 'x', policy: 'record.delete', summary: 'x' }, () => { ran = true; }, clock), AutonomyError);
+  });
+  assert.equal(ran, false, 'refused before it runs');
+  assert.equal(count(db, 'journal'), 0);
+});
+
+test('a system act that would delete is rolled back', () => {
+  const db = fresh();
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t1', 'Keep me', 1)").run();
+  guarded(db, on, () => {
+    assert.throws(() => act(db, { actor: 'system', verb: 'capture.sort', policy: 'capture.create_task', summary: 'x' }, () => {
+      db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t2', 'New', 1)").run();
+      db.prepare("DELETE FROM tasks WHERE id = 't1'").run();
+    }, clock), /never deletes/);
+  });
+  assert.deepEqual(db.prepare('SELECT id FROM tasks').all(), [{ id: 't1' }]);
+  assert.deepEqual([count(db, 'journal'), count(db, 'journal_changes')], [0, 0]);
+});
+
+test("the owner's own delete is not the system's; a system act within its class goes through", () => {
+  const db = fresh();
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t1', 'Mine', 1)").run();
+  guarded(db, on, () => {
+    assert.ok(act(db, { actor: 'user', verb: 'task.delete', summary: 'x' }, () => db.prepare("DELETE FROM tasks WHERE id = 't1'").run(), clock).journal);
+    assert.ok(act(db, { actor: 'integration:tok', verb: 'task.create', summary: 'x' }, () => db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t3', 'Said', 1)").run(), clock).journal);
+    assert.ok(act(db, { actor: 'system', verb: 'capture.sort', policy: 'capture.create_task', summary: 'x' }, () => db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t2', 'New', 1)").run(), clock).journal);
+  });
+  assert.equal(GUARDS.length, 0, 'the guard is taken away');
+});

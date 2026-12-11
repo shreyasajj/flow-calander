@@ -2,7 +2,8 @@
 // Flow left it before this phase, with tasks, a pin, an event, a day type, extra hours, a started
 // day and a stored plan, is started on this version. Every block keeps its id and time, no row of
 // any table it had is changed, the journal is empty, and the revision is where start-up puts it on
-// the same data already at schema 9 (the control). With day shape off and on.
+// the same data already at schema 9 (the control). With day shape off and on. GET /api/autonomy on
+// it says what the code did before.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -84,6 +85,8 @@ for (const dayShape of [false, true]) {
           seen[name] = {
             blocks: (await server.api('/schedule')).data.blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked })),
             revision: (await server.api('/revision')).data.revision,
+            // What Flow does by itself is what the code did before: tasks from captures as the stored setting says (unset: on).
+            autonomy: (await server.api('/autonomy')).data.classes.map((c) => [c.class, c.level]),
           };
         } finally {
           await server.stop();
@@ -97,6 +100,7 @@ for (const dayShape of [false, true]) {
       assert.ok(stored.length >= 4, `${stored.length} blocks stored`);
       assert.deepEqual(seen.upgraded.blocks.sort((a, b) => a.start_ts - b.start_ts), stored);
       assert.ok(Number.isInteger(seen.upgraded.revision), 'a revision is read');
+      assert.deepEqual(seen.upgraded.autonomy.slice(0, 3), [['plan.replan', 'auto'], ['capture.create_task', 'auto'], ['buddy.create_task', 'notify']]);
       assert.deepEqual(seen.upgraded, seen.control, 'the same blocks and revision as start-up gives the same data at schema 9');
       assert.equal(fs.readdirSync(path.join(legacy, 'backups')).filter((f) => /^flow-pre-v9-\d+\.db$/.test(f)).length, 1, 'a backup was made');
     } finally {

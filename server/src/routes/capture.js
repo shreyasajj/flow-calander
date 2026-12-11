@@ -81,11 +81,12 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     makeId: uid,
     now: Date.now,
     retryBaseMs,
-    // Tasks made from what was said are Flow's own act (autonomy.js capture.create_task), linked to the words.
-    act: (capture, write) => act(db, {
+    // Tasks made from what was said are Flow's own act (autonomy.js capture.create_task), linked to the
+    // words. With the setting off nothing is made: the items are stored, outside any act.
+    act: (capture, write) => (getSettings().capture.autoCreateTasks ? act(db, {
       actor: 'system', verb: 'capture.sort', policy: 'capture.create_task', captureId: capture.id,
       summary: () => sortedSummary(db, capture),
-    }, write, { makeId: uid, now: Date.now }).value,
+    }, write, { makeId: uid, now: Date.now }).value : db.transaction(write)()),
   };
 
   /** Interpret now, waiting up to `waitMs`; the work goes on in the background after that. */

@@ -1,5 +1,6 @@
 // The journal and undo over HTTP (docs/API.md §4c.2): the recent acts, one act with what it
-// changed, and taking one back. Full sign-in only: no token scope reaches these routes.
+// changed, and taking one back; and what Flow does by itself (§4c.6). Full sign-in only: no token
+// scope reaches these routes.
 import { listEntries, getEntry } from '../journal.js';
 import { undo, UndoError } from '../undo.js';
 
@@ -10,10 +11,13 @@ const whole = (value) => typeof value === 'string' && /^\d+$/.test(value);
 
 /**
  * @param app  Express app (sign-in already required under /api)
- * @param {{ db, now, deps, actorOf }} deps   now() → ms; deps = replan's deps with makeId (undo.js undo);
- *   actorOf(req) → the actor of the request
+ * @param {{ db, now, deps, actorOf, autonomy }} deps   now() → ms; deps = replan's deps with makeId (undo.js undo);
+ *   actorOf(req) → the actor of the request; autonomy() → { levels, classes } (autonomy.js policyOf)
  */
-export function installJournal(app, { db, now, deps, actorOf }) {
+export function installJournal(app, { db, now, deps, actorOf, autonomy }) {
+  // Reads only: nothing is stored, a switch is read where it is.
+  app.get('/api/autonomy', (req, res) => res.json(autonomy()));
+
   app.get('/api/journal', (req, res) => {
     const { limit, before, entity } = req.query;
     const fields = {};

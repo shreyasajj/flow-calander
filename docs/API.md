@@ -748,6 +748,23 @@ Body `{ "span": "tonight" }` or `{ "minutes": 60, "from"?: ts }`, optional `"for
 - `verdict`, `moved`, `late`, … are those of the check at the same moment: the reply never says more or less than the check did.
 - Undo (`POST /api/journal/:id/undo`) removes the event and plans again.
 
+### 4c.6 New: `GET /api/autonomy` (what Flow does by itself)
+
+Full sign-in only; reads only (nothing is stored).
+
+```json
+{ "levels": ["auto", "notify", "confirm"],
+  "classes": [
+    { "class": "plan.replan", "level": "auto", "does": "Moves blocks that are not pinned, …", "owner_can": "Pin a block. …", "changeable": false, "floor": false },
+    { "class": "capture.create_task", "level": "auto", "does": "Makes a task from a clear commitment in something said", "owner_can": "Switch it", "changeable": true, "setting": { "where": "settings", "key": "capture.autoCreateTasks" }, "floor": false },
+    { "class": "buddy.create_task", "level": "notify", … },
+    { "class": "record.delete", "level": "confirm", "floor": true, … }, … ] }
+```
+
+- `auto`: done, journaled, undoable. `notify`: the same, and a line in the in-app notification list. `confirm`: never done by Flow; it waits for the owner's own act.
+- `changeable`: the owner has a switch for it, named by `setting` (`where`: `settings` or `profile`); a floor class is `confirm` whatever is stored. A client that does not know a class leaves it out.
+- Every act of Flow's own or of a buddy names its class in its journal line (`policy`) and never deletes a task, an event or a project.
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)

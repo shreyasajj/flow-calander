@@ -35,7 +35,11 @@ const cut = (text) => (text.length > SUMMARY_MAX ? `${text.slice(0, SUMMARY_MAX 
 
 /** The databases with an act running now: an act inside an act is a wiring mistake. */
 const acting = new WeakSet();
-/** Checks run on every act before its line is kept (autonomy.js adds the guard). (db, meta, changes) => void | throws */
+/**
+ * Checks every act passes (autonomy.js adds the guard): { before?(db, meta) before it runs,
+ * after?(db, meta, changes: [{ tbl, row_id, op }]) before its line is kept }; one that throws refuses
+ * the act and everything it wrote is rolled back.
+ */
 export const GUARDS = [];
 
 /** Rows the journal wrote itself, per database: they are no change of the owner's data. */
@@ -95,6 +99,7 @@ export function act(db, meta, fn, { makeId, now }) {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`)
         .run(id, ts, meta.actor, meta.kind ?? 'action', meta.verb, meta.policy ?? null, meta.entity?.type ?? null, meta.entity?.id ?? null,
           meta.reason === undefined ? null : JSON.stringify(meta.reason), meta.planBefore ? JSON.stringify(meta.planBefore) : null, meta.captureId ?? null, meta.undoOf ?? null));
+      for (const guard of GUARDS) guard.before?.(db, meta);
       const start = total.get().n;
       if (images) own(db, db.prepare('INSERT INTO journal_open (one, entry_id) VALUES (1, ?)').run(id));
       let value;
@@ -107,7 +112,7 @@ export function act(db, meta, fn, { makeId, now }) {
       const counted = db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(LENGTH(before), 0) + COALESCE(LENGTH(after), 0)), 0) AS bytes FROM journal_changes WHERE entry_id = ?').get(id);
       // The images the triggers wrote are the journal's own rows, not a change of the owner's data.
       own(db, { changes: counted.n });
-      for (const guard of GUARDS) guard(db, meta, db.prepare('SELECT tbl, row_id, op FROM journal_changes WHERE entry_id = ?').all(id));
+      for (const guard of GUARDS) guard.after?.(db, meta, db.prepare('SELECT tbl, row_id, op FROM journal_changes WHERE entry_id = ?').all(id));
       // A plan-only act (planOnly: a reset, a fresh replan) is undone by its plan before; an undo is kept as a line whatever it wrote.
       let undoable = counted.n > 0 || Boolean(meta.planOnly && meta.planBefore && (meta.changed?.(value) ?? true));
       let whyNot = meta.whyNot ?? null;

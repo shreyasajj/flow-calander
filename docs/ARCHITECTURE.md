@@ -224,6 +224,8 @@ A table in `profile` maps **action classes** to one of three levels. Defaults fo
 
 The owner can make any class stricter. Classes in the `confirm` row have `confirm` as a floor in code and cannot be lowered. Three items in the spec's authorisation list have **no tool at all** and stay that way: sending communications to other people, making purchases, and consequential external changes. Not building the capability is the strongest boundary.
 
+As built (P6a, `src/autonomy.js`): the table is in code, not in `profile`, and nothing is stored. It has one row per class of thing Flow does without being asked: `plan.replan` (`auto`, not switchable: the plan must follow the clock; pin a block to keep it), `capture.create_task` (`auto` when `settings.capture.autoCreateTasks` is true, else `confirm`: the setting is read where it is), `buddy.create_task` (`notify`), and the floor classes `record.delete`, `commitment.change`, `availability.change`, `monitoring.enable`, `external.share` (`confirm` whatever is stored; Flow has no code that does them by itself). The default is what Flow did before. A guard on every act (`journal.js` `GUARDS`) holds each act that is not the owner's (`system`, `buddy:<id>`) to the table: it must name its class, a class at `confirm` is refused before it runs, and an act that would delete a task, an event or a project is rolled back whole. So every change Flow makes by itself is journaled with its class and can be undone, and nothing irreversible is done by Flow. `GET /api/autonomy` reads the table as it is now.
+
 ### 7.2 Journal
 
 One table, append-only:

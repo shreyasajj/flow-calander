@@ -24,6 +24,7 @@ import { installToday } from './routes/today.js';
 import { installJournal } from './routes/journal.js';
 import { resetMyDay } from './reset.js';
 import { insertEvent, takeTime } from './time-off.js';
+import { installGuard, policyOf, LEVELS } from './autonomy.js';
 import { safeEqual } from './auth.js';
 import { validateSettings } from './settings.js';
 import { hoursFromWindows, applyHours } from './day-profiles.js';
@@ -104,6 +105,8 @@ for (const type of ['plan.changed', 'events.changed', 'calendar.synced', 'captur
 const planDeps = { getSettings, refreshSeries, makeId: uid, emit: events.emit };
 const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
 const journalClock = { makeId: uid, now: () => Date.now() };
+// Every act that is not the owner's is held to the autonomy table (autonomy.js).
+installGuard(db, { getSettings });
 /**
  * Run `fn`, the write of a request, as one act of the request's actor (the owner, or an
  * integration by its token), with the plan before it kept for its undo (scheduler.js actOn). Marks
@@ -118,7 +121,7 @@ installSchedule(app, { db, replan: replanNow, acting, ...journalClock });
 installDay(app, { db, uid, replan: replanNow, acting, changeDays: (change, options) => changeDays(db, Date.now(), planDeps, change, options), now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options), resetDay: (options) => resetMyDay(db, Date.now(), planDeps, options) });
 installProfile(app, { db, replan: replanNow, now: () => Date.now() });
 installToday(app, { db, deps: planDeps, now: () => Date.now(), take: (query, who) => takeTime(db, Date.now(), planDeps, query, who), actorOf: (req) => actorOf(req.principal) });
-installJournal(app, { db, now: () => Date.now(), deps: planDeps, actorOf: (req) => actorOf(req.principal) });
+installJournal(app, { db, now: () => Date.now(), deps: planDeps, actorOf: (req) => actorOf(req.principal), autonomy: () => ({ levels: LEVELS, classes: policyOf(db, { getSettings }) }) });
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, acting, startDay: (now, options) => startMyDay(db, now, planDeps, options) });
 
 /** Every task field a client may set: normalizeTask's, the planning fields, travel and the kind of activity, validated. */
