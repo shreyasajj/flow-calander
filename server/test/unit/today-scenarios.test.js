@@ -104,3 +104,43 @@ test('S8: in working hours with nothing to do now, the answer lasts until the ne
   assert.equal(readToday(db, at(0, 12, 30), deps).next_block, null);
   assert.equal(spoken(db, deps, at(0, 12, 30)), 'These are working hours until 5 PM, and no work is planned.');
 });
+
+/** The recommendation every five minutes from `from` to `to`: [[minute, 'kind id']]. */
+const stepped = (db, deps, from, to) => {
+  const out = [];
+  for (let t = from; t <= to; t += 5 * MIN) {
+    const n = readToday(db, t, deps).next_action;
+    out.push([t, `${n.kind} ${n.task_id ?? ''}`.trim()]);
+  }
+  return out;
+};
+
+test('S9: a hard date behind comes before a soft one, and the answer does not flip at the quarter hours', () => {
+  const { db, deps } = setup({ tasks: [
+    { id: 'tidy', title: 'Tidy notes', duration_minutes: 30, deadline_ts: at(0, 11), earliest_start_ts: at(0, 10, 30) },
+    { id: 'report', title: 'Report', duration_minutes: 240, deadline_ts: at(0, 13), deadline_kind: 'hard', earliest_start_ts: at(0, 10) },
+  ] });
+  replan(db, 'test', at(0, 9), deps);
+  assert.deepEqual(placed(db), [['report', at(0, 10), at(0, 14)], ['tidy', at(0, 14), at(0, 14, 30)]]);
+  for (const [h, m] of [[10, 29], [10, 30], [10, 45], [11, 0]]) {
+    const n = readToday(db, at(0, h, m), deps).next_action;
+    assert.deepEqual([n.kind, n.task_id], ['task', 'report'], `${h}:${m}`);
+  }
+  assert.doesNotMatch(spoken(db, deps, at(0, 10, 30)), /Tidy notes’ now/);
+  // From 10:00 to 14:00 one answer, Report.
+  assert.deepEqual([...new Set(stepped(db, deps, at(0, 10), at(0, 13, 55)).map(([, k]) => k))], ['task report']);
+});
+
+test('S11: with a hard date behind, never "no work is planned", and the answer stays on it', () => {
+  const { db, deps, add } = setup({ tasks: [
+    { id: 'explore', title: 'Explore', duration_minutes: 30, deadline_ts: at(5, 15), earliest_start_ts: at(4, 15, 30) },
+    { id: 'hours', title: 'Set hours', duration_minutes: 30, deadline_ts: at(6, 15), earliest_start_ts: at(4, 16) },
+  ] });
+  replan(db, 'test', at(4, 15), deps);
+  add({ id: 'report', title: 'Report', duration_minutes: 180, deadline_ts: at(5, 21), deadline_kind: 'hard' });
+  replan(db, 'test', at(4, 15, 17), deps);
+  assert.equal(readObligations(db, at(4, 15, 18), deps).obligations.find((o) => o.id === 'report').state, 'behind');
+  const steps = stepped(db, deps, at(4, 15, 18), at(4, 16, 55));
+  assert.deepEqual([...new Set(steps.map(([, k]) => k))], ['task report'], JSON.stringify(steps));
+  for (const t of [at(4, 15, 18), at(4, 16), at(4, 16, 30)]) assert.doesNotMatch(spoken(db, deps, t), /no work is planned|Start ‘Explore’/);
+});

@@ -2,7 +2,7 @@
 // read top to bottom over the stored plan, its input, the obligations and freedom; no weights
 // (docs/SCHEDULING.md §9 "The next action").
 import { areaLists, mergeIntervals, taskOrder } from './plan.js';
-import { leftAt, windowsOf, minus } from './obligations.js';
+import { classOf, isOwed, leftAt, windowsOf, minus } from './obligations.js';
 import { boundaries, breakAt, travelBefore, workableAt } from './freedom.js';
 
 const MIN = 60 * 1000;
@@ -24,15 +24,21 @@ const fixedWork = (input) => windowsOf(input).filter((w) => w.area === 'work' &&
  * alternatives] (at most two) }. The first rung that applies decides:
  * 1 an event covers now; 2 on the way to an event or a pin, or its leaving time within 15 minutes;
  * 3 a break of the plan; (the night); 4 an obligation that can be done now and is at risk, behind or
- * due to start (behind first by deadline, then the earliest latest start), unless the block planned
- * now is of a hard date the plan meets (the plan is not interrupted for one it already misses: they
- * are its alternatives); 5 the planned block that covers now, if its task has work left and can be
- * worked on here (however little of the block is left, and even past its date); 6 in fixed work hours with nothing planned now, the work
+ * due to start (hard before soft; behind, then at risk, each by date; then due to start by the
+ * latest start) — before a block of the plan running now for something owed, only a hard date the
+ * plan cannot meet, and nothing while that block is itself of a hard date (the plan is not
+ * interrupted for another); 5 the
+ * planned block that covers now, if its task has work left and can be worked on here (however
+ * little of the block is left, and even past its date); 6 in fixed work hours with nothing planned now, the work
  * task with the earliest planned start, else idle until the window ends, the next boundary or the
  * next block of the plan (then named: `planned_next`), whichever comes first; 7 own time with
  * nothing planned now: free.
  * A task can be done now when now is in its workable time (a personal one never in fixed work
- * hours), it has work left, and its minimum block ends before the next boundary other than its own.
+ * hours; a date that has passed does not stop it), it has work left, and its minimum block ends
+ * before the end of its stretch and the next boundary the owner cannot move (an event, a pin, work
+ * hours, bedtime): another obligation's recommended start is not one, so the answer does not flip
+ * as the clock nears it; one short of its date (at risk or behind) needs no more than a minute. Its `until` is the first of those, its date, and the next obligation's
+ * start (a soft one's never ends a hard one).
  * Ties between tasks: the project of the block covering now or just ended, the earlier planned
  * start, the planner's taskOrder (which ends on id).
  */
@@ -73,20 +79,29 @@ export function nextAction(input, plan, obligations, freedom) {
   // What can be done now, and until when.
   const areas = areaLists(windowsOf(input));
   const blocked = mergeIntervals([...input.events, ...(input.busy ?? []), ...(plan.shape ?? []).filter((r) => r.kind === 'travel')].map((x) => [x.start_ts, x.end_ts]));
-  const untilFor = (task) => {
+  // Until when a task can go on: the end of its stretch, its date, and the next boundary other than
+  // its own, except that a soft date's start never ends work on a hard one. `fit`: only what the
+  // owner cannot move (no other obligation's start, no date of its own), the time its minimum block
+  // must fit in for it to be startable at all.
+  const untilFor = (task, { fit = false } = {}) => {
     const area = task.category === 'personal' ? 'personal' : 'work';
     const stretch = minus(areas[area], blocked).find(([s, e]) => s <= now && now < e);
-    const next = boundaries(input, plan, obligations, { except: task.id })[0];
-    const ends = [stretch?.[1], next?.at, task.deadline_ts].filter((x) => x != null && x > now);
+    const hard = task.deadline_ts != null && task.deadline_kind === 'hard';
+    const next = boundaries(input, plan, obligations, { except: task.id }).find((b) => b.kind !== 'obligation' || (!fit && (b.firm || !hard)));
+    const ends = [stretch?.[1], next?.at, fit ? null : task.deadline_ts].filter((x) => x != null && x > now);
     return ends.length ? Math.min(...ends) : null;
   };
   const canDo = new Map();
+  const lateIds = new Set(obligations.filter((o) => o.state === 'at_risk' || o.state === 'behind').map((o) => o.id));
   const doable = (task) => {
     if (!canDo.has(task.id)) {
       const left = leftAt(task, plan, now);
-      const ok = left > 0 && !(task.category === 'personal' && inWork) && workableAt(input, plan, task, now);
-      const until = ok ? untilFor(task) : null;
-      canDo.set(task.id, ok && (until === null || now + Math.min((task.min_chunk_minutes ?? 0) * MIN, left) <= until) ? { until } : null);
+      // Work whose date has passed is still work to do.
+      const ok = left > 0 && !(task.category === 'personal' && inWork) && workableAt(input, plan, task, now, { overdue: true });
+      const room = ok ? untilFor(task, { fit: true }) : null;
+      // Something short of its date is worth any time there is; anything else needs its minimum block.
+      const need = lateIds.has(task.id) ? 0 : Math.min((task.min_chunk_minutes ?? 0) * MIN, left);
+      canDo.set(task.id, ok && (room === null || now + need <= room) ? { until: untilFor(task) } : null);
     }
     return canDo.get(task.id);
   };
@@ -122,10 +137,13 @@ export function nextAction(input, plan, obligations, freedom) {
     return out;
   };
 
-  // 4. Something owed that is due now.
+  // Something owed that is due now: a hard date before a soft one; behind before at risk, each by
+  // its date; then due to start, by the latest start; then the ties.
+  const rank = (o) => (o.deadline_kind === 'hard' ? 0 : 2) + (o.state === 'due_to_start' ? 1 : 0);
   const owed = obligations.filter((o) => ['at_risk', 'behind', 'due_to_start'].includes(o.state) && doable(taskById.get(o.id)))
-    .sort((a, b) => (a.state === 'behind' ? 0 : 1) - (b.state === 'behind' ? 0 : 1)
-      || (a.state === 'behind' ? a.deadline_ts - b.deadline_ts : a.latest_start - b.latest_start)
+    .sort((a, b) => rank(a) - rank(b)
+      || (a.state === 'behind' ? 0 : 1) - (b.state === 'behind' ? 0 : 1)
+      || (a.state === 'due_to_start' ? a.latest_start - b.latest_start : a.deadline_ts - b.deadline_ts)
       || tie(taskById.get(a.id), taskById.get(b.id)));
   // The plan's block running now: its task, whatever is left of the block, and even when its date
   // has passed, as long as it has work left and can be worked on here.
@@ -141,17 +159,22 @@ export function nextAction(input, plan, obligations, freedom) {
     ].find(Boolean);
     return [{ term: 'planned_now', start_ts: current.start_ts, end_ts: current.end_ts }, ...(also ? [also] : [])];
   };
-  // The plan working now on a hard date it meets is not interrupted for one it already misses.
-  const guarding = plannedNow && plannedNow.deadline_ts != null && plannedNow.deadline_kind === 'hard'
-    && obligations.some((o) => o.id === plannedNow.id && !['at_risk', 'behind'].includes(o.state));
-  if (owed.length && !guarding) {
-    const [first, ...others] = owed;
+  // 4. What is owed and due comes before a block of the plan for something chosen (R-11-06); before a
+  // block of something owed, only a hard date the plan cannot meet; and never before a block of a
+  // hard date (the plan is not interrupted for another).
+  const short = (o) => o.deadline_kind === 'hard' && (o.state === 'at_risk' || o.state === 'behind');
+  const plannedHard = plannedNow && plannedNow.deadline_ts != null && plannedNow.deadline_kind === 'hard';
+  const plannedOwed = plannedNow && isOwed(classOf({ type: 'task', ...plannedNow }));
+  const pressing = plannedOwed ? owed.filter(short) : owed;
+  if (pressing.length && !plannedHard) {
+    const [first] = pressing;
     const task = taskById.get(first.id);
-    const before = [...others.map((o) => [taskById.get(o.id), owedReason(o)]), ...(plannedNow ? [[plannedNow, nowReason(plannedNow)]] : [])];
+    const before = [...owed.filter((o) => o !== first).map((o) => [taskById.get(o.id), owedReason(o)]), ...(plannedNow ? [[plannedNow, nowReason(plannedNow)]] : [])];
     return { ...asTask(task, owedReason(first)), alternatives: alternativesTo(task.id, before) };
   }
 
-  // 5. The block planned now, until the end of its session or the next boundary.
+  // 5. The block planned now, until the end of its session or the next boundary: the plan is
+  // followed; what is owed and due is offered beside it.
   if (plannedNow) {
     let end = current.end_ts;
     for (const b of [...plan.blocks].sort((a, c) => a.start_ts - c.start_ts)) if (b.task_id === current.task_id && b.start_ts === end) end = b.end_ts;

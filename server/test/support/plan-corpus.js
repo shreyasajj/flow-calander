@@ -1444,9 +1444,10 @@ function canWorkAt(input, result, task, t, overdue = false) {
 /**
  * The next moment after now that is not the owner's to move, worked out here: an event's leaving time
  * (its start when already on the way), a pin's start less its way there, the recommended start of
- * another obligation the plan meets, a fixed work window's start, a bedtime. null when none.
+ * another obligation the plan meets (with `hardOnly`, of a hard one), a fixed work window's start, a
+ * bedtime. null when none.
  */
-function nextBoundary(input, result, obligations, except = null) {
+function nextBoundary(input, result, obligations, except = null, hardOnly = false) {
   const t = input.now;
   const byId = new Map(input.tasks.map((x) => [x.id, x]));
   const way = (e) => Math.max(0, ...(input.busy ?? []).filter((x) => x.type === 'travel' && x.event_id === e.id && x.end_ts === e.start_ts).map((x) => x.end_ts - x.start_ts));
@@ -1454,7 +1455,7 @@ function nextBoundary(input, result, obligations, except = null) {
   const all = [
     ...input.events.filter((e) => e.start_ts > t).map((e) => leave(e.start_ts, way(e))),
     ...result.blocks.filter((b) => b.locked && b.start_ts > t).map((b) => leave(b.start_ts, (byId.get(b.task_id)?.travel_before_minutes ?? 0) * MIN)),
-    ...obligations.filter((o) => o.id !== except && o.state === 'protected' && o.recommended_start > t).map((o) => o.recommended_start),
+    ...obligations.filter((o) => o.id !== except && o.state === 'protected' && o.recommended_start > t && (!hardOnly || o.deadline_kind === 'hard')).map((o) => o.recommended_start),
     ...windowsByKind(input).work.filter(([s]) => s > t).map(([s]) => s),
     ...(input.busy ?? []).filter((x) => x.type === 'sleep' && x.start_ts > t).map((x) => x.start_ts),
   ];
@@ -1689,7 +1690,7 @@ export const ANSWER_RULES = {
       if (doableNow(input, result, obligations, task)) fail(input, 'answers', `${next.task_id} (chosen) is recommended while ${o.id} is ${o.state} and could be done now`);
     }
   },
-  'a block of the plan running now is the next action, unless an event, the way, a rest or something owed outranks it'(input, result, { next }) {
+  'a block of the plan running now is the next action, unless an event, the way, a rest, a hard date short, or (before something chosen) something owed outranks it'(input, result, { next, obligations }) {
     const t = input.now;
     const block = result.blocks.find((b) => b.start_ts <= t && t < b.end_ts);
     const task = block && input.tasks.find((x) => x.id === block.task_id);
@@ -1697,7 +1698,10 @@ export const ANSWER_RULES = {
     // A personal block where a personal window overlaps fixed work hours is never recommended there (S-22).
     if (task.category === 'personal' && windowsByKind(input).work.some(([s, e]) => s <= t && t < e)) return;
     if (['event', 'prepare', 'rest'].includes(next.kind) || (next.kind === 'task' && next.task_id === task.id)) return;
-    if (next.kind === 'task' && ['at_risk', 'past_recommended_start'].includes(next.reason[0].term)) return;
+    const o = next.kind === 'task' ? obligations.find((x) => x.id === next.task_id) : null;
+    if (o && o.deadline_kind === 'hard' && ['at_risk', 'behind'].includes(o.state) && !(task.deadline_ts != null && task.deadline_kind === 'hard')) return;
+    const owes = (x) => x.deadline_ts != null || x.commitment === 'external' || x.priority === 'asap';
+    if (o && ['at_risk', 'behind', 'due_to_start'].includes(o.state) && !owes(task)) return;
     fail(input, 'answers', `${task.id} is planned now at ${fmt(t)}, but the answer is ${next.kind} ${next.task_id ?? ''} (${next.reason.map((r) => r.term).join(', ')})`);
   },
   'idle never lasts past the next block of the plan, and names it when it comes first'(input, result, { next }) {
@@ -1708,6 +1712,19 @@ export const ANSWER_RULES = {
     const named = next.reason.find((r) => r.term === 'planned_next');
     if (next.reason[0].term === 'work_hours' && coming.start_ts < next.reason[0].end_ts && named?.task_id !== coming.task_id) fail(input, 'answers', `idle until the block of ${coming.task_id} without naming it`);
   },
+  'a hard date short that can be done now comes before any soft date or chosen task, and nothing is idle or free while something short can be done'(input, result, { next, obligations }) {
+    const byId = new Map(input.tasks.map((t) => [t.id, t]));
+    const hardTask = (t) => t && t.deadline_ts != null && t.deadline_kind === 'hard';
+    const doable = (kind) => obligations.filter((o) => (kind === 'any' || o.deadline_kind === kind) && (o.state === 'at_risk' || o.state === 'behind') && doableNow(input, result, obligations, byId.get(o.id)));
+    if (next.kind === 'task' && !hardTask(byId.get(next.task_id))) {
+      const hard = doable('hard');
+      if (hard.length) fail(input, 'answers', `${next.task_id} (${byId.get(next.task_id).deadline_kind ?? 'no date'}) is recommended at ${fmt(input.now)} while hard ${hard[0].id} is ${hard[0].state} and can be done`);
+    }
+    if (['idle', 'free'].includes(next.kind)) {
+      const any = doable('any');
+      if (any.length) fail(input, 'answers', `${next.kind} at ${fmt(input.now)} while ${any[0].id} is ${any[0].state} and can be done`);
+    }
+  },
   'at most two alternatives, none the primary, none twice'(input, result, { next }) {
     const ids = next.alternatives.map((a) => a.task_id);
     if (ids.length > 2 || new Set(ids).size !== ids.length || ids.includes(next.task_id)) fail(input, 'answers', `alternatives ${ids.join(', ')} to ${next.task_id}`);
@@ -1716,7 +1733,9 @@ export const ANSWER_RULES = {
   'until is after now and not after the next boundary'(input, result, { next, obligations }) {
     if (next.until !== null && next.until <= input.now) fail(input, 'answers', `until ${fmt(next.until)} is not after now`);
     if (!['task', 'free', 'idle'].includes(next.kind) || next.until === null) return;
-    const limit = nextBoundary(input, result, obligations, next.kind === 'task' ? next.task_id : null);
+    // A soft date's start never ends work on a hard one.
+    const task = next.kind === 'task' ? input.tasks.find((t) => t.id === next.task_id) : null;
+    const limit = nextBoundary(input, result, obligations, task?.id ?? null, task?.deadline_ts != null && task?.deadline_kind === 'hard');
     if (limit !== null && next.until > limit) fail(input, 'answers', `${next.kind} until ${fmt(next.until)}, after the boundary at ${fmt(limit)}`);
   },
   'every hard obligation the plan cannot meet is in the caution'(input, result, { freedom, obligations }) {
@@ -1808,6 +1827,51 @@ export function aroundLatestStart(input, result) {
 }
 
 /**
+ * The recommendation read from one stored plan every five minutes for eight hours, nothing else
+ * changing: [{ t, key ('kind id'), real }], where `real` says that something the owner can see
+ * happened since the step before — a block, event, window, busy time or shape row began or ended, a
+ * leaving time, a date or an earliest start passed, a quarter hour before any of these (time to get
+ * ready), or an obligation changed state.
+ */
+export function steppedAnswers(input, result, { hours = 8, step = 5 * MIN } = {}) {
+  const edges = [
+    ...result.blocks.flatMap((b) => [b.start_ts, b.end_ts]),
+    ...input.events.flatMap((e) => [e.start_ts, e.end_ts]),
+    ...(input.busy ?? []).flatMap((x) => [x.start_ts, x.end_ts]),
+    ...(result.shape ?? []).flatMap((r) => [r.start_ts, r.end_ts]),
+    ...Object.values(windowsByKind(input)).flat().flat(),
+    ...input.tasks.flatMap((t) => [t.deadline_ts, t.earliest_start_ts]).filter((x) => x != null),
+    ...result.blocks.filter((b) => b.locked).map((b) => b.start_ts - (input.tasks.find((t) => t.id === b.task_id)?.travel_before_minutes ?? 0) * MIN),
+  ];
+  // A quarter hour before an event's or a pin's leaving time it is time to get ready: a moment too.
+  const ready = [...input.events.map((e) => e.start_ts), ...result.blocks.filter((b) => b.locked).map((b) => b.start_ts)]
+    .flatMap((start) => [start, ...(input.busy ?? []).filter((x) => x.end_ts === start).map((x) => x.start_ts)])
+    .map((t) => t - 15 * MIN);
+  edges.push(...ready);
+  const out = [];
+  let states = null;
+  for (let t = input.now; t <= input.now + hours * 60 * MIN; t += step) {
+    const { next, obligations } = answersOf({ ...input, now: t }, result);
+    const now = obligations.map((o) => `${o.id}:${o.state}`).join(',');
+    const prev = out.at(-1)?.t ?? -Infinity;
+    out.push({ t, key: `${next.kind} ${next.task_id ?? next.event_id ?? ''}`.trim(), real: states !== now || edges.some((e) => prev < e && e <= t) });
+    states = now;
+  }
+  return out;
+}
+
+/** A→B→A within an hour where a change happened with nothing real behind it: [[from, to, back]]. */
+export function flips(steps, { within = 60 * MIN } = {}) {
+  const changes = steps.map((s, i) => (i > 0 && s.key !== steps[i - 1].key ? { ...s, was: steps[i - 1].key } : null)).filter(Boolean);
+  const out = [];
+  for (let i = 0; i + 1 < changes.length; i++) {
+    const [a, b] = [changes[i], changes[i + 1]];
+    if (b.key === a.was && b.t - a.t <= within && !(a.real && b.real)) out.push([a.was, a.key, a.t, b.t]);
+  }
+  return out;
+}
+
+/**
  * Register the answer rules over `inputs` (planned as `plans` holds them) and the shapes of
  * withAnswerShapes for `shaped` (scenarios planned here with `plan`), and the counts that show the
  * corpus reaches what the rules are about. `rules`: whether the scenarios carry a day's rules.
@@ -1891,6 +1955,19 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false }) {
       });
       assert.ok(rested >= 20, `${rested} plans where the walk left a break free`);
     }
+  });
+  test('answers: stepping the clock with nothing changed, the recommendation never flips back and forth', () => {
+    // Every eighth scenario and every fourth shaped one, read every five minutes for eight hours.
+    const sample = [...inputs.filter((_, i) => i % 16 === 0), ...extra.filter((_, i) => i % 4 === 0)];
+    const failures = [];
+    let changes = 0;
+    for (const input of sample) {
+      const steps = steppedAnswers(input, planned.get(input) ?? plans.get(input));
+      changes += steps.filter((x, i) => i > 0 && x.key !== steps[i - 1].key).length;
+      for (const [a, b, t1, t2] of flips(steps)) failures.push(`seed ${input.seed}: ${a} → ${b} at ${fmt(t1)} → back at ${fmt(t2)}`);
+    }
+    assert.ok(changes >= 100, `${changes} changes of the recommendation`);
+    assert.equal(failures.length, 0, `${failures.length} flips in ${sample.length} days; the first: ${failures[0]}`);
   });
   // A check plans two to eight times: a sample of the stored plans and moments is enough to reach every verdict.
   checkSuite([...all].filter((_, i) => i % (rules ? 12 : 32) === 0));
