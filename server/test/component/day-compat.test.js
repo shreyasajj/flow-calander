@@ -168,3 +168,59 @@ test('hours saved with overnight plan across midnight', async () => {
     assert.ok(own.some((b) => new Date(b.end_ts).getUTCHours() <= 1 && new Date(b.start_ts).getUTCHours() >= 21), 'a block across midnight');
   });
 });
+
+// The app build released before this phase, against this server: the requests it sends, taken from
+// app:src/reminders.js and web/src at the P3 commit (2b206a4), and the fields it reads.
+
+test('an app from before this phase loads its eight lists and finds every field it reads', async () => {
+  await withLegacy(async (server) => {
+    const lists = {};
+    for (const p of ['/tasks', '/projects', '/events', '/schedule', '/settings', '/buddies', '/notifications', '/captures']) {
+      const res = await server.api(p);
+      assert.equal(res.status, 200, p);
+      lists[p] = res.data;
+    }
+    for (const t of lists['/tasks']) for (const k of ['id', 'title', 'status', 'version']) assert.ok(k in t, `task ${k}`);
+    assert.ok(lists['/schedule'].blocks.length >= 3);
+    for (const b of lists['/schedule'].blocks) for (const k of ['id', 'task_id', 'start_ts', 'end_ts', 'locked']) assert.ok(k in b, `block ${k}`);
+    assert.ok(Array.isArray(lists['/schedule'].issues));
+    for (const k of ['timeZone', 'autoTimeZone', 'horizonDays', 'workHours', 'personalHours']) assert.ok(k in lists['/settings'], `settings ${k}`);
+    assert.ok(Array.isArray(lists['/captures'].captures));
+    assert.equal(typeof (await server.api('/revision')).data.revision, 'number');
+  });
+});
+
+test('its time-zone follower still works', async () => {
+  await withLegacy(async (server, dataDir) => {
+    const before = windows(dataDir);
+    const res = await server.api('/settings', { method: 'PUT', body: { timeZone: 'Europe/Berlin' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.settings.timeZone, 'Europe/Berlin');
+    assert.deepEqual(windows(dataDir), before, 'a change of zone rewrites no window');
+  });
+});
+
+test('its "Mark done" still works without a version', async () => {
+  await withLegacy(async (server) => {
+    const res = await server.api('/tasks/w1', { method: 'PATCH', body: { status: 'done' } });
+    assert.equal(res.status, 200);
+    const { data: tasks } = await server.api('/tasks');
+    assert.equal(tasks.find((t) => t.id === 'w1').status, 'done');
+    assert.ok((await server.api('/schedule')).data.blocks.every((b) => b.task_id !== 'w1'));
+  });
+});
+
+test('with day shape on, its widget data contains task blocks only', async () => {
+  await withLegacy(async (server) => {
+    const on = await server.api('/profile', { method: 'PUT', body: { values: { day_shape: true } } });
+    assert.equal(on.status, 200);
+    const { data: schedule } = await server.api('/schedule');
+    const { data: tasks } = await server.api('/tasks');
+    const known = new Set(tasks.map((t) => t.id));
+    assert.ok(schedule.blocks.length > 0);
+    assert.ok(schedule.blocks.every((b) => known.has(b.task_id) && b.kind === 'task'), 'every block is a task the app can name');
+    const breaks = schedule.shape.filter((r) => r.kind === 'recovery');
+    assert.ok(breaks.length > 0, 'the breaks are in the shape');
+    for (const r of breaks) assert.ok(!schedule.blocks.some((b) => b.start_ts < r.end_ts && b.end_ts > r.start_ts), 'a break is never under a block');
+  });
+});
