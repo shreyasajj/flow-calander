@@ -686,3 +686,40 @@ const LEVELS = { auto: 'Does it', notify: 'Does it and tells you', confirm: 'Nev
 
 /** A level of GET /autonomy in words, or null for one this UI does not know. */
 export const describeLevel = (level) => LEVELS[level] ?? null;
+
+// ---------- Acting on the day: Reset My Day and taking time off (a server from 6a on, docs/API.md §4c.4, §4c.5) ----------
+// No sentence counts what was not done (R-27-03): it says what was planned, what moved and what is short.
+
+const things = (n) => (n === 1 ? '1 thing' : `${n} things`);
+/** Where what moved went: '' (within the day), ' to another day' (all of it), ', some to another day'. */
+const laterWords = (count, moved, all) => {
+  const later = moved.filter((m) => m.later_day).length;
+  if (!later) return '';
+  return later === count ? all : ', some to another day';
+};
+
+/** The reply of POST /day/reset in words: { said, cautions } — "Planned again from 15:00. 2 things moved to another day." */
+export function describeReset(r, now = Date.now()) {
+  const cautions = (r.short ?? []).map((c) => describeCaution(c, now));
+  if (!r.changed) return { said: 'Nothing needed to move.', cautions };
+  const count = r.moved_count ?? 0;
+  const moved = count ? ` ${things(count)} moved${laterWords(count, r.moved ?? [], ' to another day') || ' within today'}.` : '';
+  return { said: `Planned again from ${fmtWhen(now, now)}.${moved}`, cautions };
+}
+
+/**
+ * The reply of POST /freedom/take that held the time (201, or `already`) in words: { verdict, lines }.
+ * The time is held as an ordinary event, "Time off"; what it cost is said, as the check said it would.
+ */
+export function describeTaken(r, now = Date.now()) {
+  const times = `${fmtWhen(r.event.start_ts, now)}–${fmtWhen(r.event.end_ts, now)}`;
+  if (r.already) return { verdict: `That time is already yours: ${quoted(r.event.title)}, ${times}.`, lines: [] };
+  const lines = (r.late ?? []).map((l) => (l.deadline_kind === 'hard'
+    ? `${quoted(l.title)} must be done by ${fmtWhen(l.deadline_ts, now)} and is now ${fmtMinutes(l.short_minutes)} short.`
+    : `${quoted(l.title)} will be later than you meant (${fmtWhen(l.deadline_ts, now)}), by ${fmtMinutes(l.short_minutes)}.`));
+  if (r.unplanned_minutes) lines.push(`${fmtMinutes(r.unplanned_minutes)} of planned work found no room.`);
+  const count = r.moved_count ?? 0;
+  if (count) lines.push(`${things(count)} planned then moved${laterWords(count, r.moved ?? [], ', to another day')}.`);
+  for (const p of r.pinned_inside ?? []) lines.push(`${quoted(p.title)} is pinned at ${fmtWhen(p.start_ts, now)} and stays.`);
+  return { verdict: `${r.forced ? 'Taken anyway' : 'Taken'}. ${quoted(r.event.title)} is on your calendar, ${times}.`, lines };
+}

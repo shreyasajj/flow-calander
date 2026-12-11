@@ -4,6 +4,7 @@ import { describe, it, expect } from 'vitest';
 import {
   MIN, fmtTime, fmtWhen, setWhenZone, freeCountsDown, fmtMinutes, timeLeft, describeReason, describeWhy, describeAction, describeCurrent, describeUnknown,
   describeBoundary, describeFreedom, describeCaution, describeCommitment, describeOpen, todayOf, todayValidUntil, describeObligation, describeOverload, describeCheck, CHECK_CHANGES_NOTHING, isTentative, describeBlockWhy,
+  describeReset, describeTaken,
 } from '../../src/utils.js';
 
 const H = 60 * MIN;
@@ -288,5 +289,68 @@ describe('the words of a block', () => {
     expect(one({ term: 'tentative' })).toBe('Why here: it may still move: only the next two hours are fixed.');
     expect(one({ term: 'a_newer_term' })).toBeNull();
     expect(describeBlockWhy()).toBeNull();
+  });
+});
+
+// ---------- Reset My Day and taking time off (a server from 6a on, docs/API.md §4c.4, §4c.5) ----------
+/** Words that count what was not done, or blame: never in what Flow says (R-27-03). */
+const PENALTY = /missed|failed|overdue|late again|not done|didn.t|behind|should have/i;
+
+describe('the words of acting on the day', () => {
+  const reset = (over = {}) => ({
+    ok: true, day: '2030-01-07', changed: true, schedule: { blocks: [] }, moved: [], moved_count: 0, later_minutes: 0,
+    kept: { events: 1, pins: 1 }, short: [], journal: { id: 'j1', summary: 'Planned the rest of today again from 2 PM', undoable: true }, ...over,
+  });
+  const move = (title, later) => ({ task_id: title, title, minutes: 60, to_ts: later ? at(1, 9) : at(0, 16), later_day: later });
+
+  it('a reset in words: what moved, nothing moved, something short', () => {
+    expect(describeReset(reset({ changed: false }), NOW)).toEqual({ said: 'Nothing needed to move.', cautions: [] });
+    expect(describeReset(reset({ moved: [move('A', true), move('B', true)], moved_count: 2, later_minutes: 120 }), NOW).said)
+      .toBe(`Planned again from ${fmtTime(NOW)}. 2 things moved to another day.`);
+    expect(describeReset(reset({ moved: [move('A', false)], moved_count: 1 }), NOW).said).toBe(`Planned again from ${fmtTime(NOW)}. 1 thing moved within today.`);
+    expect(describeReset(reset({ moved: [move('A', true), move('B', false)], moved_count: 7 }), NOW).said)
+      .toBe(`Planned again from ${fmtTime(NOW)}. 7 things moved, some to another day.`);
+    expect(describeReset(reset(), NOW).said).toBe(`Planned again from ${fmtTime(NOW)}.`);
+    // A hard date the new plan cannot meet: the caution line Today already has.
+    const short = [{ task_id: 't', title: 'Tax return', deadline_ts: at(4, 12), short_minutes: 60 }];
+    expect(describeReset(reset({ short, moved: [move('A', true)], moved_count: 1 }), NOW).cautions).toEqual([`“Tax return” is 1 h short for Fri ${fmtTime(at(4, 12))}.`]);
+    // A newer server's fields are ignored; an older reply without lists says only what it can.
+    expect(describeReset({ ok: true, changed: true, extra: 1 }, NOW)).toEqual({ said: `Planned again from ${fmtTime(NOW)}.`, cautions: [] });
+  });
+
+  const taken = (over = {}) => ({
+    ok: true, verdict: 'yes', event: { id: 'e9', title: 'Time off', start_ts: at(0, 18), end_ts: at(0, 23) }, moved: [], moved_count: 0, late: [],
+    unplanned_minutes: 0, pinned_inside: [], schedule: { blocks: [] }, journal: { id: 'j2', summary: 'Time off 6 PM–11 PM', undoable: true }, ...over,
+  });
+  const span = `${fmtTime(at(0, 18))}–${fmtTime(at(0, 23))}`;
+
+  it('time taken in words: it is held, and what it cost is said', () => {
+    expect(describeTaken(taken(), NOW)).toEqual({ verdict: `Taken. “Time off” is on your calendar, ${span}.`, lines: [] });
+    const cost = describeTaken(taken({
+      verdict: 'yes_but', moved: [move('Expenses', true)], moved_count: 1, unplanned_minutes: 30,
+      late: [{ task_id: 't', title: 'Tax', deadline_ts: at(4, 12), deadline_kind: 'soft', short_minutes: 60 }],
+      pinned_inside: [{ block_id: 'b', task_id: 'c', title: 'Call', start_ts: at(0, 19), end_ts: at(0, 19, 30) }],
+    }), NOW);
+    expect(cost.verdict).toBe(`Taken. “Time off” is on your calendar, ${span}.`);
+    expect(cost.lines).toEqual([
+      `“Tax” will be later than you meant (Fri ${fmtTime(at(4, 12))}), by 1 h.`,
+      '30 min of planned work found no room.',
+      '1 thing planned then moved, to another day.',
+      `“Call” is pinned at ${fmtTime(at(0, 19))} and stays.`,
+    ]);
+    const anyway = describeTaken(taken({ verdict: 'no', forced: true, moved_count: 2, moved: [move('A', false), move('B', true)], late: [{ task_id: 't', title: 'Report', deadline_ts: at(4, 12), deadline_kind: 'hard', short_minutes: 90 }] }), NOW);
+    expect(anyway.verdict).toBe(`Taken anyway. “Time off” is on your calendar, ${span}.`);
+    expect(anyway.lines).toEqual([`“Report” must be done by Fri ${fmtTime(at(4, 12))} and is now 1 h 30 min short.`, '2 things planned then moved, some to another day.']);
+    expect(describeTaken(taken({ moved_count: 1, moved: [move('A', false)] }), NOW).lines).toEqual(['1 thing planned then moved.']);
+    // Already held: nothing was written, and it says so.
+    expect(describeTaken({ ok: true, already: true, event: taken().event }, NOW)).toEqual({ verdict: `That time is already yours: “Time off”, ${span}.`, lines: [] });
+  });
+
+  it('no wording counts what was not done', () => {
+    const said = [
+      describeReset(reset({ changed: false }), NOW), describeReset(reset({ moved: [move('A', true)], moved_count: 3, short: [{ title: 'T', deadline_ts: at(1, 9), short_minutes: 30 }] }), NOW),
+      describeTaken(taken({ verdict: 'no', forced: true, late: [{ title: 'R', deadline_ts: at(1, 9), deadline_kind: 'hard', short_minutes: 30 }], unplanned_minutes: 15 }), NOW),
+    ].flatMap((w) => Object.values(w).flat());
+    for (const words of said) expect(words).not.toMatch(PENALTY);
   });
 });

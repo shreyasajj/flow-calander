@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { get, post, put, patch, del, apiUrl } from './api.js';
 import { zoneToFollow } from './timezone.js';
-import { timeAgo, daysToLoad, todayOf, todayValidUntil } from './utils.js';
+import { timeAgo, daysToLoad, todayOf, todayValidUntil, describeReset } from './utils.js';
 import { platform } from './platform.js';
 import {
   flushCaptureQueue, unsentCaptures, waitingCaptures, discardUnsent, holdCapture, heldCaptures, releaseHeld, dropHeld, captureOrQueue, KEPT_ON_DEVICE,
@@ -139,6 +139,13 @@ export default function App() {
   const dataRef = useRef(null); // the last full load, handed to the host again with a newer today
   const [starting, setStarting] = useState(false); // "Start my day" was tapped and has not been answered
   const [startAsked, setStartAsked] = useState(false); // a host or a link asked to start the day
+  // Whether the server can take changes back and act on the day (6a: GET /autonomy answers): null until
+  // known. Asked once, when Today is first shown; an older server answers 404 and nothing of 6a shows.
+  const [acts, setActs] = useState(null);
+  const actsAsked = useRef(false);
+  const [resetAsked, setResetAsked] = useState(false); // the app was launched to reset the day
+  const [resetting, setResetting] = useState(false);
+  const [resetNote, setResetNote] = useState(null); // what the last reset did, shown for a minute
   const [settings, setSettings] = useState(null);
   const [modal, setModal] = useState(null);
   const [toast, setToast] = useState('');
@@ -231,15 +238,19 @@ export default function App() {
     // The app's widget and its shortcuts launch Flow to start the day (platform.launch, set by the
     // app itself). A link with ?action=start-day from anywhere else starts nothing and is removed;
     // the app's own is removed once acted on.
+    // So with 'reset-day' (6a): the app's own launch plans the rest of today again, once.
     if (platform.launch === 'start-day') {
       platform.launch = null;
       setStartAsked(true);
-    } else if (new URLSearchParams(window.location.search).get('action') === 'start-day') {
+    } else if (platform.launch === 'reset-day') {
+      platform.launch = null;
+      setResetAsked(true);
+    } else if (['start-day', 'reset-day'].includes(new URLSearchParams(window.location.search).get('action'))) {
       window.history.replaceState(null, '', window.location.pathname);
     }
     const onShare = (e) => e.detail && arrive(String(e.detail));
     // Hosts (widget, launcher shortcut, quick-settings tile) open a dialog: { modal: 'voice' | 'task', text? },
-    // or ask to start the day: { modal: 'start-day' }.
+    // or ask to start the day: { modal: 'start-day' }, or to plan the rest of it again: { modal: 'reset-day' }.
     const onOpen = (e) => {
       const { modal: kind, text = '', view: asked } = e.detail || {};
       // { view: 'today' } (the app's widget and shortcut): Today, on a server that has it.
@@ -248,6 +259,7 @@ export default function App() {
       else if (kind === 'voice') setModal({ type: 'voice', initialText: '' });
       else if (kind === 'task') setModal({ type: 'task' });
       else if (kind === 'start-day') setStartAsked(true);
+      else if (kind === 'reset-day') setResetAsked(true);
     };
     window.addEventListener('flow:share', onShare);
     window.addEventListener('flow:open', onOpen);
@@ -410,6 +422,49 @@ export default function App() {
     if (canStart) startDay();
     if (new URLSearchParams(window.location.search).get('action') === 'start-day') window.history.replaceState(null, '', window.location.pathname);
   }, [startAsked, authState, settings, canStart, startDay]);
+
+  // Does this server act on the day and take changes back (6a)? Asked once, when Today is known; a
+  // failure other than 404 (offline for a moment) is asked again at the next load.
+  useEffect(() => {
+    if (authState !== 'ready' || !today || offlineSince || actsAsked.current) return;
+    actsAsked.current = true;
+    get('/autonomy').then(() => setActs(true), (e) => {
+      if (e.status === 404) setActs(false);
+      else actsAsked.current = false;
+    });
+  }, [authState, today, offlineSince]);
+
+  // Plan the rest of today again (POST /day/reset, 6a): the answer replaces the link for a minute, and
+  // the undo line follows as for any change. A server that turns out not to have it loses the link.
+  const resetDay = useCallback(async () => {
+    setResetting(true);
+    try {
+      const reply = await post('/day/reset', {});
+      if (Array.isArray(reply.schedule?.blocks)) setSchedule(reply.schedule);
+      setResetNote(describeReset(reply, Date.now()));
+      refresh().catch(() => {});
+    } catch (e) {
+      if (e.status === 404) setActs(false);
+      else notify(`Couldn't plan the day again: ${e.message}`);
+    } finally {
+      setResetting(false);
+    }
+  }, [refresh, notify]);
+  useEffect(() => {
+    if (!resetNote) return undefined;
+    const id = setTimeout(() => setResetNote(null), 60 * 1000);
+    return () => clearTimeout(id);
+  }, [resetNote]);
+  const canReset = acts === true && !offlineSince;
+  // Launched to reset the day: done once the app knows whether the server can, on Today; otherwise dropped.
+  useEffect(() => {
+    if (!resetAsked || authState !== 'ready' || !settings || (today && acts === null && !offlineSince)) return;
+    setResetAsked(false);
+    if (new URLSearchParams(window.location.search).get('action') === 'reset-day') window.history.replaceState(null, '', window.location.pathname);
+    if (!canReset) return;
+    setView('today');
+    resetDay();
+  }, [resetAsked, authState, settings, today, acts, offlineSince, canReset, resetDay]);
 
   // The form the AI made from shared text was closed without saving: the text goes to the inbox
   // (a server without one has nowhere to keep it). Saved, the form replaces it.
@@ -583,6 +638,11 @@ export default function App() {
             onOpenTask={(id) => taskMap[id] && setModal({ type: 'task', task: taskMap[id] })}
             onStartDay={canStart ? startDay : undefined}
             starting={starting}
+            onReset={canReset ? resetDay : undefined}
+            resetting={resetting}
+            resetNote={resetNote}
+            canTake={acts === true}
+            onChanged={() => refresh().catch(() => {})}
           />
         )}
         {shown === 'calendar' && (

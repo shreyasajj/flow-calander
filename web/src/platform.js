@@ -18,8 +18,9 @@ export const platform = {
   // system browser and gets a token back). Without it, "Sign in with Authelia" is a plain link.
   oidcLogin: null,
   // What the host was launched to do, taken once: 'start-day' (the app's widget, a launcher or PWA
-  // shortcut). The page's own address never starts the day: a link to /?action=start-day from
-  // anywhere else does nothing.
+  // shortcut), or 'reset-day' (plan the rest of today again, a server from 6a on). The page's own
+  // address never acts: a link to /?action=start-day or /?action=reset-day from anywhere else does
+  // nothing and is removed.
   launch: null,
 };
 

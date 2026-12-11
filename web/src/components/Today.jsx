@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { get } from '../api.js';
+import { get, post } from '../api.js';
 import {
   MIN, fmtWhen, describeAction, describeCurrent, describeFreedom, describeBoundary, describeUnknown, describeCaution,
-  describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, timeLeft, setWhenZone, freeCountsDown,
+  describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, describeTaken, timeLeft, setWhenZone, freeCountsDown,
 } from '../utils.js';
 
 /** The countdown and the "until" words follow the clock: once a minute, on this device only (no request). */
@@ -70,42 +70,62 @@ function Deadlines({ today, now, offline }) {
   );
 }
 
-const CHECKS = [['The next hour', 'minutes=60'], ['The next two hours', 'minutes=120'], ['Tonight', 'span=tonight']];
+/** Each question: its label, the check's query, and what taking it asks for (POST /freedom/take, from now). */
+const CHECKS = [['The next hour', 'minutes=60', { minutes: 60 }], ['The next two hours', 'minutes=120', { minutes: 120 }], ['Tonight', 'span=tonight', { span: 'tonight' }]];
 
 /**
- * "Could I take … off?" (GET /freedom/check): a question only. The answer says what would happen and
- * that nothing was changed or reserved. A server without the check loses the fold; once tonight has
- * ended, "Tonight" goes.
+ * "Could I take … off?" (GET /freedom/check): a question first. The answer says what would happen and
+ * that nothing was changed or reserved. On a server that can hold the time (6a, `canTake`), a yes or a
+ * yes-but has **Take it** and a no has **Take it anyway** (POST /freedom/take, with `force` only then):
+ * the time becomes an event, "Time off", and what it cost is said; the undo line follows, as for any
+ * change. A server without the check loses the fold; once tonight has ended, "Tonight" goes.
  */
-function TakeOff({ now }) {
-  const [asked, setAsked] = useState(null); // { label, answer?, note?, busy? }
+function TakeOff({ now, canTake = false, onChanged }) {
+  const [asked, setAsked] = useState(null); // { label, body, answer? | taken? | note?, busy? }
   const [missing, setMissing] = useState(false);
   const [tonightOver, setTonightOver] = useState(false);
   if (missing) return null;
-  const ask = async (label, query) => {
-    setAsked({ label, busy: true });
+  const refused = (label, e, what) => {
+    if (e.status === 400 && e.fields?.span === 'over') {
+      setTonightOver(true);
+      return setAsked({ label, note: 'Tonight has already ended.' });
+    }
+    return setAsked({ label, note: `Couldn't ${what}: ${e.message}` });
+  };
+  const ask = async (label, query, body) => {
+    setAsked({ label, body, busy: true });
     try {
-      setAsked({ label, answer: await get(`/freedom/check?${query}`) });
+      setAsked({ label, body, answer: await get(`/freedom/check?${query}`) });
     } catch (e) {
       if (e.status === 404) return setMissing(true);
-      if (e.status === 400 && e.fields?.span === 'over') {
-        setTonightOver(true);
-        return setAsked({ label, note: 'Tonight has already ended.' });
-      }
-      setAsked({ label, note: `Couldn't check: ${e.message}` });
+      refused(label, e, 'check');
+    }
+  };
+  const take = async (force) => {
+    const { label, body } = asked;
+    setAsked({ ...asked, busy: true });
+    try {
+      const reply = await post('/freedom/take', force ? { ...body, force: true } : body);
+      // The plan may have changed since the check: a no is shown as the new answer, with nothing written.
+      if (reply.ok === false) return setAsked({ label, body, answer: reply });
+      setAsked({ label, body, taken: reply });
+      if (!reply.already) onChanged();
+    } catch (e) {
+      refused(label, e, 'take it');
     }
   };
   const words = asked?.answer && describeCheck(asked.answer, now);
+  const taken = asked?.taken && describeTaken(asked.taken, now);
   const span = asked?.answer?.span;
   return (
     <details className="today-more">
       <summary>Could I take time off?</summary>
       <div className="inline-row">
-        {CHECKS.filter(([label]) => !(tonightOver && label === 'Tonight')).map(([label, query]) => (
-          <button key={label} type="button" className="btn" disabled={asked?.busy} onClick={() => ask(label, query)}>{label}</button>
+        {CHECKS.filter(([label]) => !(tonightOver && label === 'Tonight')).map(([label, query, body]) => (
+          <button key={label} type="button" className="btn" disabled={asked?.busy} onClick={() => ask(label, query, body)}>{label}</button>
         ))}
       </div>
-      {asked?.busy && <p className="hint">Checking…</p>}
+      {asked?.busy && <p className="hint">{asked.answer ? 'Taking it…' : 'Checking…'}</p>}
       {asked?.note && <p className="hint">{asked.note}</p>}
       {words && (
         <div className="today-check" role="status">
@@ -113,6 +133,15 @@ function TakeOff({ now }) {
             ? <p><strong>{words.verdict}</strong></p>
             : <p><strong>{asked.label}, {fmtWhen(span.from, now)}–{fmtWhen(span.to, now)}:</strong> {words.verdict}</p>}
           {words.lines.map((line) => <p key={line} className="today-why">{line}</p>)}
+          {canTake && !asked.busy && (asked.answer.verdict === 'no'
+            ? <button type="button" className="link-btn" onClick={() => take(true)}>Take it anyway</button>
+            : <button type="button" className="btn" onClick={() => take(false)}>Take it</button>)}
+        </div>
+      )}
+      {taken && (
+        <div className="today-check" role="status">
+          <p><strong>{taken.verdict}</strong></p>
+          {taken.lines.map((line) => <p key={line} className="today-why">{line}</p>)}
         </div>
       )}
     </details>
@@ -122,10 +151,12 @@ function TakeOff({ now }) {
 /**
  * Today (a server from P5 on, GET /api/today): what covers now, the one thing to do with one sentence
  * of why and at most two alternatives, whether this is free time and until when, the next commitment,
- * and the open time left today. Nothing on it changes the plan except "Start my day". Offline it
- * shows the last answer and since when, without a countdown.
+ * and the open time left today. Nothing on it changes the plan except "Start my day", "Plan the rest
+ * of today again" and "Take it" (6a). Offline it shows the last answer and since when, without a countdown.
  */
-export default function Today({ today, offline = false, onOpenTask, onStartDay, starting = false, children }) {
+export default function Today({
+  today, offline = false, onOpenTask, onStartDay, starting = false, onReset, resetting = false, resetNote = null, canTake = false, onChanged, children,
+}) {
   const clock = useMinute();
   // Every time is said on the clock the server plans by (`zone`, a newer server; else this device's).
   setWhenZone(today.zone);
@@ -149,8 +180,19 @@ export default function Today({ today, offline = false, onOpenTask, onStartDay, 
       <header className="today-header">
         <h1>Today</h1>
         {offline && <span className="today-asof">as of {fmtWhen(today.now, today.now)}</span>}
+        {/* One slot, two names: a day that can be started offers that; once started (or with day shape
+            off) a quiet link plans the rest of today again (a server from 6a on). */}
         {onStartDay && <button className="btn primary" onClick={onStartDay} disabled={starting}>{starting ? 'Starting…' : 'Start my day'}</button>}
+        {!onStartDay && onReset && !resetNote && (
+          <button type="button" className="link-btn today-reset" onClick={onReset} disabled={resetting}>{resetting ? 'Planning again…' : 'Plan the rest of today again'}</button>
+        )}
       </header>
+      {resetNote && (
+        <div className="today-reset-said" role="status">
+          <p>{resetNote.said}</p>
+          {resetNote.cautions.map((c) => <p key={c} className="today-caution">⚠ {c}</p>)}
+        </div>
+      )}
       {current && <p className="today-now"><span className="today-label">Now</span> {current}</p>}
       <div className="today-next">
         <Action action={today.next_action} now={now} onOpenTask={onOpenTask} />
@@ -177,7 +219,7 @@ export default function Today({ today, offline = false, onOpenTask, onStartDay, 
       {commitment && <p className="today-commitment"><span className="today-label">Next</span> {commitment}</p>}
       {open && <p className="today-open">{open}</p>}
       <Deadlines today={today} now={now} offline={offline} />
-      {!offline && <TakeOff now={now} />}
+      {!offline && <TakeOff now={now} canTake={canTake} onChanged={onChanged} />}
       {children}
     </section>
   );

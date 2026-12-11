@@ -1953,3 +1953,128 @@ describe('<App> taking a change back (a server from 6a on)', () => {
     expect(screen.getByText('What Flow does by itself')).toBeInTheDocument();
   });
 });
+
+describe('<App> plan the rest of today again, and take it (a server from 6a on)', () => {
+  const withToday = () => ({ ...sampleData(), today: todayInfo(Date.now()) });
+  const AUTONOMY = { levels: ['auto', 'notify', 'confirm'], classes: [] };
+  const resetReply = (over = {}) => ({
+    ok: true, day: 'x', changed: true, schedule: { blocks: [], health: {} }, moved: [{ task_id: 't2', title: 'Mow the lawn', minutes: 60, to_ts: Date.now() + 86400e3, later_day: true }],
+    moved_count: 1, later_minutes: 60, kept: { events: 0, pins: 0 }, short: [], journal: { id: 'j7', summary: 'Planned the rest of today again from 3 PM', undoable: true }, ...over,
+  });
+  async function renderToday(routes) {
+    const server = installFakeServer({ data: withToday(), routes });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    return server;
+  }
+  const link = () => screen.queryByRole('button', { name: 'Plan the rest of today again' });
+
+  it('one tap resets and says what moved, with the undo line; the link comes back after a minute', async () => {
+    const server = await renderToday({ 'GET /autonomy': AUTONOMY, 'POST /day/reset': resetReply() });
+    await waitFor(() => expect(link()).toBeInTheDocument());
+    // Day shape is off here: the day cannot be started, so the one slot is the reset link.
+    expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
+    const loads = calls(server, 'GET', '/tasks').length;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await userEvent.click(link());
+    expect(await screen.findByText(/^Planned again from .*\. 1 thing moved to another day\.$/)).toBeInTheDocument();
+    expect(calls(server, 'POST', '/day/reset')[0].body).toEqual({});
+    expect(screen.getByText('Planned the rest of today again from 3 PM ·', { exact: false })).toBeInTheDocument();
+    expect(link()).toBeNull();
+    await waitFor(() => expect(calls(server, 'GET', '/tasks').length).toBeGreaterThan(loads));
+    await act(async () => { await vi.advanceTimersByTimeAsync(61 * 1000); });
+    expect(link()).toBeInTheDocument();
+    vi.useRealTimers();
+  });
+
+  it('a day that can be started offers only to start', async () => {
+    const data = withToday();
+    data.day = dayInfo(Date.now(), { shape: { on: true } });
+    installFakeServer({ data, routes: { 'GET /autonomy': AUTONOMY } });
+    render(<App />);
+    expect(await screen.findAllByRole('button', { name: 'Start my day' })).not.toHaveLength(0);
+    await waitFor(() => expect(screen.getByText('Could I take time off?')).toBeInTheDocument());
+    expect(link()).toBeNull();
+  });
+
+  it('an older server never offers it: no /autonomy, or a reset that answers 404 once', async () => {
+    const server = await renderToday({});
+    await waitFor(() => expect(calls(server, 'GET', '/autonomy')).toHaveLength(1));
+    expect(link()).toBeNull();
+    cleanup();
+    const odd = await renderToday({ 'GET /autonomy': AUTONOMY });
+    await userEvent.click(await screen.findByRole('button', { name: 'Plan the rest of today again' }));
+    await waitFor(() => expect(link()).toBeNull());
+    expect(calls(odd, 'POST', '/day/reset')).toHaveLength(1);
+    expect(screen.queryByText(/Planned again/)).toBeNull();
+  });
+
+  it('a reset that fails says so and keeps the link', async () => {
+    await renderToday({ 'GET /autonomy': AUTONOMY, 'POST /day/reset': fail(500, 'Database is locked') });
+    await userEvent.click(await screen.findByRole('button', { name: 'Plan the rest of today again' }));
+    expect(await screen.findByText("Couldn't plan the day again: Database is locked")).toBeInTheDocument();
+    expect(link()).toBeInTheDocument();
+  });
+
+  it('the check is asked again when /autonomy failed for a moment', async () => {
+    let down = true;
+    const server = await renderToday({ 'GET /autonomy': () => (down ? new Response('{}', { status: 503 }) : AUTONOMY) });
+    await waitFor(() => expect(calls(server, 'GET', '/autonomy')).toHaveLength(1));
+    expect(link()).toBeNull();
+    down = false;
+    act(() => { window.dispatchEvent(new Event('flow:refresh')); });
+    await waitFor(() => expect(link()).toBeInTheDocument());
+    expect(calls(server, 'GET', '/autonomy')).toHaveLength(2);
+  });
+
+  it('launched by the app to reset the day, it resets once and the link goes', async () => {
+    window.history.replaceState(null, '', '/?action=reset-day');
+    setPlatform({ launch: 'reset-day' });
+    const server = await renderToday({ 'GET /autonomy': AUTONOMY, 'POST /day/reset': resetReply() });
+    expect(await screen.findByText(/^Planned again from /)).toBeInTheDocument();
+    expect(link()).toBeNull();
+    expect(window.location.search).toBe('');
+    act(() => { window.dispatchEvent(new Event('flow:refresh')); });
+    await waitFor(() => expect(calls(server, 'GET', '/tasks').length).toBeGreaterThan(2));
+    expect(calls(server, 'POST', '/day/reset')).toHaveLength(1);
+  });
+
+  it('asked by the host while running, it resets once; on an older server it is dropped', async () => {
+    const server = await renderToday({ 'GET /autonomy': AUTONOMY, 'POST /day/reset': resetReply() });
+    await waitFor(() => expect(link()).toBeInTheDocument());
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'reset-day' } })); });
+    await waitFor(() => expect(calls(server, 'POST', '/day/reset')).toHaveLength(1));
+    cleanup();
+    setPlatform({ launch: 'reset-day' });
+    const old = installFakeServer();
+    render(<App />);
+    await screen.findByText(/Auto-scheduled/);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls(old, 'POST', '/day/reset')).toHaveLength(0);
+  });
+
+  it('a link that asks to reset, not from the app, resets nothing and is removed', async () => {
+    window.history.replaceState(null, '', '/?action=reset-day');
+    const server = await renderToday({ 'GET /autonomy': AUTONOMY, 'POST /day/reset': resetReply() });
+    await waitFor(() => expect(link()).toBeInTheDocument());
+    expect(window.location.search).toBe('');
+    expect(calls(server, 'POST', '/day/reset')).toHaveLength(0);
+  });
+
+  it('taking tonight off loads the plan again', async () => {
+    const now = Date.now();
+    const check = { ok: true, verdict: 'yes', span: { from: now, to: now + 3600e3, name: null }, moved: [], moved_count: 0, late: [], unplanned_minutes: 0, pinned_inside: [], largest: null, status: 'confirmed', unknowns: [], caution: [] };
+    const server = await renderToday({
+      'GET /autonomy': AUTONOMY, 'GET /freedom/check': check,
+      'POST /freedom/take': () => new Response(JSON.stringify({ ...check, event: { id: 'e9', title: 'Time off', start_ts: now, end_ts: now + 3600e3 }, schedule: { blocks: [] }, journal: { id: 'j8', summary: 'Time off', undoable: true } }), { status: 201 }),
+    });
+    await waitFor(() => expect(calls(server, 'GET', '/autonomy')).toHaveLength(1));
+    await userEvent.click(screen.getByText('Could I take time off?'));
+    await userEvent.click(screen.getByRole('button', { name: 'The next hour' }));
+    const loads = calls(server, 'GET', '/events').length;
+    await userEvent.click(await screen.findByRole('button', { name: 'Take it' }));
+    expect(await screen.findByText(/^Taken\. “Time off” is on your calendar/)).toBeInTheDocument();
+    await waitFor(() => expect(calls(server, 'GET', '/events').length).toBeGreaterThan(loads));
+    expect(await screen.findByText(/Time off ·/)).toBeInTheDocument(); // the undo line
+  });
+});

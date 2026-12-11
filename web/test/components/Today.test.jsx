@@ -230,3 +230,123 @@ describe('<Today> deadlines and taking time off', () => {
     expect(screen.queryByText('Could I take time off?')).toBeNull();
   });
 });
+
+// ---------- 6a: plan the rest of today again, and take the time a check found ----------
+describe('<Today> acting on the day (a server from 6a on)', () => {
+  const T = new Date(2030, 0, 7, 14, 0).getTime(); // Monday 14:00, local: no test here depends on the hour it runs
+  const clock = () => vi.useFakeTimers({ now: T, shouldAdvanceTime: true });
+
+  it('a started day offers to plan the rest again; a day that can be started offers only to start', async () => {
+    const onReset = vi.fn();
+    const { rerender } = render(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} onStartDay={() => {}} onReset={onReset} />);
+    expect(screen.getByRole('button', { name: 'Start my day' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Plan the rest of today again' })).toBeNull();
+    rerender(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} onReset={onReset} />);
+    expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
+    const link = screen.getByRole('button', { name: 'Plan the rest of today again' });
+    expect(link).toHaveClass('link-btn'); // quiet: never a second primary button
+    await userEvent.click(link);
+    expect(onReset).toHaveBeenCalledOnce();
+    rerender(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} onReset={onReset} resetting />);
+    expect(screen.getByRole('button', { name: 'Planning again…' })).toBeDisabled();
+    // An older server, or offline: nothing to offer.
+    rerender(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} />);
+    expect(screen.queryByRole('button', { name: /Plan the rest/ })).toBeNull();
+  });
+
+  it('the answer of a reset replaces the link, with a hard date it cannot meet as a caution', () => {
+    const note = { said: 'Planned again from 15:00. 2 things moved to another day.', cautions: ['“Tax return” is 1 h short for Fri 12:00.'] };
+    render(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} onReset={() => {}} resetNote={note} />);
+    expect(screen.queryByRole('button', { name: 'Plan the rest of today again' })).toBeNull();
+    expect(screen.getByText(note.said)).toBeInTheDocument();
+    expect(screen.getByText('⚠ “Tax return” is 1 h short for Fri 12:00.')).toHaveClass('today-caution');
+  });
+
+  const check = (verdict, over = {}) => ({
+    ok: true, verdict, span: { from: T + 4 * H, to: T + 9 * H, name: 'tonight' }, moved: [], moved_count: 0,
+    late: verdict === 'no' ? [{ task_id: 't1', title: 'Report', deadline_ts: T + 9.5 * H, deadline_kind: 'hard', short_minutes: 90 }] : [],
+    unplanned_minutes: 0, pinned_inside: [], largest: verdict === 'no' ? { from: T + 4 * H, to: T + 5 * H, minutes: 60, exact: true } : null, status: 'confirmed', unknowns: [], caution: [], ...over,
+  });
+  const held = (over = {}) => ({ ok: true, verdict: 'yes', event: { id: 'e9', title: 'Time off', start_ts: T + 4 * H, end_ts: T + 9 * H }, moved: [], moved_count: 0, late: [], unplanned_minutes: 0, pinned_inside: [], schedule: { blocks: [] }, journal: { id: 'j1', summary: 'Time off 6 PM–11 PM', undoable: true }, ...over });
+  const created = (body) => () => new Response(JSON.stringify(body), { status: 201, headers: { 'Content-Type': 'application/json' } });
+  const askTonight = async () => {
+    await userEvent.click(screen.getByText('Could I take time off?'));
+    await userEvent.click(screen.getByRole('button', { name: 'Tonight' }));
+  };
+
+  it('a yes can be taken and the evening is held; a yes_but is taken and its cost is said', async () => {
+    clock();
+    let verdict = 'yes';
+    const server = installFakeServer({ routes: {
+      'GET /freedom/check': () => check(verdict),
+      'POST /freedom/take': () => (verdict === 'yes' ? created(held())() : created(held({ verdict, moved_count: 1, moved: [{ task_id: 't2', title: 'Expenses', minutes: 60, to_ts: T + 24 * H, later_day: true }] }))()),
+    } });
+    const onChanged = vi.fn();
+    render(<Today today={todayInfo(T)} onOpenTask={() => {}} canTake onChanged={onChanged} />);
+    await askTonight();
+    await userEvent.click(await screen.findByRole('button', { name: 'Take it' }));
+    const said = await screen.findByText(`Taken. “Time off” is on your calendar, ${fmtTime(T + 4 * H)}–${fmtTime(T + 9 * H)}.`);
+    expect(said.closest('.today-check')).not.toHaveTextContent('Nothing has been changed or reserved.');
+    expect(server.calls.find((c) => c.path === '/freedom/take').body).toEqual({ span: 'tonight' });
+    expect(onChanged).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: 'Take it' })).toBeNull();
+    verdict = 'yes_but';
+    await userEvent.click(screen.getByRole('button', { name: 'The next hour' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Take it' }));
+    expect(await screen.findByText('1 thing planned then moved, to another day.')).toBeInTheDocument();
+    expect(server.calls.filter((c) => c.path === '/freedom/take').at(-1).body).toEqual({ minutes: 60 });
+  });
+
+  it('a no can only be taken anyway, and anyway says what it costs', async () => {
+    clock();
+    const server = installFakeServer({ routes: {
+      'GET /freedom/check': () => check('no'),
+      'POST /freedom/take': created(held({ verdict: 'no', forced: true, late: check('no').late })),
+    } });
+    render(<Today today={todayInfo(T)} onOpenTask={() => {}} canTake onChanged={() => {}} />);
+    await askTonight();
+    await screen.findByText(/^No, not tonight/);
+    expect(screen.queryByRole('button', { name: 'Take it' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Take it anyway' }));
+    expect(server.calls.find((c) => c.path === '/freedom/take').body).toEqual({ span: 'tonight', force: true });
+    expect(await screen.findByText(`Taken anyway. “Time off” is on your calendar, ${fmtTime(T + 4 * H)}–${fmtTime(T + 9 * H)}.`)).toBeInTheDocument();
+    expect(screen.getByText(`“Report” must be done by ${fmtTime(T + 9.5 * H)} and is now 1 h 30 min short.`)).toBeInTheDocument();
+  });
+
+  it('a take the plan now refuses shows the new no; already held says so; a failure says so', async () => {
+    clock();
+    let take = () => ({ ...check('no'), ok: false, code: 'not_feasible' });
+    installFakeServer({ routes: { 'GET /freedom/check': () => check('yes'), 'POST /freedom/take': () => take() } });
+    const onChanged = vi.fn();
+    render(<Today today={todayInfo(T)} onOpenTask={() => {}} canTake onChanged={onChanged} />);
+    await askTonight();
+    await userEvent.click(await screen.findByRole('button', { name: 'Take it' }));
+    expect(await screen.findByText(/^No, not tonight/)).toBeInTheDocument();
+    expect(screen.getByText('Nothing has been changed or reserved.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Take it anyway' })).toBeInTheDocument();
+    take = () => ({ ok: true, already: true, event: held().event });
+    await userEvent.click(screen.getByRole('button', { name: 'Tonight' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Take it' }));
+    expect(await screen.findByText(`That time is already yours: “Time off”, ${fmtTime(T + 4 * H)}–${fmtTime(T + 9 * H)}.`)).toBeInTheDocument();
+    take = fail(500, 'Database is locked');
+    await userEvent.click(screen.getByRole('button', { name: 'Tonight' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Take it' }));
+    expect(await screen.findByText("Couldn't take it: Database is locked")).toBeInTheDocument();
+    take = () => new Response(JSON.stringify({ error: 'Tonight has ended', code: 'invalid_request', fields: { span: 'over' } }), { status: 400 });
+    await userEvent.click(screen.getByRole('button', { name: 'Tonight' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Take it' }));
+    expect(await screen.findByText('Tonight has already ended.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Tonight' })).toBeNull();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it('an older server (or one without taking) has no Take it; the check is as it was', async () => {
+    clock();
+    installFakeServer({ routes: { 'GET /freedom/check': () => check('yes') } });
+    render(<Today today={todayInfo(T)} onOpenTask={() => {}} />);
+    await askTonight();
+    expect(await screen.findByText('Nothing has been changed or reserved.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Take it/ })).toBeNull();
+  });
+});
+
