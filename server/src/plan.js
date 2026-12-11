@@ -263,7 +263,8 @@ function run(input, releaseBefore, drop = []) {
   const horizonEnd = horizonEndOf(settings, now);
   const taskById = new Map(tasks.map((t) => [t.id, t]));
   const freezeEnd = now + FREEZE_MINUTES * MIN;
-  const classOf = (b) => (b.locked ? PINNED : b.start_ts < freezeEnd ? FROZEN : KEPT);
+  // A block held for a day start (input.anchored) is judged like a frozen one: kept while valid, never released.
+  const classOf = (b) => (b.locked ? PINNED : b.start_ts < freezeEnd || input.anchored?.has(b.id) ? FROZEN : KEPT);
   const candidates = previous
     .filter((b) => b.end_ts > now && taskById.has(b.task_id) && (b.locked || b.start_ts <= now || b.start_ts < releaseFrom))
     .sort((a, b) => classOf(a) - classOf(b) || byStart(a, b));
@@ -740,24 +741,69 @@ function assignRows(blocks, previous, makeId) {
  * @param {{ day, from, to, percent }[]} [p.days]  with rules: the owner's days and each one's target share
  *   of discretionary time
  * @param {{ rule, task_ids }[]} [p.previousRelaxed]  the stored plan's `relaxed`
- * @param {{ from, to }} [p.rebuildDay]  the day just started (Start my day): no block of the stored
- *   plan that starts in it is carried, unless pinned, nor its rows and the blocks it kept as ended
+ * @param {{ from, to }} [p.rebuildDay]  the day just started (Start my day): a block of the stored
+ *   plan that starts in it before now, unless pinned, did not happen and is not carried, nor are the
+ *   day's rows and the blocks it kept as ended; its work is planned again from now. Blocks still
+ *   ahead are kept as in any replan, and those of later days that an ordinary replan keeps are held
+ *   in the first run (docs/SCHEDULING.md §8.2). Nothing to drop: an ordinary replan.
  * @returns {{ blocks: { id, task_id, start_ts, end_ts, seq, locked }[], health, issues, shape, relaxed, past? }}
  *   issues: what does not fit, why, and options that were checked (plan-issues.js). Events should
  *   carry `id` and `title` so the reasons can name them. shape: what is not work (plan-shape.js).
  *   relaxed: the rules a deadline relaxed, [{ rule: 'utilisation', task_ids }]. past (with rules):
  *   blocks that ended a short while ago, to be stored with the plan.
  */
-export function planSchedule({
-  tasks, events, settings, now, previous: stored = [], fresh = false, releaseFrom, makeId = randomUUID, windows, busy = [], shape, previousShape: storedShape = [],
+export function planSchedule(args) {
+  const { makeId = randomUUID, rebuildDay } = args;
+  // A day start that drops nothing (nothing of the day began before now, or it is all pinned) is an ordinary replan.
+  const begun = (b) => b.start_ts >= rebuildDay.from && b.start_ts < rebuildDay.to && b.start_ts <= args.now && !b.locked;
+  const dropping = rebuildDay && [...(args.previous ?? []), ...(args.past ?? [])].some(begun);
+  let input = planInput(dropping ? args : { ...args, rebuildDay: undefined });
+  if (dropping) {
+    // Later days keep what an ordinary replan at this moment keeps: those blocks are held like
+    // frozen ones in the first run, so the work planned again from now does not push them about.
+    // The rounds of settling are ordinary replans (what is stored is what the next look keeps):
+    // they let one go where a deadline needs it or where the work planned again comes first.
+    let k = 0;
+    const ordinary = settle(planInput({ ...args, rebuildDay: undefined }), () => `ordinary-${k++}`, roundsOf(input)).blocks;
+    const storedById = new Map((args.previous ?? []).map((b) => [b.id, b]));
+    const same = (b) => storedById.get(b.id)?.start_ts === b.start_ts && storedById.get(b.id)?.end_ts === b.end_ts;
+    input = { ...input, anchored: new Set(ordinary.filter((b) => b.start_ts >= rebuildDay.to && same(b)).map((b) => b.id)) };
+  }
+  let run1 = settle(input, makeId, roundsOf(input));
+  if (input.anchored) {
+    // Holding later days never costs a deadline: when the start planned without holding them meets
+    // more (fewer hard minutes short, then fewer dates missed), that plan is taken.
+    const loose = settle({ ...input, anchored: undefined }, makeId, roundsOf(input));
+    if (better(score(input, loose.best), score(input, run1.best))) run1 = loose;
+  }
+  const { best, blocks } = run1;
+  const rows = shapeRows(input, blocks);
+  // An option is tried on the plan just made, as the replan after taking it will be (an ordinary one).
+  let tried = 0;
+  const relaxed = relaxedOf(input, best);
+  const trial = (changed) => settle({ ...changed, anchored: undefined, previous: blocks, previousRelaxed: relaxed, releaseFrom: Infinity }, () => `trial-${tried++}`).best;
+  const result = { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial), shape: rows, relaxed };
+  // With rules, the blocks that ended a short while ago go with the plan: once they are no longer
+  // stored, the next replan still counts them in their session.
+  return input.shape ? { ...result, past: input.past } : result;
+}
+
+/** With rules a plan takes more rounds to settle: the plan stored is the one the next replan keeps. */
+const roundsOf = (input) => (input.shape ? SHAPED_SETTLE_ROUNDS : SETTLE_ROUNDS);
+
+/** The input of a run, from planSchedule's arguments. */
+function planInput({
+  tasks, events, settings, now, previous: stored = [], fresh = false, releaseFrom, windows, busy = [], shape, previousShape: storedShape = [],
   past: storedPast = [], days, previousRelaxed = [], rebuildDay,
 }) {
-  // The day just started is planned again from now: what the plan held in it (not pinned) was
-  // planned while the owner slept, so none of it is carried, not even a block "in progress".
+  // Start my day: what the plan held in the day just started that began before now (not pinned)
+  // did not happen while the owner slept: it is not carried, not even a block "in progress", and
+  // its work is planned again from now; nor are the day's rows and the blocks it kept as ended.
+  // What starts later is kept as in any replan.
   const inDay = (x) => rebuildDay && x.start_ts >= rebuildDay.from && x.start_ts < rebuildDay.to && !x.locked;
-  const previous = stored.filter((b) => !inDay(b));
+  const previous = stored.filter((b) => !inDay(b) || b.start_ts > now);
   const previousShape = storedShape.filter((r) => !inDay(r));
-  storedPast = storedPast.filter((b) => !inDay(b));
+  const pastStored = storedPast.filter((b) => !inDay(b));
   // Without windows, the weekday hours from the earliest block that may still be carried (it, or
   // its way there, began before now) to the horizon: every later step reads one concrete list either way.
   const taskById = new Map(tasks.map((t) => [t.id, t]));
@@ -770,22 +816,16 @@ export function planSchedule({
     const rules = rulesOf(shape);
     // The blocks that ended a short while ago and the breaks in progress are read once, from what
     // was stored: the rounds of settle and the trials of options plan from this plan's own blocks.
-    const past = pastBlocks({ previous: [...storedPast, ...previous], now, shape: rules });
-    Object.assign(input, { shape: rules, past, breaks: breaksInProgress({ previousShape, previous: [...past, ...previous], now, shape: rules, tasks }), previousRelaxed });
+    const past = pastBlocks({ previous: [...pastStored, ...previous], now, shape: rules });
+    // A break is in progress only when its session is gone from what was stored: the break of a
+    // session of the day just started (dropped above, even when the break runs past the day's end)
+    // was planned while the owner slept, and holds nothing.
+    const breaks = breaksInProgress({ previousShape, previous: [...pastBlocks({ previous: [...storedPast, ...stored], now, shape: rules }), ...stored], now, shape: rules, tasks });
+    Object.assign(input, { shape: rules, past, breaks, previousRelaxed });
     // The target applies only on days below 100%; none such, no target.
     if (days?.some((d) => d.percent < 100)) input.days = days;
   }
-  // With rules a plan takes more rounds to settle: the plan stored is the one the next replan keeps.
-  const { best, blocks } = settle(input, makeId, input.shape ? SHAPED_SETTLE_ROUNDS : SETTLE_ROUNDS);
-  const rows = shapeRows(input, blocks);
-  // An option is tried on the plan just made, as the replan after taking it will be.
-  let tried = 0;
-  const relaxed = relaxedOf(input, best);
-  const trial = (changed) => settle({ ...changed, previous: blocks, previousRelaxed: relaxed, releaseFrom: Infinity }, () => `trial-${tried++}`).best;
-  const result = { blocks, health: best.health, issues: findIssues(input, { blocks, health: best.health }, trial), shape: rows, relaxed };
-  // With rules, the blocks that ended a short while ago go with the plan: once they are no longer
-  // stored, the next replan still counts them in their session.
-  return input.shape ? { ...result, past: input.past } : result;
+  return input;
 }
 
 /**
@@ -833,7 +873,7 @@ function settle(input, makeId, rounds = SETTLE_ROUNDS) {
   let best = ladderRun(input);
   let blocks = assignRows(best.blocks, input.previous, makeId);
   for (let round = 0; round < rounds; round++) {
-    const next = ladderRun({ ...input, previous: blocks, previousRelaxed: relaxedOf(input, best), releaseFrom: Infinity });
+    const next = ladderRun({ ...input, anchored: undefined, previous: blocks, previousRelaxed: relaxedOf(input, best), releaseFrom: Infinity });
     // The same places for the same tasks: carried or placed again where they were.
     const at = (list) => list.map((b) => `${b.task_id} ${b.start_ts} ${b.end_ts}`).sort().join();
     const same = at(next.blocks) === at(blocks);

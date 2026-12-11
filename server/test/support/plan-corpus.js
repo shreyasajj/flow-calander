@@ -41,7 +41,7 @@ const hours = (days, start, end) => Object.fromEntries(WEEKDAYS.map((d) => [d, {
  * deadlines inside the horizon (a few already passed). Events: 0–20 (or `events`), 25–180 minutes,
  * on a 5-minute raster so some end off the grid, some before `now`. Hours: work on weekdays,
  * personal daily with one variant that overlaps work. `now` anywhere in a working week, to the
- * minute; some weeks hold a clock change.
+ * minute; some weeks hold a clock change. `date` ([y, m, d]) puts `now` on that local date.
  *
  * Every fifth seed is "tight": events every hour or so and minimums up to five hours, larger than
  * any gap. Every seventh is "overloaded": long tasks that cannot all fit.
@@ -50,15 +50,18 @@ const hours = (days, start, end) => Object.fromEntries(WEEKDAYS.map((d) => [d, {
  * deadline past the horizon (up to twenty days on) and makes the task long, so some of it cannot
  * be planned yet although the deadline can be met.
  */
-export function scenario(seed, { tasks: taskCount, events: eventCount, horizonDays = 7, with: fields = {}, day, rules } = {}) {
+export function scenario(seed, { tasks: taskCount, events: eventCount, horizonDays = 7, with: fields = {}, day, rules, date } = {}) {
   const r = seeded(seed);
   const pick = (list) => list[Math.floor(r() * list.length)];
   const int = (lo, hi) => lo + Math.floor(r() * (hi - lo + 1));
   const tight = seed % 5 === 0;
   const overloaded = seed % 7 === 0;
 
-  const [y, m, d] = pick(WEEKS);
-  const nowDate = new Date(y, m, d + int(0, 4), 0, 0, 0, 0);
+  // `date` ([y, m, d]) puts now on that local date instead; the random stream is the same either way.
+  const [wy, wm, wd] = pick(WEEKS);
+  const offset = int(0, 4);
+  const [y, m, d] = date ?? [wy, wm, wd + offset];
+  const nowDate = new Date(y, m, d, 0, 0, 0, 0);
   nowDate.setHours(0, int(0, 24 * 60 - 1), 0, 0);
   const now = nowDate.getTime();
   const horizonEnd = now + horizonDays * DAY;
@@ -312,7 +315,7 @@ const W = (weekday, start, end, area, discretionary = false) => ({ weekday, star
 const dayProfile = (id, kind, fields = {}) => ({
   id, name: id, kind, inherit_id: null, inherit_areas: '', commute_before_minutes: 0, commute_after_minutes: 0, utilisation_percent: null, windows: [], ...fields,
 });
-const dateName = (t) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+export const dateName = (t) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 
 /**
  * The windows and the commute of `model` over [from, to), built here (not with day-windows.js): for

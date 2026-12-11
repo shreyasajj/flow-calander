@@ -53,6 +53,7 @@ test('start the day, read the day, read the plan: today is planned from now', as
   assert.equal((await put('/settings', { workHours: all, personalHours: all })).status, 200);
   assert.equal((await put('/profile', { values: { day_shape: true } })).status, 200);
   const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Board pack', duration_minutes: 120 } });
+  const { data: planned } = await server.api('/schedule');
   const started = await server.api('/day/start', { method: 'POST', body: { source: 'button' } });
   assert.equal(started.status, 200);
   assert.equal(started.data.already_started, false);
@@ -63,7 +64,9 @@ test('start the day, read the day, read the plan: today is planned from now', as
   const now = Date.now();
   for (const b of schedule.blocks) assert.ok(b.end_ts > now && b.start_ts >= now - 15 * MIN, 'a block before the start');
   assert.ok(schedule.blocks.some((b) => b.task_id === created.task.id));
-  assert.equal((await server.api('/status')).data.plan.reason, 'day.started');
+  // The plan was made a moment ago and nothing of it began before now: the start's replan is an
+  // ordinary one and keeps it.
+  assert.equal(schedule.planId, planned.planId);
   // A second tap the same day is answered and changes nothing.
   const again = await server.api('/day/start', { method: 'POST', body: { source: 'widget' } });
   assert.deepEqual([again.status, again.data.already_started, again.data.schedule.planId], [200, true, schedule.planId]);

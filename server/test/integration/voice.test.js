@@ -47,6 +47,7 @@ test('good morning by voice: the day starts and the reply is today\'s plan', asy
     assert.equal((await own.api('/profile', { method: 'PUT', body: { values: { day_shape: true } } })).status, 200);
     const { data: created } = await own.api('/tasks', { method: 'POST', body: { title: 'Inbox zero', duration_minutes: 30 } });
     const { data: token } = await own.api('/tokens', { method: 'POST', body: { name: 'Speaker', scopes: ['say'] } });
+    const { data: planned } = await own.api('/schedule');
     const morning = await own.api('/say', { method: 'POST', auth: false, headers: { Authorization: `Bearer ${token.token}` }, body: { text: 'Good morning!' } });
     assert.equal(morning.status, 200);
     assert.match(morning.data.spoken, /^Good morning\. Your day started at .*Inbox zero/);
@@ -54,7 +55,8 @@ test('good morning by voice: the day starts and the reply is today\'s plan', asy
     assert.ok(items.some((i) => i.id === created.task.id));
     const { data: day } = await own.api('/day?count=1');
     assert.equal(day.days[0].start_source, 'voice');
-    assert.equal((await own.api('/status')).data.plan.reason, 'day.started');
+    // Nothing of the plan made a moment ago began before now: the start keeps it.
+    assert.equal(morning.data.schedule_changes.plan_id, planned.planId);
   } finally {
     await own.stop();
   }

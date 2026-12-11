@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { applyOption } from '../support/plan-corpus.js';
+import { applyOption, placements } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -176,12 +176,14 @@ test('S-01: I wake hours late — a realistic plan, fixed work untouched', () =>
   const span = (list) => list.map((b) => [b.start_ts, b.end_ts]);
   const minutes = (list) => list.reduce((sum, b) => sum + (b.end_ts - b.start_ts) / MIN, 0);
 
-  // (a) A workday, woken at 11:40: the block that "began" at 09:00 is gone; work runs 11:45–17:00 in
-  // sessions with breaks, nothing of work after 17:00, the evening to 65% of what it has.
+  // (a) A workday, woken at 11:40: the blocks that "began" at 09:00 and 10:45 are gone; the blocks
+  // still ahead keep their places (12:30, 14:15), as in any replan; the half hour before the first
+  // of them is used, and the deadline takes 15:15–15:45 and 16:00–17:00 too. Work runs 11:45–17:00
+  // in sessions with breaks, nothing of work after 17:00, the evening to 65% of what it has.
   const a = wake(make(false), at(0, 11, 40));
-  assert.deepEqual(span(a.before.blocks.filter((b) => b.start_ts < at(0, 12))), [[at(0, 9), at(0, 10, 30)], [at(0, 10, 45), at(0, 12, 15)]]);
-  assert.deepEqual(span(a.on('slides', today.from, today.to)), [[at(0, 11, 45), at(0, 13, 15)], [at(0, 13, 30), at(0, 15)], [at(0, 15, 15), at(0, 16, 45)]]);
-  assert.deepEqual(a.after.shape.filter((r) => r.start_ts < at(0, 17)).map((r) => [r.kind, r.start_ts]), [['recovery', at(0, 13, 15)], ['recovery', at(0, 15)], ['recovery', at(0, 16, 45)]]);
+  assert.deepEqual(span(a.before.blocks.filter((b) => b.task_id === 'slides' && b.start_ts < at(0, 17))), [[at(0, 9), at(0, 10, 30)], [at(0, 10, 45), at(0, 12, 15)], [at(0, 12, 30), at(0, 14)], [at(0, 14, 15), at(0, 15, 15)]]);
+  assert.deepEqual(span(a.on('slides', today.from, today.to)), [[at(0, 11, 45), at(0, 12, 15)], [at(0, 12, 30), at(0, 14)], [at(0, 14, 15), at(0, 15, 45)], [at(0, 16), at(0, 17)]]);
+  assert.deepEqual(a.after.shape.filter((r) => r.start_ts < at(0, 17)).map((r) => [r.kind, r.start_ts]), [['recovery', at(0, 12, 15)], ['recovery', at(0, 14)], ['recovery', at(0, 15, 45)]]);
   assert.equal(a.after.blocks.some((b) => b.start_ts < at(0, 11, 45)), false, 'nothing before the start');
   assert.deepEqual(span(a.on('garden', today.from, today.to)), [[at(0, 17, 30), at(0, 19)], [at(0, 19, 15), at(0, 20, 45)], [at(0, 21), at(0, 21, 45)]]);
   assert.equal(minutes(a.on('garden', today.from, today.to)), 225, '65% of six hours, to the quarter hour');
@@ -206,4 +208,30 @@ test('S-01: I wake hours late — a realistic plan, fixed work untouched', () =>
   const c = wake(make(false), at(0, 16, 45));
   assert.deepEqual(c.after.blocks.filter((x) => x.task_id !== 'garden' && x.start_ts < today.to), []);
   assert.equal(c.after.blocks.some((x) => x.start_ts < at(0, 17, 30)), false);
+});
+
+test('S-01 at night: a session that runs past the end of the day does not leave the rest of today empty', () => {
+  // A night owl: evenings 19:00–06:00, sleep 06:00–14:00, days from 04:00. The plan made at 10:00
+  // has a session 01:30–04:00 of tomorrow's date (still today) and its break 04:00–04:45 (the next
+  // day). Started at 14:00, today is planned again: at least as much of it as an ordinary replan
+  // plans, and the break of a session that was dropped holds nothing.
+  const D = (d, h, m = 0) => at(d, h, m);
+  const windows = [0, 1, 2, 3].map((d) => ({ start_ts: D(d, 19), end_ts: D(d + 1, 6), area: 'personal', discretionary: false }));
+  const busy = [0, 1, 2, 3].map((d) => ({ start_ts: D(d + 1, 6), end_ts: D(d + 1, 14), type: 'sleep' }));
+  const days = [0, 1, 2, 3].map((d) => ({ day: `d${d}`, from: D(d, 4), to: D(d + 1, 4), percent: 100 }));
+  const shape = { focus: { preferred: 150, min: 60, max: 180 }, recovery: { minutes: 45, min: 15 }, smallTask: 30 };
+  const thesis = task({ id: 'thesis', category: 'personal', duration_minutes: 1500, min_chunk_minutes: 30 });
+  const base = { tasks: [thesis], events: [], settings: { ...settings, horizonDays: 3 }, windows, busy, shape, days };
+  const first = plan({ ...base, now: D(0, 10) });
+  assert.ok(first.shape.some((r) => r.kind === 'recovery' && r.start_ts === D(1, 4)), 'a break begins as the day ends');
+  const stored = { previous: first.blocks, previousShape: first.shape, past: first.past, previousRelaxed: first.relaxed };
+  const today = (r) => r.blocks.filter((b) => b.start_ts < D(1, 4)).reduce((sum, b) => sum + b.end_ts - Math.max(b.start_ts, D(0, 14)), 0) / MIN;
+  const ordinary = plan({ ...base, ...stored, now: D(0, 14) });
+  const started = plan({ ...base, ...stored, now: D(0, 14), rebuildDay: { from: D(0, 4), to: D(1, 4) } });
+  assert.equal(today(ordinary), 450);
+  assert.ok(today(started) >= today(ordinary), `${today(started)} minutes of today planned after the start, ${today(ordinary)} by an ordinary replan`);
+  assert.equal(started.blocks[0].start_ts, D(0, 19));
+  // The next look plans the same.
+  const again = plan({ ...base, previous: started.blocks, previousShape: started.shape, past: started.past, previousRelaxed: started.relaxed, now: D(0, 14) + 30 * 1000 });
+  assert.deepEqual(placements(again), placements(started));
 });

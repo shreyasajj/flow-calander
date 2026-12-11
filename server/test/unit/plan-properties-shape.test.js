@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule, taskOrder } from '../../src/plan.js';
-import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -405,7 +405,22 @@ test('the corpus reaches every shape of the target', () => {
  * day started at now. One pair in two pins a block of the day before the start and one after it.
  */
 const WAKE_KINDS = ['hours after work started', 'after every window', '00:30', '04:01'];
-const WAKES = INPUTS.filter((input) => input.seed < 1000 && WAKE_KINDS.includes(input.nowKind)).map((input) => {
+/** The local dates of 2030 whose day (04:00 to 04:00) is not 24 hours long here; a zone without changes, two ordinary dates. */
+const CHANGES_HERE = range(0, 364).map((i) => [2030, 0, 1 + i]).filter(([y, m, d]) => localMoment(y, m, d + 1, 240) - localMoment(y, m, d, 240) !== 24 * 60 * MIN);
+const CLOCK_CHANGES = CHANGES_HERE.length ? CHANGES_HERE : [[2030, 2, 10], [2030, 10, 3]];
+/** One in four of the ordinary wakes with a hard task due an hour before the day ends. */
+const dueTonight = (input) => {
+  const day = wakeDay(input);
+  return { ...input, seed: input.seed, tasks: [...input.tasks, { id: 'due-tonight', title: 'due-tonight', priority: 'high', status: 'todo', category: 'personal', duration_minutes: 120, min_chunk_minutes: 30, deadline_ts: day.to - 60 * MIN, deadline_kind: 'hard', created_at: 5 }] };
+};
+const WAKE_INPUTS = [
+  ...INPUTS.filter((input) => input.seed < 1000 && WAKE_KINDS.includes(input.nowKind)),
+  // The days the clocks change, and the days before them: now on each, by every kind of wake.
+  ...CLOCK_CHANGES.flatMap(([y, m, d]) => [d - 1, d].flatMap((day) => range(3001, 3040).map((seed) => scenario(seed, { with: FIELDS, day: {}, rules: true, date: [y, m, day] }))))
+    .filter((input) => WAKE_KINDS.includes(input.nowKind)),
+  ...INPUTS.filter((input) => input.seed < 1000 && input.seed % 4 === 0 && WAKE_KINDS.includes(input.nowKind)).map(dueTonight),
+];
+const WAKES = WAKE_INPUTS.map((input) => {
   const day = wakeDay(input);
   const before = plan({ ...input, now: day.start }, 'w');
   const inDay = before.blocks.filter((b) => b.start_ts >= day.from && b.start_ts < day.to);
@@ -414,12 +429,20 @@ const WAKES = INPUTS.filter((input) => input.seed < 1000 && WAKE_KINDS.includes(
   const started = replanOf(input, stored, { rebuildDay: { from: day.from, to: day.to } });
   return { input, day, before, pins, started, after: plan(started, 'a') };
 });
-const wakeSeed = (w) => `seed ${w.input.seed} (${w.input.nowKind})`;
+const wakeSeed = (w) => `seed ${w.input.seed} (${w.input.nowKind}${w.input.tasks.some((t) => t.id === 'due-tonight') ? ', due tonight' : ''}, ${new Date(w.input.now).toDateString()})`;
+
+test('the wakes include a day the clocks change, an overridden day and a hard task due as the day ends', () => {
+  const length = (w) => w.day.to - w.day.from;
+  assert.ok(!CHANGES_HERE.length || WAKES.filter((w) => length(w) !== 24 * 60 * MIN).length >= 10, 'started on a day that is not 24 hours long');
+  assert.ok(WAKES.filter((w) => w.input.model?.overrides?.[dateName(new Date(w.day.from))]).length >= 10, 'started on an overridden day');
+  assert.ok(WAKES.filter((w) => w.after.blocks.some((b) => b.task_id === 'due-tonight' && b.end_ts <= w.day.to)).length >= 10, 'a hard task due tonight planned today');
+});
 
 test('after a late start, every rule holds and nothing starts before now except pins', () => {
   for (const w of WAKES) {
-    // The rules read what the planner reads: of the day started, only pins were planned for real.
-    const real = (list = []) => list.filter((x) => x.locked || x.start_ts < w.day.from || x.start_ts >= w.day.to);
+    // The rules read what the planner reads: what began before now in the day started did not
+    // happen (pins aside), and its rows go with it; what starts later is kept as in any replan.
+    const real = (list = []) => list.filter((x) => x.locked || x.start_ts < w.day.from || x.start_ts >= w.day.to || x.start_ts > w.input.now);
     const read = { ...w.started, previous: real(w.started.previous), previousShape: real(w.started.previousShape), past: real(w.started.past) };
     for (const rule of Object.values(ALL_RULES)) rule(read, w.after, { previous: read.previous });
     const early = w.after.blocks.filter((b) => b.start_ts < w.input.now && !w.pins.includes(b.id) && !b.locked);
@@ -437,23 +460,62 @@ test('a late start moves no fixed thing', () => {
   }
 });
 
-test('later days are left alone', () => {
-  // Blocks of later days keep their task and time as well as in an ordinary replan at the same moment
-  // (one that rebuilds nothing): the work of the morning that was slept through moves later days no
-  // more than any late replan would. Counted over the corpus: today's new plan may take a different
-  // order and nudge a few blocks of a pair. Ids are not compared: the planner hands a task's stored
-  // ids to its blocks in order.
-  const keptOf = (w, r) => w.before.blocks.filter((b) => b.start_ts >= w.day.to && r.blocks.some((x) => x.task_id === b.task_id && x.start_ts === b.start_ts && x.end_ts === b.end_ts)).length;
-  let kept = 0;
-  let ordinary = 0;
-  let later = 0;
+/** [hard minutes short, deadlines missed] inside the horizon, as the planner weighs a plan: lower is better, in that order. */
+function deadlineScore(input, result) {
+  const late = input.tasks.filter((t) => t.deadline_ts != null && t.deadline_ts <= horizonOf(input)).map((t) => {
+    const left = Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
+    return { t, short: left - minutesBefore(result.blocks.filter((b) => b.task_id === t.id), t.deadline_ts, countsFrom(t, input.now)) };
+  }).filter((x) => x.short > 0);
+  return [late.filter((x) => x.t.deadline_kind === 'hard').reduce((sum, x) => sum + x.short, 0), late.length];
+}
+const scoresBetter = (a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+
+test('later days are left alone: a block moves only where an ordinary replan moves it, or a deadline needs it', () => {
+  // Per start. Blocks of later days are compared by task and time (the planner hands a task's stored
+  // ids to its blocks in order). One an ordinary replan at the same moment keeps and the start does
+  // not is allowed only for a deadline: the start meets deadlines strictly better than that replan
+  // (the work of the morning slept through went somewhere a date needed; a rung of the ladder it
+  // takes shortens gaps on every day), or than a start with those blocks held where they were.
+  const keptBy = (w, r) => w.before.blocks.filter((b) => b.start_ts >= w.day.to && r.blocks.some((x) => x.task_id === b.task_id && x.start_ts === b.start_ts && x.end_ts === b.end_ts));
+  let needed = 0;
+  let checked = 0;
   for (const w of WAKES) {
-    ordinary += keptOf(w, plan({ ...w.started, rebuildDay: undefined }, 'o'));
-    kept += keptOf(w, w.after);
-    later += w.before.blocks.filter((b) => b.start_ts >= w.day.to).length;
+    const replan = plan({ ...w.started, rebuildDay: undefined }, 'o');
+    const ordinary = keptBy(w, replan);
+    const kept = keptBy(w, w.after);
+    const lost = ordinary.filter((b) => !kept.includes(b));
+    checked += ordinary.length;
+    if (!lost.length) continue;
+    // Or it gave way to the work slept through, as any replan with that work to place would: its
+    // place now holds a task with blocks dropped from today that comes first in the planner's order
+    // (in progress, as soon as possible, date, priority, age), or both are past their dates already.
+    const dropped = new Set(w.started.previous.filter((b) => !b.locked && b.start_ts >= w.day.from && b.start_ts <= w.input.now).map((b) => b.task_id));
+    const taskOf = (id) => w.input.tasks.find((t) => t.id === id);
+    const overdue = (b) => b.end_ts > (taskOf(b.task_id).deadline_ts ?? Infinity);
+    const gaveWay = lost.every((b) => w.after.blocks.some((x) => dropped.has(x.task_id) && x.start_ts < b.end_ts && x.end_ts > b.start_ts
+      && (taskOrder(taskOf(x.task_id), taskOf(b.task_id)) < 0 || (overdue(x) && overdue(b)))));
+    const held = plan({ ...w.started, previous: w.started.previous.map((b) => (lost.some((x) => x.id === b.id) ? { ...b, locked: 1 } : b)) }, 'h');
+    const score = deadlineScore(w.input, w.after);
+    assert.ok(gaveWay || scoresBetter(score, deadlineScore(w.input, replan)) || scoresBetter(score, deadlineScore(w.input, held)),
+      `${wakeSeed(w)}: ${lost.length} blocks of later days moved, and no deadline is met better for it`);
+    needed += 1;
   }
-  assert.ok(kept >= 0.98 * ordinary, `${kept} blocks of later days kept, ${ordinary} by an ordinary replan`);
-  assert.ok(kept > 0.8 * later, `${kept} of ${later} blocks of later days kept`);
+  assert.ok(checked > 1000, `${checked} blocks of later days checked`);
+  assert.ok(needed < WAKES.length / 20, `${needed} starts moved a block of a later day for a deadline`);
+});
+
+test('starting the day never plans less of today than an ordinary replan at the same moment', () => {
+  // The minutes of blocks from now to the end of the day, pins aside: what was slept through is
+  // planned again, never lost. A block the ordinary replan keeps although it began before now (the
+  // owner was asleep) is not counted: that work did not happen, and the start plans it again.
+  const ofToday = (w, r) => r.blocks.filter((b) => !b.locked && b.start_ts >= w.input.now && b.start_ts < w.day.to).reduce((sum, b) => sum + b.end_ts - b.start_ts, 0) / MIN;
+  let more = 0;
+  for (const w of WAKES) {
+    const ordinary = plan({ ...w.started, rebuildDay: undefined }, 'o');
+    assert.ok(ofToday(w, w.after) >= ofToday(w, ordinary), `${wakeSeed(w)}: ${ofToday(w, w.after)} minutes of today after the start, ${ofToday(w, ordinary)} by an ordinary replan`);
+    if (ofToday(w, w.after) > ofToday(w, ordinary)) more += 1;
+  }
+  assert.ok(more > 5, `${more} starts plan more of today than an ordinary replan`);
 });
 
 test('what no longer fits is reported or moved to a later day', () => {

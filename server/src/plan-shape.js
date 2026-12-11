@@ -317,13 +317,14 @@ export function sessionAfter(ctx, piece) {
 
 /**
  * Blocks of `previous` that ended within the last maximum session and break (their break may still
- * be due), each once, in start order. → [{ id, task_id, start_ts, end_ts }]
+ * be due), each once, in start order. → [{ id, task_id, start_ts, end_ts, locked? }]
  */
 export function pastBlocks({ previous, now, shape }) {
   const since = now - shape.max - shape.recovery;
   const seen = new Set();
   return previous.filter((b) => b.end_ts <= now && b.end_ts > since && !seen.has(b.id) && seen.add(b.id))
-    .map(({ id, task_id, start_ts, end_ts }) => ({ id, task_id, start_ts, end_ts }))
+    // A pin stays one: a day started later keeps it as having happened.
+    .map(({ id, task_id, start_ts, end_ts, locked }) => ({ id, task_id, start_ts, end_ts, ...(locked ? { locked } : {}) }))
     .sort((a, b) => a.start_ts - b.start_ts || (a.id < b.id ? -1 : 1));
 }
 

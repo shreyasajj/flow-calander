@@ -627,7 +627,9 @@ test('starting the day plans today again from now; later days keep their blocks'
   assert.equal(workOf(db)[0].start_ts, at(0, 9));
   const r = startMyDay(db, at(0, 11, 40), deps, { source: 'button' });
   assert.deepEqual([r.day, r.started_at, r.start_source, r.already_started], ['2030-01-07', at(0, 11, 40), 'button', false]);
-  assert.equal(Math.min(...workOf(db).map((b) => b.start_ts)), at(0, 11, 45), 'nothing before the start');
+  // The block of 09:00–11:30 did not happen and is planned again; the blocks still ahead today
+  // keep their places (the half hour before 12:15 would make one session too long).
+  assert.equal(Math.min(...workOf(db).map((b) => b.start_ts)), at(0, 12, 15), 'nothing before the start');
   assert.deepEqual(r.schedule, readPlan(db));
   assert.equal(calls.emitted.at(-1)[1].reason, 'day.started');
   for (const b of later) assert.ok(workOf(db).some((x) => x.start_ts === b.start_ts && x.end_ts === b.end_ts), 'a later day moved');
