@@ -5,7 +5,8 @@ import { planInput } from './scheduler.js';
 import { readPlan, getKv } from './plan-store.js';
 import { profileValues } from './profile.js';
 import { dayOf, daySpan } from './day-windows.js';
-import { FREEZE_MINUTES, areaLists, horizonEndOf, mergeIntervals } from './plan.js';
+import { FREEZE_MINUTES, areaLists, horizonEndOf, mergeIntervals, planSchedule } from './plan.js';
+import { isHard, timeBefore, leftOf, countedFrom } from './plan-issues.js';
 import { obligationsOf, leftAt, windowsOf, minus } from './obligations.js';
 import { freedomOf, boundaries, breakAt, travelBefore, eventTravel } from './freedom.js';
 import { nextAction } from './next-action.js';
@@ -124,4 +125,170 @@ export function readToday(db, now, deps) {
 export function readObligations(db, now, deps) {
   const { obligations, unknowns, status } = read(db, now, deps);
   return { now, status, unknowns, obligations };
+}
+
+// ---------- "could I take this time off?" (docs/SCHEDULING.md §9) ----------
+
+/** At most this many things moved are named. */
+const MOVED_LISTED = 5;
+const STEP = 15 * MIN;
+const overlap = (x, from, to) => Math.max(0, Math.min(x.end_ts, to) - Math.max(x.start_ts, from));
+
+/**
+ * The plan the next replan would make, with [from, to) taken when given: an event, the stored
+ * blocks as `previous` (positions are kept as in any replan), no options tried.
+ * → the planner's result
+ */
+function replanOf(input, plan, span) {
+  return planSchedule({
+    ...input,
+    ...(span ? { events: [...input.events, { id: 'check', title: 'Time off', start_ts: span.from, end_ts: span.to }] } : {}),
+    previous: plan.blocks,
+    ...(input.shape ? { previousShape: plan.shape, previousRelaxed: plan.relaxed, past: plan.past ?? input.past } : {}),
+    options: false,
+  });
+}
+
+/**
+ * What a task with a date falls short of it in `blocks`, in ms, as the planner counts it: what is
+ * left less its blocks before the date since work was last reported (a block in progress counts
+ * from its start, so time off that stops it loses what the plan had counted as done).
+ */
+const shortIn = (task, blocks, now) => Math.max(0, leftOf(task) - timeBefore(blocks.filter((b) => b.task_id === task.id), task.deadline_ts, countedFrom(task, now)));
+
+/**
+ * Taking [from, to) off, against `base` (the replan without it): the tasks with a date inside the
+ * horizon that fall shorter of it (`late`), the minutes `base` plans that the trial does not
+ * (`unplanned_minutes`), and the verdict: `no` when a hard date is shorter, `yes_but` when only a
+ * soft date is or minutes are lost, else `yes`.
+ */
+function judge(input, plan, base, span) {
+  const { now } = input;
+  const trial = replanOf(input, plan, span);
+  const horizon = horizonEndOf(input.settings, now);
+  const late = [];
+  let unplanned = 0;
+  for (const task of input.tasks) {
+    const own = (blocks) => blocks.filter((b) => b.task_id === task.id).reduce((sum, b) => sum + overlap(b, now, Infinity), 0);
+    unplanned += Math.max(0, own(base.blocks) - own(trial.blocks));
+    if (task.deadline_ts == null || task.deadline_ts <= now || task.deadline_ts > horizon) continue;
+    const after = shortIn(task, trial.blocks, now);
+    if (after > shortIn(task, base.blocks, now)) late.push({ task_id: task.id, title: task.title, deadline_ts: task.deadline_ts, deadline_kind: isHard(task) ? 'hard' : 'soft', short_minutes: Math.ceil(after / MIN) });
+  }
+  late.sort((a, b) => (a.deadline_kind === b.deadline_kind ? 0 : a.deadline_kind === 'hard' ? -1 : 1) || a.deadline_ts - b.deadline_ts || (a.task_id < b.task_id ? -1 : 1));
+  const unplannedMinutes = Math.floor(unplanned / MIN);
+  const verdict = late.some((x) => x.deadline_kind === 'hard') ? 'no' : late.length || unplannedMinutes ? 'yes_but' : 'yes';
+  return { verdict, trial, late, unplanned_minutes: unplannedMinutes };
+}
+
+/**
+ * Pure core of "could I take this time off?": plan `input` again with [from, to) taken (an event
+ * `{ id: 'check', title: 'Time off' }`, options: false) and compare with the plan the same replan
+ * makes without it (`base`: the stored plan itself when it is fresh; one made earlier may have
+ * drifted, and that drift is not the span's doing). `moved`: the tasks whose blocks in the span are
+ * not where they were, largest first (at most five; `moved_count` says how many), each with where it
+ * goes next (`to_ts`, null when nowhere) and whether that is a later day (by `rollover`, minutes
+ * after midnight). `pinned_inside`: pinned blocks in the span, which stay. `largest`, only with `no`:
+ * the longest stretch from `from`, on the 15-minute grid, that is not a `no` while fifteen minutes
+ * more is (halving; null when fifteen minutes is a no). Reads no clock, writes nothing, changes
+ * neither argument.
+ * → { verdict, span: { from, to }, moved, moved_count, late, unplanned_minutes, pinned_inside, largest }
+ */
+export function checkSpan(input, plan, { from, to, rollover = 0 }) {
+  const base = replanOf(input, plan, null);
+  const { verdict, trial, late, unplanned_minutes } = judge(input, plan, base, { from, to });
+  const tasks = new Map(input.tasks.map((t) => [t.id, t]));
+  const key = (b) => `${b.id}|${b.start_ts}|${b.end_ts}`;
+  const stays = new Set(trial.blocks.map(key));
+  const was = new Set(base.blocks.map(key));
+  const inside = base.blocks.filter((b) => overlap(b, Math.max(from, input.now), to) > 0);
+  const byTask = new Map();
+  for (const b of inside.filter((x) => !x.locked && !stays.has(key(x)))) byTask.set(b.task_id, (byTask.get(b.task_id) ?? 0) + overlap(b, Math.max(from, input.now), to));
+  const dayEnd = daySpan(dayOf(from, rollover), rollover).to;
+  const moved = [...byTask].map(([id, ms]) => {
+    const next = trial.blocks.filter((b) => b.task_id === id && b.start_ts >= to && !was.has(key(b))).sort((a, b) => a.start_ts - b.start_ts)[0];
+    return { task_id: id, title: tasks.get(id).title, minutes: Math.round(ms / MIN), to_ts: next?.start_ts ?? null, later_day: next ? next.start_ts >= dayEnd : false };
+  }).sort((a, b) => b.minutes - a.minutes || (a.task_id < b.task_id ? -1 : 1));
+  const pinned = inside.filter((b) => b.locked).map((b) => ({ block_id: b.id, task_id: b.task_id, title: tasks.get(b.task_id).title, start_ts: b.start_ts, end_ts: b.end_ts }));
+  let largest = null;
+  if (verdict === 'no') {
+    // Invariant: `lo` steps is not a no (0 trivially), `hi` steps is a no.
+    let lo = 0;
+    let hi = Math.ceil((to - from) / STEP);
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (judge(input, plan, base, { from, to: from + mid * STEP }).verdict === 'no') hi = mid;
+      else lo = mid;
+    }
+    if (lo > 0) largest = { from, to: from + lo * STEP, minutes: lo * 15 };
+  }
+  return { verdict, span: { from, to }, moved: moved.slice(0, MOVED_LISTED), moved_count: moved.length, late, unplanned_minutes, pinned_inside: pinned, largest };
+}
+
+/** A request to check that cannot be answered: `fields` names each part and what is wrong with it. */
+export class CheckError extends Error {
+  constructor(fields) {
+    super(`Invalid ${Object.keys(fields)[0]}`);
+    this.fields = fields;
+  }
+}
+
+const SPANS = ['tonight', 'after_current'];
+const integer = (v) => (typeof v === 'number' ? v : typeof v === 'string' && /^-?\d+$/.test(v) ? Number(v) : NaN);
+
+/** Minutes asked for: 15 to 720 on the grid. → number, or the field's error */
+function minutesOf(raw) {
+  const n = integer(raw);
+  if (!Number.isInteger(n)) return { error: 'invalid' };
+  if (n < 15 || n > 720) return { error: 'out of range' };
+  if (n % 15) return { error: 'off step' };
+  return { value: n };
+}
+
+/** Tonight: from the later of now and the end of today's last fixed work window, to the end of the owner's day. */
+function tonightOf(input, profile) {
+  const { now } = input;
+  const today = daySpan(dayOf(now, profile.rollover), profile.rollover);
+  const todays = windowsOf(input).filter((w) => w.start_ts < today.to && w.end_ts > today.from);
+  const work = todays.filter((w) => w.area === 'work' && !w.discretionary).map((w) => Math.min(w.end_ts, today.to));
+  const from = Math.max(now, ...work);
+  const to = input.shape ? dayEndOf(input, profile) : Math.max(-Infinity, ...todays.map((w) => Math.min(w.end_ts, today.to)));
+  return { from, to };
+}
+
+/**
+ * GET /api/freedom/check: resolve the span and answer. Exactly one of { minutes (from `from`,
+ * default now) }, { span: 'tonight' }, { span: 'after_current', minutes } (from the end of the event
+ * or block covering now, else now). Writes nothing and never stores a plan. Throws CheckError.
+ * deps = { getSettings(), makeId() } (as planInput)
+ * → checkSpan's answer, span with `name` (null for a plain length), plus { ok, status, unknowns, caution }
+ */
+export function checkFreedom(db, now, deps, { minutes, from, span }) {
+  if (span !== undefined && !SPANS.includes(span)) throw new CheckError({ span: 'invalid' });
+  if (span === 'tonight' && (minutes !== undefined || from !== undefined)) throw new CheckError({ span: 'invalid' });
+  if (span === 'after_current' && from !== undefined) throw new CheckError({ from: 'invalid' });
+  if (span !== 'tonight' && minutes === undefined) throw new CheckError({ minutes: 'invalid' });
+  const length = span === 'tonight' ? null : minutesOf(minutes);
+  if (length?.error) throw new CheckError({ minutes: length.error });
+  const { input, plan, profile, obligations, unknowns, status } = read(db, now, deps);
+  let range;
+  if (span === 'tonight') {
+    range = tonightOf(input, profile);
+    if (range.to <= range.from) throw new CheckError({ span: 'over' });
+  } else {
+    let start = now;
+    if (from !== undefined) {
+      start = integer(from);
+      if (!Number.isInteger(start)) throw new CheckError({ from: 'invalid' });
+      if (start < now - MIN || start >= horizonEndOf(input.settings, now)) throw new CheckError({ from: 'out of range' });
+    }
+    if (span === 'after_current') {
+      const covering = [...input.events, ...plan.blocks].filter((x) => covers(x, now));
+      start = Math.max(now, ...covering.map((x) => x.end_ts));
+    }
+    range = { from: start, to: start + length.value * MIN };
+  }
+  const answer = checkSpan(input, plan, { ...range, rollover: profile.rollover });
+  const freedom = freedomOf(input, plan, obligations, { dayEnd: dayEndOf(input, profile) });
+  return { ok: true, ...answer, span: { ...answer.span, name: span ?? null }, status, unknowns, caution: freedom.caution };
 }

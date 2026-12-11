@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
 import { scenario, ids, median, cpuMedian } from '../support/plan-corpus.js';
+import { checkSpan } from '../../src/today.js';
 
 /**
  * 200 ms. Under coverage, and only there, the planner is measured against five times that: c8 sets
@@ -122,4 +123,29 @@ test('an overloaded plan with rules, the ladder, reasons and options stays withi
   // side, and this, the slowest case, then shares the machine with the property files.
   const ms = cpuBest(() => planSchedule({ ...input, tasks, makeId: ids('b') }));
   assert.ok(ms < BUDGET_MS, `median ${ms.toFixed(1)} ms of CPU, budget ${BUDGET_MS} ms`);
+});
+
+test('a check on the day-shape corpus stays within 50 ms', () => {
+  // "Could I take two hours off?": the replan without them and the one with them.
+  const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30, day: {}, rules: true });
+  const stored = planSchedule({ ...input, makeId: ids('s') });
+  const span = { from: input.now, to: input.now + 120 * 60 * 1000 };
+  assert.notEqual(checkSpan(input, stored, span).verdict, 'no', 'one trial, no halving');
+  const ms = cpuBest(() => checkSpan(input, stored, span));
+  const budget = 50 * (process.env.NODE_V8_COVERAGE ? COVERAGE_FACTOR : 1);
+  assert.ok(ms < budget, `median ${ms.toFixed(1)} ms of CPU, budget ${budget} ms`);
+});
+
+test('a no with its largest stretch stays within 250 ms', () => {
+  // Three hours from a block of a hard date: a no, then the halving for the largest stretch.
+  const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30, with: { hard: 0.5 }, day: {}, rules: true });
+  const stored = planSchedule({ ...input, makeId: ids('s') });
+  const hard = new Set(input.tasks.filter((t) => t.deadline_kind === 'hard').map((t) => t.id));
+  const span = stored.blocks.filter((b) => hard.has(b.task_id) && b.start_ts > input.now).sort((a, b) => a.start_ts - b.start_ts)
+    .map((b) => ({ from: b.start_ts, to: b.start_ts + 180 * 60 * 1000 }))
+    .find((s) => checkSpan(input, stored, s).largest);
+  assert.equal(checkSpan(input, stored, span).verdict, 'no', 'a no with a largest stretch');
+  const ms = cpuBest(() => checkSpan(input, stored, span));
+  const budget = 250 * (process.env.NODE_V8_COVERAGE ? COVERAGE_FACTOR : 1);
+  assert.ok(ms < budget, `median ${ms.toFixed(1)} ms of CPU, budget ${budget} ms`);
 });

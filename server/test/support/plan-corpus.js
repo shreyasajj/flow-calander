@@ -9,6 +9,8 @@ import { GRID_MS, FREEZE_MINUTES, taskOrder, hardOrder } from '../../src/plan.js
 import { obligationsOf, walksOf } from '../../src/obligations.js';
 import { freedomOf } from '../../src/freedom.js';
 import { nextAction } from '../../src/next-action.js';
+import { checkSpan } from '../../src/today.js';
+import { planSchedule } from '../../src/plan.js';
 
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
@@ -1742,5 +1744,131 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false }) {
       });
       assert.ok(rested >= 20, `${rested} plans where the walk left a break free`);
     }
+  });
+  // A check plans two to eight times: a sample of the stored plans and moments is enough to reach every verdict.
+  checkSuite([...all].filter((_, i) => i % (rules ? 12 : 32) === 0));
+}
+
+// ---------- "could I take this time off?" (P5) ----------
+
+const STEP_MS = 15 * MIN;
+/** The stored plan as the next replan reads it, with [from, to) a real event (none when `from` is null); options as asked. */
+function withSpan(input, result, from, to, options) {
+  return planSchedule({
+    ...input,
+    events: from === null ? input.events : [...input.events, { id: 'check', title: 'Time off', start_ts: from, end_ts: to }],
+    previous: result.blocks,
+    ...(input.shape ? { previousShape: result.shape, previousRelaxed: result.relaxed, past: result.past ?? input.past } : {}),
+    options,
+  });
+}
+/** Minutes a task with a date falls short of it in `blocks`, worked out here: what is left less its blocks before the date since work was reported. */
+function shortOf(input, result, task, blocks) {
+  const own = blocks.filter((b) => b.task_id === task.id).map((b) => [b.start_ts, b.end_ts]);
+  return Math.max(0, left(task) - minutesIn(own, countsFrom(task, input.now), task.deadline_ts));
+}
+const judgedDates = (input) => input.tasks.filter((t) => t.deadline_ts != null && t.deadline_ts > input.now && t.deadline_ts <= horizonOf(input));
+
+/**
+ * The spans asked of each stored plan (each judged against the replan without it): from now for one to four hours; three hours from the first
+ * block after now of a task with a hard date; and a stretch after now that no window touches.
+ */
+function spansOf(input, result) {
+  const out = [];
+  const now = input.now;
+  out.push({ name: 'from now', from: now, to: now + (1 + ((input.seed ?? 0) % 4)) * 60 * MIN });
+  const hard = new Set(input.tasks.filter((t) => t.deadline_kind === 'hard' && t.deadline_ts != null).map((t) => t.id));
+  const first = result.blocks.filter((b) => hard.has(b.task_id) && b.start_ts > now).sort((a, b) => a.start_ts - b.start_ts)[0];
+  if (first) out.push({ name: 'a hard date\'s time', from: first.start_ts, to: first.start_ts + 180 * MIN });
+  const { work, personal, discretionary } = windowsByKind(input);
+  const all = mergeList([...work, ...personal, ...discretionary]);
+  const ends = all.filter(([, e]) => e > now);
+  for (const [i, [, e]] of ends.entries()) {
+    const from = Math.ceil(Math.max(now, e) / STEP_MS) * STEP_MS;
+    const next = ends[i + 1]?.[0] ?? horizonOf(input);
+    const minutes = Math.min(720, Math.floor((next - from) / STEP_MS) * 15);
+    if (minutes >= 15) {
+      out.push({ name: 'no window', from, to: from + minutes * MIN, empty: true });
+      break;
+    }
+  }
+  return out;
+}
+
+/** The rules of a check. Each takes (input, result, span, answer) and throws naming the seed. */
+export const CHECK_RULES = {
+  'a check that says yes, taken as busy time, makes no deadline late that was not'(input, result, span, answer) {
+    if (answer.verdict !== 'yes') return;
+    const real = withSpan(input, result, span.from, span.to, true);
+    const base = withSpan(input, result, null, null, true);
+    const deadline = (issues) => new Set(issues.filter((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small').map((i) => i.task_id));
+    const before = deadline(base.issues);
+    for (const id of deadline(real.issues)) assert.ok(before.has(id), `seed ${input.seed}: ${id} has a new deadline issue after a yes`);
+    for (const task of judgedDates(input)) {
+      const was = shortOf(input, result, task, base.blocks);
+      assert.ok(shortOf(input, result, task, real.blocks) <= was, `seed ${input.seed}: ${task.id} (${task.deadline_kind ?? "soft"}) is later than it was after a yes`);
+    }
+  },
+  'a check that says no names a hard deadline the plan really loses'(input, result, span, answer) {
+    if (answer.verdict !== 'no') return;
+    const real = withSpan(input, result, span.from, span.to, false);
+    const base = withSpan(input, result, null, null, false);
+    const lost = answer.late.filter((x) => x.deadline_kind === 'hard');
+    assert.ok(lost.length > 0, `seed ${input.seed}: a no names no hard date`);
+    for (const x of lost) {
+      const task = input.tasks.find((t) => t.id === x.task_id);
+      assert.equal(task.deadline_kind, 'hard');
+      const after = shortOf(input, result, task, real.blocks);
+      assert.ok(after > shortOf(input, result, task, base.blocks), `seed ${input.seed}: ${x.task_id} is not shorter of its date`);
+      assert.equal(x.short_minutes, Math.ceil(after), `seed ${input.seed}: ${x.task_id}'s minutes short`);
+    }
+  },
+  'the largest stretch offered is not a no, and fifteen minutes more is'(input, result, span, answer) {
+    if (answer.verdict !== 'no') {
+      assert.equal(answer.largest, null);
+      return;
+    }
+    const to = answer.largest ? answer.largest.to : span.from;
+    if (answer.largest) {
+      assert.equal(answer.largest.from, span.from);
+      assert.equal(answer.largest.to - answer.largest.from, answer.largest.minutes * MIN);
+      assert.notEqual(checkSpan(input, result, { from: span.from, to }).verdict, 'no', `seed ${input.seed}: the largest stretch is a no`);
+    }
+    assert.equal(checkSpan(input, result, { from: span.from, to: to + STEP_MS }).verdict, 'no', `seed ${input.seed}: fifteen minutes more is not a no`);
+  },
+  'checking moves nothing that is pinned, and the input is the same after a check'(input, result, span, answer) {
+    const from = Math.max(span.from, input.now);
+    const inSpan = withSpan(input, result, null, null, false).blocks.filter((b) => b.start_ts < span.to && b.end_ts > from);
+    assert.deepEqual(answer.pinned_inside.map((p) => p.block_id), inSpan.filter((b) => b.locked).map((b) => b.id), `seed ${input.seed}: pins in the span`);
+    for (const m of answer.moved) assert.ok(inSpan.some((b) => b.task_id === m.task_id && !b.locked), `seed ${input.seed}: ${m.task_id} moved without an unpinned block in the span`);
+    const real = withSpan(input, result, span.from, span.to, false);
+    for (const p of inSpan.filter((b) => b.locked)) assert.ok(real.blocks.some((b) => b.id === p.id && b.start_ts === p.start_ts && b.end_ts === p.end_ts), `seed ${input.seed}: pin ${p.id} moved`);
+    assert.ok(answer.moved.length <= 5 && answer.moved_count >= answer.moved.length);
+    const read = checkSpan(frozen(input), frozen(result), { from: span.from, to: span.to });
+    assert.deepEqual(read, answer, `seed ${input.seed}: asked again on frozen copies`);
+  },
+  'a span with nothing planned in it and nothing needing it is a yes with nothing moved'(input, result, span, answer) {
+    if (!span.empty) return;
+    assert.deepEqual([answer.verdict, answer.moved, answer.late, answer.unplanned_minutes, answer.pinned_inside], ['yes', [], [], 0, []], `seed ${input.seed}: ${span.name}`);
+  },
+};
+
+/** Register the rules of a check over `pairs` ([[input, stored plan]]), and the counts that show they bite. */
+function checkSuite(pairs) {
+  const asked = pairs.flatMap(([input, result]) => spansOf(input, result).map((span) => ({ input, result, span, answer: checkSpan(input, result, span) })));
+  for (const [name, rule] of Object.entries(CHECK_RULES)) {
+    test(`check: ${name}`, () => {
+      for (const { input, result, span, answer } of asked) rule(input, result, span, answer);
+    });
+  }
+  test('check: the corpus is not trivial', () => {
+    for (const verdict of ['yes', 'yes_but', 'no']) {
+      const n = asked.filter((x) => x.answer.verdict === verdict).length;
+      assert.ok(n >= 30, `${n} checks that say ${verdict}`);
+    }
+    const largest = asked.filter((x) => x.answer.largest).length;
+    assert.ok(largest >= 20, `${largest} checks that offer a largest stretch`);
+    const empty = asked.filter((x) => x.span.empty).length;
+    assert.ok(empty >= 30, `${empty} checks of a stretch no window touches`);
   });
 }

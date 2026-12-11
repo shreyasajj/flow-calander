@@ -105,8 +105,59 @@ describe('today', () => {
   });
 
   test('the routes need a sign-in', async () => {
-    for (const p of ['/today', '/obligations']) {
+    for (const p of ['/today', '/obligations', '/freedom/check?minutes=60']) {
       assert.equal((await server.api(p, { auth: false })).status, 401, p);
+    }
+  });
+});
+
+describe('could I take this time off?', () => {
+  test('"another hour?" is answered without writing anything', async () => {
+    const { data: created } = await post('/tasks', { title: 'Expenses', duration_minutes: 60 });
+    const { data: login } = await server.api('/auth/login', { method: 'POST', body: { password: PASSWORD }, auth: false });
+    const other = (p) => server.api(p, { auth: false, headers: { 'x-auth-token': login.token } });
+    const { data: rev } = await other('/revision');
+    const { data: plan } = await get('/schedule');
+    const { status, data } = await get('/freedom/check?span=after_current&minutes=60');
+    assert.equal(status, 200);
+    assert.deepEqual(Object.keys(data).sort(), ['caution', 'largest', 'late', 'moved', 'moved_count', 'ok', 'pinned_inside', 'span', 'status', 'unknowns', 'unplanned_minutes', 'verdict']);
+    assert.deepEqual([data.ok, data.span.name], [true, 'after_current']);
+    assert.ok(['yes', 'yes_but'].includes(data.verdict), data.verdict);
+    assert.equal(data.span.to - data.span.from, 60 * MIN);
+    assert.equal((await get('/freedom/check?minutes=120')).status, 200);
+    assert.equal((await other('/revision')).data.revision, rev.revision, 'no client is woken');
+    const after = (await get('/schedule')).data;
+    assert.equal(after.planId, plan.planId);
+    assert.deepEqual(after.blocks, plan.blocks);
+    await del(`/tasks/${created.task.id}`);
+  });
+
+  test('S-29 over HTTP: time off with more obligations than time is a no that names them', async () => {
+    const now = Date.now();
+    const deadline = Math.ceil(now / GRID) * GRID + 4 * 60 * MIN;
+    const made = [];
+    for (const title of ['Report', 'Slides', 'Budget', 'Review']) {
+      made.push((await post('/tasks', { title, duration_minutes: 60, deadline_ts: deadline, deadline_kind: 'hard' })).data.task.id);
+    }
+    const { status, data } = await get('/freedom/check?minutes=120');
+    assert.equal(status, 200);
+    assert.equal(data.verdict, 'no');
+    assert.ok(data.late.length >= 1 && data.late.every((x) => made.includes(x.task_id) && x.deadline_kind === 'hard' && x.deadline_ts === deadline && x.short_minutes > 0), JSON.stringify(data.late));
+    assert.ok(data.largest === null || data.largest.minutes < 120);
+    for (const id of made) await del(`/tasks/${id}`);
+  });
+
+  test('a malformed check names its field', async () => {
+    const cases = [
+      ['', { minutes: 'invalid' }],
+      ['?minutes=10', { minutes: 'out of range' }],
+      ['?minutes=50', { minutes: 'off step' }],
+      ['?minutes=60&from=1', { from: 'out of range' }],
+      ['?span=weekend', { span: 'invalid' }],
+    ];
+    for (const [query, fields] of cases) {
+      const { status, data } = await get(`/freedom/check${query}`);
+      assert.deepEqual([status, data.code, data.fields], [400, 'invalid_request', fields], query);
     }
   });
 });

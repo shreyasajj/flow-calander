@@ -10,7 +10,7 @@ import { replan } from '../../src/scheduler.js';
 import { setKv } from '../../src/plan-store.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
-import { readToday, readObligations, unknownsOf } from '../../src/today.js';
+import { readToday, readObligations, unknownsOf, checkFreedom, checkSpan, CheckError } from '../../src/today.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { planInput } from '../../src/scheduler.js';
 import { readPlan } from '../../src/plan-store.js';
@@ -186,4 +186,134 @@ test('today for 200 tasks over 30 days is composed within 30 ms', () => {
   replan(db, 'test', input.now, deps);
   const ms = cpuMedian(() => readToday(db, input.now, deps));
   assert.ok(ms < 30 * COVERAGE_FACTOR, `${ms.toFixed(1)} ms`);
+});
+
+// ---------- "could I take this time off?" ----------
+
+const PERSONAL = { category: 'personal', min_chunk_minutes: 30 };
+const check = (db, deps, now, query) => checkFreedom(db, now, deps, query);
+
+test('tonight is from the end of work to bedtime; with day shape off, to the end of the last window', () => {
+  const off = setup();
+  replan(off.db, 'test', at(0, 12), off.deps);
+  assert.deepEqual(check(off.db, off.deps, at(0, 12), { span: 'tonight' }).span, { from: at(0, 17), to: at(0, 22), name: 'tonight' });
+  assert.deepEqual(check(off.db, off.deps, at(0, 19), { span: 'tonight' }).span, { from: at(0, 19), to: at(0, 22), name: 'tonight' }, 'from now once work is over');
+  const on = setup({ shape: true });
+  replan(on.db, 'test', at(0, 12), on.deps);
+  const bedtime = planInput(on.db, at(0, 12), on.deps).busy.filter((x) => x.type === 'sleep' && x.start_ts > at(0, 12)).sort((a, b) => a.start_ts - b.start_ts)[0].start_ts;
+  assert.deepEqual(check(on.db, on.deps, at(0, 12), { span: 'tonight' }).span, { from: at(0, 17), to: bedtime, name: 'tonight' });
+});
+
+test('after the last window, tonight is over', () => {
+  const { db, deps } = setup();
+  replan(db, 'test', at(0, 12), deps);
+  assert.throws(() => check(db, deps, at(0, 22, 30), { span: 'tonight' }), (e) => e instanceof CheckError && e.fields.span === 'over');
+  const on = setup({ shape: true });
+  replan(on.db, 'test', at(0, 12), on.deps);
+  const night = planInput(on.db, at(0, 12), on.deps).busy.find((x) => x.type === 'sleep' && x.start_ts > at(0, 12));
+  assert.throws(() => check(on.db, on.deps, night.start_ts + MIN, { span: 'tonight' }), (e) => e.fields.span === 'over', 'in the night');
+});
+
+test('another hour starts where the current block ends', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 120 }], events: [{ id: 'm', title: 'Meeting', start_ts: at(0, 14), end_ts: at(0, 15) }] });
+  replan(db, 'test', at(0, 9), deps);
+  assert.deepEqual(check(db, deps, at(0, 9, 30), { span: 'after_current', minutes: 60 }).span, { from: at(0, 11), to: at(0, 12), name: 'after_current' });
+  assert.deepEqual(check(db, deps, at(0, 14, 10), { span: 'after_current', minutes: 60 }).span, { from: at(0, 15), to: at(0, 16), name: 'after_current' }, 'or the event');
+  assert.deepEqual(check(db, deps, at(0, 12), { span: 'after_current', minutes: '30' }).span, { from: at(0, 12), to: at(0, 12, 30), name: 'after_current' }, 'else now');
+});
+
+test('a free evening: yes, nothing moves', () => {
+  const { db, deps, changes } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 120 }] });
+  replan(db, 'test', at(0, 9), deps);
+  const before = changes();
+  const answer = check(db, deps, at(0, 12), { span: 'tonight' });
+  assert.deepEqual(answer, { ok: true, verdict: 'yes', span: { from: at(0, 17), to: at(0, 22), name: 'tonight' }, moved: [], moved_count: 0, late: [], unplanned_minutes: 0, pinned_inside: [], largest: null, status: 'confirmed', unknowns: [], caution: [] });
+  assert.equal(changes(), before, 'nothing written');
+});
+
+test('an evening with a flexible task: yes, and it moves to tomorrow', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'paint', title: 'Paint', duration_minutes: 120, ...PERSONAL }] });
+  replan(db, 'test', at(0, 12), deps);
+  const answer = check(db, deps, at(0, 12), { span: 'tonight' });
+  assert.equal(answer.verdict, 'yes');
+  assert.deepEqual(answer.moved, [{ task_id: 'paint', title: 'Paint', minutes: 120, to_ts: at(1, 18), later_day: true }]);
+  assert.equal(answer.moved_count, 1);
+});
+
+test('an evening a soft date needs: yes, but the date slips', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'paint', title: 'Paint', duration_minutes: 120, deadline_ts: at(0, 22), deadline_kind: 'soft', ...PERSONAL }] });
+  replan(db, 'test', at(0, 12), deps);
+  const answer = check(db, deps, at(0, 12), { span: 'tonight' });
+  assert.equal(answer.verdict, 'yes_but');
+  assert.deepEqual(answer.late, [{ task_id: 'paint', title: 'Paint', deadline_ts: at(0, 22), deadline_kind: 'soft', short_minutes: 120 }]);
+  assert.equal(answer.largest, null, 'only with a no');
+});
+
+test('an evening a hard deadline needs: no, the deadline and the minutes short are named, and the 75 minutes that do fit are offered', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'tax', title: 'Tax return', duration_minutes: 225, deadline_ts: at(0, 22), deadline_kind: 'hard', ...PERSONAL }] });
+  replan(db, 'test', at(0, 12), deps);
+  const answer = check(db, deps, at(0, 12), { span: 'tonight' });
+  assert.equal(answer.verdict, 'no');
+  assert.deepEqual(answer.late, [{ task_id: 'tax', title: 'Tax return', deadline_ts: at(0, 22), deadline_kind: 'hard', short_minutes: 225 }]);
+  assert.deepEqual(answer.largest, { from: at(0, 17), to: at(0, 18, 15), minutes: 75 });
+  assert.deepEqual(answer.moved, [{ task_id: 'tax', title: 'Tax return', minutes: 225, to_ts: at(1, 18), later_day: true }], 'after its date');
+});
+
+test('a deadline already short that the evening cannot help is not a no, and is still said', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'audit', title: 'Audit', duration_minutes: 600, deadline_ts: at(0, 17), deadline_kind: 'hard' }] });
+  replan(db, 'test', at(0, 9), deps);
+  const answer = check(db, deps, at(0, 12), { span: 'tonight' });
+  assert.equal(answer.verdict, 'yes');
+  assert.deepEqual(answer.caution.map((c) => c.task_id), ['audit']);
+});
+
+test('nothing at all planned yet: a check is still answered', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'paint', title: 'Paint', duration_minutes: 60, ...PERSONAL }] });
+  const answer = check(db, deps, at(0, 12), { minutes: 60, from: String(at(0, 18)) });
+  assert.deepEqual([answer.verdict, answer.status, answer.span.name], ['yes', 'estimated', null]);
+});
+
+test('a pinned block in the span is named', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'paint', title: 'Paint', duration_minutes: 60, ...PERSONAL }] });
+  replan(db, 'test', at(0, 12), deps);
+  const block = readPlan(db).blocks[0];
+  db.prepare('UPDATE schedule_blocks SET locked = 1 WHERE id = ?').run(block.id);
+  const answer = check(db, deps, at(0, 12), { span: 'tonight' });
+  assert.deepEqual(answer.pinned_inside, [{ block_id: block.id, task_id: 'paint', title: 'Paint', start_ts: block.start_ts, end_ts: block.end_ts }]);
+  assert.deepEqual(answer.moved, [], 'it stays');
+});
+
+test('each malformed request names its field', () => {
+  const { db, deps } = setup();
+  replan(db, 'test', at(0, 9), deps);
+  const cases = [
+    [{}, { minutes: 'invalid' }],
+    [{ minutes: 'an hour' }, { minutes: 'invalid' }],
+    [{ minutes: 10 }, { minutes: 'out of range' }],
+    [{ minutes: 735 }, { minutes: 'out of range' }],
+    [{ minutes: 20 }, { minutes: 'off step' }],
+    [{ minutes: 60, from: 'soon' }, { from: 'invalid' }],
+    [{ minutes: 60, from: at(0, 9) }, { from: 'out of range' }],
+    [{ minutes: 60, from: at(8, 0) }, { from: 'out of range' }],
+    [{ span: 'weekend' }, { span: 'invalid' }],
+    [{ span: 'tonight', minutes: 60 }, { span: 'invalid' }],
+    [{ span: 'tonight', from: at(0, 18) }, { span: 'invalid' }],
+    [{ span: 'after_current' }, { minutes: 'invalid' }],
+    [{ span: 'after_current', minutes: 60, from: at(0, 18) }, { from: 'invalid' }],
+  ];
+  for (const [query, fields] of cases) {
+    assert.throws(() => check(db, deps, at(0, 12), query), (e) => e instanceof CheckError && assert.deepEqual(e.fields, fields) === undefined && e.message === `Invalid ${Object.keys(fields)[0]}`, JSON.stringify(query));
+  }
+  assert.equal(check(db, deps, at(0, 12), { minutes: 60, from: at(0, 12) - 30 * 1000 }).verdict, 'yes', 'a moment ago is now');
+});
+
+test('the pure check changes neither argument, and fifteen minutes that are a no offer nothing', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'tax', title: 'Tax return', duration_minutes: 240, deadline_ts: at(0, 22), deadline_kind: 'hard', ...PERSONAL }] });
+  replan(db, 'test', at(0, 12), deps);
+  const input = planInput(db, at(0, 12), deps);
+  const plan = readPlan(db);
+  const copies = JSON.stringify([input.tasks, input.events, input.previous, plan]);
+  const answer = checkSpan(input, plan, { from: at(0, 18), to: at(0, 20) });
+  assert.deepEqual([answer.verdict, answer.largest], ['no', null]);
+  assert.equal(JSON.stringify([input.tasks, input.events, input.previous, plan]), copies);
 });

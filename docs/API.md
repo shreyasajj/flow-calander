@@ -600,6 +600,27 @@ Everything here is **read**: worked out at the moment of the request from the pl
 - `state`: `protected` (the plan meets it), `due_to_start` (protected, its recommended start has passed and nothing of it is running), `at_risk` (the plan misses it: a deadline issue, or a soft date missed), `behind` (what is left no longer fits: `latest_start` and `recommended_start` are `null`, `short_minutes` says by how much), `later` (due after the horizon; not judged, starts `null`). `short_minutes` is also set for `at_risk` (what the plan falls short). The answer follows the plan: one the plan meets is never `at_risk` or `behind`; when the walk gave its time to another due at the same moment, its planned start is its latest start and the row carries `follows_plan: true`.
 - Order: `behind` and `at_risk` first by deadline, then by recommended start, `later` last.
 
+### 4b.3 New: `GET /api/freedom/check`
+
+"Could I take this time off?" Exactly one of: `?minutes=120` (from now), `?minutes=60&from=<ms>`, `?span=tonight`, `?span=after_current&minutes=60` (from the end of the event or planned block covering now, else now). A GET: it plans twice in memory and writes nothing (no plan row, no revision, no client woken).
+
+```json
+{ "ok": true, "verdict": "no", "span": { "from": 0, "to": 0, "name": "tonight" },
+  "moved": [ { "task_id": "t2", "title": "Expenses", "minutes": 60, "to_ts": 0, "later_day": true } ], "moved_count": 1,
+  "late": [ { "task_id": "t1", "title": "Write report", "deadline_ts": 0, "deadline_kind": "hard", "short_minutes": 90 } ],
+  "unplanned_minutes": 0,
+  "pinned_inside": [ { "block_id": "b7", "task_id": "t7", "title": "Call", "start_ts": 0, "end_ts": 0 } ],
+  "largest": { "from": 0, "to": 0, "minutes": 75 },
+  "status": "confirmed", "unknowns": [], "caution": [] }
+```
+
+- `verdict`: `no` (a hard date is shorter with the time taken), `yes_but` (only a soft date is shorter, or `unplanned_minutes` of planned work find no room), `yes`. Compared with the plan the next replan would make without the span (`SCHEDULING.md` §9).
+- `span.name`: `tonight`, `after_current`, or `null` for a plain length. `moved`: at most five, largest first; `moved_count` is how many there are; `to_ts` is where the work goes next (`null`: nowhere in the horizon), `later_day` whether that is after the owner's day of `from`. `late`: hard first, then by date; `short_minutes` is the shortfall with the time taken. `pinned_inside`: pinned blocks in the span; they stay.
+- `largest`: only with `no`, the longest stretch from `from` that is not a `no` (fifteen minutes more is), or `null` when fifteen minutes is already a `no`.
+- `caution`, `status`, `unknowns`: as `GET /api/today`.
+- Errors: `400 { "error", "code": "invalid_request", "fields" }`: `minutes` `invalid` (missing or not a whole number), `out of range` (15–720), `off step` (not on the 15-minute grid); `from` `invalid`, `out of range` (more than a minute ago, or past the horizon), `invalid` with `span=after_current`; `span` `invalid` (unknown, or `tonight` with `minutes` or `from`), `over` (tonight has ended: after the last window, or in the night).
+- Full sign-in only.
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
@@ -610,7 +631,7 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 |---|---|---|---|
 | P5 | `GET /api/today` | Built: §4b.1 | `coaching` (P7) and `current.session` (P6) are added by their phases |
 | P5 | `GET /api/obligations` | Built: §4b.2 | – |
-| P5 | `POST /api/freedom/check` | `{ minutes, starting?: ts, label? }` | `{ fits: bool, moved: [], issues: [], free_until }`; writes nothing |
+| P5 | `GET /api/freedom/check` (was a POST) | Built: §4b.3 | – |
 | P5 | `GET /api/explain?type=block|recommendation|issue&id=` | – | `{ reasons: [{ term, detail }], sources: [journal ids] }` |
 | P5 | `POST /api/schedule/what-if` (moved from P3) | `{ "busy": [{ "start_ts", "end_ts" }], "remove_task_ids": [] }`; nothing is written | `{ "moved": [...], "issues": [...], "free_until": … }` |
 | P6 | `POST /api/focus/start` | `{ task_id? , project_id?, minutes? }` | `{ session, schedule_changes }` |

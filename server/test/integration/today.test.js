@@ -32,3 +32,18 @@ test('create a task due tomorrow, read today: it is protected, with a latest sta
   assert.deepEqual(list.obligations.map((x) => x.id), [id]);
   assert.equal(list.status, 'confirmed');
 });
+
+test('ask for two hours off, get a yes, and the plan is as it was', async () => {
+  const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Tidy notes', duration_minutes: 60 } });
+  const { data: plan } = await server.api('/schedule');
+  const { data: rev } = await server.api('/revision');
+  const { status, data } = await server.api('/freedom/check?minutes=120');
+  assert.equal(status, 200);
+  assert.equal(data.verdict, 'yes');
+  assert.deepEqual(data.late, []);
+  assert.ok(data.moved.every((m) => m.to_ts !== null), 'what moves goes somewhere');
+  const { data: again } = await server.api('/schedule');
+  assert.deepEqual([again.planId, again.blocks], [plan.planId, plan.blocks]);
+  assert.equal((await server.api('/revision')).data.revision, rev.revision);
+  await server.api(`/tasks/${created.task.id}`, { method: 'DELETE' });
+});
