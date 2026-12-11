@@ -240,11 +240,22 @@ const OPTIONS = {
     done: 'Unpinned — Flow can move it again',
     request: { path: `/blocks/${o.block_id}`, body: { locked: false } },
   }),
+  // P5: work longer on one date; taken with POST /day/:day/windows, removed from that day's menu.
+  add_window: (o) => {
+    const [y, m, d] = o.day.split('-').map(Number);
+    const weekday = new Date(y, m - 1, d).toLocaleDateString([], { weekday: 'long' });
+    const until = clockOf(o.end_minute);
+    return {
+      label: `${o.area === 'personal' ? 'Keep going' : 'Work'} until ${until} on ${weekday} (${fmtMinutes(o.minutes)} more)`,
+      done: `Extra hours on ${weekday} until ${until} — remove them from that day's menu`,
+      request: { method: 'POST', path: `/day/${o.day}/windows`, body: { start_minute: o.start_minute, end_minute: o.end_minute, area: o.area, source: 'option' } },
+    };
+  },
 };
 
 /**
- * Words for one issue: { headline, reasons: string[], options: [{ label, done, request: { path, body } }] },
- * or null for a kind this UI does not know. `request` is the PATCH that takes the option.
+ * Words for one issue: { headline, reasons: string[], options: [{ label, done, request: { method?, path, body } }] },
+ * or null for a kind this UI does not know. `request` takes the option: a PATCH unless it names its method.
  */
 export function describeIssue(issue, taskMap = {}) {
   const headline = HEADLINES[issue.kind];

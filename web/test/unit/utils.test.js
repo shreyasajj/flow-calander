@@ -130,7 +130,7 @@ describe('describeIssue: what does not fit, in words', () => {
     const described = describeIssue(issue({
       kind: 'hard_deadline_miss',
       because: [{ type: 'daydreaming', minutes: 480 }, { type: 'fragments', minutes: 30 }],
-      options: [{ action: 'add_window' }, { action: 'reduce_estimate', minutes: 30 }],
+      options: [{ action: 'hire_an_assistant' }, { action: 'reduce_estimate', minutes: 30 }],
     }), tasks);
     expect(described.reasons).toEqual(['30m is in pieces too short to use']);
     expect(described.options.map((o) => o.label)).toEqual(['Cut it to 30m']);

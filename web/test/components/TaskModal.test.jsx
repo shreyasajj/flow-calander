@@ -368,6 +368,26 @@ describe('<TaskModal> why it does not fit', () => {
     expect(await screen.findByText('✓ Unpinned — Flow can move it again')).toBeInTheDocument();
   });
 
+  it('working longer on one day (a server from P5 on) takes the extra hours with a POST, and says where to remove them', async () => {
+    const server = installFakeServer({ routes: { 'POST /day/2030-01-10/windows': { day: {}, schedule: {} } } });
+    const { onChanged } = open([issue({ because: [{ type: 'outside_hours', minutes: 90 }], options: [{ action: 'add_window', day: '2030-01-10', start_minute: 1020, end_minute: 1110, area: 'work', minutes: 90 }, { action: 'a_newer_action' }] })]);
+    expect(within(panel()).getAllByRole('button').map((b) => b.textContent)).toEqual(['Work until 18:30 on Thursday (1 h 30 min more)']);
+    await userEvent.click(screen.getByRole('button', { name: 'Work until 18:30 on Thursday (1 h 30 min more)' }));
+    expect(server.calls.filter((c) => c.method === 'POST').map((c) => [c.path, c.body])).toEqual([
+      ['/day/2030-01-10/windows', { start_minute: 1020, end_minute: 1110, area: 'work', source: 'option' }],
+    ]);
+    expect(server.calls.filter((c) => c.method === 'PATCH')).toEqual([]);
+    expect(await screen.findByText("✓ Extra hours on Thursday until 18:30 — remove them from that day's menu")).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledOnce();
+  });
+
+  it('extra hours the server refuses say why', async () => {
+    installFakeServer({ routes: { 'POST /day/2030-01-11/windows': fail(400, 'Too many windows') } });
+    open([issue({ options: [{ action: 'add_window', day: '2030-01-11', start_minute: 1260, end_minute: 1320, area: 'personal', minutes: 60 }] })]);
+    await userEvent.click(screen.getByRole('button', { name: 'Keep going until 22:00 on Friday (1 h more)' }));
+    expect(await screen.findByText("Couldn't do that: Too many windows")).toBeInTheDocument();
+  });
+
   it('without a way to reload, an option still applies', async () => {
     installFakeServer({ routes: { 'PATCH /blocks/b1': { block: {}, schedule: {} } } });
     open([issue({ kind: 'locked_conflict', block_id: 'b1', because: [], options: [{ action: 'unlock', block_id: 'b1' }] })], { onChanged: undefined });

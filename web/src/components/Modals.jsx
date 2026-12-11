@@ -172,7 +172,7 @@ export function TaskModal({
     setBusy(true);
     const own = option.request.path === `/tasks/${task.id}`;
     try {
-      const res = await patch(option.request.path, option.request.body);
+      const res = await (option.request.method === 'POST' ? post : patch)(option.request.path, option.request.body);
       if (own) {
         const changed = OPTION_FIELDS[option.action](res.task);
         setVersion(res.task.version);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { get, put } from '../api.js';
+import { get, put, del } from '../api.js';
 import {
-  startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration, describeIssues, localDay, streaksOf, describeShape, isTentative,
+  startOfWeek, addDays, fmtTime, MIN, DAY, fmtDuration, describeIssues, localDay, streaksOf, describeShape, isTentative, clockOf,
 } from '../utils.js';
 
 const HOUR_PX = 48;
@@ -83,6 +83,16 @@ function DayTypeMenu({ entry, label, trigger, loadDayTypes, onClose, onDayChange
       notify(`Couldn't change the day: ${e.message}`);
     }
   };
+  // Extra hours (P5), taken from an option: removing them gives their work back to the plan.
+  const removeExtra = async (w) => {
+    onClose();
+    try {
+      onDayChanged(await del(`/day/${entry.day}/windows/${w.id}`));
+      notify(`${weekday}'s extra hours are removed — plan updated`);
+    } catch (e) {
+      notify(`Couldn't remove the extra hours: ${e.message}`);
+    }
+  };
   const close = (e) => {
     if (e.key !== 'Escape') return;
     onClose();
@@ -97,6 +107,12 @@ function DayTypeMenu({ entry, label, trigger, loadDayTypes, onClose, onDayChange
         </button>
       ))}
       {entry.override && <button type="button" role="menuitem" onClick={() => choose(null)}>Back to usual</button>}
+      {(entry.extra_windows ?? []).map((w) => (
+        <div key={w.id} className="extra-hours">
+          <span>Extra hours {clockOf(w.start_minute)}–{clockOf(w.end_minute)}</span>
+          <button type="button" role="menuitem" aria-label={`Remove the extra hours ${clockOf(w.start_minute)}–${clockOf(w.end_minute)}`} onClick={() => removeExtra(w)}>Remove</button>
+        </div>
+      ))}
     </div>
   );
 }

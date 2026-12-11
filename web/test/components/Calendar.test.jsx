@@ -382,6 +382,38 @@ describe('<Calendar> the day and its type (a server from P4 on)', () => {
     expect(props.onDayChanged).not.toHaveBeenCalled();
   });
 
+  it('extra hours taken on a day (a server from P5 on) are listed in its menu and can be removed', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const reply = { day: dayInfo(NOW).days[1], schedule: { blocks: [], health: {} } };
+    const server = installFakeServer({ routes: { 'GET /day-profiles': PROFILES, 'DELETE /day/2030-01-10/windows/w1': reply } });
+    const extra = [{ id: 'w1', start_minute: 1020, end_minute: 1110, area: 'work', discretionary: false, source: 'option' }];
+    const props = setup({ dayInfo: dayInfo(NOW, { days: (d) => (d.day === '2030-01-10' ? { ...d, extra_windows: extra } : { ...d, extra_windows: [] }) }), onDayChanged: vi.fn(), notify: vi.fn() });
+    await user.click(within(header(10)).getByRole('button'));
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getByText('Extra hours 17:00–18:30')).toBeInTheDocument();
+    await user.click(within(menu).getByRole('menuitem', { name: 'Remove the extra hours 17:00–18:30' }));
+    expect(server.calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/day/2030-01-10/windows/w1']);
+    expect(props.onDayChanged).toHaveBeenCalledWith(reply);
+    expect(props.notify).toHaveBeenCalledWith("Thursday's extra hours are removed — plan updated");
+    expect(screen.queryByRole('menu')).toBeNull();
+    await user.click(within(header(11)).getByRole('button'));
+    expect(within(await screen.findByRole('menu')).queryByText(/Extra hours/)).toBeNull();
+  });
+
+  it('extra hours that cannot be removed say so; an older server lists none', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    installFakeServer({ routes: { 'GET /day-profiles': PROFILES, 'DELETE /day/2030-01-10/windows/w1': fail(404, 'Not found') } });
+    const extra = [{ id: 'w1', start_minute: 1020, end_minute: 1110, area: 'work', discretionary: false, source: 'option' }];
+    const props = setup({ dayInfo: dayInfo(NOW, { days: (d) => (d.day === '2030-01-10' ? { ...d, extra_windows: extra } : d) }), onDayChanged: vi.fn(), notify: vi.fn() });
+    await user.click(within(header(11)).getByRole('button'));
+    expect(within(await screen.findByRole('menu')).queryByText(/Extra hours/)).toBeNull();
+    await user.click(within(header(11)).getByRole('button'));
+    await user.click(within(header(10)).getByRole('button'));
+    await user.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: /Remove the extra hours/ }));
+    expect(props.notify).toHaveBeenCalledWith("Couldn't remove the extra hours: Not found");
+    expect(props.onDayChanged).not.toHaveBeenCalled();
+  });
+
   it('day types that cannot be loaded leave only the way back', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     installFakeServer({ routes: { 'GET /day-profiles': fail(500, 'Something went wrong') } });

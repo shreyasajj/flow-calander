@@ -685,3 +685,5 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .today-check { margin-top: 10px; background: var(--bg-2); border-radius: 10px; padding: 10px 12px; }
 .cal-item.block.tentative { border-left-style: dashed; opacity: .8; }
 .why-here { margin-bottom: 8px; }
+.day-type-menu .extra-hours { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); padding: 6px 10px; color: var(--text-dim); font-size: 12px; }
+.day-type-menu .extra-hours button { color: var(--accent); padding: 0; width: auto; }
