@@ -98,7 +98,7 @@ Entity map. The spec's §31 list is on the left; the decision is on the right. F
 | Tasks | **Extend** `tasks` (see `docs/SCHEDULING.md` for planner fields; `milestone_id`, `context`, `energy`, `location_id`, `capture_id` later) | P3, P4, P8 |
 | Task dependencies | New `task_dependencies(task_id, depends_on_id)` | P8 |
 | Commitments | **Not a table.** A commitment is a task or event with `commitment` = `external`. See §12 item 4 | P3 |
-| Focus sessions | New `focus_sessions` | P6 |
+| Focus sessions | New `focus_sessions` (migration `010-focus-sessions`, P6b; not built yet) | P6b |
 | Activity observations, Activity classifications | One table `signals` (raw reading with source and freshness) and one `activity_log` (classified spans, correctable) | P12 |
 | Project checkpoints | New `checkpoints` | P8 |
 | Locations, Travel estimates | New `locations`, `travel_estimates` (pairwise manual estimates first) | P12 |
@@ -109,7 +109,7 @@ Entity map. The spec's §31 list is on the left; the decision is on the right. F
 | Schedule versions | New `plans` (one row per replan, with reason and summary); `schedule_blocks` gains `plan_id`. The last 20 plans are kept | P3 |
 | Learning observations | New `observations` | P11 |
 | Coaching events, Notifications | `notification_outbox` (what to send, when, why, escalation level) and `notification_deliveries` (per channel); the existing `notifications` table remains the in-app list | P7 |
-| Decision records | New `journal` | P6 |
+| Decision records | New `journal` and `journal_changes`. Built in P6a (migration 009, `server/src/journal.js`, `server/src/journal-triggers.js`, `server/src/undo.js`; §7.2, §7.3) | P6a (built) |
 | Integration credentials | New `api_tokens` | P2 |
 
 ---
@@ -381,6 +381,7 @@ Each item states the assumption, the problem, and the recommendation. "Spec" and
 | 24 | Code: occurrences of repeating events are materialised 90 days ahead | Looks wasteful | Keep. It is what lets the planner, feed and push treat occurrences as ordinary events |
 | 25 | Code: buddy federation can create tasks on this server | It is an external party writing to the plan | Keep, classify as `notify` in the autonomy policy; out of scope otherwise |
 | 26 | Spec §9: "explainable, configurable scoring" of eleven objectives | A weighted score is seven numbers nobody tunes; it would move blocks on every database on the day of the upgrade; no measurement of `SCHEDULING.md` §10 asks for it; the heaviest planner case was already at the budget | No score (P5 Decision 2). Pass 2 keeps its order; the next action is one fixed rule; explanations name the facts that decided; each objective names the mechanism that serves it (`SCHEDULING.md` §9a). Revisit only on the "soft quality" trigger of §10 (P13) |
+| 27 | Spec §33: undo restores inputs and replans | An act that changed only the plan (Reset My Day, a fresh replan) changed no input to restore; replanning after restoring inputs gives a third plan, not the one before | Images of rows for acts that change rows; the stored plan before, given back exactly, for acts that change only the plan (and for any undo before another plan was stored); when it cannot be given back exactly, the undo is refused rather than leaving a third plan. After another plan, the plan before is offered as kept positions: what is still valid stays, and the reply says how many blocks are where they were (§7.3) |
 
 ---
 
