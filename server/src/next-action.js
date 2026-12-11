@@ -16,7 +16,6 @@ export const TERMS = ['event_now', 'leave_by', 'break_due', 'sleep', 'at_risk', 
   'planned_next', 'in_progress', 'asap', 'continues_project', 'fits_before', 'time_is_yours', 'work_hours', 'nothing_fits'];
 
 const covers = (x, at) => x.start_ts <= at && at < x.end_ts;
-const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const fixedWork = (input) => windowsOf(input).filter((w) => w.area === 'work' && !w.discretionary);
 
 /**
@@ -32,7 +31,7 @@ const fixedWork = (input) => windowsOf(input).filter((w) => w.area === 'work' &&
  * A task can be done now when now is in its workable time (a personal one never in fixed work
  * hours), it has work left, and its minimum block ends before the next boundary other than its own.
  * Ties between tasks: the project of the block covering now or just ended, the earlier planned
- * start, the planner's taskOrder, id.
+ * start, the planner's taskOrder (which ends on id).
  */
 export function nextAction(input, plan, obligations, freedom) {
   const { now } = input;
@@ -98,7 +97,7 @@ export function nextAction(input, plan, obligations, freedom) {
   const carried = current ? projectOf(endedBefore(current.start_ts)) : null;
   const plannedStart = (task) => Math.min(Infinity, ...plan.blocks.filter((b) => b.task_id === task.id && b.end_ts > now).map((b) => b.start_ts));
   const tie = (a, b) => (project ? (b.project_id === project) - (a.project_id === project) : 0)
-    || plannedStart(a) - plannedStart(b) || taskOrder(a, b) || byId(a, b);
+    || plannedStart(a) - plannedStart(b) || taskOrder(a, b);
   const asTask = (task, reason) => ({ kind: 'task', task_id: task.id, title: task.title, until: doable(task).until, minutes: minutesTo(doable(task).until), reason });
   const plannedReason = (task) => (Number.isFinite(plannedStart(task)) ? [{ term: 'planned_next', start_ts: plannedStart(task) }] : [{ term: 'fits_before', at: doable(task).until }]);
   const owedReason = (o) => [
