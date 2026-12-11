@@ -204,6 +204,76 @@ describe('commands', () => {
   });
 });
 
+describe('questions (P5)', () => {
+  const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  const every = (start, end, enabled = true) => Object.fromEntries(WEEK.map((d) => [d, { enabled, start, end }]));
+  /** Run `fn` with the whole day personal time and no work hours, so that tonight is never over; then put the hours back. */
+  async function personalAllDay(fn) {
+    const { data: settings } = await server.api('/settings');
+    await server.api('/settings', { method: 'PUT', body: { workHours: every('09:00', '17:00', false), personalHours: every('00:00', '24:00') } });
+    try { await fn(); } finally {
+      await server.api('/settings', { method: 'PUT', body: { workHours: settings.workHours, personalHours: settings.personalHours } });
+    }
+  }
+
+  test('"what should I do now" is answered from the plan without asking the model', async () => {
+    const { status, data } = await sayIt({ text: 'What should I do now?' });
+    assert.equal(status, 200);
+    const today = (await server.api('/today')).data;
+    assert.deepEqual([data.results[0].topic, data.results[0].data.next_action.kind], ['next_action', today.next_action.kind]);
+    assert.equal(modelAsked('What should I do now?'), false, 'the model was not asked');
+    const commands = (await server.api('/captures?kind=command')).data.captures;
+    assert.ok(commands.some((c) => c.id === data.capture.id && c.status === 'processed'));
+  });
+
+  test('"can I take tonight off" with a hard deadline in the evening is a no that names it', async () => {
+    await personalAllDay(async () => {
+      const deadline = Math.ceil(Date.now() / (15 * MIN)) * 15 * MIN + 3 * 60 * MIN;
+      const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Tax return', category: 'personal', duration_minutes: 150, deadline_ts: deadline, deadline_kind: 'hard' } });
+      const { status, data } = await sayIt({ text: 'can I take tonight off' });
+      assert.equal(status, 200);
+      assert.equal(data.results[0].topic, 'evening_off');
+      assert.equal(data.results[0].data.verdict, 'no');
+      assert.match(data.spoken, /^No\. ‘Tax return’ would miss .* by \d+ minutes\./);
+      assert.match(data.spoken, /I have not changed anything\./);
+      await server.api(`/tasks/${created.task.id}`, { method: 'DELETE' });
+    });
+  });
+
+  test('"give me another hour" answers and changes nothing', async () => {
+    await server.api('/tasks', { method: 'POST', body: { title: 'Another hour', duration_minutes: 60 } });
+    const before = (await server.api('/schedule')).data;
+    const { status, data } = await sayIt({ text: 'give me another hour' });
+    assert.equal(status, 200);
+    assert.deepEqual([data.results[0].topic, data.results[0].data.span.name, data.results[0].data.span.to - data.results[0].data.span.from], ['time_for', 'after_current', 60 * MIN]);
+    assert.match(data.spoken, /I have not changed anything\./);
+    assert.deepEqual((await server.api('/schedule')).data, before, 'plan id and blocks identical');
+    await server.api(`/tasks/${(await tasksTitled('Another hour'))[0].id}`, { method: 'DELETE' });
+  });
+
+  test('"why" explains the recommendation that "what should I do now" just gave', async () => {
+    const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Explained', duration_minutes: 60, deadline_ts: Date.now() + 26 * 60 * MIN, deadline_kind: 'hard' } });
+    const what = (await sayIt({ text: 'what should I do now' })).data.results[0].data.next_action;
+    const why = (await sayIt({ text: 'why that' })).data;
+    assert.equal(why.results[0].topic, 'why');
+    const { subject, reasons } = why.results[0].data;
+    assert.deepEqual([subject.kind, subject.task_id ?? null, subject.title ?? null], [what.kind, what.task_id ?? null, what.title ?? null]);
+    assert.deepEqual(reasons, what.reason);
+    assert.equal((await sayIt({ text: 'why' })).status, 201, 'a lone "why" is a thought');
+    await server.api(`/tasks/${created.task.id}`, { method: 'DELETE' });
+  });
+
+  test('am I free, what are my deadlines: answered, and nothing but the command is written', async () => {
+    const before = (await server.api('/schedule')).data;
+    for (const [text, topic] of [['am I free', 'freedom'], ['what are my deadlines', 'obligations'], ['do I have two hours', 'time_for']]) {
+      const { status, data } = await sayIt({ text });
+      assert.deepEqual([status, data.results[0].topic], [200, topic], text);
+      assert.doesNotMatch(data.spoken, /%/);
+    }
+    assert.deepEqual((await server.api('/schedule')).data, before);
+  });
+});
+
 describe('refusals', () => {
   test('a refused sentence still has something to say', async () => {
     const empty = await sayIt({});

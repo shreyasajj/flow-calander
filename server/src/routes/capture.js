@@ -1,6 +1,7 @@
 // HTTP routes of the capture inbox (docs/API.md §2) and the loop that retries what the model
 // could not interpret yet, which also forgets answered questions after a week. Captured text is
 // never written to the log.
+import { readToday, readObligations, checkFreedom, explainRecommendation } from '../today.js';
 import { chatJson } from '../llm.js';
 import { extractionPrompt, EXTRACT_SCHEMA } from '../extract.js';
 import { normalizeTask, normalizeContext, insertTask } from '../tasks.js';
@@ -113,7 +114,15 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
 
   // Anything said to Flow: a known command is answered, anything else is captured as above.
   // "Good morning" starts the day (recorded, and replanned as POST /api/day/start does).
-  const sayDeps = { makeId: uid, now: Date.now, interpret, startDay };
+  // The questions of P5 are read from today.js, with the planner's deps; they write nothing.
+  const planDeps = { getSettings, makeId: uid };
+  const sayDeps = {
+    makeId: uid, now: Date.now, interpret, startDay,
+    today: (now) => readToday(db, now, planDeps),
+    obligations: (now) => readObligations(db, now, planDeps),
+    check: (now, query) => checkFreedom(db, now, planDeps, query),
+    explain: (now) => explainRecommendation(db, now, planDeps),
+  };
   app.post('/api/say', handle(async (req, res) => {
     let result;
     try {

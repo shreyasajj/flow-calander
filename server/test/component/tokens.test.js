@@ -181,6 +181,22 @@ describe('what a token may do', () => {
     });
   });
 
+  test('a say token can ask and nothing else new', async () => {
+    const { token } = await create('Kitchen speaker', ['say']);
+    for (const text of ['what should I do now', 'am I free', 'give me another hour', 'can I take tonight off', 'what are my deadlines', 'why that']) {
+      const { status, data } = await as(token, '/say', { method: 'POST', body: { text } });
+      assert.equal(status, 200, text);
+      assert.equal(data.results[0].type, 'answer', text);
+    }
+    for (const p of ['/today', '/obligations', '/freedom/check?minutes=60', '/explain']) {
+      assert.equal((await as(token, p)).status, 403, p);
+    }
+    const reader = await create('Reader', ['say', 'read', 'capture']);
+    for (const p of ['/today', '/obligations', '/freedom/check?minutes=60', '/explain']) {
+      assert.equal((await as(reader.token, p)).status, 403, `${p} with every token scope but a session`);
+    }
+  });
+
   test('a say token can say good morning and nothing else new', async () => {
     const { token } = await create('Bedside speaker', ['say']);
     const morning = await as(token, '/say', { method: 'POST', body: { text: 'good morning' } });

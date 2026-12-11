@@ -61,3 +61,20 @@ test('good morning by voice: the day starts and the reply is today\'s plan', asy
     await own.stop();
   }
 });
+
+test('ask what to do now by voice and hear the planned task', async () => {
+  const own = await startServer({ APP_PASSWORD: 'voice-it-now', OLLAMA_URL: 'http://127.0.0.1:9' });
+  try {
+    const all = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
+    await own.api('/settings', { method: 'PUT', body: { workHours: all } });
+    for (const t of (await own.api('/tasks')).data) await own.api(`/tasks/${t.id}`, { method: 'DELETE' });
+    const { data: created } = await own.api('/tasks', { method: 'POST', body: { title: 'Write report', duration_minutes: 60 } });
+    const { data: token } = await own.api('/tokens', { method: 'POST', body: { name: 'Speaker', scopes: ['say'] } });
+    const asked = await own.api('/say', { method: 'POST', auth: false, headers: { Authorization: `Bearer ${token.token}` }, body: { text: 'What should I do now?' } });
+    assert.equal(asked.status, 200);
+    assert.match(asked.data.spoken, /^Start ‘Write report’ now\./);
+    assert.deepEqual(asked.data.results[0].items.map((i) => [i.type, i.id]), [['task', created.task.id]]);
+  } finally {
+    await own.stop();
+  }
+});

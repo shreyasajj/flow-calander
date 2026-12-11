@@ -1,6 +1,8 @@
 // Spoken commands answered from the calendar without a model: "what's my plan today", "what's
-// next" and "good morning" (which starts the day). Only a whole sentence counts, so a thought that merely contains such words is
-// captured and interpreted as usual. Everything said names only rows read in the same call.
+// next", "good morning" (which starts the day), and the questions of P5: "what should I do now",
+// "am I free", "do I have an hour", "can I take tonight off", "what are my deadlines", "why that".
+// Only a whole sentence counts, so a thought that merely contains such words is captured and
+// interpreted as usual. Everything said names only what was read in the same call.
 // Takes the database as an argument; never imports ./db.js; never calls a model.
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -23,10 +25,18 @@ export function normalizeUtterance(text) {
   return words.join(' ');
 }
 
+const NUMBER_WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+/** A length said: digits or one to twelve, "a", "an", "half an", then minutes or hours. */
+const LENGTH = `(?:\\d+|${NUMBER_WORDS.join('|')}|an?|half an) (?:minutes?|mins?|hours?|hrs?)`;
+/** Longer questions: "do I have time to call the plumber". */
+const LONG = 12;
+
 /**
- * The phrasings of each intent, matched against the whole normalised sentence. Each starts with a
- * question or a request ("what's", "tell me", "read", "show"): "my plan for today" alone is often
- * the start of a thought the speech recogniser cut off, so it is captured, not answered.
+ * The phrasings of each intent, matched against the whole normalised sentence, in this order (the
+ * first that matches wins), each with the most words it may have. Each starts with a question or a
+ * request ("what's", "tell me", "read", "show", "can I", "do I"): "my plan for today" alone is
+ * often the start of a thought the speech recogniser cut off, so it is captured, not answered; so
+ * is a lone "why" or "morning".
  */
 const PATTERNS = [
   ['plan_today', new RegExp('^(?:'
@@ -41,13 +51,41 @@ const PATTERNS = [
   // The one command that writes: the day's start, once a day. "Morning" alone does not: it is too
   // little to write on (it may be the first word of a thought the recogniser cut off).
   ['day_start', /^(?:(?:im|i am) (?:awake|up)(?: now)?|i (?:just )?woke up|good morning|(?:lets )?start (?:my|the) day|(?:im|i am) starting (?:my|the) day)$/],
+  ['next_action', /^(?:what should i (?:do (?:now|next|right now)|be doing(?: now| right now)?|work on(?: now| next| right now)?)|what now|what do i do (?:now|next))$/],
+  ['evening_off', /^(?:can i (?:take|have) (?:tonight|the evening|this evening|the night) off|(?:is my evening|am i) free tonight|is (?:tonight|this evening) free)$/],
+  ['time_for', new RegExp('^(?:'
+    + `do i have (?:time for )?${LENGTH}(?: free| to spare| left)?`
+    + `|can i (?:have|take) (?:another (?:hour|${LENGTH})|${LENGTH})(?: off| more)?`
+    + `|(?:is there room for|give me) another (?:hour|${LENGTH})`
+    + `|do i have time for an? (?:\\d+|${NUMBER_WORDS.join('|')}) (?:minute|hour) [a-z0-9 ]+`
+    + ')$'), LONG],
+  ['freedom', /^(?:am i free(?: now| right now)?|how long can i keep (?:going|working)|how long do i have(?: now| left)?|how much time do i have(?: now| left)?|when do i have to stop|do i have time (?:to|for) [a-z0-9 ]+)$/, LONG],
+  ['obligations', /^(?:what are my deadlines|(?:whats|what is) (?:at risk|protected|due)|what do i have to do)$/],
+  ['why', /^(?:why (?:that|this)|why are you recommending (?:this|that)|why should i do (?:that|this))$/],
 ];
 
-/** 'plan_today' | 'whats_next' | 'day_start' | null. Only a whole-sentence match counts. */
+/** The intent of a whole sentence, or null. Only a whole-sentence match counts. */
 export function matchIntent(text) {
   const sentence = normalizeUtterance(text);
-  if (!sentence || sentence.split(' ').length > MAX_WORDS) return null;
-  return PATTERNS.find(([, pattern]) => pattern.test(sentence))?.[0] ?? null;
+  if (!sentence) return null;
+  const words = sentence.split(' ').length;
+  return PATTERNS.find(([, pattern, max = MAX_WORDS]) => words <= max && pattern.test(sentence))?.[0] ?? null;
+}
+
+/**
+ * The length a sentence asks for, in minutes, on the 15-minute grid (rounded up, 15 to 720; "another
+ * hour" and anything without a length: an hour), and whether it is "another" (after what is
+ * happening now). → { minutes, another }
+ */
+export function lengthOf(text) {
+  const sentence = normalizeUtterance(text);
+  const m = sentence.match(/(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half an|an?) (minutes?|mins?|hours?|hrs?)/);
+  let raw = 60;
+  if (m) {
+    const n = m[1] === 'half an' ? 0.5 : m[1] === 'a' || m[1] === 'an' ? 1 : /^\d+$/.test(m[1]) ? Number(m[1]) : NUMBER_WORDS.indexOf(m[1]) + 1;
+    raw = m[2].startsWith('h') ? n * 60 : n;
+  }
+  return { minutes: Math.min(720, Math.max(15, Math.ceil(raw / 15) * 15)), another: /\banother\b/.test(sentence) };
 }
 
 /** "9 AM", "9:30 AM", "12 PM", in the server's planning time zone. */
@@ -130,17 +168,180 @@ function whatsNext(db, now) {
   return { spoken: sentences.join(' '), items: [current, next].filter(Boolean).map(item) };
 }
 
+// ---------- the questions of P5: every sentence is built from the fields of what it returns ----------
+
+const q = (title) => `‘${String(title ?? '').slice(0, MAX_TITLE)}’`;
+const minutesWords = (n) => (n === 60 ? 'an hour' : n % 60 === 0 ? `${n / 60} hours` : `${n} minutes`);
+const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** One sentence per reason term of a task recommended, in its order; terms said elsewhere say nothing. */
+function reasonWords(reason, now) {
+  const say = {
+    at_risk: (r) => `It is ${r.short_minutes} minutes short of its date.`,
+    past_recommended_start: (r) => `It should have been started by ${untilTime(r.at, now)}.`,
+    deadline: (r) => (r.deadline_kind === 'hard' ? `It is due ${atTime(r.deadline_ts, now)}.` : `It is meant to be done ${atTime(r.deadline_ts, now)}.`),
+    planned_now: (r) => `It is planned now, until ${untilTime(r.end_ts, now)}.`,
+    planned_next: (r) => `It is the next thing planned, ${atTime(r.start_ts, now)}.`,
+    in_progress: () => 'You have started it.',
+    asap: () => 'It is marked as soon as possible.',
+    continues_project: () => 'It carries on the same project.',
+    fits_before: (r) => `It fits before ${untilTime(r.at, now)}.`,
+  };
+  return reason.map((r) => say[r.term]?.(r)).filter(Boolean);
+}
+
+/** What ends free time, said after "until …, when": the boundary named. */
+function boundaryWords(b) {
+  if (!b) return '';
+  if (b.kind === 'event') return b.leave ? `, when you need to leave for ${q(b.title)}` : `, when ${q(b.title)} starts`;
+  if (b.kind === 'pin') return `, when ${q(b.title)} is pinned`;
+  if (b.kind === 'obligation') return `, when ${q(b.title)} should be started`;
+  if (b.kind === 'work_hours') return ', when work starts';
+  return ', when it is bedtime';
+}
+
+/** "Start ‘Write report’ now. …", from the next action. */
+function actionWords(n, now) {
+  const until = n.until === null ? null : untilTime(n.until, now);
+  if (n.kind === 'event') return `You are in ${q(n.title)} until ${until}.`;
+  if (n.kind === 'prepare') {
+    const leave = n.reason.find((r) => r.term === 'leave_by');
+    return n.title === null ? `Time to leave: your way starts by ${untilTime(leave.at, now)}.` : `Time to get ready for ${q(n.title)}: leave by ${untilTime(leave.at, now)}.`;
+  }
+  if (n.kind === 'rest') return n.reason[0].term === 'sleep' ? `It is time to sleep. Nothing is planned until ${until}.` : `Take a break until ${until}.`;
+  if (n.kind === 'task') {
+    const others = n.alternatives.map((a) => q(a.title));
+    return [`Start ${q(n.title)} now.`, ...reasonWords(n.reason, now), ...(others.length ? [`Instead, you could do ${list(others)}.`] : [])].join(' ');
+  }
+  if (n.kind === 'idle' && n.reason[0].term === 'work_hours') return `These are working hours until ${until}, and no work is planned.`;
+  if (n.kind === 'idle') return `Something is due, but nothing fits before ${until}.`;
+  return until === null ? 'Nothing needs you for the rest of the day.' : `Nothing needs you until ${until}.`;
+}
+
+/** "This is an estimate: …", or nothing when the answer is confirmed. */
+function estimateWords({ status, unknowns }) {
+  if (status !== 'estimated') return '';
+  const part = (u) => {
+    if (u.type === 'captures_pending') return u.count === 1 ? '1 thing you said is not sorted yet' : `${u.count} things you said are not sorted yet`;
+    if (u.type === 'inbox_open') return u.count === 1 ? '1 item in the inbox is still open' : `${u.count} items in the inbox are still open`;
+    if (u.type === 'calendar_failed') return `the ${list(u.sources)} calendar${u.sources.length > 1 ? 's' : ''} could not be read`;
+    return 'the plan could not be brought up to date';
+  };
+  return ` This is an estimate: ${list(unknowns.map(part))}.`;
+}
+
+const recordItem = (x, now, until) => ({ type: x.event_id ? 'event' : 'task', id: x.event_id ?? x.task_id, title: x.title, start_ts: now, end_ts: until });
+
+function nextActionAnswer(today, now) {
+  const n = today.next_action;
+  const items = [n, ...(n.alternatives ?? [])].filter((x) => x.task_id || x.event_id).map((x) => recordItem(x, now, x.until));
+  return { spoken: actionWords(n, now) + estimateWords(today), topic: 'next_action', items, data: { next_action: n, freedom: today.freedom } };
+}
+
+function freedomAnswer(today, now) {
+  const f = today.freedom;
+  let spoken;
+  if (today.current?.kind === 'task') {
+    spoken = `You can keep going on ${q(today.current.title)} until ${untilTime(today.current.end_ts, now)}.`;
+  } else if (f.free) {
+    spoken = f.until === null ? 'Yes. Nothing has to happen for the rest of the day.' : `Yes. Nothing has to happen until ${untilTime(f.until, now)}${boundaryWords(f.because)}.`;
+  } else {
+    const b = f.because;
+    const end = b.at === null || b.at === undefined ? '' : ` until ${untilTime(b.at, now)}`;
+    if (b.kind === 'event') spoken = `No: you are in ${q(b.title)}${end}.`;
+    else if (b.kind === 'travel') spoken = `No: you are on the way${end}.`;
+    else if (b.kind === 'sleep') spoken = `No: it is the night${end}.`;
+    else if (b.kind === 'work_hours') spoken = `No: these are working hours${end}.`;
+    else spoken = `No: ${q(b.title)} should be started ${b.at <= now ? 'now' : `by ${untilTime(b.at, now)}`}.`;
+  }
+  const caution = f.caution.map((c) => `${q(c.title)} is ${c.short_minutes} minutes short for ${untilTime(c.deadline_ts, now)}`);
+  if (caution.length) spoken += ` But ${list(caution)}.`;
+  return { spoken: spoken + estimateWords(today), topic: 'freedom', items: [], data: { freedom: f, next_transition: today.next_transition, current: today.current } };
+}
+
+/** The answer of a check, said: the verdict, what moves or slips, what would fit; never "changed". */
+function checkWords(c, now, what) {
+  const unchanged = 'I have not changed anything.';
+  if (c.verdict === 'no') {
+    const [first] = c.late;
+    const fit = c.largest ? ` ${capital(minutesWords(c.largest.minutes))} would fit.` : '';
+    return `No. ${q(first.title)} would miss ${untilTime(first.deadline_ts, now)} by ${first.short_minutes} minutes.${fit} ${unchanged}`;
+  }
+  const moves = c.moved.slice(0, 2).map((m) => (m.to_ts === null ? `${q(m.title)} would find no room` : `${q(m.title)} moves to ${untilTime(m.to_ts, now)}`));
+  if (c.verdict === 'yes_but') {
+    const slips = [...c.late.slice(0, 2).map((x) => `${q(x.title)} would miss ${untilTime(x.deadline_ts, now)}`), ...(c.unplanned_minutes && !c.late.length ? [`${c.unplanned_minutes} minutes of planned work would find no room`] : [])];
+    return `Yes, but ${list(slips.length ? slips : moves)}. ${unchanged}`;
+  }
+  return `Yes, ${what} fits. ${moves.length ? `${capital(list(moves))}.` : 'Nothing moves.'} ${unchanged}`;
+}
+
+const checkItems = (c) => c.moved.map((m) => ({ type: 'task', id: m.task_id, title: m.title, start_ts: m.to_ts, end_ts: null }));
+
+function timeForAnswer(text, deps) {
+  const { minutes, another } = lengthOf(text);
+  const c = deps.check(deps.now, another ? { span: 'after_current', minutes } : { minutes });
+  return { spoken: checkWords(c, deps.now, minutesWords(minutes)) + estimateWords(c), topic: 'time_for', items: checkItems(c), data: c };
+}
+
+function eveningAnswer(deps) {
+  let c;
+  try {
+    c = deps.check(deps.now, { span: 'tonight' });
+  } catch (e) {
+    if (e.fields?.span === 'over') return { spoken: 'The evening is already over.', topic: 'evening_off', items: [], data: null };
+    throw e;
+  }
+  return { spoken: checkWords(c, deps.now, 'the evening off').replace(/^Yes, the evening off fits\./, 'Yes, you can take the evening off.') + estimateWords(c), topic: 'evening_off', items: checkItems(c), data: c };
+}
+
+function obligationsAnswer(read, now) {
+  const all = read.obligations;
+  if (!all.length) return { spoken: `Nothing with a date is open.${estimateWords(read)}`, topic: 'obligations', items: [], data: { obligations: [] } };
+  const first = all.slice(0, NAMED_LATER);
+  const said = first.map((o) => {
+    const due = `${q(o.title)} is due ${atTime(o.deadline_ts, now)}`;
+    if (o.state === 'behind') return `${due}: it is ${o.short_minutes} minutes behind.`;
+    if (o.state === 'at_risk') return `${due}: the plan is ${o.short_minutes} minutes short.`;
+    if (o.recommended_start === null) return `${due}.`;
+    return `${due}: start by ${untilTime(o.recommended_start, now)}.`;
+  });
+  const more = all.length - first.length;
+  const items = first.map((o) => ({ type: 'task', id: o.id, title: o.title, start_ts: o.recommended_start, end_ts: o.deadline_ts }));
+  return { spoken: `${said.join(' ')}${more ? ` … and ${more} more.` : ''}${estimateWords(read)}`, topic: 'obligations', items, data: { obligations: first } };
+}
+
+function whyAnswer(why, now) {
+  const s = why.subject;
+  const words = s.kind === 'task'
+    ? [`I recommended ${q(s.title)}.`, ...reasonWords(why.reasons, now)]
+    : [`I recommended ${s.kind === 'event' ? `staying in ${q(s.title)}` : s.kind === 'prepare' ? (s.title === null ? 'getting ready to leave' : `getting ready for ${q(s.title)}`) : s.kind === 'rest' ? 'a rest' : s.kind === 'idle' ? 'nothing in particular' : 'free time'}, because of what is planned now.`];
+  const items = s.task_id || s.event_id ? [{ type: s.event_id ? 'event' : 'task', id: s.event_id ?? s.task_id, title: s.title, start_ts: null, end_ts: null }] : [];
+  return { spoken: words.join(' ') + estimateWords(why), topic: 'why', items, data: why };
+}
+
 const ANSWERS = { plan_today: planToday, whats_next: whatsNext };
+
+/** The P5 questions: deps.today(now), deps.obligations(now), deps.check(now, query), deps.explain(now). */
+const QUESTIONS = {
+  next_action: (text, deps) => nextActionAnswer(deps.today(deps.now), deps.now),
+  freedom: (text, deps) => freedomAnswer(deps.today(deps.now), deps.now),
+  time_for: timeForAnswer,
+  evening_off: (text, deps) => eveningAnswer(deps),
+  obligations: (text, deps) => obligationsAnswer(deps.obligations(deps.now), deps.now),
+  why: (text, deps) => whyAnswer(deps.explain(deps.now), deps.now),
+};
 
 /**
  * Answer an intent from the database as it is now: the stored plan, read as it is (reading never
  * plans; every write and the server's tick do). `day_start` first starts the day through
  * `deps.startDay(now, { source: 'voice' })` (once a day: said again, it only says when), then reads
- * today's plan.
- * deps = { now: number, startDay?: (now, { source }) => { day, started_at, already_started } }
- * @returns {{ spoken: string, results: [{ type: 'day', action: 'started'|'already_started', day, started_at }?, { type: 'answer', action: 'found', topic, items: [{ type: 'task'|'event', id, title, start_ts, end_ts }] }] }}
+ * today's plan. The questions of P5 are answered from `deps` (today.js, bound by the route): they
+ * write nothing; `text` is the sentence (a length is read from it).
+ * deps = { now, startDay?, today?(now), obligations?(now), check?(now, query), explain?(now), text? }
+ * @returns {{ spoken: string, results: [{ type: 'day', … }?, { type: 'answer', action: 'found', topic, items: [{ type: 'task'|'event', id, title, start_ts, end_ts }], data? }] }}
  */
-export function runIntent(db, intent, { now, startDay }) {
+export function runIntent(db, intent, deps) {
+  const { now, startDay } = deps;
   if (intent === 'day_start') {
     const started = startDay(now, { source: 'voice' });
     const { spoken, items } = planToday(db, now);
@@ -152,6 +353,10 @@ export function runIntent(db, intent, { now, startDay }) {
         { type: 'answer', action: 'found', topic: 'plan_today', items },
       ],
     };
+  }
+  if (QUESTIONS[intent]) {
+    const { spoken, topic, items, data } = QUESTIONS[intent](deps.text ?? '', deps);
+    return { spoken, results: [{ type: 'answer', action: 'found', topic, items, data }] };
   }
   const { spoken, items } = ANSWERS[intent](db, now);
   return { spoken, results: [{ type: 'answer', action: 'found', topic: intent, items }] };

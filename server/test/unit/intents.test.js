@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { normalizeUtterance, matchIntent, sayTime, runIntent } from '../../src/intents.js';
+import { normalizeUtterance, matchIntent, sayTime, runIntent, lengthOf } from '../../src/intents.js';
 
 /** Tuesday 8 January 2030, 13:00 UTC. */
 const NOW = Date.UTC(2030, 0, 8, 13);
@@ -56,7 +56,7 @@ const NOT_COMMANDS = [
   "what's my plan for the weather station", 'my plan today is to finish the report', "plan today's dinner with Sam", "what's my plan tomorrow",
   // A thought cut off by the speech recogniser is a thought, not a question.
   'my plan today', 'my plan for today', 'the schedule today', 'the plan for today',
-  "what's next for the kitchen project is to order tiles", "remind me what's next week", 'next I need to call the bank', 'what should I do next',
+  "what's next for the kitchen project is to order tiles", "remind me what's next week", 'next I need to call the bank',
 ];
 
 test('the same words in different dress are one sentence', () => {
@@ -355,4 +355,209 @@ test('the words of a day start name only what the results list', () => {
   const counted = (answer.spoken.match(/and (\d+) more/g) ?? []).reduce((sum, m) => sum + Number(/\d+/.exec(m)[0]), 0);
   assert.equal(listed.filter((t) => answer.spoken.includes(t)).length + counted, listed.length);
   for (const title of ['Unplanned task', 'Next week']) assert.ok(!answer.spoken.includes(title), title);
+});
+
+// ---------- the questions of P5 ----------
+
+const QUESTIONS = {
+  next_action: ['what should I do now', 'what should I do next', 'what should I do right now', 'what now', 'what should I be doing',
+    'what should I be doing right now', 'what should I work on', 'what should I work on now', 'what do I do now', 'Flow, what now?'],
+  freedom: ['am I free', 'am I free now', 'am I free right now', 'how long can I keep going', 'how long can I keep working', 'how long do I have',
+    'how much time do I have', 'how much time do I have left', 'when do I have to stop', 'do I have time to call the plumber',
+    'do I have time for a walk', 'do I have time to finish the slides before the meeting starts'],
+  time_for: ['do I have an hour', 'do I have time for two hours', 'do I have 30 minutes free', 'do I have half an hour', 'do I have twelve hours to spare',
+    'can I have another hour', 'can I take 2 hours', 'can I take another 30 minutes', 'can I take two hours off', 'is there room for another hour',
+    'give me another hour', 'give me another 45 minutes', 'do I have time for a 30 minute walk', 'do I have time for an 2 hour nap before dinner'],
+  evening_off: ['can I take tonight off', 'can I take the evening off', 'can I have this evening off', 'can I take the night off', 'is my evening free tonight',
+    'am I free tonight', 'can I have tonight off', 'is tonight free'],
+  obligations: ['what are my deadlines', 'what is at risk', "what's at risk", 'what is protected', 'what do I have to do', "what's due"],
+  why: ['why that', 'why this', 'why are you recommending this', 'why are you recommending that', 'why should I do that', 'Why that?'],
+};
+/** Near misses: each stays a thought, captured and interpreted as usual. */
+const STILL_THOUGHTS = [
+  'why', 'Why?', 'why did the build fail', 'why not go to the lake', 'why that plumber never called back is a mystery',
+  'what should I do about the roof', 'what should I do next week', 'what now for the garden', 'what should I do',
+  'am I free on Friday', 'how long do I have to wait for the plumber', 'free', 'I am free after the call', 'free the bike from the shed',
+  'give me another idea for the hallway', 'I have two hours free', 'two hours of gardening on Sunday', 'do I have time',
+  'can I take Friday off', 'I took the evening off', 'tonight off', 'take tonight off and see a film with Sam',
+  "what's due on the invoice", 'deadlines for the grant are in March', "what's at risk if the roof leaks",
+  "what's next week's plan for the kitchen", 'what do I have to do to renew the passport before the trip next month',
+  'do I have time to call the plumber and then go to the shop and buy milk', 'am I free tonight to see Sam',
+];
+
+test('each listed question is recognised', () => {
+  for (const [intent, list] of Object.entries(QUESTIONS)) for (const s of list) assert.equal(matchIntent(s), intent, s);
+});
+
+test('a near miss of a question is a thought', () => {
+  for (const s of STILL_THOUGHTS) assert.equal(matchIntent(s), null, s);
+});
+
+test('a length is read from digits and from words', () => {
+  const cases = [
+    ['do I have two hours', 120, false], ['do I have 90 minutes', 90, false], ['do I have half an hour', 30, false], ['do I have an hour', 60, false],
+    ['do I have 10 minutes', 15, false], ['do I have 20 hours', 720, false], ['do I have a minute', 15, false], ['do I have eleven hours', 660, false],
+    ['can I take another 30 minutes', 30, true], ['give me another hour', 60, true], ['do I have 2 hrs', 120, false], ['do I have 40 mins', 45, false],
+  ];
+  for (const [text, minutes, another] of cases) assert.deepEqual(lengthOf(text), { minutes, another }, text);
+});
+
+// Fixtures: what today.js returns, written out, so that every way of saying it is reached.
+const T = (h, m = 0) => at(0, h, m);
+const TOMORROW_9 = at(1, 9);
+const today = (next, over = {}) => ({
+  now: NOW, status: 'confirmed', unknowns: [], current: null, next_action: next,
+  freedom: { free: false, context: 'own_time', until: null, because: { kind: 'obligation', id: 't1', title: 'Report', at: T(12), firm: true }, caution: [], open_minutes_today: 0, flexible_minutes_today: 0 },
+  next_transition: null, next_commitment: null, obligations: [], overload: null, firm_until: NOW + 120 * 60 * 1000, ...over,
+});
+const free = (until, because, caution = []) => ({ free: true, context: 'own_time', until, because, caution, open_minutes_today: 60, flexible_minutes_today: 0 });
+const ACTIONS = [
+  { kind: 'event', event_id: 'e1', title: 'Dentist', until: T(15), minutes: 120, reason: [{ term: 'event_now', end_ts: T(15) }], alternatives: [] },
+  { kind: 'prepare', event_id: 'e2', title: 'Dinner', until: T(18), minutes: 300, reason: [{ term: 'leave_by', at: T(17, 30), start_ts: T(18) }], alternatives: [] },
+  { kind: 'prepare', task_id: null, title: null, until: T(14), minutes: 60, reason: [{ term: 'leave_by', at: T(13, 45), start_ts: T(14) }], alternatives: [] },
+  { kind: 'rest', until: T(13, 15), minutes: 15, reason: [{ term: 'break_due', end_ts: T(13, 15) }], alternatives: [] },
+  { kind: 'rest', until: at(1, 7), minutes: 600, reason: [{ term: 'sleep', end_ts: at(1, 7) }], alternatives: [] },
+  { kind: 'task', task_id: 't1', title: 'Write report', until: T(14), minutes: 60, reason: [{ term: 'past_recommended_start', at: T(12) }, { term: 'deadline', deadline_ts: at(3, 12), deadline_kind: 'hard' }],
+    alternatives: [{ kind: 'task', task_id: 't2', title: 'Expenses', until: T(14), minutes: 60, reason: [] }, { kind: 'task', task_id: 't3', title: 'Slides', until: T(14), minutes: 60, reason: [] }] },
+  { kind: 'task', task_id: 't4', title: 'Tax', until: T(15), minutes: 120, reason: [{ term: 'at_risk', short_minutes: 90 }, { term: 'deadline', deadline_ts: TOMORROW_9, deadline_kind: 'soft' }], alternatives: [] },
+  { kind: 'task', task_id: 't5', title: 'Garden', until: T(14), minutes: 60, reason: [{ term: 'planned_now', start_ts: T(12), end_ts: T(14) }, { term: 'in_progress' }], alternatives: [] },
+  { kind: 'task', task_id: 't6', title: 'Shed', until: T(14), minutes: 60, reason: [{ term: 'planned_next', start_ts: T(13, 15) }, { term: 'fits_before', at: T(14) }], alternatives: [] },
+  { kind: 'task', task_id: 't7', title: 'Call', until: T(14), minutes: 60, reason: [{ term: 'planned_now', start_ts: T(13), end_ts: T(14) }, { term: 'asap' }], alternatives: [] },
+  { kind: 'task', task_id: 't8', title: 'Tiles', until: T(14), minutes: 60, reason: [{ term: 'planned_now', start_ts: T(13), end_ts: T(14) }, { term: 'continues_project', project_id: 'p1' }], alternatives: [] },
+  { kind: 'idle', until: T(17), minutes: 240, reason: [{ term: 'work_hours', end_ts: T(17) }], alternatives: [] },
+  { kind: 'idle', until: T(16), minutes: 180, reason: [{ term: 'nothing_fits' }], alternatives: [] },
+  { kind: 'free', until: T(16), minutes: 180, reason: [{ term: 'time_is_yours', until: T(16) }], alternatives: [] },
+  { kind: 'free', until: null, minutes: null, reason: [{ term: 'time_is_yours', until: null }], alternatives: [] },
+];
+const FREEDOMS = [
+  today(ACTIONS[13], { current: { kind: 'task', id: 't5', block_id: 'b5', title: 'Garden', start_ts: T(12), end_ts: T(14) } }),
+  today(ACTIONS[13], { freedom: free(null, null) }),
+  today(ACTIONS[13], { freedom: free(T(18), { at: T(17, 30), kind: 'event', id: 'e2', title: 'Dinner', firm: true, leave: true }, [{ task_id: 't9', title: 'Tax return', short_minutes: 90, deadline_ts: at(3, 12) }]) }),
+  today(ACTIONS[13], { freedom: free(T(18), { at: T(18), kind: 'event', id: 'e2', title: 'Dinner', firm: true, leave: false }) }),
+  today(ACTIONS[13], { freedom: free(T(16), { at: T(16), kind: 'pin', id: 't5', title: 'Garden', firm: true }) }),
+  today(ACTIONS[13], { freedom: free(T(16), { at: T(16), kind: 'obligation', id: 't1', title: 'Report', firm: false }) }),
+  today(ACTIONS[13], { freedom: free(T(16), { at: T(16), kind: 'work_hours', firm: true }) }),
+  today(ACTIONS[13], { freedom: free(T(16), { at: T(16), kind: 'sleep', firm: true }) }),
+  ...[['event', 'e1', 'Dentist'], ['travel', null, null], ['sleep'], ['work_hours']].map(([kind, id, title]) => today(ACTIONS[0], { freedom: { ...today(ACTIONS[0]).freedom, free: false, context: kind, because: { kind, ...(id !== undefined ? { id, title } : {}), at: T(15), firm: true } } })),
+  today(ACTIONS[5]),
+  today(ACTIONS[5], { freedom: { ...today(ACTIONS[5]).freedom, because: { kind: 'obligation', id: 't1', title: 'Report', at: T(16), firm: true } } }),
+  today(ACTIONS[0], { freedom: { ...today(ACTIONS[0]).freedom, context: 'event', because: { kind: 'event', id: 'e1', title: 'Dentist', at: null, firm: true } } }),
+];
+const check = (over) => ({ ok: true, verdict: 'yes', span: { from: NOW, to: NOW + 3600000, name: null }, moved: [], moved_count: 0, late: [], unplanned_minutes: 0, pinned_inside: [], largest: null, status: 'confirmed', unknowns: [], caution: [], ...over });
+const CHECKS = [
+  check(),
+  check({ moved: [{ task_id: 't2', title: 'Expenses', minutes: 60, to_ts: TOMORROW_9, later_day: true }, { task_id: 't3', title: 'Slides', minutes: 30, to_ts: null, later_day: false }], moved_count: 2 }),
+  check({ verdict: 'yes_but', late: [{ task_id: 't4', title: 'Tax', deadline_ts: at(1, 12), deadline_kind: 'soft', short_minutes: 60 }] }),
+  check({ verdict: 'yes_but', unplanned_minutes: 45 }),
+  check({ verdict: 'yes_but', moved: [{ task_id: 't2', title: 'Expenses', minutes: 60, to_ts: TOMORROW_9, later_day: true }], moved_count: 1 }),
+  check({ verdict: 'no', late: [{ task_id: 't1', title: 'Report', deadline_ts: at(3, 12), deadline_kind: 'hard', short_minutes: 90 }], largest: { from: NOW, to: NOW + 45 * 60000, minutes: 45 } }),
+  check({ verdict: 'no', late: [{ task_id: 't1', title: 'Report', deadline_ts: at(3, 12), deadline_kind: 'hard', short_minutes: 90 }], largest: { from: NOW, to: NOW + 60 * 60000, minutes: 60 } }),
+  check({ verdict: 'no', late: [{ task_id: 't1', title: 'Report', deadline_ts: at(3, 12), deadline_kind: 'hard', short_minutes: 90 }] }),
+];
+const ob = (id, title, state, over = {}) => ({ type: 'task', id, title, class: 'commitment', deadline_ts: at(3, 12), deadline_kind: 'hard', remaining_minutes: 60, margin_minutes: 15, latest_start: at(2, 15), recommended_start: at(2, 14, 45), planned_start: at(1, 9), planned_end: at(1, 10), state, short_minutes: 0, ...over });
+const OBLIGATIONS = [
+  { now: NOW, status: 'confirmed', unknowns: [], obligations: [] },
+  { now: NOW, status: 'confirmed', unknowns: [], obligations: [ob('t1', 'Report', 'protected'), ob('t2', 'Tax', 'behind', { latest_start: null, recommended_start: null, short_minutes: 30 }),
+    ob('t3', 'Slides', 'at_risk', { short_minutes: 45 }), ob('t4', 'Grant', 'later', { latest_start: null, recommended_start: null }), ob('t5', 'Visa', 'protected')] },
+  { now: NOW, status: 'confirmed', unknowns: [], obligations: [ob('t4', 'Grant', 'later', { latest_start: null, recommended_start: null, deadline_ts: at(40, 12) })] },
+];
+const why = (subject, reasons = []) => ({ type: 'recommendation', subject, reasons, facts: null, status: 'confirmed', unknowns: [] });
+const WHYS = [
+  why({ kind: 'task', task_id: 't1', title: 'Write report' }, ACTIONS[5].reason),
+  why({ kind: 'event', event_id: 'e1', title: 'Dentist' }), why({ kind: 'prepare', event_id: 'e2', title: 'Dinner' }), why({ kind: 'prepare', task_id: null, title: null }),
+  why({ kind: 'rest', title: null }), why({ kind: 'idle', title: null }), why({ kind: 'free', title: null }),
+];
+const UNKNOWNS = [[{ type: 'captures_pending', count: 1 }], [{ type: 'captures_pending', count: 2 }, { type: 'inbox_open', count: 1 }], [{ type: 'inbox_open', count: 3 }],
+  [{ type: 'calendar_failed', sources: ['Work'] }], [{ type: 'calendar_failed', sources: ['Work', 'Home'] }, { type: 'plan_stale' }]];
+
+/** Every way of asking, with the fixture it is answered from. → [[intent, text, deps]] */
+function asked() {
+  const out = [];
+  const deps = (over) => ({ now: NOW, today: () => today(ACTIONS[13]), obligations: () => OBLIGATIONS[0], check: () => CHECKS[0], explain: () => WHYS[0], ...over });
+  for (const a of ACTIONS) out.push(['next_action', 'what now', deps({ today: () => today(a) })]);
+  for (const t of FREEDOMS) out.push(['freedom', 'am I free', deps({ today: () => t })]);
+  for (const c of CHECKS) {
+    out.push(['time_for', 'do I have an hour', deps({ check: () => c })]);
+    out.push(['evening_off', 'can I take tonight off', deps({ check: () => c })]);
+  }
+  for (const o of OBLIGATIONS) out.push(['obligations', 'what are my deadlines', deps({ obligations: () => o })]);
+  for (const w of WHYS) out.push(['why', 'why that', deps({ explain: () => w })]);
+  for (const unknowns of UNKNOWNS) {
+    const estimated = { status: 'estimated', unknowns };
+    out.push(['next_action', 'what now', deps({ today: () => ({ ...today(ACTIONS[5]), ...estimated }) })]);
+    out.push(['time_for', 'give me another hour', deps({ check: () => ({ ...CHECKS[0], ...estimated }) })]);
+    out.push(['obligations', 'what are my deadlines', deps({ obligations: () => ({ ...OBLIGATIONS[0], ...estimated }) })]);
+  }
+  return out;
+}
+const answer = (intent, text, deps) => runIntent(null, intent, { ...deps, text });
+
+test('each spoken answer names exactly what its results list', () => {
+  for (const [intent, text, deps] of asked()) {
+    const a = answer(intent, text, deps);
+    const [result] = a.results;
+    assert.deepEqual([result.type, result.action, result.topic], ['answer', 'found', intent]);
+    const listed = JSON.stringify([result.items, result.data]);
+    for (const [, title] of a.spoken.matchAll(/‘([^’]*)’/g)) assert.ok(listed.includes(JSON.stringify(title)), `${intent}: ‘${title}’ is said but not listed: ${a.spoken}`);
+    const numbers = [];
+    JSON.stringify([result.items, result.data], (k, v) => { if (typeof v === 'number') numbers.push(v); return v; });
+    const times = new Set(numbers.filter((n) => n > 1e12).map(sayTime));
+    for (const [said] of a.spoken.matchAll(/\d{1,2}(?::\d{2})? [AP]M/g)) assert.ok(times.has(said), `${intent}: ${said} is said but is no field: ${a.spoken}`);
+    for (const item of result.items) assert.deepEqual(Object.keys(item), ['type', 'id', 'title', 'start_ts', 'end_ts']);
+  }
+});
+
+test('no answer contains a percentage or a score', () => {
+  for (const [intent, text, deps] of asked()) assert.doesNotMatch(answer(intent, text, deps).spoken, /%|percent|score/i, intent);
+});
+
+test('an estimate says why, once', () => {
+  const said = asked().map(([intent, text, deps]) => [answer(intent, text, deps).spoken, deps]);
+  for (const [spoken] of said) assert.ok((spoken.match(/This is an estimate/g) ?? []).length <= 1, spoken);
+  const words = (unknowns) => answer('next_action', 'what now', { now: NOW, today: () => ({ ...today(ACTIONS[5]), status: 'estimated', unknowns }) }).spoken.split('This is an estimate: ')[1];
+  assert.equal(words(UNKNOWNS[0]), '1 thing you said is not sorted yet.');
+  assert.equal(words(UNKNOWNS[1]), '2 things you said are not sorted yet and 1 item in the inbox is still open.');
+  assert.equal(words(UNKNOWNS[2]), '3 items in the inbox are still open.');
+  assert.equal(words(UNKNOWNS[3]), 'the Work calendar could not be read.');
+  assert.equal(words(UNKNOWNS[4]), 'the Work and Home calendars could not be read and the plan could not be brought up to date.');
+  assert.doesNotMatch(answer('next_action', 'what now', { now: NOW, today: () => today(ACTIONS[5]) }).spoken, /estimate/);
+});
+
+test('what the questions say', () => {
+  const say = (intent, text, over) => answer(intent, text, { now: NOW, ...over }).spoken;
+  assert.equal(say('next_action', 'what now', { today: () => today(ACTIONS[5]) }), 'Start ‘Write report’ now. It should have been started by 12 PM. It is due on Friday at 12 PM. Instead, you could do ‘Expenses’ and ‘Slides’.');
+  assert.equal(say('next_action', 'what now', { today: () => today(ACTIONS[13]) }), 'Nothing needs you until 4 PM.');
+  assert.equal(say('next_action', 'what now', { today: () => today(ACTIONS[0]) }), 'You are in ‘Dentist’ until 3 PM.');
+  assert.equal(say('next_action', 'what now', { today: () => today(ACTIONS[11]) }), 'These are working hours until 5 PM, and no work is planned.');
+  assert.equal(say('freedom', 'am I free', { today: () => FREEDOMS[2] }), 'Yes. Nothing has to happen until 6 PM, when you need to leave for ‘Dinner’. But ‘Tax return’ is 90 minutes short for Friday at 12 PM.');
+  assert.equal(say('freedom', 'am I free', { today: () => FREEDOMS[0] }), 'You can keep going on ‘Garden’ until 2 PM.');
+  assert.equal(say('time_for', 'do I have an hour', { check: () => CHECKS[0] }), 'Yes, an hour fits. Nothing moves. I have not changed anything.');
+  assert.equal(say('time_for', 'do I have two hours', { check: () => CHECKS[1] }), 'Yes, 2 hours fits. ‘Expenses’ moves to tomorrow at 9 AM and ‘Slides’ would find no room. I have not changed anything.');
+  assert.equal(say('time_for', 'do I have an hour', { check: () => CHECKS[5] }), 'No. ‘Report’ would miss Friday at 12 PM by 90 minutes. 45 minutes would fit. I have not changed anything.');
+  assert.equal(say('evening_off', 'can I take tonight off', { check: () => CHECKS[0] }), 'Yes, you can take the evening off. Nothing moves. I have not changed anything.');
+  assert.equal(say('obligations', 'what are my deadlines', { obligations: () => OBLIGATIONS[1] }), '‘Report’ is due on Friday at 12 PM: start by Thursday at 2:45 PM. ‘Tax’ is due on Friday at 12 PM: it is 30 minutes behind. ‘Slides’ is due on Friday at 12 PM: the plan is 45 minutes short. … and 2 more.');
+  assert.equal(say('obligations', 'what are my deadlines', { obligations: () => OBLIGATIONS[0] }), 'Nothing with a date is open.');
+  assert.equal(say('why', 'why that', { explain: () => WHYS[0] }), 'I recommended ‘Write report’. It should have been started by 12 PM. It is due on Friday at 12 PM.');
+});
+
+test('"another" asks for the time after what is happening now, and a lone length from now', () => {
+  const asks = [];
+  const deps = { now: NOW, check: (now, query) => { asks.push([now, query]); return CHECKS[0]; } };
+  answer('time_for', 'give me another hour', deps);
+  answer('time_for', 'do I have 90 minutes', deps);
+  answer('evening_off', 'can I take tonight off', deps);
+  assert.deepEqual(asks, [[NOW, { span: 'after_current', minutes: 60 }], [NOW, { minutes: 90 }], [NOW, { span: 'tonight' }]]);
+});
+
+test('when the evening is over it is said, and any other failure is not hidden', () => {
+  const over = Object.assign(new Error('Invalid span'), { fields: { span: 'over' } });
+  const a = answer('evening_off', 'can I take tonight off', { now: NOW, check: () => { throw over; } });
+  assert.deepEqual([a.spoken, a.results[0].data], ['The evening is already over.', null]);
+  assert.throws(() => answer('evening_off', 'can I take tonight off', { now: NOW, check: () => { throw new Error('disk'); } }), /disk/);
+});
+
+test('times are said as the server\'s zone reads them', () => {
+  // Under UTC here; the -zone files run the same words in other zones (sayTime reads the local clock).
+  const a = answer('next_action', 'what now', { now: NOW, today: () => today(ACTIONS[0]) });
+  assert.match(a.spoken, new RegExp(sayTime(T(15))));
 });

@@ -7,6 +7,7 @@ import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { say } from '../../src/say.js';
+import { readToday } from '../../src/today.js';
 
 const T0 = Date.UTC(2030, 0, 8, 13);
 const ENVELOPE = ['ok', 'spoken', 'capture', 'conversation_id', 'results', 'schedule_changes', 'follow_up', 'warnings', 'approval_required'];
@@ -221,4 +222,45 @@ test('a repeat with the same key is answered and writes nothing', async () => {
   assert.equal(again.body.spoken, 'Your day started at 1 PM. Nothing else is planned for today.');
   assert.deepEqual(again.body.results[0].action, 'already_started');
   assert.equal(rows().length, 1);
+});
+
+// ---------- the questions of P5 ----------
+
+test('a question is stored as a command and answered from today', async () => {
+  const { db, calls, rows } = setup();
+  const planDeps = { getSettings: () => ({ horizonDays: 7 }), makeId: () => 'x' };
+  const deps = {
+    makeId: () => 'q1', now: () => T0, interpret: async () => { throw new Error('a question is never interpreted'); },
+    today: (now) => readToday(db, now, planDeps),
+  };
+  const { status, body } = await say(db, { text: 'what should I do now?' }, undefined, null, deps);
+  assert.equal(status, 200);
+  assert.deepEqual([body.results[0].topic, body.results[0].data.next_action], ['next_action', readToday(db, T0, planDeps).next_action]);
+  assert.equal(body.spoken, 'These are working hours until 5 PM, and no work is planned. This is an estimate: the plan could not be brought up to date.');
+  assert.deepEqual(rows().map((r) => [r.kind, r.status]), [['command', 'processed']]);
+  assert.deepEqual(calls.interpret, []);
+});
+
+test('a repeated question is answered from the current state', async () => {
+  const { db, rows } = setup();
+  let until = Date.UTC(2030, 0, 8, 16);
+  const deps = {
+    makeId: () => 'q1', now: () => T0, interpret: async () => {},
+    today: () => ({ status: 'confirmed', unknowns: [], current: null, next_transition: null, freedom: {}, next_action: { kind: 'free', until, reason: [], alternatives: [] } }),
+  };
+  const first = await say(db, { text: 'what now' }, 'k1', null, deps);
+  until = Date.UTC(2030, 0, 8, 17);
+  const again = await say(db, { text: 'what now' }, 'k1', null, deps);
+  assert.deepEqual([first.body.spoken, again.body.spoken], ['Nothing needs you until 4 PM.', 'Nothing needs you until 5 PM.']);
+  assert.equal(again.body.capture.duplicate, true);
+  assert.equal(rows().length, 1);
+});
+
+test('a failure to read is said, and the sentence is kept', async () => {
+  const { db, rows } = setup();
+  const deps = { makeId: () => 'q1', now: () => T0, interpret: async () => {}, check: () => { throw new Error('disk'); } };
+  const { status, body } = await say(db, { text: 'give me another hour' }, undefined, null, deps);
+  assert.equal(status, 500);
+  assert.deepEqual([body.ok, body.code, body.error, body.spoken], [false, 'internal', 'Could not answer the question', "I couldn't work that out just now."]);
+  assert.deepEqual(rows().map((r) => [r.kind, r.text]), [['command', 'give me another hour']]);
 });
