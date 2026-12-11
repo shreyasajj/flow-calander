@@ -725,6 +725,8 @@ function assignRows(blocks, previous, makeId) {
  * @param {{ day, from, to, percent }[]} [p.days]  with rules: the owner's days and each one's target share
  *   of discretionary time
  * @param {{ rule, task_ids }[]} [p.previousRelaxed]  the stored plan's `relaxed`
+ * @param {{ from, to }} [p.rebuildDay]  the day just started (Start my day): no block of the stored
+ *   plan that starts in it is carried, unless pinned, nor its rows and the blocks it kept as ended
  * @returns {{ blocks: { id, task_id, start_ts, end_ts, seq, locked }[], health, issues, shape, relaxed, past? }}
  *   issues: what does not fit, why, and options that were checked (plan-issues.js). Events should
  *   carry `id` and `title` so the reasons can name them. shape: what is not work (plan-shape.js).
@@ -732,9 +734,15 @@ function assignRows(blocks, previous, makeId) {
  *   blocks that ended a short while ago, to be stored with the plan.
  */
 export function planSchedule({
-  tasks, events, settings, now, previous = [], fresh = false, makeId = randomUUID, windows, busy = [], shape, previousShape = [], past: storedPast = [],
-  days, previousRelaxed = [],
+  tasks, events, settings, now, previous: stored = [], fresh = false, makeId = randomUUID, windows, busy = [], shape, previousShape: storedShape = [],
+  past: storedPast = [], days, previousRelaxed = [], rebuildDay,
 }) {
+  // The day just started is planned again from now: what the plan held in it (not pinned) was
+  // planned while the owner slept, so none of it is carried, not even a block "in progress".
+  const inDay = (x) => rebuildDay && x.start_ts >= rebuildDay.from && x.start_ts < rebuildDay.to && !x.locked;
+  const previous = stored.filter((b) => !inDay(b));
+  const previousShape = storedShape.filter((r) => !inDay(r));
+  storedPast = storedPast.filter((b) => !inDay(b));
   // Without windows, the weekday hours from the earliest block that may still be carried (it began
   // before now) to the horizon: every later step reads one concrete list either way.
   const from = Math.min(ceilGrid(now), ...previous.filter((b) => b.end_ts > now).map((b) => b.start_ts));

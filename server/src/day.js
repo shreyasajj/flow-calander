@@ -60,3 +60,35 @@ export function describeDays(db, now, { day, count = 1 } = {}) {
   }
   return { today, shape, days };
 }
+
+/** Who started the day: the button in the app, a spoken "I'm awake", the phone's widget. */
+export const START_SOURCES = ['button', 'voice', 'widget'];
+/** How far back a start may be dated: the widget may send when it was tapped, offline. */
+export const START_WITHIN_MS = 6 * 60 * MIN;
+
+/** A refused start: `fields` names each mistake. Nothing was written. */
+export class DayStartError extends Error {
+  constructor(fields) {
+    super('The day was not started');
+    this.name = 'DayStartError';
+    this.fields = fields;
+  }
+}
+
+/**
+ * Record that the day `now` belongs to (by the rollover) has started. One row per day: a second
+ * call the same day changes nothing and says so. `at` defaults to now and must lie within the last
+ * six hours and not in the future. → { day, started_at, start_source, already_started }
+ */
+export function startDay(db, now, { at, source = 'button' } = {}) {
+  const fields = {};
+  const when = at ?? now;
+  if (!Number.isInteger(when) || when > now || when < now - START_WITHIN_MS) fields.at = 'out of range';
+  if (!START_SOURCES.includes(source)) fields.source = 'invalid';
+  if (Object.keys(fields).length) throw new DayStartError(fields);
+  const day = todayOf(db, now);
+  const existing = db.prepare('SELECT started_at, start_source FROM day_state WHERE day = ?').get(day);
+  if (existing) return { day, started_at: existing.started_at, start_source: existing.start_source, already_started: true };
+  db.prepare('INSERT INTO day_state (day, started_at, start_source, created_at) VALUES (?, ?, ?, ?)').run(day, when, source, now);
+  return { day, started_at: when, start_source: source, already_started: false };
+}

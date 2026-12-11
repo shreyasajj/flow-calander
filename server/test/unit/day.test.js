@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { describeDays, todayOf } from '../../src/day.js';
+import { describeDays, todayOf, startDay, DayStartError } from '../../src/day.js';
 import { setOverride } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 
@@ -96,4 +96,39 @@ test('sleep is absent while day shape is off', () => {
     { start_ts: at(0, 4), end_ts: at(0, 7, 30), type: 'sleep' },
     { start_ts: at(0, 23, 30), end_ts: at(1, 4), type: 'sleep' },
   ]);
+});
+
+// ---------- Start my day (Task 13) ----------
+
+test('the first start of a day is recorded with its source', () => {
+  const db = setup();
+  assert.deepEqual(startDay(db, at(0, 10, 40), { source: 'voice' }), { day: '2030-01-07', started_at: at(0, 10, 40), start_source: 'voice', already_started: false });
+  assert.deepEqual(db.prepare('SELECT day, started_at, start_source, created_at FROM day_state').all(), [{ day: '2030-01-07', started_at: at(0, 10, 40), start_source: 'voice', created_at: at(0, 10, 40) }]);
+  assert.equal(describeDays(db, at(0, 11)).days[0].started_at, at(0, 10, 40));
+  // The widget may send when it was tapped: earlier, within six hours.
+  assert.equal(startDay(db, at(1, 9), { at: at(1, 8, 30), source: 'widget' }).started_at, at(1, 8, 30));
+});
+
+test('a second start the same day changes nothing and says so', () => {
+  const db = setup();
+  startDay(db, at(0, 10));
+  const changes = db.prepare('SELECT total_changes() AS n').get().n;
+  assert.deepEqual(startDay(db, at(0, 12), { source: 'widget' }), { day: '2030-01-07', started_at: at(0, 10), start_source: 'button', already_started: true });
+  assert.equal(db.prepare('SELECT total_changes() AS n').get().n, changes);
+});
+
+test('01:00 belongs to the day before; 04:01 starts a new one', () => {
+  const db = setup();
+  startDay(db, at(0, 9));
+  assert.equal(startDay(db, at(1, 1)).already_started, true, '01:00 on Tuesday is still Monday');
+  assert.deepEqual([startDay(db, at(1, 4, 1)).day, startDay(db, at(1, 4, 2)).already_started], ['2030-01-08', true]);
+});
+
+test('a start more than six hours ago, in the future or not a time is refused; so is an unknown source', () => {
+  const db = setup();
+  for (const [options, field] of [[{ at: at(0, 3, 59) }, 'at'], [{ at: at(0, 10, 1) }, 'at'], [{ at: '09:00' }, 'at'], [{ source: 'sensor' }, 'source']]) {
+    assert.throws(() => startDay(db, at(0, 10), options), (e) => e instanceof DayStartError && Boolean(e.fields[field]), JSON.stringify(options));
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM day_state').get().n, 0);
+  assert.equal(startDay(db, at(0, 10), { at: at(0, 4) }).started_at, at(0, 4), 'six hours ago exactly');
 });

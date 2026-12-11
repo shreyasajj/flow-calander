@@ -1116,6 +1116,28 @@ export function median(fn, runs = 7) {
 }
 
 /**
+ * The median time `fn` keeps this thread busy, in ms, by the thread's own CPU clock: unlike
+ * `median`, it does not count the time other processes take from it (the unit suite runs its files
+ * side by side). For budgets of synchronous work.
+ */
+export function cpuMedian(fn, runs = 7) {
+  // Node 22 has no thread clock: the process's (this thread and the collector's) stands in.
+  const threadCpu = () => {
+    const used = process.threadCpuUsage ? process.threadCpuUsage() : process.cpuUsage();
+    return (used.user + used.system) / 1000;
+  };
+  fn();
+  const times = [];
+  for (let i = 0; i < runs; i++) {
+    const started = threadCpu();
+    fn();
+    times.push(threadCpu() - started);
+  }
+  times.sort((a, b) => a - b);
+  return times[Math.floor(runs / 2)];
+}
+
+/**
  * The input after taking `option` of `issue`, planned from `result` (the plan that offered it), as
  * the server does when the change is saved: a task field is changed, or a block is unpinned.
  */
@@ -1140,4 +1162,21 @@ export function applyOption(input, result, issue, option) {
  */
 export function replanOf(input, result, changes = {}) {
   return { ...input, previous: result.blocks, ...(input.shape ? { previousShape: result.shape, past: result.past, previousRelaxed: result.relaxed } : {}), fresh: false, ...changes };
+}
+
+/**
+ * Start my day (P4 Task 13): the day `input.now` belongs to by a 04:00 rollover, and the moment its
+ * plan was made, the start of its first window (or of the day, when no window began before now).
+ * The pair is `before`, planned at that moment, and `after`, the same input at `input.now` with
+ * `before` stored and the day to rebuild. → { from, to, start }
+ */
+export function wakeDay(input) {
+  const t = new Date(input.now);
+  const early = input.now < localMoment(t.getFullYear(), t.getMonth(), t.getDate(), 240);
+  const date = new Date(t.getFullYear(), t.getMonth(), t.getDate() - (early ? 1 : 0));
+  const [y, m, d] = [date.getFullYear(), date.getMonth(), date.getDate()];
+  const from = localMoment(y, m, d, 240);
+  const to = localMoment(y, m, d + 1, 240);
+  const starts = input.windows.filter((w) => w.end_ts > from && w.start_ts < to).map((w) => Math.max(w.start_ts, from));
+  return { from, to, start: Math.min(input.now, starts.length ? Math.min(...starts) : from) };
 }

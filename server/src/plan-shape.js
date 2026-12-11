@@ -50,10 +50,24 @@ export function transitionMinutes(transition, a, b) {
   const ka = a.context ?? null;
   const kb = b.context ?? null;
   if ((ka === null || kb === null) && areaOf(a) === areaOf(b)) return 0;
-  const { pairs = {} } = transition;
-  const pair = (key) => pairs[key] ?? null;
-  return (ka && kb && pair(`${ka}>${kb}`)) ?? (ka && pair(`${ka}>*`)) ?? (kb && pair(`*>${kb}`)) ?? (ka && ka === kb ? transition.sameContext : transition.fallback);
+  // By the two kinds alone from here, so it is worked out once per pair of kinds (the planner asks
+  // for every neighbour of every piece it tries).
+  let byFrom = kindCosts.get(transition);
+  if (!byFrom) kindCosts.set(transition, (byFrom = new Map()));
+  let byTo = byFrom.get(ka);
+  if (!byTo) byFrom.set(ka, (byTo = new Map()));
+  let minutes = byTo.get(kb);
+  if (minutes === undefined) {
+    const { pairs = {} } = transition;
+    const pair = (k) => pairs[k] ?? null;
+    minutes = (ka && kb && pair(`${ka}>${kb}`)) ?? (ka && pair(`${ka}>*`)) ?? (kb && pair(`*>${kb}`)) ?? (ka && ka === kb ? transition.sameContext : transition.fallback);
+    byTo.set(kb, minutes);
+  }
+  return minutes;
 }
+
+/** Transition costs by pair of kinds, per transition table. */
+const kindCosts = new WeakMap();
 
 /** Remove [s, e) from a sorted, disjoint list exactly (no rounding to the grid). */
 export function cutExact(list, s, e) {

@@ -167,8 +167,10 @@ The day's profile is chosen by weekday default, overridden per date (`day_overri
 
 ### 8.2 The waking day
 
-- `day_state.started_at` is set by "I'm awake" (voice, button, or from P12 a sensor rule). Until it is set, the planner assumes the profile's usual start.
-- When it is set later than assumed, personal windows before it are dropped and the plan is recomputed from the actual start (scenario 1). Work windows are **not** shifted: fixed hours are fixed.
+- `day_state.started_at` is set by "I'm awake" (voice, button, the widget, or from P12 a sensor rule), once a day: the day `now` belongs to by the rollover. Until it is set, the planner assumes the day starts with its first window: nothing is clipped and nothing is guessed.
+- When it is set (and day shape is on), the replan passes `rebuildDay: { from, to }`, the edges of that day: no block of the stored plan that starts inside it is carried, not a kept one, not a frozen one and not one "in progress" (the owner was asleep); pins stay. The day's stored rows and the blocks that "ended" in it are dropped too. Today is then planned again from now under every rule (scenario 1); later days keep their blocks as in any replan. Work windows are **not** shifted: fixed hours are fixed.
+
+*Built (P4 Task 13).* Checked by `S-01` (a workday woken at 11:40, a day off woken at 13:10, a wake with fifteen minutes of work left, and "awake" after midnight on a day already started) and over the seeded corpus: pairs of a plan made at the day's first window and the day started at a late `now` (hours after work started, after every window, 00:30 of the day before, 04:01 of a new day; one in two with a pin before and after the start), where every rule holds, nothing starts before now except pins, pins do not move, what lost time is reported or moved, starting twice is starting once, and later days keep as many blocks as an ordinary replan at that moment.
 - The sleep window (profile: target bedtime and minimum sleep opportunity) is a hard busy interval. A late start therefore shortens the day; it does not push work into the night.
 
 ### 8.3 Focus blocks, recovery, transitions

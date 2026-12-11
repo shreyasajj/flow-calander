@@ -4,7 +4,8 @@
 import { performance } from 'node:perf_hooks';
 import { planSchedule, horizonEndOf } from './plan.js';
 import { readDayModel } from './day-profiles.js';
-import { expandWindows, expandBusy, daysBetween, dayOf, profileFor } from './day-windows.js';
+import { expandWindows, expandBusy, daysBetween, dayOf, daySpan, profileFor } from './day-windows.js';
+import { startDay } from './day.js';
 import { readPlan, storePlan, getKv, setKv, deleteKv, planMemory } from './plan-store.js';
 import { profileValues } from './profile.js';
 import { dayKey } from './recurrence.js';
@@ -37,7 +38,7 @@ function eventTravel(events) {
  * (`shape`), the owner's days by the rollover with each one's target (`days`), the night's sleep
  * as busy time, and from the newest stored plan its shape rows, the blocks that ended a short
  * while ago and what it relaxed. Off, none of these: the planner makes the plan of P3.
- * deps = { getSettings(), makeId() }      options = { fresh? }
+ * deps = { getSettings(), makeId() }      options = { fresh?, rebuildDay?: { from, to } (day shape on only) }
  */
 export function planInput(db, now, deps, options = {}) {
   const { horizonDays } = deps.getSettings();
@@ -70,6 +71,8 @@ export function planInput(db, now, deps, options = {}) {
     previousShape: memory.shape,
     past: memory.past,
     previousRelaxed: memory.relaxed,
+    // Start my day: the day just started is planned again from now (plan.js planSchedule).
+    ...(options.rebuildDay ? { rebuildDay: options.rebuildDay } : {}),
   };
 }
 
@@ -88,7 +91,7 @@ export function computePlan(db, now, deps, options = {}) {
  * sets kv plan_dirty and rethrows; on success clears it. Records kv plan_day (the local day of
  * `now`) and plan_shape_day (the owner's day by the rollover) when they change.
  * deps = { getSettings(), refreshSeries(now) → occurrences written, makeId(), emit(type, payload) }
- * options = { fresh?, inputsChanged? }
+ * options = { fresh?, inputsChanged?, rebuildDay? }
  * → the stored schedule (readPlan)
  */
 export function replan(db, reason, now, deps, options = {}) {
@@ -138,4 +141,18 @@ export function replanIfDue(db, now, deps) {
   const reason = why === 'dirty' ? 'retry' : 'tick';
   replan(db, reason, now, deps);
   return reason;
+}
+
+/**
+ * Start my day: record the start (day.js startDay) and, the first time and with day shape on,
+ * replan (reason `day.started`) with the day just started planned again from now. With day shape
+ * off the start is only recorded. Throws DayStartError for an `at` or `source` that is refused.
+ * deps = as replan's      → { day, started_at, start_source, already_started, schedule }
+ */
+export function startMyDay(db, now, deps, { at, source } = {}) {
+  const started = startDay(db, now, { at, source });
+  const profile = profileValues(db);
+  const rebuild = !started.already_started && profile.day_shape === true;
+  const schedule = rebuild ? replan(db, 'day.started', now, deps, { rebuildDay: daySpan(started.day, profile.rollover) }) : readPlan(db);
+  return { ...started, schedule };
 }

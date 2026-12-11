@@ -4,7 +4,7 @@ import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, uid, newSecret, getSettings, saveSettings, repairSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken, applyTimeZone } from './db.js';
-import { replan, computePlan, replanIfDue } from './scheduler.js';
+import { replan, computePlan, replanIfDue, startMyDay } from './scheduler.js';
 import { bumpRevision, readPlan } from './plan-store.js';
 import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
@@ -100,7 +100,7 @@ const planDeps = { getSettings, refreshSeries, makeId: uid, emit: events.emit };
 const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
 // First below the sign-in, so its revision counter sees every route after it.
 installSchedule(app, { db, replan: replanNow });
-installDay(app, { db, uid, replan: replanNow, now: () => Date.now() });
+installDay(app, { db, uid, replan: replanNow, now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options) });
 installProfile(app, { db, replan: replanNow, now: () => Date.now() });
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env });
 

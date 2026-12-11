@@ -45,3 +45,27 @@ test('a day off is planned around: no work today, work tomorrow, and back again'
   }
   await server.api(`/tasks/${id}`, { method: 'DELETE' });
 });
+
+test('start the day, read the day, read the plan: today is planned from now', async () => {
+  const MIN = 60 * 1000;
+  const put = (p, body) => server.api(p, { method: 'PUT', body });
+  const all = Object.fromEntries(WEEK.map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
+  assert.equal((await put('/settings', { workHours: all, personalHours: all })).status, 200);
+  assert.equal((await put('/profile', { values: { day_shape: true } })).status, 200);
+  const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Board pack', duration_minutes: 120 } });
+  const started = await server.api('/day/start', { method: 'POST', body: { source: 'button' } });
+  assert.equal(started.status, 200);
+  assert.equal(started.data.already_started, false);
+  const { data: day } = await server.api('/day?count=1');
+  assert.equal(day.days[0].started_at, started.data.day.started_at);
+  assert.equal(day.days[0].start_source, 'button');
+  const { data: schedule } = await server.api('/schedule');
+  const now = Date.now();
+  for (const b of schedule.blocks) assert.ok(b.end_ts > now && b.start_ts >= now - 15 * MIN, 'a block before the start');
+  assert.ok(schedule.blocks.some((b) => b.task_id === created.task.id));
+  assert.equal((await server.api('/status')).data.plan.reason, 'day.started');
+  // A second tap the same day is answered and changes nothing.
+  const again = await server.api('/day/start', { method: 'POST', body: { source: 'widget' } });
+  assert.deepEqual([again.status, again.data.already_started, again.data.schedule.planId], [200, true, schedule.planId]);
+  await server.api(`/tasks/${created.task.id}`, { method: 'DELETE' });
+});

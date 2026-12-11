@@ -6,7 +6,7 @@ import { performance } from 'node:perf_hooks';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { computePlan, planInput, replan, planDue, replanIfDue } from '../../src/scheduler.js';
+import { computePlan, planInput, replan, planDue, replanIfDue, startMyDay } from '../../src/scheduler.js';
 import { planSchedule } from '../../src/plan.js';
 import { startTick } from '../../src/tick.js';
 import { readPlan, getKv } from '../../src/plan-store.js';
@@ -587,4 +587,49 @@ test('a whole replan of 200 tasks with day shape on stays within the budget', ()
   }
   times.sort((a, b) => a - b);
   assert.ok(times[2] < 300, `median ${times[2].toFixed(1)} ms for a whole replan, budget 300 ms`);
+});
+
+// ---------- Start my day (Task 13) ----------
+
+const workOf = (db) => readPlan(db).blocks.filter((b) => b.task_id === 'long');
+
+test('starting the day plans today again from now; later days keep their blocks', () => {
+  const { db, deps, calls, count } = setup({ tasks: [{ id: 'long', duration_minutes: 900, min_chunk_minutes: 30 }] });
+  dayShape(db, true);
+  replan(db, 'task.changed', at(0, 7), deps);
+  const later = workOf(db).filter((b) => b.start_ts >= at(1, 4));
+  assert.equal(workOf(db)[0].start_ts, at(0, 9));
+  const r = startMyDay(db, at(0, 11, 40), deps, { source: 'button' });
+  assert.deepEqual([r.day, r.started_at, r.start_source, r.already_started], ['2030-01-07', at(0, 11, 40), 'button', false]);
+  assert.equal(Math.min(...workOf(db).map((b) => b.start_ts)), at(0, 11, 45), 'nothing before the start');
+  assert.deepEqual(r.schedule, readPlan(db));
+  assert.equal(calls.emitted.at(-1)[1].reason, 'day.started');
+  for (const b of later) assert.ok(workOf(db).some((x) => x.start_ts === b.start_ts && x.end_ts === b.end_ts), 'a later day moved');
+  // Starting again the same day writes nothing and plans nothing.
+  const plans = count('plans');
+  const again = startMyDay(db, at(0, 12), deps, { source: 'widget' });
+  assert.deepEqual([again.already_started, again.started_at, again.start_source, count('plans')], [true, at(0, 11, 40), 'button', plans]);
+});
+
+test('"awake" at 00:20 after a started day is still that day: nothing is rebuilt', () => {
+  // Before the 04:00 rollover the night still belongs to Monday, which has started.
+  const { db, deps, count } = setup({ tasks: [{ id: 'long', duration_minutes: 900, min_chunk_minutes: 30 }] });
+  dayShape(db, true);
+  replan(db, 'task.changed', at(0, 7), deps);
+  startMyDay(db, at(0, 9), deps);
+  const before = readPlan(db);
+  const plans = count('plans');
+  const r = startMyDay(db, at(1, 0, 20), deps, { source: 'voice' });
+  assert.deepEqual([r.day, r.already_started, r.started_at], ['2030-01-07', true, at(0, 9)]);
+  assert.deepEqual([readPlan(db), count('plans')], [before, plans]);
+});
+
+test('with day shape off the start is recorded and nothing is planned', () => {
+  const { db, deps, count, calls } = setup({ tasks: [{ id: 'long', duration_minutes: 900, min_chunk_minutes: 30 }] });
+  replan(db, 'task.changed', at(0, 7), deps);
+  const before = readPlan(db);
+  const emitted = calls.emitted.length;
+  const r = startMyDay(db, at(0, 11, 40), deps);
+  assert.deepEqual([r.already_started, count('day_state'), count('plans'), calls.emitted.length], [false, 1, 1, emitted]);
+  assert.deepEqual([r.schedule, readPlan(db)], [before, before]);
 });

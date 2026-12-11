@@ -3,6 +3,10 @@
 // the outcome does not depend on the day the suite runs.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
 import { startServer, clearSeed, overlaps } from '../support/server.js';
 
 const PASSWORD = 'day-secret';
@@ -170,5 +174,123 @@ describe('reading', () => {
       const res = await server.api(p, { method, auth: false, body: ['GET', 'DELETE'].includes(method) ? undefined : {} });
       assert.equal(res.status, 401, `${method} ${p}`);
     }
+  });
+});
+
+describe('start my day', () => {
+  // A server of its own: today's work window began three hours ago and ends five hours from now
+  // (by the real clock), so a plan made at its start has work in the past by now.
+  const MIN = 60 * 1000;
+  const H = 60 * MIN;
+  let own;
+  let dataDir;
+  let windowStart;
+  let windowEnd;
+  const call = (p, method = 'GET', body) => own.api(p, { method, body });
+  /** The stored blocks of `taskId` moved to start at the window's start, one after the other. */
+  const moveToStart = (taskId) => {
+    const db = new Database(path.join(dataDir, 'flow.db'));
+    let t = windowStart;
+    for (const b of db.prepare('SELECT id, start_ts, end_ts FROM schedule_blocks WHERE task_id = ? ORDER BY start_ts').all(taskId)) {
+      db.prepare('UPDATE schedule_blocks SET start_ts = ?, end_ts = ? WHERE id = ?').run(t, t + b.end_ts - b.start_ts, b.id);
+      t += b.end_ts - b.start_ts;
+    }
+    db.close();
+  };
+  const count = (table) => {
+    const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+    const n = db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+    db.close();
+    return n;
+  };
+
+  before(async () => {
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-start-'));
+    own = await startServer({ APP_PASSWORD: PASSWORD }, { dayShape: true, dataDir });
+    await clearSeed(own);
+    windowStart = Math.floor((Date.now() - 3 * H) / MIN) * MIN;
+    windowEnd = windowStart + 8 * H;
+    // The window belongs to the date it starts on (the server runs in UTC); an end past midnight is
+    // written as minutes above 1440.
+    const date = new Date(windowStart);
+    const start = date.getUTCHours() * 60 + date.getUTCMinutes();
+    const windows = [{ weekday: date.getUTCDay(), start_minute: start, end_minute: start + 8 * 60, area: 'work' }];
+    assert.equal((await call('/day-profiles/usual', 'PATCH', { windows })).status, 200);
+    // A night of four hours that misses the window, whatever the hour the suite runs at.
+    const apart = (b) => [-1440, 0, 1440].every((k) => b + k + 240 <= start || b + k >= start + 480);
+    const bedtime = Array.from({ length: 49 }, (_, i) => 1080 + i * 15).find(apart);
+    const { data: profile } = await call('/profile');
+    assert.equal((await call('/profile', 'PUT', { version: profile.version, values: { 'sleep.bedtime_minute': bedtime, 'sleep.minutes': 240 } })).status, 200);
+  });
+  after(async () => {
+    await own?.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  test('S-01 over HTTP: today is planned again from now, work stays in work hours, nothing at night', async () => {
+    const { data: created } = await call('/tasks', 'POST', { title: 'Report', duration_minutes: 240, min_chunk_minutes: 30 });
+    moveToStart(created.task.id);
+    const res = await call('/day/start', 'POST', {});
+    assert.equal(res.status, 200);
+    assert.equal(res.data.already_started, false);
+    assert.equal(typeof res.data.day.started_at, 'number');
+    assert.ok(res.data.day.started_at <= Date.now());
+    const now = Date.now();
+    const work = res.data.schedule.blocks.filter((b) => b.task_id === created.task.id);
+    assert.ok(work.length > 0);
+    const night = res.data.day.busy.filter((b) => b.type === 'sleep');
+    for (const b of res.data.schedule.blocks) {
+      assert.ok(b.start_ts >= now - 15 * MIN && b.end_ts > now, `block at ${new Date(b.start_ts).toISOString()} is before the start`);
+      for (const n of night) assert.ok(!overlaps(b, n), 'a block at night');
+    }
+    for (const b of work.filter((x) => x.start_ts < res.data.day.to)) assert.ok(b.start_ts >= windowStart && b.end_ts <= windowEnd, 'work outside work hours');
+    assert.equal((await call('/day')).data.days[0].started_at, res.data.day.started_at);
+  });
+
+  test('starting the day twice writes one row and one plan', async () => {
+    const plans = count('plans');
+    const again = await call('/day/start', 'POST', { source: 'widget', at: Date.now() - MIN });
+    assert.equal(again.status, 200);
+    assert.equal(again.data.already_started, true);
+    assert.deepEqual([count('day_state'), count('plans')], [1, plans]);
+  });
+
+  test('the widget\'s request is checked: a time out of range or an unknown source is refused', async () => {
+    const far = await call('/day/start', 'POST', { source: 'widget', at: Date.now() - 7 * H });
+    assert.deepEqual([far.status, far.data.fields], [400, { at: 'out of range' }]);
+    const odd = await call('/day/start', 'POST', { source: 'sensor' });
+    assert.deepEqual([odd.status, odd.data.fields], [400, { source: 'invalid' }]);
+  });
+
+  test('starting the day needs a sign-in', async () => {
+    assert.equal((await own.api('/day/start', { method: 'POST', auth: false, body: {} })).status, 401);
+  });
+});
+
+describe('start my day before the day is shaped', () => {
+  let own;
+  let dataDir;
+  before(async () => {
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-start-'));
+    own = await startServer({ APP_PASSWORD: PASSWORD }, { dataDir });
+    await clearSeed(own);
+    await own.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('00:00', '24:00') } });
+  });
+  after(async () => {
+    await own?.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  test('with day shape off the start is recorded and no block moves; a pin survives either way', async () => {
+    const { data } = await own.api('/tasks', { method: 'POST', body: { title: 'Report', duration_minutes: 120 } });
+    const [first] = data.schedule.blocks.filter((b) => b.task_id === data.task.id);
+    await own.api(`/blocks/${first.id}`, { method: 'PATCH', body: { locked: true } });
+    const { data: before } = await own.api('/schedule');
+    const res = await own.api('/day/start', { method: 'POST', body: { source: 'button', at: Date.now() - 60 * 1000 } });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.already_started, false);
+    assert.equal(typeof res.data.day.started_at, 'number');
+    assert.deepEqual(res.data.schedule.blocks, before.blocks);
+    assert.equal(res.data.schedule.planId, before.planId);
   });
 });

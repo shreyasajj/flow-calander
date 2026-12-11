@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule, taskOrder } from '../../src/plan.js';
-import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, replanOf, streaksOf, isSmall, neighbours, minutesBefore } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -368,4 +368,94 @@ test('the corpus reaches every shape of the target', () => {
   assert.ok(moved > 30, `${moved} plans where the target moved a personal task to later`);
   assert.ok(protectedTime > 30, `${protectedTime} plans where a deadline used protected time`);
   assert.ok(keptFree > 20, `${keptFree} plans with time kept free given as a reason`);
+});
+
+// ---------- Start my day (Task 13) ----------
+
+/**
+ * The ordinary seeds whose now is late on its day (hours after work started, after every window,
+ * 00:30 of the day before, 04:01 of a new one): the plan made at the day's first window, then the
+ * day started at now. One pair in two pins a block of the day before the start and one after it.
+ */
+const WAKE_KINDS = ['hours after work started', 'after every window', '00:30', '04:01'];
+const WAKES = INPUTS.filter((input) => input.seed < 1000 && WAKE_KINDS.includes(input.nowKind)).map((input) => {
+  const day = wakeDay(input);
+  const before = plan({ ...input, now: day.start }, 'w');
+  const inDay = before.blocks.filter((b) => b.start_ts >= day.from && b.start_ts < day.to);
+  const pins = input.seed % 2 ? [] : [inDay.find((b) => b.start_ts < input.now), inDay.findLast((b) => b.start_ts >= input.now)].filter(Boolean).map((b) => b.id);
+  const stored = { ...before, blocks: before.blocks.map((b) => (pins.includes(b.id) ? { ...b, locked: 1 } : b)) };
+  const started = replanOf(input, stored, { rebuildDay: { from: day.from, to: day.to } });
+  return { input, day, before, pins, started, after: plan(started, 'a') };
+});
+const wakeSeed = (w) => `seed ${w.input.seed} (${w.input.nowKind})`;
+
+test('after a late start, every rule holds and nothing starts before now except pins', () => {
+  for (const w of WAKES) {
+    // The rules read what the planner reads: of the day started, only pins were planned for real.
+    const real = (list = []) => list.filter((x) => x.locked || x.start_ts < w.day.from || x.start_ts >= w.day.to);
+    const read = { ...w.started, previous: real(w.started.previous), previousShape: real(w.started.previousShape), past: real(w.started.past) };
+    for (const rule of Object.values(ALL_RULES)) rule(read, w.after, { previous: read.previous });
+    const early = w.after.blocks.filter((b) => b.start_ts < w.input.now && !w.pins.includes(b.id) && !b.locked);
+    assert.deepEqual(early, [], `${wakeSeed(w)}: a block before the start`);
+  }
+});
+
+test('a late start moves no fixed thing', () => {
+  for (const w of WAKES) {
+    for (const id of w.pins) {
+      const pin = w.before.blocks.find((b) => b.id === id);
+      if (pin.end_ts <= w.input.now) continue; // ended: no longer stored
+      assert.ok(w.after.blocks.some((b) => b.id === id && b.start_ts === pin.start_ts && b.end_ts === pin.end_ts), `${wakeSeed(w)}: pin ${id} moved`);
+    }
+  }
+});
+
+test('later days are left alone', () => {
+  // Blocks of later days keep their task and time as well as in an ordinary replan at the same moment
+  // (one that rebuilds nothing): the work of the morning that was slept through moves later days no
+  // more than any late replan would. Counted over the corpus: today's new plan may take a different
+  // order and nudge a few blocks of a pair. Ids are not compared: the planner hands a task's stored
+  // ids to its blocks in order.
+  const keptOf = (w, r) => w.before.blocks.filter((b) => b.start_ts >= w.day.to && r.blocks.some((x) => x.task_id === b.task_id && x.start_ts === b.start_ts && x.end_ts === b.end_ts)).length;
+  let kept = 0;
+  let ordinary = 0;
+  let later = 0;
+  for (const w of WAKES) {
+    ordinary += keptOf(w, plan({ ...w.started, rebuildDay: undefined }, 'o'));
+    kept += keptOf(w, w.after);
+    later += w.before.blocks.filter((b) => b.start_ts >= w.day.to).length;
+  }
+  assert.ok(kept >= 0.98 * ordinary, `${kept} blocks of later days kept, ${ordinary} by an ordinary replan`);
+  assert.ok(kept > 0.8 * later, `${kept} of ${later} blocks of later days kept`);
+});
+
+test('what no longer fits is reported or moved to a later day', () => {
+  const total = (r, id) => r.blocks.filter((b) => b.task_id === id).reduce((sum, b) => sum + b.end_ts - b.start_ts, 0);
+  for (const w of WAKES) {
+    for (const t of w.input.tasks) {
+      if (total(w.after, t.id) >= total(w.before, t.id) - Math.max(0, w.input.now - w.day.start)) continue;
+      const issue = w.after.issues.find((i) => i.task_id === t.id);
+      assert.ok(issue, `${wakeSeed(w)}: ${t.id} lost time and is not reported`);
+      if (t.deadline_kind === 'hard') assert.ok(issue.because.length > 0, `${wakeSeed(w)}: ${t.id} short with no reason`);
+    }
+  }
+});
+
+test('starting the day twice is starting it once', () => {
+  for (const w of WAKES) {
+    assert.deepEqual(placements(plan(replanOf(w.started, w.after), 'c')), placements(w.after), `${wakeSeed(w)}: started again`);
+    assert.deepEqual(placements(plan(replanOf(w.started, w.after, { rebuildDay: undefined }), 'c')), placements(w.after), `${wakeSeed(w)}: planned again`);
+  }
+});
+
+test('the corpus reaches every shape of a late start', () => {
+  const placedToday = (w) => w.after.blocks.some((b) => b.start_ts >= w.input.now && b.start_ts < w.day.to);
+  const late = WAKES.filter((w) => w.input.nowKind === 'hours after work started' && w.day.start < w.input.now && placedToday(w)).length;
+  const short = WAKES.filter((w) => w.after.issues.some((i) => i.kind === 'hard_deadline_miss' && !w.before.issues.some((j) => j.task_id === i.task_id))).length;
+  const night = WAKES.filter((w) => w.input.nowKind === '00:30' && w.day.to > w.input.now && w.day.from < w.input.now - 4 * 60 * MIN).length;
+  const pinned = WAKES.filter((w) => w.pins.length === 2).length;
+  assert.ok(late > 20, `${late} late starts with work still placed today`);
+  assert.ok(short > 5, `${short} with a hard task that became short`);
+  assert.ok(night > 20, `${night} after midnight, still the day before`);
+  assert.ok(pinned > 10, `${pinned} with a pin before and after the start`);
 });

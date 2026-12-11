@@ -1,7 +1,7 @@
 // Day types over HTTP: the day types and their windows, which day type each weekday uses, a day type
 // for one date, and what a day looks like. Every write replans (reason `day.profile`) and answers
 // with the schedule. Full sign-in only: no token scope reaches these routes.
-import { describeDays, todayOf } from '../day.js';
+import { describeDays, todayOf, DayStartError } from '../day.js';
 import { readDayModel, createDayProfile, updateDayProfile, deleteDayProfile, setWeekdays, setOverride, isDay, DayProfileError } from '../day-profiles.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -30,9 +30,10 @@ function refused(res, fn) {
 
 /**
  * @param app  Express app (sign-in already required under /api)
- * @param {{ db, uid, replan, now }} deps   replan(reason) → the stored schedule; now() → ms
+ * @param {{ db, uid, replan, now, startDay }} deps   replan(reason) → the stored schedule; now() → ms;
+ *   startDay({ at, source }) → { day, started_at, start_source, already_started, schedule } (scheduler.js startMyDay)
  */
-export function installDay(app, { db, uid, replan, now }) {
+export function installDay(app, { db, uid, replan, now, startDay }) {
   app.get('/api/day', (req, res) => {
     const { day, count } = req.query;
     const fields = {};
@@ -69,6 +70,19 @@ export function installDay(app, { db, uid, replan, now }) {
     const weekdays = refused(res, () => setWeekdays(db, req.body));
     if (!weekdays) return undefined;
     res.json({ weekdays, schedule: replan('day.profile') });
+  });
+
+  // Start my day: once per day; a retry answers the same and writes nothing.
+  app.post('/api/day/start', (req, res) => {
+    const body = req.body ?? {};
+    let started;
+    try {
+      started = startDay({ at: body.at, source: body.source });
+    } catch (e) {
+      if (!(e instanceof DayStartError)) throw e;
+      return invalid(res, e.fields);
+    }
+    res.json({ ok: true, day: describeDays(db, now(), { day: started.day }).days[0], already_started: started.already_started, schedule: started.schedule });
   });
 
   app.put('/api/day/:day/profile', (req, res) => {

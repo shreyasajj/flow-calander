@@ -141,3 +141,69 @@ test('S-04: an appointment across town — nothing planned on the way there, on 
   assert.equal(issue.shortfall_minutes, 45);
   assert.deepEqual(issue.because.slice(0, 2), [{ type: 'event', id: 'dentist', title: 'Dentist', minutes: 60 }, { type: 'travel', minutes: 45 }]);
 });
+
+test('S-01: I wake hours late — a realistic plan, fixed work untouched', () => {
+  // Work 09:00–17:00 on weekdays, a personal evening 17:30–23:30 at 65%, sleep 23:30–07:30, days
+  // from 04:00. The plan was made for 09:00; the owner starts the day later and today is planned again.
+  const win = (area, start_ts, end_ts, discretionary = false) => ({ start_ts, end_ts, area, discretionary });
+  const shape = { focus: { preferred: 90, min: 25, max: 120 }, recovery: { minutes: 15, min: 10 }, smallTask: 15, transition: { sameContext: 0, fallback: 15, pairs: {} } };
+  const make = (dayOff) => {
+    const windows = [];
+    const busy = [];
+    const days = [];
+    for (let d = 0; d < 8; d++) {
+      if (d === 0 && dayOff) windows.push(win('personal', at(d, 9), at(d, 19), true));
+      else {
+        if (d < 5) windows.push(win('work', at(d, 9), at(d, 17)));
+        windows.push(win('personal', at(d, 17, 30), at(d, 23, 30)));
+      }
+      busy.push({ start_ts: at(d, 23, 30), end_ts: at(d + 1, 7, 30), type: 'sleep' });
+      days.push({ day: `d${d}`, from: at(d, 4), to: at(d + 1, 4), percent: 65 });
+    }
+    return { windows, busy, days, shape, events: [], settings };
+  };
+  const today = { from: at(0, 4), to: at(1, 4) };
+  const tasks = [
+    task({ id: 'slides', title: 'Slides', duration_minutes: 330, deadline_ts: at(0, 17), deadline_kind: 'hard', created_at: 1 }),
+    task({ id: 'report', title: 'Report', duration_minutes: 120, created_at: 2 }),
+    task({ id: 'garden', title: 'Garden', category: 'personal', duration_minutes: 600, created_at: 3 }),
+  ];
+  const wake = (base, woken, list = tasks) => {
+    const before = plan({ ...base, tasks: list, now: at(0, 9) });
+    const after = plan({ ...base, tasks: list, now: woken, previous: before.blocks, previousShape: before.shape, rebuildDay: today });
+    return { before, after, on: (id, from, to) => after.blocks.filter((b) => b.task_id === id && b.start_ts >= from && b.start_ts < to) };
+  };
+  const span = (list) => list.map((b) => [b.start_ts, b.end_ts]);
+  const minutes = (list) => list.reduce((sum, b) => sum + (b.end_ts - b.start_ts) / MIN, 0);
+
+  // (a) A workday, woken at 11:40: the block that "began" at 09:00 is gone; work runs 11:45–17:00 in
+  // sessions with breaks, nothing of work after 17:00, the evening to 65% of what it has.
+  const a = wake(make(false), at(0, 11, 40));
+  assert.deepEqual(span(a.before.blocks.filter((b) => b.start_ts < at(0, 12))), [[at(0, 9), at(0, 10, 30)], [at(0, 10, 45), at(0, 12, 15)]]);
+  assert.deepEqual(span(a.on('slides', today.from, today.to)), [[at(0, 11, 45), at(0, 13, 15)], [at(0, 13, 30), at(0, 15)], [at(0, 15, 15), at(0, 16, 45)]]);
+  assert.deepEqual(a.after.shape.filter((r) => r.start_ts < at(0, 17)).map((r) => [r.kind, r.start_ts]), [['recovery', at(0, 13, 15)], ['recovery', at(0, 15)], ['recovery', at(0, 16, 45)]]);
+  assert.equal(a.after.blocks.some((b) => b.start_ts < at(0, 11, 45)), false, 'nothing before the start');
+  assert.deepEqual(span(a.on('garden', today.from, today.to)), [[at(0, 17, 30), at(0, 19)], [at(0, 19, 15), at(0, 20, 45)], [at(0, 21), at(0, 21, 45)]]);
+  assert.equal(minutes(a.on('garden', today.from, today.to)), 225, '65% of six hours, to the quarter hour');
+  assert.equal(a.after.blocks.some((b) => b.end_ts > at(0, 23, 30) && b.start_ts < at(1, 7, 30)), false, 'nothing at night');
+  // The two hours of the report that no longer fit today are on Tuesday.
+  assert.deepEqual(a.on('report', today.from, today.to), []);
+  assert.equal(minutes(a.on('report', at(1, 4), at(2, 4))), 120);
+  // The slides due at 17:00 cannot fit: an issue that names what is in the way.
+  assert.deepEqual(a.after.issues.map((i) => [i.kind, i.task_id, i.shortfall_minutes, i.because]), [
+    ['hard_deadline_miss', 'slides', 60, [{ type: 'fragments', minutes: 45 }, { type: 'breaks', minutes: 30 }, { type: 'too_late', minutes: 15 }]],
+  ]);
+  // Later days keep their positions.
+  for (const b of a.before.blocks.filter((x) => x.start_ts >= at(1, 17))) assert.ok(a.after.blocks.some((x) => x.id === b.id && x.start_ts === b.start_ts), b.task_id);
+
+  // (b) A day off, woken at 13:10: the first block is at 13:15 and the target applies to 13:15–19:00.
+  const b = wake(make(true), at(0, 13, 10), tasks.slice(2));
+  const offToday = b.after.blocks.filter((x) => x.start_ts < at(0, 19));
+  assert.equal(Math.min(...offToday.map((x) => x.start_ts)), at(0, 13, 15));
+  assert.equal(minutes(offToday.filter((x) => x.task_id === 'garden')), 210, '65% of 5h45, to the quarter hour');
+
+  // (c) Woken at 16:45 with fifteen minutes of work hours left: no work today, none in the evening.
+  const c = wake(make(false), at(0, 16, 45));
+  assert.deepEqual(c.after.blocks.filter((x) => x.task_id !== 'garden' && x.start_ts < today.to), []);
+  assert.equal(c.after.blocks.some((x) => x.start_ts < at(0, 17, 30)), false);
+});

@@ -223,7 +223,7 @@ From P3 it also has `plan`, the plan currently stored (every value `null` before
 "plan": { "id": "…", "generated_at": 1765300000000, "reason": "task.changed", "duration_ms": 4, "moved_minutes": 0, "issues": 0 }
 ```
 
-`reason` is why that plan was made (`task.changed`, `event.changed`, `settings.changed`, `calendar.synced`, `capture.processed`, `federation`, `startup`, `tick`, `retry`, `manual`, `block.locked`; from P4 also `day.profile`, `profile.changed`). `issues` is a count. A replan that changes nothing stores no plan, so these describe the last plan that changed something.
+`reason` is why that plan was made (`task.changed`, `event.changed`, `settings.changed`, `calendar.synced`, `capture.processed`, `federation`, `startup`, `tick`, `retry`, `manual`, `block.locked`; from P4 also `day.profile`, `profile.changed`, `day.started`). `issues` is a count. A replan that changes nothing stores no plan, so these describe the last plan that changed something.
 
 From P4 it also has `profile: { "version": 7, "day_shape": true }`: the operating profile's version and whether day shape is on (§4a.6).
 
@@ -476,7 +476,7 @@ Field messages: `required`, `invalid`, `too long`, `out of range`, `off step`, `
              "busy": [{ "start_ts": 0, "end_ts": 0, "type": "commute" }], "sleep": null }] }
 ```
 
-`from`/`to` are the day's edges; `windows` and `busy` are clipped to them. `override` is true when the date has its own day type. `shape.on` is the profile's `day_shape`; `offer` is true while it is off because an existing database was migrated and the owner has not answered. `sleep` is the night that begins on that date (`sleep.bedtime_minute` for `sleep.minutes`) and `null` while day shape is off; while it is on, sleep is also in `busy`. `started_at`/`start_source` say when the day was started (filled from a later task). Reading writes nothing.
+`from`/`to` are the day's edges; `windows` and `busy` are clipped to them. `override` is true when the date has its own day type. `shape.on` is the profile's `day_shape`; `offer` is true while it is off because an existing database was migrated and the owner has not answered. `sleep` is the night that begins on that date (`sleep.bedtime_minute` for `sleep.minutes`) and `null` while day shape is off; while it is on, sleep is also in `busy`. `started_at`/`start_source` say when and how the day was started (`button`, `voice` or `widget`; §4a.7), `null` until it is. Reading writes nothing.
 
 ### 4a.5 New: travel before and after events and tasks; the plan lists what is not work
 
@@ -511,6 +511,20 @@ Keys and ranges (minutes on the 15-minute grid unless said): `day_shape` (boolea
 - `409 { code: "conflict", current }` when `version` is sent and is not the current one; without `version` a write is never stale (§4.2).
 - Every write replans (reason `profile.changed`). When a value that shapes the plan changes (any key above, or a transition), the replan is fresh: pins and a block in progress stay, everything else is planned again under the new rules. Stating the value a key already has (as "Not now" on the offer does with `day_shape: false`) moves nothing.
 - With `day_shape` on the plan uses sessions, breaks, transitions, the share of personal time and the night's sleep (SCHEDULING.md §8); with it off the plan is block for block the plan of P3. `GET /api/day` reports `shape: { on, offer }`, `offer` being true while the value is `false` with source `migrated`.
+
+### 4a.7 New: Start my day
+
+Full sign-in only; no token scope reaches this route (a spoken "good morning" through `/api/say` starts the day too, §4a.8 when built).
+
+| Route | Request | Response |
+|---|---|---|
+| `POST /api/day/start` | `{ at?, source? }` | `{ ok: true, day, already_started, schedule }` |
+
+- **The day** is the one now belongs to by the rollover (`day.rollover_minute`, 04:00): at 01:00 it is the day before. `day` is that day's entry as `GET /api/day` gives it, with `started_at` and `start_source` set.
+- `at` (epoch ms, default now) is when the owner got up: not in the future and not more than six hours ago. `source` is `button` (default), `voice` or `widget`. Anything else is `400 { code: "invalid_request", fields }` (`at`: `out of range`; `source`: `invalid`) and nothing is written.
+- **Once a day.** The first start writes the day's `day_state` row. Any later start the same day answers `200` with `already_started: true`, the stored `started_at` and `start_source`, and the current plan; it writes nothing.
+- **With day shape on** the first start replans (reason `day.started`): no block of that day carried from the last plan is kept except pins: what was planned while the owner slept is gone, and today is planned again from now under every rule. Later days keep their blocks as in any replan. Work windows and the night do not move: a late start makes the day shorter. **With day shape off** the start is recorded and nothing is planned.
+- Nothing starts the day by itself: opening the app or reading the day never writes it.
 
 ---
 
