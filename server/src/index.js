@@ -88,7 +88,7 @@ applyTimeZone(getSettings().timeZone);
 // Background changes (a replan, a calendar sync, a capture sorted after its reply) move the
 // revision; HTTP writes move it through the counter installSchedule adds.
 const events = createDispatcher();
-for (const type of ['plan.changed', 'calendar.synced', 'capture.processed']) events.on(type, () => bumpRevision(db));
+for (const type of ['plan.changed', 'events.changed', 'calendar.synced', 'capture.processed']) events.on(type, () => bumpRevision(db));
 // Every replan goes through here, naming why it ran (stored with the plan).
 const planDeps = { getSettings, refreshSeries, makeId: uid, emit: events.emit };
 const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
@@ -325,16 +325,16 @@ app.post('/api/sources', async (req, res) => {
   db.prepare(`INSERT INTO calendar_sources (id, name, type, url, username, password, push_enabled, created_at)
     VALUES (@id, @name, @type, @url, @username, @password, @push_enabled, @created_at)`).run(source);
   const fresh = db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(source.id);
-  const result = await syncSource(fresh);
-  const schedule = replanNow('calendar.synced'); // pushed blocks reflect the busy time just imported
+  const { changed: _, ...result } = await syncSource(fresh);
+  const schedule = replanNow('calendar.synced', { inputsChanged: true }); // pushed blocks reflect the busy time just imported
   const push = await pushToSource(fresh);
   res.json({ source: { ...source, password: undefined }, sync: result, push, schedule });
 });
 app.post('/api/sources/:id/sync', async (req, res) => {
   const source = db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(req.params.id);
   if (!source) return res.status(404).json({ error: 'Not found' });
-  const result = await syncSource(source);
-  const schedule = replanNow('calendar.synced');
+  const { changed, ...result } = await syncSource(source);
+  const schedule = replanNow('calendar.synced', { inputsChanged: Boolean(changed) });
   const push = await pushToSource(source);
   res.json({ sync: result, push, schedule });
 });
@@ -611,7 +611,7 @@ startTick([
   {
     name: 'calendar',
     run: every(syncEveryMs, async () => {
-      if (await syncAllSources(() => replanNow('calendar.synced'))) events.emit('calendar.synced');
+      if (await syncAllSources((changed) => replanNow('calendar.synced', { inputsChanged: changed }))) events.emit('calendar.synced');
     }),
   },
   { name: 'plan', run: (now) => { replanIfDue(db, now, planDeps); } },

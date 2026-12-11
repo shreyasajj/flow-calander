@@ -8,7 +8,8 @@ import { dayKey } from './recurrence.js';
 
 /**
  * Replans that nothing but the clock asked for: no input was changed through the API. Their issues
- * are compared apart from the passage of time (plan-store.js storePlan).
+ * are compared apart from the passage of time (plan-store.js storePlan), unless the caller says the
+ * inputs did change (`inputsChanged`: a calendar sync that changed events).
  */
 export const CLOCK_REASONS = new Set(['tick', 'retry', 'startup', 'calendar.synced']);
 
@@ -30,19 +31,23 @@ export function computePlan(db, now, deps, options = {}) {
 }
 
 /**
- * Top up repeating events, plan, store the differences, tell listeners. On failure sets kv
- * plan_dirty and rethrows; on success clears it. Records kv plan_day (the local day of `now`)
- * when it changes.
- * deps = { getSettings(), refreshSeries(now), makeId(), emit(type, payload) }
+ * Top up repeating events, plan, store the differences, tell listeners: 'plan.changed' when the
+ * plan changed, else 'events.changed' when only repeat occurrences were added or moved. On failure
+ * sets kv plan_dirty and rethrows; on success clears it. Records kv plan_day (the local day of
+ * `now`) when it changes.
+ * deps = { getSettings(), refreshSeries(now) → occurrences written, makeId(), emit(type, payload) }
+ * options = { fresh?, inputsChanged? }
  * → the stored schedule (readPlan)
  */
 export function replan(db, reason, now, deps, options = {}) {
   const started = performance.now();
   let stored;
+  let occurrences;
   try {
-    deps.refreshSeries(now);
+    occurrences = deps.refreshSeries(now) || 0;
     const plan = computePlan(db, now, deps, options);
-    stored = storePlan(db, plan, { reason, now, durationMs: Math.round(performance.now() - started), makeId: deps.makeId, clock: CLOCK_REASONS.has(reason) });
+    const clock = CLOCK_REASONS.has(reason) && !options.inputsChanged;
+    stored = storePlan(db, plan, { reason, now, durationMs: Math.round(performance.now() - started), makeId: deps.makeId, clock });
     deleteKv(db, 'plan_dirty');
     setKv(db, 'plan_day', dayKey(now));
   } catch (e) {
@@ -50,6 +55,7 @@ export function replan(db, reason, now, deps, options = {}) {
     throw e;
   }
   if (stored.changed) deps.emit('plan.changed', { planId: stored.planId, reason, moved_minutes: stored.moved_minutes });
+  else if (occurrences > 0) deps.emit('events.changed', { reason, occurrences });
   return readPlan(db);
 }
 

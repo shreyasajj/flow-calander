@@ -379,3 +379,29 @@ test('a calendar sync, the tick and start-up compare issues apart from the clock
   replan(db, 'task.changed', at(0, 21), deps);
   assert.equal(count('plans'), 2, 'a write shows every reason as it is now');
 });
+
+// ---------- what clients are told ----------
+
+test('a replan that only tops up or slides repeat occurrences still tells clients the events changed', () => {
+  const { db, deps, calls } = setup({ tasks: [{ id: 'a' }] });
+  replan(db, 'task.changed', at(0, 8), deps);
+  calls.emitted.length = 0;
+  replan(db, 'tick', at(0, 8), { ...deps, refreshSeries: () => 3 });
+  assert.deepEqual(calls.emitted, [['events.changed', { reason: 'tick', occurrences: 3 }]]);
+  replan(db, 'tick', at(0, 8), { ...deps, refreshSeries: () => 0 });
+  assert.equal(calls.emitted.length, 1, 'nothing moved, nothing said');
+});
+
+test('a calendar sync that changed events compares the issues exactly', () => {
+  const t = { id: 'due', duration_minutes: 240, min_chunk_minutes: 240, deadline_ts: at(0, 13), deadline_kind: 'hard' };
+  const { db, deps } = setup({ tasks: [t], events: [{ id: 'ev', title: 'Standup', start_ts: at(0, 10), end_ts: at(0, 11) }] });
+  db.prepare("UPDATE tasks SET deadline_kind = 'hard'").run();
+  const title = () => readPlan(db).issues[0].because.find((b) => b.type === 'event').title;
+  replan(db, 'task.changed', at(0, 8), deps);
+  assert.equal(title(), 'Standup');
+  db.prepare("UPDATE events SET title = 'Standup with the client'").run();
+  replan(db, 'calendar.synced', at(0, 8), deps);
+  assert.equal(title(), 'Standup', 'not told that events changed: compared apart from the clock');
+  replan(db, 'calendar.synced', at(0, 8), deps, { inputsChanged: true });
+  assert.equal(title(), 'Standup with the client');
+});

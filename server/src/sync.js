@@ -73,22 +73,31 @@ export async function syncSource(source) {
       // Never re-import blocks Flow itself pushed or published (feedback loop).
       .filter((o) => !o.uid.startsWith('flow-'));
 
+    // An event keeps its row id from sync to sync (by its UID), so what refers to it (an issue's
+    // reasons) stays right; `changed` says whether any event was added, changed or removed.
     const apply = db.transaction(() => {
+      const shape = (rows) => JSON.stringify(rows.map((r) => [r.external_uid, r.title, r.start_ts, r.end_ts, r.all_day]).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+      const before = db.prepare('SELECT id, external_uid, title, start_ts, end_ts, all_day FROM events WHERE source_id = ?').all(source.id);
+      const idOf = new Map(before.map((r) => [r.external_uid, r.id]));
       db.prepare('DELETE FROM events WHERE source_id = ?').run(source.id);
       const insert = db.prepare(`INSERT INTO events
         (id, title, start_ts, end_ts, color, all_day, source_id, external_uid, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       const seen = new Set();
+      const after = [];
       for (const o of occurrences) {
         if (seen.has(o.uid)) continue;
         seen.add(o.uid);
-        insert.run(uid(), o.title, o.start, o.end, '#636e72', o.allDay ? 1 : 0, source.id, o.uid, Date.now());
+        const row = { external_uid: o.uid, title: o.title, start_ts: o.start, end_ts: o.end, all_day: o.allDay ? 1 : 0 };
+        insert.run(idOf.get(o.uid) ?? uid(), row.title, row.start_ts, row.end_ts, '#636e72', row.all_day, source.id, o.uid, Date.now());
+        after.push(row);
       }
       db.prepare('UPDATE calendar_sources SET last_sync_ts = ?, last_error = NULL WHERE id = ?')
         .run(Date.now(), source.id);
+      return shape(before) !== shape(after);
     });
-    apply();
-    return { ok: true, imported: occurrences.length };
+    const changed = apply();
+    return { ok: true, imported: occurrences.length, changed };
   } catch (e) {
     db.prepare('UPDATE calendar_sources SET last_error = ? WHERE id = ?').run(e.message, source.id);
     return { ok: false, error: e.message };
@@ -168,12 +177,16 @@ export async function cleanupPushedBlocks(sourceId) {
   db.prepare('DELETE FROM pushed_blocks WHERE source_id = ?').run(sourceId);
 }
 
-/** Sync every source, replan once if there is one, then push. Run by the server tick. → the number of sources */
+/**
+ * Sync every source, replan once if there is one (`rebuild(changed)`: whether any source's events
+ * changed), then push. Run by the server tick. → the number of sources
+ */
 export async function syncAllSources(rebuild) {
   const sources = db.prepare('SELECT * FROM calendar_sources').all();
-  for (const s of sources) await syncSource(s);
+  let changed = false;
+  for (const s of sources) changed = Boolean((await syncSource(s)).changed) || changed;
   // Rebuild first so the pushed blocks reflect the freshly imported busy time.
-  if (sources.length > 0) rebuild?.();
+  if (sources.length > 0) rebuild?.(changed);
   for (const s of sources) {
     if (s.push_enabled) await pushToSource(s);
   }

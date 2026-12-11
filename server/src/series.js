@@ -107,24 +107,27 @@ export function detachOccurrence(event, { keep }) {
 /**
  * Generate missing occurrences up to SERIES_DAYS ahead, then lay out the flexible ones. A series
  * that keeps its zone counts its days and places its time on that zone's clock.
+ * → how many occurrences were added or moved
  */
 export function refreshSeries(now) {
   const horizon = now + SERIES_DAYS * 24 * 60 * MIN;
   const insert = db.prepare(`INSERT OR IGNORE INTO events (id, title, start_ts, end_ts, color, created_at,
     series_id, occurrence_day, preferred_start_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const skipped = db.prepare('SELECT 1 FROM series_exceptions WHERE series_id = ? AND day = ?');
-  db.transaction(() => {
+  return db.transaction(() => {
+    let written = 0;
     for (const s of db.prepare('SELECT * FROM event_series').all().map(rowToSeries)) {
       for (const day of occurrenceDays(s, seriesDay(s, now), seriesDay(s, horizon))) {
         if (skipped.get(s.id, day)) continue;
         const start = s.keep_zone ? atMinuteIn(day, s.start_minute, s.zone) : atMinute(day, s.start_minute);
-        insert.run(uid(), s.title, start, start + s.duration_minutes * MIN, s.color, now, s.id, day, start);
+        written += insert.run(uid(), s.title, start, start + s.duration_minutes * MIN, s.color, now, s.id, day, start).changes;
       }
     }
-    layout(now);
+    return written + layout(now);
   })();
 }
 
+/** → how many occurrences moved */
 function layout(now) {
   const rows = db.prepare(`SELECT e.id, e.start_ts, e.end_ts, e.preferred_start_ts, e.series_id, s.fixed
     FROM events e LEFT JOIN event_series s ON s.id = e.series_id WHERE e.all_day = 0 AND e.end_ts > ?`).all(now);
@@ -136,10 +139,12 @@ function layout(now) {
   );
   // Only what moved is written, so a replan with nothing new writes nothing.
   const update = db.prepare('UPDATE events SET start_ts = ?, end_ts = ?, conflict = ? WHERE id = ? AND (start_ts != ? OR end_ts != ? OR conflict != ?)');
+  let moved = 0;
   for (const p of placed) {
     const conflict = p.conflict ? 1 : 0;
-    update.run(p.start_ts, p.end_ts, conflict, p.id, p.start_ts, p.end_ts, conflict);
+    moved += update.run(p.start_ts, p.end_ts, conflict, p.id, p.start_ts, p.end_ts, conflict).changes;
   }
+  return moved;
 }
 
 /** All events, each occurrence carrying its series' rule (`repeat`), `fixed`, `keep_zone` and `zone`. */

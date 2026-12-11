@@ -63,6 +63,31 @@ describe('happy paths', () => {
     assert.deepEqual((await syncedEvents()).map((e) => e.title).sort(), ['Retro', 'Standup (moved)']);
   });
 
+  test('a sync that changes an event stores the reasons as they are now', async () => {
+    const { data: settings } = await server.api('/settings');
+    await server.api('/settings', { method: 'PUT', body: { workHours: Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }])) } });
+    const t = Math.ceil(Date.now() / (15 * 60 * 1000)) * 15 * 60 * 1000 + 3 * H;
+    cal.on('GET /feed.ics', { body: ics(['a', 'Standup', t]) });
+    const { data } = await addSource({ name: 'Work', url: `${cal.url}/feed.ics` });
+    const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Due', duration_minutes: 240, min_chunk_minutes: 240, deadline_ts: t + H, deadline_kind: 'hard' } });
+    try {
+      const reason = async () => (await server.api('/schedule')).data.issues.find((i) => i.task_id === created.task.id)?.because.find((b) => b.type === 'event');
+      assert.equal((await reason()).title, 'Standup');
+      const id = (await reason()).id;
+      cal.on('GET /feed.ics', { body: ics(['a', 'Standup with the client', t]) });
+      await server.api(`/sources/${data.source.id}/sync`, { method: 'POST' });
+      assert.deepEqual(await reason(), { type: 'event', id, title: 'Standup with the client', minutes: 60 }, 'the same event, renamed');
+      // A sync that changes nothing keeps the event and writes no plan.
+      const before = (await server.api('/schedule')).data.planId;
+      await server.api(`/sources/${data.source.id}/sync`, { method: 'POST' });
+      assert.equal((await server.api('/schedule')).data.planId, before);
+      assert.equal((await reason()).id, id);
+    } finally {
+      await server.api(`/tasks/${created.task.id}`, { method: 'DELETE' });
+      await server.api('/settings', { method: 'PUT', body: settings });
+    }
+  });
+
   test('CalDAV import sends credentials and a time-range query', async () => {
     cal.on('REPORT /dav/work/', { status: 207, headers: { 'Content-Type': 'application/xml' }, body: multistatus(ics(['dav-1', 'Planning', tomorrow()])) });
     const { data } = await addSource({ name: 'Nextcloud', type: 'caldav', url: `${cal.url}/dav/work/`, username: 'me', password: 's3cret' });
