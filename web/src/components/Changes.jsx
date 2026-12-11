@@ -76,9 +76,15 @@ function Recent({ buddies, refresh, notify }) {
   );
 }
 
-/** What Flow does by itself (GET /autonomy): the server's words, the level in words, and the switch this page has. */
+/** What Flow never does by itself (the floor classes of GET /autonomy), said once instead of a row each. */
+const FLOOR = 'Flow never deletes anything, changes your hours or sends data out by itself.';
+
+/**
+ * What Flow does by itself (GET /autonomy): the things it does, each in the server's words with the
+ * level in words and the switch this page has; then what it never does, in one sentence.
+ */
 function ByItself({ policy, onSwitch }) {
-  const rows = policy.classes.filter((c) => describeLevel(c.level));
+  const rows = policy.classes.filter((c) => !c.floor && describeLevel(c.level));
   return (
     <details className="changes-fold">
       <summary>What Flow does by itself</summary>
@@ -98,6 +104,7 @@ function ByItself({ policy, onSwitch }) {
           </li>
         ))}
       </ul>
+      <p className="hint">{FLOOR}</p>
     </details>
   );
 }

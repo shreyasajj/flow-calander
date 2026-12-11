@@ -56,7 +56,8 @@ describe('<Changes>', () => {
     expect(rows[1]).toHaveTextContent(/^.* Flow 2 tasks from what you said/);
     expect(rows[2]).toHaveTextContent('Sam ‘Bring cake’ added by Sam');
     expect(rows[3]).toHaveTextContent('Said to Flow Planned the rest of today again from 3 PM');
-    expect(rows[4]).toHaveTextContent('Settings changed Flow keeps only a note of this.');
+    // A note of something done (an audit line) needs no sentence of why: it was never a thing to take back.
+    expect(rows[4].textContent.endsWith('Settings changed')).toBe(true);
     expect(rows[5]).toHaveTextContent('‘Gym’ changed Repeating events cannot be taken back here.');
     for (const i of [4, 5, 6, 7]) expect(within(rows[i]).queryByRole('button')).toBeNull();
     expect(rows[6].textContent.endsWith('Something new')).toBe(true);
@@ -139,14 +140,15 @@ describe('<Changes>', () => {
     });
     await userEvent.click(await screen.findByText('What Flow does by itself'));
     const rows = rowsOf('What Flow does by itself');
-    // A level this page does not know is left out; every other row is the server's words and the level in words.
+    // What Flow does: the server's words and the level in words; a level this page does not know is
+    // left out. What it never does by itself (the floor) is one sentence, not a row each.
     expect(rows.map((r) => r.textContent)).toEqual([
       'Moves blocks that are not pinned — Does it',
       'Makes a task from a clear commitment in something said — Does it Let Flow do this by itself',
       'Adds a task a buddy proposed — Does it and tells you',
-      'Deleting a task, event or project — Never by itself',
       'Lets a running session go on — Does it',
     ]);
+    expect(within(fold('What Flow does by itself').closest('details')).getByText('Flow never deletes anything, changes your hours or sends data out by itself.')).toBeInTheDocument();
     const box = within(rows[1]).getByRole('checkbox', { name: 'Let Flow do this by itself' });
     expect(box).toBeChecked();
     expect(screen.getAllByRole('checkbox')).toHaveLength(1); // the only switch this page has a control for

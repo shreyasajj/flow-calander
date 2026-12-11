@@ -662,8 +662,6 @@ export function describePlaced(placed, now = Date.now()) {
 const WHY_NOT = {
   repeating: 'Repeating events cannot be taken back here.',
   calendar: 'It happened on a calendar Flow only reads.',
-  audit: 'Flow keeps only a note of this.',
-  fact: 'Time worked stays counted.',
   is_undo: 'This was an undo.',
   too_large: 'Too large to take back.',
   too_old: 'Older than a week.',
