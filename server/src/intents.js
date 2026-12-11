@@ -408,7 +408,8 @@ function resetAnswer(db, deps) {
     sentences.push(`${q(s.title)} is ${s.short_minutes} minutes short for ${untilTime(s.deadline_ts, now)}.`);
     items.push(taskItem(s.task_id, s.title, null, s.deadline_ts));
   }
-  sentences.push(GO_BACK);
+  // Said only when something moved: there is then something to go back to.
+  if (data.moved_count) sentences.push(GO_BACK);
   return { spoken: sentences.join(' '), topic: 'day_reset', action: 'updated', items, data };
 }
 
@@ -449,8 +450,8 @@ function timeOffAnswer(text, deps) {
     const words = moves.map((m) => (m.to_ts === null ? `${q(m.title)} found no room` : `${q(m.title)} moved to ${untilTime(m.to_ts, now)}`));
     sentences.push(`${capital(more > 0 ? `${words.join(', ')} and ${more} more` : list(words))}.`);
     for (const m of moves) items.push(taskItem(m.task_id, m.title, m.to_ts, null));
+    sentences.push(GO_BACK);
   }
-  sentences.push(GO_BACK);
   return { spoken: sentences.join(' '), topic: 'time_off', action: 'created', items, data };
 }
 

@@ -10,10 +10,11 @@ import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { act, getLine, quoted, prune, IMAGES_KEPT_MS } from '../../src/journal.js';
-import { undo, UndoError, COMPENSATORS, describeBlocked } from '../../src/undo.js';
+import { undo, UndoError, COMPENSATORS, describeBlocked, thingsMoved, newTimes } from '../../src/undo.js';
 import { replan, planBefore, changeDays, latestPlanId } from '../../src/scheduler.js';
 import { JOURNALED } from '../../src/journal-triggers.js';
 import { seeded } from '../support/plan-corpus.js';
+import { resetMyDay } from '../../src/reset.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -151,7 +152,6 @@ test('a pin taken back after its block has passed or moved is refused as missing
   db.prepare('DELETE FROM schedule_blocks WHERE id = ?').run(block.id);
   assert.throws(() => undo(db, pin.journal.id, T0 + 2 * MIN, deps()), (e) => e.code === 'moved_on' && e.blocked[0].why === 'missing');
   assert.equal(describeBlocked([{ title: null, why: 'missing' }, { why: 'changed' }]), 'Something it changed is gone, and 1 more.');
-  assert.equal(describeBlocked([{ title: 'x', why: 'plan' }]), 'The plan could not be given back as it was.');
 });
 
 test('a day type set for Thursday goes back and Thursday is planned again; a day started by mistake can be started again', () => {
@@ -232,10 +232,11 @@ test('a plan-only act is taken back by its plan before; later, what is still val
   db.prepare("UPDATE tasks SET priority = 'low' WHERE id = 't2'").run();
   const out = undo(db, fresh1.journal.id, T0 + 2 * MIN, deps());
   assert.deepEqual(blocks().map((b) => [b.id, b.start_ts]), before.map((b) => [b.id, b.start_ts]));
-  assert.deepEqual(out.notes, [`${before.length} of ${before.length} blocks are where they were.`]);
+  // Everything back: nothing more is said.
+  assert.deepEqual(out.notes, []);
   const late = doing(db, T0 + 3 * MIN, 'plan.fresh', 'again', () => {}, { planOnly: true, replanOptions: { fresh: true } });
   const out2 = undo(db, late.journal.id, T0 + 3 * H, deps());
-  assert.match(out2.notes[0] ?? '', /^\d+ of \d+ blocks are where they were\.$/);
+  assert.ok(out2.notes.every((note) => /^(1 thing has a new time|\d+ things have new times)\.$/.test(note)), JSON.stringify(out2.notes));
 });
 
 test('an undo raises the version, so an older copy is refused on its next save', () => {
@@ -304,23 +305,47 @@ test(`undoing an act at once gives back every row and the plan of before (${SEQU
       const out = randomAct(db, now, rnd);
       if (!out?.journal) continue;
       if (rnd() < 0.5) {
-        const acted = dump(db);
-        try {
-          undo(db, out.journal.id, now, deps());
-        } catch (e) {
-          // The planner could not give the plan back exactly: refused whole, nothing changed.
-          assert.deepEqual([e.code, e.blocked?.[0]?.why], ['moved_on', 'plan'], e.message);
-          assert.deepEqual(dump(db), acted, `sequence ${s}, act ${k}: a refused undo changed something`);
-          inexact += 1;
-          continue;
-        }
-        assert.deepEqual(dump(db), before, `sequence ${s}, act ${k} (${getLine(db, out.journal.id).verb})`);
+        const { notes } = undo(db, out.journal.id, now, deps());
+        const label = `sequence ${s}, act ${k} (${getLine(db, out.journal.id).verb})`;
+        const { schedule_blocks: blocks, ...rows } = dump(db);
+        const { schedule_blocks: blocksBefore, ...rowsBefore } = before;
+        // The rows are always given back exactly; the blocks (id, task, time, piece, pin) unless a note says how many moved.
+        assert.deepEqual(rows, rowsBefore, label);
+        const moved = notes.find((note) => /new times?\.$/.test(note));
+        if (moved) inexact += 1;
+        else assert.deepEqual(blocks, blocksBefore, label);
         undone += 1;
       }
     }
   }
   assert.ok(undone > SEQUENCES * 2, `${undone} acts undone`);
-  assert.ok(inexact <= undone / 50, `${inexact} undos refused because the plan could not be given back, of ${undone + inexact}`);
+  assert.ok(inexact <= undone / 50, `${inexact} undos whose plan was made again, of ${undone}`);
+});
+
+const RESET_SEEDS = Number(process.env.UNDO_RESET_SEEDS ?? 100);
+
+test(`a reset or a fresh plan undone at the same moment gives back exactly the plan before (${RESET_SEEDS} seeds)`, () => {
+  const inexact = [];
+  let tried = 0;
+  for (let s = 1; s <= RESET_SEEDS; s++) {
+    const rnd = seeded(3000 + s);
+    const db = fresh();
+    let now = T0 + Math.floor(rnd() * 10) * H;
+    for (let k = 0; k < 6; k++) {
+      now += Math.floor(rnd() * 60) * MIN;
+      randomAct(db, now, rnd);
+    }
+    replan(db, 'tick', now, deps());
+    const before = dump(db);
+    const reset = rnd() < 0.5;
+    const out = reset ? resetMyDay(db, now, deps()) : doing(db, now, 'plan.fresh', 'afresh', () => {}, { planOnly: true, replanOptions: { fresh: true } });
+    if (!out.journal) continue;
+    tried += 1;
+    const { notes } = undo(db, out.journal.id, now, deps());
+    if (JSON.stringify(dump(db)) !== JSON.stringify(before) || notes.length) inexact.push(`${s} ${reset ? 'reset' : 'fresh'}`);
+  }
+  assert.ok(tried >= RESET_SEEDS / 4, `${tried} resets and fresh plans changed something`);
+  assert.deepEqual(inexact, [], `not given back exactly: ${inexact.length} of ${tried}`);
 });
 
 test('an undo that is refused changes nothing, and undo twice is undo once', () => {
@@ -350,12 +375,7 @@ test('an undo that is refused changes nothing, and undo twice is undo once', () 
     // Undo twice is undo once.
     const last = randomAct(db, (now += 5 * MIN), rnd) ?? edit(db, now, touched ? 'a' : db.prepare('SELECT id FROM tasks').get()?.id ?? 'a', { title: 'z' });
     if (!last?.journal) continue;
-    try {
-      undo(db, last.journal.id, now + MIN, deps());
-    } catch (e) {
-      assert.equal(e.blocked?.[0]?.why, 'plan', e.message);
-      continue;
-    }
+    undo(db, last.journal.id, now + MIN, deps());
     const once = dump(db);
     assert.throws(() => undo(db, last.journal.id, now + 2 * MIN, deps()), (e) => e.code === 'already_undone');
     assert.deepEqual(dump(db), once);
@@ -437,4 +457,74 @@ test('a write the database refuses for a reason the checks do not know is an Und
 
 test('a refusal that names no row still says what happened', () => {
   assert.equal(describeBlocked([]), 'Something it changed is no longer as it was.');
+});
+
+// ---------- the plan: given back exactly when it can be, else made again with a note ----------
+
+/** Monday 09:07 local, three tasks of an hour planned one after another from 09:15. */
+const T907 = new Date(2030, 0, 7, 9, 7).getTime();
+function three() {
+  const db = fresh();
+  for (const [id, priority] of [['a', 'high'], ['b', 'medium'], ['c', 'low']]) {
+    db.prepare('INSERT INTO tasks (id, title, priority, duration_minutes, min_chunk_minutes, created_at) VALUES (?, ?, ?, 60, 30, 1)').run(id, id.toUpperCase(), priority);
+  }
+  replan(db, 'task.changed', T907, deps());
+  return db;
+}
+const blocksOf = (db) => db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks ORDER BY start_ts, id').all();
+
+test('a task deleted and an event put exactly where it was: the task comes back, planned elsewhere, and the undo says so', () => {
+  const db = three();
+  const first = blocksOf(db)[0];
+  const gone = doing(db, T907, 'task.delete', 'deleted', () => db.prepare('DELETE FROM tasks WHERE id = ?').run(first.task_id));
+  const plan = latestPlanId(db);
+  doing(db, T907, 'event.create', 'event', () => db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES ('e1', 'E', ?, ?, 1)").run(first.start_ts, first.end_ts));
+  assert.equal(latestPlanId(db), plan, 'the event moved nothing: no new plan was stored');
+  const out = undo(db, gone.journal.id, T907, deps());
+  assert.ok(db.prepare('SELECT 1 FROM tasks WHERE id = ?').get(first.task_id), 'the row is back');
+  assert.deepEqual(out.notes, ['1 thing has a new time.']);
+  const back = blocksOf(db).filter((b) => b.task_id === first.task_id);
+  assert.ok(back.length && back.every((b) => b.start_ts >= first.end_ts), 'planned after the event');
+});
+
+test('a task deleted before its block began, taken back after: every block is where it was', () => {
+  const db = three();
+  const before = blocksOf(db);
+  assert.equal(before[0].start_ts, new Date(2030, 0, 7, 9, 15).getTime());
+  const gone = doing(db, T907, 'task.delete', 'deleted', () => db.prepare('DELETE FROM tasks WHERE id = ?').run(before[0].task_id));
+  const out = undo(db, gone.journal.id, T907 + 9 * MIN, deps());
+  assert.deepEqual(blocksOf(db), before);
+  assert.deepEqual(out.notes, []);
+});
+
+test('the task in progress marked done and taken back a minute later: every block is where it was', () => {
+  const db = three();
+  const before = blocksOf(db);
+  const done = doing(db, T907 + 13 * MIN, 'task.done', 'done', () => db.prepare("UPDATE tasks SET status = 'done', completed_at = ? WHERE id = ?").run(T907 + 13 * MIN, before[0].task_id));
+  const out = undo(db, done.journal.id, T907 + 14 * MIN, deps());
+  assert.deepEqual(blocksOf(db), before);
+  assert.deepEqual(out.notes, []);
+});
+
+test('an inexact attempt leaves no trace: one undo line, one plan stored, and the revision of a single replan', () => {
+  const db = three();
+  const first = blocksOf(db)[0];
+  const gone = doing(db, T907, 'task.delete', 'deleted', () => db.prepare('DELETE FROM tasks WHERE id = ?').run(first.task_id));
+  doing(db, T907, 'event.create', 'event', () => db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES ('e1', 'E', ?, ?, 1)").run(first.start_ts, first.end_ts));
+  const plans = db.prepare('SELECT COUNT(*) AS n FROM plans').get().n;
+  const emitted = [];
+  undo(db, gone.journal.id, T907, { ...deps(), emit: (type) => emitted.push(type) });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM journal WHERE verb = 'journal.undo'").get().n, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM plans').get().n, plans + 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM journal WHERE undone_at IS NOT NULL").get().n, 1);
+  assert.ok(emitted.length >= 1);
+});
+
+test('things with new times count tasks whose blocks ahead differ in time, piece or pin', () => {
+  const b = (id, task, start, end, seq = 0, locked = 0) => ({ id, task_id: task, start_ts: start, end_ts: end, seq, locked });
+  const was = [b('1', 'a', 10, 20), b('2', 'b', 20, 30), b('3', 'c', 0, 5)];
+  assert.equal(thingsMoved(was, was, 6), 0);
+  assert.equal(thingsMoved(was, [b('1', 'a', 10, 20), b('2', 'b', 20, 30, 0, 1)], 6), 1, 'a pin differs; an ended block is not compared');
+  assert.equal(thingsMoved(was, [b('1', 'a', 10, 20, 1), b('9', 'd', 30, 40)], 6), 3);
+  assert.deepEqual([newTimes(1), newTimes(2)], ['1 thing has a new time.', '2 things have new times.']);
 });

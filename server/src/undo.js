@@ -1,7 +1,8 @@
 // Undo (docs/ARCHITECTURE.md §7.3): an act is taken back by applying its images backwards, only if
 // every row it touched is still as it left it; otherwise nothing is applied and the refusal says
-// what changed. A plan-only act (a reset, a fresh replan) is taken back by planning from the plan
-// before it. Time worked is a fact: it is never rolled back. Takes db; never imports ./db.js.
+// what changed. The plan before the act is given back when it can be; when it cannot, the plan is
+// made again and a note says how many things have new times. A plan-only act (a reset, a fresh
+// replan) is taken back by planning from the plan before it. Time worked is a fact: it is never rolled back. Takes db; never imports ./db.js.
 import { act, quoted, titleOf, IMAGES_KEPT_MS } from './journal.js';
 import { JOURNALED, BOOKKEEPING, columnsOf } from './journal-triggers.js';
 import { changeDays, latestPlanId } from './scheduler.js';
@@ -120,7 +121,6 @@ export function describeBlocked(blocked) {
   const [first] = blocked;
   if (!first) return 'Something it changed is no longer as it was.';
   const name = first.title ? quoted(first.title) : 'Something it changed';
-  if (first.why === 'plan') return 'The plan could not be given back as it was.';
   const what = { changed: 'was changed after it', missing: 'is gone', exists: 'is back' }[first.why];
   return `${name} ${what}${blocked.length > 1 ? `, and ${blocked.length - 1} more` : ''}.`;
 }
@@ -143,6 +143,32 @@ export function undo(db, id, now, deps) {
   }
 }
 
+/** The blocks of a plan that have not ended by `now`, as comparable keys, by task. */
+function aheadByTask(blocks, now) {
+  const out = new Map();
+  for (const b of blocks.filter((x) => x.end_ts > now)) {
+    const keys = out.get(b.task_id) ?? [];
+    keys.push(JSON.stringify([b.id, b.start_ts, b.end_ts, b.seq, Number(b.locked)]));
+    out.set(b.task_id, keys);
+  }
+  for (const keys of out.values()) keys.sort();
+  return out;
+}
+
+/** How many tasks have blocks ahead that are not as in `before` (id, time, piece and pin). */
+export function thingsMoved(before, after, now) {
+  const was = aheadByTask(before, now);
+  const is = aheadByTask(after, now);
+  const tasks = new Set([...was.keys(), ...is.keys()]);
+  return [...tasks].filter((t) => JSON.stringify(was.get(t) ?? []) !== JSON.stringify(is.get(t) ?? [])).length;
+}
+
+/** The note an undo ends with when the plan could not be given back as it was. */
+export const newTimes = (n) => (n === 1 ? '1 thing has a new time.' : `${n} things have new times.`);
+
+/** Thrown inside the savepoint of an exact attempt that did not give the plan back: rolls it back. */
+const INEXACT = Symbol('inexact');
+
 function undoNow(db, id, now, deps) {
   const entry = undoable(db, id, now);
   const compensator = COMPENSATORS.get(entry.verb);
@@ -150,41 +176,49 @@ function undoNow(db, id, now, deps) {
   const blocked = compensator ? [] : check(db, images);
   if (blocked.length) throw new UndoError('moved_on', `Not taken back: ${describeBlocked(blocked)} Nothing was changed.`, { blocked });
   const planBefore = entry.plan_before ? JSON.parse(entry.plan_before) : null;
-  // The plan before is given back when the act changed only the plan, or when no plan was stored
-  // since the one the act caused: then the undo is exact. Otherwise the plan is made again.
-  const plan = planBefore && (!images.length || latestPlanId(db) === (entry.plan_id ?? planBefore.plan_id)) ? planBefore : undefined;
-  let notes = [];
-  let journal;
-  const { schedule } = changeDays(db, now, deps, () => {
-    ({ journal } = act(db, {
-      actor: deps.actor,
-      verb: 'journal.undo',
-      summary: `Took back: ${entry.summary}`,
-      entity: entry.entity_type ? { type: entry.entity_type, id: entry.entity_id } : undefined,
-      captureId: deps.captureId,
-      undoOf: entry.id,
-    }, () => {
-      notes = compensator ? compensator(db, entry, now, deps) ?? [] : apply(db, images, now);
-      // A window taken away by undo forgets the plan its own removal would give back.
-      for (const image of images.filter((i) => i.tbl === 'day_windows' && i.op === 'insert')) db.prepare('DELETE FROM kv WHERE key = ?').run(`day_window_plan:${image.row_id}`);
-      db.prepare('UPDATE journal SET undone_at = ? WHERE id = ?').run(now, entry.id);
-    }, { makeId: deps.makeId, now: () => now }));
-  }, { plan, reason: 'journal.undo', release: !plan });
-  if (plan && images.length) {
-    // Undone at once: every row is as it was, so the plan must be the plan of before. When the
-    // planner does not give it back exactly, the undo is refused whole: never a third state.
-    const differs = plan.blocks.filter((p) => p.end_ts > now).find((p) => !schedule.blocks.some((b) => b.id === p.id && b.start_ts === p.start_ts && b.end_ts === p.end_ts))
-      ?? schedule.blocks.find((b) => !plan.blocks.some((p) => p.id === b.id));
-    if (differs) {
-      const task = db.prepare('SELECT title FROM tasks WHERE id = ?').get(differs.task_id);
-      const blocked = [{ table: 'schedule_blocks', row_id: differs.id, title: task?.title ?? null, why: 'plan' }];
-      throw new UndoError('moved_on', `Not taken back: ${describeBlocked(blocked)} Nothing was changed.`, { blocked });
+  /** Put the rows back and plan: from `plan` (the plan before, given back) or, without it, as any change. */
+  const run = (plan) => {
+    let notes = [];
+    let journal;
+    const { schedule } = changeDays(db, now, deps, () => {
+      ({ journal } = act(db, {
+        actor: deps.actor,
+        verb: 'journal.undo',
+        summary: `Took back: ${entry.summary}`,
+        entity: entry.entity_type ? { type: entry.entity_type, id: entry.entity_id } : undefined,
+        captureId: deps.captureId,
+        undoOf: entry.id,
+      }, () => {
+        notes = compensator ? compensator(db, entry, now, deps) ?? [] : apply(db, images, now);
+        // A window taken away by undo forgets the plan its own removal would give back.
+        for (const image of images.filter((i) => i.tbl === 'day_windows' && i.op === 'insert')) db.prepare('DELETE FROM kv WHERE key = ?').run(`day_window_plan:${image.row_id}`);
+        db.prepare('UPDATE journal SET undone_at = ? WHERE id = ?').run(now, entry.id);
+      }, { makeId: deps.makeId, now: () => now }));
+    }, { plan, reason: 'journal.undo', release: !plan });
+    return { journal, notes, schedule };
+  };
+  // The rows are given back exactly or not at all (above). The plan of before is given back when
+  // it can be: the act changed only the plan, or no plan was stored since the one it caused. An
+  // act that changed rows tries that in a savepoint; when the planner does not give every block
+  // ahead back as it was, the attempt is rolled back and the plan is made again from the rows.
+  const exact = planBefore && (!images.length || latestPlanId(db) === (entry.plan_id ?? planBefore.plan_id));
+  let out;
+  if (exact && images.length) {
+    try {
+      out = db.transaction(() => {
+        const tried = run(planBefore);
+        if (thingsMoved(planBefore.blocks, tried.schedule.blocks, now)) throw INEXACT;
+        return tried;
+      })();
+    } catch (e) {
+      if (e !== INEXACT) throw e;
+      out = run(undefined);
     }
+  } else {
+    out = run(exact ? planBefore : undefined);
   }
-  if (plan && !images.length) {
-    const back = schedule.blocks.filter((b) => plan.blocks.some((p) => p.id === b.id && p.start_ts === b.start_ts && p.end_ts === b.end_ts)).length;
-    const of = plan.blocks.filter((b) => b.end_ts > now).length;
-    if (of) notes = [...notes, `${back} of ${of} blocks are where they were.`];
-  }
-  return { journal, undone: { id: entry.id, summary: entry.summary }, notes, schedule };
+  // Everything back: nothing more is said. Otherwise, plainly, how many things have new times.
+  const moved = planBefore ? thingsMoved(planBefore.blocks, out.schedule.blocks, now) : 0;
+  const notes = moved ? [...out.notes, newTimes(moved)] : out.notes;
+  return { journal: out.journal, undone: { id: entry.id, summary: entry.summary }, notes, schedule: out.schedule };
 }

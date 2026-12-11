@@ -12,7 +12,7 @@ import { readPlan } from '../../src/plan-store.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { resetMyDay } from '../../src/reset.js';
-import { undo } from '../../src/undo.js';
+import { undo, thingsMoved, newTimes } from '../../src/undo.js';
 import { getLine } from '../../src/journal.js';
 import { ids } from '../support/plan-corpus.js';
 
@@ -130,19 +130,19 @@ for (const shape of [false, true]) {
     assert.ok(out.later_minutes >= 0);
   });
 
-  test(`${label}: undo after a reset gives back the plan of before; an hour later it keeps what is still valid and says how many`, () => {
+  test(`${label}: undo after a reset gives back the plan of before and says nothing more; an hour later it says how many things have new times`, () => {
     const { db, deps } = behind({ shape });
     const before = readPlan(db);
     const out = resetMyDay(db, at(0, 15), deps);
     const back = undo(db, out.journal.id, at(0, 15), { ...deps, actor: 'user' });
     assert.deepEqual(ahead(back.schedule.blocks, at(0, 15)), ahead(before.blocks, at(0, 15)));
-    assert.match(back.notes.at(-1), /^\d+ of \d+ blocks are where they were\.$/);
+    assert.deepEqual(back.notes, []);
 
     const later = behind({ shape });
     const r = resetMyDay(later.db, at(0, 15), later.deps);
     const out2 = undo(later.db, r.journal.id, at(0, 16, 15), { ...later.deps, actor: 'user' });
-    const [n, of] = out2.notes.at(-1).match(/^(\d+) of (\d+)/).slice(1).map(Number);
-    assert.ok(n <= of);
+    const moved = thingsMoved(JSON.parse(later.db.prepare('SELECT plan_before FROM journal WHERE id = ?').get(r.journal.id).plan_before).blocks, out2.schedule.blocks, at(0, 16, 15));
+    assert.deepEqual(out2.notes, moved ? [newTimes(moved)] : []);
   });
 }
 

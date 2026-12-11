@@ -86,7 +86,8 @@ for (const dayShape of [false, true]) {
       const { status, data: undone } = await send('POST', `/journal/${data.journal.id}/undo`);
       assert.equal(status, 200);
       assert.deepEqual(ahead(undone.schedule.blocks), ahead(before.blocks));
-      assert.match(undone.notes.at(-1), /^\d+ of \d+ blocks are where they were\.$/);
+      // Everything back: nothing more is said.
+      assert.deepEqual(undone.notes, []);
     });
 
     test('a scope other than today is refused, and nothing is written', async () => {

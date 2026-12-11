@@ -771,7 +771,9 @@ test('a command of P6 says what it did, and names only what its results list', (
     assert.ok(!('schedule' in (result.data ?? {})), 'the plan itself is not in the answer');
     // What changed offers its undo; what did not says so.
     if (result.action === 'none') assert.doesNotMatch(a.spoken, /undo that/);
-    if (result.action !== 'none' && intent !== 'undo') assert.match(a.spoken, /Say ‘undo that’ to go back\.$/);
+    // Said only when something moved.
+    if (result.action !== 'none' && intent !== 'undo' && result.data.moved_count) assert.match(a.spoken, /Say ‘undo that’ to go back\.$/);
+    else assert.doesNotMatch(a.spoken, /undo that/);
     // No blame, no penalty, no score.
     assert.doesNotMatch(a.spoken, /\b(?:fail\w*|overdue|lazy|should have|wasted|penalt\w*|blame|score|percent)\b|%/i, a.spoken);
   }
@@ -794,17 +796,17 @@ test('what the commands of P6 say', () => {
   assert.equal(say('day_reset', 'reset my day', { reset: () => RESETS[2] }, db),
     'I planned the rest of today again from 1 PM. Next: ‘Report’ at 3 PM. ‘Expenses’ and 1 more moved to later days. ‘Tax’ found no room. Say ‘undo that’ to go back.');
   const evening = (t) => say('time_off', 'clear my evening', { take: () => t });
-  assert.equal(evening(TAKES[0]), 'Tonight is yours until 11:30 PM. Nothing moved. Say ‘undo that’ to go back.');
+  assert.equal(evening(TAKES[0]), 'Tonight is yours until 11:30 PM. Nothing moved.');
   assert.equal(evening(TAKES[1]), 'Tonight is yours until 11:30 PM. ‘Expenses’ moved to tomorrow at 9 AM. Say ‘undo that’ to go back.');
   assert.equal(evening(TAKES[2]), 'Tonight is yours until 11:30 PM. ‘Tax’ will be later than you meant, by 60 minutes. ‘Expenses’ moved to tomorrow at 9 AM, ‘Slides’ found no room and 1 more. Say ‘undo that’ to go back.');
-  assert.equal(evening(TAKES[3]), 'Tonight is yours until 11:30 PM. 45 minutes of planned work found no room. Nothing moved. Say ‘undo that’ to go back.');
+  assert.equal(evening(TAKES[3]), 'Tonight is yours until 11:30 PM. 45 minutes of planned work found no room. Nothing moved.');
   assert.equal(evening(TAKES[4]), 'I have not changed anything. ‘Report’ would miss Friday at 12 PM by 90 minutes. 45 minutes would fit.');
   assert.equal(evening(TAKES[5]), 'I have not changed anything. ‘Report’ would miss Friday at 12 PM by 90 minutes.');
   assert.equal(evening(TAKES[6]), 'Tonight is already yours, until 11:30 PM. Nothing was changed.');
-  assert.equal(say('time_off', 'clear the next two hours', { take: () => TAKES[0] }), 'The next 2 hours are yours until 11:30 PM. Nothing moved. Say ‘undo that’ to go back.');
-  assert.equal(say('time_off', "I'm taking an hour off", { take: () => TAKES[0] }), 'The next hour is yours until 11:30 PM. Nothing moved. Say ‘undo that’ to go back.');
+  assert.equal(say('time_off', 'clear the next two hours', { take: () => TAKES[0] }), 'The next 2 hours are yours until 11:30 PM. Nothing moved.');
+  assert.equal(say('time_off', "I'm taking an hour off", { take: () => TAKES[0] }), 'The next hour is yours until 11:30 PM. Nothing moved.');
   assert.equal(say('time_off', 'clear the next 30 minutes', { take: () => TAKES[6] }), 'That time is already yours, until 11:30 PM. Nothing was changed.');
-  assert.equal(say('time_off', 'clear the next 20 hours', { take: () => TAKES[0] }), 'The longest I can take is 12 hours. The next 12 hours are yours until 11:30 PM. Nothing moved. Say ‘undo that’ to go back.');
+  assert.equal(say('time_off', 'clear the next 20 hours', { take: () => TAKES[0] }), 'The longest I can take is 12 hours. The next 12 hours are yours until 11:30 PM. Nothing moved.');
   const over = Object.assign(new Error('Invalid span'), { fields: { span: 'over' } });
   assert.equal(say('time_off', 'clear my evening', { take: () => { throw over; } }), 'The evening is already over. Nothing was changed.');
   assert.throws(() => say('time_off', 'clear my evening', { take: () => { throw new Error('disk'); } }), /disk/);
