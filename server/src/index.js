@@ -88,7 +88,7 @@ app.use('/api', express.json());
 
 // Sign-in, sign-out and the guard for the rest of /api; before oidc.install, so a password
 // session's sign-out is handled first.
-const { required: authRequired } = installAuth(app, { db, env: process.env, oidc, loginLimiter, uid });
+const { required: authRequired } = installAuth(app, { db, env: process.env, oidc, loginLimiter });
 oidc?.install(app, loginLimiter);
 
 // Lets the app's "connect to server" screen verify it found a Flow server.

@@ -14,9 +14,9 @@ const OPEN_WARNING = 'Flow is running without sign-in: anyone who can reach it c
 /**
  * Installs /api/auth, sign-in, sign-out and the guard for everything else under /api. Install it
  * before oidc.install, so its sign-out sees password sessions first.
- * @param {{ db, env, oidc, loginLimiter, uid }} deps   @returns {{ required: boolean }}
+ * @param {{ db, env, oidc, loginLimiter }} deps   @returns {{ required: boolean }}
  */
-export function installAuth(app, { db, env, oidc, loginLimiter, uid }) {
+export function installAuth(app, { db, env, oidc, loginLimiter }) {
   const password = env.APP_PASSWORD || '';
   const required = Boolean(password || oidc);
   // Password sessions stay alive while they are used; Authelia sessions keep their fixed lifetime.
