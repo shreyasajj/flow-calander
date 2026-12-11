@@ -290,8 +290,9 @@ const occurrenceOf = (seriesId, day) => {
 // the planning zone changes. The zone recorded is the planning zone when it is switched on.
 app.post('/api/events', (req, res) => {
   const { title, start_ts, end_ts, color = '#0984e3', repeat = null, fixed = false, keep_zone: keepZone } = req.body || {};
-  if (!title?.trim() || !Number.isFinite(start_ts) || !Number.isFinite(end_ts) || end_ts <= start_ts) {
-    return res.status(400).json({ error: 'Title, start and end (after start) are required' });
+  // Times are whole milliseconds, as every stored time is.
+  if (!title?.trim() || !Number.isInteger(start_ts) || !Number.isInteger(end_ts) || end_ts <= start_ts) {
+    return res.status(400).json({ error: 'Title, start and end (after start, in whole milliseconds) are required' });
   }
   const now = Date.now();
   const summary = `${quoted(title.trim())} added`;
@@ -350,10 +351,13 @@ app.patch('/api/events/:id', (req, res) => {
   } catch (err) {
     return res.status(400).json({ error: err.message });
   }
+  for (const k of ['start_ts', 'end_ts']) {
+    if (body[k] !== undefined && body[k] !== null && !Number.isInteger(body[k])) return res.status(400).json({ error: 'Start and end are whole milliseconds' });
+  }
   const e = {
     title: body.title?.trim() || existing.title,
-    start_ts: Number.isFinite(body.start_ts) ? body.start_ts : existing.start_ts,
-    end_ts: Number.isFinite(body.end_ts) ? body.end_ts : existing.end_ts,
+    start_ts: Number.isInteger(body.start_ts) ? body.start_ts : existing.start_ts,
+    end_ts: Number.isInteger(body.end_ts) ? body.end_ts : existing.end_ts,
     color: body.color || existing.color,
     ...travel,
   };

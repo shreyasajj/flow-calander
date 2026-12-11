@@ -462,3 +462,16 @@ describe('a save of what is already stored', () => {
     assert.equal(count(), from);
   });
 });
+
+describe('times sent as fractions', () => {
+  test('an event with a time that is not a whole number of milliseconds is refused; whole ones are taken back at once', async () => {
+    const start = Math.ceil((Date.now() + DAY) / (15 * MIN)) * 15 * MIN;
+    const odd = await send('POST', '/events', { title: 'Fraction', start_ts: start + 0.123456789, end_ts: start + 60 * MIN });
+    assert.equal(odd.status, 400);
+    assert.equal((await server.api('/events')).data.filter((e) => e.title === 'Fraction').length, 0);
+    const made = await send('POST', '/events', { title: 'Whole', start_ts: start, end_ts: start + 60 * MIN });
+    assert.equal((await send('POST', `/journal/${made.data.journal.id}/undo`)).status, 200);
+    const moved = await send('POST', '/events', { title: 'Moved', start_ts: start, end_ts: start + 60 * MIN });
+    assert.equal((await send('PATCH', `/events/${moved.data.event.id}`, { start_ts: start + 0.5 })).status, 400);
+  });
+});
