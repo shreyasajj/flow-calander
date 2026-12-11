@@ -15,6 +15,7 @@ import { obligationsOf } from '../../src/obligations.js';
 import { planInput } from '../../src/scheduler.js';
 import { readPlan } from '../../src/plan-store.js';
 import { scenario, ids, cpuMedian } from '../support/plan-corpus.js';
+import { runIntent } from '../../src/intents.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -151,6 +152,31 @@ test('the state changes as time passes, with nothing written in between', () => 
   assert.equal(late.obligations[0].state, 'due_to_start');
   assert.deepEqual([late.next_action.task_id, late.next_action.reason[0].term], ['a', 'past_recommended_start']);
   assert.equal(changes(), before);
+});
+
+test('every shortfall said or returned for a task is the plan\'s own, where the plan holds an issue for it', () => {
+  // Day shape on: eight hours due tomorrow at noon, from 13:00. The plan is 90 minutes short; the
+  // walk, with shorter breaks than the planner keeps, would find 75. The answer follows the plan.
+  const { db, deps } = setup({ shape: true, tasks: [{ id: 'grant', title: 'Grant', duration_minutes: 480, deadline_ts: at(1, 12), deadline_kind: 'hard' }] });
+  const now = at(0, 13);
+  replan(db, 'test', now, deps);
+  const issue = readPlan(db).issues.find((i) => i.task_id === 'grant');
+  assert.equal(issue.shortfall_minutes, 90);
+  const today = readToday(db, now, deps);
+  assert.equal(today.obligations[0].short_minutes, 90);
+  assert.equal(readObligations(db, now, deps).obligations[0].short_minutes, 90);
+  assert.deepEqual(today.freedom.caution.map((c) => c.short_minutes), [90]);
+  const terms = [today.next_action, ...today.next_action.alternatives].flatMap((a) => a.reason).filter((r) => r.term === 'at_risk');
+  assert.ok(terms.every((r) => r.short_minutes === 90));
+  assert.equal(explainRecommendation(db, now, deps).facts?.short_minutes ?? 90, 90);
+  const block = readPlan(db).blocks.find((b) => b.task_id === 'grant');
+  assert.equal(explainBlock(db, now, deps, block.id).facts.short_minutes, 90);
+  const ask = (intent) => runIntent(db, intent, { now, today: (n) => readToday(db, n, deps), obligations: (n) => readObligations(db, n, deps), explain: (n) => explainRecommendation(db, n, deps) }).spoken;
+  for (const intent of ['obligations', 'freedom', 'next_action', 'why']) {
+    const said = [...ask(intent).matchAll(/(\d+) minutes (short|behind)/g)].map((m) => Number(m[1]));
+    assert.ok(said.every((n) => n === 90), `${intent}: ${ask(intent)}`);
+  }
+  assert.match(ask('obligations'), /90 minutes/);
 });
 
 test('an all-day event is not a commitment in time', () => {
@@ -330,7 +356,7 @@ test('the explanation of the recommendation is the recommendation\'s reasons', (
   assert.deepEqual(why.reasons, today.next_action.reason);
   assert.deepEqual(why.subject, { kind: 'task', task_id: 'report', title: 'Report' });
   const o = today.obligations[0];
-  assert.deepEqual(why.facts, { remaining_minutes: o.remaining_minutes, latest_start: o.latest_start, recommended_start: o.recommended_start, planned_start: o.planned_start, deadline_ts: o.deadline_ts, deadline_kind: 'hard', state: o.state });
+  assert.deepEqual(why.facts, { remaining_minutes: o.remaining_minutes, latest_start: o.latest_start, recommended_start: o.recommended_start, planned_start: o.planned_start, deadline_ts: o.deadline_ts, deadline_kind: 'hard', state: o.state, short_minutes: o.short_minutes });
   assert.deepEqual([why.type, why.status, why.unknowns], ['recommendation', 'confirmed', []]);
   const empty = setup();
   replan(empty.db, 'test', at(0, 9), empty.deps);

@@ -219,14 +219,18 @@ export function walksOf(input, plan, { marginPercent = 25 } = {}) {
  * allows; no transitions, no minimum block, no target: the walk is never stricter than the planner.
  * The answer follows the plan: one the plan meets is never `at_risk` or `behind` (when the walk gave
  * its time to another, its planned start is its latest and recommended start, `follows_plan`), and
- * one the plan misses always is.
+ * one the plan misses always is. Where the plan holds a deadline issue for a task, its
+ * `short_minutes` is the issue's `shortfall_minutes`, whatever the walk found.
  * → [{ type, id, title, class, deadline_ts, deadline_kind, remaining_minutes, margin_minutes,
  *      latest_start, recommended_start, planned_start, planned_end, state, short_minutes, follows_plan? }]
  */
 export function obligationsOf(input, plan, options = {}) {
   const { now } = input;
   const { left, margin, exact, margined } = walksOf(input, plan, options);
-  const issues = new Set((plan.issues ?? []).filter((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small').map((i) => i.task_id));
+  // The plan's deadline issues, by task, with what each says the task is short: where the walk and
+  // the plan disagree, the answer follows the plan, so every "N minutes short" is the issue's.
+  const issues = new Map((plan.issues ?? []).filter((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small').map((i) => [i.task_id, i.shortfall_minutes]));
+  const shortOf = (task, ms) => (issues.has(task.id) ? issues.get(task.id) : Math.ceil(ms / MIN));
   const rows = input.tasks.filter((t) => t.deadline_ts != null).map((task) => {
     const own = plan.blocks.filter((b) => b.task_id === task.id);
     const base = {
@@ -248,7 +252,7 @@ export function obligationsOf(input, plan, options = {}) {
         const start = Math.max(now, Math.min(...ahead.map((b) => b.start_ts)));
         return { ...base, latest_start: start, recommended_start: start, state: 'protected', short_minutes: 0, follows_plan: true };
       }
-      return { ...base, latest_start: null, recommended_start: null, state: 'behind', short_minutes: Math.ceil(latest.short / MIN) };
+      return { ...base, latest_start: null, recommended_start: null, state: 'behind', short_minutes: shortOf(task, latest.short) };
     }
     const m = margined.get(task.id);
     // Never after the latest start; never before the first moment it can be worked on ("now").
@@ -256,7 +260,7 @@ export function obligationsOf(input, plan, options = {}) {
     const planned = timeBefore(own, task.deadline_ts, countedFrom(task, now));
     const covering = own.some((b) => b.start_ts <= now && b.end_ts > now);
     const state = late ? 'at_risk' : recommended <= now && !covering ? 'due_to_start' : 'protected';
-    return { ...base, latest_start: latest.start, recommended_start: recommended, state, short_minutes: late ? Math.max(0, Math.ceil((leftOf(task) - planned) / MIN)) : 0 };
+    return { ...base, latest_start: latest.start, recommended_start: recommended, state, short_minutes: late ? shortOf(task, Math.max(0, leftOf(task) - planned)) : 0 };
   });
   const urgent = (o) => o.state === 'behind' || o.state === 'at_risk';
   const rank = (o) => (urgent(o) ? 0 : o.state === 'later' ? 2 : 1);

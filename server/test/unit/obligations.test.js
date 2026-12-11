@@ -111,6 +111,21 @@ test('what is left no longer fits: behind, with the minutes short', () => {
   assert.deepEqual([passed.state, passed.short_minutes], ['behind', 60]);
 });
 
+test('where the plan holds an issue for a task, the minutes short are the plan\'s', () => {
+  // The walk finds 120 minutes short; the plan's issue says 75: the answer follows the plan.
+  const behind = { ...EMPTY, issues: [{ kind: 'hard_deadline_miss', task_id: 'a', shortfall_minutes: 75 }] };
+  const o = one(input([hard('a', 300, at(0, 12))], { now: at(0, 9) }), behind)('a');
+  assert.deepEqual([o.state, o.short_minutes], ['behind', 75]);
+  // At risk: the plan's blocks leave 60 short, its issue says 45.
+  const now = at(0, 15);
+  const risky = { ...EMPTY, blocks: [{ id: 'b', task_id: 'a', start_ts: now, end_ts: now + 60 * MIN }], issues: [{ kind: 'window_too_small', task_id: 'a', shortfall_minutes: 45 }] };
+  const r = one(input([hard('a', 120, at(0, 17))], { now }), risky)('a');
+  assert.deepEqual([r.state, r.short_minutes], ['at_risk', 45]);
+  // An issue of another kind, or for another task, is not this task's shortfall.
+  const other = { ...EMPTY, issues: [{ kind: 'no_room_in_horizon', task_id: 'a', shortfall_minutes: 5 }, { kind: 'hard_deadline_miss', task_id: 'x', shortfall_minutes: 5 }] };
+  assert.equal(one(input([hard('a', 300, at(0, 12))], { now: at(0, 9) }), other)('a').short_minutes, 120);
+});
+
 test('a block in progress counts from when work was last reported', () => {
   const now = at(0, 10);
   const task = hard('a', 120, at(4, 17), { done_minutes: 0, done_at: now - 30 * MIN });
@@ -181,7 +196,7 @@ test('the state follows the plan', () => {
   const covering = { ...EMPTY, blocks: [{ id: 'b', task_id: 'a', start_ts: now, end_ts: now + 120 * MIN }] };
   assert.equal(one(input(tasks, { now }), covering)('a').state, 'protected');
   // The plan holds an issue for it: at risk, by what the plan is short.
-  const issue = { ...covering, blocks: [{ id: 'b', task_id: 'a', start_ts: now, end_ts: now + 60 * MIN }], issues: [{ kind: 'hard_deadline_miss', task_id: 'a' }] };
+  const issue = { ...covering, blocks: [{ id: 'b', task_id: 'a', start_ts: now, end_ts: now + 60 * MIN }], issues: [{ kind: 'hard_deadline_miss', task_id: 'a', shortfall_minutes: 60 }] };
   const risky = one(input(tasks, { now }), issue)('a');
   assert.deepEqual([risky.state, risky.short_minutes], ['at_risk', 60]);
   // A soft date the plan misses.

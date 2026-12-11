@@ -313,7 +313,7 @@ const REASONS_PER_BLOCK = 2;
 /** The obligation's facts, when the subject is one. */
 const factsOf = (obligations, taskId) => {
   const o = obligations.find((x) => x.id === taskId);
-  return o ? { remaining_minutes: o.remaining_minutes, latest_start: o.latest_start, recommended_start: o.recommended_start, planned_start: o.planned_start, deadline_ts: o.deadline_ts, deadline_kind: o.deadline_kind, state: o.state } : null;
+  return o ? { remaining_minutes: o.remaining_minutes, latest_start: o.latest_start, recommended_start: o.recommended_start, planned_start: o.planned_start, deadline_ts: o.deadline_ts, deadline_kind: o.deadline_kind, state: o.state, short_minutes: o.short_minutes } : null;
 };
 
 /**

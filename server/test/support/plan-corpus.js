@@ -10,6 +10,7 @@ import { obligationsOf, walksOf } from '../../src/obligations.js';
 import { freedomOf } from '../../src/freedom.js';
 import { nextAction } from '../../src/next-action.js';
 import { checkSpan } from '../../src/today.js';
+import { runIntent } from '../../src/intents.js';
 import { planSchedule, localAt as planLocalAt, windowsFromHours } from '../../src/plan.js';
 
 const MIN = 60 * 1000;
@@ -1490,6 +1491,27 @@ export const ANSWER_RULES = {
       if (meets && short) fail(input, 'answers', `${o.id} is ${o.state}, but the plan meets it`);
       if (misses && !short) fail(input, 'answers', `${o.id} is ${o.state}, but the plan misses it`);
       if (o.follows_plan && (!meets || o.latest_start !== Math.max(input.now, Math.min(...own.filter((b) => b.end_ts > input.now).map((b) => b.start_ts))))) fail(input, 'answers', `${o.id} follows the plan wrongly`);
+    }
+  },
+  'a spoken or returned shortfall for a task equals its plan issue\'s shortfall when there is one'(input, result, { obligations, freedom, next }) {
+    const issueShort = new Map((result.issues ?? []).filter((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small').map((i) => [i.task_id, i.shortfall_minutes]));
+    const returned = [
+      ...obligations.filter((o) => o.state === 'at_risk' || o.state === 'behind').map((o) => [o.id, o.short_minutes, 'obligation']),
+      ...freedom.caution.map((c) => [c.task_id, c.short_minutes, 'caution']),
+      ...[next, ...(next.alternatives ?? [])].flatMap((a) => a.reason.filter((r) => r.term === 'at_risk').map((r) => [a.task_id, r.short_minutes, 'reason'])),
+    ];
+    for (const [id, minutes, where] of returned) {
+      if (issueShort.has(id) && minutes !== issueShort.get(id)) fail(input, 'answers', `${id}: the ${where} says ${minutes} minutes short, the plan's issue ${issueShort.get(id)}`);
+    }
+    // What is said is built from what is returned: every "N minutes short" spoken is one of them.
+    const today = { next_action: next, freedom, current: null, next_transition: null, status: 'confirmed', unknowns: [] };
+    const deps = { now: input.now, today: () => today, obligations: () => ({ obligations, status: 'confirmed', unknowns: [] }) };
+    const allowed = new Set(returned.map(([, minutes]) => minutes));
+    for (const intent of ['next_action', 'freedom', 'obligations']) {
+      const { spoken } = runIntent(null, intent, deps);
+      for (const [, n] of spoken.matchAll(/(\d+) minutes (?:short|behind)/g)) {
+        if (!allowed.has(Number(n))) fail(input, 'answers', `"${spoken}" says ${n} minutes short, which no answer returns`);
+      }
     }
   },
   'a soft date never changes a hard obligation\'s starts'(input, result, { obligations, read }) {

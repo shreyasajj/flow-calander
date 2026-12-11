@@ -616,7 +616,7 @@ Everything here is **read**: worked out at the moment of the request from the pl
 
 - `class`: `commitment` (a hard date), `responsibility` (owed to someone else, a soft date, or ASAP), `rest`, `household`, `professional`, `personal_project`, `optional`; derived, never stored.
 - `latest_start`: the latest moment the work left still fits before the date, walked back through the time the task can be worked on (`SCHEDULING.md` §9); `recommended_start` adds the safety margin (`obligation.margin_percent`, default 25%, at least 15 minutes) in that same time. `planned_start` / `planned_end`: the first and last of its blocks, or `null`.
-- `state`: `protected` (the plan meets it), `due_to_start` (protected, its recommended start has passed and nothing of it is running), `at_risk` (the plan misses it: a deadline issue, or a soft date missed), `behind` (what is left no longer fits: `latest_start` and `recommended_start` are `null`, `short_minutes` says by how much), `later` (due after the horizon; not judged, starts `null`). `short_minutes` is also set for `at_risk` (what the plan falls short). The answer follows the plan: one the plan meets is never `at_risk` or `behind`; when the walk gave its time to another due at the same moment, its planned start is its latest start and the row carries `follows_plan: true`.
+- `state`: `protected` (the plan meets it), `due_to_start` (protected, its recommended start has passed and nothing of it is running), `at_risk` (the plan misses it: a deadline issue, or a soft date missed), `behind` (what is left no longer fits: `latest_start` and `recommended_start` are `null`, `short_minutes` says by how much), `later` (due after the horizon; not judged, starts `null`). `short_minutes` is also set for `at_risk` (what the plan falls short). Where the stored plan holds a deadline issue for the task (`hard_deadline_miss` or `window_too_small`, §4.1), `short_minutes` is that issue's `shortfall_minutes`, whatever the backward walk found: where the two disagree, the answer follows the plan. Every "N minutes short" Flow returns or says for such a task (the obligation, `freedom.caution`, the `at_risk` reason term, the facts of `GET /api/explain`, the spoken answers of §3) is that number. The answer follows the plan: one the plan meets is never `at_risk` or `behind`; when the walk gave its time to another due at the same moment, its planned start is its latest start and the row carries `follows_plan: true`.
 - Order: `behind` and `at_risk` first by deadline, then by recommended start, `later` last.
 
 ### 4b.3 New: `GET /api/freedom/check`
@@ -647,7 +647,7 @@ Why. `?type=recommendation` (the default) or `?type=block&id=<block id>`. Reads 
 ```json
 { "type": "recommendation", "subject": { "kind": "task", "task_id": "t1", "title": "Write report" },
   "reasons": [ { "term": "past_recommended_start", "at": 0 }, { "term": "deadline", "deadline_ts": 0, "deadline_kind": "hard" } ],
-  "facts": { "remaining_minutes": 180, "latest_start": 0, "recommended_start": 0, "planned_start": 0, "deadline_ts": 0, "deadline_kind": "hard", "state": "due_to_start" },
+  "facts": { "remaining_minutes": 180, "latest_start": 0, "recommended_start": 0, "planned_start": 0, "deadline_ts": 0, "deadline_kind": "hard", "state": "due_to_start", "short_minutes": 0 },
   "status": "confirmed", "unknowns": [] }
 ```
 
