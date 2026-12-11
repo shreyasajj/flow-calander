@@ -155,3 +155,35 @@ test('no journaled table is written with REPLACE', () => {
   }
   assert.deepEqual(found, []);
 });
+
+test('a journaled table a later migration makes: a fresh install and an upgrade from schema 8 both succeed, and its triggers exist', async () => {
+  // As 6b will: a migration 10 makes a table, and JOURNALED names it. Migration 9 runs before the
+  // table exists, so it must install what it can; the triggers are installed again after every migration.
+  const { upgrade } = await import('../../src/migrations/index.js');
+  const ten = {
+    version: 10,
+    name: 'later-table',
+    up(db) { db.exec('CREATE TABLE later_rows (id TEXT PRIMARY KEY, title TEXT NOT NULL)'); },
+  };
+  JOURNALED.later_rows = { key: 'id', ops: ['insert', 'update', 'delete'] };
+  try {
+    const empty = new Database(':memory:');
+    upgrade(empty, [...MIGRATIONS, ten]);
+    const eight = new Database(':memory:');
+    migrate(eight, MIGRATIONS.slice(0, 8));
+    eight.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t1', 'Report', 1)").run();
+    upgrade(eight, [...MIGRATIONS, ten]);
+    for (const db of [empty, eight]) {
+      assert.equal(db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v, 10);
+      assert.deepEqual(installed(db), expected(db));
+      assert.ok(installed(db).some((t) => t.name === 'journal_later_rows_insert'));
+      open(db);
+      db.prepare("INSERT INTO later_rows (id, title) VALUES ('r1', 'A')").run();
+      close(db);
+      assert.deepEqual(changes(db).map((c) => [c.tbl, c.row_id, c.op]), [['later_rows', 'r1', 'insert']]);
+    }
+    assert.equal(eight.prepare("SELECT title FROM tasks WHERE id = 't1'").get().title, 'Report');
+  } finally {
+    delete JOURNALED.later_rows;
+  }
+});

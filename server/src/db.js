@@ -3,8 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { dataDir, isValidTimeZone } from './config.js';
-import { migrate } from './migrate.js';
-import { MIGRATIONS } from './migrations/index.js';
+import { upgrade } from './migrations/index.js';
 import { DEFAULT_WORK_HOURS, DEFAULT_PERSONAL_HOURS, readSettings } from './settings.js';
 
 const DATA_DIR = dataDir(process.env, process.cwd());
@@ -12,8 +11,9 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 
 export const db = new Database(path.join(DATA_DIR, 'flow.db'));
 db.pragma('journal_mode = WAL');
-// Throws (and so stops startup) when the database is from a newer Flow or a migration fails.
-migrate(db, MIGRATIONS, { backupDir: path.join(DATA_DIR, 'backups') });
+// Throws (and so stops startup) when the database is from a newer Flow or a migration fails. The
+// journal triggers are installed again afterwards (docs/MIGRATIONS.md §5 rule 8).
+upgrade(db, undefined, { backupDir: path.join(DATA_DIR, 'backups') });
 
 export const uid = () => crypto.randomBytes(8).toString('hex');
 export const newSecret = () => crypto.randomBytes(16).toString('hex');

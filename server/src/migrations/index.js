@@ -9,5 +9,18 @@ import taskDoneAt from './006-task-done-at.js';
 import profile from './007-profile.js';
 import dayWindows from './008-day-windows.js';
 import journal from './009-journal.js';
+import { migrate } from '../migrate.js';
+import { installJournalTriggers } from '../journal-triggers.js';
 
 export const MIGRATIONS = [baseline, captures, tokensSessions, plans, taskPlanningFields, taskDoneAt, profile, dayWindows, journal];
+
+/**
+ * Bring `db` up to the newest migration (migrate.js), then install the journal triggers from the
+ * tables as they are now: a journaled table a later migration made has its triggers even when an
+ * earlier migration installed them before it existed. → migrate's result
+ */
+export function upgrade(db, migrations = MIGRATIONS, options = {}) {
+  const result = migrate(db, migrations, options);
+  installJournalTriggers(db);
+  return result;
+}

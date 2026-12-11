@@ -39,11 +39,16 @@ export const columnsOf = (db, table) => db.prepare(`SELECT name FROM pragma_tabl
 
 const image = (side, columns) => `json_object(${columns.map((c) => `'${c}', ${side}."${c}"`).join(', ')})`;
 
-/** The SQL of every journal trigger, from the tables' columns as they are now. → [{ name, sql }] */
+/**
+ * The SQL of every journal trigger, from the tables' columns as they are now. → [{ name, sql }]
+ * A table that does not exist yet (a later migration makes it; migration 9 runs before it) has no
+ * columns and gets no trigger: the triggers are installed again once every migration has run.
+ */
 export function journalTriggers(db) {
   const out = [];
   for (const [table, spec] of Object.entries(JOURNALED)) {
     const columns = columnsOf(db, table);
+    if (!columns.length) continue;
     const compared = columns.filter((c) => !BOOKKEEPING.includes(c));
     for (const op of spec.ops) {
       const conditions = ['EXISTS (SELECT 1 FROM journal_open)'];
