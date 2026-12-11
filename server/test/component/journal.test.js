@@ -259,6 +259,10 @@ describe('what a line says', () => {
     const line = await waitFor(() => lines().find((l) => l.capture_id === data.capture.id), { what: 'the sorted capture line' });
     assert.deepEqual([line.actor, line.verb, line.policy, line.undoable], ['system', 'capture.sort', 'capture.create_task', 1]);
     assert.match(line.summary, /^1 task from what you said at \d{1,2}(:\d\d)? [AP]M: ‘Call the plumber’$/);
+    // One task made: the line is the task's, and its history holds it.
+    const task = (await server.api('/tasks')).data.find((t) => t.title === 'Call the plumber');
+    assert.deepEqual([line.entity_type, line.entity_id], ['task', task.id]);
+    assert.ok((await server.api(`/journal?entity=task:${task.id}`)).data.entries.some((e) => e.verb === 'capture.sort'));
   });
 
   test('a fresh replan that closes a gap is one act, undone by its plan before; one that moves nothing leaves none', async () => {

@@ -309,3 +309,23 @@ test('a line older than seven days is no longer offered for undo: pruned or not,
   assert.deepEqual([getLine(db, old.journal.id).undoable, getLine(db, old.journal.id).why_not], [false, 'too_old']);
   assert.equal(getLine(db, kept.journal.id).undoable, true);
 });
+
+test("a task's history holds every line that changed it, under whatever entity it was written", () => {
+  const db = fresh();
+  addTask(db);
+  db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p1', 'Home', '#fff', 1)").run();
+  const own = act(db, user('task.update', 'own', { entity: { type: 'task', id: 't1' } }), () => db.prepare("UPDATE tasks SET project_id = 'p1' WHERE id = 't1'").run(), deps(NOW - 3000));
+  // A project deleted unassigns the task: the line is the project's.
+  const project = act(db, user('project.delete', 'project', { entity: { type: 'project', id: 'p1' } }), () => {
+    db.prepare("UPDATE tasks SET project_id = NULL WHERE id = 't1'").run();
+    db.prepare("DELETE FROM projects WHERE id = 'p1'").run();
+  }, deps(NOW - 2000));
+  // Something said made it, with another task: no entity.
+  const sorted = act(db, { actor: 'system', verb: 'capture.sort', policy: 'capture.create_task', summary: 'sorted' }, () => {
+    db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t2', 'Other', 1)").run();
+    db.prepare("UPDATE tasks SET title = 'Report!' WHERE id = 't1'").run();
+  }, deps(NOW - 1000));
+  act(db, user('task.update', 'other', { entity: { type: 'task', id: 't2' } }), () => db.prepare("UPDATE tasks SET title = 'Other!' WHERE id = 't2'").run(), deps(NOW));
+  assert.deepEqual(listEntries(db, { entity: 'task:t1', now: NOW }).entries.map((l) => l.id), [sorted.journal.id, project.journal.id, own.journal.id]);
+  assert.deepEqual(listEntries(db, { entity: 'project:p1', now: NOW }).entries.map((l) => l.id), [project.journal.id]);
+});

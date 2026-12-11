@@ -92,7 +92,7 @@ const view = (row) => ({
 
 /**
  * Run `fn` as one act, synchronously, in one transaction (nested in the caller's when there is one).
- * meta = { actor, verb, kind = 'action', policy?, entity?: { type, id }, summary: string | (value) => string,
+ * meta = { actor, verb, kind = 'action', policy?, entity?: { type, id } | (value) => ({ type, id }) | undefined, summary: string | (value) => string,
  *          reason?, captureId?, images = true, whyNot?, planBefore? (the plan before the act, kept for
  *          its undo), planOnly? (the act changes only the plan: kept, and undone, by its plan before),
  *          changed?: (value) => boolean (a plan-only act whose value says nothing changed leaves no line), undoOf? }
@@ -110,9 +110,11 @@ export function act(db, meta, fn, { makeId, now }) {
   try {
     return db.transaction(() => {
       const ts = now();
+      // An entity known only from what the act made (a function of its value) is written at the end.
+      const named = typeof meta.entity === 'function' ? undefined : meta.entity;
       own(db, db.prepare(`INSERT INTO journal (id, ts, actor, kind, verb, policy, entity_type, entity_id, summary, reason, plan_before, capture_id, undo_of)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`)
-        .run(id, ts, meta.actor, meta.kind ?? 'action', meta.verb, meta.policy ?? null, meta.entity?.type ?? null, meta.entity?.id ?? null,
+        .run(id, ts, meta.actor, meta.kind ?? 'action', meta.verb, meta.policy ?? null, named?.type ?? null, named?.id ?? null,
           meta.reason === undefined ? null : JSON.stringify(meta.reason), meta.planBefore ? JSON.stringify(meta.planBefore) : null, meta.captureId ?? null, meta.undoOf ?? null));
       for (const guard of GUARDS) guard.before?.(db, meta);
       const start = total.get().n;
@@ -148,6 +150,8 @@ export function act(db, meta, fn, { makeId, now }) {
       }
       const summary = cut(typeof meta.summary === 'function' ? meta.summary(value) : meta.summary);
       own(db, db.prepare('UPDATE journal SET summary = ?, undoable = ?, why_not = ? WHERE id = ?').run(summary, undoable ? 1 : 0, undoable ? null : whyNot, id));
+      const made = typeof meta.entity === 'function' ? meta.entity(value) : undefined;
+      if (made) own(db, db.prepare('UPDATE journal SET entity_type = ?, entity_id = ? WHERE id = ?').run(made.type, made.id, id));
       return { value, journal: { id, summary, undoable } };
     })();
   } finally {
@@ -176,14 +180,20 @@ export function setPlan(db, journalId, planId) {
   own(db, db.prepare('UPDATE journal SET plan_id = ? WHERE id = ?').run(planId, journalId));
 }
 
+/** The table of each entity a line can name, for the images that changed its row. */
+const ENTITY_TABLES = { task: 'tasks', event: 'events', project: 'projects' };
+
 /**
  * → { entries: [line], more }  newest first; `entity` = 'task:<id>' filters; `before` a ts; `now`:
  * a line older than IMAGES_KEPT_MS is read as not undoable (`too_old`), pruned yet or not.
  */
 export function listEntries(db, { limit = 50, before, entity, now } = {}) {
   const [type, id] = entity ? [entity.slice(0, entity.indexOf(':')), entity.slice(entity.indexOf(':') + 1)] : [];
-  const rows = db.prepare(`SELECT * FROM journal WHERE (? IS NULL OR ts < ?) AND (? IS NULL OR (entity_type = ? AND entity_id = ?))
-    ORDER BY ts DESC, rowid DESC LIMIT ?`).all(before ?? null, before ?? null, type ?? null, type ?? null, id ?? null, limit + 1);
+  // A line is the entity's when it names it, or when it changed its row under another name (a
+  // project deleted unassigns its tasks; something said makes several; an undo of either).
+  const rows = db.prepare(`SELECT * FROM journal WHERE (? IS NULL OR ts < ?) AND (? IS NULL OR (entity_type = ? AND entity_id = ?)
+      OR EXISTS (SELECT 1 FROM journal_changes c WHERE c.entry_id = journal.id AND c.tbl = ? AND c.row_id = ?))
+    ORDER BY ts DESC, rowid DESC LIMIT ?`).all(before ?? null, before ?? null, type ?? null, type ?? null, id ?? null, ENTITY_TABLES[type] ?? null, id ?? null, limit + 1);
   return { entries: rows.slice(0, limit).map((row) => line(row, now)), more: rows.length > limit };
 }
 

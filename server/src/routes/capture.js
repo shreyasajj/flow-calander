@@ -27,6 +27,12 @@ export function sortedSummary(db, capture) {
   return `${titles.length === 1 ? '1 task' : `${titles.length} tasks`} from what you said at ${clockOf(capture.created_at)}: ${titles.join(', ')}`;
 }
 
+/** The task a capture made, when it made exactly one: the entity of its line. */
+function onlyTask(db, captureId) {
+  const made = db.prepare("SELECT entity_id FROM capture_items WHERE capture_id = ? AND status = 'applied' AND entity_type = 'task'").all(captureId);
+  return made.length === 1 ? { type: 'task', id: made[0].entity_id } : undefined;
+}
+
 /** What a voice client says when a capture is refused. */
 function spokenRefusal(fields) {
   if (fields.text === 'required') return "I didn't catch anything to save.";
@@ -86,7 +92,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     // words. With the setting off nothing is made: the items are stored, outside any act.
     act: (capture, write) => (getSettings().capture.autoCreateTasks ? act(db, {
       actor: 'system', verb: 'capture.sort', policy: 'capture.create_task', captureId: capture.id,
-      summary: () => sortedSummary(db, capture),
+      summary: () => sortedSummary(db, capture), entity: () => onlyTask(db, capture.id),
     }, write, { makeId: uid, now: Date.now }).value : db.transaction(write)()),
   };
 
@@ -193,7 +199,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       createTask,
       replan: () => { schedule = acted.link(replan('task.changed')); },
       act: (title, write) => {
-        acted = acting(req, res, { verb: 'capture.apply', summary: (t) => `${quoted(t.title)} added from the inbox`, entity: { type: 'capture_item', id: req.params.id } }, write);
+        acted = acting(req, res, { verb: 'capture.apply', summary: (t) => `${quoted(t.title)} added from the inbox`, entity: (t) => ({ type: 'task', id: t.id }) }, write);
         return acted.value;
       },
     });

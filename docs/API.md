@@ -697,9 +697,9 @@ Each route below is one **act** (one line in the journal, with the rows it chang
 | `PUT /api/day/:day/profile` | `day.type` | "Thursday 10 January is now ‘Day off’" / "… is back to its usual type" |
 | `POST`/`DELETE /api/day/:day/windows…` | `day.hours` | "Thursday 10 January: work 5 PM–6:30 PM added" / "… taken away" |
 | `POST /api/day/start`, "good morning" by voice | `day.start` | "Day started at 10:40 AM" (a day already started: `journal: null`) |
-| `POST /api/capture-items/:id/apply`, `PATCH /api/capture-items/:id` | `capture.apply`, `capture.item` | "‘T’ added from the inbox" / "‘T’ dismissed" (the item reply gains `journal`) |
+| `POST /api/capture-items/:id/apply`, `PATCH /api/capture-items/:id` | `capture.apply`, `capture.item` | "‘T’ added from the inbox" / "‘T’ dismissed" (the item reply gains `journal`; an item applied names the task it made as its entity) |
 
-- The actor is the owner (`user`) or the integration token (`integration:<token id>`). Tasks made from something said are Flow's own act (`actor: "system"`, `verb: "capture.sort"`, `policy: "capture.create_task"`, linked to the capture: "3 tasks from what you said at 2:05 PM: ‘A’, ‘B’, ‘C’"); a task a buddy adds is the buddy's (`buddy:<id>`, `buddy.task`).
+- The actor is the owner (`user`) or the integration token (`integration:<token id>`). Tasks made from something said are Flow's own act (`actor: "system"`, `verb: "capture.sort"`, `policy: "capture.create_task"`, linked to the capture: "3 tasks from what you said at 2:05 PM: ‘A’, ‘B’, ‘C’"; when it made one task, the line names it as its entity); a task a buddy adds is the buddy's (`buddy:<id>`, `buddy.task`).
 - Any other write that changes rows leaves one **audit** line (`verb: "audit"`, `undoable: false`, `why_not: "audit"`) that says what kind of thing changed and names no value ("Settings changed", "A calendar was added"). Writes that leave none: sign-in and `/api/ai/*`, `POST /api/capture` and `POST /api/say` (the words are their own record; what they cause is an act), `/api/notifications` (read marks), `/api/tokens` (the token list records itself), an undo (it is its own act).
 - A request that is refused (`400`, `404`, `409`) leaves no line. A write whose act changed nothing (no row differs, bookkeeping aside) does not move `GET /api/revision`, as before.
 
@@ -709,7 +709,7 @@ Full sign-in only: no token scope reaches these routes.
 
 | Route | Request | Reply |
 |---|---|---|
-| `GET /api/journal` | `limit` 1–200 (default 50), `before` (a `ts`: older lines), `entity` (`task:<id>`, `event:<id>`, `project:<id>`) | `{ entries: [line], more }`, newest first; `400 invalid_request` with `fields` |
+| `GET /api/journal` | `limit` 1–200 (default 50), `before` (a `ts`: older lines), `entity` (`task:<id>`, `event:<id>`, `project:<id>`: the lines that name it, and those that changed its row under another name, such as a project deleted, a capture sorted or an undo, while their images are kept) | `{ entries: [line], more }`, newest first; `400 invalid_request` with `fields` |
 | `GET /api/journal/:id` | – | the line with `changes: [{ table, row_id, op, title, fields: [{ name, before, after }] }]` (`fields` for an update only; `changes` is empty once the images are older than 7 days); `404 not_found` |
 | `POST /api/journal/:id/undo` | – | `200 { ok: true, journal, undone: { id, summary }, notes: [string], schedule }`; `404 not_found`; `409` with `code` and `error` (a sentence): `already_undone`, `not_undoable` (with `why`: `repeating`, `calendar`, `audit`, `too_large`, `is_undo`), `too_old` (`why: "too_old"`), `moved_on` (with `blocked: [{ table, row_id, title, why: "changed" \| "missing" \| "exists", fields? }]`; `blocked` may be empty when the database refused the write for a reason the checks do not name) |
 
