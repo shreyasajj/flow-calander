@@ -43,8 +43,10 @@ function check(db, images) {
     const title = titleOf(image.tbl, image.after ?? image.before);
     const block = (why, fields) => blocked.push({ table: image.tbl, row_id: image.row_id, title, why, ...(fields ? { fields } : {}) });
     if (image.op === 'insert') {
-      // Gone already: nothing to take back. Changed since: refused.
+      // Gone already: nothing to take back. Changed since: refused. A project a task was given
+      // since (and keeps, once the act's own later images are taken back) is changed too.
       const fields = row ? compared(image.after).filter((k) => !same(row[k], image.after[k])) : [];
+      if (row && image.tbl === 'projects' && usedBy(db, image.row_id, rowOf)) fields.push('tasks');
       if (fields.length) block('changed', fields);
     } else if (image.op === 'update') {
       const fields = compared(image.after).filter((k) => !same(image.before[k], image.after[k]));
@@ -60,6 +62,9 @@ function check(db, images) {
   }
   return blocked;
 }
+
+/** Whether a task holds project `id`, as the rows are once the act's later images are taken back (`rowOf`). */
+const usedBy = (db, id, rowOf) => db.prepare('SELECT id FROM tasks WHERE project_id = ?').all(id).some((t) => rowOf('tasks', t.id)?.project_id === id);
 
 /** A date given back to a day type deleted since: it cannot be (a task's project can: it comes back without it). */
 const goneType = (db, image) => image.tbl === 'day_overrides' && image.before?.day_profile_id != null

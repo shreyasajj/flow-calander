@@ -528,3 +528,24 @@ test('things with new times count tasks whose blocks ahead differ in time, piece
   assert.equal(thingsMoved(was, [b('1', 'a', 10, 20, 1), b('9', 'd', 30, 40)], 6), 3);
   assert.deepEqual([newTimes(1), newTimes(2)], ['1 thing has a new time.', '2 things have new times.']);
 });
+
+test('a project made, then given a task: taking the project back is refused, and the task keeps it', () => {
+  const db = fresh();
+  const made = doing(db, T0, 'project.create', 'Project ‘Home’ added', () => db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p1', 'Home', '#fff', 1)").run());
+  addTask(db, T0 + MIN, { id: 't1', title: 'Report' });
+  edit(db, T0 + 2 * MIN, 't1', { project_id: 'p1' });
+  const before = dump(db);
+  assert.throws(() => undo(db, made.journal.id, T0 + 3 * MIN, deps()), (e) => {
+    assert.equal(e.code, 'moved_on');
+    assert.deepEqual(e.blocked, [{ table: 'projects', row_id: 'p1', title: 'Home', why: 'changed', fields: ['tasks'] }]);
+    return true;
+  });
+  assert.deepEqual(dump(db), before);
+  // Made together with its task in one act: both go.
+  const both = doing(db, T0 + 4 * MIN, 'task.create', 'with a project', () => {
+    db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p2', 'Work', '#fff', 1)").run();
+    db.prepare("INSERT INTO tasks (id, title, project_id, created_at) VALUES ('t2', 'Slides', 'p2', 1)").run();
+  });
+  undo(db, both.journal.id, T0 + 5 * MIN, deps());
+  assert.deepEqual([db.prepare("SELECT 1 FROM projects WHERE id = 'p2'").get(), db.prepare("SELECT 1 FROM tasks WHERE id = 't2'").get()], [undefined, undefined]);
+});
