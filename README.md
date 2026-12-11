@@ -35,7 +35,7 @@ Every change merged to `master` is published as a [GitHub Release](https://githu
 
 ```
 ghcr.io/shreyasajj/flow-calendar-server:latest    # newest
-ghcr.io/shreyasajj/flow-calendar-server:1.0.N     # a specific release
+ghcr.io/shreyasajj/flow-calendar-server:X.Y.Z     # a specific release
 ```
 
 ### Option 1: Docker Compose (recommended)
@@ -85,6 +85,7 @@ Set these in `docker-compose.yml` (or with `-e` on `docker run`):
 | `OIDC_CLIENT_ID` | *(unset)* | Registered OIDC client ID. |
 | `OIDC_CLIENT_SECRET` | *(unset)* | Plaintext OIDC client secret (keep private). |
 | `OIDC_REDIRECT_URI` | *(unset)* | Public callback URL: `https://flow.example.com/api/auth/oidc/callback`. |
+| `OIDC_SESSION_DAYS` | `30` | How long an Authelia sign-in lasts, in days (1–365). |
 | `OLLAMA_URL` | `http://localhost:11434` | Ollama server for voice/AI task capture (`http://host.docker.internal:11434` if Ollama runs on the Docker host). Also editable in Settings. |
 | `OLLAMA_MODEL` | `llama3.2` | Model to use (`ollama pull llama3.2` first). Also editable in Settings. |
 | `WHISPER_URL` | *(unset)* | Optional self-hosted Whisper server for fully local speech-to-text. Also editable in Settings. |
@@ -275,11 +276,11 @@ What matters behind a proxy:
 
 Open `https://flow.example.com` and choose **Sign in with Authelia**.
 
-- Sessions last 12 hours. They use HTTP-only, SameSite=Lax cookies and are kept in memory, so **restarting Flow signs everyone out**. Run one Flow process per instance.
+- Sessions last 30 days (`OIDC_SESSION_DAYS`) and survive restarts and updates: they're stored in `flow.db`, as SHA-256 hashes only. The browser gets an HTTP-only, SameSite=Lax cookie.
 - **Sign out** ends the Flow session and clears its offline snapshot. It does not end your Authelia SSO session.
 - Authorization codes, provider tokens and the client secret never reach browser storage.
 
-**Password and OIDC together.** With OIDC on and `APP_PASSWORD` unset, the API requires an OIDC session and password login is turned off. Set `APP_PASSWORD` as well to keep password access (the `x-auth-token` header) for scripts and the separate Android/PWA client. OIDC sign-in currently works only in the server's built-in web UI/PWA. The separate Android/PWA client needs `APP_PASSWORD`, or you can open the server UI in a browser. CORS does not enable cross-origin cookie authentication.
+**Password and OIDC together.** With OIDC on and `APP_PASSWORD` unset, the API requires an OIDC session and password login is turned off. Set `APP_PASSWORD` as well to keep password access (the `x-auth-token` header) for scripts. The Android app signs in with Authelia through the phone's browser and gets its own session token, so it doesn't need `APP_PASSWORD`. A separately hosted PWA does, because CORS does not enable cross-origin cookie authentication.
 
 #### Forward-auth instead of OIDC
 
@@ -414,24 +415,22 @@ bootstrap, logout, logout failures and mobile sign-out.
 
 The Radicale and Ollama tests are skipped when those services aren't available.
 
-**Coverage.** CI requires 100% line, statement, function and branch coverage across the server and the web UI; see the PR report. Code that no test can reach is deleted rather than excluded. There are two gates:
+**Coverage.** The aim is 100% line coverage across all test suites together, for the server and the web UI; code that no test can reach is deleted rather than excluded. Each CI run's summary page shows the coverage per suite and combined, and CI fails when the combined line coverage is below 100%.
 
-- **Unit tests own the pure-logic files** listed as `scope` in `.github/ci-report.json` and must cover them 100% by themselves, so logic never relies on a component test happening to run it. A new pure module goes on that list.
-- **All suites together** must cover every source file 100%. The PR report's Tests table shows, for the other suites, how much code each reaches on its own; a partial number there is expected.
-
-- **Server:** measured across the unit, component and integration suites together. `cd server && sh scripts/test-report.sh unit 'test/unit/**/*.test.js'` (and `component`, `integration`) records each suite, then `sh scripts/merge-coverage.sh` merges them and prints the total. Reports go to `reports/`.
+- **Server:** `cd server && npx c8 --all --include='src/**' node --test 'test/unit/**/*.test.js'` measures the unit tests (use `test/component` or `test/integration` for the other suites; run them with `TZ=UTC`).
 - **Web UI:** `npx vitest run --coverage` in `web/` measures the unit and component tests in one run; `npx vitest run test/unit --coverage` measures the unit tests alone.
 
 **Linting.** `npm run lint` runs ESLint on the server and the web UI (also `npm run lint --prefix server` or `--prefix web`). It uses ESLint's recommended rules plus React's rules of hooks, and CI fails on any error.
 
 ## CI/CD
 
-Every pull request runs `.github/workflows/ci.yml`: ESLint, unit, component and integration tests, `npm audit`, dependency review, CodeQL (JavaScript + workflow files), and a Docker build with a smoke test and a Trivy scan. `master` is protected and only accepts changes when all of those pass, including the 100% coverage gate in the PR report.
+CI uses the shared workflows from [shreyasajj/ci](https://github.com/shreyasajj/ci). Every pull request, every push to `master` and a weekly run (to catch newly published advisories) run `.github/workflows/ci.yml`: ESLint, the unit and component tests of the server and the web UI, the server's integration tests against a real CalDAV server, the server tests on Node 22 (the oldest supported version), `npm audit`, dependency review, and a Docker build with a smoke test and a Trivy scan. `master` only accepts changes through pull requests whose `report / CI passed` check is green; that check fails when any of the above fails or combined line coverage is below 100%.
 
-- **PR report:** each PR gets one comment, updated on every push, with every check, lint results, test counts per suite and code coverage (the files each unit suite owns, and overall across all source files). The same report is on each CI run's summary page.
-- **Releases:** every merge to `master` publishes a [GitHub Release](https://github.com/shreyasajj/flow-calander/releases) `v1.0.N` and the image `ghcr.io/shreyasajj/flow-calendar-server` for amd64 and arm64, tagged `latest`, `1.0.N`, `sha-…` and `build-N`. The release has the run instructions and a `docker-compose.yml` pinned to that version.
-- **Dependabot:** weekly grouped updates plus security updates. A PR that passes CI is merged automatically (`automerge.yml`).
-- **Auto-fix:** `autofix.yml` runs nightly. It opens a PR with `npm audit fix` when that changes anything. If there are open CodeQL alerts and an `ANTHROPIC_API_KEY` secret is set, it also has Claude fix them in a PR (`codeql-autofix.yml`). Both kinds of PR must pass the full CI before they're merged.
+- **Report:** each CI run's summary page has the test results per suite, coverage per suite and combined, and the lint results.
+- **Releases:** every push to `master` that passes CI publishes a [GitHub Release](https://github.com/shreyasajj/flow-calander/releases) `vX.Y.Z` and the image `ghcr.io/shreyasajj/flow-calendar-server` for amd64 and arm64, tagged `latest`, `X.Y.Z` and `sha-…`. The version follows from the conventional commit messages since the last release (`fix:` raises the patch version, `feat:` the minor version). The release has the run instructions and a `docker-compose.yml` pinned to that version.
+- **Dependabot:** weekly grouped updates plus security updates. A pull request that passes CI is merged automatically (`automerge.yml`).
+- **npm audit fix:** `npm-audit-fix.yml` runs nightly and opens a pull request with `npm audit fix` when that changes anything; it is merged automatically once CI passes.
+- **CodeQL:** GitHub's default code scanning setup. `codeql-fix-prs.yml` opens a pull request with GitHub's Autofix patch for each open alert (or an issue when there is none); those are reviewed and merged by hand.
 - **AI integration:** `ai-integration.yml` runs the Ollama tests with a real small model on every push to `master` (not a required check, since it downloads a model).
 
 ## Tech stack

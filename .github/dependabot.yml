@@ -1,32 +1,55 @@
-# Dependabot: weekly version updates (grouped to keep the PR count sane) on top
-# of GitHub's automatic security updates. PRs that pass CI are merged by
-# .github/workflows/automerge.yml.
+# Weekly grouped updates of the npm dependencies of server/ and web/, the pinned GitHub Actions
+# (the shreyasajj/ci workflows are used at @latest and need no updates) and the Docker base image,
+# on top of GitHub's security updates. Every update is auto-merged once CI passes
+# (.github/workflows/automerge.yml).
 version: 2
 updates:
-  - package-ecosystem: npm
-    directory: /server
-    schedule: { interval: weekly, day: monday }
-    open-pull-requests-limit: 10
-    groups:
-      server-minor-patch:
-        update-types: [minor, patch]
-  - package-ecosystem: npm
-    directory: /web
-    schedule: { interval: weekly, day: monday }
-    open-pull-requests-limit: 10
-    groups:
-      # react and react-dom must move together (react-dom pins its react version),
-      # so their updates, majors included, come as one PR.
-      react:
-        patterns: ['react', 'react-dom']
-      web-minor-patch:
-        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
-    schedule: { interval: weekly, day: monday }
+    schedule:
+      interval: weekly
+    # Wait a week before proposing a new release; security updates are not delayed.
+    cooldown:
+      default-days: 7
     groups:
-      actions:
-        patterns: ['*']
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: fix(deps)
+
+  - package-ecosystem: npm
+    directory: /server
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      server:
+        patterns: ["*"]
+    commit-message:
+      prefix: fix(deps)
+
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      # react and react-dom must move together (react-dom pins its react version), so their
+      # updates, majors included, come as one pull request.
+      react:
+        patterns: ["react", "react-dom"]
+      web:
+        patterns: ["*"]
+    commit-message:
+      prefix: fix(deps)
+
   - package-ecosystem: docker
     directory: /
-    schedule: { interval: weekly, day: monday }
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: fix(deps)

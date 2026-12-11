@@ -16,7 +16,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 
 const PASSWORD = process.env.APP_PASSWORD || '';
-const oidc = createOidc(process.env);
+const oidc = createOidc(process.env, db);
 const authRequired = Boolean(PASSWORD || oidc);
 
 // Behind a reverse proxy (Caddy, Traefik, nginx, Cloudflare Tunnel) set TRUST_PROXY=1
