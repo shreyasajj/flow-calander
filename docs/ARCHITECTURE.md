@@ -246,6 +246,14 @@ These two columns give the six distinctions §33 asks for. Explanations ("why di
 - **Schedule changes**: blocks are never restored directly, because time has moved. Undo restores the **inputs** that changed (a pin, a focus-session extension, a "clear my evening" override) and replans. `plans` keeps the last 20 versions so the difference can be shown.
 - Undo is offered for the most recent journal entries of kind `action`; an entry that later entries depend on reports that it can no longer be undone.
 
+As built (`src/undo.js`, P6a):
+
+- Undo is all or nothing. Before it writes anything, every image of the act is checked, newest first, against the rows as they are now: an inserted row must still be as the act left it (or gone), an updated row must still hold the act's `after`, a deleted row must still be absent. If any check fails the undo is refused with code `moved_on` and words naming what changed ("Not taken back: ‘X’ was changed after it. Nothing was changed."), and the database is untouched.
+- When the checks pass, the images are applied backwards inside one new act (`journal.undo`, `undo_of` set), so the undo itself is journaled; the original line gets `undone_at`. A second undo of the same line answers `already_undone` and changes nothing.
+- The plan: when the act changed only the plan (a reset, a fresh replan), or when no other plan has been stored since the act, the stored blocks from before the act are given back through `changeDays(..., { plan })`. If the planner cannot place them exactly where they were, the undo is refused (`moved_on`, `why: 'plan'`) rather than leaving a third plan. Otherwise the restored inputs are replanned like any other change.
+- Time worked (`done_minutes`, `done_at`) is bookkeeping that only moves forward: a change to it after the act makes the undo refuse, and an undo never sets it back.
+- Images older than 7 days are pruned; a line without images is no longer undoable (`too_old`).
+
 ---
 
 ## 8. Notifications without an open app

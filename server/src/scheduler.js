@@ -121,7 +121,7 @@ export function changedDay(db, now, deps, change) {
  * they are now.
  * deps = as replan's      → { value, schedule, releasedFrom }
  */
-export function changeDays(db, now, deps, change, { release = true, remember, restore } = {}) {
+export function changeDays(db, now, deps, change, { release = true, remember, restore, plan, reason = 'day.profile' } = {}) {
   const wrote = db.prepare('SELECT total_changes() AS n');
   const before = wrote.get().n;
   const kept = remember ? JSON.stringify(planBefore(db)) : null;
@@ -130,24 +130,36 @@ export function changeDays(db, now, deps, change, { release = true, remember, re
   if (wrote.get().n === before) return { value, schedule: readPlan(db), releasedFrom };
   if (remember) setKv(db, remember, kept);
   if (restore) deleteKv(db, restore);
-  const options = { ...(release && releasedFrom ? { releaseDay: releasedFrom } : {}), ...(restored ? { restore: JSON.parse(restored) } : {}) };
-  return { value, schedule: replan(db, 'day.profile', now, deps, options), releasedFrom };
+  // A plan given back (`plan`, an undo; or one remembered under `restore`) releases no day: it is
+  // the plan from before the change, with pins and a block in progress as they are now.
+  const back = plan ?? (restored ? JSON.parse(restored) : undefined);
+  const options = back ? { restore: back } : release && releasedFrom ? { releaseDay: releasedFrom } : {};
+  return { value, schedule: replan(db, reason, now, deps, options), releasedFrom };
 }
 
-/** The stored plan as the next replan reads it: { blocks, shape, past, relaxed } (changeDays `remember`). */
-function planBefore(db) {
+/**
+ * The stored plan as the next replan reads it, and the plan it is: { blocks, shape, past, relaxed,
+ * plan_id } (changeDays `remember`, an act's plan before).
+ */
+export function planBefore(db) {
   const blocks = db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks ORDER BY start_ts, id').all();
-  return { blocks, ...planMemory(db) };
+  return { blocks, ...planMemory(db), plan_id: latestPlanId(db) };
 }
+
+/** The id of the newest stored plan, or null. */
+export const latestPlanId = (db) => db.prepare('SELECT id FROM plans ORDER BY created_at DESC, rowid DESC LIMIT 1').get()?.id ?? null;
 
 /**
  * The blocks a replan keeps when a remembered plan is restored (planInput `restore`): the pins and a
  * block in progress as they are now, and the remembered plan's other blocks where none of those is.
+ * A remembered pin whose block is no longer stored at all (the change let it go: an undo gives it
+ * back) is a pin again; one still stored is as it is now (unpinned since: unpinned).
  */
 function restoredBlocks(stored, remembered, now) {
   const keep = stored.filter((b) => b.locked || (b.start_ts <= now && now < b.end_ts));
   const free = (b) => !keep.some((k) => k.id === b.id || (k.start_ts < b.end_ts && b.start_ts < k.end_ts));
-  return [...keep, ...remembered.filter((b) => !b.locked && free(b))];
+  const gone = (b) => !stored.some((x) => x.id === b.id);
+  return [...keep, ...remembered.filter((b) => (!b.locked || gone(b)) && free(b))];
 }
 
 /**

@@ -1,0 +1,166 @@
+// Undo (docs/ARCHITECTURE.md §7.3): an act is taken back by applying its images backwards, only if
+// every row it touched is still as it left it; otherwise nothing is applied and the refusal says
+// what changed. A plan-only act (a reset, a fresh replan) is taken back by planning from the plan
+// before it. Time worked is a fact: it is never rolled back. Takes db; never imports ./db.js.
+import { act, quoted, titleOf, IMAGES_KEPT_MS } from './journal.js';
+import { JOURNALED, BOOKKEEPING, columnsOf } from './journal-triggers.js';
+import { changeDays, latestPlanId } from './scheduler.js';
+
+export class UndoError extends Error {
+  /** code: 'not_found' | 'not_undoable' | 'already_undone' | 'too_old' | 'moved_on'; why?; blocked?: [{ table, row_id, title, why, fields? }] */
+  constructor(code, message, extra = {}) {
+    super(message);
+    this.code = code;
+    Object.assign(this, extra);
+  }
+}
+
+/** Verbs undone by an act of their own instead of by images (6b registers some). name → (db, entry, now, deps) => value */
+export const COMPENSATORS = new Map();
+
+const compared = (row) => Object.keys(row).filter((k) => !BOOKKEEPING.includes(k));
+const same = (a, b) => (a ?? null) === (b ?? null);
+
+/** The images of entry `id`, newest first. */
+const imagesOf = (db, id) => db.prepare('SELECT tbl, row_id, op, before, after FROM journal_changes WHERE entry_id = ? ORDER BY seq DESC').all(id)
+  .map((c) => ({ ...c, before: JSON.parse(c.before), after: JSON.parse(c.after) }));
+
+/**
+ * Check every image against the rows as they are, newest first, as if the later images were
+ * already applied: → [blocked] (empty: every one can be applied).
+ */
+function check(db, images) {
+  const state = new Map();
+  const rowOf = (tbl, key) => {
+    const k = `${tbl} ${key}`;
+    if (!state.has(k)) state.set(k, db.prepare(`SELECT * FROM ${tbl} WHERE "${JOURNALED[tbl].key}" = ?`).get(key) ?? null);
+    return state.get(k);
+  };
+  const blocked = [];
+  for (const image of images) {
+    const row = rowOf(image.tbl, image.row_id);
+    const title = titleOf(image.tbl, image.after ?? image.before);
+    const block = (why, fields) => blocked.push({ table: image.tbl, row_id: image.row_id, title, why, ...(fields ? { fields } : {}) });
+    if (image.op === 'insert') {
+      // Gone already: nothing to take back. Changed since: refused.
+      const fields = row ? compared(image.after).filter((k) => !same(row[k], image.after[k])) : [];
+      if (fields.length) block('changed', fields);
+    } else if (image.op === 'update') {
+      const fields = compared(image.after).filter((k) => !same(image.before[k], image.after[k]));
+      if (!row) block('missing');
+      else if (fields.some((k) => !same(row[k], image.after[k]))) block('changed', fields.filter((k) => !same(row[k], image.after[k])));
+    } else if (row) {
+      block('exists');
+    }
+    state.set(`${image.tbl} ${image.row_id}`, image.before);
+  }
+  return blocked;
+}
+
+/** Apply the images backwards (checked first). → notes */
+function apply(db, images, now) {
+  const notes = [];
+  for (const image of images) {
+    const { key } = JOURNALED[image.tbl];
+    const columns = columnsOf(db, image.tbl);
+    const stamp = (row) => ({
+      ...row,
+      ...(columns.includes('version') ? { version: (row.version ?? 0) + 1 } : {}),
+      ...(columns.includes('updated_at') ? { updated_at: now } : {}),
+    });
+    if (image.op === 'insert') {
+      db.prepare(`DELETE FROM ${image.tbl} WHERE "${key}" = ?`).run(image.row_id);
+    } else if (image.op === 'update') {
+      const current = db.prepare(`SELECT * FROM ${image.tbl} WHERE "${key}" = ?`).get(image.row_id);
+      const fields = compared(image.after).filter((k) => !same(image.before[k], image.after[k]));
+      const set = stamp({ ...Object.fromEntries(fields.map((k) => [k, image.before[k]])), version: current.version, updated_at: current.updated_at });
+      const names = Object.keys(set).filter((k) => columns.includes(k));
+      db.prepare(`UPDATE ${image.tbl} SET ${names.map((k) => `"${k}" = @${k}`).join(', ')} WHERE "${key}" = @__key`).run({ ...pick(set, names), __key: image.row_id });
+    } else {
+      const row = stamp(image.before);
+      if (image.tbl === 'tasks' && row.project_id && !db.prepare('SELECT 1 FROM projects WHERE id = ?').get(row.project_id)) {
+        row.project_id = null;
+        notes.push(`${quoted(row.title)} came back without its project, which was deleted since.`);
+      }
+      const names = Object.keys(row).filter((k) => columns.includes(k));
+      db.prepare(`INSERT INTO ${image.tbl} (${names.map((k) => `"${k}"`).join(', ')}) VALUES (${names.map((k) => `@${k}`).join(', ')})`).run(pick(row, names));
+    }
+  }
+  return notes;
+}
+const pick = (row, names) => Object.fromEntries(names.map((k) => [k, row[k]]));
+
+/** The line of entry `id` as undo reads it, or a refusal. */
+function undoable(db, id, now) {
+  const entry = db.prepare('SELECT * FROM journal WHERE id = ?').get(id);
+  if (!entry) throw new UndoError('not_found', 'No such change');
+  if (entry.undone_at !== null) throw new UndoError('already_undone', 'This was already taken back');
+  if (entry.undo_of !== null) throw new UndoError('not_undoable', 'An undo cannot be taken back', { why: 'is_undo' });
+  if (entry.kind !== 'action' || !entry.undoable) throw new UndoError('not_undoable', 'This cannot be taken back', { why: entry.why_not ?? 'audit' });
+  if (entry.ts < now - IMAGES_KEPT_MS) throw new UndoError('too_old', 'This is too old to take back', { why: 'too_old' });
+  return entry;
+}
+
+/** Words for what blocks an undo: "‘Report’ was changed after it". */
+export function describeBlocked(blocked) {
+  const [first] = blocked;
+  const name = first.title ? quoted(first.title) : 'Something it changed';
+  if (first.why === 'plan') return 'The plan could not be given back as it was.';
+  const what = { changed: 'was changed after it', missing: 'is gone', exists: 'is back' }[first.why];
+  return `${name} ${what}${blocked.length > 1 ? `, and ${blocked.length - 1} more` : ''}.`;
+}
+
+/**
+ * Take back entry `id`. All or nothing. deps = replan's deps + { makeId, actor, captureId? }.
+ * → { journal: { id, summary, undoable: false }, undone: { id, summary }, notes: [string], schedule }
+ * Throws UndoError: refused, nothing written.
+ */
+export function undo(db, id, now, deps) {
+  return db.transaction(() => undoNow(db, id, now, deps))();
+}
+
+function undoNow(db, id, now, deps) {
+  const entry = undoable(db, id, now);
+  const compensator = COMPENSATORS.get(entry.verb);
+  const images = imagesOf(db, id);
+  const blocked = compensator ? [] : check(db, images);
+  if (blocked.length) throw new UndoError('moved_on', `Not taken back: ${describeBlocked(blocked)} Nothing was changed.`, { blocked });
+  const planBefore = entry.plan_before ? JSON.parse(entry.plan_before) : null;
+  // The plan before is given back when the act changed only the plan, or when no plan was stored
+  // since the one the act caused: then the undo is exact. Otherwise the plan is made again.
+  const plan = planBefore && (!images.length || latestPlanId(db) === (entry.plan_id ?? planBefore.plan_id)) ? planBefore : undefined;
+  let notes = [];
+  let journal;
+  const { schedule } = changeDays(db, now, deps, () => {
+    ({ journal } = act(db, {
+      actor: deps.actor,
+      verb: 'journal.undo',
+      summary: `Took back: ${entry.summary}`,
+      entity: entry.entity_type ? { type: entry.entity_type, id: entry.entity_id } : undefined,
+      captureId: deps.captureId,
+      undoOf: entry.id,
+    }, () => {
+      notes = compensator ? compensator(db, entry, now, deps) ?? [] : apply(db, images, now);
+      // A window taken away by undo forgets the plan its own removal would give back.
+      for (const image of images.filter((i) => i.tbl === 'day_windows' && i.op === 'insert')) db.prepare('DELETE FROM kv WHERE key = ?').run(`day_window_plan:${image.row_id}`);
+      db.prepare('UPDATE journal SET undone_at = ? WHERE id = ?').run(now, entry.id);
+    }, { makeId: deps.makeId, now: () => now }));
+  }, { plan, reason: 'journal.undo', release: !plan });
+  if (plan && images.length) {
+    // Undone at once: every row is as it was, so the plan must be the plan of before. When the
+    // planner does not give it back exactly, the undo is refused whole: never a third state.
+    const differs = plan.blocks.filter((p) => p.end_ts > now).find((p) => !schedule.blocks.some((b) => b.id === p.id && b.start_ts === p.start_ts && b.end_ts === p.end_ts))
+      ?? schedule.blocks.find((b) => !plan.blocks.some((p) => p.id === b.id));
+    if (differs) {
+      const task = db.prepare('SELECT title FROM tasks WHERE id = ?').get(differs.task_id);
+      const blocked = [{ table: 'schedule_blocks', row_id: differs.id, title: task?.title ?? null, why: 'plan' }];
+      throw new UndoError('moved_on', `Not taken back: ${describeBlocked(blocked)} Nothing was changed.`, { blocked });
+    }
+  }
+  if (plan && !images.length) {
+    const back = schedule.blocks.filter((b) => plan.blocks.some((p) => p.id === b.id && p.start_ts === b.start_ts && p.end_ts === b.end_ts)).length;
+    const of = plan.blocks.filter((b) => b.end_ts > now).length;
+    if (of) notes = [...notes, `${back} of ${of} blocks are where they were.`];
+  }
+  return { journal, undone: { id: entry.id, summary: entry.summary }, notes, schedule };
+}
