@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { get } from '../api.js';
 import {
-  MIN, fmtTime, fmtWhen, describeAction, describeCurrent, describeFreedom, describeBoundary, describeUnknown, describeCaution,
-  describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, timeLeft,
+  MIN, fmtWhen, describeAction, describeCurrent, describeFreedom, describeBoundary, describeUnknown, describeCaution,
+  describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, timeLeft, setWhenZone, freeCountsDown,
 } from '../utils.js';
 
 /** The countdown and the "until" words follow the clock: once a minute, on this device only (no request). */
@@ -109,7 +109,9 @@ function TakeOff({ now }) {
       {asked?.note && <p className="hint">{asked.note}</p>}
       {words && (
         <div className="today-check" role="status">
-          <p><strong>{asked.label}, {fmtWhen(span.from, now)}–{fmtWhen(span.to, now)}:</strong> {words.verdict}</p>
+          {span.name === 'tonight'
+            ? <p><strong>{words.verdict}</strong></p>
+            : <p><strong>{asked.label}, {fmtWhen(span.from, now)}–{fmtWhen(span.to, now)}:</strong> {words.verdict}</p>}
           {words.lines.map((line) => <p key={line} className="today-why">{line}</p>)}
         </div>
       )}
@@ -125,13 +127,20 @@ function TakeOff({ now }) {
  */
 export default function Today({ today, offline = false, onOpenTask, onStartDay, starting = false, children }) {
   const clock = useMinute();
+  // Every time is said on the clock the server plans by (`zone`, a newer server; else this device's).
+  setWhenZone(today.zone);
   // Offline the answer is as of when it was read; the countdown would pretend otherwise.
   const now = offline ? today.now : clock;
-  const current = describeCurrent(today.current, now);
+  // The task recommended, when it is the one planned now, is said once: as the recommendation.
+  const action = today.next_action;
+  const taskNow = action?.kind === 'task' ? action.task_id : null;
+  const current = today.current?.kind === 'task' && today.current.id === taskNow ? null : describeCurrent(today.current, now);
   const alternatives = (today.next_action?.alternatives ?? []).slice(0, 2);
-  const freedom = describeFreedom(today.freedom, now);
-  const ends = today.freedom?.free && today.freedom.until != null ? describeBoundary(today.freedom.because) : null;
-  const left = !offline && today.freedom?.free && today.freedom.until != null ? timeLeft(today.freedom.until, now) : null;
+  const freedom = describeFreedom(today.freedom, now, { taskNow });
+  // A countdown and what ends free time only while it ends today (or at bedtime).
+  const counts = freeCountsDown(today.freedom, now);
+  const ends = counts ? describeBoundary(today.freedom.because) : null;
+  const left = !offline && counts ? timeLeft(today.freedom.until, now) : null;
   const unknowns = (today.unknowns ?? []).map(describeUnknown).filter(Boolean);
   const commitment = describeCommitment(today.next_commitment, now);
   const open = describeOpen(today.freedom);
@@ -139,7 +148,7 @@ export default function Today({ today, offline = false, onOpenTask, onStartDay, 
     <section className="today" aria-label="Today">
       <header className="today-header">
         <h1>Today</h1>
-        {offline && <span className="today-asof">as of {fmtTime(today.now)}</span>}
+        {offline && <span className="today-asof">as of {fmtWhen(today.now, today.now)}</span>}
         {onStartDay && <button className="btn primary" onClick={onStartDay} disabled={starting}>{starting ? 'Starting…' : 'Start my day'}</button>}
       </header>
       {current && <p className="today-now"><span className="today-label">Now</span> {current}</p>}

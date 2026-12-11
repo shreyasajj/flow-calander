@@ -31,7 +31,7 @@ const terms = (a) => a.reason.map((r) => r.term);
 
 /** Fields each term must carry for its words. */
 const FIELDS = {
-  event_now: ['end_ts'], leave_by: ['at', 'start_ts'], break_due: ['end_ts'], sleep: ['end_ts'], at_risk: ['short_minutes'],
+  event_now: ['end_ts'], leave_by: ['at', 'start_ts'], break_due: ['end_ts'], sleep: ['end_ts'], at_risk: ['short_minutes', 'deadline_kind'],
   past_recommended_start: ['at'], deadline: ['deadline_ts', 'deadline_kind'], planned_now: ['start_ts', 'end_ts'], planned_next: ['start_ts'],
   in_progress: [], asap: [], continues_project: ['project_id'], fits_before: ['at'], time_is_yours: ['until'], work_hours: ['end_ts'], nothing_fits: [],
 };

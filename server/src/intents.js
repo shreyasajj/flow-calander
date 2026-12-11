@@ -190,8 +190,11 @@ const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** One sentence per reason term of a task recommended, in its order; terms said elsewhere say nothing. */
 function reasonWords(reason, now) {
+  // A soft date that slips is later than meant; only a hard one is "short". The kind is the
+  // term's own (a newer server) or that of the date given with it.
+  const kind = reason.find((r) => r.term === 'deadline')?.deadline_kind;
   const say = {
-    at_risk: (r) => `It is ${r.short_minutes} minutes short of its date.`,
+    at_risk: (r) => ((r.deadline_kind ?? kind) === 'soft' ? `It will be later than you meant, by ${r.short_minutes} minutes.` : `It is ${r.short_minutes} minutes short of its date.`),
     past_recommended_start: (r) => `It should have been started by ${untilTime(r.at, now)}.`,
     deadline: (r) => (r.deadline_kind === 'hard' ? `It is due ${atTime(r.deadline_ts, now)}.` : `It is meant to be done ${atTime(r.deadline_ts, now)}.`),
     planned_now: (r) => `It is planned now, until ${untilTime(r.end_ts, now)}.`,
@@ -264,7 +267,9 @@ function freedomAnswer(today, now) {
   if (today.current?.kind === 'task') {
     spoken = `You can keep going on ${q(today.current.title)} until ${untilTime(today.current.end_ts, now)}.`;
   } else if (f.free) {
-    spoken = f.until === null ? 'Yes. Nothing has to happen for the rest of the day.' : `Yes. Nothing has to happen until ${untilTime(f.until, now)}${boundaryWords(f.because)}.`;
+    // Free past the end of today (no bedtime: day shape off) is the rest of today.
+    const today = f.until !== null && (f.because?.kind === 'sleep' || midnight(f.until) === midnight(now));
+    spoken = today ? `Yes. Nothing has to happen until ${untilTime(f.until, now)}${boundaryWords(f.because)}.` : 'Yes. Nothing has to happen for the rest of today.';
   } else {
     const b = f.because;
     const end = b.at === null || b.at === undefined ? '' : ` until ${untilTime(b.at, now)}`;
@@ -281,8 +286,10 @@ function freedomAnswer(today, now) {
 }
 
 /** The answer of a check, said: the verdict, what moves or slips, what would fit; never "changed". */
-function checkWords(c, now, what) {
+function checkWords(c, now, what, tonight = false) {
   const unchanged = 'I have not changed anything.';
+  // A soft date is later than meant; a hard one is missed.
+  const slip = (x) => (x.deadline_kind === 'soft' ? `${q(x.title)} would be later than you meant, by ${x.short_minutes} minutes` : `${q(x.title)} would miss ${untilTime(x.deadline_ts, now)}`);
   if (c.verdict === 'no') {
     const [first] = c.late;
     // `exact`: every longer stretch up to the one asked was tried: "at most".
@@ -291,9 +298,11 @@ function checkWords(c, now, what) {
   }
   const moves = c.moved.slice(0, 2).map((m) => (m.to_ts === null ? `${q(m.title)} would find no room` : `${q(m.title)} moves to ${untilTime(m.to_ts, now)}`));
   if (c.verdict === 'yes_but') {
-    const slips = [...c.late.slice(0, 2).map((x) => `${q(x.title)} would miss ${untilTime(x.deadline_ts, now)}`), ...(c.unplanned_minutes && !c.late.length ? [`${c.unplanned_minutes} minutes of planned work would find no room`] : [])];
+    const slips = [...c.late.slice(0, 2).map(slip), ...(c.unplanned_minutes && !c.late.length ? [`${c.unplanned_minutes} minutes of planned work would find no room`] : [])];
     return `Yes, but ${list(slips.length ? slips : moves)}. ${unchanged}`;
   }
+  // Tonight is one sentence: the answer and what moves.
+  if (tonight) return `Yes, you can take the evening off${moves.length ? `: ${list(moves)}` : ', and nothing moves'}. ${unchanged}`;
   return `Yes, ${what} fits. ${moves.length ? `${capital(list(moves))}.` : 'Nothing moves.'} ${unchanged}`;
 }
 
@@ -315,7 +324,7 @@ function eveningAnswer(deps) {
     if (e.fields?.span === 'over') return { spoken: 'The evening is already over.', topic: 'evening_off', items: [], data: null };
     throw e;
   }
-  return { spoken: checkWords(c, deps.now, 'the evening off').replace(/^Yes, the evening off fits\./, 'Yes, you can take the evening off.') + estimateWords(c), topic: 'evening_off', items: checkItems(c), data: c };
+  return { spoken: checkWords(c, deps.now, 'the evening off', true) + estimateWords(c), topic: 'evening_off', items: checkItems(c), data: c };
 }
 
 /**
@@ -329,7 +338,10 @@ function obligationsAnswer(read, now, text) {
   if (!all.length) return { spoken: `${none}${estimateWords(read)}`, topic: 'obligations', items: [], data: { obligations: [] } };
   const first = all.slice(0, NAMED_LATER);
   const said = first.map((o) => {
-    const due = `${q(o.title)} ${o.deadline_ts <= now ? 'was' : 'is'} due ${atTime(o.deadline_ts, now)}`;
+    const soft = o.deadline_kind === 'soft';
+    const due = `${q(o.title)} ${o.deadline_ts <= now ? (soft ? 'was meant to be done' : 'was due') : (soft ? 'is meant to be done' : 'is due')} ${atTime(o.deadline_ts, now)}`;
+    // A soft date that slips is later than meant; only a hard one is behind or short.
+    if (soft && (o.state === 'behind' || o.state === 'at_risk')) return `${due}: it will be later than you meant, by ${o.short_minutes} minutes.`;
     if (o.state === 'behind') return `${due}: it is ${o.short_minutes} minutes behind.`;
     if (o.state === 'at_risk') return `${due}: the plan is ${o.short_minutes} minutes short.`;
     if (o.recommended_start === null) return `${due}.`;

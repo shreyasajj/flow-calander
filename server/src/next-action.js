@@ -121,7 +121,7 @@ export function nextAction(input, plan, obligations, freedom) {
   const asTask = (task, reason) => ({ kind: 'task', task_id: task.id, title: task.title, until: doable(task).until, minutes: minutesTo(doable(task).until), reason });
   const plannedReason = (task) => (Number.isFinite(plannedStart(task)) ? [{ term: 'planned_next', start_ts: plannedStart(task) }] : [{ term: 'fits_before', at: doable(task).until }]);
   const owedReason = (o) => [
-    o.state === 'due_to_start' ? { term: 'past_recommended_start', at: o.recommended_start } : { term: 'at_risk', short_minutes: o.short_minutes },
+    o.state === 'due_to_start' ? { term: 'past_recommended_start', at: o.recommended_start } : { term: 'at_risk', short_minutes: o.short_minutes, deadline_kind: o.deadline_kind },
     { term: 'deadline', deadline_ts: o.deadline_ts, deadline_kind: o.deadline_kind },
   ];
   /** Up to two alternatives, never `primary`, each a task that can be done now: `first` in order, then the rest by the ties. */

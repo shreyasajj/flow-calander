@@ -48,6 +48,9 @@ test('today is composed from the stored plan and the inputs', () => {
   const today = readToday(db, at(0, 9, 30), deps);
   assert.equal(today.now, at(0, 9, 30));
   assert.equal(today.day, '2030-01-07');
+  // The zone the plan is made in, for clients to say times on its clock.
+  assert.equal(readToday(db, at(0, 9, 30), { ...deps, getSettings: () => ({ ...SETTINGS, timeZone: 'Asia/Tokyo' }) }).zone, 'Asia/Tokyo');
+  assert.equal(today.zone, null, 'no zone set, none said');
   assert.deepEqual([today.status, today.unknowns], ['confirmed', []]);
   assert.deepEqual(today.current, { kind: 'task', id: 'report', block_id: readPlan(db).blocks[0].id, title: 'Report', start_ts: at(0, 9), end_ts: at(0, 11) });
   assert.deepEqual([today.next_action.kind, today.next_action.task_id, today.next_action.reason[0].term], ['task', 'report', 'planned_now']);

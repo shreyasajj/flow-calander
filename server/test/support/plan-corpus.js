@@ -1667,8 +1667,23 @@ export const ANSWER_RULES = {
     const allowed = new Set(returned.map(([, minutes]) => minutes));
     for (const intent of ['next_action', 'freedom', 'obligations']) {
       const { spoken } = runIntent(null, intent, deps);
-      for (const [, n] of spoken.matchAll(/(\d+) minutes (?:short|behind)/g)) {
+      for (const [, a, b] of spoken.matchAll(/(\d+) minutes (?:short|behind)|later than you meant, by (\d+) minutes/g)) {
+        const n = a ?? b;
         if (!allowed.has(Number(n))) fail(input, 'answers', `"${spoken}" says ${n} minutes short, which no answer returns`);
+      }
+    }
+  },
+  'a soft date is never said to be short or behind, a hard one never later than meant'(input, result, { obligations, next, freedom }) {
+    const today = { next_action: next, freedom, current: null, next_transition: null, status: 'confirmed', unknowns: [] };
+    const deps = { now: input.now, today: () => today, obligations: () => ({ obligations, status: 'confirmed', unknowns: [] }) };
+    const kindOf = new Map(obligations.map((o) => [o.title, o.deadline_kind]));
+    for (const intent of ['next_action', 'obligations']) {
+      const { spoken } = runIntent(null, intent, deps);
+      for (const sentence of spoken.split(/(?<=\.) (?=‘|[A-Z])/)) {
+        const title = intent === 'obligations' ? sentence.match(/^‘([^’]*)’/)?.[1] : next.title;
+        const kind = kindOf.get(title);
+        if (kind === 'soft' && /minutes (?:short|behind)/.test(sentence)) fail(input, 'answers', `a soft date said short: "${sentence}"`);
+        if (kind === 'hard' && /later than you meant/.test(sentence)) fail(input, 'answers', `a hard date said gently: "${sentence}"`);
       }
     }
   },

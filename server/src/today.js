@@ -112,11 +112,12 @@ function overloadOf(input, plan) {
 /**
  * The body of GET /api/today: now, the day, whether the answer is confirmed or an estimate (and
  * why), what covers now, the one next action, freedom, the next transition and commitment, the first
- * three obligations, overload, and until when blocks are firm.
+ * three obligations, overload, until when blocks are firm, and the zone the plan is made in.
  * deps = { getSettings(), makeId() } (as planInput)
  */
 export function readToday(db, now, deps) {
-  return todayOf(read(db, now, deps), now);
+  // `zone`: the zone the plan is made in, so a client says every time on its clock (null: unset).
+  return { ...todayOf(read(db, now, deps), now), zone: deps.getSettings().timeZone ?? null };
 }
 
 /** readToday from what `read` gave. */

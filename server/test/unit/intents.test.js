@@ -610,11 +610,32 @@ test('what the questions say', () => {
   assert.equal(say('time_for', 'do I have two hours', { check: () => CHECKS[1] }), 'Yes, 2 hours fits. ‘Expenses’ moves to tomorrow at 9 AM and ‘Slides’ would find no room. I have not changed anything.');
   assert.equal(say('time_for', 'do I have an hour', { check: () => CHECKS[5] }), 'No. ‘Report’ would miss Friday at 12 PM by 90 minutes. 45 minutes would fit. I have not changed anything.');
   assert.equal(say('time_for', 'do I have an hour', { check: () => CHECKS[8] }), 'No. ‘Report’ would miss Friday at 12 PM by 90 minutes. At most 45 minutes would fit. I have not changed anything.', 'every longer stretch tried');
-  assert.equal(say('evening_off', 'can I take tonight off', { check: () => CHECKS[0] }), 'Yes, you can take the evening off. Nothing moves. I have not changed anything.');
+  // Tonight is one sentence: the answer and what moves.
+  assert.equal(say('evening_off', 'can I take tonight off', { check: () => CHECKS[0] }), 'Yes, you can take the evening off, and nothing moves. I have not changed anything.');
+  assert.equal(say('evening_off', 'can I take tonight off', { check: () => CHECKS[1] }), 'Yes, you can take the evening off: ‘Expenses’ moves to tomorrow at 9 AM and ‘Slides’ would find no room. I have not changed anything.');
   assert.equal(say('obligations', 'what are my deadlines', { obligations: () => OBLIGATIONS[1] }), '‘Report’ is due on Friday at 12 PM: start by Thursday at 2:45 PM. ‘Tax’ is due on Friday at 12 PM: it is 30 minutes behind. ‘Slides’ is due on Friday at 12 PM: the plan is 45 minutes short. … and 2 more.');
   assert.equal(say('obligations', 'what are my deadlines', { obligations: () => OBLIGATIONS[0] }), 'Nothing with a date is open.');
   assert.equal(say('obligations', 'what are my deadlines', { obligations: () => OBLIGATIONS[3] }), '‘Report’ is due on Friday at 12 PM: start by about Thursday at 2:45 PM.', 'a start not checked with the planner');
   assert.equal(say('why', 'why that', { explain: () => WHYS[0] }), 'I recommended ‘Write report’. It should have been started by 12 PM. It is due on Friday at 12 PM.');
+});
+
+test('a soft date that slips is said as later than meant; only a hard one is short', () => {
+  const say = (intent, text, over) => answer(intent, text, { now: NOW, ...over }).spoken;
+  assert.equal(say('next_action', 'what now', { today: () => today(ACTIONS[6]) }), 'Start ‘Tax’ now. It will be later than you meant, by 90 minutes. It is meant to be done tomorrow at 9 AM.');
+  const hard = { ...ACTIONS[6], reason: [{ term: 'at_risk', short_minutes: 90, deadline_kind: 'hard' }, { term: 'deadline', deadline_ts: TOMORROW_9, deadline_kind: 'hard' }] };
+  assert.equal(say('next_action', 'what now', { today: () => today(hard) }), 'Start ‘Tax’ now. It is 90 minutes short of its date. It is due tomorrow at 9 AM.');
+  const soft = { ...OBLIGATIONS[0], obligations: [ob('t6', 'Paint', 'at_risk', { deadline_kind: 'soft', short_minutes: 30 }), ob('t7', 'Shed', 'behind', { deadline_kind: 'soft', short_minutes: 45, latest_start: null, recommended_start: null }), ob('t8', 'Fence', 'protected', { deadline_kind: 'soft' })] };
+  assert.equal(say('obligations', 'what are my deadlines', { obligations: () => soft }),
+    '‘Paint’ is meant to be done on Friday at 12 PM: it will be later than you meant, by 30 minutes. ‘Shed’ is meant to be done on Friday at 12 PM: it will be later than you meant, by 45 minutes. ‘Fence’ is meant to be done on Friday at 12 PM: start by Thursday at 2:45 PM.');
+  assert.equal(say('time_for', 'do I have an hour', { check: () => CHECKS[2] }), 'Yes, but ‘Tax’ would be later than you meant, by 60 minutes. I have not changed anything.');
+});
+
+test('free past the end of today (no bedtime) is the rest of today', () => {
+  const say = (f) => answer('freedom', 'am I free', { now: NOW, today: () => today(ACTIONS[13], { freedom: f }) }).spoken;
+  assert.equal(say(free(null, null)), 'Yes. Nothing has to happen for the rest of today.');
+  assert.equal(say(free(TOMORROW_9, { at: TOMORROW_9, kind: 'work_hours', firm: true })), 'Yes. Nothing has to happen for the rest of today.');
+  assert.equal(say(free(at(1, 0, 30), { at: at(1, 0, 30), kind: 'sleep', firm: true })), 'Yes. Nothing has to happen until tomorrow at 12:30 AM, when it is bedtime.');
+  assert.equal(say(free(T(18), { at: T(18), kind: 'work_hours', firm: true })), 'Yes. Nothing has to happen until 6 PM, when work starts.');
 });
 
 test('"another" asks for the time after what is happening now, and a lone length from now', () => {

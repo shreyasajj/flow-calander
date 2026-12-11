@@ -2,7 +2,7 @@
 // UI does not know says nothing. Dates are local, so these pass in any time zone.
 import { describe, it, expect } from 'vitest';
 import {
-  MIN, fmtTime, fmtWhen, fmtMinutes, timeLeft, describeReason, describeWhy, describeAction, describeCurrent, describeUnknown,
+  MIN, fmtTime, fmtWhen, setWhenZone, freeCountsDown, fmtMinutes, timeLeft, describeReason, describeWhy, describeAction, describeCurrent, describeUnknown,
   describeBoundary, describeFreedom, describeCaution, describeCommitment, describeOpen, todayOf, todayValidUntil, describeObligation, describeOverload, describeCheck, CHECK_CHANGES_NOTHING, isTentative, describeBlockWhy,
 } from '../../src/utils.js';
 
@@ -26,6 +26,32 @@ describe('the words of Today', () => {
     expect(timeLeft(NOW + 75 * MIN, NOW)).toBe('1 h 15 min left');
     expect(timeLeft(NOW + 30 * 1000, NOW)).toBe('1 min left');
     expect(timeLeft(NOW, NOW)).toBeNull();
+  });
+
+  it('times are said on the clock of the zone the server plans in, when it says which', () => {
+    const zoned = Date.UTC(2030, 0, 7, 14); // 23:00 on Monday in Tokyo
+    const later = zoned + 2 * H; // 01:00 on Tuesday there
+    const tokyo = (ts, opts) => new Date(ts).toLocaleString([], { timeZone: 'Asia/Tokyo', ...opts });
+    const time = (ts) => tokyo(ts, { hour: 'numeric', minute: '2-digit' });
+    expect(fmtWhen(later, zoned, 'Asia/Tokyo')).toBe(`${tokyo(later, { weekday: 'short' })} ${time(later)}`);
+    expect(fmtWhen(zoned + 30 * MIN, zoned, 'Asia/Tokyo')).toBe(time(zoned + 30 * MIN));
+    expect(fmtTime(later, 'Asia/Tokyo')).toBe(time(later));
+    setWhenZone('Asia/Tokyo');
+    expect(fmtWhen(later, zoned)).toBe(`${tokyo(later, { weekday: 'short' })} ${time(later)}`);
+    setWhenZone('Not/AZone');
+    expect(fmtWhen(at(0, 15), NOW)).toBe(fmtTime(at(0, 15)));
+    setWhenZone('Asia/Tokyo');
+    setWhenZone(undefined);
+    expect(fmtWhen(at(0, 15), NOW)).toBe(fmtTime(at(0, 15)));
+  });
+
+  it('a soft date that slips is said gently, by how much later than meant; never "0 min short"', () => {
+    const soft = { term: 'deadline', deadline_ts: at(4, 12), deadline_kind: 'soft' };
+    expect(describeWhy([{ term: 'at_risk', short_minutes: 30 }, soft], NOW)).toBe(`It will be later than you meant, by 30 min; you meant to finish it by Fri ${fmtTime(at(4, 12))}.`);
+    expect(describeReason({ term: 'at_risk', short_minutes: 30, deadline_kind: 'soft' }, NOW)).toBe('It will be later than you meant, by 30 min.');
+    expect(describeReason({ term: 'at_risk', short_minutes: 90, deadline_kind: 'hard' }, NOW)).toBe('It is 1 h 30 min short of its date.');
+    expect(describeReason({ term: 'at_risk' }, NOW)).toBe('It is short of time for its date.');
+    expect(describeWhy([{ term: 'at_risk', short_minutes: 0 }, soft], NOW)).toBe(`It will be later than you meant; you meant to finish it by Fri ${fmtTime(at(4, 12))}.`);
   });
 
   it('each reason has its words, and an unknown one is skipped', () => {
@@ -111,7 +137,13 @@ describe('the words of Today', () => {
   it('free is said only when the server says so; working hours are never free', () => {
     const f = (fields) => describeFreedom({ caution: [], open_minutes_today: 0, flexible_minutes_today: 0, ...fields }, NOW);
     expect(f({ free: true, context: 'own_time', until: at(0, 18, 30), because: { kind: 'work_hours' } })).toEqual({ free: true, text: `Free until ${fmtTime(at(0, 18, 30))}` });
-    expect(f({ free: true, context: 'own_time', until: null, because: null })).toEqual({ free: true, text: 'Free for the rest of the day' });
+    expect(f({ free: true, context: 'own_time', until: null, because: null })).toEqual({ free: true, text: 'Free for the rest of today' });
+    // Free past the end of today (day shape off: no bedtime) is the rest of today, with no countdown.
+    expect(f({ free: true, context: 'own_time', until: at(1, 9), because: { kind: 'work_hours', at: at(1, 9) } })).toEqual({ free: true, text: 'Free for the rest of today' });
+    expect(f({ free: true, context: 'own_time', until: at(1, 0, 30), because: { kind: 'sleep', at: at(1, 0, 30) } })).toEqual({ free: true, text: `Free until Tue ${fmtTime(at(1, 0, 30))}` });
+    const free = (until, kind) => ({ free: true, until, because: { kind, at: until } });
+    expect([free(at(0, 18), 'event'), free(at(1, 9), 'work_hours'), free(at(1, 0, 30), 'sleep'), free(null, null), { free: false, until: at(0, 18) }, null].map((x) => freeCountsDown(x, NOW)))
+      .toEqual([true, false, true, false, false, false]);
     expect(f({ free: false, context: 'work_hours', until: null, because: { kind: 'work_hours', at: at(0, 17) } })).toEqual({ free: false, text: `Working hours until ${fmtTime(at(0, 17))}` });
     expect(f({ free: false, context: 'event', until: null, because: { kind: 'event', title: 'Dentist', at: at(0, 15) } }).text).toBe(`In “Dentist” until ${fmtTime(at(0, 15))}`);
     expect(f({ free: false, context: 'travel', until: null, because: { kind: 'travel', at: at(0, 15) } }).text).toBe(`On the way until ${fmtTime(at(0, 15))}`);
@@ -159,12 +191,15 @@ describe('the words of deadlines and of a check', () => {
     expect(describeObligation(ob({ state: 'due_to_start' }), NOW)).toBe(`“Report” — must be done by ${fri} · start now`);
     expect(describeObligation(ob({ state: 'due_to_start', estimated: true }), NOW)).toBe(`“Report” — must be done by ${fri} · about time to start`);
     expect(describeObligation(ob({ state: 'at_risk', short_minutes: 90 }), NOW)).toBe(`“Report” — must be done by ${fri} · 1 h 30 min short`);
-    expect(describeObligation(ob({ state: 'at_risk', short_minutes: 90, deadline_kind: 'soft' }), NOW)).toBe(`“Report” — meant for ${fri} · the plan falls 1 h 30 min short of it`);
+    expect(describeObligation(ob({ state: 'at_risk', short_minutes: 90, deadline_kind: 'soft' }), NOW)).toBe(`“Report” — meant for ${fri} · later than you meant, by 1 h 30 min`);
     expect(describeObligation(ob({ state: 'behind', short_minutes: 30 }), NOW)).toBe(`“Report” — must be done by ${fri} · no longer fits, 30 min short`);
-    expect(describeObligation(ob({ state: 'behind', short_minutes: 30, deadline_kind: 'soft' }), NOW)).toBe(`“Report” — meant for ${fri} · it no longer fits (30 min short)`);
+    expect(describeObligation(ob({ state: 'behind', short_minutes: 30, deadline_kind: 'soft' }), NOW)).toBe(`“Report” — meant for ${fri} · later than you meant, by 30 min`);
     expect(describeObligation(ob({ state: 'later', deadline_ts: at(40, 12) }), NOW)).toMatch(/^“Report” — must be done by Feb 16 .* · after the plan's horizon$/);
     expect(describeObligation(ob({ state: 'protected', deadline_ts: null, deadline_kind: null }), NOW)).toBe('“Report” — as soon as possible');
-    expect(describeObligation(ob({ state: 'behind', short_minutes: undefined }), NOW)).toBe(`“Report” — must be done by ${fri} · no longer fits, 0 min short`);
+    // Never "0 min short": without a number, the words say where it stands without one.
+    expect(describeObligation(ob({ state: 'behind', short_minutes: undefined }), NOW)).toBe(`“Report” — must be done by ${fri} · no longer fits`);
+    expect(describeObligation(ob({ state: 'at_risk', short_minutes: 0 }), NOW)).toBe(`“Report” — must be done by ${fri} · short of time`);
+    expect(describeObligation(ob({ state: 'behind', short_minutes: undefined, deadline_kind: 'soft' }), NOW)).toBe(`“Report” — meant for ${fri} · later than you meant`);
     expect(describeObligation(ob({ state: 'a_newer_state' }), NOW)).toBeNull();
   });
 
@@ -188,11 +223,11 @@ describe('the words of deadlines and of a check', () => {
     expect(describeCheck({ ...base, verdict: 'yes', moved: [{ later_day: true }], moved_count: 7 }, NOW).lines[0]).toBe('7 things planned then would move, some to another day.');
     expect(describeCheck({ ...base, verdict: 'yes_but', late: [late('soft', 30)], unplanned_minutes: 60 }, NOW)).toEqual({
       verdict: 'Yes, but not everything stays on time.',
-      lines: [`“Report” would miss the date you meant (${fri}) by 30 min.`, '1 h of planned work would find no room.', CHECK_CHANGES_NOTHING],
+      lines: [`“Report” would be later than you meant (${fri}), by 30 min.`, '1 h of planned work would find no room.', CHECK_CHANGES_NOTHING],
     });
     expect(describeCheck({ ...base, verdict: 'no', late: [late('hard'), late('soft', 15)], largest: { from: NOW, to: NOW + 45 * MIN, minutes: 45 } }, NOW)).toEqual({
       verdict: `No: “Report” must be done by ${fri} and would be 1 h 30 min short.`,
-      lines: [`You could take 45 min, until ${fmtTime(NOW + 45 * MIN)}.`, `Also: “Report” would miss the date you meant (${fri}) by 15 min.`, CHECK_CHANGES_NOTHING],
+      lines: [`You could take 45 min, until ${fmtTime(NOW + 45 * MIN)}.`, `Also: “Report” would be later than you meant (${fri}), by 15 min.`, CHECK_CHANGES_NOTHING],
     });
     expect(describeCheck({ ...base, verdict: 'no', late: [late('hard')], largest: { from: NOW, to: NOW + 45 * MIN, minutes: 45, exact: true } }, NOW).lines[0]).toBe(`You could take at most 45 min, until ${fmtTime(NOW + 45 * MIN)}.`);
     const no = describeCheck({
@@ -205,6 +240,16 @@ describe('the words of deadlines and of a check', () => {
       'This is an estimate: Flow is missing something.', CHECK_CHANGES_NOTHING,
     ]);
     expect(describeCheck({ ...base, verdict: 'yes', pinned_inside: undefined, caution: undefined }, NOW).lines).toEqual([CHECK_CHANGES_NOTHING]);
+  });
+
+  it('tonight is answered in one sentence that names it and its hours', () => {
+    const base = { ok: true, span: { from: at(0, 18), to: at(0, 23), name: 'tonight' }, moved: [], moved_count: 0, late: [], unplanned_minutes: 0, pinned_inside: [], largest: null, status: 'confirmed', unknowns: [], caution: [] };
+    const hours = `${fmtTime(at(0, 18))}–${fmtTime(at(0, 23))}`;
+    const late = (kind) => ({ task_id: 't1', title: 'Report', deadline_ts: at(4, 12), deadline_kind: kind, short_minutes: 90 });
+    expect(describeCheck({ ...base, verdict: 'yes' }, NOW).verdict).toBe(`Yes, you can take tonight off (${hours}): nothing would be late.`);
+    expect(describeCheck({ ...base, verdict: 'yes_but', late: [late('soft')] }, NOW).verdict).toBe(`Yes, you can take tonight off (${hours}), but not everything stays on time.`);
+    expect(describeCheck({ ...base, verdict: 'no', late: [late('hard')] }, NOW).verdict).toBe(`No, not tonight (${hours}): “Report” must be done by ${fri} and would be 1 h 30 min short.`);
+    expect(describeCheck({ ...base, verdict: 'yes', span: { ...base.span, name: null } }, NOW).verdict).toBe('Yes. Nothing would be late.');
   });
 });
 

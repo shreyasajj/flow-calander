@@ -35,8 +35,9 @@ export function addDays(ts, days) {
   return d.getTime();
 }
 
-export function fmtTime(ts) {
-  return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+/** "15:00" on this device's clock, or on `zone`'s when one is given. */
+export function fmtTime(ts, zone) {
+  return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', ...(zone ? { timeZone: zone } : {}) });
 }
 
 export function fmtDateTime(ts) {
@@ -297,12 +298,34 @@ export function mergeEdit(base, mine, theirs) {
 // Every sentence is built from the fields the server sent. A term, kind, state or unknown this UI
 // does not know yields no words (null) and never breaks the line: a newer server shows what it can.
 
-/** "15:00" today; "Fri 12:00" within the week; a date beyond it. */
-export function fmtWhen(ts, now = Date.now()) {
-  if (localDay(ts) === localDay(now)) return fmtTime(ts);
+/**
+ * The zone the words of Today are said in: the server's planning zone (GET /today `zone`, a newer
+ * server), so "today" and every time are the plan's; undefined (an older server, or a zone this
+ * browser does not know): this device's.
+ */
+let whenZone;
+export function setWhenZone(zone) {
+  try {
+    whenZone = zone ? new Intl.DateTimeFormat([], { timeZone: zone }).resolvedOptions().timeZone : undefined;
+  } catch {
+    whenZone = undefined;
+  }
+}
+const dayIn = (ts, zone) => (zone ? new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ts) : localDay(ts));
+
+/** "15:00" today; "Fri 12:00" within the week; a date beyond it. On `zone`'s clock (by default the server's, setWhenZone). */
+export function fmtWhen(ts, now = Date.now(), zone = whenZone) {
+  if (dayIn(ts, zone) === dayIn(now, zone)) return fmtTime(ts, zone);
   const days = Math.abs(ts - now) / DAY;
-  const day = days < 6 ? new Date(ts).toLocaleDateString([], { weekday: 'short' }) : new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
-  return `${day} ${fmtTime(ts)}`;
+  const tz = zone ? { timeZone: zone } : {};
+  const day = days < 6 ? new Date(ts).toLocaleDateString([], { weekday: 'short', ...tz }) : new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric', ...tz });
+  return `${day} ${fmtTime(ts, zone)}`;
+}
+
+/** Whether free time counts down to its end: it ends today, or at bedtime (just past midnight). Day shape off, it may run into tomorrow: then it is the rest of today. */
+export function freeCountsDown(f, now = Date.now()) {
+  if (!f?.free || f.until == null) return false;
+  return f.because?.kind === 'sleep' || dayIn(f.until, whenZone) === dayIn(now, whenZone);
 }
 
 /** "1 h 15 min", "45 min", "2 h": a span of minutes in words. */
@@ -328,7 +351,12 @@ const REASON_PHRASES = {
   leave_by: (r, now) => (r.at <= now ? 'leave now' : `leave by ${fmtWhen(r.at, now)}`),
   break_due: (r, now) => `a break is planned until ${fmtWhen(r.end_ts, now)}`,
   sleep: (r, now) => `nothing is planned until ${fmtWhen(r.end_ts, now)}`,
-  at_risk: (r) => `it is ${fmtMinutes(r.short_minutes)} short of its date`,
+  // A soft date that slips is later than meant; only a hard one is "short". Never "0 min".
+  at_risk: (r) => {
+    const by = r.short_minutes > 0 ? fmtMinutes(r.short_minutes) : null;
+    if (r.deadline_kind === 'soft') return by ? `it will be later than you meant, by ${by}` : 'it will be later than you meant';
+    return by ? `it is ${by} short of its date` : 'it is short of time for its date';
+  },
   past_recommended_start: (r, now) => `it should have been started by ${fmtWhen(r.at, now)}`,
   // A hard date is a promise; a soft one is a wish, said more gently.
   deadline: (r, now) => (r.deadline_kind === 'hard' ? `it must be done by ${fmtWhen(r.deadline_ts, now)}` : `you meant to finish it by ${fmtWhen(r.deadline_ts, now)}`),
@@ -351,7 +379,9 @@ export function describeReason(reason, now = Date.now()) {
 
 /** The reasons this UI knows, as one sentence ("It should have been started by 14:00; it must be done by Fri 12:00."), or null. */
 export function describeWhy(reasons = [], now = Date.now()) {
-  const phrases = reasons.filter((r) => REASON_PHRASES[r.term]).map((r) => REASON_PHRASES[r.term](r, now));
+  // An older server gives `at_risk` no date kind: it is the kind of the date given with it.
+  const kind = reasons.find((r) => r.term === 'deadline')?.deadline_kind;
+  const phrases = reasons.filter((r) => REASON_PHRASES[r.term]).map((r) => REASON_PHRASES[r.term](r.term === 'at_risk' ? { deadline_kind: kind, ...r } : r, now));
   return phrases.length ? `${capitalise(phrases.join('; '))}.` : null;
 }
 
@@ -422,20 +452,21 @@ export function describeBoundary(b) {
 }
 
 /**
- * Free or not, in words: { free, text } — "Free until 18:30", "Working hours until 17:00", "In
- * “Dentist” until 15:00", "Not free: “Report” should be started now" — or null for a context this UI
- * does not know. Free is said only when the server says so.
+ * Free or not, in words: { free, text } — "Free until 18:30", "Free for the rest of today",
+ * "Working hours until 17:00", "In “Dentist” until 15:00", "Not free: “Report” should be started
+ * now" — or null for a context this UI does not know. Free is said only when the server says so.
  */
-export function describeFreedom(f, now = Date.now()) {
+export function describeFreedom(f, now = Date.now(), { taskNow = null } = {}) {
   if (!f) return null;
   const at = (ts) => fmtWhen(ts, now);
-  if (f.free) return { free: true, text: f.until == null ? 'Free for the rest of the day' : `Free until ${at(f.until)}` };
+  if (f.free) return { free: true, text: freeCountsDown(f, now) ? `Free until ${at(f.until)}` : 'Free for the rest of today' };
   const b = f.because ?? {};
   if (f.context === 'work_hours') return { free: false, text: `Working hours until ${at(b.at)}` };
   if (f.context === 'event') return { free: false, text: `In ${quoted(b.title)} until ${at(b.at)}` };
   if (f.context === 'travel') return { free: false, text: `On the way until ${at(b.at)}` };
   if (f.context === 'sleep') return { free: false, text: `Night until ${at(b.at)}` };
-  if (f.context === 'own_time' && b.kind === 'block') return { free: false, text: `${quoted(b.title)} is planned until ${at(b.at)}` };
+  // The task recommended (`taskNow`) is named there already: said once.
+  if (f.context === 'own_time' && b.kind === 'block') return { free: false, text: b.id != null && b.id === taskNow ? `Planned until ${at(b.at)}` : `${quoted(b.title)} is planned until ${at(b.at)}` };
   if (f.context === 'own_time' && b.kind === 'obligation') {
     return { free: false, text: `Not free: ${quoted(b.title)} should be started ${b.at <= now ? 'now' : `by ${at(b.at)}`}` };
   }
@@ -488,13 +519,15 @@ const owedBy = (o, now) => {
 export function describeObligation(o, now = Date.now()) {
   const head = `${quoted(o.title)} — ${owedBy(o, now)}`;
   const hard = o.deadline_kind === 'hard';
-  const short = fmtMinutes(o.short_minutes ?? 0);
+  // Never "0 min short": without a number the words say where it stands without one.
+  const short = o.short_minutes > 0 ? fmtMinutes(o.short_minutes) : null;
+  const later = short ? `${head} · later than you meant, by ${short}` : `${head} · later than you meant`;
   switch (o.state) {
     case 'protected': return o.planned_start != null ? `${head} · planned from ${fmtWhen(o.planned_start, now)}` : head;
     // A start the server could not check with its planner (`estimated`) is said as "about".
     case 'due_to_start': return o.estimated ? `${head} · about time to start` : `${head} · start now`;
-    case 'at_risk': return hard ? `${head} · ${short} short` : `${head} · the plan falls ${short} short of it`;
-    case 'behind': return hard ? `${head} · no longer fits, ${short} short` : `${head} · it no longer fits (${short} short)`;
+    case 'at_risk': return !hard ? later : short ? `${head} · ${short} short` : `${head} · short of time`;
+    case 'behind': return !hard ? later : short ? `${head} · no longer fits, ${short} short` : `${head} · no longer fits`;
     case 'later': return `${head} · after the plan's horizon`;
     default: return null;
   }
@@ -523,21 +556,23 @@ export const CHECK_CHANGES_NOTHING = 'Nothing has been changed or reserved.';
 export function describeCheck(c, now = Date.now()) {
   const lateWords = (l) => (l.deadline_kind === 'hard'
     ? `${quoted(l.title)} must be done by ${fmtWhen(l.deadline_ts, now)} and would be ${fmtMinutes(l.short_minutes)} short`
-    : `${quoted(l.title)} would miss the date you meant (${fmtWhen(l.deadline_ts, now)}) by ${fmtMinutes(l.short_minutes)}`);
+    : `${quoted(l.title)} would be later than you meant (${fmtWhen(l.deadline_ts, now)}), by ${fmtMinutes(l.short_minutes)}`);
   const lines = [];
   let verdict;
+  // Tonight is answered in one sentence that names it and its hours.
+  const tonight = c.span?.name === 'tonight' ? ` (${fmtWhen(c.span.from, now)}–${fmtWhen(c.span.to, now)})` : null;
   if (c.verdict === 'no') {
-    verdict = `No: ${lateWords(c.late[0])}.`;
+    verdict = tonight ? `No, not tonight${tonight}: ${lateWords(c.late[0])}.` : `No: ${lateWords(c.late[0])}.`;
     lines.push(c.largest
       ? `You could take ${c.largest.exact ? 'at most ' : ''}${fmtMinutes(c.largest.minutes)}, until ${fmtWhen(c.largest.to, now)}.`
       : 'Not even 15 minutes is free of that.');
     for (const l of c.late.slice(1)) lines.push(`Also: ${lateWords(l)}.`);
   } else if (c.verdict === 'yes_but') {
-    verdict = 'Yes, but not everything stays on time.';
+    verdict = tonight ? `Yes, you can take tonight off${tonight}, but not everything stays on time.` : 'Yes, but not everything stays on time.';
     for (const l of c.late) lines.push(`${lateWords(l)}.`.replace(/^./, (x) => x.toUpperCase()));
     if (c.unplanned_minutes) lines.push(`${fmtMinutes(c.unplanned_minutes)} of planned work would find no room.`);
   } else {
-    verdict = 'Yes. Nothing would be late.';
+    verdict = tonight ? `Yes, you can take tonight off${tonight}: nothing would be late.` : 'Yes. Nothing would be late.';
   }
   if (c.moved_count) {
     const later = c.moved.filter((m) => m.later_day).length;

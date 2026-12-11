@@ -17,7 +17,9 @@ describe('<Today>', () => {
     const today = todayInfo(now);
     render(<Today today={{ ...today, next_action: { ...today.next_action, alternatives } }} onOpenTask={onOpenTask} onStartDay={onStartDay} />);
     expect(screen.getByRole('heading', { name: 'Today' })).toBeInTheDocument();
-    expect(screen.getByText(`Write report, until ${fmtTime(now + H)}`)).toBeInTheDocument();
+    // The task planned now is the recommendation: it is said once, with its time in the why.
+    expect(screen.queryByText(`Write report, until ${fmtTime(now + H)}`)).toBeNull();
+    expect(screen.getAllByText(/Write report/)).toHaveLength(1);
     expect(screen.getByText(/^It is planned now, until .*; it must be done by/)).toBeInTheDocument();
     expect(screen.getByText(`Working hours until ${fmtTime(now + 2 * H)}`)).toBeInTheDocument();
     expect(screen.getByText(`Dentist ${fmtTime(now + 3 * H)} · leave by ${fmtTime(now + 2.5 * H)}`)).toBeInTheDocument();
@@ -65,7 +67,38 @@ describe('<Today>', () => {
   it('free for the rest of the day has no countdown and no boundary', () => {
     const now = Date.now();
     render(<Today today={todayInfo(now, { freedom: { free: true, context: 'own_time', until: null, because: null, caution: [], open_minutes_today: 0, flexible_minutes_today: 0 } })} onOpenTask={() => {}} />);
-    expect(screen.getByText('Free for the rest of the day')).toBeInTheDocument();
+    expect(screen.getByText('Free for the rest of today')).toBeInTheDocument();
+  });
+
+  it('free until another day (day shape off: no bedtime) is the rest of today, with no countdown beyond it', () => {
+    vi.useFakeTimers({ now: new Date(2030, 0, 7, 20, 0) });
+    const now = Date.now();
+    const tomorrow = new Date(2030, 0, 8, 9, 0).getTime();
+    render(<Today today={todayInfo(now, { current: null, freedom: { free: true, context: 'own_time', until: tomorrow, because: { kind: 'work_hours', at: tomorrow }, caution: [], open_minutes_today: 0, flexible_minutes_today: 0 } })} onOpenTask={() => {}} />);
+    expect(screen.getByText('Free for the rest of today')).toBeInTheDocument();
+    expect(screen.queryByText(/left|then work starts/)).toBeNull();
+  });
+
+  it('another task planned now is said as what covers now; the same one only once', () => {
+    const now = Date.now();
+    const block = { free: false, context: 'own_time', until: null, because: { kind: 'block', id: 't1', title: 'Write report', at: now + H, firm: false }, caution: [], open_minutes_today: 0, flexible_minutes_today: 0 };
+    const { rerender } = render(<Today today={todayInfo(now, { freedom: block })} onOpenTask={() => {}} />);
+    expect(screen.getAllByText(/Write report/)).toHaveLength(1);
+    expect(screen.getByText(`Planned until ${fmtTime(now + H)}`)).toBeInTheDocument();
+    const other = todayInfo(now, { freedom: block });
+    rerender(<Today today={{ ...other, next_action: { ...other.next_action, task_id: 't2', title: 'Mow the lawn' } }} onOpenTask={() => {}} />);
+    expect(screen.getByText(`Write report, until ${fmtTime(now + H)}`)).toBeInTheDocument();
+    expect(screen.getByText(`“Write report” is planned until ${fmtTime(now + H)}`)).toBeInTheDocument();
+  });
+
+  it('times are on the clock of the zone the server plans in, when it says which', () => {
+    const now = Date.now();
+    const time = (ts) => new Date(ts).toLocaleTimeString([], { timeZone: 'Pacific/Kiritimati', hour: 'numeric', minute: '2-digit' });
+    const { unmount } = render(<Today today={todayInfo(now, { zone: 'Pacific/Kiritimati', current: null })} onOpenTask={() => {}} />);
+    expect(screen.getByText(new RegExp(`^Working hours until (\\w+ )?${time(now + 2 * H)}$`))).toBeInTheDocument();
+    unmount();
+    render(<Today today={todayInfo(now, { current: null })} onOpenTask={() => {}} />);
+    expect(screen.getByText(`Working hours until ${fmtTime(now + 2 * H)}`)).toBeInTheDocument();
   });
 
   it('a short deadline is a caution; an estimate says what Flow is missing behind a fold', () => {
@@ -115,7 +148,7 @@ describe('<Today> deadlines and taking time off', () => {
     expect(within(box).getByText(/^“Task b” — must be done by .* · no longer fits, 45 min short$/)).toBeInTheDocument();
     await userEvent.click(screen.getByText('Deadlines'));
     await userEvent.click(within(box).getByRole('button', { name: 'All deadlines' }));
-    expect(await within(box).findByText(/^“Task e” — meant for .* · the plan falls 30 min short of it$/)).toBeInTheDocument();
+    expect(await within(box).findByText(/^“Task e” — meant for .* · later than you meant, by 30 min$/)).toBeInTheDocument();
     expect(within(box).getAllByRole('listitem')).toHaveLength(4);
     expect(within(box).queryByRole('button', { name: 'All deadlines' })).toBeNull();
     expect(calls(server, '/obligations')).toHaveLength(1);
@@ -163,7 +196,9 @@ describe('<Today> deadlines and taking time off', () => {
     expect(said).toHaveTextContent('Nothing has been changed or reserved.');
     expect(said).not.toHaveTextContent(/reserved for you|booked|taken off/i);
     await userEvent.click(screen.getByRole('button', { name: 'Tonight' }));
-    expect(await screen.findByText(/No: “Report” must be done by/)).toBeInTheDocument();
+    // Tonight is one sentence: its name, its hours and the answer.
+    expect(await screen.findByText(`No, not tonight (${fmtTime(now)}–${fmtTime(now + 4 * H)}): “Report” must be done by ${fmtTime(now + 5 * H)} and would be 1 h short.`)).toBeInTheDocument();
+    expect(screen.queryByText(/^Tonight,/)).toBeNull();
     expect(screen.getByText(`You could take 1 h, until ${fmtTime(now + H)}.`)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'The next two hours' }));
     expect(server.calls.filter((c) => c.path === '/freedom/check').map((c) => c.url.split('?')[1])).toEqual(['minutes=60', 'span=tonight', 'minutes=120']);
