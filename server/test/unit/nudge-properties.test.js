@@ -297,7 +297,8 @@ test('a start and a last call about one date are never said within a quarter hou
   let starts = 0;
   for (let k = 0; k < 300; k++) {
     const latest = T0 + (2 + Math.floor(rnd() * 100)) * 15 * MIN;
-    const rec = latest - Math.floor(rnd() * 17) * 15 * MIN;
+    // Off the quarter-hour grid as well: a start due now (the owner late) can fall within a quarter hour of the call.
+    const rec = latest - (rnd() < 0.5 ? Math.floor(rnd() * 17) * 15 : Math.floor(rnd() * 250)) * MIN;
     const margin = rnd() < 0.5 ? 0 : 15 * (1 + Math.floor(rnd() * 4));
     const task = { id: 't', title: 'Report', priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: latest + 60 * MIN, deadline_kind: 'hard', created_at: 0 };
     let rows = [];
