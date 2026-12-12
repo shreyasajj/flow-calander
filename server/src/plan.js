@@ -312,25 +312,36 @@ export function contains(list, s, e) {
 }
 
 /**
- * The block of a running session (input.session: { task_id, from, until }), or null when there is
- * none to hold (no session, its until reached, its task not open). It is [start, until), where start
- * is the start of the stored block of that task covering now when there is one, else `from` to the
- * minute. The stored unpinned blocks of that task that overlap it are absorbed: the earliest one's
- * id, seq and pin are carried. Never cut to what the task has left, never judged against windows,
- * events or the night: it is a statement of what is happening.
- * → { block, absorbed: Set(ids) } | null
+ * The blocks of a running session (input.session: { task_id, from, until }), or null when there is
+ * none to hold (no session, its until reached, its task not open). Its time is [start, until), where
+ * start is the start of the stored unpinned block of that task covering now when there is one, else
+ * `from` to the minute. The session is its own unpinned block: the task's own pins in that time stay
+ * exactly as they are (a pin is never rewritten), and the held block is that time less them, one
+ * block per piece. The stored unpinned blocks of that task that overlap it are absorbed: the earliest
+ * one's id and seq are carried by the first piece; the pins are placed with it, as stored. Never cut to what the task has left, never judged
+ * against windows, events or the night: it is a statement of what is happening.
+ * → { blocks, pins, span: [start, until], absorbed: Set(ids) } | null
  */
 function heldOf({ session, previous, now }, taskById) {
   if (!session || !(session.until > now) || !taskById.has(session.task_id)) return null;
   const own = previous.filter((b) => b.task_id === session.task_id && b.end_ts > now);
-  const covering = own.find((b) => b.start_ts <= now);
+  const covering = own.find((b) => !b.locked && b.start_ts <= now);
   const start = covering ? covering.start_ts : Math.floor(session.from / MIN) * MIN;
-  const absorbed = own.filter((b) => b === covering || (!b.locked && b.start_ts < session.until && b.end_ts > start)).sort(byStart);
+  const absorbed = own.filter((b) => !b.locked && b.start_ts < session.until && b.end_ts > start).sort(byStart);
+  const ownPins = own.filter((b) => b.locked && b.start_ts < session.until && b.end_ts > start);
+  const pins = mergeIntervals(ownPins.map((b) => [b.start_ts, b.end_ts]));
+  const pieces = [];
+  let at = start;
+  for (const [s, e] of pins) {
+    if (s > at) pieces.push([at, s]);
+    at = Math.max(at, e);
+  }
+  if (at < session.until) pieces.push([at, session.until]);
   const carried = absorbed[0];
-  const block = carried
-    ? { id: carried.id, task_id: session.task_id, start_ts: start, end_ts: session.until, seq: carried.seq, locked: carried.locked ? 1 : 0 }
-    : { task_id: session.task_id, start_ts: start, end_ts: session.until };
-  return { block, absorbed: new Set(absorbed.map((b) => b.id)) };
+  const blocks = pieces.map(([s, e], i) => (i === 0 && carried
+    ? { id: carried.id, task_id: session.task_id, start_ts: s, end_ts: e, seq: carried.seq, locked: 0 }
+    : { task_id: session.task_id, start_ts: s, end_ts: e }));
+  return { blocks, pins: ownPins, span: [start, session.until], absorbed: new Set([...absorbed, ...ownPins].map((b) => b.id)) };
 }
 
 /**
@@ -378,14 +389,19 @@ function run(input, releaseBefore, drop = []) {
     blocks = [];
     remaining = new Map(tasks.map((t) => [t.id, leftOf(t)]));
     if (held) {
-      // A running session holds its time: its block is placed first, exactly, whatever its task has
-      // left, and takes from what is left only what it covers from the last report on.
-      const { block } = held;
-      const task = taskById.get(block.task_id);
-      blocks.push({ ...block });
-      for (const list of [free.work, free.personal]) cut(list, block.start_ts, block.end_ts);
-      for (const list of [pads.work, pads.personal]) cutExact(list, block.start_ts, block.end_ts);
-      remaining.set(task.id, Math.max(0, remaining.get(task.id) - Math.max(0, block.end_ts - Math.max(block.start_ts, countedFrom(task, now)))));
+      // A running session holds its time: its blocks are placed first, exactly, whatever its task has
+      // left, and take from what is left only what they cover from the last report on. Nothing else
+      // goes anywhere in its time (its own pins there are placed as pins, as always).
+      const [from, to] = held.span;
+      const task = taskById.get(input.session.task_id);
+      for (const list of [free.work, free.personal]) cut(list, from, to);
+      for (const list of [pads.work, pads.personal]) cutExact(list, from, to);
+      // Its own pins there are placed as they are stored, whatever the task has left after the session.
+      const pinned = held.pins.map((b) => ({ id: b.id, task_id: b.task_id, start_ts: b.start_ts, end_ts: b.end_ts, seq: b.seq, locked: 1 }));
+      for (const block of [...held.blocks, ...pinned]) {
+        blocks.push({ ...block });
+        remaining.set(task.id, Math.max(0, remaining.get(task.id) - Math.max(0, block.end_ts - Math.max(block.start_ts, countedFrom(task, now)))));
+      }
     }
     const keptOf = new Map();
     for (const b of candidates) {
@@ -842,7 +858,8 @@ function assignRows(blocks, previous, makeId) {
  * @param {{ rule, task_ids }[]} [p.previousRelaxed]  the stored plan's `relaxed`
  * @param {{ task_id, from, until }} [p.session]  a running focus session: the task worked on since
  *   `from`, its time held to `until` (> now). Its block is placed first and reaches `until` whatever
- *   the task has left; nothing else is planned inside it. Absent: exactly the plan without one.
+ *   the task has left (less the task's own pins in that time, which stay as they are); nothing else
+ *   is planned inside it. Absent: exactly the plan without one.
  * @param {boolean} [p.options]  false: no option is tried (every issue lists none) and nothing else
  *   differs; for a plan that is only compared, never stored (a what-if). Default true.
  * @param {{ from, to, ahead? }} [p.rebuildDay]  the day just started (Start my day): a block of the stored

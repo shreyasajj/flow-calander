@@ -592,8 +592,10 @@ for (const name of Object.keys(SESSION_RULES)) judged(`session: ${name}`, SESSIO
 judged(`session: ${SESSION_RESET_RULE}`, SESSION_FLOOR / 4);
 test('session: the corpus is not trivial', () => {
   walk();
-  for (const name of ['sessions on the block in progress', 'sessions on a task with nothing planned now', 'sessions past its estimate', 'sessions over another task\'s block in progress']) {
-    assert.ok(L.count(name) >= 20, `${L.count(name)} ${name}`);
+  // Six shapes in turn (two with the task's own pin): each at least fifteen times.
+  for (const name of ['sessions on the block in progress', 'sessions on a task with nothing planned now', 'sessions past its estimate', 'sessions over another task\'s block in progress',
+    'sessions with its own pin later in its time', 'sessions inside its own pin']) {
+    assert.ok(L.count(name) >= 15, `${L.count(name)} ${name}`);
   }
   for (const name of ['sessions past what the task has left', 'sessions off the grid', 'sessions on a task with a date']) {
     assert.ok(L.count(name) >= 10, `${L.count(name)} ${name}`);

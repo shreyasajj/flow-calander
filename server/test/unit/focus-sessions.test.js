@@ -554,3 +554,24 @@ test('an interrupted, stopped, switched or released task rests: none of its bloc
     }
   }
 });
+
+test('a session on a task with its own pin: never two blocks at once, the pin is never rewritten, and undo gives everything back', () => {
+  const overlapping = (blocks) => blocks.some((x, i) => blocks.some((y, j) => i < j && x.start_ts < y.end_ts && y.start_ts < x.end_ts));
+  for (const [name, pin, minutes] of [['a later pin inside the span', [T0 + H, T0 + 2 * H], 90], ['a pin covering now', [T0, T0 + 2 * H], 30]]) {
+    const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 300 }, { id: 'b', duration_minutes: 60 }] });
+    db.prepare('DELETE FROM schedule_blocks').run();
+    db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq, locked) VALUES ('pin', 'a', ?, ?, 99, 1)").run(...pin);
+    replan(db, 'test', T0 - 30 * MIN, deps, { inputsChanged: true });
+    const before = allBlocks(db);
+    const { session, journal } = startSession(db, T0 + 30 * MIN, deps, { taskId: 'a', minutes });
+    const now = blocksOf(db, 'a').filter((b) => b.end_ts > T0 + 30 * MIN);
+    assert.ok(!overlapping(now), `${name}: ${JSON.stringify(now)}`);
+    assert.deepEqual(db.prepare("SELECT start_ts, end_ts, locked FROM schedule_blocks WHERE id = 'pin'").get(), { start_ts: pin[0], end_ts: pin[1], locked: 1 }, name);
+    // The session's time is held: its task's blocks cover from now to until.
+    let at = T0 + 30 * MIN;
+    for (const b of now.sort((x, y) => x.start_ts - y.start_ts)) if (b.start_ts <= at && b.end_ts > at) at = b.end_ts;
+    assert.ok(at >= session.until, `${name}: held to ${new Date(at).toISOString()}`);
+    undo(db, journal.id, T0 + 31 * MIN, deps);
+    assert.deepEqual(allBlocks(db), before, name);
+  }
+});

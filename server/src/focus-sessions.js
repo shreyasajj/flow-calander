@@ -90,9 +90,9 @@ function writeRow(db, s) {
   db.prepare(`UPDATE focus_sessions SET ${COLUMNS.map((c) => `${c} = @${c}`).join(', ')} WHERE id = @id`).run(Object.fromEntries([['id', s.id], ...COLUMNS.map((c) => [c, s[c] ?? null])]));
 }
 
-/** The stored block of the task that covers `at` (or begins then) is cut there; one shorter than a minute is removed. → its id, or null */
+/** The stored unpinned block of the task that covers `at` is cut there; one shorter than a minute is removed (a pin is never rewritten). → its id, or null */
 function trimBlock(db, taskId, at) {
-  const b = db.prepare('SELECT id, start_ts FROM schedule_blocks WHERE task_id = ? AND start_ts <= ? AND end_ts > ? ORDER BY start_ts LIMIT 1').get(taskId, at, at);
+  const b = db.prepare('SELECT id, start_ts FROM schedule_blocks WHERE task_id = ? AND locked = 0 AND start_ts <= ? AND end_ts > ? ORDER BY start_ts LIMIT 1').get(taskId, at, at);
   if (!b) return null;
   if (at - b.start_ts < MIN) db.prepare('DELETE FROM schedule_blocks WHERE id = ?').run(b.id);
   else db.prepare('UPDATE schedule_blocks SET end_ts = ? WHERE id = ?').run(at, b.id);
@@ -509,7 +509,7 @@ function undoExtend(db, entry, now) {
     throw new UndoError('moved_on', 'Not taken back: the extra time has already begun. Nothing was changed.');
   }
   db.prepare('UPDATE focus_sessions SET until = ?, extended_minutes = extended_minutes - ? WHERE id = ?').run(reason.until_before, reason.granted, s.id);
-  db.prepare('UPDATE schedule_blocks SET end_ts = ? WHERE task_id = ? AND start_ts < ? AND end_ts = ?').run(reason.until_before, s.task_id, reason.until_before, reason.until_after);
+  db.prepare('UPDATE schedule_blocks SET end_ts = ? WHERE task_id = ? AND locked = 0 AND start_ts < ? AND end_ts = ?').run(reason.until_before, s.task_id, reason.until_before, reason.until_after);
   return [];
 }
 

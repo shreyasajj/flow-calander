@@ -2603,7 +2603,9 @@ export const ANSWER_TALLIES = ['answers behind', 'answers due to start', 'answer
  * The session shapes, one per judged seed in turn: on the block in progress (the session started on
  * the plan's own block twenty minutes ago, held thirty minutes past it); on a task with nothing
  * planned now (from now, off the grid on odd seeds); past its estimate (the task's minutes all
- * reported, the session held another hour); over another task's block in progress. → { name, input } | null
+ * reported, the session held another hour); over another task's block in progress; with its task's
+ * own pin later in its time (the pin stays, the held block stops at it); inside its task's own pin
+ * (the pin covers now and stays as it is). → { name, input } | null
  */
 export function sessionOf(input, first, k) {
   const now = input.now;
@@ -2638,6 +2640,22 @@ export function sessionOf(input, first, k) {
       const stored = first.blocks.filter((x) => x.end_ts > at);
       return { name: 'over another task\'s block in progress', input: { ...replanOf(input, { ...first, blocks: stored }), now: at, session: { task_id: t.id, from: at, until: Math.ceil((at + 120 * MIN) / GRID_MS) * GRID_MS } } };
     },
+    () => {
+      const t = open[(input.seed + 1) % Math.max(1, open.length)];
+      if (!t) return null;
+      const from = Math.ceil(now / GRID_MS) * GRID_MS;
+      const pin = { id: `own-pin-${t.id}`, task_id: t.id, start_ts: from + 30 * MIN, end_ts: from + 60 * MIN, seq: 9999, locked: 1 };
+      const stored = [...first.blocks.filter((x) => !(x.task_id === t.id && x.locked)), pin];
+      return { name: 'with its own pin later in its time', input: { ...replanOf(input, { ...first, blocks: stored }), now: from + 2 * MIN, session: { task_id: t.id, from, until: from + 90 * MIN } } };
+    },
+    () => {
+      const t = open[(input.seed + 2) % Math.max(1, open.length)];
+      if (!t) return null;
+      const from = Math.ceil(now / GRID_MS) * GRID_MS;
+      const pin = { id: `own-pin-${t.id}`, task_id: t.id, start_ts: from - 30 * MIN, end_ts: from + 90 * MIN, seq: 9999, locked: 1 };
+      const stored = [...first.blocks.filter((x) => !(x.task_id === t.id && x.locked)), pin];
+      return { name: 'inside its own pin', input: { ...replanOf(input, { ...first, blocks: stored }), now: from + 2 * MIN, session: { task_id: t.id, from, until: from + 30 * MIN } } };
+    },
   ];
   for (let j = 0; j < shapes.length; j++) {
     const found = shapes[(k + j) % shapes.length]();
@@ -2646,11 +2664,20 @@ export function sessionOf(input, first, k) {
   return null;
 }
 
-/** The held span of a session as planned: [the start of its block covering now, until). */
+/**
+ * The time a session holds as planned: its task's blocks (held, and its own pins, which stay) that
+ * cover, one after another, from now (or from its start) to until; their earliest start and until.
+ * → [start, until] | null when they do not reach until.
+ */
 const heldSpan = (input, result) => {
-  const { task_id, until } = input.session;
-  const own = result.blocks.filter((b) => b.task_id === task_id && b.end_ts === until && b.start_ts <= Math.max(input.now, input.session.from));
-  return own.length === 1 ? [own[0].start_ts, until] : null;
+  const { task_id, until, from } = input.session;
+  const start = Math.max(input.now, Math.floor(from / MIN) * MIN);
+  const own = result.blocks.filter((b) => b.task_id === task_id && b.end_ts > input.now && b.start_ts < until).sort((a, b) => a.start_ts - b.start_ts);
+  const first = own.find((b) => b.start_ts <= start);
+  if (!first) return null;
+  let at = first.end_ts;
+  for (const b of own) if (b.start_ts <= at && b.end_ts > at) at = b.end_ts;
+  return at >= until ? [first.start_ts, until] : null;
 };
 
 /**
@@ -2660,11 +2687,16 @@ const heldSpan = (input, result) => {
  */
 export const SESSION_RULES = {
   'a running session\'s time is held: one block of its task covers now to until, whatever the task has left'(input, result) {
-    const { task_id, until, from } = input.session;
-    const live = result.blocks.filter((b) => b.task_id === task_id && b.start_ts < until && b.end_ts > input.now);
-    assert.equal(live.length, 1, `seed ${input.seed}: ${live.length} blocks of ${task_id} between now and until`);
-    assert.equal(live[0].end_ts, until, `seed ${input.seed}: the session's block ends at ${fmt(live[0].end_ts)}, not ${fmt(until)}`);
-    assert.ok(live[0].start_ts <= Math.max(input.now, Math.floor(from / MIN) * MIN), `seed ${input.seed}: the session's block starts at ${fmt(live[0].start_ts)}`);
+    const { task_id, until } = input.session;
+    const live = result.blocks.filter((b) => b.task_id === task_id && b.start_ts < until && b.end_ts > input.now).sort((a, b) => a.start_ts - b.start_ts);
+    // One unpinned block, unless the task's own pins lie in its time: then the pieces between them;
+    // never two at once, and every pin of the task as it was stored.
+    const pins = (input.previous ?? []).filter((b) => b.task_id === task_id && b.locked && b.end_ts > input.now);
+    assert.ok(live.filter((b) => !b.locked).length <= pins.length + 1, `seed ${input.seed}: ${live.length} blocks of ${task_id} between now and until`);
+    for (let i = 1; i < live.length; i++) assert.ok(live[i - 1].end_ts <= live[i].start_ts, `seed ${input.seed}: two blocks of ${task_id} at once at ${fmt(live[i].start_ts)}`);
+    for (const p of pins) assert.ok(result.blocks.some((b) => b.id === p.id && b.start_ts === p.start_ts && b.end_ts === p.end_ts && b.locked), `seed ${input.seed}: the pin ${p.id} was rewritten`);
+    assert.ok(live.filter((b) => !b.locked).every((b) => b.end_ts <= until), `seed ${input.seed}: the session's block passes until`);
+    assert.ok(heldSpan(input, result), `seed ${input.seed}: ${task_id} is not held from now to ${fmt(until)}: ${live.map((b) => `${fmt(b.start_ts)}-${fmt(b.end_ts)}`).join(' ')}`);
   },
   'nothing else is planned inside a running session'(input, result) {
     const span = heldSpan(input, result);
@@ -2753,5 +2785,6 @@ export function sessionJudge(planFn, L, every = 2) {
 
 /** The tallies sessionJudge keeps, for checkRuleCounts. */
 export const SESSION_TALLIES = ['sessions on the block in progress', 'sessions on a task with nothing planned now', 'sessions past its estimate', 'sessions over another task\'s block in progress',
+  'sessions with its own pin later in its time', 'sessions inside its own pin',
   'sessions past what the task has left', 'sessions over a block released', 'sessions off the grid', 'sessions on a task with a date',
   'session extensions that say yes', 'session extensions that say yes_but', 'session extensions that say no'];

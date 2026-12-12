@@ -158,35 +158,35 @@
   ],
   "session: a running session's time is held: one block of its task covers now to until, whatever the task has left": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: nothing else is planned inside a running session": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: a session moves nothing in the next two hours that it does not overlap": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: planning again with the same session changes nothing": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: an extension granted without \"anyway\" makes no hard date late that was not": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: the session's own task is not called late by its own extension": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: free is never said while a session is held": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: a reset during a session keeps its block to until": [
    100,
-   "9b7bc5abc1f6"
+   "aa0bca85d7fa"
   ],
   "planning again from its own result changes nothing": [
    800,
@@ -389,37 +389,43 @@
    "08300263ee83"
   ],
   "tally sessions on the block in progress": [
-   175
+   67
   ],
   "tally sessions on a task with nothing planned now": [
-   100
+   66
   ],
   "tally sessions past its estimate": [
-   101
+   68
   ],
   "tally sessions over another task's block in progress": [
-   24
+   18
+  ],
+  "tally sessions with its own pin later in its time": [
+   115
+  ],
+  "tally sessions inside its own pin": [
+   66
   ],
   "tally sessions past what the task has left": [
-   234
+   173
   ],
   "tally sessions over a block released": [
-   41
+   33
   ],
   "tally sessions off the grid": [
-   191
+   126
   ],
   "tally sessions on a task with a date": [
-   205
+   182
   ],
   "tally session extensions that say yes": [
-   303
+   325
   ],
   "tally session extensions that say yes_but": [
-   61
+   44
   ],
   "tally session extensions that say no": [
-   36
+   31
   ],
   "tally blocks": [
    15643
@@ -716,35 +722,35 @@
   ],
   "session: a running session's time is held: one block of its task covers now to until, whatever the task has left": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: nothing else is planned inside a running session": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: a session moves nothing in the next two hours that it does not overlap": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: planning again with the same session changes nothing": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: an extension granted without \"anyway\" makes no hard date late that was not": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: the session's own task is not called late by its own extension": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: free is never said while a session is held": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: a reset during a session keeps its block to until": [
    100,
-   "9b7bc5abc1f6"
+   "aa0bca85d7fa"
   ],
   "planning again from its own result changes nothing": [
    800,
@@ -947,37 +953,43 @@
    "08300263ee83"
   ],
   "tally sessions on the block in progress": [
-   175
+   67
   ],
   "tally sessions on a task with nothing planned now": [
-   100
+   66
   ],
   "tally sessions past its estimate": [
-   101
+   68
   ],
   "tally sessions over another task's block in progress": [
-   24
+   18
+  ],
+  "tally sessions with its own pin later in its time": [
+   115
+  ],
+  "tally sessions inside its own pin": [
+   66
   ],
   "tally sessions past what the task has left": [
-   235
+   173
   ],
   "tally sessions over a block released": [
-   41
+   33
   ],
   "tally sessions off the grid": [
-   191
+   126
   ],
   "tally sessions on a task with a date": [
-   205
+   182
   ],
   "tally session extensions that say yes": [
-   304
+   325
   ],
   "tally session extensions that say yes_but": [
-   58
+   44
   ],
   "tally session extensions that say no": [
-   38
+   31
   ],
   "tally blocks": [
    15643
@@ -1274,35 +1286,35 @@
   ],
   "session: a running session's time is held: one block of its task covers now to until, whatever the task has left": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: nothing else is planned inside a running session": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: a session moves nothing in the next two hours that it does not overlap": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: planning again with the same session changes nothing": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: an extension granted without \"anyway\" makes no hard date late that was not": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: the session's own task is not called late by its own extension": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: free is never said while a session is held": [
    400,
-   "04e509203bee"
+   "99a5e2a5eb2c"
   ],
   "session: a reset during a session keeps its block to until": [
    100,
-   "9b7bc5abc1f6"
+   "aa0bca85d7fa"
   ],
   "planning again from its own result changes nothing": [
    800,
@@ -1505,37 +1517,43 @@
    "08300263ee83"
   ],
   "tally sessions on the block in progress": [
-   175
+   67
   ],
   "tally sessions on a task with nothing planned now": [
-   100
+   66
   ],
   "tally sessions past its estimate": [
-   101
+   68
   ],
   "tally sessions over another task's block in progress": [
-   24
+   18
+  ],
+  "tally sessions with its own pin later in its time": [
+   115
+  ],
+  "tally sessions inside its own pin": [
+   66
   ],
   "tally sessions past what the task has left": [
-   235
+   173
   ],
   "tally sessions over a block released": [
-   41
+   33
   ],
   "tally sessions off the grid": [
-   191
+   126
   ],
   "tally sessions on a task with a date": [
-   205
+   182
   ],
   "tally session extensions that say yes": [
-   304
+   325
   ],
   "tally session extensions that say yes_but": [
-   58
+   44
   ],
   "tally session extensions that say no": [
-   38
+   31
   ],
   "tally blocks": [
    15635
@@ -1872,35 +1890,35 @@
   ],
   "session: a running session's time is held: one block of its task covers now to until, whatever the task has left": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: nothing else is planned inside a running session": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: a session moves nothing in the next two hours that it does not overlap": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: planning again with the same session changes nothing": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: an extension granted without \"anyway\" makes no hard date late that was not": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: the session's own task is not called late by its own extension": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: free is never said while a session is held": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: a reset during a session keeps its block to until": [
    49,
-   "ec14b330c192"
+   "eece71f80655"
   ],
   "planning again from its own result changes nothing": [
    390,
@@ -2119,37 +2137,43 @@
    "2d23e091b459"
   ],
   "tally sessions on the block in progress": [
-   87
+   33
   ],
   "tally sessions on a task with nothing planned now": [
-   50
+   33
   ],
   "tally sessions past its estimate": [
-   49
+   33
   ],
   "tally sessions over another task's block in progress": [
-   9
+   5
+  ],
+  "tally sessions with its own pin later in its time": [
+   59
+  ],
+  "tally sessions inside its own pin": [
+   32
   ],
   "tally sessions past what the task has left": [
-   118
+   100
   ],
   "tally sessions over a block released": [
-   11
+   9
   ],
   "tally sessions off the grid": [
-   91
+   61
   ],
   "tally sessions on a task with a date": [
-   75
+   66
   ],
   "tally session extensions that say yes": [
-   151
+   168
   ],
   "tally session extensions that say yes_but": [
-   25
+   16
   ],
   "tally session extensions that say no": [
-   19
+   11
   ],
   "tally tasks displaced": [
    484
@@ -2537,35 +2561,35 @@
   ],
   "session: a running session's time is held: one block of its task covers now to until, whatever the task has left": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: nothing else is planned inside a running session": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: a session moves nothing in the next two hours that it does not overlap": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: planning again with the same session changes nothing": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: an extension granted without \"anyway\" makes no hard date late that was not": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: the session's own task is not called late by its own extension": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: free is never said while a session is held": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: a reset during a session keeps its block to until": [
    49,
-   "ec14b330c192"
+   "eece71f80655"
   ],
   "planning again from its own result changes nothing": [
    390,
@@ -2784,37 +2808,43 @@
    "2d23e091b459"
   ],
   "tally sessions on the block in progress": [
-   87
+   33
   ],
   "tally sessions on a task with nothing planned now": [
-   50
+   33
   ],
   "tally sessions past its estimate": [
-   49
+   33
   ],
   "tally sessions over another task's block in progress": [
-   9
+   5
+  ],
+  "tally sessions with its own pin later in its time": [
+   59
+  ],
+  "tally sessions inside its own pin": [
+   32
   ],
   "tally sessions past what the task has left": [
-   118
+   99
   ],
   "tally sessions over a block released": [
-   11
+   9
   ],
   "tally sessions off the grid": [
-   91
+   61
   ],
   "tally sessions on a task with a date": [
-   75
+   66
   ],
   "tally session extensions that say yes": [
-   153
+   168
   ],
   "tally session extensions that say yes_but": [
-   24
+   16
   ],
   "tally session extensions that say no": [
-   18
+   11
   ],
   "tally tasks displaced": [
    484
@@ -3202,35 +3232,35 @@
   ],
   "session: a running session's time is held: one block of its task covers now to until, whatever the task has left": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: nothing else is planned inside a running session": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: a session moves nothing in the next two hours that it does not overlap": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: planning again with the same session changes nothing": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: an extension granted without \"anyway\" makes no hard date late that was not": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: the session's own task is not called late by its own extension": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: free is never said while a session is held": [
    195,
-   "0b6e4652680c"
+   "57db73036117"
   ],
   "session: a reset during a session keeps its block to until": [
    49,
-   "ec14b330c192"
+   "eece71f80655"
   ],
   "planning again from its own result changes nothing": [
    390,
@@ -3449,37 +3479,43 @@
    "2d23e091b459"
   ],
   "tally sessions on the block in progress": [
-   87
+   33
   ],
   "tally sessions on a task with nothing planned now": [
-   50
+   33
   ],
   "tally sessions past its estimate": [
-   49
+   33
   ],
   "tally sessions over another task's block in progress": [
-   9
+   5
+  ],
+  "tally sessions with its own pin later in its time": [
+   59
+  ],
+  "tally sessions inside its own pin": [
+   32
   ],
   "tally sessions past what the task has left": [
-   118
+   99
   ],
   "tally sessions over a block released": [
-   11
+   9
   ],
   "tally sessions off the grid": [
-   91
+   61
   ],
   "tally sessions on a task with a date": [
-   75
+   66
   ],
   "tally session extensions that say yes": [
-   153
+   168
   ],
   "tally session extensions that say yes_but": [
-   24
+   16
   ],
   "tally session extensions that say no": [
-   18
+   11
   ],
   "tally tasks displaced": [
    482
