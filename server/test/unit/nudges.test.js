@@ -71,6 +71,23 @@ test('the time to leave: level 2 with a way there or after free time; level 1 af
   assert.deepEqual(levels(input({ events: [{ ...ev('off', 11, 0), title: TIME_OFF }, ev('x', 12, 5)] })), { x: 2 });
 });
 
+test('no leave for a declined event; the meeting beside it is announced as if it were not there (N19)', () => {
+  const ev = (id, h, m, len = 60) => ({ id, title: id, start_ts: at(0, h, m), end_ts: at(0, h, m) + len * MIN });
+  const levels = (inp, p, extra) => Object.fromEntries(want(inp, p, extra).filter((n) => n.kind === 'leave').map((n) => [n.subject.id, n.level]));
+  // 'declined' runs 11:00–12:00; 'next' starts at 12:05: beside an attended meeting it would not be
+  // announced (the owner is there already); beside one the owner declined it is said after free time.
+  const events = [ev('declined', 11, 0), ev('next', 12, 5), ev('free', 15, 0)];
+  assert.deepEqual(levels(input({ events })), { declined: 2, free: 2 }, 'as before E1, all attended');
+  const unattended = new Set(['declined', 'free']);
+  assert.deepEqual(levels(input({ events }), plan(), { unattended }), { next: 2 });
+  assert.deepEqual(levels(input({ events: [ev('next', 12, 5)] })), { next: 2 }, 'the same as with the declined one removed');
+  // With a way there it is still never announced.
+  const busy = [{ start_ts: at(0, 10, 20), end_ts: at(0, 11), type: 'travel', event_id: 'declined' }];
+  assert.deepEqual(levels(input({ events, busy }), plan(), { unattended }), { next: 2 });
+  // Without the set (an older caller): every event is attended.
+  assert.deepEqual(levels(input({ events }), plan(), { unattended: undefined }), { declined: 2, free: 2 });
+});
+
 test('an all-day event and a "Time off" event call for nothing', () => {
   // All-day events never reach the planner's input (scheduler.js planInput reads all_day = 0).
   const off = { id: 'off', title: TIME_OFF, start_ts: at(0, 15), end_ts: at(0, 17) };

@@ -60,8 +60,19 @@ function unfold(text) {
   return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n[ \t]/g, '');
 }
 
+/** The first `ch` of `line` outside a quoted parameter value, or -1. */
+function unquotedIndex(line, ch, from = 0) {
+  let quoted = false;
+  for (let i = from; i < line.length; i++) {
+    if (line[i] === '"') quoted = !quoted;
+    else if (line[i] === ch && !quoted) return i;
+  }
+  return -1;
+}
+
 function parseLine(line) {
-  const idx = line.indexOf(':');
+  // A parameter's quoted value may hold a colon (DELEGATED-FROM="mailto:…"): the value starts after the first colon outside quotes.
+  const idx = unquotedIndex(line, ':');
   if (idx === -1) return null;
   const left = line.slice(0, idx);
   const value = line.slice(idx + 1);
@@ -151,19 +162,30 @@ function expandRRule(rrule, dtstart, windowStart, windowEnd, exdates) {
   return out;
 }
 
+/** An ATTENDEE's address: its value without `mailto:`, in lower case. */
+const addressOf = (value) => value.trim().replace(/^mailto:/i, '').toLowerCase();
+
 /**
  * Parse an ICS document into flat occurrences within [windowStart, windowEnd]:
- * [{ uid, title, start, end, allDay }]
+ * [{ uid, title, start, end, allDay, transparent, attendees: [{ address, partstat }], calname }]
+ * transparent: TRANSP:TRANSPARENT (the entry is marked free). attendees: every ATTENDEE line, its
+ * address without mailto: and in lower case, its PARTSTAT in upper case or null; a RECURRENCE-ID
+ * override carries its own. calname: the calendar's X-WR-CALNAME, or null.
  */
 export function parseICS(text, windowStart, windowEnd) {
   const lines = unfold(text).split('\n');
   const events = [];
   let cur = null;
+  let calname = null;
   for (const raw of lines) {
     const line = raw.trim();
     if (line === 'BEGIN:VEVENT') { cur = { props: [] }; continue; }
     if (line === 'END:VEVENT') { if (cur) events.push(cur); cur = null; continue; }
-    if (!cur) continue;
+    if (!cur) {
+      const top = parseLine(line);
+      if (top?.name === 'X-WR-CALNAME' && calname === null) calname = unescapeText(top.value.trim());
+      continue;
+    }
     const parsed = parseLine(line);
     if (parsed) cur.props.push(parsed);
   }
@@ -204,6 +226,9 @@ export function parseICS(text, windowStart, windowEnd) {
     // treat them as standalone occurrences and drop the overridden slot.
     const recurrenceId = prop('RECURRENCE-ID');
     const uidSuffix = recurrenceId ? `:override-${recurrenceId.value}` : '';
+    const transparent = prop('TRANSP')?.value?.trim().toUpperCase() === 'TRANSPARENT';
+    const attendees = ev.props.filter((p) => p.name === 'ATTENDEE')
+      .map((p) => ({ address: addressOf(p.value), partstat: p.params.PARTSTAT ? p.params.PARTSTAT.toUpperCase() : null }));
 
     for (const s of starts) {
       out.push({
@@ -213,6 +238,9 @@ export function parseICS(text, windowStart, windowEnd) {
         start: s,
         end: s + durationMs,
         allDay: start.allDay,
+        transparent,
+        attendees,
+        calname,
       });
     }
   }

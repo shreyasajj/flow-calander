@@ -12,6 +12,7 @@ import { freedomOf } from '../../src/freedom.js';
 import { nextAction } from '../../src/next-action.js';
 import { checkSpan, checkExtension, blockReasons } from '../../src/today.js';
 import { runIntent } from '../../src/intents.js';
+import { wantedNudges } from '../../src/nudges.js';
 import { planSchedule, localAt as planLocalAt, windowsFromHours } from '../../src/plan.js';
 
 const MIN = 60 * 1000;
@@ -3112,6 +3113,19 @@ export const NUDGE_RULES = {
       assert.ok(!seen.has(k), `${c.label}: two sounding ${k}`);
       seen.add(k);
     }
+  },
+  'N19 not going, not announced: no leave for an event marked free or declined, and removing such events changes no other leave\'s level'(c) {
+    // Every fourth event of the step taken as one the owner does not attend (the walk's own rows are
+    // left as they are, so every other rule is judged on the cases it was judged on before).
+    const others = c.input.events.filter((e) => e.title !== 'Time off');
+    const unattended = new Set(others.filter((_, i) => i % 4 === 1).map((e) => e.id));
+    if (!unattended.size || !c.wanted.some((w) => w.kind === 'leave' && w.subject.type === 'event')) return NOT_JUDGED;
+    const leaves = (input, extra) => new Map(wantedNudges({ input, plan: c.plan, obligations: [], unknowns: [], lead: 5 * MIN, session: c.session, resting: {}, ...extra })
+      .filter((w) => w.kind === 'leave' && w.subject.type === 'event').map((w) => [w.subject.id, w.level]));
+    const marked = leaves(c.input, { unattended });
+    for (const id of unattended) assert.ok(!marked.has(id), `${c.label}: a leave for ${id}, which the owner is not going to`);
+    const removed = leaves({ ...c.input, events: c.input.events.filter((e) => !unattended.has(e.id)) });
+    assert.deepEqual([...marked].sort(), [...removed].sort(), `${c.label}: removing what the owner is not going to changes another leave`);
   },
   'N18 a last call said without "about" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not'(c, { plan: planFn }) {
     const calls = c.wanted.filter((w) => w.kind === 'last_call' && !w.estimated);

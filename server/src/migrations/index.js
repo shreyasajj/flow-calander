@@ -11,10 +11,11 @@ import dayWindows from './008-day-windows.js';
 import journal from './009-journal.js';
 import focusSessions from './010-focus-sessions.js';
 import nudges from './011-nudges.js';
+import eventAttendance from './012-event-attendance.js';
 import { migrate } from '../migrate.js';
 import { installJournalTriggers } from '../journal-triggers.js';
 
-export const MIGRATIONS = [baseline, captures, tokensSessions, plans, taskPlanningFields, taskDoneAt, profile, dayWindows, journal, focusSessions, nudges];
+export const MIGRATIONS = [baseline, captures, tokensSessions, plans, taskPlanningFields, taskDoneAt, profile, dayWindows, journal, focusSessions, nudges, eventAttendance];
 
 /**
  * Bring `db` up to the newest migration (migrate.js), then install the journal triggers from the

@@ -427,3 +427,60 @@ describe('a planned block keeps its calendar entry', () => {
     for (const id of created) await own.api(`/tasks/${id}`, { method: 'DELETE' });
   });
 });
+
+describe('what the owner is not going to (Phase 7b, E1)', () => {
+  const MIN = 60 * 1000;
+  let own;
+  let dir;
+  const nudgeRows = () => {
+    const db = new Database(path.join(dir, 'flow.db'), { readonly: true });
+    try {
+      return db.prepare('SELECT n.key, n.status, e.title FROM nudges n JOIN events e ON e.id = n.subject_id WHERE n.kind = \'leave\'').all();
+    } finally {
+      db.close();
+    }
+  };
+  const event = (uid, title, start, ...lines) => ['BEGIN:VEVENT', `UID:${uid}`, `SUMMARY:${title}`, `DTSTART:${toIcsUtc(start)}`, `DTEND:${toIcsUtc(start + 30 * MIN)}`, ...lines, 'END:VEVENT'];
+  const calendar = (...events) => ['BEGIN:VCALENDAR', 'VERSION:2.0', ...events.flat(), 'END:VCALENDAR', ''].join('\r\n');
+
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-attend-'));
+    own = await startServer({ TICK_MS: '150' }, { dataDir: dir });
+    await clearSeed(own);
+    // Said as soon as it is made: ten minutes of lead for meetings six minutes ahead.
+    assert.equal((await own.api('/profile', { method: 'PUT', body: { values: { 'nudge.lead_minutes': 10 } } })).status, 200);
+  });
+  after(async () => {
+    await own?.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a declined invitation and a free entry are imported, drawn, and never announced; a source with no address announces as before', async () => {
+    const start = Math.ceil((Date.now() + 6 * MIN) / 1000) * 1000;
+    const me = (partstat) => `ATTENDEE;CN="Me";PARTSTAT=${partstat}:mailto:Me@Example.com`;
+    cal.on('REPORT /dav/', { body: multistatus(calendar(
+      event('d1', 'Declined review', start, me('DECLINED'), 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:boss@example.com'),
+      event('f1', 'Free entry', start, 'TRANSP:TRANSPARENT'),
+      event('a1', 'Accepted sync', start, me('ACCEPTED')),
+      event('t1', 'Tentative lunch', start, me('TENTATIVE')),
+    )) });
+    // A feed with no address of the owner's (no account, no Google link, no calendar name): nothing is taken as declined.
+    cal.on('GET /other.ics', { body: calendar(event('o1', 'Declined elsewhere', start, me('DECLINED'))) });
+    const mine = await own.api('/sources', { method: 'POST', body: { name: 'Mine', type: 'caldav', url: `${cal.url}/dav/`, username: 'me@example.com', password: 'x' } });
+    const other = await own.api('/sources', { method: 'POST', body: { name: 'Other', url: `${cal.url}/other.ics` } });
+    assert.deepEqual([mine.data.sync.ok, other.data.sync.ok], [true, true]);
+
+    const listed = (await own.api('/sources')).data;
+    assert.deepEqual(listed.map((s) => [s.name, s.own_address]), [['Mine', 'me@example.com'], ['Other', null]], 'whose calendar it is, shown');
+    const events = (await own.api('/events')).data.filter((e) => e.source_id);
+    assert.deepEqual(events.map((e) => [e.title, e.transparent, e.own_partstat]).sort(), [
+      ['Accepted sync', 0, 'ACCEPTED'], ['Declined elsewhere', 0, null], ['Declined review', 0, 'DECLINED'], ['Free entry', 1, null], ['Tentative lunch', 0, 'TENTATIVE'],
+    ], 'every one imported and drawn');
+
+    const saidTitles = () => nudgeRows().filter((r) => r.status === 'sent').map((r) => r.title).sort();
+    await waitFor(() => saidTitles().length === 3, { what: 'the three to be said' });
+    await new Promise((r) => setTimeout(r, 6 * 150));
+    assert.deepEqual(saidTitles(), ['Accepted sync', 'Declined elsewhere', 'Tentative lunch']);
+    assert.deepEqual(nudgeRows().filter((r) => ['Declined review', 'Free entry'].includes(r.title)), [], 'nothing made for them at all');
+  });
+});

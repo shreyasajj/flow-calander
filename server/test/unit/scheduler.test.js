@@ -550,6 +550,16 @@ test('a change releases from the first day whose hours it changed: the days befo
 /** Turn day shape on or off, as PUT /api/profile does. */
 const dayShape = (db, on) => writeProfile(db, { values: { day_shape: on } }, { now: 0 });
 
+test('the planner is given neither free nor declined (D20): an event\'s keys are the ones it had', () => {
+  const { db, deps } = setup({ events: [{ id: 'e', title: 'Review', start_ts: at(0, 10), end_ts: at(0, 11) }] });
+  db.prepare("UPDATE events SET transparent = 1, own_partstat = 'DECLINED' WHERE id = 'e'").run();
+  const [event] = planInput(db, at(0, 8), deps).events;
+  assert.deepEqual(Object.keys(event).sort(), ['end_ts', 'id', 'start_ts', 'title']);
+  assert.ok(computePlan(db, at(0, 8), deps).blocks.length === 0, 'nothing to plan');
+  db.prepare("INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, created_at) VALUES ('t', 'T', 'medium', 'todo', 'work', 180, 30, 1)").run();
+  assert.ok(computePlan(db, at(0, 8), deps).blocks.every((b) => b.end_ts <= at(0, 10) || b.start_ts >= at(0, 11)), 'its time stays held');
+});
+
 test('with day shape off the planner is given no rules', () => {
   // Fifty databases with day shape off and every other number of the profile changed: the input is
   // the one Task 5 built, key for key; no rules, no days, no sleep, nothing from the stored plan.

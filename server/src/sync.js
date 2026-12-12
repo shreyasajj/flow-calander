@@ -1,6 +1,7 @@
 import { db, uid } from './db.js';
 import { parseICS, toIcsUtc, icsEscape, buildVEvent } from './ics.js';
 import { trimTrailingSlashes } from './url.js';
+import { ownAddressOf, attendanceOf } from './attendance.js';
 
 export { toIcsUtc, icsEscape, buildVEvent };
 
@@ -72,6 +73,9 @@ export async function syncSource(source) {
       .flatMap((t) => parseICS(t, windowStart, windowEnd))
       // Never re-import blocks Flow itself pushed or published (feedback loop).
       .filter((o) => !o.uid.startsWith('flow-'));
+    // Whose calendar this is (attendance.js): from the account, the link or the feed's own name; null
+    // when it cannot be known, and then nothing from it is treated as declined (D32).
+    const own = ownAddressOf(source, { calname: occurrences.find((o) => o.calname)?.calname ?? null });
 
     // An event keeps its row id from sync to sync (by its UID), so what refers to it (an issue's
     // reasons) stays right, and the travel the owner gave it, which its calendar does not know;
@@ -90,8 +94,8 @@ export async function syncSource(source) {
       const single = new Map(before.filter((r) => oldCount.get(baseOf(r.external_uid)) === 1).map((r) => [baseOf(r.external_uid), r]));
       db.prepare('DELETE FROM events WHERE source_id = ?').run(source.id);
       const insert = db.prepare(`INSERT INTO events
-        (id, title, start_ts, end_ts, color, all_day, source_id, external_uid, created_at, travel_before_minutes, travel_after_minutes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+        (id, title, start_ts, end_ts, color, all_day, source_id, external_uid, created_at, travel_before_minutes, travel_after_minutes, transparent, own_partstat)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       const seen = new Set();
       const after = [];
       for (const o of occurrences) {
@@ -101,11 +105,13 @@ export async function syncSource(source) {
         const old = kept.get(o.uid);
         const moved = !old && newCount.get(baseOf(o.uid)) === 1 ? single.get(baseOf(o.uid)) : undefined;
         const travel = old ?? moved;
-        insert.run(old?.id ?? uid(), row.title, row.start_ts, row.end_ts, '#636e72', row.all_day, source.id, o.uid, Date.now(), travel?.travel_before_minutes ?? 0, travel?.travel_after_minutes ?? 0);
+        // Free or declined is stored, and never announced (nudges.js); planning reads neither (D20).
+        const { transparent, own_partstat } = attendanceOf(o, own);
+        insert.run(old?.id ?? uid(), row.title, row.start_ts, row.end_ts, '#636e72', row.all_day, source.id, o.uid, Date.now(), travel?.travel_before_minutes ?? 0, travel?.travel_after_minutes ?? 0, transparent, own_partstat);
         after.push(row);
       }
-      db.prepare('UPDATE calendar_sources SET last_sync_ts = ?, last_error = NULL WHERE id = ?')
-        .run(Date.now(), source.id);
+      db.prepare('UPDATE calendar_sources SET last_sync_ts = ?, last_error = NULL, own_address = ? WHERE id = ?')
+        .run(Date.now(), own, source.id);
       return shape(before) !== shape(after);
     });
     const changed = apply();

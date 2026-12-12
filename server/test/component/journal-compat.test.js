@@ -17,6 +17,7 @@ import { computePlan } from '../../src/scheduler.js';
 import { storePlan } from '../../src/plan-store.js';
 import { writeProfile } from '../../src/profile.js';
 import { ids } from '../support/plan-corpus.js';
+import { act } from '../../src/journal.js';
 
 const MIN = 60 * 1000;
 const day = (ts) => new Date(ts).toISOString().slice(0, 10);
@@ -103,7 +104,9 @@ for (const [version, dayShape] of [[8, false], [8, true], [9, false], [9, true]]
       assert.equal(after.version, MIGRATIONS.length);
       assert.deepEqual(after.journal, version === 8 ? [0, 0, 0] : [1, 1, 0], 'the journal starts empty, or keeps what it held');
       assert.equal(after.sessions, 0, 'no session is made');
-      assert.deepEqual(after.rows, before.rows, 'no row of any table it had is changed, and no plan is added');
+      // A column a later migration adds (012: transparent, own_partstat) is set aside: every column a row had is as it was.
+      const had = Object.fromEntries(Object.entries(after.rows).map(([t, list]) => [t, list.map((r, i) => (before.rows[t][i] ? Object.fromEntries(Object.keys(before.rows[t][i]).map((k) => [k, r[k]])) : r))]));
+      assert.deepEqual(had, before.rows, 'no row of any table it had is changed, and no plan is added');
       const stored = before.rows.schedule_blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked })).sort((a, b) => a.start_ts - b.start_ts);
       assert.ok(stored.length >= 4, `${stored.length} blocks stored`);
       assert.deepEqual(seen.upgraded.blocks.sort((a, b) => a.start_ts - b.start_ts), stored);
@@ -118,3 +121,30 @@ for (const [version, dayShape] of [[8, false], [8, true], [9, false], [9, true]]
     }
   });
 }
+
+test('an event deleted before 012 is given back by its undo after it, attended', async () => {
+  const dataDir = schemaAt(11, false);
+  try {
+    const db = new Database(path.join(dataDir, 'flow.db'));
+    const dentist = db.prepare("SELECT * FROM events WHERE id = 'e1'").get();
+    const done = act(db, { actor: 'user', verb: 'event.delete', summary: '‘Dentist’ deleted', entity: { type: 'event', id: 'e1' } },
+      () => db.prepare("DELETE FROM events WHERE id = 'e1'").run(), { makeId: () => 'jdel', now: () => Date.now() });
+    db.close();
+    assert.equal(done.journal.undoable, true);
+    const server = await startServer({}, { dataDir });
+    try {
+      const undone = await server.api('/journal/jdel/undo', { method: 'POST' });
+      assert.equal(undone.status, 200, JSON.stringify(undone.data));
+      const back = (await server.api('/events')).data.find((e) => e.id === 'e1');
+      // The image was taken at schema 11: the columns it had come back as they were, the new ones at their defaults.
+      assert.deepEqual(Object.fromEntries(Object.keys(dentist).filter((k) => !['version', 'updated_at'].includes(k)).map((k) => [k, back[k]])),
+        Object.fromEntries(Object.keys(dentist).filter((k) => !['version', 'updated_at'].includes(k)).map((k) => [k, dentist[k]])));
+      assert.equal(back.transparent, 0);
+      assert.equal(back.own_partstat, null);
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

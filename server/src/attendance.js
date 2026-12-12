@@ -1,0 +1,49 @@
+// Whom a calendar belongs to, and whether its owner is going (docs/superpowers/plans/
+// 2026-12-12-phase-7.md, Phase 7b E1; D32). Pure: no database, no clock.
+//
+// The owner's address is found from exact sources only, never asked and never guessed. Not used, and
+// why: "the address that appears as attendee most often" would, on a shared or delegated calendar,
+// be somebody else's, and their declines would silence the owner's meetings. Unknown (null), nothing
+// from that calendar is treated as declined: the failure is the behaviour before E1, never a meeting
+// silently dropped.
+
+const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** A calendar of Google's own (shared, public, imported), not a person's. */
+const NOT_A_PERSON = /@([a-z0-9.-]+\.)?calendar\.google\.com$/;
+
+/** `text` as a person's address in lower case, or null. */
+function personal(text) {
+  const address = typeof text === 'string' ? text.trim().toLowerCase() : '';
+  return ADDRESS.test(address) && !NOT_A_PERSON.test(address) ? address : null;
+}
+
+/** The address in a Google link `…/calendar/ical/<address>/…`, percent-decoded, or null. */
+function googleAddress(url) {
+  const m = typeof url === 'string' ? url.match(/^https:\/\/(?:www\.)?(?:calendar\.)?google\.com\/calendar\/ical\/([^/]+)\//i) : null;
+  if (!m) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The owner's address for a calendar source, in lower case, or null; the first of: the source's
+ * `username` when it is an address (a CalDAV account is usually signed in to by its address); the
+ * address in a Google link `…/calendar/ical/<address>/…`; the feed's X-WR-CALNAME when it is an
+ * address. A calendar of Google's own (`…@group.calendar.google.com`, `…@import.calendar.google.com`)
+ * is nobody's.
+ */
+export function ownAddressOf(source, { calname = null } = {}) {
+  return personal(source.username) ?? personal(googleAddress(source.url)) ?? personal(calname);
+}
+
+/**
+ * What an occurrence says about the owner: { transparent: 1 | 0 (marked free), own_partstat: the
+ * PARTSTAT of the attendee whose address is `own`, or null (no address, not an attendee, no answer) }.
+ */
+export function attendanceOf(occurrence, own) {
+  const mine = own ? (occurrence.attendees ?? []).find((a) => a.address === own) : null;
+  return { transparent: occurrence.transparent ? 1 : 0, own_partstat: mine?.partstat ?? null };
+}

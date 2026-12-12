@@ -213,6 +213,17 @@ export const MUTATIONS = {
     edits: [['src/nudge-store.js', '  return somethingDue(db, now) || now - Number', '  return true || now - Number']],
     must: ['a pass with nothing changed and nothing due writes nothing, and is not owed'],
   },
+  // Phase 7b E1: what the owner is not going to.
+  'a declined event is announced': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', '      if (e.title === TIME_OFF || unattended.has(e.id)) continue;', '      if (e.title === TIME_OFF) continue;']],
+    must: ["N19 not going, not announced: no leave for an event marked free or declined, and removing such events changes no other leave's level"],
+  },
+  'a declined event still hides the next': {
+    file: 'nudges.test.js',
+    edits: [['src/nudges.js', " && !unattended.has(x.id) && near(x.start_ts, x.end_ts))) return null;", ' && near(x.start_ts, x.end_ts))) return null;']],
+    must: ['no leave for a declined event; the meeting beside it is announced as if it were not there (N19)'],
+  },
   // Phase 7 Task 11: why a date does not fit.
   'an issue is explained from another task': {
     file: 'today.test.js',

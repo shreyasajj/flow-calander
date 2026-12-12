@@ -750,7 +750,7 @@ function atTen(file = undefined) {
 test('migration 11 adds two tables, copies each in-app message once, and changes no other row', () => {
   const db = atTen();
   const before = snapshot(db);
-  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['nudges']);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 11)).applied, ['nudges']);
   const after = snapshot(db);
   assert.deepEqual(Object.keys(after.rows).filter((t) => !['nudges', 'nudge_deliveries'].includes(t)), Object.keys(before.rows));
   for (const table of Object.keys(before.rows)) assert.deepEqual(after.rows[table], before.rows[table], table);
@@ -766,7 +766,7 @@ test('migration 11 adds two tables, copies each in-app message once, and changes
   assert.ok(rows.every((r) => r.title === 'Flow' && r.body === 'A message is in Flow.'), 'no message text in the safe fields');
   assert.deepEqual(db.prepare('SELECT nudge_id, channel, status FROM nudge_deliveries ORDER BY nudge_id').all(),
     ['n1', 'n2', 'n3'].map((id) => ({ nudge_id: id, channel: 'in_app', status: 'sent' })));
-  assert.deepEqual(migrate(db, MIGRATIONS).applied, [], 'once');
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 11)).applied, [], 'once');
 });
 
 test('a nudge key is made once, and its deliveries go with it', () => {
@@ -793,6 +793,57 @@ test('migration 11 failing leaves schema 10, the rows as they were and a backup 
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM notifications').get().n, 3, 'the old list is still there to read');
   const backup = new Database(path.join(dir, 'flow-pre-v11-7.db'), { readonly: true });
   assert.equal(schemaVersion(backup), 10);
+  assert.deepEqual(snapshot(backup).rows, before.rows);
+  backup.close();
+  db.close();
+});
+
+// ---------- migration 12: what the owner is not going to (Phase 7b, E1) ----------
+
+/** A database at 11 with rows in every table, a calendar and two of its events, a nudge waiting. */
+function atEleven(file = undefined) {
+  const at = atTen(file);
+  migrate(at, MIGRATIONS.slice(0, 11));
+  at.prepare("INSERT INTO calendar_sources (id, name, type, url, username, created_at) VALUES ('cal', 'Work', 'caldav', 'https://dav.example.com/', 'me@example.com', 1)").run();
+  const event = at.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at, source_id, external_uid) VALUES (?, ?, ?, ?, 1, 'cal', ?)");
+  event.run('i1', 'Declined review', 100, 200, 'u1:100');
+  event.run('i2', 'Free entry', 300, 400, 'u2:300');
+  at.prepare("INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, created_at, updated_at) VALUES ('n9', 'leave:i1:100', 'leave', 'event', 'i1', '100', 2, 90, 100, 't', 'b', 'd', '[]', 'pending', 1, 1)").run();
+  return at;
+}
+
+test('migration 12 adds three columns, changes no row, and the journal\'s triggers hold the new columns', () => {
+  const db = atEleven();
+  const before = snapshot(db);
+  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['event-attendance']);
+  const after = snapshot(db);
+  assert.deepEqual(Object.keys(after.rows), Object.keys(before.rows), 'no table made or dropped');
+  for (const table of Object.keys(before.rows)) {
+    const old = before.rows[table].map((r) => Object.keys(r));
+    // Every row keeps every column it had, with its value; only events and calendar_sources gain columns.
+    assert.deepEqual(after.rows[table].map((r, i) => Object.fromEntries(old[i].map((k) => [k, r[k]]))), before.rows[table], table);
+  }
+  assert.deepEqual(after.rows.events.map((r) => [r.id, r.transparent, r.own_partstat]), before.rows.events.map((r) => [r.id, 0, null]), 'every event as attended until the next sync');
+  assert.deepEqual(after.rows.calendar_sources.map((r) => r.own_address), [null], 'no address until the next sync');
+  const columns = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+  assert.deepEqual(columns('events').slice(-2), ['transparent', 'own_partstat']);
+  assert.deepEqual(columns('calendar_sources').slice(-1), ['own_address']);
+  const triggers = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'events'").all().map((t) => t.sql);
+  assert.ok(triggers.length > 0 && triggers.every((sql) => sql.includes("'transparent'") && sql.includes("'own_partstat'")), 'the journal\'s images of events hold the new columns');
+  assert.deepEqual(migrate(db, MIGRATIONS).applied, [], 'once');
+});
+
+test('migration 12 failing leaves schema 11, the rows as they were and a backup that opens', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'flow.db');
+  const db = atEleven(new Database(file));
+  const before = snapshot(db);
+  const broken = { ...MIGRATIONS[11], up(d) { MIGRATIONS[11].up(d); throw new Error('disk full'); } };
+  assert.throws(() => migrate(db, [...MIGRATIONS.slice(0, 11), broken], { backupDir: dir, now: () => 7 }), /Migration 12 event-attendance failed: disk full/);
+  assert.equal(schemaVersion(db), 11);
+  assert.deepEqual(snapshot(db), before);
+  const backup = new Database(path.join(dir, 'flow-pre-v12-7.db'), { readonly: true });
+  assert.equal(schemaVersion(backup), 11);
   assert.deepEqual(snapshot(backup).rows, before.rows);
   backup.close();
   db.close();

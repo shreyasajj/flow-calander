@@ -2,7 +2,10 @@
 // left it, with tasks, a pin, an event, a session, three in-app messages (one read) and a stored
 // plan, is started on this version. Every block keeps its id and time, no row of any table it had is
 // changed, a pre-v11 backup is written, the first pass of the nudges says nothing of what was already
-// true, and the list of messages reads as it did. With day shape off and on.
+// true, and the list of messages reads as it did. With day shape off and on. Then the same for
+// migration 012 (what the owner is not going to, Phase 7b E1) from schema 11: the same blocks, no
+// column a row had changed, every event as attended until the next sync, and nothing said or withdrawn
+// by the upgrade itself.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -68,6 +71,10 @@ const dump = (dataDir) => {
   }
 };
 
+/** Each row of `rows` cut to the columns its row in `before` had: what a later migration added aside. */
+const asBefore = (rows, before) => Object.fromEntries(Object.entries(rows).map(([t, list]) => [t, list.map((r, i) => (before[t][i]
+  ? Object.fromEntries(Object.keys(before[t][i]).map((k) => [k, r[k]])) : r))]));
+
 const readOnly = (dataDir, read) => {
   const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
   try {
@@ -97,7 +104,7 @@ for (const dayShape of [false, true]) {
       }
       const after = dump(dataDir);
       assert.equal(after.version, MIGRATIONS.length);
-      assert.deepEqual(after.rows, before.rows, 'no row of any table it had is changed, and no plan is added');
+      assert.deepEqual(asBefore(after.rows, before.rows), before.rows, 'no row of any table it had is changed, and no plan is added');
       const stored = before.rows.schedule_blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked })).sort((a, b) => a.start_ts - b.start_ts);
       assert.ok(stored.length >= 4, `${stored.length} blocks stored`);
       assert.deepEqual(blocks.sort((a, b) => a.start_ts - b.start_ts), stored);
@@ -128,3 +135,43 @@ test('the messages that were in the list are in it after, in the same order, rea
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+for (const dayShape of [false, true]) {
+  test(`a database from before plans the same blocks after 012, and says and withdraws nothing by the upgrade (day shape ${dayShape ? 'on' : 'off'})`, async () => {
+    const dataDir = schemaTen(dayShape);
+    try {
+      // Schema 11, armed, with a leave waiting for the dentist and one said for an earlier meeting.
+      const db = new Database(path.join(dataDir, 'flow.db'));
+      migrate(db, MIGRATIONS.slice(0, 11));
+      const now = Date.now();
+      db.prepare("INSERT INTO kv (key, value) VALUES ('nudges_armed_at', ?)").run(String(now - H));
+      const e1 = db.prepare("SELECT start_ts FROM events WHERE id = 'e1'").get().start_ts;
+      const nudge = db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, sent_at, created_at, updated_at)
+        VALUES (?, ?, 'leave', 'event', 'e1', ?, 2, ?, ?, 'Starting soon', 'b', 'd', ?, ?, ?, 1, 1)`);
+      nudge.run('wait', `leave:e1:${e1}`, String(e1), e1 - 5 * MIN, e1, JSON.stringify([{ term: 'starts', start_ts: e1, end_ts: e1 + H }]), 'pending', null);
+      db.close();
+      const before = dump(dataDir);
+      assert.equal(before.version, 11);
+      const server = await startServer({}, { dataDir });
+      let blocks;
+      try {
+        blocks = (await server.api('/schedule')).data.blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked }));
+        await waitFor(() => readOnly(dataDir, (d) => d.prepare("SELECT value FROM kv WHERE key = 'nudges_at'").get()), { what: 'a pass after the upgrade' });
+      } finally {
+        await server.stop();
+      }
+      const after = dump(dataDir);
+      assert.equal(after.version, MIGRATIONS.length);
+      assert.deepEqual(asBefore(after.rows, before.rows), before.rows, 'no column a row had is changed, and no plan is added');
+      assert.deepEqual(after.rows.events.map((e) => [e.id, e.transparent, e.own_partstat]), [['e1', 0, null]], 'every event as attended until the next sync');
+      const stored = before.rows.schedule_blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked })).sort((a, b) => a.start_ts - b.start_ts);
+      assert.deepEqual(blocks.sort((a, b) => a.start_ts - b.start_ts), stored);
+      const rows = readOnly(dataDir, (d) => d.prepare("SELECT id, status FROM nudges WHERE kind <> 'message'").all());
+      assert.deepEqual(rows.find((r) => r.id === 'wait'), { id: 'wait', status: 'pending' }, 'what waited still waits');
+      assert.deepEqual([...new Set(rows.map((r) => r.status))], ['pending'], 'nothing said or withdrawn by the upgrade');
+      assert.equal(fs.readdirSync(path.join(dataDir, 'backups')).filter((f) => /^flow-pre-v12-\d+\.db$/.test(f)).length, 1, 'a backup was made');
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+}

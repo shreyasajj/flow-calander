@@ -80,12 +80,16 @@ export function pass(db, now, deps) {
   return { said: out.said, cleared: out.cleared, full: out.full };
 }
 
+/** The events the owner is not going to: marked free, or declined (migration 012; Phase 7b E1). */
+const unattendedOf = (db) => new Set(db.prepare("SELECT id FROM events WHERE transparent = 1 OR own_partstat = 'DECLINED'").all().map((r) => r.id));
+
 /** What the facts call for at `now`: Today's facts, the session, and wantedNudges of them. → { input, plan, profile, obligations, unknowns, session, wanted } */
 export function wantedAt(db, now, deps, { onError } = {}) {
   const facts = readFacts(db, now, deps);
   const { session, rested } = sessionsForPlan(db, now);
   const { input, plan, profile, obligations, unknowns } = facts;
-  return { ...facts, session, wanted: wantedNudges({ input, plan, obligations, unknowns, lead: profile.nudge.lead * MIN, session, resting: rested, onError }) };
+  const unattended = unattendedOf(db);
+  return { ...facts, session, wanted: wantedNudges({ input, plan, obligations, unknowns, lead: profile.nudge.lead * MIN, session, resting: rested, unattended, onError }) };
 }
 
 /** The last failure of a pass, or of a plan inside one, kept for GET /api/status: kv nudges_failed = { at, error (its class) }. */

@@ -56,12 +56,14 @@ const factOf = (t) => (t.deadline_ts == null ? null : String(t.deadline_ts));
 /**
  * Every nudge the facts call for from input.now to input.now + horizon, soonest first (ties by key).
  * facts = { input, plan, obligations, unknowns, lead (ms), session: { task_id, until } | null (held
- * now), resting: { [task_id]: until }, onError?: (error) → told when a confirmation fails }
+ * now), resting: { [task_id]: until }, unattended?: Set of event ids the owner is not going to (marked
+ * free, or declined: never announced, and not counted as an event the owner is in; Phase 7b E1),
+ * onError?: (error) → told when a confirmation fails }
  * → [{ key, kind, subject: { type, id } | null, fact, level, estimated, due_at, expires_at, reason: [term…] }]
  * A due_at before now is now. Nothing is wanted about a subject whose own time has passed.
  */
 export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
-  const { input, plan, obligations, unknowns = [], lead = 0, resting = {} } = facts;
+  const { input, plan, obligations, unknowns = [], lead = 0, resting = {}, unattended = new Set() } = facts;
   const { now } = input;
   const end = now + horizonMs;
   const tasks = new Map(input.tasks.map((t) => [t.id, t]));
@@ -78,8 +80,8 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
   for (const b of boundaries(input, plan, obligations)) {
     if (b.kind === 'event') {
       const e = input.events.find((x) => x.id === b.id);
-      if (e.title === TIME_OFF) continue;
-      const level = leaveLevel(input, plan, e);
+      if (e.title === TIME_OFF || unattended.has(e.id)) continue;
+      const level = leaveLevel(input, plan, e, unattended);
       if (level === null) continue;
       add({
         key: `leave:${e.id}:${e.start_ts}`, kind: 'leave', subject: { type: 'event', id: e.id }, fact: String(e.start_ts), level, estimated: false,
@@ -169,12 +171,13 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
  * How much the time to leave for event `e` matters: 2 (said through everything but nothing) when there
  * is a way there or it follows free time; null (not said: the owner is there already) when it has no
  * way there and starts inside another event or within LEAVE_AFTER_MS of one ending; 1 (gentle) when it
- * has no way there and follows planned work.
+ * has no way there and follows planned work. An event the owner is not going to (`unattended`) is not
+ * one the owner is in: it neither hides nor softens another's.
  */
-function leaveLevel(input, plan, e) {
+function leaveLevel(input, plan, e, unattended) {
   if (eventTravel(input, e) > 0) return 2;
   const near = (start, end) => start < e.start_ts && end >= e.start_ts - LEAVE_AFTER_MS;
-  if (input.events.some((x) => x.id !== e.id && x.title !== TIME_OFF && near(x.start_ts, x.end_ts))) return null;
+  if (input.events.some((x) => x.id !== e.id && x.title !== TIME_OFF && !unattended.has(x.id) && near(x.start_ts, x.end_ts))) return null;
   return plan.blocks.some((x) => near(x.start_ts, x.end_ts)) ? 1 : 2;
 }
 

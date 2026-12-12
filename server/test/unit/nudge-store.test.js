@@ -668,3 +668,27 @@ test('a pruned row\'s key can be made again only when its time has passed, so it
   pass(db, T0 + H + PRUNE_AFTER_MS + 2, deps);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE key = ?").get(`leave:m:${T0 + H}`).n, 0);
 });
+
+// ---------- what the owner is not going to (Phase 7b, E1) ----------
+
+test('a meeting marked free or declined is never announced, a tentative one is, and one that becomes declined is withdrawn', () => {
+  const events = [
+    { id: 'declined', title: 'Review', start_ts: T0 + 30 * MIN, end_ts: T0 + 90 * MIN },
+    { id: 'free', title: 'Focus', start_ts: T0 + 2 * H, end_ts: T0 + 3 * H },
+    { id: 'maybe', title: 'Lunch', start_ts: T0 + 4 * H, end_ts: T0 + 5 * H },
+  ];
+  const { db, deps } = setup({ events });
+  db.prepare("UPDATE events SET own_partstat = 'DECLINED' WHERE id = 'declined'").run();
+  db.prepare("UPDATE events SET transparent = 1 WHERE id = 'free'").run();
+  db.prepare("UPDATE events SET own_partstat = 'TENTATIVE' WHERE id = 'maybe'").run();
+  pass(db, T0, deps);
+  assert.deepEqual(byKind(db, 'leave').map((r) => r.subject_id), ['maybe']);
+  // The tentative one declined at the next sync: what waited for it is withdrawn and never said.
+  db.prepare("UPDATE events SET own_partstat = 'DECLINED' WHERE id = 'maybe'").run();
+  bumpRevision(db);
+  pass(db, T0 + MIN, deps);
+  assert.deepEqual(byKind(db, 'leave').map((r) => [r.subject_id, r.status, r.why]), [['maybe', 'withdrawn', 'gone']]);
+  const later = pass(db, T0 + 4 * H - 5 * MIN, deps);
+  assert.deepEqual(later.said, []);
+  assert.deepEqual(pendingNudges(db, T0 + MIN).nudges.filter((x) => x.kind === 'leave'), [], 'nothing predicted for the phone');
+});

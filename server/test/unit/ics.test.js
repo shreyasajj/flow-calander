@@ -206,3 +206,44 @@ test('a yearly series stops at COUNT', () => {
 test('an unsupported FREQ keeps only the first occurrence', () => {
   assert.deepEqual(series('FREQ=HOURLY;COUNT=5'), [at(1, 7)]);
 });
+
+// ---------- Attendance (Phase 7b, E1): what the owner is not going to ----------
+
+test('TRANSP:TRANSPARENT is read; absent or OPAQUE is not', () => {
+  const [free, busy, plain] = parse(cal(
+    ev('UID:a', 'SUMMARY:Free', 'TRANSP:TRANSPARENT', 'DTSTART:20300107T090000Z', 'DTEND:20300107T100000Z'),
+    ev('UID:b', 'SUMMARY:Busy', 'TRANSP:OPAQUE', 'DTSTART:20300107T110000Z', 'DTEND:20300107T120000Z'),
+    ev('UID:c', 'SUMMARY:Plain', 'DTSTART:20300107T130000Z', 'DTEND:20300107T140000Z'),
+  ));
+  assert.deepEqual([free.transparent, busy.transparent, plain.transparent], [true, false, false]);
+  assert.equal(parse(cal(ev('UID:d', 'SUMMARY:x', 'transp:transparent', 'DTSTART:20300107T090000Z')))[0].transparent, true, 'case aside');
+});
+
+test('every ATTENDEE line is returned with its PARTSTAT, mailto and case aside', () => {
+  const [e] = parse(cal(ev('UID:a', 'SUMMARY:Review', 'DTSTART:20300107T090000Z', 'DTEND:20300107T100000Z',
+    'ATTENDEE;CN="Me, Myself";PARTSTAT=declined;ROLE=REQ-PARTICIPANT:MAILTO:Me@Example.COM',
+    'ATTENDEE;DELEGATED-FROM="mailto:boss@example.com";PARTSTAT=ACCEPTED:mailto:other@example.com',
+    'ATTENDEE:mailto:nobody@example.com',
+    'ORGANIZER:mailto:boss@example.com')));
+  assert.deepEqual(e.attendees, [
+    { address: 'me@example.com', partstat: 'DECLINED' },
+    { address: 'other@example.com', partstat: 'ACCEPTED' },
+    { address: 'nobody@example.com', partstat: null },
+  ]);
+  assert.deepEqual(parse(cal(ev('UID:b', 'SUMMARY:x', 'DTSTART:20300107T090000Z')))[0].attendees, [], 'none');
+});
+
+test('a declined override of one occurrence marks that occurrence alone', () => {
+  const out = parse(cal(
+    ev('UID:s', 'SUMMARY:Weekly', 'DTSTART:20300107T090000Z', 'DTEND:20300107T100000Z', 'RRULE:FREQ=WEEKLY;COUNT=3', 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com'),
+    ev('UID:s', 'SUMMARY:Weekly', 'RECURRENCE-ID:20300114T090000Z', 'DTSTART:20300114T090000Z', 'DTEND:20300114T100000Z', 'ATTENDEE;PARTSTAT=DECLINED:mailto:me@example.com'),
+  ));
+  const byStart = Object.fromEntries(out.map((e) => [e.start, e.attendees[0].partstat]));
+  assert.deepEqual(byStart, { [Date.UTC(2030, 0, 7, 9)]: 'ACCEPTED', [Date.UTC(2030, 0, 14, 9)]: 'DECLINED', [Date.UTC(2030, 0, 21, 9)]: 'ACCEPTED' });
+});
+
+test('X-WR-CALNAME is returned on each occurrence, or null', () => {
+  const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'X-WR-CALNAME:Me@Example.com', ...ev('UID:a', 'SUMMARY:x', 'DTSTART:20300107T090000Z'), 'END:VCALENDAR'].join('\r\n');
+  assert.equal(parse(text)[0].calname, 'Me@Example.com');
+  assert.equal(parse(cal(ev('UID:a', 'SUMMARY:x', 'DTSTART:20300107T090000Z')))[0].calname, null);
+});
