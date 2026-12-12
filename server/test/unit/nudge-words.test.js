@@ -108,7 +108,6 @@ function* everySentence() {
     }
   }
   for (const until of [null, NOW + 60000, at(0, 23, 30), at(2, 9)]) yield { kind: 'quiet', part: 'said', text: quietWords(until, NOW), title: '' };
-  for (const promised of [at(0, 15, 25), at(1, 23, 45), at(6, 9)]) yield { kind: 'quiet', part: 'said held', text: quietWords(at(6, 23, 45), NOW, { promised }), title: '' };
   yield { kind: 'gone', part: 'said', text: NO_LONGER, title: '' };
 }
 
@@ -156,10 +155,6 @@ test('said back: not now, let it slip, ok, start, done, a row that no longer app
   assert.equal(NO_LONGER, 'That one no longer applies.');
   assert.equal(quietWords(at(0, 23, 30), NOW), 'Quiet until 11:30 PM, except when it is time to leave or a fixed date is at stake.');
   assert.equal(quietWords(null, NOW), "I'll speak up when something needs you.");
-  // A Not now promised to say it once more within the quiet: the promise is held too, and said so.
-  assert.equal(quietWords(at(0, 23, 30), NOW, { promised: at(0, 15, 25) }),
-    "Quiet until 11:30 PM, except when it is time to leave or a fixed date is at stake. One thing I promised to say waits too.");
-  assert.equal(quietWords(null, NOW, { promised: at(0, 15, 25) }), "I'll speak up when something needs you.");
 });
 
 test('why, in one sentence, from the reason alone', () => {

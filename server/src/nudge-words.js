@@ -119,14 +119,10 @@ export function saidBack(verb, nudge, { now, silencedUntil = null, dayEnd = null
   return 'OK.';
 }
 
-/**
- * Said when quiet is turned on (until a time) or off (null). promised: the time a Not now said it would
- * speak once more, when quiet covers it: it is held with the rest, and saying so keeps the promise honest.
- */
-export function quietWords(until, now, { promised = null } = {}) {
+/** Said when quiet is turned on (until a time) or off (null). A last call, at stake, is said through quiet. */
+export function quietWords(until, now) {
   if (until == null) return "I'll speak up when something needs you.";
-  const held = promised == null ? '' : ' One thing I promised to say waits too.';
-  return `Quiet until ${untilTime(until, now)}, except when it is time to leave or a fixed date is at stake.${held}`;
+  return `Quiet until ${untilTime(until, now)}, except when it is time to leave or a fixed date is at stake.`;
 }
 
 /** One sentence of why a nudge was said, from its reason alone. */

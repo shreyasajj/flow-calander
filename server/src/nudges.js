@@ -23,8 +23,10 @@ export const LAST_CALL_MS = 15 * MIN;
 export const UP_NEXT_LATE_MS = 15 * MIN;
 /** How far ahead nudges are listed. */
 export const HORIZON_MS = 48 * HOUR;
-/** A last call this close to its moment is confirmed by the planner (two plans) before it is said at level 3. */
+/** A last call this close to its moment is confirmed by the whole planner (obligations.js confirmLatest), and then said without "about"; */
 export const CONFIRM_AHEAD_MS = 30 * MIN;
+/** and asked this much earlier still, so that a latest start the rest of the plan pulls earlier is found while there is time to say it. */
+export const CONFIRM_EARLY_MS = 90 * MIN;
 /** The title of a "Time off" event (time-off.js TIME_OFF_TITLE): never a leave, and a context that holds. */
 export const TIME_OFF = 'Time off';
 /** Decision 13: sounding deliveries. Below level 2: per hour, per owner's day, per subject per day, the gap between two about one subject; of any level: per hour. */
@@ -125,14 +127,19 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
       }
     }
     if (meets && o.deadline_kind === 'hard' && o.latest_start !== null && o.latest_start > now && o.remaining_minutes > 0) {
-      const due = o.latest_start - LAST_CALL_MS;
-      // A fixed date's last call is at stake whatever the planner confirms; unconfirmed, its time is said as "about".
-      const sure = due <= now + CONFIRM_AHEAD_MS && confirmLatest(input, plan, task, o.latest_start);
-      add({
-        key: key('last_call'), kind: 'last_call', subject, fact: factOf(task), level: 3, estimated: !sure,
-        due_at: due, expires_at: o.latest_start,
-        reason: [{ term: 'latest_start', at: o.latest_start }, deadlineTerm(task)],
-      });
+      // A fixed date's last call is at stake whatever the planner confirms; unconfirmed, its time is
+      // said as "about". Near its moment the whole planner is asked (a few plans), early enough to find
+      // a latest start that the rest of the plan pulls earlier than the quick check's.
+      const near = o.latest_start - LAST_CALL_MS - CONFIRM_EARLY_MS <= now + CONFIRM_AHEAD_MS;
+      const confirmed = near ? confirmLatest(input, plan, task, o.latest_start) : null;
+      const latest = confirmed ?? o.latest_start;
+      if (latest > now) {
+        add({
+          key: key('last_call'), kind: 'last_call', subject, fact: factOf(task), level: 3, estimated: confirmed === null,
+          due_at: latest - LAST_CALL_MS, expires_at: latest,
+          reason: [{ term: 'latest_start', at: latest }, deadlineTerm(task)],
+        });
+      }
     }
     if (!stale && o.deadline_kind === 'hard' && (o.state === 'at_risk' || o.state === 'behind')) {
       const issue = (plan.issues ?? []).find((i) => i.task_id === o.id && (i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small'));

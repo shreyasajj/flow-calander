@@ -433,10 +433,18 @@ export function obligationsOf(input, plan, options = {}) {
 /** The most whole-planner what-ifs one reading makes to confirm recommended starts. */
 export const WHOLE_PLANS = 8;
 
+/** How many plans confirmLatest makes, at most, looking back from a latest start the whole planner does not accept (a halving search over 2^n − 1 grid steps). */
+export const CONFIRM_BACK_PLANS = 6;
+/** How far back that search reaches: 63 grid steps, under 16 hours. */
+export const CONFIRM_BACK_STEPS = 2 ** CONFIRM_BACK_PLANS - 1;
+
 /**
- * Whether `at` is truly the latest start of `task`: planned by the whole planner (the stored blocks
- * as kept positions, no options) with the task not started before `at` it meets its date, and with
- * it not started before a grid step later it does not. Two plans. Pure.
+ * The latest start of `task` as the whole planner finds it (the stored blocks as kept positions, no
+ * options), from `at`, the quick check's: `at` when the task not started before `at` meets its date
+ * and not started before a grid step later does not (two plans). When it does not meet it from `at`
+ * (the rest of the plan needs that time too), the latest start up to CONFIRM_BACK_STEPS grid steps
+ * earlier, not before now, from which it does, found by halving (at most CONFIRM_BACK_PLANS plans more).
+ * null when neither: the walk's guess stands, unconfirmed. Pure.
  */
 export function confirmLatest(input, plan, task, at) {
   const meets = (from) => {
@@ -447,5 +455,17 @@ export function confirmLatest(input, plan, task, at) {
     });
     return !result.issues.some((i) => i.task_id === task.id && (i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small'));
   };
-  return meets(at) && !meets(at + GRID_MS);
+  if (meets(at)) return meets(at + GRID_MS) ? null : at;
+  // The fewest steps back from which it meets its date (an earlier start never meets less).
+  let found = null;
+  let lo = 1;
+  let hi = Math.min(CONFIRM_BACK_STEPS, Math.floor((at - input.now) / GRID_MS));
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (meets(at - mid * GRID_MS)) {
+      found = mid;
+      hi = mid - 1;
+    } else lo = mid + 1;
+  }
+  return found === null ? null : at - found * GRID_MS;
 }

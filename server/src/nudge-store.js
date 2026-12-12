@@ -267,19 +267,8 @@ export function setQuiet(db, now, deps, body = {}, { actor = 'user', captureId }
     if (until === null) deleteKv(db, 'nudges_quiet_until');
     else setKv(db, 'nudges_quiet_until', String(until));
     const journal = note(db, { actor, captureId, verb: 'nudge.quiet', kind: 'action', summary: until === null ? 'Quiet turned off' : `Quiet until ${clockOf(until)}`, reason: { until } }, clock(deps, now));
-    return { quiet_until: until, said: quietWords(until, now, { promised: promisedBefore(db, now, until) }), journal };
+    return { quiet_until: until, said: quietWords(until, now), journal };
   })();
-}
-
-/**
- * The earliest time a Not now promised to speak once more (a last call still waiting, the silence of an
- * answered nudge about the same task ending at it) that falls inside quiet ending at `until`, or null.
- */
-function promisedBefore(db, now, until) {
-  if (until === null) return null;
-  return db.prepare(`SELECT MIN(c.due_at) AS at FROM nudges c WHERE c.kind = 'last_call' AND c.status IN ('pending', 'held') AND c.due_at > ? AND c.due_at < ?
-    AND EXISTS (SELECT 1 FROM nudges a WHERE a.answer = 'not_now' AND a.subject_type IS c.subject_type AND a.subject_id IS c.subject_id AND a.silenced_until = c.due_at)`)
-    .get(now, until).at;
 }
 
 /** What was said and not cleared, newest first. → { nudges, more, unread, quiet_until } */

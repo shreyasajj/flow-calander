@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { replan, actOn } from '../../src/scheduler.js';
+import { replan, replanIfDue, actOn } from '../../src/scheduler.js';
 import { undo } from '../../src/undo.js';
 import { getKv, bumpRevision } from '../../src/plan-store.js';
 import { writeProfile } from '../../src/profile.js';
@@ -15,6 +15,7 @@ import {
   pass, passOwed, somethingDue, answerNudge, setQuiet, listNudges, pendingNudges, coachingOf, explainNudge, markRead, clearList, pruneNudges,
   addMessage, legacyList, nudgeStatus, NudgeError, PRUNE_AFTER_MS,
 } from '../../src/nudge-store.js';
+import { passes, contextOf } from '../../src/nudges.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -24,10 +25,11 @@ const T0 = Date.UTC(2030, 0, 7, 10);
 
 let n = 0;
 const uid = () => `id${++n}`;
-function setup({ tasks = [], events = [] } = {}) {
+function setup({ tasks = [], events = [], shape = true } = {}) {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   migrate(db, MIGRATIONS);
+  if (!shape) writeProfile(db, { values: { day_shape: false } }, { now: 0 });
   const emitted = [];
   const deps = { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId: uid, emit: (type) => emitted.push(type), actor: 'user' };
   for (const t of tasks) addTask(db, t);
@@ -217,6 +219,45 @@ test('a last call due during a meeting is said at its time, at level 3', () => {
   assert.deepEqual(said, [[T0 + 165 * MIN, 3, false]]);
 });
 
+/** Passes as the tick makes them, a minute apart, from `from` to `to`: what was said, as [minutes after T0, kind, level, quiet, detail]. */
+function tickThrough(db, deps, from, to) {
+  const said = [];
+  for (let t = from; t <= to; t += MIN) if ((replanIfDue(db, t, deps), passOwed(db, t))) said.push(...pass(db, t, deps).said.map((x) => [(t - T0) / MIN, x.kind, x.level, x.quiet, x.subject?.id ?? null, x.detail]));
+  return said;
+}
+
+test('two fixed dates in one window: a last call is said before the first no longer fits, through quiet', () => {
+  const { db, deps } = setup({ tasks: [
+    { id: 'deck', title: 'Deck', duration_minutes: 60, deadline_ts: T0 + 3 * H, deadline_kind: 'hard' },
+    { id: 'memo', title: 'Memo', duration_minutes: 90, deadline_ts: T0 + 3 * H, deadline_kind: 'hard' },
+  ], shape: false });
+  pass(db, T0 - 30 * MIN, deps);
+  setQuiet(db, T0 - 30 * MIN, deps, {});
+  const said = tickThrough(db, deps, T0 - 29 * MIN, T0 + 3 * H);
+  const risk = said.findIndex((x) => x[1] === 'at_risk');
+  const call = said.findIndex((x) => x[1] === 'last_call');
+  assert.ok(call >= 0 && (risk < 0 || call < risk), JSON.stringify(said));
+  assert.deepEqual([said[call][2], said[call][3]], [3, false]);
+});
+
+test('Not now on an up-next, then a meeting moves the latest start an hour earlier: the last call is said', () => {
+  // A standup until 11 AM; an hour due at 4 PM, fixed: its block 11 AM–noon, its latest start 3 PM.
+  const { db, deps } = setup({ tasks: [{ id: 'deck', title: 'Deck', duration_minutes: 60, deadline_ts: T0 + 6 * H, deadline_kind: 'hard' }], events: [{ id: 's', title: 'Standup', start_ts: T0 - 2 * H, end_ts: T0 + H }], shape: false });
+  pass(db, T0 - 2 * H, deps);
+  const before = tickThrough(db, deps, T0 - 2 * H + MIN, T0 + H);
+  const up = db.prepare("SELECT id FROM nudges WHERE status = 'sent' AND kind IN ('up_next', 'start')").get();
+  assert.ok(up, JSON.stringify(before));
+  answerNudge(db, T0 + H, deps, { id: up.id, verb: 'not_now' });
+  const latest = () => JSON.parse(byKind(db, 'last_call')[0].reason)[0].at;
+  const was = latest();
+  addEvent(db, { id: 'x', title: 'Offsite', start_ts: was - 15 * MIN, end_ts: T0 + 6 * H });
+  replan(db, 'test', T0 + H + MIN, deps, { inputsChanged: true });
+  bumpRevision(db);
+  const after = tickThrough(db, deps, T0 + H + MIN, T0 + 6 * H);
+  assert.ok(latest() <= was - H, `the latest start moved from ${(was - T0) / MIN} to ${(latest() - T0) / MIN}`);
+  assert.deepEqual(after.filter((x) => x[1] === 'last_call').map((x) => [x[2], x[3]]), [[3, false]], JSON.stringify(after));
+});
+
 test('the words of a moved pending row are made again', () => {
   const { db, deps } = setup({ events: [{ id: 'm', title: 'Dentist', start_ts: T0 + H, end_ts: T0 + 2 * H }] });
   pass(db, T0, deps);
@@ -305,20 +346,17 @@ test('Not now on a hard date says the last call\'s time; on a soft date, today',
   assert.equal(db.prepare("SELECT silenced_until FROM nudges WHERE id = 'x2'").get().silenced_until, Date.UTC(2030, 0, 7, 23, 30));
 });
 
-test('quiet over the time a Not now promised says that promise waits too; quiet that ends before it does not', () => {
+test('quiet over the time a Not now said it would speak once more: the last call is said through it', () => {
   const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
   const friday = Date.UTC(2030, 0, 11, 12);
   said(db, { id: 'x1', kind: 'start', fact: String(friday), reason: [{ term: 'past_recommended_start', at: T0 }, { term: 'deadline', deadline_ts: friday, deadline_kind: 'hard' }] });
   db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, created_at, updated_at)
-    VALUES ('lc', 'last_call:report:x', 'last_call', 'task', 'report', ?, 1, ?, ?, 'T', 'B', 'D', '[]', 'pending', 1, 1)`).run(String(friday), T0 + 5 * H + 25 * MIN, T0 + 5 * H + 40 * MIN);
-  const plain = setQuiet(db, T0, deps, {}).said;
-  assert.equal(plain, 'Quiet until 11:30 PM, except when it is time to leave or a fixed date is at stake.');
+    VALUES ('lc', 'last_call:report:x', 'last_call', 'task', 'report', ?, 3, ?, ?, 'T', 'B', 'D', '[]', 'pending', 1, 1)`).run(String(friday), T0 + 5 * H + 25 * MIN, T0 + 5 * H + 40 * MIN);
   answerNudge(db, T0, deps, { id: 'x1', verb: 'not_now' });
-  assert.equal(setQuiet(db, T0 + MIN, deps, {}).said, `${plain} One thing I promised to say waits too.`);
-  assert.equal(setQuiet(db, T0 + MIN, deps, { minutes: 60 }).said, 'Quiet until 11:01 AM, except when it is time to leave or a fixed date is at stake.');
-  // Said since (or gone): nothing is promised any more.
-  db.prepare("UPDATE nudges SET status = 'sent', sent_at = ? WHERE id = 'lc'").run(T0 + 2 * MIN);
-  assert.equal(setQuiet(db, T0 + 3 * MIN, deps, {}).said, plain);
+  // Quiet says nothing of a promise held: there is none, a last call passes quiet.
+  assert.equal(setQuiet(db, T0 + MIN, deps, {}).said, 'Quiet until 11:30 PM, except when it is time to leave or a fixed date is at stake.');
+  const row = { kind: 'last_call', level: 3 };
+  assert.equal(passes(row, contextOf({ input: { events: [] }, quietUntil: Date.UTC(2030, 0, 7, 23, 30) }, T0 + 5 * H + 25 * MIN)), null);
 });
 
 test('Let it slip leaves one line and silences the task; a new date speaks', () => {

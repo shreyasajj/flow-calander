@@ -280,15 +280,19 @@ test('a stored plan read after an event covers all the time before the date: its
 });
 
 
-test('confirmLatest: two whole plans say the latest start is true', () => {
+test('confirmLatest: two whole plans say the latest start is true; one the rest of the plan pulls earlier is found a step at a time', () => {
   // Three hours due at 3:45 PM, half an hour of it reported; its block began at 12:30 PM and it is 1 PM.
   // Two hours left: latest start 1:15 PM.
   const r = hard('r', 180, at(0, 15, 45), { done_minutes: 30 });
   const inp = input([r], { now: at(0, 13) });
   const p = planSchedule({ ...inp, previous: [{ id: 'b0', task_id: 'r', start_ts: at(0, 12, 30), end_ts: at(0, 14, 30), seq: 0, locked: 0 }], makeId: () => 'x' });
   assert.equal(one(inp, p)('r').latest_start, at(0, 13, 15));
-  assert.equal(confirmLatest(inp, p, r, at(0, 13, 15)), true);
-  // Not the latest: a quarter hour later still meets it (one earlier), or does not meet it (one later).
-  assert.equal(confirmLatest(inp, p, r, at(0, 13)), false);
-  assert.equal(confirmLatest(inp, p, r, at(0, 13, 30)), false);
+  assert.equal(confirmLatest(inp, p, r, at(0, 13, 15)), at(0, 13, 15));
+  // Not the latest: a quarter hour later still meets it (one earlier: unconfirmed), or it does not
+  // meet it (one later: the step back finds the true one).
+  assert.equal(confirmLatest(inp, p, r, at(0, 13)), null);
+  assert.equal(confirmLatest(inp, p, r, at(0, 13, 30)), at(0, 13, 15));
+  // Never before now; far later, found by halving.
+  assert.equal(confirmLatest({ ...inp, now: at(0, 13, 20) }, p, r, at(0, 13, 30)), null);
+  assert.equal(confirmLatest(inp, p, r, at(0, 15, 45)), at(0, 13, 15));
 });
