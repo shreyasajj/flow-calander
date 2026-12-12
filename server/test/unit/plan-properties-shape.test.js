@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule, taskOrder } from '../../src/plan.js';
 import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, optionJudge, checkExtraHours, extraCouldHelp, harmsNone, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, hashOfFingerprints, checkFingerprintHashes, checkRuleCounts, answerSuite, ANSWER_TALLIES, resetJudge, RESET_RULES, sessionJudge, SESSION_RULES, SESSION_RESET_RULE, SESSION_TALLIES } from '../support/plan-corpus.js';
-import { ledger } from '../support/ledger.js';
+import { ledger, NOT_JUDGED } from '../support/ledger.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -98,7 +98,7 @@ const OPTION_RULES = {
     count('taken');
   },
   'with rules, extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task'({ input, result, issue, option, after, back, count, caseLabel }) {
-    if (option.action !== 'add_window') return;
+    if (option.action !== 'add_window') return NOT_JUDGED;
     count('offering', caseLabel);
     checkExtraHours(input, result, issue, option);
     // Taken, it clears the issue and leaves every other task no worse.
@@ -113,7 +113,7 @@ const OPTION_RULES = {
     // As without rules: no other task becomes late or is planned less. The replan after an option
     // may let go of a kept position that costs a hard deadline (keptCostsNothing); the option was
     // tried on that replan too, so it still costs nobody. Unpinning is exempt, as without rules.
-    if (option.action === 'unlock') return;
+    if (option.action === 'unlock') return NOT_JUDGED;
     for (const t of input.tasks.filter((x) => x.id !== issue.task_id)) {
       const what = `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`;
       assert.ok(lateIn(input, t, result) || !lateIn(input, t, after), `${what} makes ${t.id} late`);
@@ -196,7 +196,7 @@ function judgeInput(i, input, first) {
       // The ladder off (and not its seeds): a rung's positions, kept by the next round, would be what differs.
       const alone = { ...twin, shape: { ...twin.shape, group: undefined } };
       const small = new Set(alone.tasks.filter((t) => isSmall(alone, t) && !t.project_id).map((t) => t.id));
-      if (!small.size) return;
+      if (!small.size) return NOT_JUDGED;
       L.tally('small tasks removed', small.size);
       const fresh = { ...alone, previous: [], previousShape: [], past: [] };
       const all = plan(fresh, 's');
@@ -234,7 +234,7 @@ function judgeInput(i, input, first) {
       const now = input.now + 17 * MIN;
       const urgent = { id: 'urgent', title: 'urgent', priority: 'medium', status: 'todo', category: 'work', duration_minutes: 150, min_chunk_minutes: 30, deadline_ts: now + 30 * 60 * MIN, deadline_kind: 'hard', created_at: 9 };
       const next = replanOf(input, first, { now, tasks: [...input.tasks, urgent] });
-      if (next.previous.some((b) => !b.locked && b.end_ts > now && b.start_ts > now && b.start_ts < now + 120 * MIN)) return;
+      if (next.previous.some((b) => !b.locked && b.end_ts > now && b.start_ts > now && b.start_ts < now + 120 * MIN)) return NOT_JUDGED;
       const kept = shortOf(next, plan({ ...next, options: false }, 'k'));
       const fresh = shortOf(next, plan({ ...next, fresh: true, options: false }, 'f'));
       L.tally('kept positions compared');
@@ -395,7 +395,7 @@ function judgeVariation(i, first, [name, input, result]) {
   if (name === 'its blocks dropped, its break kept') {
     L.check('a break outlives the block it follows', label, () => {
       const row = input.previousShape.find((r) => r.kind === 'recovery' && r.start_ts <= input.now + 60 * MIN && r.end_ts > input.now && !input.previous.some((b) => b.end_ts <= r.start_ts && b.end_ts >= r.start_ts - input.shape.recovery.minutes * MIN));
-      if (!row) return;
+      if (!row) return NOT_JUDGED;
       const carried = new Set(input.previous.map((b) => b.id));
       for (const b of result.blocks.filter((x) => !carried.has(x.id))) assert.ok(b.start_ts >= row.end_ts, `seed ${input.seed}: ${b.task_id} starts ${new Date(b.start_ts).toISOString()} inside the break to ${new Date(row.end_ts).toISOString()}`);
       // Still shown, from where a way there that is spent in it ends.
@@ -585,7 +585,7 @@ judged('planning again with nothing changed moves nothing and says the same', IN
 judged('an unrelated new task moves nothing that starts in the next two hours', 1);
 judged('a break outlives the block it follows', 1, () => assert.ok(n('breaks in progress checked') > 30, `${n('breaks in progress checked')} breaks in progress`));
 judged('every option offered, once taken, removes the issue', 151, () => assert.ok(L.size('taken') > 150, `${L.size('taken')} options taken`));
-judged('with rules, extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task', 151, () => {
+judged('with rules, extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task', 21, () => {
   assert.ok(L.size('offering') >= 20, `${L.size('offering')} plans offering to work longer on one day`);
 });
 judged('with rules, an option once taken leaves every other task no worse', 151, () => assert.ok(L.size('not worse') > 150, `${L.size('not worse')} options taken`));
@@ -674,7 +674,8 @@ test('every plan is the plan it was before this phase', () => {
 
 // ---------- Reset My Day (P6 Task 1): the rest of today planned again from now ----------
 
-for (const name of Object.keys(RESET_RULES)) judged(`reset: ${name}`, INPUTS.length);
+// A reset rule judges only the resets it speaks of (the others return NOT_JUDGED): a tenth at least.
+for (const name of Object.keys(RESET_RULES)) judged(`reset: ${name}`, INPUTS.length / 10);
 
 test('reset: the corpus is not trivial', () => {
   walk();

@@ -4,6 +4,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
+/** What a rule's case returns when it judged nothing: it is then not counted. */
+export const NOT_JUDGED = Symbol('not judged');
+
 /** Failures kept per rule, and how much of each message. */
 const KEPT = 5;
 const CUT = 500;
@@ -14,11 +17,13 @@ const labelHash = (label) => createHash('sha256').update(label).digest().readUIn
 /**
  * One per test file. → {
  *   check(name, label, fn)   one case of rule `name`; a throw is kept as `${label}: ${message}` (the
- *                            first five, each cut at 500 characters) and counted. → fn's value, or undefined
+ *                            first five, each cut at 500 characters) and counted; a case whose fn returns
+ *                            NOT_JUDGED (a rule with nothing to judge here) is not counted at all.
+ *                            → fn's value, or undefined
  *   tally(name, by = 1), mark(name, member)   numbers and small sets, for "the corpus is not trivial"
  *   count(name), size(name), members(name) (sorted), judged(name), digest(name), failed(name), failures(name)
  *   expect(name, { atLeast })   throws `${failed} of ${judged} break it; the first: …`, or when fewer
- *                               than `atLeast` cases were judged
+ *                               than `atLeast` (by default 1) cases were judged
  *   names()                     every rule judged, in first-seen order
  *   rules()                     { name: [judged, digest] } for every rule judged
  *   checkpoint(label)           with MEM_TRACE=1 and --expose-gc: collect, then print the heap in use
@@ -39,7 +44,12 @@ export function ledger() {
       r.judged += 1;
       r.digest = xor48(r.digest, labelHash(label));
       try {
-        return fn();
+        const value = fn();
+        if (value !== NOT_JUDGED) return value;
+        r.judged -= 1;
+        r.digest = xor48(r.digest, labelHash(label));
+        if (r.judged === 0 && r.failed === 0) rules.delete(name);
+        return undefined;
       } catch (e) {
         r.failed += 1;
         if (r.failures.length < KEPT) r.failures.push(`${label}: ${e?.message ?? e}`.slice(0, CUT));
@@ -61,7 +71,7 @@ export function ledger() {
     digest: (name) => (rules.get(name)?.digest ?? 0).toString(16).padStart(12, '0'),
     failed: (name) => rules.get(name)?.failed ?? 0,
     failures: (name) => [...(rules.get(name)?.failures ?? [])],
-    expect(name, { atLeast = 0 } = {}) {
+    expect(name, { atLeast = 1 } = {}) {
       const r = rules.get(name) ?? { judged: 0, failed: 0, failures: [] };
       assert.equal(r.failed, 0, `${r.failed} of ${r.judged} break it; the first: ${r.failures[0]}`);
       assert.ok(r.judged >= atLeast, `${r.judged} judged, fewer than ${atLeast}`);

@@ -1,7 +1,12 @@
 // Unit: the ledger the property suites judge through (test/support/ledger.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ledger } from '../support/ledger.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { ledger, NOT_JUDGED } from '../support/ledger.js';
+import { checkRuleCounts } from '../support/plan-corpus.js';
 
 test('a throw is counted and kept with its label, and the case still counts as judged', () => {
   const L = ledger();
@@ -87,4 +92,49 @@ test('a checkpoint prints the heap only when asked to and able to collect', () =
   }
   assert.equal(written.length, 1);
   assert.match(written[0], /^# heap on: \d+ MB\n$/);
+});
+
+test('a case that returns NOT_JUDGED is not counted: neither judged nor in the digest', () => {
+  const L = ledger();
+  L.check('r', 'kept', () => {});
+  const digest = L.digest('r');
+  assert.equal(L.check('r', 'left early', () => NOT_JUDGED), undefined);
+  assert.equal(L.judged('r'), 1);
+  assert.equal(L.digest('r'), digest);
+  assert.equal(L.check('never', 'left early', () => NOT_JUDGED), undefined);
+  assert.equal(L.judged('never'), 0);
+  assert.deepEqual(Object.keys(L.rules()), ['r']);
+  assert.throws(() => L.expect('never'), /0 judged, fewer than 1/);
+});
+
+test('expect asks for at least one case judged unless told otherwise', () => {
+  const L = ledger();
+  assert.throws(() => L.expect('never'), /0 judged, fewer than 1/);
+  L.expect('never', { atLeast: 0 });
+});
+
+/** checkRuleCounts against a file of our own, with UPDATE_RULE_COUNTS unset. → what fn returns */
+const withCounts = (content, fn) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rule-counts-'));
+  const file = pathToFileURL(join(dir, 'counts.json'));
+  const had = process.env.UPDATE_RULE_COUNTS;
+  delete process.env.UPDATE_RULE_COUNTS;
+  try {
+    if (content !== undefined) writeFileSync(file, JSON.stringify(content));
+    return fn(file);
+  } finally {
+    if (had !== undefined) process.env.UPDATE_RULE_COUNTS = had;
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+test('checkRuleCounts fails when nothing is recorded, rather than judging nothing', () => {
+  const L = ledger();
+  L.check('r', 'a', () => {});
+  const zone = process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  withCounts(undefined, (file) => assert.throws(() => checkRuleCounts('suite', L, [], { file }), /suite .*: nothing recorded; UPDATE_RULE_COUNTS=1/));
+  withCounts({ [`other ${zone}`]: { r: [1, L.digest('r')] } }, (file) => assert.throws(() => checkRuleCounts('suite', L, [], { file }), /nothing recorded/));
+  withCounts({ [`suite ${zone}`]: {} }, (file) => assert.throws(() => checkRuleCounts('suite', ledger(), [], { file }), /nothing compared/));
+  assert.equal(withCounts({ [`suite ${zone}`]: { r: [1, L.digest('r')] } }, (file) => checkRuleCounts('suite', L, [], { file })), 1);
+  withCounts({ [`suite ${zone}`]: { r: [2, L.digest('r')] } }, (file) => assert.throws(() => checkRuleCounts('suite', L, [], { file }), /r is judged on other cases than before/));
 });

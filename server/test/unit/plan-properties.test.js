@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
 import { scenario, ids, RULES, placements, assertPlanValid, optionJudge, checkExtraHours, extraCouldHelp, harmsNone, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, hashOfFingerprints, checkFingerprintHashes, checkRuleCounts, answerSuite, ANSWER_TALLIES, resetJudge, RESET_RULES, sessionJudge, SESSION_RULES, SESSION_RESET_RULE, SESSION_TALLIES } from '../support/plan-corpus.js';
-import { ledger } from '../support/ledger.js';
+import { ledger, NOT_JUDGED } from '../support/ledger.js';
 
 const MIN = 60 * 1000;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -127,7 +127,7 @@ const OPTION_RULES = {
     count(`action ${option.action}`, 0);
   },
   'extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task'({ input, result, issue, option, after, back, count, caseLabel }) {
-    if (option.action !== 'add_window') return;
+    if (option.action !== 'add_window') return NOT_JUDGED;
     count('offering', caseLabel);
     checkExtraHours(input, result, issue, option);
     // Taken, it clears the issue and leaves every other task no worse.
@@ -141,7 +141,7 @@ const OPTION_RULES = {
   'an option, once taken, leaves every other task no worse'({ input, result, issue, option, after, count }) {
     // No other task becomes late or is planned less: nobody pays for an option without being asked.
     // Unpinning is exempt: it ends a double booking with a fixed event, and is the only remedy for it.
-    if (option.action === 'unlock') return;
+    if (option.action === 'unlock') return NOT_JUDGED;
     for (const t of input.tasks.filter((x) => x.id !== issue.task_id)) {
       const what = `seed ${input.seed}: ${issue.kind} of ${issue.task_id}, ${JSON.stringify(option)}`;
       assert.ok(lateIn(input, t, result) || !lateIn(input, t, after), `${what} makes ${t.id} late`);
@@ -151,7 +151,7 @@ const OPTION_RULES = {
   },
   'taking an option never removes a block in progress of another task'({ input, result, name, issue, option, after }) {
     // A block in progress always stays (docs/SCHEDULING.md §7a): no option is offered that would drop one.
-    if (name === null) return;
+    if (name === null) return NOT_JUDGED;
     for (const b of result.blocks.filter((x) => x.start_ts <= input.now && x.end_ts > input.now && x.task_id !== issue.task_id)) {
       assert.ok(after.blocks.some((x) => x.id === b.id && x.start_ts === b.start_ts), `seed ${input.seed} ${name}: ${JSON.stringify(option)} drops ${b.id} of ${b.task_id}, in progress`);
     }
@@ -226,7 +226,7 @@ function judgeInput(i, input, first) {
     assert.equal(fingerprint(without), fingerprint(blank(first)), `seed ${input.seed}`);
   });
   L.check('fresh planning equals planning from nothing when nothing is pinned or running', label, () => {
-    if (first.blocks.some((b) => b.start_ts <= input.now)) return;
+    if (first.blocks.some((b) => b.start_ts <= input.now)) return NOT_JUDGED;
     const fresh = plan({ ...input, previous: first.blocks, fresh: true }, 'f');
     assert.deepEqual(placements(fresh), placements(first), `seed ${input.seed}`);
     assert.deepEqual(fresh.health, first.health, `seed ${input.seed}`);
@@ -401,7 +401,7 @@ function judgeVariation(i, first, [name, input, result, previous]) {
     // Afresh: only the pins and the freeze window of the previous plan, as `fresh` but keeping the freeze.
     const held = previous.filter((b) => b.locked || b.start_ts < input.now + 120 * MIN);
     const afresh = plan({ ...input, previous: held, options: false }, 'a');
-    if (hardShortfall(input, afresh) > 0) return;
+    if (hardShortfall(input, afresh) > 0) return NOT_JUDGED;
     assert.equal(hardShortfall(input, result), 0, `seed ${input.seed} ${name}: afresh meets every hard deadline, the kept plan does not`);
     L.tally('kept positions met');
   });
@@ -420,7 +420,7 @@ function judgeVariation(i, first, [name, input, result, previous]) {
   }
   if (name === 'thirty seconds later') {
     L.check('thirty seconds later with nothing changed, nothing moves', label, () => {
-      if (first.blocks.some((b) => b.end_ts <= input.now)) return;
+      if (first.blocks.some((b) => b.end_ts <= input.now)) return NOT_JUDGED;
       assert.deepEqual(result.blocks, first.blocks, `seed ${input.seed}`);
     });
   }
@@ -511,14 +511,14 @@ judged('a pinned block stays where it is', INPUTS.length, () => assert.ok(L.coun
 judged('after twenty minutes the plan is still valid', INPUTS.length);
 judged('every rule holds on every variation', INPUTS.length * 5);
 judged('planning again with nothing changed adds or removes no issue and moves nothing', 2001);
-judged('a kept position never costs a hard deadline that planning afresh would meet', INPUTS.length * 5, () => {
+judged('a kept position never costs a hard deadline that planning afresh would meet', INPUTS.length / 2, () => {
   assert.ok(L.count('kept positions met') > 400, `${L.count('kept positions met')} checked`);
   assert.ok(L.count('arrivals with kept positions in play') > 300, 'kept positions are in play');
 });
 judged('work reported during a block is counted once', 301);
 judged('thirty seconds later with nothing changed, nothing moves', INPUTS.length);
 judged("a frozen block that has not started never ends after its own task's hard deadline when earlier time would do", 101);
-judged('fresh planning equals planning from nothing when nothing is pinned or running', INPUTS.length, () => assert.ok(L.count('fresh seeds checked') > 300, `${L.count('fresh seeds checked')} seeds checked`));
+judged('fresh planning equals planning from nothing when nothing is pinned or running', INPUTS.length / 2, () => assert.ok(L.count('fresh seeds checked') > 300, `${L.count('fresh seeds checked')} seeds checked`));
 
 // ---------- issues ----------
 
@@ -529,7 +529,7 @@ judged('every option offered, once taken, removes the issue', 501, () => {
   const actions = ['add_window', 'defer_task', 'extend_deadline', 'reduce_estimate', 'reduce_min_chunk', 'unlock'];
   assert.deepEqual(actions.filter((a) => L.size(`action ${a}`)), actions);
 });
-judged('extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task', 501, () => {
+judged('extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task', 301, () => {
   // The corpus is not trivial.
   assert.ok(L.size('offering') >= 20, `${L.size('offering')} plans offering to work longer on one day`);
 });
@@ -562,7 +562,8 @@ judged('a way there that has begun, or its block in progress, keeps the block wh
 
 // ---------- Reset My Day (P6 Task 1): the rest of today planned again from now ----------
 
-for (const name of Object.keys(RESET_RULES)) judged(`reset: ${name}`, INPUTS.length);
+// A reset rule judges only the resets it speaks of (the others return NOT_JUDGED): a tenth at least.
+for (const name of Object.keys(RESET_RULES)) judged(`reset: ${name}`, INPUTS.length / 10);
 
 test('reset: the corpus is not trivial', () => {
   walk();

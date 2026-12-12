@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
+import { NOT_JUDGED } from './ledger.js';
 import { GRID_MS, FREEZE_MINUTES, taskOrder, hardOrder } from '../../src/plan.js';
 import { obligationsOf, walksOf } from '../../src/obligations.js';
 import { freedomOf } from '../../src/freedom.js';
@@ -940,7 +941,7 @@ export const SHAPE_RULES = {
     }
   },
   'soft personal work never takes a day past its target'(input, result, { previous } = {}) {
-    if (!input.days) return;
+    if (!input.days) return NOT_JUDGED;
     const carried = carriedIds(result.blocks, previous);
     const relaxed = new Set(result.relaxed.find((x) => x.rule === 'utilisation')?.task_ids ?? []);
     const byId = new Map(input.tasks.map((t) => [t.id, t]));
@@ -959,7 +960,7 @@ export const SHAPE_RULES = {
     }
   },
   'time kept free is said, not hidden'(input, result) {
-    if (!input.days) return;
+    if (!input.days) return NOT_JUDGED;
     const byId = new Map(input.tasks.map((t) => [t.id, t]));
     const taken = merge([...result.blocks, ...result.blocks.flatMap((b) => paddingOf(byId.get(b.task_id), b))].map((x) => [x.start_ts, x.end_ts]));
     for (const issue of result.issues.filter((i) => i.kind === 'no_room_in_horizon')) {
@@ -1214,20 +1215,22 @@ export const RULE_COUNTS_FILE = new URL('../unit/fixtures/plan-rule-counts.json'
 /**
  * Compare what the ledger `L` judged (every rule: cases and their digest; every tally) with what was
  * recorded for `suite` in this zone; with UPDATE_RULE_COUNTS=1 record it instead (one file at a time).
- * A zone with nothing recorded is not judged. → the number of names compared
+ * A zone with nothing recorded fails (record it first), and so does a comparison of nothing.
+ * `file` is for the test of this function. → the number of names compared
  */
-export function checkRuleCounts(suite, L, tallies) {
+export function checkRuleCounts(suite, L, tallies, { file = RULE_COUNTS_FILE } = {}) {
   const section = `${suite} ${zoneOf()}`;
   const now = { ...L.rules(), ...Object.fromEntries(tallies.map((name) => [`tally ${name}`, [L.count(name) + L.size(name)]])) };
-  const all = existsSync(RULE_COUNTS_FILE) ? JSON.parse(readFileSync(RULE_COUNTS_FILE, 'utf8')) : {};
+  const all = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
   if (process.env.UPDATE_RULE_COUNTS === '1') {
     all[section] = now;
     const sorted = Object.fromEntries(Object.keys(all).sort().map((k) => [k, all[k]]));
-    writeFileSync(RULE_COUNTS_FILE, `${JSON.stringify(sorted, null, 1)}\n`);
+    writeFileSync(file, `${JSON.stringify(sorted, null, 1)}\n`);
     return 0;
   }
   const recorded = all[section];
-  if (!recorded) return 0;
+  assert.ok(recorded, `${section}: nothing recorded; UPDATE_RULE_COUNTS=1 records it (one file at a time)`);
+  assert.ok(Object.keys(now).length > 0, `${section}: nothing compared`);
   assert.deepEqual(Object.keys(now).sort(), Object.keys(recorded).sort(), `${section}: the same rules are judged`);
   for (const [name, value] of Object.entries(now)) assert.deepEqual(value, recorded[name], `${section}: ${name} is judged on other cases than before`);
   return Object.keys(now).length;
@@ -1498,7 +1501,7 @@ export const RESET_RULES = {
   'every rule of a plan holds after a reset'({ started, before, after, ordinary, day, input }, rules) {
     // Nothing to let go, or nothing better found: the ordinary replan (the rule below), whose rules
     // the variations check.
-    if (!before.blocks.some((b) => inSpan(b, day) && !b.locked) || JSON.stringify(placements(after)) === JSON.stringify(placements(ordinary))) return;
+    if (!before.blocks.some((b) => inSpan(b, day) && !b.locked) || JSON.stringify(placements(after)) === JSON.stringify(placements(ordinary))) return NOT_JUDGED;
     // As the planner read it: the day let go (a reset), or, where letting go would have cost a
     // deadline, the day started again with what was ahead kept (a day start), or that and the
     // block in progress kept from the grid after now. The rules hold for the one it took.
@@ -1549,12 +1552,12 @@ export const RESET_RULES = {
     assert.ok(mine <= theirs + running, `${mine} hard minutes short after the reset, ${theirs} after an ordinary replan (${running} minutes were in progress)`);
   },
   'a reset twice is a reset once'({ input, started, after }, _rules, planFn) {
-    if (collides(input)) return;
+    if (collides(input)) return NOT_JUDGED;
     const again = planFn(replanOf(started, after, { rebuildDay: started.rebuildDay, options: false }), 'a');
     // The ladder remembers what it relaxed (previousRelaxed): a second reset may take a rung back or
     // give it, as the next replan after any plan may.
     const laddered = (r) => r.relaxed?.length || r.shape?.some((x) => x.relaxed);
-    if (laddered(again) || laddered(after)) return;
+    if (laddered(again) || laddered(after)) return NOT_JUDGED;
     // `seq` aside: a block's number follows the ids the stored plan gave its task, not its place.
     const placed = (r) => fingerprint({ ...r, blocks: r.blocks.map((b) => ({ ...b, seq: 0 })) });
     if (placed(again) === placed(after)) return;
@@ -1563,7 +1566,7 @@ export const RESET_RULES = {
     assert.ok(b[0] < a[0] || (b[0] === a[0] && b[1] <= a[1]), `reset again at once plans differently and worse: ${b} after ${a}`);
   },
   'a reset with nothing to let go is the ordinary replan'({ before, day, after, ordinary }) {
-    if (before.blocks.some((b) => inSpan(b, day) && !b.locked)) return;
+    if (before.blocks.some((b) => inSpan(b, day) && !b.locked)) return NOT_JUDGED;
     assert.equal(fingerprint(after), fingerprint(ordinary), 'a reset with nothing to let go differs from an ordinary replan');
   },
   'later days are held: a block of a later day moves only if the ordinary replan moves it or a deadline needs its time'({ input, before, after, ordinary, day }) {
@@ -1577,9 +1580,9 @@ export const RESET_RULES = {
       && (due(x.task_id) <= due(b.task_id) || due(b.task_id) <= b.start_ts));
     // A block in progress let go gives its task more to plan than an ordinary replan (that one counts
     // the time before now as worked): that work may take later days' time, and what it pushes along.
-    if (collides(input) || before.blocks.some((b) => !b.locked && b.start_ts < input.now && b.end_ts > input.now)) return;
+    if (collides(input) || before.blocks.some((b) => !b.locked && b.start_ts < input.now && b.end_ts > input.now)) return NOT_JUDGED;
     // So may a rung of the ladder the ordinary replan keeps and the reset does not (breaks grow back).
-    if (JSON.stringify(after.relaxed) !== JSON.stringify(ordinary.relaxed) || after.shape?.some((x) => x.relaxed)) return;
+    if (JSON.stringify(after.relaxed) !== JSON.stringify(ordinary.relaxed) || after.shape?.some((x) => x.relaxed)) return NOT_JUDGED;
     const moved = before.blocks.filter((b) => b.start_ts >= day.to && !where(after, b) && where(ordinary, b) && !needed(b));
     assert.deepEqual(moved.map((b) => b.id), [], 'blocks of later days moved that the ordinary replan keeps, and no deadline took their time');
   },
@@ -1843,11 +1846,11 @@ export const ANSWER_RULES = {
     }
   },
   'when the plan meets every hard deadline, no hard obligation\'s latest start has passed'(input, result, { obligations }) {
-    if ((result.issues ?? []).some((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small')) return;
+    if ((result.issues ?? []).some((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small')) return NOT_JUDGED;
     // Met: its blocks from now to the deadline hold what is left (a plan stored a while ago included).
     const hard = obligations.filter((o) => o.deadline_kind === 'hard' && o.state !== 'later');
     const met = (o) => minutesBefore(result.blocks.filter((b) => b.task_id === o.id), o.deadline_ts, input.now) >= o.remaining_minutes;
-    if (!hard.every(met)) return;
+    if (!hard.every(met)) return NOT_JUDGED;
     const behind = hard.filter((o) => o.state === 'behind');
     if (behind.length) fail(input, 'answers', `the plan meets every hard deadline, but ${behind.map((o) => `${o.id} (${o.short_minutes} min short)`).join(', ')} is behind`);
   },
@@ -1966,7 +1969,7 @@ export const ANSWER_RULES = {
     if (!near(freedom.flexible_minutes_today, flexible)) fail(input, 'answers', `flexible minutes ${freedom.flexible_minutes_today}, counted ${flexible}`);
   },
   'free is never said inside an event, on the way to one, at night or in fixed work hours'(input, result, { freedom }) {
-    if (!freedom.free) return;
+    if (!freedom.free) return NOT_JUDGED;
     const t = input.now;
     const inside = (x) => x.start_ts <= t && t < x.end_ts;
     const what = input.events.find(inside) ?? (input.busy ?? []).find(inside) ?? (result.shape ?? []).find((r) => r.kind === 'travel' && inside(r));
@@ -1974,13 +1977,13 @@ export const ANSWER_RULES = {
     if (windowsByKind(input).work.some(([s, e]) => s <= t && t < e)) fail(input, 'answers', `free at ${fmt(t)}, in fixed work hours`);
   },
   'free is never said while a block of the plan with work left is running'(input, result, { freedom }) {
-    if (!freedom.free) return;
+    if (!freedom.free) return NOT_JUDGED;
     const block = result.blocks.find((b) => b.start_ts <= input.now && input.now < b.end_ts);
     const task = block && input.tasks.find((t) => t.id === block.task_id);
     if (task && leftNow(input, result, task) > 0) fail(input, 'answers', `free at ${fmt(input.now)} inside the block of ${task.id}`);
   },
   'free until is never after the next event\'s leaving time, the next pin, the next recommended start, the next planned block of a dated task or the next fixed work window'(input, result, { freedom, obligations }) {
-    if (!freedom.free) return;
+    if (!freedom.free) return NOT_JUDGED;
     const t = input.now;
     const byId = new Map(input.tasks.map((x) => [x.id, x]));
     const way = (e) => Math.max(0, ...(input.busy ?? []).filter((x) => x.type === 'travel' && x.event_id === e.id && x.end_ts === e.start_ts).map((x) => x.end_ts - x.start_ts));
@@ -1992,12 +1995,12 @@ export const ANSWER_RULES = {
       ...windowsByKind(input).work.filter(([s]) => s > t).map(([s]) => s),
       ...result.blocks.filter((b) => b.start_ts > t && byId.get(b.task_id)?.deadline_ts != null).map((b) => b.start_ts),
     ];
-    if (!limits.length) return;
+    if (!limits.length) return NOT_JUDGED;
     const first = Math.min(...limits);
     if (freedom.until === null || freedom.until > first) fail(input, 'answers', `free until ${freedom.until && fmt(freedom.until)}, but ${fmt(first)} comes first`);
   },
   'with a hard deadline short, free time the task could use is not called free'(input, result, { freedom, obligations }) {
-    if (!freedom.free) return;
+    if (!freedom.free) return NOT_JUDGED;
     const t = input.now;
     const byId = new Map(input.tasks.map((x) => [x.id, x]));
     for (const o of obligations.filter((x) => x.deadline_kind === 'hard' && (x.state === 'at_risk' || x.state === 'behind'))) {
@@ -2019,7 +2022,7 @@ export const ANSWER_RULES = {
     }
   },
   'the next action is never a personal task inside fixed work hours; there, with nothing planned, it is idle, not free'(input, result, { next }) {
-    if (!windowsByKind(input).work.some(([s, e]) => s <= input.now && input.now < e)) return;
+    if (!windowsByKind(input).work.some(([s, e]) => s <= input.now && input.now < e)) return NOT_JUDGED;
     const byId = new Map(input.tasks.map((t) => [t.id, t]));
     if (next.kind === 'free') fail(input, 'answers', `free in fixed work hours at ${fmt(input.now)}`);
     for (const a of [next, ...next.alternatives].filter((x) => x.kind === 'task')) {
@@ -2043,10 +2046,10 @@ export const ANSWER_RULES = {
     if (['event', 'prepare', 'rest'].includes(next.kind) && next.alternatives.length) fail(input, 'answers', `${next.kind} with alternatives`);
   },
   'nothing owed waits behind something chosen'(input, result, { next, obligations }) {
-    if (next.kind !== 'task') return;
+    if (next.kind !== 'task') return NOT_JUDGED;
     const byId = new Map(input.tasks.map((t) => [t.id, t]));
     const owes = (t) => t.deadline_ts != null || t.commitment === 'external' || t.priority === 'asap';
-    if (owes(byId.get(next.task_id))) return;
+    if (owes(byId.get(next.task_id))) return NOT_JUDGED;
     for (const o of obligations.filter((x) => ['at_risk', 'behind', 'due_to_start'].includes(x.state))) {
       const task = byId.get(o.id);
       if (doableNow(input, result, obligations, task)) fail(input, 'answers', `${next.task_id} (chosen) is recommended while ${o.id} is ${o.state} and could be done now`);
@@ -2056,9 +2059,9 @@ export const ANSWER_RULES = {
     const t = input.now;
     const block = result.blocks.find((b) => b.start_ts <= t && t < b.end_ts);
     const task = block && input.tasks.find((x) => x.id === block.task_id);
-    if (!task || leftNow(input, result, task) <= 0) return;
+    if (!task || leftNow(input, result, task) <= 0) return NOT_JUDGED;
     // A personal block where a personal window overlaps fixed work hours is never recommended there (S-22).
-    if (task.category === 'personal' && windowsByKind(input).work.some(([s, e]) => s <= t && t < e)) return;
+    if (task.category === 'personal' && windowsByKind(input).work.some(([s, e]) => s <= t && t < e)) return NOT_JUDGED;
     if (['event', 'prepare', 'rest'].includes(next.kind) || (next.kind === 'task' && next.task_id === task.id)) return;
     const o = next.kind === 'task' ? obligations.find((x) => x.id === next.task_id) : null;
     if (o && o.deadline_kind === 'hard' && ['at_risk', 'behind'].includes(o.state) && !(task.deadline_ts != null && task.deadline_kind === 'hard')) return;
@@ -2067,12 +2070,12 @@ export const ANSWER_RULES = {
     fail(input, 'answers', `${task.id} is planned now at ${fmt(t)}, but the answer is ${next.kind} ${next.task_id ?? ''} (${next.reason.map((r) => r.term).join(', ')})`);
   },
   'idle never lasts past the next block of the plan, and names it when it comes first'(input, result, { next }) {
-    if (next.kind !== 'idle') return;
+    if (next.kind !== 'idle') return NOT_JUDGED;
     // A personal block inside fixed work hours is never offered there (S-22): not what comes next.
     const work = windowsByKind(input).work;
     const personalInWork = (b) => input.tasks.find((t) => t.id === b.task_id)?.category === 'personal' && work.some(([s, e]) => s <= b.start_ts && b.start_ts < e);
     const coming = result.blocks.filter((b) => b.start_ts > input.now && !personalInWork(b)).sort((a, b) => a.start_ts - b.start_ts || (a.id < b.id ? -1 : 1))[0];
-    if (!coming) return;
+    if (!coming) return NOT_JUDGED;
     if (next.until === null || next.until > coming.start_ts) fail(input, 'answers', `idle until ${next.until && fmt(next.until)} past the block of ${coming.task_id} at ${fmt(coming.start_ts)}`);
     const named = next.reason.find((r) => r.term === 'planned_next');
     if (next.reason[0].term === 'work_hours' && coming.start_ts < next.reason[0].end_ts && named?.task_id !== coming.task_id) fail(input, 'answers', `idle until the block of ${coming.task_id} without naming it`);
@@ -2097,7 +2100,7 @@ export const ANSWER_RULES = {
   },
   'until is after now and not after the next boundary'(input, result, { next, obligations }) {
     if (next.until !== null && next.until <= input.now) fail(input, 'answers', `until ${fmt(next.until)} is not after now`);
-    if (!['task', 'free', 'idle'].includes(next.kind) || next.until === null) return;
+    if (!['task', 'free', 'idle'].includes(next.kind) || next.until === null) return NOT_JUDGED;
     // A soft date's start never ends work on a hard one.
     const task = next.kind === 'task' ? input.tasks.find((t) => t.id === next.task_id) : null;
     const limit = nextBoundary(input, result, obligations, task?.id ?? null, task?.deadline_ts != null && task?.deadline_kind === 'hard');
@@ -2351,7 +2354,8 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false, L }) {
   for (const name of Object.keys(ANSWER_RULES)) {
     test(`answers: ${name}`, () => {
       walk();
-      L.expect(`answers: ${name}`, { atLeast: all.size });
+      // A rule judges only the answers it speaks of (the others return NOT_JUDGED): one in two hundred at least.
+      L.expect(`answers: ${name}`, { atLeast: Math.ceil(all.size / 200) });
     });
   }
   test('answers: the corpus is not trivial', () => {
@@ -2490,7 +2494,7 @@ function spansOf(input, result) {
 /** The rules of a check. Each takes (input, result, span, answer) and throws naming the seed. */
 export const CHECK_RULES = {
   'a check that says yes, taken as busy time, makes no deadline late that was not'(input, result, span, answer) {
-    if (answer.verdict !== 'yes') return;
+    if (answer.verdict !== 'yes') return NOT_JUDGED;
     // Without options: the same plan with no option listed, and only its blocks and issues are read.
     const real = withSpan(input, result, span.from, span.to, false);
     const base = withSpan(input, result, null, null, false);
@@ -2503,7 +2507,7 @@ export const CHECK_RULES = {
     }
   },
   'a check that says no names a hard deadline the plan really loses'(input, result, span, answer) {
-    if (answer.verdict !== 'no') return;
+    if (answer.verdict !== 'no') return NOT_JUDGED;
     const real = withSpan(input, result, span.from, span.to, false);
     const base = withSpan(input, result, null, null, false);
     const lost = answer.late.filter((x) => x.deadline_kind === 'hard');
@@ -2530,7 +2534,7 @@ export const CHECK_RULES = {
     assert.equal(checkSpan(input, result, { from: span.from, to: to + STEP_MS }).verdict, 'no', `seed ${input.seed}: fifteen minutes more is not a no`);
   },
   'a largest stretch said to be exact is the largest: every longer one up to the span asked is a no'(input, result, span, answer) {
-    if (!answer.largest || answer.largest.exact === false) return;
+    if (!answer.largest || answer.largest.exact === false) return NOT_JUDGED;
     for (let to = answer.largest.to + STEP_MS; to < span.to; to += STEP_MS) {
       assert.equal(checkSpan(input, result, { from: span.from, to }).verdict, 'no', `seed ${input.seed}: ${(to - span.from) / MIN} minutes from ${fmt(span.from)} is not a no, yet ${answer.largest.minutes} is said to be the largest`);
     }
@@ -2547,7 +2551,7 @@ export const CHECK_RULES = {
     assert.deepEqual(read, answer, `seed ${input.seed}: asked again on frozen copies`);
   },
   'a span with nothing planned in it and nothing needing it is a yes with nothing moved'(input, result, span, answer) {
-    if (!span.empty) return;
+    if (!span.empty) return NOT_JUDGED;
     assert.deepEqual([answer.verdict, answer.moved, answer.late, answer.unplanned_minutes, answer.pinned_inside], ['yes', [], [], 0, []], `seed ${input.seed}: ${span.name}`);
   },
 };
@@ -2576,7 +2580,8 @@ function checkSuite(checks, walk, L) {
   for (const name of Object.keys(CHECK_RULES)) {
     test(`check: ${name}`, () => {
       walk();
-      L.expect(`check: ${name}`, { atLeast: checks.asked });
+      // A rule judges only the checks it speaks of (the others return NOT_JUDGED): one in two hundred at least.
+      L.expect(`check: ${name}`, { atLeast: Math.ceil(checks.asked / 200) });
     });
   }
   test('check: the corpus is not trivial', () => {
@@ -2725,7 +2730,7 @@ export const SESSION_RULES = {
   },
   // 6b Task 19 (F11, pure): another hour asked of every session.
   'an extension granted without "anyway" makes no hard date late that was not'(input, result, { extension, planFn }) {
-    if (extension.verdict === 'no') return;
+    if (extension.verdict === 'no') return NOT_JUDGED;
     const stored = replanOf(input, result, { options: false });
     const before = planFn(stored, 'eb');
     const after = planFn({ ...stored, session: { ...input.session, until: input.session.until + EXTENSION_TRIED * MIN } }, 'ea');
@@ -2740,7 +2745,7 @@ export const SESSION_RULES = {
   // 6b Task 22: the answer rule "free is never said while a block of the plan with work left is
   // running" does not reach a session past its estimate (its task has nothing left).
   'free is never said while a session is held'(input, result) {
-    if (!(input.session.until > input.now)) return;
+    if (!(input.session.until > input.now)) return NOT_JUDGED;
     const { freedom } = answersOf(input, result);
     assert.equal(freedom.free, false, `seed ${input.seed}: free at ${fmt(input.now)} inside the session on ${input.session.task_id}`);
   },
