@@ -155,4 +155,15 @@ export const MUTATIONS = {
     edits: [['src/nudge-words.js', "body: 'Something with a date is best started now.',", 'body: `${capital(name)} is best started now.`,']],
     must: ['N12 safe text: no title or body holds the title of a task or event'],
   },
+  // Phase 7 Task 9: the pass.
+  'the switch is not read': {
+    file: 'nudge-service-properties.test.js',
+    edits: [['src/nudge-store.js', "  if (levelOf(db, deps, 'nudge.send') === 'confirm') {", '  if (levelOf(db, deps, \'nudge.send\') === \'never\') {']],
+    must: ['what Flow says, as a service (60 seeds × 30 steps)'],
+  },
+  'a restart forgets what is due': {
+    file: 'nudge-service-properties.test.js',
+    edits: [['src/nudge-store.js', '  return somethingDue(db, now) || now - Number', '  return now - Number']],
+    must: ['what Flow says, as a service (60 seeds × 30 steps)'],
+  },
 };

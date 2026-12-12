@@ -87,11 +87,12 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     }
   }
 
-  // Up next: a block of the plan that is not pinned, starting ahead; not the continuation of one of the
-  // same task, not of a resting task.
+  // Up next: a block of the plan that is not pinned, starting ahead (or a quarter hour ago at most: it
+  // may have waited for what ran before it); not the continuation of one of the same task, not of a
+  // resting task.
   for (const b of plan.blocks) {
     const task = tasks.get(b.task_id);
-    if (b.locked || b.start_ts <= now || quietAbout(task) || resting[task.id] !== undefined) continue;
+    if (b.locked || b.start_ts + UP_NEXT_LATE_MS <= now || quietAbout(task) || resting[task.id] !== undefined) continue;
     if (held && b.start_ts < held.until) continue;
     if (plan.blocks.some((x) => x.task_id === b.task_id && x.id !== b.id && x.end_ts === b.start_ts)) continue;
     const dated = task.deadline_ts != null;
@@ -246,7 +247,9 @@ export function decide(wanted, rows, context, now, { armed, doable, day, makeId 
       continue;
     }
     if (TASK_KINDS.has(r.kind) && !doable.has(r.subject_id)) {
-      hold(r, 'not_workable', null);
+      // An up-next is due before its block starts, often while something else runs: judged again then.
+      const start = r.kind === 'up_next' ? r.reason.find((t) => t.term === 'planned_next')?.start_ts : null;
+      hold(r, 'not_workable', start > now ? start : null);
       continue;
     }
     const held = passes(r, context);

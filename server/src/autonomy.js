@@ -37,6 +37,8 @@ const POLICY = [
     owner_can: 'Switch it', setting: { where: 'profile', key: 'focus.auto_continue' }, floor: false },
   { class: 'session.close', does: 'Ends a session\'s record when its time is up, and frees a pause\'s time after 15 minutes', level: () => 'auto',
     owner_can: 'Not switchable: the record must follow the clock', floor: false },
+  { class: 'nudge.send', does: 'Speaks up when something needs you: when to leave, when owed work begins, when a fixed date is at stake', level: (s, p) => (p.nudge.enabled ? 'auto' : 'confirm'),
+    owner_can: 'Switch it', setting: { where: 'profile', key: 'nudge.enabled' }, floor: false },
 ];
 
 const row = (cls) => POLICY.find((p) => p.class === cls);

@@ -397,3 +397,10 @@ test('a pin of a task whose date has passed calls for nothing', () => {
   const late = task('late', { deadline_ts: at(0, 9), deadline_kind: 'hard' });
   assert.deepEqual(want(input({ tasks: [late] }), plan({ blocks: [block('p1', 'late', at(0, 18), at(0, 19), { locked: 1 })] })), []);
 });
+
+test('an up-next due while its task cannot be worked on is held until its block starts', () => {
+  const next = { ...w('up_next', 'a', { due: T - 5 * MIN, expires: T + 15 * MIN }), reason: [{ term: 'planned_next', start_ts: T, end_ts: T + HOUR }] };
+  const { rows } = step([next], [], T - 5 * MIN, { doable: new Set() });
+  assert.deepEqual([rows[0].status, rows[0].why, rows[0].held_until], ['held', 'not_workable', T]);
+  assert.deepEqual(step([next], rows, T).decision.deliver, [{ id: 'n1', quiet: false }]);
+});

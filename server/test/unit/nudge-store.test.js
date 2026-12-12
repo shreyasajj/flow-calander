@@ -1,0 +1,335 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock.
+// Unit: what Flow says, kept (src/nudge-store.js) on an in-memory database planned by the real
+// scheduler: the pass, the switch, a last call confirmed, the answers, quiet, the list and why.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { replan } from '../../src/scheduler.js';
+import { undo } from '../../src/undo.js';
+import { getKv, bumpRevision } from '../../src/plan-store.js';
+import { writeProfile } from '../../src/profile.js';
+import { SessionError } from '../../src/focus-sessions.js';
+import {
+  pass, passOwed, somethingDue, answerNudge, setQuiet, listNudges, pendingNudges, coachingOf, explainNudge, markRead, clearList, pruneNudges,
+  addMessage, legacyList, nudgeStatus, NudgeError, PRUNE_AFTER_MS,
+} from '../../src/nudge-store.js';
+
+const MIN = 60 * 1000;
+const H = 60 * MIN;
+/** Monday 2030-01-07 at 10:00 UTC: work hours are 09:00–17:00 on weekdays. */
+const T0 = Date.UTC(2030, 0, 7, 10);
+
+let n = 0;
+const uid = () => `id${++n}`;
+function setup({ tasks = [], events = [] } = {}) {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  migrate(db, MIGRATIONS);
+  const emitted = [];
+  const deps = { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId: uid, emit: (type) => emitted.push(type), actor: 'user' };
+  for (const t of tasks) addTask(db, t);
+  for (const e of events) addEvent(db, e);
+  replan(db, 'test', T0 - H, deps, { inputsChanged: true });
+  return { db, deps, emitted };
+}
+function addTask(db, t) {
+  db.prepare(`INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, priority, created_at, updated_at, version)
+    VALUES (@id, @title, @category, @duration_minutes, 30, @deadline_ts, @deadline_kind, @priority, 1, 1, 1)`)
+    .run({ category: 'work', deadline_ts: null, deadline_kind: 'soft', priority: 'medium', title: t.id, duration_minutes: 60, ...t });
+}
+const addEvent = (db, e) => db.prepare('INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES (?, ?, ?, ?, 1)').run(e.id, e.title ?? e.id, e.start_ts, e.end_ts);
+const rows = (db) => db.prepare('SELECT * FROM nudges ORDER BY due_at, key').all();
+const byKind = (db, kind) => db.prepare('SELECT * FROM nudges WHERE kind = ? ORDER BY due_at').all(kind);
+const changes = (db) => db.prepare('SELECT total_changes() AS n').get().n;
+/** A said row put in by hand, for the answers. */
+function said(db, { id = 'x1', kind = 'up_next', subject = 'report', level = 1, fact = null, reason, due = T0, expires = T0 + H } = {}) {
+  db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, sent_at, created_at, updated_at)
+    VALUES (?, ?, ?, 'task', ?, ?, ?, ?, ?, 'T', 'B', 'D', ?, 'sent', ?, ?, ?)`)
+    .run(id, `${kind}:${id}:${fact}`, kind, subject, fact, level, due, expires, JSON.stringify(reason ?? [{ term: 'planned_next', start_ts: due, end_ts: expires }]), due, due, due);
+  return id;
+}
+
+// ---------- the pass ----------
+
+test('the first pass on a database with a meeting in ten minutes and a task already due says nothing and records both', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 600, deadline_ts: T0 + 4 * H, deadline_kind: 'hard' }], events: [{ id: 'm', title: 'Standup', start_ts: T0 + 10 * MIN, end_ts: T0 + 25 * MIN }] });
+  assert.equal(passOwed(db, T0), true);
+  const out = pass(db, T0, deps);
+  assert.deepEqual(out.said, []);
+  assert.deepEqual(rows(db).filter((r) => r.kind !== 'up_next').map((r) => [r.kind, r.status]), [['at_risk', 'baseline'], ['leave', 'pending']]);
+  assert.equal(getKv(db, 'nudges_armed_at'), String(T0));
+  // The meeting is said five minutes before it starts; what was due at the first pass never is.
+  const at = pass(db, T0 + 5 * MIN, deps);
+  assert.deepEqual(at.said.map((x) => [x.kind, x.title, x.body]), [['leave', 'Starting soon', 'Your 10:10 AM appointment starts in 5 minutes.']]);
+  assert.equal(db.prepare("SELECT status FROM nudges WHERE kind = 'at_risk'").get().status, 'baseline');
+  assert.deepEqual(db.prepare('SELECT channel, status, attempts, sent_at FROM nudge_deliveries').all(), [{ channel: 'in_app', status: 'sent', attempts: 1, sent_at: T0 + 5 * MIN }]);
+});
+
+test('a meeting added afterwards is said five minutes before it starts, once', () => {
+  const { db, deps, emitted } = setup();
+  pass(db, T0, deps);
+  addEvent(db, { id: 'm', title: 'Dentist', start_ts: T0 + H, end_ts: T0 + 2 * H });
+  bumpRevision(db);
+  assert.equal(passOwed(db, T0 + MIN), true);
+  assert.deepEqual(pass(db, T0 + MIN, deps).said, []);
+  assert.equal(byKind(db, 'leave')[0].status, 'pending');
+  assert.equal(somethingDue(db, T0 + 54 * MIN), false);
+  assert.equal(somethingDue(db, T0 + 55 * MIN), true);
+  emitted.length = 0;
+  assert.equal(pass(db, T0 + 55 * MIN, deps).said.length, 1);
+  assert.deepEqual(emitted, ['nudges.changed']);
+  assert.equal(passOwed(db, T0 + 55 * MIN), false, 'the pass does not wake itself');
+  assert.equal(pass(db, T0 + 55 * MIN, deps).said.length, 0, 'twice at one instant says it once');
+  assert.equal(pass(db, T0 + 56 * MIN, deps).said.length, 0);
+});
+
+test('a pass with nothing changed and nothing due writes nothing, and is not owed', () => {
+  const { db, deps, emitted } = setup({ tasks: [{ id: 'report' }] });
+  pass(db, T0, deps);
+  pass(db, T0 + MIN, deps);
+  emitted.length = 0;
+  assert.equal(passOwed(db, T0 + 2 * MIN), false);
+  const before = changes(db);
+  pass(db, T0 + 2 * MIN, deps);
+  // Only nudges_at moved.
+  assert.equal(changes(db) - before, 1);
+  assert.deepEqual(emitted, []);
+  assert.equal(passOwed(db, T0 + 17 * MIN), true, 'a quarter hour later it is owed again');
+});
+
+test('the switch off: nothing is created, held or said, and what was waiting is withdrawn; on again arms afresh', () => {
+  const { db, deps } = setup({ events: [{ id: 'm', start_ts: T0 + H, end_ts: T0 + 2 * H }] });
+  pass(db, T0, deps);
+  assert.equal(byKind(db, 'leave')[0].status, 'pending');
+  writeProfile(db, { values: { 'nudge.enabled': false } }, { now: T0 });
+  pass(db, T0 + MIN, deps);
+  assert.deepEqual(rows(db).map((r) => [r.status, r.why]), [['withdrawn', 'off']]);
+  assert.equal(getKv(db, 'nudges_armed_at'), undefined);
+  addEvent(db, { id: 'm2', start_ts: T0 + 30 * MIN, end_ts: T0 + H });
+  const before = changes(db);
+  pass(db, T0 + 25 * MIN, deps);
+  pass(db, T0 + 26 * MIN, deps);
+  assert.equal(changes(db), before, 'off writes nothing');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM nudge_deliveries').get().n, 0);
+  writeProfile(db, { values: { 'nudge.enabled': true } }, { now: T0 });
+  pass(db, T0 + 27 * MIN, deps);
+  // Armed afresh: the leave of m2, due now, is recorded and not said; the withdrawn one stays withdrawn.
+  assert.deepEqual(rows(db).map((r) => [r.key.split(':')[1], r.status]), [['m2', 'baseline'], ['m', 'withdrawn']]);
+});
+
+test('a last call is said at level 3 only when the planner confirms it; unconfirmed it is gentle and says about', () => {
+  // A meeting until 12:30; an hour due at 2 PM, fixed: its latest start is 1 PM, its last call 12:45.
+  const { db, deps } = setup({ tasks: [{ id: 'deck', title: 'Deck', deadline_ts: T0 + 4 * H, deadline_kind: 'hard' }], events: [{ id: 'm', title: 'Workshop', start_ts: T0, end_ts: T0 + 150 * MIN }] });
+  pass(db, T0, deps);
+  const far = byKind(db, 'last_call')[0];
+  assert.deepEqual([far.level, far.estimated, far.due_at, far.status], [1, 1, T0 + 165 * MIN, 'pending']);
+  assert.match(far.body, /by about 1 PM/);
+  pass(db, T0 + 140 * MIN, deps);
+  const near = byKind(db, 'last_call')[0];
+  assert.deepEqual([near.level, near.estimated, near.status], [3, 0, 'pending']);
+  assert.equal(near.body, 'Starting by 1 PM keeps a fixed date. After that it does not fit.');
+  assert.deepEqual(pass(db, T0 + 165 * MIN, deps).said.filter((x) => x.kind === 'last_call').map((x) => [x.level, x.quiet]), [[3, false]]);
+});
+
+test('the words of a moved pending row are made again', () => {
+  const { db, deps } = setup({ events: [{ id: 'm', title: 'Dentist', start_ts: T0 + H, end_ts: T0 + 2 * H }] });
+  pass(db, T0, deps);
+  db.prepare('UPDATE events SET start_ts = ?, end_ts = ? WHERE id = ?').run(T0 + 2 * H, T0 + 3 * H, 'm');
+  pass(db, T0 + MIN, deps);
+  const leaves = byKind(db, 'leave');
+  assert.deepEqual(leaves.map((r) => [r.status, r.detail]), [['withdrawn', '‘Dentist’ at 11 AM.'], ['pending', '‘Dentist’ at 12 PM.']]);
+});
+
+test('quiet until tonight holds a gentle nudge and lets a leave through; off releases what is still true', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 120, deadline_ts: T0 + 3 * 24 * H, deadline_kind: 'soft' }], events: [{ id: 'w', title: 'Standup', start_ts: T0, end_ts: T0 + H }, { id: 'm', title: 'Dentist', start_ts: T0 + 3 * H, end_ts: T0 + 4 * H }] });
+  pass(db, T0, deps);
+  const q = setQuiet(db, T0 + MIN, deps, {});
+  // The end of the owner's day: bedtime, 11:30 PM.
+  assert.equal(q.quiet_until, Date.UTC(2030, 0, 7, 23, 30));
+  assert.equal(q.said, 'Quiet until 11:30 PM, except when it is time to leave or a fixed date is at stake.');
+  assert.deepEqual(db.prepare("SELECT kind, summary, undoable, why_not FROM journal WHERE verb = 'nudge.quiet'").get(), { kind: 'action', summary: 'Quiet until 11:30 PM', undoable: 0, why_not: 'audit' });
+  const next = byKind(db, 'up_next').find((r) => r.status === 'pending');
+  assert.ok(next, 'an up-next waits');
+  // Due five minutes before its block, while the standup runs: judged again when the block starts.
+  pass(db, next.due_at, deps);
+  assert.deepEqual(db.prepare('SELECT status, why, held_until FROM nudges WHERE id = ?').get(next.id), { status: 'held', why: 'not_workable', held_until: T0 + H });
+  assert.equal(somethingDue(db, T0 + H), true);
+  pass(db, T0 + H, deps);
+  const held = db.prepare('SELECT status, why, held_until FROM nudges WHERE id = ?').get(next.id);
+  assert.deepEqual(held, { status: 'held', why: 'quiet', held_until: q.quiet_until });
+  const off = setQuiet(db, T0 + H + MIN, deps, { off: true });
+  assert.deepEqual([off.quiet_until, off.said], [null, "I'll speak up when something needs you."]);
+  bumpRevision(db);
+  assert.deepEqual(pass(db, T0 + H + 2 * MIN, deps).said.map((x) => x.id), [next.id]);
+  // Quiet again: the time to leave for the dentist is said through it.
+  setQuiet(db, T0 + 2 * H, deps, { minutes: 240 });
+  assert.deepEqual(pass(db, T0 + 3 * H - 5 * MIN, deps).said.map((x) => [x.kind, x.quiet]), [['leave', false]], 'a leave passes quiet');
+});
+
+test('quiet: minutes, until, and what it refuses', () => {
+  const { db, deps } = setup();
+  assert.equal(setQuiet(db, T0, deps, { minutes: 120 }).quiet_until, T0 + 2 * H);
+  assert.equal(setQuiet(db, T0, deps, { until: T0 + H }).quiet_until, T0 + H);
+  for (const body of [{ minutes: 10 }, { minutes: 20 }, { minutes: 1455 }, { until: T0 }, { until: T0 + 8 * 24 * H }, { off: false }, { minutes: 15, off: true }, { minutes: '30' }]) {
+    assert.throws(() => setQuiet(db, T0, deps, body), (e) => e instanceof NudgeError && e.code === 'invalid', JSON.stringify(body));
+  }
+  assert.equal(listNudges(db, T0).quiet_until, T0 + H);
+  assert.equal(listNudges(db, T0 + H).quiet_until, null, 'quiet ends by itself');
+});
+
+// ---------- answers ----------
+
+test('Start from a nudge starts the session and answers it in one transaction; a task that is done answers 409 and the nudge stays', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }, { id: 'old', status: 'todo' }] });
+  said(db, { id: 'x1' });
+  const out = answerNudge(db, T0, deps, { id: 'x1', verb: 'start', via: 'phone' });
+  assert.deepEqual([out.ok, out.already, out.said, out.session.task_id, out.nudge.status, out.nudge.answer, out.nudge.answered_via], [true, false, 'Started ‘Report’.', 'report', 'answered', 'start', 'phone']);
+  assert.ok(out.journal && out.schedule);
+  assert.deepEqual(out.nudge.actions, []);
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'old'").run();
+  said(db, { id: 'x2', subject: 'old' });
+  assert.throws(() => answerNudge(db, T0, deps, { id: 'x2', verb: 'start' }), (e) => e instanceof SessionError && e.code === 'task_closed');
+  assert.equal(db.prepare("SELECT status FROM nudges WHERE id = 'x2'").get().status, 'sent');
+  assert.throws(() => answerNudge(db, T0, deps, { id: 'x2', verb: 'done' }), (e) => e instanceof SessionError && e.code === 'task_closed');
+});
+
+test('Done from a nudge marks the task done, and the undo of that gives the task back and leaves the nudge answered', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  said(db, { id: 'x1' });
+  const out = answerNudge(db, T0, deps, { id: 'x1', verb: 'done' });
+  assert.deepEqual([out.said, out.task.status, out.journal.summary], ['‘Report’ is done.', 'done', '‘Report’ marked done']);
+  assert.equal(db.prepare("SELECT verb FROM journal WHERE id = ?").get(out.journal.id).verb, 'task.done');
+  undo(db, out.journal.id, T0 + MIN, deps);
+  assert.equal(db.prepare("SELECT status FROM tasks WHERE id = 'report'").get().status, 'todo');
+  assert.equal(db.prepare("SELECT status FROM nudges WHERE id = 'x1'").get().status, 'answered');
+});
+
+test('Not now on a hard date says the last call\'s time; on a soft date, today', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }, { id: 'deck', title: 'Deck' }] });
+  const friday = Date.UTC(2030, 0, 11, 12);
+  said(db, { id: 'x1', kind: 'start', fact: String(friday), reason: [{ term: 'past_recommended_start', at: T0 }, { term: 'deadline', deadline_ts: friday, deadline_kind: 'hard' }] });
+  db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, created_at, updated_at)
+    VALUES ('lc', 'last_call:report:x', 'last_call', 'task', 'report', ?, 1, ?, ?, 'T', 'B', 'D', '[]', 'pending', 1, 1)`).run(String(friday), T0 + 5 * H + 25 * MIN, T0 + 5 * H + 40 * MIN);
+  const hard = answerNudge(db, T0, deps, { id: 'x1', verb: 'not_now' });
+  assert.equal(hard.said, "OK. I'll say it once more at 3:25 PM, the last moment that keeps Friday.");
+  assert.equal(hard.nudge.status, 'answered');
+  assert.equal(db.prepare("SELECT silenced_until FROM nudges WHERE id = 'x1'").get().silenced_until, T0 + 5 * H + 25 * MIN);
+  said(db, { id: 'x2', kind: 'start', subject: 'deck', reason: [{ term: 'past_recommended_start', at: T0 }, { term: 'deadline', deadline_ts: friday, deadline_kind: 'soft' }] });
+  assert.equal(answerNudge(db, T0, deps, { id: 'x2', verb: 'not_now' }).said, 'OK. Nothing more about this today.');
+  assert.equal(db.prepare("SELECT silenced_until FROM nudges WHERE id = 'x2'").get().silenced_until, Date.UTC(2030, 0, 7, 23, 30));
+});
+
+test('Let it slip leaves one line and silences the task; a new date speaks', () => {
+  const due = T0 + 4 * H;
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 600, deadline_ts: due, deadline_kind: 'hard' }] });
+  pass(db, T0 - MIN, deps);
+  pass(db, T0, deps);
+  // Armed before the date was at stake: the at-risk is said.
+  db.prepare("UPDATE nudges SET status = 'sent', sent_at = ? WHERE kind = 'at_risk'").run(T0);
+  const risk = byKind(db, 'at_risk')[0];
+  const out = answerNudge(db, T0 + MIN, deps, { id: risk.id, verb: 'let_slip' });
+  assert.equal(out.said, 'OK. Nothing more about ‘Report’ unless its date changes.');
+  assert.deepEqual(db.prepare("SELECT kind, verb, summary, undoable, why_not FROM journal WHERE verb = 'nudge.let_slip'").all(),
+    [{ kind: 'action', verb: 'nudge.let_slip', summary: 'Let ‘Report’ slip past today 2 PM', undoable: 0, why_not: 'audit' }]);
+  bumpRevision(db);
+  pass(db, T0 + 2 * MIN, deps);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE subject_id = 'report' AND fact = ? AND status IN ('pending', 'held', 'sent')").get(String(due)).n, 0);
+  db.prepare('UPDATE tasks SET deadline_ts = ? WHERE id = ?').run(due + H, 'report');
+  replan(db, 'test', T0 + 3 * MIN, deps, { inputsChanged: true });
+  pass(db, T0 + 3 * MIN, deps);
+  assert.deepEqual(byKind(db, 'at_risk').map((r) => [r.fact, r.status]), [[String(due), 'answered'], [String(due + H), 'sent']]);
+});
+
+test('answered twice: the first stands; what a row no longer offers, and what it never offered', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  said(db, { id: 'x1' });
+  answerNudge(db, T0, deps, { id: 'x1', verb: 'not_now' });
+  const again = answerNudge(db, T0 + MIN, deps, { id: 'x1', verb: 'done' });
+  assert.deepEqual([again.already, again.nudge.answer, again.said], [true, 'not_now', 'OK. Nothing more about this today.']);
+  assert.equal(db.prepare("SELECT status FROM tasks WHERE id = 'report'").get().status, 'todo');
+  said(db, { id: 'x2', due: T0 - 2 * H, expires: T0 - H });
+  assert.equal(answerNudge(db, T0, deps, { id: 'x2', verb: 'not_now' }).said, 'That one no longer applies.');
+  assert.throws(() => answerNudge(db, T0, deps, { id: 'x2', verb: 'ack' }), (e) => e.code === 'not_offered');
+  assert.throws(() => answerNudge(db, T0, deps, { id: 'nope', verb: 'ack' }), (e) => e.code === 'not_found');
+  assert.throws(() => answerNudge(db, T0, deps, { id: '', verb: 'wave', via: 'fax' }), (e) => e.code === 'invalid' && Object.keys(e.fields).join() === 'id,verb,via');
+  // Start on a row that expired is still carried out: the button names a task.
+  const started = answerNudge(db, T0, deps, { id: 'x2', verb: 'start' });
+  assert.equal(started.session.task_id, 'report');
+});
+
+// ---------- the list, Today, why ----------
+
+test('the list: what was said, newest first, read and cleared; messages among them; the old list from it', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  addMessage(db, T0 - H, 'Buddy added “X”.', 'success', uid);
+  said(db, { id: 'x1', due: T0 });
+  const list = listNudges(db, T0);
+  assert.deepEqual(list.nudges.map((x) => [x.id, x.kind, x.subject?.title ?? null, x.read]), [['x1', 'up_next', 'Report', false], [list.nudges[1].id, 'message', null, false]]);
+  assert.deepEqual([list.more, list.unread], [false, 2]);
+  assert.deepEqual(listNudges(db, T0, { limit: 1 }).more, true);
+  assert.deepEqual(listNudges(db, T0, { before: T0 }).nudges.map((x) => x.kind), ['message']);
+  assert.deepEqual(legacyList(db).map((x) => [x.message, x.kind, x.read, x.created_at]), [['D', 'info', 0, T0], ['Buddy added “X”.', 'success', 0, T0 - H]]);
+  markRead(db, T0);
+  assert.equal(listNudges(db, T0).unread, 0);
+  assert.equal(legacyList(db)[0].read, 1);
+  clearList(db, T0);
+  assert.deepEqual(listNudges(db, T0).nudges, []);
+  assert.deepEqual(db.prepare('SELECT id FROM nudges').all(), [{ id: 'x1' }], 'the key stays; the message goes');
+  assert.ok(deps);
+});
+
+test('Today\'s line: the unanswered said row of the highest level, newest first; level 0 is in the list only', () => {
+  const { db } = setup({ tasks: [{ id: 'report' }, { id: 'deck' }] });
+  assert.deepEqual(coachingOf(db, T0), { nudge: null, waiting: 0, quiet_until: null });
+  said(db, { id: 'a', level: 0 });
+  said(db, { id: 'b', level: 1, due: T0 - MIN });
+  said(db, { id: 'c', level: 3, kind: 'at_risk', subject: 'deck', due: T0 - 2 * MIN, reason: [{ term: 'at_risk', short_minutes: 30, options: 0 }] });
+  const c = coachingOf(db, T0);
+  assert.deepEqual([c.nudge.id, c.waiting], ['c', 2]);
+  assert.deepEqual(c.nudge.actions.map((x) => x.verb), ['ack', 'let_slip']);
+});
+
+test('pending: waiting rows due within 48 hours, soonest first, with the lead', () => {
+  const { db, deps } = setup({ events: [{ id: 'm', start_ts: T0 + H, end_ts: T0 + 2 * H }, { id: 'far', start_ts: T0 + 50 * H, end_ts: T0 + 51 * H }] });
+  pass(db, T0, deps);
+  const p = pendingNudges(db, T0);
+  assert.deepEqual([p.now, p.alarms, p.lead_minutes], [T0, true, 5]);
+  assert.deepEqual(p.nudges.map((x) => [x.kind, x.status, x.subject.id, x.due_at]), [['leave', 'pending', 'm', T0 + 55 * MIN]]);
+  assert.deepEqual(nudgeStatus(db), { pending: 1, held: 0, last_sent_at: null, failed: 0 });
+});
+
+test('explain a nudge: its reasons, one sentence, where it was held and where it was sent', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 120, deadline_ts: T0 + 3 * 24 * H, deadline_kind: 'soft' }], events: [{ id: 'w', title: 'Standup', start_ts: T0, end_ts: T0 + H }] });
+  pass(db, T0, deps);
+  setQuiet(db, T0, deps, { minutes: 1440 });
+  const next = byKind(db, 'up_next').find((r) => r.status === 'pending');
+  pass(db, next.due_at, deps);
+  pass(db, T0 + H, deps);
+  setQuiet(db, T0 + H, deps, { off: true });
+  bumpRevision(db);
+  pass(db, T0 + H + MIN, deps);
+  const e = explainNudge(db, T0 + H + MIN, next.id);
+  assert.equal(next.due_at, T0 + 55 * MIN);
+  assert.equal(e.because, '‘Report’ is the next thing planned, at 11 AM.');
+  assert.deepEqual(e.level, { level: 1, why: 'soft_date' });
+  assert.deepEqual(e.held, [{ why: 'not_workable', from: next.due_at, until: T0 + H }, { why: 'quiet', from: T0 + H, until: T0 + 24 * H }]);
+  assert.deepEqual(e.sent, [{ channel: 'in_app', status: 'sent', at: T0 + H + MIN }]);
+  assert.deepEqual(e.reasons.map((r) => r.term), ['planned_next', 'deadline']);
+  assert.equal(explainNudge(db, T0, 'nope'), null);
+});
+
+test('a pruned row\'s key can be made again only when its time has passed, so it never recurs', () => {
+  const { db, deps } = setup({ events: [{ id: 'm', start_ts: T0 + H, end_ts: T0 + 2 * H }] });
+  pass(db, T0, deps);
+  pass(db, T0 + 55 * MIN, deps);
+  addMessage(db, T0, 'A message.', 'info', uid);
+  assert.equal(pruneNudges(db, T0 + H + PRUNE_AFTER_MS), 0, 'not before ninety days have passed');
+  assert.equal(pruneNudges(db, T0 + H + PRUNE_AFTER_MS + 1), 1);
+  assert.deepEqual(db.prepare('SELECT kind FROM nudges').all(), [{ kind: 'message' }]);
+  // The key of the pruned row names a start that passed: nothing wants it again.
+  bumpRevision(db);
+  pass(db, T0 + H + PRUNE_AFTER_MS + 2, deps);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE key = ?").get(`leave:m:${T0 + H}`).n, 0);
+});

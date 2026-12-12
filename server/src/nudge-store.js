@@ -1,0 +1,354 @@
+// What Flow says, kept (docs/superpowers/plans/2026-12-12-phase-7.md, Tasks 9–11): the pass that
+// reads what the plan calls for and writes what was decided (nudges.js decide), the answers, quiet,
+// and the readings of the list. The two tables are bookkeeping, not the owner's data: no journal
+// line for a pass; an answer that changes the owner's data is an ordinary act with its own line.
+// Takes the database as an argument; never imports ./db.js. deps = planInput's deps + { emit }.
+import { wantedNudges, decide, applyDecision, contextOf, answerFields, ANSWERS, TASK_KINDS, FINAL } from './nudges.js';
+import { nudgeWords, saidBack, quietWords, becauseWords, NO_LONGER } from './nudge-words.js';
+import { readFacts, dayEndOf } from './today.js';
+import { planInput, sessionsForPlan, actOn } from './scheduler.js';
+import { getKv, setKv, deleteKv, revision } from './plan-store.js';
+import { profileValues } from './profile.js';
+import { readDayModel } from './day-profiles.js';
+import { expandBusy, dayOf, daySpan } from './day-windows.js';
+import { doableTasks } from './next-action.js';
+import { levelOf } from './autonomy.js';
+import { note, quoted, clockOf } from './journal.js';
+import { startSession, closeFor, planAfter, SessionError } from './focus-sessions.js';
+import { dayWords } from './words.js';
+
+const MIN = 60 * 1000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+/** A full pass at least this often, even with nothing due and nothing changed (a task becomes workable as time passes). */
+export const PASS_EVERY_MS = 15 * MIN;
+/** How far ahead the pending list reaches, and how many it holds. */
+export const PENDING_AHEAD_MS = 48 * HOUR;
+export const PENDING_MAX = 60;
+/** A row whose time passed this long ago is pruned (a key whose time passed cannot be wanted again). */
+export const PRUNE_AFTER_MS = 90 * DAY;
+/** Where an answer may come from. */
+export const VIAS = ['page', 'phone', 'home_assistant', 'voice'];
+export const VERBS = ['start', 'done', 'ack', 'not_now', 'let_slip'];
+/** The columns of a row, in the order they are written. */
+const COLUMNS = ['id', 'key', 'kind', 'subject_type', 'subject_id', 'fact', 'level', 'estimated', 'due_at', 'expires_at', 'title', 'body', 'detail', 'reason',
+  'status', 'why', 'held_until', 'held', 'quiet', 'sent_at', 'answer', 'answered_at', 'answered_via', 'silenced_until', 'read_at', 'cleared_at', 'created_at', 'updated_at'];
+
+export class NudgeError extends Error {
+  /** code: invalid | not_found | not_offered */
+  constructor(code, message, { fields } = {}) {
+    super(message);
+    this.code = code;
+    if (fields) this.fields = fields;
+  }
+}
+
+/** A stored row as the pure functions read it. */
+const fromDb = (r) => ({ ...r, reason: JSON.parse(r.reason), held: r.held ? JSON.parse(r.held) : [], estimated: Boolean(r.estimated), quiet: Boolean(r.quiet) });
+/** And back. */
+const toDb = (r) => Object.fromEntries(COLUMNS.map((c) => [c, c === 'reason' ? JSON.stringify(r.reason) : c === 'held' ? (r.held?.length ? JSON.stringify(r.held) : null)
+  : c === 'estimated' || c === 'quiet' ? (r[c] ? 1 : 0) : r[c] ?? null]));
+const clock = (deps, now) => ({ makeId: deps.makeId, now: () => now });
+
+/** The cheap read: is anything due, released, or past its time at `now`? */
+export function somethingDue(db, now) {
+  return Boolean(db.prepare(`SELECT 1 FROM nudges WHERE kind <> 'message' AND (
+    (status = 'pending' AND due_at <= ?) OR (status = 'held' AND held_until IS NOT NULL AND held_until <= ?) OR (status IN ('pending', 'held', 'sent') AND expires_at <= ?)) LIMIT 1`).get(now, now, now));
+}
+
+/** Whether a full pass is owed: not armed, the revision moved since the last, something due, or PASS_EVERY_MS passed. */
+export function passOwed(db, now) {
+  if (getKv(db, 'nudges_armed_at') === undefined) return true;
+  if (String(revision(db)) !== getKv(db, 'nudges_rev')) return true;
+  return somethingDue(db, now) || now - Number(getKv(db, 'nudges_at') ?? 0) >= PASS_EVERY_MS;
+}
+
+/**
+ * One pass, in one transaction: the facts Today reads → wantedNudges → decide → the rows written, their
+ * words made, an in_app delivery for each row said. With the switch off (nudge.send at confirm): what
+ * waits is withdrawn and the next pass on arms afresh. After the transaction, when anything was
+ * written: deps.emit('nudges.changed'), and the revision that moves is the one the pass remembers, so
+ * it does not wake itself. → { said: [nudge], cleared: [nudge], full }
+ */
+export function pass(db, now, deps) {
+  const out = db.transaction(() => passIn(db, now, deps))();
+  if (out.wrote) {
+    deps.emit('nudges.changed');
+    setKv(db, 'nudges_rev', String(revision(db)));
+  }
+  return { said: out.said, cleared: out.cleared, full: out.full };
+}
+
+function passIn(db, now, deps) {
+  if (levelOf(db, deps, 'nudge.send') === 'confirm') {
+    const waiting = db.prepare("UPDATE nudges SET status = 'withdrawn', why = 'off', updated_at = ? WHERE status IN ('pending', 'held')").run(now).changes;
+    const disarmed = deleteKv(db, 'nudges_armed_at');
+    return { said: [], cleared: [], full: false, wrote: waiting > 0 || disarmed };
+  }
+  const { input, plan, profile, obligations, unknowns } = readFacts(db, now, deps);
+  const { session, rested } = sessionsForPlan(db, now);
+  const wanted = wantedNudges({ input, plan, obligations, unknowns, lead: profile.nudge.lead * MIN, session, resting: rested });
+  const rows = db.prepare(`SELECT * FROM nudges WHERE kind <> 'message' AND (status IN ('pending', 'held') OR sent_at >= ? OR silenced_until > ? OR answer = 'let_slip'
+    OR key IN (SELECT value FROM json_each(?)))`).all(now - DAY, now, JSON.stringify(wanted.map((w) => w.key))).map(fromDb);
+  const due = new Set(wanted.filter((w) => w.due_at <= now && TASK_KINDS.has(w.kind)).map((w) => w.subject.id));
+  const doable = due.size ? doableTasks(input, plan, obligations, input.tasks.filter((t) => due.has(t.id))) : new Set();
+  const night = expandBusy(readDayModel(db), { sleep: profile.sleep }, now - DAY, now + DAY).filter((x) => x.type === 'sleep');
+  const quietUntil = quietOf(db, now);
+  const context = contextOf({ input, night, session, quietUntil }, now);
+  const armed = getKv(db, 'nudges_armed_at') !== undefined;
+  const decision = decide(wanted, rows, context, now, { armed, doable, day: daySpan(dayOf(now, profile.rollover), profile.rollover), makeId: deps.makeId });
+  const titles = titlesOf(db);
+  const after = applyDecision(rows, decision, now, { words: (r) => wordsOf(r, titles) });
+  const before = new Map(rows.map((r) => [r.id, r]));
+  const insert = db.prepare(`INSERT INTO nudges (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map((c) => `@${c}`).join(', ')})`);
+  const update = db.prepare(`UPDATE nudges SET ${COLUMNS.filter((c) => c !== 'id').map((c) => `${c} = @${c}`).join(', ')} WHERE id = @id`);
+  let wrote = false;
+  for (const r of after) {
+    const old = before.get(r.id);
+    if (!old) insert.run(toDb(r));
+    else if (JSON.stringify(toDb(old)) !== JSON.stringify(toDb(r))) update.run(toDb(r));
+    else continue;
+    wrote = true;
+  }
+  const deliver = db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts, sent_at) VALUES (?, 'in_app', 'sent', 1, ?)");
+  for (const { id } of decision.deliver) deliver.run(id, now);
+  if (!armed) wrote = setKv(db, 'nudges_armed_at', String(now)) || wrote;
+  setKv(db, 'nudges_at', String(now));
+  setKv(db, 'nudges_rev', String(revision(db)));
+  const byId = new Map(after.map((r) => [r.id, r]));
+  const said = decision.deliver.map(({ id }) => viewOf(byId.get(id), titles, now));
+  const cleared = [...decision.resolve, ...decision.expire].filter((id) => before.get(id)?.status === 'sent').map((id) => viewOf(byId.get(id), titles, now));
+  return { said, cleared, full: true, wrote };
+}
+
+/** Every title a nudge may name: tasks (open or not) and events. */
+const titlesOf = (db) => Object.fromEntries([...db.prepare('SELECT id, title FROM tasks').all(), ...db.prepare('SELECT id, title FROM events').all()].map((x) => [x.id, x.title]));
+const subjectOf = (r) => (r.subject_type ? { type: r.subject_type, id: r.subject_id } : null);
+/** The words of a row, made from its reason (for the moment it is due). */
+function wordsOf(r, titles) {
+  const { title, body, detail } = nudgeWords(r.kind, r.reason, { now: r.due_at, titles, subject: subjectOf(r), estimated: r.estimated });
+  return { title, body, detail };
+}
+
+/** The quiet in force at `now`, or null (it ends by itself). */
+function quietOf(db, now) {
+  const until = Number(getKv(db, 'nudges_quiet_until'));
+  return until > now ? until : null;
+}
+
+/** What may still be answered on a row. */
+const OPEN = new Set(['pending', 'held', 'sent']);
+
+/** A row as every route returns it. */
+function viewOf(r, titles, now) {
+  const subject = subjectOf(r);
+  const open = OPEN.has(r.status) && now < r.expires_at;
+  return {
+    id: r.id, kind: r.kind, level: r.level, status: r.status, quiet: Boolean(r.quiet),
+    subject: subject && { ...subject, title: titles[subject.id] ?? null },
+    title: r.title, body: r.body, detail: r.detail, reason: Array.isArray(r.reason) ? r.reason : [],
+    actions: open ? nudgeWords(r.kind, Array.isArray(r.reason) ? r.reason : [], { now, titles }).actions : [],
+    due_at: r.due_at, expires_at: r.expires_at, sent_at: r.sent_at ?? null,
+    answered_at: r.answered_at ?? null, answer: r.answer ?? null, answered_via: r.answered_via ?? null,
+    read: r.read_at != null, estimated: Boolean(r.estimated),
+    ...(r.status === 'held' ? { held: { why: r.why, until: r.held_until ?? null } } : {}),
+  };
+}
+
+const rowOf = (db, id) => {
+  const r = db.prepare('SELECT * FROM nudges WHERE id = ?').get(id);
+  return r && fromDb(r);
+};
+const nudgeOf = (db, id, now) => viewOf(rowOf(db, id), titlesOf(db), now);
+
+/**
+ * An answer to a nudge. → { ok, already, said, nudge, journal, session?, task?, schedule? }. Throws
+ * NudgeError (invalid, not_found, not_offered) or the focus service's SessionError; when the act
+ * throws, nothing is answered.
+ */
+export function answerNudge(db, now, deps, { id, verb, via = 'page', actor = 'user', captureId } = {}) {
+  const fields = {};
+  if (typeof id !== 'string' || !id) fields.id = 'invalid';
+  if (!VERBS.includes(verb)) fields.verb = 'invalid';
+  if (!VIAS.includes(via)) fields.via = 'invalid';
+  if (Object.keys(fields).length) throw new NudgeError('invalid', 'Invalid answer', { fields });
+  return db.transaction(() => {
+    const row = rowOf(db, id);
+    if (!row) throw new NudgeError('not_found', 'Nudge not found');
+    if (!ANSWERS[row.kind].includes(verb)) throw new NudgeError('not_offered', `A ${row.kind} nudge does not offer ${verb}`);
+    const titles = titlesOf(db);
+    const dayEnd = dayEndOf(planInput(db, now, deps), profileValues(db));
+    if (row.status === 'answered') {
+      return { ok: true, already: true, said: saidBack(row.answer, row, { now, silencedUntil: row.silenced_until, dayEnd, titles }), nudge: viewOf(row, titles, now), journal: null };
+    }
+    // Withdrawn, resolved, expired or never said: a button that names a task is still carried out.
+    const gone = FINAL.has(row.status) || now >= row.expires_at;
+    if (gone && verb !== 'start' && verb !== 'done') return { ok: true, already: false, said: NO_LONGER, nudge: viewOf(row, titles, now), journal: null };
+    let extra = {};
+    let journal = null;
+    if (verb === 'start') {
+      const r = startSession(db, now, deps, { taskId: row.subject_id, actor, captureId });
+      extra = { session: r.session, schedule: r.schedule };
+      journal = r.journal;
+    } else if (verb === 'done') {
+      ({ journal, ...extra } = markDone(db, now, deps, row.subject_id, { actor, captureId }));
+    }
+    const all = db.prepare("SELECT * FROM nudges WHERE subject_type IS ? AND subject_id IS ? AND kind <> 'message'").all(row.subject_type, row.subject_id).map(fromDb);
+    const set = answerFields(all, row, verb, now, { via, dayEnd });
+    db.prepare('UPDATE nudges SET status = @status, answer = @answer, answered_at = @answered_at, answered_via = @answered_via, silenced_until = @silenced_until, updated_at = @now WHERE id = @id')
+      .run({ ...set, now, id: row.id });
+    if (verb === 'let_slip') {
+      // Every waiting nudge about that date goes with it; none is made while the date is the same.
+      db.prepare("UPDATE nudges SET status = 'withdrawn', why = 'let_slip', updated_at = ? WHERE subject_type IS ? AND subject_id IS ? AND fact IS ? AND status IN ('pending', 'held')")
+        .run(now, row.subject_type, row.subject_id, row.fact);
+      const deadline = row.reason.find((t) => t.term === 'deadline');
+      journal = note(db, {
+        actor, captureId, verb: 'nudge.let_slip', kind: 'action', entity: { type: 'task', id: row.subject_id },
+        summary: `Let ${quoted(titles[row.subject_id] ?? 'a task')} slip${deadline ? ` past ${whenOf(deadline.deadline_ts, now)}` : ''}`,
+        reason: { nudge_id: row.id, deadline_ts: deadline?.deadline_ts ?? null },
+      }, clock(deps, now));
+    }
+    const said = saidBack(verb, row, { now, silencedUntil: set.silenced_until, dayEnd, titles });
+    deps.emit('nudges.changed');
+    return { ok: true, already: false, said, nudge: nudgeOf(db, row.id, now), journal, ...extra };
+  })();
+}
+
+/** "Friday 12 PM", "today 5 PM". */
+const whenOf = (ts, now) => `${dayWords(ts, now).replace(/^on /, '') || 'today'} ${clockOf(ts)}`;
+
+/**
+ * The task marked done: the write PATCH /api/tasks/:id { status: 'done' } makes (its open session ended
+ * first, as a fact of its own; the act task.done, undone as any task marked done), then the plan.
+ * → { task, schedule, journal }
+ */
+function markDone(db, now, deps, taskId, { actor, captureId }) {
+  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
+  if (!task || !['todo', 'in_progress'].includes(task.status)) throw new SessionError('task_closed', 'That task is done');
+  closeFor(db, now, taskId, { deps, actor, captureId });
+  const { journal, ...after } = actOn(db, { actor, captureId, verb: 'task.done', summary: `${quoted(task.title)} marked done`, entity: { type: 'task', id: taskId } },
+    () => db.prepare("UPDATE tasks SET status = 'done', completed_at = COALESCE(completed_at, ?), updated_at = ?, version = version + 1 WHERE id = ?").run(now, now, taskId), clock(deps, now));
+  const schedule = planAfter(db, 'task.changed', now, deps, after);
+  return { task: db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId), schedule, journal };
+}
+
+/**
+ * Quiet: {} until the end of the owner's day, { minutes } (15–1440, a multiple of 15), { until } (ahead,
+ * at most 7 days) or { off: true }. Stored as kv nudges_quiet_until; one audit line.
+ * → { quiet_until, said, journal }. Throws NudgeError('invalid').
+ */
+export function setQuiet(db, now, deps, body = {}, { actor = 'user', captureId } = {}) {
+  const given = ['minutes', 'until', 'off'].filter((k) => body[k] !== undefined);
+  const bad = (field) => new NudgeError('invalid', 'Invalid quiet', { fields: { [field]: 'invalid' } });
+  if (given.length > 1) throw bad(given[1]);
+  let until = null;
+  if (given[0] === 'minutes') {
+    const m = body.minutes;
+    if (!Number.isInteger(m) || m < 15 || m > 1440 || m % 15) throw bad('minutes');
+    until = now + m * MIN;
+  } else if (given[0] === 'until') {
+    if (!Number.isInteger(body.until) || body.until <= now || body.until > now + 7 * DAY) throw bad('until');
+    until = body.until;
+  } else if (given[0] === 'off') {
+    if (body.off !== true) throw bad('off');
+  } else {
+    until = dayEndOf(planInput(db, now, deps), profileValues(db));
+    if (until <= now) until = now + 15 * MIN;
+  }
+  return db.transaction(() => {
+    if (until === null) deleteKv(db, 'nudges_quiet_until');
+    else setKv(db, 'nudges_quiet_until', String(until));
+    const journal = note(db, { actor, captureId, verb: 'nudge.quiet', kind: 'action', summary: until === null ? 'Quiet turned off' : `Quiet until ${clockOf(until)}`, reason: { until } }, clock(deps, now));
+    return { quiet_until: until, said: quietWords(until, now), journal };
+  })();
+}
+
+/** What was said and not cleared, newest first. → { nudges, more, unread, quiet_until } */
+export function listNudges(db, now, { limit = 50, before } = {}) {
+  const listed = "sent_at IS NOT NULL AND cleared_at IS NULL AND status IN ('sent', 'answered', 'resolved', 'expired')";
+  const rows = db.prepare(`SELECT * FROM nudges WHERE ${listed} AND (? IS NULL OR sent_at < ?) ORDER BY sent_at DESC, rowid DESC LIMIT ?`).all(before ?? null, before ?? null, limit + 1);
+  const titles = titlesOf(db);
+  return {
+    nudges: rows.slice(0, limit).map((r) => viewOf(fromDb(r), titles, now)), more: rows.length > limit,
+    unread: db.prepare(`SELECT COUNT(*) AS n FROM nudges WHERE ${listed} AND read_at IS NULL`).get().n, quiet_until: quietOf(db, now),
+  };
+}
+
+/** The old list (GET /api/notifications): [{ id, message, kind, read, created_at }], newest first, at most 100. */
+export function legacyList(db) {
+  return db.prepare(`SELECT id, detail, reason, read_at, sent_at FROM nudges WHERE sent_at IS NOT NULL AND cleared_at IS NULL AND status IN ('sent', 'answered', 'resolved', 'expired')
+    ORDER BY sent_at DESC, rowid DESC LIMIT 100`).all().map((r) => {
+    const tone = JSON.parse(r.reason)?.tone;
+    return { id: r.id, message: r.detail, kind: typeof tone === 'string' ? tone : 'info', read: r.read_at == null ? 0 : 1, created_at: r.sent_at };
+  });
+}
+
+/** A message for the list (db.js notify): said at once, quiet, with its in_app delivery. */
+export function addMessage(db, now, message, kind, makeId) {
+  const id = makeId();
+  db.transaction(() => {
+    db.prepare(`INSERT INTO nudges (id, key, kind, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
+      VALUES (?, ?, 'message', 0, ?, ?, 'Flow', 'A message is in Flow.', ?, ?, 'sent', 1, ?, ?, ?)`).run(id, `message:${id}`, now, now, String(message), JSON.stringify({ tone: kind }), now, now, now);
+    db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts, sent_at) VALUES (?, 'in_app', 'sent', 1, ?)").run(id, now);
+  })();
+  return id;
+}
+
+/** What waits: pending and held rows due within 48 hours, soonest first, at most 60. → { now, alarms, lead_minutes, nudges } */
+export function pendingNudges(db, now) {
+  const rows = db.prepare("SELECT * FROM nudges WHERE status IN ('pending', 'held') AND due_at <= ? AND expires_at > ? ORDER BY due_at, rowid LIMIT ?").all(now + PENDING_AHEAD_MS, now, PENDING_MAX);
+  const titles = titlesOf(db);
+  return { now, alarms: true, lead_minutes: profileValues(db).nudge.lead, nudges: rows.map((r) => viewOf(fromDb(r), titles, now)) };
+}
+
+/** The one to show at the top of Today: the unanswered said row of the highest level (1 or more), newest first. → { nudge, waiting, quiet_until } */
+export function coachingOf(db, now) {
+  const rows = db.prepare("SELECT * FROM nudges WHERE status = 'sent' AND level >= 1 AND expires_at > ? AND cleared_at IS NULL ORDER BY level DESC, sent_at DESC, rowid DESC").all(now);
+  return { nudge: rows.length ? viewOf(fromDb(rows[0]), titlesOf(db), now) : null, waiting: rows.length, quiet_until: quietOf(db, now) };
+}
+
+/** Why a nudge, from its row alone. → { nudge, reasons, because, level: { level, why }, held, sent } | null */
+export function explainNudge(db, now, id) {
+  const row = rowOf(db, id);
+  if (!row) return null;
+  const titles = titlesOf(db);
+  const reasons = Array.isArray(row.reason) ? row.reason : [];
+  const deadline = reasons.find((t) => t.term === 'deadline');
+  const why = row.kind === 'message' ? 'message' : row.kind === 'leave' ? 'leave' : row.kind === 'at_risk' ? 'at_risk'
+    : row.kind === 'last_call' ? (row.estimated ? 'unconfirmed' : 'confirmed') : deadline ? `${deadline.deadline_kind}_date` : 'no_date';
+  return {
+    nudge: viewOf(row, titles, now), reasons,
+    because: becauseWords(row.kind, reasons, { now, titles, subject: subjectOf(row) }),
+    level: { level: row.level, why },
+    held: row.held,
+    sent: db.prepare('SELECT channel, status, sent_at AS at FROM nudge_deliveries WHERE nudge_id = ? ORDER BY channel').all(id),
+  };
+}
+
+/** Marks what is listed as read. */
+export function markRead(db, now) {
+  return db.prepare('UPDATE nudges SET read_at = ? WHERE read_at IS NULL AND sent_at IS NOT NULL AND cleared_at IS NULL').run(now).changes;
+}
+
+/** Clears the list: every row listed is cleared (its key stays, so it is never said again); messages are deleted. */
+export function clearList(db, now) {
+  return db.transaction(() => {
+    db.prepare("DELETE FROM nudges WHERE kind = 'message'").run();
+    return db.prepare('UPDATE nudges SET cleared_at = ? WHERE cleared_at IS NULL AND sent_at IS NOT NULL').run(now).changes;
+  })();
+}
+
+/** Rows whose time passed PRUNE_AFTER_MS ago and that can no longer change (messages stay until cleared). */
+export function pruneNudges(db, now) {
+  return db.prepare("DELETE FROM nudges WHERE kind <> 'message' AND expires_at < ? AND status NOT IN ('pending', 'held')").run(now - PRUNE_AFTER_MS).changes;
+}
+
+/** For GET /api/status. → { pending, held, last_sent_at, failed } */
+export function nudgeStatus(db) {
+  const count = (status) => db.prepare('SELECT COUNT(*) AS n FROM nudges WHERE status = ?').get(status).n;
+  return {
+    pending: count('pending'), held: count('held'),
+    last_sent_at: db.prepare("SELECT MAX(sent_at) AS t FROM nudges WHERE kind <> 'message'").get().t ?? null,
+    failed: db.prepare("SELECT COUNT(*) AS n FROM nudge_deliveries WHERE status = 'failed'").get().n,
+  };
+}

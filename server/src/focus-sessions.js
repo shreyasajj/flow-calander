@@ -291,7 +291,7 @@ const afterMinutes = (s) => {
  * unlinked, kv plan_dirty tells the tick to plan again, the act's line is owed the plan made then
  * (scheduler.js actOn owe), and the failure is logged. → the stored schedule
  */
-function planAfter(db, reason, now, deps, { link, owe }) {
+export function planAfter(db, reason, now, deps, { link, owe }) {
   try {
     return link(db.transaction(() => replan(db, reason, now, deps, { inputsChanged: true }))());
   } catch (e) {
