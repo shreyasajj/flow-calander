@@ -268,7 +268,7 @@ test('interrupted at 10:30 with an hour held: the time is given back; back at 11
   const leftThen = left(task(db, 'report'));
   assert.ok(!blocksOf(db, 'report').some((b) => b.start_ts < T0 + 30 * MIN && b.end_ts > T0 + 30 * MIN), 'the block ends at the interruption');
   const back = changeSession(db, T0 + 60 * MIN, deps, 'resume');
-  assert.equal(back.session.until, T0 + 60 * MIN + 10 * MIN + 60 * MIN);
+  assert.equal(back.session.until, T0 + 60 * MIN + 10 * MIN + 60 * MIN + 5 * MIN, 'the buffer and the hour held, rounded up to the quarter hour');
   assert.equal(left(task(db, 'report')), leftThen, 'what was left is the same before and after');
   changeSession(db, T0 + 80 * MIN, deps, 'stop');
   assert.equal(task(db, 'report').done_minutes, 30 + 10, 'counted from 11:10');
@@ -642,4 +642,19 @@ test('"I kept working" is refused once another session ran after the lapse: the 
   refused(() => startSession(db, session.until + 66 * MIN, deps, { taskId: 'a', since: session.id }), 'invalid');
   const counted = db.prepare('SELECT SUM(done_minutes) AS n FROM tasks').get().n;
   assert.ok(counted <= 30 + 66, `${counted} minutes counted in 96 minutes of clock`);
+});
+
+test('until is on the quarter hour, rounded up, at a start and at a resume off the grid', () => {
+  const Q = 15 * MIN;
+  const off = T0 + 7 * MIN + 23456;
+  for (const opts of [{}, { minutes: 45 }]) {
+    const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }] });
+    db.prepare('DELETE FROM schedule_blocks').run();
+    const { session } = startSession(db, off, deps, { taskId: 'a', ...opts });
+    assert.equal(session.until % Q, 0, JSON.stringify(opts));
+    assert.ok(session.until >= off + (opts.minutes ?? 15) * MIN, JSON.stringify(opts));
+    changeSession(db, off + 5 * MIN, deps, 'interrupt');
+    const back = changeSession(db, off + 30 * MIN + 1234, deps, 'resume');
+    assert.equal(back.session.until % Q, 0, `${JSON.stringify(opts)}: resume`);
+  }
 });

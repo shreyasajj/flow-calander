@@ -216,8 +216,10 @@ function lengthOf(db, now, deps, task, { minutes, force }) {
   if (minutes !== undefined) until = now + minutes * MIN;
   else if (block) until = block.end_ts;
   else until = now + Math.max(STEP, Math.min(profile.focus.preferred * MIN, left > 0 ? ceilStep(left) : 30 * MIN));
+  // On the quarter hour, rounded up (a start off the grid would leave a block off it), never past a stop.
+  until = ceilStep(until);
   const stop = firstStop(input, plan, task, now, { covering: false });
-  if (!force && stop && stop.at < until) until = Math.max(stop.at, now + STEP);
+  if (!force && stop && stop.at < until) until = Math.max(stop.at, ceilStep(now + STEP));
   return { until, planned: Boolean(block), overlaps: overlapsOf(input, plan, task.id, now, until), stop };
 }
 
@@ -367,14 +369,15 @@ export function changeSession(db, now, deps, verb, { sessionId, actor, captureId
 
 /**
  * Back from an interruption (Task 21): held again for the restart buffer (when it lasted fifteen
- * minutes or more) plus what was still held, at least fifteen minutes, no later than the first stop.
+ * minutes or more) plus what was still held, at least fifteen minutes, rounded up to the quarter
+ * hour, no later than the first stop.
  */
 function resumeUntil(db, now, deps, s) {
   const restart = now - s.paused_at >= SUBSTANTIAL_MS ? profileValues(db).session.restart * MIN : 0;
-  const until = now + restart + Math.max(STEP, s.held_left_ms ?? 0);
+  const until = ceilStep(now + restart + Math.max(STEP, s.held_left_ms ?? 0));
   const task = taskOf(db, s.task_id);
   const stop = firstStop(planInput(db, now, deps), readPlan(db), task, now, { covering: false });
-  return stop && stop.at < until ? Math.max(stop.at, now + STEP) : until;
+  return stop && stop.at < until ? Math.max(stop.at, ceilStep(now + STEP)) : until;
 }
 
 /**
