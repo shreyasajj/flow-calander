@@ -2,7 +2,8 @@ process.env.TZ = process.env.FOCUS_TZ ?? 'UTC';
 // Unit: focus sessions as a service (src/focus-sessions.js) over generated weeks, by the real
 // scheduler on an in-memory database, driven by random sequences of what an owner and the clock do:
 // start, pause, resume, interrupt, extend, stop, done, discard, a manual report, the clock moving,
-// the tick, Reset My Day, time off, the database closed and opened, and undo of the last line.
+// the tick, Reset My Day, time off, a task marked done elsewhere or deleted, the database closed and
+// opened, and undo of the last line.
 // After every step the properties of the 6b addendum (section E) that the service owns are checked:
 // F6 no change without a named cause, F8 undo never takes a counted minute, F9 minutes conserved,
 // F10 counted once and only time that ran, F12 going on by itself costs nothing, F13 asked twice
@@ -13,7 +14,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { replan, replanIfDue, planInput } from '../../src/scheduler.js';
+import { replan, replanIfDue, planInput, actOn } from '../../src/scheduler.js';
 import { readPlan } from '../../src/plan-store.js';
 import { undo, UndoError } from '../../src/undo.js';
 import { resetMyDay } from '../../src/reset.js';
@@ -22,7 +23,7 @@ import { CheckError } from '../../src/today.js';
 import { horizonEndOf } from '../../src/plan.js';
 import { leftOf, timeBefore, countedFrom } from '../../src/plan-issues.js';
 import { profileValues, writeProfile } from '../../src/profile.js';
-import { startSession, changeSession, extendSession, advanceSessions, SessionError, LATE_MS } from '../../src/focus-sessions.js';
+import { startSession, changeSession, extendSession, advanceSessions, closeFor, SessionError, LATE_MS } from '../../src/focus-sessions.js';
 import { seeded } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
@@ -31,9 +32,9 @@ const DAY = 24 * H;
 /** Monday 2030-01-07 at 00:00 local. */
 const MONDAY = new Date(2030, 0, 7).getTime();
 const SEEDS = Number(process.env.FOCUS_SEEDS ?? 120);
-const STEPS = 30;
+const STEPS = 36;
 const VERBS = ['pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon'];
-const OPS = ['start', 'start', 'start', ...VERBS, 'extend', 'extend', 'report', 'advance', 'advance', 'until', 'tick', 'tick', 'reset', 'timeoff', 'reopen', 'undo', 'undo'];
+const OPS = ['start', 'start', 'start', ...VERBS, 'extend', 'extend', 'report', 'advance', 'advance', 'until', 'tick', 'tick', 'reset', 'timeoff', 'reopen', 'undo', 'undo', 'elsewhere', 'delete'];
 
 let n = 0;
 const uid = () => `id${++n}`;
@@ -186,6 +187,8 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
           const row = lastRow(db);
           assert.throws(() => changeSession(db, now, deps, op), (e) => e instanceof SessionError && ['invalid_transition', 'no_session'].includes(e.code), at);
           assert.equal(lastRow(db), row, at);
+          // Two pauses in five: the owner stays away a quarter of an hour or more, and the next step finds it released.
+          if (op === 'pause' && rnd() < 0.4) now += int(15, 20) * MIN;
         }
       } else if (op === 'extend') {
         db.transaction(() => advanceSessions(db, now, deps))();
@@ -216,9 +219,10 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
       } else if (op === 'advance') {
         now += int(1, 90) * MIN;
       } else if (op === 'tick' || op === 'until') {
-        // 'until': first to the open session's until, or just past it, the clock's moment.
+        // 'until': first to the open session's until, or just past it (a pause: fifteen minutes into it), the clock's moment.
         const due = openRow(db);
-        if (op === 'until' && due?.until > now) now = due.until + int(0, 2) * MIN;
+        if (op === 'until' && due?.pause_kind === 'pause') now = Math.max(now, due.paused_at + int(15, 17) * MIN);
+        else if (op === 'until' && due?.until > now) now = due.until + int(0, 2) * MIN;
         const s = openRow(db);
         const planBefore = readPlan(db);
         const prior = db.serialize();
@@ -243,6 +247,18 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
         if (held && held.until > now && (held.state === 'running' || (held.pause_kind === 'pause'))) {
           assert.ok(readPlan(db).blocks.some((b) => b.task_id === held.task_id && b.start_ts <= now && b.end_ts === held.until), `${at}: the held block reaches until`);
         }
+      } else if ((op === 'elsewhere' || op === 'delete') && tasks.length) {
+        // As PATCH /api/tasks/:id { status: 'done' } and DELETE /api/tasks/:id do it: the session closed first, then the act, in one transaction.
+        const id = rnd() < 0.6 && openRow(db) ? openRow(db).task_id : pick(tasks);
+        db.transaction(() => {
+          advanceSessions(db, now, deps);
+          closeFor(db, now, id, { deps, how: op === 'delete' ? 'deleted' : 'done' });
+          const meta = { actor: 'user', verb: op === 'delete' ? 'task.delete' : 'task.update', summary: op, entity: { type: 'task', id } };
+          actOn(db, meta, () => (op === 'delete' ? db.prepare('DELETE FROM tasks WHERE id = ?').run(id)
+            : db.prepare("UPDATE tasks SET status = 'done', completed_at = ?, version = version + 1 WHERE id = ?").run(now, id)), { makeId: deps.makeId, now: () => now });
+          replan(db, 'task.changed', now, deps, { inputsChanged: true });
+        })();
+        assert.equal(openRow(db)?.task_id === id, false, at);
       } else if (op === 'reopen') {
         // The database closed and opened again.
         const bytes = db.serialize();
@@ -275,7 +291,9 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
       if (db.prepare('SELECT COUNT(*) AS n FROM probe_sessions').get().n) {
         const added = linesAfter(db, before.row);
         const focus = added.filter((l) => l.verb.startsWith('focus.') && l.kind === 'action');
-        const undoOfFocus = added.filter((l) => l.verb === 'journal.undo' && db.prepare('SELECT verb FROM journal WHERE id = ?').get(l.undo_of)?.verb.startsWith('focus.'));
+        // A task's sessions go with it when it is deleted, and come back (ended) with its undo.
+        const withTask = (verb) => verb?.startsWith('focus.') || verb === 'task.delete';
+        const undoOfFocus = added.filter((l) => (l.verb === 'journal.undo' && withTask(db.prepare('SELECT verb FROM journal WHERE id = ?').get(l.undo_of)?.verb)) || l.verb === 'task.delete');
         assert.ok(focus.length + undoOfFocus.length > 0, `${at}: a session changed with no line (${added.map((l) => l.verb).join(', ')})`);
         for (const l of focus) {
           if (l.actor === 'system') assert.ok(['session.continue', 'session.close'].includes(l.policy), `${at}: ${l.verb} ${l.policy}`);
@@ -294,7 +312,7 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
       // F9: minutes are conserved: what a task had, what was reported, what its sessions counted (a discarded one, nothing).
       const rows = sessions(db);
       const minutes = minutesOf(db);
-      for (const id of Object.keys(base)) {
+      for (const id of Object.keys(base).filter((x) => x in minutes)) {
         const counted = rows.filter((s) => s.task_id === id && s.ended_how !== 'abandoned').reduce((a, s) => a + s.counted_minutes, 0);
         assert.equal(minutes[id], base[id] + reported[id] + counted, `${at}: the minutes of ${id}`);
       }
@@ -315,8 +333,9 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
   }
   if (process.env.FOCUS_SEEN) console.log(JSON.stringify(seen));
   // The sequences are not trivial.
-  for (const k of ['start', 'pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon', 'extend', 'tick', 'reset', 'timeoff', 'undo']) assert.ok(seen[k] >= SEEDS / 2, `${k}: ${seen[k]}`);
+  for (const k of ['start', 'pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon', 'extend', 'tick', 'reset', 'timeoff', 'undo', 'elsewhere', 'delete']) assert.ok(seen[k] >= SEEDS / 2, `${k}: ${seen[k]}`);
   for (const k of ['granted', 'undone', 'undo refused', 'rested', 'short named', 'focus.lapse', 'focus.release']) assert.ok(seen[k] >= SEEDS / 20, `${k}: ${seen[k]}`);
+  assert.ok(seen['plan-only undone'] >= SEEDS / 40, `plan-only undone: ${seen['plan-only undone']}`);
 });
 
 test(`going on by itself costs nothing (F12, ${SEEDS} seeds, lighter weeks; half of them started on the planned block)`, () => {

@@ -387,15 +387,24 @@ export function extendSession(db, now, deps, { minutes, force = false, sessionId
 }
 
 /**
- * The task was marked done or deleted by another route (PATCH /api/tasks/:id, DELETE): its open
- * session counts the minutes it ran up to now (Decision 23) and ends as done. For a delete the row
- * goes with its task. Facts only, outside that route's act. → whether a session was closed
+ * The task was marked done or deleted by another route (PATCH /api/tasks/:id, DELETE), or found
+ * closed by the clock: its open session counts the minutes it ran up to now (Decision 23) and ends as
+ * done, recorded as a fact (`focus.close`, never undone: an undo of the delete or of "done" brings
+ * the task back, never a running session). Callers run it before their own act, in one transaction
+ * with it, so a refused act leaves the session as it was. `how`: 'done' | 'deleted' | 'closed' (the
+ * clock: actor system, policy session.close). deps = { makeId } → whether a session was closed
  */
-export function closeFor(db, now, taskId) {
+export function closeFor(db, now, taskId, { deps, how = 'done', actor = 'user', captureId } = {}) {
   const s = openRow(db);
   if (!s || s.task_id !== taskId) return false;
   const { row } = facts(db, now, s, 'complete');
-  writeRow(db, row);
+  const task = taskOf(db, taskId);
+  const words = { done: 'marked done', deleted: 'deleted', closed: 'closed elsewhere' }[how];
+  const system = how === 'closed' ? { actor: 'system', policy: 'session.close' } : { actor, captureId };
+  actOn(db, {
+    ...system, verb: 'focus.close', images: false, whyNot: 'fact', entity: { type: 'task', id: taskId }, reason: { session_id: s.id, how },
+    summary: `${quoted(task.title)} ${words}: its session ended after ${afterMinutes(row)}`,
+  }, () => writeRow(db, row), clock(deps, now));
   return true;
 }
 
@@ -410,7 +419,7 @@ export function advanceSessions(db, now, deps) {
   if (!s) return null;
   const task = taskOf(db, s.task_id);
   if (!['todo', 'in_progress'].includes(task.status)) {
-    closeFor(db, now, s.task_id);
+    closeFor(db, now, s.task_id, { deps, how: 'closed' });
     deps.emit('focus.changed', { session_id: s.id });
     return 'closed';
   }

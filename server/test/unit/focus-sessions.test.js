@@ -216,8 +216,8 @@ test('a session of forty seconds leaves no block of its own', () => {
 test('a task marked done elsewhere while its session runs keeps the minutes run; a deleted one leaves no session', () => {
   const { db, deps } = two();
   startSession(db, T0, deps, { taskId: 'report' });
-  assert.equal(closeFor(db, T0 + 25 * MIN, 'review'), false);
-  assert.equal(closeFor(db, T0 + 25 * MIN, 'report'), true);
+  assert.equal(closeFor(db, T0 + 25 * MIN, 'review', { deps }), false);
+  assert.equal(closeFor(db, T0 + 25 * MIN, 'report', { deps }), true);
   assert.equal(task(db, 'report').done_minutes, 25);
   assert.equal(currentSession(db, T0 + 26 * MIN), null);
   startSession(db, T0 + 30 * MIN, deps, { taskId: 'review' });
@@ -573,5 +573,33 @@ test('a session on a task with its own pin: never two blocks at once, the pin is
     assert.ok(at >= session.until, `${name}: held to ${new Date(at).toISOString()}`);
     undo(db, journal.id, T0 + 31 * MIN, deps);
     assert.deepEqual(allBlocks(db), before, name);
+  }
+});
+
+test('deleting a task whose session runs ends the session first, with a line; an undo of the delete never brings back a running session', async () => {
+  const { actOn } = await import('../../src/scheduler.js');
+  /** As DELETE /api/tasks/:id does it: the session closed, then the delete as one act. */
+  const remove = (db, deps, now, id) => db.transaction(() => {
+    closeFor(db, now, id, { deps, how: 'deleted' });
+    return actOn(db, { actor: 'user', verb: 'task.delete', summary: 'deleted', entity: { type: 'task', id } }, () => db.prepare('DELETE FROM tasks WHERE id = ?').run(id), { makeId: deps.makeId, now: () => now });
+  })();
+  {
+    const { db, deps } = two();
+    startSession(db, T0, deps, { taskId: 'report', minutes: 60 });
+    const { journal } = remove(db, deps, T0 + 10 * MIN, 'report');
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM journal WHERE verb = 'focus.close'").get().n, 1);
+    undo(db, journal.id, T0 + 3 * H, deps);
+    assert.equal(currentSession(db, T0 + 3 * H), null, 'no session runs again');
+    assert.equal(db.transaction(() => advanceSessions(db, T0 + 3 * H + MIN, deps))(), null);
+    assert.equal(task(db, 'report').done_minutes, 10, 'the ten minutes run before the delete, nothing after');
+  }
+  {
+    const { db, deps } = two();
+    startSession(db, T0, deps, { taskId: 'report', minutes: 60 });
+    const { journal } = remove(db, deps, T0 + 10 * MIN, 'report');
+    startSession(db, T0 + 11 * MIN, deps, { taskId: 'review', minutes: 30 });
+    undo(db, journal.id, T0 + 12 * MIN, deps);
+    assert.equal(currentSession(db, T0 + 12 * MIN).task_id, 'review');
+    assert.equal(task(db, 'report').status, 'todo');
   }
 });

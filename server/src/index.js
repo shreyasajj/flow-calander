@@ -252,39 +252,49 @@ app.patch('/api/tasks/:id', (req, res) => {
   try {
     let body = req.body || {};
     taskFromBody(body, existing); // a request refused counts nothing
-    // Marked done while its focus session runs: the minutes it ran are counted first, as a fact
-    // outside this act (an undo of "done" never takes them back), and the session ends.
-    if (body.status === 'done' && existing.status !== 'done' && closeFor(db, Date.now(), existing.id)) {
-      const settled = db.prepare('SELECT * FROM tasks WHERE id = ?').get(existing.id);
-      if (body.done_minutes === undefined || body.done_minutes === existing.done_minutes) body = { ...body, done_minutes: settled.done_minutes };
-      existing = settled;
-    }
-    const t = taskFromBody(body, existing);
-    const completed_at = t.status === 'done' ? existing.completed_at ?? Date.now() : null;
-    // done_minutes is what was done as of done_at: the planner counts a block in progress from then on.
-    const done_at = t.done_minutes !== existing.done_minutes ? Date.now() : existing.done_at;
-    // The same task again (a save of what is stored): nothing is written, no version moves (§4c.1).
-    if (Object.keys(t).every((k) => (existing[k] ?? null) === (t[k] ?? null)) && completed_at === existing.completed_at) {
+    // One transaction: a refused act leaves the session as it was.
+    const out = db.transaction(() => {
+      // Marked done while its focus session runs: the minutes it ran are counted first, as a fact
+      // with its own line before this act (an undo of "done" never takes them back), and the session ends.
+      if (body.status === 'done' && existing.status !== 'done' && closeFor(db, Date.now(), existing.id, { deps: planDeps, actor: actorOf(req.principal) })) {
+        const settled = db.prepare('SELECT * FROM tasks WHERE id = ?').get(existing.id);
+        if (body.done_minutes === undefined || body.done_minutes === existing.done_minutes) body = { ...body, done_minutes: settled.done_minutes };
+        existing = settled;
+      }
+      const t = taskFromBody(body, existing);
+      const completed_at = t.status === 'done' ? existing.completed_at ?? Date.now() : null;
+      // done_minutes is what was done as of done_at: the planner counts a block in progress from then on.
+      const done_at = t.done_minutes !== existing.done_minutes ? Date.now() : existing.done_at;
+      // The same task again (a save of what is stored): nothing is written, no version moves (§4c.1).
+      if (Object.keys(t).every((k) => (existing[k] ?? null) === (t[k] ?? null)) && completed_at === existing.completed_at) return { same: existing };
+      const written = { completed_at, done_at, updated_at: Date.now(), version: existing.version + 1 };
+      const acted = acting(req, res, { ...taskEdit(existing, t), entity: { type: 'task', id: existing.id } }, () => db.prepare(`UPDATE tasks SET title=@title, description=@description, project_id=@project_id,
+        priority=@priority, duration_minutes=@duration_minutes, min_chunk_minutes=@min_chunk_minutes,
+        deadline_ts=@deadline_ts, status=@status, category=@category, completed_at=@completed_at,
+        deadline_kind=@deadline_kind, earliest_start_ts=@earliest_start_ts, commitment=@commitment,
+        done_minutes=@done_minutes, done_at=@done_at, travel_before_minutes=@travel_before_minutes,
+        travel_after_minutes=@travel_after_minutes, context=@context, updated_at=@updated_at, version=@version WHERE id=@id`)
+        .run({ ...t, ...written, id: existing.id }));
+      return { task: { ...existing, ...t, ...written }, acted };
+    })();
+    if (out.same) {
       res.locals.journaled = true;
-      return res.json({ task: existing, schedule: readPlan(db), journal: null });
+      return res.json({ task: out.same, schedule: readPlan(db), journal: null });
     }
-    const written = { completed_at, done_at, updated_at: Date.now(), version: existing.version + 1 };
-    const acted = acting(req, res, { ...taskEdit(existing, t), entity: { type: 'task', id: existing.id } }, () => db.prepare(`UPDATE tasks SET title=@title, description=@description, project_id=@project_id,
-      priority=@priority, duration_minutes=@duration_minutes, min_chunk_minutes=@min_chunk_minutes,
-      deadline_ts=@deadline_ts, status=@status, category=@category, completed_at=@completed_at,
-      deadline_kind=@deadline_kind, earliest_start_ts=@earliest_start_ts, commitment=@commitment,
-      done_minutes=@done_minutes, done_at=@done_at, travel_before_minutes=@travel_before_minutes,
-      travel_after_minutes=@travel_after_minutes, context=@context, updated_at=@updated_at, version=@version WHERE id=@id`)
-      .run({ ...t, ...written, id: existing.id }));
-    respondWithSchedule(res, { task: { ...existing, ...t, ...written } }, 'task.changed', {}, acted);
+    respondWithSchedule(res, { task: out.task }, 'task.changed', {}, out.acted);
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
 });
 app.delete('/api/tasks/:id', (req, res) => {
   const task = db.prepare('SELECT title FROM tasks WHERE id = ?').get(req.params.id);
-  const acted = acting(req, res, { verb: 'task.delete', summary: () => `${quoted(task.title)} deleted`, entity: { type: 'task', id: req.params.id } },
-    () => db.prepare('DELETE FROM tasks WHERE id = ?').run(req.params.id));
+  // Its open session ends first, a fact with its own line: the delete's undo brings the task and its
+  // sessions back, never a running one (one transaction, so nothing ends if the delete does not happen).
+  const acted = db.transaction(() => {
+    closeFor(db, Date.now(), req.params.id, { deps: planDeps, how: 'deleted', actor: actorOf(req.principal) });
+    return acting(req, res, { verb: 'task.delete', summary: () => `${quoted(task.title)} deleted`, entity: { type: 'task', id: req.params.id } },
+      () => db.prepare('DELETE FROM tasks WHERE id = ?').run(req.params.id));
+  })();
   respondWithSchedule(res, {}, 'task.changed', {}, acted);
 });
 

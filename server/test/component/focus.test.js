@@ -108,6 +108,22 @@ describe('focus sessions over HTTP', () => {
     assert.equal((await server.api('/today')).data.session, null);
   });
 
+  test('a task deleted while its session runs: the session ends with a line first, and the undo of the delete brings no running session back', async () => {
+    const task = await fresh();
+    await send('/focus/start', { task_id: task.id });
+    const gone = await server.api(`/tasks/${task.id}`, { method: 'DELETE' });
+    assert.equal(gone.status, 200);
+    assert.equal((await server.api('/today')).data.session, null);
+    const lines = (await server.api('/journal')).data;
+    assert.ok((lines.entries ?? lines).some((l) => l.verb === 'focus.close'), 'the close is a line');
+    const other = (await server.api('/tasks', { method: 'POST', body: { title: 'Other', duration_minutes: 60, priority: 'low' } })).data.task;
+    assert.equal((await send('/focus/start', { task_id: other.id })).status, 201);
+    const undone = await server.api(`/journal/${gone.data.journal.id}/undo`, { method: 'POST' });
+    assert.equal(undone.status, 200, JSON.stringify(undone.data));
+    assert.equal((await server.api('/today')).data.session.task_id, other.id);
+    assert.ok((await server.api('/tasks')).data.some((t) => t.id === task.id));
+  });
+
   test('a start undone at once gives back the plan before', async () => {
     const task = await fresh();
     const other = (await server.api('/tasks', { method: 'POST', body: { title: 'Other', duration_minutes: 60, priority: 'low' } })).data.task;
