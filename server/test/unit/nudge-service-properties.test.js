@@ -14,14 +14,14 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { replan, sessionsForPlan } from '../../src/scheduler.js';
+import { replan, sessionsForPlan, actOn } from '../../src/scheduler.js';
 import { bumpRevision, getKv } from '../../src/plan-store.js';
 import { undo } from '../../src/undo.js';
 import { writeProfile, profileValues } from '../../src/profile.js';
 import { readDayModel } from '../../src/day-profiles.js';
 import { expandBusy, dayOf, daySpan } from '../../src/day-windows.js';
 import { startSession, changeSession } from '../../src/focus-sessions.js';
-import { pass, passOwed, answerNudge, setQuiet } from '../../src/nudge-store.js';
+import { pass, passOwed, answerNudge, setQuiet, wantedAt } from '../../src/nudge-store.js';
 import { ANSWERS, TERMS, TIME_OFF } from '../../src/nudges.js';
 import { nudgeWords } from '../../src/nudge-words.js';
 import { seeded } from '../support/plan-corpus.js';
@@ -97,6 +97,8 @@ function walk(seed) {
   const log = [];
   let lastLine = null;
   let first = true;
+  // Events moved, with the move that takes each back.
+  const moved = new Map();
   const changed = () => {
     try {
       replan(db, 'test', now, deps, { inputsChanged: true });
@@ -138,8 +140,18 @@ function walk(seed) {
         case 'move': case 'unevent': {
           const e = pick(db.prepare('SELECT * FROM events WHERE start_ts > ?').all(now));
           if (!e) break;
-          if (op === 'move') db.prepare('UPDATE events SET start_ts = start_ts + ?, end_ts = end_ts + ? WHERE id = ?').run(30 * MIN, 30 * MIN, e.id);
-          else db.prepare('DELETE FROM events WHERE id = ?').run(e.id);
+          if (op === 'move') {
+            // As PATCH /api/events/:id: one act (undone by 'undo'), half the time back where it was.
+            const by = (moved.get(e.id) ?? (rnd() < 0.5 ? 30 : -30) * MIN);
+            if (e.start_ts + by <= now) break;
+            const acted = actOn(db, { actor: 'user', verb: 'event.update', summary: 'moved', entity: { type: 'event', id: e.id } },
+              () => db.prepare('UPDATE events SET start_ts = start_ts + ?, end_ts = end_ts + ?, version = version + 1 WHERE id = ?').run(by, by, e.id), { makeId: uid, now: () => now });
+            lastLine = acted.journal?.id ?? lastLine;
+            if (moved.has(e.id)) {
+              moved.delete(e.id);
+              L.tally('event moved back');
+            } else moved.set(e.id, -by);
+          } else db.prepare('DELETE FROM events WHERE id = ?').run(e.id);
           changed();
           break;
         }
@@ -155,7 +167,8 @@ function walk(seed) {
           break;
         }
         case 'pause': case 'stop': {
-          if (!sessionsForPlan(db, now).session) break;
+          const open = sessionsForPlan(db, now).session;
+          if (!open || (op === 'pause' && open.state === 'paused')) break;
           lastLine = changeSession(db, now, deps, op).journal?.id ?? lastLine;
           bumpRevision(db);
           break;
@@ -210,6 +223,7 @@ function walk(seed) {
           if (!lastLine) break;
           try {
             undo(db, lastLine, now, deps);
+            if (db.prepare("SELECT verb FROM journal WHERE id = ?").get(lastLine)?.verb === 'event.update') L.tally('event move undone');
           } catch (e) {
             if (!e.code) throw e;
           }
@@ -249,6 +263,18 @@ function walk(seed) {
     const profile = profileValues(db);
     const day = daySpan(dayOf(now, profile.rollover), profile.rollover);
 
+    L.check('N8 a fact that comes back speaks: no key wanted is left withdrawn as gone or off', label, () => {
+      if (off || !owed || !getKv(db, 'nudges_armed_at')) return NOT_JUDGED;
+      const byKey = new Map(after.map((r) => [r.key, r]));
+      for (const w of wantedAt(db, now, deps).wanted) {
+        const r = byKey.get(w.key);
+        if (!r) {
+          assert.ok(w.subject && slipped.has(`${w.subject.type}:${w.subject.id}:${w.fact}`), `${label}: ${w.key} wanted and never made`);
+          continue;
+        }
+        assert.ok(!(r.status === 'withdrawn' && (r.why === 'gone' || r.why === 'off')), `${label}: ${w.key} wanted and left withdrawn (${r.why})`);
+      }
+    });
     L.check('N14 a pass writes only nudges, nudge_deliveries and kv; the first says nothing', label, () => {
       assert.deepEqual(writes, [], `${label}: a pass wrote ${JSON.stringify(writes.slice(0, 3))}`);
       if (first) assert.deepEqual(out.said, [], `${label}: the first pass said something`);
@@ -348,8 +374,8 @@ function walk(seed) {
 }
 
 test('the walk is not trivial', (t) => {
-  t.diagnostic(['said aloud: leave', 'said aloud: up_next', 'said aloud: start', 'said aloud: last_call', 'said aloud: at_risk', 'said quietly by the budget', 'answered ack', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due'].map((x) => `${x}: ${L.count(x)}`).join(', '));
-  for (const name of ['said aloud: leave', 'said aloud: up_next', 'said aloud: at_risk', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due']) {
+  t.diagnostic(['said aloud: leave', 'said aloud: up_next', 'said aloud: start', 'said aloud: last_call', 'said aloud: at_risk', 'said quietly by the budget', 'answered ack', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due', 'event moved back', 'event move undone'].map((x) => `${x}: ${L.count(x)}`).join(', '));
+  for (const name of ['said aloud: leave', 'said aloud: up_next', 'said aloud: at_risk', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due', 'event moved back', 'event move undone']) {
     assert.ok(L.count(name) >= 3, `${name}: ${L.count(name)}`);
   }
 });

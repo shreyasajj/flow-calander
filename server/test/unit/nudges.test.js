@@ -201,7 +201,7 @@ const step = (wanted, rows, now, { context = NONE, armed = true, doable = new Se
   return { decision, rows: applyDecision(rows, decision, now) };
 };
 const statusOf = (rows, key) => rows.find((r) => r.key === key)?.status;
-const EMPTY = { create: [], move: [], withdraw: [], resolve: [], expire: [], hold: [], deliver: [] };
+const EMPTY = { create: [], revive: [], move: [], withdraw: [], resolve: [], expire: [], hold: [], deliver: [] };
 
 test('passes: 7 kinds × 4 levels × the 16 contexts, against the table', () => {
   const UNTIL = { night: 420, session: 60, time_off: 120, quiet: 180 };
@@ -403,4 +403,25 @@ test('an up-next due while its task cannot be worked on is held until its block 
   const { rows } = step([next], [], T - 5 * MIN, { doable: new Set() });
   assert.deepEqual([rows[0].status, rows[0].why, rows[0].held_until], ['held', 'not_workable', T]);
   assert.deepEqual(step([next], rows, T).decision.deliver, [{ id: 'n1', quiet: false }]);
+});
+
+test('a row withdrawn as no longer wanted, or by the switch, and never said, comes back when its key is wanted again; an answer is final', () => {
+  const a = w('leave', 'e', { level: 2, due: T + HOUR, expires: T + 2 * HOUR });
+  const { rows } = step([a], [], T);
+  // The event moves away: withdrawn; it moves back: the same row waits again, with its words.
+  const away = step([], rows, T + MIN).rows;
+  assert.deepEqual(away.map((r) => [r.status, r.why]), [['withdrawn', 'gone']]);
+  const back = step([a], away, T + 2 * MIN);
+  assert.deepEqual(back.decision.revive, [{ id: 'n1', status: 'pending', due_at: T + HOUR, expires_at: T + 2 * HOUR, level: 2, estimated: false, reason: a.reason }]);
+  assert.deepEqual(back.decision.create, []);
+  assert.deepEqual(back.rows.map((r) => [r.status, r.why, r.held_until]), [['pending', null, null]]);
+  assert.deepEqual(step([a], back.rows, T + HOUR).decision.deliver, [{ id: 'n1', quiet: false }]);
+  // Switched off and on (not armed): what is due by then is recorded, not said; what is ahead waits.
+  const off = rows.map((r) => ({ ...r, status: 'withdrawn', why: 'off' }));
+  assert.deepEqual(step([a], off, T + HOUR, { armed: false }).rows.map((r) => r.status), ['baseline']);
+  assert.deepEqual(step([a], off, T + 30 * MIN, { armed: false }).rows.map((r) => r.status), ['pending']);
+  // Revived and due at once: judged in the same pass.
+  assert.deepEqual(step([a], away, T + HOUR).decision.deliver, [{ id: 'n1', quiet: false }]);
+  // Withdrawn by an answer: final.
+  for (const why of ['silenced', 'let_slip']) assert.deepEqual(step([a], rows.map((r) => ({ ...r, status: 'withdrawn', why })), T + 2 * MIN).decision, EMPTY, why);
 });

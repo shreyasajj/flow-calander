@@ -79,15 +79,21 @@ export function pass(db, now, deps) {
   return { said: out.said, cleared: out.cleared, full: out.full };
 }
 
+/** What the facts call for at `now`: Today's facts, the session, and wantedNudges of them. → { input, plan, profile, obligations, unknowns, session, wanted } */
+export function wantedAt(db, now, deps) {
+  const facts = readFacts(db, now, deps);
+  const { session, rested } = sessionsForPlan(db, now);
+  const { input, plan, profile, obligations, unknowns } = facts;
+  return { ...facts, session, wanted: wantedNudges({ input, plan, obligations, unknowns, lead: profile.nudge.lead * MIN, session, resting: rested }) };
+}
+
 function passIn(db, now, deps) {
   if (levelOf(db, deps, 'nudge.send') === 'confirm') {
     const waiting = db.prepare("UPDATE nudges SET status = 'withdrawn', why = 'off', updated_at = ? WHERE status IN ('pending', 'held')").run(now).changes;
     const disarmed = deleteKv(db, 'nudges_armed_at');
     return { said: [], cleared: [], full: false, wrote: waiting > 0 || disarmed };
   }
-  const { input, plan, profile, obligations, unknowns } = readFacts(db, now, deps);
-  const { session, rested } = sessionsForPlan(db, now);
-  const wanted = wantedNudges({ input, plan, obligations, unknowns, lead: profile.nudge.lead * MIN, session, resting: rested });
+  const { input, plan, profile, obligations, session, wanted } = wantedAt(db, now, deps);
   const rows = db.prepare(`SELECT * FROM nudges WHERE kind <> 'message' AND (status IN ('pending', 'held') OR sent_at >= ? OR silenced_until > ? OR answer = 'let_slip'
     OR key IN (SELECT value FROM json_each(?)))`).all(now - DAY, now, JSON.stringify(wanted.map((w) => w.key))).map(fromDb);
   const due = new Set(wanted.filter((w) => w.due_at <= now && TASK_KINDS.has(w.kind)).map((w) => w.subject.id));

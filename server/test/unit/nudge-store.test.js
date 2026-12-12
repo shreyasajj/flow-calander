@@ -6,11 +6,11 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { replan } from '../../src/scheduler.js';
+import { replan, actOn } from '../../src/scheduler.js';
 import { undo } from '../../src/undo.js';
 import { getKv, bumpRevision } from '../../src/plan-store.js';
 import { writeProfile } from '../../src/profile.js';
-import { SessionError } from '../../src/focus-sessions.js';
+import { SessionError, startSession, changeSession } from '../../src/focus-sessions.js';
 import {
   pass, passOwed, somethingDue, answerNudge, setQuiet, listNudges, pendingNudges, coachingOf, explainNudge, markRead, clearList, pruneNudges,
   addMessage, legacyList, nudgeStatus, NudgeError, PRUNE_AFTER_MS,
@@ -40,6 +40,14 @@ function addTask(db, t) {
     .run({ category: 'work', deadline_ts: null, deadline_kind: 'soft', priority: 'medium', title: t.id, duration_minutes: 60, ...t });
 }
 const addEvent = (db, e) => db.prepare('INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES (?, ?, ?, ?, 1)').run(e.id, e.title ?? e.id, e.start_ts, e.end_ts);
+/** An event moved as PATCH /api/events/:id moves it: one act, then the plan. → { journal } */
+function moveEvent(db, deps, id, start, now) {
+  const e = db.prepare('SELECT * FROM events WHERE id = ?').get(id);
+  const out = actOn(db, { actor: 'user', verb: 'event.update', summary: 'moved', entity: { type: 'event', id } },
+    () => db.prepare('UPDATE events SET start_ts = ?, end_ts = ?, version = version + 1 WHERE id = ?').run(start, start + e.end_ts - e.start_ts, id), { makeId: deps.makeId, now: () => now });
+  out.link(replan(db, 'event.changed', now, deps, { inputsChanged: true }));
+  return out;
+}
 const rows = (db) => db.prepare('SELECT * FROM nudges ORDER BY due_at, key').all();
 const byKind = (db, kind) => db.prepare('SELECT * FROM nudges WHERE kind = ? ORDER BY due_at').all(kind);
 const changes = (db) => db.prepare('SELECT total_changes() AS n').get().n;
@@ -99,7 +107,7 @@ test('a pass with nothing changed and nothing due writes nothing, and is not owe
   assert.equal(passOwed(db, T0 + 17 * MIN), true, 'a quarter hour later it is owed again');
 });
 
-test('the switch off: nothing is created, held or said, and what was waiting is withdrawn; on again arms afresh', () => {
+test('the switch off: nothing is created, held or said, and what was waiting is withdrawn; on again arms afresh and what is ahead waits again', () => {
   const { db, deps } = setup({ events: [{ id: 'm', start_ts: T0 + H, end_ts: T0 + 2 * H }] });
   pass(db, T0, deps);
   assert.equal(byKind(db, 'leave')[0].status, 'pending');
@@ -115,8 +123,51 @@ test('the switch off: nothing is created, held or said, and what was waiting is 
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM nudge_deliveries').get().n, 0);
   writeProfile(db, { values: { 'nudge.enabled': true } }, { now: T0 });
   pass(db, T0 + 27 * MIN, deps);
-  // Armed afresh: the leave of m2, due now, is recorded and not said; the withdrawn one stays withdrawn.
-  assert.deepEqual(rows(db).map((r) => [r.key.split(':')[1], r.status]), [['m2', 'baseline'], ['m', 'withdrawn']]);
+  // Armed afresh: the leave of m2, due now, is recorded and not said; the leave of m, ahead, waits again and is said.
+  assert.deepEqual(rows(db).map((r) => [r.key.split(':')[1], r.status, r.why]), [['m2', 'baseline', null], ['m', 'pending', null]]);
+  assert.deepEqual(pass(db, T0 + 55 * MIN, deps).said.map((x) => x.subject.id), ['m']);
+});
+
+test('an event moved and moved back is said at its time', () => {
+  const { db, deps } = setup({ events: [{ id: 'm', title: 'Dentist', start_ts: T0 + 3 * H, end_ts: T0 + 4 * H }] });
+  pass(db, T0, deps);
+  db.prepare('UPDATE events SET start_ts = ?, end_ts = ? WHERE id = ?').run(T0 + 5 * H, T0 + 6 * H, 'm');
+  pass(db, T0 + MIN, deps);
+  db.prepare('UPDATE events SET start_ts = ?, end_ts = ? WHERE id = ?').run(T0 + 3 * H, T0 + 4 * H, 'm');
+  pass(db, T0 + 2 * MIN, deps);
+  assert.deepEqual(rows(db).map((r) => [r.key, r.status]), [[`leave:m:${T0 + 3 * H}`, 'pending'], [`leave:m:${T0 + 5 * H}`, 'withdrawn']]);
+  assert.deepEqual(pass(db, T0 + 3 * H - 5 * MIN, deps).said.map((x) => x.kind), ['leave']);
+});
+
+test('the undo of an event moved: its time to leave is said', () => {
+  const { db, deps } = setup({ events: [{ id: 'm', title: 'Dentist', start_ts: T0 + 3 * H, end_ts: T0 + 4 * H }] });
+  pass(db, T0, deps);
+  const { journal } = moveEvent(db, deps, 'm', T0 + 5 * H, T0 + MIN);
+  pass(db, T0 + MIN, deps);
+  undo(db, journal.id, T0 + 2 * MIN, deps);
+  bumpRevision(db);
+  pass(db, T0 + 2 * MIN, deps);
+  assert.equal(byKind(db, 'leave').find((r) => r.key === `leave:m:${T0 + 3 * H}`).status, 'pending');
+  assert.deepEqual(pass(db, T0 + 3 * H - 5 * MIN, deps).said.map((x) => x.kind), ['leave']);
+});
+
+test('a session on a task with a fixed date, stopped with work left: its last call is said', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'deck', title: 'Deck', duration_minutes: 120, deadline_ts: T0 + 6 * H, deadline_kind: 'hard' }] });
+  pass(db, T0, deps);
+  const before = byKind(db, 'last_call')[0];
+  startSession(db, T0 + MIN, deps, { taskId: 'deck', minutes: 30 });
+  bumpRevision(db);
+  pass(db, T0 + 2 * MIN, deps);
+  assert.equal(byKind(db, 'last_call')[0].status, 'withdrawn', 'nothing about the session\'s own task waits');
+  changeSession(db, T0 + 20 * MIN, deps, 'stop');
+  bumpRevision(db);
+  pass(db, T0 + 21 * MIN, deps);
+  const call = byKind(db, 'last_call').find((r) => r.status === 'pending');
+  assert.ok(call, 'the last call waits again');
+  let said = [];
+  for (let t = T0 + 22 * MIN; t < T0 + 6 * H && !said.length; t += MIN) said = pass(db, t, deps).said.filter((x) => x.kind === 'last_call');
+  assert.deepEqual(said.map((x) => [x.level, x.quiet]), [[3, false]]);
+  assert.ok(before);
 });
 
 test('a last call is said at level 3 only when the planner confirms it; unconfirmed it is gentle and says about', () => {

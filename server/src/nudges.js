@@ -37,8 +37,10 @@ export const ANSWERS = {
 export const TASK_KINDS = new Set(['up_next', 'start', 'last_call']);
 /** Where the owner may be, in the order a tie is broken. */
 export const CONTEXTS = ['night', 'session', 'time_off', 'quiet'];
-/** Statuses a row can no longer leave. */
+/** Statuses a row leaves no more by itself (a withdrawn row comes back when its key is wanted again: REVIVES). */
 export const FINAL = new Set(['answered', 'withdrawn', 'resolved', 'expired', 'baseline']);
+/** Why a withdrawn row, never said, is made again when its key is wanted again: it went with its fact, or with the switch. */
+export const REVIVES = new Set(['gone', 'off']);
 
 const deadlineTerm = (t) => ({ term: 'deadline', deadline_ts: t.deadline_ts, deadline_kind: t.deadline_kind === 'hard' ? 'hard' : 'soft' });
 /** A task's fact: its date (null without one). An event's: its start. */
@@ -185,11 +187,15 @@ const sameReason = (a, b) => JSON.stringify(a) === JSON.stringify(b);
  * force), each { id, key, kind, subject_type, subject_id, fact, level, estimated, due_at, expires_at,
  * reason, status, why, held_until, quiet, sent_at, answer, silenced_until }.
  * options = { armed, doable: Set<task id>, day: { from, to } (the owner's day), makeId }
- * → { create: [row], move: [{ id, due_at, expires_at, level, estimated, reason }], withdraw: [{ id, why }],
- *     resolve: [id], expire: [id], hold: [{ id, why, until }], deliver: [{ id, quiet }] }
+ * → { create: [row], revive: [{ id, status, due_at, expires_at, level, estimated, reason }], move: [{ id, due_at,
+ *     expires_at, level, estimated, reason }], withdraw: [{ id, why }], resolve: [id], expire: [id], hold: [{ id, why,
+ *     until }], deliver: [{ id, quiet }] }
+ * A row withdrawn because it was no longer wanted (`gone`) or the switch was off (`off`), and never
+ * said, is revived when its key is wanted again: a fact that comes back speaks again. What the owner
+ * answered (a silence, a let-slip) is final.
  */
 export function decide(wanted, rows, context, now, { armed, doable, day, makeId }) {
-  const out = { create: [], move: [], withdraw: [], resolve: [], expire: [], hold: [], deliver: [] };
+  const out = { create: [], revive: [], move: [], withdraw: [], resolve: [], expire: [], hold: [], deliver: [] };
   const byKeyRow = new Map(rows.map((r) => [r.key, r]));
   const wantedKeys = new Map(wanted.map((w) => [w.key, w]));
   // What the owner answered: a subject let slip at a fact, a subject silenced until a time.
@@ -222,6 +228,10 @@ export function decide(wanted, rows, context, now, { armed, doable, day, makeId 
         out.move.push({ id: r.id, due_at: w.due_at, expires_at: w.expires_at, level: w.level, estimated: w.estimated, reason: w.reason });
       }
       live.push({ ...r, due_at: w.due_at, expires_at: w.expires_at, level: w.level });
+    } else if (r.status === 'withdrawn' && REVIVES.has(r.why) && r.sent_at == null && !slippedAt(w)) {
+      const status = !armed && w.due_at <= now ? 'baseline' : 'pending';
+      out.revive.push({ id: r.id, status, due_at: w.due_at, expires_at: w.expires_at, level: w.level, estimated: w.estimated, reason: w.reason });
+      if (status === 'pending') live.push({ ...r, status, why: null, held_until: null, due_at: w.due_at, expires_at: w.expires_at, level: w.level, reason: w.reason });
     }
   }
   // No longer wanted: withdrawn before it was said, resolved after; past its time, expired.
@@ -291,6 +301,7 @@ export function applyDecision(rows, decision, now, { words } = {}) {
   const set = (id, patch) => byId.set(id, { ...byId.get(id), ...patch, updated_at: now });
   const worded = (r) => (words ? { ...r, ...words(r) } : r);
   for (const r of decision.create) byId.set(r.id, worded({ ...r, held: [], answered_at: null, answered_via: null, created_at: now, updated_at: now }));
+  for (const v of decision.revive) byId.set(v.id, worded({ ...byId.get(v.id), ...v, why: null, held_until: null, updated_at: now }));
   for (const m of decision.move) {
     const r = byId.get(m.id);
     // A held row whose time moved ahead waits again.

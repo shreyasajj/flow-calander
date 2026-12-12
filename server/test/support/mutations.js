@@ -139,6 +139,12 @@ export const MUTATIONS = {
     edits: [['src/nudges.js', ' || (r.level < 3 && (silenced.get(s) ?? -Infinity) > now)', '']],
     must: ['N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle while silenced, nothing about a date let slip'],
   },
+  // Phase 7a review: a fact that comes back speaks again.
+  'a withdrawn row is never revived': {
+    file: 'nudge-store.test.js',
+    edits: [['src/nudges.js', "} else if (r.status === 'withdrawn' && REVIVES.has(r.why)", "} else if (false && REVIVES.has(r.why)"]],
+    must: ['an event moved and moved back is said at its time', 'the undo of an event moved: its time to leave is said', 'a session on a task with a fixed date, stopped with work left: its last call is said'],
+  },
   // Phase 7 Task 8: the words.
   'an up-next says still': {
     file: 'nudge-properties.test.js',
