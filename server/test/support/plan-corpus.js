@@ -2596,3 +2596,136 @@ function checkSuite(checks, walk, L) {
 export const ANSWER_TALLIES = ['answers behind', 'answers due to start', 'answers in event', 'answers in travel', 'answers in work_hours', 'answers in own_time', 'answers in sleep',
   ...[1, 2, 3, 4, 5, 6, 7].map((r) => `answers by rung ${r}`), 'recommendation changes',
   'checks that say yes', 'checks that say yes_but', 'checks that say no', 'checks that offer a largest stretch', 'checks of a stretch no window touches'];
+
+// ---------- a running focus session (6b Task 15): the planner holds its time ----------
+
+/**
+ * The session shapes, one per judged seed in turn: on the block in progress (the session started on
+ * the plan's own block twenty minutes ago, held thirty minutes past it); on a task with nothing
+ * planned now (from now, off the grid on odd seeds); past its estimate (the task's minutes all
+ * reported, the session held another hour); over another task's block in progress. → { name, input } | null
+ */
+export function sessionOf(input, first, k) {
+  const now = input.now;
+  const open = input.tasks.filter((t) => t.status !== 'done');
+  const covering = (blocks, x) => blocks.find((b) => !b.locked && b.start_ts <= x && b.end_ts > x);
+  const shapes = [
+    () => {
+      const b = first.blocks.find((x) => !x.locked && x.start_ts >= now && x.end_ts - x.start_ts >= 30 * MIN);
+      if (!b) return null;
+      const at = b.start_ts + 20 * MIN;
+      const stored = first.blocks.filter((x) => x.end_ts > at);
+      return { name: 'on the block in progress', input: { ...replanOf(input, { ...first, blocks: stored }), now: at, session: { task_id: b.task_id, from: b.start_ts, until: b.end_ts + 30 * MIN } } };
+    },
+    () => {
+      const t = open.find((x) => !first.blocks.some((b) => b.task_id === x.id && b.start_ts <= now + 15 * MIN && b.end_ts > now));
+      if (!t) return null;
+      const from = input.seed % 2 ? now + 7 * MIN + 13 * 1000 : now;
+      const at = from + 2 * MIN;
+      return { name: 'on a task with nothing planned now', input: { ...replanOf(input, first), now: at, session: { task_id: t.id, from, until: Math.ceil((from + 90 * MIN) / GRID_MS) * GRID_MS } } };
+    },
+    () => {
+      const t = open[input.seed % Math.max(1, open.length)];
+      if (!t) return null;
+      const spent = { ...t, done_minutes: t.duration_minutes, done_at: now - 10 * MIN };
+      return { name: 'past its estimate', input: { ...replanOf(input, first), tasks: input.tasks.map((x) => (x.id === t.id ? spent : x)), session: { task_id: t.id, from: now - 60 * MIN, until: Math.ceil((now + 60 * MIN) / GRID_MS) * GRID_MS } } };
+    },
+    () => {
+      const b = covering(first.blocks, now + 30 * MIN);
+      const t = b && open.find((x) => x.id !== b.task_id);
+      if (!t) return null;
+      const at = Math.max(now, b.start_ts) + 30 * MIN;
+      const stored = first.blocks.filter((x) => x.end_ts > at);
+      return { name: 'over another task\'s block in progress', input: { ...replanOf(input, { ...first, blocks: stored }), now: at, session: { task_id: t.id, from: at, until: Math.ceil((at + 120 * MIN) / GRID_MS) * GRID_MS } } };
+    },
+  ];
+  for (let j = 0; j < shapes.length; j++) {
+    const found = shapes[(k + j) % shapes.length]();
+    if (found) return found;
+  }
+  return null;
+}
+
+/** The held span of a session as planned: [the start of its block covering now, until). */
+const heldSpan = (input, result) => {
+  const { task_id, until } = input.session;
+  const own = result.blocks.filter((b) => b.task_id === task_id && b.end_ts === until && b.start_ts <= Math.max(input.now, input.session.from));
+  return own.length === 1 ? [own[0].start_ts, until] : null;
+};
+
+/**
+ * The rules of a plan with a running session (F1–F4 of the 6b addendum). Each takes (input, result,
+ * { base, again }) where base is the plan of the same input without the session and again the plan
+ * made once more from result.
+ */
+export const SESSION_RULES = {
+  'a running session\'s time is held: one block of its task covers now to until, whatever the task has left'(input, result) {
+    const { task_id, until, from } = input.session;
+    const live = result.blocks.filter((b) => b.task_id === task_id && b.start_ts < until && b.end_ts > input.now);
+    assert.equal(live.length, 1, `seed ${input.seed}: ${live.length} blocks of ${task_id} between now and until`);
+    assert.equal(live[0].end_ts, until, `seed ${input.seed}: the session's block ends at ${fmt(live[0].end_ts)}, not ${fmt(until)}`);
+    assert.ok(live[0].start_ts <= Math.max(input.now, Math.floor(from / MIN) * MIN), `seed ${input.seed}: the session's block starts at ${fmt(live[0].start_ts)}`);
+  },
+  'nothing else is planned inside a running session'(input, result) {
+    const span = heldSpan(input, result);
+    assert.ok(span, `seed ${input.seed}: no held span`);
+    const from = Math.max(input.now, span[0]);
+    const inside = result.blocks.filter((b) => b.task_id !== input.session.task_id && !b.locked && b.start_ts < span[1] && b.end_ts > from);
+    assert.deepEqual(inside.map((b) => `${b.task_id} ${fmt(b.start_ts)}`), [], `seed ${input.seed}: planned inside the session`);
+  },
+  'a session moves nothing in the next two hours that it does not overlap'(input, result, { base }) {
+    // Against the same input without the session: a kept block of another task that starts in the
+    // freeze window and keeps clear of the held span, its way there and back included, stays.
+    const span = heldSpan(input, result);
+    const freezeEnd = input.now + FREEZE_MINUTES * MIN;
+    const tasks = new Map(input.tasks.map((t) => [t.id, t]));
+    const carried = new Set(input.previous.map((b) => `${b.id} ${b.start_ts}`));
+    for (const b of base.blocks.filter((x) => x.task_id !== input.session.task_id && x.start_ts >= input.now && x.start_ts < freezeEnd && carried.has(`${x.id} ${x.start_ts}`))) {
+      const t = tasks.get(b.task_id);
+      const before = (t.travel_before_minutes ?? 0) * MIN;
+      const after = (t.travel_after_minutes ?? 0) * MIN;
+      if (b.start_ts - before < span[1] && b.end_ts + after > span[0]) continue;
+      assert.ok(result.blocks.some((x) => x.id === b.id && x.start_ts === b.start_ts && x.end_ts === b.end_ts), `seed ${input.seed}: ${b.task_id} at ${fmt(b.start_ts)} moved`);
+    }
+  },
+  'planning again with the same session changes nothing'(input, result, { again }) {
+    assert.deepEqual(placements(again), placements(result), `seed ${input.seed}`);
+  },
+};
+
+
+/** The rule of a reset with a session (planned with rebuildDay ahead): its block still reaches until. */
+export const SESSION_RESET_RULE = 'a reset during a session keeps its block to until';
+
+/** Judges sessions one seed at a time (every `every`th: `i` its place) through the ledger `L`: `add(input, first, label, i)`. */
+export function sessionJudge(planFn, L, every = 2) {
+  let n = 0;
+  return {
+    add(input, first, label, i) {
+      if (i % every) return;
+      const found = sessionOf(input, first, n++);
+      if (!found) return;
+      const s = { ...found.input, options: false };
+      const result = planFn(s, 's');
+      const { session, ...plain } = s;
+      const base = planFn(plain, 'n');
+      const again = planFn(replanOf(s, result), 'r');
+      const name = `${label} ${found.name}`;
+      L.tally(`sessions ${found.name}`);
+      const left = s.tasks.find((t) => t.id === session.task_id);
+      if ((left.duration_minutes - (left.done_minutes ?? 0)) * MIN < session.until - Math.max(s.now, session.from)) L.tally('sessions past what the task has left');
+      if (base.blocks.some((b) => b.task_id !== session.task_id && !b.locked && b.start_ts <= s.now && b.end_ts > s.now) && !result.blocks.some((b) => b.task_id !== session.task_id && b.start_ts <= s.now && b.end_ts > s.now)) L.tally('sessions over a block released');
+      if (session.from % GRID_MS !== 0) L.tally('sessions off the grid');
+      if (s.tasks.some((t) => t.id === session.task_id && t.deadline_ts != null && t.deadline_ts > s.now && t.deadline_ts <= horizonOf(s))) L.tally('sessions on a task with a date');
+      for (const [rule, fn] of Object.entries(SESSION_RULES)) L.check(`session: ${rule}`, name, () => fn(s, result, { base, again }));
+      if ((n - 1) % 4 === 0) {
+        const reset = planFn({ ...s, rebuildDay: { ...resetDay(s), ahead: true } }, 'z');
+        L.check(`session: ${SESSION_RESET_RULE}`, name, () => SESSION_RULES['a running session\'s time is held: one block of its task covers now to until, whatever the task has left'](s, reset));
+      }
+    },
+  };
+}
+
+/** The tallies sessionJudge keeps, for checkRuleCounts. */
+export const SESSION_TALLIES = ['sessions on the block in progress', 'sessions on a task with nothing planned now', 'sessions past its estimate', 'sessions over another task\'s block in progress',
+  'sessions past what the task has left', 'sessions over a block released', 'sessions off the grid', 'sessions on a task with a date'];

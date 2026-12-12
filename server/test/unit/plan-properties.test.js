@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, placements, assertPlanValid, optionJudge, checkExtraHours, extraCouldHelp, harmsNone, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, hashOfFingerprints, checkFingerprintHashes, checkRuleCounts, answerSuite, ANSWER_TALLIES, resetJudge, RESET_RULES } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, placements, assertPlanValid, optionJudge, checkExtraHours, extraCouldHelp, harmsNone, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, hashOfFingerprints, checkFingerprintHashes, checkRuleCounts, answerSuite, ANSWER_TALLIES, resetJudge, RESET_RULES, sessionJudge, SESSION_RULES, SESSION_RESET_RULE, SESSION_TALLIES } from '../support/plan-corpus.js';
 import { ledger } from '../support/ledger.js';
 
 const MIN = 60 * 1000;
@@ -185,6 +185,9 @@ const travelledOf = (input, first) => {
 };
 
 const options = optionJudge(plan, OPTION_RULES, L);
+const sessions = sessionJudge(plan, L);
+/** Session cases judged at least (one per second seed, where a shape applies). */
+const SESSION_FLOOR = 300;
 const resets = resetJudge(plan, RULES, L);
 
 /** Every rule judged on one seed's plan: `i` its place in INPUTS. */
@@ -455,6 +458,7 @@ function walk() {
   INPUTS.forEach((input, i) => {
     const first = plans.get(input);
     judgeInput(i, input, first);
+    sessions.add(input, first, labelOf(i, input), i);
     const prints = [fingerprint(first)];
     variationsOf(input, (v) => {
       judgeVariation(i, first, v);
@@ -583,12 +587,25 @@ judged('working longer on one day is offered in most of the cases where it could
   assert.ok(offered >= Math.ceil(could * 0.8), `offered in ${offered} of ${could}`);
 });
 
+// A running focus session (6b Task 15): one session shape per second seed, in turn.
+for (const name of Object.keys(SESSION_RULES)) judged(`session: ${name}`, SESSION_FLOOR);
+judged(`session: ${SESSION_RESET_RULE}`, SESSION_FLOOR / 4);
+test('session: the corpus is not trivial', () => {
+  walk();
+  for (const name of ['sessions on the block in progress', 'sessions on a task with nothing planned now', 'sessions past its estimate', 'sessions over another task\'s block in progress']) {
+    assert.ok(L.count(name) >= 20, `${L.count(name)} ${name}`);
+  }
+  for (const name of ['sessions past what the task has left', 'sessions off the grid', 'sessions on a task with a date']) {
+    assert.ok(L.count(name) >= 10, `${L.count(name)} ${name}`);
+  }
+});
+
 test('every rule is judged on the cases it was judged on before', () => {
   walk();
   checkRuleCounts('plan-properties', L, TALLIES);
 });
 
 /** The tallies recorded beside the rules: a scenario lost would change one. */
-const TALLIES = ['blocks', 'tasks', 'hard tasks', 'dated tasks', 'over-done tasks', 'tasks with an earliest start', 'plans leave work unplaced', 'plans miss a deadline',
+const TALLIES = [...SESSION_TALLIES, 'blocks', 'tasks', 'hard tasks', 'dated tasks', 'over-done tasks', 'tasks with an earliest start', 'plans leave work unplaced', 'plans miss a deadline',
   'pins checked', 'kept positions met', 'arrivals with kept positions in play', 'fresh seeds checked', 'plans with a block in progress', 'work tasks start earlier',
   'reset resets', 'reset moved', 'reset later', 'reset pin kept', 'working longer could help', 'working longer offered', 'taken', 'not worse', 'offering', 'reasons', 'kinds of now', ...ANSWER_TALLIES];

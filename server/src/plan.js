@@ -312,6 +312,28 @@ export function contains(list, s, e) {
 }
 
 /**
+ * The block of a running session (input.session: { task_id, from, until }), or null when there is
+ * none to hold (no session, its until reached, its task not open). It is [start, until), where start
+ * is the start of the stored block of that task covering now when there is one, else `from` to the
+ * minute. The stored unpinned blocks of that task that overlap it are absorbed: the earliest one's
+ * id, seq and pin are carried. Never cut to what the task has left, never judged against windows,
+ * events or the night: it is a statement of what is happening.
+ * → { block, absorbed: Set(ids) } | null
+ */
+function heldOf({ session, previous, now }, taskById) {
+  if (!session || !(session.until > now) || !taskById.has(session.task_id)) return null;
+  const own = previous.filter((b) => b.task_id === session.task_id && b.end_ts > now);
+  const covering = own.find((b) => b.start_ts <= now);
+  const start = covering ? covering.start_ts : Math.floor(session.from / MIN) * MIN;
+  const absorbed = own.filter((b) => b === covering || (!b.locked && b.start_ts < session.until && b.end_ts > start)).sort(byStart);
+  const carried = absorbed[0];
+  const block = carried
+    ? { id: carried.id, task_id: session.task_id, start_ts: start, end_ts: session.until, seq: carried.seq, locked: carried.locked ? 1 : 0 }
+    : { task_id: session.task_id, start_ts: start, end_ts: session.until };
+  return { block, absorbed: new Set(absorbed.map((b) => b.id)) };
+}
+
+/**
  * One run of the planner. Previous blocks that have not ended are offered their place first, class
  * by class (pinned, frozen, kept), each in start order; kept blocks starting before `releaseBefore`
  * are not offered, nor are the blocks in `drop`. A block in progress counts from its task's last
@@ -337,6 +359,7 @@ function run(input, releaseBefore, drop = []) {
   // before now), counting its way there.
   const windowsFrom = Math.min(startFrom, ...candidates.map((b) => b.start_ts - travelOf(taskById.get(b.task_id)).before));
   const minOf = (task) => Math.min(task.min_chunk_minutes * MIN, leftOf(task));
+  const held = heldOf(input, taskById);
 
   const released = new Set(drop);
   let free;
@@ -354,9 +377,19 @@ function run(input, releaseBefore, drop = []) {
     pads = { work: base.pads.work.slice(), personal: base.pads.personal.slice() };
     blocks = [];
     remaining = new Map(tasks.map((t) => [t.id, leftOf(t)]));
+    if (held) {
+      // A running session holds its time: its block is placed first, exactly, whatever its task has
+      // left, and takes from what is left only what it covers from the last report on.
+      const { block } = held;
+      const task = taskById.get(block.task_id);
+      blocks.push({ ...block });
+      for (const list of [free.work, free.personal]) cut(list, block.start_ts, block.end_ts);
+      for (const list of [pads.work, pads.personal]) cutExact(list, block.start_ts, block.end_ts);
+      remaining.set(task.id, Math.max(0, remaining.get(task.id) - Math.max(0, block.end_ts - Math.max(block.start_ts, countedFrom(task, now)))));
+    }
     const keptOf = new Map();
     for (const b of candidates) {
-      if (released.has(b.id)) continue;
+      if (released.has(b.id) || held?.absorbed.has(b.id)) continue;
       const task = taskById.get(b.task_id);
       const rem = remaining.get(task.id);
       if (rem <= 0) continue;
@@ -806,6 +839,9 @@ function assignRows(blocks, previous, makeId) {
  * @param {{ day, from, to, percent }[]} [p.days]  with rules: the owner's days and each one's target share
  *   of discretionary time
  * @param {{ rule, task_ids }[]} [p.previousRelaxed]  the stored plan's `relaxed`
+ * @param {{ task_id, from, until }} [p.session]  a running focus session: the task worked on since
+ *   `from`, its time held to `until` (> now). Its block is placed first and reaches `until` whatever
+ *   the task has left; nothing else is planned inside it. Absent: exactly the plan without one.
  * @param {boolean} [p.options]  false: no option is tried (every issue lists none) and nothing else
  *   differs; for a plan that is only compared, never stored (a what-if). Default true.
  * @param {{ from, to, ahead? }} [p.rebuildDay]  the day just started (Start my day): a block of the stored
@@ -937,7 +973,7 @@ const roundsOf = (input) => (input.shape ? SHAPED_SETTLE_ROUNDS : SETTLE_ROUNDS)
 /** The input of a run, from planSchedule's arguments. */
 function planInput({
   tasks, events, settings, now, previous: stored = [], fresh = false, releaseFrom, windows, busy = [], shape, previousShape: storedShape = [],
-  past: storedPast = [], days, previousRelaxed = [], rebuildDay,
+  past: storedPast = [], days, previousRelaxed = [], rebuildDay, session,
 }) {
   // Start my day: what the plan held in the day just started that began before now (not pinned)
   // did not happen while the owner slept: it is not carried, not even a block "in progress", and
@@ -961,6 +997,8 @@ function planInput({
   // (assignRows), so work placed again where it was keeps its id and nothing changes for nothing.
   const released = rebuildDay?.ahead ? stored.filter((b) => !previous.includes(b)) : [];
   const input = { tasks, events, settings, now, previous, released, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, fixed, busy, merged: new Map(), orders: new WeakMap(), bases: new WeakMap() };
+  // A running session (heldOf): absent, exactly the plan without one.
+  if (session) input.session = session;
   // The rules are added only when given: without them every step is the plan of P3.
   if (shape) {
     const rules = rulesOf(shape);

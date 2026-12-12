@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule, taskOrder } from '../../src/plan.js';
-import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, optionJudge, checkExtraHours, extraCouldHelp, harmsNone, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, hashOfFingerprints, checkFingerprintHashes, checkRuleCounts, answerSuite, ANSWER_TALLIES, resetJudge, RESET_RULES } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, optionJudge, checkExtraHours, extraCouldHelp, harmsNone, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, hashOfFingerprints, checkFingerprintHashes, checkRuleCounts, answerSuite, ANSWER_TALLIES, resetJudge, RESET_RULES, sessionJudge, SESSION_RULES, SESSION_RESET_RULE, SESSION_TALLIES } from '../support/plan-corpus.js';
 import { ledger } from '../support/ledger.js';
 
 const MIN = 60 * 1000;
@@ -140,6 +140,9 @@ const rungs = (result) => result.relaxed.filter((x) => x.rule === 'recovery' || 
 const atShare = (input, percent) => plan({ ...input, days: input.days.map((d) => ({ ...d, percent })) }, 'u');
 
 const options = optionJudge(plan, OPTION_RULES, L);
+const sessions = sessionJudge(plan, L);
+/** Session cases judged at least (one per second seed, where a shape applies). */
+const SESSION_FLOOR = 150;
 const resets = resetJudge(plan, ALL_RULES, L);
 
 /** Every rule judged on one seed's plan: `i` its place in INPUTS. */
@@ -545,6 +548,7 @@ function walk() {
   INPUTS.forEach((input, i) => {
     const first = plans.get(input);
     const twinPlan = judgeInput(i, input, first);
+    sessions.add(input, first, labelOf(i, input), i);
     const prints = [first, ...(twinPlan ? [twinPlan] : [])].map(fingerprint);
     variationsOf(input, (v) => {
       judgeVariation(i, first, v);
@@ -696,13 +700,28 @@ judged('with rules, working longer on one day is offered in most of the cases wh
   assert.ok(offered >= Math.ceil(could * 0.8), `offered in ${offered} of ${could}`);
 });
 
+// A running focus session (6b Task 15): one session shape per second seed, in turn.
+for (const name of Object.keys(SESSION_RULES)) judged(`session: ${name}`, SESSION_FLOOR);
+judged(`session: ${SESSION_RESET_RULE}`, SESSION_FLOOR / 4);
+test('session: the corpus is not trivial', () => {
+  walk();
+  for (const name of ['sessions on the block in progress', 'sessions on a task with nothing planned now', 'sessions past its estimate']) {
+    assert.ok(L.count(name) >= 20, `${L.count(name)} ${name}`);
+  }
+  // Half the seeds of the plain file, and fewer of them with two tasks planned at once.
+  assert.ok(L.count('sessions over another task\'s block in progress') >= 5, `${L.count('sessions over another task\'s block in progress')}`);
+  for (const name of ['sessions past what the task has left', 'sessions off the grid', 'sessions on a task with a date']) {
+    assert.ok(L.count(name) >= 10, `${L.count(name)} ${name}`);
+  }
+});
+
 test('every rule is judged on the cases it was judged on before', () => {
   walk();
   checkRuleCounts('plan-properties-shape', L, TALLIES);
 });
 
 /** The tallies recorded beside the rules: a scenario lost would change one. */
-const TALLIES = ['tasks displaced', 'breaks in progress checked', 'breaks in progress carried', 'plans with two breaks or more', 'plans stretch a session to finish a task',
+const TALLIES = [...SESSION_TALLIES, 'tasks displaced', 'breaks in progress checked', 'breaks in progress carried', 'plans with two breaks or more', 'plans stretch a session to finish a task',
   'plans with a kept block from a plan without rules next to new ones', 'ladder options checked', 'plans with shorter breaks only', 'plans with shorter breaks and no transitions',
   'plans where no rung was enough and the breaks are said', 'small tasks removed', 'plans with a transition row', 'plans where a break and a transition share a gap',
   'plans with a way there inside a break\'s time', 'plans changed by grouping', 'plans with a small task after a larger one', 'kept positions compared',

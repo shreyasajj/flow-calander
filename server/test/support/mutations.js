@@ -85,4 +85,15 @@ export const MUTATIONS = {
     edits: [['src/next-action.js', '  if (event) return say(', '  if (event && false) return say(']],
     must: ['answers: in an event the answer is the event; on the way to one, the way; in a break, the break'],
   },
+  // 6b Task 15: the planner holds a running session.
+  'the session\'s block is cut to the estimate': {
+    file: 'plan-properties.test.js',
+    edits: [['src/plan.js', '      blocks.push({ ...block });\n', '      blocks.push({ ...block, end_ts: Math.max(block.start_ts + 60 * 1000, Math.min(block.end_ts, Math.max(block.start_ts, countedFrom(task, now)) + remaining.get(task.id))) });\n']],
+    must: ['session: a running session\'s time is held: one block of its task covers now to until, whatever the task has left'],
+  },
+  'the lists are not cut for the session': {
+    file: 'plan-properties.test.js',
+    edits: [['src/plan.js', '      for (const list of [free.work, free.personal]) cut(list, block.start_ts, block.end_ts);\n      for (const list of [pads.work, pads.personal]) cutExact(list, block.start_ts, block.end_ts);\n', '']],
+    must: ['session: nothing else is planned inside a running session'],
+  },
 };

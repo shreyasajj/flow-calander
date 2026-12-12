@@ -156,6 +156,26 @@
    600,
    "3373abf02460"
   ],
+  "session: a running session's time is held: one block of its task covers now to until, whatever the task has left": [
+   400,
+   "04e509203bee"
+  ],
+  "session: nothing else is planned inside a running session": [
+   400,
+   "04e509203bee"
+  ],
+  "session: a session moves nothing in the next two hours that it does not overlap": [
+   400,
+   "04e509203bee"
+  ],
+  "session: planning again with the same session changes nothing": [
+   400,
+   "04e509203bee"
+  ],
+  "session: a reset during a session keeps its block to until": [
+   100,
+   "9b7bc5abc1f6"
+  ],
   "planning again from its own result changes nothing": [
    800,
    "18a8b7ffb6e9"
@@ -316,22 +336,6 @@
    9420,
    "6e4bfcff0187"
   ],
-  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
-   308,
-   "b73d21516c50"
-  ],
-  "answers: started at its latest start, an obligation alone still makes its date": [
-   405,
-   "b275c79fa310"
-  ],
-  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
-   303,
-   "49f926ddfb2b"
-  ],
-  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
-   125,
-   "08300263ee83"
-  ],
   "check: a check that says yes, taken as busy time, makes no deadline late that was not": [
    839,
    "33430955f417"
@@ -355,6 +359,46 @@
   "check: a span with nothing planned in it and nothing needing it is a yes with nothing moved": [
    839,
    "33430955f417"
+  ],
+  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
+   308,
+   "b73d21516c50"
+  ],
+  "answers: started at its latest start, an obligation alone still makes its date": [
+   405,
+   "b275c79fa310"
+  ],
+  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
+   303,
+   "49f926ddfb2b"
+  ],
+  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
+   125,
+   "08300263ee83"
+  ],
+  "tally sessions on the block in progress": [
+   175
+  ],
+  "tally sessions on a task with nothing planned now": [
+   100
+  ],
+  "tally sessions past its estimate": [
+   101
+  ],
+  "tally sessions over another task's block in progress": [
+   24
+  ],
+  "tally sessions past what the task has left": [
+   234
+  ],
+  "tally sessions over a block released": [
+   41
+  ],
+  "tally sessions off the grid": [
+   191
+  ],
+  "tally sessions on a task with a date": [
+   205
   ],
   "tally blocks": [
    15643
@@ -649,6 +693,26 @@
    600,
    "3373abf02460"
   ],
+  "session: a running session's time is held: one block of its task covers now to until, whatever the task has left": [
+   400,
+   "04e509203bee"
+  ],
+  "session: nothing else is planned inside a running session": [
+   400,
+   "04e509203bee"
+  ],
+  "session: a session moves nothing in the next two hours that it does not overlap": [
+   400,
+   "04e509203bee"
+  ],
+  "session: planning again with the same session changes nothing": [
+   400,
+   "04e509203bee"
+  ],
+  "session: a reset during a session keeps its block to until": [
+   100,
+   "9b7bc5abc1f6"
+  ],
   "planning again from its own result changes nothing": [
    800,
    "18a8b7ffb6e9"
@@ -809,22 +873,6 @@
    9420,
    "6e4bfcff0187"
   ],
-  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
-   307,
-   "34714060b3a3"
-  ],
-  "answers: started at its latest start, an obligation alone still makes its date": [
-   405,
-   "d548fbcfcab5"
-  ],
-  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
-   303,
-   "17f0c1d1ca73"
-  ],
-  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
-   125,
-   "08300263ee83"
-  ],
   "check: a check that says yes, taken as busy time, makes no deadline late that was not": [
    840,
    "30030db234b9"
@@ -848,6 +896,46 @@
   "check: a span with nothing planned in it and nothing needing it is a yes with nothing moved": [
    840,
    "30030db234b9"
+  ],
+  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
+   307,
+   "34714060b3a3"
+  ],
+  "answers: started at its latest start, an obligation alone still makes its date": [
+   405,
+   "d548fbcfcab5"
+  ],
+  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
+   303,
+   "17f0c1d1ca73"
+  ],
+  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
+   125,
+   "08300263ee83"
+  ],
+  "tally sessions on the block in progress": [
+   175
+  ],
+  "tally sessions on a task with nothing planned now": [
+   100
+  ],
+  "tally sessions past its estimate": [
+   101
+  ],
+  "tally sessions over another task's block in progress": [
+   24
+  ],
+  "tally sessions past what the task has left": [
+   235
+  ],
+  "tally sessions over a block released": [
+   41
+  ],
+  "tally sessions off the grid": [
+   191
+  ],
+  "tally sessions on a task with a date": [
+   205
   ],
   "tally blocks": [
    15643
@@ -1142,6 +1230,26 @@
    600,
    "3373abf02460"
   ],
+  "session: a running session's time is held: one block of its task covers now to until, whatever the task has left": [
+   400,
+   "04e509203bee"
+  ],
+  "session: nothing else is planned inside a running session": [
+   400,
+   "04e509203bee"
+  ],
+  "session: a session moves nothing in the next two hours that it does not overlap": [
+   400,
+   "04e509203bee"
+  ],
+  "session: planning again with the same session changes nothing": [
+   400,
+   "04e509203bee"
+  ],
+  "session: a reset during a session keeps its block to until": [
+   100,
+   "9b7bc5abc1f6"
+  ],
   "planning again from its own result changes nothing": [
    800,
    "18a8b7ffb6e9"
@@ -1302,22 +1410,6 @@
    9420,
    "6e4bfcff0187"
   ],
-  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
-   308,
-   "0143735b1e32"
-  ],
-  "answers: started at its latest start, an obligation alone still makes its date": [
-   405,
-   "e2e326454f52"
-  ],
-  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
-   303,
-   "55cebe12f0a7"
-  ],
-  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
-   125,
-   "08300263ee83"
-  ],
   "check: a check that says yes, taken as busy time, makes no deadline late that was not": [
    840,
    "30030db234b9"
@@ -1341,6 +1433,46 @@
   "check: a span with nothing planned in it and nothing needing it is a yes with nothing moved": [
    840,
    "30030db234b9"
+  ],
+  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
+   308,
+   "0143735b1e32"
+  ],
+  "answers: started at its latest start, an obligation alone still makes its date": [
+   405,
+   "e2e326454f52"
+  ],
+  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
+   303,
+   "55cebe12f0a7"
+  ],
+  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
+   125,
+   "08300263ee83"
+  ],
+  "tally sessions on the block in progress": [
+   175
+  ],
+  "tally sessions on a task with nothing planned now": [
+   100
+  ],
+  "tally sessions past its estimate": [
+   101
+  ],
+  "tally sessions over another task's block in progress": [
+   24
+  ],
+  "tally sessions past what the task has left": [
+   235
+  ],
+  "tally sessions over a block released": [
+   41
+  ],
+  "tally sessions off the grid": [
+   191
+  ],
+  "tally sessions on a task with a date": [
+   205
   ],
   "tally blocks": [
    15635
@@ -1675,6 +1807,26 @@
    250,
    "f2979699552d"
   ],
+  "session: a running session's time is held: one block of its task covers now to until, whatever the task has left": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: nothing else is planned inside a running session": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: a session moves nothing in the next two hours that it does not overlap": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: planning again with the same session changes nothing": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: a reset during a session keeps its block to until": [
+   49,
+   "ec14b330c192"
+  ],
   "planning again from its own result changes nothing": [
    390,
    "9f983c3a76a8"
@@ -1851,22 +2003,6 @@
    4450,
    "e69b73d9954b"
   ],
-  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
-   511,
-   "60f0e033cd51"
-  ],
-  "answers: started at its latest start, an obligation alone still makes its date": [
-   411,
-   "abbf7425f32d"
-  ],
-  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
-   307,
-   "20320e0e0f8f"
-  ],
-  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
-   55,
-   "2d23e091b459"
-  ],
   "check: a check that says yes, taken as busy time, makes no deadline late that was not": [
    1010,
    "c31d0023808f"
@@ -1890,6 +2026,46 @@
   "check: a span with nothing planned in it and nothing needing it is a yes with nothing moved": [
    1010,
    "c31d0023808f"
+  ],
+  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
+   511,
+   "60f0e033cd51"
+  ],
+  "answers: started at its latest start, an obligation alone still makes its date": [
+   411,
+   "abbf7425f32d"
+  ],
+  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
+   307,
+   "20320e0e0f8f"
+  ],
+  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
+   55,
+   "2d23e091b459"
+  ],
+  "tally sessions on the block in progress": [
+   87
+  ],
+  "tally sessions on a task with nothing planned now": [
+   50
+  ],
+  "tally sessions past its estimate": [
+   49
+  ],
+  "tally sessions over another task's block in progress": [
+   9
+  ],
+  "tally sessions past what the task has left": [
+   118
+  ],
+  "tally sessions over a block released": [
+   11
+  ],
+  "tally sessions off the grid": [
+   91
+  ],
+  "tally sessions on a task with a date": [
+   75
   ],
   "tally tasks displaced": [
    484
@@ -2275,6 +2451,26 @@
    250,
    "f2979699552d"
   ],
+  "session: a running session's time is held: one block of its task covers now to until, whatever the task has left": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: nothing else is planned inside a running session": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: a session moves nothing in the next two hours that it does not overlap": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: planning again with the same session changes nothing": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: a reset during a session keeps its block to until": [
+   49,
+   "ec14b330c192"
+  ],
   "planning again from its own result changes nothing": [
    390,
    "9f983c3a76a8"
@@ -2451,22 +2647,6 @@
    4450,
    "79530e5549a1"
   ],
-  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
-   506,
-   "7c373b089da3"
-  ],
-  "answers: started at its latest start, an obligation alone still makes its date": [
-   411,
-   "cc11ddc40c61"
-  ],
-  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
-   307,
-   "649bf3edec0d"
-  ],
-  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
-   55,
-   "2d23e091b459"
-  ],
   "check: a check that says yes, taken as busy time, makes no deadline late that was not": [
    1002,
    "537193fb94f6"
@@ -2490,6 +2670,46 @@
   "check: a span with nothing planned in it and nothing needing it is a yes with nothing moved": [
    1002,
    "537193fb94f6"
+  ],
+  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
+   506,
+   "7c373b089da3"
+  ],
+  "answers: started at its latest start, an obligation alone still makes its date": [
+   411,
+   "cc11ddc40c61"
+  ],
+  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
+   307,
+   "649bf3edec0d"
+  ],
+  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
+   55,
+   "2d23e091b459"
+  ],
+  "tally sessions on the block in progress": [
+   87
+  ],
+  "tally sessions on a task with nothing planned now": [
+   50
+  ],
+  "tally sessions past its estimate": [
+   49
+  ],
+  "tally sessions over another task's block in progress": [
+   9
+  ],
+  "tally sessions past what the task has left": [
+   118
+  ],
+  "tally sessions over a block released": [
+   11
+  ],
+  "tally sessions off the grid": [
+   91
+  ],
+  "tally sessions on a task with a date": [
+   75
   ],
   "tally tasks displaced": [
    484
@@ -2875,6 +3095,26 @@
    250,
    "f2979699552d"
   ],
+  "session: a running session's time is held: one block of its task covers now to until, whatever the task has left": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: nothing else is planned inside a running session": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: a session moves nothing in the next two hours that it does not overlap": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: planning again with the same session changes nothing": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: a reset during a session keeps its block to until": [
+   49,
+   "ec14b330c192"
+  ],
   "planning again from its own result changes nothing": [
    390,
    "9f983c3a76a8"
@@ -3051,22 +3291,6 @@
    4449,
    "30cf5382aad8"
   ],
-  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
-   509,
-   "5df3dee6a14e"
-  ],
-  "answers: started at its latest start, an obligation alone still makes its date": [
-   410,
-   "3daa3e917db3"
-  ],
-  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
-   306,
-   "5d2d458bd627"
-  ],
-  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
-   55,
-   "2d23e091b459"
-  ],
   "check: a check that says yes, taken as busy time, makes no deadline late that was not": [
    1012,
    "80ae4c3d32b6"
@@ -3090,6 +3314,46 @@
   "check: a span with nothing planned in it and nothing needing it is a yes with nothing moved": [
    1012,
    "80ae4c3d32b6"
+  ],
+  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
+   509,
+   "5df3dee6a14e"
+  ],
+  "answers: started at its latest start, an obligation alone still makes its date": [
+   410,
+   "3daa3e917db3"
+  ],
+  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
+   306,
+   "5d2d458bd627"
+  ],
+  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
+   55,
+   "2d23e091b459"
+  ],
+  "tally sessions on the block in progress": [
+   87
+  ],
+  "tally sessions on a task with nothing planned now": [
+   50
+  ],
+  "tally sessions past its estimate": [
+   49
+  ],
+  "tally sessions over another task's block in progress": [
+   9
+  ],
+  "tally sessions past what the task has left": [
+   118
+  ],
+  "tally sessions over a block released": [
+   11
+  ],
+  "tally sessions off the grid": [
+   91
+  ],
+  "tally sessions on a task with a date": [
+   75
   ],
   "tally tasks displaced": [
    482
