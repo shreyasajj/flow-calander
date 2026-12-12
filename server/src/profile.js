@@ -33,9 +33,13 @@ export const PROFILE_KEYS = {
   'focus.extension_minutes': { default: 30, spec: minutes(15, 120) },
   'focus.restart_minutes': { default: 10, spec: v.integer({ min: 0, max: 30 }) },
   'focus.auto_continue': { default: true, spec: v.boolean },
+  // Nudges (Phase 7): whether Flow speaks up by itself (the autonomy class nudge.send), and how many
+  // minutes before a moment it says so. No Settings row.
+  'nudge.enabled': { default: true, spec: v.boolean },
+  'nudge.lead_minutes': { default: 5, spec: v.integer({ min: 0, max: 30 }) },
 };
 /** Keys that change nothing about where blocks go: what is said about the plan, not the plan. */
-export const NOT_SHAPING = ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue'];
+export const NOT_SHAPING = ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue', 'nudge.enabled', 'nudge.lead_minutes'];
 /** Keys whose change alters where blocks may go: a change to one of them replans from scratch (Task 12). */
 export const SHAPE_KEYS = Object.keys(PROFILE_KEYS).filter((key) => !NOT_SHAPING.includes(key));
 
@@ -70,7 +74,7 @@ export function readProfile(db) {
  * Plain values for code: { day_shape, focus: { preferred, min, max }, recovery: { minutes, min },
  * smallTask, utilisation, sleep: { bedtime, minutes }, rollover, transition: { sameContext, fallback,
  * pairs: { 'from>to': minutes } }, margin (percent), session: { extension, restart (minutes),
- * autoContinue } }
+ * autoContinue }, nudge: { enabled, lead (minutes) } }
  */
 export function profileValues(db) {
   const { values, transitions } = readProfile(db);
@@ -90,6 +94,7 @@ export function profileValues(db) {
     },
     margin: get('obligation.margin_percent'),
     session: { extension: get('focus.extension_minutes'), restart: get('focus.restart_minutes'), autoContinue: get('focus.auto_continue') },
+    nudge: { enabled: get('nudge.enabled'), lead: get('nudge.lead_minutes') },
   };
 }
 

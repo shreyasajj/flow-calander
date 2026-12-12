@@ -95,6 +95,8 @@ test('each key refuses what is outside its range', () => {
     'focus.extension_minutes': [0, 135, 20, '30'],
     'focus.restart_minutes': [-1, 31, 2.5],
     'focus.auto_continue': ['yes', 1, 'true'],
+    'nudge.enabled': ['yes', 1, 'true'],
+    'nudge.lead_minutes': [-1, 31, 2.5, '5'],
   };
   assert.deepEqual(Object.keys(outside), Object.keys(PROFILE_KEYS), 'every key is tried');
   const db = fresh();
@@ -182,6 +184,7 @@ test('profileValues is what the planner is given', () => {
     transition: { sameContext: 10, fallback: 15, pairs: undefined },
     margin: 25,
     session: { extension: 30, restart: 10, autoContinue: true },
+    nudge: { enabled: true, lead: 5 },
   });
   assert.equal(Object.keys(values.transition.pairs).length, 11);
   assert.equal(values.transition.pairs['errand>*'], 55);
@@ -193,7 +196,8 @@ test('every key either changes where blocks may go or is listed as not doing so'
   assert.equal(SHAPE_KEYS.filter((k) => NOT_SHAPING.includes(k)).length, 0);
   // The margin is what Flow says about a deadline, not where a block goes; the three keys of a focus
   // session say how a session goes, and a session is planned from its own row, not from the profile.
-  assert.deepEqual(NOT_SHAPING, ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue']);
+  // The two keys of nudges (Phase 7) say when Flow speaks, never where a block goes.
+  assert.deepEqual(NOT_SHAPING, ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue', 'nudge.enabled', 'nudge.lead_minutes']);
 });
 
 test('the safety margin is a share of the work left, 25 unless stated, from 0 to 100', () => {
@@ -215,4 +219,14 @@ test('a focus session: +30 minutes, a restart of 10, going on by itself; each fr
   assert.deepEqual(profileValues(db).session, { extension: 15, restart: 30, autoContinue: false });
   // None of the three changes where blocks may go, so a change to them never replans from scratch.
   for (const key of ['focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue']) assert.ok(!SHAPE_KEYS.includes(key), key);
+});
+
+test('nudges: on, five minutes ahead, 0 to 30; neither moves a block', () => {
+  const db = fresh();
+  assert.deepEqual(profileValues(db).nudge, { enabled: true, lead: 5 });
+  write(db, { values: { 'nudge.enabled': false, 'nudge.lead_minutes': 0 } });
+  assert.deepEqual(profileValues(db).nudge, { enabled: false, lead: 0 });
+  write(db, { values: { 'nudge.lead_minutes': 30 } });
+  assert.equal(profileValues(db).nudge.lead, 30);
+  for (const key of ['nudge.enabled', 'nudge.lead_minutes']) assert.ok(!SHAPE_KEYS.includes(key), key);
 });

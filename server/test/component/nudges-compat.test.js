@@ -1,0 +1,113 @@
+// Component: the upgrade promise of migration 011 (nudges). A data directory at schema 10, as 6b
+// left it, with tasks, a pin, an event, a session, three in-app messages (one read) and a stored
+// plan, is started on this version. Every block keeps its id and time, no row of any table it had is
+// changed, a pre-v11 backup is written, and the list of messages reads as it did. With day shape off
+// and on.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { startServer } from '../support/server.js';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { computePlan } from '../../src/scheduler.js';
+import { storePlan } from '../../src/plan-store.js';
+import { writeProfile } from '../../src/profile.js';
+import { ids } from '../support/plan-corpus.js';
+
+const MIN = 60 * 1000;
+const H = 60 * MIN;
+
+/** A data directory at schema 10 with rows in every table an act can touch, three messages and its stored plan. */
+function schemaTen(dayShape) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-nudges-compat-'));
+  const db = new Database(path.join(dataDir, 'flow.db'));
+  db.pragma('journal_mode = WAL');
+  migrate(db, MIGRATIONS.slice(0, 10));
+  db.prepare("INSERT INTO settings (key, value) VALUES ('app', ?)").run(JSON.stringify({ horizonDays: 5 }));
+  db.prepare("INSERT INTO settings (key, value) VALUES ('seeded', '1')").run();
+  writeProfile(db, { values: { day_shape: dayShape } }, { now: 0 });
+  const now = Date.now();
+  db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p1', 'Home', '#123456', 1)").run();
+  const insert = db.prepare('INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, project_id, created_at) VALUES (?, ?, ?, ?, 30, ?, ?, ?, 1)');
+  insert.run('w1', 'Report', 'work', 300, now + 2 * 24 * H, 'hard', 'p1');
+  insert.run('w2', 'Slides', 'work', 600, null, 'soft', null);
+  insert.run('p2', 'Garden', 'personal', 180, null, 'soft', 'p1');
+  db.prepare('INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES (?, ?, ?, ?, 1)').run('e1', 'Dentist', now + 26 * H, now + 27 * H);
+  db.prepare("INSERT INTO focus_sessions (id, task_id, state, open, ended_how, started_at, planned_end, until, ended_at, settled_at, created_at) VALUES ('f1', 'w2', 'ended', NULL, 'stopped', ?, ?, ?, ?, ?, ?)")
+    .run(now - 3 * H, now - 2 * H, now - 2 * H, now - 2 * H, now - 3 * H, now - 3 * H);
+  const say = db.prepare('INSERT INTO notifications (id, message, kind, read, created_at) VALUES (?, ?, ?, ?, ?)');
+  say.run('m1', 'Sam added “Tiles” to your schedule.', 'success', 1, now - 3 * H);
+  say.run('m2', 'Couldn\'t reach Sam\'s Flow instance.', 'error', 0, now - 2 * H);
+  say.run('m3', 'Some settings could not be read.', 'warning', 0, now - H);
+  const deps = { getSettings: () => ({ horizonDays: 5 }), makeId: ids('old-') };
+  const own = process.env.TZ;
+  process.env.TZ = 'UTC'; // the server plans in UTC (test/support/server.js)
+  try {
+    storePlan(db, computePlan(db, now, deps), { reason: 'task.created', now, durationMs: 1, makeId: ids('plan-') });
+  } finally {
+    if (own === undefined) delete process.env.TZ;
+    else process.env.TZ = own;
+  }
+  db.prepare('UPDATE schedule_blocks SET locked = 1 WHERE id = (SELECT id FROM schedule_blocks ORDER BY start_ts LIMIT 1)').run();
+  db.close();
+  return dataDir;
+}
+const TABLES = ['tasks', 'projects', 'events', 'schedule_blocks', 'focus_sessions', 'day_overrides', 'day_windows', 'day_state', 'capture_items', 'captures', 'settings', 'profile', 'plans', 'notifications', 'journal'];
+const dump = (dataDir) => {
+  const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+  try {
+    return {
+      rows: Object.fromEntries(TABLES.map((t) => [t, db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()])),
+      version: db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v,
+    };
+  } finally {
+    db.close();
+  }
+};
+
+for (const dayShape of [false, true]) {
+  test(`a database from before plans the same blocks after 011 (day shape ${dayShape ? 'on' : 'off'})`, async () => {
+    const dataDir = schemaTen(dayShape);
+    try {
+      const before = dump(dataDir);
+      assert.equal(before.version, 10);
+      const server = await startServer({}, { dataDir });
+      let blocks;
+      try {
+        blocks = (await server.api('/schedule')).data.blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked }));
+      } finally {
+        await server.stop();
+      }
+      const after = dump(dataDir);
+      assert.equal(after.version, MIGRATIONS.length);
+      assert.deepEqual(after.rows, before.rows, 'no row of any table it had is changed, and no plan is added');
+      const stored = before.rows.schedule_blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked })).sort((a, b) => a.start_ts - b.start_ts);
+      assert.ok(stored.length >= 4, `${stored.length} blocks stored`);
+      assert.deepEqual(blocks.sort((a, b) => a.start_ts - b.start_ts), stored);
+      assert.equal(fs.readdirSync(path.join(dataDir, 'backups')).filter((f) => /^flow-pre-v11-\d+\.db$/.test(f)).length, 1, 'a backup was made');
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+}
+
+test('the messages that were in the list are in it after, in the same order, read or not as they were', { skip: 'GET /api/notifications is served from nudges from Task 10' }, async () => {
+  const dataDir = schemaTen(false);
+  try {
+    const old = dump(dataDir).rows.notifications;
+    const server = await startServer({}, { dataDir });
+    try {
+      const { status, data } = await server.api('/notifications');
+      assert.equal(status, 200);
+      const shown = (list) => list.map((n) => ({ id: n.id, message: n.message, kind: n.kind, read: Boolean(n.read), created_at: n.created_at }));
+      assert.deepEqual(shown(data), shown([...old].sort((a, b) => b.created_at - a.created_at)));
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

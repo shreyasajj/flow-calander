@@ -675,7 +675,7 @@ function atNine() {
 test('migration 10 adds one empty table and changes no row', () => {
   const db = atNine();
   const before = snapshot(db);
-  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['focus-sessions']);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 10)).applied, ['focus-sessions']);
   const after = snapshot(db);
   assert.deepEqual(Object.keys(after.rows).filter((t) => t !== 'focus_sessions'), Object.keys(before.rows));
   for (const table of Object.keys(before.rows)) assert.deepEqual(after.rows[table], before.rows[table], table);
@@ -728,6 +728,71 @@ test('migration 10 failing leaves schema 9, the rows as they were and a backup t
   assert.deepEqual(snapshot(db), before);
   const backup = new Database(path.join(dir, 'flow-pre-v10-7.db'), { readonly: true });
   assert.equal(schemaVersion(backup), 9);
+  assert.deepEqual(snapshot(backup).rows, before.rows);
+  backup.close();
+  db.close();
+});
+
+// ---------- migration 11: nudges ----------
+
+/** A database at 10 with rows in every table, a session and three in-app messages (one read). */
+function atTen(file = undefined) {
+  const at = file ? atSix(undefined, file) : atNine();
+  migrate(at, MIGRATIONS.slice(0, 10));
+  at.prepare("INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, settled_at, created_at) VALUES ('f1', 't', 'ended', NULL, 1, 2, 1, 1)").run();
+  const say = at.prepare('INSERT INTO notifications (id, message, kind, read, created_at) VALUES (?, ?, ?, ?, ?)');
+  say.run('n2', 'Second', 'error', 0, 20);
+  say.run('n1', 'First', 'success', 1, 10);
+  say.run('n3', 'Third', 'info', 0, 30);
+  return at;
+}
+
+test('migration 11 adds two tables, copies each in-app message once, and changes no other row', () => {
+  const db = atTen();
+  const before = snapshot(db);
+  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['nudges']);
+  const after = snapshot(db);
+  assert.deepEqual(Object.keys(after.rows).filter((t) => !['nudges', 'nudge_deliveries'].includes(t)), Object.keys(before.rows));
+  for (const table of Object.keys(before.rows)) assert.deepEqual(after.rows[table], before.rows[table], table);
+  assert.deepEqual(after.schema.filter((x) => !before.schema.some((y) => y.name === x.name)).map((x) => `${x.type} ${x.name}`).sort(),
+    ['index nudges_due', 'index nudges_sent', 'index nudges_subject', 'index sqlite_autoindex_nudge_deliveries_1', 'index sqlite_autoindex_nudges_1', 'index sqlite_autoindex_nudges_2',
+      'table nudge_deliveries', 'table nudges']);
+  const rows = db.prepare('SELECT id, key, kind, level, status, quiet, detail, reason, sent_at, read_at, title, body FROM nudges ORDER BY sent_at').all();
+  assert.deepEqual(rows.map((r) => [r.id, r.key, r.kind, r.level, r.status, r.quiet, r.detail, JSON.parse(r.reason).tone, r.sent_at, r.read_at]), [
+    ['n1', 'message:n1', 'message', 0, 'sent', 1, 'First', 'success', 10, 10],
+    ['n2', 'message:n2', 'message', 0, 'sent', 1, 'Second', 'error', 20, null],
+    ['n3', 'message:n3', 'message', 0, 'sent', 1, 'Third', 'info', 30, null],
+  ]);
+  assert.ok(rows.every((r) => r.title === 'Flow' && r.body === 'A message is in Flow.'), 'no message text in the safe fields');
+  assert.deepEqual(db.prepare('SELECT nudge_id, channel, status FROM nudge_deliveries ORDER BY nudge_id').all(),
+    ['n1', 'n2', 'n3'].map((id) => ({ nudge_id: id, channel: 'in_app', status: 'sent' })));
+  assert.deepEqual(migrate(db, MIGRATIONS).applied, [], 'once');
+});
+
+test('a nudge key is made once, and its deliveries go with it', () => {
+  const db = mem();
+  db.pragma('foreign_keys = ON');
+  migrate(db, MIGRATIONS);
+  const add = db.prepare("INSERT INTO nudges (id, key, kind, level, due_at, expires_at, title, body, detail, reason, status, created_at, updated_at) VALUES (?, ?, 'leave', 2, 1, 2, 't', 'b', 'd', '[]', 'pending', 1, 1)");
+  add.run('a', 'leave:e1:5');
+  assert.throws(() => add.run('b', 'leave:e1:5'), /UNIQUE/);
+  db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status) VALUES ('a', 'in_app', 'sent')").run();
+  db.prepare("DELETE FROM nudges WHERE id = 'a'").run();
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM nudge_deliveries').get().n, 0);
+});
+
+test('migration 11 failing leaves schema 10, the rows as they were and a backup that opens', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'flow.db');
+  const db = atTen(new Database(file));
+  const before = snapshot(db);
+  const broken = { ...MIGRATIONS[10], up(d) { MIGRATIONS[10].up(d); throw new Error('disk full'); } };
+  assert.throws(() => migrate(db, [...MIGRATIONS.slice(0, 10), broken], { backupDir: dir, now: () => 7 }), /Migration 11 nudges failed: disk full/);
+  assert.equal(schemaVersion(db), 10);
+  assert.deepEqual(snapshot(db), before);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM notifications').get().n, 3, 'the old list is still there to read');
+  const backup = new Database(path.join(dir, 'flow-pre-v11-7.db'), { readonly: true });
+  assert.equal(schemaVersion(backup), 10);
   assert.deepEqual(snapshot(backup).rows, before.rows);
   backup.close();
   db.close();

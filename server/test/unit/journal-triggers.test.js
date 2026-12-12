@@ -142,6 +142,19 @@ test('no journaled table has a secret column', () => {
   }
 });
 
+test('the nudge tables are not journaled', () => {
+  // What Flow said and how it was answered is its own record (Phase 7): an undo gives nothing of it back,
+  // and an answer that changes the owner's data is an ordinary act with its own line.
+  assert.deepEqual(Object.keys(JOURNALED).filter((t) => t.startsWith('nudge')), []);
+  const db = fresh();
+  assert.deepEqual(installed(db).filter((t) => /nudge/.test(t.name)), []);
+  open(db);
+  db.prepare("INSERT INTO nudges (id, key, kind, level, due_at, expires_at, title, body, detail, reason, status, created_at, updated_at) VALUES ('n', 'k', 'leave', 2, 1, 2, 't', 'b', 'd', '[]', 'sent', 1, 1)").run();
+  db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status) VALUES ('n', 'in_app', 'sent')").run();
+  close(db);
+  assert.deepEqual(changes(db), []);
+});
+
 test('no journaled table is written with REPLACE', () => {
   // A replaced row would be a delete and an insert the delete trigger does not see as one change.
   const dir = new URL('../../src/', import.meta.url).pathname;
