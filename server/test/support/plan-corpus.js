@@ -2945,6 +2945,28 @@ const subjectKey = (r) => (r.subject_type == null ? null : `${r.subject_type}:${
  * subject:fact), done (Set of task ids done or deleted), session ({ task_id, until } | null), doable
  * (Set), day ({ from, to }) }
  */
+/**
+ * Why the time to leave `w` (wanted at this step of the walk) has its level, from the facts alone:
+ * → { level: 2 | 1 | null, near: whether it starts inside an event or a quarter hour after one ends, why }.
+ */
+function leaveCause(c, w) {
+  const QUARTER = 15 * MIN;
+  const nearAt = (start, except) => c.input.events.some((x) => x.id !== except && x.title !== 'Time off' && x.start_ts < start && x.end_ts >= start - QUARTER);
+  if (w.subject.type === 'task') {
+    const block = c.plan.blocks.find((b) => `leave:${b.id}:${b.start_ts}` === w.key);
+    const task = c.input.tasks.find((t) => t.id === w.subject.id);
+    if ((task?.travel_before_minutes ?? 0) > 0) return { level: 2, near: false, why: 'a pin with a way there' };
+    return { level: 1, near: nearAt(block.start_ts, null), why: 'a pin with no way there' };
+  }
+  const e = c.input.events.find((x) => x.id === w.subject.id);
+  const way = (c.input.busy ?? []).some((x) => x.type === 'travel' && x.event_id === e.id && x.end_ts === e.start_ts && x.end_ts > x.start_ts);
+  if (way) return { level: 2, near: false, why: 'a way there' };
+  const near = nearAt(e.start_ts, e.id);
+  if (c.session && c.session.until > w.due_at) return { level: 2, near, why: 'a session holds its time' };
+  const after = c.plan.blocks.some((x) => x.start_ts < e.start_ts && x.end_ts >= e.start_ts - QUARTER);
+  return { level: after ? 1 : 2, near, why: after ? 'after planned work' : 'after free time' };
+}
+
 export const NUDGE_RULES = {
   'N1 the budget: six sounding in an hour, two gentle, eight gentle a day, two a day about one subject, three hours apart, one gentle a pass'(c) {
     const now = c.input.now;
@@ -2973,22 +2995,28 @@ export const NUDGE_RULES = {
       if (row.level === 0) assert.equal(quiet, true, `${c.label}: ${row.key} sounded at level 0`);
     }
   },
-  'N2 the time to leave is worth saying: with a way there or after free time at level 2, after planned work at level 1, never for an event with no way there that starts inside another or a quarter hour after one ends'(c) {
-    const QUARTER = 15 * MIN;
-    const leaves = c.wanted.filter((w) => w.kind === 'leave' && w.subject.type === 'event');
+  'N2 the time to leave is worth saying: an event with a way there, after free time or while a session holds its time at level 2, after planned work at level 1; a pin at level 2 only with a way there, else 1; never for an event or a pin with no way there that starts inside an event or a quarter hour after one ends'(c) {
+    const leaves = c.wanted.filter((w) => w.kind === 'leave');
     if (!leaves.length) return NOT_JUDGED;
     for (const w of leaves) {
-      const e = c.input.events.find((x) => x.id === w.subject.id);
-      const way = (c.input.busy ?? []).some((x) => x.type === 'travel' && x.event_id === e.id && x.end_ts === e.start_ts && x.end_ts > x.start_ts);
-      const near = (x) => x.start_ts < e.start_ts && x.end_ts >= e.start_ts - QUARTER;
-      if (way) {
-        assert.equal(w.level, 2, `${c.label}: ${w.key} has a way there and is at level ${w.level}`);
-        continue;
-      }
-      const other = c.input.events.find((x) => x.id !== e.id && x.title !== 'Time off' && near(x));
-      assert.equal(other, undefined, `${c.label}: ${w.key} is said though it follows ${other?.id}`);
-      assert.equal(w.level, c.plan.blocks.some(near) ? 1 : 2, `${c.label}: ${w.key} at level ${w.level}`);
+      const cause = leaveCause(c, w);
+      assert.notEqual(cause.near, true, `${c.label}: ${w.key} is said though it starts at another event`);
+      assert.equal(w.level, cause.level, `${c.label}: ${w.key} at level ${w.level}, ${cause.why}`);
     }
+  },
+  'N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, and a day has at most one per event or pin start'(c) {
+    const loud = c.delivered.filter((d) => !d.quiet && d.row.level === 2);
+    if (!loud.length) return NOT_JUDGED;
+    for (const { row } of loud) {
+      assert.equal(row.kind, 'leave', `${c.label}: ${row.key} sounds at level 2`);
+      const w = c.wanted.find((x) => x.key === row.key);
+      if (!w) continue; // said this pass while no longer wanted is N8's to judge
+      const cause = leaveCause(c, w);
+      assert.equal(cause.level, 2, `${c.label}: ${row.key} sounds at level 2 though ${cause.why}`);
+    }
+    const day = c.log.filter((x) => x.level === 2 && x.at >= c.day.from && x.at < c.day.to);
+    const starts = new Set(day.map((x) => `${x.subject}:${x.fact}`));
+    assert.equal(starts.size, day.length, `${c.label}: ${day.length} level-2 sounds today for ${starts.size} starts`);
   },
   'N3 still possible: at delivery its time has not passed and the owner can act on it'(c) {
     if (!c.delivered.length) return NOT_JUDGED;

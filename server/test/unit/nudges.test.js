@@ -103,6 +103,43 @@ test('a pin is announced as a pin', () => {
   assert.deepEqual(wanted[0].reason, [{ term: 'pinned' }, { term: 'starts', start_ts: at(0, 18), end_ts: at(0, 19) }]);
 });
 
+test('a pinned block with no way there after planned work is gentle; with a way there it is level 2', () => {
+  const gym = task('gym', { title: 'Gym', category: 'personal' });
+  const work = task('work');
+  const pin = block('p1', 'gym', at(0, 18), at(0, 19), { locked: 1 });
+  const before = block('w1', 'work', at(0, 17), at(0, 17, 55));
+  const leaves = (t, blocks) => want(input({ tasks: [t, work] }), plan({ blocks })).filter((n) => n.kind === 'leave').map((n) => n.level);
+  assert.deepEqual(leaves(gym, [before, pin]), [1], 'after planned work');
+  assert.deepEqual(leaves(gym, [pin]), [1], 'after free time too: an up-next the owner fixed');
+  const far = { ...gym, travel_before_minutes: 20 };
+  assert.deepEqual(leaves(far, [before, pin]), [2], 'with a way there');
+});
+
+test('a pin that starts as a meeting ends is not announced', () => {
+  const gym = task('gym', { title: 'Gym', category: 'personal' });
+  const pin = block('p1', 'gym', at(0, 18), at(0, 19), { locked: 1 });
+  const meeting = (start, end) => ({ id: 'm', title: 'm', start_ts: start, end_ts: end });
+  const leaves = (events, t = gym) => want(input({ tasks: [t], events }), plan({ blocks: [pin] })).filter((n) => n.kind === 'leave' && n.subject.type === 'task').map((n) => n.level);
+  assert.deepEqual(leaves([meeting(at(0, 17), at(0, 18))]), [], 'as the meeting ends');
+  assert.deepEqual(leaves([meeting(at(0, 17), at(0, 17, 50))]), [], 'ten minutes after');
+  assert.deepEqual(leaves([meeting(at(0, 17, 30), at(0, 18, 30))]), [], 'inside it');
+  assert.deepEqual(leaves([meeting(at(0, 16), at(0, 17, 40))]), [1], 'twenty minutes after: free again, gentle');
+  assert.deepEqual(leaves([meeting(at(0, 17), at(0, 18))], { ...gym, travel_before_minutes: 20 }), [2], 'with a way there it is said');
+  assert.deepEqual(leaves([{ ...meeting(at(0, 17), at(0, 18)), title: TIME_OFF }]), [1], 'time off is not a meeting');
+  assert.deepEqual(want(input({ tasks: [gym], events: [meeting(at(0, 17), at(0, 18))] }), plan({ blocks: [pin] }), { unattended: new Set(['m']) })
+    .filter((n) => n.kind === 'leave').map((n) => n.level), [1], 'nor one the owner is not going to');
+});
+
+test('a meeting right after a session that holds its time is level 2, and level 1 again once the session was stopped an hour before', () => {
+  const work = task('work');
+  const m = { id: 'm', title: 'm', start_ts: at(0, 15), end_ts: at(0, 16) };
+  const p = plan({ blocks: [block('w1', 'work', at(0, 14), at(0, 14, 55))] });
+  const level = (now, session) => want(input({ tasks: [work], events: [m], now }), p, { session }).filter((n) => n.kind === 'leave').map((n) => n.level);
+  assert.deepEqual(level(at(0, 14), { task_id: 'work', until: at(0, 15, 30) }), [2], 'the session holds the time to leave');
+  assert.deepEqual(level(at(0, 14), { task_id: 'work', until: at(0, 14, 50) }), [1], 'the session ends before it is due');
+  assert.deepEqual(level(at(0, 14), null), [1], 'no session: after planned work');
+});
+
 test('a block of a task without a date: level 0; with a date: level 1', () => {
   const shelf = task('shelf');
   const report = task('report', { deadline_ts: at(4, 12), deadline_kind: 'soft' });

@@ -122,7 +122,7 @@ export const MUTATIONS = {
   'every event is announced at level 2': {
     file: 'nudge-properties.test.js',
     edits: [['src/nudges.js', '  if (eventTravel(input, e) > 0) return 2;', '  return 2;']],
-    must: ['N2 the time to leave is worth saying: with a way there or after free time at level 2, after planned work at level 1, never for an event with no way there that starts inside another or a quarter hour after one ends'],
+    must: ['N2 the time to leave is worth saying: an event with a way there, after free time or while a session holds its time at level 2, after planned work at level 1; a pin at level 2 only with a way there, else 1; never for an event or a pin with no way there that starts inside an event or a quarter hour after one ends'],
   },
   'a gentle leave passes every context': {
     file: 'nudge-properties.test.js',
@@ -221,8 +221,14 @@ export const MUTATIONS = {
   },
   'a declined event still hides the next': {
     file: 'nudges.test.js',
-    edits: [['src/nudges.js', " && !unattended.has(x.id) && near(x.start_ts, x.end_ts))) return null;", ' && near(x.start_ts, x.end_ts))) return null;']],
+    edits: [['src/nudges.js', "x.title !== TIME_OFF && !unattended.has(x.id) && x.start_ts < start", 'x.title !== TIME_OFF && x.start_ts < start']],
     must: ['no leave for a declined event; the meeting beside it is announced as if it were not there (N19)'],
+  },
+  // Phase 7b E2: a pin with no way there is gentle.
+  'every pin is level 2': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', 'level: way ? 2 : 1, estimated: false', 'level: 2, estimated: false']],
+    must: ['N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, and a day has at most one per event or pin start'],
   },
   // Phase 7 Task 11: why a date does not fit.
   'an issue is explained from another task': {

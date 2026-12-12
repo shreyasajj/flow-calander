@@ -7,6 +7,7 @@
 // still change something, and is said once. There is no rule table and no timer that raises a level.
 import { boundaries, eventTravel } from './freedom.js';
 import { confirmLatest } from './obligations.js';
+import { travelOf } from './plan-shape.js';
 import { TERMS as NEXT_TERMS } from './next-action.js';
 
 const MIN = 60 * 1000;
@@ -81,8 +82,11 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     if (b.kind === 'event') {
       const e = input.events.find((x) => x.id === b.id);
       if (e.title === TIME_OFF || unattended.has(e.id)) continue;
-      const level = leaveLevel(input, plan, e, unattended);
-      if (level === null) continue;
+      const plain = leaveLevel(input, plan, e, unattended);
+      if (plain === null) continue;
+      // A session holding the time to leave: where the owner loses track of the clock, so it is said
+      // (level 1 would be held by the session until the event had begun).
+      const level = held && held.until > Math.max(b.at - lead, now) ? 2 : plain;
       add({
         key: `leave:${e.id}:${e.start_ts}`, kind: 'leave', subject: { type: 'event', id: e.id }, fact: String(e.start_ts), level, estimated: false,
         due_at: b.at - lead, expires_at: e.start_ts,
@@ -92,8 +96,12 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
       const block = plan.blocks.find((x) => x.id === b.id);
       const task = tasks.get(block.task_id);
       if (quietAbout(task)) continue;
+      // A pin is an up-next the owner fixed: a departure (level 2) only with a way there; without one,
+      // gentle, and not said when it starts inside an event or as one ends (the event's end is the cue).
+      const way = travelOf(task).before > 0;
+      if (!way && insideEvent(input, block.start_ts, unattended)) continue;
       add({
-        key: `leave:${block.id}:${block.start_ts}`, kind: 'leave', subject: { type: 'task', id: task.id }, fact: String(block.start_ts), level: 2, estimated: false,
+        key: `leave:${block.id}:${block.start_ts}`, kind: 'leave', subject: { type: 'task', id: task.id }, fact: String(block.start_ts), level: way ? 2 : 1, estimated: false,
         due_at: b.at - lead, expires_at: block.start_ts,
         reason: [{ term: 'pinned' }, b.leave ? { term: 'leave_by', at: b.at, start_ts: block.start_ts } : { term: 'starts', start_ts: block.start_ts, end_ts: block.end_ts }],
       });
@@ -168,18 +176,21 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
 }
 
 /**
- * How much the time to leave for event `e` matters: 2 (said through everything but nothing) when there
- * is a way there or it follows free time; null (not said: the owner is there already) when it has no
+ * How much the time to leave for event `e` matters (before a session's hold, which makes it 2): 2
+ * (said through everything but nothing) when there is a way there or it follows free time; null (not said: the owner is there already) when it has no
  * way there and starts inside another event or within LEAVE_AFTER_MS of one ending; 1 (gentle) when it
  * has no way there and follows planned work. An event the owner is not going to (`unattended`) is not
  * one the owner is in: it neither hides nor softens another's.
  */
 function leaveLevel(input, plan, e, unattended) {
   if (eventTravel(input, e) > 0) return 2;
-  const near = (start, end) => start < e.start_ts && end >= e.start_ts - LEAVE_AFTER_MS;
-  if (input.events.some((x) => x.id !== e.id && x.title !== TIME_OFF && !unattended.has(x.id) && near(x.start_ts, x.end_ts))) return null;
-  return plan.blocks.some((x) => near(x.start_ts, x.end_ts)) ? 1 : 2;
+  if (insideEvent(input, e.start_ts, unattended, e.id)) return null;
+  return plan.blocks.some((x) => x.start_ts < e.start_ts && x.end_ts >= e.start_ts - LEAVE_AFTER_MS) ? 1 : 2;
 }
+
+/** Whether `start` falls inside an event the owner is in (not `except`, not time off, not unattended), or within LEAVE_AFTER_MS of one ending. */
+const insideEvent = (input, start, unattended, except = null) => input.events
+  .some((x) => x.id !== except && x.title !== TIME_OFF && !unattended.has(x.id) && x.start_ts < start && x.end_ts >= start - LEAVE_AFTER_MS);
 
 /** confirmLatest, or null (unconfirmed: said with "about") when a plan it makes throws; `onError` is told. */
 function confirmSafely(input, plan, task, at, budget, onError = () => {}) {
