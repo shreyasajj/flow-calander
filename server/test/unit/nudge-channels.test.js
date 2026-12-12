@@ -12,7 +12,7 @@ import { setKv } from '../../src/plan-store.js';
 import { DEFAULT_NOTIFY } from '../../src/settings.js';
 import {
   channelToken, setChannelToken, channelOf, channelView, channelStatus, channelChanged, stateOf, saveState, sentThrough, ChannelError, FAILING_AFTER_MS, RELAY_KEY,
-  deliver, routeFor, relaySeen, sendTest, listDevices, REFUSED_MESSAGE, STALE_SENDING_MS,
+  deliver, routeFor, speakFor, relaySeen, sendTest, listDevices, REFUSED_MESSAGE, STALE_SENDING_MS,
 } from '../../src/nudge-channels.js';
 
 const MIN = 60 * 1000;
@@ -438,4 +438,63 @@ test('a row whose reason cannot be read is sent with the words it was stored wit
   const { calls, deps } = channel(db);
   await deliver(db, T0, deps);
   assert.deepEqual([calls[0].body.title, calls[0].body.message], ['Stored title', 'Stored detail']);
+});
+
+// ---------- a speaker (Task 17) ----------
+
+const SPEAKER = { enabled: true, entity: 'assist_satellite.kitchen', tts: '' };
+const departure = (db, id, { level = 2, leaveBy = true } = {}) => {
+  sentNudge(db, id);
+  const reason = leaveBy ? [{ term: 'leave_by', at: T0 + 10 * MIN, start_ts: T0 + 30 * MIN }] : [{ term: 'starts', start_ts: T0 + 30 * MIN, end_ts: T0 + 60 * MIN }];
+  db.prepare('UPDATE nudges SET reason = ?, level = ? WHERE id = ?').run(JSON.stringify(reason), level, id);
+};
+
+test('a speaker says only a real departure, with sound, below level 3, never at night, in quiet or in time off, and only when set', () => {
+  const db = setup();
+  setChannelToken(db, T0, TOKEN);
+  const ch = channelOf(db, settings(ON, SPEAKER));
+  const free = { night: null, session: null, time_off: null, quiet: null };
+  const leave = { kind: 'leave', level: 2, reason: [{ term: 'leave_by', at: T0, start_ts: T0 + MIN }] };
+  assert.equal(speakFor(ch, leave, false, free), true);
+  assert.equal(speakFor(ch, leave, false, { ...free, session: { until: T0 } }), true, 'a session does not hold a departure');
+  for (const c of ['night', 'quiet', 'time_off']) assert.equal(speakFor(ch, leave, false, { ...free, [c]: { until: T0 } }), false, c);
+  assert.equal(speakFor(ch, leave, true, free), false, 'said quietly');
+  assert.equal(speakFor(ch, { ...leave, level: 3 }, false, free), false, 'level 3');
+  assert.equal(speakFor(ch, { ...leave, reason: [{ term: 'starts', start_ts: T0, end_ts: T0 + MIN }] }, false, free), false, 'starting soon');
+  assert.equal(speakFor(ch, { ...leave, kind: 'last_call' }, false, free), false, 'not a departure');
+  assert.equal(speakFor(channelOf(db, settings(ON, { ...SPEAKER, enabled: false })), leave, false, free), false, 'off by default');
+  assert.equal(speakFor(channelOf(db, settings(ON, { enabled: true, entity: 'media_player.den', tts: '' })), leave, false, free), false, 'a media player with no voice');
+});
+
+test('a speaker is given body and nothing else, once, even when the server stops in the middle; a failure is never tried again', async () => {
+  const db = setup();
+  db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at, updated_at) VALUES ('e1', 'Dentist with Dr Rao', ?, ?, ?, ?)").run(T0 + 30 * MIN, T0 + 60 * MIN, T0, T0);
+  for (const id of ['s1', 's2', 's3']) {
+    departure(db, id);
+    db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts) VALUES (?, 'speaker', 'pending', 0)").run(id);
+  }
+  const seen = [];
+  const { calls, deps, logs } = channel(db, { ha: ON, onCall: () => seen.push(db.prepare("SELECT status FROM nudge_deliveries WHERE nudge_id = 's1' AND channel = 'speaker'").get().status),
+    answer: (n) => (n === 2 ? { status: 500 } : { status: 200 }) });
+  deps.getSettings = settings(ON, SPEAKER).getSettings;
+  await deliver(db, T0, deps);
+  assert.equal(seen[0], 'sent', 'marked sent before the request');
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].url, 'http://ha.lan:8123/api/services/assist_satellite/announce');
+  assert.deepEqual(calls[0].body, { entity_id: 'assist_satellite.kitchen', message: 'Leave by 10:10 AM for your 10:30 AM appointment.' });
+  assert.ok(calls.every((c) => !JSON.stringify(c.body).includes('Dentist')), 'never a title on a speaker');
+  const states = db.prepare("SELECT nudge_id, status, error FROM nudge_deliveries WHERE channel = 'speaker' ORDER BY nudge_id").all();
+  assert.deepEqual(states, [{ nudge_id: 's1', status: 'sent', error: null }, { nudge_id: 's2', status: 'failed', error: 'status_500' }, { nudge_id: 's3', status: 'sent', error: null }]);
+  assert.deepEqual(logs, ['nudge speaker failed: status_500']);
+  await deliver(db, T0 + MIN, deps);
+  assert.equal(calls.length, 3, 'nothing is said twice, a failure included');
+  // Switched off, or no longer standing, before its turn: never said.
+  departure(db, 's4');
+  departure(db, 's5');
+  db.prepare("UPDATE nudges SET status = 'answered' WHERE id = 's5'").run();
+  db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts) VALUES ('s4', 'speaker', 'pending', 0), ('s5', 'speaker', 'pending', 0)").run();
+  deps.getSettings = settings(ON, { ...SPEAKER, enabled: false }).getSettings;
+  await deliver(db, T0 + 2 * MIN, deps);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(db.prepare("SELECT status FROM nudge_deliveries WHERE channel = 'speaker' AND nudge_id IN ('s4', 's5') ORDER BY nudge_id").all().map((r) => r.status), ['cancelled', 'cancelled']);
 });

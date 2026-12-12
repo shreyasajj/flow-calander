@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { startServer, clearSeed } from '../support/server.js';
-import { startFake } from '../support/fakes.js';
+import { startFake, fakeHomeAssistant } from '../support/fakes.js';
 
 const serverDir = path.resolve(import.meta.dirname, '../..');
 const THOUGHT = 'Home Assistant check: remember to water the plants';
@@ -15,8 +15,9 @@ let ollama;
 /** Run scripts/ha-check.mjs. → { code, stdout, stderr } */
 function runCheck(url, token, extraEnv = {}) {
   return new Promise((resolve) => {
+    const env = Object.fromEntries(Object.entries({ FLOW_URL: url, FLOW_TOKEN: token, ...extraEnv }).filter(([, v]) => v !== undefined));
     const child = spawn(process.execPath, ['scripts/ha-check.mjs'], {
-      cwd: serverDir, env: { FLOW_URL: url, FLOW_TOKEN: token, ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: serverDir, env, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
     let stderr = '';
@@ -90,4 +91,50 @@ test('a server that cannot be reached is reported, not thrown', async () => {
   assert.equal(unreachable.code, 1);
   assert.match(unreachable.stdout, /^FAILED +1 .*no answer/m);
   assert.ok(!unreachable.stdout.includes(token) && !unreachable.stderr.includes(token));
+});
+
+test('the second part, against Flow: a notify token reaches the one route, for what was sent, and It arrived is heard', async () => {
+  const say = await createToken(['say']);
+  const notify = await createToken(['notify']);
+  const relay = await runCheck(server.url, undefined, { FLOW_NOTIFY_TOKEN: notify, FLOW_TOKEN: undefined });
+  assert.equal(relay.code, 0, relay.stdout + relay.stderr);
+  assert.equal(relay.stdout.split('\n').filter((l) => /^ok\b/.test(l)).length, 4);
+  const both = await runCheck(server.url, say, { FLOW_NOTIFY_TOKEN: notify, HA_CHECK_TEXT: 'Home Assistant check: a second thought to keep' });
+  assert.equal(both.code, 0, both.stdout + both.stderr);
+  assert.equal(both.stdout.split('\n').filter((l) => /^ok\b/.test(l)).length, 8 + 5, 'the voice steps, then five');
+  assert.match(both.stdout, /a say token cannot answer a nudge: 403/);
+  assert.ok((await server.api('/nudges/channel')).data.home_assistant.relay_ok_at > 0);
+  for (const secret of [say, notify]) assert.ok(!both.stdout.includes(secret) && !both.stderr.includes(secret));
+  const wrong = await runCheck(server.url, undefined, { FLOW_NOTIFY_TOKEN: say, FLOW_TOKEN: undefined });
+  assert.equal(wrong.code, 1, 'a say token given as the notify token fails');
+});
+
+test('the third part, against a fake Home Assistant: what it answered, and what the owner should see; the fake proves the script, not Home Assistant', async () => {
+  const HA_TOKEN = 'eyJ.ha-check.fake-token';
+  const ha = await fakeHomeAssistant({ token: HA_TOKEN });
+  try {
+    const run3 = await runCheck(undefined, undefined, { HA_URL: ha.url, HA_TOKEN, HA_SERVICE: 'mobile_app_pixel_9', HA_SPEAKER: 'assist_satellite.kitchen' });
+    assert.equal(run3.code, 0, run3.stdout + run3.stderr);
+    assert.match(run3.stdout, /sends real notifications to your phone/);
+    const steps = run3.stdout.split('\n').filter((l) => /^(ok|FAILED)\b/.test(l));
+    assert.equal(steps.length, 9);
+    assert.match(steps[0], /answered 200 \(ok\); with one character changed: 401 \(refused\)/);
+    assert.match(steps[3], /answered 400 \(no_service\)/);
+    assert.equal(run3.stdout.split('\n').filter((l) => l.includes('You should now see:')).length, 6);
+    assert.ok(!run3.stdout.includes(HA_TOKEN) && !run3.stderr.includes(HA_TOKEN));
+    assert.deepEqual(ha.clears, ['flow-check']);
+    assert.deepEqual(ha.spoken, [{ entity_id: 'assist_satellite.kitchen', message: 'Flow check.' }]);
+    assert.ok(ha.notifications.some((n) => n.data.actions?.[0]?.action === 'FLOW_TEST_OK'));
+    const missing = await runCheck(undefined, undefined, { HA_URL: ha.url, HA_TOKEN, HA_SERVICE: 'mobile_app_gone' });
+    assert.equal(missing.code, 1);
+    assert.match(missing.stdout, /FAILED +2 the phone is among the services/);
+  } finally {
+    await ha.stop();
+  }
+});
+
+test('with nothing configured it says how to run it', async () => {
+  const none = await runCheck(undefined, undefined, {});
+  assert.equal(none.code, 2);
+  assert.match(none.stderr, /HA_URL=/);
 });

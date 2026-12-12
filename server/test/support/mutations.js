@@ -290,6 +290,16 @@ export const MUTATIONS = {
     edits: [['src/ha-adapter.js', 'message: titles ? words.detail : words.body', 'message: words.detail']],
     must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
   },
+  'a speaker says what is not a departure': {
+    file: 'nudge-channel-properties.test.js',
+    edits: [['src/nudge-channels.js', "  if (!row.reason.some((t) => t.term === 'leave_by')) return false;\n", '']],
+    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+  },
+  'a speaker is tried again after a failure': {
+    file: 'nudge-channels.test.js',
+    edits: [['src/nudge-channels.js', "speakSet(r.id, { status: 'failed', error: errorOf(result) });", "speakSet(r.id, { status: 'pending', error: errorOf(result) });"]],
+    must: ['a speaker is given body and nothing else, once, even when the server stops in the middle; a failure is never tried again'],
+  },
   'a relayed answer is answered a moment later': {
     file: 'nudge-channel-properties.test.js',
     edits: [['src/nudge-store.js', 'const set = answerFields(all, row, verb, now, { via, dayEnd });', "const set = answerFields(all, row, verb, via === 'home_assistant' ? now + 1 : now, { via, dayEnd });"]],

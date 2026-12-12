@@ -17,7 +17,7 @@ import { note, quoted, clockOf } from './journal.js';
 import { UndoError, COMPENSATORS } from './undo.js';
 import { startSession, closeFor, planAfter, SessionError } from './focus-sessions.js';
 import { dayWords } from './words.js';
-import { channelStatus, channelOf, routeFor } from './nudge-channels.js';
+import { channelStatus, channelOf, routeFor, speakFor } from './nudge-channels.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -158,10 +158,13 @@ function passIn(db, now, deps) {
   const byId = new Map(after.map((r) => [r.id, r]));
   // Outside Flow, decided here and once (7b section B): Home Assistant, for what sounds and no phone holds.
   const ch = decision.deliver.length ? channelOf(db, deps) : null;
-  const route = db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts) VALUES (?, 'home_assistant', 'pending', 0)");
+  const route = db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts) VALUES (?, ?, 'pending', 0)");
   for (const { id, quiet } of decision.deliver) {
     deliver.run(id, now);
-    if (routeFor(db, ch, byId.get(id), quiet)) route.run(id);
+    if (!routeFor(db, ch, byId.get(id), quiet)) continue;
+    route.run(id, 'home_assistant');
+    // A speaker, the one deliberate second sound: only beside a Home Assistant delivery (Task 17).
+    if (speakFor(ch, byId.get(id), quiet, context)) route.run(id, 'speaker');
   }
   if (!armed) setKv(db, 'nudges_armed_at', String(now));
   setKv(db, 'nudges_rev', String(revision(db)));

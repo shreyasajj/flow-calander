@@ -6,10 +6,10 @@
 // sound and never decides again. Takes db and now (and deps with fetch); never imports ./db.js.
 import { getKv, setKv, deleteKv } from './plan-store.js';
 import { levelOf } from './autonomy.js';
-import { DEFAULT_NOTIFY } from './settings.js';
+import { DEFAULT_NOTIFY, speakerReady } from './settings.js';
 import { nudgeWords, actionsOf } from './nudge-words.js';
 import { clockOf } from './words.js';
-import { notifyRequest, clearRequest, testRequest, devicesRequest, devicesOf, send, outcomeOf, errorOf, tagOf, TEST_TAG, TEST_ACTION } from './ha-adapter.js';
+import { notifyRequest, clearRequest, testRequest, devicesRequest, devicesOf, speakRequest, send, outcomeOf, errorOf, tagOf, TEST_TAG, TEST_ACTION } from './ha-adapter.js';
 
 const MIN = 60 * 1000;
 
@@ -150,6 +150,17 @@ export function routeFor(db, ch, row, quiet) {
   return armed ? null : 'home_assistant';
 }
 
+/**
+ * Whether a row given to Home Assistant is also said on the speaker (Task 17, D25): only a real
+ * departure (a leave whose reason holds leave_by), said with sound and below level 3, with the speaker
+ * on and set, and never while the night, quiet or time off holds (`context`: contextOf at the pass).
+ */
+export function speakFor(ch, row, quiet, context) {
+  if (!ch.speaker.enabled || !speakerReady(ch.speaker) || quiet || row.kind !== 'leave' || row.level >= 3) return false;
+  if (!row.reason.some((t) => t.term === 'leave_by')) return false;
+  return !context.night && !context.quiet && !context.time_off;
+}
+
 const stands = (n, now) => n.status === 'sent' && now < n.expires_at;
 const subjectOf = (r) => (r.subject_type ? { type: r.subject_type, id: r.subject_id } : null);
 
@@ -187,6 +198,9 @@ function recordOutcome(db, now, result, { quietly = false } = {}) {
 const OPEN_ROWS = `SELECT d.nudge_id, d.status AS delivery, d.attempts, d.next_attempt_at, d.error, n.* FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id
   WHERE d.channel = 'home_assistant' AND (d.status IN ('pending', 'sending', 'failed', 'refused', 'sent') OR (d.status = 'withdrawn' AND d.withdrawn_at IS NULL))`;
 
+/** A speaker's deliveries not yet spoken, with their nudge. */
+const SPEAK_ROWS = `SELECT d.nudge_id, n.* FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id WHERE d.channel = 'speaker' AND d.status = 'pending'`;
+
 /**
  * Send what is owed, at most `limit` requests in all; clear what no longer stands (section B, Task 16).
  * After the pass, outside its transaction: (1) settle without a request, (2) clears, (3) sends, level
@@ -197,8 +211,9 @@ export async function deliver(db, now, deps, { limit = 3 } = {}) {
   const out = { sent: 0, failed: 0, withdrawn: 0 };
   const testClear = getKv(db, TEST_CLEAR_KEY);
   const rows = db.prepare(OPEN_ROWS).all();
+  const speak = db.prepare(SPEAK_ROWS).all();
   const st = stateOf(db);
-  if (!rows.length && testClear === undefined && !(st.failing_since != null && st.told_failing !== st.failing_since)) return out;
+  if (!rows.length && !speak.length && testClear === undefined && !(st.failing_since != null && st.told_failing !== st.failing_since)) return out;
   const ch = channelOf(db, deps);
   const set = (id, fields) => db.prepare(`UPDATE nudge_deliveries SET ${Object.keys(fields).map((k) => `${k} = @${k}`).join(', ')} WHERE nudge_id = @id AND channel = 'home_assistant'`).run({ ...fields, id });
   // A request may be made only to an address with a token, and a message only while the channel is on.
@@ -265,6 +280,24 @@ export async function deliver(db, now, deps, { limit = 3 } = {}) {
       setKv(db, TEST_CLEAR_KEY, String(tries));
       const result = await request(clearRequest(ch.ha, ch.token, TEST_TAG));
       if (recordOutcome(db, now, result) === 'ok' || tries >= CLEAR_TRIES) deleteKv(db, TEST_CLEAR_KEY);
+    }
+  }
+
+  // The speaker: at most once, ever. Marked sent in a committed write before its request; a failure
+  // is recorded and never tried again. Only `body` is said, whatever titles says.
+  const speakSet = (id, fields) => db.prepare(`UPDATE nudge_deliveries SET ${Object.keys(fields).map((k) => `${k} = @${k}`).join(', ')} WHERE nudge_id = @id AND channel = 'speaker'`).run({ ...fields, id });
+  for (const r of speak) {
+    if (!stands(r, now) || !sending || !reachable || !ch.speaker.enabled || !speakerReady(ch.speaker)) {
+      speakSet(r.id, { status: 'cancelled' });
+      continue;
+    }
+    if (left <= 0) break;
+    speakSet(r.id, { status: 'sent', attempts: 1, sent_at: now });
+    const result = await request(speakRequest(ch.ha.url, ch.token, ch.speaker, wordsAt(db, r, now).body));
+    const outcome = outcomeOf(result);
+    if (outcome !== 'ok') {
+      speakSet(r.id, { status: 'failed', error: errorOf(result) });
+      deps.log?.(`nudge speaker ${outcome}: ${errorOf(result)}`);
     }
   }
 

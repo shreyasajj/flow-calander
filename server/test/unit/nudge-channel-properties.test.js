@@ -9,7 +9,7 @@ process.env.TZ = process.env.NUDGE_TZ ?? 'UTC';
 // Assistant failing, refusing or hanging, a phone's report, and the database closed and opened.
 // Judged through the ledger after each tick: N20 decided once, N25 one nudge one sound, N26 nothing
 // with the switch off or the channel removed, N27 withdrawn on every channel it reached, N28 no
-// repeats, N30 no title where it may not go, N31 no day_clear row; and N32 a relayed answer is the same answer.
+// repeats, N29 a speaker at most once and only a departure, N30 no title where it may not go, N31 no day_clear row; and N32 a relayed answer is the same answer.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
@@ -19,7 +19,7 @@ import { replan } from '../../src/scheduler.js';
 import { bumpRevision } from '../../src/plan-store.js';
 import { undo } from '../../src/undo.js';
 import { writeProfile, profileValues } from '../../src/profile.js';
-import { pass, passOwed, answerNudge, pendingNudges, reportAlarms } from '../../src/nudge-store.js';
+import { pass, passOwed, answerNudge, pendingNudges, reportAlarms, setQuiet } from '../../src/nudge-store.js';
 import { deliver, setChannelToken, channelOf, stateOf } from '../../src/nudge-channels.js';
 import { ANSWERS } from '../../src/nudges.js';
 import { seeded } from '../support/plan-corpus.js';
@@ -34,8 +34,8 @@ const SEEDS = Number(process.env.NUDGE_SEEDS ?? 40);
 const STEPS = 40;
 const URL_ = 'http://ha.lan:8123';
 const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.channel-properties';
-const OPS = ['clock', 'clock', 'clock', 'clock', 'clock', 'clock', 'event', 'event', 'move', 'unevent', 'done', 'date', 'answer', 'button', 'button',
-  'channel', 'titles', 'token', 'switch', 'fail', 'fail', 'refuse', 'hang', 'phone', 'reopen'];
+const OPS = ['clock', 'clock', 'clock', 'clock', 'clock', 'clock', 'clock', 'clock', 'event', 'event', 'event', 'move', 'unevent', 'done', 'date', 'answer', 'button', 'button',
+  'channel', 'titles', 'token', 'switch', 'fail', 'refuse', 'hang', 'phone', 'reopen', 'speaker', 'quiet'];
 /** Words no template of Flow's says: a title found in a request is a title, not a word of Flow's own. */
 const NAMES = ['Zephyrine', 'Quokkaball', 'Marrowgate', 'Tulipwick', 'Brindlemoss', 'Oxtonbury', 'Fennimore', 'Larkspurrow'];
 const L = ledger();
@@ -59,13 +59,15 @@ function world(rnd, now) {
 }
 function addEvent(db, rnd, now) {
   const start = now + (1 + Math.floor(rnd() * 48)) * 15 * MIN;
-  db.prepare('INSERT INTO events (id, title, start_ts, end_ts, created_at, updated_at, version) VALUES (?, ?, ?, ?, 0, 0, 1)')
-    .run(uid(), `${NAMES[Math.floor(rnd() * NAMES.length)]} meeting`, start, start + (1 + Math.floor(rnd() * 3)) * 30 * MIN);
+  // Half the meetings have a way there: their time to leave is a departure a speaker may say.
+  db.prepare('INSERT INTO events (id, title, start_ts, end_ts, travel_before_minutes, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, 0, 0, 1)')
+    .run(uid(), `${NAMES[Math.floor(rnd() * NAMES.length)]} meeting`, start, start + (1 + Math.floor(rnd() * 3)) * 30 * MIN, rnd() < 0.5 ? 15 * (1 + Math.floor(rnd() * 2)) : 0);
 }
 const nextDue = (db, now) => db.prepare("SELECT MIN(CASE WHEN status = 'pending' THEN due_at ELSE held_until END) AS t FROM nudges WHERE (status = 'pending' AND due_at > ?) OR (status = 'held' AND held_until > ?)").get(now, now).t;
 const stands = (r, now) => r && r.status === 'sent' && now < r.expires_at;
 const haRows = (db) => db.prepare("SELECT d.*, n.status AS nudge_status, n.expires_at, n.quiet, n.level, n.kind, n.sent_at AS said_at FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id WHERE d.channel = 'home_assistant'").all();
 const nudgesJson = (db) => JSON.stringify(db.prepare('SELECT * FROM nudges ORDER BY id').all());
+const speakerRows = (db) => db.prepare("SELECT d.*, n.kind, n.level, n.quiet, n.reason FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id WHERE d.channel = 'speaker'").all();
 
 test(`what Flow says outside Flow (${SEEDS} seeds × ${STEPS} steps)`, async () => {
   for (let s = 1; s <= SEEDS; s++) await walk(s);
@@ -78,7 +80,7 @@ async function walk(seed) {
   let now = MONDAY + Math.floor(rnd() * 5) * DAY + (7 + Math.floor(rnd() * 12)) * H;
   let db = world(rnd, now);
   // The channel as the owner set it, and Home Assistant as it answers.
-  const notify = { homeAssistant: { enabled: true, url: URL_, service: 'mobile_app_pixel_9', titles: rnd() < 0.5 }, speaker: { enabled: false, entity: '', tts: '' } };
+  const notify = { homeAssistant: { enabled: true, url: URL_, service: 'mobile_app_pixel_9', titles: rnd() < 0.5 }, speaker: { enabled: rnd() < 0.6, entity: 'assist_satellite.kitchen', tts: '' } };
   let answer = 'ok';
   const logs = [];
   // Every request: { at, kind: notify | clear, tag, outcome (ok | failed | refused | unrecorded), standing, state }.
@@ -91,7 +93,7 @@ async function walk(seed) {
     const id = tag?.slice('flow-'.length);
     const row = db.prepare('SELECT * FROM nudges WHERE id = ?').get(id);
     const ch = channelOf(db, deps);
-    const call = { at: now, kind: body.message === 'clear_notification' ? 'clear' : 'notify', tag, id, body: init.body, standing: stands(row, now), expires_at: row?.expires_at,
+    const call = { at: now, kind: !url.includes('/notify/') ? 'speak' : body.message === 'clear_notification' ? 'clear' : 'notify', tag, id, body: init.body, standing: stands(row, now), expires_at: row?.expires_at,
       on: ch.on, refused: ch.record.state === 'refused', titles: notify.homeAssistant.titles, configured: ch.configured, url, outcome: 'unrecorded' };
     calls.push(call);
     if (!ch.configured) breaches.push(`a request with no address or token: ${url}`);
@@ -163,6 +165,8 @@ async function walk(seed) {
         }
         case 'channel': notify.homeAssistant.enabled = !notify.homeAssistant.enabled; L.tally(notify.homeAssistant.enabled ? 'channel on' : 'channel off'); break;
         case 'titles': notify.homeAssistant.titles = !notify.homeAssistant.titles; break;
+        case 'speaker': notify.speaker.enabled = !notify.speaker.enabled; break;
+        case 'quiet': setQuiet(db, now, deps, rnd() < 0.5 ? { minutes: 60 } : { off: true }); bumpRevision(db); break;
         case 'token': {
           const had = channelOf(db, deps).token !== null;
           setChannelToken(db, now, had ? null : TOKEN);
@@ -206,8 +210,12 @@ async function walk(seed) {
     // The tick: the pass, then deliver.
     const ch = channelOf(db, deps);
     const before = new Set(haRows(db).map((r) => r.nudge_id));
+    const speakersBefore = new Set(speakerRows(db).map((r) => r.nudge_id));
+    const quietNow = Number(db.prepare("SELECT value FROM kv WHERE key = 'nudges_quiet_until'").get()?.value ?? 0) > now;
     if (passOwed(db, now)) pass(db, now, deps);
     const made = haRows(db).filter((r) => !before.has(r.nudge_id));
+    const madeSpeakers = speakerRows(db).filter((r) => !speakersBefore.has(r.nudge_id));
+    const pendingSpeakers = speakerRows(db).filter((r) => r.status === 'pending').length;
     const nudgesBefore = nudgesJson(db);
     const from = calls.length;
     let p;
@@ -295,6 +303,25 @@ async function walk(seed) {
       for (const t of [...titles, URL_.toLowerCase(), TOKEN.toLowerCase()]) assert.ok(!text.includes(t), `${label}: "${t}" in a log line`);
       if (!mine.length) return NOT_JUDGED;
     });
+    L.check('N29 a speaker speaks at most once, and only a departure said with sound beside a Home Assistant delivery, outside quiet', label, () => {
+      for (const r of madeSpeakers) {
+        assert.ok(r.kind === 'leave' && r.level < 3 && r.quiet === 0 && JSON.parse(r.reason).some((t) => t.term === 'leave_by'), `${label}: ${r.nudge_id} given to the speaker (${r.kind}, level ${r.level})`);
+        assert.ok(rows.some((h) => h.nudge_id === r.nudge_id), `${label}: ${r.nudge_id} spoken without a Home Assistant delivery`);
+        assert.ok(!quietNow, `${label}: ${r.nudge_id} spoken while quiet`);
+      }
+      const spoken = mine.filter((c) => c.kind === 'speak').length;
+      const left = speakerRows(db).filter((r) => r.status === 'pending').length;
+      const cancelled = speakerRows(db).filter((r) => r.status === 'cancelled').length;
+      assert.ok(spoken <= pendingSpeakers - left, `${label}: ${spoken} said for ${pendingSpeakers - left} rows`);
+      const said = speakerRows(db).filter((r) => r.status === 'sent' || r.status === 'failed').length;
+      assert.ok(calls.filter((c) => c.kind === 'speak').length === said, `${label}: ${calls.filter((c) => c.kind === 'speak').length} spoken for ${said} rows (${cancelled} cancelled)`);
+      for (const c of mine.filter((x) => x.kind === 'speak')) {
+        const text = c.body.toLowerCase();
+        for (const t of titlesOf().flatMap((x) => x.toLowerCase().split(' ')).filter((w) => w.length >= 3 && !/^\d+$/.test(w) && w !== 'meeting')) assert.ok(!text.includes(t), `${label}: "${t}" said on a speaker`);
+      }
+      if (!madeSpeakers.length && !spoken) return NOT_JUDGED;
+      L.tally('said on a speaker', spoken);
+    });
     L.check('N31 answers, never alerts: no row of kind day_clear, and no delivery names one', label, () => {
       assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE kind = 'day_clear'").get().n, 0, `${label}: a day_clear row`);
     });
@@ -304,7 +331,7 @@ async function walk(seed) {
 }
 
 test('the walk is not trivial', (t) => {
-  const names = ['notify ok', 'notify failed', 'notify refused', 'notify unrecorded', 'clear ok', 'clear failed', 'channel on', 'channel off', 'token removed', 'token entered',
+  const names = ['said on a speaker', 'notify ok', 'notify failed', 'notify refused', 'notify unrecorded', 'clear ok', 'clear failed', 'channel on', 'channel off', 'token removed', 'token entered',
     'the channel fails', 'the channel refuses', 'stopped in the middle of a request', 'answered from the page', 'answered from the phone', 'the phone reported', 'judged after a report'];
   t.diagnostic(names.map((x) => `${x}: ${L.count(x)}`).join(', '));
   for (const name of names) assert.ok(L.count(name) >= 3, `${name}: ${L.count(name)}`);
@@ -381,13 +408,21 @@ function dump(db) {
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((t) => t.name);
   return Object.fromEntries(tables.map((t) => [t, db.prepare(`SELECT * FROM "${t}"`).all()]));
 }
-/** What may differ: answered_via, the journal line's actor, and how long a line took to write. */
+/** What may differ: answered_via, the journal line's actor, and how long a write or a plan took (duration_ms, wherever it is kept). */
 function norm(tables) {
   const out = structuredClone(tables);
   for (const r of out.nudges) delete r.answered_via;
-  for (const r of out.journal) {
-    delete r.actor;
-    delete r.duration_ms;
+  for (const r of out.journal) delete r.actor;
+  for (const rows of Object.values(out)) {
+    for (const r of rows) {
+      delete r.duration_ms;
+      for (const [k, v] of Object.entries(r)) {
+        if (typeof v !== 'string' || !v.includes('duration_ms')) continue;
+        const parsed = JSON.parse(v);
+        delete parsed.duration_ms;
+        r[k] = JSON.stringify(parsed);
+      }
+    }
   }
   return out;
 }
