@@ -32,7 +32,6 @@ const kv = (key) => readOnly((db) => db.prepare('SELECT value FROM kv WHERE key 
 const rows = () => readOnly((db) => db.prepare('SELECT * FROM nudges ORDER BY rowid').all());
 const deliveries = () => readOnly((db) => db.prepare('SELECT * FROM nudge_deliveries ORDER BY rowid').all());
 const OTHER = ['tasks', 'projects', 'events', 'schedule_blocks', 'focus_sessions', 'day_state', 'captures', 'settings', 'profile', 'plans', 'notifications', 'journal'];
-const others = () => readOnly((db) => Object.fromEntries(OTHER.map((t) => [t, db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()])));
 const ticks = (n) => new Promise((r) => setTimeout(r, n * Number(TICK.TICK_MS)));
 const said = (key) => rows().filter((n) => n.key === key && n.status === 'sent');
 
@@ -94,13 +93,62 @@ test('a meeting that moves before its nudge is due: the one waiting is withdrawn
 });
 
 test('a pass writes only its own tables', async () => {
+  // Triggers record every write, in order: a pass's own writes run from its first (kv nudges_at) to
+  // the tick's end, in one transaction, and nothing else runs meanwhile (the server is synchronous).
+  // What the tick's plan job writes before the pass is not the pass's.
+  const write = (fn) => {
+    const db = new Database(path.join(dataDir, 'flow.db'));
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  };
+  write((db) => {
+    db.exec('CREATE TABLE IF NOT EXISTS probe_writes (seq INTEGER PRIMARY KEY, tbl TEXT, op TEXT, key TEXT)');
+    for (const t of [...OTHER, 'nudges', 'nudge_deliveries']) {
+      for (const op of ['INSERT', 'UPDATE', 'DELETE']) db.exec(`CREATE TRIGGER IF NOT EXISTS probe_${t}_${op} AFTER ${op} ON "${t}" BEGIN INSERT INTO probe_writes (tbl, op) VALUES ('${t}', '${op}'); END;`);
+    }
+    for (const op of ['INSERT', 'UPDATE']) db.exec(`CREATE TRIGGER IF NOT EXISTS probe_kv_${op} AFTER ${op} ON kv BEGIN INSERT INTO probe_writes (tbl, op, key) VALUES ('kv', '${op}', NEW.key); END;`);
+  });
   const start = Date.now() + 7 * MIN;
   const { data: { event } } = await server.api('/events', { method: 'POST', body: { title: 'Call', start_ts: start, end_ts: start + 15 * MIN } });
-  await waitFor(() => rows().some((n) => n.subject_id === event.id), { what: 'the call to be known' });
-  const before = others();
   await waitFor(() => said(`leave:${event.id}:${start}`).length === 1, { what: 'the call to be said' });
   await ticks(6);
-  assert.deepEqual(others(), before, 'saying it touched no table but its own');
+  const log = readOnly((db) => db.prepare('SELECT tbl, op, key FROM probe_writes ORDER BY seq').all());
+  write((db) => {
+    for (const t of [...OTHER, 'nudges', 'nudge_deliveries', 'kv']) for (const op of ['INSERT', 'UPDATE', 'DELETE']) db.exec(`DROP TRIGGER IF EXISTS probe_${t}_${op}`);
+    db.exec('DROP TABLE probe_writes');
+  });
+  // The pass that said the call: from its mark to its delivery, its own tables only (what the tick's
+  // plan job writes comes before a mark, or after a pass's last write, never between).
+  const OWN = new Set(['nudges', 'nudge_deliveries', 'kv']);
+  const delivered = log.findIndex((w) => w.tbl === 'nudge_deliveries');
+  assert.ok(delivered > 0, 'the call was said after the triggers were set');
+  const mark = log.slice(0, delivered).findLastIndex((w) => w.tbl === 'kv' && w.key === 'nudges_at');
+  assert.ok(mark >= 0, 'the pass marked its start');
+  assert.deepEqual(log.slice(mark, delivered).filter((w) => !OWN.has(w.tbl)), [], 'saying it touched no table but its own');
+  assert.ok(log.slice(mark, delivered).some((w) => w.tbl === 'nudges' && w.op === 'INSERT'), 'the window holds the pass\'s own rows');
+  await server.api(`/events/${event.id}`, { method: 'DELETE' });
+});
+
+test('a nudge a real pass said is answered: OK answers it, the bell counts it no more, and the same answer again reports the first', async () => {
+  const start = Date.now() + 6 * MIN;
+  const { data: { event } } = await server.api('/events', { method: 'POST', body: { title: 'Check-in', start_ts: start, end_ts: start + 15 * MIN } });
+  const key = `leave:${event.id}:${start}`;
+  await waitFor(() => said(key).length === 1, { what: 'the leave to be said by the tick' });
+  const id = said(key)[0].id;
+  const listed = (await server.api('/nudges')).data;
+  assert.ok(listed.nudges.some((n) => n.id === id && n.actions.map((a) => a.verb).join() === 'ack'));
+  const unread = listed.unread;
+  const first = await server.api('/nudges/answer', { method: 'POST', body: { id, verb: 'ack', via: 'page' } });
+  assert.equal(first.status, 200);
+  assert.deepEqual([first.data.ok, first.data.already, first.data.nudge.status, first.data.nudge.answer], [true, false, 'answered', 'ack']);
+  assert.equal((await server.api('/nudges')).data.unread, unread - 1);
+  const again = await server.api('/nudges/answer', { method: 'POST', body: { id, verb: 'ack', via: 'phone' } });
+  assert.deepEqual([again.status, again.data.already, again.data.nudge.answered_via], [200, true, 'page']);
+  await ticks(4);
+  assert.equal(rows().find((n) => n.id === id).status, 'answered', 'the passes after leave the answer as it is');
   await server.api(`/events/${event.id}`, { method: 'DELETE' });
 });
 
@@ -378,6 +426,26 @@ describe('the routes', () => {
     }
     assert.deepEqual(snapshot(), before);
     assert.equal((await api('/revision')).data.revision, revision);
+  });
+
+  test('twenty reads each of today, the list, pending and explain write no key of kv: the revision and the pass\'s marks stay (P11)', async () => {
+    writeTo((db) => {
+      db.exec('CREATE TABLE probe_kv (key TEXT, op TEXT)');
+      for (const op of ['INSERT', 'UPDATE', 'DELETE']) db.exec(`CREATE TRIGGER probe_kv_${op} AFTER ${op} ON kv BEGIN INSERT INTO probe_kv VALUES (${op === 'DELETE' ? 'OLD' : 'NEW'}.key, '${op}'); END;`);
+    });
+    const marks = () => writeTo((db) => db.prepare("SELECT key, value FROM kv WHERE key IN ('revision', 'nudges_at', 'nudges_rev') ORDER BY key").all());
+    const before = marks();
+    assert.equal(before.length, 3);
+    for (let i = 0; i < 20; i++) {
+      for (const p of ['/today', '/nudges', '/nudges/pending', '/explain?type=nudge&id=why1']) assert.ok((await api(p)).status < 500, p);
+    }
+    const written = writeTo((db) => db.prepare('SELECT key, op FROM probe_kv').all());
+    writeTo((db) => {
+      for (const op of ['INSERT', 'UPDATE', 'DELETE']) db.exec(`DROP TRIGGER probe_kv_${op}`);
+      db.exec('DROP TABLE probe_kv');
+    });
+    assert.deepEqual(written, []);
+    assert.deepEqual(marks(), before);
   });
 
   test('read marks the list read and clear empties it, with no line', async () => {

@@ -655,3 +655,54 @@ describe('working longer on one day (P5)', () => {
     assert.deepEqual(where(back.data.schedule), before, 'the plan before');
   });
 });
+
+// The twins of 'reading the plan writes nothing' and 'an idle server leaves the revision and the plan
+// alone' with Flow speaking up on (the default): its passes write nudges and kv, never the plan.
+describe('with Flow speaking up on', () => {
+  const planTables = (dataDir) => {
+    const { blocks, plans } = snapshot(dataDir);
+    return { blocks, plans };
+  };
+
+  test('reading the plan writes nothing to the plan tables', async () => {
+    const dataDir = tempDir();
+    let server = await startServer({ TICK_MS: '200' }, { dataDir });
+    try {
+      await clearSeed(server);
+      for (const title of ['One', 'Two', 'Three']) await post(server, '/tasks', { title, duration_minutes: 60 });
+      const tomorrow = new Date(Date.now() + 24 * H).setUTCHours(12, 0, 0, 0);
+      await post(server, '/events', { title: 'Lunch walk', start_ts: tomorrow, end_ts: tomorrow + 30 * MIN, repeat: { freq: 'daily', until: new Date(tomorrow + 5 * 24 * H).toISOString().slice(0, 10) } });
+      await post(server, '/events', { title: 'Dentist', start_ts: tomorrow + 3 * H, end_ts: tomorrow + 4 * H });
+      await waitFor(() => armed(dataDir), { what: 'a pass' });
+      await server.stop();
+      const before = planTables(dataDir);
+      server = await startServer({}, { dataDir });
+      const reads = [];
+      for (let i = 0; i < 20; i++) reads.push((await server.api('/schedule')).data);
+      for (const r of reads) assert.deepEqual(r, reads[0]);
+      await server.stop();
+      assert.deepEqual(planTables(dataDir), before);
+    } finally {
+      await server.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('an idle server leaves the plan alone', async () => {
+    const dataDir = tempDir();
+    const server = await startServer({ TICK_MS: '200' }, { dataDir });
+    try {
+      await clearSeed(server);
+      await post(server, '/tasks', { title: 'Idle', duration_minutes: 60 });
+      await waitFor(() => armed(dataDir), { what: 'a pass' });
+      const { planId } = (await server.api('/schedule')).data;
+      const before = planTables(dataDir);
+      await new Promise((resolve) => { setTimeout(resolve, 5 * 200 + 100); });
+      assert.equal((await server.api('/schedule')).data.planId, planId);
+      assert.deepEqual(planTables(dataDir), before);
+    } finally {
+      await server.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});

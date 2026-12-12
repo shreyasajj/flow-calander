@@ -116,6 +116,8 @@ function passIn(db, now, deps) {
     if (waiting > 0 || disarmed) setKv(db, 'nudges_rev', String(revision(db)));
     return { said: [], cleared: [], full: false, news: false };
   }
+  // The pass's first write (its transaction's mark: what follows, to the next tick, is the pass's).
+  setKv(db, 'nudges_at', String(now));
   const { input, plan, profile, obligations, session, wanted } = wantedAt(db, now, deps, { onError: (e) => failed(db, now, e) });
   // Every row still open (a said one is cleared when it is no longer true, however long ago it was
   // said), what the budget counts (said in the last day), what an answer holds, and every row of a key wanted.
@@ -141,7 +143,6 @@ function passIn(db, now, deps) {
   const deliver = db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts, sent_at) VALUES (?, 'in_app', 'sent', 1, ?)");
   for (const { id } of decision.deliver) deliver.run(id, now);
   if (!armed) setKv(db, 'nudges_armed_at', String(now));
-  setKv(db, 'nudges_at', String(now));
   setKv(db, 'nudges_rev', String(revision(db)));
   const byId = new Map(after.map((r) => [r.id, r]));
   const said = decision.deliver.map(({ id }) => viewOf(byId.get(id), titles, now));
