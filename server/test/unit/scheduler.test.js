@@ -3,7 +3,6 @@ process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zo
 // the tick should plan. In-memory databases; repeating events are a counter; ids from ids().
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { performance } from 'node:perf_hooks';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
@@ -200,33 +199,14 @@ test('a fresh replan repacks', () => {
   assert.equal(replan(db, 'manual', at(0, 8), deps, { fresh: true }).blocks[0].start_ts, at(0, 9), 'until asked to repack');
 });
 
-test('a whole replan of 200 tasks stays within the budget', () => {
-  // Plan plus store, from an empty plan each time: median of five under 300 ms. Then an unchanged
-  // replan (plan, compare, write nothing): median of five under 200 ms.
-  const times = [];
-  for (let i = 0; i < 6; i++) {
-    const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30 });
-    const { db, deps } = setup({ tasks: input.tasks, events: input.events, settings: input.settings });
-    const started = performance.now();
-    replan(db, 'startup', input.now, deps);
-    if (i > 0) times.push(performance.now() - started); // the first warms up
-  }
-  times.sort((a, b) => a - b);
-  assert.ok(times[2] < 300, `median ${times[2].toFixed(1)} ms for a whole replan, budget 300 ms`);
-
+test('an unchanged replan of 200 tasks writes nothing', () => {
+  // Its time is measured in test/perf/plan-performance.test.js.
   const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30 });
   const { db, deps, changes } = setup({ tasks: input.tasks, events: input.events, settings: input.settings });
   replan(db, 'startup', input.now, deps);
   const n = changes();
-  const again = [];
-  for (let i = 0; i < 5; i++) {
-    const started = performance.now();
-    replan(db, 'tick', input.now, deps);
-    again.push(performance.now() - started);
-  }
-  again.sort((a, b) => a - b);
+  for (let i = 0; i < 3; i++) replan(db, 'tick', input.now, deps);
   assert.equal(changes(), n);
-  assert.ok(again[2] < 200, `median ${again[2].toFixed(1)} ms for an unchanged replan, budget 200 ms`);
 });
 
 // Personal hours switched off: personal tasks get no block and an issue that only time changes.
@@ -674,20 +654,6 @@ test('a break in progress is read from the last plan and kept', () => {
   assert.ok(given.previousShape.some((r) => r.kind === 'recovery' && r.start_ts === row.start_ts));
   const next = replan(db, 'tick', mid, deps);
   assert.ok(next.blocks.every((b) => b.start_ts <= row.start_ts || b.start_ts >= row.end_ts));
-});
-
-test('a whole replan of 200 tasks with day shape on stays within the budget', () => {
-  const times = [];
-  for (let i = 0; i < 6; i++) {
-    const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30 });
-    const { db, deps } = setup({ tasks: input.tasks, events: input.events, settings: input.settings });
-    dayShape(db, true);
-    const started = performance.now();
-    replan(db, 'startup', input.now, deps);
-    if (i > 0) times.push(performance.now() - started);
-  }
-  times.sort((a, b) => a - b);
-  assert.ok(times[2] < 300, `median ${times[2].toFixed(1)} ms for a whole replan, budget 300 ms`);
 });
 
 // ---------- Start my day (Task 13) ----------

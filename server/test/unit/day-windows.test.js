@@ -7,9 +7,6 @@ import assert from 'node:assert/strict';
 import { dayOf, daySpan, daysBetween, profileFor, expandWindows, expandBusy } from '../../src/day-windows.js';
 import { seededModel, modelWith, profile } from '../support/day-model.js';
 
-const MIN = 60 * 1000;
-const H = 60 * MIN;
-const DAY = 24 * H;
 const at = (date, hh = 0, mm = 0) => Date.UTC(2030, 0, date, hh, mm); // January 2030: the 7th is a Monday
 const span = (w) => [w.start_ts, w.end_ts];
 
@@ -134,20 +131,6 @@ test('days between two moments cover them without gaps', () => {
   for (let i = 1; i < days.length; i++) assert.equal(days[i].from, days[i - 1].to);
   assert.equal(days.at(-1).to, at(10, 4));
   assert.deepEqual(daysBetween(at(7, 5), at(7, 5), 240), [], 'an empty span has no days');
-});
-
-test('sixty days are expanded within the budget', () => {
-  // Plan budget (phase 4): expanding windows for 60 days takes under 5 ms.
-  const model = seededModel();
-  const times = [];
-  for (let i = 0; i < 7; i++) {
-    const started = performance.now();
-    expandWindows(model, at(7), at(7) + 60 * DAY);
-    expandBusy(model, { sleep: { bedtime: 1410, minutes: 480 } }, at(7), at(7) + 60 * DAY);
-    times.push(performance.now() - started);
-  }
-  times.sort((a, b) => a - b);
-  assert.ok(times[3] < 5, `median ${times[3].toFixed(2)} ms`);
 });
 
 // ---------- extra hours for one date (P5) ----------

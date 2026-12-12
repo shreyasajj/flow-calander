@@ -9,6 +9,14 @@ import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
 import { scenario, ids, withinBudget, resetDay } from '../support/plan-corpus.js';
 import { checkSpan } from '../../src/today.js';
+import Database from 'better-sqlite3';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { replan } from '../../src/scheduler.js';
+import { applyHours } from '../../src/day-profiles.js';
+import { writeProfile } from '../../src/profile.js';
+import { expandWindows, expandBusy } from '../../src/day-windows.js';
+import { seededModel } from '../support/day-model.js';
 
 /**
  * Each case also carries its lowest CPU time as recorded on the quiet machine (`quiet`, the highest of
@@ -155,4 +163,55 @@ test('a reset on the half-hard corpus stays within the whole-replan budget', (t)
   assert.ok(stored.blocks.some((b) => b.start_ts >= day.from && b.start_ts < day.to && b.end_ts > input.now) && result.blocks.length > 100, 'a day with blocks to let go');
   const budget = 300 * (process.env.NODE_V8_COVERAGE ? COVERAGE_FACTOR : 1);
   withinBudget(t, 'the plan', () => planSchedule({ ...reset, makeId: ids('r') }), budget, { quiet: 157 });
+});
+
+// ---------- The service: plan and store (moved from the unit files, E5) ----------
+
+/** Recorded on the quiet machine, the highest of three runs on 2026-12-12 (see `quiet` above). */
+const WHOLE_QUIET = 6.5;
+const UNCHANGED_QUIET = 5.9;
+const SHAPED_QUIET = 5.3;
+const EXPAND_QUIET = 0.19;
+
+const weekdays = Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: !['sat', 'sun'].includes(d), start: '09:00', end: '17:00' }]));
+/** The 200-task corpus stored in a database, as the scheduler's unit tests store it, with day shape `on` or off. */
+function stored(on) {
+  const input = scenario(7, { tasks: 200, events: 120, horizonDays: 30 });
+  const settings = { ...input.settings, workHours: input.settings.workHours ?? weekdays, personalHours: input.settings.personalHours ?? weekdays };
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  writeProfile(db, { values: { day_shape: on } }, { now: 0 });
+  applyHours(db, 'work', settings.workHours, { now: 0, makeId: ids('w') });
+  applyHours(db, 'personal', settings.personalHours, { now: 0, makeId: ids('w') });
+  const insertTask = db.prepare(`INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_ts, created_at)
+    VALUES (@id, @title, @priority, @status, @category, @duration_minutes, @min_chunk_minutes, @deadline_ts, @created_at)`);
+  for (const t of input.tasks) insertTask.run({ title: 'Task', priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, created_at: 1, ...t });
+  const insertEvent = db.prepare('INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES (@id, @title, @start_ts, @end_ts, 1)');
+  for (const e of input.events) insertEvent.run({ id: e.id, title: e.title, start_ts: e.start_ts, end_ts: e.end_ts });
+  const deps = { getSettings: () => settings, refreshSeries: () => {}, makeId: ids('id'), emit: () => {} };
+  return { db, deps, now: input.now };
+}
+/** A replan from an empty plan (every block stored again), as at start-up. */
+const whole = ({ db, deps, now }) => () => {
+  db.prepare('DELETE FROM schedule_blocks').run();
+  replan(db, 'startup', now, deps, { fresh: true });
+};
+
+test('a whole replan of 200 tasks (plan and store) stays within 300 ms, an unchanged one within 200', (t) => {
+  const s = stored(false);
+  if (!withinBudget(t, 'a whole replan', whole(s), 300, { quiet: WHOLE_QUIET }).judged) return;
+  withinBudget(t, 'an unchanged replan', () => replan(s.db, 'tick', s.now, s.deps), 200, { quiet: UNCHANGED_QUIET });
+});
+
+test('a whole replan of 200 tasks with day shape on stays within 300 ms', (t) => {
+  withinBudget(t, 'a whole replan with day shape', whole(stored(true)), 300, { quiet: SHAPED_QUIET });
+});
+
+test('sixty days of windows and busy time are expanded within 5 ms', (t) => {
+  const model = seededModel();
+  const from = Date.UTC(2030, 0, 7);
+  withinBudget(t, 'sixty days expanded', () => {
+    expandWindows(model, from, from + 60 * 24 * 60 * 60 * 1000);
+    expandBusy(model, { sleep: { bedtime: 1410, minutes: 480 } }, from, from + 60 * 24 * 60 * 60 * 1000);
+  }, 5, { quiet: EXPAND_QUIET });
 });

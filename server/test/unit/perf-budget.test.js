@@ -3,6 +3,9 @@
 // verdict does to a test (a skip that says so, or a failure under PERF_STRICT=1). No time is measured.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { cpuLowest, judgeBudget, reportBudget, limitOf, MAX_SCALE, REGRESSION } from '../support/plan-corpus.js';
 
 /** A clock that reads the next of `ticks` at each call. */
@@ -111,4 +114,23 @@ test('a pass is a diagnostic and lets the test go on; a failure names the readin
   assert.equal(reportBudget(t, 'Today', reading, { verdict: 'pass', limit: 30, scale: 1, why: 'yardstick 3.0' }, { strict: true }), true);
   assert.match(t.seen.diagnostics[0], /Today: lowest 12\.00 ms .* limit 30\.0 ms at scale 1\.00; yardstick 3\.0/);
   assert.throws(() => reportBudget(fakeT(), 'Today', reading, { verdict: 'fail', limit: 10, scale: 1, why: 'y' }), /lowest 12\.00 ms .* limit 10\.0 ms/);
+});
+
+test('no file under test/unit or test/component times its code: budgets live in test/perf (E5)', () => {
+  // A clock read (or a budget measured) with an assertion in the ten lines after it; the helpers'
+  // own tests above read a fake clock. Under coverage every line is counted
+  // and a budget fails; beside the property files it shares the machine. The words are built here so
+  // this file does not find itself.
+  const clocks = new RegExp(['performance', 'now\\('].join('\\.') + '|' + ['cpu', 'Usage\\('].join('') + '|' + ['within', 'Budget\\('].join(''));
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const found = [];
+  for (const dir of ['unit', 'component']) {
+    for (const f of readdirSync(join(root, dir), { recursive: true }).filter((x) => x.endsWith('.js'))) {
+      const lines = readFileSync(join(root, dir, f), 'utf8').split('\n');
+      lines.forEach((line, i) => {
+        if (clocks.test(line) && lines.slice(i, i + 10).some((l) => /\bassert\b/.test(l))) found.push(`${dir}/${f}:${i + 1}`);
+      });
+    }
+  }
+  assert.deepEqual(found, []);
 });
