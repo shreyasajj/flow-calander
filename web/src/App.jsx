@@ -147,8 +147,9 @@ export default function App() {
   const [modal, setModal] = useState(null);
   const [toast, setToast] = useState('');
   const [offlineSince, setOfflineSince] = useState(null); // timestamp of the snapshot being shown
-  // The last full load: the server's revision then (null: an older server without one) and when.
-  const loaded = useRef({ revision: null, at: 0 });
+  // The last full load: the server's revision then (null: an older server without one), what waits
+  // then (`waiting`, 7b; null without it) and when.
+  const loaded = useRef({ revision: null, waiting: null, at: 0 });
 
   const settingsRef = useRef(null); // the settings last loaded, for following the device's zone
   const apply = useCallback((d) => {
@@ -166,7 +167,9 @@ export default function App() {
     // server has none (404), and a failure here is the same as any other: the lists decide. It is
     // read before the lists, so a change landing while they load leaves it behind them and the next
     // check loads again; read after them, it could cover a change the lists do not show.
-    const revision = await get('/revision').then((r) => (Number.isFinite(r?.revision) ? r.revision : null), () => null);
+    const numbers = await get('/revision').catch(() => null);
+    const revision = Number.isFinite(numbers?.revision) ? numbers.revision : null;
+    const waiting = Number.isFinite(numbers?.waiting) ? numbers.waiting : null;
     const loadDays = daysToLoad(Date.now());
     const [tasks, projects, events, schedule, settings, buddies, notifications, captures, day, today] = await Promise.all([
       get('/tasks'), get('/projects'), get('/events'), get('/schedule'),
@@ -188,7 +191,7 @@ export default function App() {
     if (platform.onData && today?.can?.nudges === true) data.nudges = await get('/nudges/pending').catch(() => null);
     apply(data);
     dataRef.current = data;
-    loaded.current = { revision, at: Date.now() };
+    loaded.current = { revision, waiting, at: Date.now() };
     setOfflineSince(null);
     try {
       localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ ...data, saved_at: Date.now() }));
@@ -339,6 +342,19 @@ export default function App() {
     platform.onData?.(data);
   }, []);
 
+  // What waits, alone, for a host that sets alarms from it (a server from 7b on moves `waiting` when it
+  // changed and nothing was said). Handed on with the data the page has; a list that cannot be read
+  // hands nothing on and is asked for at the next check. In a browser with no host, nothing is read.
+  const readWaiting = useCallback(async (waiting) => {
+    if (!platform.onData || dataRef.current?.today?.can?.nudges !== true) return;
+    const nudges = await get('/nudges/pending').catch(() => undefined);
+    if (nudges === undefined) return;
+    loaded.current = { ...loaded.current, waiting };
+    const data = { ...dataRef.current, nudges };
+    dataRef.current = data;
+    platform.onData(data);
+  }, []);
+
   // Stay in sync while the app is on screen: every 30 seconds, and at once when it comes back into
   // view, ask the server whether anything changed and load everything only when it did (or when the
   // last full load is an hour old, so reminders never run out of plan). An older server without
@@ -353,11 +369,13 @@ export default function App() {
       const age = Date.now() - at;
       if (offlineSince) return refresh();
       if (revision === null) return (cameBack || age >= OLD_SERVER_RELOAD_MS) && refresh();
-      const now = await get('/revision').then((r) => r.revision, (e) => {
+      const numbers = await get('/revision').catch((e) => {
         if (e.status === 404) return null; // the server was replaced by an older one
         throw e;
       });
-      if (now !== revision || age >= FULL_RELOAD_MS) return refresh();
+      if (numbers?.revision !== revision || age >= FULL_RELOAD_MS) return refresh();
+      // Nothing changed that the page shows, but what waits did (7b): the app's alarms follow it.
+      if (Number.isFinite(numbers.waiting) && numbers.waiting !== loaded.current.waiting) await readWaiting(numbers.waiting);
       // Nothing changed, but Today depends on the clock too: once its answer has run out (its
       // recommendation or free time ended), it alone is read again, within this same check.
       if (todayRef.current && Date.now() >= todayValidUntil(todayRef.current)) await readToday();
@@ -374,7 +392,7 @@ export default function App() {
     const onVisible = () => document.visibilityState === 'visible' && tick(true);
     document.addEventListener('visibilitychange', onVisible);
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
-  }, [authState, refresh, offlineSince, followDeviceZone, readToday]);
+  }, [authState, refresh, offlineSince, followDeviceZone, readToday, readWaiting]);
 
   const notify = useCallback((msg) => {
     setToast(msg);

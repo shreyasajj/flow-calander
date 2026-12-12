@@ -2274,6 +2274,81 @@ describe('<App> what Flow says (a server from 7a on)', () => {
     expect(seen[1].nudges).toBeNull();
   });
 
+  // 7b (E7): GET /revision carries `waiting`, which moves when what waits changed and nothing was said.
+  const waitingServer = (data, state) => installFakeServer({ data, routes: {
+    'GET /revision': () => ({ revision: 1, ...(state.waiting === undefined ? {} : { waiting: state.waiting }) }),
+    'GET /nudges/pending': () => state.pending,
+  } });
+
+  it('waiting moved: the list alone is read and handed to the app', async () => {
+    const data = withNudge();
+    const state = { waiting: 4, pending: { now: Date.now(), alarms: true, lead_minutes: 5, nudges: [] } };
+    const seen = [];
+    setPlatform({ onData: (d) => seen.push(d) });
+    const server = waitingServer(data, state);
+    render(<App />);
+    await waitFor(() => expect(seen).toHaveLength(1));
+    const loads = calls(server, 'GET', '/tasks').length;
+    const reads = calls(server, 'GET', '/nudges/pending').length;
+    // Nothing moved: nothing more is read.
+    setVisibility('visible');
+    await waitFor(() => expect(calls(server, 'GET', '/revision').length).toBeGreaterThan(1));
+    await act(async () => {});
+    expect(calls(server, 'GET', '/nudges/pending')).toHaveLength(reads);
+    // What waits changed: the list alone, handed on with the data the page has.
+    state.waiting = 5;
+    state.pending = { ...state.pending, nudges: [waiting(Date.now() + 10 * MIN)] };
+    setVisibility('visible');
+    await waitFor(() => expect(seen).toHaveLength(2));
+    expect(seen[1].nudges).toEqual(state.pending);
+    expect(seen[1].tasks).toHaveLength(3);
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads);
+    // A list that cannot be read hands nothing on, and is asked for again at the next check.
+    state.waiting = 6;
+    state.pending = fail(500, 'Boom')();
+    setVisibility('visible');
+    await waitFor(() => expect(calls(server, 'GET', '/nudges/pending')).toHaveLength(reads + 2));
+    await act(async () => {});
+    expect(seen).toHaveLength(2);
+    state.pending = { now: Date.now(), alarms: true, lead_minutes: 5, nudges: [] };
+    setVisibility('visible');
+    await waitFor(() => expect(seen).toHaveLength(3));
+    expect(seen[2].nudges.nudges).toEqual([]);
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads);
+  });
+
+  it('in a browser, with no app, nothing more is read', async () => {
+    const data = withNudge();
+    const state = { waiting: 4, pending: { now: Date.now(), alarms: true, lead_minutes: 5, nudges: [] } };
+    const server = waitingServer(data, state);
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    const loads = calls(server, 'GET', '/tasks').length;
+    const checks = calls(server, 'GET', '/revision').length;
+    state.waiting = 5;
+    setVisibility('visible');
+    await waitFor(() => expect(calls(server, 'GET', '/revision')).toHaveLength(checks + 1));
+    await act(async () => {});
+    expect(calls(server, 'GET', '/nudges/pending')).toHaveLength(0);
+    expect(calls(server, 'GET', '/tasks')).toHaveLength(loads);
+  });
+
+  it('an older server (no waiting): as before, the list is read with each full load only', async () => {
+    const data = withNudge();
+    const state = { waiting: undefined, pending: { now: Date.now(), alarms: true, lead_minutes: 5, nudges: [] } };
+    const seen = [];
+    setPlatform({ onData: (d) => seen.push(d) });
+    const server = waitingServer(data, state);
+    render(<App />);
+    await waitFor(() => expect(seen).toHaveLength(1));
+    const checks = calls(server, 'GET', '/revision').length;
+    setVisibility('visible');
+    await waitFor(() => expect(calls(server, 'GET', '/revision')).toHaveLength(checks + 1));
+    await act(async () => {});
+    expect(calls(server, 'GET', '/nudges/pending')).toHaveLength(1);
+    expect(seen).toHaveLength(1);
+  });
+
   it('an older server (no can.nudges) shows no line and no buttons, keeps the old list, and a host is not handed nudges', async () => {
     const data = withNudge();
     data.today.can = { undo: true, reset: true, take: true, focus: true };
