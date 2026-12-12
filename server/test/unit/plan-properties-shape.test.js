@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule, taskOrder } from '../../src/plan.js';
-import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, optionJudge, checkExtraHours, extraCouldHelp, harmsNone, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, checkFingerprints, checkRuleCounts, answerSuite, ANSWER_TALLIES, resetJudge, RESET_RULES } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, SHAPE_RULES, placements, applyOption, optionJudge, checkExtraHours, extraCouldHelp, harmsNone, replanOf, streaksOf, isSmall, neighbours, minutesBefore, wakeDay, countsFrom, horizonOf, localMoment, dateName, fingerprint, hashOfFingerprints, checkFingerprintHashes, checkRuleCounts, answerSuite, ANSWER_TALLIES, resetJudge, RESET_RULES } from '../support/plan-corpus.js';
 import { ledger } from '../support/ledger.js';
 
 const MIN = 60 * 1000;
@@ -35,8 +35,6 @@ L.checkpoint('after the plans');
  * settling to the next, and a block kept from an earlier round is not where the pass order puts it.
  */
 const ungroupedOf = (input) => ({ ...input, shape: { ...input.shape, group: false, ladder: false } });
-const UNGROUPED = INPUTS.filter((input) => input.seed < 2000).map(ungroupedOf);
-const ungrouped = new Map(UNGROUPED.map((input) => [input, plan(input)]));
 
 // ---------- the next replans (each seed: the plan from nothing, then variations of it) ----------
 
@@ -44,18 +42,18 @@ const newcomer = (input) => ({
   id: 'new', title: 'New', priority: 'asap', status: 'todo', category: 'work', duration_minutes: 90, min_chunk_minutes: 30,
   deadline_ts: Math.floor(input.now / MIN) * MIN + 180 * MIN, deadline_kind: 'hard', created_at: 0,
 });
-/** The variations of each input, by the input. */
-const VARIED = new Map();
-INPUTS.forEach((input) => {
+/**
+ * The variations of a seed, made one at a time in a fixed order and handed to `visit` as
+ * [name, input, result]; none is kept, so each is let go once visited.
+ */
+function variationsOf(input, visit) {
   const a = plans.get(input);
-  const out = [];
-  VARIED.set(input, out);
-  const add = (name, varied) => out.push([name, varied, plan(varied, 'v')]);
+  const add = (name, varied) => visit([name, varied, plan(varied, 'v')]);
   add('again', replanOf(input, a));
   // The ladder's seeds are only planned again as they are: their other variations move now past
   // obligations already late, and a block settling has just placed can then fall in the freeze
   // window next to one that is released and moved.
-  if (input.seed > 2000) return out;
+  if (input.seed > 2000) return;
   add('new task', replanOf(input, a, { tasks: [...input.tasks, newcomer(input)] }));
   add('twenty minutes later', replanOf(input, a, { now: input.now + 20 * MIN }));
   const pinned = a.blocks.map((b, i) => (i % 7 === 0 ? { ...b, locked: 1 } : b));
@@ -78,9 +76,7 @@ INPUTS.forEach((input) => {
     const kept = a.blocks.filter((b) => b.end_ts > now);
     add('its blocks dropped, its break kept', { ...replanOf(input, a, { now, tasks: [...input.tasks, { ...newcomer(input), deadline_ts: null, deadline_kind: undefined }] }), previous: kept });
   }
-  return out;
-});
-L.checkpoint('after the variations');
+}
 
 const key = (b) => `${b.id} ${b.task_id} ${b.start_ts}-${b.end_ts}`;
 
@@ -150,8 +146,8 @@ const resets = resetJudge(plan, ALL_RULES, L);
 function judgeInput(i, input, first) {
   const label = labelOf(i, input);
   for (const [name, rule] of Object.entries(ALL_RULES)) L.check(name, label, () => rule(input, first));
-  const twin = input.seed < 2000 ? UNGROUPED[i] : null;
-  const twinPlan = twin && ungrouped.get(twin);
+  const twin = input.seed < 2000 ? ungroupedOf(input) : null;
+  const twinPlan = twin && plan(twin);
   if (twin) for (const [name, rule] of Object.entries(ALL_RULES)) L.check(name, `${label} ungrouped`, () => rule(twin, twinPlan));
   L.check('the same input gives the same plan, in any order', label, () => {
     assert.deepEqual(plan(input, 'x'), plan(input, 'x'), `seed ${input.seed}`);
@@ -257,6 +253,7 @@ function judgeInput(i, input, first) {
       }
     });
   }
+  return twinPlan;
 }
 
 /** The plan of a seed that took a rung of the ladder, beside the same input without the ladder. */
@@ -444,7 +441,6 @@ const wakeOf = (input) => {
   const started = replanOf(input, stored, { rebuildDay: { from: day.from, to: day.to } });
   return { input, day, before, pins, started, after: plan(started, 'a') };
 };
-const WAKES = WAKE_INPUTS.map(wakeOf);
 const wakeSeed = (w) => `seed ${w.input.seed} (${w.input.nowKind}${w.input.tasks.some((t) => t.id === 'due-tonight') ? ', due tonight' : ''}, ${new Date(w.input.now).toDateString()})`;
 
 /** [hard minutes short, deadlines missed] inside the horizon, as the planner weighs a plan: lower is better, in that order. */
@@ -535,19 +531,35 @@ function judgeWake(k, w) {
   if (w.pins.length === 2) L.tally('late starts with a pin before and after');
 }
 
+/** Per seed and per wake, the hash of its plans in order (the fingerprint keys). */
+const HASHES = new Map();
 let walked = false;
-/** The corpus walked once, seed by seed and then wake by wake, every rule judged through the ledger. */
+/**
+ * The corpus walked once, seed by seed and then wake by wake: each plan made, judged, fingerprinted
+ * and let go (the twin without grouping, each variation, each start of a day). Only the ledger and
+ * the hashes are kept.
+ */
 function walk() {
   if (walked) return;
   walked = true;
   INPUTS.forEach((input, i) => {
     const first = plans.get(input);
-    judgeInput(i, input, first);
-    for (const v of VARIED.get(input)) judgeVariation(i, first, v);
+    const twinPlan = judgeInput(i, input, first);
+    const prints = [first, ...(twinPlan ? [twinPlan] : [])].map(fingerprint);
+    variationsOf(input, (v) => {
+      judgeVariation(i, first, v);
+      prints.push(fingerprint(v[2]));
+    });
+    HASHES.set(labelOf(i, input), { hash: hashOfFingerprints(prints), plans: prints.length });
   });
+  L.checkpoint('after the seeds');
   // Reset My Day: one in four with a hard task due tonight, after every scenario.
   INPUTS.filter((input) => input.seed < 1000 && input.seed % 4 === 1).forEach((input, j) => resets.add(dueTonight(input), `reset ${j} seed ${input.seed} due tonight`));
-  WAKES.forEach((w, k) => judgeWake(k, w));
+  WAKE_INPUTS.forEach((input, k) => {
+    const w = wakeOf(input);
+    judgeWake(k, w);
+    HASHES.set(`wake ${k} seed ${input.seed}`, { hash: hashOfFingerprints([w.before, w.after].map(fingerprint)), plans: 2 });
+  });
   L.checkpoint('after the walk');
 }
 /** The test of a rule judged in the walk: no case breaks it, and at least `atLeast` were judged. */
@@ -651,11 +663,8 @@ test('the corpus reaches every shape of a late start', () => {
 test('every plan is the plan it was before this phase', () => {
   // Fingerprints recorded from the planner before Phase 5 (UPDATE_FINGERPRINTS=1 records them):
   // every seed's plan, the same without grouping and the ladder, each variation, and every start of a day.
-  const groups = new Map(INPUTS.map((input, i) => [`${i} seed ${input.seed}`, [
-    plans.get(input), ...UNGROUPED.filter((u) => u.seed === input.seed && u.tasks === input.tasks).map((u) => ungrouped.get(u)), ...VARIED.get(input).map(([, , r]) => r),
-  ]]));
-  WAKES.forEach((w, i) => groups.set(`wake ${i} seed ${w.input.seed}`, [w.before, w.after]));
-  const compared = checkFingerprints('plan-properties-shape', groups);
+  walk();
+  const compared = checkFingerprintHashes('plan-properties-shape', HASHES);
   assert.ok(process.env.UPDATE_FINGERPRINTS === '1' || compared === 0 || compared > 2000, `${compared} plans compared`);
 });
 

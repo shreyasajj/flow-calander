@@ -1177,7 +1177,9 @@ export function checkFingerprints(suite, groups) {
 }
 
 /** One hash for a group of plans: their fingerprints in order. Kept per group so the file stays small. */
-export const groupHash = (results) => createHash('sha256').update(results.map(fingerprint).join(' ')).digest('hex').slice(0, 16);
+export const groupHash = (results) => hashOfFingerprints(results.map(fingerprint));
+/** groupHash from the plans' fingerprints (a suite that lets each plan go as it is made keeps only these). */
+export const hashOfFingerprints = (prints) => createHash('sha256').update(prints.join(' ')).digest('hex').slice(0, 16);
 
 const zoneOf = () => process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 

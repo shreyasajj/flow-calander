@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
-import { scenario, ids, RULES, placements, assertPlanValid, optionJudge, checkExtraHours, extraCouldHelp, harmsNone, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, checkFingerprints, checkRuleCounts, answerSuite, ANSWER_TALLIES, resetJudge, RESET_RULES } from '../support/plan-corpus.js';
+import { scenario, ids, RULES, placements, assertPlanValid, optionJudge, checkExtraHours, extraCouldHelp, harmsNone, minutesBefore, countsFrom, horizonOf, localWindows, localMoment, fingerprint, hashOfFingerprints, checkFingerprintHashes, checkRuleCounts, answerSuite, ANSWER_TALLIES, resetJudge, RESET_RULES } from '../support/plan-corpus.js';
 import { ledger } from '../support/ledger.js';
 
 const MIN = 60 * 1000;
@@ -48,13 +48,13 @@ const newcomer = (input) => ({
   deadline_ts: Math.floor(input.now / MIN) * MIN + 180 * MIN, deadline_kind: 'hard', created_at: 0,
 });
 
-/** Variations of every seed, by the input they vary: [name, input, result, previous]. */
-const VARIED = new Map();
-INPUTS.forEach((input) => {
+/**
+ * The variations of a seed, made one at a time in a fixed order and handed to `visit` as
+ * [name, input, result, previous]; none is kept, so each is let go once visited.
+ */
+function variationsOf(input, visit) {
   const a = plans.get(input).blocks;
-  const out = [];
-  VARIED.set(input, out);
-  const add = (name, varied, previous, extra = {}) => out.push([name, varied, plan({ ...varied, previous, ...extra }, 'v'), previous]);
+  const add = (name, varied, previous, extra = {}) => visit([name, varied, plan({ ...varied, previous, ...extra }, 'v'), previous]);
   add('again', input, a);
   const withNew = { ...input, tasks: [...input.tasks, newcomer(input)] };
   add('new task', withNew, a);
@@ -98,9 +98,7 @@ INPUTS.forEach((input) => {
   if (input.busy && frozen) {
     add('travel over a frozen block', { ...input, busy: [...input.busy, { start_ts: frozen.start_ts - 15 * MIN, end_ts: frozen.start_ts + 30 * MIN, type: 'travel' }] }, a);
   }
-  return out;
-});
-L.checkpoint('after the variations');
+}
 
 /** Minutes short of hard deadlines inside the horizon. */
 const hardShortfall = (input, result) => input.tasks
@@ -444,15 +442,25 @@ function judgeVariation(i, first, [name, input, result, previous]) {
   if (name === 'pinned under busy time' && result.blocks.some((b) => b.locked && input.busy.some((x) => x.start_ts < b.end_ts && b.start_ts < x.end_ts))) L.tally('plans with a pin under busy time');
 }
 
+/** Per seed, the hash of its plan and its variations' plans, in order (the fingerprint keys). */
+const HASHES = new Map();
 let walked = false;
-/** The corpus walked once, seed by seed, every rule judged through the ledger. */
+/**
+ * The corpus walked once, seed by seed: the seed's plan judged, then each variation made, judged,
+ * fingerprinted and let go. Only the ledger and the hashes are kept.
+ */
 function walk() {
   if (walked) return;
   walked = true;
   INPUTS.forEach((input, i) => {
     const first = plans.get(input);
     judgeInput(i, input, first);
-    for (const v of VARIED.get(input)) judgeVariation(i, first, v);
+    const prints = [fingerprint(first)];
+    variationsOf(input, (v) => {
+      judgeVariation(i, first, v);
+      prints.push(fingerprint(v[2]));
+    });
+    HASHES.set(labelOf(i, input), { hash: hashOfFingerprints(prints), plans: prints.length });
   });
   L.checkpoint('after the walk');
 }
@@ -486,8 +494,8 @@ test('the corpus is not trivial', () => {
 test('every plan is the plan it was before this phase', () => {
   // Fingerprints recorded from the planner before Phase 5 (UPDATE_FINGERPRINTS=1 records them):
   // every seed's plan and each variation planned from it, in this zone.
-  const groups = new Map(INPUTS.map((input, i) => [`${i} seed ${input.seed}`, [plans.get(input), ...VARIED.get(input).map(([, , r]) => r)]]));
-  const compared = checkFingerprints('plan-properties', groups);
+  walk();
+  const compared = checkFingerprintHashes('plan-properties', HASHES);
   assert.ok(process.env.UPDATE_FINGERPRINTS === '1' || compared === 0 || compared > 5000, `${compared} plans compared`);
 });
 
