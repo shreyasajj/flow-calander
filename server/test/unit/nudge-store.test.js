@@ -13,7 +13,7 @@ import { writeProfile } from '../../src/profile.js';
 import { SessionError, startSession, changeSession } from '../../src/focus-sessions.js';
 import {
   pass, passOwed, somethingDue, answerNudge, setQuiet, listNudges, pendingNudges, coachingOf, explainNudge, markRead, clearList, pruneNudges,
-  addMessage, legacyList, nudgeStatus, NudgeError, PRUNE_AFTER_MS, tickNudges,
+  addMessage, legacyList, nudgeStatus, NudgeError, PRUNE_AFTER_MS, PENDING_MAX, tickNudges,
 } from '../../src/nudge-store.js';
 import { passes, contextOf, wantedNudges } from '../../src/nudges.js';
 
@@ -313,6 +313,17 @@ test('quiet until tonight holds a gentle nudge and lets a leave through; off rel
   // Quiet again: the time to leave for the dentist is said through it.
   setQuiet(db, T0 + 2 * H, deps, { minutes: 240 });
   assert.deepEqual(pass(db, T0 + 3 * H - 5 * MIN, deps).said.map((x) => [x.kind, x.quiet]), [['leave', false]], 'a leave passes quiet');
+});
+
+test('pending: past sixty, what is dropped is level 0 first, the latest first', () => {
+  const { db } = setup({ tasks: [{ id: 'report' }] });
+  const add = (id, level, due) => db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, level, due_at, expires_at, title, body, detail, reason, status, created_at, updated_at)
+    VALUES (?, ?, 'up_next', 'task', 'report', ?, ?, ?, 'T', 'B', 'D', ?, 'pending', 0, 0)`).run(id, `up_next:${id}:`, level, due, due + 15 * MIN, JSON.stringify([{ term: 'planned_next', start_ts: due, end_ts: due + H }]));
+  for (let i = 0; i < PENDING_MAX; i++) add(`z${String(i).padStart(2, '0')}`, 0, T0 + (i + 1) * MIN);
+  add('late', 1, T0 + 2 * H);
+  const listed = pendingNudges(db, T0).nudges.map((x) => x.id);
+  assert.equal(listed.length, PENDING_MAX);
+  assert.deepEqual([listed.includes('late'), listed.includes(`z${PENDING_MAX - 1}`), listed.at(-1), listed[0]], [true, false, 'late', 'z00']);
 });
 
 test('quiet: minutes, until, and what it refuses', () => {

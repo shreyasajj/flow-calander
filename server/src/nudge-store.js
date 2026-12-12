@@ -386,7 +386,9 @@ export function addMessage(db, now, message, kind, makeId) {
 
 /** What waits: pending and held rows due within 48 hours, soonest first, at most 60. → { now, alarms, lead_minutes, nudges } */
 export function pendingNudges(db, now) {
-  const rows = db.prepare("SELECT * FROM nudges WHERE status IN ('pending', 'held') AND due_at <= ? AND expires_at > ? ORDER BY due_at, rowid LIMIT ?").all(now + PENDING_AHEAD_MS, now, PENDING_MAX);
+  // Past PENDING_MAX, level 0 (never sounding) is dropped first, then the latest.
+  const rows = db.prepare(`SELECT * FROM (SELECT *, rowid AS n FROM nudges WHERE status IN ('pending', 'held') AND due_at <= ? AND expires_at > ?
+    ORDER BY level = 0, due_at, rowid LIMIT ?) ORDER BY due_at, n`).all(now + PENDING_AHEAD_MS, now, PENDING_MAX);
   const titles = titlesOf(db);
   return { now, alarms: true, lead_minutes: profileValues(db).nudge.lead, nudges: rows.map((r) => viewOf(fromDb(r), titles, now)) };
 }
