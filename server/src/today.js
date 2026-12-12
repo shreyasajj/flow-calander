@@ -39,8 +39,8 @@ export function unknownsOf(db) {
 export const TODAY_CHECKS = { checks: 40, wholePlans: 1, confirm: 1 };
 export const LIST_CHECKS = { checks: 400, wholePlans: 8 };
 
-/** The input, the plan and what is read from them, at `now`. */
-function read(db, now, deps, checks = TODAY_CHECKS) {
+/** The input, the plan and what is read from them, at `now`: what Today reads, and what the nudge rule reads (nudge-store.js). */
+export function readFacts(db, now, deps, checks = TODAY_CHECKS) {
   const input = planInput(db, now, deps);
   const plan = readPlan(db);
   const profile = profileValues(db);
@@ -54,7 +54,7 @@ function read(db, now, deps, checks = TODAY_CHECKS) {
  * rollover inside last night, since nothing is free while asleep; tonightOf looks past that night to
  * the evening ahead), else the rollover.
  */
-function dayEndOf(input, profile) {
+export function dayEndOf(input, profile) {
   const nights = (input.busy ?? []).filter((x) => x.type === 'sleep');
   if (nights.some((x) => covers(x, input.now))) return input.now;
   const bedtime = nights.filter((x) => x.start_ts > input.now).sort((a, b) => a.start_ts - b.start_ts)[0];
@@ -121,7 +121,7 @@ function overloadOf(input, plan) {
  */
 export function readToday(db, now, deps) {
   // `zone`: the zone the plan is made in, so a client says every time on its clock (null: unset).
-  return { ...todayOf(read(db, now, deps), now), zone: deps.getSettings().timeZone ?? null };
+  return { ...todayOf(readFacts(db, now, deps), now), zone: deps.getSettings().timeZone ?? null };
 }
 
 /** readToday from what `read` gave. */
@@ -148,7 +148,7 @@ function todayOf({ input, plan, profile, obligations, unknowns, status }, now) {
 
 /** The body of GET /api/obligations: { now, status, unknowns, obligations } with every obligation. */
 export function readObligations(db, now, deps) {
-  const { obligations, unknowns, status } = read(db, now, deps, LIST_CHECKS);
+  const { obligations, unknowns, status } = readFacts(db, now, deps, LIST_CHECKS);
   return { now, status, unknowns, obligations };
 }
 
@@ -380,7 +380,7 @@ export function checkFreedom(db, now, deps, { minutes, from, span }) {
   if (span !== 'tonight' && minutes === undefined) throw new CheckError({ minutes: 'invalid' });
   const length = span === 'tonight' ? null : minutesOf(minutes);
   if (length?.error) throw new CheckError({ minutes: length.error });
-  const { input, plan, profile, obligations, unknowns, status } = read(db, now, deps);
+  const { input, plan, profile, obligations, unknowns, status } = readFacts(db, now, deps);
   let range;
   if (span === 'tonight') {
     range = tonightOf(input, profile);
@@ -429,7 +429,7 @@ const factsOf = (obligations, taskId) => {
  * → { type: 'recommendation', subject: { kind, task_id? | event_id?, title }, reasons, facts, status, unknowns }
  */
 export function explainRecommendation(db, now, deps) {
-  const r = read(db, now, deps);
+  const r = readFacts(db, now, deps);
   const n = todayOf(r, now).next_action;
   const subject = { kind: n.kind, ...(n.task_id !== undefined ? { task_id: n.task_id } : {}), ...(n.event_id !== undefined ? { event_id: n.event_id } : {}), title: n.title ?? null };
   return { type: 'recommendation', subject, reasons: n.reason, facts: n.task_id ? factsOf(r.obligations, n.task_id) : null, status: r.status, unknowns: r.unknowns };
@@ -512,7 +512,7 @@ function firstFree(input, plan, block, task) {
 export function explainBlock(db, now, deps, id) {
   const row = db.prepare('SELECT b.plan_id, p.created_at, p.reason FROM schedule_blocks b LEFT JOIN plans p ON p.id = b.plan_id WHERE b.id = ?').get(id);
   if (!row) return null;
-  const { input, plan, obligations, unknowns, status } = read(db, now, deps);
+  const { input, plan, obligations, unknowns, status } = readFacts(db, now, deps);
   const block = plan.blocks.find((b) => b.id === id);
   const task = input.tasks.find((t) => t.id === block.task_id);
   const keptSince = row.plan_id && row.plan_id !== plan.planId && row.created_at != null ? row.created_at : null;

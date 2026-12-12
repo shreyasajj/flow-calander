@@ -2,7 +2,7 @@ process.env.TZ = 'UTC';
 // Unit: the one next action (next-action.js): one rule, read top to bottom, with its reasons.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextAction, TERMS } from '../../src/next-action.js';
+import { nextAction, doableNow, TERMS } from '../../src/next-action.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { freedomOf } from '../../src/freedom.js';
 
@@ -222,4 +222,19 @@ test('a session holds the answer: its task until its until, and what the rule wo
   assert.deepEqual(checked(ask(input({ ...base, session: { task_id: 'b', from: now, until: at(0, 11), state: 'running', paused_at: null } }), p)).alternatives, []);
   assert.equal(checked(ask(input({ ...base, session: { task_id: 'a', from: at(0, 9), until: now, state: 'running', paused_at: null } }), p)).task_id, 'b');
   assert.equal(checked(ask(input({ ...base, session: { task_id: 'gone', from: now, until: at(0, 11), state: 'running', paused_at: null } }), p)).task_id, 'b');
+});
+
+test('doableNow says what nextAction\'s rule says: it fits, a pin is in the way, outside its hours', () => {
+  const report = task('report', { title: 'Report' });
+  const gym = task('gym', { title: 'Gym', category: 'personal' });
+  const morning = input({ tasks: [report, gym], now: at(0, 10) });
+  const pinned = plan({ blocks: [block('g1', 'gym', at(0, 10, 15), at(0, 11), { locked: 1 })] });
+  const doable = (inp, p, t) => doableNow(inp, p, obligationsOf(inp, p), t);
+  // It fits: free until the end of work hours, and the moment's answer offers it.
+  assert.deepEqual(doable(morning, plan(), report), { until: at(0, 17) });
+  assert.equal(ask(morning).task_id, 'report');
+  // A pin of another task fifteen minutes away leaves no room for its half-hour minimum.
+  assert.equal(doable(morning, pinned, report), null);
+  // A personal task inside fixed work hours.
+  assert.equal(doable(morning, plan(), gym), null);
 });

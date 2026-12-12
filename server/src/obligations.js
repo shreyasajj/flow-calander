@@ -432,3 +432,20 @@ export function obligationsOf(input, plan, options = {}) {
 
 /** The most whole-planner what-ifs one reading makes to confirm recommended starts. */
 export const WHOLE_PLANS = 8;
+
+/**
+ * Whether `at` is truly the latest start of `task`: planned by the whole planner (the stored blocks
+ * as kept positions, no options) with the task not started before `at` it meets its date, and with
+ * it not started before a grid step later it does not. Two plans. Pure.
+ */
+export function confirmLatest(input, plan, task, at) {
+  const meets = (from) => {
+    const tasks = input.tasks.map((t) => (t.id === task.id ? { ...t, earliest_start_ts: Math.max(t.earliest_start_ts ?? from, from) } : t));
+    const result = planSchedule({
+      ...input, tasks, previous: plan.blocks.filter((b) => b.task_id !== task.id || b.start_ts >= from), options: false, makeId: () => 'what-if',
+      ...(input.shape ? { previousShape: plan.shape ?? [], previousRelaxed: plan.relaxed ?? [], past: plan.past ?? input.past } : {}),
+    });
+    return !result.issues.some((i) => i.task_id === task.id && (i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small'));
+  };
+  return meets(at) && !meets(at + GRID_MS);
+}

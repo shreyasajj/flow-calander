@@ -89,36 +89,8 @@ export function nextAction(input, plan, obligations, freedom) {
   const night = (input.busy ?? []).find((x) => x.type === 'sleep' && covers(x, now));
   if (night) return say({ kind: 'rest', title: null, until: night.end_ts }, [{ term: 'sleep', end_ts: night.end_ts }]);
 
-  // What can be done now, and until when.
   const areas = areaLists(windowsOf(input));
-  const blocked = mergeIntervals([...input.events, ...(input.busy ?? []), ...(plan.shape ?? []).filter((r) => r.kind === 'travel')].map((x) => [x.start_ts, x.end_ts]));
-  // Until when a task can go on: the end of its stretch, its date, and the next boundary other than
-  // its own, except that a soft date's start never ends work on a hard one. `fit`: only what the
-  // owner cannot move (no other obligation's start, no date of its own), the time its minimum block
-  // must fit in for it to be startable at all.
-  const untilFor = (task, { fit = false } = {}) => {
-    const area = task.category === 'personal' ? 'personal' : 'work';
-    const stretch = minus(areas[area], blocked).find(([s, e]) => s <= now && now < e);
-    const hard = task.deadline_ts != null && task.deadline_kind === 'hard';
-    const movable = (b) => b.kind === 'obligation' || b.kind === 'planned';
-    const next = boundaries(input, plan, obligations, { except: task.id }).find((b) => !movable(b) || (!fit && (b.firm || !hard)));
-    const ends = [stretch?.[1], next?.at, fit ? null : task.deadline_ts].filter((x) => x != null && x > now);
-    return ends.length ? Math.min(...ends) : null;
-  };
-  const canDo = new Map();
-  const lateIds = new Set(obligations.filter((o) => o.state === 'at_risk' || o.state === 'behind').map((o) => o.id));
-  const doable = (task) => {
-    if (!canDo.has(task.id)) {
-      const left = leftAt(task, plan, now);
-      // Work whose date has passed is still work to do.
-      const ok = left > 0 && !(task.category === 'personal' && inWork) && workableAt(input, plan, task, now, { overdue: true });
-      const room = ok ? untilFor(task, { fit: true }) : null;
-      // Something short of its date is worth any time there is; anything else needs its minimum block.
-      const need = lateIds.has(task.id) ? 0 : Math.min((task.min_chunk_minutes ?? 0) * MIN, left);
-      canDo.set(task.id, ok && (room === null || now + need <= room) ? { until: untilFor(task) } : null);
-    }
-    return canDo.get(task.id);
-  };
+  const { doable, untilFor } = doableRule(input, plan, obligations);
 
   // The tie-breaks: the project worked on now or just now, the planned start, the planner's order.
   const current = plan.blocks.find((b) => covers(b, now)) ?? null;
@@ -221,4 +193,53 @@ export function nextAction(input, plan, obligations, freedom) {
     return say({ kind: 'idle', title: null, until: ends.length ? Math.min(...ends) : null }, [{ term: 'nothing_fits' }], alternatives);
   }
   return say({ kind: 'free', title: null, until: freedom.until }, [{ term: 'time_is_yours', until: freedom.until }, ...fits], alternatives);
+}
+
+/**
+ * The rule of "can be done now" (nextAction's), for one reading: → { doable(task) → { until } | null
+ * (memoised), untilFor(task, { fit }) → until | null }. A task can be done now when now is in its
+ * workable time (a personal one never in fixed work hours; a date that has passed does not stop it),
+ * it has work left, and its minimum block ends before the end of its stretch and the next boundary the
+ * owner cannot move; one short of its date needs no more than a minute.
+ */
+function doableRule(input, plan, obligations) {
+  const { now } = input;
+  const inWork = fixedWork(input).some((w) => covers(w, now));
+  // What can be done now, and until when.
+  const areas = areaLists(windowsOf(input));
+  const blocked = mergeIntervals([...input.events, ...(input.busy ?? []), ...(plan.shape ?? []).filter((r) => r.kind === 'travel')].map((x) => [x.start_ts, x.end_ts]));
+  // Until when a task can go on: the end of its stretch, its date, and the next boundary other than
+  // its own, except that a soft date's start never ends work on a hard one. `fit`: only what the
+  // owner cannot move (no other obligation's start, no date of its own), the time its minimum block
+  // must fit in for it to be startable at all.
+  const untilFor = (task, { fit = false } = {}) => {
+    const area = task.category === 'personal' ? 'personal' : 'work';
+    const stretch = minus(areas[area], blocked).find(([s, e]) => s <= now && now < e);
+    const hard = task.deadline_ts != null && task.deadline_kind === 'hard';
+    const movable = (b) => b.kind === 'obligation' || b.kind === 'planned';
+    const next = boundaries(input, plan, obligations, { except: task.id }).find((b) => !movable(b) || (!fit && (b.firm || !hard)));
+    const ends = [stretch?.[1], next?.at, fit ? null : task.deadline_ts].filter((x) => x != null && x > now);
+    return ends.length ? Math.min(...ends) : null;
+  };
+  const canDo = new Map();
+  const lateIds = new Set(obligations.filter((o) => o.state === 'at_risk' || o.state === 'behind').map((o) => o.id));
+  const doable = (task) => {
+    if (!canDo.has(task.id)) {
+      const left = leftAt(task, plan, now);
+      // Work whose date has passed is still work to do.
+      const ok = left > 0 && !(task.category === 'personal' && inWork) && workableAt(input, plan, task, now, { overdue: true });
+      const room = ok ? untilFor(task, { fit: true }) : null;
+      // Something short of its date is worth any time there is; anything else needs its minimum block.
+      const need = lateIds.has(task.id) ? 0 : Math.min((task.min_chunk_minutes ?? 0) * MIN, left);
+      canDo.set(task.id, ok && (room === null || now + need <= room) ? { until: untilFor(task) } : null);
+    }
+    return canDo.get(task.id);
+  };
+
+  return { doable, untilFor };
+}
+
+/** Whether `task` can be worked on now and its minimum block fits before the next thing the owner cannot move (nextAction's own rule). → { until } | null */
+export function doableNow(input, plan, obligations, task) {
+  return doableRule(input, plan, obligations).doable(task);
 }
