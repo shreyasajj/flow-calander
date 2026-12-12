@@ -655,4 +655,18 @@ describe('<Calendar> blocks that may still move (a server from P5 on)', () => {
     setup({ blocks, taskMap });
     expect(document.querySelectorAll('.cal-item.block.tentative')).toHaveLength(0);
   });
+
+  it('the block of a running session is marked, says until when, and is not tentative (6b)', () => {
+    const session = { id: 's1', task_id: 't1', state: 'running', until: at(9, 14) };
+    setup({ blocks, taskMap, firmUntil: NOW + 2 * H, session });
+    const items = [...document.querySelectorAll('.cal-item.block')];
+    expect(items.map((el) => el.classList.contains('running'))).toEqual([false, true, false, false]);
+    expect(items[1].classList.contains('tentative')).toBe(false);
+    expect(items[1]).toHaveAttribute('title', `Write report (1h) — running until ${fmtTime(at(9, 14))}`);
+  });
+
+  it('a session that holds no time (interrupted) marks nothing', () => {
+    setup({ blocks, taskMap, firmUntil: NOW + 2 * H, session: { id: 's1', task_id: 't1', state: 'paused', until: null } });
+    expect(document.querySelectorAll('.cal-item.block.running')).toHaveLength(0);
+  });
 });

@@ -168,7 +168,7 @@ function NowLine({ dayStart }) {
 export default function Calendar({
   events, blocks, health, issues, taskMap, projectMap,
   onEditTask, onEditEvent, onCreateEvent, onTogglePin, firmUntil = null,
-  dayInfo = null, onStartDay, starting = false, onDayChanged, notify, shape = [],
+  dayInfo = null, onStartDay, starting = false, onDayChanged, notify, shape = [], session = null,
 }) {
   // With day shape on, working hours are tinted and the blocks of one session are drawn joined.
   const shaped = Boolean(dayInfo?.shape.on);
@@ -422,13 +422,15 @@ export default function Calendar({
                 // A block from a server that can pin (P3 on) has `locked`; an older one has no pin.
                 const pinnable = it.data.locked !== undefined;
                 const pinned = Boolean(it.data.locked);
+                // The block a focus session holds (6b: it ends at the session's until) is running, never tentative.
+                const running = Boolean(session?.until) && session.task_id === it.task.id && it.data.end_ts === session.until;
                 // Past the next two hours, not pinned and without a hard date, it may still move (P5).
-                const tentative = isTentative(it.data, it.task, firmUntil);
-                const note = conflict || (atRisk ? 'misses deadline' : pinned ? 'pinned' : tentative ? 'may still move' : '');
+                const tentative = !running && isTentative(it.data, it.task, firmUntil);
+                const note = conflict || (atRisk ? 'misses deadline' : running ? `running until ${fmtTime(session.until)}` : pinned ? 'pinned' : tentative ? 'may still move' : '');
                 return (
                   <div
                     key={it.id}
-                    className={`cal-item block ${atRisk ? 'at-risk' : ''} ${pinned ? 'pinned' : ''} ${tentative ? 'tentative' : ''} ${joined[it.id] ?? ''}`}
+                    className={`cal-item block ${atRisk ? 'at-risk' : ''} ${pinned ? 'pinned' : ''} ${tentative ? 'tentative' : ''} ${running ? 'running' : ''} ${joined[it.id] ?? ''}`}
                     style={{ ...style, borderLeftColor: color, background: `${color}2e` }}
                     onClick={() => onEditTask(it.task, it.data)}
                     title={`${it.task.title} (${fmtDuration(it.task.duration_minutes)})${note ? ` — ${note}` : ''}`}

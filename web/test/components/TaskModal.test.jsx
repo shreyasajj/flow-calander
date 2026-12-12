@@ -683,3 +683,31 @@ describe('<TaskModal> why here (a server from P5 on)', () => {
     await new Promise((r) => setTimeout(r, 20));
   });
 });
+
+describe('<TaskModal> Start now (a server with focus sessions, 6b)', () => {
+  const task = { id: 't1', title: 'Write report', status: 'todo', priority: 'medium', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, project_id: null, description: '', version: 1 };
+
+  it('a task can be started from its form; a refusal is said there', async () => {
+    installFakeServer();
+    const onStart = vi.fn().mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Object.assign(new Error('That task is done'), { status: 409 }))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(<TaskModal task={task} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} onStart={onStart} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Start now' }));
+    expect(onStart).toHaveBeenCalledWith('t1');
+    await userEvent.click(screen.getByRole('button', { name: 'Start now' }));
+    expect(screen.getByText("Couldn't start it: That task is done")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Start now' }));
+    expect(screen.getByText('Flow could not reach the server. Nothing was changed.')).toBeInTheDocument();
+  });
+
+  it('not while it is running or done, not for a new task, not on an older server', () => {
+    installFakeServer();
+    const { rerender } = render(<TaskModal task={task} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Start now' })).toBeNull();
+    rerender(<TaskModal task={{ ...task, status: 'done' }} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} onStart={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Start now' })).toBeNull();
+    rerender(<TaskModal projects={projects} onClose={vi.fn()} onSaved={vi.fn()} onStart={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Start now' })).toBeNull();
+  });
+});

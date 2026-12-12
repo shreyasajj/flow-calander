@@ -2100,6 +2100,25 @@ describe('<App> focus sessions (a server from 6b on)', () => {
     expect(screen.queryByRole('button', { name: /^Start/ })).toBeNull();
   });
 
+  it('Start now in a task form starts it and shows Today; not for the task already running', async () => {
+    const data = { ...sampleData(), today: { ...todayInfo(Date.now()), can: CAN, session: null, session_ended: null } };
+    const server = installFakeServer({ data, routes: { 'POST /focus/start': () => {
+      data.today = { ...data.today, session: running(Date.now()) };
+      return { session: running(Date.now()), schedule: { blocks: [], health: {} }, journal: null };
+    } } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(screen.getAllByRole('button', { name: /tasks/i })[0]);
+    await userEvent.click(await screen.findByText('Mow the lawn'));
+    await userEvent.click(screen.getByRole('button', { name: 'Start now' }));
+    expect(calls(server, 'POST', '/focus/start')[0].body).toEqual({ task_id: 't2' });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Today' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Done' })).toBeInTheDocument();
+    await userEvent.click(screen.getAllByRole('button', { name: /tasks/i })[0]);
+    await userEvent.click(await screen.findByText('Write report'));
+    expect(screen.queryByRole('button', { name: 'Start now' })).toBeNull();
+  });
+
   it('a server without focus (6a) shows none of it, also when it sends a session', async () => {
     const data = { ...sampleData(), today: { ...todayInfo(Date.now()), can: { undo: true, reset: true, take: true }, session: running(Date.now()) } };
     installFakeServer({ data });
@@ -2107,5 +2126,8 @@ describe('<App> focus sessions (a server from 6b on)', () => {
     await screen.findByRole('heading', { level: 1, name: 'Today' });
     expect(screen.queryByRole('button', { name: /^Start/ })).toBeNull();
     expect(screen.queryByLabelText('Focus session')).toBeNull();
+    await userEvent.click(screen.getAllByRole('button', { name: /tasks/i })[0]);
+    await userEvent.click(await screen.findByText('Mow the lawn'));
+    expect(screen.queryByRole('button', { name: 'Start now' })).toBeNull();
   });
 });

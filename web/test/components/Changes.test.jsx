@@ -146,12 +146,12 @@ describe('<Changes>', () => {
       'Moves blocks that are not pinned — Does it',
       'Makes a task from a clear commitment in something said — Does it Let Flow do this by itself',
       'Adds a task a buddy proposed — Does it and tells you',
-      'Lets a running session go on — Does it',
+      'Lets a running session go on — Does it Let Flow do this by itself',
     ]);
     expect(within(fold('What Flow does by itself').closest('details')).getByText('Flow never deletes anything, changes your hours or sends data out by itself.')).toBeInTheDocument();
     const box = within(rows[1]).getByRole('checkbox', { name: 'Let Flow do this by itself' });
     expect(box).toBeChecked();
-    expect(screen.getAllByRole('checkbox')).toHaveLength(1); // the only switch this page has a control for
+    expect(screen.getAllByRole('checkbox')).toHaveLength(2); // the two switches this page has a control for
     await userEvent.click(box);
     expect(server.calls.find((c) => c.method === 'PUT').body).toEqual({ capture: { autoCreateTasks: false } });
     await waitFor(() => expect(within(rowsOf('What Flow does by itself')[1]).getByRole('checkbox')).not.toBeChecked());
@@ -164,9 +164,54 @@ describe('<Changes>', () => {
   it('a switch that cannot be saved says so and stays as it was', async () => {
     const { props } = setup({ 'PUT /settings': fail(500, 'Disk full') });
     await userEvent.click(await screen.findByText('What Flow does by itself'));
-    await userEvent.click(screen.getByRole('checkbox'));
+    await userEvent.click(screen.getAllByRole('checkbox')[0]);
     await waitFor(() => expect(props.notify).toHaveBeenCalledWith("Couldn't change it: Disk full"));
-    expect(screen.getByRole('checkbox')).toBeChecked();
+    expect(screen.getAllByRole('checkbox')[0]).toBeChecked();
+  });
+
+  it('going on by itself can be switched where it is listed, with the version that was loaded (6b)', async () => {
+    let on = true;
+    let version = 7;
+    const { server, props } = setup({
+      'GET /autonomy': () => ({ ...AUTONOMY, classes: AUTONOMY.classes.map((c) => (c.class === 'session.continue' ? { ...c, level: on ? 'auto' : 'confirm' } : c)) }),
+      'GET /profile': () => ({ version, values: {} }),
+      'PUT /profile': (req) => {
+        if (req.body.version !== version) return new Response(JSON.stringify({ error: 'The profile changed since it was read', code: 'conflict', current: { version } }), { status: 409 });
+        on = req.body.values['focus.auto_continue'];
+        version += 1;
+        return { version, values: {}, schedule: { blocks: [] } };
+      },
+    });
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    await waitFor(() => expect(server.calls.filter((c) => c.path === '/profile')).toHaveLength(1));
+    const row = () => rowsOf('What Flow does by itself')[3];
+    await userEvent.click(within(row()).getByRole('checkbox'));
+    expect(server.calls.find((c) => c.method === 'PUT').body).toEqual({ version: 7, values: { 'focus.auto_continue': false } });
+    await waitFor(() => expect(within(row()).getByRole('checkbox')).not.toBeChecked());
+    expect(props.notify).toHaveBeenCalledWith('A session now ends at its time');
+    await userEvent.click(within(row()).getByRole('checkbox'));
+    expect(server.calls.filter((c) => c.method === 'PUT').at(-1).body).toEqual({ version: 8, values: { 'focus.auto_continue': true } });
+    await waitFor(() => expect(props.notify).toHaveBeenCalledWith('A session goes on by itself while nothing is in the way'));
+    // Changed on another device since: refused with the version now, and the next try sends it.
+    version = 20;
+    await userEvent.click(within(row()).getByRole('checkbox'));
+    await waitFor(() => expect(props.notify).toHaveBeenCalledWith("Couldn't change it: The profile changed since it was read"));
+    await userEvent.click(within(row()).getByRole('checkbox'));
+    expect(server.calls.filter((c) => c.method === 'PUT').at(-1).body.version).toBe(20);
+  });
+
+  it('a 6a server lists no session rows and reads no profile; a profile that cannot be read is not sent a version', async () => {
+    const server = installFakeServer({ routes: { 'GET /autonomy': { ...AUTONOMY, classes: AUTONOMY.classes.filter((c) => !c.class.startsWith('session.')) } } });
+    render(<Changes buddies={[]} refresh={vi.fn()} notify={vi.fn()} />);
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+    expect(screen.queryByText(/session/)).toBeNull();
+    expect(server.calls.filter((c) => c.path === '/profile')).toHaveLength(0);
+    const { server: next } = setup({ 'PUT /profile': { version: 1, values: {} } });
+    await userEvent.click((await screen.findAllByText('What Flow does by itself'))[1]);
+    const rows = within(screen.getAllByText('What Flow does by itself', { selector: 'summary' })[1].closest('details')).getAllByRole('listitem');
+    await userEvent.click(within(rows[3]).getByRole('checkbox'));
+    await waitFor(() => expect(next.calls.find((c) => c.method === 'PUT')?.body).toEqual({ values: { 'focus.auto_continue': false } }));
   });
 
   it('an older server shows neither fold', async () => {

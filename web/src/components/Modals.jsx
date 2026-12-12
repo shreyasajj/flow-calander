@@ -109,7 +109,7 @@ const OPTION_FIELDS = {
  */
 export function TaskModal({
   task, draft, projects, buddies = [], planning = false, issues, taskMap = {}, onClose, onSaved, onChanged, dayAware = false, guessedContext, relaxed,
-  explainBlock,
+  explainBlock, onStart,
 }) {
   const [version, setVersion] = useState(task?.version); // the version of the task this form holds
   const [base, setBase] = useState(() => task && taskForm(task)); // the task as that version has it
@@ -137,6 +137,16 @@ export function TaskModal({
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- read once per block, not on every refresh of the lists
   }, [explainBlock]);
+
+  // Start now (6b): a session on this task; the form closes and Today shows it. A refusal is said here.
+  const startNow = async () => {
+    setError('');
+    try {
+      await onStart(task.id);
+    } catch (e) {
+      setError(e instanceof TypeError ? 'Flow could not reach the server. Nothing was changed.' : `Couldn't start it: ${e.message}`);
+    }
+  };
 
   const fields = {
     title: ['Title', (v) => `“${v}”`],
@@ -365,6 +375,10 @@ export function TaskModal({
         {error && <div className="error">{error}</div>}
         <div className="modal-actions">
           {task && <button type="button" className="btn danger" onClick={remove}>Delete</button>}
+          {/* A server with focus sessions (6b): an open task not already running can be started from here. */}
+          {task && onStart && ['todo', 'in_progress'].includes(task.status) && (
+            <button type="button" className="btn" disabled={busy} onClick={startNow}>Start now</button>
+          )}
           <span className="spacer" />
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
           <button type="submit" className="btn primary" disabled={busy}>

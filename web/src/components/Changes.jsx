@@ -4,8 +4,11 @@ import { fmtWhen, describeActor, describeWhyNot, describeLevel } from '../utils.
 
 const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 const PAGE = 50;
-/** The one switch of the table this page has a control for (the others come with their phases). */
+/** The switches of the table this page has a control for: one in the settings (6a), one in the profile (6b). */
 const CAPTURE_SWITCH = 'capture.autoCreateTasks';
+const CONTINUE_SWITCH = 'focus.auto_continue';
+/** Whether a row of GET /autonomy is a switch this page has. */
+const switchable = (c) => c.changeable && ((c.setting?.where === 'settings' && c.setting.key === CAPTURE_SWITCH) || (c.setting?.where === 'profile' && c.setting.key === CONTINUE_SWITCH));
 
 /** One change: when, who (nothing for the owner), what, and Undo, "Taken back" or why not. */
 function Change({ line, buddies, busy, note, onUndo }) {
@@ -83,20 +86,20 @@ const FLOOR = 'Flow never deletes anything, changes your hours or sends data out
  * What Flow does by itself (GET /autonomy): the things it does, each in the server's words with the
  * level in words and the switch this page has; then what it never does, in one sentence.
  */
-function ByItself({ policy, onSwitch }) {
+function ByItself({ policy, onSwitch, onOpen }) {
   const rows = policy.classes.filter((c) => !c.floor && describeLevel(c.level));
   return (
-    <details className="changes-fold">
+    <details className="changes-fold" onToggle={(e) => e.currentTarget.open && onOpen()}>
       <summary>What Flow does by itself</summary>
       <ul className="changes-list">
         {rows.map((c) => (
           <li key={c.class} className="autonomy-row">
             {c.does} — {describeLevel(c.level)}
-            {c.changeable && c.setting?.where === 'settings' && c.setting.key === CAPTURE_SWITCH && (
+            {switchable(c) && (
               <>
                 {' '}
                 <label className="autonomy-switch">
-                  <input type="checkbox" checked={c.level === 'auto'} onChange={(e) => onSwitch(e.target.checked)} />
+                  <input type="checkbox" checked={c.level === 'auto'} onChange={(e) => onSwitch(c.setting, e.target.checked)} />
                   Let Flow do this by itself
                 </label>
               </>
@@ -116,23 +119,34 @@ function ByItself({ policy, onSwitch }) {
  */
 export default function Changes({ buddies = [], refresh, notify }) {
   const [policy, setPolicy] = useState(null);
+  // The profile's version, read when the fold opens on a server with a profile switch (6b), and sent with the change.
+  const [profileVersion, setProfileVersion] = useState(null);
   const read = () => get('/autonomy').then(setPolicy, () => {});
   useEffect(() => { read(); }, []);
   if (!policy) return null;
-  const onSwitch = async (on) => {
+  const readProfile = () => {
+    if (!policy.classes.some((c) => c.setting?.where === 'profile')) return;
+    get('/profile').then((p) => setProfileVersion(p.version), () => {});
+  };
+  const onSwitch = async (setting, on) => {
     try {
-      await put('/settings', { capture: { autoCreateTasks: on } });
+      if (setting.where === 'profile') {
+        const saved = await put('/profile', { ...(profileVersion === null ? {} : { version: profileVersion }), values: { [setting.key]: on } });
+        setProfileVersion(saved.version);
+      } else await put('/settings', { capture: { autoCreateTasks: on } });
     } catch (e) {
+      if (e.status === 409 && e.current) setProfileVersion(e.current.version);
       return notify(`Couldn't change it: ${e.message}`);
     }
     await read();
-    notify(on ? 'Flow makes tasks from what you say by itself again' : 'Tasks from what you say now wait in the Inbox');
+    if (setting.where === 'profile') notify(on ? 'A session goes on by itself while nothing is in the way' : 'A session now ends at its time');
+    else notify(on ? 'Flow makes tasks from what you say by itself again' : 'Tasks from what you say now wait in the Inbox');
   };
   return (
     <section className="changes">
       <h2>🕘 Changes</h2>
       <Recent buddies={buddies} refresh={refresh} notify={notify} />
-      <ByItself policy={policy} onSwitch={onSwitch} />
+      <ByItself policy={policy} onSwitch={onSwitch} onOpen={readProfile} />
     </section>
   );
 }
