@@ -15,6 +15,7 @@ import { resetMyDay } from '../../src/reset.js';
 import { undo, thingsMoved, newTimes } from '../../src/undo.js';
 import { getLine } from '../../src/journal.js';
 import { ids } from '../support/plan-corpus.js';
+import { startSession, changeSession } from '../../src/focus-sessions.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -157,3 +158,53 @@ test('the reset of a day with a hard date it cannot meet names it, most urgent f
   assert.ok(out.short.every((s) => s.short_minutes > 0 && s.title));
   if (out.journal) assert.deepEqual([getLine(db, out.journal.id).actor, getLine(db, out.journal.id).capture_id], ['integration:tok1', 'c1']);
 });
+
+// ---------- Reset My Day and a focus session (Task 22) ----------
+
+/** A day at 10:00 with Report and Expenses planned and a session started on Report at `now`. */
+function inSession(shape, now = at(0, 10)) {
+  const s = setup({ shape, tasks: [{ id: 'report', title: 'Report', duration_minutes: 120 }, { id: 'expenses', title: 'Expenses', duration_minutes: 180 }] });
+  replan(s.db, 'task.changed', at(0, 9), s.deps);
+  const started = startSession(s.db, now, s.deps, { taskId: 'report', minutes: 90, actor: 'user' });
+  return { ...s, started };
+}
+const sessionRow = (db) => db.prepare('SELECT * FROM focus_sessions ORDER BY started_at DESC LIMIT 1').get();
+/** The block of `taskId` covering [from, until), or undefined. */
+const holding = (blocks, taskId, from, until) => blocks.find((b) => b.task_id === taskId && b.start_ts <= from && b.end_ts >= until);
+
+for (const shape of [false, true]) {
+  const label = shape ? 'day shape on' : 'day shape off';
+
+  test(`${label}: a reset while a session runs keeps the session and its block to until, and nothing else inside it`, () => {
+    const { db, deps, started } = inSession(shape);
+    const now = at(0, 10, 20);
+    const row = sessionRow(db);
+    const out = resetMyDay(db, now, deps);
+    assert.deepEqual(sessionRow(db), row, 'the session row is unchanged');
+    assert.ok(holding(out.schedule.blocks, 'report', now, started.session.until), 'Report still holds its time to until');
+    assert.ok(!out.schedule.blocks.some((b) => b.task_id !== 'report' && b.start_ts < started.session.until && b.end_ts > now), 'nothing else inside');
+  });
+
+  test(`${label}: a reset while a session is paused keeps it paused and still held`, () => {
+    const { db, deps, started } = inSession(shape);
+    changeSession(db, at(0, 10, 30), deps, 'pause', { actor: 'user' });
+    const row = sessionRow(db);
+    assert.equal(row.state, 'paused');
+    const now = at(0, 10, 35);
+    const out = resetMyDay(db, now, deps);
+    assert.deepEqual(sessionRow(db), row, 'the session row is unchanged');
+    assert.ok(holding(out.schedule.blocks, 'report', now, started.session.until), 'its time is still held');
+  });
+
+  test(`${label}: a reset just after Stop for now does not put the resting task back under Now`, () => {
+    const { db, deps } = inSession(shape);
+    changeSession(db, at(0, 10, 45), deps, 'stop', { actor: 'user' });
+    const rest = sessionRow(db).rest_until;
+    assert.ok(rest > at(0, 10, 50), 'the task rests');
+    const out = resetMyDay(db, at(0, 10, 50), deps);
+    assert.ok(out.schedule.blocks.some((b) => b.task_id === 'report' && b.start_ts >= rest), 'Report is planned again once its rest ends');
+    assert.ok(!out.schedule.blocks.some((b) => b.task_id === 'report' && b.end_ts > at(0, 10, 50) && b.start_ts < rest), 'and not before');
+    assert.equal(sessionRow(db).rest_until, rest, 'the rest is unchanged');
+    assert.equal(db.prepare("SELECT done_minutes FROM tasks WHERE id = 'report'").get().done_minutes, 45, 'the minutes it ran stay');
+  });
+}
