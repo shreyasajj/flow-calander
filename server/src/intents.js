@@ -111,6 +111,9 @@ const PATTERNS = [
   ['nudge_let_slip', /^let it slip$/],
   ['quiet_on', new RegExp(`^(?:be quiet|quiet|do not disturb|dont disturb|no interruptions|quiet for ${LENGTH})$`)],
   ['quiet_off', /^(?:you can talk again|quiet off|end quiet)$/],
+  // 7b: the day in brief and in review, when asked (never pushed).
+  ['brief_morning', /^(?:brief me|(?:give me )?(?:the|my|a) (?:morning )?briefing|morning briefing|what does today look like)$/],
+  ['brief_evening', /^(?:how did (?:today|the day|my day) go|evening review|good night|goodnight)$/],
 ];
 /** "Quiet until tomorrow" names another day and is still a command: it ends by itself, with the owner's day. */
 const QUIET_UNTIL = /^(?:be )?quiet until tomorrow(?: morning)?$/;
@@ -619,7 +622,12 @@ const QUESTIONS = {
   evening_off: (text, deps) => eveningAnswer(deps),
   obligations: (text, deps) => obligationsAnswer(deps.obligations(deps.now), deps.now, text),
   why: (text, deps) => whyAnswer(deps.explain(deps.now), deps.now),
+  brief_morning: (text, deps) => briefAnswer('brief_morning', deps.briefing(deps.now, 'morning')),
+  brief_evening: (text, deps) => briefAnswer('brief_evening', deps.briefing(deps.now, 'evening')),
 };
+
+/** The brief or the review (briefing.js, read through deps.briefing): its spoken form, its lines as data. */
+const briefAnswer = (topic, brief) => ({ spoken: brief.spoken, topic, items: [], data: { kind: brief.kind, lines: brief.lines, status: brief.status } });
 
 /**
  * Answer an intent from the database as it is now: the stored plan, read as it is (reading never

@@ -62,7 +62,7 @@ const PROTECTED = [
   ['GET', '/tokens'], ['POST', '/tokens'], ['DELETE', '/tokens/x'],
   ['GET', '/day'], ['GET', '/day-profiles'], ['POST', '/day-profiles'], ['PATCH', '/day-profiles/x'], ['DELETE', '/day-profiles/x'],
   ['PUT', '/weekdays'], ['PUT', '/day/x/profile'], ['GET', '/profile'], ['PUT', '/profile'], ['POST', '/day/start'],
-  ['GET', '/today'], ['GET', '/obligations'], ['GET', '/freedom/check'], ['GET', '/explain'], ['POST', '/day/x/windows'], ['DELETE', '/day/x/windows/x'],
+  ['GET', '/today'], ['GET', '/obligations'], ['GET', '/freedom/check'], ['GET', '/explain'], ['GET', '/briefing'], ['POST', '/day/x/windows'], ['DELETE', '/day/x/windows/x'],
   ['GET', '/journal'], ['GET', '/journal/x'], ['POST', '/journal/x/undo'],
   ['POST', '/day/reset'], ['POST', '/freedom/take'], ['GET', '/autonomy'],
   // Focus sessions: a say token reaches them only through POST /say (its focus words), never here.
@@ -137,12 +137,12 @@ describe('what a token may do', () => {
 
   test('a say token can ask and nothing else new', async () => {
     const { token } = await create('Kitchen speaker', ['say']);
-    for (const text of ['what should I do now', 'am I free', 'give me another hour', 'can I take tonight off', 'what are my deadlines', 'why that']) {
+    for (const text of ['what should I do now', 'am I free', 'give me another hour', 'can I take tonight off', 'what are my deadlines', 'why that', 'brief me', 'how did today go', 'anything I should know']) {
       const { status, data } = await as(token, '/say', { method: 'POST', body: { text } });
       assert.equal(status, 200, text);
       assert.equal(data.results[0].type, 'answer', text);
     }
-    for (const p of ['/today', '/obligations', '/freedom/check?minutes=60', '/explain']) {
+    for (const p of ['/today', '/obligations', '/freedom/check?minutes=60', '/explain', '/briefing?kind=morning']) {
       assert.equal((await as(token, p)).status, 403, p);
     }
     const reader = await create('Reader', ['say', 'read', 'capture']);

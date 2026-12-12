@@ -10,6 +10,7 @@ import { isHard, timeBefore, leftOf, countedFrom } from './plan-issues.js';
 import { obligationsOf, leftAt, windowsOf, minus } from './obligations.js';
 import { freedomOf, boundaries, breakAt, travelBefore, eventTravel } from './freedom.js';
 import { nextAction } from './next-action.js';
+import { briefingOf, dayClearWords } from './briefing.js';
 
 const MIN = 60 * 1000;
 const covers = (x, at) => x.start_ts <= at && at < x.end_ts;
@@ -546,4 +547,56 @@ function placedBy(db, row) {
   if (row.created_at == null) return null;
   const line = db.prepare('SELECT id FROM journal WHERE plan_id = ? ORDER BY ts DESC, rowid DESC LIMIT 1').get(row.plan_id);
   return { at: row.created_at, reason: row.reason, journal_id: line?.id ?? null };
+}
+
+// ---------- the day in brief and in review (7b, Tasks 19 and 20): read, never pushed ----------
+
+const DAY_MS = 24 * 60 * MIN;
+/** The events the owner is not going to (marked free or declined, migration 012) and time off: never a commitment. */
+const unattendedIds = (db) => new Set(db.prepare("SELECT id FROM events WHERE transparent = 1 OR own_partstat = 'DECLINED' OR title = 'Time off'").all().map((r) => r.id));
+
+/**
+ * What briefing.js reads, at `now`: Today, the end of the owner's day, the commitments ahead today,
+ * the work hours, what was done and worked today, what was owed today and is open (with where the plan
+ * now holds it), tomorrow's first commitment and first date, and whether something was owed today.
+ */
+export function readBriefingFacts(db, now, deps) {
+  const facts = readFacts(db, now, deps);
+  const { input, profile } = facts;
+  const today = todayOf(facts, now);
+  const dayEnd = dayEndOf(input, profile);
+  const span = daySpan(dayOf(now, profile.rollover), profile.rollover);
+  const unattended = unattendedIds(db);
+  const attended = db.prepare('SELECT id, title, start_ts, end_ts FROM events WHERE all_day = 0 AND start_ts < ? AND end_ts > ? ORDER BY start_ts, id').all(span.to + DAY_MS, span.from)
+    .filter((e) => !unattended.has(e.id));
+  const travel = (e) => { const found = input.events.find((x) => x.id === e.id); return found ? eventTravel(input, found) : 0; };
+  const events = attended.filter((e) => e.start_ts >= now && e.start_ts < span.to).map((e) => ({ ...e, leave_at: e.start_ts - travel(e) }));
+  const work = (input.windows ?? []).filter((w) => w.area === 'work' && !w.discretionary && w.start_ts < span.to && w.end_ts > span.from);
+  const done = db.prepare("SELECT id, title, completed_at, deadline_ts FROM tasks WHERE status = 'done' AND completed_at >= ? AND completed_at <= ? ORDER BY completed_at, id").all(span.from, now);
+  const worked = db.prepare('SELECT COALESCE(SUM(active_ms), 0) AS ms FROM focus_sessions WHERE started_at >= ? AND started_at < ?').get(span.from, span.to).ms;
+  const plannedAt = db.prepare('SELECT MIN(start_ts) AS t FROM schedule_blocks WHERE task_id = ? AND start_ts >= ?');
+  const owedOpen = db.prepare("SELECT id, title, deadline_ts FROM tasks WHERE status IN ('todo', 'in_progress') AND deadline_ts >= ? AND deadline_ts < ? ORDER BY deadline_ts, id").all(span.from, span.to)
+    .map((t) => ({ task_id: t.id, title: t.title, planned_at: plannedAt.get(t.id, now).t ?? null }));
+  const next = { from: span.to, to: daySpan(dayOf(span.to + 1, profile.rollover), profile.rollover).to };
+  const first = attended.find((e) => e.start_ts >= next.from && e.start_ts < next.to);
+  const owed = db.prepare("SELECT id, title, deadline_ts FROM tasks WHERE status IN ('todo', 'in_progress') AND deadline_ts >= ? AND deadline_ts < ? ORDER BY deadline_ts, id LIMIT 1").get(next.from, next.to);
+  return {
+    ...facts, today, freedom: today.freedom, day: today.day, dayEnd, events,
+    workHours: work.length ? { from: Math.min(...work.map((w) => w.start_ts)), to: Math.max(...work.map((w) => w.end_ts)) } : null,
+    done, worked_minutes: Math.floor(worked / MIN), owedOpen,
+    tomorrow: { first_commitment: first ? { id: first.id, title: first.title, start_ts: first.start_ts } : null, first_owed: owed ? { task_id: owed.id, title: owed.title, deadline_ts: owed.deadline_ts } : null },
+    attendedEndedToday: attended.some((e) => e.end_ts >= span.from && e.end_ts <= now),
+    datedDoneToday: done.some((t) => t.deadline_ts != null),
+  };
+}
+
+/** GET /api/briefing and "brief me", "how did today go": read, never pushed. → briefingOf's answer */
+export function readBriefing(db, now, deps, kind) {
+  return briefingOf(kind, readBriefingFacts(db, now, deps), now);
+}
+
+/** "Nothing more is owed today", as asked for ("anything I should know"), or null. */
+export function readDayClear(db, now, deps) {
+  const facts = readBriefingFacts(db, now, deps);
+  return dayClearWords(facts, { dayEnd: facts.dayEnd, now });
 }

@@ -2,7 +2,8 @@
 // its input at the moment of the request. Reading writes nothing; the check plans in memory and
 // stores nothing; taking the time it found is one act. Full sign-in only: no token scope reaches these routes (the spoken door is POST
 // /api/say).
-import { readToday, readObligations, checkFreedom, CheckError, explainRecommendation, explainBlock, explainIssue } from '../today.js';
+import { readToday, readObligations, checkFreedom, CheckError, explainRecommendation, explainBlock, explainIssue, readBriefing } from '../today.js';
+import { KINDS as BRIEFINGS } from '../briefing.js';
 import { coachingOf, explainNudge } from '../nudge-store.js';
 import { currentSession, endedSession } from '../focus-sessions.js';
 
@@ -15,10 +16,10 @@ import { currentSession, endedSession } from '../focus-sessions.js';
  * What this server can do beyond reading, said with Today so a page knows without asking again:
  * take a change back (POST /api/journal/:id/undo), plan the rest of the day again (POST
  * /api/day/reset), take time off (POST /api/freedom/take), keep focus sessions (POST /api/focus/*)
- * and speak up (GET /api/nudges, POST /api/nudges/answer; `coaching` on Today). A server without
- * `can` has none of them.
+ * and speak up (GET /api/nudges, POST /api/nudges/answer; `coaching` on Today), and say the day in
+ * brief and in review when asked (GET /api/briefing, 7b). A server without `can` has none of them.
  */
-export const CAN = Object.freeze({ undo: true, reset: true, take: true, focus: true, nudges: true });
+export const CAN = Object.freeze({ undo: true, reset: true, take: true, focus: true, nudges: true, brief: true });
 
 /**
  * GET /api/today: readToday, with the open session (`session`, or null), a session that lapsed in the
@@ -45,6 +46,12 @@ export function installToday(app, { db, deps, now, take, actorOf }) {
     res.json({ ...todayWithSession(db, at, deps), can: CAN, coaching: coachingOf(db, at) });
   });
   app.get('/api/obligations', (req, res) => res.json(readObligations(db, now(), deps)));
+  // The day in brief (morning) or in review (evening): an answer, read when asked, never pushed (7b, N31).
+  app.get('/api/briefing', (req, res) => {
+    const { kind } = req.query;
+    if (!BRIEFINGS.includes(kind)) return res.status(400).json({ error: 'Invalid kind', code: 'invalid_request', fields: { kind: 'invalid' } });
+    return res.json(readBriefing(db, now(), deps, kind));
+  });
   app.get('/api/freedom/check', (req, res) => {
     const { minutes, from, span } = req.query;
     try {

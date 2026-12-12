@@ -924,8 +924,10 @@ const VOICE = {
   nudge_let_slip: ['let it slip'],
   quiet_on: ['be quiet', 'quiet please', 'do not disturb', "don't disturb", 'no interruptions', 'quiet for an hour', 'quiet for 30 minutes', 'quiet until tomorrow', 'be quiet until tomorrow morning'],
   quiet_off: ['you can talk again', 'quiet off', 'end quiet'],
+  brief_morning: ['brief me', 'morning briefing', 'give me the briefing', 'what does today look like'],
+  brief_evening: ['how did today go', 'how did my day go', 'evening review', 'good night', 'Goodnight!'],
 };
-const VOICE_THOUGHTS = ['a quiet evening walk idea', 'later this week call the plumber', 'why the meeting moved', 'not now but remind me about the dentist',
+const VOICE_THOUGHTS = ['brief me on the roof quote', 'good night out with Sam on Friday', 'a quiet evening walk idea', 'later this week call the plumber', 'why the meeting moved', 'not now but remind me about the dentist',
   "let it slip into next week's plan", 'quiet weekend at the lake', 'got it from the shop', 'repeat that recipe for Sam'];
 
 test('7b: each nudge sentence is recognised, and its near misses stay thoughts', () => {
@@ -1022,4 +1024,15 @@ test('7b: the answers by voice go through the service bound to the sentence', ()
   assert.deepEqual(calls, [{ id: 'up', verb: 'not_now' }, { id: 'up', verb: 'start' }, { id: 'last', verb: 'let_slip' }, { minutes: 30 }, {}, { off: true }]);
   db.prepare("UPDATE nudges SET status = 'answered'").run();
   assert.equal(runIntent(db, 'nudge_ack', { ...deps, text: 'got it' }).spoken, 'I have not said anything in the last 15 minutes. Nothing was changed.');
+});
+
+test('7b: the brief and the review are read through the service and said as it says them', () => {
+  const { db } = setup();
+  const asked = [];
+  const briefing = (now, kind) => { asked.push(kind); return { kind, status: 'confirmed', lines: [{ term: 'free' }], spoken: `The ${kind} brief.` }; };
+  const morning = runIntent(db, 'brief_morning', { now: NOW, briefing });
+  assert.equal(morning.spoken, 'The morning brief.');
+  assert.deepEqual(morning.results[0], { type: 'answer', action: 'found', topic: 'brief_morning', items: [], data: { kind: 'morning', lines: [{ term: 'free' }], status: 'confirmed' } });
+  assert.equal(runIntent(db, 'brief_evening', { now: NOW, briefing }).spoken, 'The evening brief.');
+  assert.deepEqual(asked, ['morning', 'evening']);
 });

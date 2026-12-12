@@ -37,9 +37,9 @@ describe('today', () => {
     }
   });
 
-  test('Today says what this server can do (6a, 6b, 7a): take a change back, plan the day again, take time off, focus, speak up', async () => {
+  test('Today says what this server can do (6a, 6b, 7a, 7b): take a change back, plan the day again, take time off, focus, speak up, brief', async () => {
     const { data } = await get('/today');
-    assert.deepEqual(data.can, { undo: true, reset: true, take: true, focus: true, nudges: true });
+    assert.deepEqual(data.can, { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true });
   });
 
   test('today says can.nudges and the nudge that is waiting: none yet', async () => {
@@ -115,8 +115,35 @@ describe('today', () => {
     await del(`/tasks/${a.task.id}`);
   });
 
+  test('the day in brief and in review: read when asked, writing nothing; another kind is refused (7b)', async () => {
+    const { data: created } = await post('/tasks', { title: 'Expenses', duration_minutes: 30, deadline_ts: Date.now() + 2 * 60 * MIN, deadline_kind: 'hard' });
+    const { data: rev } = await get('/revision');
+    for (const kind of ['morning', 'evening']) {
+      const { status, data } = await get(`/briefing?kind=${kind}`);
+      assert.equal(status, 200, kind);
+      assert.deepEqual(Object.keys(data).sort(), ['day', 'kind', 'lines', 'spoken', 'status', 'unknowns']);
+      assert.equal(data.kind, kind);
+      assert.ok(data.spoken.split(/\s+/).length < 60, data.spoken);
+      assert.ok(data.lines.every((l) => typeof l.term === 'string'));
+    }
+    assert.ok((await get('/briefing?kind=morning')).data.lines.some((l) => l.term === 'work_hours'));
+    for (const p of ['/briefing', '/briefing?kind=weekly', '/briefing?kind=']) {
+      const { status, data } = await get(p);
+      assert.equal(status, 400, p);
+      assert.deepEqual(data, { error: 'Invalid kind', code: 'invalid_request', fields: { kind: 'invalid' } });
+    }
+    for (const text of ['brief me', 'how did today go']) {
+      const { status, data } = await post('/say', { text });
+      assert.equal(status, 200, text);
+      assert.equal(data.results[0].topic, text === 'brief me' ? 'brief_morning' : 'brief_evening');
+      assert.equal(typeof data.spoken, 'string');
+    }
+    assert.equal((await get('/revision')).data.revision, rev.revision, 'asking writes nothing');
+    await del(`/tasks/${created.task.id}`);
+  });
+
   test('the routes need a sign-in', async () => {
-    for (const p of ['/today', '/obligations', '/freedom/check?minutes=60', '/explain']) {
+    for (const p of ['/today', '/obligations', '/freedom/check?minutes=60', '/explain', '/briefing?kind=morning']) {
       assert.equal((await server.api(p, { auth: false })).status, 401, p);
     }
   });

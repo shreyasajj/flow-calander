@@ -1,7 +1,7 @@
 // HTTP routes of the capture inbox (docs/API.md §2) and the loop that retries what the model
 // could not interpret yet, which also forgets answered questions after a week. Captured text is
 // never written to the log.
-import { readToday, readObligations, checkFreedom, explainRecommendation } from '../today.js';
+import { readToday, readObligations, checkFreedom, explainRecommendation, readBriefing, readDayClear } from '../today.js';
 import { chatJson } from '../llm.js';
 import { extractionPrompt, EXTRACT_SCHEMA } from '../extract.js';
 import { normalizeTask, normalizeContext, insertTask } from '../tasks.js';
@@ -158,6 +158,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     obligations: (now) => readObligations(db, now, planDeps),
     check: (now, query) => checkFreedom(db, now, planDeps, query),
     explain: (now) => explainRecommendation(db, now, planDeps),
+    briefing: (now, kind) => readBriefing(db, now, planDeps, kind),
+    dayClear: (now) => readDayClear(db, now, planDeps),
   };
   app.post('/api/say', handle(async (req, res) => {
     let result;

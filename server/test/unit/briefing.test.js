@@ -1,0 +1,120 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock.
+// Unit: the day in brief and in review, and "nothing more is owed today" (src/briefing.js), from
+// facts written out by hand: a workday morning, a day off, an overloaded day, an evening with two
+// things done and one moved, an evening with nothing done; when nothing more is owed and when not;
+// and N31: these are answers, called from the routes and intents that ask and from nothing else.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { briefingOf, dayClearOf, dayClearWords, MAX_WORDS } from '../../src/briefing.js';
+
+const MIN = 60 * 1000;
+const H = 60 * MIN;
+/** Tuesday 8 January 2030, 08:00 UTC. */
+const MORNING = Date.UTC(2030, 0, 8, 8);
+const EVENING = Date.UTC(2030, 0, 8, 19);
+const DAY_END = Date.UTC(2030, 0, 8, 23);
+const words = (text) => text.split(/\s+/).length;
+
+/** Facts as readBriefingFacts gives them, with nothing in them unless given. */
+function facts(over = {}) {
+  const today = { next_action: null, obligations: [], overload: null, freedom: { free: true, until: null, caution: [], open_minutes_today: 0 }, ...over.today };
+  return {
+    day: '2030-01-08', status: 'confirmed', unknowns: [], dayEnd: DAY_END, events: [], workHours: null, done: [], worked_minutes: 0, owedOpen: [],
+    tomorrow: { first_commitment: null, first_owed: null }, attendedEndedToday: false, datedDoneToday: false, ...over, today, freedom: today.freedom,
+  };
+}
+
+test('a workday morning: the first commitment and when to leave, work hours, where to start, what is due, free time', () => {
+  const brief = briefingOf('morning', facts({
+    events: [{ id: 'e1', title: 'Dentist', start_ts: MORNING + 2 * H, end_ts: MORNING + 3 * H, leave_at: MORNING + 90 * MIN }, { id: 'e2', title: 'Standup', start_ts: MORNING + 5 * H, end_ts: MORNING + 5.25 * H, leave_at: MORNING + 5 * H }],
+    workHours: { from: MORNING + H, to: MORNING + 9 * H },
+    today: {
+      next_action: { kind: 'task', task_id: 't1', title: 'Report' },
+      obligations: [{ task_id: 't1', title: 'Report' }, { task_id: 't2', title: 'Expenses', deadline_ts: MORNING + 10 * H }],
+      freedom: { free: false, until: null, caution: [], open_minutes_today: 120 },
+    },
+  }), MORNING);
+  assert.equal(brief.spoken, '2 commitments: ‘Dentist’ at 10 AM, leave at 9:30 AM. Work from 9 AM to 5 PM. Start with ‘Report’; ‘Expenses’ is due at 6 PM. 2 hours of your own time today.');
+  assert.deepEqual(brief.lines.map((l) => l.term), ['commitments', 'work_hours', 'top', 'free']);
+  assert.ok(brief.lines.every((l) => l.said === undefined), 'the lines carry data, not words');
+});
+
+test('a day off: nothing planned, and nothing invented', () => {
+  const brief = briefingOf('morning', facts(), MORNING);
+  assert.equal(brief.spoken, 'Nothing is planned today.');
+  assert.deepEqual(brief.lines, []);
+});
+
+test('an overloaded day: the date that no longer fits, the overload, the inbox, and that it is an estimate; under 60 words', () => {
+  const brief = briefingOf('morning', facts({
+    status: 'estimated', unknowns: [{ type: 'inbox_open', count: 2 }],
+    events: [{ id: 'e1', title: 'Quarterly planning with the whole regional sales team', start_ts: MORNING + H, end_ts: MORNING + 4 * H, leave_at: MORNING + H }],
+    workHours: { from: MORNING + H, to: MORNING + 9 * H },
+    today: {
+      next_action: { kind: 'task', task_id: 't1', title: 'Board deck for the annual general meeting' },
+      obligations: [{ task_id: 't2', title: 'Tax return for the household and the business', deadline_ts: MORNING + 8 * H }],
+      overload: { work: {} },
+      freedom: { free: false, until: null, caution: [{ task_id: 't2', title: 'Tax return for the household and the business' }], open_minutes_today: 0 },
+    },
+  }), MORNING);
+  assert.ok(words(brief.spoken) < MAX_WORDS, `${words(brief.spoken)} words`);
+  assert.deepEqual(brief.lines.map((l) => l.term).slice(0, 3), ['commitments', 'work_hours', 'top']);
+  assert.ok(brief.lines.length < 7, 'a line that does not fit is left out');
+  const all = briefingOf('morning', facts({ status: 'estimated', unknowns: [{ type: 'inbox_open', count: 1 }], today: { overload: {}, freedom: { free: false, until: null, caution: [{ task_id: 't2', title: 'Tax' }], open_minutes_today: 0 } } }), MORNING);
+  assert.equal(all.spoken, '‘Tax’ no longer fits before its date. There is more to do than time to do it in. One thing in the inbox to sort. This is an estimate: some of what you told Flow is not sorted yet.');
+});
+
+test('an evening with two things done and one moved: what was done, where the plan holds what is left, tomorrow; it asks for what is on your mind', () => {
+  const review = briefingOf('evening', facts({
+    done: [{ id: 't1', title: 'Report', completed_at: EVENING - 3 * H }, { id: 't2', title: 'Invoice', completed_at: EVENING - H }],
+    worked_minutes: 150,
+    owedOpen: [{ task_id: 't3', title: 'Expenses', planned_at: EVENING + 15 * H }],
+    tomorrow: { first_commitment: { id: 'e9', title: 'Standup', start_ts: EVENING + 14 * H }, first_owed: null },
+  }), EVENING);
+  assert.equal(review.spoken, 'Done today: ‘Report’ and ‘Invoice’. 150 minutes in focus. ‘Expenses’ is planned for tomorrow at 10 AM. Next: ‘Standup’ tomorrow at 9 AM. Anything on your mind? Say it and I\'ll keep it.');
+  assert.deepEqual(review.lines.map((l) => l.term), ['done', 'planned_next', 'tomorrow']);
+});
+
+test('an evening with nothing done: no done line at all, straight to what is owed and to tomorrow', () => {
+  const review = briefingOf('evening', facts({
+    owedOpen: [{ task_id: 't3', title: 'Expenses', planned_at: null }],
+    tomorrow: { first_commitment: null, first_owed: { task_id: 't4', title: 'Visa form', deadline_ts: EVENING + 17 * H } },
+  }), EVENING);
+  assert.equal(review.spoken, '‘Expenses’ was due today and is not done. Next: ‘Visa form’ due tomorrow at 12 PM. Anything on your mind? Say it and I\'ll keep it.');
+  assert.ok(!review.lines.some((l) => l.term === 'done'));
+});
+
+test('nothing more is owed: only when the rest of the day is free, nothing is cautioned, the answer is not an estimate, and something was owed today', () => {
+  const owed = { attendedEndedToday: true };
+  assert.deepEqual(dayClearOf(facts(owed), { dayEnd: DAY_END }), { reason: [{ term: 'day_clear' }] });
+  assert.equal(dayClearOf(facts(), { dayEnd: DAY_END }), null, 'a day with nothing owed says nothing');
+  assert.deepEqual(dayClearOf(facts({ datedDoneToday: true }), { dayEnd: DAY_END }), { reason: [{ term: 'day_clear' }] });
+  assert.equal(dayClearOf(facts({ ...owed, today: { freedom: { free: true, until: DAY_END - H, caution: [], open_minutes_today: 0 } } }), { dayEnd: DAY_END }), null, 'something before the day ends');
+  assert.deepEqual(dayClearOf(facts({ ...owed, today: { freedom: { free: true, until: DAY_END, caution: [], open_minutes_today: 0 } } }), { dayEnd: DAY_END }), { reason: [{ term: 'day_clear' }] });
+  assert.equal(dayClearOf(facts({ ...owed, today: { freedom: { free: false, until: null, caution: [], open_minutes_today: 0 } } }), { dayEnd: DAY_END }), null, 'not free');
+  assert.equal(dayClearOf(facts({ ...owed, today: { freedom: { free: true, until: null, caution: [{ task_id: 't' }], open_minutes_today: 0 } } }), { dayEnd: DAY_END }), null, 'cautioned');
+  assert.equal(dayClearOf(facts({ ...owed, status: 'estimated', unknowns: [{ type: 'captures_pending', count: 1 }] }), { dayEnd: DAY_END }), null, 'an unsorted thought: not yet');
+  // An item open in the inbox is said, not a reason to stay silent.
+  const inbox = facts({ ...owed, status: 'estimated', unknowns: [{ type: 'inbox_open', count: 2 }] });
+  assert.equal(dayClearWords(inbox, { dayEnd: DAY_END, now: EVENING }), 'The rest of today is yours. 2 things in the inbox can wait for a free minute.');
+  assert.equal(dayClearWords(facts(), { dayEnd: DAY_END, now: EVENING }), null);
+  const review = briefingOf('evening', facts(owed), EVENING);
+  assert.equal(review.spoken, 'The rest of today is yours. Anything on your mind? Say it and I\'ll keep it.');
+});
+
+test('N31 answers, never alerts: briefingOf and dayClearOf are called by the readers the routes and intents use, and by nothing else; never by the tick', () => {
+  const src = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../src');
+  const files = fs.readdirSync(src, { recursive: true }).filter((f) => f.endsWith('.js') && f !== 'briefing.js');
+  const callers = (name) => files.flatMap((f) => fs.readFileSync(path.join(src, f), 'utf8').split('\n')
+    .filter((line) => new RegExp(`\\b${name}\\(`).test(line) && !/^\s*(?:\*|\/\/)/.test(line) && !new RegExp(`function ${name}\\(`).test(line)).map(() => f));
+  assert.deepEqual([...new Set(callers('briefingOf'))], ['today.js']);
+  assert.deepEqual([...new Set(callers('dayClearWords'))], ['today.js']);
+  assert.deepEqual([...new Set(callers('dayClearOf'))], []);
+  assert.deepEqual([...new Set(callers('readBriefing'))].sort(), ['routes/capture.js', 'routes/today.js']);
+  assert.deepEqual([...new Set(callers('readDayClear'))], ['routes/capture.js']);
+  const index = fs.readFileSync(path.join(src, 'index.js'), 'utf8');
+  assert.ok(!/briefing|readDayClear|dayClear/i.test(index), 'the tick, and the server around it, never brief');
+});

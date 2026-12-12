@@ -13,7 +13,7 @@ import { actorOf, dataChanges, note } from './journal.js';
 
 const DEFAULT_WAIT_MS = 5000;
 /** The questions of P5: answered from today.js. */
-const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why']);
+const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why', 'brief_morning', 'brief_evening']);
 /** The commands of P6 and the verb of their act (a failure is noted with it), and the replan reason. */
 const ACTS = {
   day_reset: 'day.reset', time_off: 'time.off', undo: 'journal.undo',
@@ -91,7 +91,7 @@ export async function say(db, body, headerKey, principal, deps) {
       const { spoken, results } = runIntent(db, commanded, {
         now: deps.now(), text: capture.text,
         startDay: (now, options) => deps.startDay(now, { ...options, ...who }),
-        today: deps.today, obligations: deps.obligations, check: deps.check, explain: deps.explain,
+        today: deps.today, obligations: deps.obligations, check: deps.check, explain: deps.explain, briefing: deps.briefing,
         reset: (now) => deps.reset(now, who), take: (now, query) => deps.take(now, query, who), undo: (id, now) => deps.undo(id, now, who),
         focus: (now, verb, options) => deps.focus(now, verb, options, who),
         answerNudge: (now, answer) => deps.answerNudge(now, answer, who), quiet: (now, body) => deps.quiet(now, body, who), dayClear: deps.dayClear,

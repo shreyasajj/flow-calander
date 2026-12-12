@@ -424,7 +424,7 @@ describe('the routes', () => {
     assert.deepEqual([none.status, none.data.code], [404, 'not_found']);
   });
 
-  test('reading today, the list, pending, the old list, status and explain writes nothing (N17)', async () => {
+  test('reading today, the list, pending, the old list, status, explain, the briefings and the channel writes nothing (N17)', async () => {
     // Something a pass would say: only the tick may say it.
     const start = Date.now() + 8 * MIN;
     await api('/events', { method: 'POST', body: { title: 'Unsaid', start_ts: start, end_ts: start + 15 * MIN } });
@@ -436,7 +436,8 @@ describe('the routes', () => {
     }));
     const before = snapshot();
     const revision = (await api('/revision')).data.revision;
-    for (const p of ['/today', '/nudges', '/nudges?limit=1', '/nudges/pending', '/notifications', '/status', '/explain?type=nudge&id=why1', '/explain?type=issue&id=x', '/explain']) {
+    for (const p of ['/today', '/nudges', '/nudges?limit=1', '/nudges/pending', '/notifications', '/status', '/explain?type=nudge&id=why1', '/explain?type=issue&id=x', '/explain',
+      '/briefing?kind=morning', '/briefing?kind=evening', '/nudges/channel']) {
       assert.ok((await api(p)).status < 500, p);
     }
     assert.deepEqual(snapshot(), before);

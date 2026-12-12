@@ -9,7 +9,7 @@ process.env.TZ = process.env.NUDGE_TZ ?? 'UTC';
 // Assistant failing, refusing or hanging, a phone's report, and the database closed and opened.
 // Judged through the ledger after each tick: N20 decided once, N25 one nudge one sound, N26 nothing
 // with the switch off or the channel removed, N27 withdrawn on every channel it reached, N28 no
-// repeats, N30 no title where it may not go; and N32 a relayed answer is the same answer.
+// repeats, N30 no title where it may not go, N31 no day_clear row; and N32 a relayed answer is the same answer.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
@@ -294,6 +294,9 @@ async function walk(seed) {
       const text = logs.join('\n').toLowerCase();
       for (const t of [...titles, URL_.toLowerCase(), TOKEN.toLowerCase()]) assert.ok(!text.includes(t), `${label}: "${t}" in a log line`);
       if (!mine.length) return NOT_JUDGED;
+    });
+    L.check('N31 answers, never alerts: no row of kind day_clear, and no delivery names one', label, () => {
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE kind = 'day_clear'").get().n, 0, `${label}: a day_clear row`);
     });
     for (const c of mine) L.tally(`${c.kind} ${c.outcome}`);
   }
