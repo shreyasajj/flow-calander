@@ -221,6 +221,22 @@ test('Not now on a hard date says the last call\'s time; on a soft date, today',
   assert.equal(db.prepare("SELECT silenced_until FROM nudges WHERE id = 'x2'").get().silenced_until, Date.UTC(2030, 0, 7, 23, 30));
 });
 
+test('quiet over the time a Not now promised says that promise waits too; quiet that ends before it does not', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  const friday = Date.UTC(2030, 0, 11, 12);
+  said(db, { id: 'x1', kind: 'start', fact: String(friday), reason: [{ term: 'past_recommended_start', at: T0 }, { term: 'deadline', deadline_ts: friday, deadline_kind: 'hard' }] });
+  db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, created_at, updated_at)
+    VALUES ('lc', 'last_call:report:x', 'last_call', 'task', 'report', ?, 1, ?, ?, 'T', 'B', 'D', '[]', 'pending', 1, 1)`).run(String(friday), T0 + 5 * H + 25 * MIN, T0 + 5 * H + 40 * MIN);
+  const plain = setQuiet(db, T0, deps, {}).said;
+  assert.equal(plain, 'Quiet until 11:30 PM, except when it is time to leave or a fixed date is at stake.');
+  answerNudge(db, T0, deps, { id: 'x1', verb: 'not_now' });
+  assert.equal(setQuiet(db, T0 + MIN, deps, {}).said, `${plain} One thing I promised to say waits too.`);
+  assert.equal(setQuiet(db, T0 + MIN, deps, { minutes: 60 }).said, 'Quiet until 11:01 AM, except when it is time to leave or a fixed date is at stake.');
+  // Said since (or gone): nothing is promised any more.
+  db.prepare("UPDATE nudges SET status = 'sent', sent_at = ? WHERE id = 'lc'").run(T0 + 2 * MIN);
+  assert.equal(setQuiet(db, T0 + 3 * MIN, deps, {}).said, plain);
+});
+
 test('Let it slip leaves one line and silences the task; a new date speaks', () => {
   const due = T0 + 4 * H;
   const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 600, deadline_ts: due, deadline_kind: 'hard' }] });
