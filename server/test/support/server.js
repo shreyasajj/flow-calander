@@ -126,6 +126,7 @@ export async function startServer(env = {}, { dataDir: keptDir, dayShape = false
     port,
     api,
     logs,
+    dataDir,
     setToken: (t) => { token = t; },
     async stop() {
       process.removeListener('exit', killOnExit);
@@ -138,6 +139,33 @@ export async function startServer(env = {}, { dataDir: keptDir, dayShape = false
       if (!keptDir) fs.rmSync(dataDir, { recursive: true, force: true });
     },
   };
+}
+
+/**
+ * Wait until nothing in the server can move the revision by itself: no capture queued, retried or
+ * being sorted (GET /api/status `captures.pending`), and the start-up tick's nudge pass done (kv
+ * `nudges_armed_at`, read beside the server). A test that reads the revision, makes a call and
+ * expects it unmoved awaits this before its first read, on a server whose tick (TICK_MS) is longer
+ * than its file's run. Throws, naming what is still moving, after `timeout`.
+ */
+export async function settled(server, { timeout = 15000 } = {}) {
+  let last = '';
+  try {
+    await waitFor(async () => {
+      const { data } = await server.api('/status');
+      const db = new Database(path.join(server.dataDir, 'flow.db'), { readonly: true });
+      let armed;
+      try {
+        armed = db.prepare("SELECT 1 FROM kv WHERE key = 'nudges_armed_at'").get();
+      } finally {
+        db.close();
+      }
+      last = `${data.captures.pending} capture(s) queued (last error: ${data.captures.last_error}); start-up pass ${armed ? 'done' : 'not done'}`;
+      return data.captures.pending === 0 && Boolean(armed);
+    }, { timeout, interval: 50, what: 'the server to settle' });
+  } catch (e) {
+    throw new Error(`${e.message}: ${last}`, { cause: e });
+  }
 }
 
 /** Tasks the seed data creates on a fresh database; most tests clear them. */

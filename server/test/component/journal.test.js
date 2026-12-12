@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { startServer, clearSeed, waitFor } from '../support/server.js';
+import { startServer, clearSeed, waitFor, settled } from '../support/server.js';
 import { startFake, UNREACHABLE } from '../support/fakes.js';
 import { registeredRoutes } from '../support/routes.js';
 import { JOURNALED } from '../../src/journal-triggers.js';
@@ -22,7 +22,9 @@ let ollama;
 
 before(async () => {
   ollama = await startFake();
-  server = await startServer({ APP_PASSWORD: PASSWORD, CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100', CAPTURE_LLM_TIMEOUT_MS: '2000' }, { dataDir });
+  // The tick runs once at start-up and not again during the file (it takes well under an hour): a
+  // test that expects the revision unmoved is not moved by a tick (E3).
+  server = await startServer({ APP_PASSWORD: PASSWORD, TICK_MS: String(60 * MIN), CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100', CAPTURE_LLM_TIMEOUT_MS: '2000' }, { dataDir });
   await clearSeed(server);
   await server.api('/settings', { method: 'PUT', body: { ollama: { url: ollama.url, model: 'test-model' } } });
 });
@@ -419,8 +421,11 @@ function whatMoved(a, b) {
 
 describe('recent changes and undo over HTTP', () => {
   const revision = async () => (await server.api('/revision')).data.revision;
-  /** The revision now and what could move it, read together. */
-  const still = async () => ({ rev: await revision(), seen: movers() });
+  /** The revision now and what could move it, read together, once nothing else can move it (settled). */
+  const still = async () => {
+    await settled(server);
+    return { rev: await revision(), seen: movers() };
+  };
   /** Fails, naming what moved, when the revision is not `at.rev`. */
   const assertStill = async (at, why) => {
     const now = await revision();
