@@ -259,4 +259,40 @@ export const MUTATIONS = {
     edits: [['src/today.js', 'const issue = readPlan(db).issues.find((i) => i.task_id === taskId);', 'const issue = readPlan(db).issues[0];']],
     must: ["explain an issue: the stored plan's own issue for the task, its reasons and options, and no plan made"],
   },
+  // Phase 7b Task 16: Home Assistant (N20, N25–N28, N30, N32, judged in the channel walk).
+  'Home Assistant is given what was said quietly': {
+    file: 'nudge-channel-properties.test.js',
+    edits: [['src/nudge-channels.js', "if (!ch.active || quiet || row.level < 1 || row.kind === 'message') return null;", "if (!ch.active || row.kind === 'message') return null;"]],
+    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+  },
+  'Home Assistant is given what a phone holds': {
+    file: 'nudge-channel-properties.test.js',
+    edits: [['src/nudge-channels.js', "return armed ? null : 'home_assistant';", "return 'home_assistant';"]],
+    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+  },
+  'a message is sent with the switch off': {
+    file: 'nudge-channel-properties.test.js',
+    edits: [['src/nudge-channels.js', 'const sending = ch.on && ch.ready;', 'const sending = ch.ready;']],
+    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+  },
+  'a nudge that ended is never cleared': {
+    file: 'nudge-channel-properties.test.js',
+    edits: [['src/nudge-channels.js', "          set(r.id, { status: 'withdrawn', withdrawn_at: null, error: 'clear:0' });\n          clears.push({ ...r, tries: 0 });\n", '']],
+    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+  },
+  'what Home Assistant accepted is sent again': {
+    file: 'nudge-channel-properties.test.js',
+    edits: [['src/nudge-channels.js', "set(r.id, { status: 'sent', sent_at: now, next_attempt_at: null });", "set(r.id, { status: 'pending', sent_at: now, next_attempt_at: null });"]],
+    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+  },
+  'titles reach the phone with titles off': {
+    file: 'nudge-channel-properties.test.js',
+    edits: [['src/ha-adapter.js', 'message: titles ? words.detail : words.body', 'message: words.detail']],
+    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+  },
+  'a relayed answer is answered a moment later': {
+    file: 'nudge-channel-properties.test.js',
+    edits: [['src/nudge-store.js', 'const set = answerFields(all, row, verb, now, { via, dayEnd });', "const set = answerFields(all, row, verb, via === 'home_assistant' ? now + 1 : now, { via, dayEnd });"]],
+    must: ['N32 a relayed answer is the same answer: every table equal but for answered_via and the actor; idempotent; the same undo'],
+  },
 };
