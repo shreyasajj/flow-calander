@@ -519,8 +519,21 @@ export function advanceSessions(db, now, deps) {
   return null;
 }
 
-/** Why a session at its until does not go on by itself (null: it does). */
+/**
+ * Why a session at its until does not go on by itself (null: it does). When going on cannot be
+ * judged (the planner or its settings throw), 'unjudged': Flow does not go on by itself with
+ * something it could not check, and the session ends at its until.
+ */
 function whyNotContinue(db, now, deps, s, profile, stepMs) {
+  try {
+    return judgeContinue(db, now, deps, s, profile, stepMs);
+  } catch (e) {
+    console.warn(`going on could not be judged: ${e.message}`);
+    return 'unjudged';
+  }
+}
+
+function judgeContinue(db, now, deps, s, profile, stepMs) {
   if (levelOf(db, deps, 'session.continue') !== 'auto') return 'off';
   if (now - s.until > LATE_MS) return 'late';
   if (s.until + stepMs - s.held_from > profile.focus.max * MIN) return 'longest_session';

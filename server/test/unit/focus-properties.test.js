@@ -34,7 +34,7 @@ const MONDAY = new Date(2030, 0, 7).getTime();
 const SEEDS = Number(process.env.FOCUS_SEEDS ?? 120);
 const STEPS = 36;
 const VERBS = ['pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon'];
-const OPS = ['start', 'start', 'start', ...VERBS, 'extend', 'extend', 'report', 'advance', 'advance', 'until', 'tick', 'tick', 'reset', 'timeoff', 'reopen', 'undo', 'undo', 'elsewhere', 'delete', 'since', 'startday'];
+const OPS = ['start', 'start', 'start', ...VERBS, 'extend', 'extend', 'report', 'advance', 'advance', 'until', 'tick', 'tick', 'reset', 'timeoff', 'reopen', 'undo', 'undo', 'elsewhere', 'delete', 'since', 'startday', 'broken'];
 
 let n = 0;
 const uid = () => `id${++n}`;
@@ -147,7 +147,7 @@ function wentOn(db, now, s, before, planBefore, at, prior) {
 }
 
 test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã— ${STEPS} steps)`, () => {
-  const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release', 'plan-only undone', 'kept working', 'start undone at once', 'start on a pin', 'day started in a session'].map((k) => [k, 0]));
+  const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release', 'plan-only undone', 'kept working', 'start undone at once', 'start on a pin', 'day started in a session', 'unjudged'].map((k) => [k, 0]));
   for (let seed = 1; seed <= SEEDS; seed++) {
     const rnd = seeded(9100 + seed * 13);
     const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
@@ -288,6 +288,26 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
         assert.equal(db.transaction(() => advanceSessions(db, now, deps))(), null, at);
         assert.equal(lastRow(db), row, at);
         replanIfDue(db, now, deps);
+      } else if (op === 'broken') {
+        // One step in which the plan cannot be made (deps.getSettings throws inside it): the clock at the
+        // open session's until, then a pause, a stop or a done. Nothing throws but a refusal, the clock
+        // acts once at one instant, and the tick plans again afterwards (kv plan_dirty).
+        const due = openRow(db);
+        if (due?.state === 'running' && due.until > now) now = due.until + int(0, 2) * MIN;
+        const broken = { ...deps, getSettings: () => { throw new Error('planner down'); } };
+        const warn = console.warn;
+        console.warn = () => {};
+        try {
+          const did = db.transaction(() => advanceSessions(db, now, broken))();
+          if (did === 'lapsed' && JSON.parse(db.prepare("SELECT reason FROM journal WHERE verb = 'focus.lapse' ORDER BY rowid DESC LIMIT 1").get().reason).why === 'unjudged') seen.unjudged += 1;
+          const row = lastRow(db);
+          assert.equal(db.transaction(() => advanceSessions(db, now, broken))(), null, at);
+          assert.equal(lastRow(db), row, at);
+          tryIt(() => changeSession(db, now, broken, pick(['pause', 'stop', 'complete'])));
+        } finally {
+          console.warn = warn;
+        }
+        replanIfDue(db, now, deps);
       } else if (op === 'reset' || op === 'timeoff') {
         db.transaction(() => advanceSessions(db, now, deps))();
         const held = openRow(db);
@@ -412,9 +432,9 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
   }
   if (process.env.FOCUS_SEEN) console.log(JSON.stringify(seen));
   // The sequences are not trivial.
-  for (const k of ['start', 'pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon', 'extend', 'tick', 'reset', 'timeoff', 'undo', 'elsewhere', 'delete', 'since']) assert.ok(seen[k] >= SEEDS / 2, `${k}: ${seen[k]}`);
+  for (const k of ['start', 'pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon', 'extend', 'tick', 'reset', 'timeoff', 'undo', 'elsewhere', 'delete', 'since', 'broken']) assert.ok(seen[k] >= SEEDS / 2, `${k}: ${seen[k]}`);
   for (const k of ['granted', 'undone', 'undo refused', 'rested', 'short named', 'focus.lapse', 'focus.release']) assert.ok(seen[k] >= SEEDS / 20, `${k}: ${seen[k]}`);
-  for (const k of ['plan-only undone', 'kept working', 'day started in a session']) assert.ok(seen[k] >= SEEDS / 40, `${k}: ${seen[k]}`);
+  for (const k of ['plan-only undone', 'kept working', 'day started in a session', 'unjudged']) assert.ok(seen[k] >= SEEDS / 40, `${k}: ${seen[k]}`);
   for (const k of ['start undone at once', 'start on a pin']) assert.ok(seen[k] >= SEEDS / 4, `${k}: ${seen[k]}`);
 });
 

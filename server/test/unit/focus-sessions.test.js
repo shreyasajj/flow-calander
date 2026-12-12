@@ -709,6 +709,47 @@ test('when the plan cannot be made at a stop, a task with a hard date does not r
   assert.deepEqual(warned.map((w) => w.split(':')[0]), ['plan for the rest failed', 'plan after focus.stop failed']);
 });
 
+/** Run `fn` with console.warn recorded. → [fn's value, the lines warned] */
+function quietly(fn) {
+  const warn = console.warn;
+  const warned = [];
+  console.warn = (...a) => warned.push(a.join(' '));
+  try {
+    return [fn(), warned];
+  } finally {
+    console.warn = warn;
+  }
+}
+
+test('at until with a planner that throws, the session ends at its until, the line says unjudged, and the pass does not throw', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }] });
+  const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
+  const broken = { ...deps, getSettings: () => { throw new Error('planner down'); } };
+  const [did, warned] = quietly(() => db.transaction(() => advanceSessions(db, session.until + MIN, broken))());
+  assert.equal(did, 'lapsed');
+  const row = sessions(db)[0];
+  assert.deepEqual([row.state, row.ended_how, row.ended_at], ['ended', 'lapsed', session.until]);
+  assert.equal(task(db, 'a').done_minutes, 60, 'counted to until');
+  const line = db.prepare("SELECT * FROM journal WHERE verb = 'focus.lapse'").get();
+  assert.deepEqual([JSON.parse(line.reason).why, line.actor, line.policy], ['unjudged', 'system', 'session.close']);
+  assert.ok(warned.some((w) => /^going on could not be judged: planner down/.test(w)), warned.join('; '));
+  assert.equal(db.prepare("SELECT value FROM kv WHERE key = 'plan_dirty'").get()?.value, '1', 'the tick plans again');
+  assert.equal(quietly(() => db.transaction(() => advanceSessions(db, session.until + MIN, broken))())[0], null, 'a second pass does nothing');
+});
+
+test('a minute after until with a planner that throws, Pause, Stop and Done answer as after any lapse, never with the planner\'s error', () => {
+  for (const verb of ['pause', 'stop', 'complete']) {
+    const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }] });
+    const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
+    const broken = { ...deps, getSettings: () => { throw new Error('planner down'); } };
+    quietly(() => refused(() => changeSession(db, session.until + MIN, broken, verb), 'no_session'));
+    // The refusal rolls its call back; the tick's pass ends the session at its until.
+    assert.equal(quietly(() => db.transaction(() => advanceSessions(db, session.until + MIN, broken))())[0], 'lapsed', verb);
+    assert.deepEqual([sessions(db)[0].ended_how, sessions(db)[0].ended_at], ['lapsed', session.until], verb);
+    assert.equal(task(db, 'a').done_minutes, 60, verb);
+  }
+});
+
 test('the first tick after a long outage: a session lapses at until, a pause is released at fifteen minutes in, and a second tick does nothing', () => {
   // Running, until three hours ago: it ended at until, counted to until, not to now.
   {
