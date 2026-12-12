@@ -502,3 +502,29 @@ test('an extension into something already under way at until is refused at until
     }
   }
 });
+
+test('undo of Reset My Day after a session gives the plan before back, or is refused; it never says it took back what it did not', async () => {
+  const { resetMyDay } = await import('../../src/reset.js');
+  const { UndoError } = await import('../../src/undo.js');
+  const ahead = (db, now) => allBlocks(db).filter((b) => b.end_ts > now).map((b) => `${b.task_id}|${b.start_ts}|${b.end_ts}`).sort();
+  for (const then of ['start and stop', 'start and keep', 'nothing']) {
+    const { db, deps } = setup({ tasks: [{ id: 'report', duration_minutes: 120 }, { id: 'review', duration_minutes: 180 }, { id: 'x', duration_minutes: 60 }] });
+    const before = ahead(db, T0 + 20 * MIN);
+    const reset = resetMyDay(db, T0 + 20 * MIN, deps);
+    assert.ok(reset.journal, then);
+    const last = db.prepare('SELECT task_id FROM schedule_blocks ORDER BY start_ts DESC LIMIT 1').get().task_id;
+    if (then !== 'nothing') startSession(db, T0 + 21 * MIN, deps, { taskId: last, minutes: 30 });
+    if (then === 'start and stop') changeSession(db, T0 + 22 * MIN, deps, 'stop');
+    const now = T0 + 23 * MIN;
+    const just = ahead(db, now);
+    try {
+      const out = undo(db, reset.journal.id, now, deps);
+      const after = ahead(db, now);
+      const back = JSON.stringify(after) === JSON.stringify(before.filter((k) => Number(k.split('|')[2]) > now));
+      assert.ok(back || (JSON.stringify(after) !== JSON.stringify(just) && out.notes.some((x) => /new time/.test(x))), `${then}: took back, and nothing changed`);
+    } catch (e) {
+      assert.ok(e instanceof UndoError && e.code === 'moved_on' && /Nothing was changed/.test(e.message), then);
+      assert.deepEqual(ahead(db, now), just, then);
+    }
+  }
+});

@@ -515,5 +515,6 @@ function undoExtend(db, entry, now) {
 
 COMPENSATORS.set('focus.start', undoStart);
 COMPENSATORS.set('focus.extend', undoExtend);
-// A session changed after an act (every change of one leaves a focus line): the plan before that act no longer holds it.
-PLAN_INPUTS.push((db, entry) => Boolean(db.prepare("SELECT 1 FROM journal WHERE verb LIKE 'focus.%' AND rowid > (SELECT rowid FROM journal WHERE id = ?)").get(entry.id)));
+// A session changed after an act with row images (every change of one leaves a focus action line; a
+// refused extension's failure line changes nothing): the plan before that act no longer holds it.
+PLAN_INPUTS.push((db, entry) => Boolean(db.prepare("SELECT 1 FROM journal WHERE verb LIKE 'focus.%' AND kind = 'action' AND rowid > (SELECT rowid FROM journal WHERE id = ?)").get(entry.id)));

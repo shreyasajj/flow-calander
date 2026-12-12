@@ -400,12 +400,13 @@ function run(input, releaseBefore, drop = []) {
       const { before, after } = travelOf(task);
       // A pin is where the user put it. Anything else must still be free, with its way there and
       // back, in hours, after the earliest start (unless it is in progress: a block in progress
-      // always stays, so deferring a task never removes work under way) and, when kept beyond the
+      // always stays, so deferring a task never removes work under way; but a task resting after a
+      // session, input.rested, has no work under way in a block that starts this very moment) and, when kept beyond the
       // freeze window, not released and not past a hard deadline. Judged on the exact lists: a way
       // there that began off the grid still counts as free.
       const fits = contains(pads[areaOf(task)], b.start_ts - before, end + after) && (!shape || contains(free[areaOf(task)], b.start_ts, end));
       if (cls !== PINNED && (
-        (b.start_ts > now && b.start_ts < (task.earliest_start_ts ?? -Infinity))
+        ((b.start_ts > now || (b.start_ts === now && input.rested?.[task.id])) && b.start_ts < (task.earliest_start_ts ?? -Infinity))
         || !fits
         || (cls === KEPT && (b.start_ts < releaseBefore || (isHard(task) && end > task.deadline_ts)))
       )) continue;
@@ -973,7 +974,7 @@ const roundsOf = (input) => (input.shape ? SHAPED_SETTLE_ROUNDS : SETTLE_ROUNDS)
 /** The input of a run, from planSchedule's arguments. */
 function planInput({
   tasks, events, settings, now, previous: stored = [], fresh = false, releaseFrom, windows, busy = [], shape, previousShape: storedShape = [],
-  past: storedPast = [], days, previousRelaxed = [], rebuildDay, session,
+  past: storedPast = [], days, previousRelaxed = [], rebuildDay, session, rested,
 }) {
   // Start my day: what the plan held in the day just started that began before now (not pinned)
   // did not happen while the owner slept: it is not carried, not even a block "in progress", and
@@ -999,6 +1000,9 @@ function planInput({
   const input = { tasks, events, settings, now, previous, released, releaseFrom: fresh ? -Infinity : releaseFrom ?? Infinity, areas, fixed, busy, merged: new Map(), orders: new WeakMap(), bases: new WeakMap() };
   // A running session (heldOf): absent, exactly the plan without one.
   if (session) input.session = session;
+  // Tasks resting after a session (task id → until): their earliest start already says so; a block of
+  // one that starts at now is not taken for work under way.
+  if (rested) input.rested = rested;
   // The rules are added only when given: without them every step is the plan of P3.
   if (shape) {
     const rules = rulesOf(shape);

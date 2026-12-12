@@ -391,7 +391,15 @@ test('an undo that is refused changes nothing, and undo twice is undo once', () 
     // Undo twice is undo once.
     const last = randomAct(db, (now += 5 * MIN), rnd) ?? edit(db, now, touched ? 'a' : db.prepare('SELECT id FROM tasks').get()?.id ?? 'a', { title: 'z' });
     if (!last?.journal) continue;
-    undo(db, last.journal.id, now + MIN, deps());
+    // A plan-only act whose plan of before cannot be given back at all is refused, writing nothing.
+    const kept = dump(db);
+    try {
+      undo(db, last.journal.id, now + MIN, deps());
+    } catch (e) {
+      assert.equal(e.code, 'moved_on', e.message);
+      assert.deepEqual(dump(db), kept);
+      continue;
+    }
     const once = dump(db);
     assert.throws(() => undo(db, last.journal.id, now + 2 * MIN, deps()), (e) => e.code === 'already_undone');
     assert.deepEqual(dump(db), once);

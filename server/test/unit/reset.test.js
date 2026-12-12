@@ -141,9 +141,18 @@ for (const shape of [false, true]) {
 
     const later = behind({ shape });
     const r = resetMyDay(later.db, at(0, 15), later.deps);
-    const out2 = undo(later.db, r.journal.id, at(0, 16, 15), { ...later.deps, actor: 'user' });
-    const moved = thingsMoved(JSON.parse(later.db.prepare('SELECT plan_before FROM journal WHERE id = ?').get(r.journal.id).plan_before).blocks, out2.schedule.blocks, at(0, 16, 15));
-    assert.deepEqual(out2.notes, moved ? [newTimes(moved)] : []);
+    // An hour later: given back as near as it can be, saying how many things have new times; or, when
+    // nothing at all can go back (every block stays where it is), refused, never a "took back" that did nothing.
+    const just = readPlan(later.db).blocks;
+    try {
+      const out2 = undo(later.db, r.journal.id, at(0, 16, 15), { ...later.deps, actor: 'user' });
+      const moved = thingsMoved(JSON.parse(later.db.prepare('SELECT plan_before FROM journal WHERE id = ?').get(r.journal.id).plan_before).blocks, out2.schedule.blocks, at(0, 16, 15));
+      assert.deepEqual(out2.notes, moved ? [newTimes(moved)] : []);
+      assert.ok(!moved || thingsMoved(just, out2.schedule.blocks, at(0, 16, 15)), 'something changed');
+    } catch (e) {
+      assert.equal(e.code, 'moved_on', e.message);
+      assert.deepEqual(readPlan(later.db).blocks, just);
+    }
   });
 }
 

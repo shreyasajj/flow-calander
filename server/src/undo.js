@@ -213,7 +213,12 @@ function undoNow(db, id, now, deps) {
   // nothing else the planner reads (PLAN_INPUTS) changed since. An
   // act that changed rows tries that in a savepoint; when the planner does not give every block
   // ahead back as it was, the attempt is rolled back and the plan is made again from the rows.
-  const exact = planBefore && (!images.length || latestPlanId(db) === (entry.plan_id ?? planBefore.plan_id)) && !PLAN_INPUTS.some((changed) => changed(db, entry));
+  // An act with no row images and no act of its own (a reset, a plan made again) changed only the
+  // plan: its undo is the plan of before, given back as the planner can with what holds now (a
+  // session, a task resting), whatever happened since; PLAN_INPUTS is not asked.
+  const planOnly = !compensator && !images.length;
+  const exact = planBefore && (planOnly || ((!images.length || latestPlanId(db) === (entry.plan_id ?? planBefore.plan_id)) && !PLAN_INPUTS.some((changed) => changed(db, entry))));
+  const justBefore = db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks').all();
   let out;
   if (exact && images.length) {
     try {
@@ -231,6 +236,11 @@ function undoNow(db, id, now, deps) {
   }
   // Everything back: nothing more is said. Otherwise, plainly, how many things have new times.
   const moved = planBefore ? thingsMoved(planBefore.blocks, out.schedule.blocks, now) : 0;
+  // A plan-only act whose plan of before cannot be given back at all (what holds now keeps every block
+  // where it is): refused, never a "took back" that changed nothing. The transaction is rolled back.
+  if (planOnly && moved && !thingsMoved(justBefore, out.schedule.blocks, now)) {
+    throw new UndoError('moved_on', 'Not taken back: the plan as it was before cannot be given back now (time has moved on, or a session or a task resting holds its place). Nothing was changed.', { blocked: [] });
+  }
   const notes = moved ? [...out.notes, newTimes(moved)] : out.notes;
   return { journal: out.journal, undone: { id: entry.id, summary: entry.summary }, notes, schedule: out.schedule };
 }

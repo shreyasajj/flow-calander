@@ -127,7 +127,7 @@ function wentOn(db, now, s, before, planBefore, at, prior) {
 }
 
 test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã— ${STEPS} steps)`, () => {
-  const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release'].map((k) => [k, 0]));
+  const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release', 'plan-only undone'].map((k) => [k, 0]));
   for (let seed = 1; seed <= SEEDS; seed++) {
     const rnd = seeded(9100 + seed * 13);
     const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
@@ -252,8 +252,19 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
         // The newest line, or (one time in two) the newest the owner could undo.
         const line = db.prepare(`SELECT id, verb FROM journal WHERE kind = 'action' AND undone_at IS NULL AND verb != 'journal.undo' ${rnd() < 0.5 ? 'AND undoable = 1' : ''} ORDER BY rowid DESC LIMIT 1`).get();
         if (line) {
+          const ahead = () => readPlan(db).blocks.filter((b) => b.end_ts > now).map((b) => `${b.id}|${b.task_id}|${b.start_ts}|${b.end_ts}`).sort();
+          const just = ahead();
+          const entry = db.prepare('SELECT plan_before, (SELECT COUNT(*) FROM journal_changes WHERE entry_id = journal.id) AS images FROM journal WHERE id = ?').get(line.id);
           const undone = tryIt(() => undo(db, line.id, now, deps));
           seen[undone ? 'undone' : 'undo refused'] += 1;
+          // F3: the undo of a plan-only act gives the plan before back, or says honestly what has new times; never "took back" with nothing changed.
+          if (undone && !entry.images && entry.plan_before && !line.verb.startsWith('focus.')) {
+            seen['plan-only undone'] += 1;
+            const was = JSON.parse(entry.plan_before).blocks.filter((b) => b.end_ts > now).map((b) => `${b.id}|${b.task_id}|${b.start_ts}|${b.end_ts}`).sort();
+            const after = ahead();
+            const back = JSON.stringify(after) === JSON.stringify(was);
+            assert.ok(back || (JSON.stringify(after) !== JSON.stringify(just) && undone.notes.some((x) => /new time/.test(x))), `${at}: ${line.verb} took back, and nothing changed`);
+          }
           // F8: an undo never takes a counted minute.
           const after = minutesOf(db);
           for (const [id, m] of Object.entries(before.minutes)) if (id in after) assert.ok(after[id] >= m, `${at}: ${line.verb} took ${m - after[id]} min of ${id}`);
