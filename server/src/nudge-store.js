@@ -3,7 +3,7 @@
 // and the readings of the list. The two tables are bookkeeping, not the owner's data: no journal
 // line for a pass; an answer that changes the owner's data is an ordinary act with its own line.
 // Takes the database as an argument; never imports ./db.js. deps = planInput's deps + { emit }.
-import { wantedNudges, decide, applyDecision, contextOf, answerFields, ANSWERS, TASK_KINDS, FINAL } from './nudges.js';
+import { wantedNudges, decide, applyDecision, contextOf, answerFields, ANSWERS, HELD_UNWORKABLE, FINAL } from './nudges.js';
 import { nudgeWords, saidBack, quietWords, becauseWords, NO_LONGER } from './nudge-words.js';
 import { readFacts, dayEndOf } from './today.js';
 import { planInput, sessionsForPlan, actOn } from './scheduler.js';
@@ -98,7 +98,7 @@ function passIn(db, now, deps) {
   // said), what the budget counts (said in the last day), what an answer holds, and every row of a key wanted.
   const rows = db.prepare(`SELECT * FROM nudges WHERE kind <> 'message' AND (status IN ('pending', 'held', 'sent') OR sent_at >= ? OR silenced_until > ? OR answer = 'let_slip'
     OR key IN (SELECT value FROM json_each(?)))`).all(now - DAY, now, JSON.stringify(wanted.map((w) => w.key))).map(fromDb);
-  const due = new Set(wanted.filter((w) => w.due_at <= now && TASK_KINDS.has(w.kind)).map((w) => w.subject.id));
+  const due = new Set(wanted.filter((w) => w.due_at <= now && HELD_UNWORKABLE.has(w.kind)).map((w) => w.subject.id));
   const doable = due.size ? doableTasks(input, plan, obligations, input.tasks.filter((t) => due.has(t.id))) : new Set();
   const night = expandBusy(readDayModel(db), { sleep: profile.sleep }, now - DAY, now + DAY).filter((x) => x.type === 'sleep');
   const quietUntil = quietOf(db, now);

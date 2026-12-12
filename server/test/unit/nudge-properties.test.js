@@ -13,7 +13,7 @@ import { ledger } from '../support/ledger.js';
 import { planSchedule } from '../../src/plan.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { doableTasks } from '../../src/next-action.js';
-import { wantedNudges, decide, applyDecision, contextOf, answerFields, ANSWERS, TASK_KINDS, TIME_OFF, TERMS, CONTEXTS } from '../../src/nudges.js';
+import { wantedNudges, decide, applyDecision, contextOf, answerFields, ANSWERS, HELD_UNWORKABLE, TIME_OFF, TERMS, CONTEXTS } from '../../src/nudges.js';
 import { nudgeWords, saidBack, NEVER, LIMITS } from '../../src/nudge-words.js';
 
 const MIN = 60 * 1000;
@@ -92,7 +92,7 @@ function walkOne(i, seed, options) {
     const facts = { input, plan: result, obligations, unknowns: [], lead: LEAD, session: held, resting: {} };
     const wanted = wantedNudges(facts);
     const again = wantedNudges(facts);
-    const due = new Set(wanted.filter((w) => w.due_at <= now && TASK_KINDS.has(w.kind)).map((w) => w.subject.id));
+    const due = new Set(wanted.filter((w) => w.due_at <= now && HELD_UNWORKABLE.has(w.kind)).map((w) => w.subject.id));
     const doable = doableTasks(input, result, obligations, input.tasks.filter((t) => due.has(t.id)));
     const context = contextOf({ input, night, session: held, quietUntil }, now);
     const day = localDay(now);

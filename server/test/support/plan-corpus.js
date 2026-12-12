@@ -2850,7 +2850,8 @@ export const NUDGE_RULES = {
       const task = tasks.get(row.subject_id);
       if (task.deadline_ts != null) assert.ok(task.deadline_ts > now, `${c.label}: ${row.key} about a date that has passed`);
       if (row.kind === 'leave') assert.ok(Number(row.fact) > now, `${c.label}: ${row.key} after its block started`);
-      if (['up_next', 'start', 'last_call'].includes(row.kind)) assert.ok(c.doable.has(row.subject_id), `${c.label}: ${row.key} about a task that cannot be done now`);
+      // A last call names the moment to start by, which may follow a meeting it is due in: it does not wait for the task to be workable.
+      if (['up_next', 'start'].includes(row.kind)) assert.ok(c.doable.has(row.subject_id), `${c.label}: ${row.key} about a task that cannot be done now`);
       if (row.kind === 'start' || row.kind === 'last_call') {
         const o = c.obligations.find((x) => x.id === row.subject_id);
         assert.ok(o && (o.state === 'due_to_start' || o.state === 'protected'), `${c.label}: ${row.key} about a date the plan does not meet (${o?.state})`);
@@ -2888,6 +2889,12 @@ export const NUDGE_RULES = {
       assert.ok(!never.test(outside(text)) && !text.includes('!'), `${c.label}: "${text}"`);
       assert.ok(text.length <= limit, `${c.label}: "${text}" is ${text.length} long`);
     }
+  },
+  'N3 a last call is said at its time: once due, it waits for nothing but the night'(c) {
+    const now = c.input.now;
+    const due = c.after.filter((r) => r.kind === 'last_call' && (r.status === 'pending' || r.status === 'held') && r.due_at <= now && now < r.expires_at);
+    if (!due.length) return NOT_JUDGED;
+    for (const r of due) assert.ok(r.status === 'held' && r.why === 'night' && c.context.night, `${c.label}: ${r.key} due and ${r.status} (${r.why})`);
   },
   'N5 once: a key is made once and said once, and deciding again on the result changes nothing'(c) {
     for (const [k, v] of Object.entries(c.redecided)) assert.deepEqual(v, [], `${c.label}: deciding again ${k}s ${JSON.stringify(v).slice(0, 200)}`);
@@ -2935,7 +2942,9 @@ export const NUDGE_RULES = {
       else if (t.deadline_kind !== 'hard') assert.ok(r.level <= 1, `${c.label}: ${r.key} above 1 for a soft date`);
     }
     for (const r of c.after) {
-      if (r.level === 3) assert.ok(r.kind === 'at_risk' || (r.kind === 'last_call' && !r.estimated), `${c.label}: ${r.key} at level 3`);
+      // Level 3 is a fixed date at stake: its last call (confirmed or said as "about") or its at-risk; and a last call is always at 3.
+      if (r.level === 3) assert.ok(r.kind === 'at_risk' || r.kind === 'last_call', `${c.label}: ${r.key} at level 3`);
+      if (r.kind === 'last_call') assert.equal(r.level, 3, `${c.label}: ${r.key} a last call below level 3`);
     }
     const seen = new Set();
     for (const x of c.log) {
@@ -2945,8 +2954,8 @@ export const NUDGE_RULES = {
       seen.add(k);
     }
   },
-  'N18 a last call at level 3 is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not'(c, { plan: planFn }) {
-    const calls = c.wanted.filter((w) => w.kind === 'last_call' && w.level === 3);
+  'N18 a last call said without "about" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not'(c, { plan: planFn }) {
+    const calls = c.wanted.filter((w) => w.kind === 'last_call' && !w.estimated);
     if (!calls.length) return NOT_JUDGED;
     for (const w of calls) {
       const task = c.input.tasks.find((t) => t.id === w.subject.id);

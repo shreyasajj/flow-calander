@@ -194,18 +194,27 @@ test('a session on a task with a fixed date, stopped with work left: its last ca
   assert.ok(before);
 });
 
-test('a last call is said at level 3 only when the planner confirms it; unconfirmed it is gentle and says about', () => {
+test('a last call is at level 3; until the planner confirms it, it says about', () => {
   // A meeting until 12:30; an hour due at 2 PM, fixed: its latest start is 1 PM, its last call 12:45.
   const { db, deps } = setup({ tasks: [{ id: 'deck', title: 'Deck', deadline_ts: T0 + 4 * H, deadline_kind: 'hard' }], events: [{ id: 'm', title: 'Workshop', start_ts: T0, end_ts: T0 + 150 * MIN }] });
   pass(db, T0, deps);
   const far = byKind(db, 'last_call')[0];
-  assert.deepEqual([far.level, far.estimated, far.due_at, far.status], [1, 1, T0 + 165 * MIN, 'pending']);
+  assert.deepEqual([far.level, far.estimated, far.due_at, far.status], [3, 1, T0 + 165 * MIN, 'pending']);
   assert.match(far.body, /by about 1 PM/);
   pass(db, T0 + 140 * MIN, deps);
   const near = byKind(db, 'last_call')[0];
   assert.deepEqual([near.level, near.estimated, near.status], [3, 0, 'pending']);
   assert.equal(near.body, 'Starting by 1 PM keeps a fixed date. After that it does not fit.');
   assert.deepEqual(pass(db, T0 + 165 * MIN, deps).said.filter((x) => x.kind === 'last_call').map((x) => [x.level, x.quiet]), [[3, false]]);
+});
+
+test('a last call due during a meeting is said at its time, at level 3', () => {
+  // A workshop 11 AM–1 PM; an hour due at 2 PM, fixed: its latest start is 1 PM, its last call 12:45, in the workshop.
+  const { db, deps } = setup({ tasks: [{ id: 'deck', title: 'Deck', deadline_ts: T0 + 4 * H, deadline_kind: 'hard' }], events: [{ id: 'm', title: 'Workshop', start_ts: T0 + H, end_ts: T0 + 3 * H }] });
+  pass(db, T0 - 10 * MIN, deps);
+  const said = [];
+  for (let t = T0; t < T0 + 3 * H; t += MIN) if (passOwed(db, t)) said.push(...pass(db, t, deps).said.filter((x) => x.kind === 'last_call').map((x) => [t, x.level, x.quiet]));
+  assert.deepEqual(said, [[T0 + 165 * MIN, 3, false]]);
 });
 
 test('the words of a moved pending row are made again', () => {

@@ -150,6 +150,11 @@ export const MUTATIONS = {
     edits: [['src/nudge-store.js', "AND (status IN ('pending', 'held', 'sent') OR sent_at >= ?", "AND (status IN ('pending', 'held') OR sent_at >= ?"]],
     must: ['a row said more than a day ago is cleared when its task is done, and expires at its time'],
   },
+  'a last call waits for its task to be workable': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', '    if (HELD_UNWORKABLE.has(r.kind) && !doable.has(r.subject_id)) {', "    if ((HELD_UNWORKABLE.has(r.kind) || r.kind === 'last_call') && !doable.has(r.subject_id)) {"]],
+    must: ['N3 a last call is said at its time: once due, it waits for nothing but the night'],
+  },
   // Phase 7 Task 8: the words.
   'an up-next says still': {
     file: 'nudge-properties.test.js',

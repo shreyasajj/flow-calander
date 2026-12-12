@@ -278,6 +278,11 @@ function walk(seed) {
         || (['pending', 'held', 'sent'].includes(r.status) && r.expires_at <= soon));
       if (!changes) assert.equal(passOwed(db, soon), false, `${label}: a pass is owed a minute later with nothing changed`);
     });
+    L.check('N3 a last call is said at its time: once due, it waits for nothing but the night', label, () => {
+      if (off || !owed) return NOT_JUDGED;
+      const due = after.filter((r) => r.kind === 'last_call' && (r.status === 'pending' || r.status === 'held') && r.due_at <= now && now < r.expires_at);
+      for (const r of due) assert.ok(r.status === 'held' && r.why === 'night', `${label}: ${r.key} due and ${r.status} (${r.why})`);
+    });
     L.check('N8 a fact that comes back speaks: no key wanted is left withdrawn as gone or off', label, () => {
       if (off || !owed || !getKv(db, 'nudges_armed_at')) return NOT_JUDGED;
       const byKey = new Map(after.map((r) => [r.key, r]));
@@ -380,7 +385,8 @@ function walk(seed) {
         const t = tasks.get(r.subject_id);
         if (t.deadline_ts == null) assert.equal(r.level, 0, `${label}: ${r.key} above 0 without a date`);
         else if (t.deadline_kind !== 'hard') assert.ok(r.level <= 1, `${label}: ${r.key} above 1 on a soft date`);
-        if (r.level === 3) assert.ok(r.kind === 'at_risk' || (r.kind === 'last_call' && !r.estimated), `${label}: ${r.key} at 3`);
+        if (r.level === 3) assert.ok(r.kind === 'at_risk' || r.kind === 'last_call', `${label}: ${r.key} at 3`);
+        if (r.kind === 'last_call') assert.equal(r.level, 3, `${label}: ${r.key} a last call below 3`);
       }
     });
     first = false;

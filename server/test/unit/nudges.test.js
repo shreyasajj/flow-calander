@@ -138,8 +138,8 @@ test('a hard date\'s last call is fifteen minutes before its latest start', () =
   const call = wanted.find((n) => n.kind === 'last_call');
   assert.deepEqual([call.key, call.due_at, call.expires_at], [`last_call:report:${at(1, 12)}`, o.latest_start - LAST_CALL_MS, o.latest_start]);
   assert.deepEqual(call.reason, [{ term: 'latest_start', at: o.latest_start }, { term: 'deadline', deadline_ts: at(1, 12), deadline_kind: 'hard' }]);
-  // Far from its moment it is not yet confirmed: gentle, an estimate.
-  assert.deepEqual([call.level, call.estimated], [1, true]);
+  // Far from its moment it is not yet confirmed: at stake all the same, its time an estimate.
+  assert.deepEqual([call.level, call.estimated], [3, true]);
   // Read near its moment, the planner confirms it: level 3.
   const near = { ...inp, now: o.latest_start - 20 * MIN };
   const close = want(near, planSchedule({ ...near, previous: p.blocks, makeId: () => 'x' })).find((n) => n.kind === 'last_call');

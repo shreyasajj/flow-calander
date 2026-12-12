@@ -34,8 +34,8 @@ export const ANSWERS = {
   leave: ['ack'], up_next: ['start', 'not_now', 'done'], start: ['start', 'not_now', 'done'],
   last_call: ['start', 'let_slip'], at_risk: ['ack', 'let_slip'], day_clear: [], message: [],
 };
-/** Kinds about a task that is to be worked on: held while it cannot be worked on now. */
-export const TASK_KINDS = new Set(['up_next', 'start', 'last_call']);
+/** Of the kinds about a task to be worked on (up_next, start, last_call), those held while the task cannot be worked on now. A last call is not: it names the moment to start, which may follow a meeting it is due in. */
+export const HELD_UNWORKABLE = new Set(['up_next', 'start']);
 /** Where the owner may be, in the order a tie is broken. */
 export const CONTEXTS = ['night', 'session', 'time_off', 'quiet'];
 /** Statuses a row leaves no more by itself (a withdrawn row comes back when its key is wanted again: REVIVES). */
@@ -126,10 +126,10 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     }
     if (meets && o.deadline_kind === 'hard' && o.latest_start !== null && o.latest_start > now && o.remaining_minutes > 0) {
       const due = o.latest_start - LAST_CALL_MS;
-      // Decision 18: said at full strength only when the planner confirms it; else gently, as "about".
+      // A fixed date's last call is at stake whatever the planner confirms; unconfirmed, its time is said as "about".
       const sure = due <= now + CONFIRM_AHEAD_MS && confirmLatest(input, plan, task, o.latest_start);
       add({
-        key: key('last_call'), kind: 'last_call', subject, fact: factOf(task), level: sure ? 3 : 1, estimated: !sure,
+        key: key('last_call'), kind: 'last_call', subject, fact: factOf(task), level: 3, estimated: !sure,
         due_at: due, expires_at: o.latest_start,
         reason: [{ term: 'latest_start', at: o.latest_start }, deadlineTerm(task)],
       });
@@ -257,7 +257,7 @@ export function decide(wanted, rows, context, now, { armed, doable, day, makeId 
       out.withdraw.push({ id: r.id, why: 'silenced' });
       continue;
     }
-    if (TASK_KINDS.has(r.kind) && !doable.has(r.subject_id)) {
+    if (HELD_UNWORKABLE.has(r.kind) && !doable.has(r.subject_id)) {
       // An up-next is due before its block starts, often while something else runs: judged again then.
       const start = r.kind === 'up_next' ? r.reason.find((t) => t.term === 'planned_next')?.start_ts : null;
       hold(r, 'not_workable', start > now ? start : null);
