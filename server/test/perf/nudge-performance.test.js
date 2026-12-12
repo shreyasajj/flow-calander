@@ -1,8 +1,10 @@
 process.env.TZ = 'UTC';
 // Performance: the nudges' share of the tick on 200 tasks over 30 days (docs/superpowers/plans/
-// 2026-12-12-phase-7.md, Task 10), by the CPU clock (median of seven after one to warm up). With
-// nothing due a tick only asks whether a pass is owed: under 1 ms. A full pass reads Today's facts
-// and decides: within 15 ms of reading Today itself. And no write route runs a pass: only the tick.
+// 2026-12-12-phase-7.md, Task 10), by the CPU clock (the lowest of nine after one to warm up),
+// judged against a yardstick read before and after (plan-corpus.js, E4). With nothing due a tick only
+// asks whether a pass is owed: under 1 ms. A full pass reads Today's facts and decides: within half
+// as much again as reading Today itself, and 5 ms (a ratio: both slow together on a busy machine).
+// And no write route runs a pass: only the tick.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,12 +18,15 @@ import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { readToday } from '../../src/today.js';
 import { pass, passOwed } from '../../src/nudge-store.js';
-import { scenario, ids, cpuMedian } from '../support/plan-corpus.js';
+import { scenario, ids, cpuLowest, yardstick, judgeBudget, reportBudget, withinBudget, REGRESSION } from '../support/plan-corpus.js';
 
 const hours = (days, start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: days.includes(d), start, end }]));
 const SETTINGS = { horizonDays: 30, workHours: hours(['mon', 'tue', 'wed', 'thu', 'fri'], '09:00', '17:00'), personalHours: hours(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], '18:00', '22:00') };
 
-test('a tick with nothing due costs under 1 ms; a full pass on 200 tasks is within 15 ms of reading Today', () => {
+/** A full pass's cost over Today's, recorded on the quiet machine (the highest of three runs on 2026-12-12: 12.3 ms over 17.4): a doubling fails. */
+const FULL_OVER_TODAY = 0.71;
+
+test('a tick with nothing due costs under 1 ms; a full pass on 200 tasks is within Today × 1.5 + 5 ms', (t) => {
   const input = scenario(1, { tasks: 200, events: 60, horizonDays: 30, with: { hard: 0.5 } });
   const db = new Database(':memory:');
   migrate(db, MIGRATIONS);
@@ -40,13 +45,15 @@ test('a tick with nothing due costs under 1 ms; a full pass on 200 tasks is with
   assert.ok(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE status = 'pending'").get().n > 0, 'something waits');
   const later = input.now + 1000;
   assert.equal(passOwed(db, later), false, 'nothing owed a second later');
-  const idle = cpuMedian(() => passOwed(db, later));
-  assert.ok(idle < 1, `nothing due: ${idle.toFixed(3)} ms`);
+  // Not judged on a slow machine; the ratio below is judged regardless.
+  const idle = withinBudget(t, 'a tick with nothing due', () => passOwed(db, later), 1, { quiet: 0.035 });
 
-  const today = cpuMedian(() => readToday(db, input.now, deps));
-  const full = cpuMedian(() => pass(db, input.now, deps));
-  assert.ok(full < today + 15, `a full pass ${full.toFixed(1)} ms, Today ${today.toFixed(1)} ms`);
-  console.log(`nudges: nothing due ${idle.toFixed(3)} ms; full pass ${full.toFixed(1)} ms; Today ${today.toFixed(1)} ms`);
+  const before = yardstick();
+  const today = cpuLowest(() => readToday(db, input.now, deps));
+  const full = cpuLowest(() => pass(db, input.now, deps));
+  const after = yardstick();
+  console.log(`nudges: nothing due ${idle.lowest.toFixed(3)} ms; full pass ${full.lowest.toFixed(1)} ms; Today ${today.lowest.toFixed(1)} ms (lowest of nine)`);
+  reportBudget(t, `a full pass (Today ${today.lowest.toFixed(1)} ms)`, full, judgeBudget({ ms: full.lowest, budget: (scale) => Math.min(today.lowest * 1.5 + 5 * scale, today.lowest * FULL_OVER_TODAY * REGRESSION), yardstick: [before, after], ratio: true }));
 });
 
 test('no write route runs a pass: only the tick\'s job (tickNudges) calls it, and only index.js calls that', () => {

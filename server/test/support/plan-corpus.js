@@ -3,7 +3,7 @@
 import assert, { AssertionError } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { performance } from 'node:perf_hooks';
+import Database from 'better-sqlite3';
 import { test } from 'node:test';
 import { NOT_JUDGED } from './ledger.js';
 import { GRID_MS, FREEZE_MINUTES, taskOrder, hardOrder } from '../../src/plan.js';
@@ -1236,39 +1236,173 @@ export function checkRuleCounts(suite, L, tallies, { file = RULE_COUNTS_FILE } =
   return Object.keys(now).length;
 }
 
-/** Median duration in milliseconds of `runs` calls of `fn`, after one call to warm up. */
-export function median(fn, runs = 7) {
+// ---------- Performance budgets that survive a busy machine (docs/superpowers/plans/2026-12-12-phase-7.md, E4) ----------
+
+/** This thread's CPU time in ms (Node 22 has no thread clock: the process's stands in). */
+export const threadCpu = () => {
+  const used = process.threadCpuUsage ? process.threadCpuUsage() : process.cpuUsage();
+  return (used.user + used.system) / 1000;
+};
+
+/**
+ * The lowest and the median CPU time of `runs` calls of `fn`, after one to warm up. Load only ever
+ * adds time, so the lowest is the nearest to the code's own cost, and a slower algorithm raises it as
+ * surely as it raises the median. `clock` is for the tests of this helper. → { lowest, median }
+ */
+export function cpuLowest(fn, runs = 9, clock = threadCpu) {
   fn();
   const times = [];
   for (let i = 0; i < runs; i++) {
-    const started = performance.now();
+    const started = clock();
     fn();
-    times.push(performance.now() - started);
+    times.push(clock() - started);
   }
   times.sort((a, b) => a - b);
-  return times[Math.floor(runs / 2)];
+  return { lowest: times[0], median: times[Math.floor(runs / 2)] };
 }
 
 /**
- * The median time `fn` keeps this thread busy, in ms, by the thread's own CPU clock: unlike
- * `median`, it does not count the time other processes take from it (the unit suite runs its files
- * side by side). For budgets of synchronous work.
+ * The yardstick's lowest reading on the quiet machine, in ms of CPU: read on the development machine
+ * (an Apple silicon Mac, 4 performance and 6 efficiency cores) on 2026-12-12, in a run whose readings
+ * matched the history's quiet ones (a whole replan 5.0 ms, Today 18 ms). PERF_YARDSTICK_MS overrides
+ * it for one run (another machine: run `npm run test:perf` alone and take the printed yardstick).
  */
-export function cpuMedian(fn, runs = 7) {
-  // Node 22 has no thread clock: the process's (this thread and the collector's) stands in.
-  const threadCpu = () => {
-    const used = process.threadCpuUsage ? process.threadCpuUsage() : process.cpuUsage();
-    return (used.user + used.system) / 1000;
-  };
-  fn();
-  const times = [];
-  for (let i = 0; i < runs; i++) {
-    const started = threadCpu();
-    fn();
-    times.push(threadCpu() - started);
+export const YARDSTICK_MS = Number(process.env.PERF_YARDSTICK_MS) || 1.8;
+/** The most a budget is loosened by a slow machine; past it the run is not judged. */
+export const MAX_SCALE = 3;
+/** The yardstick before and after a measurement may differ by this share of the lower; past it the run is not judged. */
+export const YARDSTICK_SPREAD = 0.5;
+/** A case fails at this many times its recorded quiet cost (scaled like the budget), so a doubling fails on the quiet machine (proved: every absolute case timed twice failed). */
+export const REGRESSION = 1.5;
+
+let yardDb = null;
+/** The yardstick's own table: 2000 seeded rows, made once per process. */
+function yardTable() {
+  if (yardDb) return yardDb;
+  yardDb = new Database(':memory:');
+  yardDb.exec('CREATE TABLE y (k INTEGER, g INTEGER, v TEXT)');
+  const r = seeded(7);
+  const insert = yardDb.prepare('INSERT INTO y VALUES (?, ?, ?)');
+  yardDb.transaction(() => {
+    for (let i = 0; i < 2000; i++) insert.run(Math.floor(r() * 1e6), i % 37, `v${i}`);
+  })();
+  // The first readings of a process are still being optimized: warmed here, once.
+  for (let i = 0; i < 30; i++) toyPlan();
+  return yardDb;
+}
+
+/**
+ * A toy planner of the yardstick's own, in plain JavaScript: seeded busy intervals sorted and merged,
+ * then seeded jobs placed first fit into the gaps. Its cost is mostly code the optimizing compiler
+ * must make fast, like the planner's: on a loaded machine whose background threads (where V8
+ * optimizes) are starved, the planner ran five times slower while native work (a builtin sort, a
+ * SQLite query) barely moved; with the optimizer off this toy reads 3.4 times its cost and Today 4.8.
+ */
+function toyPlan() {
+  const r = seeded(13);
+  const day = 30 * 96;
+  const busy = Array.from({ length: 1500 }, () => {
+    const start = Math.floor(r() * day);
+    return { start, end: start + 1 + Math.floor(r() * 8) };
+  });
+  busy.sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged = [];
+  for (const b of busy) {
+    const last = merged[merged.length - 1];
+    if (last && b.start <= last.end) last.end = Math.max(last.end, b.end);
+    else merged.push({ ...b });
   }
-  times.sort((a, b) => a - b);
-  return times[Math.floor(runs / 2)];
+  const gaps = [];
+  let at = 0;
+  for (const m of merged) {
+    if (m.start > at) gaps.push({ start: at, end: m.start });
+    at = m.end;
+  }
+  gaps.push({ start: at, end: day });
+  const placed = [];
+  for (let j = 0; j < 1200; j++) {
+    const need = 1 + Math.floor(r() * 6);
+    const gap = gaps.find((x) => x.end - x.start >= need && !placed.some((p) => p.start < x.start + need && x.start < p.end));
+    if (!gap) continue;
+    placed.push({ id: `j${j}`, start: gap.start, end: gap.start + need, reason: [{ term: 'fits', at: gap.start }] });
+    gap.start += need;
+  }
+  return placed.length;
+}
+
+/**
+ * A fixed piece of work that touches no code of Flow's (so a regression in Flow cannot move it): the
+ * toy planner above, a seeded array of 5000 sorted, and five grouped queries on an in-memory SQLite
+ * table. Its lowest CPU time of nine, in ms (the process's first call warms the toy planner).
+ */
+export function yardstick() {
+  const query = yardTable().prepare('SELECT g, COUNT(*) AS n, MAX(k) AS m FROM y WHERE k > ? GROUP BY g ORDER BY m DESC');
+  const work = () => {
+    const r = seeded(11);
+    const list = Array.from({ length: 5000 }, (_, i) => ({ id: `x${i}`, start: Math.floor(r() * 1e9) }));
+    list.sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : 1));
+    let rows = 0;
+    for (let i = 0; i < 5; i++) rows += query.all(i * 1000).length;
+    return rows + list.length + toyPlan();
+  };
+  return cpuLowest(work, 9).lowest;
+}
+
+/**
+ * Whether `ms` keeps its budget on this machine, judged by the yardstick read before and after.
+ * scale = max(1, the lower yardstick ÷ base); the limit is `budget(min(scale, MAX_SCALE))`: never
+ * tighter than written, never looser than three times. Not judged when the scale is past MAX_SCALE or
+ * the two readings differ by more than half. A budget that is a ratio of two readings taken side by
+ * side (`ratio`) is judged however slow the machine, since both sides slow together. Pure.
+ * → { verdict: 'pass' | 'fail' | 'not_judged', limit, scale, why }
+ */
+export function judgeBudget({ ms, budget, yardstick: [before, after], base = YARDSTICK_MS, ratio = false }) {
+  const low = Math.min(before, after);
+  const scale = Math.max(1, low / base);
+  const limit = budget(Math.min(scale, MAX_SCALE));
+  const yard = `yardstick ${before.toFixed(1)} ms before, ${after.toFixed(1)} after, quiet ${base} ms`;
+  if (Math.max(before, after) - low > YARDSTICK_SPREAD * low) return { verdict: 'not_judged', limit, scale, why: `the machine's speed changed during the measurement (${yard})` };
+  if (scale > MAX_SCALE && !ratio) return { verdict: 'not_judged', limit, scale, why: `the machine is ${scale.toFixed(1)} times slower than the quiet one (${yard})` };
+  return { verdict: ms < limit ? 'pass' : 'fail', limit, scale, why: yard };
+}
+
+/**
+ * What a judgement does to test `t`: a pass is a diagnostic; a failure fails; "not judged" is said
+ * loudly and the test is skipped with the reason, or, with PERF_STRICT=1 (the measured runs and CI),
+ * fails, so a budget cannot rot unseen. → whether the test may go on
+ */
+export function reportBudget(t, what, { lowest, median }, verdict, { strict = process.env.PERF_STRICT === '1', log = console.log } = {}) {
+  const read = `${what}: lowest ${lowest.toFixed(2)} ms of CPU (median ${median.toFixed(2)}), limit ${verdict.limit.toFixed(1)} ms at scale ${verdict.scale.toFixed(2)}`;
+  if (verdict.verdict === 'not_judged') {
+    const said = `NOT JUDGED: ${read}; ${verdict.why}`;
+    if (strict) assert.fail(`${said} (PERF_STRICT=1)`);
+    log(said);
+    t.skip(`not judged: ${verdict.why}`);
+    return false;
+  }
+  assert.ok(verdict.verdict === 'pass', `${read}; ${verdict.why}`);
+  t.diagnostic(`${read}; ${verdict.why}`);
+  return true;
+}
+
+/**
+ * The limit of a case at `scale`: its written budget, or REGRESSION times its recorded quiet cost
+ * when that is lower (so a doubling fails on the quiet machine), times the scale.
+ */
+export const limitOf = (budget, quiet = Infinity) => (scale) => Math.min(budget, quiet * REGRESSION) * scale;
+
+/**
+ * Measure `fn` (lowest of nine) between two readings of the yardstick and judge it against `budget`
+ * (ms on the quiet machine; with `quiet`, the case's recorded quiet cost, as limitOf says; or a
+ * function of the scale for a budget that is a ratio). → { lowest, median, judged }
+ */
+export function withinBudget(t, what, fn, budget, { runs = 9, quiet } = {}) {
+  const before = yardstick();
+  const m = cpuLowest(fn, runs);
+  const after = yardstick();
+  const limit = typeof budget === 'function' ? budget : limitOf(budget, quiet);
+  const judged = reportBudget(t, what, m, judgeBudget({ ms: m.lowest, budget: limit, yardstick: [before, after] }));
+  return { ...m, judged };
 }
 
 /**

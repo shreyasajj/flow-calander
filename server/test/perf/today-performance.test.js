@@ -1,9 +1,9 @@
 process.env.TZ = 'UTC';
 // Performance: reading Today and the list of obligations for 200 tasks over 30 days, by the CPU
-// clock (median of seven after one to warm up). Run after the unit files, one file at a time, so
-// nothing else shares the machine (package.json "test").
+// clock (the lowest of nine after one to warm up), judged against a yardstick read before and after
+// (plan-corpus.js withinBudget: not judged on a machine more than three times slower). Run after the
+// unit files, one file at a time, so nothing else shares the machine (package.json "test").
 import { test } from 'node:test';
-import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
@@ -11,12 +11,12 @@ import { replan } from '../../src/scheduler.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { readToday, readObligations } from '../../src/today.js';
-import { scenario, ids, cpuMedian } from '../support/plan-corpus.js';
+import { scenario, ids, withinBudget } from '../support/plan-corpus.js';
 
 const hours = (days, start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: days.includes(d), start, end }]));
 const SETTINGS = { horizonDays: 30, workHours: hours(['mon', 'tue', 'wed', 'thu', 'fri'], '09:00', '17:00'), personalHours: hours(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], '18:00', '22:00') };
 
-test('today for 200 tasks over 30 days is composed within 30 ms, the whole list of obligations within 150', () => {
+test('today for 200 tasks over 30 days is composed within 30 ms, the whole list of obligations within 150', (t) => {
   const input = scenario(1, { tasks: 200, events: 60, horizonDays: 30, with: { hard: 0.5 } });
   const db = new Database(':memory:');
   migrate(db, MIGRATIONS);
@@ -30,9 +30,7 @@ test('today for 200 tasks over 30 days is composed within 30 ms, the whole list 
   for (const e of input.events) insertEvent.run({ id: e.id, title: e.title, start_ts: e.start_ts, end_ts: e.end_ts });
   const deps = { getSettings: () => SETTINGS, refreshSeries: () => {}, makeId: ids('id'), emit: () => {} };
   replan(db, 'test', input.now, deps);
-  const ms = cpuMedian(() => readToday(db, input.now, deps));
-  assert.ok(ms < 30, `${ms.toFixed(1)} ms`);
+  if (!withinBudget(t, 'Today', () => readToday(db, input.now, deps), 30, { quiet: 18.5 }).judged) return;
   // The whole list checks more of its starts with the planner (obligations.js), and still within 150 ms.
-  const list = cpuMedian(() => readObligations(db, input.now, deps), 3);
-  assert.ok(list < 150, `${list.toFixed(1)} ms`);
+  withinBudget(t, 'the list of obligations', () => readObligations(db, input.now, deps), 150, { runs: 5, quiet: 37 });
 });
