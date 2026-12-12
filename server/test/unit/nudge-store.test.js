@@ -324,6 +324,10 @@ test('quiet: minutes, until, and what it refuses', () => {
   }
   assert.equal(listNudges(db, T0).quiet_until, T0 + H);
   assert.equal(listNudges(db, T0 + H).quiet_until, null, 'quiet ends by itself');
+  // Until tonight, asked in the night (2 AM): until the coming night, not a quarter hour.
+  const two = Date.UTC(2030, 0, 8, 2);
+  const late = setQuiet(db, two, deps);
+  assert.deepEqual([late.quiet_until, late.said], [Date.UTC(2030, 0, 8, 23, 30), 'Quiet until 11:30 PM, except when it is time to leave or a fixed date is at stake.']);
 });
 
 test('words are made when read: a task renamed, a day gone by, a meeting at its clock time, a task removed', () => {

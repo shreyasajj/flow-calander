@@ -333,8 +333,10 @@ export function setQuiet(db, now, deps, body = {}, { actor = 'user', captureId }
   } else if (given[0] === 'off') {
     if (body.off !== true) throw bad('off');
   } else {
-    until = dayEndOf(planInput(db, now, deps), profileValues(db));
-    if (until <= now) until = now + 15 * MIN;
+    // Until tonight; asked in the night (the owner's day over), until the coming night.
+    const input = planInput(db, now, deps);
+    until = dayEndOf(input, profileValues(db));
+    if (until <= now) until = input.busy.filter((x) => x.type === 'sleep' && x.start_ts > now).reduce((a, x) => Math.min(a, x.start_ts), now + DAY);
   }
   return db.transaction(() => {
     if (until === null) deleteKv(db, 'nudges_quiet_until');
