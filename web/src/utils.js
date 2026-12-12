@@ -759,11 +759,14 @@ export function describeSession(session, now, asOf) {
 /**
  * What a session step did that the page says once on Today: the session another start stopped
  * ("Stopped “Mow the lawn” after 25 min.") and each hard date it made short ("“Tax return” is now
- * short for Fri 12:00."), after a switch or a Stop. → { said: string | null, cautions: [string] } | null
+ * short for Fri 12:00."), after a switch or a Stop; what an extension moved ("“Tax” moved.", as the
+ * voice says it). → { said: string | null, cautions: [string] } | null
  */
 export function describeSessionChange(reply, now = Date.now()) {
   if (!reply) return null;
-  const said = reply.ended?.ended_how === 'switched' ? `Stopped ${quoted(reply.ended.title)} after ${fmtMinutes(reply.ended.active_minutes)}.` : null;
+  const moved = reply.ok === true && reply.moved?.length ? reply.moved : null;
+  const said = reply.ended?.ended_how === 'switched' ? `Stopped ${quoted(reply.ended.title)} after ${fmtMinutes(reply.ended.active_minutes)}.`
+    : moved ? `${quoted(moved[0].title)}${moved.length > 1 ? ` and ${moved.length - 1} more` : ''} moved.` : null;
   const cautions = (reply.consequences?.short ?? []).map((x) => `${quoted(x.title)} is now short for ${fmtWhen(x.deadline_ts, now)}.`);
   return said || cautions.length ? { said, cautions } : null;
 }

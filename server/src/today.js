@@ -49,7 +49,11 @@ function read(db, now, deps, checks = TODAY_CHECKS) {
   return { input, plan, profile, obligations, unknowns, status: unknowns.length ? 'estimated' : 'confirmed' };
 }
 
-/** The end of the owner's day: tonight's bedtime with day shape on (in the night: now), else the rollover. */
+/**
+ * The end of the owner's day: tonight's bedtime with day shape on (in the night: now, even after the
+ * rollover inside last night, since nothing is free while asleep; tonightOf looks past that night to
+ * the evening ahead), else the rollover.
+ */
 function dayEndOf(input, profile) {
   const nights = (input.busy ?? []).filter((x) => x.type === 'sleep');
   if (nights.some((x) => covers(x, input.now))) return input.now;
@@ -345,17 +349,20 @@ function tonightOf(input, profile) {
   const work = todays.filter((w) => w.area === 'work' && !w.discretionary).map((w) => Math.min(w.end_ts, today.to));
   const [y, m, d] = day.split('-').map(Number);
   const from = Math.max(now, ...(work.length ? work : [localAt(y, m - 1, d, EVENING_MINUTE)]));
-  const to = input.shape ? bedtimeOf(input, today) : Math.max(-Infinity, ...todays.map((w) => Math.min(w.end_ts, today.to)));
+  const to = input.shape ? bedtimeOf(input, today, from) : Math.max(-Infinity, ...todays.map((w) => Math.min(w.end_ts, today.to)));
   return { from, to };
 }
 
 /**
- * The bedtime that ends the owner's day `today` (the first night starting in it, else the day's end).
- * Not dayEndOf: after the rollover and before waking, the night covering now is last night's, and
- * tonight is still ahead.
+ * The bedtime that ends the owner's day `today`, for an evening from `from`: the first night that
+ * starts in the day or after it and has not ended by `from`, else the day's end. A late sleeper's
+ * night (bedtime after the rollover) starts in the next day; last night's, which starts inside
+ * today for them, has ended by the evening and is passed over. Not dayEndOf: after the rollover and
+ * before waking, the night covering now is last night's, and tonight is still ahead; dayEndOf says
+ * the day of free time ends now (nothing is free while asleep), tonight asks about the evening.
  */
-function bedtimeOf(input, today) {
-  const starts = (input.busy ?? []).filter((x) => x.type === 'sleep' && x.start_ts >= today.from).map((x) => x.start_ts);
+function bedtimeOf(input, today, from) {
+  const starts = (input.busy ?? []).filter((x) => x.type === 'sleep' && x.start_ts >= today.from && x.end_ts > from).map((x) => x.start_ts);
   return starts.length ? Math.min(...starts) : today.to;
 }
 

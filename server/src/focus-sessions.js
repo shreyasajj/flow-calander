@@ -6,7 +6,7 @@
 import { step, settle, stateOf, SUBSTANTIAL_MS } from './focus.js';
 import { note, quoted, clockOf } from './journal.js';
 import { replan, planInput, actOn, sessionsForPlan, heldNow } from './scheduler.js';
-import { readPlan } from './plan-store.js';
+import { readPlan, setKv } from './plan-store.js';
 import { planSchedule } from './plan.js';
 import { profileValues } from './profile.js';
 import { boundaries, eventTravel, contextAt } from './freedom.js';
@@ -86,29 +86,42 @@ function writeFacts(db, now, task, result, { take = 0 } = {}) {
 }
 
 const COLUMNS = ['state', 'open', 'pause_kind', 'ended_how', 'held_from', 'until', 'ended_at', 'paused_at', 'paused_ms', 'interruptions', 'held_left_ms',
-  'active_ms', 'settled_at', 'counted_minutes', 'extended_minutes', 'continued_minutes', 'block_id', 'rest_until'];
+  'active_ms', 'settled_at', 'counted_minutes', 'extended_minutes', 'continued_minutes', 'rest_until'];
+// focus_sessions.block_id (migration 010) is not written: nothing reads it. The column stays (a
+// migration to drop it would rebuild the table for nothing); it is null on every row.
 function writeRow(db, s) {
   db.prepare(`UPDATE focus_sessions SET ${COLUMNS.map((c) => `${c} = @${c}`).join(', ')} WHERE id = @id`).run(Object.fromEntries([['id', s.id], ...COLUMNS.map((c) => [c, s[c] ?? null])]));
 }
 
-/** The stored unpinned block of the task that covers `at` is cut there; one shorter than a minute is removed (a pin is never rewritten). → its id, or null */
+/** The stored unpinned block of the task that covers `at` is cut there; one shorter than a minute is removed (a pin is never rewritten). */
 function trimBlock(db, taskId, at) {
   const b = db.prepare('SELECT id, start_ts FROM schedule_blocks WHERE task_id = ? AND locked = 0 AND start_ts <= ? AND end_ts > ? ORDER BY start_ts LIMIT 1').get(taskId, at, at);
-  if (!b) return null;
+  if (!b) return;
   if (at - b.start_ts < MIN) db.prepare('DELETE FROM schedule_blocks WHERE id = ?').run(b.id);
   else db.prepare('UPDATE schedule_blocks SET end_ts = ? WHERE id = ?').run(at, b.id);
-  return b.id;
 }
 
 /**
  * How long a task ended or interrupted at `now` rests (`want`: the until it had held): the whole
  * time, unless that makes its hard date short when not resting would not; then until the latest
  * quarter hour that still meets it (the earlier of `want` and the latest start), or not at all. The
- * minutes are already on the task (facts first). → rest_until | null
+ * minutes are already on the task (facts first). When the plan cannot be made, a task with a hard
+ * date does not rest. → rest_until | null
  */
 function fairRest(db, now, deps, taskId, want) {
   const task = taskOf(db, taskId);
   if (!want || want <= now || task.deadline_kind !== 'hard' || task.deadline_ts == null || task.deadline_ts <= now) return want ?? null;
+  try {
+    return restThatMeets(db, now, deps, taskId, want);
+  } catch (e) {
+    // The plan cannot be made: the stop stands, and a task with a hard date does not rest (its date first).
+    console.warn('plan for the rest failed:', e.message);
+    return null;
+  }
+}
+
+/** fairRest's search, when the plan can be made. → rest_until | null */
+function restThatMeets(db, now, deps, taskId, want) {
   const read = planInput(db, now, deps);
   const { session: _held, ...base } = read;
   const short = (until) => {
@@ -138,8 +151,8 @@ function facts(db, now, s, verb, ctx = {}) {
   if (!r.add_minutes && !r.take_back_minutes && verb !== 'pause' && verb !== 'extend' && verb !== 'continue') {
     db.prepare('UPDATE tasks SET done_at = ? WHERE id = ? AND (done_at IS NULL OR done_at < ?)').run(r.done_at, task.id, r.done_at);
   }
-  const blockId = r.trim_to != null ? trimBlock(db, s.task_id, r.trim_to) : null;
-  const row = { ...r.session, block_id: r.session.block_id ?? blockId };
+  if (r.trim_to != null) trimBlock(db, s.task_id, r.trim_to);
+  const row = { ...r.session };
   // A task does not rest past what its hard date allows (the session is no longer held: its row is ended or interrupted).
   if (row.rest_until && row.rest_until !== s.rest_until && ctx.deps) row.rest_until = fairRest(db, now, ctx.deps, s.task_id, row.rest_until);
   return { row, added, result: r };
@@ -260,6 +273,21 @@ const afterMinutes = (s) => {
   return m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`;
 };
 
+/**
+ * The replan after a session's act, in a savepoint of its own. When the plan cannot be made, the act
+ * stands (a pause, a stop or a done is never lost to the planner): the stored plan is answered,
+ * unlinked, kv plan_dirty tells the tick to plan again, and the failure is logged. → the stored schedule
+ */
+function planAfter(db, reason, now, deps, link) {
+  try {
+    return link(db.transaction(() => replan(db, reason, now, deps, { inputsChanged: true }))());
+  } catch (e) {
+    setKv(db, 'plan_dirty', '1');
+    console.warn(`plan after ${reason} failed:`, e.message);
+    return readPlan(db);
+  }
+}
+
 /** One owner step recorded as a fact (pause, resume, interrupt, stop, abandon, switch): facts, then a line that keeps them. */
 function factStep(db, now, deps, s, verb, ctx, meta) {
   const { row, added } = facts(db, now, s, verb, { ...ctx, deps });
@@ -318,7 +346,7 @@ export function startSession(db, now, deps, { taskId, minutes, since, force = fa
       summary: `Started ${quoted(task.title)} until ${clockOf(until)}`, reason: { session_id: row.id, until, short: [] },
     }, () => db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, held_from, until, active_ms, settled_at, planned, continues_id, created_at)
       VALUES (@id, @task_id, @state, @open, @started_at, @planned_end, @held_from, @until, @active_ms, @settled_at, @planned, @continues_id, @created_at)`).run(row), clock(deps, now));
-    const schedule = link(replan(db, 'focus.start', now, deps, { inputsChanged: true }));
+    const schedule = planAfter(db, 'focus.start', now, deps, link);
     const short = shortNow(before, schedule, db);
     if (short.length) db.prepare('UPDATE journal SET reason = ? WHERE id = ?').run(JSON.stringify({ session_id: row.id, until, short: short.map((x) => x.task_id) }), journal.id);
     deps.emit('focus.changed', { session_id: row.id });
@@ -357,7 +385,7 @@ export function changeSession(db, now, deps, verb, { sessionId, actor, captureId
       if (verb === 'resume' && s.pause_kind === 'interruption') ctx = { until: resumeUntil(db, now, deps, s) };
       ({ row, journal, link } = factStep(db, now, deps, s, verb, ctx, who({ actor, captureId })));
     }
-    const schedule = link(replan(db, `focus.${verb}`, now, deps, { inputsChanged: true }));
+    const schedule = planAfter(db, `focus.${verb}`, now, deps, link);
     deps.emit('focus.changed', { session_id: s.id });
     const view = sessionView(db, rowOf(db, s.id), now);
     return {
@@ -417,7 +445,7 @@ export function extendSession(db, now, deps, { minutes, force = false, sessionId
       summary: `${quoted(task.title)} until ${clockOf(next)}${forced ? ' anyway' : ''}`,
       reason: { session_id: s.id, asked: step, granted: step, verdict: check.verdict, forced, until_before: s.until, until_after: next, late: check.late.map((l) => l.task_id) },
     }, () => writeRow(db, row), clock(deps, now));
-    const schedule = link(replan(db, 'focus.extend', now, deps, { inputsChanged: true }));
+    const schedule = planAfter(db, 'focus.extend', now, deps, link);
     deps.emit('focus.changed', { session_id: s.id });
     return { ok: true, granted_minutes: step, verdict: check.verdict, forced, session: sessionView(db, rowOf(db, s.id), now), schedule, moved: check.moved, late: check.late, journal };
   })();
@@ -462,7 +490,7 @@ export function advanceSessions(db, now, deps) {
   }
   const system = (verb, policy, reason, summary, row) => {
     const { link } = actOn(db, { actor: 'system', verb, policy, images: false, whyNot: 'fact', entity: { type: 'task', id: s.task_id }, reason, summary }, () => writeRow(db, row), clock(deps, now));
-    link(replan(db, verb, now, deps, { inputsChanged: true }));
+    planAfter(db, verb, now, deps, link);
     deps.emit('focus.changed', { session_id: s.id });
   };
   if (s.state === 'running' && s.until <= now) {

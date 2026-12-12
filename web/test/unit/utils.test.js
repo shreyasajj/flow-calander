@@ -343,4 +343,12 @@ describe('describeSessionChange', () => {
     expect(describeSessionChange({ consequences: { short: [{ title: 'Tax', deadline_ts: new Date(2030, 0, 7, 16).getTime() }] } }, now).said).toBeNull();
     expect(describeSessionChange({ ended: { ended_how: 'switched', title: 'A', active_minutes: 80 } }, now)).toEqual({ said: 'Stopped “A” after 1 h 20 min.', cautions: [] });
   });
+
+  it('says what an extension moved, as the voice does', async () => {
+    const { describeSessionChange } = await import('../../src/utils.js');
+    expect(describeSessionChange({ ok: true, verdict: 'yes_but', moved: [{ title: 'Tax', minutes: 30 }] })).toEqual({ said: '“Tax” moved.', cautions: [] });
+    expect(describeSessionChange({ ok: true, verdict: 'yes_but', moved: [{ title: 'Tax' }, { title: 'B' }, { title: 'C' }] }).said).toBe('“Tax” and 2 more moved.');
+    expect(describeSessionChange({ ok: true, verdict: 'yes', moved: [] })).toBeNull();
+    expect(describeSessionChange({ ok: false, moved: [{ title: 'Tax' }] })).toBeNull();
+  });
 });

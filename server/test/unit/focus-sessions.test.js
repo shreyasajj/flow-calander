@@ -658,3 +658,53 @@ test('until is on the quarter hour, rounded up, at a start and at a resume off t
     assert.equal(back.session.until % Q, 0, `${JSON.stringify(opts)}: resume`);
   }
 });
+
+test('a session records no block: block_id stays empty after its block is cut (nothing reads it)', () => {
+  const { db, deps } = two();
+  startSession(db, T0, deps, { taskId: 'report', minutes: 90 });
+  changeSession(db, T0 + 30 * MIN, deps, 'stop');
+  assert.deepEqual(sessions(db).map((s) => s.block_id), [null]);
+});
+
+test('when the plan cannot be made, pause, stop and done still stand: the stored plan is answered and the tick plans again', () => {
+  const { db, deps } = two();
+  startSession(db, T0, deps, { taskId: 'report', minutes: 90 });
+  const stored = readPlan(db).planId;
+  const broken = { ...deps, refreshSeries: () => { throw new Error('planner down'); } };
+  const warn = console.warn;
+  const warned = [];
+  console.warn = (...a) => warned.push(a.join(' '));
+  try {
+    const paused = changeSession(db, T0 + 10 * MIN, broken, 'pause');
+    assert.equal(paused.session.state, 'paused');
+    assert.equal(paused.schedule.planId, stored, 'the stored plan, as it was');
+    assert.equal(db.prepare("SELECT value FROM kv WHERE key = 'plan_dirty'").get()?.value, '1');
+    changeSession(db, T0 + 12 * MIN, broken, 'resume');
+    const stopped = changeSession(db, T0 + 20 * MIN, broken, 'stop');
+    assert.equal(stopped.ended.ended_how, 'stopped');
+    startSession(db, T0 + 30 * MIN, deps, { taskId: 'review' });
+    const done = changeSession(db, T0 + 50 * MIN, broken, 'complete');
+    assert.equal(done.task.status, 'done');
+    assert.deepEqual(lines(db).filter((l) => l.verb.startsWith('focus.')).map((l) => l.verb), ['focus.start', 'focus.pause', 'focus.resume', 'focus.stop', 'focus.start', 'focus.complete']);
+  } finally {
+    console.warn = warn;
+  }
+  assert.ok(warned.length >= 4 && warned.every((w) => /plan after focus\.\w+ failed/.test(w)), warned.join('; '));
+});
+
+test('when the plan cannot be made at a stop, a task with a hard date does not rest, and the stop stands', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'due', duration_minutes: 90, deadline_ts: T0 + 6 * H, deadline_kind: 'hard', priority: 'high' }] });
+  startSession(db, T0, deps, { taskId: 'due', minutes: 60 });
+  const broken = { ...deps, getSettings: () => { throw new Error('settings unreadable'); } };
+  const warn = console.warn;
+  const warned = [];
+  console.warn = (...a) => warned.push(a.join(' '));
+  try {
+    const out = changeSession(db, T0 + 20 * MIN, broken, 'stop');
+    assert.equal(out.ended.ended_how, 'stopped');
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(sessions(db)[0].rest_until, null);
+  assert.deepEqual(warned.map((w) => w.split(':')[0]), ['plan for the rest failed', 'plan after focus.stop failed']);
+});
