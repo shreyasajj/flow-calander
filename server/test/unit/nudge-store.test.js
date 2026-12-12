@@ -73,7 +73,7 @@ test('the first pass on a database with a meeting in ten minutes and a task alre
   assert.equal(getKv(db, 'nudges_armed_at'), String(T0));
   // The meeting is said five minutes before it starts; what was due at the first pass never is.
   const at = pass(db, T0 + 5 * MIN, deps);
-  assert.deepEqual(at.said.map((x) => [x.kind, x.title, x.body]), [['leave', 'Starting soon', 'Your 10:10 AM appointment starts in 5 minutes.']]);
+  assert.deepEqual(at.said.map((x) => [x.kind, x.title, x.body]), [['leave', 'Starting soon', 'Your appointment starts at 10:10 AM.']]);
   assert.equal(db.prepare("SELECT status FROM nudges WHERE kind = 'at_risk'").get().status, 'baseline');
   assert.deepEqual(db.prepare('SELECT channel, status, attempts, sent_at FROM nudge_deliveries').all(), [{ channel: 'in_app', status: 'sent', attempts: 1, sent_at: T0 + 5 * MIN }]);
 });
@@ -302,6 +302,28 @@ test('quiet: minutes, until, and what it refuses', () => {
   }
   assert.equal(listNudges(db, T0).quiet_until, T0 + H);
   assert.equal(listNudges(db, T0 + H).quiet_until, null, 'quiet ends by itself');
+});
+
+test('words are made when read: a task renamed, a day gone by, a meeting at its clock time, a task removed', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 120, deadline_ts: T0 + 3 * 24 * H, deadline_kind: 'soft' }], events: [{ id: 'w', title: 'Standup', start_ts: T0, end_ts: T0 + H }, { id: 'm', title: 'Dentist', start_ts: T0 + 3 * H, end_ts: T0 + 4 * H }] });
+  pass(db, T0, deps);
+  db.prepare("UPDATE tasks SET title = 'Annual report' WHERE id = 'report'").run();
+  const next = pendingNudges(db, T0 + MIN).nudges.find((x) => x.kind === 'up_next');
+  assert.match(next.detail, /^‘Annual report’ 11 AM to/);
+  // A meeting's start is said at its clock time, not as minutes from when it was made.
+  assert.equal(pendingNudges(db, T0 + MIN).nudges.find((x) => x.kind === 'leave' && x.subject.id === 'm').body, 'Your appointment starts at 1 PM.');
+  // Said with "tomorrow", read a day later: today.
+  const tomorrow = Date.UTC(2030, 0, 8, 9);
+  said(db, { id: 'x1', kind: 'start', fact: String(tomorrow), reason: [{ term: 'past_recommended_start', at: T0 }, { term: 'deadline', deadline_ts: tomorrow, deadline_kind: 'hard' }], expires: T0 + 30 * H });
+  assert.equal(listNudges(db, T0).nudges.find((x) => x.id === 'x1').detail, '‘Annual report’ is due tomorrow 9 AM.');
+  assert.equal(listNudges(db, T0 + 20 * H).nudges.find((x) => x.id === 'x1').detail, '‘Annual report’ is due today 9 AM.');
+  // A task removed: said so, not by its old title.
+  db.prepare('PRAGMA foreign_keys = OFF').run();
+  db.prepare("DELETE FROM tasks WHERE id = 'report'").run();
+  assert.equal(listNudges(db, T0 + 20 * H).nudges.find((x) => x.id === 'x1').detail, 'A task that was removed is due today 9 AM.');
+  // A row whose reason cannot be read keeps the words it was stored with.
+  said(db, { id: 'x2', kind: 'last_call', reason: [] });
+  assert.equal(listNudges(db, T0).nudges.find((x) => x.id === 'x2').detail, 'D');
 });
 
 // ---------- answers ----------

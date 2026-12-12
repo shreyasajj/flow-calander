@@ -4,7 +4,7 @@
 // line for a pass; an answer that changes the owner's data is an ordinary act with its own line.
 // Takes the database as an argument; never imports ./db.js. deps = planInput's deps + { emit }.
 import { wantedNudges, decide, applyDecision, contextOf, answerFields, ANSWERS, HELD_UNWORKABLE, FINAL } from './nudges.js';
-import { nudgeWords, saidBack, quietWords, becauseWords, NO_LONGER } from './nudge-words.js';
+import { nudgeWords, actionsOf, saidBack, quietWords, becauseWords, NO_LONGER } from './nudge-words.js';
 import { readFacts, dayEndOf } from './today.js';
 import { planInput, sessionsForPlan, actOn } from './scheduler.js';
 import { getKv, setKv, deleteKv, revision } from './plan-store.js';
@@ -147,6 +147,21 @@ function quietOf(db, now) {
 /** What may still be answered on a row. */
 const OPEN = new Set(['pending', 'held', 'sent']);
 
+/**
+ * The words of a row as read at `now`, made from its reason: titles as they are now, and the day
+ * ("today", "tomorrow") from now, or, for a row that waits, from the moment it is due. A message
+ * keeps its text; a row whose reason cannot be read keeps the words it was stored with.
+ */
+function wordsNow(r, titles, now) {
+  if (r.kind === 'message') return { title: r.title, body: r.body, detail: r.detail };
+  try {
+    const waits = r.status === 'pending' || r.status === 'held';
+    return wordsOf({ ...r, due_at: waits ? Math.max(r.due_at, now) : now }, titles);
+  } catch {
+    return { title: r.title, body: r.body, detail: r.detail };
+  }
+}
+
 /** A row as every route returns it. */
 function viewOf(r, titles, now) {
   const subject = subjectOf(r);
@@ -154,8 +169,8 @@ function viewOf(r, titles, now) {
   return {
     id: r.id, kind: r.kind, level: r.level, status: r.status, quiet: Boolean(r.quiet),
     subject: subject && { ...subject, title: titles[subject.id] ?? null },
-    title: r.title, body: r.body, detail: r.detail, reason: Array.isArray(r.reason) ? r.reason : [],
-    actions: open ? nudgeWords(r.kind, Array.isArray(r.reason) ? r.reason : [], { now, titles }).actions : [],
+    ...wordsNow(r, titles, now), reason: Array.isArray(r.reason) ? r.reason : [],
+    actions: open ? actionsOf(r.kind) : [],
     due_at: r.due_at, expires_at: r.expires_at, sent_at: r.sent_at ?? null,
     answered_at: r.answered_at ?? null, answer: r.answer ?? null, answered_via: r.answered_via ?? null,
     read: r.read_at != null, estimated: Boolean(r.estimated),

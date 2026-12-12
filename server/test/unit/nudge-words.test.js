@@ -20,7 +20,7 @@ test('each row of the table of words', () => {
   assert.deepEqual(say('leave', [{ term: 'leave_by', at: at(0, 14, 20), start_ts: at(0, 15) }], { subject: { type: 'event', id: 'e' } }),
     ['Time to leave', 'Leave by 2:20 PM for your 3 PM appointment.', '‘Dentist’ at 3 PM. Leave by 2:20 PM.']);
   assert.deepEqual(say('leave', [{ term: 'starts', start_ts: at(0, 14, 20), end_ts: at(0, 15) }], { subject: { type: 'event', id: 'e' } }),
-    ['Starting soon', 'Your 2:20 PM appointment starts in 5 minutes.', '‘Dentist’ at 2:20 PM.']);
+    ['Starting soon', 'Your appointment starts at 2:20 PM.', '‘Dentist’ at 2:20 PM.']);
   assert.deepEqual(say('leave', [{ term: 'pinned' }, { term: 'starts', start_ts: at(0, 18), end_ts: at(0, 19) }], { subject: task('gym') }),
     ['Up next', 'Your pinned block starts at 6 PM.', '‘Gym’ at 6 PM, as you pinned it.']);
   assert.deepEqual(say('leave', [{ term: 'pinned' }, { term: 'leave_by', at: at(0, 17, 30), start_ts: at(0, 18) }], { subject: task('gym') }),
@@ -48,7 +48,7 @@ test('each row of the table of words', () => {
   assert.deepEqual(say('day_clear', [{ term: 'inbox_open', count: 1 }])[2], 'The rest of today is yours. One thing in the inbox can wait for a free minute.');
   assert.deepEqual(say('message', [{ tone: 'info' }]), ['Flow', 'A message is in Flow.', 'A message is in Flow.']);
   // An event that starts now, and a date tomorrow.
-  assert.equal(say('leave', [{ term: 'starts', start_ts: NOW, end_ts: at(0, 15) }], { subject: { type: 'event', id: 'e' } })[1], 'Your 2:15 PM appointment starts now.');
+  assert.equal(say('leave', [{ term: 'starts', start_ts: NOW, end_ts: at(0, 15) }], { subject: { type: 'event', id: 'e' } })[1], 'Your appointment starts at 2:15 PM.');
   assert.equal(say('start', [{ term: 'past_recommended_start', at: NOW, margin_minutes: 30 }, { ...FRIDAY, deadline_ts: at(1, 9) }], { subject: task('r') })[2], '‘Report’ is due tomorrow 9 AM. Starting now leaves room to spare.');
   // With no margin (or a row from before the margin was kept), nothing is said of room to spare.
   assert.equal(say('start', [{ term: 'past_recommended_start', at: NOW, margin_minutes: 0 }, FRIDAY], { subject: task('r') })[2], '‘Report’ is due Friday 12 PM.');
@@ -75,7 +75,9 @@ test('a title with quotes, of 200 characters, or empty is cut and never breaks a
   assert.equal(quote(null), 'this');
   assert.equal(quote('  two\n lines  '), '‘two lines’');
   const reason = [{ term: 'past_recommended_start', at: NOW }, FRIDAY];
-  assert.equal(nudgeWords('start', reason, { now: NOW, titles: {}, subject: task('gone') }).detail, 'This is due Friday 12 PM.');
+  assert.equal(nudgeWords('start', reason, { now: NOW, titles: {}, subject: task('gone') }).detail, 'A task that was removed is due Friday 12 PM.');
+  assert.equal(nudgeWords('start', reason, { now: NOW, titles: { gone: '' }, subject: task('gone') }).detail, 'This is due Friday 12 PM.');
+  assert.equal(nudgeWords('leave', [{ term: 'starts', start_ts: NOW, end_ts: NOW }], { now: NOW, titles: {}, subject: { type: 'event', id: 'e' } }).detail, 'An event that was removed at 2:15 PM.');
   const long = nudgeWords('last_call', [{ term: 'latest_start', at: at(0, 15, 40) }, FRIDAY], { now: NOW, titles: { r: 'y'.repeat(200) }, subject: task('r'), estimated: true });
   assert.ok(long.detail.length <= LIMITS.detail, long.detail);
 });

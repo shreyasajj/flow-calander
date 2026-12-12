@@ -6,7 +6,6 @@
 import { ANSWERS } from './nudges.js';
 import { sayTime, dayWords, atTime, untilTime } from './words.js';
 
-const MIN = 60 * 1000;
 /** Longest title, body and detail; longest quoted title. */
 export const LIMITS = { title: 40, body: 140, detail: 140, quoted: 40 };
 /** Words a nudge never uses, as whole words outside a quoted title (lower case). */
@@ -17,6 +16,11 @@ export const VERB_TITLES = { start: 'Start', not_now: 'Not now', done: 'Done', a
 /** Said to an answer on a nudge that was withdrawn or has expired. */
 export const NO_LONGER = 'That one no longer applies.';
 
+/** The quoted title of a subject; one no longer in Flow is "a task that was removed" (or an event); none, "this". */
+const nameOf = (subject, titles) => {
+  if (subject && !(subject.id in titles)) return `${subject.type === 'event' ? 'an event' : 'a task'} that was removed`;
+  return quote(subject ? titles[subject.id] : null);
+};
 /** A title quoted, cut at LIMITS.quoted characters (an ellipsis when cut); "this" without one. */
 export function quote(title) {
   const t = String(title ?? '').replace(/\s+/g, ' ').trim();
@@ -44,15 +48,18 @@ const shortBy = (n) => (n <= 90 ? minutes(n) : `${n % 60 ? 'about ' : ''}${Math.
  * facts = { now (the moment it is said for: its due_at), titles: { [id]: title }, subject: { type, id } | null, estimated }
  */
 export function nudgeWords(kind, reason, { now, titles = {}, subject = null, estimated = false }) {
-  const name = quote(subject ? titles[subject.id] : null);
+  const name = nameOf(subject, titles);
   const deadline = term(reason, 'deadline');
   const due = deadline ? dayAndTime(deadline.deadline_ts, now) : null;
   const words = TEMPLATES[kind](reason, { now, name, due, deadline, estimated });
-  return { ...words, actions: ANSWERS[kind].map((verb) => ({ verb, title: VERB_TITLES[verb] })) };
+  return { ...words, actions: actionsOf(kind) };
 }
 
+/** The buttons a kind offers: [{ verb, title }]. */
+export const actionsOf = (kind) => ANSWERS[kind].map((verb) => ({ verb, title: VERB_TITLES[verb] }));
+
 const TEMPLATES = {
-  leave(reason, { now, name }) {
+  leave(reason, { name }) {
     const leave = term(reason, 'leave_by');
     const starts = leave?.start_ts ?? term(reason, 'starts').start_ts;
     const at = sayTime(starts);
@@ -65,8 +72,7 @@ const TEMPLATES = {
       };
     }
     if (leave) return { title: 'Time to leave', body: `Leave by ${sayTime(leave.at)} for your ${at} appointment.`, detail: `${capital(name)} at ${at}.${go}` };
-    const left = Math.max(0, Math.round((starts - now) / MIN));
-    return { title: 'Starting soon', body: left > 0 ? `Your ${at} appointment starts in ${minutes(left)}.` : `Your ${at} appointment starts now.`, detail: `${capital(name)} at ${at}.` };
+    return { title: 'Starting soon', body: `Your appointment starts at ${at}.`, detail: `${capital(name)} at ${at}.` };
   },
   up_next(reason, { name, due }) {
     const block = term(reason, 'planned_next');
@@ -132,7 +138,7 @@ export function quietWords(until, now) {
 
 /** One sentence of why a nudge was said, from its reason alone. */
 export function becauseWords(kind, reason, { now, titles = {}, subject = null }) {
-  const name = quote(subject ? titles[subject.id] : null);
+  const name = nameOf(subject, titles);
   const deadline = term(reason, 'deadline');
   const due = deadline ? dayAndTime(deadline.deadline_ts, now) : null;
   switch (kind) {
