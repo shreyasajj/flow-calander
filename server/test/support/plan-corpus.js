@@ -2306,13 +2306,46 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false, L }) {
   }
   const all = new Map([...inputs.map((input) => [input, plans.get(input)]), ...planned]);
   const pairLabel = (k, input) => `pair ${k} seed ${input.seed}`;
-  let answers;
-  /** Every pair's answers, every answer rule judged on them, once. */
+  const contexts = ['event', 'travel', 'work_hours', 'own_time', ...(inputs.some((i) => i.busy?.some((x) => x.type === 'sleep')) ? ['sleep'] : [])];
+  const every = rules ? 12 : 32; // a check plans two to eight times: a sample of the pairs reaches every verdict
+  // What the walk keeps: counts, and small rows for the tests that plan again from a sample of them.
+  const seen = { behind: 0, due: 0, cautious: 0, owed: 0, tied: 0, moved: 0, rested: 0, contexts: Object.fromEntries(contexts.map((c) => [c, 0])), rungs: [0, 0, 0, 0, 0, 0, 0, 0] };
+  const rows = { free: [], latest: [], recommended: [] };
+  const checks = checkJudge(L);
+  let walked = false;
+  /** Every pair in order: its answers made, every answer rule judged, counted, its checks asked when sampled, and let go. */
   const walk = () => {
-    if (answers) return;
-    answers = new Map([...all].map(([input, result]) => [input, answersOf(input, result)]));
+    if (walked) return;
+    walked = true;
     [...all].forEach(([input, result], k) => {
-      for (const [name, rule] of Object.entries(ANSWER_RULES)) L.check(`answers: ${name}`, pairLabel(k, input), () => rule(input, result, answers.get(input)));
+      const a = answersOf(input, result);
+      for (const [name, rule] of Object.entries(ANSWER_RULES)) L.check(`answers: ${name}`, pairLabel(k, input), () => rule(input, result, a));
+      if (a.obligations.some((o) => o.deadline_kind === 'hard' && o.state === 'behind')) seen.behind++;
+      if (a.obligations.some((o) => o.state === 'due_to_start')) seen.due++;
+      // Counted until the threshold is reached: what is asserted is only that there are that many.
+      if (seen.moved < 20) {
+        const hard = a.obligations.filter((o) => o.deadline_kind === 'hard' && o.latest_start !== null);
+        if (hard.length >= 2) {
+          const last = Math.max(...hard.map((o) => o.deadline_ts));
+          const alone = obligationsOf({ ...input, tasks: input.tasks.filter((t) => !(t.deadline_kind === 'hard' && t.deadline_ts === last)) }, result);
+          if (hard.some((o) => o.deadline_ts < last && alone.find((x) => x.id === o.id).latest_start !== o.latest_start)) seen.moved++;
+        }
+      }
+      if (a.freedom.context in seen.contexts) seen.contexts[a.freedom.context]++;
+      if (a.freedom.free && a.freedom.caution.length > 0) seen.cautious++;
+      if (!a.freedom.free && a.freedom.context === 'own_time' && a.freedom.because.kind === 'obligation') seen.owed++;
+      seen.rungs[rungOf(a)]++;
+      if (rules && a.next.kind === 'task' && a.next.reason.some((x) => x.term === 'continues_project')) seen.tied++;
+      if (rules && seen.rested < 20) {
+        const { shape: _, ...plain } = input;
+        const without = obligationsOf(plain, result);
+        if (a.obligations.some((o) => o.latest_start !== null && without.find((x) => x.id === o.id).latest_start !== o.latest_start)) seen.rested++;
+      }
+      if (a.freedom.free && a.freedom.until !== null) rows.free.push([k, input, a.freedom.until]);
+      const own = ({ id, deadline_kind, deadline_ts, latest_start, recommended_start }) => ({ id, deadline_kind, deadline_ts, latest_start, recommended_start });
+      for (const o of a.obligations.filter((x) => x.latest_start !== null && x.latest_start >= input.now && x.remaining_minutes > 0 && x.deadline_ts > input.now)) rows.latest.push([k, input, own(o)]);
+      for (const o of a.obligations.filter((x) => x.state === 'protected' && !x.estimated && x.recommended_start !== null && x.recommended_start >= input.now && x.remaining_minutes > 0)) rows.recommended.push([k, input, own(o)]);
+      if (k % every === 0) checks.add(input, result, pairLabel(k, input));
     });
   };
   for (const name of Object.keys(ANSWER_RULES)) {
@@ -2323,64 +2356,34 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false, L }) {
   }
   test('answers: the corpus is not trivial', () => {
     walk();
-    const count = (fn) => [...answers].filter(([input, a]) => fn(input, a)).length;
-    // Counted until the threshold is reached: what is asserted is only that there are that many.
-    const atLeast = (n, fn) => {
-      let found = 0;
-      for (const [input, a] of answers) if (fn(input, a) && ++found >= n) break;
-      return found;
-    };
-    const behind = count((_, a) => a.obligations.some((o) => o.deadline_kind === 'hard' && o.state === 'behind'));
-    const due = count((_, a) => a.obligations.some((o) => o.state === 'due_to_start'));
-    const moved = atLeast(20, (input, a) => {
-      const hard = a.obligations.filter((o) => o.deadline_kind === 'hard' && o.latest_start !== null);
-      if (hard.length < 2) return false;
-      const last = Math.max(...hard.map((o) => o.deadline_ts));
-      const alone = obligationsOf({ ...input, tasks: input.tasks.filter((t) => !(t.deadline_kind === 'hard' && t.deadline_ts === last)) }, all.get(input));
-      return hard.some((o) => o.deadline_ts < last && alone.find((x) => x.id === o.id).latest_start !== o.latest_start);
-    });
-    assert.ok(behind >= 40, `${behind} plans with a hard obligation behind`);
-    assert.ok(due >= 40, `${due} plans with an obligation due to start`);
-    assert.ok(moved >= 20, `${moved} plans where a later deadline moved an earlier latest start`);
-    L.tally('answers behind', behind);
-    L.tally('answers due to start', due);
-    for (const context of ['event', 'travel', 'work_hours', 'own_time', ...(inputs.some((i) => i.busy?.some((x) => x.type === 'sleep')) ? ['sleep'] : [])]) {
-      const n = count((_, a) => a.freedom.context === context);
+    assert.ok(seen.behind >= 40, `${seen.behind} plans with a hard obligation behind`);
+    assert.ok(seen.due >= 40, `${seen.due} plans with an obligation due to start`);
+    assert.ok(seen.moved >= 20, `${seen.moved} plans where a later deadline moved an earlier latest start`);
+    L.tally('answers behind', seen.behind);
+    L.tally('answers due to start', seen.due);
+    for (const context of contexts) {
+      const n = seen.contexts[context];
       assert.ok(n >= 30, `${n} answers in ${context}`);
       L.tally(`answers in ${context}`, n);
     }
-    const cautious = count((_, a) => a.freedom.free && a.freedom.caution.length > 0);
-    const owed = count((_, a) => !a.freedom.free && a.freedom.context === 'own_time' && a.freedom.because.kind === 'obligation');
-    assert.ok(cautious >= 30, `${cautious} free answers with a caution`);
+    assert.ok(seen.cautious >= 30, `${seen.cautious} free answers with a caution`);
     for (let r = 1; r <= 7; r++) {
-      const n = count((_, a) => rungOf(a) === r);
+      const n = seen.rungs[r];
       assert.ok(n >= 30, `${n} answers by rung ${r}`);
       L.tally(`answers by rung ${r}`, n);
     }
-    if (rules) {
-      // Projects come with the rules' activities.
-      const tied = count((input, a) => a.next.kind === 'task' && a.next.reason.some((x) => x.term === 'continues_project'));
-      assert.ok(tied >= 30, `${tied} answers that carry a project on`);
-    }
-    assert.ok(owed >= 30, `${owed} answers not free because something is due`);
-    if (rules) {
-      const rested = atLeast(20, (input, a) => {
-        const { shape: _, ...plain } = input;
-        const without = obligationsOf(plain, all.get(input));
-        return a.obligations.some((o) => o.latest_start !== null && without.find((x) => x.id === o.id).latest_start !== o.latest_start);
-      });
-      assert.ok(rested >= 20, `${rested} plans where the walk left a break free`);
-    }
+    if (rules) assert.ok(seen.tied >= 30, `${seen.tied} answers that carry a project on`); // projects come with the rules' activities
+    assert.ok(seen.owed >= 30, `${seen.owed} answers not free because something is due`);
+    if (rules) assert.ok(seen.rested >= 20, `${seen.rested} plans where the walk left a break free`);
   });
   const name1 = 'answers: waiting until free time ends and then following the plan loses no hard date the plan met';
   test(name1, () => {
     walk();
-    const free = [...all].map(([input], k) => [k, input, answers.get(input)]).filter(([, , a]) => a.freedom.free && a.freedom.until !== null);
-    const sample = free.filter((_, i) => i % Math.max(1, Math.floor(free.length / 300)) === 0);
-    for (const [k, input, a] of sample) {
+    const sample = rows.free.filter((_, i) => i % Math.max(1, Math.floor(rows.free.length / 300)) === 0);
+    for (const [k, input, until] of sample) {
       L.check(name1, pairLabel(k, input), () => {
-        const lost = lostByWaiting(input, all.get(input), a.freedom.until, plan);
-        assert.equal(lost.length, 0, `seed ${input.seed}: free at ${fmt(input.now)} until ${fmt(a.freedom.until)}, then ${lost.join(', ')} is late`);
+        const lost = lostByWaiting(input, all.get(input), until, plan);
+        assert.equal(lost.length, 0, `seed ${input.seed}: free at ${fmt(input.now)} until ${fmt(until)}, then ${lost.join(', ')} is late`);
       });
     }
     L.expect(name1, { atLeast: 200 });
@@ -2388,8 +2391,7 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false, L }) {
   const name2 = 'answers: started at its latest start, an obligation alone still makes its date';
   test(name2, () => {
     walk();
-    const rows = [...all].flatMap(([input], k) => answers.get(input).obligations.filter((o) => o.latest_start !== null && o.latest_start >= input.now && o.remaining_minutes > 0 && o.deadline_ts > input.now).map((o) => [k, input, o]));
-    const sample = rows.filter((_, i) => i % Math.max(1, Math.floor(rows.length / 400)) === 0);
+    const sample = rows.latest.filter((_, i) => i % Math.max(1, Math.floor(rows.latest.length / 400)) === 0);
     for (const [k, input, o] of sample) {
       L.check(name2, `${pairLabel(k, input)} ${o.id}`, () => {
         assert.ok(startsInTime(input, all.get(input), input.tasks.find((t) => t.id === o.id), o.latest_start, plan, { alone: true }), `seed ${input.seed}: ${o.id} (${o.deadline_kind}) from ${fmt(o.latest_start)} misses ${fmt(o.deadline_ts)}`);
@@ -2401,8 +2403,7 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false, L }) {
   test(name3, () => {
     // Every row not said to be an estimate ("about").
     walk();
-    const rows = [...all].flatMap(([input], k) => answers.get(input).obligations.filter((o) => o.state === 'protected' && !o.estimated && o.recommended_start !== null && o.recommended_start >= input.now && o.remaining_minutes > 0).map((o) => [k, input, o]));
-    const sample = rows.filter((_, i) => i % Math.max(1, Math.floor(rows.length / 300)) === 0);
+    const sample = rows.recommended.filter((_, i) => i % Math.max(1, Math.floor(rows.recommended.length / 300)) === 0);
     for (const [k, input, o] of sample) {
       L.check(name3, `${pairLabel(k, input)} ${o.id}`, () => {
         assert.ok(startsInTime(input, all.get(input), input.tasks.find((t) => t.id === o.id), o.recommended_start, plan), `seed ${input.seed}: ${o.id} (${o.deadline_kind}) from ${fmt(o.recommended_start)} misses ${fmt(o.deadline_ts)}`);
@@ -2425,8 +2426,7 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false, L }) {
     L.expect(name4, { atLeast: sample.length });
     assert.ok(L.count('recommendation changes') >= 100, `${L.count('recommendation changes')} changes of the recommendation`);
   });
-  // A check plans two to eight times: a sample of the stored plans and moments is enough to reach every verdict.
-  checkSuite([...all].map(([input, result], k) => [input, result, pairLabel(k, input)]).filter((_, i) => i % (rules ? 12 : 32) === 0), L);
+  checkSuite(checks, walk, L);
 }
 
 /** The rung of the next action's rule an answer was given by (1–7), for "the corpus is not trivial". */
@@ -2552,23 +2552,31 @@ export const CHECK_RULES = {
   },
 };
 
-/** Register the rules of a check over `pairs` ([[input, stored plan, label]]), judged through the ledger `L`, and the counts that show they bite. */
-function checkSuite(pairs, L) {
-  let asked;
-  const walk = () => {
-    if (asked) return;
-    asked = pairs.flatMap(([input, result, label]) => spansOf(input, result).map((span) => ({ input, result, span, label: `${label} ${span.name}`, answer: checkSpan(input, result, span) })));
-    for (const { input, result, span, label, answer } of asked) {
-      for (const [name, rule] of Object.entries(CHECK_RULES)) L.check(`check: ${name}`, label, () => rule(input, result, span, answer));
-      L.tally(`checks that say ${answer.verdict}`);
-      if (answer.largest) L.tally('checks that offer a largest stretch');
-      if (span.empty) L.tally('checks of a stretch no window touches');
-    }
+/** Asks the checks of one stored plan at a time, judges every rule of a check on them through the ledger `L`, and keeps only counts. */
+function checkJudge(L) {
+  let asked = 0;
+  return {
+    add(input, result, pairLabel) {
+      for (const span of spansOf(input, result)) {
+        const label = `${pairLabel} ${span.name}`;
+        const answer = checkSpan(input, result, span);
+        asked++;
+        for (const [name, rule] of Object.entries(CHECK_RULES)) L.check(`check: ${name}`, label, () => rule(input, result, span, answer));
+        L.tally(`checks that say ${answer.verdict}`);
+        if (answer.largest) L.tally('checks that offer a largest stretch');
+        if (span.empty) L.tally('checks of a stretch no window touches');
+      }
+    },
+    get asked() { return asked; },
   };
+}
+
+/** Register the rules of a check, judged by `checks` (checkJudge) while `walk` runs, and the counts that show they bite. */
+function checkSuite(checks, walk, L) {
   for (const name of Object.keys(CHECK_RULES)) {
     test(`check: ${name}`, () => {
       walk();
-      L.expect(`check: ${name}`, { atLeast: asked.length });
+      L.expect(`check: ${name}`, { atLeast: checks.asked });
     });
   }
   test('check: the corpus is not trivial', () => {
