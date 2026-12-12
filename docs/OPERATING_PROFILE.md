@@ -43,6 +43,13 @@ From P6b three more keys change how a focus session behaves, not where blocks go
 | `focus.restart_minutes` | 10 | 0–30 | The restart buffer: after an interruption of 15 minutes or more, counting starts this long after Resume |
 | `focus.auto_continue` | on | boolean | Whether a running session goes on by itself at its `until` while nothing owed is in the way (class `session.continue`) |
 
+From P7 (7a) two more keys change when Flow speaks up, not where blocks go (`NOT_SHAPING`). They have no Settings row of their own either: the switch is under Settings → Changes → What Flow does by itself ("Flow speaks up when something needs you"), and the Flow app hands its own "Minutes before" over to the lead once, then hides that setting (`API.md` §4e.5).
+
+| Key | Default | Range | What it changes |
+|---|---|---|---|
+| `nudge.enabled` | on | boolean | Whether Flow speaks up by itself (class `nudge.send`). Off: every waiting nudge is withdrawn and nothing is made or said; on again starts afresh, saying nothing about what was already true (`API.md` §4e.4) |
+| `nudge.lead_minutes` | 5 | 0–30 | How long before the time to leave, and before a block starts, the nudge is said |
+
 Rules that hold across keys: `focus.min_minutes` ≤ `focus.preferred_minutes` ≤ `focus.max_minutes`, and `recovery.min_minutes` ≤ `recovery.minutes`. A save that would break them is refused and names the fields.
 
 ### 2.1 Transitions between kinds of activity
@@ -100,5 +107,5 @@ Personal work is never placed in work time, even when work is done early (§3 "d
 | Values learned from what really happened (session length, transitions, estimates) | P11 |
 | Energy states ("I'm tired", "something easy") | P10 |
 | A weekly floor for goals without deadlines | P8 |
-| Focus-session extensions, interruption tolerance, notification suppression | P6, P7 |
+| Interruption tolerance and coaching intensity (focus-session extensions are P6b; when a nudge is held during a session, at night, in time off or while quiet is fixed in code in 7a, `API.md` §4e.4) | Not planned yet |
 | Travel time from locations (instead of minutes typed in) | P12 |

@@ -161,6 +161,8 @@ Home Assistant does not retry `rest_command` by itself. The optional `repeat` bl
 
 ## 5. Notifications out (P7)
 
+**Status (7a): not built.** 7a built the server's nudges and Flow's own list (`API.md` §4e); Flow sends nothing to Home Assistant, and no token scope reaches the nudge routes. Everything in this section is still the design for 7b (Phase 7 plan, Tasks 15–17), and none of it has been tried against a real Home Assistant. What is already settled by 7a: the relay will post `POST /api/nudges/answer { "action": "FLOW_<VERB>_<id>" }` (built, full sign-in only until 7b adds the `notify` scope), not `/api/notifications/ack-action`; the verbs are `START`, `NOT_NOW`, `DONE`, `ACK`, `LET_SLIP` (there is no snooze); `title` and `body` of a nudge hold no titles and are the only text meant for a speaker or a locked screen.
+
 Flow's dispatcher calls Home Assistant's REST API:
 
 ```

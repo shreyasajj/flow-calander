@@ -901,6 +901,14 @@ Full sign-in only: no token scope reaches them in 7a (a `say` or `read` token is
 - Each nudge is said once (its `key` is unique: a kind, a subject and the fact it is about), across ticks and restarts. Rows whose time passed 90 days ago are pruned with the journal, messages aside.
 - `notify` (a buddy's answer, a setting repaired) writes a `message` row, said at once and quietly.
 
+### 4e.5 How the web UI and the app use these (built)
+
+- **Knowing the server has 7a.** Today says it (`can.nudges: true`). An older server sends no `can.nudges`: the page shows the bell list as before (`GET /api/notifications`) and the phone sets its own reminders from the plan as before; nothing below is shown or asked for.
+- **On Today** (`web/src/components/Nudges.jsx` `NudgeLine`, region "Flow says"): `coaching.nudge`'s `detail`, at most three of its `actions` as buttons (the first is the one offered first), **Why?** (`GET /api/explain?type=nudge`: the server's `because`, each time it was held, where it was shown), for an `at_risk` nudge what is in the way (`InTheWay`, `GET /api/explain?type=issue`, with **Open the task**), "and N more" when `waiting` is more than one (opens the list), and the quiet line ("Quiet until 11:30 PM · end"). An answer posts `POST /api/nudges/answer { id, verb, via: "page" }`; `said` is shown as a passing note, and a `start` or `done` reply is taken as a session step (the page reads Today again); a refusal is said under the line and the line stays. A `404` from either explain says "That no longer applies." and the page reads again. Offline, its buttons are off. The cautions under Today (a date that no longer fits) gain the same "What is in the way" while online.
+- **The list** (`NudgeList`, the bell): `GET /api/nudges` when opened, each row with the buttons that still apply, **Quiet until tonight** (`POST /api/nudges/quiet {}`) or "Quiet until X · end" (`{ off: true }`), and **Clear all** (`DELETE /api/nudges`).
+- **The switch** "Flow speaks up when something needs you" is in Settings → Changes → What Flow does by itself (profile `nudge.enabled`, `PUT /api/profile` with the version that was loaded).
+- **The phone** (`flow_calendar_app` `src/nudges.js`, `src/reminders.js`): on each load the page also reads `GET /api/nudges/pending` and the app sets one alarm per `pending` or `held` nudge (a held one at `held.until`), at most 60, none after `expires_at`, on a channel by level (0 quiet, 1 and 2 reminders, 3 a new channel "Fixed dates"), with the server's `actions` as buttons (Start, Not now, Done, OK, Let it slip). A tap posts `POST /api/nudges/answer { id, verb, via: "phone" }` and shows `said`; a nudge that is gone, or a task that is closed, says "That one no longer applies. Nothing was changed."; Done offers Undo as before. When the list cannot be read the alarms already set are kept, and the page's own reminders are not set beside them. The first time, the app hands its "Minutes before" over to `nudge.lead_minutes` (`PUT /api/profile`, once) and hides that setting. Honest limit: the phone rings only what was in the list when the page last ran; a nudge withdrawn since can still ring, and its buttons then change nothing.
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
@@ -909,10 +917,10 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 
 | Phase | Endpoint | Request | Structured result |
 |---|---|---|---|
-| P5 | `GET /api/today` | Built: §4b.1 | `coaching` (P7) is added by its phase; the session is `session` and `current.session_id` (§4d.3) |
+| P5 | `GET /api/today` | Built: §4b.1 | `coaching` and `can.nudges` are built (§4e.3); the session is `session` and `current.session_id` (§4d.3) |
 | P5 | `GET /api/obligations` | Built: §4b.2 | – |
 | P5 | `GET /api/freedom/check` (was a POST) | Built: §4b.3 | – |
-| P5 | `GET /api/explain` | Built: §4b.4 (`type=issue` and journal `sources` are not built: an issue already carries its `because`) | – |
+| P5 | `GET /api/explain` | Built: §4b.4; `type=nudge` and `type=issue` built in 7a (§4e.3); journal `sources` are not built | – |
 
 `POST /api/schedule/what-if { busy, remove_task_ids }` is not built: one check (§4b.3) covers every question of `SCHEDULING.md` §9, and P6 calls the same function when it acts on an answer.
 | P6b | `POST /api/focus/start` | Built: §4d.2 (`{ task_id?, minutes?, since?, force? }`; the reply names `consequences` instead of `schedule_changes`) | – |
@@ -925,7 +933,7 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 | P7 | `GET /api/notifications/pending` | Built as `GET /api/nudges/pending` (§4e.2; full sign-in in 7a) | – |
 | P7 | `POST /api/notifications/:id/ack` | Built as `POST /api/nudges/answer` with `{ id, verb }` (§4e.2; verbs `start`, `done`, `ack`, `not_now`, `let_slip`; a token's routes are matched exactly, so the id is in the body; full sign-in in 7a) | – |
 | P7 | `POST /api/notifications/ack-action` | Built as `POST /api/nudges/answer` with `{ action: "FLOW_START_<id>" }` (§4e.2) | – |
-| P7 | `GET /api/briefing?kind=morning|evening` | – | Envelope with `spoken` and a structured summary |
+| P7 | `GET /api/briefing?kind=morning|evening` | Not built in 7a (planned for 7b; still provisional) | Envelope with `spoken` and a structured summary |
 | P8 | Goals, milestones, checkpoints: `GET/POST/PATCH/DELETE /api/goals`, `/api/projects/:id/milestones`, `/api/projects/:id/checkpoints` | Row fields | Row |
 | P8 | `POST /api/projects/:id/activate` | `{ replace_id?, override?: true }` | `ok: false`, `approval_required` and the list of what would be delayed when the limit is exceeded and no `override` |
 | P8 | `GET /api/open-loops` | – | `{ commitments: [], at_risk: [], unscheduled: [], waiting: [], decisions: [], unprocessed: [], complete: bool, unknowns: [] }` |

@@ -408,7 +408,23 @@ Built by `docs/superpowers/plans/2026-12-11-phase-6.md` (6b and its addendum). A
 | Release of a pause | A pause holds the time for 15 minutes; then the clock turns it into an interruption that began at the pause and gives the time back. Resume holds the rest again after the restart buffer (`focus.restart_minutes`) |
 | Reset My Day during a session | A reset keeps the session and its block to `until`, and plans nothing else inside it; a paused session stays held; a task resting after Stop for now is not planned before `rest_until` (`reset.test.js`). A record of the block a stopped session ran is **not** kept in `schedule_blocks`: Stop reuses its block's id for the task's next placement; the session row keeps the times |
 
-**Measured:** no separate performance test for sessions. `test/perf/plan-performance.test.js` (`the same plans with sessions and breaks stay within the budget`) covers sessions of the plan's shape, not focus sessions; an extension check costs two plans, as a span check does (§9a).
+**Measured (9b):** no separate performance test for sessions. `test/perf/plan-performance.test.js` (`the same plans with sessions and breaks stay within the budget`) covers sessions of the plan's shape, not focus sessions; an extension check costs two plans, as a span check does (§9a).
+
+## 9c. What P7 (7a) reads from the plan: nudges
+
+Built by `docs/superpowers/plans/2026-12-12-phase-7.md` (Tasks 1–11). A nudge changes nothing in the plan: the planner has no input from nudges, and a pass of the tick writes only `nudges`, `nudge_deliveries` and `kv` (`API.md` §4e.4). What it reads, in `wantedNudges` (`server/src/nudges.js`, pure: no clock, no database):
+
+| Nudge | Read from |
+|---|---|
+| `leave` | `boundaries` (`src/freedom.js`): an event less its way there (never a "Time off" event; all-day events are not in the input), or a pinned block. Due `lead` before the time to leave; expires when it starts |
+| `up_next` | `plan.blocks`: an unpinned block starting ahead, or at most 15 minutes ago; not the continuation of a block of the same task, not a resting task's, not inside the time a session holds. Due `lead` before it |
+| `start` | `GET /api/obligations` (§9a): `recommended_start` of an obligation that is `due_to_start` or `protected` with work left, when no block of its own already covers that moment. Expires at the latest start |
+| `last_call` | The obligation's `latest_start` of a hard date, said 15 minutes before it. At full strength (level 3) only when, within 30 minutes of it, `confirmLatest` (`src/obligations.js`) confirms with two plans that starting at the latest start meets the date and a quarter hour later does not; otherwise level 1 with `estimated: true` |
+| `at_risk` | A hard date whose obligation is `at_risk` or `behind`, with the plan's issue (`hard_deadline_miss` or `window_too_small`) for the number of options; not while the plan is stale (`unknowns` `plan_stale`) |
+
+Nothing is said about a task that is closed, whose date has passed, or whose session holds its time. Whether a nudge is said now (night, session, time off, quiet; a task that cannot be worked on now, Today's rule of §9a) and the budget are decided after, by `passes` and `decide`, from the same facts.
+
+**Measured:** `server/test/perf/nudge-performance.test.js` (`a tick with nothing due costs under 1 ms; a full pass on 200 tasks is within 15 ms of reading Today`); `no write route runs a pass: only the tick calls it`. An upgraded database plans the same blocks (`nudges-compat.test.js`).
 
 ## 10. When to move beyond greedy
 
