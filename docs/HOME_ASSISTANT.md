@@ -23,9 +23,9 @@ Each Home Assistant behaviour this design relies on is marked:
 | A device id for the sentence | `trigger.device_id`, which can be missing; `default('unknown', true)` turns a missing or empty value into text | [assumed] |
 | Assist waits for a slow answer | Assist keeps listening for the answer while Flow waits up to `wait_ms` (6 s) for the model; if it gives up sooner, lower `wait_ms` to 3000 | [assumed] |
 | Alternative wiring | `intent_script` with `action` and a `speech` template that can read the action's result as `action_response` | [verified]; wildcard lists in `custom_sentences` YAML are [assumed] |
-| Actionable phone notifications | `notify.mobile_app_<device>` with `data.actions: [{ action, title }]`; a tap fires the event `mobile_app_notification_action` with `action` (and on Android the notification's other data, including `tag`) | [verified] |
-| Replace or withdraw a notification | `tag` to replace; `message: clear_notification` with the same `tag` to withdraw | [assumed] |
-| Speak on a speaker | `tts.speak` or `assist_satellite.announce` | [assumed] |
+| Actionable phone notifications | `notify.mobile_app_<device>` with `data.actions: [{ action, title }]`; a tap fires the event `mobile_app_notification_action` with `action` (and on Android the notification's other data, including `tag`) | [assumed] (read in the documentation; not yet seen on the owner's instance: §5.6) |
+| Replace or withdraw a notification | `tag` to replace; `message: clear_notification` with the same `tag` to withdraw | [assumed] (§5.6) |
+| Speak on a speaker | `tts.speak` or `assist_satellite.announce` | [assumed] (§5.6) |
 
 No custom integration, no add-on, no HACS component.
 
@@ -124,7 +124,8 @@ Android default-assistant workflow: Home Assistant's companion app can be set as
 - From P5 the questions below are answered from the plan, with no model, and **change nothing** (`API.md` §3): "Flow, what should I do now" ("Start ‘Write report’ now. It should have been started by 2 PM. …"), "Flow, am I free" / "how long can I keep going" ("Nothing needs you until 4:15 PM." / "These are working hours until 5 PM, and no work is planned."), "Flow, can I take tonight off" and "Flow, give me another hour" ("No. ‘Report’ would miss Friday at 12 PM by 90 minutes. 45 minutes would fit. I have not changed anything."), "Flow, what are my deadlines", "Flow, what is overdue" (only what has passed its date), and "Flow, why" or "why now" (the reasons of the last recommendation). A question that names another day or a recurrence ("do I have time to call the plumber tomorrow") is kept as a thought, not answered for today. While something is not yet known (a thought not yet sorted, an inbox item still open, a calendar that failed to sync) the answer ends by saying it is an estimate and why, once. A `say` token can ask these and nothing else new.
 - From P6 three commands **change something**, each as one act that can be taken back (`API.md` §3, point 6b): "Flow, reset my day" plans the rest of today again from now and says what moved ("I planned the rest of today again from 3 PM. Next: ‘Report’ until 5 PM. ‘Expenses’ and 1 more moved to tomorrow. Say ‘undo that’ to go back."); "Flow, clear my evening" (or "I'm taking tonight off", "clear the next two hours") adds a "Time off" event when the check allows it, and changes nothing when it would make a hard date be missed ("I have not changed anything. ‘Report’ would miss Friday at 12 PM by 90 minutes."); "Flow, undo that" takes back the last thing said to Flow (in the last 15 minutes, by when it was said), and nothing typed; older things are taken back in Changes. A sentence repeated (a retry, or the same words within two minutes) is done once: "I did that a moment ago: … Nothing more was changed." "Undo that" said again takes back the thing said before it, or answers "That was already taken back."
 - From P6b the focus sessions answer by voice (`API.md` §3): "Flow, start working on the report" (or "I want to work on the report", "start focus" for what Flow recommends) starts a session on the open task it names; "pause focus", "I'm back", "something came up", "I'm done for now" and "I'm done" pause, resume, interrupt, stop and finish it; "Flow, give me another hour" extends a running session when nothing owed is in the way, and otherwise says what is in the way and how much would fit and changes nothing ("Extend anyway" is never said by voice). A sentence that could be an ordinary thought ("I'm done", "I'm back", "something came up") is a command only while a session is open; otherwise it goes to the inbox. "Undo that" takes back a start, an extension or "I'm done"; a pause or a stop stays (time worked is a record).
-- **What a `say` token can change, exactly:** start the day ("good morning"), reset it ("reset my day"), take time off that the check allows ("clear my evening"; never past a hard date), start, pause, resume, interrupt, stop, finish and extend a focus session (the sentences above), and take back what was said in the last 15 minutes ("undo that"). Everything else said is a thought for the inbox, sorted as usual: "delete the shelf task" or "mark the report done" deletes or completes nothing. The token reaches none of the routes behind these commands (`/api/day/reset`, `/api/freedom/take`, `/api/journal`, `/api/focus/*`).
+- From 7b the nudges answer by voice (`API.md` §3): "Flow, anything I should know" (or "what did I miss") reads the unanswered nudges of level 1 or more, at most two, and "and 2 more in Flow"; with none, "Nothing needs you right now.", and "The rest of today is yours." when nothing more is owed today. "What did you say" and "why did you say that" read the nudge said with sound in the last 15 minutes ("the one"). Only while there is one: "not now" (on a last call it answers nothing and says how to let the date go), "got it", "let it slip" (one line, taken back by "undo that"), "start it", "why", and "quiet" alone (also while a session is open); without one each of these is a thought for the inbox. Always: "be quiet", "quiet please", "do not disturb", "no interruptions", "quiet for an hour", "quiet until tomorrow" (until the end of your day; it ends by itself) and "you can talk again". "Brief me" and "how did today go" say the day in brief and in review, under 60 words; they change nothing.
+- **What a `say` token can change, exactly:** start the day ("good morning"), reset it ("reset my day"), take time off that the check allows ("clear my evening"; never past a hard date), start, pause, resume, interrupt, stop, finish and extend a focus session (the sentences above), take back what was said in the last 15 minutes ("undo that"), and (7b) answer the nudge said in the last 15 minutes (not now, got it, let it slip, start it) and turn quiet on and off. Everything else said is a thought for the inbox, sorted as usual: "delete the shelf task" or "mark the report done" deletes or completes nothing. The token reaches none of the routes behind these commands (`/api/day/reset`, `/api/freedom/take`, `/api/journal`, `/api/focus/*`, `/api/nudges/*`, `/api/briefing`).
 - The answer arrives within `wait_ms` plus a small margin; `rest_command`'s 10-second timeout is above the 6-second wait.
 
 ### 2.4 Checking on the real instance (owner step, outstanding)
@@ -143,7 +144,7 @@ The automated checks (`server/test/component/ha-check.test.js`, `server/test/int
 - One integration token per Home Assistant instance, created in Flow's Settings, scopes `say`, `read`, `signals`, `notify`. It cannot read memories, change settings, delete anything or create tokens.
 - The token is shown once and stored hashed. Revoking it in Flow cuts Home Assistant off immediately.
 - The token lives in `secrets.yaml`, never in automations.
-- For notifications Flow needs a Home Assistant long-lived access token (stored in Flow's settings, write-only in the API) with which it calls `notify` services. It is used for nothing else.
+- For notifications Flow needs a Home Assistant long-lived access token with which it calls `notify` services (and, with a speaker, `assist_satellite.announce` or `tts.speak`). It is used for nothing else. Flow must send it as it is, so it is kept as the calendar passwords are: in a settings row of its own (`nudge_channel_token`), never in the settings Flow returns, never in a reply of any route (`GET /api/nudges/channel` says only `token_set`), never in a log line, never in the journal (saving it leaves the line "The Home Assistant token was changed"). It is set with `PUT /api/nudges/channel-token`.
 - Transport: plain HTTP on the same host or a trusted LAN is acceptable; otherwise the owner's existing reverse proxy with TLS. Flow is not exposed to the internet for this integration: Home Assistant reaches Flow on the local network, and the phone reaches Home Assistant through whatever remote access Home Assistant already has.
 - Flow's rate limit (600 requests per minute per address, `server/src/index.js:32-37`) is far above what a voice surface produces.
 
@@ -161,38 +162,125 @@ Home Assistant does not retry `rest_command` by itself. The optional `repeat` bl
 
 ## 5. Notifications out (P7)
 
-**Status (7a): not built.** 7a built the server's nudges and Flow's own list (`API.md` §4e); Flow sends nothing to Home Assistant, and no token scope reaches the nudge routes. Everything in this section is still the design for 7b (Phase 7 plan, Tasks 15–17), and none of it has been tried against a real Home Assistant. What is already settled by 7a: the relay will post `POST /api/nudges/answer { "action": "FLOW_<VERB>_<id>" }` (built, full sign-in only until 7b adds the `notify` scope), not `/api/notifications/ack-action`; the verbs are `START`, `NOT_NOW`, `DONE`, `ACK`, `LET_SLIP` (there is no snooze); `title` and `body` of a nudge hold no titles and are the only text meant for a speaker or a locked screen.
+**Status (7b): built on Flow's side, against a fake; nothing about Home Assistant itself is verified.** Every Home Assistant path, field and behaviour Flow relies on is in `server/src/ha-adapter.js` and in the table of §5.6, each **assumed, to be checked on the owner's instance**. Flow's tests run against `fakeHomeAssistant` (`server/test/support/fakes.js`), which behaves as that table says: it proves Flow against the assumption, never the assumption.
 
-Flow's dispatcher calls Home Assistant's REST API:
+### 5.1 What Flow gives Home Assistant
+
+- **Only what sounds.** A nudge is always in Flow's own list. Outside Flow it goes to at most one phone-class channel, decided once, by the pass, when the nudge is said: when the Flow app on the phone has said it holds an alarm for it, the phone rings it; otherwise, when the channel is **active**, the nudge was said with sound (level 1 or more, not over the budget) and is not a message, one notification through Home Assistant; otherwise nothing. Quiet, holds, the night and the budget are decided only by the pass; the channel never decides again.
+- **Active** means: nudges are on (`nudge.send` at `auto`), the switch `notify.homeAssistant.enabled` is on, an address, a phone's notify service and a token are stored, and Home Assistant has not refused the token. While it is active, `GET /api/nudges/pending` answers `alarms: false` and every `alarm` is `null`, so the Flow app on the phone sets none.
+- **The request** (built by `notifyRequest`):
 
 ```
-POST <ha>/api/services/notify/mobile_app_<device>
+POST <address>/api/services/notify/<service>
 Authorization: Bearer <long-lived token>
-{ "title": "Time to switch", "message": "Work assignment in 10 minutes",
-  "data": { "tag": "flow-<outbox id>",
-            "actions": [ { "action": "FLOW_ACK_<id>", "title": "Got it" },
-                         { "action": "FLOW_SNOOZE_<id>", "title": "Snooze 10" } ] } }
+{ "title": "Time to leave",
+  "message": "<the nudge's detail with titles on; its body with them off>",
+  "data": { "tag": "flow-<nudge id>", "group": "flow", "channel": "Flow", "importance": "high",
+            "ttl": 0, "priority": "high", "timeout": <seconds until the nudge's time passes>,
+            "actions": [ { "action": "FLOW_ACK_<nudge id>", "title": "OK" } ] } }
 ```
 
-One automation relays button presses:
+  `title` is always the safe one (it names no task or event). The message names the task or event only while **Show titles in notifications** (`notify.homeAssistant.titles`, on by default) is on. `actions` are the nudge's own buttons (OK; Start, Not now, Done; Start, Let it slip; OK, Let it slip), **attached only once the relay was seen to work** (the test's button pressed, §5.4): a button that does nothing is worse than none.
+- **Once.** A delivery is `pending`, then `sending` (the attempt counted in a committed write before the request), then `sent` (Home Assistant answered `2xx`, which is not that the phone showed it). No answer, a timeout or a `5xx`: `failed`, tried again after 30 seconds, 2 minutes, then every 5 minutes, never at or after the nudge's time, always with the same tag. A request left without its outcome by a restart is tried again, with the same tag, after 10 seconds. `401` or `403` (the token), `400` or `404` (the service or the payload): `refused`, and nothing more is sent until the address, the service or the token is saved again. At most three requests a tick, clears first.
+- **Withdrawn when it stops applying.** When a nudge that reached Home Assistant is answered (in Flow, by voice or by its button), resolved, withdrawn, or its time passes (Flow checks the clock itself), Flow asks Home Assistant to clear its tag (`{ "message": "clear_notification", "data": { "tag": "flow-<id>" } }`), at most three times. One that never left is cancelled, never cleared. The clear is sent while the switch is off too (it takes away what Flow put there); with no address or token stored nothing is sent at all.
+- **Failures are told once.** A refused token: one message in Flow's list, "Home Assistant refused Flow's token. Nothing reaches your phone through it until a new one is entered.", and the phone's alarms come back. Home Assistant not reached for 15 minutes: the state is `failing` and one message per outage, "Flow has not reached Home Assistant since 2:10 PM."; the channel stays the channel meanwhile (flipping to the phone's alarms and back is the way to ring twice). Log lines carry the outcome and an error class or status (`nudge home_assistant failed: TimeoutError`), never a title, the address or a token.
+- **Requests go only to the address stored**, follow no redirect, give up after four seconds, and are not made at all while no address and token are stored.
+
+### 5.2 The long-lived token, the address and the phone
+
+1. In Home Assistant: your profile → **Security** → **Long-lived access tokens** → **Create token**. Copy it once.
+2. In Flow's Settings ("When Flow is closed"; the web fold is not built yet, the routes are): the address of Home Assistant as Flow's server reaches it (`http://homeassistant.local:8123`; `http` or `https`, no user, password, query or fragment), `PUT /api/settings { "notify": { "homeAssistant": { "url": "…" } } }`; the token, `PUT /api/nudges/channel-token { "token": "…" }`.
+3. The phone: `POST /api/nudges/channel/devices {}` answers `{ "services": ["mobile_app_pixel_9"] }` (the `notify` services that begin `mobile_app_`); save one as `notify.homeAssistant.service`.
+4. `POST /api/nudges/test {}` sends "Flow can reach this device." with one button, **It arrived**, and answers `{ "ok": true }` or `{ "ok": false, "error": "not_set" | "unreachable" | "refused" | "no_service" }`.
+5. The switch: `notify.homeAssistant.enabled: true` is refused (`fields['notify.homeAssistant.enabled']: 'not_ready'`) until the address, the service and the token are stored.
+
+### 5.3 Button presses back to Flow
+
+A `notify` token (Flow's Settings, or `POST /api/tokens { "name": "Home Assistant buttons", "scopes": ["notify"] }`) reaches exactly one route, `POST /api/nudges/answer`, and of its two forms only `{ "action": "FLOW_<VERB>_<nudge id>" }`, for a nudge Flow sent through Home Assistant (any other is `404`; a body with `id`, `verb` or `via` is `400`). It is answered `{ "ok", "already", "said" }` and nothing else. The answer is the same answer as in Flow (the same act, journaled where it changes something, undoable in Changes, idempotent: a second press reports the first), with `answered_via: home_assistant` and the actor `integration:<token id>`. It reads nothing.
+
+`secrets.yaml`:
 
 ```yaml
-alias: Flow notification actions
+flow_notify_token: "Bearer flow_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+```
+
+`configuration.yaml`:
+
+```yaml
+rest_command:
+  flow_nudge_answer:
+    url: "http://flow.lan:3000/api/nudges/answer"
+    method: post
+    content_type: "application/json"
+    timeout: 10
+    headers:
+      authorization: !secret flow_notify_token
+    payload: '{"action": "{{ action }}"}'
+```
+
+One automation:
+
+```yaml
+alias: Flow notification buttons
 triggers:
   - trigger: event
     event_type: mobile_app_notification_action
-conditions: "{{ trigger.event.data.action.startswith('FLOW_') }}"
+conditions:
+  - condition: template
+    value_template: "{{ trigger.event.data.action.startswith('FLOW_') }}"
 actions:
-  - action: rest_command.flow_ack
+  - action: rest_command.flow_nudge_answer
     data:
       action: "{{ trigger.event.data.action }}"
 ```
 
-`rest_command.flow_ack` posts to `/api/notifications/ack-action`, which parses the verb and id. Acknowledgement is idempotent in Flow, so a double tap or relay retry is harmless.
+`FLOW_TEST_OK` (the test's button) answers `{ "ok": true, "already": false, "said": "Flow heard that." }` (`already: true` when the relay had been seen before), records that the relay works (`relay_ok_at` in `GET /api/nudges/channel`), and the test notification is cleared at the next tick. From then on nudges carry their buttons. The next tick after any answer clears the nudge's tag on every device that showed it.
 
-- Withdrawing an obsolete notification: Flow sends `message: clear_notification` with the same `tag`.
-- Speakers: only notifications whose rule marks them speakable are sent to `tts`, and only with the lock-screen-safe `body`. Which speaker follows a profile setting; presence-based speaker choice can use Home Assistant state in P12.
-- Wearables and desktops receive what the companion app or Home Assistant forwards to them; Flow does not address them directly.
+### 5.4 A speaker (off by default)
+
+`notify.speaker: { "enabled", "entity", "tts" }`. An `assist_satellite.*` entity is asked to announce; any other entity is a media player spoken to through the `tts` entity (both are needed then). Only a real departure is said: a time to leave with a way there (not "Starting soon", not a pin with no way there, never level 3), said with sound, that also went to Home Assistant, and never while the night, quiet or time off holds. What is said is the nudge's `body` and nothing else, whatever **Show titles** says. At most once, ever: the delivery is marked sent before the request; a failure is recorded and never tried again. Nothing on a speaker is withdrawn.
+
+### 5.5 Checking it
+
+`server/scripts/ha-check.mjs` has two parts for this (beside the voice steps of §2.1):
+
+```sh
+# Flow's side: what a notify token reaches (with FLOW_TOKEN, a say token, one step more)
+FLOW_URL=http://flow.lan:3000 FLOW_NOTIFY_TOKEN=flow_… node server/scripts/ha-check.mjs
+# Your Home Assistant: sends real notifications to the real phone, and says so first
+HA_URL=http://homeassistant.local:8123 HA_TOKEN=… HA_SERVICE=mobile_app_pixel_9 [HA_SPEAKER=assist_satellite.kitchen] node server/scripts/ha-check.mjs
+```
+
+The first: an action for a nudge never sent is `404`; the id and verb form is `400`; `GET /api/nudges/pending` is `403`; a `say` token on the answer route is `403`; `FLOW_TEST_OK` is heard (this records that the buttons work, as pressing It arrived would). The second reports what Home Assistant **answered** to each request of §5.6's last column; what the phone **showed** it cannot see, so after each step it prints the one thing you should now see. It never prints a token.
+
+Owner steps, outstanding:
+
+- [ ] Run both parts; record the Home Assistant and companion app versions.
+- [ ] With alarms set on the phone and Flow closed there, switch the channel on: each of the next nudges rings once (from the phone); after opening Flow on the phone, the following ones arrive through Home Assistant, once.
+- [ ] A nudge answered in Flow disappears from the phone within a minute; one left alone disappears by itself when its time has passed.
+- [ ] Mark each row of §5.6 seen or corrected.
+
+### 5.6 What is assumed about Home Assistant — assumed, to be checked on the owner's instance
+
+Nothing in this table is verified. Reading Home Assistant's documentation is not seeing the owner's version do it.
+
+| # | Assumed | In `ha-adapter.js` | If it is otherwise | What `ha-check.mjs` does, and what only the owner can see |
+|---|---|---|---|---|
+| 1 | `GET <address>/api/` with the token answers `200`, and `401` for a bad token | `pingRequest`, `outcomeOf` | The "refused" wording is wrong; `outcomeOf` changes | Calls it with the token and with one character changed; reports both |
+| 2 | `GET <address>/api/services` lists each domain's services; a phone with the companion app is `notify` → `mobile_app_<device>` | `devicesRequest`, `devicesOf` | The service name is typed in instead | Lists the phones found; fails when `HA_SERVICE` is not among them |
+| 3 | `POST /api/services/notify/<service>` with `{ title, message, data }` shows a notification; `2xx` means accepted, not shown | `notifyRequest`, `outcomeOf` | – | "Flow check 1 of 4". **Owner:** it arrived |
+| 4 | An unknown service answers `400` or `404`; a bad token `401`; a token without rights `403` | `outcomeOf` | A wrong service would look like a failure and be retried until the nudge's time | Calls a service that cannot exist; reports the status |
+| 5 | A second notification with the same `data.tag` replaces the first | `notifyRequest` (`tag`) | A resend after a restart shows twice: "once" is then "at most one request per recorded attempt" | "2 of 4" with the tag of 1. **Owner:** one notification, with the new text |
+| 6 | `{ "message": "clear_notification", "data": { "tag" } }` removes it (Android; iOS may differ) | `clearRequest` | Withdrawal cannot be done that way | Clears the tag. **Owner:** it is gone |
+| 7 | `data.actions: [{ action, title }]` shows buttons; a press fires `mobile_app_notification_action` with `data.action` the string sent, from the lock screen and a watch too | `notifyRequest` (`actions`), the YAML of §5.3 | Buttons are not attached; answers are given in Flow or by voice | Sends the test notification with It arrived. **Owner:** presses it; Flow then shows the relay seen |
+| 8 | A press dismisses the notification on that device | – (Flow clears the tag after any answer) | Nothing: the clear covers it | – |
+| 9 | `data.timeout` (seconds) removes the notification by itself | `notifyRequest` (`timeout`) | Only Flow's clear removes it; with Flow down a stale one stays | "4 of 4" with 20 seconds. **Owner:** it disappears by itself |
+| 10 | `data.channel` names an Android channel made at first use; its importance cannot be changed by Flow afterwards | `notifyRequest` (channel "Flow", importance `high`) | Sound and vibration are what the owner sets for that channel in Android | – (**Owner:** the channel exists in Android's settings) |
+| 11 | `data.ttl: 0` and `data.priority: "high"` make it arrive at once while the phone sleeps | `notifyRequest` | A nudge may arrive minutes late | **Owner:** with the screen off, check 1's arrival against the time printed |
+| 12 | By default the push travels through Home Assistant's relay and Google's messaging; with "persistent connection" it stays on the local network | – | The privacy sentence is corrected | **Owner:** records which was on |
+| 13 | `rest_command` with a templated JSON payload and a header from `!secret`, called by an automation on the event of row 7 | The YAML of §5.3 | The YAML is corrected; Flow's side does not change | The first part proves Flow's side; row 7 proves the loop |
+| 14 | `assist_satellite.announce { entity_id, message }` speaks on a voice satellite; `tts.speak { entity_id: <tts>, media_player_entity_id, message }` on a media player | `speakRequest` | The speaker is not offered for that kind of entity | With `HA_SPEAKER`: "Flow check." once. **Owner:** heard it, once |
+| 15 | A sentence trigger passes "flow be quiet" and "flow not now" on as text (§2.4, itself unchecked) | – (`POST /api/say`) | Shorter sentences are added to the trigger | The voice steps |
 
 ## 6. Sensors in (P12)
 

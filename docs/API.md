@@ -27,8 +27,9 @@ What each scope reaches (exact method and path; anything else, including routes 
 | `POST` | `/api/capture` | `capture` or `say` |
 | `GET` | `/api/schedule` | `read` |
 | `GET` | `/api/status` | `read` |
+| `POST` | `/api/nudges/answer`, body `{ "action": "…" }` only (7b, §4f.3) | `notify` |
 
-`signals` and `notify` are accepted and grant nothing yet (they are used from P12 and P7), so a Home Assistant token created now does not have to be replaced later. An integration token never has access to settings, tokens, memories, or deletion of anything.
+`signals` is accepted and grants nothing yet (it is used from P12), so a Home Assistant token created now does not have to be replaced later. `notify` (7b) reaches only the relayed form of `POST /api/nudges/answer`: a body with `action` and nothing else, for a nudge Flow gave to Home Assistant; every other route is `403` for it, and any other body on that route is `400` (§4f.3). A `say` or `read` token is `403` on `POST /api/nudges/answer`. An integration token never has access to settings, tokens, memories, or deletion of anything.
 
 `/api/health`, `/api/auth` and below, `/api/federation` and below, and `/api/feed/…` authenticate themselves or are public.
 
@@ -278,6 +279,13 @@ Behaviour:
    - Said again within 120 seconds, a focus sentence is answered from its line only when no focus step was taken since: "pause focus", "I'm back", "pause focus" is three steps. A sentence kept as a thought when nothing ran ("I'm done") and said again once a session is open is a command (the thought and the command are separate rows).
    - `undo` reaches a spoken start (within 15 minutes, before it was paused or extended), a spoken "I'm done" and a spoken extension. After a spoken pause, stop or interruption: "That is a record of time worked, so it stays. Nothing was changed.", and nothing older is tried.
    - A `say` token may say all of these; it reaches none of the routes of §4d.
+6d. From P7b, nudges (§4e, §4f) and the day in brief by voice. The answers and quiet are acts under the rules of point 6b (one act of whoever said it, linked to the sentence; once per sentence; not carried out when said more than 2 minutes before it arrived); the reads write nothing but the command row. **The one** a short sentence answers is the newest nudge said with sound (level 1 or more, not quiet) in the last 15 minutes that is unanswered and not past its time. A sentence that is a command only in context is kept as a thought when there is no such nudge. Voice never forces, and a fixed date is let slip only by "let it slip" said to the nudge about it. `results: [{ "type": "answer", "action", "topic", "items", "data" }]`.
+   - `nudges_read` ("anything I should know", "is there anything I should know", "what did I miss"): the unanswered said nudges of level 1 or more, highest first, at most two, each as its `detail`, then "And N more in Flow."; with none: "Nothing needs you right now." followed, when nothing more is owed today, by the `day_clear` sentence of §4f.6. `data: { nudges: [id…], more }`.
+   - `nudge_repeat` ("what did you say", "say that again", "repeat that"): the one's `detail`; with none: "I have not said anything in the last 15 minutes." `nudge_why` ("why did you say that"; "why" alone, and "why that" unless a `next_action` question was asked since the one was said, in context): the one's `because` (§4e.3).
+   - `nudge_not_now` ("not now", "later"), `nudge_ack` ("got it"), `nudge_let_slip` ("let it slip"), `nudge_start` ("start it", "start that", when the one offers Start): the answer of `POST /api/nudges/answer` with `via: "voice"`, its `said` spoken; `data: { nudge, verb, already, journal }`. "Let it slip" adds "Say ‘undo that’ to go back." "Not now" on a last call answers nothing: "This is the last moment for it. Say ‘let it slip’ to let the date go." "Got it" to one that does not offer OK says "OK." and answers nothing. "Not now", "later" and "let it slip" are thoughts without the one (or when it does not offer them); "start it" without it is the P6b `focus_start`. "Got it" with no one: "I have not said anything in the last 15 minutes. Nothing was changed."
+   - `quiet_on` ("be quiet", "do not disturb", "no interruptions", "quiet for two hours", "quiet until tomorrow (morning)"; "quiet" alone only in context, in a session, or said with "please"), `quiet_off` ("you can talk again", "quiet off", "end quiet"): `POST /api/nudges/quiet` with `{}` (until the end of the owner's day), `{ minutes }` or `{ off: true }`; `said` spoken; `data: { quiet_until, journal }`.
+   - `brief_morning` ("brief me", "(give me) the / my / a (morning) briefing", "morning briefing", "what does today look like"), `brief_evening` ("how did today / the day / my day go", "evening review", "good night"): `GET /api/briefing` (§4f.6) as it reads now; its `spoken`; `data: { kind, lines, status }`.
+   - A `say` token may say all of these. It still reaches none of the routes of §4e and §4f (`/api/nudges…`, `/api/briefing`).
 7. Anything else is exactly `POST /api/capture`: `201` with the envelope, or `200` with `capture.duplicate: true` for a repeat.
 8. From P9, questions and change requests that extraction identifies go to the assistant, with `conversation_id` continuity.
 
@@ -305,7 +313,7 @@ Intents available by phase:
 | P5 | Built: the six questions of point 6a | `today.js`: next action, freedom, the check, the obligations, the explanation |
 | P6a | Built: "reset my day", "clear my evening" (and the other `time_off` phrasings), "undo that": the three commands of point 6b | `reset.js`, `time-off.js`, `undo.js` |
 | P6b | Built: the focus sentences of point 6c ("start working on X", "I'm done", "pause focus", "I'm back", "something came up", "stop focus", "give me another hour") | `focus-sessions.js` |
-| P7 | "snooze that", "got it" (acknowledge latest) | Notification acknowledgement |
+| P7 | Built (7b): the sentences of point 6d ("anything I should know", "what did you say", "why did you say that", "not now", "got it", "let it slip", "start it", "be quiet", "you can talk again", "brief me", "how did today go") | `nudge-voice.js`, `briefing.js` |
 | P8 | "what am I forgetting", "save my progress …", "what projects should I finish", "am I taking on too much" | Open loops, checkpoint, portfolio review |
 | P10 | "I cleaned the …", "I'm tired", "I want something easy" | Maintenance log, energy state |
 | P12 | "I'm heading home", "I'm at the office" | Location declaration |
@@ -845,7 +853,7 @@ Full sign-in only: no token scope reaches them (a say token reaches the spoken c
 
 ## 4e. P7a: nudges (built, firm)
 
-Everything here is additive. A **nudge** is one thing Flow says because of one fact of the plan: when to leave, that a block is next, that owed work is best started, the last moment that keeps a fixed date, that a fixed date no longer fits. The server's tick decides what is said and when (§4e.4); a page or an app only shows the list, the one waiting on Today, and posts answers. Nothing leaves Flow in 7a: Flow's own list is the only channel.
+Everything here is additive. A **nudge** is one thing Flow says because of one fact of the plan: when to leave, that a block is next, that owed work is best started, the last moment that keeps a fixed date, that a fixed date no longer fits. The server's tick decides what is said and when (§4e.4); a page or an app only shows the list, the one waiting on Today, and posts answers. Nothing leaves Flow in 7a: Flow's own list is the only channel (7b adds Home Assistant, §4f).
 
 ### 4e.1 A nudge
 
@@ -920,6 +928,70 @@ Additive (migration `012`, `MIGRATIONS.md` §6).
 - **The list** (`NudgeList`, the bell): `GET /api/nudges` when opened, each row with the buttons that still apply, **Quiet until tonight** (`POST /api/nudges/quiet {}`) or "Quiet until X · end" (`{ off: true }`), and **Clear all** (`DELETE /api/nudges`).
 - **The switch** "Flow speaks up when something needs you" is in Settings → Changes → What Flow does by itself (profile `nudge.enabled`, `PUT /api/profile` with the version that was loaded).
 - **The phone** (`flow_calendar_app` `src/nudges.js`, `src/reminders.js`): on each load the page also reads `GET /api/nudges/pending` and the app sets one alarm per `pending` or `held` nudge (at its `alarm.at` when the server gives `alarm`, on the quiet channel when `alarm.sound` is false, none when `alarm` is `null`; from a server without it, a held one at `held.until`), at most 60, none after `expires_at`, on a channel by level (0 quiet, 1 and 2 reminders, 3 a new channel "Fixed dates"); a sync cancels and sets again only an alarm whose time, channel or words changed, with the server's `actions` as buttons (Start, Not now, Done, OK, Let it slip). A tap posts `POST /api/nudges/answer { id, verb, via: "phone" }` and shows `said`; a nudge that is gone, or a task that is closed, says "That one no longer applies. Nothing was changed."; Done offers Undo as before. When the list cannot be read the alarms already set are kept, and the page's own reminders are not set beside them. Since 7b (E8) the app also tells the server which nudges it holds an alarm for (`POST /api/nudges/alarms` with an id made once and kept on the phone) whenever that set changed, and cancels what the reply's `drop` names; with `alarms: false` it holds none and reports the empty set once; a failed report is tried at the next sync; an older server (404) is not asked again until the set changes. Since 7b (E7) a page in the app also reads `GET /api/nudges/pending` alone when `GET /api/revision`'s `waiting` moved and the revision did not. The first time, the app hands its "Minutes before" over to `nudge.lead_minutes` (`PUT /api/profile`, once) and hides that setting. Honest limit: an app that is closed keeps the alarms it set when it last ran; the phone rings only what was in the list then, a nudge withdrawn or moved since can still ring (its buttons then change nothing), and one decided since does not ring until the app runs again.
+
+---
+
+## 4f. P7b: Home Assistant, a speaker, voice and the day in brief (built)
+
+Everything here is additive; no migration. What Flow asks of Home Assistant (services, fields, what an answer means) is **assumed, to be checked on the owner's instance**: it is listed in `docs/HOME_ASSISTANT.md` §5.6 and lives in one file, `server/src/ha-adapter.js`. Nothing in this section says Home Assistant behaves so; it says what Flow sends and how it reads the answer.
+
+### 4f.1 Settings: where Flow may reach you when it is closed
+
+`GET /api/settings` and `PUT /api/settings` gain `notify` (§4a.1 rules: only the keys sent change; each field is checked):
+
+```json
+"notify": {
+  "homeAssistant": { "enabled": false, "url": "", "service": "", "titles": true },
+  "speaker": { "enabled": false, "entity": "", "tts": "" }
+}
+```
+
+- `url`: `http` or `https`, at most 2000 characters, no user or password, no query or fragment, or `""`. `service`: the part after `notify.` (`[a-z0-9_]`, 1–100), or `""`. `titles`: whether the phone is shown titles (`detail`) or only the words without them (`body`). `entity` and `tts`: an entity id (`domain.object_id`), or `""`. A field that is wrong is `400 invalid_request` with `fields["notify.homeAssistant.url"]: "invalid"` and so on.
+- `homeAssistant.enabled: true` is refused unless an address, a service and a token (§4f.2) are all set: `400 { "error": "Invalid setting: notify", "code": "invalid_request", "fields": { "notify.homeAssistant.enabled": "not_ready" } }`. `speaker.enabled: true` needs an entity, and a `tts` entity unless the entity is an `assist_satellite.*` (same `not_ready`). Both default off. A stored value that cannot be read is its default, and a stored switch that is on without what it needs is turned off and reported as a repaired setting (as every other setting).
+- Changing the address or the service after Home Assistant refused Flow's token makes the channel untested again, and what was refused and still stands is tried again.
+
+### 4f.2 The token, and the channel as Settings shows it
+
+| Route | Request | Reply |
+|---|---|---|
+| `PUT /api/nudges/channel-token` | `{ "token": "…" }` (printable characters, no space, 1–4096) or `{ "token": null }` (removes it) | `200 { "set": true }`. Kept like the calendar passwords, in its own settings row: never returned by any `GET`, never logged, and its journal line names no value. A new token after a refusal makes the channel untested again. `400 invalid_request` (`fields.token: "invalid"`, another key `"unknown"`) |
+| `GET /api/nudges/channel` | – | `200 { "home_assistant": { "enabled", "url", "service", "titles", "token_set", "state", "since", "last_ok_at", "last_error", "relay_ok_at" }, "speaker": { "enabled", "entity", "tts" }, "phones": { "reporting": 1, "armed": 3 } }`. `state`: `off` (the switch), `untested`, `ok` (Home Assistant accepted the last request), `failing` (no request accepted for 15 minutes), `refused` (Home Assistant refused the token). `last_error`: an error class (`status_500`, `TimeoutError`, …), never text from Home Assistant. `relay_ok_at`: when the test's button was last seen back in Flow (§4f.3), or `null`. `phones`: how many phones report their alarms (§4e.2 `POST /api/nudges/alarms`) and how many alarms they hold for what waits. Writes nothing |
+| `POST /api/nudges/test` | `{}` | `200 { "ok": true }` (Home Assistant accepted the test notification, with one button, "It arrived") or `{ "ok": false, "error": "not_set" \| "unreachable" \| "refused" \| "no_service" }`. One request to the address stored and nowhere else; no journal line and the revision does not move. A refusal here changes the channel's state (no message is written for it: the owner is looking) |
+| `POST /api/nudges/channel/devices` | `{}` | `200 { "services": ["mobile_app_pixel_8", …] }`, the `notify` services Home Assistant lists that start with `mobile_app_`, or `{ "error": "not_set" \| "unreachable" \| "refused" \| "no_service" }`. One request; writes nothing |
+
+Full sign-in only: a token of any scope is `403` on each. `GET /api/status` `nudges` gains `"channels": { "home_assistant": { "enabled", "state", "since", "last_ok_at", "last_error" } }`, and its `failed` now counts deliveries that failed and are waiting to be tried again.
+
+### 4f.3 A button pressed on the phone, relayed by Home Assistant
+
+`POST /api/nudges/answer` with a `notify` token (§1.1):
+
+- Body: `{ "action": "FLOW_<VERB>_<nudge id>" }` and nothing else (another key: `400 invalid_request`, `fields.<key>: "not_allowed"`; an `action` that cannot be read: `fields.action: "invalid"`).
+- Only a nudge that Flow gave to Home Assistant can be answered this way; any other id is `404 not_found`, as an unknown one is.
+- It is answered exactly as the page's answer (§4e.2) with `via: "home_assistant"`: the same act, the same journal line, undoable the same way, idempotent the same way. The reply is only `200 { "ok": true, "already": false, "said": "…" }`; nothing else of the owner's is read back. Refusals are those of §4e.2 (`409 not_offered`, the focus service's codes).
+- `{ "action": "FLOW_TEST_OK" }`, the test's button: `200 { "ok": true, "already": false, "said": "Flow heard that." }` (`already: true` when it was seen before). It records `relay_ok_at`; from then on the notifications carry their buttons.
+- The same `{ "action" }` body with a full sign-in is the form of §4e.2 and is not limited to nudges given to Home Assistant.
+
+### 4f.4 What the tick gives Home Assistant
+
+- **One channel.** A nudge the pass says with sound, at level 1 or more and not a message, is given to Home Assistant when the channel is on, set and not refused, and no phone reported an alarm for it (§4e.2 `POST /api/nudges/alarms`); otherwise the phone's alarm or Flow's own list is its only channel. While the channel is on, `GET /api/nudges/pending` answers `alarms: false` and every `alarm: null`, so an app sets no alarm beside it. Quiet, holds and the budget are decided only by the pass (§4e.4); Home Assistant is given only what sounds.
+- **The request.** `POST <url>/api/services/notify/<service>` with `Authorization: Bearer <token>`: `{ "title", "message", "data": { "tag": "flow-<nudge id>", "group": "flow", "channel": "Flow", "importance": "high", "ttl": 0, "priority": "high", "timeout": <seconds until it expires>, "actions": [{ "action": "FLOW_START_<id>", "title": "Start" }, …] } }`. `message` is the nudge's `detail` when `titles` is on, else its `body` (no title); `title` never holds a title. `actions` are sent only once the relay was seen (§4f.3). Redirects are not followed, each request times out after 4 seconds, and no request is made with the switch off, no address or no token.
+- **Delivery states** (`nudge_deliveries`, channel `home_assistant`; shown by `GET /api/explain?type=nudge` in `sent`): `pending`, `sending` (an attempt in flight; one left there more than 10 seconds, by a restart, counts as failed and is tried again), `sent` (Home Assistant accepted it: not that the phone showed it), `failed` (tried again after 30 seconds, 2 minutes, then every 5 minutes, with the same tag, so a phone shows it once), `refused` (the token was refused: nothing more is sent until a new token, address or service), `cancelled` (it stopped standing, or the switch was turned off, before it was accepted; or its next try would be past its time), `withdrawn` (it was sent and then answered, withdrawn, resolved, expired or cleared: a clear by its tag, `{ "message": "clear_notification", "data": { "tag" } }`, is owed, asked for at most 3 times). At most 3 sends a tick, highest level first; a failure stops the tick's sends.
+- **Telling the owner.** When Home Assistant has accepted nothing for 15 minutes, one message is written to Flow's list: "Flow has not reached Home Assistant since 3:10 PM." (once per outage). When the token is refused: "Home Assistant refused Flow's token. Nothing reaches your phone through it until a new one is entered." (once until it works again). Logs carry error classes only.
+
+### 4f.5 A speaker (off by default)
+
+With `notify.speaker` on and set, a `leave` that is a real departure (its reason holds `leave_by`), said with sound, below level 3, given to Home Assistant, and not at night, in quiet or in time off, is also said aloud: `assist_satellite/announce` (`{ entity_id, message }`) for an `assist_satellite.*` entity, else `tts/speak` (`{ entity_id: <tts>, media_player_entity_id: <entity>, message }`). The sentence is the nudge's `body` ("Leave by 10:10 AM for your 10:30 AM appointment."): a speaker never says a title. Delivery channel `speaker`: tried once, never again (`sent` or `failed`), `cancelled` when the nudge stopped standing or the speaker was turned off first. A speaker's failure does not change the channel's state.
+
+### 4f.6 The day in brief, and nothing more owed today
+
+- `GET /api/briefing?kind=morning|evening`: `200 { "kind", "day", "status", "unknowns", "lines": [{ "term", … }], "spoken" }`, read from the stored plan as Today reads it; writes nothing and is never pushed. `spoken` is under 60 words; lines are kept in a fixed order while they fit. Morning terms: `commitments` (`count`, `first: { id, title, start_ts, leave_at }`), `work_hours` (`from`, `to`), `top` (`next`, `owed`), `free` (`open_minutes`), `caution` (`tasks`), `overload`, `inbox_open` (`count`), `estimate` (`unknowns`); with none, "Nothing is planned today." Evening terms: `done` (`count`, `titles`, `worked_minutes`; absent when nothing was done: a review never counts what was not done), `planned_next` (`task_id`, `title`, `at`) or `owed_done` (`task_id`, `title`), `tomorrow` (`first_commitment`, `first_owed`), `day_clear` (`reason`); it always ends "Anything on your mind? Say it and I'll keep it." `400 invalid_request` (`fields.kind: "invalid"`). Full sign-in, or said by voice (§3 point 6d); no token scope reaches the route.
+- `GET /api/today` `can` gains `brief: true`.
+- **Nothing more owed today** (`day_clear`) is an answer, never a row and never a sound: said in the evening review and after "Nothing needs you right now." (§3 point 6d) only when the answer is not an estimate (an item open in the inbox aside), the rest of the day is free to its end, no fixed date is cautioned, and something was owed today (an event attended that ended today, or a task with a date done today). "The rest of today is yours." (and "One thing in the inbox can wait for a free minute." when so). The nudge kind `day_clear` stays reserved.
+
+### 4f.7 What a web page and the app use (contract; built on the server only)
+
+- Settings: `GET /api/nudges/channel` for the fold; `PUT /api/settings { notify }` (a `not_ready` field said beside its switch); `PUT /api/nudges/channel-token`; `POST /api/nudges/channel/devices` to offer the phones; `POST /api/nudges/test`, then `GET /api/nudges/channel` to see `relay_ok_at` once the button was pressed. Knowing the server has 7b: `GET /api/nudges/channel` answers (an older server is `404`), and `can.brief` on Today.
+- The app: with `alarms: false` from `GET /api/nudges/pending` it holds no alarm and reports the empty set once (§4e.5); the notification and its buttons are Home Assistant's companion app's, not Flow's.
 
 ---
 

@@ -1,4 +1,4 @@
-// Home Assistant as Flow assumes it to be (docs/HOME_ASSISTANT.md §5, "What is assumed"): the only file
+// Home Assistant as Flow assumes it to be (docs/HOME_ASSISTANT.md §5.6, "What is assumed about Home Assistant"): the only file
 // that knows a Home Assistant path, field or status. Nothing here is verified: every request and
 // every reading of an answer is an assumption, to be checked on the owner's instance (the numbers in
 // the comments are the rows of that table). The builders are pure; `send` is the one caller, and it
