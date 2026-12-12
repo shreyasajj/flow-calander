@@ -2150,3 +2150,145 @@ describe('<App> focus sessions (a server from 6b on)', () => {
     expect(screen.queryByRole('button', { name: 'Start now' })).toBeNull();
   });
 });
+
+describe('<App> what Flow says (a server from 7a on)', () => {
+  const CAN = { undo: true, reset: true, take: true, focus: true, nudges: true };
+  const MIN = 60 * 1000;
+  const waiting = (now) => ({
+    id: 'n1', kind: 'start', level: 1, status: 'sent', quiet: false, subject: { type: 'task', id: 't1', title: 'Write report' },
+    title: 'A good time to start', body: 'Something with a date is best started now.', detail: '‘Write report’ is due Friday 12 PM. Starting now leaves room to spare.',
+    reason: [], actions: [{ verb: 'start', title: 'Start' }, { verb: 'not_now', title: 'Not now' }, { verb: 'done', title: 'Done' }],
+    due_at: now, expires_at: now + 60 * MIN, sent_at: now, answered_at: null, answer: null, answered_via: null, read: false, estimated: false,
+  });
+  const withNudge = (now = Date.now(), coaching = { nudge: waiting(now), waiting: 1, quiet_until: null }) => (
+    { ...sampleData(), today: { ...todayInfo(now), can: CAN, session: null, session_ended: null, coaching } });
+  const region = () => screen.queryByRole('region', { name: 'Flow says' });
+  const panel = () => within(dialog('Notifications').closest('.modal'));
+
+  it('the nudge that waits is the top of Today; Not now says what Flow said back and the line goes', async () => {
+    const data = withNudge();
+    const said = 'OK. Nothing more about this today.';
+    const server = installFakeServer({ data, routes: { 'POST /nudges/answer': () => {
+      data.today = { ...data.today, coaching: { nudge: null, waiting: 0, quiet_until: null } };
+      return { ok: true, already: false, said, nudge: { ...waiting(Date.now()), status: 'answered', actions: [] }, journal: null };
+    } } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    const line = region();
+    expect(line.compareDocumentPosition(screen.getByText(/^It is planned now/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await userEvent.click(within(line).getByRole('button', { name: 'Not now' }));
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    expect(region()).toBeNull();
+    expect(calls(server, 'POST', '/nudges/answer')[0].body).toEqual({ id: 'n1', verb: 'not_now', via: 'page' });
+  });
+
+  it('Start on the nudge starts the session: it takes the top of Today, and the undo line offers it back', async () => {
+    const data = withNudge();
+    const session = { id: 's1', task_id: 't1', title: 'Write report', state: 'running', started_at: Date.now(), planned_end: Date.now() + 3600e3, until: Date.now() + 3600e3, active_minutes: 0, held: true, step_minutes: 30 };
+    installFakeServer({ data, routes: { 'POST /nudges/answer': () => {
+      data.today = { ...data.today, session, coaching: { nudge: null, waiting: 0, quiet_until: null } };
+      return { ok: true, said: 'Started ‘Write report’.', nudge: { ...waiting(Date.now()), status: 'answered', actions: [] }, journal: { id: 'j1', summary: 'Started ‘Write report’ until 4 PM', undoable: true }, session, schedule: { blocks: [], health: {} } };
+    } } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(within(region()).getByRole('button', { name: 'Start' }));
+    expect(await screen.findByRole('button', { name: 'Pause' })).toBeInTheDocument();
+    expect(screen.getByText('Started ‘Write report’.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+    expect(region()).toBeNull();
+  });
+
+  it('the bell opens Flow\'s list with its buttons; Start there closes it on Today; Clear empties it', async () => {
+    const data = withNudge(Date.now(), { nudge: null, waiting: 0, quiet_until: null });
+    const server = installFakeServer({ data, routes: {
+      'GET /nudges': { nudges: [waiting(Date.now())], more: false, unread: 1, quiet_until: null },
+      'POST /notifications/read': { ok: true },
+      'POST /nudges/answer': { ok: true, said: 'Started ‘Write report’.', nudge: { ...waiting(Date.now()), status: 'answered', actions: [] }, journal: null, session: { id: 's1' }, schedule: { blocks: [], health: {} } },
+      'DELETE /nudges': { ok: true },
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(sidebar().getByRole('button', { name: /Alerts 1/ }));
+    expect(await panel().findByText(/Starting now leaves room to spare/)).toBeInTheDocument();
+    expect(calls(server, 'GET', '/notifications').length).toBeGreaterThan(0);
+    await userEvent.click(sidebar().getByRole('button', { name: /Calendar/ }));
+    await userEvent.click(panel().getByRole('button', { name: 'Start' }));
+    expect(dialog('Notifications')).toBeNull();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Today' })).toBeInTheDocument();
+    await userEvent.click(bottomNav().getByRole('button', { name: /Alerts/ }));
+    await userEvent.click(await panel().findByRole('button', { name: 'Clear all' }));
+    expect(calls(server, 'DELETE', '/nudges')).toHaveLength(1);
+    expect(calls(server, 'DELETE', '/notifications')).toHaveLength(0);
+    expect(dialog('Notifications')).toBeNull();
+  });
+
+  it('an answer in the list that starts nothing keeps the list open', async () => {
+    const data = withNudge(Date.now(), { nudge: null, waiting: 0, quiet_until: null });
+    installFakeServer({ data, routes: {
+      'GET /nudges': { nudges: [waiting(Date.now())], more: false, unread: 0, quiet_until: null },
+      'POST /nudges/answer': { ok: true, said: 'OK. Nothing more about this today.', nudge: { ...waiting(Date.now()), status: 'answered', actions: [] }, journal: null },
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(sidebar().getByRole('button', { name: /Alerts/ }));
+    await userEvent.click(await panel().findByRole('button', { name: 'Not now' }));
+    expect(await screen.findByText('OK. Nothing more about this today.')).toBeInTheDocument();
+    expect(dialog('Notifications')).toBeInTheDocument();
+    await userEvent.click(panel().getByRole('button', { name: '✕' }));
+    expect(dialog('Notifications')).toBeNull();
+  });
+
+  it('Quiet on Today: until when, and end; what Flow said back passes by', async () => {
+    const until = Date.now() + 120 * MIN;
+    const data = withNudge(Date.now(), { nudge: null, waiting: 0, quiet_until: until });
+    const server = installFakeServer({ data, routes: { 'POST /nudges/quiet': () => {
+      data.today = { ...data.today, coaching: { nudge: null, waiting: 0, quiet_until: null } };
+      return { quiet_until: null, said: "I'll speak up when something needs you.", journal: null };
+    } } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    const before = calls(server, 'GET', '/today').length;
+    await userEvent.click(within(region()).getByRole('button', { name: 'end' }));
+    expect(await screen.findByText("I'll speak up when something needs you.")).toBeInTheDocument();
+    await waitFor(() => expect(calls(server, 'GET', '/today').length).toBeGreaterThan(before));
+    expect(region()).toBeNull();
+  });
+
+  it('a full load makes the requests it made; a host is handed the pending nudges, and null when they cannot be read', async () => {
+    const data = withNudge();
+    let pending = { now: Date.now(), alarms: true, lead_minutes: 5, nudges: [waiting(Date.now() + 10 * MIN)] };
+    const server = installFakeServer({ data, routes: { 'GET /nudges/pending': () => pending } });
+    const { unmount } = render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    expect(calls(server, 'GET', '/nudges/pending')).toHaveLength(0);
+    expect(calls(server, 'GET', '/nudges')).toHaveLength(0);
+    unmount();
+    const seen = [];
+    setPlatform({ onData: (d) => seen.push(d) });
+    render(<App />);
+    await waitFor(() => expect(seen).toHaveLength(1));
+    expect(seen[0].nudges).toEqual(pending);
+    pending = fail(500, 'Boom')();
+    act(() => { window.dispatchEvent(new Event('flow:refresh')); });
+    await waitFor(() => expect(seen).toHaveLength(2));
+    expect(seen[1].nudges).toBeNull();
+  });
+
+  it('an older server (no can.nudges) shows no line and no buttons, keeps the old list, and a host is not handed nudges', async () => {
+    const data = withNudge();
+    data.today.can = { undo: true, reset: true, take: true, focus: true };
+    const seen = [];
+    setPlatform({ onData: (d) => seen.push(d) });
+    const server = installFakeServer({ data, routes: { 'POST /notifications/read': { ok: true } } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    expect(region()).toBeNull();
+    expect(screen.queryByText(/Starting now leaves room/)).toBeNull();
+    await userEvent.click(sidebar().getByRole('button', { name: /Alerts 1/ }));
+    expect(panel().getByText('Bob added a task')).toBeInTheDocument();
+    expect(panel().queryByRole('button', { name: 'Quiet until tonight' })).toBeNull();
+    expect(calls(server, 'GET', '/nudges')).toHaveLength(0);
+    expect(calls(server, 'GET', '/nudges/pending')).toHaveLength(0);
+    expect('nudges' in seen[0]).toBe(false);
+  });
+});

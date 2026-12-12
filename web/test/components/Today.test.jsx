@@ -428,3 +428,14 @@ describe('<Today> with focus sessions (a server from 6b on)', () => {
     expect(screen.getByLabelText('Focus session')).toBeInTheDocument();
   });
 });
+
+describe('<Today> what Flow says (7a)', () => {
+  it('the nudge waits above what covers now only on a server that says it can (canNudges)', () => {
+    const now = Date.now();
+    const coaching = { nudge: { id: 'n1', kind: 'leave', level: 2, detail: '‘Dentist’ at 3 PM.', actions: [{ verb: 'ack', title: 'OK' }] }, waiting: 1, quiet_until: null };
+    const { rerender } = render(<Today today={todayInfo(now, { coaching })} onOpenTask={() => {}} />);
+    expect(screen.queryByText('‘Dentist’ at 3 PM.')).toBeNull();
+    rerender(<Today today={todayInfo(now, { coaching })} onOpenTask={() => {}} canNudges onNudgeAnswered={() => {}} />);
+    expect(screen.getByRole('region', { name: 'Flow says' })).toHaveTextContent('‘Dentist’ at 3 PM.OK');
+  });
+});

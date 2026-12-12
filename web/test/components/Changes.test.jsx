@@ -200,6 +200,28 @@ describe('<Changes>', () => {
     expect(server.calls.filter((c) => c.method === 'PUT').at(-1).body.version).toBe(20);
   });
 
+  it('speaking up can be switched where it is listed, with the version that was loaded (7a)', async () => {
+    let on = true;
+    const row7a = { class: 'nudge.send', level: 'auto', does: 'Speaks up when something needs you: when to leave, when owed work begins, when a fixed date is at stake', owner_can: 'Switch it', changeable: true, setting: { where: 'profile', key: 'nudge.enabled' }, floor: false };
+    const { server, props } = setup({
+      'GET /autonomy': () => ({ ...AUTONOMY, classes: [...AUTONOMY.classes, { ...row7a, level: on ? 'auto' : 'confirm' }] }),
+      'GET /profile': { version: 3, values: {} },
+      'PUT /profile': (req) => { on = req.body.values['nudge.enabled']; return { version: 4, values: {} }; },
+    });
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    await waitFor(() => expect(server.calls.filter((c) => c.path === '/profile')).toHaveLength(1));
+    const row = () => rowsOf('What Flow does by itself')[4];
+    expect(row()).toHaveTextContent(/^Speaks up when something needs you: .* — Does it Let Flow do this by itself$/);
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3);
+    await userEvent.click(within(row()).getByRole('checkbox'));
+    expect(server.calls.find((c) => c.method === 'PUT').body).toEqual({ version: 3, values: { 'nudge.enabled': false } });
+    await waitFor(() => expect(within(row()).getByRole('checkbox')).not.toBeChecked());
+    expect(props.notify).toHaveBeenCalledWith('Flow stays silent until asked');
+    await userEvent.click(within(row()).getByRole('checkbox'));
+    await waitFor(() => expect(props.notify).toHaveBeenCalledWith('Flow speaks up when something needs you'));
+    expect(server.calls.filter((c) => c.method === 'PUT').at(-1).body).toEqual({ version: 4, values: { 'nudge.enabled': true } });
+  });
+
   it('a 6a server lists no session rows and reads no profile; a profile that cannot be read is not sent a version', async () => {
     const server = installFakeServer({ routes: { 'GET /autonomy': { ...AUTONOMY, classes: AUTONOMY.classes.filter((c) => !c.class.startsWith('session.')) } } });
     render(<Changes buddies={[]} refresh={vi.fn()} notify={vi.fn()} />);

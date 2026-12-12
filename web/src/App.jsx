@@ -15,6 +15,7 @@ import { TaskModal, EventModal, ProjectModal } from './components/Modals.jsx';
 import { InboxPanel } from './components/Inbox.jsx';
 import Today from './components/Today.jsx';
 import UndoBar from './components/UndoBar.jsx';
+import { NudgeList } from './components/Nudges.jsx';
 
 /** The inbox as GET /captures returns it, or null when `value` is not one. */
 const inboxOf = (value) => (value && Array.isArray(value.captures) && value.counts ? value : null);
@@ -182,6 +183,9 @@ export default function App() {
       get('/today').then((t) => todayOf(t) ?? todayRef.current, (e) => (e.status === 404 ? null : todayRef.current)),
     ]);
     const data = { tasks, projects, events, schedule, settings, buddies, notifications, captures, day, today };
+    // A host (the phone) sets its alarms from what Flow will say (a server from 7a on, `can.nudges`):
+    // read for it alone, after the load; a failure hands on null. The server's own page never reads it.
+    if (platform.onData && today?.can?.nudges === true) data.nudges = await get('/nudges/pending').catch(() => null);
     apply(data);
     dataRef.current = data;
     loaded.current = { revision, at: Date.now() };
@@ -445,6 +449,8 @@ export default function App() {
   const canReset = can.reset === true && !offlineSince;
   // Focus sessions (6b, `can.focus`): an older server shows none of it.
   const canFocus = can.focus === true;
+  // What Flow says by itself (7a, `can.nudges`): the line on Today, the list with its buttons, quiet.
+  const canNudges = can.nudges === true;
   // A session step answered (or null: the session had changed): the plan it made at once, then Today and the rest read again.
   const focusChanged = useCallback((reply) => {
     if (Array.isArray(reply?.schedule?.blocks)) setSchedule(reply.schedule);
@@ -453,6 +459,17 @@ export default function App() {
     if (said) setResetNote(said);
     refresh().catch(() => {});
   }, [refresh]);
+  // A nudge answered (on Today or in the list): what Flow said back passes by, then as a session step
+  // (a Start makes the session the top of Today; a Done gives the plan it made) and the page reads again.
+  const nudgeAnswered = useCallback((reply) => {
+    if (reply.said) notify(reply.said);
+    focusChanged(reply);
+  }, [notify, focusChanged]);
+  // Quiet turned on or off: what Flow said, then Today again (its line says until when).
+  const quietChanged = useCallback((reply) => {
+    notify(reply.said);
+    refresh().catch(() => {});
+  }, [notify, refresh]);
   // "Start now" in a task's form: started, the form closes on Today; refused, the form says why (it throws).
   const startFromForm = async (taskId) => {
     focusChanged(await post('/focus/start', { task_id: taskId }));
@@ -648,6 +665,10 @@ export default function App() {
             onChanged={() => refresh().catch(() => {})}
             canFocus={canFocus}
             onFocusChanged={focusChanged}
+            canNudges={canNudges}
+            onNudgeAnswered={nudgeAnswered}
+            onOpenNudges={openNotifications}
+            onQuiet={quietChanged}
           />
         )}
         {shown === 'calendar' && (
@@ -768,7 +789,18 @@ export default function App() {
             : { type: r.type, draft: r.draft, held: modal.held })}
         />
       )}
-      {modal?.type === 'notifications' && (
+      {modal?.type === 'notifications' && canNudges && (
+        <NudgeList
+          onClose={() => setModal(null)}
+          onCleared={() => { setNotifications([]); setModal(null); }}
+          onAnswered={(reply) => {
+            nudgeAnswered(reply);
+            if (reply.session) { setModal(null); setView('today'); }
+          }}
+          onQuiet={quietChanged}
+        />
+      )}
+      {modal?.type === 'notifications' && !canNudges && (
         <NotificationsPanel
           notifications={notifications}
           onClose={() => setModal(null)}

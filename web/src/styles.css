@@ -738,3 +738,12 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .session-refusal .link-btn { font-size: 13px; color: var(--text-dim); }
 /* The block of a running session on the calendar: drawn as running, never as one that may move. */
 .block.running { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* 7a: what Flow said that waits for an answer (Today), its buttons in the list, and quiet. */
+.nudge-line { margin: 8px 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--bg-2); }
+.nudge-detail { margin: 0 0 6px; }
+.nudge-answers { gap: 6px; flex-wrap: wrap; }
+.nudge-quiet { margin: 6px 0 0; color: var(--text-dim); font-size: 13px; }
+.notif-panel .nudge-quiet { margin: 0 0 10px; }
+.nudge-row .nudge-answers { margin-top: 6px; }
+.nudge-row.level-3 { border-left: 3px solid #f0b429; padding-left: 10px; }

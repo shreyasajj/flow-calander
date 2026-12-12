@@ -9,7 +9,10 @@ export const platform = {
   // or null from a server before P4; the app's widget reads it. `today` is GET /today (what to do
   // now, free or not and until when), or null from a server before P5; it is handed on again, with
   // the rest of the last load, whenever it alone is read again. From 6b (`today.can.focus`) `today`
-  // also carries the focus session (`today.session`, or null) and `today.session_ended`.
+  // also carries the focus session (`today.session`, or null) and `today.session_ended`. From 7a
+  // (`today.can.nudges`) the load also carries `nudges`: GET /nudges/pending (what Flow will say in the
+  // next 48 hours, for the phone's alarms), or null when it could not be read; it is read only for a
+  // host and is absent from an older server.
   onData: null,
   // Optional React component rendered at the top of Settings (e.g. "Switch server", reminders).
   SettingsExtra: null,

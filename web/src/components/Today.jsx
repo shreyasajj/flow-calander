@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { get, post } from '../api.js';
 import Session from './Session.jsx';
+import { NudgeLine } from './Nudges.jsx';
 import {
   MIN, fmtWhen, describeAction, describeCurrent, describeFreedom, describeBoundary, describeUnknown, describeCaution,
   describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, describeTaken, timeLeft, setWhenZone, freeCountsDown,
@@ -171,12 +172,13 @@ function TakeOff({ now, canTake = false, onChanged }) {
  * of why and at most two alternatives, whether this is free time and until when, the next commitment,
  * and the open time left today. Nothing on it changes the plan except "Start my day", "Plan the rest
  * of today again" and "Take it" (6a), and from 6b (`canFocus`) Start and the session's buttons, whose
- * replies go to `onFocusChanged` (null: read Today again). Offline it shows the last answer and since
+ * replies go to `onFocusChanged` (null: read Today again), and from 7a (`canNudges`) the answers to
+ * what Flow said (`onNudgeAnswered`) and quiet (`onQuiet`). Offline it shows the last answer and since
  * when, without a countdown and without buttons.
  */
 export default function Today({
   today, offline = false, onOpenTask, onStartDay, starting = false, onReset, resetting = false, resetNote = null, canTake = false, onChanged, children,
-  canFocus = false, onFocusChanged,
+  canFocus = false, onFocusChanged, canNudges = false, onNudgeAnswered, onOpenNudges, onQuiet,
 }) {
   const [startNote, setStartNote] = useState(null);
   const clock = useMinute();
@@ -227,6 +229,10 @@ export default function Today({
           {resetNote.said && <p>{resetNote.said}</p>}
           {resetNote.cautions.map((c) => <p key={c} className="today-caution">⚠ {c}</p>)}
         </div>
+      )}
+      {/* From 7a: the one thing Flow said that waits for an answer, above what covers now. */}
+      {canNudges && (
+        <NudgeLine coaching={today.coaching} offline={offline} now={now} onAnswered={onNudgeAnswered} onOpenList={onOpenNudges} onQuiet={onQuiet} />
       )}
       {current && <p className="today-now"><span className="today-label">Now</span> {current}</p>}
       {canFocus && (

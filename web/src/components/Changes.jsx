@@ -4,11 +4,15 @@ import { fmtWhen, describeActor, describeWhyNot, describeLevel } from '../utils.
 
 const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 const PAGE = 50;
-/** The switches of the table this page has a control for: one in the settings (6a), one in the profile (6b). */
+/** The switches of the table this page has a control for: one in the settings (6a), two in the profile (6b, 7a). */
 const CAPTURE_SWITCH = 'capture.autoCreateTasks';
-const CONTINUE_SWITCH = 'focus.auto_continue';
+/** Each profile switch, with what is said once it is turned on and off. */
+const PROFILE_SWITCHES = {
+  'focus.auto_continue': ['A session goes on by itself while nothing is in the way', 'A session now ends at its time'],
+  'nudge.enabled': ['Flow speaks up when something needs you', 'Flow stays silent until asked'],
+};
 /** Whether a row of GET /autonomy is a switch this page has. */
-const switchable = (c) => c.changeable && ((c.setting?.where === 'settings' && c.setting.key === CAPTURE_SWITCH) || (c.setting?.where === 'profile' && c.setting.key === CONTINUE_SWITCH));
+const switchable = (c) => c.changeable && ((c.setting?.where === 'settings' && c.setting.key === CAPTURE_SWITCH) || (c.setting?.where === 'profile' && Object.hasOwn(PROFILE_SWITCHES, c.setting.key)));
 
 /** One change: when, who (nothing for the owner), what, and Undo, "Taken back" or why not. */
 function Change({ line, buddies, busy, note, onUndo }) {
@@ -139,7 +143,7 @@ export default function Changes({ buddies = [], refresh, notify }) {
       return notify(`Couldn't change it: ${e.message}`);
     }
     await read();
-    if (setting.where === 'profile') notify(on ? 'A session goes on by itself while nothing is in the way' : 'A session now ends at its time');
+    if (setting.where === 'profile') notify(PROFILE_SWITCHES[setting.key][on ? 0 : 1]);
     else notify(on ? 'Flow makes tasks from what you say by itself again' : 'Tasks from what you say now wait in the Inbox');
   };
   return (
