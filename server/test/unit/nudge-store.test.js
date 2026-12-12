@@ -8,11 +8,11 @@ import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan, replanIfDue, actOn } from '../../src/scheduler.js';
 import { undo } from '../../src/undo.js';
-import { getKv, bumpRevision } from '../../src/plan-store.js';
+import { getKv, bumpRevision, revision } from '../../src/plan-store.js';
 import { writeProfile } from '../../src/profile.js';
 import { SessionError, startSession, changeSession } from '../../src/focus-sessions.js';
 import {
-  pass, passOwed, somethingDue, waitingOf, answerNudge, setQuiet, listNudges, pendingNudges, coachingOf, explainNudge, markRead, clearList, pruneNudges,
+  pass, passOwed, somethingDue, waitingOf, reportAlarms, answerNudge, setQuiet, listNudges, pendingNudges, coachingOf, explainNudge, markRead, clearList, pruneNudges,
   addMessage, legacyList, nudgeStatus, NudgeError, PRUNE_AFTER_MS, PENDING_MAX, tickNudges,
 } from '../../src/nudge-store.js';
 import { passes, contextOf, wantedNudges } from '../../src/nudges.js';
@@ -158,6 +158,17 @@ test('waiting: a second number moves once when a pass makes, moves, holds or wit
   said(db, { id: 'x2', kind: 'leave', subject: 'report', due: upNext.due_at, expires: upNext.due_at + H });
   answerNudge(db, upNext.due_at, deps, { id: 'x2', verb: 'ack' });
   assert.equal(waitingOf(db), made + 3);
+  // A waiting row that runs out of time is gone from the list: once more (said ones that run out are not).
+  const t1 = upNext.due_at + 3 * MIN;
+  pass(db, t1, deps);
+  const settled = waitingOf(db);
+  pass(db, t1 + MIN, deps);
+  assert.equal(waitingOf(db), settled, 'a minute on, nothing changed');
+  db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, level, due_at, expires_at, title, body, detail, reason, status, why, held_until, created_at, updated_at)
+    VALUES ('late', 'test:late', 'up_next', 'task', 'report', 1, ?, ?, 'T', 'B', 'D', '[]', 'held', 'night', ?, 0, 0)`).run(t1, t1 + 90 * 1000, t1 + H);
+  pass(db, t1 + 2 * MIN, deps);
+  assert.equal(db.prepare("SELECT status FROM nudges WHERE id = 'late'").get().status, 'expired');
+  assert.equal(waitingOf(db), settled + 1);
 });
 
 test('the switch off: nothing is created, held or said, and what was waiting is withdrawn; on again arms afresh and what is ahead waits again', () => {
@@ -395,6 +406,75 @@ test('pending: with the plan, an alarm waits for its task to be workable; withou
   const before = changes(db);
   pendingNudges(db, T0, deps);
   assert.equal(changes(db), before);
+});
+
+// ---------- what a phone holds (7b E8) ----------
+
+/** Rows put in by hand for the reports: two waiting, one said. */
+function phoneSetup() {
+  const { db, deps } = setup();
+  const put = db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, level, due_at, expires_at, title, body, detail, reason, status, created_at, updated_at)
+    VALUES (?, ?, 'up_next', 'task', 'report', 1, ?, ?, 'T', 'B', 'D', ?, ?, 0, 0)`);
+  const reason = (at) => JSON.stringify([{ term: 'planned_next', start_ts: at, end_ts: at + H }]);
+  put.run('w1', 'k1', T0 + H, T0 + 2 * H, reason(T0 + H), 'pending');
+  put.run('w2', 'k2', T0 + H, T0 + 2 * H, reason(T0 + H), 'held');
+  put.run('s1', 'k3', T0 - H, T0 + 2 * H, reason(T0 - H), 'sent');
+  return { db, deps };
+}
+const phoneRows = (db) => db.prepare("SELECT nudge_id, channel, status FROM nudge_deliveries WHERE channel LIKE 'phone:%' ORDER BY channel, nudge_id").all();
+
+test('a report replaces the device\'s set', () => {
+  const { db } = phoneSetup();
+  assert.deepEqual(reportAlarms(db, T0, { device: 'phone0001', ids: ['w1', 'w2'] }), { ok: true, drop: [] });
+  assert.deepEqual(phoneRows(db), [{ nudge_id: 'w1', channel: 'phone:phone0001', status: 'armed' }, { nudge_id: 'w2', channel: 'phone:phone0001', status: 'armed' }]);
+  reportAlarms(db, T0, { device: 'phone0001', ids: ['w2'] });
+  assert.deepEqual(phoneRows(db).map((r) => r.nudge_id), ['w2']);
+  // Another device's set is its own.
+  reportAlarms(db, T0, { device: 'phone0002', ids: ['w1'] });
+  assert.deepEqual(phoneRows(db).map((r) => [r.channel, r.nudge_id]), [['phone:phone0001', 'w2'], ['phone:phone0002', 'w1']]);
+  // An empty set holds none.
+  reportAlarms(db, T0, { device: 'phone0001', ids: [] });
+  assert.deepEqual(phoneRows(db).map((r) => r.channel), ['phone:phone0002']);
+  // Why: a phone's row names no device.
+  assert.deepEqual(explainNudge(db, T0, 'w1').sent, [{ channel: 'phone', status: 'armed', at: null }]);
+});
+
+test('an id that is not waiting comes back under drop and is not armed', () => {
+  const { db } = phoneSetup();
+  db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts) VALUES ('w2', 'home_assistant', 'sent', 1)").run();
+  const out = reportAlarms(db, T0, { device: 'phone0001', ids: ['w1', 's1', 'gone', 'w2', 'w1'] });
+  assert.deepEqual(out, { ok: true, drop: ['s1', 'gone', 'w2'] }, 'said, unknown, and already given to Home Assistant');
+  assert.deepEqual(phoneRows(db).map((r) => r.nudge_id), ['w1']);
+});
+
+test('a report writes nothing but its own rows, and moves no number', () => {
+  const { db } = phoneSetup();
+  const numbers = () => [revision(db), waitingOf(db), getKv(db, 'nudges_rev')];
+  const before = numbers();
+  const other = () => db.prepare("SELECT * FROM nudges ORDER BY id").all();
+  const rowsBefore = other();
+  reportAlarms(db, T0, { device: 'phone0001', ids: ['w1'] });
+  assert.deepEqual(numbers(), before);
+  assert.deepEqual(other(), rowsBefore);
+  assert.deepEqual(JSON.parse(getKv(db, 'nudges_phones')), { phone0001: T0 });
+});
+
+test('phones: at most eight remembered, one silent for three days forgotten with its rows; a bad report is refused', () => {
+  const { db } = phoneSetup();
+  reportAlarms(db, T0, { device: 'oldphone1', ids: ['w1'] });
+  for (let i = 0; i < 8; i++) reportAlarms(db, T0 + (i + 1) * MIN, { device: `phone000${i}`, ids: ['w2'] });
+  // Nine reported: the longest silent goes, its rows with it.
+  assert.deepEqual(Object.keys(JSON.parse(getKv(db, 'nudges_phones'))).sort(), Array.from({ length: 8 }, (_, i) => `phone000${i}`));
+  assert.ok(!phoneRows(db).some((r) => r.channel === 'phone:oldphone1'));
+  // Three days on, one reports: every other is forgotten.
+  reportAlarms(db, T0 + 3 * DAY + 9 * MIN, { device: 'phone0007', ids: [] });
+  assert.deepEqual(JSON.parse(getKv(db, 'nudges_phones')), { phone0007: T0 + 3 * DAY + 9 * MIN });
+  assert.deepEqual(phoneRows(db), []);
+  for (const body of [{ device: 'short', ids: [] }, { device: 'UPPERCASE1', ids: [] }, { device: 'x'.repeat(33), ids: [] }, { device: 'phone0001' },
+    { device: 'phone0001', ids: 'w1' }, { device: 'phone0001', ids: [1] }, { device: 'phone0001', ids: [''] }, { device: 'phone0001', ids: Array.from({ length: 61 }, (_, i) => `n${i}`) }, {}]) {
+    assert.throws(() => reportAlarms(db, T0, body), (e) => e instanceof NudgeError && e.code === 'invalid', JSON.stringify(body).slice(0, 80));
+  }
+  assert.throws(() => reportAlarms(db, T0), (e) => e.code === 'invalid');
 });
 
 test('quiet: minutes, until, and what it refuses', () => {

@@ -291,6 +291,20 @@ describe('the routes', () => {
     assert.deepEqual(data.nudges.find((n) => n.id === 'wait1').held, { why: 'night', until: now + 30 * MIN });
   });
 
+  test('a session reports which alarms its phone holds; nothing moves and no line is left; a bad report is refused (7b)', async () => {
+    const task = await newTask('Held on a phone');
+    nudge('ph1', { subject_id: task.id, status: 'pending', sent_at: null, due_at: now + 40 * MIN, expires_at: now + 70 * MIN });
+    const numbers = (await api('/revision')).data;
+    const lines = await lineCount();
+    const r = await api('/nudges/alarms', { method: 'POST', body: { device: 'phone0001', ids: ['ph1', 'list1'] } });
+    assert.deepEqual([r.status, r.data], [200, { ok: true, drop: ['list1'] }]);
+    assert.deepEqual((await api('/revision')).data, numbers, 'neither the revision nor waiting moves');
+    assert.equal(await lineCount(), lines, 'no line');
+    assert.deepEqual((await api('/explain?type=nudge&id=ph1')).data.sent, [{ channel: 'phone', status: 'armed', at: null }]);
+    const bad = await api('/nudges/alarms', { method: 'POST', body: { device: 'x', ids: 'ph1' } });
+    assert.deepEqual([bad.status, bad.data.code, bad.data.fields], [400, 'invalid_request', { device: 'invalid', ids: 'invalid' }]);
+  });
+
   test('an answer: refused with the fields it lacks, an id that is not there, a verb its kind never offers', async () => {
     let r = await answer({});
     assert.deepEqual([r.status, r.data.code, r.data.fields], [400, 'invalid_request', { id: 'invalid', verb: 'invalid' }]);

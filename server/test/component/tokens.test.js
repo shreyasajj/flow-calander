@@ -65,6 +65,8 @@ const PROTECTED = [
   ['POST', '/focus/complete'], ['POST', '/focus/abandon'], ['POST', '/focus/extend'],
   // Nudges (7a): no token scope reaches them; a say token answers only through POST /say.
   ['GET', '/nudges'], ['GET', '/nudges/pending'], ['POST', '/nudges/answer'], ['POST', '/nudges/quiet'], ['POST', '/nudges/read'], ['DELETE', '/nudges'],
+  // 7b: what a phone holds, likewise full sign-in only (a say, read or notify token is refused).
+  ['POST', '/nudges/alarms'],
 ];
 const SAY_ALLOWED = ['POST /say', 'POST /capture'];
 

@@ -258,6 +258,7 @@ export const NOT_AUDITED = [
   ['POST', /^\/say$/, 'the words are their own record; what they cause is an act'],
   ['*', /^\/notifications(\/|$)/, 'read marks'],
   ['POST', /^\/nudges\/read$/, 'read marks'],
+  ['POST', /^\/nudges\/alarms$/, 'which alarms a phone holds: bookkeeping'],
   ['DELETE', /^\/nudges$/, 'read marks'],
   ['POST', /^\/journal\/[^/]+\/undo$/, 'an undo journals itself'],
 ];

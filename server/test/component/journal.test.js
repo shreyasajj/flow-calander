@@ -176,6 +176,7 @@ const WRITES = {
   'POST /nudges/answer': { leaves: 'act', verb: 'nudge.let_slip', call: async () => send('POST', '/nudges/answer', { id: atRisk((await newTask('Slipping')).id), verb: 'let_slip' }), before: 1 },
   'POST /nudges/quiet': { leaves: 'act', verb: 'nudge.quiet', call: () => send('POST', '/nudges/quiet', { minutes: 60 }) },
   'POST /nudges/read': { leaves: 'none', call: () => send('POST', '/nudges/read') },
+  'POST /nudges/alarms': { leaves: 'none', call: () => send('POST', '/nudges/alarms', { device: 'phone0001', ids: [] }) },
   'DELETE /nudges': { leaves: 'none', call: () => send('DELETE', '/nudges') },
   'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
   'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },

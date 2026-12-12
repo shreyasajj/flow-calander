@@ -82,8 +82,8 @@ export function pass(db, now, deps) {
 
 /**
  * What waits changed (GET /api/revision `waiting`, Phase 7b E7): kv nudges_waiting, moved once by a
- * pass that made, revived, moved, held or withdrew a waiting row, and by an answer that changed what
- * waits. The revision is not moved for these: it would reload every open page for what only a phone needs.
+ * pass that made, revived, moved, held, withdrew or expired a waiting row, and by an answer that
+ * changed what waits. The revision is not moved for these: it would reload every open page for what only a phone needs.
  */
 export const waitingOf = (db) => Number(getKv(db, 'nudges_waiting') ?? 0);
 const moveWaiting = (db) => setKv(db, 'nudges_waiting', String(waitingOf(db) + 1));
@@ -157,7 +157,9 @@ function passIn(db, now, deps) {
   for (const { id } of decision.deliver) deliver.run(id, now);
   if (!armed) setKv(db, 'nudges_armed_at', String(now));
   setKv(db, 'nudges_rev', String(revision(db)));
-  if (['create', 'revive', 'move', 'hold', 'withdraw'].some((k) => decision[k].length)) moveWaiting(db);
+  // A waiting row expired is gone from the list too, and its place in the budget the alarms were predicted under.
+  const expiredWaiting = decision.expire.some((id) => before.get(id)?.status !== 'sent');
+  if (['create', 'revive', 'move', 'hold', 'withdraw'].some((k) => decision[k].length) || expiredWaiting) moveWaiting(db);
   const byId = new Map(after.map((r) => [r.id, r]));
   const said = decision.deliver.map(({ id }) => viewOf(byId.get(id), titles, now));
   const cleared = [...decision.resolve, ...decision.expire].filter((id) => before.get(id)?.status === 'sent').map((id) => viewOf(byId.get(id), titles, now));
@@ -456,8 +458,50 @@ export function explainNudge(db, now, id) {
     because: becauseWords(row.kind, reasons, { now, titles, subject: subjectOf(row) }),
     level: { level: row.level, why },
     held: row.held,
-    sent: db.prepare('SELECT channel, status, sent_at AS at FROM nudge_deliveries WHERE nudge_id = ? ORDER BY channel').all(id),
+    // A phone's row names no device: { channel: 'phone', status: 'armed' } (7b E8).
+    sent: db.prepare('SELECT channel, status, sent_at AS at FROM nudge_deliveries WHERE nudge_id = ? ORDER BY channel').all(id)
+      .map((d) => (d.channel.startsWith(PHONE) ? { ...d, channel: 'phone' } : d)),
   };
+}
+
+/** A phone's channel in nudge_deliveries: `phone:<device>`. */
+const PHONE = 'phone:';
+/** Phones remembered (kv nudges_phones: { device: when it last reported }), and how long one is kept without a report. */
+export const PHONES_MAX = 8;
+export const PHONE_FORGOTTEN_MS = 3 * DAY;
+/** What a device id is: made once by the app and kept in its storage. */
+const DEVICE = /^[a-z0-9]{8,32}$/;
+
+/**
+ * A phone says which alarms it holds (POST /api/nudges/alarms, Phase 7b E8). Replaces that device's
+ * set: an `armed` row (channel phone:<device>) for each id that is pending or held and has no
+ * home_assistant row; every other row of that device is deleted. When each device last reported is
+ * kept in kv nudges_phones: at most PHONES_MAX (the longest silent go first), and one silent for
+ * PHONE_FORGOTTEN_MS is forgotten, its rows with it. Writes only nudge_deliveries and kv; moves
+ * neither the revision nor waiting. → { ok, drop: ids the phone must cancel now }
+ * Throws NudgeError('invalid') for a device or ids that are not as above.
+ */
+export function reportAlarms(db, now, { device, ids } = {}) {
+  const fields = {};
+  if (typeof device !== 'string' || !DEVICE.test(device)) fields.device = 'invalid';
+  if (!Array.isArray(ids) || ids.length > PENDING_MAX || !ids.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 64)) fields.ids = 'invalid';
+  if (Object.keys(fields).length) throw new NudgeError('invalid', 'Invalid report', { fields });
+  return db.transaction(() => {
+    const channel = `${PHONE}${device}`;
+    const asked = [...new Set(ids)];
+    const armed = new Set(db.prepare(`SELECT id FROM nudges WHERE id IN (SELECT value FROM json_each(?)) AND status IN ('pending', 'held')
+      AND NOT EXISTS (SELECT 1 FROM nudge_deliveries d WHERE d.nudge_id = nudges.id AND d.channel = 'home_assistant')`).all(JSON.stringify(asked)).map((r) => r.id));
+    db.prepare('DELETE FROM nudge_deliveries WHERE channel = ? AND nudge_id NOT IN (SELECT value FROM json_each(?))').run(channel, JSON.stringify([...armed]));
+    const arm = db.prepare("INSERT OR IGNORE INTO nudge_deliveries (nudge_id, channel, status, attempts) VALUES (?, ?, 'armed', 0)");
+    for (const id of armed) arm.run(id, channel);
+    // The phones known: this one now; the silent forgotten; past the cap, the longest silent.
+    const phones = { ...JSON.parse(getKv(db, 'nudges_phones') ?? '{}'), [device]: now };
+    const kept = Object.entries(phones).filter(([, at]) => at > now - PHONE_FORGOTTEN_MS).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, PHONES_MAX);
+    const keep = new Set(kept.map(([d]) => d));
+    for (const d of Object.keys(phones).filter((x) => !keep.has(x))) db.prepare('DELETE FROM nudge_deliveries WHERE channel = ?').run(`${PHONE}${d}`);
+    setKv(db, 'nudges_phones', JSON.stringify(Object.fromEntries(kept)));
+    return { ok: true, drop: asked.filter((id) => !armed.has(id)) };
+  })();
 }
 
 /** Marks what is listed as read. */

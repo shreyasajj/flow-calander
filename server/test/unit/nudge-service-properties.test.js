@@ -24,7 +24,7 @@ import { writeProfile, profileValues } from '../../src/profile.js';
 import { readDayModel } from '../../src/day-profiles.js';
 import { expandBusy, dayOf, daySpan } from '../../src/day-windows.js';
 import { startSession, changeSession } from '../../src/focus-sessions.js';
-import { pass, passOwed, answerNudge, setQuiet, wantedAt, pendingNudges, waitingOf } from '../../src/nudge-store.js';
+import { pass, passOwed, answerNudge, setQuiet, wantedAt, pendingNudges, waitingOf, reportAlarms } from '../../src/nudge-store.js';
 import { ANSWERS, TERMS, TIME_OFF } from '../../src/nudges.js';
 import { nudgeWords } from '../../src/nudge-words.js';
 import { seeded } from '../support/plan-corpus.js';
@@ -38,7 +38,7 @@ const MONDAY = new Date(2030, 0, 7).getTime();
 const SEEDS = Number(process.env.NUDGE_SEEDS ?? 60);
 const STEPS = 30;
 const OPS = ['clock', 'clock', 'clock', 'clock', 'clock', 'repeat', 'done', 'delete', 'date', 'size', 'event', 'move', 'unevent', 'pin', 'start', 'pause', 'stop',
-  'timeoff', 'quiet', 'unquiet', 'answer', 'answer', 'answer', 'switch', 'reopen', 'undo'];
+  'timeoff', 'quiet', 'unquiet', 'answer', 'answer', 'answer', 'switch', 'reopen', 'undo', 'phone'];
 const L = ledger();
 
 let n = 0;
@@ -117,6 +117,7 @@ function walk(seed) {
     const label = `seed ${seed} step ${k}`;
     const op = first ? 'clock' : pick(OPS);
     let restarted = false;
+    let reported = null;
     try {
       switch (op) {
         case 'clock': {
@@ -229,6 +230,16 @@ function walk(seed) {
           now = nextDue(db, now) ?? now + 5 * MIN;
           break;
         }
+        case 'phone': {
+          // The phone reports what the list says (7b E8), now and then with one id it no longer holds.
+          const ids = pendingNudges(db, now, deps).nudges.map((x) => x.id);
+          const stale = db.prepare("SELECT id FROM nudges WHERE status NOT IN ('pending', 'held') LIMIT 1").get()?.id;
+          const asked = stale && rnd() < 0.5 ? [...ids, stale] : ids;
+          const reply = reportAlarms(db, now, { device: 'phone0001', ids: asked });
+          reported = { asked, reply, waiting: new Set(db.prepare("SELECT id FROM nudges WHERE status IN ('pending', 'held')").all().map((r) => r.id)) };
+          L.tally('the phone reported');
+          break;
+        }
         case 'undo': {
           if (!lastLine) break;
           try {
@@ -281,6 +292,16 @@ function walk(seed) {
     const profile = profileValues(db);
     const day = daySpan(dayOf(now, profile.rollover), profile.rollover);
 
+    L.check('N25 a phone\'s alarm is armed only for what waits and was not given to Home Assistant, and no Home Assistant row is made beside one', label, () => {
+      if (reported) {
+        const armed = db.prepare("SELECT nudge_id FROM nudge_deliveries WHERE channel = 'phone:phone0001'").all().map((r) => r.nudge_id);
+        for (const id of armed) assert.ok(reported.waiting.has(id) && reported.asked.includes(id), `${label}: ${id} armed though it was not waiting or not reported`);
+        for (const id of reported.asked) assert.equal(reported.waiting.has(id), !reported.reply.drop.includes(id), `${label}: ${id} ${reported.waiting.has(id) ? 'waiting and dropped' : 'not waiting and kept'}`);
+      }
+      const both = db.prepare("SELECT p.nudge_id FROM nudge_deliveries p JOIN nudge_deliveries h ON h.nudge_id = p.nudge_id AND h.channel = 'home_assistant' WHERE p.channel LIKE 'phone:%' AND p.status = 'armed'").all();
+      assert.deepEqual(both, [], `${label}: rung by both`);
+      if (!reported) return NOT_JUDGED;
+    });
     L.check('N24 what waits moves a number: when neither the revision nor waiting moved, what waits reads as it did, but for what the clock ran out', label, () => {
       const numbers = { revision: revision(db), waiting: waitingOf(db) };
       const last = read;
@@ -321,7 +342,9 @@ function walk(seed) {
           assert.ok(w.subject && slipped.has(`${w.subject.type}:${w.subject.id}:${w.fact}`), `${label}: ${w.key} wanted and never made`);
           continue;
         }
-        assert.ok(!(r.status === 'withdrawn' && (r.why === 'gone' || r.why === 'off')), `${label}: ${w.key} wanted and left withdrawn (${r.why})`);
+        // A date let slip since is not spoken of again (N6), a row that was waiting then included.
+        const slip = w.subject && slipped.has(`${w.subject.type}:${w.subject.id}:${w.fact}`);
+        assert.ok(slip || !(r.status === 'withdrawn' && (r.why === 'gone' || r.why === 'off')), `${label}: ${w.key} wanted and left withdrawn (${r.why})`);
       }
     });
     L.check('N14 a pass writes only nudges, nudge_deliveries and kv; the first says nothing', label, () => {

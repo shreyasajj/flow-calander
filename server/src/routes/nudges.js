@@ -2,7 +2,7 @@
 // route is a thin call into nudge-store.js. Reading writes nothing (no GET makes or says a nudge: that
 // is the tick's). An answer and quiet are journaled (an act's line, or one audit line); read and clear
 // are bookkeeping. Full sign-in only: no token scope reaches these routes in 7a.
-import { listNudges, pendingNudges, answerNudge, setQuiet, markRead, clearList, NudgeError, VERBS } from '../nudge-store.js';
+import { listNudges, pendingNudges, answerNudge, setQuiet, markRead, clearList, reportAlarms, NudgeError, VERBS } from '../nudge-store.js';
 import { SessionError } from '../focus-sessions.js';
 
 const STATUS = { invalid: 400, not_found: 404, not_offered: 409 };
@@ -76,6 +76,18 @@ export function installNudges(app, { db, deps, now, actorOf }) {
     try {
       const { quiet_until, said, journal } = setQuiet(db, now(), deps, body, { actor: actorOf(req) });
       return res.json({ quiet_until, said, journal });
+    } catch (e) {
+      return refusal(res, e);
+    }
+  });
+
+  // A phone says which alarms it holds (7b E8): bookkeeping, no journal line, and neither the revision
+  // nor waiting moves (a report is not news to any page). The count of changed rows starts past anything.
+  app.post('/api/nudges/alarms', (req, res) => {
+    res.locals.revisionChangesFrom = Infinity;
+    const body = req.body ?? {};
+    try {
+      return res.json(reportAlarms(db, now(), { device: body.device, ids: body.ids }));
     } catch (e) {
       return refusal(res, e);
     }

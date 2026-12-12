@@ -244,7 +244,13 @@ export const MUTATIONS = {
   // Phase 7b E7: what waits moves a number (N24, judged inside the service walk).
   'a pass that changes what waits moves no number': {
     file: 'nudge-service-properties.test.js',
-    edits: [['src/nudge-store.js', "  if (['create', 'revive', 'move', 'hold', 'withdraw'].some((k) => decision[k].length)) moveWaiting(db);", '']],
+    edits: [['src/nudge-store.js', "  if (['create', 'revive', 'move', 'hold', 'withdraw'].some((k) => decision[k].length) || expiredWaiting) moveWaiting(db);", '']],
+    must: ['what Flow says, as a service (60 seeds × 30 steps)'],
+  },
+  // Phase 7b E8: a phone's alarm is armed only for what waits (N25, judged inside the service walk).
+  'a phone arms what no longer waits': {
+    file: 'nudge-service-properties.test.js',
+    edits: [['src/nudge-store.js', "WHERE id IN (SELECT value FROM json_each(?)) AND status IN ('pending', 'held')", 'WHERE id IN (SELECT value FROM json_each(?))']],
     must: ['what Flow says, as a service (60 seeds × 30 steps)'],
   },
   // Phase 7 Task 11: why a date does not fit.
