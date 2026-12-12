@@ -35,6 +35,14 @@ Minutes are on the 15-minute grid unless the row says otherwise. `null` returns 
 | `transition.default_minutes` | 15 | 0–120, any integer | §14 | The gap between two kinds of activity no pair names |
 | `obligation.margin_percent` | 25 | 0–100, any integer | §21 "uncertainty"; §11 recommended start | The safety margin before a date: this share of the work left (at least 15 minutes) is added when the recommended start is worked out, counted in time the task could be worked on (`SCHEDULING.md` §9). It moves no block: a change replans nothing from scratch (`NOT_SHAPING`). P11 replaces it with what it learns |
 
+From P6b three more keys change how a focus session behaves, not where blocks go (`NOT_SHAPING`, `server/src/profile.js`). They have **no Settings row** (owner decision for 6b: no new rows); the one the owner can switch is under Settings → Changes → What Flow does by itself.
+
+| Key | Default | Range | What it changes |
+|---|---|---|---|
+| `focus.extension_minutes` | 30 | 15–120, on the quarter hour | What **+30 min** and the session going on by itself ask for (`step_minutes`) |
+| `focus.restart_minutes` | 10 | 0–30 | The restart buffer: after an interruption of 15 minutes or more, counting starts this long after Resume |
+| `focus.auto_continue` | on | boolean | Whether a running session goes on by itself at its `until` while nothing owed is in the way (class `session.continue`) |
+
 Rules that hold across keys: `focus.min_minutes` ≤ `focus.preferred_minutes` ≤ `focus.max_minutes`, and `recovery.min_minutes` ≤ `recovery.minutes`. A save that would break them is refused and names the fields.
 
 ### 2.1 Transitions between kinds of activity

@@ -812,7 +812,7 @@ Everything here is additive. A session is the owner saying what they are working
 
 ### 4d.2 Routes
 
-Full sign-in only: no token scope reaches them (a say token reaches the spoken commands of §3 through `POST /api/say`, nothing else). Every reply carries `journal` and `schedule`. A refused call writes nothing and moves no revision. Every call first does what the clock has due (§4d.4).
+Full sign-in only: no token scope reaches them (a say token reaches the spoken commands of §3 through `POST /api/say`, nothing else). Every reply that changed something carries `journal` and `schedule`; a refused extension (`ok: false`) carries `journal` (its failure line) and no `schedule`, and an `already_running` start carries the schedule as it is and `journal: null`. A refused call writes nothing and moves no revision. Every call first does what the clock has due (§4d.4).
 
 | Route | Request | Reply |
 |---|---|---|
