@@ -62,8 +62,27 @@ describe('<Session>', () => {
     expect(onChanged).toHaveBeenCalledOnce();
     // A record of time worked: no undo line.
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    // Discard is two steps: the second names the minutes it takes back, and Keep it asks nothing.
+    const calls = server.calls.length;
     await userEvent.click(screen.getByRole('button', { name: 'Discard this session' }));
+    expect(server.calls.length).toBe(calls);
+    await userEvent.click(screen.getByRole('button', { name: 'Keep it' }));
+    expect(screen.queryByRole('button', { name: 'Discard 1 h?' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Discard this session' }));
+    expect(server.calls.length).toBe(calls);
+    await userEvent.click(screen.getByRole('button', { name: 'Discard 1 h?' }));
     expect(server.calls.at(-1)).toMatchObject({ path: '/focus/abandon', body: { session_id: 's1' } });
+  });
+
+  it('the second step of Discard names the minutes as they are now, and says when none are counted yet', async () => {
+    const { rerender } = show();
+    act(() => { vi.advanceTimersByTime(20 * MIN); });
+    rerender({ now: Date.now() });
+    await userEvent.click(screen.getByText('More'));
+    await userEvent.click(screen.getByRole('button', { name: 'Discard this session' }));
+    expect(screen.getByRole('button', { name: 'Discard 1 h 20 min?' })).toBeInTheDocument();
+    rerender({ session: session({ active_minutes: 0 }), asOf: Date.now(), now: Date.now() });
+    expect(screen.getByRole('button', { name: 'Discard it? Nothing is counted yet' })).toBeInTheDocument();
   });
 
   it('Done finishes the task and offers Undo', async () => {
