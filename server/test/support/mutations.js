@@ -107,4 +107,10 @@ export const MUTATIONS = {
     edits: [['src/today.js', 'const longer = (m) => judge(input, plan, base, { session: { ...session, until: session.until + m * MIN }, own });', 'const longer = (m) => judge(input, plan, base, { span: { from: session.until, to: session.until + m * MIN }, own });']],
     must: ['session: the session\'s own task is not called late by its own extension'],
   },
+  // 6b Task 22: free time is never said inside a session.
+  'free is said inside a session past its estimate': {
+    file: 'plan-properties.test.js',
+    edits: [['src/freedom.js', '  if (held) return { free: false,', '  if (held && false) return { free: false,']],
+    must: ['session: free is never said while a session is held'],
+  },
 };

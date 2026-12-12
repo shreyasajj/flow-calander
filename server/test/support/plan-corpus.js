@@ -2705,6 +2705,13 @@ export const SESSION_RULES = {
   'the session\'s own task is not called late by its own extension'(input, result, { extension }) {
     assert.ok(!extension.late.some((l) => l.task_id === input.session.task_id), `seed ${input.seed}: ${input.session.task_id} is called late by its own extension`);
   },
+  // 6b Task 22: the answer rule "free is never said while a block of the plan with work left is
+  // running" does not reach a session past its estimate (its task has nothing left).
+  'free is never said while a session is held'(input, result) {
+    if (!(input.session.until > input.now)) return;
+    const { freedom } = answersOf(input, result);
+    assert.equal(freedom.free, false, `seed ${input.seed}: free at ${fmt(input.now)} inside the session on ${input.session.task_id}`);
+  },
 };
 /** The extension every session of the corpus is asked about, in minutes. */
 const EXTENSION_TRIED = 60;

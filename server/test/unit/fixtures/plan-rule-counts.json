@@ -180,6 +180,10 @@
    400,
    "04e509203bee"
   ],
+  "session: free is never said while a session is held": [
+   400,
+   "04e509203bee"
+  ],
   "session: a reset during a session keeps its block to until": [
    100,
    "9b7bc5abc1f6"
@@ -734,6 +738,10 @@
    400,
    "04e509203bee"
   ],
+  "session: free is never said while a session is held": [
+   400,
+   "04e509203bee"
+  ],
   "session: a reset during a session keeps its block to until": [
    100,
    "9b7bc5abc1f6"
@@ -1285,6 +1293,10 @@
    "04e509203bee"
   ],
   "session: the session's own task is not called late by its own extension": [
+   400,
+   "04e509203bee"
+  ],
+  "session: free is never said while a session is held": [
    400,
    "04e509203bee"
   ],
@@ -1879,6 +1891,10 @@
    "0b6e4652680c"
   ],
   "session: the session's own task is not called late by its own extension": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: free is never said while a session is held": [
    195,
    "0b6e4652680c"
   ],
@@ -2543,6 +2559,10 @@
    195,
    "0b6e4652680c"
   ],
+  "session: free is never said while a session is held": [
+   195,
+   "0b6e4652680c"
+  ],
   "session: a reset during a session keeps its block to until": [
    49,
    "ec14b330c192"
@@ -3201,6 +3221,10 @@
    "0b6e4652680c"
   ],
   "session: the session's own task is not called late by its own extension": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: free is never said while a session is held": [
    195,
    "0b6e4652680c"
   ],
