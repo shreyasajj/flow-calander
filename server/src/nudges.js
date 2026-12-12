@@ -5,7 +5,7 @@
 // said and answered, and with where the owner is, and says what to create, move, withdraw, hold,
 // expire and deliver. A nudge exists because a fact is true, is delivered only while acting on it can
 // still change something, and is said once. There is no rule table and no timer that raises a level.
-import { boundaries } from './freedom.js';
+import { boundaries, eventTravel } from './freedom.js';
 import { confirmLatest } from './obligations.js';
 import { TERMS as NEXT_TERMS } from './next-action.js';
 
@@ -29,6 +29,8 @@ export const HORIZON_MS = 48 * HOUR;
 export const CONFIRM_AHEAD_MS = 30 * MIN;
 /** The most whole-planner plans one reading makes to confirm last calls; past it a last call is said with "about". */
 export const CONFIRM_PLANS = 8;
+/** An event with no way there that starts this soon after another ends (or inside it) is not announced; after planned work this soon it is gentle. */
+export const LEAVE_AFTER_MS = 15 * MIN;
 /** The title of a "Time off" event (time-off.js TIME_OFF_TITLE): never a leave, and a context that holds. */
 export const TIME_OFF = 'Time off';
 /** Decision 13: sounding deliveries. Below level 2: per hour, per owner's day, per subject per day, the gap between two about one subject; of any level: per hour. */
@@ -77,8 +79,10 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     if (b.kind === 'event') {
       const e = input.events.find((x) => x.id === b.id);
       if (e.title === TIME_OFF) continue;
+      const level = leaveLevel(input, plan, e);
+      if (level === null) continue;
       add({
-        key: `leave:${e.id}:${e.start_ts}`, kind: 'leave', subject: { type: 'event', id: e.id }, fact: String(e.start_ts), level: 2, estimated: false,
+        key: `leave:${e.id}:${e.start_ts}`, kind: 'leave', subject: { type: 'event', id: e.id }, fact: String(e.start_ts), level, estimated: false,
         due_at: b.at - lead, expires_at: e.start_ts,
         reason: b.leave ? [{ term: 'leave_by', at: b.at, start_ts: e.start_ts }] : [{ term: 'starts', start_ts: e.start_ts, end_ts: e.end_ts }],
       });
@@ -161,6 +165,19 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
   return out.sort((a, b) => a.due_at - b.due_at || byKey(a, b));
 }
 
+/**
+ * How much the time to leave for event `e` matters: 2 (said through everything but nothing) when there
+ * is a way there or it follows free time; null (not said: the owner is there already) when it has no
+ * way there and starts inside another event or within LEAVE_AFTER_MS of one ending; 1 (gentle) when it
+ * has no way there and follows planned work.
+ */
+function leaveLevel(input, plan, e) {
+  if (eventTravel(input, e) > 0) return 2;
+  const near = (start, end) => start < e.start_ts && end >= e.start_ts - LEAVE_AFTER_MS;
+  if (input.events.some((x) => x.id !== e.id && x.title !== TIME_OFF && near(x.start_ts, x.end_ts))) return null;
+  return plan.blocks.some((x) => near(x.start_ts, x.end_ts)) ? 1 : 2;
+}
+
 /** confirmLatest, or null (unconfirmed: said with "about") when a plan it makes throws; `onError` is told. */
 function confirmSafely(input, plan, task, at, budget, onError = () => {}) {
   try {
@@ -193,11 +210,11 @@ export function contextOf({ input, night = [], session = null, quietUntil = null
 
 /**
  * null when `nudge` may be said in `context`, else { why, until }: the context that holds it with the
- * earliest end (ties in the order of CONTEXTS). A leave passes everything; level 3 everything but the
- * night; anything else is held by any context.
+ * earliest end (ties in the order of CONTEXTS). A leave at level 2 passes everything; level 3 everything
+ * but the night; anything else (a gentle leave too) is held by any context.
  */
 export function passes(nudge, context) {
-  if (nudge.kind === 'leave') return null;
+  if (nudge.kind === 'leave' && nudge.level >= 2) return null;
   const holding = (nudge.level >= 3 ? ['night'] : CONTEXTS).filter((c) => context[c]);
   if (!holding.length) return null;
   const why = holding.reduce((a, c) => (context[c].until < context[a].until ? c : a));

@@ -52,6 +52,25 @@ test('an event at 3 PM with forty minutes to get there: leave at 2:15 PM, gone a
   assert.deepEqual([plain.due_at, plain.reason], [at(0, 14, 55), [{ term: 'starts', start_ts: at(0, 15), end_ts: at(0, 16) }]]);
 });
 
+test('the time to leave: level 2 with a way there or after free time; level 1 after planned work; nothing for one that follows another event', () => {
+  const ev = (id, h, m, len = 60) => ({ id, title: id, start_ts: at(0, h, m), end_ts: at(0, h, m) + len * MIN });
+  const levels = (inp, p) => Object.fromEntries(want(inp, p).filter((n) => n.kind === 'leave').map((n) => [n.subject.id, n.level]));
+  // After free time, alone: level 2. Starting inside another event, or within a quarter hour of one
+  // ending: the owner is there already, nothing is said. Twenty minutes after one ends: free time again.
+  const events = [ev('free', 11, 0), ev('inside', 11, 30), ev('after', 12, 40), ev('gap', 14, 0)];
+  assert.deepEqual(levels(input({ events })), { free: 2, gap: 2 });
+  assert.deepEqual(levels(input({ events: [ev('a', 11, 0), ev('b', 12, 15), ev('c', 13, 35)] })), { a: 2, c: 2 });
+  // With a way there, always level 2, even straight after another event.
+  const busy = [{ start_ts: at(0, 12, 20), end_ts: at(0, 12, 40), type: 'travel', event_id: 'after' }];
+  assert.deepEqual(levels(input({ events, busy })), { free: 2, after: 2, gap: 2 });
+  // After planned work (a block ending within a quarter hour of its start): level 1, held like anything gentle.
+  const work = task('work');
+  assert.deepEqual(levels(input({ tasks: [work], events: [ev('m', 15, 0)] }), plan({ blocks: [block('w1', 'work', at(0, 14), at(0, 14, 50))] })), { m: 1 });
+  assert.deepEqual(levels(input({ tasks: [work], events: [ev('m', 15, 0)] }), plan({ blocks: [block('w1', 'work', at(0, 14), at(0, 14, 30))] })), { m: 2 });
+  // Time off is not an appointment the owner is at.
+  assert.deepEqual(levels(input({ events: [{ ...ev('off', 11, 0), title: TIME_OFF }, ev('x', 12, 5)] })), { x: 2 });
+});
+
 test('an all-day event and a "Time off" event call for nothing', () => {
   // All-day events never reach the planner's input (scheduler.js planInput reads all_day = 0).
   const off = { id: 'off', title: TIME_OFF, start_ts: at(0, 15), end_ts: at(0, 17) };
@@ -220,7 +239,8 @@ const EMPTY = { create: [], revive: [], move: [], withdraw: [], resolve: [], exp
 test('passes: 7 kinds × 4 levels × the 16 contexts, against the table', () => {
   const UNTIL = { night: 420, session: 60, time_off: 120, quiet: 180 };
   // For each set of contexts (n night, s session, t time off, q quiet): what holds a nudge below
-  // level 3 that is not a leave, and what holds one at level 3. A leave is never held.
+  // level 3 that is not a leave, and what holds one at level 3. A leave at level 2 is never held; one
+  // at level 1 (no way there, after planned work) is held like anything gentle.
   const TABLE = {
     '': [null, null], n: ['night', 'night'], s: ['session', null], t: ['time_off', null], q: ['quiet', null],
     ns: ['session', 'night'], nt: ['time_off', 'night'], nq: ['quiet', 'night'], st: ['session', null], sq: ['session', null], tq: ['time_off', null],
@@ -234,7 +254,7 @@ test('passes: 7 kinds × 4 levels × the 16 contexts, against the table', () => 
     const [gentle, strong] = TABLE[on.map((c) => LETTERS[c]).join('')];
     for (const kind of KINDS) {
       for (const level of [0, 1, 2, 3]) {
-        const why = kind === 'leave' ? null : level === 3 ? strong : gentle;
+        const why = kind === 'leave' && level >= 2 ? null : level === 3 ? strong : gentle;
         assert.deepEqual(passes({ kind, level }, context), why && { why, until: context[why].until }, `${kind} ${level} ${on}`);
         judged += 1;
       }

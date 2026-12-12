@@ -2828,14 +2828,31 @@ export const NUDGE_RULES = {
       assert.ok(about.filter((x) => x.at > now - 3 * 60 * MIN).length <= 1, `${c.label}: two gentle about ${s} within three hours`);
     }
   },
-  'N2 not while it cannot matter: nothing at night but a leave, nothing gentle in a session, time off or quiet, level 0 never sounds'(c) {
+  'N2 not while it cannot matter: nothing at night but a leave at level 2, nothing gentle (a gentle leave too) in a session, time off or quiet, level 0 never sounds'(c) {
     if (!c.delivered.length) return NOT_JUDGED;
     for (const { row, quiet } of c.delivered) {
-      if (c.context.night) assert.equal(row.kind, 'leave', `${c.label}: ${row.key} said at night`);
-      if (row.level < 2 && row.kind !== 'leave') {
+      if (c.context.night) assert.ok(row.kind === 'leave' && row.level >= 2, `${c.label}: ${row.key} said at night at level ${row.level}`);
+      if (row.level < 2) {
         for (const k of ['session', 'time_off', 'quiet']) assert.equal(c.context[k], null, `${c.label}: ${row.key} said at level ${row.level} in ${k}`);
       }
       if (row.level === 0) assert.equal(quiet, true, `${c.label}: ${row.key} sounded at level 0`);
+    }
+  },
+  'N2 the time to leave is worth saying: with a way there or after free time at level 2, after planned work at level 1, never for an event with no way there that starts inside another or a quarter hour after one ends'(c) {
+    const QUARTER = 15 * MIN;
+    const leaves = c.wanted.filter((w) => w.kind === 'leave' && w.subject.type === 'event');
+    if (!leaves.length) return NOT_JUDGED;
+    for (const w of leaves) {
+      const e = c.input.events.find((x) => x.id === w.subject.id);
+      const way = (c.input.busy ?? []).some((x) => x.type === 'travel' && x.event_id === e.id && x.end_ts === e.start_ts && x.end_ts > x.start_ts);
+      const near = (x) => x.start_ts < e.start_ts && x.end_ts >= e.start_ts - QUARTER;
+      if (way) {
+        assert.equal(w.level, 2, `${c.label}: ${w.key} has a way there and is at level ${w.level}`);
+        continue;
+      }
+      const other = c.input.events.find((x) => x.id !== e.id && x.title !== 'Time off' && near(x));
+      assert.equal(other, undefined, `${c.label}: ${w.key} is said though it follows ${other?.id}`);
+      assert.equal(w.level, c.plan.blocks.some(near) ? 1 : 2, `${c.label}: ${w.key} at level ${w.level}`);
     }
   },
   'N3 still possible: at delivery its time has not passed and the owner can act on it'(c) {

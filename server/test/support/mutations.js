@@ -117,7 +117,17 @@ export const MUTATIONS = {
   'a gentle nudge is said in a session': {
     file: 'nudge-properties.test.js',
     edits: [['src/nudges.js', "const holding = (nudge.level >= 3 ? ['night'] : CONTEXTS)", "const holding = (nudge.level >= 3 ? ['night'] : nudge.level === 1 ? ['night', 'time_off', 'quiet'] : CONTEXTS)"]],
-    must: ['N2 not while it cannot matter: nothing at night but a leave, nothing gentle in a session, time off or quiet, level 0 never sounds'],
+    must: ['N2 not while it cannot matter: nothing at night but a leave at level 2, nothing gentle (a gentle leave too) in a session, time off or quiet, level 0 never sounds'],
+  },
+  'every event is announced at level 2': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', '  if (eventTravel(input, e) > 0) return 2;', '  return 2;']],
+    must: ['N2 the time to leave is worth saying: with a way there or after free time at level 2, after planned work at level 1, never for an event with no way there that starts inside another or a quarter hour after one ends'],
+  },
+  'a gentle leave passes every context': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', "  if (nudge.kind === 'leave' && nudge.level >= 2) return null;", "  if (nudge.kind === 'leave') return null;"]],
+    must: ['N2 not while it cannot matter: nothing at night but a leave at level 2, nothing gentle (a gentle leave too) in a session, time off or quiet, level 0 never sounds'],
   },
   'the budget has no gap between two about one subject': {
     file: 'nudge-properties.test.js',

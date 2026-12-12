@@ -118,7 +118,7 @@ test('the switch off: nothing is created, held or said, and what was waiting is 
   pass(db, T0 + MIN, deps);
   assert.deepEqual(rows(db).map((r) => [r.status, r.why]), [['withdrawn', 'off']]);
   assert.equal(getKv(db, 'nudges_armed_at'), undefined);
-  addEvent(db, { id: 'm2', start_ts: T0 + 30 * MIN, end_ts: T0 + H });
+  addEvent(db, { id: 'm2', start_ts: T0 + 30 * MIN, end_ts: T0 + 40 * MIN });
   const before = changes(db);
   pass(db, T0 + 25 * MIN, deps);
   pass(db, T0 + 26 * MIN, deps);

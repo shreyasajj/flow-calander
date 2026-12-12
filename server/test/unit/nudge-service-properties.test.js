@@ -351,8 +351,8 @@ function walk(seed) {
     });
     L.check('N2 not while it cannot matter', label, () => {
       for (const r of said) {
-        if (night) assert.equal(r.kind, 'leave', `${label}: ${r.key} at night`);
-        if (r.level < 2 && r.kind !== 'leave') assert.ok(!session && !timeOff && !quiet, `${label}: ${r.key} gentle in a session, time off or quiet`);
+        if (night) assert.ok(r.kind === 'leave' && r.level >= 2, `${label}: ${r.key} at night`);
+        if (r.level < 2) assert.ok(!session && !timeOff && !quiet, `${label}: ${r.key} gentle in a session, time off or quiet`);
         if (r.level === 0) assert.equal(r.quiet, 1, `${label}: ${r.key} sounded at level 0`);
       }
     });
