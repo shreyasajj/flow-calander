@@ -46,6 +46,21 @@ const noise = { 0: [], 1: [], 2: [], 3: [], all: [] };
 /** The same, of the phone's alarms: what the server predicted at each moment, rung before the next (the app synced at every moment). */
 const phone = { 0: [], 1: [], 2: [], 3: [], all: [] };
 let walked = false;
+/**
+ * The time to leave by cause (Phase 7b E2): sounding `leave` deliveries said by the server and rung by
+ * the phone, each `${level} ${cause}`; and the worst day of each (most level 2), with its events and pins.
+ */
+const causes = { said: new Map(), rung: new Map() };
+const worst = { said: null, rung: null };
+const causeOf = (r, session) => {
+  const pinned = r.reason.some((x) => x.term === 'pinned');
+  const way = r.reason.some((x) => x.term === 'leave_by');
+  if (pinned) return way ? 'pin with a way there' : 'pin with none';
+  if (way) return 'way there';
+  if (session && session.until > r.due_at) return 'after a session';
+  return r.level === 2 ? 'after free time' : 'after planned work';
+};
+const countCause = (map, level, cause) => map.set(`level ${level}: ${cause}`, (map.get(`level ${level}: ${cause}`) ?? 0) + 1);
 
 function walk() {
   if (walked) return;
@@ -79,6 +94,9 @@ function walkOne(i, seed, options) {
   const rings = new Map();
   let ahead = [];
   let said = [];
+  // Per owner's day: each sounding leave said, and each ring, with its cause (and, for a ring, whether its subject changed at the next moment).
+  const saidLeaves = new Map();
+  const rungAll = new Map();
 
   // The moments: from the scenario's now, each next one is (seeded) the soonest due_at still ahead, a
   // minute before it or a minute after, or a jump of up to six hours; never past two days ahead.
@@ -88,9 +106,14 @@ function walkOne(i, seed, options) {
     const label = `${label0} step ${k}`;
     input = { ...input, now };
     // The phone rings what was predicted at the last moment, up to now.
+    const fresh = [];
     for (const a of ahead.filter((x) => x.at <= now && x.sound)) {
       const d = `${localDay(a.at).from}`;
       rings.set(d, [...(rings.get(d) ?? []), a.level]);
+      const ring = { ...a, changed: false };
+      if (a.kind === 'leave') countCause(causes.rung, a.level, a.cause);
+      rungAll.set(d, [...(rungAll.get(d) ?? []), ring]);
+      fresh.push(ring);
     }
     if (session && session.until <= now) session = null;
     if (k > 0) change(now);
@@ -101,6 +124,13 @@ function walkOne(i, seed, options) {
     const facts = { input, plan: result, obligations, unknowns: [], lead: LEAD, session: held, resting: {} };
     const wanted = wantedNudges(facts);
     const again = wantedNudges(facts);
+    // A ring since the last moment whose subject this moment changed: its event or pin moved or went, or (another kind) it is no longer wanted before its time ran out.
+    const wantedKeys = new Set(wanted.map((w) => w.key));
+    for (const ring of fresh) {
+      if (ring.kind !== 'leave') ring.changed = ring.expires_at > now && !wantedKeys.has(ring.key);
+      else if (ring.subject_type === 'event') ring.changed = !input.events.some((e) => e.id === ring.subject_id && String(e.start_ts) === ring.fact);
+      else ring.changed = !blocks.some((b) => b.locked && `leave:${b.id}:${b.start_ts}` === ring.key);
+    }
     const due = new Set(wanted.filter((w) => w.due_at <= now && HELD_UNWORKABLE.has(w.kind)).map((w) => w.subject.id));
     const doable = doableTasks(input, result, obligations, input.tasks.filter((t) => due.has(t.id)));
     const context = contextOf({ input, night, session: held, quietUntil }, now);
@@ -122,6 +152,11 @@ function walkOne(i, seed, options) {
         L.tally(`said aloud: ${row.kind}`);
         const d = `${day.from}`;
         days.set(d, [...(days.get(d) ?? []), row.level]);
+        if (row.kind === 'leave') {
+          const cause = causeOf(row, held);
+          countCause(causes.said, row.level, cause);
+          saidLeaves.set(d, [...(saidLeaves.get(d) ?? []), { level: row.level, cause }]);
+        }
       } else if (row.level > 0) L.tally('said quietly by the budget');
       if (heldBy.has(row.id)) {
         L.tally(`held by ${heldBy.get(row.id)}, then said`);
@@ -144,7 +179,9 @@ function walkOne(i, seed, options) {
       night, events: input.events, quietUntil, session: held, silenced, dayOf: localDay,
       sounding: log.filter((x) => x.at >= now - DAY).map((x) => ({ at: x.at, level: x.level, subject: x.subject })),
     }, now);
-    ahead = waiting.flatMap((r) => (predicted.get(r.id) ? [{ ...predicted.get(r.id), level: r.level }] : []));
+    ahead = waiting.flatMap((r) => (predicted.get(r.id)
+      ? [{ ...predicted.get(r.id), level: r.level, kind: r.kind, key: r.key, fact: r.fact, expires_at: r.expires_at, subject_type: r.subject_type, subject_id: r.subject_id, ...(r.kind === 'leave' ? { cause: causeOf(r, held) } : {}) }]
+      : []));
     for (const a of ahead) if (a.sound) L.tally('the phone rings a prediction');
     // What is next: a due_at ahead, or the end of what holds a row.
     next = rows.flatMap((r) => (r.status === 'pending' && r.due_at > now ? [r.due_at] : r.status === 'held' && r.held_until > now ? [r.held_until] : []));
@@ -156,6 +193,27 @@ function walkOne(i, seed, options) {
   for (const levels of rings.values()) {
     phone.all.push(levels.length);
     for (const l of [0, 1, 2, 3]) phone[l].push(levels.filter((x) => x === l).length);
+  }
+  // The worst day of this walk, by level-2 sounds, against the worst so far: what that day held (as the walk ended).
+  const dayHeld = (d) => {
+    const from = Number(d);
+    const to = localDay(from).to;
+    return {
+      events: input.events.filter((e) => e.title !== TIME_OFF && e.start_ts >= from && e.start_ts < to).length,
+      pins: blocks.filter((b) => b.locked && b.start_ts >= from && b.start_ts < to).length,
+    };
+  };
+  const byCause = (list) => Object.fromEntries([...new Set(list.map((x) => x.cause))].sort().map((c) => [c, list.filter((x) => x.cause === c).length]));
+  for (const [d, list] of saidLeaves) {
+    const two = list.filter((x) => x.level === 2);
+    if (!worst.said || two.length > worst.said.level2) worst.said = { label: label0, day: new Date(Number(d)).toISOString().slice(0, 10), level2: two.length, ...dayHeld(d), causes: byCause(two) };
+  }
+  for (const [d, list] of rungAll) {
+    const two = list.filter((x) => x.level === 2);
+    if (!worst.rung || two.length > worst.rung.level2) {
+      worst.rung = { label: label0, day: new Date(Number(d)).toISOString().slice(0, 10), level2: two.length, ...dayHeld(d), causes: byCause(two.filter((x) => x.kind === 'leave')),
+        changed: list.filter((x) => x.changed).length, changedLevel2: two.filter((x) => x.changed).length, rings: list.length };
+    }
   }
 
   function nextMoment(now) {
@@ -278,6 +336,8 @@ test('the noise figure: sounding deliveries per simulated day, median and worst,
   for (const n of ['said aloud: start', 'said aloud: last_call', 'said aloud: at_risk']) t.diagnostic(`${n}: ${L.count(n)}`);
   t.diagnostic(`noise over ${noise.all.length} days with a sound: all ${stat(noise.all)}; level 1 ${stat(noise[1])}; level 2 ${stat(noise[2])}; level 3 ${stat(noise[3])}`);
   t.diagnostic(`the phone's predicted alarms over ${phone.all.length} days with a sound: all ${stat(phone.all)}; level 1 ${stat(phone[1])}; level 2 ${stat(phone[2])}; level 3 ${stat(phone[3])}`);
+  for (const [who, map] of Object.entries(causes)) t.diagnostic(`the time to leave ${who}, by cause: ${[...map].sort().map(([k, v]) => `${k} ${v}`).join('; ')}`);
+  for (const [who, w] of Object.entries(worst)) t.diagnostic(`the worst day ${who}: ${JSON.stringify(w)}`);
   assert.ok(noise[0].every((x) => x === 0), 'level 0 sounded');
   assert.ok(phone[0].every((x) => x === 0), 'a level 0 alarm sounded');
   assert.ok(phone.all.length > 0, 'the phone rang somewhere');
