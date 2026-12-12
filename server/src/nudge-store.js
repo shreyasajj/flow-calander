@@ -286,6 +286,9 @@ export function setQuiet(db, now, deps, body = {}, { actor = 'user', captureId }
   })();
 }
 
+/** What the bell counts while unread: a message, or a nudge of level 1 or more said, unanswered and still true at `now` (SQL over nudges, one bound parameter: now). */
+const COUNTS = "(kind = 'message' OR (level >= 1 AND status = 'sent' AND expires_at > ?))";
+
 /** What was said and not cleared, newest first. → { nudges, more, unread, quiet_until } */
 export function listNudges(db, now, { limit = 50, before } = {}) {
   const listed = "sent_at IS NOT NULL AND cleared_at IS NULL AND status IN ('sent', 'answered', 'resolved', 'expired')";
@@ -293,16 +296,20 @@ export function listNudges(db, now, { limit = 50, before } = {}) {
   const titles = titlesOf(db);
   return {
     nudges: rows.slice(0, limit).map((r) => viewOf(fromDb(r), titles, now)), more: rows.length > limit,
-    unread: db.prepare(`SELECT COUNT(*) AS n FROM nudges WHERE ${listed} AND read_at IS NULL`).get().n, quiet_until: quietOf(db, now),
+    unread: db.prepare(`SELECT COUNT(*) AS n FROM nudges WHERE ${listed} AND read_at IS NULL AND ${COUNTS}`).get(now).n, quiet_until: quietOf(db, now),
   };
 }
 
-/** The old list (GET /api/notifications): [{ id, message, kind, read, created_at }], newest first, at most 100. */
-export function legacyList(db) {
-  return db.prepare(`SELECT id, detail, reason, read_at, sent_at FROM nudges WHERE sent_at IS NOT NULL AND cleared_at IS NULL AND status IN ('sent', 'answered', 'resolved', 'expired')
-    ORDER BY sent_at DESC, rowid DESC LIMIT 100`).all().map((r) => {
+/**
+ * The old list (GET /api/notifications): [{ id, message, kind, read, created_at }], newest first, at
+ * most 100; the message is the detail as read at `now`, and what the bell would not count is read.
+ */
+export function legacyList(db, now) {
+  const titles = titlesOf(db);
+  return db.prepare(`SELECT *, ${COUNTS} AS counts FROM nudges WHERE sent_at IS NOT NULL AND cleared_at IS NULL AND status IN ('sent', 'answered', 'resolved', 'expired')
+    ORDER BY sent_at DESC, rowid DESC LIMIT 100`).all(now).map((r) => {
     const tone = JSON.parse(r.reason)?.tone;
-    return { id: r.id, message: r.detail, kind: typeof tone === 'string' ? tone : 'info', read: r.read_at == null ? 0 : 1, created_at: r.sent_at };
+    return { id: r.id, message: wordsNow(fromDb(r), titles, now).detail, kind: typeof tone === 'string' ? tone : 'info', read: r.read_at == null && r.counts ? 0 : 1, created_at: r.sent_at };
   });
 }
 

@@ -454,14 +454,27 @@ test('the list: what was said, newest first, read and cleared; messages among th
   assert.deepEqual([list.more, list.unread], [false, 2]);
   assert.deepEqual(listNudges(db, T0, { limit: 1 }).more, true);
   assert.deepEqual(listNudges(db, T0, { before: T0 }).nudges.map((x) => x.kind), ['message']);
-  assert.deepEqual(legacyList(db).map((x) => [x.message, x.kind, x.read, x.created_at]), [['D', 'info', 0, T0], ['Buddy added “X”.', 'success', 0, T0 - H]]);
+  assert.deepEqual(legacyList(db, T0).map((x) => [x.message, x.kind, x.read, x.created_at]), [['‘Report’ 10 AM to 11 AM.', 'info', 0, T0], ['Buddy added “X”.', 'success', 0, T0 - H]]);
   markRead(db, T0);
   assert.equal(listNudges(db, T0).unread, 0);
-  assert.equal(legacyList(db)[0].read, 1);
+  assert.equal(legacyList(db, T0)[0].read, 1);
   clearList(db, T0);
   assert.deepEqual(listNudges(db, T0).nudges, []);
   assert.deepEqual(db.prepare('SELECT id FROM nudges').all(), [{ id: 'x1' }], 'the key stays; the message goes');
   assert.ok(deps);
+});
+
+test('the unread count is messages and what was said at level 1 or more, unanswered and still true', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  const message = addMessage(db, T0 - H, 'Buddy added “X”.', 'success', uid);
+  said(db, { id: 'quiet0', level: 0 });
+  said(db, { id: 'open1', level: 1 });
+  said(db, { id: 'gone', level: 1, due: T0 - 2 * H, expires: T0 - H });
+  said(db, { id: 'done', level: 1 });
+  answerNudge(db, T0, deps, { id: 'done', verb: 'not_now' });
+  assert.equal(listNudges(db, T0).unread, 2);
+  assert.deepEqual(legacyList(db, T0).filter((x) => !x.read).map((x) => x.id), ['open1', message]);
+  assert.equal(legacyList(db, T0).length, 5);
 });
 
 test('Today\'s line: the unanswered said row of the highest level, newest first; level 0 is in the list only', () => {

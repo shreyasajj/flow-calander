@@ -541,7 +541,7 @@ app.get('/api/feed/:token', (req, res) => {
 // The old list, served from Flow's list of nudges (nudge-store.js) in its old shape: every line said,
 // messages among them; read and clear work as before (clearing deletes no nudge's key).
 app.get('/api/notifications', (req, res) => {
-  res.json(legacyList(db));
+  res.json(legacyList(db, Date.now()));
 });
 app.post('/api/notifications/read', (req, res) => {
   markRead(db, Date.now());
