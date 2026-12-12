@@ -391,8 +391,41 @@ describe('what a line says', () => {
   });
 });
 
+/**
+ * What can move the revision, read beside the server: kv, the journal, the plans, the captures and
+ * the nudges. Taken with the first reading of the revision, so a test that finds it moved can name
+ * what moved it (E3: a refused call must move nothing; the tick and the capture loop run beside it).
+ */
+const movers = () => read((db) => ({
+  kv: Object.fromEntries(db.prepare('SELECT key, value FROM kv').all().map((r) => [r.key, r.value])),
+  journal: db.prepare('SELECT id, actor, verb, summary FROM journal ORDER BY ts, rowid').all(),
+  plans: db.prepare('SELECT id, reason, created_at FROM plans').all(),
+  captures: db.prepare('SELECT id, status, attempts, processed_at FROM captures').all(),
+  nudges: db.prepare('SELECT id, key, status, updated_at FROM nudges').all(),
+}));
+/** What differs between two readings of movers(), in words; '' when nothing does. */
+function whatMoved(a, b) {
+  const kv = [...new Set([...Object.keys(a.kv), ...Object.keys(b.kv)])].filter((k) => a.kv[k] !== b.kv[k]).map((k) => `${k}: ${a.kv[k]} → ${b.kv[k]}`);
+  const fresh = (x, y) => y.filter((r) => !x.some((o) => JSON.stringify(o) === JSON.stringify(r)));
+  const parts = [
+    kv.length && `kv ${kv.join(', ')}`,
+    fresh(a.journal, b.journal).length && `journal ${JSON.stringify(fresh(a.journal, b.journal))}`,
+    fresh(a.plans, b.plans).length && `plans ${JSON.stringify(fresh(a.plans, b.plans))}`,
+    fresh(a.captures, b.captures).length && `captures ${JSON.stringify(fresh(a.captures, b.captures))}`,
+    fresh(a.nudges, b.nudges).length && `nudges ${JSON.stringify(fresh(a.nudges, b.nudges))}`,
+  ];
+  return parts.filter(Boolean).join('; ');
+}
+
 describe('recent changes and undo over HTTP', () => {
   const revision = async () => (await server.api('/revision')).data.revision;
+  /** The revision now and what could move it, read together. */
+  const still = async () => ({ rev: await revision(), seen: movers() });
+  /** Fails, naming what moved, when the revision is not `at.rev`. */
+  const assertStill = async (at, why) => {
+    const now = await revision();
+    if (now !== at.rev) assert.fail(`${why}: the revision moved ${at.rev} → ${now}; written meanwhile: ${whatMoved(at.seen, movers()) || 'nothing seen'}`);
+  };
   const blocksOf = (schedule, taskId) => schedule.blocks.filter((b) => b.task_id === taskId).map((b) => [b.id, b.start_ts, b.end_ts]);
 
   test('delete a task, undo, and it is planned again where it was', async () => {
@@ -413,11 +446,11 @@ describe('recent changes and undo over HTTP', () => {
   test('undo twice: the second is refused and nothing changes', async () => {
     const { data: created } = await send('POST', '/tasks', { title: 'Once', duration_minutes: 30 });
     assert.equal((await send('POST', `/journal/${created.journal.id}/undo`)).status, 200);
-    const rev = await revision();
+    const at = await still();
     const start = count();
     const again = await send('POST', `/journal/${created.journal.id}/undo`);
     assert.deepEqual([again.status, again.data.code], [409, 'already_undone']);
-    assert.equal(await revision(), rev);
+    await assertStill(at, 'a refused undo');
     assert.equal(count(), start);
   });
 
@@ -437,14 +470,14 @@ describe('recent changes and undo over HTTP', () => {
     const { data: first } = await send('PATCH', `/tasks/${task.id}`, { duration_minutes: 120 });
     await send('PATCH', `/tasks/${task.id}`, { duration_minutes: 150 });
     const before = (await server.api('/tasks')).data.find((t) => t.id === task.id);
-    const rev = await revision();
+    const at = await still();
     const { status, data } = await send('POST', `/journal/${first.journal.id}/undo`);
     assert.equal(status, 409);
     assert.equal(data.code, 'moved_on');
     assert.equal(data.error, 'Not taken back: ‘Slides’ was changed after it. Nothing was changed.');
     assert.deepEqual(data.blocked, [{ table: 'tasks', row_id: task.id, title: 'Slides', why: 'changed', fields: ['duration_minutes'] }]);
     assert.deepEqual((await server.api('/tasks')).data.find((t) => t.id === task.id), before);
-    assert.equal(await revision(), rev, 'the revision moves on an undo and not on a refused one');
+    await assertStill(at, 'the revision moves on an undo and not on a refused one');
   });
 
   test('what cannot be undone says why, and an unknown change is 404', async () => {
