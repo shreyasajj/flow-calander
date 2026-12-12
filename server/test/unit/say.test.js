@@ -16,6 +16,7 @@ import { act, dataChanges } from '../../src/journal.js';
 import { readPlan, planStatus } from '../../src/plan-store.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { SAID_UNDO_MS } from '../../src/intents.js';
+import { startSession, changeSession, extendSession } from '../../src/focus-sessions.js';
 import { ids } from '../support/plan-corpus.js';
 
 const T0 = Date.UTC(2030, 0, 8, 13);
@@ -325,6 +326,8 @@ function voiced() {
     reset: (now, who) => resetMyDay(db, now, planDeps, who),
     take: (now, query, who) => takeTime(db, now, planDeps, query, who),
     undo: (id, now, who) => undo(db, id, now, { ...planDeps, ...who }),
+    focus: (now, verb, options, who) => (verb === 'start' ? startSession(db, now, planDeps, { ...options, ...who })
+      : verb === 'extend' ? extendSession(db, now, planDeps, { ...options, ...who }) : changeSession(db, now, planDeps, verb, who)),
   };
   const call = (text, key, principal = { kind: 'session' }, source = 'voice') => say(db, { text, source }, key, principal, deps);
   const lines = (verb) => db.prepare('SELECT * FROM journal WHERE verb = ? ORDER BY ts, rowid').all(verb);
@@ -484,4 +487,112 @@ test('the same command sent again is one sentence by the server clock, whatever 
   const later = await sayIt();
   assert.equal(later.body.capture.duplicate, false, 'three minutes later by the server: a new sentence');
   assert.equal(later.body.spoken, 'Tonight is already yours, until 11:30 PM. Nothing was changed.');
+});
+
+// ---------- a focus session by voice (6b Task 23) ----------
+
+const openSession = (v) => v.db.prepare('SELECT * FROM focus_sessions WHERE open = 1').get() ?? null;
+const kinds = (v) => v.db.prepare('SELECT kind, status FROM captures ORDER BY rowid').all().map((c) => c.kind);
+
+test('"I\'m done" with nothing running is kept as a thought; "stop focus" says nothing is running and writes nothing', async () => {
+  const v = voiced();
+  const done = await v.call("I'm done");
+  assert.equal(done.status, 201);
+  const stop = await v.call('stop focus');
+  assert.equal(stop.body.spoken, 'Nothing is running, so I changed nothing.');
+  assert.equal(stop.body.results[0].action, 'none');
+  assert.deepEqual(kinds(v), ['capture', 'command']);
+  assert.equal(v.db.prepare("SELECT COUNT(*) AS n FROM journal WHERE verb LIKE 'focus.%' AND kind = 'action'").get().n, 0);
+});
+
+test('"start working on report" starts it, once, as the speaker; "undo that" removes the session', async () => {
+  const v = voiced();
+  const out = await v.call('start working on report', 'k1', { kind: 'token', id: 'tok1', scopes: ['say'] });
+  assert.match(out.body.spoken, /^Started ‘Report’ until /);
+  assert.equal(out.body.results[0].action, 'created');
+  assert.equal(openSession(v).task_id, 'report');
+  const [line] = v.lines('focus.start');
+  assert.deepEqual([line.actor, Boolean(line.capture_id)], ['integration:tok1', true]);
+  // Sent again with the same key: answered again, one session, one line.
+  await v.call('start working on report', 'k1', { kind: 'token', id: 'tok1', scopes: ['say'] });
+  assert.equal(v.lines('focus.start').length, 1);
+  v.clock.now += MIN;
+  const back = await v.call('undo that', undefined, { kind: 'token', id: 'tok1', scopes: ['say'] });
+  assert.match(back.body.spoken, /^Took back: Started ‘Report’/);
+  assert.equal(openSession(v), null);
+});
+
+test('a name that is not one open task is kept as a thought', async () => {
+  const v = voiced();
+  assert.equal((await v.call('start working on the garden')).status, 201);
+  assert.deepEqual(kinds(v), ['capture']);
+  assert.equal(openSession(v), null);
+});
+
+test('"pause focus", "I\'m back", "something came up", "I\'m done": each one step; "undo that" after a pause says it stays', async () => {
+  const v = voiced();
+  await v.call('start working on slides');
+  const task = openSession(v).task_id;
+  v.clock.now += 10 * MIN;
+  assert.match((await v.call('pause focus')).body.spoken, /^Paused ‘/);
+  v.clock.now += MIN;
+  const kept = await v.call('undo that');
+  assert.equal(kept.body.spoken, 'That is a record of time worked, so it stays. Nothing was changed.');
+  assert.equal(openSession(v).state, 'paused');
+  v.clock.now += MIN;
+  assert.match((await v.call("I'm back")).body.spoken, /^Back to ‘.*’ until /);
+  v.clock.now += MIN;
+  assert.match((await v.call('something came up')).body.spoken, /is interrupted at .*and its time is free again\.$/);
+  v.clock.now += MIN;
+  await v.call("I'm back");
+  v.clock.now += 5 * MIN;
+  const done = await v.call("I'm done");
+  assert.match(done.body.spoken, /^Marked ‘.*’ done after \d+ minutes\. Say ‘undo that’ if it isn't finished\.$/);
+  assert.equal(v.db.prepare('SELECT status FROM tasks WHERE id = ?').get(task).status, 'done');
+  v.clock.now += MIN;
+  await v.call('undo that');
+  assert.equal(v.db.prepare('SELECT status FROM tasks WHERE id = ?').get(task).status, 'todo');
+});
+
+test('"give me another hour" is an extension only while a session runs; a refusal says what is in the way and changes nothing', async () => {
+  const v = voiced();
+  const without = await v.call('give me another hour');
+  assert.notEqual(without.body.results[0]?.topic, 'focus_extend');
+  await v.call('start working on report');
+  const s = openSession(v);
+  // Something fixed at the session's until: the hour does not fit, and nothing is forced by voice.
+  v.db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES ('m', 'Meeting', ?, ?, 1)").run(s.until, s.until + 60 * MIN);
+  const refused = await v.call('give me another hour');
+  assert.equal(refused.body.results[0].topic, 'focus_extend');
+  assert.match(refused.body.spoken, /^I have not changed anything\. ‘Meeting’ is at /);
+  assert.equal(openSession(v).until, s.until);
+  v.db.prepare("DELETE FROM events WHERE id = 'm'").run();
+  v.clock.now += MIN;
+  const granted = await v.call('give me another 30 minutes');
+  assert.match(granted.body.spoken, /^Done\. You have until /);
+  assert.equal(openSession(v).until, s.until + 30 * MIN);
+});
+
+test('a session command said three minutes before it arrived is not carried out', async () => {
+  const v = voiced();
+  const late = await say(v.db, { text: 'start focus', source: 'voice', captured_at: MONDAY_15 - 3 * MIN }, undefined, { kind: 'session' }, v.deps);
+  assert.equal(late.body.spoken, 'That was said too long ago for me to act on it now. Nothing was changed.');
+  assert.equal(openSession(v), null);
+});
+
+test('a command sent again after its session ended is answered from its line, or changes nothing', async () => {
+  const v = voiced();
+  await v.call('start working on report');
+  v.clock.now += 5 * MIN;
+  const done = await v.call("I'm done", 'k-done');
+  assert.match(done.body.spoken, /^Marked ‘Report’ done/);
+  const again = await v.call("I'm done", 'k-done');
+  assert.match(again.body.spoken, /^I did that a moment ago: marked ‘Report’ done after 5 min\. Nothing more was changed\.$/);
+  // "I'm back" while running changes nothing; sent again once nothing is open, still nothing.
+  await v.call('start working on slides');
+  const back = await v.call("I'm back", 'k-back');
+  assert.equal(back.body.results[0].action, 'none');
+  await v.call('stop focus');
+  const backAgain = await v.call("I'm back", 'k-back');
+  assert.equal(backAgain.body.spoken, 'Nothing was changed.');
 });

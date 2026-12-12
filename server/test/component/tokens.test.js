@@ -181,10 +181,18 @@ describe('what a token may do', () => {
       assert.equal(status, 200, text);
       assert.equal(data.results[0].topic, topic, text);
     }
+    // And a focus session (6b): start one on a task named, pause, go on, another half hour, stop, done.
+    for (const [text, topic] of [['start working on hang the shelf', 'focus_start'], ['pause focus', 'focus_pause'], ["i'm back", 'focus_resume'],
+      ['give me another 30 minutes', 'focus_extend'], ['something came up', 'focus_interrupt'], ["i'm back", 'focus_resume'], ["i'm done", 'focus_done']]) {
+      const { status, data } = await as(token, '/say', { method: 'POST', body: { text } });
+      assert.equal(status, 200, text);
+      assert.equal(data.results[0].topic, topic, text);
+    }
     const lines = (await server.api('/journal?limit=200')).data.entries.filter((e) => e.actor.startsWith('integration:'));
-    assert.ok(lines.every((e) => ['day.start', 'day.reset', 'time.off', 'journal.undo'].includes(e.verb)), JSON.stringify(lines.map((e) => e.verb)));
+    assert.ok(lines.every((e) => ['day.start', 'day.reset', 'time.off', 'journal.undo', 'focus.start', 'focus.pause', 'focus.resume', 'focus.extend', 'focus.interrupt', 'focus.complete'].includes(e.verb)), JSON.stringify(lines.map((e) => e.verb)));
+    assert.ok(lines.some((e) => e.verb === 'focus.complete'));
     // Its routes stay closed to it.
-    for (const [method, p] of [['POST', '/day/reset'], ['POST', '/freedom/take'], ['POST', '/journal/x/undo'], ['GET', '/journal'], ['GET', '/autonomy']]) {
+    for (const [method, p] of [['POST', '/day/reset'], ['POST', '/freedom/take'], ['POST', '/journal/x/undo'], ['GET', '/journal'], ['GET', '/autonomy'], ['POST', '/focus/start'], ['POST', '/focus/extend']]) {
       assert.equal((await as(token, p, { method, body: method === 'POST' ? {} : undefined })).status, 403, `${method} ${p}`);
     }
     await server.api(`/tasks/${task.id}`, { method: 'DELETE' });

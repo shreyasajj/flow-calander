@@ -7,7 +7,7 @@
 // What is said back names only what was read or written in this request.
 // Takes the database as an argument; never imports ./db.js.
 import { parseCaptureRequest, createCapture, captureReply, replyEnvelope } from './capture.js';
-import { matchIntent, runIntent } from './intents.js';
+import { matchIntent, resolveIntent, runIntent } from './intents.js';
 import { readPlan, planStatus } from './plan-store.js';
 import { actorOf, dataChanges, note } from './journal.js';
 
@@ -15,12 +15,15 @@ const DEFAULT_WAIT_MS = 5000;
 /** The questions of P5: answered from today.js. */
 const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why']);
 /** The commands of P6 and the verb of their act (a failure is noted with it), and the replan reason. */
-const ACTS = { day_reset: 'day.reset', time_off: 'time.off', undo: 'journal.undo' };
+const ACTS = {
+  day_reset: 'day.reset', time_off: 'time.off', undo: 'journal.undo',
+  focus_start: 'focus.start', focus_done: 'focus.complete', focus_stop: 'focus.stop', focus_pause: 'focus.pause', focus_interrupt: 'focus.interrupt', focus_resume: 'focus.resume', focus_extend: 'focus.extend',
+};
 /**
  * Commands that write: done once per sentence. Not "undo that": said again it takes back the newest
  * thing said that is not taken back yet, or says that it was (it never takes back twice).
  */
-const ONCE = new Set(['day_start', 'day_reset', 'time_off']);
+const ONCE = new Set(['day_start', 'day_reset', 'time_off', 'focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend']);
 /** Commands that change something. */
 const WRITES = new Set([...ONCE, 'undo']);
 /** A command that changes something is carried out only when it was said at most this long before it arrived. */
@@ -42,7 +45,8 @@ export async function say(db, body, headerKey, principal, deps) {
   const request = parseCaptureRequest({ ...body, wait_ms: body?.wait_ms ?? DEFAULT_WAIT_MS }, headerKey, deps.now());
   // Matching is pure, so deciding before the insert loses nothing, and a command is never
   // visible as pending work.
-  const intent = matchIntent(request.text);
+  // A focus sentence is a command only when it can be carried out as one now (intents.js resolveIntent).
+  const intent = resolveIntent(db, matchIntent(request.text), request.text);
   const tokenId = principal?.kind === 'token' ? principal.id : null;
   // A command that writes is an act of whoever said it, linked to the sentence.
   const actor = actorOf(principal);
@@ -54,8 +58,15 @@ export async function say(db, body, headerKey, principal, deps) {
   if (capture.kind === 'command') {
     const changesFrom = dataChanges(db);
     const stored = { id: capture.id, status: 'processed', duplicate };
-    const commanded = matchIntent(capture.text);
     const who = { actor, captureId: capture.id };
+    // A stored command that no longer resolves (a session said "I'm done" to has ended since) is
+    // answered from its line when it has one, else changes nothing.
+    const commanded = resolveIntent(db, matchIntent(capture.text), capture.text);
+    if (!commanded) {
+      const done = db.prepare("SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' ORDER BY ts DESC, rowid DESC LIMIT 1").get(capture.id);
+      const spoken = done ? `I did that a moment ago: ${done.summary.charAt(0).toLowerCase()}${done.summary.slice(1)}. Nothing more was changed.` : 'Nothing was changed.';
+      return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: null, items: [], data: done ? { journal: done } : null }] }) };
+    }
     // Done once: a repeat of a sentence whose act still stands is answered from its line. An act
     // taken back since is not "done a moment ago": asked again, it is done again.
     const line = duplicate && ONCE.has(commanded)
@@ -76,6 +87,7 @@ export async function say(db, body, headerKey, principal, deps) {
         startDay: (now, options) => deps.startDay(now, { ...options, ...who }),
         today: deps.today, obligations: deps.obligations, check: deps.check, explain: deps.explain,
         reset: (now) => deps.reset(now, who), take: (now, query) => deps.take(now, query, who), undo: (id, now) => deps.undo(id, now, who),
+        focus: (now, verb, options) => deps.focus(now, verb, options, who),
       });
       const scheduleChanges = commanded === 'day_start' ? dayChanges(db, results[0].action === 'started' && 'day.started')
         : ACTS[commanded] ? dayChanges(db, results[0].action !== 'none' && ACTS[commanded]) : undefined;

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { normalizeUtterance, matchIntent, sayTime, runIntent, lengthOf, SAID_UNDO_MS } from '../../src/intents.js';
+import { normalizeUtterance, matchIntent, resolveIntent, sayTime, runIntent, lengthOf, SAID_UNDO_MS } from '../../src/intents.js';
 import { UndoError } from '../../src/undo.js';
 
 /** Tuesday 8 January 2030, 13:00 UTC. */
@@ -854,4 +854,41 @@ test('a day with no evening after work: said plainly, asked or told', () => {
   assert.equal(asked.spoken, 'Your hours today have no evening after work.');
   const told = runIntent(null, 'time_off', { now: NOW, text: 'clear my evening', take: noEvening });
   assert.deepEqual([told.spoken, told.results[0].action], ['Your hours today have no evening after work. Nothing was changed.', 'none']);
+});
+
+// ---------- a focus session by voice (6b) ----------
+
+const FOCUS_COMMANDS = {
+  focus_start: ['start focus', 'start a focus session', 'start working', "I'm starting", 'start it', 'start working on the report', 'I want to work on slides', "I'm working on expenses", 'let me work on the report'],
+  focus_done: ["I'm done", 'I am finished', "that's done", 'it is finished', 'I finished it'],
+  focus_stop: ["I'm stopping", 'stop focus', 'stop the session', "I'm done for now", "that's enough for now"],
+  focus_pause: ['pause focus', 'pause the session', "I'm pausing", 'back in a minute', 'back in a moment'],
+  focus_interrupt: ['I was interrupted', 'I got interrupted', 'I have to step away', 'something came up'],
+  focus_resume: ['resume focus', "I'm back", 'resume the session', 'back to work'],
+};
+const FOCUS_THOUGHTS = ["I'm done with the garden tomorrow", 'stop focusing on the small things', 'something came up at work on Friday', 'start working out every morning', 'pause'];
+
+test('each listed focus sentence is recognised, and its near misses are not', () => {
+  for (const [intent, list] of Object.entries(FOCUS_COMMANDS)) for (const s of list) assert.equal(matchIntent(s), intent, s);
+  for (const s of FOCUS_THOUGHTS) assert.notEqual(matchIntent(s)?.startsWith('focus_'), true, s);
+});
+
+test('resolveIntent: a sentence that could be a thought is a command only while a session is open; a name only when it names one open task', () => {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  migrate(db, MIGRATIONS);
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('r', 'Write report', 1), ('s', 'Slides', 1), ('s2', 'Slides for Sam', 1)").run();
+  assert.equal(resolveIntent(db, null, 'hello'), null);
+  assert.equal(resolveIntent(db, 'next_action', 'what now'), 'next_action');
+  assert.equal(resolveIntent(db, 'focus_done', "I'm done"), null);
+  assert.equal(resolveIntent(db, 'focus_stop', 'stop focus'), 'focus_stop');
+  assert.equal(resolveIntent(db, 'focus_start', 'start working on report'), 'focus_start');
+  assert.equal(resolveIntent(db, 'focus_start', 'start working on slides'), null, 'two tasks hold the name');
+  assert.equal(resolveIntent(db, 'focus_start', 'start working on the garden'), null);
+  assert.equal(resolveIntent(db, 'focus_start', 'start focus'), 'focus_start');
+  assert.equal(resolveIntent(db, 'time_for', 'give me another hour'), 'time_for');
+  db.prepare("INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, held_from, until, active_ms, settled_at, planned, created_at) VALUES ('f', 'r', 'running', 1, 1, 2, 1, 2, 0, 1, 0, 1)").run();
+  assert.equal(resolveIntent(db, 'focus_done', "I'm done"), 'focus_done');
+  assert.equal(resolveIntent(db, 'time_for', 'give me another hour'), 'focus_extend');
+  assert.equal(resolveIntent(db, 'time_for', 'do I have an hour'), 'time_for');
 });

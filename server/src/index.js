@@ -23,7 +23,7 @@ import { installProfile } from './routes/profile.js';
 import { installToday } from './routes/today.js';
 import { installJournal } from './routes/journal.js';
 import { installFocus } from './routes/focus.js';
-import { closeFor, advanceSessions } from './focus-sessions.js';
+import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
 import { resetMyDay } from './reset.js';
 import { insertEvent, takeTime } from './time-off.js';
 import { undo } from './undo.js';
@@ -133,6 +133,9 @@ installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replan
     reset: (now, who) => resetMyDay(db, now, planDeps, who),
     take: (now, query, who) => takeTime(db, now, planDeps, query, who),
     undo: (id, now, who) => undo(db, id, now, { ...planDeps, ...who }),
+    // A focus session by voice: never with force ("anyway" is the page's).
+    focus: (now, verb, options, who) => (verb === 'start' ? startSession(db, now, planDeps, { ...options, ...who })
+      : verb === 'extend' ? extendSession(db, now, planDeps, { ...options, ...who }) : changeSession(db, now, planDeps, verb, who)),
   } });
 
 /** Every task field a client may set: normalizeTask's, the planning fields, travel and the kind of activity, validated. */

@@ -2,7 +2,9 @@
 // next", "good morning" (which starts the day), the questions of P5: "what should I do now",
 // "am I free", "do I have an hour", "can I take tonight off", "what are my deadlines", "what is
 // overdue", "why that", and the commands of P6 that change something, each one act that can be
-// taken back: "reset my day", "clear my evening", "undo that". Only a whole sentence counts, so a
+// taken back: "reset my day", "clear my evening", "undo that"; and the focus session of 6b: "start
+// focus", "I'm done", "pause focus", "I'm back", "give me another hour" (resolveIntent decides
+// whether such a sentence is a command now). Only a whole sentence counts, so a
 // thought that merely contains such words is captured and interpreted as usual; so is one that
 // names another day or a recurrence. Everything said names only what was read or done in the
 // same call.
@@ -70,6 +72,16 @@ const PATTERNS = [
     + `|clear the next (?:hour|${LENGTH})`
     + `|(?:im|i am) taking ${LENGTH} off`
     + ')$')],
+  // 6b: a focus session. A sentence that could be a thought ("I'm done", "I'm back", "something came
+  // up") is a command only while a session is open, and a name only when it names one open task
+  // (resolveIntent); "stop focus", "pause the session" always are.
+  ['focus_start', new RegExp('^(?:start focus|start a focus session|start working|(?:im|i am) starting|start (?:it|that)'
+    + '|(?:start|begin) (?:working on|work on) [a-z0-9 ]+|i want to work on [a-z0-9 ]+|(?:im|i am) (?:going to work|working) on [a-z0-9 ]+|let me work on [a-z0-9 ]+)$'), LONG],
+  ['focus_done', /^(?:(?:im|i am) (?:done|finished)|(?:thats|its|that is|it is) (?:done|finished)|i finished it)$/],
+  ['focus_stop', /^(?:(?:im|i am) stopping|stop focus|stop the session|(?:im|i am) done for now|thats enough for now)$/],
+  ['focus_pause', /^(?:pause focus|pause the session|(?:im|i am) pausing|back in a (?:minute|moment))$/],
+  ['focus_interrupt', /^(?:i was interrupted|i got interrupted|i have to step away|something came up)$/],
+  ['focus_resume', /^(?:resume focus|(?:im|i am) back|resume the session|back to work)$/],
   ['next_action', /^(?:what should i (?:do (?:now|next|right now)|be doing(?: now| right now)?|work on(?: now| next| right now)?)|what now|what do i do (?:now|next))$/],
   ['evening_off', /^(?:(?:can|could) i (?:take|have) (?:tonight|the evening|this evening|the night) off|(?:is my evening|am i) free tonight|is (?:tonight|this evening|the evening|my evening) free)$/],
   // A length said anywhere in "do I have time to …" is the length asked about: "do I have time to
@@ -85,6 +97,36 @@ const PATTERNS = [
   ['obligations', /^(?:what are my deadlines|(?:whats|what is) (?:at risk|protected|due|overdue|past due|past its date)|what do i have to do)$/],
   ['why', /^(?:why (?:that|this|now)|why are you recommending (?:this|that)|why should i do (?:that|this))$/],
 ];
+
+/** The open tasks whose normalised title is `name`, or holds it as whole words. */
+const tasksNamed = (db, name) => db.prepare("SELECT id, title FROM tasks WHERE status IN ('todo', 'in_progress')").all()
+  .filter((t) => {
+    const title = normalizeUtterance(t.title);
+    return title === name || ` ${title} `.includes(` ${name} `);
+  });
+/** The name a "start working on …" sentence gives, or null. */
+const nameOf = (sentence) => sentence.match(/^(?:(?:start|begin) (?:working on|work on)|i want to work on|(?:im|i am) (?:going to work|working) on|let me work on) (.+)$/)?.[1] ?? null;
+
+/**
+ * Whether a matched intent is a command now (Decision 25 of the 6b addendum), read from the
+ * database: a focus sentence that could be a thought ("I'm done", "I'm back", "something came up",
+ * "back in a minute") only while a session is open; a start with a name only when the name is one
+ * open task; "give me another hour" (`time_for` with "another") is an extension while a session
+ * runs. → the intent, `focus_extend`, or null (the sentence is a thought). Reads only.
+ */
+export function resolveIntent(db, intent, text) {
+  if (!intent) return null;
+  const sentence = normalizeUtterance(text);
+  const open = db.prepare("SELECT f.state FROM focus_sessions f JOIN tasks t ON t.id = f.task_id WHERE f.open = 1 AND t.status IN ('todo', 'in_progress')").get();
+  if (intent === 'time_for') return open?.state === 'running' && /\b(?:another|give me)\b/.test(sentence) ? 'focus_extend' : intent;
+  if (!intent.startsWith('focus_')) return intent;
+  if (intent === 'focus_start') {
+    const name = nameOf(sentence);
+    return name === null || tasksNamed(db, name).length === 1 ? intent : null;
+  }
+  const named = /\b(?:focus|session)\b/.test(sentence);
+  return open || named ? intent : null;
+}
 
 /** The intent of a whole sentence, or null. Only a whole-sentence match counts. */
 export function matchIntent(text) {
@@ -382,6 +424,8 @@ const GO_BACK = 'Say ‘undo that’ to go back.';
 /** A day whose hours end with its work (or that has none): there is no evening to take. */
 const NO_EVENING = 'Your hours today have no evening after work.';
 const UNCHANGED = 'Nothing was changed.';
+/** Why a record of time worked (a line's why_not 'fact') is not taken back. */
+export const FACT = 'That is a record of time worked, so it stays.';
 const taskItem = (id, title, start, end) => ({ type: 'task', id, title, start_ts: start, end_ts: end });
 const named = (xs, n = xs.length) => `${q(xs[0].title)}${n > 1 ? ` and ${n - 1} more` : ''}`;
 /** "tomorrow", "Friday", "later days": where things moved to, when they all went to one day. */
@@ -472,12 +516,13 @@ function undoAnswer(db, deps) {
   const none = (spoken, data = null) => ({ spoken, topic: 'undo', action: 'none', items: [], data });
   // When it was said: a command acts in the request that says it (said again, it acts again then);
   // a thought is sorted later, so its sentence's own time.
-  const line = db.prepare(`SELECT j.id, j.summary, j.undone_at, CASE WHEN c.kind = 'command' THEN j.ts ELSE c.created_at END AS said
+  const line = db.prepare(`SELECT j.id, j.summary, j.undone_at, j.why_not, CASE WHEN c.kind = 'command' THEN j.ts ELSE c.created_at END AS said
     FROM journal j JOIN captures c ON c.id = j.capture_id
     WHERE j.kind = 'action' AND j.undo_of IS NULL AND c.source IN (${SPOKEN_SOURCES.map(() => '?').join(', ')}) AND said >= ?
     ORDER BY said DESC, j.ts DESC, j.rowid DESC LIMIT 1`).get(...SPOKEN_SOURCES, now - SAID_UNDO_MS);
   if (!line) return none(`Nothing you said in the last 15 minutes can be taken back. ${UNCHANGED}`);
   if (line.undone_at !== null) return none(`That was already taken back. ${UNCHANGED}`, { journal_id: line.id });
+  if (line.why_not === 'fact') return none(`${FACT} ${UNCHANGED}`, { journal_id: line.id, code: 'not_undoable' });
   let done;
   try {
     done = deps.undo(line.id, now);
@@ -490,11 +535,66 @@ function undoAnswer(db, deps) {
   return { spoken: [`Took back: ${done.undone.summary}.`, ...done.notes].join(' '), topic: 'undo', action: 'updated', items: [], data };
 }
 
+const NOTHING_RUNNING = 'Nothing is running, so I changed nothing.';
+const ranFor = (minutes) => (minutes >= 60 ? `${Math.floor(minutes / 60)} hour${minutes >= 120 ? 's' : ''}${minutes % 60 ? ` ${minutes % 60} minutes` : ''}` : `${minutes} minutes`);
+const FOCUS_VERBS = { focus_done: 'complete', focus_stop: 'stop', focus_pause: 'pause', focus_interrupt: 'interrupt', focus_resume: 'resume' };
+
+/** A focus session by voice: deps.focus(now, verb, options) (focus-sessions.js, bound to the sentence). */
+function focusAnswer(db, intent, text, deps) {
+  const { now } = deps;
+  const none = (spoken, data = null) => ({ spoken, topic: intent, action: 'none', items: [], data });
+  let out;
+  try {
+    if (intent === 'focus_start') {
+      const name = nameOf(normalizeUtterance(text));
+      out = deps.focus(now, 'start', name === null ? {} : { taskId: tasksNamed(db, name)[0].id });
+    } else if (intent === 'focus_extend') out = deps.focus(now, 'extend', { minutes: lengthOf(text).minutes });
+    else out = deps.focus(now, FOCUS_VERBS[intent], {});
+  } catch (e) {
+    if (e.code === 'no_session') return none(NOTHING_RUNNING);
+    if (e.code === 'nothing_to_start') return none(`Nothing is ready to start right now. ${UNCHANGED}`);
+    if (e.code === 'invalid_transition' || e.code === 'not_current' || e.code === 'task_closed') return none(`I could not do that: ${e.message.charAt(0).toLowerCase()}${e.message.slice(1)}. ${UNCHANGED}`, { code: e.code });
+    throw e;
+  }
+  const { schedule: _s, ...data } = out;
+  const s = out.session ?? out.ended;
+  const items = s ? [taskItem(s.task_id, s.title, s.started_at, s.until)] : [];
+  const title = s ? q(s.title) : '';
+  if (intent === 'focus_start') {
+    if (out.already_running) return none(`${title} is already running, until ${untilTime(s.until, now)}.`, data);
+    const sentences = [`Started ${title} until ${untilTime(s.until, now)}.`];
+    for (const x of out.consequences.short) sentences.push(`${q(x.title)} is now short for ${untilTime(x.deadline_ts, now)}.`);
+    if (out.overlaps.length) sentences.push(`${q(out.overlaps[0].title)} starts at ${untilTime(out.overlaps[0].start_ts, now)}.`);
+    return { spoken: sentences.join(' '), topic: intent, action: 'created', items, data };
+  }
+  if (intent === 'focus_extend') {
+    if (!out.ok) {
+      const why = out.stop ? `${out.stop.title ? q(out.stop.title) : 'Something fixed'} is at ${untilTime(out.stop.at, now)}.` : out.late[0] ? `${q(out.late[0].title)} would miss ${untilTime(out.late[0].deadline_ts, now)} by ${out.late[0].short_minutes} minutes.` : '';
+      const fit = out.largest ? ` ${capital(minutesWords(out.largest.minutes))} would fit.` : '';
+      return none(`I have not changed anything. ${why}${fit}`, data);
+    }
+    const moved = out.moved.length ? `${q(out.moved[0].title)} moved.` : 'Nothing moved.';
+    return { spoken: `Done. You have until ${untilTime(s.until, now)}. ${moved}`, topic: intent, action: 'updated', items, data };
+  }
+  const task = out.task;
+  const left = Math.max(0, task.duration_minutes - (task.done_minutes ?? 0));
+  const spoken = {
+    focus_done: () => `Marked ${title} done after ${ranFor(s.active_minutes)}. Say ‘undo that’ if it isn't finished.`,
+    focus_stop: () => `Stopped ${title} after ${ranFor(s.active_minutes)}; ${left} minutes are left.`,
+    focus_pause: () => `Paused ${title} at ${sayTime(now)}.`,
+    focus_interrupt: () => `Noted: ${title} is interrupted at ${sayTime(now)}, and its time is free again.`,
+    focus_resume: () => `Back to ${title} until ${untilTime(s.until, now)}.`,
+  }[intent]();
+  return { spoken, topic: intent, action: 'updated', items, data };
+}
+
 /** The commands of P6, each through its service bound to the sentence: deps.reset(now), deps.take(now, query), deps.undo(id, now). */
 const COMMANDS = {
   day_reset: (db, text, deps) => resetAnswer(db, deps),
   time_off: (db, text, deps) => timeOffAnswer(text, deps),
   undo: (db, text, deps) => undoAnswer(db, deps),
+  ...Object.fromEntries(['focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend']
+    .map((intent) => [intent, (db, text, deps) => focusAnswer(db, intent, text, deps)])),
 };
 
 const ANSWERS = { plan_today: planToday, whats_next: whatsNext };
