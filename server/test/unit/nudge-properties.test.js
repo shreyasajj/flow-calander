@@ -13,7 +13,7 @@ import { ledger } from '../support/ledger.js';
 import { planSchedule } from '../../src/plan.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { doableTasks } from '../../src/next-action.js';
-import { wantedNudges, decide, applyDecision, contextOf, answerFields, ANSWERS, HELD_UNWORKABLE, TIME_OFF, TERMS, CONTEXTS } from '../../src/nudges.js';
+import { wantedNudges, decide, applyDecision, contextOf, answerFields, alarmsOf, ANSWERS, HELD_UNWORKABLE, TIME_OFF, TERMS, CONTEXTS } from '../../src/nudges.js';
 import { nudgeWords, saidBack, NEVER, LIMITS } from '../../src/nudge-words.js';
 
 const MIN = 60 * 1000;
@@ -43,6 +43,8 @@ const subjectKey = (r) => (r.subject_type == null ? null : `${r.subject_type}:${
 
 /** Sounding deliveries per seed and owner's day, by level: the noise figure. */
 const noise = { 0: [], 1: [], 2: [], 3: [], all: [] };
+/** The same, of the phone's alarms: what the server predicted at each moment, rung before the next (the app synced at every moment). */
+const phone = { 0: [], 1: [], 2: [], 3: [], all: [] };
 let walked = false;
 
 function walk() {
@@ -74,6 +76,8 @@ function walkOne(i, seed, options) {
   const changed = new Set();
   const heldBy = new Map();
   const days = new Map();
+  const rings = new Map();
+  let ahead = [];
   let said = [];
 
   // The moments: from the scenario's now, each next one is (seeded) the soonest due_at still ahead, a
@@ -83,6 +87,11 @@ function walkOne(i, seed, options) {
   for (let k = 0, now = input.now; k < MOMENTS && now <= end; k++, now = nextMoment(now)) {
     const label = `${label0} step ${k}`;
     input = { ...input, now };
+    // The phone rings what was predicted at the last moment, up to now.
+    for (const a of ahead.filter((x) => x.at <= now && x.sound)) {
+      const d = `${localDay(a.at).from}`;
+      rings.set(d, [...(rings.get(d) ?? []), a.level]);
+    }
     if (session && session.until <= now) session = null;
     if (k > 0) change(now);
     const held = session && session.until > now ? session : null;
@@ -130,12 +139,23 @@ function walkOne(i, seed, options) {
     const c = { seed, label, input, plan: result, obligations, wanted, again, before, after: rows, decision, redecided, context, delivered, log, answered, silenced, slipped, done, session: held, doable, day, titles, words, said };
     said = [];
     for (const [name, fn] of Object.entries(NUDGE_RULES)) L.check(name, label, () => fn(c, { TERMS, plan, NEVER, LIMITS }));
+    const waiting = rows.filter((r) => r.status === 'pending' || r.status === 'held');
+    const predicted = alarmsOf(waiting, {
+      night, events: input.events, quietUntil, session: held, silenced, dayOf: localDay,
+      sounding: log.filter((x) => x.at >= now - DAY).map((x) => ({ at: x.at, level: x.level, subject: x.subject })),
+    }, now);
+    ahead = waiting.flatMap((r) => (predicted.get(r.id) ? [{ ...predicted.get(r.id), level: r.level }] : []));
+    for (const a of ahead) if (a.sound) L.tally('the phone rings a prediction');
     // What is next: a due_at ahead, or the end of what holds a row.
     next = rows.flatMap((r) => (r.status === 'pending' && r.due_at > now ? [r.due_at] : r.status === 'held' && r.held_until > now ? [r.held_until] : []));
   }
   for (const levels of days.values()) {
     noise.all.push(levels.length);
     for (const l of [0, 1, 2, 3]) noise[l].push(levels.filter((x) => x === l).length);
+  }
+  for (const levels of rings.values()) {
+    phone.all.push(levels.length);
+    for (const l of [0, 1, 2, 3]) phone[l].push(levels.filter((x) => x === l).length);
   }
 
   function nextMoment(now) {
@@ -257,7 +277,10 @@ test('the noise figure: sounding deliveries per simulated day, median and worst,
   };
   for (const n of ['said aloud: start', 'said aloud: last_call', 'said aloud: at_risk']) t.diagnostic(`${n}: ${L.count(n)}`);
   t.diagnostic(`noise over ${noise.all.length} days with a sound: all ${stat(noise.all)}; level 1 ${stat(noise[1])}; level 2 ${stat(noise[2])}; level 3 ${stat(noise[3])}`);
+  t.diagnostic(`the phone's predicted alarms over ${phone.all.length} days with a sound: all ${stat(phone.all)}; level 1 ${stat(phone[1])}; level 2 ${stat(phone[2])}; level 3 ${stat(phone[3])}`);
   assert.ok(noise[0].every((x) => x === 0), 'level 0 sounded');
+  assert.ok(phone[0].every((x) => x === 0), 'a level 0 alarm sounded');
+  assert.ok(phone.all.length > 0, 'the phone rang somewhere');
 });
 
 /**

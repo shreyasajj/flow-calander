@@ -3,7 +3,7 @@
 // and the readings of the list. The two tables are bookkeeping, not the owner's data: no journal
 // line for a pass; an answer that changes the owner's data is an ordinary act with its own line.
 // Takes the database as an argument; never imports ./db.js. deps = planInput's deps + { emit }.
-import { wantedNudges, decide, applyDecision, contextOf, answerFields, ANSWERS, HELD_UNWORKABLE, FINAL } from './nudges.js';
+import { wantedNudges, decide, applyDecision, contextOf, answerFields, alarmsOf, ANSWERS, HELD_UNWORKABLE, FINAL, TIME_OFF } from './nudges.js';
 import { nudgeWords, actionsOf, saidBack, quietWords, becauseWords, quote, NO_LONGER } from './nudge-words.js';
 import { readFacts, dayEndOf } from './today.js';
 import { planInput, sessionsForPlan, actOn } from './scheduler.js';
@@ -390,7 +390,24 @@ export function pendingNudges(db, now) {
   const rows = db.prepare(`SELECT * FROM (SELECT *, rowid AS n FROM nudges WHERE status IN ('pending', 'held') AND due_at <= ? AND expires_at > ?
     ORDER BY level = 0, due_at, rowid LIMIT ?) ORDER BY due_at, n`).all(now + PENDING_AHEAD_MS, now, PENDING_MAX);
   const titles = titlesOf(db);
-  return { now, alarms: true, lead_minutes: profileValues(db).nudge.lead, nudges: rows.map((r) => viewOf(fromDb(r), titles, now)) };
+  const profile = profileValues(db);
+  const waiting = rows.map(fromDb);
+  const alarms = alarmsOf(waiting, alarmFacts(db, now, profile), now);
+  return { now, alarms: true, lead_minutes: profile.nudge.lead, nudges: waiting.map((r) => ({ ...viewOf(r, titles, now), alarm: alarms.get(r.id) })) };
+}
+
+/** What alarmsOf reads: the nights, time off, quiet, the session, the silences and what was said aloud in the last day. */
+function alarmFacts(db, now, profile) {
+  const silenced = new Map(db.prepare(`SELECT subject_type || ':' || subject_id AS s, MAX(silenced_until) AS until FROM nudges
+    WHERE silenced_until > ? AND subject_id IS NOT NULL GROUP BY s`).all(now).map((x) => [x.s, x.until]));
+  const sounding = db.prepare(`SELECT sent_at AS at, level, CASE WHEN subject_type IS NULL THEN NULL ELSE subject_type || ':' || subject_id END AS subject
+    FROM nudges WHERE kind <> 'message' AND sent_at >= ? AND quiet = 0`).all(now - DAY);
+  return {
+    night: expandBusy(readDayModel(db), { sleep: profile.sleep }, now - DAY, now + PENDING_AHEAD_MS + DAY).filter((x) => x.type === 'sleep'),
+    events: db.prepare('SELECT title, start_ts, end_ts FROM events WHERE title = ? AND end_ts > ?').all(TIME_OFF, now),
+    quietUntil: quietOf(db, now), session: sessionsForPlan(db, now).session, silenced, sounding,
+    dayOf: (at) => daySpan(dayOf(at, profile.rollover), profile.rollover),
+  };
 }
 
 /** The one to show at the top of Today: the unanswered said leave, start, last call or at-risk of the highest level (1 or more), newest first, then an unread message. → { nudge, waiting, quiet_until } */

@@ -326,6 +326,28 @@ test('pending: past sixty, what is dropped is level 0 first, the latest first', 
   assert.deepEqual([listed.includes('late'), listed.includes(`z${PENDING_MAX - 1}`), listed.at(-1), listed[0]], [true, false, 'late', 'z00']);
 });
 
+test('pending: each alarm as the passes to come would say it, through quiet, a silence and the budget (night and session: alarmsOf)', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 60, deadline_ts: T0 + 3 * DAY, deadline_kind: 'soft' }], events: [{ id: 'w', start_ts: T0 - H, end_ts: T0 + H }] });
+  pass(db, T0, deps);
+  const next = () => pendingNudges(db, T0).nudges.find((x) => x.kind === 'up_next');
+  const due = next().due_at;
+  assert.deepEqual(next().alarm, { at: due, sound: true });
+  // Quiet past its time: rung when quiet ends, if still before it expires; quiet past that, no alarm.
+  setQuiet(db, T0, deps, { until: due + 10 * MIN });
+  assert.deepEqual(next().alarm, { at: due + 10 * MIN, sound: true });
+  setQuiet(db, T0, deps, { minutes: 1440 });
+  assert.equal(next().alarm, null);
+  setQuiet(db, T0, deps, { off: true });
+  // Two gentle said aloud in the last hour: it is shown without a sound.
+  said(db, { id: 's1', subject: 'x', due: due - 30 * MIN, expires: due - 20 * MIN });
+  said(db, { id: 's2', subject: 'y', due: due - 20 * MIN, expires: due - 10 * MIN });
+  assert.deepEqual(next().alarm, { at: due, sound: false });
+  // A Not now about it: after the silence.
+  db.prepare("UPDATE nudges SET answer = 'not_now', status = 'answered', silenced_until = ? WHERE id = 's1'").run(due + 5 * MIN);
+  db.prepare("UPDATE nudges SET subject_id = 'report' WHERE id = 's1'").run();
+  assert.deepEqual(next().alarm.at, due + 5 * MIN);
+});
+
 test('quiet: minutes, until, and what it refuses', () => {
   const { db, deps } = setup();
   assert.equal(setQuiet(db, T0, deps, { minutes: 120 }).quiet_until, T0 + 2 * H);
@@ -588,6 +610,8 @@ test('pending: waiting rows due within 48 hours, soonest first, with the lead', 
   const p = pendingNudges(db, T0);
   assert.deepEqual([p.now, p.alarms, p.lead_minutes], [T0, true, 5]);
   assert.deepEqual(p.nudges.map((x) => [x.kind, x.status, x.subject.id, x.due_at]), [['leave', 'pending', 'm', T0 + 55 * MIN]]);
+  // The alarm the phone sets: the server's prediction of when it is said and whether it sounds.
+  assert.deepEqual(p.nudges[0].alarm, { at: T0 + 55 * MIN, sound: true });
   assert.deepEqual(nudgeStatus(db), { pending: 1, held: 0, last_sent_at: null, failed: 0, last_failure: null });
 });
 

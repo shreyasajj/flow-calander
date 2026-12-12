@@ -3,7 +3,7 @@ process.env.TZ = 'UTC';
 // (wantedNudges), each kind with a fixture built by hand.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { wantedNudges, decide, applyDecision, passes, contextOf, answerFields, KINDS, CONTEXTS, TIME_OFF, LAST_CALL_MS } from '../../src/nudges.js';
+import { wantedNudges, decide, applyDecision, passes, contextOf, answerFields, alarmsOf, KINDS, CONTEXTS, TIME_OFF, LAST_CALL_MS } from '../../src/nudges.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { planSchedule } from '../../src/plan.js';
 import { TIME_OFF_TITLE } from '../../src/time-off.js';
@@ -464,4 +464,44 @@ test('a row withdrawn as no longer wanted, or by the switch, and never said, com
   assert.deepEqual(step([a], away, T + HOUR).decision.deliver, [{ id: 'n1', quiet: false }]);
   // Withdrawn by an answer: final.
   for (const why of ['silenced', 'let_slip']) assert.deepEqual(step([a], rows.map((r) => ({ ...r, status: 'withdrawn', why })), T + 2 * MIN).decision, EMPTY, why);
+});
+
+test('alarmsOf: when the phone rings what waits, through silence, night, time off, quiet and the session, and whether it sounds by the budget', () => {
+  const row = (id, fields = {}) => ({
+    id, key: `up_next:${id}:`, kind: 'up_next', subject_type: 'task', subject_id: id, level: 1, status: 'pending', due_at: T, expires_at: T + 4 * HOUR, held_until: null, ...fields,
+  });
+  const dayOf = (t) => ({ from: t - (t % (24 * HOUR)), to: t - (t % (24 * HOUR)) + 24 * HOUR });
+  const facts = (extra = {}) => ({ night: [], events: [], quietUntil: null, session: null, silenced: new Map(), sounding: [], dayOf, ...extra });
+  const one = (r, extra, now = T - HOUR) => alarmsOf([r], facts(extra), now).get(r.id);
+  // Nothing holds it: at its time, sounding; level 0 shown without a sound.
+  assert.deepEqual(one(row('a')), { at: T, sound: true });
+  assert.deepEqual(one(row('a', { level: 0 })), { at: T, sound: false });
+  // Quiet to 1 PM, then a session to 2 PM: rings at 2 PM. Time off to 3 PM after that: at 3 PM.
+  const quietThenSession = { quietUntil: T + HOUR, session: { until: T + 2 * HOUR } };
+  assert.deepEqual(one(row('a'), quietThenSession), { at: T + 2 * HOUR, sound: true });
+  assert.deepEqual(one(row('a'), { ...quietThenSession, events: [{ id: 'off', title: TIME_OFF, start_ts: T + HOUR, end_ts: T + 3 * HOUR }] }), { at: T + 3 * HOUR, sound: true });
+  // The session ends past its time: no alarm. A night holds it; a leave at level 2 and a last call are not held by quiet.
+  assert.equal(one(row('a', { expires_at: T + HOUR }), quietThenSession), null);
+  const night = [{ start_ts: T - HOUR, end_ts: T + 2 * HOUR }];
+  assert.deepEqual(one(row('a'), { night }), { at: T + 2 * HOUR, sound: true });
+  assert.deepEqual(one(row('e', { kind: 'leave', level: 2 }), { night, quietUntil: T + HOUR }), { at: T, sound: true });
+  assert.deepEqual(one(row('e', { kind: 'leave', level: 1 }), { quietUntil: T + HOUR }), { at: T + HOUR, sound: true });
+  assert.deepEqual(one(row('c', { kind: 'last_call', level: 3 }), { quietUntil: T + HOUR, session: { until: T + 2 * HOUR } }), { at: T, sound: true });
+  assert.deepEqual(one(row('c', { kind: 'last_call', level: 3 }), { night }), { at: T + 2 * HOUR, sound: true });
+  // Silenced by a Not now: after the silence; a leave is not silenced.
+  const silenced = new Map([['task:a', T + 30 * MIN]]);
+  assert.deepEqual(one(row('a'), { silenced }), { at: T + 30 * MIN, sound: true });
+  // Held: when it is released; held with no end known (not workable, no block ahead), no alarm.
+  assert.deepEqual(one(row('a', { status: 'held', held_until: T + 20 * MIN })), { at: T + 20 * MIN, sound: true });
+  assert.equal(one(row('a', { status: 'held', held_until: null })), null);
+  // A time already passed is now.
+  assert.deepEqual(one(row('a'), {}, T + MIN), { at: T + MIN, sound: true });
+  // The budget: two gentle an hour, one gentle at one instant; what was said counts.
+  const three = alarmsOf([row('a'), row('b'), row('c', { due_at: T + 10 * MIN }), row('d', { due_at: T + 70 * MIN })], facts(), T - HOUR);
+  assert.deepEqual([...three.values()].map((x) => x.sound), [true, false, true, true]);
+  const after = alarmsOf([row('a')], facts({ sounding: [{ at: T - 10 * MIN, level: 1, subject: 'task:x' }, { at: T - 5 * MIN, level: 1, subject: 'task:y' }] }), T - MIN);
+  assert.deepEqual(after.get('a'), { at: T, sound: false });
+  // A gentle leave counts as gentle; level 2 is not counted against the gentle budget.
+  const mixed = alarmsOf([row('e', { kind: 'leave', level: 2 }), row('a'), row('b', { due_at: T + MIN })], facts(), T - HOUR);
+  assert.deepEqual([...mixed.values()].map((x) => x.sound), [true, true, true]);
 });

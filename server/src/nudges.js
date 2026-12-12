@@ -327,6 +327,44 @@ export function decide(wanted, rows, context, now, { armed, doable, day, makeId 
   return out;
 }
 
+/**
+ * When the phone rings each row that waits, as the passes to come would say it if nothing changes:
+ * from its time (a held row: when it is released; none known: no alarm), after a Not now's silence
+ * (never a leave's, nor level 3's), then held on by night, time off, quiet and the session's end
+ * (passes), and whether it sounds by the budget (level 0 never does), in time order after what was
+ * said. Not predicted: whether its task can be worked on then (judged at its time by the pass).
+ * rows: pending and held rows. facts = { night: [{ start_ts, end_ts }], events (time off among them),
+ * quietUntil, session: { until } | null, silenced: Map(subject → until), sounding: [{ at, level,
+ * subject }] (said aloud in the last day), dayOf(at) → { from, to } (the owner's day) }
+ * → Map(id → { at, sound } | null)
+ */
+export function alarmsOf(rows, facts, now) {
+  const { night, events, quietUntil, session, silenced, sounding, dayOf } = facts;
+  const timed = [];
+  const out = new Map();
+  for (const r of rows) {
+    const holdAt = (t) => passes(r, contextOf({ input: { events }, night, session, quietUntil }, t));
+    let at = r.status === 'held' ? r.held_until : r.due_at;
+    if (at != null) {
+      at = Math.max(at, now);
+      const silent = r.kind === 'leave' || r.level >= 3 ? null : silenced.get(subjectOf(r));
+      if (silent > at) at = silent;
+      // Each context that holds it moves it to that context's end, until none does (each ends later).
+      for (let held = holdAt(at); held; held = holdAt(at)) at = held.until;
+    }
+    if (at === null || at >= r.expires_at) out.set(r.id, null);
+    else timed.push([r, at]);
+  }
+  const log = sounding.map((x) => ({ ...x }));
+  for (const [r, at] of timed.sort(([a, x], [b, y]) => x - y || byKey(a, b))) {
+    for (const x of log) x.pass = x.at === at && x.predicted;
+    const sound = r.level > 0 && !overBudget(log, r, at, dayOf(at));
+    out.set(r.id, { at, sound });
+    if (sound) log.push({ at, level: r.level, subject: subjectOf(r), predicted: true });
+  }
+  return new Map(rows.map((r) => [r.id, out.get(r.id)]));
+}
+
 /** Whether one more sounding delivery of `row` at `now` breaks the budget (Decision 13). */
 function overBudget(sounding, row, now, day) {
   const hour = sounding.filter((x) => x.at > now - HOUR);
