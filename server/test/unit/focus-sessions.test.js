@@ -878,6 +878,18 @@ test('a stop whose replan fails: the next plan that is stored is linked from the
   assert.equal(explainBlock(db, T0 + 21 * MIN, deps, moved.id).placed.journal_id, stopped.journal.id);
 });
 
+test('a line owed a plan is linked only to the tick\'s repair: a plan another change stored first is not its', () => {
+  const { db, deps } = two();
+  startSession(db, T0, deps, { taskId: 'report', minutes: 90 });
+  const broken = { ...deps, refreshSeries: () => { throw new Error('planner down'); } };
+  const [stopped] = quietly(() => changeSession(db, T0 + 10 * MIN, broken, 'stop'));
+  // Before the tick, another change plans again (its own replan, its own line).
+  replan(db, 'task.changed', T0 + 11 * MIN, deps, { inputsChanged: true });
+  assert.equal(getLine(db, stopped.journal.id).plan_id, null, 'the plan of another change is not the stop\'s');
+  assert.equal(db.prepare("SELECT value FROM kv WHERE key = 'plan_owed'").get(), undefined, 'and the line is no longer owed');
+  assert.equal(replanIfDue(db, T0 + 12 * MIN, deps), null, 'nothing is left to repair');
+});
+
 test('two acts whose replans fail are both linked to the one plan that follows', () => {
   const { db, deps } = two();
   startSession(db, T0, deps, { taskId: 'report', minutes: 90 });

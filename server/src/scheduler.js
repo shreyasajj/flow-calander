@@ -203,11 +203,16 @@ export function actOn(db, meta, fn, clock) {
 /** The lines kept in kv plan_owed. */
 const owedLines = (db) => JSON.parse(getKv(db, 'plan_owed') ?? '[]');
 
-/** Link the plan just stored to every owed line that still exists and has none, and forget them; a replan that stored none forgets them too. */
-function payOwed(db, stored) {
+/**
+ * After the tick's repair of a failed replan (reason 'retry'): link the plan it stored to every owed
+ * line that still exists and has none. Any replan forgets them: a plan another change stored first
+ * is that change's, so the owed lines stay unlinked (their plan_id null), and one that stored none
+ * has nothing to link.
+ */
+function payOwed(db, stored, reason) {
   const owed = owedLines(db);
   if (!owed.length) return;
-  if (stored.changed) {
+  if (stored.changed && reason === 'retry') {
     for (const id of owed) {
       if (db.prepare('SELECT 1 FROM journal WHERE id = ? AND plan_id IS NULL').get(id)) setPlan(db, id, stored.planId);
     }
@@ -259,7 +264,7 @@ export function replan(db, reason, now, deps, options = {}) {
     const plan = computePlan(db, now, deps, options);
     const clock = CLOCK_REASONS.has(reason) && !options.inputsChanged;
     stored = storePlan(db, plan, { reason, now, durationMs: Math.round(performance.now() - started), makeId: deps.makeId, clock });
-    payOwed(db, stored);
+    payOwed(db, stored, reason);
     deleteKv(db, 'plan_dirty');
     setKv(db, 'plan_day', dayKey(now));
     // The owner's day by the rollover: with day shape on, a new one is a reason to plan.
