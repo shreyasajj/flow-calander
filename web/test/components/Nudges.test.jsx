@@ -275,4 +275,14 @@ describe('Why? and what is in the way (7a)', () => {
     await userEvent.click(within(box).getByRole('button', { name: 'Open the task' }));
     expect(onOpenTask).toHaveBeenCalledWith('t1');
   });
+
+  it('an issue of a kind this page does not know says so plainly, with nothing to open', async () => {
+    const risk = nudge('r1', { kind: 'at_risk', level: 3, actions: [{ verb: 'ack', title: 'OK' }] });
+    const unknown = { ...issue, kind: 'something_new' };
+    line({ nudge: risk, waiting: 1, quiet_until: null }, { 'GET /explain': () => ({ issue: unknown, reasons: [], options: [] }) });
+    await userEvent.click(screen.getByRole('button', { name: 'What is in the way' }));
+    const box = await screen.findByRole('status');
+    expect(within(box).getByText('Flow cannot say this one in words yet.')).toBeInTheDocument();
+    expect(within(box).queryByRole('button', { name: 'Open the task' })).toBeNull();
+  });
 });
