@@ -1,0 +1,188 @@
+// The focus session on Today (a server from 6b on): one line that counts up by this device's clock,
+// three buttons, what is behind More, a refused extension, and a session changed elsewhere.
+// Dates are local and the clock is fixed, so these pass at any hour and in any zone.
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import { render, screen, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import Session from '../../src/components/Session.jsx';
+import UndoBar from '../../src/components/UndoBar.jsx';
+import { installFakeServer, fail, offline } from '../fakeServer.js';
+import { MIN, fmtTime } from '../../src/utils.js';
+
+const T = new Date(2030, 0, 7, 14, 0).getTime(); // Monday 14:00, local
+const at = (h, m = 0) => new Date(2030, 0, 7, h, m).getTime();
+const session = (over = {}) => ({
+  id: 's1', task_id: 't1', title: 'Write report', state: 'running', pause_kind: null, ended_how: null, started_at: at(13), planned_end: at(16),
+  until: at(16), paused_at: null, ended_at: null, active_minutes: 60, extended_minutes: 0, continued_minutes: 0, planned: true, step_minutes: 30, held: true, rest_until: null, ...over,
+});
+const journal = (summary, undoable = true) => ({ id: `j-${summary}`, summary, undoable });
+const conflict = (code) => () => new Response(JSON.stringify({ error: 'changed', code }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: T, shouldAdvanceTime: true });
+  localStorage.clear();
+});
+afterEach(() => vi.useRealTimers());
+
+/** Session with its props; `now` follows the fake clock as Today's minute does, re-rendered by `tick`. */
+function show(props = {}) {
+  const onChanged = vi.fn();
+  const view = (over = {}) => <><Session session={session()} ended={null} now={Date.now()} asOf={T} onChanged={onChanged} {...props} {...over} /><UndoBar onUndone={() => {}} /></>;
+  const r = render(view());
+  return { onChanged, rerender: (over) => r.rerender(view(over)) };
+}
+
+describe('<Session>', () => {
+  it('the running session counts up by the local clock and stops counting when paused', () => {
+    const { rerender } = show();
+    expect(screen.getByText(`Write report · 1 h · until ${fmtTime(at(16))}`)).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(12 * MIN); });
+    rerender({ now: Date.now() });
+    expect(screen.getByText(`Write report · 1 h 12 min · until ${fmtTime(at(16))}`)).toBeInTheDocument();
+    rerender({ now: Date.now(), session: session({ state: 'paused', pause_kind: 'pause', paused_at: at(14, 12), active_minutes: 72 }), asOf: at(14, 12) });
+    act(() => { vi.advanceTimersByTime(10 * MIN); });
+    rerender({ now: Date.now(), session: session({ state: 'paused', pause_kind: 'pause', paused_at: at(14, 12), active_minutes: 72 }), asOf: at(14, 12) });
+    expect(screen.getByText(`Write report · paused since ${fmtTime(at(14, 12))} · held until ${fmtTime(at(16))}`)).toBeInTheDocument();
+  });
+
+  it('three buttons while it runs; Stop for now and Discard are behind More', async () => {
+    const server = installFakeServer({ routes: {
+      'POST /focus/stop': { session: null, ended: session({ state: 'ended', ended_how: 'stopped' }), schedule: { blocks: [] }, journal: journal('Stopped “Write report” after 1 h', false) },
+      'POST /focus/abandon': { session: null, ended: session({ state: 'ended', ended_how: 'abandoned' }), schedule: { blocks: [] }, journal: journal('Discarded', false) },
+    } });
+    const { onChanged } = show();
+    expect(['Done', '+30 min', 'Pause'].every((name) => screen.getByRole('button', { name }))).toBe(true);
+    expect(screen.getByRole('button', { name: 'Done' })).toHaveClass('primary');
+    expect(screen.getByText('More').closest('details')).not.toHaveAttribute('open');
+    expect(screen.getByRole('button', { name: 'Stop for now', hidden: true }).closest('details')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /interrupted/i, hidden: true })).toBeNull();
+    await userEvent.click(screen.getByText('More'));
+    await userEvent.click(screen.getByRole('button', { name: 'Stop for now' }));
+    expect(server.calls.at(-1)).toMatchObject({ path: '/focus/stop', body: { session_id: 's1' } });
+    expect(onChanged).toHaveBeenCalledOnce();
+    // A record of time worked: no undo line.
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Discard this session' }));
+    expect(server.calls.at(-1)).toMatchObject({ path: '/focus/abandon', body: { session_id: 's1' } });
+  });
+
+  it('Done finishes the task and offers Undo', async () => {
+    const server = installFakeServer({ routes: {
+      'POST /focus/complete': { session: null, ended: session({ state: 'ended', ended_how: 'done' }), task: { id: 't1', status: 'done' }, schedule: { blocks: [] }, journal: journal('Marked “Write report” done after 1 h') },
+    } });
+    const { onChanged } = show();
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(server.calls.at(-1)).toMatchObject({ method: 'POST', path: '/focus/complete', body: { session_id: 's1' } });
+    expect(onChanged.mock.calls[0][0].task.status).toBe('done');
+    expect(screen.getByText(/Marked “Write report” done after 1 h/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+  });
+
+  it('+30 min granted moves until, sends the until it saw, and offers Undo', async () => {
+    const server = installFakeServer({ routes: {
+      'POST /focus/extend': { ok: true, granted_minutes: 30, verdict: 'yes', forced: false, session: session({ until: at(16, 30) }), schedule: { blocks: [] }, moved: [], late: [], journal: journal('“Write report” until 4:30 PM') },
+    } });
+    const { onChanged, rerender } = show();
+    await userEvent.click(screen.getByRole('button', { name: '+30 min' }));
+    expect(server.calls.at(-1)).toMatchObject({ path: '/focus/extend', body: { session_id: 's1', until: at(16), minutes: 30 } });
+    expect(onChanged).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+    rerender({ session: session({ until: at(16, 30) }) });
+    expect(screen.getByText(`Write report · 1 h · until ${fmtTime(at(16, 30))}`)).toBeInTheDocument();
+  });
+
+  it('a refusal says why, offers what fits, and Extend anyway only when a hard date is what it costs', async () => {
+    const late = [{ task_id: 't2', title: 'Tax return', deadline_ts: at(18), deadline_kind: 'hard', short_minutes: 30 }];
+    let reply = { ok: false, code: 'not_feasible', verdict: 'no', stop: null, late, largest: { minutes: 15 }, session: session(), journal: journal('Not extended', false) };
+    const server = installFakeServer({ routes: { 'POST /focus/extend': (req) => (req.body.force || req.body.minutes === 15 ? { ok: true, granted_minutes: req.body.minutes, verdict: 'no', forced: Boolean(req.body.force), session: session(), schedule: { blocks: [] }, late, journal: journal('anyway') } : reply) } });
+    const { onChanged, rerender } = show();
+    await userEvent.click(screen.getByRole('button', { name: '+30 min' }));
+    expect(screen.getByText(`Not now: “Tax return” would miss ${fmtTime(at(18))} by 30 min.`)).toBeInTheDocument();
+    expect(onChanged).not.toHaveBeenCalled();
+    const anyway = screen.getByRole('button', { name: 'Extend anyway' });
+    expect(anyway).toHaveClass('link-btn'); // a quiet second step, never the button of the view
+    await userEvent.click(screen.getByRole('button', { name: '+15 min' }));
+    expect(server.calls.at(-1).body).toEqual({ session_id: 's1', until: at(16), minutes: 15 });
+    expect(screen.queryByText(/Not now/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: '+30 min' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Extend anyway' }));
+    expect(server.calls.at(-1).body).toEqual({ session_id: 's1', until: at(16), minutes: 30, force: true });
+    // Refused by something fixed (an appointment): no "anyway", and nothing fits.
+    reply = { ...reply, stop: { at: at(16), kind: 'event', title: 'Dentist' }, late: [], largest: null };
+    await userEvent.click(screen.getByRole('button', { name: '+30 min' }));
+    expect(screen.getByText(`Not now: “Dentist” needs you from ${fmtTime(at(16))}.`)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Extend anyway' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '+15 min' })).toBeNull();
+    // Once the session has another until, the refusal is old and goes.
+    rerender({ session: session({ until: at(16, 15) }) });
+    expect(screen.queryByText(/Not now/)).toBeNull();
+  });
+
+  it('paused offers Resume and Done', async () => {
+    const server = installFakeServer({ routes: { 'POST /focus/resume': { session: session(), ended: null, schedule: { blocks: [] }, journal: journal('Back to', false) } } });
+    show({ session: session({ state: 'paused', pause_kind: 'interruption', paused_at: at(13, 30), held: false, until: null }) });
+    expect(screen.getByText(`Write report · paused since ${fmtTime(at(13, 30))}`)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /min$/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Resume' })).toHaveClass('primary');
+    expect(screen.getByRole('button', { name: 'Done' })).not.toHaveClass('primary');
+    await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    expect(server.calls.at(-1)).toMatchObject({ path: '/focus/resume', body: { session_id: 's1' } });
+  });
+
+  it('Pause is asked with the session it names', async () => {
+    const server = installFakeServer({ routes: { 'POST /focus/pause': { session: session({ state: 'paused' }), ended: null, schedule: { blocks: [] }, journal: journal('Paused', false) } } });
+    const { onChanged } = show();
+    await userEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    expect(server.calls.at(-1)).toMatchObject({ path: '/focus/pause', body: { session_id: 's1' } });
+    expect(onChanged).toHaveBeenCalledOnce();
+  });
+
+  it('a session ended by time offers I kept working, and OK hides it on this device', async () => {
+    const ended = session({ state: 'ended', ended_how: 'lapsed', ended_at: at(13, 50), until: at(13, 50) });
+    const server = installFakeServer({ routes: { 'POST /focus/start': { session: session(), already_running: false, schedule: { blocks: [] }, journal: journal('Started') } } });
+    const { onChanged, rerender } = show({ session: null, ended });
+    expect(screen.getByText(`“Write report” ended at ${fmtTime(at(13, 50))}.`)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'I kept working' }));
+    expect(server.calls.at(-1)).toMatchObject({ path: '/focus/start', body: { task_id: 't1', since: 's1' } });
+    expect(onChanged).toHaveBeenCalledOnce();
+    await userEvent.click(screen.getByRole('button', { name: 'OK' }));
+    expect(screen.queryByText(/ended at/)).toBeNull();
+    rerender({ session: null, ended });
+    expect(screen.queryByText(/ended at/)).toBeNull();
+    // Nothing ended: nothing shown.
+    rerender({ session: null, ended: null });
+    expect(screen.queryByText(/ended/)).toBeNull();
+  });
+
+  it('a session changed elsewhere is read again and says so; offline or refused, it says that', async () => {
+    const routes = { 'POST /focus/pause': conflict('not_current'), 'POST /focus/complete': conflict('no_session'), 'POST /focus/extend': conflict('not_current') };
+    installFakeServer({ routes });
+    const { onChanged } = show();
+    await userEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    expect(screen.getByText('That session had already changed.')).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledWith(null);
+    await userEvent.click(screen.getByRole('button', { name: '+30 min' }));
+    expect(onChanged).toHaveBeenCalledTimes(2);
+    installFakeServer({ routes: { 'POST /focus/complete': offline() } });
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.getByText('Flow could not reach the server. Nothing was changed.')).toBeInTheDocument();
+    installFakeServer({ routes: { 'POST /focus/complete': fail(500, 'Disk full') } });
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.getByText('Disk full')).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it('a state or an ending this UI does not know shows the title and no buttons; offline there are no buttons', () => {
+    const { rerender } = show({ session: session({ state: 'hovering' }) });
+    expect(screen.getByText('Write report')).toBeInTheDocument();
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
+    rerender({ session: session(), readOnly: true });
+    expect(screen.getByText(/Write report · 1 h/)).toBeInTheDocument();
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
+    rerender({ session: null, ended: session({ state: 'ended', ended_how: 'lapsed', ended_at: at(13) }), readOnly: true });
+    expect(screen.queryByText(/ended/)).toBeNull();
+    rerender({ session: null, ended: session({ state: 'ended', ended_how: 'melted', ended_at: at(13) }) });
+    expect(screen.getByText('“Write report” ended.')).toBeInTheDocument();
+  });
+});

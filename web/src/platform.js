@@ -8,7 +8,8 @@ export const platform = {
   // `day` is GET /day for this week and the next (day shape on or off, started or not, until when),
   // or null from a server before P4; the app's widget reads it. `today` is GET /today (what to do
   // now, free or not and until when), or null from a server before P5; it is handed on again, with
-  // the rest of the last load, whenever it alone is read again.
+  // the rest of the last load, whenever it alone is read again. From 6b (`today.can.focus`) `today`
+  // also carries the focus session (`today.session`, or null) and `today.session_ended`.
   onData: null,
   // Optional React component rendered at the top of Settings (e.g. "Switch server", reminders).
   SettingsExtra: null,

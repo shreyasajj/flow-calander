@@ -722,3 +722,19 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .today-reset-said { font-size: 14px; }
 .today-reset-said p { margin: 4px 0; }
 .today-check .btn, .today-check .link-btn { margin-top: 6px; }
+
+/* A focus session on Today (6b): one line, three buttons, the rest behind More. */
+.today-action .btn.small { margin-left: 10px; vertical-align: middle; font-size: 13px; font-weight: 600; }
+.session { background: var(--bg-2); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.session-line { font-size: 18px; font-weight: 600; }
+.session.paused .session-line { color: var(--text-dim); }
+.session-buttons { align-items: center; flex-wrap: wrap; }
+.session-buttons .btn { min-height: 40px; }
+.session-more summary { cursor: pointer; color: var(--text-dim); font-size: 13px; padding: 8px 4px; }
+.session-more[open] { display: flex; flex-direction: column; gap: 10px; }
+.session-more .link-btn { font-size: 14px; }
+.session-more .link-btn.danger { color: var(--danger); }
+.session-refusal { display: flex; flex-direction: column; gap: 6px; }
+.session-refusal .link-btn { font-size: 13px; color: var(--text-dim); }
+/* The block of a running session on the calendar: drawn as running, never as one that may move. */
+.block.running { outline: 2px solid var(--accent); outline-offset: -2px; }

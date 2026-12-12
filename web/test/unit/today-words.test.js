@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest';
 import {
   MIN, fmtTime, fmtWhen, setWhenZone, freeCountsDown, fmtMinutes, timeLeft, describeReason, describeWhy, describeAction, describeCurrent, describeUnknown,
   describeBoundary, describeFreedom, describeCaution, describeCommitment, describeOpen, todayOf, todayValidUntil, describeObligation, describeOverload, describeCheck, CHECK_CHANGES_NOTHING, isTentative, describeBlockWhy,
-  describeReset, describeTaken,
+  describeReset, describeTaken, activeMinutes, describeSession, describeSessionEnded, describeRefusal, costsAHardDate,
 } from '../../src/utils.js';
 
 const H = 60 * MIN;
@@ -16,6 +16,7 @@ const TERMS = {
   at_risk: { short_minutes: 90 }, past_recommended_start: { at: at(0, 13) }, deadline: { deadline_ts: at(4, 12), deadline_kind: 'hard' },
   planned_now: { start_ts: at(0, 13), end_ts: at(0, 15) }, planned_next: { start_ts: at(0, 16) }, in_progress: {}, asap: {},
   continues_project: { project_id: 'p1' }, fits_before: { at: at(0, 16) }, time_is_yours: { until: at(0, 18, 30) }, work_hours: { end_ts: at(0, 17) }, nothing_fits: {},
+  in_session: { until: at(0, 16) }, paused: { since: at(0, 13, 30) },
 };
 
 describe('the words of Today', () => {
@@ -352,5 +353,58 @@ describe('the words of acting on the day', () => {
       describeTaken(taken({ verdict: 'no', forced: true, late: [{ title: 'R', deadline_ts: at(1, 9), deadline_kind: 'hard', short_minutes: 30 }], unplanned_minutes: 15 }), NOW),
     ].flatMap((w) => Object.values(w).flat());
     for (const words of said) expect(words).not.toMatch(PENALTY);
+  });
+});
+
+describe('the words of a focus session (a server from 6b on)', () => {
+  const session = (over = {}) => ({
+    id: 's1', task_id: 't1', title: 'Write report', state: 'running', pause_kind: null, ended_how: null, started_at: at(0, 13), planned_end: at(0, 16),
+    until: at(0, 16), paused_at: null, ended_at: null, active_minutes: 72, extended_minutes: 0, continued_minutes: 0, planned: true, step_minutes: 30, held: true, rest_until: null, ...over,
+  });
+
+  it('a session in words: running, paused, held or not, and a state this UI does not know', () => {
+    expect(describeSession(session(), NOW, NOW)).toEqual({ state: 'running', line: `Write report · 1 h 12 min · until ${fmtTime(at(0, 16))}` });
+    expect(describeSession(session({ active_minutes: 0 }), NOW, NOW).line).toBe(`Write report · just started · until ${fmtTime(at(0, 16))}`);
+    const paused = session({ state: 'paused', pause_kind: 'pause', paused_at: at(0, 13, 30) });
+    expect(describeSession(paused, NOW, NOW)).toEqual({ state: 'paused', line: `Write report · paused since ${fmtTime(at(0, 13, 30))} · held until ${fmtTime(at(0, 16))}` });
+    const released = session({ state: 'paused', pause_kind: 'interruption', paused_at: at(0, 13, 30), held: false, until: null });
+    expect(describeSession(released, NOW, NOW).line).toBe(`Write report · paused since ${fmtTime(at(0, 13, 30))}`);
+    expect(describeSession(session({ state: 'resting' }), NOW, NOW)).toEqual({ state: null, line: 'Write report' });
+    expect(describeSession(null, NOW, NOW)).toBeNull();
+  });
+
+  it('the time run counts up by the clock while running, and not while paused', () => {
+    expect(activeMinutes(session(), NOW + 5 * MIN + 30 * 1000, NOW)).toBe(77);
+    expect(activeMinutes(session({ state: 'paused', pause_kind: 'pause', paused_at: NOW }), NOW + 5 * MIN, NOW)).toBe(72);
+    expect(activeMinutes(session(), NOW - MIN, NOW)).toBe(72);
+  });
+
+  it('a session ended by the clock in words; an ending this UI does not know names only the task', () => {
+    expect(describeSessionEnded(session({ state: 'ended', ended_how: 'lapsed', ended_at: at(0, 16) }), NOW)).toBe(`“Write report” ended at ${fmtTime(at(0, 16))}.`);
+    expect(describeSessionEnded(session({ state: 'ended', ended_how: 'evaporated', ended_at: at(0, 16) }), NOW)).toBe('“Write report” ended.');
+    expect(describeSessionEnded(null, NOW)).toBeNull();
+  });
+
+  it('a refused extension names the date or the stop, and what fits', () => {
+    const late = [{ task_id: 't2', title: 'Tax return', deadline_ts: at(4, 12), deadline_kind: 'hard', short_minutes: 30 }];
+    expect(describeRefusal({ ok: false, stop: null, late, largest: { minutes: 15 } }, NOW))
+      .toEqual({ said: `Not now: “Tax return” would miss Fri ${fmtTime(at(4, 12))} by 30 min.`, fits: 15 });
+    expect(describeRefusal({ ok: false, stop: { at: at(0, 16, 15), kind: 'event', title: 'Dentist' }, late: [], largest: null }, NOW))
+      .toEqual({ said: `Not now: “Dentist” needs you from ${fmtTime(at(0, 16, 15))}.`, fits: null });
+    const stop = (kind, title) => describeRefusal({ ok: false, stop: { at: at(0, 17), kind, title }, late: [], largest: null }, NOW).said;
+    expect(stop('pin', 'Call')).toBe(`Not now: “Call” is pinned from ${fmtTime(at(0, 17))}.`);
+    expect(stop('sleep')).toBe(`Not now: it is bedtime at ${fmtTime(at(0, 17))}.`);
+    expect(stop('work_hours')).toBe(`Not now: work starts at ${fmtTime(at(0, 17))}.`);
+    expect(stop('comet')).toBe(`Not now: something fixed comes at ${fmtTime(at(0, 17))}.`);
+    expect(describeRefusal({ ok: false, stop: null, late: [], largest: null }, NOW).said).toBe('Not now: there is no room for more.');
+    expect(costsAHardDate({ ok: false, stop: null, late })).toBe(true);
+    expect(costsAHardDate({ ok: false, stop: { at: at(0, 17), kind: 'event' }, late })).toBe(false);
+    expect(costsAHardDate({ ok: false, stop: null, late: [{ ...late[0], deadline_kind: 'soft' }] })).toBe(false);
+    expect(costsAHardDate({ ok: false })).toBe(false);
+  });
+
+  it('the in_session and paused reasons have their words', () => {
+    expect(describeReason({ term: 'in_session', until: at(0, 16) }, NOW)).toBe(`You are on it until ${fmtTime(at(0, 16))}.`);
+    expect(describeReason({ term: 'paused', since: at(0, 13, 30) }, NOW)).toBe(`It is paused since ${fmtTime(at(0, 13, 30))}.`);
   });
 });

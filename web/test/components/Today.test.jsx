@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Today from '../../src/components/Today.jsx';
@@ -359,3 +359,72 @@ describe('<Today> acting on the day (a server from 6a on)', () => {
   });
 });
 
+
+describe('<Today> with focus sessions (a server from 6b on)', () => {
+  const T = new Date(2030, 0, 7, 14, 0).getTime(); // Monday 14:00, local
+  beforeEach(() => vi.useFakeTimers({ now: T, shouldAdvanceTime: true }));
+  const running = { id: 's1', task_id: 't1', title: 'Write report', state: 'running', pause_kind: null, ended_how: null, started_at: T - H, planned_end: T + H,
+    until: T + H, paused_at: null, ended_at: null, active_minutes: 60, extended_minutes: 0, continued_minutes: 0, planned: true, step_minutes: 30, held: true, rest_until: null };
+
+  it('the recommendation has Start, the button of the view, and it starts that task', async () => {
+    const reply = { session: running, already_running: false, schedule: { blocks: [] }, journal: { id: 'j1', summary: 'Started', undoable: true } };
+    const server = installFakeServer({ routes: { 'POST /focus/start': reply } });
+    const onFocusChanged = vi.fn();
+    const { rerender } = render(<Today today={todayInfo(T)} onOpenTask={() => {}} canFocus onFocusChanged={onFocusChanged} />);
+    const start = screen.getByRole('button', { name: 'Start Write report' });
+    expect(start).toHaveClass('primary');
+    await userEvent.click(start);
+    expect(server.calls.at(-1)).toMatchObject({ method: 'POST', path: '/focus/start', body: { task_id: 't1' } });
+    expect(onFocusChanged).toHaveBeenCalledWith(reply);
+    // While "Start my day" is offered, Start is not a second primary button.
+    rerender(<Today today={todayInfo(T)} onOpenTask={() => {}} onStartDay={() => {}} canFocus onFocusChanged={onFocusChanged} />);
+    expect(screen.getByRole('button', { name: 'Start Write report' })).not.toHaveClass('primary');
+  });
+
+  it('an alternative can be started instead; a start refused or offline says so and reads Today again', async () => {
+    const server = installFakeServer({ routes: { 'POST /focus/start': { session: running, schedule: { blocks: [] } } } });
+    const onFocusChanged = vi.fn();
+    render(<Today today={todayInfo(T)} onOpenTask={() => {}} canFocus onFocusChanged={onFocusChanged} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Start Mow the lawn' }));
+    expect(server.calls.at(-1).body).toEqual({ task_id: 't2' });
+    installFakeServer({ routes: { 'POST /focus/start': () => new Response(JSON.stringify({ error: 'That task is done', code: 'task_closed' }), { status: 409 }) } });
+    await userEvent.click(screen.getByRole('button', { name: 'Start Mow the lawn' }));
+    expect(screen.getByText("Couldn't start it: That task is done")).toBeInTheDocument();
+    expect(onFocusChanged).toHaveBeenLastCalledWith(null);
+    installFakeServer({ routes: { 'POST /focus/start': () => { throw new TypeError('Failed to fetch'); } } });
+    await userEvent.click(screen.getByRole('button', { name: 'Start Write report' }));
+    expect(screen.getByText('Flow could not reach the server. Nothing was changed.')).toBeInTheDocument();
+  });
+
+  it('an older server shows no Start and no session; offline there is no Start', () => {
+    const today = todayInfo(T, { session: running, session_ended: null });
+    const { rerender } = render(<Today today={today} onOpenTask={() => {}} />);
+    expect(screen.queryByRole('button', { name: /^Start/ })).toBeNull();
+    expect(screen.queryByLabelText('Focus session')).toBeNull();
+    rerender(<Today today={todayInfo(T)} onOpenTask={() => {}} canFocus offline onFocusChanged={() => {}} />);
+    expect(screen.queryByRole('button', { name: /^Start/ })).toBeNull();
+  });
+
+  it('in a session the Now line replaces the plain one, the task is said once, and nothing else is offered to start', () => {
+    const today = todayInfo(T, {
+      session: running, session_ended: null, current: { ...todayInfo(T).current, session_id: 's1' },
+      next_action: { ...todayInfo(T).next_action, reason: [{ term: 'in_session', until: T + H }] },
+    });
+    render(<Today today={today} onOpenTask={() => {}} canFocus onFocusChanged={() => {}} />);
+    expect(screen.getByText(`Write report · 1 h · until ${fmtTime(T + H)}`)).toBeInTheDocument();
+    expect(screen.getAllByText(/Write report/)).toHaveLength(1);
+    expect(screen.queryByText(/^or:/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Start/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Done' })).toHaveClass('primary');
+  });
+
+  it('in a session, a recommendation of something else (an event) is still said', () => {
+    const today = todayInfo(T, {
+      session: running, session_ended: null,
+      next_action: { kind: 'event', event_id: 'e1', title: 'Standup', until: T + 15 * MIN, reason: [{ term: 'event_now', end_ts: T + 15 * MIN }], alternatives: [] },
+    });
+    render(<Today today={today} onOpenTask={() => {}} canFocus onFocusChanged={() => {}} />);
+    expect(screen.getByText(`Standup until ${fmtTime(T + 15 * MIN)}`)).toBeInTheDocument();
+    expect(screen.getByLabelText('Focus session')).toBeInTheDocument();
+  });
+});

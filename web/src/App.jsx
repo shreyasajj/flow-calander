@@ -443,6 +443,19 @@ export default function App() {
   // server says nothing, and then no reset link and no Take it are shown.
   const can = today?.can ?? {};
   const canReset = can.reset === true && !offlineSince;
+  // Focus sessions (6b, `can.focus`): an older server shows none of it.
+  const canFocus = can.focus === true;
+  // A session step answered (or null: the session had changed): the plan it made at once, then Today and the rest read again.
+  const focusChanged = useCallback((reply) => {
+    if (Array.isArray(reply?.schedule?.blocks)) setSchedule(reply.schedule);
+    refresh().catch(() => {});
+  }, [refresh]);
+  // "Start now" in a task's form: started, the form closes on Today; refused, the form says why (it throws).
+  const startFromForm = async (taskId) => {
+    focusChanged(await post('/focus/start', { task_id: taskId }));
+    setModal(null);
+    setView('today');
+  };
   // Launched to reset the day: done once the app is loaded, if the server can; otherwise dropped.
   useEffect(() => {
     if (!resetAsked || authState !== 'ready' || !settings) return;
@@ -630,6 +643,8 @@ export default function App() {
             resetNote={resetNote}
             canTake={can.take === true}
             onChanged={() => refresh().catch(() => {})}
+            canFocus={canFocus}
+            onFocusChanged={focusChanged}
           />
         )}
         {shown === 'calendar' && (
@@ -643,6 +658,7 @@ export default function App() {
             projectMap={projectMap}
             onEditTask={(task, block) => setModal({ type: 'task', task, block })}
             firmUntil={today?.firm_until ?? null}
+            session={canFocus ? today.session ?? null : null}
             onEditEvent={(event) => setModal({ type: 'event', event })}
             onCreateEvent={(start_ts) => setModal({ type: 'event', defaults: { start_ts } })}
             onTogglePin={togglePin}
@@ -701,6 +717,7 @@ export default function App() {
           guessedContext={modal.task && guessedContext[modal.task.id]}
           relaxed={schedule.relaxed}
           explainBlock={today ? modal.block?.id : undefined}
+          onStart={canFocus && !offlineSince && today.session?.task_id !== modal.task?.id ? startFromForm : undefined}
           issues={schedule.issues}
           taskMap={taskMap}
           onClose={closeForm}

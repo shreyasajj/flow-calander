@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { get, post } from '../api.js';
+import Session from './Session.jsx';
 import {
   MIN, fmtWhen, describeAction, describeCurrent, describeFreedom, describeBoundary, describeUnknown, describeCaution,
   describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, describeTaken, timeLeft, setWhenZone, freeCountsDown,
@@ -15,20 +16,33 @@ function useMinute() {
   return now;
 }
 
-/** One recommendation: its line (a task opens its form) and its one sentence of why. */
-function Action({ action, now, onOpenTask, small = false }) {
+/**
+ * One recommendation: its line (a task opens its form) and its one sentence of why. With `onStart`
+ * (a server with focus sessions, none running) a task has Start: the button of the view for the
+ * recommendation (quiet while "Start my day" is offered), a quiet link for an alternative.
+ */
+function Action({ action, now, onOpenTask, onStart, quiet = false, small = false }) {
   const words = describeAction(action, now);
   if (!words) return null;
-  const line = action.kind === 'task'
+  const task = action.kind === 'task';
+  const line = task
     ? <button type="button" className="link-btn" onClick={() => onOpenTask(action.task_id)}>{words.line}</button>
     : words.line;
   if (small) {
     // `minutes` is the time it could take before it must stop, not its length: said as "until".
-    return <li className="today-alt">or: {line}{action.until ? ` · until ${fmtWhen(action.until, now)}` : ''}</li>;
+    return (
+      <li className="today-alt">
+        or: {line}{action.until ? ` · until ${fmtWhen(action.until, now)}` : ''}
+        {task && onStart && <> · <button type="button" className="link-btn" onClick={() => onStart(action.task_id)} aria-label={`Start ${action.title}`}>Start</button></>}
+      </li>
+    );
   }
   return (
     <>
-      <p className="today-action">{line}</p>
+      <p className="today-action">
+        {line}
+        {task && onStart && <> <button type="button" className={`btn${quiet ? '' : ' primary'} small`} onClick={() => onStart(action.task_id)} aria-label={`Start ${action.title}`}>Start</button></>}
+      </p>
       {words.why && <p className="today-why">{words.why}</p>}
     </>
   );
@@ -156,11 +170,15 @@ function TakeOff({ now, canTake = false, onChanged }) {
  * Today (a server from P5 on, GET /api/today): what covers now, the one thing to do with one sentence
  * of why and at most two alternatives, whether this is free time and until when, the next commitment,
  * and the open time left today. Nothing on it changes the plan except "Start my day", "Plan the rest
- * of today again" and "Take it" (6a). Offline it shows the last answer and since when, without a countdown.
+ * of today again" and "Take it" (6a), and from 6b (`canFocus`) Start and the session's buttons, whose
+ * replies go to `onFocusChanged` (null: read Today again). Offline it shows the last answer and since
+ * when, without a countdown and without buttons.
  */
 export default function Today({
   today, offline = false, onOpenTask, onStartDay, starting = false, onReset, resetting = false, resetNote = null, canTake = false, onChanged, children,
+  canFocus = false, onFocusChanged,
 }) {
+  const [startNote, setStartNote] = useState(null);
   const clock = useMinute();
   // Every time is said on the clock the server plans by (`zone`, a newer server; else this device's).
   setWhenZone(today.zone);
@@ -169,8 +187,21 @@ export default function Today({
   // The task recommended, when it is the one planned now, is said once: as the recommendation.
   const action = today.next_action;
   const taskNow = action?.kind === 'task' ? action.task_id : null;
-  const current = today.current?.kind === 'task' && today.current.id === taskNow ? null : describeCurrent(today.current, now);
-  const alternatives = (today.next_action?.alternatives ?? []).slice(0, 2);
+  // A focus session (a server from 6b on): its line is what covers now, and its task is not said again.
+  const session = canFocus ? today.session ?? null : null;
+  const sessionTask = session ? session.task_id : null;
+  const current = session || (today.current?.kind === 'task' && today.current.id === taskNow) ? null : describeCurrent(today.current, now);
+  // While a session runs, its line and buttons are the view: no alternatives to weigh.
+  const alternatives = session ? [] : (today.next_action?.alternatives ?? []).slice(0, 2);
+  const start = canFocus && !session && !offline ? async (taskId) => {
+    setStartNote(null);
+    try {
+      onFocusChanged(await post('/focus/start', { task_id: taskId }));
+    } catch (e) {
+      setStartNote(e instanceof TypeError ? 'Flow could not reach the server. Nothing was changed.' : `Couldn't start it: ${e.message}`);
+      onFocusChanged(null);
+    }
+  } : undefined;
   const freedom = describeFreedom(today.freedom, now, { taskNow });
   // A countdown and what ends free time only while it ends today (or at bedtime).
   const counts = freeCountsDown(today.freedom, now);
@@ -198,11 +229,15 @@ export default function Today({
         </div>
       )}
       {current && <p className="today-now"><span className="today-label">Now</span> {current}</p>}
+      {canFocus && (
+        <Session session={session} ended={today.session_ended ?? null} now={now} asOf={today.now} onChanged={onFocusChanged} readOnly={offline} />
+      )}
       <div className="today-next">
-        <Action action={today.next_action} now={now} onOpenTask={onOpenTask} />
+        {(!session || taskNow !== sessionTask) && <Action action={today.next_action} now={now} onOpenTask={onOpenTask} onStart={start} quiet={Boolean(onStartDay)} />}
+        {startNote && <p className="hint">{startNote}</p>}
         {alternatives.length > 0 && (
           <ul className="today-alts">
-            {alternatives.map((a) => <Action key={`${a.kind}${a.task_id ?? a.event_id ?? ''}`} action={a} now={now} onOpenTask={onOpenTask} small />)}
+            {alternatives.map((a) => <Action key={`${a.kind}${a.task_id ?? a.event_id ?? ''}`} action={a} now={now} onOpenTask={onOpenTask} onStart={start} small />)}
           </ul>
         )}
       </div>

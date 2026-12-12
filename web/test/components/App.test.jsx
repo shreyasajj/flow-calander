@@ -2074,3 +2074,38 @@ describe('<App> plan the rest of today again, and take it (a server from 6a on)'
     expect(await screen.findByText(/Time off ·/)).toBeInTheDocument(); // the undo line
   });
 });
+
+describe('<App> focus sessions (a server from 6b on)', () => {
+  const CAN = { undo: true, reset: true, take: true, focus: true };
+  const running = (now) => ({ id: 's1', task_id: 't1', title: 'Write report', state: 'running', pause_kind: null, ended_how: null, started_at: now, planned_end: now + 3600e3,
+    until: now + 3600e3, paused_at: null, ended_at: null, active_minutes: 0, extended_minutes: 0, continued_minutes: 0, planned: true, step_minutes: 30, held: true, rest_until: null });
+
+  it('Start on Today starts the task, shows the plan it made, reads everything again and offers Undo', async () => {
+    const data = { ...sampleData(), today: { ...todayInfo(Date.now()), can: CAN, session: null, session_ended: null } };
+    const server = installFakeServer({ data, routes: {
+      'POST /focus/start': () => {
+        data.today = { ...data.today, session: running(Date.now()) };
+        return { session: running(Date.now()), already_running: false, schedule: { blocks: [], health: {} }, consequences: { moved: [], short: [] }, journal: { id: 'j1', summary: 'Started “Write report” until 4 PM', undoable: true } };
+      },
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    const before = calls(server, 'GET', '/today').length;
+    await userEvent.click(screen.getByRole('button', { name: 'Start Write report' }));
+    await waitFor(() => expect(calls(server, 'GET', '/today').length).toBeGreaterThan(before));
+    expect(await screen.findByRole('button', { name: 'Done' })).toBeInTheDocument();
+    expect(screen.getByText(/Started “Write report” until 4 PM/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+    // The host hears of the session with the rest of the load.
+    expect(screen.queryByRole('button', { name: /^Start/ })).toBeNull();
+  });
+
+  it('a server without focus (6a) shows none of it, also when it sends a session', async () => {
+    const data = { ...sampleData(), today: { ...todayInfo(Date.now()), can: { undo: true, reset: true, take: true }, session: running(Date.now()) } };
+    installFakeServer({ data });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    expect(screen.queryByRole('button', { name: /^Start/ })).toBeNull();
+    expect(screen.queryByLabelText('Focus session')).toBeNull();
+  });
+});

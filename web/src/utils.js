@@ -369,6 +369,9 @@ const REASON_PHRASES = {
   time_is_yours: (r, now) => (r.until == null ? 'nothing needs you for the rest of the day' : `nothing needs you until ${fmtWhen(r.until, now)}`),
   work_hours: (r, now) => `working hours until ${fmtWhen(r.end_ts, now)}`,
   nothing_fits: () => 'nothing planned fits before then',
+  // A focus session (a server from 6b on).
+  in_session: (r, now) => `you are on it until ${fmtWhen(r.until, now)}`,
+  paused: (r, now) => `it is paused since ${fmtWhen(r.since, now)}`,
 };
 
 /** One reason of a recommendation as a sentence, or null for a term this UI does not know. */
@@ -723,3 +726,59 @@ export function describeTaken(r, now = Date.now()) {
   for (const p of r.pinned_inside ?? []) lines.push(`${quoted(p.title)} is pinned at ${fmtWhen(p.start_ts, now)} and stays.`);
   return { verdict: `${r.forced ? 'Taken anyway' : 'Taken'}. ${quoted(r.event.title)} is on your calendar, ${times}.`, lines };
 }
+
+// ---------- A focus session (a server from 6b on, docs/API.md §4d) ----------
+
+/**
+ * The minutes a session has run at `now`: what the server counted when Today was read (`asOf`, its
+ * `now`), plus, while it runs, the whole minutes since. Paused, it does not count.
+ */
+export function activeMinutes(session, now, asOf) {
+  const since = session.state === 'running' ? Math.max(0, Math.floor((now - asOf) / MIN)) : 0;
+  return session.active_minutes + since;
+}
+
+/**
+ * The session in one line: { state: 'running' | 'paused' | null, line } — "Write report · 1 h 12 min ·
+ * until 16:00", "Write report · paused since 14:30 · held until 16:00". A state this UI does not
+ * know is the title alone, with no state (and so no buttons). Null without a session.
+ */
+export function describeSession(session, now, asOf) {
+  if (!session) return null;
+  if (session.state === 'running') {
+    const ran = activeMinutes(session, now, asOf);
+    return { state: 'running', line: `${session.title} · ${ran ? fmtMinutes(ran) : 'just started'} · until ${fmtWhen(session.until, now)}` };
+  }
+  if (session.state === 'paused') {
+    const held = session.held && session.until != null ? ` · held until ${fmtWhen(session.until, now)}` : '';
+    return { state: 'paused', line: `${session.title} · paused since ${fmtWhen(session.paused_at, now)}${held}` };
+  }
+  return { state: null, line: session.title };
+}
+
+/** A session the clock ended (Today's `session_ended`): "“Write report” ended at 16:00.", or null. */
+export function describeSessionEnded(ended, now) {
+  if (!ended) return null;
+  return ended.ended_how === 'lapsed' && ended.ended_at != null ? `${quoted(ended.title)} ended at ${fmtWhen(ended.ended_at, now)}.` : `${quoted(ended.title)} ended.`;
+}
+
+const STOP_WORDS = {
+  event: (s, at) => `${quoted(s.title)} needs you from ${at}`,
+  pin: (s, at) => `${quoted(s.title)} is pinned from ${at}`,
+  sleep: (s, at) => `it is bedtime at ${at}`,
+  work_hours: (s, at) => `work starts at ${at}`,
+};
+
+/**
+ * A refused extension (POST /focus/extend `ok: false`) in words: { said, fits } — "Not now: “Tax
+ * return” would miss Fri 12:00 by 30 min." — and the longest extension that would fit (minutes), or null.
+ */
+export function describeRefusal(r, now = Date.now()) {
+  let why = 'there is no room for more';
+  if (r.stop) why = (STOP_WORDS[r.stop.kind] ?? ((s, at) => `something fixed comes at ${at}`))(r.stop, fmtWhen(r.stop.at, now));
+  else if (r.late?.length) why = `${quoted(r.late[0].title)} would miss ${fmtWhen(r.late[0].deadline_ts, now)} by ${fmtMinutes(r.late[0].short_minutes)}`;
+  return { said: `Not now: ${why}.`, fits: r.largest?.minutes ?? null };
+}
+
+/** Whether a refused extension is refused only for a hard date it would cost: then, and only then, it may be taken anyway. */
+export const costsAHardDate = (r) => !r.stop && (r.late ?? []).some((l) => l.deadline_kind === 'hard');
