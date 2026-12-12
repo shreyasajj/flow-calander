@@ -388,9 +388,12 @@ export function pendingNudges(db, now) {
   return { now, alarms: true, lead_minutes: profileValues(db).nudge.lead, nudges: rows.map((r) => viewOf(fromDb(r), titles, now)) };
 }
 
-/** The one to show at the top of Today: the unanswered said row of the highest level (1 or more), newest first. → { nudge, waiting, quiet_until } */
+/** The one to show at the top of Today: the unanswered said leave, start, last call or at-risk of the highest level (1 or more), newest first, then an unread message. → { nudge, waiting, quiet_until } */
 export function coachingOf(db, now) {
-  const rows = db.prepare("SELECT * FROM nudges WHERE status = 'sent' AND level >= 1 AND expires_at > ? AND cleared_at IS NULL ORDER BY level DESC, sent_at DESC, rowid DESC").all(now);
+  // An up-next is not said again here: it is in the list and on the phone, and Today shows the plan.
+  const rows = db.prepare(`SELECT * FROM nudges WHERE status = 'sent' AND cleared_at IS NULL
+    AND ((kind = 'message' AND read_at IS NULL) OR (kind <> 'up_next' AND level >= 1 AND expires_at > ?))
+    ORDER BY level DESC, sent_at DESC, rowid DESC`).all(now);
   return { nudge: rows.length ? viewOf(fromDb(rows[0]), titlesOf(db), now) : null, waiting: rows.length, quiet_until: quietOf(db, now) };
 }
 

@@ -525,15 +525,24 @@ test('the unread count is messages and what was said at level 1 or more, unanswe
   assert.equal(legacyList(db, T0).length, 5);
 });
 
-test('Today\'s line: the unanswered said row of the highest level, newest first; level 0 is in the list only', () => {
+test('Today\'s line: a leave, start, last call or at-risk said and unanswered, of the highest level, newest first, then an unread message; an up-next and level 0 are in the list only', () => {
   const { db } = setup({ tasks: [{ id: 'report' }, { id: 'deck' }] });
   assert.deepEqual(coachingOf(db, T0), { nudge: null, waiting: 0, quiet_until: null });
   said(db, { id: 'a', level: 0 });
   said(db, { id: 'b', level: 1, due: T0 - MIN });
+  assert.deepEqual(coachingOf(db, T0), { nudge: null, waiting: 0, quiet_until: null }, 'an up-next is not said again on Today');
+  said(db, { id: 's', kind: 'start', level: 1, due: T0 - 3 * MIN, reason: [{ term: 'past_recommended_start', at: T0 - 3 * MIN, margin_minutes: 0 }] });
   said(db, { id: 'c', level: 3, kind: 'at_risk', subject: 'deck', due: T0 - 2 * MIN, reason: [{ term: 'at_risk', short_minutes: 30, options: 0 }] });
   const c = coachingOf(db, T0);
   assert.deepEqual([c.nudge.id, c.waiting], ['c', 2]);
   assert.deepEqual(c.nudge.actions.map((x) => x.verb), ['ack', 'let_slip']);
+  // A message is shown while unread, below what is at stake.
+  const m = addMessage(db, T0 + MIN, 'Your buddy answered.', 'info', () => 'm1');
+  assert.deepEqual([coachingOf(db, T0 + MIN).nudge.id, coachingOf(db, T0 + MIN).waiting], ['c', 3]);
+  db.prepare("UPDATE nudges SET status = 'answered' WHERE id IN ('c', 's')").run();
+  assert.deepEqual([coachingOf(db, T0 + MIN).nudge.id, coachingOf(db, T0 + MIN).nudge.detail], [m, 'Your buddy answered.']);
+  markRead(db, T0 + 2 * MIN);
+  assert.equal(coachingOf(db, T0 + 2 * MIN).nudge, null);
 });
 
 test('pending: waiting rows due within 48 hours, soonest first, with the lead', () => {
