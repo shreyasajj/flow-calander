@@ -156,11 +156,13 @@ function drop(db, id, value) {
 export function note(db, meta, { makeId, now }) {
   const id = makeId();
   const summary = cut(meta.summary);
+  // A line with no images is undone only by the compensator its verb registers (undo.js COMPENSATORS): `undoable` says there is one.
+  const undoable = Boolean(meta.undoable);
   own(db, db.prepare(`INSERT INTO journal (id, ts, actor, kind, verb, entity_type, entity_id, summary, reason, capture_id, undoable, why_not)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'audit')`)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, now(), meta.actor, meta.kind ?? 'failure', meta.verb, meta.entity?.type ?? null, meta.entity?.id ?? null, summary,
-      meta.reason === undefined ? null : JSON.stringify(meta.reason), meta.captureId ?? null));
-  return { id, summary, undoable: false };
+      meta.reason === undefined ? null : JSON.stringify(meta.reason), meta.captureId ?? null, undoable ? 1 : 0, undoable ? null : 'audit'));
+  return { id, summary, undoable };
 }
 
 /**

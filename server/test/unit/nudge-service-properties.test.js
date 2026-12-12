@@ -225,8 +225,16 @@ function walk(seed) {
         case 'undo': {
           if (!lastLine) break;
           try {
+            const line = db.prepare('SELECT verb, reason FROM journal WHERE id = ?').get(lastLine);
             undo(db, lastLine, now, deps);
-            if (db.prepare("SELECT verb FROM journal WHERE id = ?").get(lastLine)?.verb === 'event.update') L.tally('event move undone');
+            if (line?.verb === 'event.update') L.tally('event move undone');
+            if (line?.verb === 'nudge.let_slip') {
+              // Taken back: that date speaks again.
+              const r = db.prepare('SELECT * FROM nudges WHERE id = ?').get(JSON.parse(line.reason).nudge_id);
+              slipped.delete(`${subjectKey(r)}:${r.fact}`);
+              answered.delete(r.id);
+              L.tally('let slip undone');
+            }
           } catch (e) {
             if (!e.code) throw e;
           }
@@ -395,7 +403,7 @@ function walk(seed) {
 }
 
 test('the walk is not trivial', (t) => {
-  t.diagnostic(['said aloud: leave', 'said aloud: up_next', 'said aloud: start', 'said aloud: last_call', 'said aloud: at_risk', 'said quietly by the budget', 'answered ack', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due', 'event moved back', 'event move undone', 'a day or more passed'].map((x) => `${x}: ${L.count(x)}`).join(', '));
+  t.diagnostic(['said aloud: leave', 'said aloud: up_next', 'said aloud: start', 'said aloud: last_call', 'said aloud: at_risk', 'said quietly by the budget', 'answered ack', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due', 'event moved back', 'event move undone', 'a day or more passed', 'let slip undone'].map((x) => `${x}: ${L.count(x)}`).join(', '));
   for (const name of ['said aloud: leave', 'said aloud: up_next', 'said aloud: at_risk', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due', 'event moved back', 'event move undone', 'a day or more passed']) {
     assert.ok(L.count(name) >= 3, `${name}: ${L.count(name)}`);
   }

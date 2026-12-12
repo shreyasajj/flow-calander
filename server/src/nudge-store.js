@@ -4,7 +4,7 @@
 // line for a pass; an answer that changes the owner's data is an ordinary act with its own line.
 // Takes the database as an argument; never imports ./db.js. deps = planInput's deps + { emit }.
 import { wantedNudges, decide, applyDecision, contextOf, answerFields, ANSWERS, HELD_UNWORKABLE, FINAL } from './nudges.js';
-import { nudgeWords, actionsOf, saidBack, quietWords, becauseWords, NO_LONGER } from './nudge-words.js';
+import { nudgeWords, actionsOf, saidBack, quietWords, becauseWords, quote, NO_LONGER } from './nudge-words.js';
 import { readFacts, dayEndOf } from './today.js';
 import { planInput, sessionsForPlan, actOn } from './scheduler.js';
 import { getKv, setKv, deleteKv, revision } from './plan-store.js';
@@ -14,6 +14,7 @@ import { expandBusy, dayOf, daySpan } from './day-windows.js';
 import { doableTasks } from './next-action.js';
 import { levelOf } from './autonomy.js';
 import { note, quoted, clockOf } from './journal.js';
+import { UndoError, COMPENSATORS } from './undo.js';
 import { startSession, closeFor, planAfter, SessionError } from './focus-sessions.js';
 import { dayWords } from './words.js';
 
@@ -201,41 +202,77 @@ export function answerNudge(db, now, deps, { id, verb, via = 'page', actor = 'us
     if (!ANSWERS[row.kind].includes(verb)) throw new NudgeError('not_offered', `A ${row.kind} nudge does not offer ${verb}`);
     const titles = titlesOf(db);
     const dayEnd = dayEndOf(planInput(db, now, deps), profileValues(db));
-    if (row.status === 'answered') {
+    // A button that names a task (Start, Done) is carried out whatever became of the row: answered
+    // with another verb (the first answer stands), withdrawn, resolved, expired or never said.
+    const acts = verb === 'start' || verb === 'done';
+    if (row.status === 'answered' && !(acts && row.answer !== verb)) {
       return { ok: true, already: true, said: saidBack(row.answer, row, { now, silencedUntil: row.silenced_until, dayEnd, titles }), nudge: viewOf(row, titles, now), journal: null };
     }
-    // Withdrawn, resolved, expired or never said: a button that names a task is still carried out.
     const gone = FINAL.has(row.status) || now >= row.expires_at;
-    if (gone && verb !== 'start' && verb !== 'done') return { ok: true, already: false, said: NO_LONGER, nudge: viewOf(row, titles, now), journal: null };
+    if (gone && !acts) return { ok: true, already: false, said: NO_LONGER, nudge: viewOf(row, titles, now), journal: null };
     let extra = {};
     let journal = null;
     if (verb === 'start') {
       const r = startSession(db, now, deps, { taskId: row.subject_id, actor, captureId });
-      extra = { session: r.session, schedule: r.schedule };
+      extra = { session: r.session, ended: r.ended, schedule: r.schedule };
       journal = r.journal;
     } else if (verb === 'done') {
       ({ journal, ...extra } = markDone(db, now, deps, row.subject_id, { actor, captureId }));
     }
-    const all = db.prepare("SELECT * FROM nudges WHERE subject_type IS ? AND subject_id IS ? AND kind <> 'message'").all(row.subject_type, row.subject_id).map(fromDb);
-    const set = answerFields(all, row, verb, now, { via, dayEnd });
-    db.prepare('UPDATE nudges SET status = @status, answer = @answer, answered_at = @answered_at, answered_via = @answered_via, silenced_until = @silenced_until, updated_at = @now WHERE id = @id')
-      .run({ ...set, now, id: row.id });
-    if (verb === 'let_slip') {
-      // Every waiting nudge about that date goes with it; none is made while the date is the same.
-      db.prepare("UPDATE nudges SET status = 'withdrawn', why = 'let_slip', updated_at = ? WHERE subject_type IS ? AND subject_id IS ? AND fact IS ? AND status IN ('pending', 'held')")
-        .run(now, row.subject_type, row.subject_id, row.fact);
-      const deadline = row.reason.find((t) => t.term === 'deadline');
-      journal = note(db, {
-        actor, captureId, verb: 'nudge.let_slip', kind: 'action', entity: { type: 'task', id: row.subject_id },
-        summary: `Let ${quoted(titles[row.subject_id] ?? 'a task')} slip${deadline ? ` past ${whenOf(deadline.deadline_ts, now)}` : ''}`,
-        reason: { nudge_id: row.id, deadline_ts: deadline?.deadline_ts ?? null },
-      }, clock(deps, now));
+    if (row.status === 'answered') {
+      deps.emit('nudges.changed');
+      return { ok: true, already: false, said: saidAfter(verb, row, extra, { now, dayEnd, titles }), nudge: viewOf(row, titles, now), journal, ...extra };
     }
-    const said = saidBack(verb, row, { now, silencedUntil: set.silenced_until, dayEnd, titles });
-    deps.emit('nudges.changed');
-    return { ok: true, already: false, said, nudge: nudgeOf(db, row.id, now), journal, ...extra };
+    return answerRow(db, now, deps, row, verb, { via, actor, captureId, dayEnd, titles, journal, extra });
   })();
 }
+
+/** What is said back to an answer; to a Start that stopped another session, which one. */
+function saidAfter(verb, row, extra, { now, silencedUntil = null, dayEnd, titles }) {
+  const said = saidBack(verb, row, { now, silencedUntil, dayEnd, titles });
+  return extra.ended ? `${said} Stopped ${quote(titles[extra.ended.task_id])}.` : said;
+}
+
+/** The answer written on an open (or withdrawn) row, and what it does beyond the act: a silence, a let-slip. */
+function answerRow(db, now, deps, row, verb, { via, actor, captureId, dayEnd, titles, journal: acted, extra }) {
+  let journal = acted;
+  const all = db.prepare("SELECT * FROM nudges WHERE subject_type IS ? AND subject_id IS ? AND kind <> 'message'").all(row.subject_type, row.subject_id).map(fromDb);
+  const set = answerFields(all, row, verb, now, { via, dayEnd });
+  db.prepare('UPDATE nudges SET status = @status, answer = @answer, answered_at = @answered_at, answered_via = @answered_via, silenced_until = @silenced_until, updated_at = @now WHERE id = @id')
+    .run({ ...set, now, id: row.id });
+  if (verb === 'let_slip') {
+    // Every waiting nudge about that date goes with it; none is made while the date is the same.
+    db.prepare("UPDATE nudges SET status = 'withdrawn', why = 'let_slip', updated_at = ? WHERE subject_type IS ? AND subject_id IS ? AND fact IS ? AND status IN ('pending', 'held')")
+      .run(now, row.subject_type, row.subject_id, row.fact);
+    const deadline = row.reason.find((t) => t.term === 'deadline');
+    journal = note(db, {
+      actor, captureId, verb: 'nudge.let_slip', kind: 'action', entity: { type: 'task', id: row.subject_id }, undoable: true,
+      summary: `Let ${quoted(titles[row.subject_id] ?? 'a task')} slip${deadline ? ` past ${whenOf(deadline.deadline_ts, now)}` : ''}`,
+      reason: { nudge_id: row.id, deadline_ts: deadline?.deadline_ts ?? null },
+    }, clock(deps, now));
+  }
+  const said = saidAfter(verb, row, extra, { now, silencedUntil: set.silenced_until, dayEnd, titles });
+  deps.emit('nudges.changed');
+  return { ok: true, already: false, said, nudge: nudgeOf(db, row.id, now), journal, ...extra };
+}
+
+/**
+ * The undo of Let it slip (undo.js COMPENSATORS): the row is as it was before the answer (said, or,
+ * never said, withdrawn as no longer wanted so that the next pass judges it again), and every row
+ * the let-slip withdrew is withdrawn as no longer wanted: the next pass makes again what is still true.
+ * Refused when the row was answered otherwise since.
+ */
+function undoLetSlip(db, entry, now) {
+  const { nudge_id: id } = JSON.parse(entry.reason);
+  const row = rowOf(db, id);
+  if (!row || row.status !== 'answered' || row.answer !== 'let_slip') throw new UndoError('moved_on', 'Not taken back: that nudge has been answered since. Nothing was changed.');
+  db.prepare(`UPDATE nudges SET status = CASE WHEN sent_at IS NULL THEN 'withdrawn' ELSE 'sent' END, why = CASE WHEN sent_at IS NULL THEN 'gone' ELSE NULL END,
+    answer = NULL, answered_at = NULL, answered_via = NULL, silenced_until = NULL, updated_at = ? WHERE id = ?`).run(now, id);
+  db.prepare("UPDATE nudges SET why = 'gone', updated_at = ? WHERE subject_type IS ? AND subject_id IS ? AND fact IS ? AND status = 'withdrawn' AND why = 'let_slip'")
+    .run(now, row.subject_type, row.subject_id, row.fact);
+  return [];
+}
+COMPENSATORS.set('nudge.let_slip', undoLetSlip);
 
 /** "Friday 12 PM", "today 5 PM". */
 const whenOf = (ts, now) => `${dayWords(ts, now).replace(/^on /, '') || 'today'} ${clockOf(ts)}`;

@@ -416,7 +416,7 @@ test('Let it slip leaves one line and silences the task; a new date speaks', () 
   const out = answerNudge(db, T0 + MIN, deps, { id: risk.id, verb: 'let_slip' });
   assert.equal(out.said, 'OK. Nothing more about ‘Report’ unless its date changes.');
   assert.deepEqual(db.prepare("SELECT kind, verb, summary, undoable, why_not FROM journal WHERE verb = 'nudge.let_slip'").all(),
-    [{ kind: 'action', verb: 'nudge.let_slip', summary: 'Let ‘Report’ slip past today 2 PM', undoable: 0, why_not: 'audit' }]);
+    [{ kind: 'action', verb: 'nudge.let_slip', summary: 'Let ‘Report’ slip past today 2 PM', undoable: 1, why_not: null }]);
   bumpRevision(db);
   pass(db, T0 + 2 * MIN, deps);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE subject_id = 'report' AND fact = ? AND status IN ('pending', 'held', 'sent')").get(String(due)).n, 0);
@@ -426,11 +426,59 @@ test('Let it slip leaves one line and silences the task; a new date speaks', () 
   assert.deepEqual(byKind(db, 'at_risk').map((r) => [r.fact, r.status]), [[String(due), 'answered'], [String(due + H), 'sent']]);
 });
 
+test('Let it slip is undone: the row is said again as it was, and what it withdrew comes back when still true', () => {
+  const due = T0 + 4 * H;
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 600, deadline_ts: due, deadline_kind: 'hard' }] });
+  pass(db, T0 - MIN, deps);
+  db.prepare("UPDATE nudges SET status = 'sent', sent_at = ? WHERE kind = 'at_risk'").run(T0);
+  const risk = byKind(db, 'at_risk')[0];
+  // Something else about that date waits.
+  db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, created_at, updated_at)
+    VALUES ('w1', 'start:report:x', 'start', 'task', 'report', ?, 1, ?, ?, 'T', 'B', 'D', '[]', 'pending', 1, 1)`).run(String(due), T0 + H, T0 + 2 * H);
+  const out = answerNudge(db, T0 + MIN, deps, { id: risk.id, verb: 'let_slip' });
+  assert.equal(out.journal.undoable, true);
+  assert.equal(db.prepare("SELECT why FROM nudges WHERE id = 'w1'").get().why, 'let_slip');
+  const back = undo(db, out.journal.id, T0 + 2 * MIN, deps);
+  assert.equal(back.undone.summary, 'Let ‘Report’ slip past today 2 PM');
+  assert.deepEqual({ ...db.prepare('SELECT status, answer, answered_at, silenced_until FROM nudges WHERE id = ?').get(risk.id) }, { status: 'sent', answer: null, answered_at: null, silenced_until: null });
+  assert.deepEqual({ ...db.prepare("SELECT status, why FROM nudges WHERE id = 'w1'").get() }, { status: 'withdrawn', why: 'gone' });
+  // Undone twice: refused.
+  assert.throws(() => undo(db, out.journal.id, T0 + 3 * MIN, deps), (e) => e.code === 'already_undone');
+  // Answered since: the undo is refused, nothing changed.
+  const again = answerNudge(db, T0 + 4 * MIN, deps, { id: risk.id, verb: 'let_slip' });
+  answerNudgeRow(db, risk.id);
+  assert.throws(() => undo(db, again.journal.id, T0 + 5 * MIN, deps), (e) => e.code === 'moved_on');
+});
+
+/** The row answered by hand with another verb since (as a second device would have, had it been allowed). */
+const answerNudgeRow = (db, id) => db.prepare("UPDATE nudges SET answer = 'ack' WHERE id = ?").run(id);
+
+test('Start or Done on a row answered with another verb is still carried out; the first answer stands', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }, { id: 'deck', title: 'Deck' }] });
+  said(db, { id: 'x1' });
+  answerNudge(db, T0, deps, { id: 'x1', verb: 'not_now' });
+  const started = answerNudge(db, T0 + MIN, deps, { id: 'x1', verb: 'start' });
+  assert.deepEqual([started.already, started.session.task_id, started.nudge.answer, started.said], [false, 'report', 'not_now', 'Started ‘Report’.']);
+  // Start on the same task again: the session is neither ended nor doubled.
+  const twice = answerNudge(db, T0 + 2 * MIN, deps, { id: 'x1', verb: 'start' });
+  assert.deepEqual([twice.session.id, twice.ended ?? null], [started.session.id, null]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM focus_sessions WHERE task_id = 'report'").get().n, 1);
+  // Start on another task: the one running is stopped, and the reply says so.
+  said(db, { id: 'x2', subject: 'deck' });
+  const other = answerNudge(db, T0 + 3 * MIN, deps, { id: 'x2', verb: 'start' });
+  assert.equal(other.ended.task_id, 'report');
+  assert.equal(other.said, 'Started ‘Deck’. Stopped ‘Report’.');
+  said(db, { id: 'x3', subject: 'deck' });
+  answerNudge(db, T0 + 4 * MIN, deps, { id: 'x3', verb: 'not_now' });
+  const done = answerNudge(db, T0 + 5 * MIN, deps, { id: 'x3', verb: 'done' });
+  assert.deepEqual([done.already, done.task.status, done.nudge.answer], [false, 'done', 'not_now']);
+});
+
 test('answered twice: the first stands; what a row no longer offers, and what it never offered', () => {
   const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
   said(db, { id: 'x1' });
   answerNudge(db, T0, deps, { id: 'x1', verb: 'not_now' });
-  const again = answerNudge(db, T0 + MIN, deps, { id: 'x1', verb: 'done' });
+  const again = answerNudge(db, T0 + MIN, deps, { id: 'x1', verb: 'not_now' });
   assert.deepEqual([again.already, again.nudge.answer, again.said], [true, 'not_now', 'OK. Nothing more about this today.']);
   assert.equal(db.prepare("SELECT status FROM tasks WHERE id = 'report'").get().status, 'todo');
   said(db, { id: 'x2', due: T0 - 2 * H, expires: T0 - H });
