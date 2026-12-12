@@ -3,7 +3,7 @@ process.env.TZ = 'UTC';
 // start of everything with a date (obligationsOf).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CLASSES, classOf, isOwed, obligationsOf, MIN_MARGIN_MINUTES } from '../../src/obligations.js';
+import { CLASSES, classOf, isOwed, obligationsOf, confirmLatest, MIN_MARGIN_MINUTES } from '../../src/obligations.js';
 import { CONTEXTS } from '../../src/profile.js';
 import { planSchedule } from '../../src/plan.js';
 
@@ -279,3 +279,16 @@ test('a stored plan read after an event covers all the time before the date: its
   assert.deepEqual([o.latest_start, o.recommended_start, o.follows_plan, o.estimated], [at(0, 9), at(0, 9), true, true]);
 });
 
+
+test('confirmLatest: two whole plans say the latest start is true', () => {
+  // Three hours due at 3:45 PM, half an hour of it reported; its block began at 12:30 PM and it is 1 PM.
+  // Two hours left: latest start 1:15 PM.
+  const r = hard('r', 180, at(0, 15, 45), { done_minutes: 30 });
+  const inp = input([r], { now: at(0, 13) });
+  const p = planSchedule({ ...inp, previous: [{ id: 'b0', task_id: 'r', start_ts: at(0, 12, 30), end_ts: at(0, 14, 30), seq: 0, locked: 0 }], makeId: () => 'x' });
+  assert.equal(one(inp, p)('r').latest_start, at(0, 13, 15));
+  assert.equal(confirmLatest(inp, p, r, at(0, 13, 15)), true);
+  // Not the latest: a quarter hour later still meets it (one earlier), or does not meet it (one later).
+  assert.equal(confirmLatest(inp, p, r, at(0, 13)), false);
+  assert.equal(confirmLatest(inp, p, r, at(0, 13, 30)), false);
+});

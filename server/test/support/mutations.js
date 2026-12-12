@@ -113,4 +113,30 @@ export const MUTATIONS = {
     edits: [['src/freedom.js', '  if (held) return { free: false,', '  if (held && false) return { free: false,']],
     must: ['session: free is never said while a session is held'],
   },
+  // Phase 7 Task 7: what Flow says (nudge-properties.test.js).
+  'a gentle nudge is said in a session': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', "const holding = (nudge.level >= 3 ? ['night'] : CONTEXTS)", "const holding = (nudge.level >= 3 ? ['night'] : nudge.level === 1 ? ['night', 'time_off', 'quiet'] : CONTEXTS)"]],
+    must: ['N2 not while it cannot matter: nothing at night but a leave, nothing gentle in a session, time off or quiet, level 0 never sounds'],
+  },
+  'the budget has no gap between two about one subject': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', '    || about.some((x) => x.at > now - BUDGET.subjectGapMs);', '    || false;']],
+    must: ['N1 the budget: six sounding in an hour, two gentle, eight gentle a day, two a day about one subject, three hours apart, one gentle a pass'],
+  },
+  'a said nudge is said again': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', "} else if (r.status === 'pending' || r.status === 'held') {", "} else if (r.status === 'pending' || r.status === 'held' || r.status === 'sent') {"]],
+    must: ['N5 once: a key is made once and said once, and deciding again on the result changes nothing'],
+  },
+  'a nudge no longer wanted is never withdrawn': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', "      else out.withdraw.push({ id: r.id, why: 'gone' });", '      else void r;']],
+    must: ['N8 obsolete means gone: a row no longer wanted is withdrawn or resolved in that pass, and a moved block is announced at its new time'],
+  },
+  '"Not now" is forgotten': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', ' || (r.level < 3 && (silenced.get(s) ?? -Infinity) > now)', '']],
+    must: ['N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle while silenced, nothing about a date let slip'],
+  },
 };

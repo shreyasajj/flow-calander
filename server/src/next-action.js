@@ -243,3 +243,9 @@ function doableRule(input, plan, obligations) {
 export function doableNow(input, plan, obligations, task) {
   return doableRule(input, plan, obligations).doable(task);
 }
+
+/** The ids of those of `tasks` that doableNow would say can be done now, read once. → Set */
+export function doableTasks(input, plan, obligations, tasks) {
+  const { doable } = doableRule(input, plan, obligations);
+  return new Set(tasks.filter((t) => doable(t)).map((t) => t.id));
+}

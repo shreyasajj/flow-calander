@@ -3,12 +3,13 @@ process.env.TZ = 'UTC';
 // (wantedNudges), each kind with a fixture built by hand.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { wantedNudges, TIME_OFF, LAST_CALL_MS } from '../../src/nudges.js';
+import { wantedNudges, decide, applyDecision, passes, contextOf, answerFields, KINDS, CONTEXTS, TIME_OFF, LAST_CALL_MS } from '../../src/nudges.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { planSchedule } from '../../src/plan.js';
 import { TIME_OFF_TITLE } from '../../src/time-off.js';
 
 const MIN = 60 * 1000;
+const HOUR = 60 * MIN;
 /** Monday 7 January 2030 is day 0; times in UTC. */
 const at = (day, h, m = 0) => Date.UTC(2030, 0, 7 + day, h, m);
 const days = Array.from({ length: 14 }, (_, i) => i - 2);
@@ -180,4 +181,219 @@ test('nothing beyond the horizon; soonest first, ties by key', () => {
   const e = (id, h) => ({ id, title: id, start_ts: at(0, h), end_ts: at(0, h + 1) });
   const wanted = wantedNudges({ input: input({ events: [e('b', 12), e('a', 12), e('c', 13)] }), plan: plan(), obligations: [], lead: 5 * MIN }, { horizonMs: 150 * MIN });
   assert.deepEqual(wanted.map((n) => n.subject.id), ['a', 'b']);
+});
+
+// ---------- whether, when and how (decide, passes, applyDecision) ----------
+
+const T = at(0, 12);
+const NONE = { night: null, session: null, time_off: null, quiet: null };
+const DAY = { from: at(0, 0), to: at(1, 0) };
+/** A wanted nudge about task (or event, for a leave) `id`. */
+const w = (kind, id, { level = 1, due = T, expires = T + 60 * MIN, fact = String(at(4, 12)), estimated = false, key } = {}) => ({
+  key: key ?? `${kind}:${id}:${fact}`, kind, subject: { type: kind === 'leave' ? 'event' : 'task', id }, fact, level, estimated,
+  due_at: due, expires_at: expires, reason: [{ term: 'deadline', deadline_ts: Number(fact), deadline_kind: 'soft' }],
+});
+const ids2 = () => { let n = 0; return () => `n${++n}`; };
+/** One pass: decide, then apply. → { decision, rows } */
+const step = (wanted, rows, now, { context = NONE, armed = true, doable = new Set(['a', 'b', 'c', 'd', 'e', 'f', 'g']), makeId = ids2() } = {}) => {
+  // As wantedNudges says it: a due_at before now is now.
+  const decision = decide(wanted.map((x) => ({ ...x, due_at: Math.max(x.due_at, now) })), rows, context, now, { armed, doable, day: DAY, makeId });
+  return { decision, rows: applyDecision(rows, decision, now) };
+};
+const statusOf = (rows, key) => rows.find((r) => r.key === key)?.status;
+const EMPTY = { create: [], move: [], withdraw: [], resolve: [], expire: [], hold: [], deliver: [] };
+
+test('passes: 7 kinds × 4 levels × the 16 contexts, against the table', () => {
+  const UNTIL = { night: 420, session: 60, time_off: 120, quiet: 180 };
+  // For each set of contexts (n night, s session, t time off, q quiet): what holds a nudge below
+  // level 3 that is not a leave, and what holds one at level 3. A leave is never held.
+  const TABLE = {
+    '': [null, null], n: ['night', 'night'], s: ['session', null], t: ['time_off', null], q: ['quiet', null],
+    ns: ['session', 'night'], nt: ['time_off', 'night'], nq: ['quiet', 'night'], st: ['session', null], sq: ['session', null], tq: ['time_off', null],
+    nst: ['session', 'night'], nsq: ['session', 'night'], ntq: ['time_off', 'night'], stq: ['session', null], nstq: ['session', 'night'],
+  };
+  const LETTERS = { night: 'n', session: 's', time_off: 't', quiet: 'q' };
+  let judged = 0;
+  for (let mask = 0; mask < 16; mask++) {
+    const on = CONTEXTS.filter((_, i) => mask & (1 << i));
+    const context = { ...NONE, ...Object.fromEntries(on.map((c) => [c, { until: T + UNTIL[c] * MIN }])) };
+    const [gentle, strong] = TABLE[on.map((c) => LETTERS[c]).join('')];
+    for (const kind of KINDS) {
+      for (const level of [0, 1, 2, 3]) {
+        const why = kind === 'leave' ? null : level === 3 ? strong : gentle;
+        assert.deepEqual(passes({ kind, level }, context), why && { why, until: context[why].until }, `${kind} ${level} ${on}`);
+        judged += 1;
+      }
+    }
+  }
+  assert.equal(judged, 16 * 7 * 4);
+});
+
+test('contextOf: a night, a session, time off and quiet that cover now, each with its end', () => {
+  const inp = input({ now: T, events: [{ id: 'off', title: TIME_OFF, start_ts: T - HOUR, end_ts: T + HOUR }, { id: 'x', title: 'Lunch', start_ts: T, end_ts: T + 2 * HOUR }] });
+  assert.deepEqual(contextOf({ input: inp, night: [{ start_ts: T - HOUR, end_ts: T + 5 * HOUR }], session: { until: T + 30 * MIN }, quietUntil: T + 2 * HOUR }, T), {
+    night: { until: T + 5 * HOUR }, session: { until: T + 30 * MIN }, time_off: { until: T + HOUR }, quiet: { until: T + 2 * HOUR },
+  });
+  assert.deepEqual(contextOf({ input: inp, session: { until: T }, quietUntil: T }, T + HOUR), NONE);
+});
+
+test('a row past its time is expired and never said', () => {
+  const { rows } = step([w('start', 'a', { due: T + 10 * MIN, expires: T + 20 * MIN })], [], T);
+  const later = step([], rows, T + 20 * MIN);
+  assert.deepEqual(later.decision.expire, ['n1']);
+  assert.deepEqual(later.decision.deliver, []);
+  assert.equal(later.rows[0].status, 'expired');
+});
+
+test('a key no longer wanted: withdrawn before it was said, resolved after', () => {
+  const a = w('start', 'a');
+  const b = w('start', 'b', { due: T + 30 * MIN });
+  const { rows } = step([a, b], [], T);
+  assert.deepEqual([statusOf(rows, a.key), statusOf(rows, b.key)], ['sent', 'pending']);
+  const gone = step([], rows, T + 10 * MIN);
+  assert.deepEqual(gone.decision.resolve, ['n1']);
+  assert.deepEqual(gone.decision.withdraw, [{ id: 'n2', why: 'gone' }]);
+  assert.deepEqual(gone.rows.map((r) => r.status), ['resolved', 'withdrawn']);
+});
+
+test('held at night until the night ends, then said if still wanted, dropped if not', () => {
+  const night = { ...NONE, night: { until: T + 2 * HOUR } };
+  const a = w('start', 'a', { expires: T + 5 * HOUR });
+  const b = w('start', 'b', { expires: T + 5 * HOUR });
+  const { rows } = step([a, b], [], T, { context: night });
+  assert.deepEqual(rows.map((r) => [r.status, r.why, r.held_until]), [['held', 'night', T + 2 * HOUR], ['held', 'night', T + 2 * HOUR]]);
+  // Still night: nothing written.
+  assert.deepEqual(step([{ ...a, due_at: T + HOUR }, { ...b, due_at: T + HOUR }], rows, T + HOUR, { context: night }).decision, EMPTY);
+  const morning = step([{ ...a, due_at: T + 2 * HOUR }], rows, T + 2 * HOUR);
+  assert.deepEqual(morning.decision.deliver, [{ id: 'n1', quiet: false }]);
+  assert.deepEqual(morning.decision.withdraw, [{ id: 'n2', why: 'gone' }]);
+  assert.deepEqual(morning.rows[0].held, [{ why: 'night', from: T, until: T + 2 * HOUR }]);
+});
+
+test('held in a session and released when it ends: in order, one sound', () => {
+  const session = { ...NONE, session: { until: T + HOUR } };
+  const wanted = [w('up_next', 'a', { level: 0 }), w('start', 'b', { due: T + 5 * MIN }), w('up_next', 'c', { due: T + 10 * MIN })];
+  const { rows } = step(wanted, [], T + 10 * MIN, { context: session });
+  assert.deepEqual(rows.map((r) => r.why), ['session', 'session', 'session']);
+  const after = step(wanted.map((x) => ({ ...x, due_at: T + HOUR })), rows, T + HOUR);
+  // Level 3 first, then 2, then the rest by due_at (here all due at once: by key); one gentle sound a pass.
+  assert.deepEqual(after.decision.deliver, [{ id: 'n2', quiet: false }, { id: 'n1', quiet: true }, { id: 'n3', quiet: true }]);
+});
+
+test('a task that cannot be worked on now is held, and said when it can', () => {
+  const a = w('start', 'a');
+  const { rows } = step([a], [], T, { doable: new Set() });
+  assert.deepEqual([rows[0].status, rows[0].why, rows[0].held_until], ['held', 'not_workable', null]);
+  assert.deepEqual(step([a], rows, T + MIN, { doable: new Set() }).decision, EMPTY);
+  assert.deepEqual(step([a], rows, T + 2 * MIN).decision.deliver, [{ id: 'n1', quiet: false }]);
+  // An event's leave does not ask whether a task can be worked on.
+  assert.deepEqual(step([w('leave', 'e', { level: 2 })], [], T, { doable: new Set() }).decision.deliver, [{ id: 'n1', quiet: false }]);
+});
+
+test('a third gentle nudge within the hour is said quietly', () => {
+  let rows = [];
+  const quiet = [];
+  for (const [i, id] of ['a', 'b', 'c'].entries()) {
+    const now = T + i * 20 * MIN;
+    const r = step([w('start', id, { due: now })], rows, now, { makeId: () => id });
+    rows = r.rows;
+    quiet.push(r.decision.deliver[0].quiet);
+  }
+  assert.deepEqual(quiet, [false, false, true]);
+  // An hour after the first, a gentle one sounds again.
+  assert.deepEqual(step([w('start', 'd', { due: T + 61 * MIN })], rows, T + 61 * MIN, { makeId: () => 'd' }).decision.deliver, [{ id: 'd', quiet: false }]);
+});
+
+test('a second about the same task within three hours is said quietly', () => {
+  const first = step([w('start', 'a')], [], T);
+  const call = w('last_call', 'a', { due: T + 2 * HOUR, expires: T + 3 * HOUR });
+  const second = step([call], first.rows, T + 2 * HOUR, { makeId: () => 'x' });
+  assert.deepEqual(second.decision.deliver, [{ id: 'x', quiet: true }]);
+  // Three hours on, it sounds.
+  const later = step([{ ...call, key: 'k2', due_at: T + 3 * HOUR, expires_at: T + 4 * HOUR }], first.rows, T + 3 * HOUR, { makeId: () => 'y' });
+  assert.deepEqual(later.decision.deliver, [{ id: 'y', quiet: false }]);
+});
+
+test('six in the hour: the seventh is quiet whatever its level', () => {
+  let rows = [];
+  const quiet = [];
+  for (let i = 0; i < 7; i++) {
+    const now = T + i * 5 * MIN;
+    const r = step([w('leave', `e${i}`, { level: 2, due: now, expires: now + 10 * MIN })], rows, now, { makeId: () => `e${i}` });
+    rows = r.rows;
+    quiet.push(r.decision.deliver[0].quiet);
+  }
+  assert.deepEqual(quiet, [false, false, false, false, false, false, true]);
+});
+
+test('level 0 is never sounded, and does not count against the budget', () => {
+  let rows = [];
+  for (const [i, id] of ['a', 'b', 'c'].entries()) {
+    const r = step([w('up_next', id, { level: 0, due: T + i * MIN })], rows, T + i * MIN, { makeId: () => id });
+    assert.deepEqual(r.decision.deliver, [{ id, quiet: true }]);
+    rows = r.rows;
+  }
+  assert.deepEqual(step([w('start', 'd', { due: T + 3 * MIN })], rows, T + 3 * MIN, { makeId: () => 'd' }).decision.deliver, [{ id: 'd', quiet: false }]);
+});
+
+test('not now on a soft date: nothing about it today; on a hard date: nothing until its last call, which is said', () => {
+  // Soft: silenced to the end of the owner's day.
+  const start = w('start', 'a', { expires: T + 10 * HOUR });
+  const first = step([start], [], T);
+  const soft = first.rows.map((r) => ({ ...r, ...answerFields(first.rows, r, 'not_now', T + MIN, { dayEnd: DAY.to }) }));
+  assert.equal(soft[0].silenced_until, DAY.to);
+  const upNext = w('up_next', 'a', { key: 'up_next:blk:1', due: T + 3 * HOUR, expires: T + 4 * HOUR });
+  assert.deepEqual(step([upNext], soft, T + 3 * HOUR).decision.withdraw, [{ id: 'n1', why: 'silenced' }]);
+  // Hard: silenced until the last call's due_at; the last call is said then.
+  const call = w('last_call', 'a', { level: 3, due: T + 2 * HOUR, expires: T + 2 * HOUR + 15 * MIN });
+  const both = step([start, call], [], T);
+  const sent = both.rows.find((r) => r.kind === 'start');
+  const hard = both.rows.map((r) => (r === sent ? { ...r, ...answerFields(both.rows, r, 'not_now', T + MIN, { dayEnd: DAY.to }) } : r));
+  assert.equal(hard.find((r) => r.kind === 'start').silenced_until, T + 2 * HOUR);
+  assert.deepEqual(step([{ ...upNext, due_at: T + HOUR }, call], hard, T + HOUR).decision.withdraw, [{ id: 'n1', why: 'silenced' }]);
+  assert.deepEqual(step([call], hard, T + 2 * HOUR).decision.deliver, [{ id: 'n2', quiet: false }]);
+});
+
+test('let slip: nothing about that task while its date is the same; a new date speaks', () => {
+  const first = step([w('at_risk', 'a', { level: 3 }), w('last_call', 'a', { due: T + HOUR, expires: T + 2 * HOUR })], [], T);
+  const slipped = first.rows.map((r) => (r.kind === 'at_risk' ? { ...r, ...answerFields(first.rows, r, 'let_slip', T + MIN, { dayEnd: DAY.to }) } : r));
+  const same = step([w('last_call', 'a', { due: T + HOUR, expires: T + 2 * HOUR }), w('up_next', 'a', { key: 'up_next:blk:1', due: T + HOUR })], slipped, T + HOUR);
+  assert.deepEqual(same.decision.create, []);
+  assert.deepEqual(same.decision.withdraw, [{ id: 'n2', why: 'silenced' }]);
+  const moved = String(at(5, 12));
+  const later = step([w('start', 'a', { fact: moved, due: T + 2 * HOUR, expires: T + 3 * HOUR })], same.rows, T + 2 * HOUR, { makeId: () => 'new' });
+  assert.deepEqual(later.decision.deliver, [{ id: 'new', quiet: false }]);
+});
+
+test('arming: what is already due is recorded and not said', () => {
+  const { decision, rows } = step([w('leave', 'e', { level: 2 }), w('start', 'a', { due: T + HOUR, expires: T + 2 * HOUR })], [], T, { armed: false });
+  assert.deepEqual(decision.deliver, []);
+  assert.deepEqual(rows.map((r) => r.status), ['baseline', 'pending']);
+  // Armed, the later one is said at its time and the first never.
+  assert.deepEqual(step([w('start', 'a', { due: T + HOUR, expires: T + 2 * HOUR })], rows, T + HOUR).decision.deliver, [{ id: 'n2', quiet: false }]);
+});
+
+test('a wanted change moves a waiting row; a held one whose time moved ahead waits again', () => {
+  const a = w('up_next', 'a', { due: T + HOUR, expires: T + 2 * HOUR });
+  const { rows } = step([a], [], T);
+  const moved = step([{ ...a, due_at: T + 90 * MIN }], rows, T);
+  assert.deepEqual(moved.decision.move, [{ id: 'n1', due_at: T + 90 * MIN, expires_at: T + 2 * HOUR, level: 1, estimated: false, reason: a.reason }]);
+  const held = step([{ ...a, due_at: T + HOUR }], rows, T + HOUR, { doable: new Set() }).rows;
+  assert.equal(held[0].status, 'held');
+  assert.equal(applyDecision(held, { ...EMPTY, move: [{ id: 'n1', due_at: T + 2 * HOUR, expires_at: T + 3 * HOUR, level: 1, estimated: false, reason: a.reason }] }, T + HOUR)[0].status, 'pending');
+  // Words are made again for a created or moved row.
+  const words = (r) => ({ title: 'T', body: `due ${r.due_at}`, detail: 'D' });
+  assert.equal(applyDecision(rows, moved.decision, T, { words })[0].body, `due ${T + 90 * MIN}`);
+});
+
+test('deciding again on the result changes nothing', () => {
+  const wanted = [w('leave', 'e', { level: 2 }), w('start', 'a'), w('start', 'b'), w('up_next', 'c', { due: T + HOUR }), w('start', 'd', { due: T - HOUR })];
+  const once = step(wanted, [], T, { context: { ...NONE, quiet: { until: T + 30 * MIN } }, doable: new Set(['a', 'c']) });
+  const again = decide(wanted.map((x) => ({ ...x, due_at: Math.max(x.due_at, T) })), once.rows, { ...NONE, quiet: { until: T + 30 * MIN } }, T, { armed: true, doable: new Set(['a', 'c']), day: DAY, makeId: ids2() });
+  assert.deepEqual(again, EMPTY);
+});
+
+test('a pin of a task whose date has passed calls for nothing', () => {
+  const late = task('late', { deadline_ts: at(0, 9), deadline_kind: 'hard' });
+  assert.deepEqual(want(input({ tasks: [late] }), plan({ blocks: [block('p1', 'late', at(0, 18), at(0, 19), { locked: 1 })] })), []);
 });

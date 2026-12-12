@@ -2,7 +2,7 @@ process.env.TZ = 'UTC';
 // Unit: the one next action (next-action.js): one rule, read top to bottom, with its reasons.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextAction, doableNow, TERMS } from '../../src/next-action.js';
+import { nextAction, doableNow, doableTasks, TERMS } from '../../src/next-action.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { freedomOf } from '../../src/freedom.js';
 
@@ -237,4 +237,11 @@ test('doableNow says what nextAction\'s rule says: it fits, a pin is in the way,
   assert.equal(doable(morning, pinned, report), null);
   // A personal task inside fixed work hours.
   assert.equal(doable(morning, plan(), gym), null);
+});
+
+test('doableTasks reads the rule once for many tasks, as doableNow does one at a time', () => {
+  const report = task('report');
+  const gym = task('gym', { category: 'personal' });
+  const morning = input({ tasks: [report, gym], now: at(0, 10) });
+  assert.deepEqual([...doableTasks(morning, plan(), obligationsOf(morning, plan()), [report, gym])], ['report']);
 });

@@ -1,4 +1,214 @@
 {
+ "nudges America/New_York": {
+  "N4 every row is explained by known terms, and a second reading of the facts finds the same nudges": [
+   6023,
+   "b155620f2231"
+  ],
+  "N5 once: a key is made once and said once, and deciding again on the result changes nothing": [
+   6023,
+   "b155620f2231"
+  ],
+  "N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle while silenced, nothing about a date let slip": [
+   5033,
+   "bb416ec53444"
+  ],
+  "N9 levels follow what is at stake, and for one date a start, a last call and an at-risk sound at most once each": [
+   6023,
+   "b155620f2231"
+  ],
+  "N1 the budget: six sounding in an hour, two gentle, eight gentle a day, two a day about one subject, three hours apart, one gentle a pass": [
+   3061,
+   "e25a91366f23"
+  ],
+  "N2 not while it cannot matter: nothing at night but a leave, nothing gentle in a session, time off or quiet, level 0 never sounds": [
+   3281,
+   "3c6b3201db38"
+  ],
+  "N3 still possible: at delivery its time has not passed and the owner can act on it": [
+   3281,
+   "3c6b3201db38"
+  ],
+  "N8 obsolete means gone: a row no longer wanted is withdrawn or resolved in that pass, and a moved block is announced at its new time": [
+   3639,
+   "2b13a84ace65"
+  ],
+  "N18 a last call at level 3 is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not": [
+   143,
+   "bc7c5061c466"
+  ],
+  "N7 a changed fact may speak: what is wanted about a subject let slip at another fact is made": [
+   4,
+   "63ac6025d717"
+  ],
+  "tally said aloud: leave": [
+   2254
+  ],
+  "tally said aloud: up_next": [
+   542
+  ],
+  "tally said aloud: start": [
+   2
+  ],
+  "tally said aloud: last_call": [
+   64
+  ],
+  "tally said aloud: at_risk": [
+   372
+  ],
+  "tally held by night, then said": [
+   20
+  ],
+  "tally held by a context, then said": [
+   21
+  ],
+  "tally held, then dropped as no longer true": [
+   575
+  ],
+  "tally withdrawn by a moved block": [
+   1208
+  ],
+  "tally answered not_now": [
+   31
+  ],
+  "tally answered let_slip": [
+   56
+  ],
+  "tally said after its date changed": [
+   72
+  ],
+  "tally said quietly by the budget": [
+   24
+  ],
+  "tally restarts with a row due": [
+   366
+  ],
+  "tally held by session, then said": [
+   1
+  ],
+  "tally held by time_off, then said": [
+   0
+  ],
+  "tally held by quiet, then said": [
+   0
+  ],
+  "tally held by not_workable, then said": [
+   3
+  ],
+  "tally answered ack": [
+   348
+  ],
+  "tally answered start": [
+   38
+  ],
+  "tally answered done": [
+   24
+  ]
+ },
+ "nudges UTC": {
+  "N4 every row is explained by known terms, and a second reading of the facts finds the same nudges": [
+   6029,
+   "c407125632cb"
+  ],
+  "N5 once: a key is made once and said once, and deciding again on the result changes nothing": [
+   6029,
+   "c407125632cb"
+  ],
+  "N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle while silenced, nothing about a date let slip": [
+   5048,
+   "99306c4005df"
+  ],
+  "N9 levels follow what is at stake, and for one date a start, a last call and an at-risk sound at most once each": [
+   6029,
+   "c407125632cb"
+  ],
+  "N1 the budget: six sounding in an hour, two gentle, eight gentle a day, two a day about one subject, three hours apart, one gentle a pass": [
+   3063,
+   "f96fac85dc7b"
+  ],
+  "N2 not while it cannot matter: nothing at night but a leave, nothing gentle in a session, time off or quiet, level 0 never sounds": [
+   3286,
+   "fcb907237d6b"
+  ],
+  "N3 still possible: at delivery its time has not passed and the owner can act on it": [
+   3286,
+   "fcb907237d6b"
+  ],
+  "N8 obsolete means gone: a row no longer wanted is withdrawn or resolved in that pass, and a moved block is announced at its new time": [
+   3631,
+   "b25ac5a8e55c"
+  ],
+  "N18 a last call at level 3 is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not": [
+   142,
+   "db1cc54a7946"
+  ],
+  "N7 a changed fact may speak: what is wanted about a subject let slip at another fact is made": [
+   4,
+   "63ac6025d717"
+  ],
+  "tally said aloud: leave": [
+   2252
+  ],
+  "tally said aloud: up_next": [
+   547
+  ],
+  "tally said aloud: start": [
+   2
+  ],
+  "tally said aloud: last_call": [
+   67
+  ],
+  "tally said aloud: at_risk": [
+   367
+  ],
+  "tally held by night, then said": [
+   19
+  ],
+  "tally held by a context, then said": [
+   20
+  ],
+  "tally held, then dropped as no longer true": [
+   572
+  ],
+  "tally withdrawn by a moved block": [
+   1211
+  ],
+  "tally answered not_now": [
+   32
+  ],
+  "tally answered let_slip": [
+   55
+  ],
+  "tally said after its date changed": [
+   73
+  ],
+  "tally said quietly by the budget": [
+   26
+  ],
+  "tally restarts with a row due": [
+   366
+  ],
+  "tally held by session, then said": [
+   1
+  ],
+  "tally held by time_off, then said": [
+   0
+  ],
+  "tally held by quiet, then said": [
+   0
+  ],
+  "tally held by not_workable, then said": [
+   5
+  ],
+  "tally answered ack": [
+   349
+  ],
+  "tally answered start": [
+   38
+  ],
+  "tally answered done": [
+   24
+  ]
+ },
  "plan-properties America/New_York": {
   "no two blocks overlap": [
    800,

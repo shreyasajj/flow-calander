@@ -2793,3 +2793,150 @@ export const SESSION_TALLIES = ['sessions on the block in progress', 'sessions o
   'sessions with its own pin later in its time', 'sessions inside its own pin',
   'sessions past what the task has left', 'sessions over a block released', 'sessions off the grid', 'sessions on a task with a date',
   'session extensions that say yes', 'session extensions that say yes_but', 'session extensions that say no'];
+
+// ---------- Phase 7: what Flow says, judged over a walk through the corpus ----------
+
+/** The sounding deliveries, levels and subjects a rule of NUDGE_RULES reads from `c.log`. */
+const soundingIn = (log, from, to, keep = () => true) => log.filter((x) => x.at > from && x.at <= to && keep(x)).length;
+const subjectKey = (r) => (r.subject_type == null ? null : `${r.subject_type}:${r.subject_id}`);
+
+/**
+ * The pure nudge properties (N1–N9, N18; N4, N12 and N13 completed with the words), each judged at
+ * one step of the walk in nudge-properties.test.js. c = { seed, label, input (now = the step's
+ * moment), plan, obligations, wanted, again (wantedNudges a second time), before, after (rows),
+ * decision, redecided (decide on its own result), context, delivered ([{ row, quiet }] this step),
+ * log ([{ at, level, kind, subject, key, fact }] sounding deliveries of the seed so far, this step's
+ * included), answered (Map key → { verb, at }), silenced (Map subject → until), slipped (Set
+ * subject:fact), done (Set of task ids done or deleted), session ({ task_id, until } | null), doable
+ * (Set), day ({ from, to }) }
+ */
+export const NUDGE_RULES = {
+  'N1 the budget: six sounding in an hour, two gentle, eight gentle a day, two a day about one subject, three hours apart, one gentle a pass'(c) {
+    const now = c.input.now;
+    const mine = c.delivered.filter((d) => !d.quiet);
+    if (!mine.length) return NOT_JUDGED;
+    const gentle = (x) => x.level < 2;
+    assert.ok(soundingIn(c.log, now - 60 * MIN, now) <= 6, `${c.label}: ${soundingIn(c.log, now - 60 * MIN, now)} sounding in the hour`);
+    assert.ok(soundingIn(c.log, now - 60 * MIN, now, gentle) <= 2, `${c.label}: more than two gentle in the hour`);
+    assert.ok(c.log.filter((x) => gentle(x) && x.at >= c.day.from && x.at < c.day.to).length <= 8, `${c.label}: more than eight gentle in the day`);
+    assert.ok(mine.filter((d) => d.row.level < 2).length <= 1, `${c.label}: two gentle in one pass`);
+    for (const { row } of mine.filter((d) => d.row.level < 2)) {
+      const s = subjectKey(row);
+      if (s === null) continue;
+      const about = c.log.filter((x) => gentle(x) && x.subject === s);
+      assert.ok(about.filter((x) => x.at >= c.day.from && x.at < c.day.to).length <= 2, `${c.label}: more than two gentle about ${s} in the day`);
+      assert.ok(about.filter((x) => x.at > now - 3 * 60 * MIN).length <= 1, `${c.label}: two gentle about ${s} within three hours`);
+    }
+  },
+  'N2 not while it cannot matter: nothing at night but a leave, nothing gentle in a session, time off or quiet, level 0 never sounds'(c) {
+    if (!c.delivered.length) return NOT_JUDGED;
+    for (const { row, quiet } of c.delivered) {
+      if (c.context.night) assert.equal(row.kind, 'leave', `${c.label}: ${row.key} said at night`);
+      if (row.level < 2 && row.kind !== 'leave') {
+        for (const k of ['session', 'time_off', 'quiet']) assert.equal(c.context[k], null, `${c.label}: ${row.key} said at level ${row.level} in ${k}`);
+      }
+      if (row.level === 0) assert.equal(quiet, true, `${c.label}: ${row.key} sounded at level 0`);
+    }
+  },
+  'N3 still possible: at delivery its time has not passed and the owner can act on it'(c) {
+    if (!c.delivered.length) return NOT_JUDGED;
+    const now = c.input.now;
+    const tasks = new Map(c.input.tasks.map((t) => [t.id, t]));
+    for (const { row } of c.delivered) {
+      assert.ok(now < row.expires_at, `${c.label}: ${row.key} said at or after its time`);
+      if (row.subject_type !== 'task') continue;
+      assert.ok(!c.done.has(row.subject_id) && tasks.has(row.subject_id), `${c.label}: ${row.key} about a task done or gone`);
+      assert.notEqual(c.session?.task_id, row.subject_id, `${c.label}: ${row.key} about the session's task`);
+      const task = tasks.get(row.subject_id);
+      if (task.deadline_ts != null) assert.ok(task.deadline_ts > now, `${c.label}: ${row.key} about a date that has passed`);
+      if (row.kind === 'leave') assert.ok(Number(row.fact) > now, `${c.label}: ${row.key} after its block started`);
+      if (['up_next', 'start', 'last_call'].includes(row.kind)) assert.ok(c.doable.has(row.subject_id), `${c.label}: ${row.key} about a task that cannot be done now`);
+      if (row.kind === 'start' || row.kind === 'last_call') {
+        const o = c.obligations.find((x) => x.id === row.subject_id);
+        assert.ok(o && (o.state === 'due_to_start' || o.state === 'protected'), `${c.label}: ${row.key} about a date the plan does not meet (${o?.state})`);
+      }
+    }
+  },
+  'N4 every row is explained by known terms, and a second reading of the facts finds the same nudges'(c, { TERMS }) {
+    assert.deepEqual(c.again, c.wanted, `${c.label}: wantedNudges twice differ`);
+    for (const r of c.after) {
+      assert.ok(Array.isArray(r.reason) && r.reason.length > 0, `${c.label}: ${r.key} has no reason`);
+      for (const t of r.reason) assert.ok(TERMS.includes(t.term), `${c.label}: ${r.key} has an unknown term ${t.term}`);
+    }
+  },
+  'N5 once: a key is made once and said once, and deciding again on the result changes nothing'(c) {
+    for (const [k, v] of Object.entries(c.redecided)) assert.deepEqual(v, [], `${c.label}: deciding again ${k}s ${JSON.stringify(v).slice(0, 200)}`);
+    const keys = c.after.map((r) => r.key);
+    assert.equal(new Set(keys).size, keys.length, `${c.label}: a key made twice`);
+    for (const { row } of c.delivered) assert.ok(!c.before.some((r) => r.key === row.key && r.sent_at != null), `${c.label}: ${row.key} said twice`);
+  },
+  'N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle while silenced, nothing about a date let slip'(c) {
+    if (!c.delivered.length && !c.decision.create.length) return NOT_JUDGED;
+    const now = c.input.now;
+    for (const { row } of c.delivered) {
+      assert.ok(!c.answered.has(row.key), `${c.label}: ${row.key} said after it was answered`);
+      const s = subjectKey(row);
+      if (row.level < 3) assert.ok(!((c.silenced.get(s) ?? -Infinity) > now), `${c.label}: ${row.key} said while ${s} is silenced`);
+    }
+    for (const row of [...c.decision.create, ...c.delivered.map((d) => d.row)]) {
+      assert.ok(!c.slipped.has(`${subjectKey(row)}:${row.fact}`), `${c.label}: ${row.key} about a date let slip`);
+    }
+  },
+  'N7 a changed fact may speak: what is wanted about a subject let slip at another fact is made'(c) {
+    const fresh = c.wanted.filter((w) => w.subject && [...c.slipped].some((s) => s.startsWith(`${w.subject.type}:${w.subject.id}:`)) && !c.slipped.has(`${w.subject.type}:${w.subject.id}:${w.fact}`));
+    if (!fresh.length) return NOT_JUDGED;
+    for (const w of fresh) assert.ok(c.after.some((r) => r.key === w.key), `${c.label}: ${w.key} not made after its date changed`);
+  },
+  'N8 obsolete means gone: a row no longer wanted is withdrawn or resolved in that pass, and a moved block is announced at its new time'(c) {
+    const wanted = new Set(c.wanted.map((w) => w.key));
+    const gone = c.before.filter((r) => ['pending', 'held', 'sent'].includes(r.status) && !wanted.has(r.key));
+    if (!gone.length) return NOT_JUDGED;
+    const after = new Map(c.after.map((r) => [r.id, r]));
+    for (const r of gone) {
+      const now = after.get(r.id);
+      const expected = c.input.now >= r.expires_at ? ['expired'] : r.status === 'sent' ? ['resolved'] : ['withdrawn'];
+      assert.ok(expected.includes(now.status), `${c.label}: ${r.key} is ${now.status} when it is no longer wanted`);
+      if (r.kind === 'up_next') {
+        for (const w of c.wanted.filter((x) => x.kind === 'up_next' && x.subject.id === r.subject_id && !c.slipped.has(`task:${x.subject.id}:${x.fact}`))) assert.ok(c.after.some((x) => x.key === w.key), `${c.label}: ${w.key} not made when ${r.key} went`);
+      }
+    }
+  },
+  'N9 levels follow what is at stake, and for one date a start, a last call and an at-risk sound at most once each'(c) {
+    const tasks = new Map(c.input.tasks.map((t) => [t.id, t]));
+    for (const r of c.after.filter((x) => x.subject_type === 'task' && x.kind !== 'leave' && ['pending', 'held'].includes(x.status))) {
+      const t = tasks.get(r.subject_id);
+      if (!t) continue;
+      if (t.deadline_ts == null) assert.equal(r.level, 0, `${c.label}: ${r.key} above 0 for a task without a date`);
+      else if (t.deadline_kind !== 'hard') assert.ok(r.level <= 1, `${c.label}: ${r.key} above 1 for a soft date`);
+    }
+    for (const r of c.after) {
+      if (r.level === 3) assert.ok(r.kind === 'at_risk' || (r.kind === 'last_call' && !r.estimated), `${c.label}: ${r.key} at level 3`);
+    }
+    const seen = new Set();
+    for (const x of c.log) {
+      if (!['start', 'last_call', 'at_risk'].includes(x.kind)) continue;
+      const k = `${x.kind}:${x.subject}:${x.fact}`;
+      assert.ok(!seen.has(k), `${c.label}: two sounding ${k}`);
+      seen.add(k);
+    }
+  },
+  'N18 a last call at level 3 is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not'(c, { plan: planFn }) {
+    const calls = c.wanted.filter((w) => w.kind === 'last_call' && w.level === 3);
+    if (!calls.length) return NOT_JUDGED;
+    for (const w of calls) {
+      const task = c.input.tasks.find((t) => t.id === w.subject.id);
+      const later = w.reason.find((x) => x.term === 'latest_start').at + GRID_MS;
+      const o = c.obligations.find((x) => x.id === task.id);
+      const meets = (blocks) => minutesBefore(blocks.filter((b) => b.task_id === task.id), task.deadline_ts, c.input.now) >= o.remaining_minutes;
+      assert.ok(meets(c.plan.blocks), `${c.label}: ${w.key}: the plan from now does not meet the date`);
+      // Not started before then: its own blocks before then are let go, and so is what a block of it
+      // running now did (as obligationsOf's checks judge a start that is not now).
+      const result = planFn({
+        ...c.input, tasks: c.input.tasks.map((t) => (t.id === task.id ? { ...t, earliest_start_ts: Math.max(t.earliest_start_ts ?? later, later) } : t)),
+        previous: c.plan.blocks.filter((b) => b.task_id !== task.id || b.start_ts >= later), options: false,
+      });
+      const left = task.duration_minutes - (task.done_minutes ?? 0);
+      assert.ok(minutesBefore(result.blocks.filter((b) => b.task_id === task.id), task.deadline_ts, c.input.now) < left, `${c.label}: ${w.key}: not startable until a step after its latest start, the date is still met`);
+    }
+  },
+};

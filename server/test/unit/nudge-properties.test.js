@@ -1,0 +1,251 @@
+// Unit: what Flow says, over a walk through the plan corpus (src/nudges.js, pure). Every second
+// scenario of the plain corpus and of the shaped one, one at a time: planned, then up to 24 moments,
+// each (seeded) the next due_at or the end of a hold, a minute either side, or a jump of up to six
+// hours, to two days ahead. At each moment a seeded change (half the time none): a context on or off, an answer to a said row, a fact changed, or
+// a restart (the rows through JSON). The plan is made again from the stored blocks, the facts read,
+// wantedNudges → decide → applyDecision, and every rule of NUDGE_RULES judged through the ledger.
+// A failure names the scenario, its seed and the step; `scenario(seed, options)` rebuilds it. Runs
+// in UTC here and in America/New_York in nudge-properties-zone.test.js.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { scenario, seeded, NUDGE_RULES, checkRuleCounts } from '../support/plan-corpus.js';
+import { ledger } from '../support/ledger.js';
+import { planSchedule } from '../../src/plan.js';
+import { obligationsOf } from '../../src/obligations.js';
+import { doableTasks } from '../../src/next-action.js';
+import { wantedNudges, decide, applyDecision, contextOf, answerFields, ANSWERS, TASK_KINDS, TIME_OFF, TERMS, CONTEXTS } from '../../src/nudges.js';
+
+const MIN = 60 * 1000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+const L = ledger();
+const FIELDS = { hard: 0.5, earliest: 0.15, done: 0.15, beyond: 0.03 };
+/** The plan suites' corpus, as [seed, options]: every fourth of the plain one, every third of the shaped one. */
+const CORPUS = [
+  ...[...range(1, 300).map((seed) => [seed, { with: FIELDS }]), ...range(1001, 1100).map((seed) => [seed, { tasks: 60, events: 40, horizonDays: 10, with: FIELDS }])].filter((_, i) => i % 2 === 0),
+  ...[...range(1, 300).map((seed) => [seed, { with: FIELDS, day: {} }]), ...range(1001, 1100).map((seed) => [seed, { tasks: 60, events: 40, horizonDays: 10, with: FIELDS, day: {} }])].filter((_, i) => i % 2 === 0),
+];
+const MOMENTS = 24;
+
+const LEAD = 5 * MIN;
+
+/** Block ids are new across the whole walk, as the store's are. */
+let blockIds = 0;
+const plan = (input) => planSchedule({ ...input, makeId: () => `w${++blockIds}` });
+const localDay = (t) => {
+  const d = new Date(t);
+  const from = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  return { from, to: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime() };
+};
+const subjectKey = (r) => (r.subject_type == null ? null : `${r.subject_type}:${r.subject_id}`);
+
+/** Sounding deliveries per seed and owner's day, by level: the noise figure. */
+const noise = { 0: [], 1: [], 2: [], 3: [], all: [] };
+let walked = false;
+
+function walk() {
+  if (walked) return;
+  walked = true;
+  for (const [i, [seed, options]] of CORPUS.entries()) walkOne(i, seed, options);
+}
+
+function walkOne(i, seed, options) {
+  const base = scenario(seed, options);
+  const rnd = seeded(seed * 7907 + (options.day ? 3 : 1));
+  const pick = (list) => list[Math.floor(rnd() * list.length)];
+  const label0 = `${i} seed ${seed}${options.day ? ' shaped' : ''}${options.tasks ? ' dense' : ''}`;
+  const night = (base.busy ?? []).filter((x) => x.type === 'sleep');
+  let n = 0;
+  const makeId = () => `n${++n}`;
+  // The state carried from moment to moment.
+  let input = { ...base, tasks: base.tasks.map((t) => ({ ...t })), events: [...base.events] };
+  let blocks = [];
+  let rows = [];
+  let session = null;
+  let quietUntil = null;
+  let offs = 0;
+  const log = [];
+  const answered = new Map();
+  const silenced = new Map();
+  const slipped = new Set();
+  const done = new Set();
+  const changed = new Set();
+  const heldBy = new Map();
+  const days = new Map();
+
+  // The moments: from the scenario's now, each next one is (seeded) the soonest due_at still ahead, a
+  // minute before it or a minute after, or a jump of up to six hours; never past two days ahead.
+  const end = input.now + 2 * DAY;
+  let next = [];
+  for (let k = 0, now = input.now; k < MOMENTS && now <= end; k++, now = nextMoment(now)) {
+    const label = `${label0} step ${k}`;
+    input = { ...input, now };
+    if (session && session.until <= now) session = null;
+    if (k > 0) change(now);
+    const held = session && session.until > now ? session : null;
+    const result = plan({ ...input, previous: blocks, options: false, ...(held ? { session: held } : {}) });
+    blocks = result.blocks;
+    const obligations = obligationsOf(input, result, { checks: 8, wholePlans: 0, confirm: 0 });
+    const facts = { input, plan: result, obligations, unknowns: [], lead: LEAD, session: held, resting: {} };
+    const wanted = wantedNudges(facts);
+    const again = wantedNudges(facts);
+    const due = new Set(wanted.filter((w) => w.due_at <= now && TASK_KINDS.has(w.kind)).map((w) => w.subject.id));
+    const doable = doableTasks(input, result, obligations, input.tasks.filter((t) => due.has(t.id)));
+    const context = contextOf({ input, night, session: held, quietUntil }, now);
+    const day = localDay(now);
+    const before = rows;
+    const decision = decide(wanted, rows, context, now, { armed: k > 0, doable, day, makeId });
+    rows = applyDecision(rows, decision, now);
+    const redecided = decide(wanted, rows, context, now, { armed: true, doable, day, makeId: () => 'again' });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const delivered = decision.deliver.map(({ id, quiet }) => ({ row: byId.get(id), quiet }));
+    for (const { row, quiet } of delivered) {
+      if (!quiet) {
+        log.push({ at: now, level: row.level, kind: row.kind, subject: subjectKey(row), key: row.key, fact: row.fact });
+        L.tally(`said aloud: ${row.kind}`);
+        const d = `${day.from}`;
+        days.set(d, [...(days.get(d) ?? []), row.level]);
+      } else if (row.level > 0) L.tally('said quietly by the budget');
+      if (heldBy.has(row.id)) {
+        L.tally(`held by ${heldBy.get(row.id)}, then said`);
+        if (CONTEXTS.includes(heldBy.get(row.id))) L.tally('held by a context, then said');
+      }
+      if (row.subject_type === 'task' && changed.has(row.subject_id)) L.tally('said after its date changed');
+    }
+    for (const h of decision.hold) if (CONTEXTS.includes(h.why) || h.why === 'not_workable') heldBy.set(h.id, h.why);
+    for (const x of decision.withdraw) {
+      if (heldBy.has(x.id)) L.tally('held, then dropped as no longer true');
+      const r = byId.get(x.id);
+      if (r.kind === 'up_next' && wanted.some((w) => w.kind === 'up_next' && w.subject.id === r.subject_id)) L.tally('withdrawn by a moved block');
+    }
+    for (const id of decision.expire) if (heldBy.has(id)) L.tally('held, then dropped as no longer true');
+    const c = { seed, label, input, plan: result, obligations, wanted, again, before, after: rows, decision, redecided, context, delivered, log, answered, silenced, slipped, done, session: held, doable, day };
+    for (const [name, fn] of Object.entries(NUDGE_RULES)) L.check(name, label, () => fn(c, { TERMS, plan }));
+    // What is next: a due_at ahead, or the end of what holds a row.
+    next = rows.flatMap((r) => (r.status === 'pending' && r.due_at > now ? [r.due_at] : r.status === 'held' && r.held_until > now ? [r.held_until] : []));
+  }
+  for (const levels of days.values()) {
+    noise.all.push(levels.length);
+    for (const l of [0, 1, 2, 3]) noise[l].push(levels.filter((x) => x === l).length);
+  }
+
+  function nextMoment(now) {
+    const soonest = next.length ? Math.min(...next) : null;
+    const roll = rnd();
+    if (soonest === null || roll < 0.2) return now + (1 + Math.floor(rnd() * 360)) * MIN;
+    return Math.max(now + MIN, soonest + (roll < 0.3 ? -MIN : roll < 0.9 ? 0 : MIN));
+  }
+
+  /** One seeded change at `now`, half the time none. */
+  function change(now) {
+    const roll = rnd();
+    if (roll < 0.5) return;
+    if (roll < 0.62) {
+      const what = pick(['quiet', 'session', 'time_off']);
+      if (what === 'quiet') quietUntil = quietUntil > now ? null : now + (1 + Math.floor(rnd() * 8)) * 15 * MIN;
+      else if (what === 'time_off') {
+        input = { ...input, events: [...input.events, { id: `off${++offs}`, title: TIME_OFF, start_ts: now, end_ts: now + 2 * HOUR }] };
+      } else if (session) session = null;
+      else startSession(pick(input.tasks.filter((t) => t.status !== 'done')), now);
+      return;
+    }
+    if (roll < 0.77) {
+      const said = rows.filter((r) => r.status === 'sent' && ANSWERS[r.kind].length);
+      if (!said.length) return;
+      const row = pick(said);
+      const verb = pick(ANSWERS[row.kind]);
+      const fields = answerFields(rows, row, verb, now, { dayEnd: localDay(now).to });
+      rows = rows.map((r) => (r.id === row.id ? { ...r, ...fields } : r));
+      answered.set(row.key, { verb, at: now });
+      L.tally(`answered ${verb}`);
+      const s = subjectKey(row);
+      if (fields.silenced_until != null) silenced.set(s, Math.max(silenced.get(s) ?? -Infinity, fields.silenced_until));
+      if (verb === 'let_slip') slipped.add(`${s}:${row.fact}`);
+      if (verb === 'done') finish(row.subject_id);
+      if (verb === 'start') startSession(input.tasks.find((t) => t.id === row.subject_id), now);
+      return;
+    }
+    if (roll < 0.92) {
+      const what = pick(['done', 'date', 'event', 'pin']);
+      if (what === 'done') {
+        const open = input.tasks;
+        if (open.length) finish(pick(open).id);
+      } else if (what === 'date') {
+        const dated = input.tasks.filter((t) => t.deadline_ts != null && t.deadline_ts > now);
+        if (!dated.length) return;
+        const t = pick(dated);
+        changed.add(t.id);
+        input = { ...input, tasks: input.tasks.map((x) => (x.id === t.id ? { ...x, deadline_ts: x.deadline_ts + (1 + Math.floor(rnd() * 48)) * 30 * MIN } : x)) };
+      } else if (what === 'event') {
+        const ahead = input.events.filter((e) => e.start_ts > now && e.title !== TIME_OFF);
+        if (!ahead.length) return;
+        const e = pick(ahead);
+        const by = (1 + Math.floor(rnd() * 4)) * 30 * MIN;
+        input = { ...input, events: input.events.map((x) => (x.id === e.id ? { ...x, start_ts: x.start_ts + by, end_ts: x.end_ts + by } : x)) };
+      } else {
+        const ahead = blocks.filter((b) => !b.locked && b.start_ts > now);
+        if (!ahead.length) return;
+        const b = pick(ahead);
+        blocks = blocks.map((x) => (x.id === b.id ? { ...x, locked: 1 } : x));
+      }
+      return;
+    }
+    // A restart: what was stored is what is read back.
+    rows = JSON.parse(JSON.stringify(rows));
+    if (rows.some((r) => (r.status === 'pending' || r.status === 'held') && r.due_at <= now)) L.tally('restarts with a row due');
+  }
+
+  function finish(id) {
+    done.add(id);
+    input = { ...input, tasks: input.tasks.filter((t) => t.id !== id) };
+    if (session?.task_id === id) session = null;
+  }
+
+  function startSession(task, now) {
+    if (!task) return;
+    session = { task_id: task.id, from: now, until: now + (2 + Math.floor(rnd() * 3)) * 30 * MIN };
+  }
+}
+
+for (const name of Object.keys(NUDGE_RULES)) {
+  test(name, () => {
+    walk();
+    L.expect(name);
+  });
+}
+
+/**
+ * The floors of "the corpus is not trivial", as this walk reaches them (about three quarters of what
+ * it reached when written). Lower than the plan's for three reasons, each a property of Flow and not
+ * of the walk: a start is rarely said, because the planner puts a block at a recommended start and
+ * its up-next says it; nothing is planned inside a session or time off, so little is held there; and
+ * a held up-next expires a quarter hour after its block starts, so what quiet holds is mostly let go.
+ */
+const FLOORS = {
+  'said aloud: leave': 1500, 'said aloud: up_next': 400, 'said aloud: start': 1, 'said aloud: last_call': 45, 'said aloud: at_risk': 250,
+  'held by night, then said': 12, 'held by a context, then said': 15, 'held, then dropped as no longer true': 400, 'withdrawn by a moved block': 800,
+  'answered not_now': 25, 'answered let_slip': 40, 'said after its date changed': 50, 'said quietly by the budget': 20, 'restarts with a row due': 250,
+};
+
+test('the corpus is not trivial', () => {
+  walk();
+  const short = Object.entries(FLOORS).filter(([name, floor]) => L.count(name) < floor).map(([name, floor]) => `${name}: ${L.count(name)} < ${floor}`);
+  assert.deepEqual(short, []);
+});
+
+test('every rule is judged on the cases it was judged on before', () => {
+  walk();
+  checkRuleCounts('nudges', L, [...Object.keys(FLOORS), 'held by session, then said', 'held by time_off, then said', 'held by quiet, then said', 'held by not_workable, then said',
+    'answered ack', 'answered start', 'answered done']);
+});
+
+test('the noise figure: sounding deliveries per simulated day, median and worst, by level', (t) => {
+  walk();
+  const stat = (list) => {
+    const s = [...list].sort((a, b) => a - b);
+    return s.length ? `median ${s[Math.floor(s.length / 2)]}, worst ${s[s.length - 1]}` : 'none';
+  };
+  t.diagnostic(`noise over ${noise.all.length} days with a sound: all ${stat(noise.all)}; level 1 ${stat(noise[1])}; level 2 ${stat(noise[2])}; level 3 ${stat(noise[3])}`);
+  assert.ok(noise[0].every((x) => x === 0), 'level 0 sounded');
+});

@@ -7,10 +7,13 @@
 // still change something, and is said once. There is no rule table and no timer that raises a level.
 import { boundaries } from './freedom.js';
 import { confirmLatest } from './obligations.js';
+import { TERMS as NEXT_TERMS } from './next-action.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 
+/** The terms of a nudge's reason: those of next_action.reason and five of its own. */
+export const TERMS = [...NEXT_TERMS, 'latest_start', 'starts', 'pinned', 'owed_done', 'inbox_open'];
 /** The kinds of nudge (closed). */
 export const KINDS = ['leave', 'up_next', 'start', 'last_call', 'at_risk', 'day_clear', 'message'];
 /** A last call is said this long before the latest start. */
@@ -75,7 +78,7 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     } else if (b.kind === 'pin') {
       const block = plan.blocks.find((x) => x.id === b.id);
       const task = tasks.get(block.task_id);
-      if (!task || held?.task_id === task.id) continue;
+      if (quietAbout(task)) continue;
       add({
         key: `leave:${block.id}:${block.start_ts}`, kind: 'leave', subject: { type: 'task', id: task.id }, fact: String(block.start_ts), level: 2, estimated: false,
         due_at: b.at - lead, expires_at: block.start_ts,
@@ -136,5 +139,180 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
       });
     }
   }
-  return out.sort((a, b) => a.due_at - b.due_at || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return out.sort((a, b) => a.due_at - b.due_at || byKey(a, b));
+}
+
+const byKey = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+
+/**
+ * Where the owner is at `now`. night: [{ start_ts, end_ts }] (sleep intervals); session: { until } |
+ * null (a focus session holding its time); quietUntil: a time or null.
+ * → { night, session, time_off, quiet }: each null or { until }
+ */
+export function contextOf({ input, night = [], session = null, quietUntil = null }, now) {
+  const covering = (list) => {
+    const ends = list.filter((x) => x.start_ts <= now && now < x.end_ts).map((x) => x.end_ts);
+    return ends.length ? { until: Math.max(...ends) } : null;
+  };
+  return {
+    night: covering(night),
+    session: session && session.until > now ? { until: session.until } : null,
+    time_off: covering(input.events.filter((e) => e.title === TIME_OFF)),
+    quiet: quietUntil != null && quietUntil > now ? { until: quietUntil } : null,
+  };
+}
+
+/**
+ * null when `nudge` may be said in `context`, else { why, until }: the context that holds it with the
+ * earliest end (ties in the order of CONTEXTS). A leave passes everything; level 3 everything but the
+ * night; anything else is held by any context.
+ */
+export function passes(nudge, context) {
+  if (nudge.kind === 'leave') return null;
+  const holding = (nudge.level >= 3 ? ['night'] : CONTEXTS).filter((c) => context[c]);
+  if (!holding.length) return null;
+  const why = holding.reduce((a, c) => (context[c].until < context[a].until ? c : a));
+  return { why, until: context[why].until };
+}
+
+const subjectOf = (row) => (row.subject_type == null ? null : `${row.subject_type}:${row.subject_id}`);
+const sameReason = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * What to do at `now`, from what is wanted and what was stored. rows: the stored nudges that can still
+ * matter (not final, or said in the last 24 hours, or answered with a silence or a let-slip still in
+ * force), each { id, key, kind, subject_type, subject_id, fact, level, estimated, due_at, expires_at,
+ * reason, status, why, held_until, quiet, sent_at, answer, silenced_until }.
+ * options = { armed, doable: Set<task id>, day: { from, to } (the owner's day), makeId }
+ * → { create: [row], move: [{ id, due_at, expires_at, level, estimated, reason }], withdraw: [{ id, why }],
+ *     resolve: [id], expire: [id], hold: [{ id, why, until }], deliver: [{ id, quiet }] }
+ */
+export function decide(wanted, rows, context, now, { armed, doable, day, makeId }) {
+  const out = { create: [], move: [], withdraw: [], resolve: [], expire: [], hold: [], deliver: [] };
+  const byKeyRow = new Map(rows.map((r) => [r.key, r]));
+  const wantedKeys = new Map(wanted.map((w) => [w.key, w]));
+  // What the owner answered: a subject let slip at a fact, a subject silenced until a time.
+  const slipped = new Set();
+  const silenced = new Map();
+  for (const r of rows) {
+    const s = subjectOf(r);
+    if (s === null) continue;
+    if (r.answer === 'let_slip') slipped.add(`${s}:${r.fact}`);
+    if (r.silenced_until != null && r.silenced_until > (silenced.get(s) ?? -Infinity)) silenced.set(s, r.silenced_until);
+  }
+  const slippedAt = (n) => n.subject && slipped.has(`${n.subject.type}:${n.subject.id}:${n.fact}`);
+
+  // Each wanted nudge made once; a waiting one moved to what is wanted now.
+  const live = [];
+  for (const w of wanted) {
+    const r = byKeyRow.get(w.key);
+    if (!r) {
+      if (slippedAt(w)) continue;
+      const row = {
+        id: makeId(), key: w.key, kind: w.kind, subject_type: w.subject?.type ?? null, subject_id: w.subject?.id ?? null, fact: w.fact,
+        level: w.level, estimated: w.estimated, due_at: w.due_at, expires_at: w.expires_at, reason: w.reason,
+        status: !armed && w.due_at <= now ? 'baseline' : 'pending', why: null, held_until: null, quiet: false, sent_at: null, answer: null, silenced_until: null,
+      };
+      out.create.push(row);
+      if (row.status === 'pending') live.push(row);
+    } else if (r.status === 'pending' || r.status === 'held') {
+      // A due row's own due_at is in the past; what is wanted of it says now: not a move.
+      if (Math.max(r.due_at, now) !== w.due_at || r.expires_at !== w.expires_at || r.level !== w.level || Boolean(r.estimated) !== w.estimated || !sameReason(r.reason, w.reason)) {
+        out.move.push({ id: r.id, due_at: w.due_at, expires_at: w.expires_at, level: w.level, estimated: w.estimated, reason: w.reason });
+      }
+      live.push({ ...r, due_at: w.due_at, expires_at: w.expires_at, level: w.level });
+    }
+  }
+  // No longer wanted: withdrawn before it was said, resolved after; past its time, expired.
+  for (const r of rows) {
+    if (r.status !== 'pending' && r.status !== 'held' && r.status !== 'sent') continue;
+    if (now >= r.expires_at) out.expire.push(r.id);
+    else if (!wantedKeys.has(r.key)) {
+      if (r.status === 'sent') out.resolve.push(r.id);
+      else out.withdraw.push({ id: r.id, why: 'gone' });
+    }
+  }
+
+  // The steps for what is due; then the budget.
+  const ready = [];
+  const hold = (r, why, until) => {
+    if (r.status !== 'held' || r.why !== why || r.held_until !== until) out.hold.push({ id: r.id, why, until });
+  };
+  for (const r of live) {
+    if (r.due_at > now) continue;
+    const s = subjectOf(r);
+    if ((s !== null && slipped.has(`${s}:${r.fact}`)) || (r.level < 3 && (silenced.get(s) ?? -Infinity) > now)) {
+      out.withdraw.push({ id: r.id, why: 'silenced' });
+      continue;
+    }
+    if (TASK_KINDS.has(r.kind) && !doable.has(r.subject_id)) {
+      hold(r, 'not_workable', null);
+      continue;
+    }
+    const held = passes(r, context);
+    if (held) hold(r, held.why, held.until);
+    else ready.push(r);
+  }
+  const rank = (r) => (r.level >= 3 ? 0 : r.level === 2 ? 1 : 2);
+  ready.sort((a, b) => rank(a) - rank(b) || a.due_at - b.due_at || byKey(a, b));
+  const sounding = rows.filter((r) => r.sent_at != null && !r.quiet).map((r) => ({ at: r.sent_at, level: r.level, subject: subjectOf(r) }));
+  for (const r of ready) {
+    const quiet = r.level === 0 || overBudget(sounding, r, now, day);
+    out.deliver.push({ id: r.id, quiet });
+    if (!quiet) sounding.push({ at: now, level: r.level, subject: subjectOf(r), pass: true });
+  }
+  return out;
+}
+
+/** Whether one more sounding delivery of `row` at `now` breaks the budget (Decision 13). */
+function overBudget(sounding, row, now, day) {
+  const hour = sounding.filter((x) => x.at > now - HOUR);
+  if (hour.length >= BUDGET.perHour) return true;
+  if (row.level >= 2) return false;
+  const gentle = sounding.filter((x) => x.level < 2);
+  const subject = subjectOf(row);
+  const about = gentle.filter((x) => subject !== null && x.subject === subject);
+  return gentle.some((x) => x.pass)
+    || gentle.filter((x) => x.at > now - HOUR).length >= BUDGET.gentlePerHour
+    || gentle.filter((x) => x.at >= day.from && x.at < day.to).length >= BUDGET.gentlePerDay
+    || about.filter((x) => x.at >= day.from && x.at < day.to).length >= BUDGET.perSubjectPerDay
+    || about.some((x) => x.at > now - BUDGET.subjectGapMs);
+}
+
+/**
+ * The rows after a decision, as a pure function (the store writes the same; the property suite
+ * carries rows through it). `words(row)` → { title, body, detail }, made for a created or moved row.
+ */
+export function applyDecision(rows, decision, now, { words } = {}) {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const set = (id, patch) => byId.set(id, { ...byId.get(id), ...patch, updated_at: now });
+  const worded = (r) => (words ? { ...r, ...words(r) } : r);
+  for (const r of decision.create) byId.set(r.id, worded({ ...r, held: [], answered_at: null, answered_via: null, created_at: now, updated_at: now }));
+  for (const m of decision.move) {
+    const r = byId.get(m.id);
+    // A held row whose time moved ahead waits again.
+    const back = r.status === 'held' && m.due_at > now ? { status: 'pending', why: null, held_until: null } : {};
+    byId.set(m.id, worded({ ...r, ...m, ...back, updated_at: now }));
+  }
+  for (const { id, why } of decision.withdraw) set(id, { status: 'withdrawn', why });
+  for (const id of decision.resolve) set(id, { status: 'resolved' });
+  for (const id of decision.expire) set(id, { status: 'expired' });
+  for (const { id, why, until } of decision.hold) set(id, { status: 'held', why, held_until: until, held: [...(byId.get(id).held ?? []), { why, from: now, until }] });
+  for (const { id, quiet } of decision.deliver) set(id, { status: 'sent', sent_at: now, quiet, why: null, held_until: null });
+  return [...byId.values()];
+}
+
+/**
+ * The fields an answer sets on a row (the store adds what the answer does). `not_now` silences the
+ * subject until its pending last call's due_at when there is one, else the end of the owner's day.
+ * → { status: 'answered', answer, answered_at, answered_via, silenced_until }
+ */
+export function answerFields(rows, row, verb, now, { via = 'page', dayEnd }) {
+  let silencedUntil = null;
+  if (verb === 'not_now') {
+    const call = rows.find((r) => r.kind === 'last_call' && r.subject_id === row.subject_id && r.subject_type === row.subject_type
+      && (r.status === 'pending' || r.status === 'held') && r.due_at > now);
+    silencedUntil = call ? call.due_at : dayEnd;
+  }
+  return { status: 'answered', answer: verb, answered_at: now, answered_via: via, silenced_until: silencedUntil };
 }
