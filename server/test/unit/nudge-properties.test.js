@@ -13,6 +13,7 @@ import { ledger } from '../support/ledger.js';
 import { planSchedule } from '../../src/plan.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { doableTasks } from '../../src/next-action.js';
+import { TODAY_CHECKS } from '../../src/today.js';
 import { wantedNudges, decide, applyDecision, contextOf, answerFields, alarmsOf, workableFacts, ANSWERS, HELD_UNWORKABLE, TIME_OFF, TERMS, CONTEXTS } from '../../src/nudges.js';
 import { nudgeWords, saidBack, NEVER, LIMITS } from '../../src/nudge-words.js';
 
@@ -63,6 +64,12 @@ const causeOf = (r, session) => {
   if (session && session.until > r.due_at) return 'after a session';
   return r.level === 2 ? 'after free time' : 'after planned work';
 };
+/**
+ * Last calls with "about" (Phase 7b E9, measured): said in the walk, by day shape; and, for every
+ * fourth scenario at each moment, those due then as Today reads its obligations (TODAY_CHECKS,
+ * confirm included) — a reading beside the walk that changes nothing in it.
+ */
+const lastCalls = { said: { off: [0, 0], on: [0, 0] }, today: { off: [0, 0], on: [0, 0] } };
 const countCause = (map, level, cause) => map.set(`level ${level}: ${cause}`, (map.get(`level ${level}: ${cause}`) ?? 0) + 1);
 
 function walk() {
@@ -127,6 +134,11 @@ function walkOne(i, seed, options) {
     const facts = { input, plan: result, obligations, unknowns: [], lead: LEAD, session: held, resting: {} };
     const wanted = wantedNudges(facts);
     const again = wantedNudges(facts);
+    if (i % 4 === 0) {
+      // Only what is due now: one further ahead is "about" until it nears its moment, when it is confirmed.
+      const asToday = wantedNudges({ ...facts, obligations: obligationsOf(input, result, TODAY_CHECKS) });
+      for (const w of asToday.filter((x) => x.kind === 'last_call' && x.due_at <= now)) lastCalls.today[options.day ? 'on' : 'off'][w.estimated ? 1 : 0]++;
+    }
     // A ring since the last moment whose subject this moment changed: its event or pin moved or went, or (another kind) it is no longer wanted before its time ran out.
     const wantedKeys = new Set(wanted.map((w) => w.key));
     for (const ring of fresh) {
@@ -155,6 +167,7 @@ function walkOne(i, seed, options) {
         L.tally(`said aloud: ${row.kind}`);
         const d = `${day.from}`;
         days.set(d, [...(days.get(d) ?? []), row.level]);
+        if (row.kind === 'last_call') lastCalls.said[options.day ? 'on' : 'off'][row.estimated ? 1 : 0]++;
         if (row.kind === 'leave') {
           const cause = causeOf(row, held);
           countCause(causes.said, row.level, cause);
@@ -396,6 +409,8 @@ test('the noise figure: sounding deliveries per simulated day, median and worst,
   t.diagnostic(`the phone's predicted alarms over ${phone.all.length} days with a sound: all ${stat(phone.all)}; level 1 ${stat(phone[1])}; level 2 ${stat(phone[2])}; level 3 ${stat(phone[3])}`);
   for (const [who, map] of Object.entries(causes)) t.diagnostic(`the time to leave ${who}, by cause: ${[...map].sort().map(([k, v]) => `${k} ${v}`).join('; ')}`);
   for (const [who, w] of Object.entries(worst)) t.diagnostic(`the worst day ${who}: ${JSON.stringify(w)}`);
+  const share = ([sure, about]) => `${about} of ${sure + about} with "about"${sure + about ? ` (${Math.round((100 * about) / (sure + about))}%)` : ''}`;
+  for (const [how, by] of Object.entries(lastCalls)) t.diagnostic(`last calls ${how === 'said' ? 'said in the walk' : 'read as Today reads them'}: day shape off ${share(by.off)}; on ${share(by.on)}`);
   assert.ok(noise[0].every((x) => x === 0), 'level 0 sounded');
   assert.ok(phone[0].every((x) => x === 0), 'a level 0 alarm sounded');
   assert.ok(phone.all.length > 0, 'the phone rang somewhere');
