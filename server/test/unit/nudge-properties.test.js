@@ -14,6 +14,7 @@ import { planSchedule } from '../../src/plan.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { doableTasks } from '../../src/next-action.js';
 import { wantedNudges, decide, applyDecision, contextOf, answerFields, ANSWERS, TASK_KINDS, TIME_OFF, TERMS, CONTEXTS } from '../../src/nudges.js';
+import { nudgeWords, saidBack, NEVER, LIMITS } from '../../src/nudge-words.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -73,6 +74,7 @@ function walkOne(i, seed, options) {
   const changed = new Set();
   const heldBy = new Map();
   const days = new Map();
+  let said = [];
 
   // The moments: from the scenario's now, each next one is (seeded) the soonest due_at still ahead, a
   // minute before it or a minute after, or a jump of up to six hours; never past two days ahead.
@@ -96,7 +98,12 @@ function walkOne(i, seed, options) {
     const day = localDay(now);
     const before = rows;
     const decision = decide(wanted, rows, context, now, { armed: k > 0, doable, day, makeId });
-    rows = applyDecision(rows, decision, now);
+    const titles = Object.fromEntries([...input.tasks, ...input.events].map((x) => [x.id, x.title]));
+    const words = (r) => {
+      const { title, body, detail } = nudgeWords(r.kind, r.reason, { now: r.due_at, titles, subject: r.subject_type ? { type: r.subject_type, id: r.subject_id } : null, estimated: Boolean(r.estimated) });
+      return { title, body, detail };
+    };
+    rows = applyDecision(rows, decision, now, { words });
     const redecided = decide(wanted, rows, context, now, { armed: true, doable, day, makeId: () => 'again' });
     const byId = new Map(rows.map((r) => [r.id, r]));
     const delivered = decision.deliver.map(({ id, quiet }) => ({ row: byId.get(id), quiet }));
@@ -120,8 +127,9 @@ function walkOne(i, seed, options) {
       if (r.kind === 'up_next' && wanted.some((w) => w.kind === 'up_next' && w.subject.id === r.subject_id)) L.tally('withdrawn by a moved block');
     }
     for (const id of decision.expire) if (heldBy.has(id)) L.tally('held, then dropped as no longer true');
-    const c = { seed, label, input, plan: result, obligations, wanted, again, before, after: rows, decision, redecided, context, delivered, log, answered, silenced, slipped, done, session: held, doable, day };
-    for (const [name, fn] of Object.entries(NUDGE_RULES)) L.check(name, label, () => fn(c, { TERMS, plan }));
+    const c = { seed, label, input, plan: result, obligations, wanted, again, before, after: rows, decision, redecided, context, delivered, log, answered, silenced, slipped, done, session: held, doable, day, titles, words, said };
+    said = [];
+    for (const [name, fn] of Object.entries(NUDGE_RULES)) L.check(name, label, () => fn(c, { TERMS, plan, NEVER, LIMITS }));
     // What is next: a due_at ahead, or the end of what holds a row.
     next = rows.flatMap((r) => (r.status === 'pending' && r.due_at > now ? [r.due_at] : r.status === 'held' && r.held_until > now ? [r.held_until] : []));
   }
@@ -157,6 +165,7 @@ function walkOne(i, seed, options) {
       const verb = pick(ANSWERS[row.kind]);
       const fields = answerFields(rows, row, verb, now, { dayEnd: localDay(now).to });
       rows = rows.map((r) => (r.id === row.id ? { ...r, ...fields } : r));
+      said.push(saidBack(verb, row, { now, silencedUntil: fields.silenced_until, dayEnd: localDay(now).to, titles: Object.fromEntries(input.tasks.map((t) => [t.id, t.title])) }));
       answered.set(row.key, { verb, at: now });
       L.tally(`answered ${verb}`);
       const s = subjectKey(row);

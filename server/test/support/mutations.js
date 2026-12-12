@@ -139,4 +139,20 @@ export const MUTATIONS = {
     edits: [['src/nudges.js', ' || (r.level < 3 && (silenced.get(s) ?? -Infinity) > now)', '']],
     must: ['N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle while silenced, nothing about a date let slip'],
   },
+  // Phase 7 Task 8: the words.
+  'an up-next says still': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudge-words.js', "body: `Your next block starts at ${sayTime(block.start_ts)}.`,", "body: `Your next block still starts at ${sayTime(block.start_ts)}.`,"]],
+    must: ['N13 words: no listed word, no exclamation mark, nothing longer than its limit, in what is said or said back'],
+  },
+  'a last call says still': {
+    file: 'nudge-words.test.js',
+    edits: [['src/nudge-words.js', 'keeps a fixed date. After that it does not fit.`,', 'still keeps a fixed date. After that it does not fit.`,']],
+    must: ['no sentence uses a word of the list, an exclamation mark, or more than its length'],
+  },
+  'a nudge names its task in its body': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudge-words.js', "body: 'Something with a date is best started now.',", 'body: `${capital(name)} is best started now.`,']],
+    must: ['N12 safe text: no title or body holds the title of a task or event'],
+  },
 };

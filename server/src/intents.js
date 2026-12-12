@@ -11,7 +11,10 @@
 // Takes the database as an argument; never imports ./db.js; never calls a model.
 
 import { UndoError, describeBlocked } from './undo.js';
-import { clockOf } from './journal.js';
+import { sayTime, midnight, dayWords, atTime, untilTime, list, q, minutesWords, capital, reasonWords } from './words.js';
+
+/** "9 AM", "9:30 AM", "12 PM" (words.js): kept here for those that read it from here. */
+export { sayTime };
 
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_WORDS = 8;
@@ -163,32 +166,7 @@ export function lengthOf(text) {
   return { minutes: Math.min(LONGEST, Math.max(SHORTEST, Math.ceil(raw / 15) * 15)), another: /\banother\b/.test(sentence), limited };
 }
 
-/** "9 AM", "9:30 AM", "12 PM", in the server's planning time zone: the clock of journal lines too. */
-export const sayTime = clockOf;
-
-const midnight = (ts) => new Date(ts).setHours(0, 0, 0, 0);
 const nextMidnight = (ts) => { const d = new Date(ts); d.setHours(24, 0, 0, 0); return d.getTime(); };
-
-/** "", "tomorrow", "on Friday" or "on Friday 17 January" for the day of `ts`, seen from `now`. */
-function dayWords(ts, now) {
-  const days = Math.round((midnight(ts) - midnight(now)) / DAY);
-  if (days === 0) return '';
-  if (days === 1) return 'tomorrow';
-  if (days === -1) return 'yesterday';
-  const d = new Date(ts);
-  const weekday = d.toLocaleDateString('en-US', { weekday: 'long' });
-  if (Math.abs(days) < NEXT_WINDOW_DAYS) return `on ${weekday}`;
-  return `on ${weekday} ${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'long' })}`;
-}
-/** "at 9 AM", "tomorrow at 9 AM", "on Friday at 9 AM". */
-const atTime = (ts, now) => [dayWords(ts, now), `at ${sayTime(ts)}`].filter(Boolean).join(' ');
-/** "9 AM", "tomorrow at 9 AM", "Friday at 9 AM" (said after "until"). */
-const untilTime = (ts, now) => [dayWords(ts, now).replace(/^on /, ''), dayWords(ts, now) ? `at ${sayTime(ts)}` : sayTime(ts)].filter(Boolean).join(' ');
-
-/** "A", "A and B", "A, B and C". */
-function list(parts) {
-  return parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
-}
 
 /** Planned blocks and events that overlap [from, to), timed ones by start, all-day ones apart. */
 function entries(db, from, to) {
@@ -240,29 +218,6 @@ function whatsNext(db, now) {
 }
 
 // ---------- the questions of P5: every sentence is built from the fields of what it returns ----------
-
-const q = (title) => `‘${String(title ?? '').slice(0, MAX_TITLE)}’`;
-const minutesWords = (n) => (n === 60 ? 'an hour' : n % 60 === 0 ? `${n / 60} hours` : `${n} minutes`);
-const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
-
-/** One sentence per reason term of a task recommended, in its order; terms said elsewhere say nothing. */
-function reasonWords(reason, now) {
-  // A soft date that slips is later than meant; only a hard one is "short". The kind is the
-  // term's own (a newer server) or that of the date given with it.
-  const kind = reason.find((r) => r.term === 'deadline')?.deadline_kind;
-  const say = {
-    at_risk: (r) => ((r.deadline_kind ?? kind) === 'soft' ? `It will be later than you meant, by ${r.short_minutes} minutes.` : `It is ${r.short_minutes} minutes short of its date.`),
-    past_recommended_start: (r) => `It should have been started by ${untilTime(r.at, now)}.`,
-    deadline: (r) => (r.deadline_kind === 'hard' ? `It is due ${atTime(r.deadline_ts, now)}.` : `It is meant to be done ${atTime(r.deadline_ts, now)}.`),
-    planned_now: (r) => `It is planned now, until ${untilTime(r.end_ts, now)}.`,
-    planned_next: (r) => `It is the next thing planned, ${atTime(r.start_ts, now)}.`,
-    in_progress: () => 'You have started it.',
-    asap: () => 'It is marked as soon as possible.',
-    continues_project: () => 'It carries on the same project.',
-    fits_before: (r) => `It fits before ${untilTime(r.at, now)}.`,
-  };
-  return reason.map((r) => say[r.term]?.(r)).filter(Boolean);
-}
 
 /** What ends free time, said after "until …, when": the boundary named. */
 function boundaryWords(b) {

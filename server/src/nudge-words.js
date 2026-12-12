@@ -1,0 +1,147 @@
+// What a nudge says (docs/superpowers/plans/2026-12-12-phase-7.md, "Words"), made from its kind, its
+// reason and the titles of its subject, and nothing else: the same stored row always says the same.
+// One fact and at most one reason; a time where there is one ("about" for an estimate); no judgement,
+// no count of things not done, no exclamation mark. `title` and `body` name no task, event or project
+// (they are what a locked screen or a speaker may say); `detail` quotes the title. Pure.
+import { ANSWERS } from './nudges.js';
+import { sayTime, dayWords, atTime, untilTime } from './words.js';
+
+const MIN = 60 * 1000;
+/** Longest title, body and detail; longest quoted title. */
+export const LIMITS = { title: 40, body: 140, detail: 140, quoted: 40 };
+/** Words a nudge never uses, as whole words outside a quoted title (lower case). */
+export const NEVER = ['missed', 'failed', 'overdue', 'late', 'behind', 'again', 'still', 'yet', 'finally', 'only', 'forgot', "don't forget", 'reminder',
+  'you should', 'you must', 'you need to', 'you have to', 'hurry', 'urgent', 'wasted', 'lazy', 'great job', 'well done'];
+/** The button of each answer. */
+export const VERB_TITLES = { start: 'Start', not_now: 'Not now', done: 'Done', ack: 'OK', let_slip: 'Let it slip' };
+/** Said to an answer on a nudge that was withdrawn or has expired. */
+export const NO_LONGER = 'That one no longer applies.';
+
+/** A title quoted, cut at LIMITS.quoted characters (an ellipsis when cut); "this" without one. */
+export function quote(title) {
+  const t = String(title ?? '').replace(/\s+/g, ' ').trim();
+  if (!t) return 'this';
+  return `‘${t.length > LIMITS.quoted ? `${t.slice(0, LIMITS.quoted - 1)}…` : t}’`;
+}
+const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+const term = (reason, name) => reason.find((r) => r.term === name);
+/** "today 5 PM", "tomorrow 9 AM", "Friday 12 PM", "Friday 17 January 12 PM". */
+const dayAndTime = (ts, now) => {
+  const day = dayWords(ts, now).replace(/^on /, '');
+  return day ? `${day} ${sayTime(ts)}` : `today ${sayTime(ts)}`;
+};
+/** "Friday", "tomorrow", "today": the day of a date. */
+const dayOf = (ts, now) => dayWords(ts, now).replace(/^on /, '') || 'today';
+const about = (estimated) => (estimated ? 'about ' : '');
+const minutes = (n) => (n === 1 ? '1 minute' : `${n} minutes`);
+
+/**
+ * What a nudge of `kind` says, from its reason. → { title, body, detail, actions: [{ verb, title }] }
+ * facts = { now (the moment it is said for: its due_at), titles: { [id]: title }, subject: { type, id } | null, estimated }
+ */
+export function nudgeWords(kind, reason, { now, titles = {}, subject = null, estimated = false }) {
+  const name = quote(subject ? titles[subject.id] : null);
+  const deadline = term(reason, 'deadline');
+  const due = deadline ? dayAndTime(deadline.deadline_ts, now) : null;
+  const words = TEMPLATES[kind](reason, { now, name, due, deadline, estimated });
+  return { ...words, actions: ANSWERS[kind].map((verb) => ({ verb, title: VERB_TITLES[verb] })) };
+}
+
+const TEMPLATES = {
+  leave(reason, { now, name }) {
+    const leave = term(reason, 'leave_by');
+    const starts = leave?.start_ts ?? term(reason, 'starts').start_ts;
+    const at = sayTime(starts);
+    const go = leave ? ` Leave by ${sayTime(leave.at)}.` : '';
+    if (term(reason, 'pinned')) {
+      return {
+        title: leave ? 'Time to leave' : 'Up next',
+        body: leave ? `Leave by ${sayTime(leave.at)} for your pinned block at ${at}.` : `Your pinned block starts at ${at}.`,
+        detail: `${capital(name)} at ${at}, as you pinned it.${go}`,
+      };
+    }
+    if (leave) return { title: 'Time to leave', body: `Leave by ${sayTime(leave.at)} for your ${at} appointment.`, detail: `${capital(name)} at ${at}.${go}` };
+    const left = Math.max(0, Math.round((starts - now) / MIN));
+    return { title: 'Starting soon', body: left > 0 ? `Your ${at} appointment starts in ${minutes(left)}.` : `Your ${at} appointment starts now.`, detail: `${capital(name)} at ${at}.` };
+  },
+  up_next(reason, { name, due }) {
+    const block = term(reason, 'planned_next');
+    return {
+      title: 'Up next',
+      body: `Your next block starts at ${sayTime(block.start_ts)}.`,
+      detail: `${capital(name)} ${sayTime(block.start_ts)} to ${sayTime(block.end_ts)}.${due ? ` Due ${due}.` : ''}`,
+    };
+  },
+  start(reason, { name, due }) {
+    return { title: 'A good time to start', body: 'Something with a date is best started now.', detail: `${capital(name)} is due ${due}. Starting now leaves room to spare.` };
+  },
+  last_call(reason, { now, name, deadline, estimated }) {
+    const by = `${about(estimated)}${sayTime(term(reason, 'latest_start').at)}`;
+    return {
+      title: 'The last moment to start',
+      body: `Starting by ${by} keeps a fixed date. After that it does not fit.`,
+      detail: `Starting ${name} by ${by} keeps ${dayAndTime(deadline.deadline_ts, now)}. After that it does not fit.`,
+    };
+  },
+  at_risk(reason, { name, due }) {
+    const { short_minutes: short, options } = term(reason, 'at_risk');
+    const fix = options > 1 ? 'Flow has ways to fix it.' : options === 1 ? 'Flow has a way to fix it.' : 'Open Flow to see what is in the way.';
+    const open = options > 1 ? `Open Flow for ${options} ways to fix it.` : options === 1 ? 'Open Flow for a way to fix it.' : 'Open Flow to see what is in the way.';
+    return { title: 'A date no longer fits', body: `A fixed date is ${minutes(short)} short. ${fix}`, detail: `${capital(name)} is ${minutes(short)} short of ${due}. ${open}` };
+  },
+  day_clear(reason) {
+    const inbox = term(reason, 'inbox_open')?.count ?? 0;
+    const rest = 'The rest of today is yours.';
+    const extra = inbox > 1 ? ` ${inbox} things in the inbox can wait for a free minute.` : inbox === 1 ? ' One thing in the inbox can wait for a free minute.' : '';
+    return { title: 'Nothing more is owed today', body: rest, detail: `${rest}${extra}` };
+  },
+  message() {
+    return { title: 'Flow', body: 'A message is in Flow.', detail: 'A message is in Flow.' };
+  },
+};
+
+/**
+ * What is said back to an answer. silencedUntil: what not_now set (the last call's due_at, or the end
+ * of the owner's day: `dayEnd`); titles: { [id]: title }. → string
+ */
+export function saidBack(verb, nudge, { now, silencedUntil = null, dayEnd = null, titles = {} }) {
+  const name = quote(nudge.subject_id ? titles[nudge.subject_id] : null);
+  if (verb === 'not_now') {
+    if (silencedUntil != null && silencedUntil !== dayEnd) {
+      const deadline = term(nudge.reason, 'deadline');
+      return `OK. I'll say it once more ${atTime(silencedUntil, now)}, the last moment that keeps ${deadline ? dayOf(deadline.deadline_ts, now) : 'its date'}.`;
+    }
+    return 'OK. Nothing more about this today.';
+  }
+  if (verb === 'let_slip') return `OK. Nothing more about ${name} unless its date changes.`;
+  if (verb === 'start') return `Started ${name}.`;
+  if (verb === 'done') return `${capital(name)} is done.`;
+  return 'OK.';
+}
+
+/** Said when quiet is turned on (until a time) or off (null). */
+export function quietWords(until, now) {
+  if (until == null) return "I'll speak up when something needs you.";
+  return `Quiet until ${untilTime(until, now)}, except when it is time to leave or a fixed date is at stake.`;
+}
+
+/** One sentence of why a nudge was said, from its reason alone. */
+export function becauseWords(kind, reason, { now, titles = {}, subject = null }) {
+  const name = quote(subject ? titles[subject.id] : null);
+  const deadline = term(reason, 'deadline');
+  const due = deadline ? dayAndTime(deadline.deadline_ts, now) : null;
+  switch (kind) {
+    case 'leave': {
+      const leave = term(reason, 'leave_by');
+      const starts = sayTime(leave?.start_ts ?? term(reason, 'starts').start_ts);
+      if (term(reason, 'pinned')) return `You pinned ${name} for ${starts}${leave ? `, and it takes until then to get there from ${sayTime(leave.at)}` : ''}.`;
+      return leave ? `${capital(name)} starts at ${starts}, and getting there takes from ${sayTime(leave.at)}.` : `${capital(name)} starts at ${starts}.`;
+    }
+    case 'up_next': return `${capital(name)} is the next thing planned, at ${sayTime(term(reason, 'planned_next').start_ts)}.`;
+    case 'start': return `${capital(name)} is due ${due}, and starting now leaves room to spare.`;
+    case 'last_call': return `Started after ${sayTime(term(reason, 'latest_start').at)}, ${name} does not fit before ${due}.`;
+    case 'at_risk': return `${capital(name)} is ${minutes(term(reason, 'at_risk').short_minutes)} short of ${due}.`;
+    case 'day_clear': return 'Nothing owed is left for today.';
+    default: return 'A message for you.';
+  }
+}

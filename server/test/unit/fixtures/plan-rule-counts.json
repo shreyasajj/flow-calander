@@ -1,8 +1,16 @@
 {
  "nudges America/New_York": {
-  "N4 every row is explained by known terms, and a second reading of the facts finds the same nudges": [
+  "N4 every row is explained by known terms and its words are made again from its reason, and a second reading of the facts finds the same nudges": [
    6023,
    "b155620f2231"
+  ],
+  "N12 safe text: no title or body holds the title of a task or event": [
+   6023,
+   "b155620f2231"
+  ],
+  "N13 words: no listed word, no exclamation mark, nothing longer than its limit, in what is said or said back": [
+   3711,
+   "4257080d940d"
   ],
   "N5 once: a key is made once and said once, and deciding again on the result changes nothing": [
    6023,
@@ -105,9 +113,17 @@
   ]
  },
  "nudges UTC": {
-  "N4 every row is explained by known terms, and a second reading of the facts finds the same nudges": [
+  "N4 every row is explained by known terms and its words are made again from its reason, and a second reading of the facts finds the same nudges": [
    6029,
    "c407125632cb"
+  ],
+  "N12 safe text: no title or body holds the title of a task or event": [
+   6029,
+   "c407125632cb"
+  ],
+  "N13 words: no listed word, no exclamation mark, nothing longer than its limit, in what is said or said back": [
+   3720,
+   "5298dd74ade1"
   ],
   "N5 once: a key is made once and said once, and deciding again on the result changes nothing": [
    6029,

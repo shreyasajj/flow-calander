@@ -2857,11 +2857,36 @@ export const NUDGE_RULES = {
       }
     }
   },
-  'N4 every row is explained by known terms, and a second reading of the facts finds the same nudges'(c, { TERMS }) {
+  'N4 every row is explained by known terms and its words are made again from its reason, and a second reading of the facts finds the same nudges'(c, { TERMS }) {
     assert.deepEqual(c.again, c.wanted, `${c.label}: wantedNudges twice differ`);
     for (const r of c.after) {
       assert.ok(Array.isArray(r.reason) && r.reason.length > 0, `${c.label}: ${r.key} has no reason`);
       for (const t of r.reason) assert.ok(TERMS.includes(t.term), `${c.label}: ${r.key} has an unknown term ${t.term}`);
+      if (r.subject_id != null && !(r.subject_id in c.titles)) continue;
+      const again = c.words(r);
+      assert.deepEqual([r.title, r.body, r.detail], [again.title, again.body, again.detail], `${c.label}: ${r.key} says other words when made again`);
+    }
+  },
+  'N12 safe text: no title or body holds the title of a task or event'(c) {
+    const titles = Object.values(c.titles).filter((t) => t && t.length >= 3).map((t) => t.toLowerCase());
+    for (const r of c.after) {
+      for (const part of [r.title, r.body]) {
+        const text = part.toLowerCase();
+        const found = titles.find((t) => text.includes(t));
+        assert.equal(found, undefined, `${c.label}: ${r.key} says ‘${found}’ in "${part}"`);
+      }
+    }
+  },
+  'N13 words: no listed word, no exclamation mark, nothing longer than its limit, in what is said or said back'(c, { NEVER, LIMITS }) {
+    const never = new RegExp(`\\b(?:${NEVER.join('|')})\\b`, 'i');
+    const outside = (text) => text.replace(/‘.*’/g, '‘’');
+    const texts = [...c.decision.create.map((x) => c.after.find((r) => r.id === x.id)), ...c.decision.move.map((x) => c.after.find((r) => r.id === x.id))]
+      .flatMap((r) => [[r.title, LIMITS.title], [r.body, LIMITS.body], [r.detail, LIMITS.detail]]);
+    for (const s of c.said) texts.push([s, LIMITS.body]);
+    if (!texts.length) return NOT_JUDGED;
+    for (const [text, limit] of texts) {
+      assert.ok(!never.test(outside(text)) && !text.includes('!'), `${c.label}: "${text}"`);
+      assert.ok(text.length <= limit, `${c.label}: "${text}" is ${text.length} long`);
     }
   },
   'N5 once: a key is made once and said once, and deciding again on the result changes nothing'(c) {
