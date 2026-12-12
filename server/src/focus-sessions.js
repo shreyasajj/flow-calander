@@ -425,12 +425,22 @@ function whyNotContinue(db, now, deps, s, profile, stepMs) {
   if (levelOf(db, deps, 'session.continue') !== 'auto') return 'off';
   if (now - s.until > LATE_MS) return 'late';
   if (s.until + stepMs - s.held_from > profile.focus.max * MIN) return 'longest_session';
-  // At until the planner no longer holds the session; the question is asked as at until.
-  const input = { ...planInput(db, now, deps), session: { task_id: s.task_id, from: s.held_from ?? s.started_at, until: s.until, state: s.state, paused_at: s.paused_at } };
+  // The question is asked with the task as going on would leave it: the minutes run so far are on
+  // it (as facts() writes them), so neither plan still owes them and the plan with the extra time is
+  // the one the replan after it makes.
+  const task = taskOf(db, s.task_id);
+  const went = step(s, 'continue', { now, until: s.until + stepMs, taskDoneAt: task.done_at });
+  const read = planInput(db, now, deps);
+  const input = {
+    ...read,
+    tasks: read.tasks.map((t) => (t.id === s.task_id && went.add_minutes ? { ...t, done_minutes: (t.done_minutes ?? 0) + went.add_minutes, done_at: went.done_at } : t)),
+    session: { task_id: s.task_id, from: s.held_from ?? s.started_at, until: s.until, state: s.state, paused_at: s.paused_at },
+  };
   const plan = readPlan(db);
-  const check = checkExtension(input, plan, { minutes: stepMs / MIN, stop: firstStop(input, plan, taskOf(db, s.task_id), s.until), own: true });
+  const check = checkExtension(input, plan, { minutes: stepMs / MIN, stop: firstStop(input, plan, task, s.until), own: true });
   if (check.verdict === 'yes') return null;
-  return check.stop ? 'stop' : 'late';
+  // stop: something not the owner's to move; short: a date would be missed; would_move: other work would move or go unplanned.
+  return check.stop ? 'stop' : check.verdict === 'no' ? 'short' : 'would_move';
 }
 
 /** Whether the owner's day in which the interruption began has ended (the rollover). */

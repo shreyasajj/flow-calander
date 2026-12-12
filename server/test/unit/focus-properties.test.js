@@ -21,7 +21,7 @@ import { takeTime } from '../../src/time-off.js';
 import { CheckError } from '../../src/today.js';
 import { horizonEndOf } from '../../src/plan.js';
 import { leftOf, timeBefore, countedFrom } from '../../src/plan-issues.js';
-import { profileValues } from '../../src/profile.js';
+import { profileValues, writeProfile } from '../../src/profile.js';
 import { startSession, changeSession, extendSession, advanceSessions, SessionError, LATE_MS } from '../../src/focus-sessions.js';
 import { seeded } from '../support/plan-corpus.js';
 
@@ -96,23 +96,24 @@ const openRow = (db) => db.prepare('SELECT * FROM focus_sessions WHERE open = 1'
 
 /**
  * F12: a session that went on by itself at `now` (its row before: `s`) cost nothing: on time, within
- * the longest session, recorded as Flow's own, and against the plan of the same moment with the
- * session ended at its until instead, no date is shorter, no more minutes are planned nowhere, and
- * no pin moved.
+ * the longest session, recorded as Flow's own, and against the same moment with the session ended at
+ * its until instead (`prior`, the database before the tick, where the clock is told not to go on: the
+ * session lapses, its minutes counted to until), no date is shorter, no more minutes are planned
+ * nowhere, and no pin moved.
  */
-function wentOn(db, now, s, before, planBefore, at) {
+function wentOn(db, now, s, before, planBefore, at, prior) {
   const after = openRow(db);
   assert.ok(now - s.until <= LATE_MS, at);
   assert.ok(after.until - after.held_from <= profileValues(db).focus.max * MIN, at);
   const line = linesAfter(db, before.row).at(-1);
   assert.deepEqual([line.verb, line.actor, line.policy], ['focus.continue', 'system', 'session.continue'], at);
-  const copy = open(db.serialize());
-  copy.prepare('UPDATE focus_sessions SET until = ? WHERE id = ?').run(s.until, s.id);
-  copy.prepare('UPDATE tasks SET done_minutes = ? WHERE id = ?').run(before.minutes[s.task_id], s.task_id);
-  replan(copy, 'focus.lapse', now, deps, { inputsChanged: true });
+  const copy = open(prior);
+  writeProfile(copy, { values: { 'focus.auto_continue': false } }, { now: 1 });
+  assert.equal(copy.transaction(() => advanceSessions(copy, now, deps))(), 'lapsed', at);
   const without = costs(copy, now, readPlan(copy).blocks);
   copy.close();
   const withIt = costs(db, now, readPlan(db).blocks);
+  if (process.env.DBG) { const hm=(t)=>new Date(t).toISOString().slice(5,16); const c2=open(prior); writeProfile(c2, { values: { 'focus.auto_continue': false } }, { now: 1 }); c2.transaction(() => advanceSessions(c2, now, deps))(); console.log(at, 'now', hm(now), 's', s.task_id, hm(s.held_from), hm(s.until), JSON.stringify(withIt.short), JSON.stringify(without.short)); console.log(all(db,'SELECT id,duration_minutes,done_minutes,done_at,deadline_ts,deadline_kind,category FROM tasks').map(t=>JSON.stringify({...t,done_at:t.done_at&&hm(t.done_at),deadline_ts:t.deadline_ts&&hm(t.deadline_ts)}))); console.log('with', readPlan(db).blocks.map(b=>`${b.task_id} ${hm(b.start_ts)}-${hm(b.end_ts)}`).join(', ')); console.log('without', readPlan(c2).blocks.map(b=>`${b.task_id} ${hm(b.start_ts)}-${hm(b.end_ts)}`).join(', ')); console.log(all(db,'SELECT title,start_ts,end_ts FROM events').map(e=>`${e.title} ${hm(e.start_ts)}-${hm(e.end_ts)}`)); }
   for (const [id, ms] of Object.entries(withIt.short)) assert.ok(ms <= (without.short[id] ?? 0), `${at}: ${id} is shorter of its date by ${ms / MIN} min`);
   const lost = (c) => Object.values(c.unplanned).reduce((a, b) => a + b, 0);
   assert.ok(lost(withIt) <= lost(without), `${at}: minutes planned nowhere`);
@@ -215,9 +216,10 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
         if (op === 'until' && due?.until > now) now = due.until + int(0, 2) * MIN;
         const s = openRow(db);
         const planBefore = readPlan(db);
+        const prior = db.serialize();
         const did = db.transaction(() => advanceSessions(db, now, deps))();
         if (did) seen[did] = (seen[did] ?? 0) + 1;
-        if (did === 'continued') wentOn(db, now, s, before, planBefore, at);
+        if (did === 'continued') wentOn(db, now, s, before, planBefore, at, prior);
         // F13: the tick run twice at one instant acts once.
         const row = lastRow(db);
         assert.equal(db.transaction(() => advanceSessions(db, now, deps))(), null, at);
@@ -301,9 +303,11 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
   for (const k of ['granted', 'undone', 'undo refused', 'rested', 'short named', 'focus.lapse', 'focus.release']) assert.ok(seen[k] >= SEEDS / 20, `${k}: ${seen[k]}`);
 });
 
-test(`going on by itself costs nothing (F12, ${SEEDS} seeds, lighter weeks)`, () => {
+test(`going on by itself costs nothing (F12, ${SEEDS} seeds, lighter weeks; half of them started on the planned block)`, () => {
   let continued = 0;
   let ended = 0;
+  let seedsOn = 0;
+  let plannedOn = 0;
   for (let seed = 1; seed <= SEEDS; seed++) {
     const rnd = seeded(7300 + seed * 11);
     const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
@@ -311,21 +315,30 @@ test(`going on by itself costs nothing (F12, ${SEEDS} seeds, lighter weeks)`, ()
     const db = world(rnd, now, { most: 3 });
     replan(db, 'tick', now, deps);
     const tasks = all(db, 'SELECT id FROM tasks').map((t) => t.id);
-    startSession(db, now, deps, { taskId: tasks[int(0, tasks.length - 1)], minutes: int(1, 4) * 15 });
+    // Odd seeds: the task planned now, with no length asked (the block's end); else any task for a length.
+    const planned = seed % 2 ? readPlan(db).blocks.find((b) => b.start_ts <= now && b.end_ts > now) : null;
+    startSession(db, now, deps, planned ? { taskId: planned.task_id } : { taskId: tasks[int(0, tasks.length - 1)], minutes: int(1, 4) * 15 });
+    let wentOnce = false;
     // Up to four turns of the clock at until, each a chance to go on.
     for (let turn = 0; turn < 4 && openRow(db); turn++) {
       const s = openRow(db);
       now = s.until + int(0, 2) * MIN;
       const before = { minutes: minutesOf(db), row: lastRow(db) };
       const planBefore = readPlan(db);
+      const prior = db.serialize();
       const did = db.transaction(() => advanceSessions(db, now, deps))();
       if (did === 'continued') {
         continued += 1;
-        wentOn(db, now, s, before, planBefore, `seed ${seed} turn ${turn}`);
+        wentOnce = true;
+        wentOn(db, now, s, before, planBefore, `seed ${seed} turn ${turn}`, prior);
       } else ended += 1;
     }
+    if (wentOnce) seedsOn += 1;
+    if (wentOnce && planned) plannedOn += 1;
     db.close();
   }
   assert.ok(continued >= SEEDS / 2, `${continued} went on`);
   assert.ok(ended >= SEEDS / 4, `${ended} ended`);
+  assert.ok(seedsOn >= SEEDS / 4, `${seedsOn} seeds went on`);
+  assert.ok(plannedOn >= SEEDS / 8, `${plannedOn} seeds started on the planned block went on`);
 });

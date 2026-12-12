@@ -435,3 +435,37 @@ test('time off taken during a session leaves the session as it was; an extension
   assert.equal(out.ok, false);
   assert.deepEqual([out.stop.kind, out.stop.title, out.stop.at], ['event', 'Time off', session.until]);
 });
+
+// ---------- found in review ----------
+
+/** The same week with day shape off: the plan of P3, planned afresh. */
+function shapeOff({ db, deps }) {
+  writeProfile(db, { values: { day_shape: false } }, { now: 1 });
+  replan(db, 'test', T0 - H, deps, { fresh: true, inputsChanged: true });
+}
+
+test('started on the planned block with nothing in the way, it goes on by itself at until (both day shapes)', () => {
+  for (const off of [false, true]) {
+    for (const [a, b] of [[60, 60], [45, 120], [240, 60]]) {
+      const name = `${off ? 'off' : 'on'} a ${a} b ${b}`;
+      const world = setup({ tasks: [{ id: 'a', duration_minutes: a, priority: 'high' }, { id: 'b', duration_minutes: b }] });
+      if (off) shapeOff(world);
+      const { db, deps } = world;
+      const planned = blocksOf(db, 'a').concat(blocksOf(db, 'b').map((x) => ({ ...x, b: true }))).find((x) => x.start_ts <= T0 && x.end_ts > T0);
+      const { session } = startSession(db, T0, deps, { taskId: planned.b ? 'b' : 'a' });
+      assert.equal(session.planned, true, name);
+      const did = db.transaction(() => advanceSessions(db, session.until + MIN, deps))();
+      const why = db.prepare("SELECT reason FROM journal WHERE verb LIKE 'focus.%' ORDER BY rowid DESC LIMIT 1").get().reason;
+      assert.equal(did, 'continued', `${name}: ${why}`);
+    }
+  }
+});
+
+test('at until it does not go on when that would make a date late: a soft one says would_move, a hard one short', () => {
+  for (const [kind, why] of [['soft', 'would_move'], ['hard', 'short']]) {
+    const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }, { id: 'due', duration_minutes: 60, deadline_ts: T0 + 2 * H, deadline_kind: kind, priority: 'high' }] });
+    const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
+    assert.equal(advanceSessions(db, session.until + MIN, deps), 'lapsed', kind);
+    assert.equal(JSON.parse(db.prepare("SELECT reason FROM journal WHERE verb = 'focus.lapse'").get().reason).why, why, kind);
+  }
+});
