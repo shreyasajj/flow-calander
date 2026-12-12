@@ -147,7 +147,7 @@ function wentOn(db, now, s, before, planBefore, at, prior) {
 }
 
 test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã— ${STEPS} steps)`, () => {
-  const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release', 'plan-only undone', 'kept working', 'start undone at once', 'start on a pin', 'day started in a session', 'unjudged'].map((k) => [k, 0]));
+  const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release', 'plan-only undone', 'kept working', 'start undone at once', 'start on a pin', 'day started in a session', 'unjudged', 'switched from a hard date'].map((k) => [k, 0]));
   for (let seed = 1; seed <= SEEDS; seed++) {
     const rnd = seeded(9100 + seed * 13);
     const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
@@ -219,6 +219,20 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
             seen['start undone at once'] += 1;
           } else if (back.notes.length) {
             assert.ok(back.notes.some((x) => /new time/.test(x)), `${at}: ${back.notes}`);
+          }
+        }
+        if (out?.ended) {
+          // F18, a switch: a hard date of the stopped task that the plan would meet with no rest at all is
+          // met by the plan stored after the start (its rest is judged beside the new session).
+          const stopped = db.prepare('SELECT * FROM tasks WHERE id = ?').get(out.ended.task_id);
+          if (stopped && stopped.deadline_kind === 'hard' && stopped.deadline_ts > now && ['todo', 'in_progress'].includes(stopped.status)) {
+            seen['switched from a hard date'] += 1;
+            const copy = open(db.serialize());
+            copy.prepare('UPDATE focus_sessions SET rest_until = NULL WHERE id = ?').run(out.ended.id);
+            replan(copy, 'tick', now, deps, { inputsChanged: true });
+            const meets = !missed(readPlan(copy)).has(stopped.id);
+            copy.close();
+            if (meets) assert.ok(!missed(readPlan(db)).has(stopped.id), `${at}: ${stopped.id} rests past its date beside the new session`);
           }
         }
         if (out && !out.already_running) {
@@ -434,6 +448,7 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
   // The sequences are not trivial.
   for (const k of ['start', 'pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon', 'extend', 'tick', 'reset', 'timeoff', 'undo', 'elsewhere', 'delete', 'since', 'broken']) assert.ok(seen[k] >= SEEDS / 2, `${k}: ${seen[k]}`);
   for (const k of ['granted', 'undone', 'undo refused', 'rested', 'short named', 'focus.lapse', 'focus.release']) assert.ok(seen[k] >= SEEDS / 20, `${k}: ${seen[k]}`);
+  assert.ok(seen['switched from a hard date'] >= SEEDS / 6, `switched from a hard date: ${seen['switched from a hard date']}`);
   for (const k of ['plan-only undone', 'kept working', 'day started in a session', 'unjudged']) assert.ok(seen[k] >= SEEDS / 40, `${k}: ${seen[k]}`);
   for (const k of ['start undone at once', 'start on a pin']) assert.ok(seen[k] >= SEEDS / 4, `${k}: ${seen[k]}`);
 });

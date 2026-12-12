@@ -632,6 +632,41 @@ test('a stopped or switched task does not rest past the latest start that still 
   assert.equal(sessions(db)[0].rest_until, session.until);
 });
 
+const restOf = (db, taskId) => db.prepare('SELECT rest_until FROM focus_sessions WHERE task_id = ? ORDER BY started_at LIMIT 1').get(taskId).rest_until;
+
+test('switched at 1 PM from a task due at 5 PM with two hours left to a two-hour session: the first task rests until 3 PM at most, and the plan meets its date', () => {
+  // Work hours end at 5 PM here: the date is 5 PM, the switch at 1 PM, the new session until 3 PM.
+  const world = setup({ tasks: [{ id: 'due', duration_minutes: 180, deadline_ts: T0 + 7 * H, deadline_kind: 'hard', priority: 'high' }, { id: 'b', duration_minutes: 600 }] });
+  shapeOff(world);
+  const { db, deps } = world;
+  startSession(db, T0 + 2 * H, deps, { taskId: 'due', minutes: 120, force: true });
+  const out = startSession(db, T0 + 3 * H, deps, { taskId: 'b', minutes: 120, force: true });
+  assert.equal(out.session.until, T0 + 5 * H);
+  const rest = restOf(db, 'due');
+  assert.ok(rest === null || rest <= T0 + 5 * H, `rests until ${rest && new Date(rest).toISOString()}`);
+  assert.equal(readPlanIssues(db).some((i) => i.task_id === 'due'), false, 'the date is met');
+});
+
+test('switched away with nothing due: the rest is the time it had held, as before', () => {
+  const { db, deps } = two();
+  const { session } = startSession(db, T0, deps, { taskId: 'report', minutes: 90 });
+  startSession(db, T0 + 20 * MIN, deps, { taskId: 'review', minutes: 60 });
+  assert.equal(restOf(db, 'report'), session.until);
+});
+
+test('switched when no rest can meet the date: it does not rest', () => {
+  // 'due' has 150 minutes and four hours, beside other work due then; a session on another task holds
+  // the next two hours, so the date is missed with or without a rest. Judged as if that time were
+  // free, it would have rested until the end of the time it had held.
+  const { db, deps } = setup({ tasks: [
+    { id: 'due', duration_minutes: 150, deadline_ts: T0 + 4 * H, deadline_kind: 'hard' }, { id: 'b', duration_minutes: 600 },
+    { id: 'o0', duration_minutes: 90, deadline_ts: T0 + 4 * H }, { id: 'o1', duration_minutes: 30 },
+  ] });
+  startSession(db, T0, deps, { taskId: 'due', minutes: 60, force: true });
+  startSession(db, T0 + 5 * MIN, deps, { taskId: 'b', minutes: 120 });
+  assert.equal(restOf(db, 'due'), null);
+});
+
 test('"I kept working" is refused once another session ran after the lapse: the same minutes are never counted twice', () => {
   const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }, { id: 'b', duration_minutes: 600 }] });
   writeProfile(db, { values: { 'focus.auto_continue': false } }, { now: 1 });

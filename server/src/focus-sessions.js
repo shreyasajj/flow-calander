@@ -108,11 +108,11 @@ function trimBlock(db, taskId, at) {
  * minutes are already on the task (facts first). When the plan cannot be made, a task with a hard
  * date does not rest. → rest_until | null
  */
-function fairRest(db, now, deps, taskId, want) {
+function fairRest(db, now, deps, taskId, want, { holding } = {}) {
   const task = taskOf(db, taskId);
   if (!want || want <= now || task.deadline_kind !== 'hard' || task.deadline_ts == null || task.deadline_ts <= now) return want ?? null;
   try {
-    return restThatMeets(db, now, deps, taskId, want);
+    return restThatMeets(db, now, deps, taskId, want, holding);
   } catch (e) {
     // The plan cannot be made: the stop stands, and a task with a hard date does not rest (its date first).
     console.warn('plan for the rest failed:', e.message);
@@ -120,10 +120,22 @@ function fairRest(db, now, deps, taskId, want) {
   }
 }
 
-/** fairRest's search, when the plan can be made. → rest_until | null */
-function restThatMeets(db, now, deps, taskId, want) {
+/**
+ * fairRest's search, when the plan can be made: judged with `holding` as the session that holds its
+ * time (a switch: the new session), else with none, and without any rest of the task's own already
+ * stored. → rest_until | null
+ */
+function restThatMeets(db, now, deps, taskId, want, holding) {
   const read = planInput(db, now, deps);
-  const { session: _held, ...base } = read;
+  const { session: _held, rested: stored = {}, ...plain } = read;
+  const { [taskId]: _own, ...others } = stored;
+  const own = taskOf(db, taskId);
+  const base = {
+    ...plain,
+    tasks: plain.tasks.map((t) => (t.id === taskId ? { ...t, earliest_start_ts: own.earliest_start_ts } : t)),
+    ...(Object.keys(others).length ? { rested: others } : {}),
+    ...(holding ? { session: holding } : {}),
+  };
   const short = (until) => {
     const tasks = base.tasks.map((t) => (t.id === taskId && until > now ? { ...t, earliest_start_ts: Math.max(t.earliest_start_ts ?? until, until) } : t));
     const rested = until > now ? { ...(base.rested ?? {}), [taskId]: until } : base.rested;
@@ -290,13 +302,13 @@ function planAfter(db, reason, now, deps, link) {
 
 /** One owner step recorded as a fact (pause, resume, interrupt, stop, abandon, switch): facts, then a line that keeps them. */
 function factStep(db, now, deps, s, verb, ctx, meta) {
-  const { row, added } = facts(db, now, s, verb, { ...ctx, deps });
+  const { row, added, result } = facts(db, now, s, verb, { ...ctx, deps });
   const task = taskOf(db, s.task_id);
   const { journal, link } = actOn(db, {
     ...meta, verb: `focus.${verb}`, images: false, whyNot: 'fact', entity: { type: 'task', id: s.task_id },
     summary: `${VERB_WORDS[verb]} ${quoted(task.title)}${row.state === 'ended' ? ` after ${afterMinutes(row)}` : ''}`,
   }, () => writeRow(db, row), clock(deps, now));
-  return { row, added, journal, link };
+  return { row, added, journal, link, want: result.session.rest_until };
 }
 
 /**
@@ -335,7 +347,8 @@ export function startSession(db, now, deps, { taskId, minutes, since, force = fa
     }
     const before = readPlan(db);
     let ended = null;
-    if (open) ended = factStep(db, now, deps, open, 'switch', {}, who({ actor, captureId })).row;
+    let want = null;
+    if (open) ({ row: ended, want } = factStep(db, now, deps, open, 'switch', {}, who({ actor, captureId })));
     const { until, planned, overlaps } = lengthOf(db, now, deps, task, { minutes, force });
     const row = {
       id: deps.makeId(), task_id: id, state: 'running', open: 1, started_at: from, planned_end: until, held_from: from, until,
@@ -344,8 +357,15 @@ export function startSession(db, now, deps, { taskId, minutes, since, force = fa
     const { journal, link } = actOn(db, {
       ...who({ actor, captureId }), verb: 'focus.start', entity: { type: 'task', id },
       summary: `Started ${quoted(task.title)} until ${clockOf(until)}`, reason: { session_id: row.id, until, short: [] },
-    }, () => db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, held_from, until, active_ms, settled_at, planned, continues_id, created_at)
-      VALUES (@id, @task_id, @state, @open, @started_at, @planned_end, @held_from, @until, @active_ms, @settled_at, @planned, @continues_id, @created_at)`).run(row), clock(deps, now));
+    }, () => {
+      db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, held_from, until, active_ms, settled_at, planned, continues_id, created_at)
+        VALUES (@id, @task_id, @state, @open, @started_at, @planned_end, @held_from, @until, @active_ms, @settled_at, @planned, @continues_id, @created_at)`).run(row);
+      // A switch: the stopped task's rest judged again beside the new session, which holds its time from now.
+      if (ended && want) {
+        const rest = fairRest(db, now, deps, ended.task_id, want, { holding: { task_id: id, from, until, state: 'running' } });
+        if (rest !== ended.rest_until) db.prepare('UPDATE focus_sessions SET rest_until = ? WHERE id = ?').run(rest, ended.id);
+      }
+    }, clock(deps, now));
     const schedule = planAfter(db, 'focus.start', now, deps, link);
     const short = shortNow(before, schedule, db);
     if (short.length) db.prepare('UPDATE journal SET reason = ? WHERE id = ?').run(JSON.stringify({ session_id: row.id, until, short: short.map((x) => x.task_id) }), journal.id);
