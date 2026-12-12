@@ -1,15 +1,15 @@
 // Component: the upgrade promise of migration 011 (nudges). A data directory at schema 10, as 6b
 // left it, with tasks, a pin, an event, a session, three in-app messages (one read) and a stored
 // plan, is started on this version. Every block keeps its id and time, no row of any table it had is
-// changed, a pre-v11 backup is written, and the list of messages reads as it did. With day shape off
-// and on.
+// changed, a pre-v11 backup is written, the first pass of the nudges says nothing of what was already
+// true, and the list of messages reads as it did. With day shape off and on.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { startServer } from '../support/server.js';
+import { startServer, waitFor } from '../support/server.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { computePlan } from '../../src/scheduler.js';
@@ -68,6 +68,17 @@ const dump = (dataDir) => {
   }
 };
 
+const readOnly = (dataDir, read) => {
+  const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+  try {
+    return read(db);
+  } finally {
+    db.close();
+  }
+};
+const armed = (dataDir) => readOnly(dataDir, (db) => Boolean(db.prepare("SELECT value FROM kv WHERE key = 'nudges_armed_at'").get()));
+const nudgeRows = (dataDir) => readOnly(dataDir, (db) => db.prepare('SELECT id, kind, status FROM nudges ORDER BY rowid').all());
+
 for (const dayShape of [false, true]) {
   test(`a database from before plans the same blocks after 011 (day shape ${dayShape ? 'on' : 'off'})`, async () => {
     const dataDir = schemaTen(dayShape);
@@ -76,8 +87,11 @@ for (const dayShape of [false, true]) {
       assert.equal(before.version, 10);
       const server = await startServer({}, { dataDir });
       let blocks;
+      let said;
       try {
         blocks = (await server.api('/schedule')).data.blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked }));
+        await waitFor(() => armed(dataDir), { what: 'the first pass of the nudges' });
+        said = nudgeRows(dataDir);
       } finally {
         await server.stop();
       }
@@ -87,6 +101,9 @@ for (const dayShape of [false, true]) {
       const stored = before.rows.schedule_blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked })).sort((a, b) => a.start_ts - b.start_ts);
       assert.ok(stored.length >= 4, `${stored.length} blocks stored`);
       assert.deepEqual(blocks.sort((a, b) => a.start_ts - b.start_ts), stored);
+      assert.deepEqual(said.filter((n) => n.kind !== 'message' && n.status === 'sent'), [], 'the first pass says nothing of what was already true');
+      assert.deepEqual(said.filter((n) => n.kind === 'message').map((n) => n.id).sort(), ['m1', 'm2', 'm3']);
+      assert.ok(said.filter((n) => n.kind !== 'message').every((n) => ['baseline', 'pending', 'held'].includes(n.status)), JSON.stringify(said.map((n) => [n.kind, n.status])));
       assert.equal(fs.readdirSync(path.join(dataDir, 'backups')).filter((f) => /^flow-pre-v11-\d+\.db$/.test(f)).length, 1, 'a backup was made');
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
@@ -94,7 +111,7 @@ for (const dayShape of [false, true]) {
   });
 }
 
-test('the messages that were in the list are in it after, in the same order, read or not as they were', { skip: 'GET /api/notifications is served from nudges from Task 10' }, async () => {
+test('the messages that were in the list are in it after, in the same order, read or not as they were', async () => {
   const dataDir = schemaTen(false);
   try {
     const old = dump(dataDir).rows.notifications;

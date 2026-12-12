@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer, clearSeed, overlaps } from './helpers.js';
+import { startServer, clearSeed, overlaps, waitFor } from './helpers.js';
 import { parseICS } from '../../src/ics.js';
 
 const H = 60 * 60 * 1000;
@@ -120,4 +120,24 @@ test('notifications can be read and cleared', async () => {
   assert.ok(data.every((n) => n.read === 1));
   await server.api('/notifications', { method: 'DELETE' });
   assert.deepEqual((await server.api('/notifications')).data, []);
+});
+
+test('a meeting about to start is said once by the tick, in the old list and in the status', async () => {
+  const quick = await startServer({ APP_PASSWORD: 'it-secret', TICK_MS: '200' });
+  try {
+    await clearSeed(quick);
+    const start = Date.now() + 4 * 60 * 1000;
+    const { data: { event } } = await quick.api('/events', { method: 'POST', body: { title: 'Standup', start_ts: start, end_ts: start + H / 4 } });
+    const said = await waitFor(async () => (await quick.api('/notifications')).data.find((n) => /Standup/.test(n.message)), { what: 'the meeting to be said' });
+    assert.equal(said.read, 0);
+    assert.equal(said.kind, 'info');
+    await new Promise((r) => setTimeout(r, 1000));
+    assert.equal((await quick.api('/notifications')).data.filter((n) => /Standup/.test(n.message)).length, 1, 'said once');
+    const { data: status } = await quick.api('/status');
+    assert.ok(status.nudges.last_sent_at >= said.created_at);
+    assert.equal(status.nudges.failed, 0);
+    await quick.api(`/events/${event.id}`, { method: 'DELETE' });
+  } finally {
+    await quick.stop();
+  }
 });

@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { dataDir, isValidTimeZone } from './config.js';
 import { upgrade } from './migrations/index.js';
 import { closeOpenActs } from './journal.js';
+import { addMessage } from './nudge-store.js';
 import { DEFAULT_WORK_HOURS, DEFAULT_PERSONAL_HOURS, readSettings } from './settings.js';
 
 const DATA_DIR = dataDir(process.env, process.cwd());
@@ -114,9 +115,9 @@ export function saveSettings(settings) {
     .run('app', JSON.stringify(row));
 }
 
+/** A message for Flow's list (a buddy's answer, a setting repaired): a nudge of kind message, said at once and quietly. */
 export function notify(message, kind = 'info') {
-  db.prepare('INSERT INTO notifications (id, message, kind, read, created_at) VALUES (?, ?, ?, 0, ?)')
-    .run(uid(), message, kind, Date.now());
+  addMessage(db, Date.now(), message, kind, uid);
 }
 
 export function seedIfEmpty() {

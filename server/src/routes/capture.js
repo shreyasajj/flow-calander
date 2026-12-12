@@ -13,6 +13,7 @@ import {
 } from '../capture.js';
 import { say } from '../say.js';
 import { planStatus } from '../plan-store.js';
+import { nudgeStatus } from '../nudge-store.js';
 import { readProfile } from '../profile.js';
 import { quoted, clockOf } from '../journal.js';
 import { actOn } from '../scheduler.js';
@@ -240,6 +241,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       ai: { ...ai },
       plan: planStatus(db),
       profile: (({ version, values }) => ({ version, day_shape: values.day_shape.value }))(readProfile(db)),
+      nudges: nudgeStatus(db),
     });
   });
 

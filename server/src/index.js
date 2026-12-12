@@ -9,6 +9,8 @@ import { actorOf, quoted, prune, dataChanges } from './journal.js';
 import { bumpRevision, readPlan } from './plan-store.js';
 import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
+import { passOwed, pass, legacyList, markRead, clearList, pruneNudges } from './nudge-store.js';
+import { deliver } from './nudge-channels.js';
 import { trustProxySetting, listenOptions, tickOptions } from './config.js';
 import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape, blockUid } from './sync.js';
 import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
@@ -103,7 +105,7 @@ applyTimeZone(getSettings().timeZone);
 // Background changes (a replan, a calendar sync, a capture sorted after its reply) move the
 // revision; HTTP writes move it through the counter installSchedule adds.
 const events = createDispatcher();
-for (const type of ['plan.changed', 'events.changed', 'calendar.synced', 'capture.processed', 'focus.changed']) events.on(type, () => bumpRevision(db));
+for (const type of ['plan.changed', 'events.changed', 'calendar.synced', 'capture.processed', 'focus.changed', 'nudges.changed']) events.on(type, () => bumpRevision(db));
 // Every replan goes through here, naming why it ran (stored with the plan).
 const planDeps = { getSettings, refreshSeries, makeId: uid, emit: events.emit };
 const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
@@ -534,15 +536,17 @@ app.get('/api/feed/:token', (req, res) => {
 });
 
 // ---------- Notifications ----------
+// The old list, served from Flow's list of nudges (nudge-store.js) in its old shape: every line said,
+// messages among them; read and clear work as before (clearing deletes no nudge's key).
 app.get('/api/notifications', (req, res) => {
-  res.json(db.prepare('SELECT * FROM notifications ORDER BY created_at DESC LIMIT 100').all());
+  res.json(legacyList(db));
 });
 app.post('/api/notifications/read', (req, res) => {
-  db.prepare('UPDATE notifications SET read = 1').run();
+  markRead(db, Date.now());
   res.json({ ok: true });
 });
 app.delete('/api/notifications', (req, res) => {
-  db.prepare('DELETE FROM notifications').run();
+  clearList(db, Date.now());
   res.json({ ok: true });
 });
 
@@ -802,7 +806,15 @@ startTick([
   // A session at its until goes on or ends, and a long pause gives its time back, before the plan follows the clock.
   { name: 'focus', run: (now) => { db.transaction(() => advanceSessions(db, now, planDeps))(); } },
   { name: 'plan', run: (now) => { replanIfDue(db, now, planDeps); } },
-  { name: 'journal', run: every(24 * 60 * 60 * 1000, (now) => { prune(db, now); }) },
+  { name: 'journal', run: every(24 * 60 * 60 * 1000, (now) => { prune(db, now); pruneNudges(db, now); }) },
+  // Last: what the plan calls for saying, once the plan follows the clock. Nothing owed: two kv reads and one query.
+  {
+    name: 'nudges',
+    run: async (now) => {
+      if (passOwed(db, now)) pass(db, now, planDeps);
+      await deliver(db, now, { fetch, getSettings, log: console.warn });
+    },
+  },
 ], { intervalMs: tickMs });
 const { port, host } = listenOptions(process.env);
 const httpServer = app.listen(port, host, () => {

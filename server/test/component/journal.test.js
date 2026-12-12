@@ -74,8 +74,11 @@ function removeProbe(db) {
  * gives back the plan before from `plan_before`, or plans again). `kv`: the revision and the plan's
  * memory, which follow the plan. `captures`: the words said and their queue state (pending,
  * processed), never taken back; the capture loop also writes them beside any request.
+ * `nudges`, `nudge_deliveries`: what Flow said and how it was answered (Phase 7). They follow the
+ * plan as the revision does: the tick's pass writes them beside any request, an undo never unsays a
+ * nudge, and an answer that changes the owner's data is an act with its own line.
  */
-const BOOKKEEPING = new Set(['journal', 'journal_changes', 'journal_open', 'plans', 'kv', 'captures']);
+const BOOKKEEPING = new Set(['journal', 'journal_changes', 'journal_open', 'plans', 'kv', 'captures', 'nudges', 'nudge_deliveries']);
 const newTask = async (title = 'Report', extra = {}) => (await send('POST', '/tasks', { title, duration_minutes: 60, ...extra })).data.task;
 const dayAhead = (n) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
 
