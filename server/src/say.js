@@ -69,8 +69,10 @@ export async function say(db, body, headerKey, principal, deps) {
     }
     // Done once: a repeat of a sentence whose act still stands is answered from its line. An act
     // taken back since is not "done a moment ago": asked again, it is done again.
+    // A focus step is a repeat only while no later focus step was taken: pause, resume, pause is three steps.
+    const later = commanded.startsWith('focus_') ? " AND NOT EXISTS (SELECT 1 FROM journal j WHERE j.verb LIKE 'focus.%' AND j.kind = 'action' AND j.rowid > journal.rowid)" : '';
     const line = duplicate && ONCE.has(commanded)
-      ? db.prepare("SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' AND undone_at IS NULL ORDER BY ts DESC, rowid DESC LIMIT 1").get(capture.id)
+      ? db.prepare(`SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' AND undone_at IS NULL${later} ORDER BY ts DESC, rowid DESC LIMIT 1`).get(capture.id)
       : undefined;
     // Said long before it arrived (a device that was offline): what it would change may no longer be meant.
     if (WRITES.has(commanded) && request.capturedAt !== null && deps.now() - request.capturedAt > LATE_COMMAND_MS) {

@@ -596,3 +596,68 @@ test('a command sent again after its session ended is answered from its line, or
   const backAgain = await v.call("I'm back", 'k-back');
   assert.equal(backAgain.body.spoken, 'Nothing was changed.');
 });
+
+// ---------- found in review (6b, F-7) ----------
+
+test('while a session runs only "give me another …" and "can I have another …" extend; time off and room for are questions, which write nothing', async () => {
+  const v = voiced();
+  await v.call('start working on report');
+  const until = openSession(v).until;
+  for (const text of ['can I take another hour off', 'is there room for another hour', 'could I take another hour off']) {
+    v.clock.now += MIN;
+    const out = await v.call(text);
+    assert.notEqual(out.body.results[0]?.topic, 'focus_extend', text);
+    assert.equal(openSession(v).until, until, text);
+  }
+  for (const text of ['could I have another 15 minutes', 'give me another 15 minutes']) {
+    v.clock.now += MIN;
+    const out = await v.call(text);
+    assert.equal(out.body.results[0].topic, 'focus_extend', text);
+  }
+});
+
+test('pause, resume and pause again within two minutes: the third is carried out, not taken for a repeat', async () => {
+  const v = voiced();
+  await v.call('start working on report');
+  v.clock.now += 10 * MIN;
+  await v.call('pause focus');
+  v.clock.now += 20 * 1000;
+  await v.call('resume focus');
+  v.clock.now += 20 * 1000;
+  const again = await v.call('pause focus');
+  assert.match(again.body.spoken, /^Paused ‘/);
+  assert.equal(openSession(v).state, 'paused');
+  assert.equal(v.lines('focus.pause').length, 2);
+});
+
+test('"I\'m done" kept as a thought with nothing running, said again with a session open, is carried out', async () => {
+  const v = voiced();
+  assert.equal((await v.call("I'm done")).status, 201);
+  v.clock.now += 10 * 1000;
+  await v.call('start working on report');
+  v.clock.now += 20 * 1000;
+  const done = await v.call("I'm done");
+  assert.match(done.body.spoken, /^Marked ‘Report’ done/);
+  assert.equal(v.db.prepare("SELECT status FROM tasks WHERE id = 'report'").get().status, 'done');
+});
+
+test('another twenty minutes is rounded up and granted; another five or six hours is answered plainly with the lengths that can be asked', async () => {
+  const v = voiced();
+  await v.call('start working on report');
+  for (const text of ['give me another 20 minutes', 'give me another 5 hours']) {
+    v.clock.now += MIN;
+    const out = await v.call(text);
+    assert.equal(out.status, 200, text);
+    assert.equal(out.body.results[0].topic, 'focus_extend', text);
+  }
+  const long = await v.call('give me another 6 hours');
+  assert.equal(long.body.spoken, 'I can add 15 minutes to 4 hours, in quarter hours. Nothing was changed.');
+});
+
+test('starting while another session runs says what it stopped', async () => {
+  const v = voiced();
+  await v.call('start working on report');
+  v.clock.now += 25 * MIN;
+  const out = await v.call('start working on slides');
+  assert.match(out.body.spoken, /^Stopped ‘Report’ after 25 minutes\. Started ‘Slides’ until /);
+});

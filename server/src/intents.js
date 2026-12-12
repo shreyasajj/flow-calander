@@ -104,6 +104,8 @@ const tasksNamed = (db, name) => db.prepare("SELECT id, title FROM tasks WHERE s
     const title = normalizeUtterance(t.title);
     return title === name || ` ${title} `.includes(` ${name} `);
   });
+/** A sentence that asks for more of the running session. */
+const EXTEND = /^(?:give me another|(?:can|could) i have another)\b/;
 /** The name a "start working on …" sentence gives, or null. */
 const nameOf = (sentence) => sentence.match(/^(?:(?:start|begin) (?:working on|work on)|i want to work on|(?:im|i am) (?:going to work|working) on|let me work on) (.+)$/)?.[1] ?? null;
 
@@ -111,14 +113,16 @@ const nameOf = (sentence) => sentence.match(/^(?:(?:start|begin) (?:working on|w
  * Whether a matched intent is a command now (Decision 25 of the 6b addendum), read from the
  * database: a focus sentence that could be a thought ("I'm done", "I'm back", "something came up",
  * "back in a minute") only while a session is open; a start with a name only when the name is one
- * open task; "give me another hour" (`time_for` with "another") is an extension while a session
- * runs. → the intent, `focus_extend`, or null (the sentence is a thought). Reads only.
+ * open task; "give me another hour" and "can I have another hour" (`time_for`, without "off") are
+ * an extension while a session runs. → the intent, `focus_extend`, or null (the sentence is a thought). Reads only.
  */
 export function resolveIntent(db, intent, text) {
   if (!intent) return null;
   const sentence = normalizeUtterance(text);
   const open = db.prepare("SELECT f.state FROM focus_sessions f JOIN tasks t ON t.id = f.task_id WHERE f.open = 1 AND t.status IN ('todo', 'in_progress')").get();
-  if (intent === 'time_for') return open?.state === 'running' && /\b(?:another|give me)\b/.test(sentence) ? 'focus_extend' : intent;
+  // Only "give me another …" and "can (could) I have another …", never with "off" (time off is a
+  // question): "is there room for another hour" is answered from the check and writes nothing.
+  if (intent === 'time_for') return open?.state === 'running' && EXTEND.test(sentence) && !/\boff\b/.test(sentence) ? 'focus_extend' : intent;
   if (!intent.startsWith('focus_')) return intent;
   if (intent === 'focus_start') {
     const name = nameOf(sentence);
@@ -553,6 +557,7 @@ function focusAnswer(db, intent, text, deps) {
   } catch (e) {
     if (e.code === 'no_session') return none(NOTHING_RUNNING);
     if (e.code === 'nothing_to_start') return none(`Nothing is ready to start right now. ${UNCHANGED}`);
+    if (e.code === 'invalid' && intent === 'focus_extend') return none(`I can add 15 minutes to 4 hours, in quarter hours. ${UNCHANGED}`, { code: e.code });
     if (e.code === 'invalid_transition' || e.code === 'not_current' || e.code === 'task_closed') return none(`I could not do that: ${e.message.charAt(0).toLowerCase()}${e.message.slice(1)}. ${UNCHANGED}`, { code: e.code });
     throw e;
   }
@@ -562,7 +567,8 @@ function focusAnswer(db, intent, text, deps) {
   const title = s ? q(s.title) : '';
   if (intent === 'focus_start') {
     if (out.already_running) return none(`${title} is already running, until ${untilTime(s.until, now)}.`, data);
-    const sentences = [`Started ${title} until ${untilTime(s.until, now)}.`];
+    // Another session was running: it was stopped first, and that is said first.
+    const sentences = [...(out.ended ? [`Stopped ${q(out.ended.title)} after ${ranFor(out.ended.active_minutes)}.`] : []), `Started ${title} until ${untilTime(s.until, now)}.`];
     for (const x of out.consequences.short) sentences.push(`${q(x.title)} is now short for ${untilTime(x.deadline_ts, now)}.`);
     if (out.overlaps.length) sentences.push(`${q(out.overlaps[0].title)} starts at ${untilTime(out.overlaps[0].start_ts, now)}.`);
     return { spoken: sentences.join(' '), topic: intent, action: 'created', items, data };
