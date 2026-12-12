@@ -81,11 +81,31 @@ export function pass(db, now, deps) {
 }
 
 /** What the facts call for at `now`: Today's facts, the session, and wantedNudges of them. → { input, plan, profile, obligations, unknowns, session, wanted } */
-export function wantedAt(db, now, deps) {
+export function wantedAt(db, now, deps, { onError } = {}) {
   const facts = readFacts(db, now, deps);
   const { session, rested } = sessionsForPlan(db, now);
   const { input, plan, profile, obligations, unknowns } = facts;
-  return { ...facts, session, wanted: wantedNudges({ input, plan, obligations, unknowns, lead: profile.nudge.lead * MIN, session, resting: rested }) };
+  return { ...facts, session, wanted: wantedNudges({ input, plan, obligations, unknowns, lead: profile.nudge.lead * MIN, session, resting: rested, onError }) };
+}
+
+/** The last failure of a pass, or of a plan inside one, kept for GET /api/status: kv nudges_failed = { at, error (its class) }. */
+const failed = (db, now, e) => setKv(db, 'nudges_failed', JSON.stringify({ at: now, error: e?.name ?? 'Error' }));
+
+/**
+ * The tick's job: a pass when one is owed. A pass that throws writes nothing of its own (its
+ * transaction is rolled back), is recorded and logged by its error class, and is owed again at the
+ * next tick. → whether a pass ran
+ */
+export function tickNudges(db, now, deps, { log = console.warn } = {}) {
+  try {
+    if (!passOwed(db, now)) return false;
+    pass(db, now, deps);
+    return true;
+  } catch (e) {
+    failed(db, now, e);
+    log(`nudges pass failed: ${e?.name ?? 'Error'}`);
+    return false;
+  }
 }
 
 function passIn(db, now, deps) {
@@ -94,7 +114,7 @@ function passIn(db, now, deps) {
     const disarmed = deleteKv(db, 'nudges_armed_at');
     return { said: [], cleared: [], full: false, wrote: waiting > 0 || disarmed };
   }
-  const { input, plan, profile, obligations, session, wanted } = wantedAt(db, now, deps);
+  const { input, plan, profile, obligations, session, wanted } = wantedAt(db, now, deps, { onError: (e) => failed(db, now, e) });
   // Every row still open (a said one is cleared when it is no longer true, however long ago it was
   // said), what the budget counts (said in the last day), what an answer holds, and every row of a key wanted.
   const rows = db.prepare(`SELECT * FROM nudges WHERE kind <> 'message' AND (status IN ('pending', 'held', 'sent') OR sent_at >= ? OR silenced_until > ? OR answer = 'let_slip'
@@ -410,12 +430,13 @@ export function pruneNudges(db, now) {
   return db.prepare("DELETE FROM nudges WHERE kind <> 'message' AND expires_at < ? AND status NOT IN ('pending', 'held')").run(now - PRUNE_AFTER_MS).changes;
 }
 
-/** For GET /api/status. → { pending, held, last_sent_at, failed } */
+/** For GET /api/status. → { pending, held, last_sent_at, failed, last_failure: { at, error } | null } */
 export function nudgeStatus(db) {
   const count = (status) => db.prepare('SELECT COUNT(*) AS n FROM nudges WHERE status = ?').get(status).n;
   return {
     pending: count('pending'), held: count('held'),
     last_sent_at: db.prepare("SELECT MAX(sent_at) AS t FROM nudges WHERE kind <> 'message'").get().t ?? null,
     failed: db.prepare("SELECT COUNT(*) AS n FROM nudge_deliveries WHERE status = 'failed'").get().n,
+    last_failure: JSON.parse(getKv(db, 'nudges_failed') ?? 'null'),
   };
 }

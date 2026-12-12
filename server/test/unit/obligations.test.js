@@ -295,4 +295,12 @@ test('confirmLatest: two whole plans say the latest start is true; one the rest 
   // Never before now; far later, found by halving.
   assert.equal(confirmLatest({ ...inp, now: at(0, 13, 20) }, p, r, at(0, 13, 30)), null);
   assert.equal(confirmLatest(inp, p, r, at(0, 15, 45)), at(0, 13, 15));
+  // A shared budget of plans: spent by each, and when it runs out the latest start stays unconfirmed.
+  const budget = { plans: 3 };
+  assert.equal(confirmLatest(inp, p, r, at(0, 13, 15), budget), at(0, 13, 15));
+  assert.equal(budget.plans, 1);
+  assert.equal(confirmLatest(inp, p, r, at(0, 13, 15), budget), null);
+  assert.equal(budget.plans, 0);
+  // Anything else a plan throws is thrown on.
+  assert.throws(() => confirmLatest({ ...inp, tasks: null }, p, r, at(0, 13, 15)), TypeError);
 });

@@ -9,7 +9,7 @@ import { actorOf, quoted, prune, dataChanges } from './journal.js';
 import { bumpRevision, readPlan } from './plan-store.js';
 import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
-import { passOwed, pass, legacyList, markRead, clearList, pruneNudges } from './nudge-store.js';
+import { tickNudges, legacyList, markRead, clearList, pruneNudges } from './nudge-store.js';
 import { deliver } from './nudge-channels.js';
 import { trustProxySetting, listenOptions, tickOptions } from './config.js';
 import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape, blockUid } from './sync.js';
@@ -813,7 +813,7 @@ startTick([
   {
     name: 'nudges',
     run: async (now) => {
-      if (passOwed(db, now)) pass(db, now, planDeps);
+      tickNudges(db, now, planDeps);
       await deliver(db, now, { fetch, getSettings, log: console.warn });
     },
   },

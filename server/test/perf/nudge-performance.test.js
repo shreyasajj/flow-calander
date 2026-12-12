@@ -49,10 +49,12 @@ test('a tick with nothing due costs under 1 ms; a full pass on 200 tasks is with
   console.log(`nudges: nothing due ${idle.toFixed(3)} ms; full pass ${full.toFixed(1)} ms; Today ${today.toFixed(1)} ms`);
 });
 
-test('no write route runs a pass: only the tick calls it', () => {
+test('no write route runs a pass: only the tick\'s job (tickNudges) calls it, and only index.js calls that', () => {
   const src = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../src');
   const files = fs.readdirSync(src, { recursive: true }).filter((f) => f.endsWith('.js'));
   const calls = files.flatMap((f) => fs.readFileSync(path.join(src, f), 'utf8').split('\n')
     .filter((line) => /(^|[^\w.])pass\(db/.test(line) && !/function pass\(/.test(line)).map((line) => `${f}: ${line.trim()}`));
-  assert.deepEqual(calls, ['index.js: if (passOwed(db, now)) pass(db, now, planDeps);']);
+  const ticks = files.flatMap((f) => fs.readFileSync(path.join(src, f), 'utf8').split('\n').filter((line) => /tickNudges\(db/.test(line) && !/function tickNudges\(/.test(line)).map((line) => `${f}: ${line.trim()}`));
+  assert.deepEqual(ticks, ['index.js: tickNudges(db, now, planDeps);']);
+  assert.deepEqual(calls, ['nudge-store.js: pass(db, now, deps);']);
 });

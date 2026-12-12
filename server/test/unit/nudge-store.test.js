@@ -13,9 +13,9 @@ import { writeProfile } from '../../src/profile.js';
 import { SessionError, startSession, changeSession } from '../../src/focus-sessions.js';
 import {
   pass, passOwed, somethingDue, answerNudge, setQuiet, listNudges, pendingNudges, coachingOf, explainNudge, markRead, clearList, pruneNudges,
-  addMessage, legacyList, nudgeStatus, NudgeError, PRUNE_AFTER_MS,
+  addMessage, legacyList, nudgeStatus, NudgeError, PRUNE_AFTER_MS, tickNudges,
 } from '../../src/nudge-store.js';
-import { passes, contextOf } from '../../src/nudges.js';
+import { passes, contextOf, wantedNudges } from '../../src/nudges.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -542,7 +542,27 @@ test('pending: waiting rows due within 48 hours, soonest first, with the lead', 
   const p = pendingNudges(db, T0);
   assert.deepEqual([p.now, p.alarms, p.lead_minutes], [T0, true, 5]);
   assert.deepEqual(p.nudges.map((x) => [x.kind, x.status, x.subject.id, x.due_at]), [['leave', 'pending', 'm', T0 + 55 * MIN]]);
-  assert.deepEqual(nudgeStatus(db), { pending: 1, held: 0, last_sent_at: null, failed: 0 });
+  assert.deepEqual(nudgeStatus(db), { pending: 1, held: 0, last_sent_at: null, failed: 0, last_failure: null });
+});
+
+test('a pass that fails is recorded for the status, and the tick goes on; a last call the planner cannot confirm is said with about', () => {
+  const { db, deps } = setup({ events: [{ id: 'm', start_ts: T0 + H, end_ts: T0 + 2 * H }] });
+  const warned = [];
+  const broken = { ...deps, getSettings: () => { throw new TypeError('bad settings'); } };
+  assert.equal(tickNudges(db, T0, broken, { log: (m) => warned.push(m) }), false);
+  assert.deepEqual(nudgeStatus(db).last_failure, { at: T0, error: 'TypeError' });
+  assert.deepEqual(warned, ['nudges pass failed: TypeError']);
+  assert.equal(tickNudges(db, T0 + MIN, deps), true);
+  assert.equal(tickNudges(db, T0 + MIN, deps), false, 'nothing owed');
+  assert.deepEqual(nudgeStatus(db).last_failure, { at: T0, error: 'TypeError' }, 'the last failure stays to be seen');
+  // A plan that throws inside the confirmation: the last call stands, unconfirmed.
+  const task = { id: 'r', title: 'R', priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: T0 + 3 * H, deadline_kind: 'hard', created_at: 0 };
+  const o = { type: 'task', id: 'r', deadline_ts: T0 + 3 * H, deadline_kind: 'hard', remaining_minutes: 60, margin_minutes: 0, state: 'protected', latest_start: T0 + 40 * MIN, recommended_start: T0 + 10 * MIN, short_minutes: 0 };
+  const failures = [];
+  const plan = { blocks: [], get shape() { throw new TypeError('no shape'); } };
+  const wanted = wantedNudges({ input: { tasks: [task], events: [], now: T0, settings: { horizonDays: 7 }, windows: [], busy: [], shape: {} }, plan, obligations: [o], lead: 0, onError: (e) => failures.push(e.name) });
+  assert.deepEqual(wanted.filter((w) => w.kind === 'last_call').map((w) => [w.level, w.estimated]), [[3, true]]);
+  assert.deepEqual(failures, ['TypeError']);
 });
 
 test('explain a nudge: its reasons, one sentence, where it was held and where it was sent', () => {

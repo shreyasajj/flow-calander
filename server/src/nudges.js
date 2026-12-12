@@ -25,10 +25,10 @@ export const START_GAP_MS = 15 * MIN;
 export const UP_NEXT_LATE_MS = 15 * MIN;
 /** How far ahead nudges are listed. */
 export const HORIZON_MS = 48 * HOUR;
-/** A last call this close to its moment is confirmed by the whole planner (obligations.js confirmLatest), and then said without "about"; */
+/** A last call this close to its moment is confirmed by the whole planner (obligations.js confirmLatest), and then said without "about". */
 export const CONFIRM_AHEAD_MS = 30 * MIN;
-/** and asked this much earlier still, so that a latest start the rest of the plan pulls earlier is found while there is time to say it. */
-export const CONFIRM_EARLY_MS = 90 * MIN;
+/** The most whole-planner plans one reading makes to confirm last calls; past it a last call is said with "about". */
+export const CONFIRM_PLANS = 8;
 /** The title of a "Time off" event (time-off.js TIME_OFF_TITLE): never a leave, and a context that holds. */
 export const TIME_OFF = 'Time off';
 /** Decision 13: sounding deliveries. Below level 2: per hour, per owner's day, per subject per day, the gap between two about one subject; of any level: per hour. */
@@ -54,7 +54,7 @@ const factOf = (t) => (t.deadline_ts == null ? null : String(t.deadline_ts));
 /**
  * Every nudge the facts call for from input.now to input.now + horizon, soonest first (ties by key).
  * facts = { input, plan, obligations, unknowns, lead (ms), session: { task_id, until } | null (held
- * now), resting: { [task_id]: until } }
+ * now), resting: { [task_id]: until }, onError?: (error) → told when a confirmation fails }
  * → [{ key, kind, subject: { type, id } | null, fact, level, estimated, due_at, expires_at, reason: [term…] }]
  * A due_at before now is now. Nothing is wanted about a subject whose own time has passed.
  */
@@ -112,6 +112,8 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
 
   // What is owed: its start, the last call of a hard date, and a hard date that no longer fits.
   const stale = unknowns.some((u) => u.type === 'plan_stale');
+  // The whole-planner plans one reading may make to confirm last calls, the soonest dates first (the order of obligations).
+  const budget = { plans: CONFIRM_PLANS };
   for (const o of obligations) {
     const task = tasks.get(o.id);
     if (quietAbout(task)) continue;
@@ -119,12 +121,12 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     const key = (kind) => `${kind}:${task.id}:${task.deadline_ts}`;
     const meets = o.state === 'due_to_start' || o.state === 'protected';
     // The last call of a fixed date: at stake whatever the planner confirms; unconfirmed, its time is
-    // said as "about". Near its moment the whole planner is asked (a few plans), early enough to find
-    // a latest start that the rest of the plan pulls earlier than the quick check's.
+    // said as "about". Near its moment the whole planner is asked (two plans, a few more when the rest
+    // of the plan pulls the latest start earlier than the quick check's), within the reading's budget.
     let call = null;
     if (meets && o.deadline_kind === 'hard' && o.latest_start !== null && o.latest_start > now && o.remaining_minutes > 0) {
-      const near = o.latest_start - LAST_CALL_MS - CONFIRM_EARLY_MS <= now + CONFIRM_AHEAD_MS;
-      const confirmed = near ? confirmLatest(input, plan, task, o.latest_start) : null;
+      const near = o.latest_start - LAST_CALL_MS <= now + CONFIRM_AHEAD_MS;
+      const confirmed = near ? confirmSafely(input, plan, task, o.latest_start, budget, facts.onError) : null;
       const latest = confirmed ?? o.latest_start;
       if (latest > now) {
         call = {
@@ -157,6 +159,16 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     }
   }
   return out.sort((a, b) => a.due_at - b.due_at || byKey(a, b));
+}
+
+/** confirmLatest, or null (unconfirmed: said with "about") when a plan it makes throws; `onError` is told. */
+function confirmSafely(input, plan, task, at, budget, onError = () => {}) {
+  try {
+    return confirmLatest(input, plan, task, at, budget);
+  } catch (e) {
+    onError(e);
+    return null;
+  }
 }
 
 const byKey = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);

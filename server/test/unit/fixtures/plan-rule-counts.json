@@ -1,48 +1,48 @@
 {
  "nudges America/New_York": {
   "N4 every row is explained by known terms and its words are made again from its reason, and a second reading of the facts finds the same nudges": [
-   6473,
-   "13e11c6b2a2f"
+   6476,
+   "53edeefca087"
   ],
   "N12 safe text: no title or body holds the title of a task or event": [
-   6473,
-   "13e11c6b2a2f"
+   6476,
+   "53edeefca087"
   ],
   "N13 words: no listed word, no exclamation mark, nothing longer than its limit, in what is said or said back": [
-   3819,
-   "2851b1c8aca9"
+   3824,
+   "51b4a08fccea"
   ],
   "N5 once: a key is made once and said once, and deciding again on the result changes nothing": [
-   6473,
-   "13e11c6b2a2f"
+   6476,
+   "53edeefca087"
   ],
   "N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle but a leave while silenced, nothing about a date let slip": [
-   5368,
-   "165e0d46ff15"
+   5370,
+   "0aefdbfb6093"
   ],
   "N9 levels follow what is at stake, and for one date a start, a last call and an at-risk sound at most once each": [
-   6473,
-   "13e11c6b2a2f"
+   6476,
+   "53edeefca087"
   ],
   "N1 the budget: six sounding in an hour, two gentle, eight gentle a day, two a day about one subject, three hours apart, one gentle a pass": [
-   3293,
-   "47ad962b6ba4"
+   3290,
+   "59ed337953a8"
   ],
   "N2 not while it cannot matter: nothing at night but a leave, nothing gentle in a session, time off or quiet, level 0 never sounds": [
-   3566,
-   "32a95b5e6d28"
+   3563,
+   "2ce9fe0c5524"
   ],
   "N3 still possible: at delivery its time has not passed and the owner can act on it": [
-   3566,
-   "32a95b5e6d28"
+   3563,
+   "2ce9fe0c5524"
   ],
   "N8 obsolete means gone: a row no longer wanted is withdrawn or resolved in that pass, and a moved block is announced at its new time": [
-   3615,
-   "7bd4f187bc3e"
+   3619,
+   "0f6b620d01a9"
   ],
   "N18 a last call said without \"about\" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not": [
-   264,
-   "3165ff93dd39"
+   161,
+   "8f724f7b89db"
   ],
   "N7 a changed fact may speak: what is wanted about a subject let slip at another fact is made": [
    7,
@@ -53,19 +53,19 @@
    "623329a416c0"
   ],
   "tally said aloud: leave": [
-   2229
+   2230
   ],
   "tally said aloud: up_next": [
-   767
+   769
   ],
   "tally said aloud: start": [
    4
   ],
   "tally said aloud: last_call": [
-   131
+   119
   ],
   "tally said aloud: at_risk": [
-   357
+   361
   ],
   "tally held by night, then said": [
    24
@@ -83,10 +83,10 @@
    41
   ],
   "tally answered let_slip": [
-   59
+   60
   ],
   "tally said after its date changed": [
-   98
+   97
   ],
   "tally said quietly by the budget": [
    23
@@ -110,56 +110,56 @@
    351
   ],
   "tally answered start": [
-   55
+   56
   ],
   "tally answered done": [
-   39
+   38
   ]
  },
  "nudges UTC": {
   "N4 every row is explained by known terms and its words are made again from its reason, and a second reading of the facts finds the same nudges": [
-   6478,
-   "9e412c8fca45"
+   6481,
+   "de4dde1840ed"
   ],
   "N12 safe text: no title or body holds the title of a task or event": [
-   6478,
-   "9e412c8fca45"
+   6481,
+   "de4dde1840ed"
   ],
   "N13 words: no listed word, no exclamation mark, nothing longer than its limit, in what is said or said back": [
-   3820,
-   "da5ccf3e84a3"
+   3828,
+   "1daef5bee55c"
   ],
   "N5 once: a key is made once and said once, and deciding again on the result changes nothing": [
-   6478,
-   "9e412c8fca45"
+   6481,
+   "de4dde1840ed"
   ],
   "N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle but a leave while silenced, nothing about a date let slip": [
-   5376,
-   "bf406f60902c"
+   5380,
+   "3efd22d37a63"
   ],
   "N9 levels follow what is at stake, and for one date a start, a last call and an at-risk sound at most once each": [
-   6478,
-   "9e412c8fca45"
+   6481,
+   "de4dde1840ed"
   ],
   "N1 the budget: six sounding in an hour, two gentle, eight gentle a day, two a day about one subject, three hours apart, one gentle a pass": [
-   3289,
-   "1324f22c4901"
+   3288,
+   "9068cc7004c4"
   ],
   "N2 not while it cannot matter: nothing at night but a leave, nothing gentle in a session, time off or quiet, level 0 never sounds": [
-   3567,
-   "cf8e8dbe13a8"
+   3566,
+   "4cc2b3e25e6d"
   ],
   "N3 still possible: at delivery its time has not passed and the owner can act on it": [
-   3567,
-   "cf8e8dbe13a8"
+   3566,
+   "4cc2b3e25e6d"
   ],
   "N8 obsolete means gone: a row no longer wanted is withdrawn or resolved in that pass, and a moved block is announced at its new time": [
-   3614,
-   "feea5f97752d"
+   3617,
+   "2c5685105de9"
   ],
   "N18 a last call said without \"about\" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not": [
-   261,
-   "a441abaf02d2"
+   164,
+   "7cf7be8a5249"
   ],
   "N7 a changed fact may speak: what is wanted about a subject let slip at another fact is made": [
    7,
@@ -170,19 +170,19 @@
    "623329a416c0"
   ],
   "tally said aloud: leave": [
-   2227
+   2228
   ],
   "tally said aloud: up_next": [
-   766
+   768
   ],
   "tally said aloud: start": [
    4
   ],
   "tally said aloud: last_call": [
-   131
+   123
   ],
   "tally said aloud: at_risk": [
-   352
+   356
   ],
   "tally held by night, then said": [
    23
@@ -200,13 +200,13 @@
    41
   ],
   "tally answered let_slip": [
-   58
+   59
   ],
   "tally said after its date changed": [
-   100
+   99
   ],
   "tally said quietly by the budget": [
-   24
+   23
   ],
   "tally restarts with a row due": [
    399
@@ -227,10 +227,10 @@
    350
   ],
   "tally answered start": [
-   54
+   55
   ],
   "tally answered done": [
-   40
+   39
   ]
  },
  "plan-properties America/New_York": {
