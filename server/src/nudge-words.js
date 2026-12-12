@@ -36,6 +36,8 @@ const dayOf = (ts, now) => dayWords(ts, now).replace(/^on /, '') || 'today';
 const spare = (reason) => term(reason, 'past_recommended_start')?.margin_minutes > 0;
 const about = (estimated) => (estimated ? 'about ' : '');
 const minutes = (n) => (n === 1 ? '1 minute' : `${n} minutes`);
+/** How short a date is: in minutes up to an hour and a half, else in hours ("about" when not whole). */
+const shortBy = (n) => (n <= 90 ? minutes(n) : `${n % 60 ? 'about ' : ''}${Math.round(n / 60)} hours`);
 
 /**
  * What a nudge of `kind` says, from its reason. → { title, body, detail, actions: [{ verb, title }] }
@@ -89,7 +91,8 @@ const TEMPLATES = {
     const { short_minutes: short, options } = term(reason, 'at_risk');
     const fix = options > 1 ? 'Flow has ways to fix it.' : options === 1 ? 'Flow has a way to fix it.' : 'Open Flow to see what is in the way.';
     const open = options > 1 ? `Open Flow for ${options} ways to fix it.` : options === 1 ? 'Open Flow for a way to fix it.' : 'Open Flow to see what is in the way.';
-    return { title: 'A date no longer fits', body: `A fixed date is ${minutes(short)} short. ${fix}`, detail: `${capital(name)} is ${minutes(short)} short of ${due}. ${open}` };
+    if (short <= 1) return { title: 'A date no longer fits', body: `A fixed date no longer fits. ${fix}`, detail: `${capital(name)} no longer fits before ${due}. ${open}` };
+    return { title: 'A date no longer fits', body: `A fixed date is ${shortBy(short)} short. ${fix}`, detail: `${capital(name)} is ${shortBy(short)} short of ${due}. ${open}` };
   },
   day_clear(reason) {
     const inbox = term(reason, 'inbox_open')?.count ?? 0;
@@ -142,7 +145,10 @@ export function becauseWords(kind, reason, { now, titles = {}, subject = null })
     case 'up_next': return `${capital(name)} is the next thing planned, at ${sayTime(term(reason, 'planned_next').start_ts)}.`;
     case 'start': return spare(reason) ? `${capital(name)} is due ${due}, and starting now leaves room to spare.` : `${capital(name)} is due ${due}, and now is a good time to start.`;
     case 'last_call': return `Started after ${sayTime(term(reason, 'latest_start').at)}, ${name} does not fit before ${due}.`;
-    case 'at_risk': return `${capital(name)} is ${minutes(term(reason, 'at_risk').short_minutes)} short of ${due}.`;
+    case 'at_risk': {
+      const short = term(reason, 'at_risk').short_minutes;
+      return short <= 1 ? `${capital(name)} no longer fits before ${due}.` : `${capital(name)} is ${shortBy(short)} short of ${due}.`;
+    }
     case 'day_clear': return 'Nothing owed is left for today.';
     default: return 'A message for you.';
   }

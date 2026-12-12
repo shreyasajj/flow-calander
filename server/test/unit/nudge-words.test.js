@@ -38,7 +38,11 @@ test('each row of the table of words', () => {
   assert.deepEqual(say('at_risk', [{ term: 'at_risk', short_minutes: 30, options: 1 }, FRIDAY], { subject: task('r') }).slice(1),
     ['A fixed date is 30 minutes short. Flow has a way to fix it.', '‘Report’ is 30 minutes short of Friday 12 PM. Open Flow for a way to fix it.']);
   assert.deepEqual(say('at_risk', [{ term: 'at_risk', short_minutes: 1, options: 0 }, { ...FRIDAY, deadline_ts: at(0, 17) }], { subject: task('r') }).slice(1),
-    ['A fixed date is 1 minute short. Open Flow to see what is in the way.', '‘Report’ is 1 minute short of today 5 PM. Open Flow to see what is in the way.']);
+    ['A fixed date no longer fits. Open Flow to see what is in the way.', '‘Report’ no longer fits before today 5 PM. Open Flow to see what is in the way.']);
+  // A shortfall of a minute or less is the planner's way of saying "it does not fit": said so; over an hour and a half, in hours.
+  assert.deepEqual(say('at_risk', [{ term: 'at_risk', short_minutes: 2400, options: 0 }, FRIDAY], { subject: task('r') }).slice(1),
+    ['A fixed date is 40 hours short. Open Flow to see what is in the way.', '‘Report’ is 40 hours short of Friday 12 PM. Open Flow to see what is in the way.']);
+  assert.equal(say('at_risk', [{ term: 'at_risk', short_minutes: 100, options: 1 }, FRIDAY], { subject: task('r') })[2], '‘Report’ is about 2 hours short of Friday 12 PM. Open Flow for a way to fix it.');
   assert.deepEqual(say('day_clear', []), ['Nothing more is owed today', 'The rest of today is yours.', 'The rest of today is yours.']);
   assert.deepEqual(say('day_clear', [{ term: 'inbox_open', count: 2 }])[2], 'The rest of today is yours. 2 things in the inbox can wait for a free minute.');
   assert.deepEqual(say('day_clear', [{ term: 'inbox_open', count: 1 }])[2], 'The rest of today is yours. One thing in the inbox can wait for a free minute.');
@@ -170,6 +174,7 @@ test('why, in one sentence, from the reason alone', () => {
   assert.equal(because('start', [{ term: 'past_recommended_start', at: NOW, margin_minutes: 0 }, FRIDAY]), '‘Report’ is due Friday 12 PM, and now is a good time to start.');
   assert.equal(because('last_call', [{ term: 'latest_start', at: at(0, 15, 40) }, FRIDAY]), 'Started after 3:40 PM, ‘Report’ does not fit before Friday 12 PM.');
   assert.equal(because('at_risk', [{ term: 'at_risk', short_minutes: 90, options: 0 }, FRIDAY]), '‘Report’ is 90 minutes short of Friday 12 PM.');
+  assert.equal(because('at_risk', [{ term: 'at_risk', short_minutes: 1, options: 0 }, FRIDAY]), '‘Report’ no longer fits before Friday 12 PM.');
   assert.equal(because('day_clear', []), 'Nothing owed is left for today.');
   assert.equal(because('message', [{ tone: 'info' }]), 'A message for you.');
 });
