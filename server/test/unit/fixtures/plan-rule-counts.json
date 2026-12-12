@@ -1,0 +1,3281 @@
+{
+ "plan-properties America/New_York": {
+  "no two blocks overlap": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a block inside an event is pinned and reported": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a task is only planned where its area or a discretionary window allows": [
+   800,
+   "cd1300213bdd"
+  ],
+  "no personal task inside fixed work hours": [
+   800,
+   "cd1300213bdd"
+  ],
+  "nothing is planned in hard busy time": [
+   800,
+   "cd1300213bdd"
+  ],
+  "nothing is planned inside a travel buffer": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a task's way there and back lie inside its own hours": [
+   800,
+   "cd1300213bdd"
+  ],
+  "every buffer in the input appears once in the shape": [
+   800,
+   "cd1300213bdd"
+  ],
+  "shape rows never overlap a block": [
+   800,
+   "cd1300213bdd"
+  ],
+  "nothing starts in the past or off the grid": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a task never gets more minutes than it has left": [
+   800,
+   "cd1300213bdd"
+  ],
+  "no block is shorter than the minimum unless it is the whole task": [
+   800,
+   "cd1300213bdd"
+  ],
+  "what is left unplaced is nothing or a whole minimum block": [
+   800,
+   "cd1300213bdd"
+  ],
+  "nothing starts before a task's earliest start": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a hard deadline is met or reported, never silently missed": [
+   800,
+   "cd1300213bdd"
+  ],
+  "every issue says what is in the way": [
+   800,
+   "cd1300213bdd"
+  ],
+  "work that does not fit is reported": [
+   800,
+   "cd1300213bdd"
+  ],
+  "the same input gives the same plan": [
+   800,
+   "cd1300213bdd"
+  ],
+  "the order tasks are passed in does not matter": [
+   800,
+   "cd1300213bdd"
+  ],
+  "with no hard task the plan is the one-pass plan": [
+   800,
+   "cd1300213bdd"
+  ],
+  "without options the plan is the same and no option is listed": [
+   2008,
+   "c04caa9eafa5"
+  ],
+  "fresh planning equals planning from nothing when nothing is pinned or running": [
+   800,
+   "cd1300213bdd"
+  ],
+  "issues are the same on every run": [
+   800,
+   "cd1300213bdd"
+  ],
+  "every option offered, once taken, removes the issue": [
+   13982,
+   "f6b7a60b63fa"
+  ],
+  "extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task": [
+   13982,
+   "f6b7a60b63fa"
+  ],
+  "an option, once taken, leaves every other task no worse": [
+   13982,
+   "f6b7a60b63fa"
+  ],
+  "taking an option never removes a block in progress of another task": [
+   13982,
+   "f6b7a60b63fa"
+  ],
+  "only the first three issues carry options": [
+   6840,
+   "934312291d00"
+  ],
+  "the plan from concrete windows is the plan from weekday hours": [
+   400,
+   "443e07e69631"
+  ],
+  "adding a discretionary window never moves a work task later": [
+   400,
+   "443e07e69631"
+  ],
+  "a way there that has begun, or its block in progress, keeps the block where it is": [
+   2196,
+   "ea6d3929736b"
+  ],
+  "reset: a reset moves no event and no pin": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: every rule of a plan holds after a reset": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: what leaves today is planned later or reported, never dropped": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: a reset never plans less of a hard obligation than an ordinary replan at the same moment": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: a reset twice is a reset once": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: a reset with nothing to let go is the ordinary replan": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: later days are held: a block of a later day moves only if the ordinary replan moves it or a deadline needs its time": [
+   800,
+   "39ec3127485f"
+  ],
+  "working longer on one day is offered in most of the cases where it could help": [
+   600,
+   "3373abf02460"
+  ],
+  "planning again from its own result changes nothing": [
+   800,
+   "18a8b7ffb6e9"
+  ],
+  "block ids and seq are unique": [
+   6040,
+   "5e50120826dd"
+  ],
+  "every rule holds on every variation": [
+   6040,
+   "5e50120826dd"
+  ],
+  "planning again with nothing changed adds or removes no issue and moves nothing": [
+   6040,
+   "5e50120826dd"
+  ],
+  "a kept position never costs a hard deadline that planning afresh would meet": [
+   6040,
+   "5e50120826dd"
+  ],
+  "an unrelated new task moves nothing that starts in the next two hours": [
+   800,
+   "730f014dd0e1"
+  ],
+  "a pinned block stays where it is": [
+   800,
+   "6cc519115a61"
+  ],
+  "after twenty minutes the plan is still valid": [
+   800,
+   "657d1814e122"
+  ],
+  "thirty seconds later with nothing changed, nothing moves": [
+   800,
+   "4e58d7deda39"
+  ],
+  "work reported during a block is counted once": [
+   794,
+   "cc693b565a70"
+  ],
+  "a frozen block that has not started never ends after its own task's hard deadline when earlier time would do": [
+   292,
+   "4203921c9aa4"
+  ],
+  "the corpus reaches every shape of a day": [
+   400,
+   "892d07c7adec"
+  ],
+  "answers: every block of the plan has a reason why it is there, and every reason given is true": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: the recommended start is never after the latest start, and neither is in the past or in time the task cannot be worked on": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: the time from the latest start to the deadline holds what is left": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: when the plan meets every hard deadline, no hard obligation's latest start has passed": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: behind or at risk is never said of what the plan meets, and never withheld from what it misses": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: protected only when the plan places every minute left before the date, with no issue for the task": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a soft date's shortfall is what the plan leaves unplaced before it, when it leaves any": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a returned shortfall is never zero": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a spoken or returned shortfall for a task equals its plan issue's shortfall when there is one": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a soft date is never said to be short or behind, a hard one never later than meant": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: asked what is overdue, the answer names the first open tasks whose date has passed, and only them": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a soft date never changes a hard obligation's latest start": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: asked twice, the answer is the same, and the input is untouched": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: free time never includes fixed work hours, events, travel or the night": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: free is never said inside an event, on the way to one, at night or in fixed work hours": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: free is never said while a block of the plan with work left is running": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: free until is never after the next event's leaving time, the next pin, the next recommended start, the next planned block of a dated task or the next fixed work window": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: with a hard deadline short, free time the task could use is not called free": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: the next action can be done now": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: the next action is never a personal task inside fixed work hours; there, with nothing planned, it is idle, not free": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: in an event the answer is the event; on the way to one, the way; in a break, the break": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: nothing owed waits behind something chosen": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a block of the plan running now is the next action, unless an event, the way, a rest, a hard date short, or (before something chosen) something owed outranks it": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: idle never lasts past the next block of the plan, and names it when it comes first": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a hard date short that can be done now comes before any soft date or chosen task, and nothing is idle or free while something short can be done": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: at most two alternatives, none the primary, none twice": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: until is after now and not after the next boundary": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: every hard obligation the plan cannot meet is in the caution": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
+   308,
+   "b73d21516c50"
+  ],
+  "answers: started at its latest start, an obligation alone still makes its date": [
+   405,
+   "b275c79fa310"
+  ],
+  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
+   303,
+   "49f926ddfb2b"
+  ],
+  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
+   125,
+   "08300263ee83"
+  ],
+  "check: a check that says yes, taken as busy time, makes no deadline late that was not": [
+   839,
+   "33430955f417"
+  ],
+  "check: a check that says no names a hard deadline the plan really loses": [
+   839,
+   "33430955f417"
+  ],
+  "check: the largest stretch offered is not a no, and fifteen minutes more is": [
+   839,
+   "33430955f417"
+  ],
+  "check: a largest stretch said to be exact is the largest: every longer one up to the span asked is a no": [
+   839,
+   "33430955f417"
+  ],
+  "check: checking moves nothing that is pinned, and the input is the same after a check": [
+   839,
+   "33430955f417"
+  ],
+  "check: a span with nothing planned in it and nothing needing it is a yes with nothing moved": [
+   839,
+   "33430955f417"
+  ],
+  "tally blocks": [
+   15643
+  ],
+  "tally tasks": [
+   20542
+  ],
+  "tally hard tasks": [
+   5620
+  ],
+  "tally dated tasks": [
+   10502
+  ],
+  "tally over-done tasks": [
+   600
+  ],
+  "tally tasks with an earliest start": [
+   3369
+  ],
+  "tally plans leave work unplaced": [
+   626
+  ],
+  "tally plans miss a deadline": [
+   681
+  ],
+  "tally pins checked": [
+   2593
+  ],
+  "tally kept positions met": [
+   925
+  ],
+  "tally arrivals with kept positions in play": [
+   792
+  ],
+  "tally fresh seeds checked": [
+   788
+  ],
+  "tally plans with a block in progress": [
+   1046
+  ],
+  "tally work tasks start earlier": [
+   2414
+  ],
+  "tally reset resets": [
+   800
+  ],
+  "tally reset moved": [
+   158
+  ],
+  "tally reset later": [
+   73
+  ],
+  "tally reset pin kept": [
+   230
+  ],
+  "tally working longer could help": [
+   38
+  ],
+  "tally working longer offered": [
+   38
+  ],
+  "tally taken": [
+   13982
+  ],
+  "tally not worse": [
+   13802
+  ],
+  "tally offering": [
+   355
+  ],
+  "tally reasons": [
+   8
+  ],
+  "tally kinds of now": [
+   7
+  ],
+  "tally answers behind": [
+   6720
+  ],
+  "tally answers due to start": [
+   245
+  ],
+  "tally answers in event": [
+   1799
+  ],
+  "tally answers in travel": [
+   446
+  ],
+  "tally answers in work_hours": [
+   3291
+  ],
+  "tally answers in own_time": [
+   2689
+  ],
+  "tally answers in sleep": [
+   1195
+  ],
+  "tally answers by rung 1": [
+   1799
+  ],
+  "tally answers by rung 2": [
+   1237
+  ],
+  "tally answers by rung 3": [
+   1044
+  ],
+  "tally answers by rung 4": [
+   719
+  ],
+  "tally answers by rung 5": [
+   2713
+  ],
+  "tally answers by rung 6": [
+   400
+  ],
+  "tally answers by rung 7": [
+   1508
+  ],
+  "tally recommendation changes": [
+   775
+  ],
+  "tally checks that say yes": [
+   543
+  ],
+  "tally checks that say yes_but": [
+   136
+  ],
+  "tally checks that say no": [
+   160
+  ],
+  "tally checks that offer a largest stretch": [
+   52
+  ],
+  "tally checks of a stretch no window touches": [
+   295
+  ]
+ },
+ "plan-properties Asia/Kolkata": {
+  "no two blocks overlap": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a block inside an event is pinned and reported": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a task is only planned where its area or a discretionary window allows": [
+   800,
+   "cd1300213bdd"
+  ],
+  "no personal task inside fixed work hours": [
+   800,
+   "cd1300213bdd"
+  ],
+  "nothing is planned in hard busy time": [
+   800,
+   "cd1300213bdd"
+  ],
+  "nothing is planned inside a travel buffer": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a task's way there and back lie inside its own hours": [
+   800,
+   "cd1300213bdd"
+  ],
+  "every buffer in the input appears once in the shape": [
+   800,
+   "cd1300213bdd"
+  ],
+  "shape rows never overlap a block": [
+   800,
+   "cd1300213bdd"
+  ],
+  "nothing starts in the past or off the grid": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a task never gets more minutes than it has left": [
+   800,
+   "cd1300213bdd"
+  ],
+  "no block is shorter than the minimum unless it is the whole task": [
+   800,
+   "cd1300213bdd"
+  ],
+  "what is left unplaced is nothing or a whole minimum block": [
+   800,
+   "cd1300213bdd"
+  ],
+  "nothing starts before a task's earliest start": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a hard deadline is met or reported, never silently missed": [
+   800,
+   "cd1300213bdd"
+  ],
+  "every issue says what is in the way": [
+   800,
+   "cd1300213bdd"
+  ],
+  "work that does not fit is reported": [
+   800,
+   "cd1300213bdd"
+  ],
+  "the same input gives the same plan": [
+   800,
+   "cd1300213bdd"
+  ],
+  "the order tasks are passed in does not matter": [
+   800,
+   "cd1300213bdd"
+  ],
+  "with no hard task the plan is the one-pass plan": [
+   800,
+   "cd1300213bdd"
+  ],
+  "without options the plan is the same and no option is listed": [
+   2008,
+   "c04caa9eafa5"
+  ],
+  "fresh planning equals planning from nothing when nothing is pinned or running": [
+   800,
+   "cd1300213bdd"
+  ],
+  "issues are the same on every run": [
+   800,
+   "cd1300213bdd"
+  ],
+  "every option offered, once taken, removes the issue": [
+   14069,
+   "947aa45b9a87"
+  ],
+  "extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task": [
+   14069,
+   "947aa45b9a87"
+  ],
+  "an option, once taken, leaves every other task no worse": [
+   14069,
+   "947aa45b9a87"
+  ],
+  "taking an option never removes a block in progress of another task": [
+   14069,
+   "947aa45b9a87"
+  ],
+  "only the first three issues carry options": [
+   6840,
+   "934312291d00"
+  ],
+  "the plan from concrete windows is the plan from weekday hours": [
+   400,
+   "443e07e69631"
+  ],
+  "adding a discretionary window never moves a work task later": [
+   400,
+   "443e07e69631"
+  ],
+  "a way there that has begun, or its block in progress, keeps the block where it is": [
+   2196,
+   "f3d4eeb7eadd"
+  ],
+  "reset: a reset moves no event and no pin": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: every rule of a plan holds after a reset": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: what leaves today is planned later or reported, never dropped": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: a reset never plans less of a hard obligation than an ordinary replan at the same moment": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: a reset twice is a reset once": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: a reset with nothing to let go is the ordinary replan": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: later days are held: a block of a later day moves only if the ordinary replan moves it or a deadline needs its time": [
+   800,
+   "39ec3127485f"
+  ],
+  "working longer on one day is offered in most of the cases where it could help": [
+   600,
+   "3373abf02460"
+  ],
+  "planning again from its own result changes nothing": [
+   800,
+   "18a8b7ffb6e9"
+  ],
+  "block ids and seq are unique": [
+   6040,
+   "5e50120826dd"
+  ],
+  "every rule holds on every variation": [
+   6040,
+   "5e50120826dd"
+  ],
+  "planning again with nothing changed adds or removes no issue and moves nothing": [
+   6040,
+   "5e50120826dd"
+  ],
+  "a kept position never costs a hard deadline that planning afresh would meet": [
+   6040,
+   "5e50120826dd"
+  ],
+  "an unrelated new task moves nothing that starts in the next two hours": [
+   800,
+   "730f014dd0e1"
+  ],
+  "a pinned block stays where it is": [
+   800,
+   "6cc519115a61"
+  ],
+  "after twenty minutes the plan is still valid": [
+   800,
+   "657d1814e122"
+  ],
+  "thirty seconds later with nothing changed, nothing moves": [
+   800,
+   "4e58d7deda39"
+  ],
+  "work reported during a block is counted once": [
+   794,
+   "cc693b565a70"
+  ],
+  "a frozen block that has not started never ends after its own task's hard deadline when earlier time would do": [
+   292,
+   "4203921c9aa4"
+  ],
+  "the corpus reaches every shape of a day": [
+   400,
+   "892d07c7adec"
+  ],
+  "answers: every block of the plan has a reason why it is there, and every reason given is true": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: the recommended start is never after the latest start, and neither is in the past or in time the task cannot be worked on": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: the time from the latest start to the deadline holds what is left": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: when the plan meets every hard deadline, no hard obligation's latest start has passed": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: behind or at risk is never said of what the plan meets, and never withheld from what it misses": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: protected only when the plan places every minute left before the date, with no issue for the task": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a soft date's shortfall is what the plan leaves unplaced before it, when it leaves any": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a returned shortfall is never zero": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a spoken or returned shortfall for a task equals its plan issue's shortfall when there is one": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a soft date is never said to be short or behind, a hard one never later than meant": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: asked what is overdue, the answer names the first open tasks whose date has passed, and only them": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a soft date never changes a hard obligation's latest start": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: asked twice, the answer is the same, and the input is untouched": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: free time never includes fixed work hours, events, travel or the night": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: free is never said inside an event, on the way to one, at night or in fixed work hours": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: free is never said while a block of the plan with work left is running": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: free until is never after the next event's leaving time, the next pin, the next recommended start, the next planned block of a dated task or the next fixed work window": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: with a hard deadline short, free time the task could use is not called free": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: the next action can be done now": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: the next action is never a personal task inside fixed work hours; there, with nothing planned, it is idle, not free": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: in an event the answer is the event; on the way to one, the way; in a break, the break": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: nothing owed waits behind something chosen": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a block of the plan running now is the next action, unless an event, the way, a rest, a hard date short, or (before something chosen) something owed outranks it": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: idle never lasts past the next block of the plan, and names it when it comes first": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a hard date short that can be done now comes before any soft date or chosen task, and nothing is idle or free while something short can be done": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: at most two alternatives, none the primary, none twice": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: until is after now and not after the next boundary": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: every hard obligation the plan cannot meet is in the caution": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
+   307,
+   "34714060b3a3"
+  ],
+  "answers: started at its latest start, an obligation alone still makes its date": [
+   405,
+   "d548fbcfcab5"
+  ],
+  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
+   303,
+   "17f0c1d1ca73"
+  ],
+  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
+   125,
+   "08300263ee83"
+  ],
+  "check: a check that says yes, taken as busy time, makes no deadline late that was not": [
+   840,
+   "30030db234b9"
+  ],
+  "check: a check that says no names a hard deadline the plan really loses": [
+   840,
+   "30030db234b9"
+  ],
+  "check: the largest stretch offered is not a no, and fifteen minutes more is": [
+   840,
+   "30030db234b9"
+  ],
+  "check: a largest stretch said to be exact is the largest: every longer one up to the span asked is a no": [
+   840,
+   "30030db234b9"
+  ],
+  "check: checking moves nothing that is pinned, and the input is the same after a check": [
+   840,
+   "30030db234b9"
+  ],
+  "check: a span with nothing planned in it and nothing needing it is a yes with nothing moved": [
+   840,
+   "30030db234b9"
+  ],
+  "tally blocks": [
+   15643
+  ],
+  "tally tasks": [
+   20542
+  ],
+  "tally hard tasks": [
+   5620
+  ],
+  "tally dated tasks": [
+   10502
+  ],
+  "tally over-done tasks": [
+   600
+  ],
+  "tally tasks with an earliest start": [
+   3369
+  ],
+  "tally plans leave work unplaced": [
+   626
+  ],
+  "tally plans miss a deadline": [
+   681
+  ],
+  "tally pins checked": [
+   2591
+  ],
+  "tally kept positions met": [
+   924
+  ],
+  "tally arrivals with kept positions in play": [
+   792
+  ],
+  "tally fresh seeds checked": [
+   788
+  ],
+  "tally plans with a block in progress": [
+   1046
+  ],
+  "tally work tasks start earlier": [
+   2427
+  ],
+  "tally reset resets": [
+   800
+  ],
+  "tally reset moved": [
+   158
+  ],
+  "tally reset later": [
+   73
+  ],
+  "tally reset pin kept": [
+   230
+  ],
+  "tally working longer could help": [
+   38
+  ],
+  "tally working longer offered": [
+   38
+  ],
+  "tally taken": [
+   14069
+  ],
+  "tally not worse": [
+   13888
+  ],
+  "tally offering": [
+   357
+  ],
+  "tally reasons": [
+   8
+  ],
+  "tally kinds of now": [
+   7
+  ],
+  "tally answers behind": [
+   6720
+  ],
+  "tally answers due to start": [
+   246
+  ],
+  "tally answers in event": [
+   1807
+  ],
+  "tally answers in travel": [
+   443
+  ],
+  "tally answers in work_hours": [
+   3296
+  ],
+  "tally answers in own_time": [
+   2683
+  ],
+  "tally answers in sleep": [
+   1191
+  ],
+  "tally answers by rung 1": [
+   1807
+  ],
+  "tally answers by rung 2": [
+   1230
+  ],
+  "tally answers by rung 3": [
+   1041
+  ],
+  "tally answers by rung 4": [
+   714
+  ],
+  "tally answers by rung 5": [
+   2723
+  ],
+  "tally answers by rung 6": [
+   401
+  ],
+  "tally answers by rung 7": [
+   1504
+  ],
+  "tally recommendation changes": [
+   776
+  ],
+  "tally checks that say yes": [
+   541
+  ],
+  "tally checks that say yes_but": [
+   140
+  ],
+  "tally checks that say no": [
+   159
+  ],
+  "tally checks that offer a largest stretch": [
+   55
+  ],
+  "tally checks of a stretch no window touches": [
+   295
+  ]
+ },
+ "plan-properties UTC": {
+  "no two blocks overlap": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a block inside an event is pinned and reported": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a task is only planned where its area or a discretionary window allows": [
+   800,
+   "cd1300213bdd"
+  ],
+  "no personal task inside fixed work hours": [
+   800,
+   "cd1300213bdd"
+  ],
+  "nothing is planned in hard busy time": [
+   800,
+   "cd1300213bdd"
+  ],
+  "nothing is planned inside a travel buffer": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a task's way there and back lie inside its own hours": [
+   800,
+   "cd1300213bdd"
+  ],
+  "every buffer in the input appears once in the shape": [
+   800,
+   "cd1300213bdd"
+  ],
+  "shape rows never overlap a block": [
+   800,
+   "cd1300213bdd"
+  ],
+  "nothing starts in the past or off the grid": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a task never gets more minutes than it has left": [
+   800,
+   "cd1300213bdd"
+  ],
+  "no block is shorter than the minimum unless it is the whole task": [
+   800,
+   "cd1300213bdd"
+  ],
+  "what is left unplaced is nothing or a whole minimum block": [
+   800,
+   "cd1300213bdd"
+  ],
+  "nothing starts before a task's earliest start": [
+   800,
+   "cd1300213bdd"
+  ],
+  "a hard deadline is met or reported, never silently missed": [
+   800,
+   "cd1300213bdd"
+  ],
+  "every issue says what is in the way": [
+   800,
+   "cd1300213bdd"
+  ],
+  "work that does not fit is reported": [
+   800,
+   "cd1300213bdd"
+  ],
+  "the same input gives the same plan": [
+   800,
+   "cd1300213bdd"
+  ],
+  "the order tasks are passed in does not matter": [
+   800,
+   "cd1300213bdd"
+  ],
+  "with no hard task the plan is the one-pass plan": [
+   800,
+   "cd1300213bdd"
+  ],
+  "without options the plan is the same and no option is listed": [
+   2008,
+   "c04caa9eafa5"
+  ],
+  "fresh planning equals planning from nothing when nothing is pinned or running": [
+   800,
+   "cd1300213bdd"
+  ],
+  "issues are the same on every run": [
+   800,
+   "cd1300213bdd"
+  ],
+  "every option offered, once taken, removes the issue": [
+   14074,
+   "69017046f302"
+  ],
+  "extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task": [
+   14074,
+   "69017046f302"
+  ],
+  "an option, once taken, leaves every other task no worse": [
+   14074,
+   "69017046f302"
+  ],
+  "taking an option never removes a block in progress of another task": [
+   14074,
+   "69017046f302"
+  ],
+  "only the first three issues carry options": [
+   6840,
+   "934312291d00"
+  ],
+  "the plan from concrete windows is the plan from weekday hours": [
+   400,
+   "443e07e69631"
+  ],
+  "adding a discretionary window never moves a work task later": [
+   400,
+   "443e07e69631"
+  ],
+  "a way there that has begun, or its block in progress, keeps the block where it is": [
+   2196,
+   "f3d4eeb7eadd"
+  ],
+  "reset: a reset moves no event and no pin": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: every rule of a plan holds after a reset": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: what leaves today is planned later or reported, never dropped": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: a reset never plans less of a hard obligation than an ordinary replan at the same moment": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: a reset twice is a reset once": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: a reset with nothing to let go is the ordinary replan": [
+   800,
+   "39ec3127485f"
+  ],
+  "reset: later days are held: a block of a later day moves only if the ordinary replan moves it or a deadline needs its time": [
+   800,
+   "39ec3127485f"
+  ],
+  "working longer on one day is offered in most of the cases where it could help": [
+   600,
+   "3373abf02460"
+  ],
+  "planning again from its own result changes nothing": [
+   800,
+   "18a8b7ffb6e9"
+  ],
+  "block ids and seq are unique": [
+   6040,
+   "5e50120826dd"
+  ],
+  "every rule holds on every variation": [
+   6040,
+   "5e50120826dd"
+  ],
+  "planning again with nothing changed adds or removes no issue and moves nothing": [
+   6040,
+   "5e50120826dd"
+  ],
+  "a kept position never costs a hard deadline that planning afresh would meet": [
+   6040,
+   "5e50120826dd"
+  ],
+  "an unrelated new task moves nothing that starts in the next two hours": [
+   800,
+   "730f014dd0e1"
+  ],
+  "a pinned block stays where it is": [
+   800,
+   "6cc519115a61"
+  ],
+  "after twenty minutes the plan is still valid": [
+   800,
+   "657d1814e122"
+  ],
+  "thirty seconds later with nothing changed, nothing moves": [
+   800,
+   "4e58d7deda39"
+  ],
+  "work reported during a block is counted once": [
+   794,
+   "cc693b565a70"
+  ],
+  "a frozen block that has not started never ends after its own task's hard deadline when earlier time would do": [
+   292,
+   "4203921c9aa4"
+  ],
+  "the corpus reaches every shape of a day": [
+   400,
+   "892d07c7adec"
+  ],
+  "answers: every block of the plan has a reason why it is there, and every reason given is true": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: the recommended start is never after the latest start, and neither is in the past or in time the task cannot be worked on": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: the time from the latest start to the deadline holds what is left": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: when the plan meets every hard deadline, no hard obligation's latest start has passed": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: behind or at risk is never said of what the plan meets, and never withheld from what it misses": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: protected only when the plan places every minute left before the date, with no issue for the task": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a soft date's shortfall is what the plan leaves unplaced before it, when it leaves any": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a returned shortfall is never zero": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a spoken or returned shortfall for a task equals its plan issue's shortfall when there is one": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a soft date is never said to be short or behind, a hard one never later than meant": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: asked what is overdue, the answer names the first open tasks whose date has passed, and only them": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a soft date never changes a hard obligation's latest start": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: asked twice, the answer is the same, and the input is untouched": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: free time never includes fixed work hours, events, travel or the night": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: free is never said inside an event, on the way to one, at night or in fixed work hours": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: free is never said while a block of the plan with work left is running": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: free until is never after the next event's leaving time, the next pin, the next recommended start, the next planned block of a dated task or the next fixed work window": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: with a hard deadline short, free time the task could use is not called free": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: the next action can be done now": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: the next action is never a personal task inside fixed work hours; there, with nothing planned, it is idle, not free": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: in an event the answer is the event; on the way to one, the way; in a break, the break": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: nothing owed waits behind something chosen": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a block of the plan running now is the next action, unless an event, the way, a rest, a hard date short, or (before something chosen) something owed outranks it": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: idle never lasts past the next block of the plan, and names it when it comes first": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: a hard date short that can be done now comes before any soft date or chosen task, and nothing is idle or free while something short can be done": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: at most two alternatives, none the primary, none twice": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: until is after now and not after the next boundary": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: every hard obligation the plan cannot meet is in the caution": [
+   9420,
+   "6e4bfcff0187"
+  ],
+  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
+   308,
+   "0143735b1e32"
+  ],
+  "answers: started at its latest start, an obligation alone still makes its date": [
+   405,
+   "e2e326454f52"
+  ],
+  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
+   303,
+   "55cebe12f0a7"
+  ],
+  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
+   125,
+   "08300263ee83"
+  ],
+  "check: a check that says yes, taken as busy time, makes no deadline late that was not": [
+   840,
+   "30030db234b9"
+  ],
+  "check: a check that says no names a hard deadline the plan really loses": [
+   840,
+   "30030db234b9"
+  ],
+  "check: the largest stretch offered is not a no, and fifteen minutes more is": [
+   840,
+   "30030db234b9"
+  ],
+  "check: a largest stretch said to be exact is the largest: every longer one up to the span asked is a no": [
+   840,
+   "30030db234b9"
+  ],
+  "check: checking moves nothing that is pinned, and the input is the same after a check": [
+   840,
+   "30030db234b9"
+  ],
+  "check: a span with nothing planned in it and nothing needing it is a yes with nothing moved": [
+   840,
+   "30030db234b9"
+  ],
+  "tally blocks": [
+   15635
+  ],
+  "tally tasks": [
+   20542
+  ],
+  "tally hard tasks": [
+   5620
+  ],
+  "tally dated tasks": [
+   10502
+  ],
+  "tally over-done tasks": [
+   600
+  ],
+  "tally tasks with an earliest start": [
+   3369
+  ],
+  "tally plans leave work unplaced": [
+   626
+  ],
+  "tally plans miss a deadline": [
+   681
+  ],
+  "tally pins checked": [
+   2590
+  ],
+  "tally kept positions met": [
+   925
+  ],
+  "tally arrivals with kept positions in play": [
+   792
+  ],
+  "tally fresh seeds checked": [
+   788
+  ],
+  "tally plans with a block in progress": [
+   1046
+  ],
+  "tally work tasks start earlier": [
+   2427
+  ],
+  "tally reset resets": [
+   800
+  ],
+  "tally reset moved": [
+   158
+  ],
+  "tally reset later": [
+   73
+  ],
+  "tally reset pin kept": [
+   230
+  ],
+  "tally working longer could help": [
+   38
+  ],
+  "tally working longer offered": [
+   38
+  ],
+  "tally taken": [
+   14074
+  ],
+  "tally not worse": [
+   13893
+  ],
+  "tally offering": [
+   355
+  ],
+  "tally reasons": [
+   8
+  ],
+  "tally kinds of now": [
+   7
+  ],
+  "tally answers behind": [
+   6720
+  ],
+  "tally answers due to start": [
+   246
+  ],
+  "tally answers in event": [
+   1797
+  ],
+  "tally answers in travel": [
+   443
+  ],
+  "tally answers in work_hours": [
+   3296
+  ],
+  "tally answers in own_time": [
+   2691
+  ],
+  "tally answers in sleep": [
+   1193
+  ],
+  "tally answers by rung 1": [
+   1797
+  ],
+  "tally answers by rung 2": [
+   1233
+  ],
+  "tally answers by rung 3": [
+   1043
+  ],
+  "tally answers by rung 4": [
+   713
+  ],
+  "tally answers by rung 5": [
+   2724
+  ],
+  "tally answers by rung 6": [
+   401
+  ],
+  "tally answers by rung 7": [
+   1509
+  ],
+  "tally recommendation changes": [
+   775
+  ],
+  "tally checks that say yes": [
+   543
+  ],
+  "tally checks that say yes_but": [
+   138
+  ],
+  "tally checks that say no": [
+   159
+  ],
+  "tally checks that offer a largest stretch": [
+   54
+  ],
+  "tally checks of a stretch no window touches": [
+   295
+  ]
+ },
+ "plan-properties-shape America/New_York": {
+  "no two blocks overlap": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a block inside an event is pinned and reported": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a task is only planned where its area or a discretionary window allows": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "no personal task inside fixed work hours": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "nothing is planned in hard busy time": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "nothing is planned inside a travel buffer": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a task's way there and back lie inside its own hours": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "every buffer in the input appears once in the shape": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "shape rows never overlap a block": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "nothing starts in the past or off the grid": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a task never gets more minutes than it has left": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "no block is shorter than the minimum unless it is the whole task": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "what is left unplaced is nothing or a whole minimum block": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "nothing starts before a task's earliest start": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a hard deadline is met or reported, never silently missed": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "every issue says what is in the way": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "work that does not fit is reported": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "no streak is longer than the maximum focus length": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a streak passes the preferred length only to finish a task": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a long streak is followed by a break": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "every long streak has its recovery row and nothing else does": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "the gap between two blocks covers the transition between them": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "the gap is the largest single need, never the sum": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "the same project never costs a gap": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "soft personal work never takes a day past its target": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "time kept free is said, not hidden": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a break shorter than the profile's is always announced": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "every entry of relaxed is something that happened": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "one row per gap": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "the same input gives the same plan, in any order": [
+   390,
+   "8a78fd7cb7d9"
+  ],
+  "work the rules displace is reported, never dropped": [
+   390,
+   "8a78fd7cb7d9"
+  ],
+  "without options the plan is the same and no option is listed": [
+   690,
+   "7bf1034c62b5"
+  ],
+  "every option offered, once taken, removes the issue": [
+   959,
+   "921e2c2cc65d"
+  ],
+  "with rules, extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task": [
+   959,
+   "921e2c2cc65d"
+  ],
+  "with rules, an option once taken leaves every other task no worse": [
+   959,
+   "921e2c2cc65d"
+  ],
+  "grouping never makes a deadline late": [
+   300,
+   "5dcffac87d5f"
+  ],
+  "a small task is never the reason a session starts later": [
+   300,
+   "5dcffac87d5f"
+  ],
+  "the target is applied to discretionary time only": [
+   130,
+   "77f8532c6f42"
+  ],
+  "an obligation ignores the target": [
+   130,
+   "77f8532c6f42"
+  ],
+  "the target never makes a deadline late": [
+   130,
+   "77f8532c6f42"
+  ],
+  "a kept position never costs a hard deadline still ahead that a plan from scratch would meet": [
+   250,
+   "f2979699552d"
+  ],
+  "reset: a reset moves no event and no pin": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: every rule of a plan holds after a reset": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: what leaves today is planned later or reported, never dropped": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: a reset never plans less of a hard obligation than an ordinary replan at the same moment": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: a reset twice is a reset once": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: a reset with nothing to let go is the ordinary replan": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: later days are held: a block of a later day moves only if the ordinary replan moves it or a deadline needs its time": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "with rules, working longer on one day is offered in most of the cases where it could help": [
+   250,
+   "f2979699552d"
+  ],
+  "planning again from its own result changes nothing": [
+   390,
+   "9f983c3a76a8"
+  ],
+  "every rule holds on every variation": [
+   2487,
+   "7ccc8305a135"
+  ],
+  "planning again with nothing changed moves nothing and says the same": [
+   2487,
+   "7ccc8305a135"
+  ],
+  "an unrelated new task moves nothing that starts in the next two hours": [
+   300,
+   "c3a469d6a406"
+  ],
+  "a deleted task leaves no break behind": [
+   299,
+   "25584e405093"
+  ],
+  "a break outlives the block it follows": [
+   299,
+   "d1a21904e290"
+  ],
+  "breaks are not shortened for nothing": [
+   107,
+   "761b9ebe9b19"
+  ],
+  "a relaxation never makes another obligation worse": [
+   107,
+   "761b9ebe9b19"
+  ],
+  "no rung of the ladder touches sleep, travel or availability": [
+   107,
+   "761b9ebe9b19"
+  ],
+  "an option is tried as the replan after it runs, ladder and all": [
+   107,
+   "761b9ebe9b19"
+  ],
+  "after a late start, every rule holds and nothing starts before now except pins": [
+   267,
+   "ae6c8d9c607e"
+  ],
+  "a late start moves no fixed thing": [
+   267,
+   "ae6c8d9c607e"
+  ],
+  "later days are left alone: a block moves only where an ordinary replan moves it, or a deadline needs it": [
+   267,
+   "ae6c8d9c607e"
+  ],
+  "starting the day never plans less of today than an ordinary replan at the same moment": [
+   267,
+   "ae6c8d9c607e"
+  ],
+  "what no longer fits is reported or moved to a later day": [
+   267,
+   "ae6c8d9c607e"
+  ],
+  "starting the day twice is starting it once": [
+   267,
+   "ae6c8d9c607e"
+  ],
+  "answers: every block of the plan has a reason why it is there, and every reason given is true": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: the recommended start is never after the latest start, and neither is in the past or in time the task cannot be worked on": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: the time from the latest start to the deadline holds what is left": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: when the plan meets every hard deadline, no hard obligation's latest start has passed": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: behind or at risk is never said of what the plan meets, and never withheld from what it misses": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: protected only when the plan places every minute left before the date, with no issue for the task": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: a soft date's shortfall is what the plan leaves unplaced before it, when it leaves any": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: a returned shortfall is never zero": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: a spoken or returned shortfall for a task equals its plan issue's shortfall when there is one": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: a soft date is never said to be short or behind, a hard one never later than meant": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: asked what is overdue, the answer names the first open tasks whose date has passed, and only them": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: a soft date never changes a hard obligation's latest start": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: asked twice, the answer is the same, and the input is untouched": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: free time never includes fixed work hours, events, travel or the night": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: free is never said inside an event, on the way to one, at night or in fixed work hours": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: free is never said while a block of the plan with work left is running": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: free until is never after the next event's leaving time, the next pin, the next recommended start, the next planned block of a dated task or the next fixed work window": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: with a hard deadline short, free time the task could use is not called free": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: the next action can be done now": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: the next action is never a personal task inside fixed work hours; there, with nothing planned, it is idle, not free": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: in an event the answer is the event; on the way to one, the way; in a break, the break": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: nothing owed waits behind something chosen": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: a block of the plan running now is the next action, unless an event, the way, a rest, a hard date short, or (before something chosen) something owed outranks it": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: idle never lasts past the next block of the plan, and names it when it comes first": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: a hard date short that can be done now comes before any soft date or chosen task, and nothing is idle or free while something short can be done": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: at most two alternatives, none the primary, none twice": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: until is after now and not after the next boundary": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: every hard obligation the plan cannot meet is in the caution": [
+   4450,
+   "e69b73d9954b"
+  ],
+  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
+   511,
+   "60f0e033cd51"
+  ],
+  "answers: started at its latest start, an obligation alone still makes its date": [
+   411,
+   "abbf7425f32d"
+  ],
+  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
+   307,
+   "20320e0e0f8f"
+  ],
+  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
+   55,
+   "2d23e091b459"
+  ],
+  "check: a check that says yes, taken as busy time, makes no deadline late that was not": [
+   1010,
+   "c31d0023808f"
+  ],
+  "check: a check that says no names a hard deadline the plan really loses": [
+   1010,
+   "c31d0023808f"
+  ],
+  "check: the largest stretch offered is not a no, and fifteen minutes more is": [
+   1010,
+   "c31d0023808f"
+  ],
+  "check: a largest stretch said to be exact is the largest: every longer one up to the span asked is a no": [
+   1010,
+   "c31d0023808f"
+  ],
+  "check: checking moves nothing that is pinned, and the input is the same after a check": [
+   1010,
+   "c31d0023808f"
+  ],
+  "check: a span with nothing planned in it and nothing needing it is a yes with nothing moved": [
+   1010,
+   "c31d0023808f"
+  ],
+  "tally tasks displaced": [
+   484
+  ],
+  "tally breaks in progress checked": [
+   248
+  ],
+  "tally breaks in progress carried": [
+   232
+  ],
+  "tally plans with two breaks or more": [
+   385
+  ],
+  "tally plans stretch a session to finish a task": [
+   261
+  ],
+  "tally plans with a kept block from a plan without rules next to new ones": [
+   259
+  ],
+  "tally ladder options checked": [
+   148
+  ],
+  "tally plans with shorter breaks only": [
+   85
+  ],
+  "tally plans with shorter breaks and no transitions": [
+   22
+  ],
+  "tally plans where no rung was enough and the breaks are said": [
+   99
+  ],
+  "tally small tasks removed": [
+   552
+  ],
+  "tally plans with a transition row": [
+   185
+  ],
+  "tally plans where a break and a transition share a gap": [
+   262
+  ],
+  "tally plans with a way there inside a break's time": [
+   82
+  ],
+  "tally plans changed by grouping": [
+   161
+  ],
+  "tally plans with a small task after a larger one": [
+   83
+  ],
+  "tally kept positions compared": [
+   211
+  ],
+  "tally kept positions short of a hard deadline": [
+   135
+  ],
+  "tally tasks late behind the tasks the target held back": [
+   1
+  ],
+  "tally plans where the target moved a personal task to later": [
+   59
+  ],
+  "tally plans where a deadline used protected time": [
+   66
+  ],
+  "tally plans with time kept free given as a reason": [
+   144
+  ],
+  "tally wakes": [
+   267
+  ],
+  "tally wakes on a day that is not 24 hours long": [
+   20
+  ],
+  "tally wakes on an overridden day": [
+   34
+  ],
+  "tally wakes with a hard task due tonight planned today": [
+   15
+  ],
+  "tally blocks of later days checked": [
+   3431
+  ],
+  "tally starts that moved a block of a later day for a deadline": [
+   9
+  ],
+  "tally starts plan more of today than an ordinary replan": [
+   29
+  ],
+  "tally late starts with work still placed today": [
+   69
+  ],
+  "tally late starts with a hard task that became short": [
+   51
+  ],
+  "tally late starts after midnight, still the day before": [
+   65
+  ],
+  "tally late starts with a pin before and after": [
+   29
+  ],
+  "tally reset resets": [
+   453
+  ],
+  "tally reset moved": [
+   50
+  ],
+  "tally reset later": [
+   25
+  ],
+  "tally reset pin kept": [
+   107
+  ],
+  "tally working longer could help": [
+   11
+  ],
+  "tally working longer offered": [
+   10
+  ],
+  "tally taken": [
+   959
+  ],
+  "tally not worse": [
+   959
+  ],
+  "tally offering": [
+   27
+  ],
+  "tally answers behind": [
+   2703
+  ],
+  "tally answers due to start": [
+   53
+  ],
+  "tally answers in event": [
+   853
+  ],
+  "tally answers in travel": [
+   397
+  ],
+  "tally answers in work_hours": [
+   1371
+  ],
+  "tally answers in own_time": [
+   742
+  ],
+  "tally answers in sleep": [
+   1087
+  ],
+  "tally answers by rung 1": [
+   853
+  ],
+  "tally answers by rung 2": [
+   733
+  ],
+  "tally answers by rung 3": [
+   1191
+  ],
+  "tally answers by rung 4": [
+   272
+  ],
+  "tally answers by rung 5": [
+   959
+  ],
+  "tally answers by rung 6": [
+   78
+  ],
+  "tally answers by rung 7": [
+   364
+  ],
+  "tally recommendation changes": [
+   325
+  ],
+  "tally checks that say yes": [
+   688
+  ],
+  "tally checks that say yes_but": [
+   144
+  ],
+  "tally checks that say no": [
+   178
+  ],
+  "tally checks that offer a largest stretch": [
+   81
+  ],
+  "tally checks of a stretch no window touches": [
+   370
+  ]
+ },
+ "plan-properties-shape Asia/Kolkata": {
+  "no two blocks overlap": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a block inside an event is pinned and reported": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a task is only planned where its area or a discretionary window allows": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "no personal task inside fixed work hours": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "nothing is planned in hard busy time": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "nothing is planned inside a travel buffer": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a task's way there and back lie inside its own hours": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "every buffer in the input appears once in the shape": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "shape rows never overlap a block": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "nothing starts in the past or off the grid": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a task never gets more minutes than it has left": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "no block is shorter than the minimum unless it is the whole task": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "what is left unplaced is nothing or a whole minimum block": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "nothing starts before a task's earliest start": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a hard deadline is met or reported, never silently missed": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "every issue says what is in the way": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "work that does not fit is reported": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "no streak is longer than the maximum focus length": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a streak passes the preferred length only to finish a task": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a long streak is followed by a break": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "every long streak has its recovery row and nothing else does": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "the gap between two blocks covers the transition between them": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "the gap is the largest single need, never the sum": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "the same project never costs a gap": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "soft personal work never takes a day past its target": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "time kept free is said, not hidden": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a break shorter than the profile's is always announced": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "every entry of relaxed is something that happened": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "one row per gap": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "the same input gives the same plan, in any order": [
+   390,
+   "8a78fd7cb7d9"
+  ],
+  "work the rules displace is reported, never dropped": [
+   390,
+   "8a78fd7cb7d9"
+  ],
+  "without options the plan is the same and no option is listed": [
+   690,
+   "7bf1034c62b5"
+  ],
+  "every option offered, once taken, removes the issue": [
+   961,
+   "10466859b553"
+  ],
+  "with rules, extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task": [
+   961,
+   "10466859b553"
+  ],
+  "with rules, an option once taken leaves every other task no worse": [
+   961,
+   "10466859b553"
+  ],
+  "grouping never makes a deadline late": [
+   300,
+   "5dcffac87d5f"
+  ],
+  "a small task is never the reason a session starts later": [
+   300,
+   "5dcffac87d5f"
+  ],
+  "the target is applied to discretionary time only": [
+   130,
+   "77f8532c6f42"
+  ],
+  "an obligation ignores the target": [
+   130,
+   "77f8532c6f42"
+  ],
+  "the target never makes a deadline late": [
+   130,
+   "77f8532c6f42"
+  ],
+  "a kept position never costs a hard deadline still ahead that a plan from scratch would meet": [
+   250,
+   "f2979699552d"
+  ],
+  "reset: a reset moves no event and no pin": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: every rule of a plan holds after a reset": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: what leaves today is planned later or reported, never dropped": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: a reset never plans less of a hard obligation than an ordinary replan at the same moment": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: a reset twice is a reset once": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: a reset with nothing to let go is the ordinary replan": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: later days are held: a block of a later day moves only if the ordinary replan moves it or a deadline needs its time": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "with rules, working longer on one day is offered in most of the cases where it could help": [
+   250,
+   "f2979699552d"
+  ],
+  "planning again from its own result changes nothing": [
+   390,
+   "9f983c3a76a8"
+  ],
+  "every rule holds on every variation": [
+   2487,
+   "7ccc8305a135"
+  ],
+  "planning again with nothing changed moves nothing and says the same": [
+   2487,
+   "7ccc8305a135"
+  ],
+  "an unrelated new task moves nothing that starts in the next two hours": [
+   300,
+   "c3a469d6a406"
+  ],
+  "a deleted task leaves no break behind": [
+   299,
+   "25584e405093"
+  ],
+  "a break outlives the block it follows": [
+   299,
+   "d1a21904e290"
+  ],
+  "breaks are not shortened for nothing": [
+   108,
+   "1c16231eaad5"
+  ],
+  "a relaxation never makes another obligation worse": [
+   108,
+   "1c16231eaad5"
+  ],
+  "no rung of the ladder touches sleep, travel or availability": [
+   108,
+   "1c16231eaad5"
+  ],
+  "an option is tried as the replan after it runs, ladder and all": [
+   108,
+   "1c16231eaad5"
+  ],
+  "after a late start, every rule holds and nothing starts before now except pins": [
+   267,
+   "c16ae58c87a9"
+  ],
+  "a late start moves no fixed thing": [
+   267,
+   "c16ae58c87a9"
+  ],
+  "later days are left alone: a block moves only where an ordinary replan moves it, or a deadline needs it": [
+   267,
+   "c16ae58c87a9"
+  ],
+  "starting the day never plans less of today than an ordinary replan at the same moment": [
+   267,
+   "c16ae58c87a9"
+  ],
+  "what no longer fits is reported or moved to a later day": [
+   267,
+   "c16ae58c87a9"
+  ],
+  "starting the day twice is starting it once": [
+   267,
+   "c16ae58c87a9"
+  ],
+  "answers: every block of the plan has a reason why it is there, and every reason given is true": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: the recommended start is never after the latest start, and neither is in the past or in time the task cannot be worked on": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: the time from the latest start to the deadline holds what is left": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: when the plan meets every hard deadline, no hard obligation's latest start has passed": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: behind or at risk is never said of what the plan meets, and never withheld from what it misses": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: protected only when the plan places every minute left before the date, with no issue for the task": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: a soft date's shortfall is what the plan leaves unplaced before it, when it leaves any": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: a returned shortfall is never zero": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: a spoken or returned shortfall for a task equals its plan issue's shortfall when there is one": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: a soft date is never said to be short or behind, a hard one never later than meant": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: asked what is overdue, the answer names the first open tasks whose date has passed, and only them": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: a soft date never changes a hard obligation's latest start": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: asked twice, the answer is the same, and the input is untouched": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: free time never includes fixed work hours, events, travel or the night": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: free is never said inside an event, on the way to one, at night or in fixed work hours": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: free is never said while a block of the plan with work left is running": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: free until is never after the next event's leaving time, the next pin, the next recommended start, the next planned block of a dated task or the next fixed work window": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: with a hard deadline short, free time the task could use is not called free": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: the next action can be done now": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: the next action is never a personal task inside fixed work hours; there, with nothing planned, it is idle, not free": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: in an event the answer is the event; on the way to one, the way; in a break, the break": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: nothing owed waits behind something chosen": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: a block of the plan running now is the next action, unless an event, the way, a rest, a hard date short, or (before something chosen) something owed outranks it": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: idle never lasts past the next block of the plan, and names it when it comes first": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: a hard date short that can be done now comes before any soft date or chosen task, and nothing is idle or free while something short can be done": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: at most two alternatives, none the primary, none twice": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: until is after now and not after the next boundary": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: every hard obligation the plan cannot meet is in the caution": [
+   4450,
+   "79530e5549a1"
+  ],
+  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
+   506,
+   "7c373b089da3"
+  ],
+  "answers: started at its latest start, an obligation alone still makes its date": [
+   411,
+   "cc11ddc40c61"
+  ],
+  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
+   307,
+   "649bf3edec0d"
+  ],
+  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
+   55,
+   "2d23e091b459"
+  ],
+  "check: a check that says yes, taken as busy time, makes no deadline late that was not": [
+   1002,
+   "537193fb94f6"
+  ],
+  "check: a check that says no names a hard deadline the plan really loses": [
+   1002,
+   "537193fb94f6"
+  ],
+  "check: the largest stretch offered is not a no, and fifteen minutes more is": [
+   1002,
+   "537193fb94f6"
+  ],
+  "check: a largest stretch said to be exact is the largest: every longer one up to the span asked is a no": [
+   1002,
+   "537193fb94f6"
+  ],
+  "check: checking moves nothing that is pinned, and the input is the same after a check": [
+   1002,
+   "537193fb94f6"
+  ],
+  "check: a span with nothing planned in it and nothing needing it is a yes with nothing moved": [
+   1002,
+   "537193fb94f6"
+  ],
+  "tally tasks displaced": [
+   484
+  ],
+  "tally breaks in progress checked": [
+   248
+  ],
+  "tally breaks in progress carried": [
+   232
+  ],
+  "tally plans with two breaks or more": [
+   384
+  ],
+  "tally plans stretch a session to finish a task": [
+   264
+  ],
+  "tally plans with a kept block from a plan without rules next to new ones": [
+   263
+  ],
+  "tally ladder options checked": [
+   147
+  ],
+  "tally plans with shorter breaks only": [
+   86
+  ],
+  "tally plans with shorter breaks and no transitions": [
+   22
+  ],
+  "tally plans where no rung was enough and the breaks are said": [
+   96
+  ],
+  "tally small tasks removed": [
+   552
+  ],
+  "tally plans with a transition row": [
+   178
+  ],
+  "tally plans where a break and a transition share a gap": [
+   259
+  ],
+  "tally plans with a way there inside a break's time": [
+   87
+  ],
+  "tally plans changed by grouping": [
+   156
+  ],
+  "tally plans with a small task after a larger one": [
+   86
+  ],
+  "tally kept positions compared": [
+   211
+  ],
+  "tally kept positions short of a hard deadline": [
+   135
+  ],
+  "tally tasks late behind the tasks the target held back": [
+   1
+  ],
+  "tally plans where the target moved a personal task to later": [
+   58
+  ],
+  "tally plans where a deadline used protected time": [
+   66
+  ],
+  "tally plans with time kept free given as a reason": [
+   143
+  ],
+  "tally wakes": [
+   267
+  ],
+  "tally wakes on a day that is not 24 hours long": [
+   0
+  ],
+  "tally wakes on an overridden day": [
+   28
+  ],
+  "tally wakes with a hard task due tonight planned today": [
+   16
+  ],
+  "tally blocks of later days checked": [
+   3612
+  ],
+  "tally starts that moved a block of a later day for a deadline": [
+   8
+  ],
+  "tally starts plan more of today than an ordinary replan": [
+   30
+  ],
+  "tally late starts with work still placed today": [
+   69
+  ],
+  "tally late starts with a hard task that became short": [
+   47
+  ],
+  "tally late starts after midnight, still the day before": [
+   65
+  ],
+  "tally late starts with a pin before and after": [
+   29
+  ],
+  "tally reset resets": [
+   453
+  ],
+  "tally reset moved": [
+   53
+  ],
+  "tally reset later": [
+   24
+  ],
+  "tally reset pin kept": [
+   107
+  ],
+  "tally working longer could help": [
+   11
+  ],
+  "tally working longer offered": [
+   10
+  ],
+  "tally taken": [
+   961
+  ],
+  "tally not worse": [
+   961
+  ],
+  "tally offering": [
+   27
+  ],
+  "tally answers behind": [
+   2705
+  ],
+  "tally answers due to start": [
+   53
+  ],
+  "tally answers in event": [
+   855
+  ],
+  "tally answers in travel": [
+   394
+  ],
+  "tally answers in work_hours": [
+   1378
+  ],
+  "tally answers in own_time": [
+   738
+  ],
+  "tally answers in sleep": [
+   1085
+  ],
+  "tally answers by rung 1": [
+   855
+  ],
+  "tally answers by rung 2": [
+   732
+  ],
+  "tally answers by rung 3": [
+   1184
+  ],
+  "tally answers by rung 4": [
+   276
+  ],
+  "tally answers by rung 5": [
+   964
+  ],
+  "tally answers by rung 6": [
+   78
+  ],
+  "tally answers by rung 7": [
+   361
+  ],
+  "tally recommendation changes": [
+   325
+  ],
+  "tally checks that say yes": [
+   671
+  ],
+  "tally checks that say yes_but": [
+   144
+  ],
+  "tally checks that say no": [
+   187
+  ],
+  "tally checks that offer a largest stretch": [
+   75
+  ],
+  "tally checks of a stretch no window touches": [
+   371
+  ]
+ },
+ "plan-properties-shape UTC": {
+  "no two blocks overlap": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a block inside an event is pinned and reported": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a task is only planned where its area or a discretionary window allows": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "no personal task inside fixed work hours": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "nothing is planned in hard busy time": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "nothing is planned inside a travel buffer": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a task's way there and back lie inside its own hours": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "every buffer in the input appears once in the shape": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "shape rows never overlap a block": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "nothing starts in the past or off the grid": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a task never gets more minutes than it has left": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "no block is shorter than the minimum unless it is the whole task": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "what is left unplaced is nothing or a whole minimum block": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "nothing starts before a task's earliest start": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a hard deadline is met or reported, never silently missed": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "every issue says what is in the way": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "work that does not fit is reported": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "no streak is longer than the maximum focus length": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a streak passes the preferred length only to finish a task": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a long streak is followed by a break": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "every long streak has its recovery row and nothing else does": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "the gap between two blocks covers the transition between them": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "the gap is the largest single need, never the sum": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "the same project never costs a gap": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "soft personal work never takes a day past its target": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "time kept free is said, not hidden": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "a break shorter than the profile's is always announced": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "every entry of relaxed is something that happened": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "one row per gap": [
+   690,
+   "60ff07ea9de3"
+  ],
+  "the same input gives the same plan, in any order": [
+   390,
+   "8a78fd7cb7d9"
+  ],
+  "work the rules displace is reported, never dropped": [
+   390,
+   "8a78fd7cb7d9"
+  ],
+  "without options the plan is the same and no option is listed": [
+   690,
+   "7bf1034c62b5"
+  ],
+  "every option offered, once taken, removes the issue": [
+   958,
+   "435374cf1209"
+  ],
+  "with rules, extra hours offered never touch the night, an event or a pinned block, never exceed three hours, end by the deadline, and once taken clear the issue and harm no other task": [
+   958,
+   "435374cf1209"
+  ],
+  "with rules, an option once taken leaves every other task no worse": [
+   958,
+   "435374cf1209"
+  ],
+  "grouping never makes a deadline late": [
+   300,
+   "5dcffac87d5f"
+  ],
+  "a small task is never the reason a session starts later": [
+   300,
+   "5dcffac87d5f"
+  ],
+  "the target is applied to discretionary time only": [
+   130,
+   "77f8532c6f42"
+  ],
+  "an obligation ignores the target": [
+   130,
+   "77f8532c6f42"
+  ],
+  "the target never makes a deadline late": [
+   130,
+   "77f8532c6f42"
+  ],
+  "a kept position never costs a hard deadline still ahead that a plan from scratch would meet": [
+   250,
+   "f2979699552d"
+  ],
+  "reset: a reset moves no event and no pin": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: every rule of a plan holds after a reset": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: what leaves today is planned later or reported, never dropped": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: a reset never plans less of a hard obligation than an ordinary replan at the same moment": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: a reset twice is a reset once": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: a reset with nothing to let go is the ordinary replan": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "reset: later days are held: a block of a later day moves only if the ordinary replan moves it or a deadline needs its time": [
+   453,
+   "6cc2ce9311a6"
+  ],
+  "with rules, working longer on one day is offered in most of the cases where it could help": [
+   250,
+   "f2979699552d"
+  ],
+  "planning again from its own result changes nothing": [
+   390,
+   "9f983c3a76a8"
+  ],
+  "every rule holds on every variation": [
+   2487,
+   "7ccc8305a135"
+  ],
+  "planning again with nothing changed moves nothing and says the same": [
+   2487,
+   "7ccc8305a135"
+  ],
+  "an unrelated new task moves nothing that starts in the next two hours": [
+   300,
+   "c3a469d6a406"
+  ],
+  "a deleted task leaves no break behind": [
+   299,
+   "25584e405093"
+  ],
+  "a break outlives the block it follows": [
+   299,
+   "d1a21904e290"
+  ],
+  "breaks are not shortened for nothing": [
+   108,
+   "1c16231eaad5"
+  ],
+  "a relaxation never makes another obligation worse": [
+   108,
+   "1c16231eaad5"
+  ],
+  "no rung of the ladder touches sleep, travel or availability": [
+   108,
+   "1c16231eaad5"
+  ],
+  "an option is tried as the replan after it runs, ladder and all": [
+   108,
+   "1c16231eaad5"
+  ],
+  "after a late start, every rule holds and nothing starts before now except pins": [
+   267,
+   "c16ae58c87a9"
+  ],
+  "a late start moves no fixed thing": [
+   267,
+   "c16ae58c87a9"
+  ],
+  "later days are left alone: a block moves only where an ordinary replan moves it, or a deadline needs it": [
+   267,
+   "c16ae58c87a9"
+  ],
+  "starting the day never plans less of today than an ordinary replan at the same moment": [
+   267,
+   "c16ae58c87a9"
+  ],
+  "what no longer fits is reported or moved to a later day": [
+   267,
+   "c16ae58c87a9"
+  ],
+  "starting the day twice is starting it once": [
+   267,
+   "c16ae58c87a9"
+  ],
+  "answers: every block of the plan has a reason why it is there, and every reason given is true": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: the recommended start is never after the latest start, and neither is in the past or in time the task cannot be worked on": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: the time from the latest start to the deadline holds what is left": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: when the plan meets every hard deadline, no hard obligation's latest start has passed": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: behind or at risk is never said of what the plan meets, and never withheld from what it misses": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: protected only when the plan places every minute left before the date, with no issue for the task": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: a soft date's shortfall is what the plan leaves unplaced before it, when it leaves any": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: a returned shortfall is never zero": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: a spoken or returned shortfall for a task equals its plan issue's shortfall when there is one": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: a soft date is never said to be short or behind, a hard one never later than meant": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: asked what is overdue, the answer names the first open tasks whose date has passed, and only them": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: a soft date never changes a hard obligation's latest start": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: asked twice, the answer is the same, and the input is untouched": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: free time never includes fixed work hours, events, travel or the night": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: free is never said inside an event, on the way to one, at night or in fixed work hours": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: free is never said while a block of the plan with work left is running": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: free until is never after the next event's leaving time, the next pin, the next recommended start, the next planned block of a dated task or the next fixed work window": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: with a hard deadline short, free time the task could use is not called free": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: the next action can be done now": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: the next action is never a personal task inside fixed work hours; there, with nothing planned, it is idle, not free": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: in an event the answer is the event; on the way to one, the way; in a break, the break": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: nothing owed waits behind something chosen": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: a block of the plan running now is the next action, unless an event, the way, a rest, a hard date short, or (before something chosen) something owed outranks it": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: idle never lasts past the next block of the plan, and names it when it comes first": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: a hard date short that can be done now comes before any soft date or chosen task, and nothing is idle or free while something short can be done": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: at most two alternatives, none the primary, none twice": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: until is after now and not after the next boundary": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: every hard obligation the plan cannot meet is in the caution": [
+   4449,
+   "30cf5382aad8"
+  ],
+  "answers: waiting until free time ends and then following the plan loses no hard date the plan met": [
+   509,
+   "5df3dee6a14e"
+  ],
+  "answers: started at its latest start, an obligation alone still makes its date": [
+   410,
+   "3daa3e917db3"
+  ],
+  "answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date": [
+   306,
+   "5d2d458bd627"
+  ],
+  "answers: stepping the clock with nothing changed, the recommendation never flips back and forth": [
+   55,
+   "2d23e091b459"
+  ],
+  "check: a check that says yes, taken as busy time, makes no deadline late that was not": [
+   1012,
+   "80ae4c3d32b6"
+  ],
+  "check: a check that says no names a hard deadline the plan really loses": [
+   1012,
+   "80ae4c3d32b6"
+  ],
+  "check: the largest stretch offered is not a no, and fifteen minutes more is": [
+   1012,
+   "80ae4c3d32b6"
+  ],
+  "check: a largest stretch said to be exact is the largest: every longer one up to the span asked is a no": [
+   1012,
+   "80ae4c3d32b6"
+  ],
+  "check: checking moves nothing that is pinned, and the input is the same after a check": [
+   1012,
+   "80ae4c3d32b6"
+  ],
+  "check: a span with nothing planned in it and nothing needing it is a yes with nothing moved": [
+   1012,
+   "80ae4c3d32b6"
+  ],
+  "tally tasks displaced": [
+   482
+  ],
+  "tally breaks in progress checked": [
+   249
+  ],
+  "tally breaks in progress carried": [
+   233
+  ],
+  "tally plans with two breaks or more": [
+   385
+  ],
+  "tally plans stretch a session to finish a task": [
+   263
+  ],
+  "tally plans with a kept block from a plan without rules next to new ones": [
+   263
+  ],
+  "tally ladder options checked": [
+   147
+  ],
+  "tally plans with shorter breaks only": [
+   86
+  ],
+  "tally plans with shorter breaks and no transitions": [
+   22
+  ],
+  "tally plans where no rung was enough and the breaks are said": [
+   96
+  ],
+  "tally small tasks removed": [
+   552
+  ],
+  "tally plans with a transition row": [
+   181
+  ],
+  "tally plans where a break and a transition share a gap": [
+   260
+  ],
+  "tally plans with a way there inside a break's time": [
+   87
+  ],
+  "tally plans changed by grouping": [
+   156
+  ],
+  "tally plans with a small task after a larger one": [
+   85
+  ],
+  "tally kept positions compared": [
+   211
+  ],
+  "tally kept positions short of a hard deadline": [
+   135
+  ],
+  "tally tasks late behind the tasks the target held back": [
+   1
+  ],
+  "tally plans where the target moved a personal task to later": [
+   58
+  ],
+  "tally plans where a deadline used protected time": [
+   66
+  ],
+  "tally plans with time kept free given as a reason": [
+   143
+  ],
+  "tally wakes": [
+   267
+  ],
+  "tally wakes on a day that is not 24 hours long": [
+   0
+  ],
+  "tally wakes on an overridden day": [
+   28
+  ],
+  "tally wakes with a hard task due tonight planned today": [
+   15
+  ],
+  "tally blocks of later days checked": [
+   3604
+  ],
+  "tally starts that moved a block of a later day for a deadline": [
+   8
+  ],
+  "tally starts plan more of today than an ordinary replan": [
+   30
+  ],
+  "tally late starts with work still placed today": [
+   69
+  ],
+  "tally late starts with a hard task that became short": [
+   47
+  ],
+  "tally late starts after midnight, still the day before": [
+   65
+  ],
+  "tally late starts with a pin before and after": [
+   29
+  ],
+  "tally reset resets": [
+   453
+  ],
+  "tally reset moved": [
+   51
+  ],
+  "tally reset later": [
+   24
+  ],
+  "tally reset pin kept": [
+   107
+  ],
+  "tally working longer could help": [
+   11
+  ],
+  "tally working longer offered": [
+   10
+  ],
+  "tally taken": [
+   958
+  ],
+  "tally not worse": [
+   958
+  ],
+  "tally offering": [
+   27
+  ],
+  "tally answers behind": [
+   2704
+  ],
+  "tally answers due to start": [
+   53
+  ],
+  "tally answers in event": [
+   850
+  ],
+  "tally answers in travel": [
+   397
+  ],
+  "tally answers in work_hours": [
+   1374
+  ],
+  "tally answers in own_time": [
+   740
+  ],
+  "tally answers in sleep": [
+   1088
+  ],
+  "tally answers by rung 1": [
+   850
+  ],
+  "tally answers by rung 2": [
+   735
+  ],
+  "tally answers by rung 3": [
+   1189
+  ],
+  "tally answers by rung 4": [
+   271
+  ],
+  "tally answers by rung 5": [
+   963
+  ],
+  "tally answers by rung 6": [
+   78
+  ],
+  "tally answers by rung 7": [
+   363
+  ],
+  "tally recommendation changes": [
+   325
+  ],
+  "tally checks that say yes": [
+   688
+  ],
+  "tally checks that say yes_but": [
+   132
+  ],
+  "tally checks that say no": [
+   192
+  ],
+  "tally checks that offer a largest stretch": [
+   80
+  ],
+  "tally checks of a stretch no window touches": [
+   371
+  ]
+ }
+}

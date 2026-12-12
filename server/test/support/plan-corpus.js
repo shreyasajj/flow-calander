@@ -1173,10 +1173,21 @@ export const FINGERPRINTS_FILE = new URL('../unit/fixtures/plan-fingerprints.jso
  * → the number of plans compared
  */
 export function checkFingerprints(suite, groups) {
-  const zone = process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const section = `${suite} ${zone}`;
-  // One hash per group (its plans' fingerprints in order), so the file stays small.
-  const now = Object.fromEntries([...groups].map(([key, results]) => [key, createHash('sha256').update(results.map(fingerprint).join(' ')).digest('hex').slice(0, 16)]));
+  return checkFingerprintHashes(suite, new Map([...groups].map(([key, results]) => [key, { hash: groupHash(results), plans: results.length }])));
+}
+
+/** One hash for a group of plans: their fingerprints in order. Kept per group so the file stays small. */
+export const groupHash = (results) => createHash('sha256').update(results.map(fingerprint).join(' ')).digest('hex').slice(0, 16);
+
+const zoneOf = () => process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/**
+ * checkFingerprints for groups already hashed: `hashes` is Map(key → { hash, plans }), in the order
+ * the groups were made (a suite that lets its plans go keeps only these). → the number of plans compared
+ */
+export function checkFingerprintHashes(suite, hashes) {
+  const section = `${suite} ${zoneOf()}`;
+  const now = Object.fromEntries([...hashes].map(([key, { hash }]) => [key, hash]));
   const all = existsSync(FINGERPRINTS_FILE) ? JSON.parse(readFileSync(FINGERPRINTS_FILE, 'utf8')) : {};
   if (process.env.UPDATE_FINGERPRINTS === '1') {
     all[section] = now;
@@ -1190,9 +1201,34 @@ export function checkFingerprints(suite, groups) {
   let compared = 0;
   for (const [key, hash] of Object.entries(now)) {
     assert.equal(hash, recorded[key], `${section}: ${key} plans differently from before`);
-    compared += groups.get(key).length;
+    compared += hashes.get(key).plans;
   }
   return compared;
+}
+
+/** What each property suite judged, per zone (UPDATE_RULE_COUNTS=1 records it). */
+export const RULE_COUNTS_FILE = new URL('../unit/fixtures/plan-rule-counts.json', import.meta.url);
+
+/**
+ * Compare what the ledger `L` judged (every rule: cases and their digest; every tally) with what was
+ * recorded for `suite` in this zone; with UPDATE_RULE_COUNTS=1 record it instead (one file at a time).
+ * A zone with nothing recorded is not judged. → the number of names compared
+ */
+export function checkRuleCounts(suite, L, tallies) {
+  const section = `${suite} ${zoneOf()}`;
+  const now = { ...L.rules(), ...Object.fromEntries(tallies.map((name) => [`tally ${name}`, [L.count(name) + L.size(name)]])) };
+  const all = existsSync(RULE_COUNTS_FILE) ? JSON.parse(readFileSync(RULE_COUNTS_FILE, 'utf8')) : {};
+  if (process.env.UPDATE_RULE_COUNTS === '1') {
+    all[section] = now;
+    const sorted = Object.fromEntries(Object.keys(all).sort().map((k) => [k, all[k]]));
+    writeFileSync(RULE_COUNTS_FILE, `${JSON.stringify(sorted, null, 1)}\n`);
+    return 0;
+  }
+  const recorded = all[section];
+  if (!recorded) return 0;
+  assert.deepEqual(Object.keys(now).sort(), Object.keys(recorded).sort(), `${section}: the same rules are judged`);
+  for (const [name, value] of Object.entries(now)) assert.deepEqual(value, recorded[name], `${section}: ${name} is judged on other cases than before`);
+  return Object.keys(now).length;
 }
 
 /** Median duration in milliseconds of `runs` calls of `fn`, after one call to warm up. */
@@ -1314,43 +1350,33 @@ export function harmsNone(input, result, after, taskId) {
 }
 
 /**
- * Rules over the plans after each option offered is taken, judged in one pass over `cases`
- * ([input, result, variation name or null]): the plan after each option (applyOption) is made once,
- * however many rules read it, without options of its own (a plan without options is the same plan
- * with no option listed: the rule "without options the plan is the same and no option is listed"; no
- * rule reads the options of a plan after one was taken), and each case's plans are let go before
- * the next, so no more than one case's plans are held at a time. Each rule is (ctx) => void and
- * throws on a break; ctx = { input, result, name, issue, option, after, back(), count(key, id?) }:
- * `back()` is the plan after the window is taken away again (removeOption), made once per case;
- * `count` adds `id` (default: this option) to the set `key`. A rule that threw for one option still
- * sees the others. → { failures: { [rule]: [message] }, counts: (key) => number }
+ * Rules over the plans after each option offered is taken, judged case by case through the ledger
+ * `L` (test/support/ledger.js): the plan after each option (applyOption) is made once, however many
+ * rules read it, without options of its own (a plan without options is the same plan with no option
+ * listed: the rule "without options the plan is the same and no option is listed"; no rule reads the
+ * options of a plan after one was taken), and let go with its case. Each rule, keyed by the name of
+ * the test that reads it, is (ctx) => void and throws on a break; ctx = { input, result, name, issue,
+ * option, after, caseLabel, back(), count(key, member?) }: `back()` is the plan after the window is
+ * taken away again (removeOption), made once per case; `count` marks `member` (default: this option)
+ * in the ledger's set `key`. → { add(input, result, variation name or null, label) }
  */
-export function judgeOptions(cases, planFn, rules) {
-  const failures = Object.fromEntries(Object.keys(rules).map((name) => [name, []]));
-  const sets = new Map();
-  let seq = 0;
-  cases.forEach(([input, result, name], index) => {
-    let back;
-    for (const issue of result.issues) {
-      for (const option of issue.options) {
+export function optionJudge(planFn, rules, L) {
+  return {
+    /** One case: `label` names it (the seed, and the variation where there is one). */
+    add(input, result, name, label) {
+      let back;
+      result.issues.forEach((issue, k) => issue.options.forEach((option, j) => {
         const after = planFn({ ...applyOption(input, result, issue, option), options: false }, 'o');
-        const id = seq++;
+        const id = `${label} option ${k}.${j}`;
         const ctx = {
-          input, result, name, issue, option, after, caseIndex: index,
+          input, result, name, issue, option, after, caseLabel: label,
           back: () => (back ??= planFn({ ...removeOption(input, result), options: false }, 'r')),
-          count: (key, of = id) => sets.set(key, (sets.get(key) ?? new Set()).add(of)),
+          count: (key, of = id) => L.mark(key, of),
         };
-        for (const [rule, fn] of Object.entries(rules)) {
-          try {
-            fn(ctx);
-          } catch (e) {
-            failures[rule].push(e.message);
-          }
-        }
-      }
-    }
-  });
-  return { failures, counts: (key) => sets.get(key)?.size ?? 0 };
+        for (const [rule, fn] of Object.entries(rules)) L.check(rule, id, () => fn(ctx));
+      }));
+    },
+  };
 }
 
 export function applyOption(input, result, issue, option) {
@@ -1558,28 +1584,24 @@ export const RESET_RULES = {
 };
 
 /**
- * RESET_RULES over one reset per input, judged in one pass (each reset let go before the next).
- * → { failures: { rule: [message] }, counts: { moved, later, pinKept, resets } }
+ * RESET_RULES over one reset per input, judged through the ledger `L` as each input is added (each
+ * reset let go before the next). A rule is judged under the test name `reset: <rule>`; the counts are
+ * the tallies `reset resets`, `reset moved`, `reset later` and `reset pin kept`. → { add(input, label) }
  */
-export function judgeResets(inputs, planFn, rules) {
-  const failures = Object.fromEntries(Object.keys(RESET_RULES).map((name) => [name, []]));
-  const counts = { resets: 0, moved: 0, later: 0, pinKept: 0 };
-  for (const input of inputs) {
-    const r = resetOf(input, planFn);
-    counts.resets += 1;
-    const todayBefore = r.before.blocks.filter((b) => inSpan(b, r.day) && !b.locked && b.end_ts > input.now);
-    if (todayBefore.some((b) => !r.after.blocks.some((x) => x.id === b.id && x.start_ts === b.start_ts))) counts.moved += 1;
-    if (todayBefore.some((b) => !r.after.blocks.some((x) => x.task_id === b.task_id && inSpan(x, r.day)) && r.after.blocks.some((x) => x.task_id === b.task_id && x.start_ts >= r.day.to))) counts.later += 1;
-    if (r.pins.some((id) => r.after.blocks.some((b) => b.id === id && inSpan(b, r.day) && b.end_ts > input.now))) counts.pinKept += 1;
-    for (const [name, rule] of Object.entries(RESET_RULES)) {
-      try {
-        rule(r, rules, planFn);
-      } catch (e) {
-        failures[name].push(`seed ${input.seed} (${input.nowKind ?? 'old shape'}): ${e.message}`);
+export function resetJudge(planFn, rules, L) {
+  return {
+    add(input, label) {
+      const r = resetOf(input, planFn);
+      L.tally('reset resets');
+      const todayBefore = r.before.blocks.filter((b) => inSpan(b, r.day) && !b.locked && b.end_ts > input.now);
+      if (todayBefore.some((b) => !r.after.blocks.some((x) => x.id === b.id && x.start_ts === b.start_ts))) L.tally('reset moved');
+      if (todayBefore.some((b) => !r.after.blocks.some((x) => x.task_id === b.task_id && inSpan(x, r.day)) && r.after.blocks.some((x) => x.task_id === b.task_id && x.start_ts >= r.day.to))) L.tally('reset later');
+      if (r.pins.some((id) => r.after.blocks.some((b) => b.id === id && inSpan(b, r.day) && b.end_ts > input.now))) L.tally('reset pin kept');
+      for (const [name, rule] of Object.entries(RESET_RULES)) {
+        L.check(`reset: ${name}`, `${label} (${input.nowKind ?? 'old shape'})`, () => rule(r, rules, planFn));
       }
-    }
-  }
-  return { failures, counts };
+    },
+  };
 }
 
 // ---------- answers read from a plan (P5): obligations, freedom, the next action ----------
@@ -2262,9 +2284,10 @@ export function startsInTime(input, result, task, at, plan, { alone = false } = 
 /**
  * Register the answer rules over `inputs` (planned as `plans` holds them) and the shapes of
  * withAnswerShapes for `shaped` (scenarios planned here with `plan`), and the counts that show the
- * corpus reaches what the rules are about. `rules`: whether the scenarios carry a day's rules.
+ * corpus reaches what the rules are about. `rules`: whether the scenarios carry a day's rules. Every
+ * rule is judged through the ledger `L`, one case per stored plan read at its moment (a pair).
  */
-export function answerSuite({ inputs, plans, plan, shaped, rules = false }) {
+export function answerSuite({ inputs, plans, plan, shaped, rules = false, L }) {
   const extra = shaped.map((input) => withAnswerShapes(input.seed, input));
   const planned = new Map(extra.map((input) => [input, plan(input)]));
   for (const input of [...inputs.filter((_, i) => i % 4 === 0), ...extra]) {
@@ -2280,21 +2303,24 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false }) {
     for (const [moved, stored] of momentsOf(input, planned.get(input) ?? plans.get(input))) planned.set(moved, stored);
   }
   const all = new Map([...inputs.map((input) => [input, plans.get(input)]), ...planned]);
-  const answers = new Map([...all].map(([input, result]) => [input, answersOf(input, result)]));
-  for (const [name, rule] of Object.entries(ANSWER_RULES)) {
+  const pairLabel = (k, input) => `pair ${k} seed ${input.seed}`;
+  let answers;
+  /** Every pair's answers, every answer rule judged on them, once. */
+  const walk = () => {
+    if (answers) return;
+    answers = new Map([...all].map(([input, result]) => [input, answersOf(input, result)]));
+    [...all].forEach(([input, result], k) => {
+      for (const [name, rule] of Object.entries(ANSWER_RULES)) L.check(`answers: ${name}`, pairLabel(k, input), () => rule(input, result, answers.get(input)));
+    });
+  };
+  for (const name of Object.keys(ANSWER_RULES)) {
     test(`answers: ${name}`, () => {
-      const failures = [];
-      for (const [input, result] of all) {
-        try {
-          rule(input, result, answers.get(input));
-        } catch (e) {
-          failures.push(e.message);
-        }
-      }
-      assert.equal(failures.length, 0, `${failures.length} of ${all.size} answers fail; the first: ${failures[0]}`);
+      walk();
+      L.expect(`answers: ${name}`, { atLeast: all.size });
     });
   }
   test('answers: the corpus is not trivial', () => {
+    walk();
     const count = (fn) => [...answers].filter(([input, a]) => fn(input, a)).length;
     // Counted until the threshold is reached: what is asserted is only that there are that many.
     const atLeast = (n, fn) => {
@@ -2314,26 +2340,20 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false }) {
     assert.ok(behind >= 40, `${behind} plans with a hard obligation behind`);
     assert.ok(due >= 40, `${due} plans with an obligation due to start`);
     assert.ok(moved >= 20, `${moved} plans where a later deadline moved an earlier latest start`);
+    L.tally('answers behind', behind);
+    L.tally('answers due to start', due);
     for (const context of ['event', 'travel', 'work_hours', 'own_time', ...(inputs.some((i) => i.busy?.some((x) => x.type === 'sleep')) ? ['sleep'] : [])]) {
       const n = count((_, a) => a.freedom.context === context);
       assert.ok(n >= 30, `${n} answers in ${context}`);
+      L.tally(`answers in ${context}`, n);
     }
     const cautious = count((_, a) => a.freedom.free && a.freedom.caution.length > 0);
     const owed = count((_, a) => !a.freedom.free && a.freedom.context === 'own_time' && a.freedom.because.kind === 'obligation');
     assert.ok(cautious >= 30, `${cautious} free answers with a caution`);
-    const rung = (a) => {
-      const n = a.next;
-      if (n.kind === 'event') return 1;
-      if (n.kind === 'prepare') return 2;
-      if (n.kind === 'rest') return 3;
-      if (n.kind === 'task' && ['at_risk', 'past_recommended_start'].includes(n.reason[0].term)) return 4;
-      if (n.kind === 'task' && n.reason[0].term === 'planned_now') return 5;
-      if (n.kind === 'task' || (n.kind === 'idle' && n.reason[0].term === 'work_hours')) return 6;
-      return 7;
-    };
     for (let r = 1; r <= 7; r++) {
-      const n = count((_, a) => rung(a) === r);
+      const n = count((_, a) => rungOf(a) === r);
       assert.ok(n >= 30, `${n} answers by rung ${r}`);
+      L.tally(`answers by rung ${r}`, n);
     }
     if (rules) {
       // Projects come with the rules' activities.
@@ -2350,53 +2370,73 @@ export function answerSuite({ inputs, plans, plan, shaped, rules = false }) {
       assert.ok(rested >= 20, `${rested} plans where the walk left a break free`);
     }
   });
-  test('answers: waiting until free time ends and then following the plan loses no hard date the plan met', () => {
-    const free = [...answers].filter(([, a]) => a.freedom.free && a.freedom.until !== null);
+  const name1 = 'answers: waiting until free time ends and then following the plan loses no hard date the plan met';
+  test(name1, () => {
+    walk();
+    const free = [...all].map(([input], k) => [k, input, answers.get(input)]).filter(([, , a]) => a.freedom.free && a.freedom.until !== null);
     const sample = free.filter((_, i) => i % Math.max(1, Math.floor(free.length / 300)) === 0);
-    const failures = [];
-    for (const [input, a] of sample) {
-      const lost = lostByWaiting(input, all.get(input), a.freedom.until, plan);
-      if (lost.length) failures.push(`seed ${input.seed}: free at ${fmt(input.now)} until ${fmt(a.freedom.until)}, then ${lost.join(', ')} is late`);
+    for (const [k, input, a] of sample) {
+      L.check(name1, pairLabel(k, input), () => {
+        const lost = lostByWaiting(input, all.get(input), a.freedom.until, plan);
+        assert.equal(lost.length, 0, `seed ${input.seed}: free at ${fmt(input.now)} until ${fmt(a.freedom.until)}, then ${lost.join(', ')} is late`);
+      });
     }
-    assert.ok(sample.length >= 200, `${sample.length} free answers waited out`);
-    assert.equal(failures.length, 0, `${failures.length} of ${sample.length} free answers lose a hard date; the first: ${failures[0]}`);
+    L.expect(name1, { atLeast: 200 });
   });
-  test('answers: started at its latest start, an obligation alone still makes its date', () => {
-    const rows = [...answers].flatMap(([input, a]) => a.obligations.filter((o) => o.latest_start !== null && o.latest_start >= input.now && o.remaining_minutes > 0 && o.deadline_ts > input.now).map((o) => [input, o]));
+  const name2 = 'answers: started at its latest start, an obligation alone still makes its date';
+  test(name2, () => {
+    walk();
+    const rows = [...all].flatMap(([input], k) => answers.get(input).obligations.filter((o) => o.latest_start !== null && o.latest_start >= input.now && o.remaining_minutes > 0 && o.deadline_ts > input.now).map((o) => [k, input, o]));
     const sample = rows.filter((_, i) => i % Math.max(1, Math.floor(rows.length / 400)) === 0);
-    const failures = [];
-    for (const [input, o] of sample) {
-      if (!startsInTime(input, all.get(input), input.tasks.find((t) => t.id === o.id), o.latest_start, plan, { alone: true })) failures.push(`seed ${input.seed}: ${o.id} (${o.deadline_kind}) from ${fmt(o.latest_start)} misses ${fmt(o.deadline_ts)}`);
+    for (const [k, input, o] of sample) {
+      L.check(name2, `${pairLabel(k, input)} ${o.id}`, () => {
+        assert.ok(startsInTime(input, all.get(input), input.tasks.find((t) => t.id === o.id), o.latest_start, plan, { alone: true }), `seed ${input.seed}: ${o.id} (${o.deadline_kind}) from ${fmt(o.latest_start)} misses ${fmt(o.deadline_ts)}`);
+      });
     }
-    assert.ok(sample.length >= 200, `${sample.length} latest starts tried`);
-    assert.equal(failures.length, 0, `${failures.length} of ${sample.length} latest starts miss alone; the first: ${failures[0]}`);
+    L.expect(name2, { atLeast: 200 });
   });
-  test('answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date', () => {
+  const name3 = 'answers: started at its recommended start, with the rest of the plan followed, a protected obligation still makes its date';
+  test(name3, () => {
     // Every row not said to be an estimate ("about").
-    const rows = [...answers].flatMap(([input, a]) => a.obligations.filter((o) => o.state === 'protected' && !o.estimated && o.recommended_start !== null && o.recommended_start >= input.now && o.remaining_minutes > 0).map((o) => [input, o]));
+    walk();
+    const rows = [...all].flatMap(([input], k) => answers.get(input).obligations.filter((o) => o.state === 'protected' && !o.estimated && o.recommended_start !== null && o.recommended_start >= input.now && o.remaining_minutes > 0).map((o) => [k, input, o]));
     const sample = rows.filter((_, i) => i % Math.max(1, Math.floor(rows.length / 300)) === 0);
-    const failures = [];
-    for (const [input, o] of sample) {
-      if (!startsInTime(input, all.get(input), input.tasks.find((t) => t.id === o.id), o.recommended_start, plan)) failures.push(`seed ${input.seed}: ${o.id} (${o.deadline_kind}) from ${fmt(o.recommended_start)} misses ${fmt(o.deadline_ts)}`);
+    for (const [k, input, o] of sample) {
+      L.check(name3, `${pairLabel(k, input)} ${o.id}`, () => {
+        assert.ok(startsInTime(input, all.get(input), input.tasks.find((t) => t.id === o.id), o.recommended_start, plan), `seed ${input.seed}: ${o.id} (${o.deadline_kind}) from ${fmt(o.recommended_start)} misses ${fmt(o.deadline_ts)}`);
+      });
     }
-    assert.ok(sample.length >= 200, `${sample.length} recommended starts tried`);
-    assert.equal(failures.length, 0, `${failures.length} of ${sample.length} recommended starts miss; the first: ${failures[0]}`);
+    L.expect(name3, { atLeast: 200 });
   });
-  test('answers: stepping the clock with nothing changed, the recommendation never flips back and forth', () => {
+  const name4 = 'answers: stepping the clock with nothing changed, the recommendation never flips back and forth';
+  test(name4, () => {
     // Every eighth scenario and every fourth shaped one, read every five minutes for eight hours.
-    const sample = [...inputs.filter((_, i) => i % 16 === 0), ...extra.filter((_, i) => i % 4 === 0)];
-    const failures = [];
-    let changes = 0;
-    for (const input of sample) {
-      const steps = steppedAnswers(input, planned.get(input) ?? plans.get(input));
-      changes += steps.filter((x, i) => i > 0 && x.key !== steps[i - 1].key).length;
-      for (const [a, b, t1, t2] of flips(steps)) failures.push(`seed ${input.seed}: ${a} → ${b} at ${fmt(t1)} → back at ${fmt(t2)}`);
+    const sample = [...inputs.map((input, i) => [`input ${i}`, input]).filter((_, i) => i % 16 === 0), ...extra.map((input, i) => [`shaped ${i}`, input]).filter((_, i) => i % 4 === 0)];
+    for (const [label, input] of sample) {
+      L.check(name4, `${label} seed ${input.seed}`, () => {
+        const steps = steppedAnswers(input, planned.get(input) ?? plans.get(input));
+        L.tally('recommendation changes', steps.filter((x, i) => i > 0 && x.key !== steps[i - 1].key).length);
+        const [first] = flips(steps);
+        if (first) assert.fail(`seed ${input.seed}: ${first[0]} → ${first[1]} at ${fmt(first[2])} → back at ${fmt(first[3])}`);
+      });
     }
-    assert.ok(changes >= 100, `${changes} changes of the recommendation`);
-    assert.equal(failures.length, 0, `${failures.length} flips in ${sample.length} days; the first: ${failures[0]}`);
+    L.expect(name4, { atLeast: sample.length });
+    assert.ok(L.count('recommendation changes') >= 100, `${L.count('recommendation changes')} changes of the recommendation`);
   });
   // A check plans two to eight times: a sample of the stored plans and moments is enough to reach every verdict.
-  checkSuite([...all].filter((_, i) => i % (rules ? 12 : 32) === 0));
+  checkSuite([...all].map(([input, result], k) => [input, result, pairLabel(k, input)]).filter((_, i) => i % (rules ? 12 : 32) === 0), L);
+}
+
+/** The rung of the next action's rule an answer was given by (1–7), for "the corpus is not trivial". */
+function rungOf(a) {
+  const n = a.next;
+  if (n.kind === 'event') return 1;
+  if (n.kind === 'prepare') return 2;
+  if (n.kind === 'rest') return 3;
+  if (n.kind === 'task' && ['at_risk', 'past_recommended_start'].includes(n.reason[0].term)) return 4;
+  if (n.kind === 'task' && n.reason[0].term === 'planned_now') return 5;
+  if (n.kind === 'task' || (n.kind === 'idle' && n.reason[0].term === 'work_hours')) return 6;
+  return 7;
 }
 
 // ---------- "could I take this time off?" (P5) ----------
@@ -2510,30 +2550,39 @@ export const CHECK_RULES = {
   },
 };
 
-/** Register the rules of a check over `pairs` ([[input, stored plan]]), and the counts that show they bite. */
-function checkSuite(pairs) {
-  const asked = pairs.flatMap(([input, result]) => spansOf(input, result).map((span) => ({ input, result, span, answer: checkSpan(input, result, span) })));
-  for (const [name, rule] of Object.entries(CHECK_RULES)) {
+/** Register the rules of a check over `pairs` ([[input, stored plan, label]]), judged through the ledger `L`, and the counts that show they bite. */
+function checkSuite(pairs, L) {
+  let asked;
+  const walk = () => {
+    if (asked) return;
+    asked = pairs.flatMap(([input, result, label]) => spansOf(input, result).map((span) => ({ input, result, span, label: `${label} ${span.name}`, answer: checkSpan(input, result, span) })));
+    for (const { input, result, span, label, answer } of asked) {
+      for (const [name, rule] of Object.entries(CHECK_RULES)) L.check(`check: ${name}`, label, () => rule(input, result, span, answer));
+      L.tally(`checks that say ${answer.verdict}`);
+      if (answer.largest) L.tally('checks that offer a largest stretch');
+      if (span.empty) L.tally('checks of a stretch no window touches');
+    }
+  };
+  for (const name of Object.keys(CHECK_RULES)) {
     test(`check: ${name}`, () => {
-      const failures = [];
-      for (const { input, result, span, answer } of asked) {
-        try {
-          rule(input, result, span, answer);
-        } catch (e) {
-          failures.push(e.message);
-        }
-      }
-      assert.equal(failures.length, 0, `${failures.length} of ${asked.length} checks fail; the first: ${failures[0]}`);
+      walk();
+      L.expect(`check: ${name}`, { atLeast: asked.length });
     });
   }
   test('check: the corpus is not trivial', () => {
+    walk();
     for (const verdict of ['yes', 'yes_but', 'no']) {
-      const n = asked.filter((x) => x.answer.verdict === verdict).length;
+      const n = L.count(`checks that say ${verdict}`);
       assert.ok(n >= 30, `${n} checks that say ${verdict}`);
     }
-    const largest = asked.filter((x) => x.answer.largest).length;
+    const largest = L.count('checks that offer a largest stretch');
     assert.ok(largest >= 20, `${largest} checks that offer a largest stretch`);
-    const empty = asked.filter((x) => x.span.empty).length;
+    const empty = L.count('checks of a stretch no window touches');
     assert.ok(empty >= 30, `${empty} checks of a stretch no window touches`);
   });
 }
+
+/** The tallies answerSuite and checkSuite keep, for checkRuleCounts. */
+export const ANSWER_TALLIES = ['answers behind', 'answers due to start', 'answers in event', 'answers in travel', 'answers in work_hours', 'answers in own_time', 'answers in sleep',
+  ...[1, 2, 3, 4, 5, 6, 7].map((r) => `answers by rung ${r}`), 'recommendation changes',
+  'checks that say yes', 'checks that say yes_but', 'checks that say no', 'checks that offer a largest stretch', 'checks of a stretch no window touches'];
