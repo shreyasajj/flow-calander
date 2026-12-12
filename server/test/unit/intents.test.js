@@ -404,7 +404,9 @@ test('each listed question is recognised', () => {
 });
 
 test('a near miss of a question is a thought', () => {
-  for (const s of STILL_THOUGHTS) assert.equal(matchIntent(s), null, s);
+  // "Why" alone is matched, and a thought unless a nudge was just said (7b): with none, resolved to nothing.
+  const { db } = setup();
+  for (const s of STILL_THOUGHTS) assert.equal(resolveIntent(db, matchIntent(s), s, NOW), null, s);
 });
 
 test('a length is read from digits and from words', () => {
@@ -902,4 +904,122 @@ test('a focus command whose service fails for a reason of its own lets the failu
   const refuse = (code) => () => { throw Object.assign(new Error('That session is over'), { code }); };
   assert.equal(runIntent(db, 'focus_start', { now: NOW, text: 'start focus', focus: refuse('nothing_to_start') }).spoken, 'Nothing is ready to start right now. Nothing was changed.');
   assert.equal(runIntent(db, 'focus_resume', { now: NOW, text: "i'm back", focus: refuse('invalid_transition') }).spoken, 'I could not do that: that session is over. Nothing was changed.');
+});
+
+// ---------- 7b: nudges by voice ----------
+
+/** A nudge said `ago` before NOW, with sound unless `quiet`. */
+function saidNudge(db, { id = 'n1', kind = 'up_next', level = 1, ago = 5 * 60 * 1000, quiet = 0, status = 'sent', subject = null, expires = NOW + 60 * 60 * 1000, reason } = {}) {
+  db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'T', 'B', 'D', ?, ?, ?, ?, ?, ?)`).run(id, `${kind}:${id}`, kind, subject ? 'task' : null, subject, level, NOW - ago, expires,
+    JSON.stringify(reason ?? [{ term: 'planned_next', start_ts: NOW + 5 * 60 * 1000, end_ts: NOW + 65 * 60 * 1000 }]), status, quiet, NOW - ago, NOW - ago, NOW - ago);
+  return id;
+}
+const VOICE = {
+  nudges_read: ['anything I should know', 'is there anything I should know', 'what did I miss', 'Hey Flow, anything I should know?'],
+  nudge_repeat: ['what did you say', 'what did you just say', 'say that again', 'repeat that'],
+  nudge_why: ['why did you say that'],
+  nudge_not_now: ['not now', 'later', 'Not now.'],
+  nudge_ack: ['got it', 'okay got it', 'OK, got it.'],
+  nudge_let_slip: ['let it slip'],
+  quiet_on: ['be quiet', 'quiet please', 'do not disturb', "don't disturb", 'no interruptions', 'quiet for an hour', 'quiet for 30 minutes', 'quiet until tomorrow', 'be quiet until tomorrow morning'],
+  quiet_off: ['you can talk again', 'quiet off', 'end quiet'],
+};
+const VOICE_THOUGHTS = ['a quiet evening walk idea', 'later this week call the plumber', 'why the meeting moved', 'not now but remind me about the dentist',
+  "let it slip into next week's plan", 'quiet weekend at the lake', 'got it from the shop', 'repeat that recipe for Sam'];
+
+test('7b: each nudge sentence is recognised, and its near misses stay thoughts', () => {
+  for (const [intent, list] of Object.entries(VOICE)) for (const s of list) assert.equal(matchIntent(s), intent, s);
+  for (const s of VOICE_THOUGHTS) assert.equal(matchIntent(s), null, s);
+});
+
+test('7b: reading is always a question; the short answers are commands only in context', () => {
+  const { db, task } = setup();
+  task('Report');
+  const r = (s, now = NOW) => resolveIntent(db, matchIntent(s), s, now);
+  for (const s of ['anything I should know', 'what did you say', 'why did you say that', 'be quiet', 'quiet please', 'quiet for an hour', 'you can talk again', 'quiet until tomorrow']) {
+    assert.equal(r(s), matchIntent(s), `${s}: always`);
+  }
+  for (const s of ['not now', 'later', 'got it', 'let it slip', 'why', 'quiet']) assert.equal(r(s), null, `${s}: a thought with nothing said`);
+  assert.equal(r('why that'), 'why', 'the recommendation, as before');
+  assert.equal(r('start it'), 'focus_start', 'the focus start, as before');
+  // A quiet one, one over a quarter hour ago, one answered: still no context.
+  saidNudge(db, { id: 'q', quiet: 1 });
+  saidNudge(db, { id: 'old', ago: 16 * 60 * 1000 });
+  saidNudge(db, { id: 'done', status: 'answered' });
+  assert.equal(r('not now'), null);
+  // An up-next said with sound four minutes ago: in context.
+  saidNudge(db, { id: 'up', ago: 4 * 60 * 1000, subject: 't1' });
+  assert.equal(r('not now'), 'nudge_not_now');
+  assert.equal(r('got it'), 'nudge_ack');
+  assert.equal(r('let it slip'), null, 'an up-next does not offer it');
+  assert.equal(r('why'), 'nudge_why');
+  assert.equal(r('why that'), 'nudge_why', 'no recommendation was asked for since');
+  assert.equal(r('start it'), 'nudge_start');
+  assert.equal(r('start working on report'), 'focus_start', 'a name is the focus start');
+  assert.equal(r('quiet'), 'quiet_on');
+  assert.equal(r('not now', NOW + 12 * 60 * 1000), null, 'a quarter hour later it is a thought again');
+  db.prepare("INSERT INTO captures (id, text, kind, status, next_attempt_at, created_at) VALUES ('c1', 'what should I do now', 'command', 'processed', 0, ?)").run(NOW - 60 * 1000);
+  assert.equal(r('why that'), 'why', 'a recommendation asked for since: that is what "why that" asks about');
+  // A last call: not now is a command (it says how to let the date go); let it slip is offered.
+  saidNudge(db, { id: 'last', kind: 'last_call', level: 3, ago: 60 * 1000 });
+  assert.equal(r('not now'), 'nudge_not_now');
+  assert.equal(r('let it slip'), 'nudge_let_slip');
+});
+
+test('7b: quiet alone is a command while a session is open', () => {
+  const { db, task } = setup();
+  const id = task('Report');
+  db.prepare("INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, until, settled_at, created_at) VALUES ('s1', ?, 'running', 1, ?, ?, ?, ?, ?)").run(id, NOW - 60000, NOW + 3600000, NOW + 3600000, NOW, NOW);
+  assert.equal(resolveIntent(db, 'quiet_on', 'quiet', NOW), 'quiet_on');
+});
+
+test('7b: what needs you, what was said and why, read; nothing written', () => {
+  const { db, task } = setup();
+  const said = (s, deps = {}) => runIntent(db, resolveIntent(db, matchIntent(s), s, NOW), { now: NOW, text: s, ...deps });
+  assert.equal(said('anything I should know').spoken, 'Nothing needs you right now.');
+  assert.equal(said('anything I should know', { dayClear: () => 'Nothing more is owed today.' }).spoken, 'Nothing needs you right now. Nothing more is owed today.');
+  assert.equal(said('what did you say').spoken, 'I have not said anything in the last 15 minutes.');
+  assert.equal(said('why did you say that').spoken, 'I have not said anything in the last 15 minutes.');
+  const t = task('Report');
+  saidNudge(db, { id: 'a', subject: t, ago: 30 * 60 * 1000 });
+  saidNudge(db, { id: 'b', subject: t, kind: 'at_risk', level: 3, ago: 20 * 60 * 1000, reason: [{ term: 'at_risk', short_minutes: 30, options: 0 }, { term: 'deadline', deadline_ts: NOW + 5 * 3600000, deadline_kind: 'hard' }] });
+  saidNudge(db, { id: 'c', subject: t, ago: 2 * 60 * 1000 });
+  saidNudge(db, { id: 'z', level: 0, quiet: 1 });
+  const changes = db.prepare('SELECT total_changes() AS n').get().n;
+  const read = said('anything I should know');
+  assert.match(read.spoken, /Report/);
+  assert.match(read.spoken, / And 1 more in Flow\.$/);
+  assert.deepEqual(read.results[0].data.nudges, ['b', 'c'], 'highest first, then the newest; at most two');
+  assert.match(said('what did you say').spoken, /Report/);
+  assert.equal(said('why did you say that').results[0].data.nudge, 'c');
+  assert.equal(db.prepare('SELECT total_changes() AS n').get().n, changes, 'reading writes nothing');
+});
+
+test('7b: the answers by voice go through the service bound to the sentence', () => {
+  const { db, task } = setup();
+  const calls = [];
+  const deps = {
+    now: NOW,
+    answerNudge: (now, a) => { calls.push(a); if (a.verb === 'start') throw Object.assign(new Error('That task is done'), { code: 'task_closed' }); return { ok: true, already: false, said: a.verb === 'let_slip' ? 'OK. Nothing more about ‘Report’ unless its date changes.' : 'OK. Nothing more about this today.', journal: null }; },
+    quiet: (now, body) => { calls.push(body); return { quiet_until: body.off ? null : NOW + 3600000, said: body.off ? 'off' : 'on', journal: null }; },
+  };
+  const run = (s) => runIntent(db, resolveIntent(db, matchIntent(s), s, NOW), { ...deps, text: s }).results[0];
+  const t = task('Report');
+  saidNudge(db, { id: 'up', subject: t });
+  assert.equal(run('not now').action, 'updated');
+  const ok = run('got it');
+  assert.equal(ok.action, 'none', 'an up-next does not offer OK: OK, and nothing answered');
+  assert.equal(run('start it').data.code, 'task_closed');
+  saidNudge(db, { id: 'last', kind: 'last_call', level: 3, ago: 60 * 1000, subject: t });
+  const notNow = runIntent(db, 'nudge_not_now', { ...deps, text: 'not now' });
+  assert.equal(notNow.spoken, 'This is the last moment for it. Say ‘let it slip’ to let the date go.');
+  assert.equal(notNow.results[0].action, 'none');
+  assert.equal(runIntent(db, 'nudge_let_slip', { ...deps, text: 'let it slip' }).spoken, 'OK. Nothing more about ‘Report’ unless its date changes. Say ‘undo that’ to go back.');
+  assert.equal(run('quiet for 30 minutes').action, 'updated');
+  run('be quiet');
+  run('you can talk again');
+  assert.deepEqual(calls, [{ id: 'up', verb: 'not_now' }, { id: 'up', verb: 'start' }, { id: 'last', verb: 'let_slip' }, { minutes: 30 }, {}, { off: true }]);
+  db.prepare("UPDATE nudges SET status = 'answered'").run();
+  assert.equal(runIntent(db, 'nudge_ack', { ...deps, text: 'got it' }).spoken, 'I have not said anything in the last 15 minutes. Nothing was changed.');
 });

@@ -18,12 +18,15 @@ const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 
 const ACTS = {
   day_reset: 'day.reset', time_off: 'time.off', undo: 'journal.undo',
   focus_start: 'focus.start', focus_done: 'focus.complete', focus_stop: 'focus.stop', focus_pause: 'focus.pause', focus_interrupt: 'focus.interrupt', focus_resume: 'focus.resume', focus_extend: 'focus.extend',
+  // 7b: an answer to the nudge just said, and quiet.
+  nudge_not_now: 'nudge.not_now', nudge_ack: 'nudge.ack', nudge_let_slip: 'nudge.let_slip', nudge_start: 'focus.start', quiet_on: 'nudge.quiet', quiet_off: 'nudge.quiet',
 };
 /**
  * Commands that write: done once per sentence. Not "undo that": said again it takes back the newest
  * thing said that is not taken back yet, or says that it was (it never takes back twice).
  */
-const ONCE = new Set(['day_start', 'day_reset', 'time_off', 'focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend']);
+const ONCE = new Set(['day_start', 'day_reset', 'time_off', 'focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend',
+  'nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'nudge_start', 'quiet_on', 'quiet_off']);
 /** Commands that change something. */
 const WRITES = new Set([...ONCE, 'undo']);
 /** A command that changes something is carried out only when it was said at most this long before it arrived. */
@@ -34,7 +37,8 @@ export const LATE_COMMAND_MS = 2 * 60 * 1000;
  * `device` and `conversation_id` in the body are accepted and ignored, whatever their type.
  * deps = { makeId, now(), interpret(id, waitMs): Promise<void>, startDay(now, { source, actor, captureId }), today(now),
  *   obligations(now), check(now, query), explain(now) (today.js, bound to the database),
- *   reset(now, who), take(now, query, who), undo(id, now, who) } (reset.js, time-off.js, undo.js; who = { actor, captureId })
+ *   reset(now, who), take(now, query, who), undo(id, now, who) } (reset.js, time-off.js, undo.js; who = { actor, captureId }),
+ *   answerNudge(now, { id, verb }, who), quiet(now, body, who) (nudge-store.js, via voice), dayClear(now) (briefing.js: a sentence or null)
  * @returns {Promise<{ status: number, body: object, changesFrom?: number }>}   never throws for a valid
  *   request. `changesFrom` (a command): the connection's total of changed rows once the command row
  *   was stored; only what was written after it (a day started) is a change clients need to learn of.
@@ -46,7 +50,7 @@ export async function say(db, body, headerKey, principal, deps) {
   // Matching is pure, so deciding before the insert loses nothing, and a command is never
   // visible as pending work.
   // A focus sentence is a command only when it can be carried out as one now (intents.js resolveIntent).
-  const intent = resolveIntent(db, matchIntent(request.text), request.text);
+  const intent = resolveIntent(db, matchIntent(request.text), request.text, deps.now());
   const tokenId = principal?.kind === 'token' ? principal.id : null;
   // A command that writes is an act of whoever said it, linked to the sentence.
   const actor = actorOf(principal);
@@ -61,7 +65,7 @@ export async function say(db, body, headerKey, principal, deps) {
     const who = { actor, captureId: capture.id };
     // A stored command that no longer resolves (a session said "I'm done" to has ended since) is
     // answered from its line when it has one, else changes nothing.
-    const commanded = resolveIntent(db, matchIntent(capture.text), capture.text);
+    const commanded = resolveIntent(db, matchIntent(capture.text), capture.text, deps.now());
     if (!commanded) {
       const done = db.prepare("SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' ORDER BY ts DESC, rowid DESC LIMIT 1").get(capture.id);
       const spoken = done ? `I did that a moment ago: ${done.summary.charAt(0).toLowerCase()}${done.summary.slice(1)}. Nothing more was changed.` : 'Nothing was changed.';
@@ -90,6 +94,7 @@ export async function say(db, body, headerKey, principal, deps) {
         today: deps.today, obligations: deps.obligations, check: deps.check, explain: deps.explain,
         reset: (now) => deps.reset(now, who), take: (now, query) => deps.take(now, query, who), undo: (id, now) => deps.undo(id, now, who),
         focus: (now, verb, options) => deps.focus(now, verb, options, who),
+        answerNudge: (now, answer) => deps.answerNudge(now, answer, who), quiet: (now, body) => deps.quiet(now, body, who), dayClear: deps.dayClear,
       });
       const scheduleChanges = commanded === 'day_start' ? dayChanges(db, results[0].action === 'started' && 'day.started')
         : ACTS[commanded] ? dayChanges(db, results[0].action !== 'none' && ACTS[commanded]) : undefined;

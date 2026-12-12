@@ -9,7 +9,7 @@ import { actorOf, quoted, prune, dataChanges } from './journal.js';
 import { bumpRevision, readPlan } from './plan-store.js';
 import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
-import { tickNudges, legacyList, markRead, clearList, pruneNudges } from './nudge-store.js';
+import { tickNudges, legacyList, markRead, clearList, pruneNudges, answerNudge, setQuiet } from './nudge-store.js';
 import { trustProxySetting, listenOptions, tickOptions } from './config.js';
 import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape, blockUid } from './sync.js';
 import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
@@ -140,6 +140,9 @@ installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replan
     // A focus session by voice: never with force ("anyway" is the page's).
     focus: (now, verb, options, who) => (verb === 'start' ? startSession(db, now, planDeps, { ...options, ...who })
       : verb === 'extend' ? extendSession(db, now, planDeps, { ...options, ...who }) : changeSession(db, now, planDeps, verb, who)),
+    // 7b: an answer to the nudge just said, and quiet, by voice.
+    answerNudge: (now, answer, who) => answerNudge(db, now, planDeps, { ...answer, via: 'voice', ...who }),
+    quiet: (now, body, who) => setQuiet(db, now, planDeps, body, who),
   } });
 
 /** Every task field a client may set: normalizeTask's, the planning fields, travel and the kind of activity, validated. */

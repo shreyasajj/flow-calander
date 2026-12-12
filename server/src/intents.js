@@ -11,6 +11,7 @@
 // Takes the database as an argument; never imports ./db.js; never calls a model.
 
 import { UndoError, describeBlocked } from './undo.js';
+import { theOne, offers, needsYou, repeatOne, whyOne, answerOne, quietByVoice } from './nudge-voice.js';
 import { sayTime, midnight, dayWords, atTime, untilTime, list, q, minutesWords, capital, reasonWords } from './words.js';
 
 /** "9 AM", "9:30 AM", "12 PM" (words.js): kept here for those that read it from here. */
@@ -99,7 +100,20 @@ const PATTERNS = [
   ['freedom', /^(?:am i free(?: now| right now)?|how long can i keep (?:going|working)|how long do i have(?: now| left)?|how much time do i have(?: now| left)?|when do i have to stop|do i have time (?:to|for) [a-z0-9 ]+)$/, LONG],
   ['obligations', /^(?:what are my deadlines|(?:whats|what is) (?:at risk|protected|due|overdue|past due|past its date)|what do i have to do)$/],
   ['why', /^(?:why (?:that|this|now)|why are you recommending (?:this|that)|why should i do (?:that|this))$/],
+  // 7b: nudges by voice. Reading always; the short answers ("not now", "got it", "let it slip", "why",
+  // "quiet") only in context (resolveIntent), else they are thoughts.
+  ['nudges_read', /^(?:(?:is there )?anything i should know|what did i miss)$/],
+  ['nudge_repeat', /^(?:what did you (?:just )?say|say that again|repeat that)$/],
+  ['nudge_why', /^why did you say that$/],
+  ['why_alone', /^why$/],
+  ['nudge_not_now', /^(?:not now|later)$/],
+  ['nudge_ack', /^got it$/],
+  ['nudge_let_slip', /^let it slip$/],
+  ['quiet_on', new RegExp(`^(?:be quiet|quiet|do not disturb|dont disturb|no interruptions|quiet for ${LENGTH})$`)],
+  ['quiet_off', /^(?:you can talk again|quiet off|end quiet)$/],
 ];
+/** "Quiet until tomorrow" names another day and is still a command: it ends by itself, with the owner's day. */
+const QUIET_UNTIL = /^(?:be )?quiet until tomorrow(?: morning)?$/;
 
 /** The open tasks whose normalised title is `name`, or holds it as whole words. */
 const tasksNamed = (db, name) => db.prepare("SELECT id, title FROM tasks WHERE status IN ('todo', 'in_progress')").all()
@@ -119,10 +133,12 @@ const nameOf = (sentence) => sentence.match(/^(?:(?:start|begin) (?:working on|w
  * open task; "give me another hour" and "can I have another hour" (`time_for`, without "off") are
  * an extension while a session runs. → the intent, `focus_extend`, or null (the sentence is a thought). Reads only.
  */
-export function resolveIntent(db, intent, text) {
+export function resolveIntent(db, intent, text, now = Date.now()) {
   if (!intent) return null;
   const sentence = normalizeUtterance(text);
   const open = db.prepare("SELECT f.state FROM focus_sessions f JOIN tasks t ON t.id = f.task_id WHERE f.open = 1 AND t.status IN ('todo', 'in_progress')").get();
+  const nudged = NUDGE_CONTEXT.has(intent) ? nudgeIntent(db, intent, sentence, text, now, open) : undefined;
+  if (nudged !== undefined) return nudged;
   // Only "give me another …" and "can (could) I have another …", never with "off" (time off is a
   // question): "is there room for another hour" is answered from the check and writes nothing.
   if (intent === 'time_for') return open?.state === 'running' && EXTEND.test(sentence) && !/\boff\b/.test(sentence) ? 'focus_extend' : intent;
@@ -135,11 +151,38 @@ export function resolveIntent(db, intent, text) {
   return open || named ? intent : null;
 }
 
+/** The intents resolveIntent may turn into an answer to a nudge, or into a thought, by the context. */
+const NUDGE_CONTEXT = new Set(['why', 'why_alone', 'nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'focus_start', 'quiet_on']);
+
+/**
+ * In context or not (7b, Task 18). → the intent, another, null (a thought), or undefined (not decided
+ * here: as before). "Why that" explains the one when no recommendation was asked for since it was said.
+ */
+function nudgeIntent(db, intent, sentence, text, now, open) {
+  const one = theOne(db, now);
+  if (intent === 'focus_start') return one && /^start (?:it|that)$/.test(sentence) && offers(one, 'start') ? 'nudge_start' : undefined;
+  if (intent === 'quiet_on') {
+    // "Quiet" alone (said as "quiet please" it is asked for): in context or in a session, else a thought.
+    const alone = sentence === 'quiet' && !/\bplease\b/i.test(text);
+    return !alone || one || open ? intent : null;
+  }
+  if (!one) return intent === 'why' ? 'why' : null;
+  if (intent === 'why') {
+    const asked = db.prepare("SELECT text FROM captures WHERE kind = 'command' AND created_at > ?").all(one.sent_at).some((c) => matchIntent(c.text) === 'next_action');
+    return asked ? 'why' : 'nudge_why';
+  }
+  if (intent === 'why_alone') return 'nudge_why';
+  if (intent === 'nudge_not_now') return offers(one, 'not_now') || one.kind === 'last_call' ? intent : null;
+  if (intent === 'nudge_let_slip') return offers(one, 'let_slip') ? intent : null;
+  return intent;
+}
+
 /** The intent of a whole sentence, or null. Only a whole-sentence match counts. */
 export function matchIntent(text) {
   const sentence = normalizeUtterance(text);
   if (!sentence) return null;
   const words = sentence.split(' ').length;
+  if (QUIET_UNTIL.test(sentence)) return 'quiet_on';
   if (OTHER_DAY.test(sentence)) return null;
   return PATTERNS.find(([, pattern, max = MAX_WORDS]) => words <= max && pattern.test(sentence))?.[0] ?? null;
 }
@@ -551,6 +594,9 @@ function focusAnswer(db, intent, text, deps) {
 
 /** The commands of P6, each through its service bound to the sentence: deps.reset(now), deps.take(now, query), deps.undo(id, now). */
 const COMMANDS = {
+  ...Object.fromEntries(['nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'nudge_start'].map((intent) => [intent, (db, text, deps) => answerOne(db, intent, deps)])),
+  quiet_on: (db, text, deps) => quietByVoice('quiet_on', /\bquiet for\b/.test(normalizeUtterance(text)) ? lengthOf(text).minutes : null, deps),
+  quiet_off: (db, text, deps) => quietByVoice('quiet_off', null, deps),
   day_reset: (db, text, deps) => resetAnswer(db, deps),
   time_off: (db, text, deps) => timeOffAnswer(text, deps),
   undo: (db, text, deps) => undoAnswer(db, deps),
@@ -558,7 +604,12 @@ const COMMANDS = {
     .map((intent) => [intent, (db, text, deps) => focusAnswer(db, intent, text, deps)])),
 };
 
-const ANSWERS = { plan_today: planToday, whats_next: whatsNext };
+const ANSWERS = {
+  plan_today: planToday, whats_next: whatsNext,
+  nudges_read: (db, now, deps) => needsYou(db, now, { dayClear: deps.dayClear }),
+  nudge_repeat: (db, now) => repeatOne(db, now),
+  nudge_why: (db, now) => whyOne(db, now),
+};
 
 /** The P5 questions: deps.today(now), deps.obligations(now), deps.check(now, query), deps.explain(now). */
 const QUESTIONS = {
@@ -604,6 +655,6 @@ export function runIntent(db, intent, deps) {
     const { spoken, topic, items, data } = QUESTIONS[intent](deps.text ?? '', deps);
     return { spoken, results: [{ type: 'answer', action: 'found', topic, items, data }] };
   }
-  const { spoken, items } = ANSWERS[intent](db, now);
-  return { spoken, results: [{ type: 'answer', action: 'found', topic: intent, items }] };
+  const { spoken, items, data } = ANSWERS[intent](db, now, deps);
+  return { spoken, results: [{ type: 'answer', action: 'found', topic: intent, items, ...(data ? { data } : {}) }] };
 }

@@ -6,6 +6,8 @@ import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed, waitFor } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
+import path from 'node:path';
+import Database from 'better-sqlite3';
 
 const MIN = 60 * 1000;
 const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -174,5 +176,85 @@ describe('the commands of P6 by voice', () => {
     }
     assert.equal((await server.api('/revision')).data.revision, revision, 'a retry moves no revision');
     assert.equal((await server.api('/journal?limit=200')).data.entries.filter((e) => e.verb === 'time.off' && e.ts >= start).length, events.length);
+  });
+});
+
+describe('nudges by voice (7b)', () => {
+  /** Beside the server, as a pass would: a nudge said with sound `ago` before now about `taskId`. */
+  const said = (id, { kind = 'up_next', level = 1, taskId, ago = MIN } = {}) => {
+    const db = new Database(path.join(server.dataDir, 'flow.db'));
+    try {
+      const now = Date.now();
+      const reason = kind === 'last_call' ? [{ term: 'last_call', latest_start: now + 30 * MIN }, { term: 'deadline', deadline_ts: now + 5 * 60 * MIN, deadline_kind: 'hard' }]
+        : [{ term: 'planned_next', start_ts: now + 5 * MIN, end_ts: now + 65 * MIN }];
+      db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
+        VALUES (?, ?, ?, 'task', ?, ?, ?, ?, ?, 't', 'b', 'd', ?, 'sent', 0, ?, ?, ?)`).run(id, `${kind}:${id}`, kind, taskId, String(now + 5 * 60 * MIN), level, now - ago, now + 60 * MIN, JSON.stringify(reason), now - ago, now - ago, now - ago);
+    } finally {
+      db.close();
+    }
+    return id;
+  };
+  const row = (id) => {
+    const db = new Database(path.join(server.dataDir, 'flow.db'), { readonly: true });
+    try {
+      return db.prepare('SELECT status, answer, answered_via, silenced_until FROM nudges WHERE id = ?').get(id);
+    } finally {
+      db.close();
+    }
+  };
+  const task = async (title) => (await send('POST', '/tasks', { title, duration_minutes: 60, deadline: Date.now() + 5 * 60 * MIN, deadline_kind: 'hard' })).data.task;
+
+  test('with nothing said in the last 15 minutes, each sentence that needs context is a thought and changes no nudge', async () => {
+    const t = await task('Water the ferns');
+    const id = said('stale', { taskId: t.id, ago: 20 * MIN });
+    for (const text of ['not now', 'later', 'got it', 'let it slip', 'why', 'quiet']) {
+      const { status, data } = await sayIt(text);
+      assert.equal(status, 201, text);
+      assert.equal(data.capture.kind ?? 'capture', 'capture', text);
+    }
+    assert.deepEqual(row(id), { status: 'sent', answer: null, answered_via: null, silenced_until: null });
+  });
+
+  test('with one said: not now answers it once, a retry is done once, and what did you say changes nothing', async () => {
+    const t = await task('Call the bank');
+    const id = said('fresh', { taskId: t.id });
+    const said1 = await sayIt('what did you say');
+    assert.equal(said1.status, 200);
+    assert.match(said1.data.spoken, /Call the bank/);
+    assert.equal(row(id).status, 'sent', 'reading changes nothing');
+    const key = { 'Idempotency-Key': 'voice-not-now-1' };
+    const first = await sayIt('not now', key);
+    assert.equal(first.data.results[0].topic, 'nudge_not_now');
+    assert.equal(row(id).answer, 'not_now');
+    assert.equal(row(id).answered_via, 'voice');
+    const again = await sayIt('not now', key);
+    assert.equal(again.status, 200);
+    assert.equal(row(id).answer, 'not_now', 'a retried not now is done once');
+  });
+
+  test('let it slip in context is one undoable line, and undo that gives the nudge back', async () => {
+    const t = await task('File the grant');
+    const id = said('last', { kind: 'last_call', level: 3, taskId: t.id });
+    const slip = await sayIt('let it slip');
+    assert.equal(slip.status, 200);
+    assert.match(slip.data.spoken, /^OK\. Nothing more about ‘File the grant’ unless its date changes\. Say ‘undo that’ to go back\.$/);
+    assert.equal(row(id).answer, 'let_slip');
+    const lines = (await server.api('/journal?limit=20')).data.entries.filter((e) => e.verb === 'nudge.let_slip');
+    assert.equal(lines.length, 1);
+    const back = await sayIt('undo that');
+    assert.equal(back.data.results[0].topic, 'undo');
+    assert.deepEqual(row(id), { status: 'sent', answer: null, answered_via: null, silenced_until: null });
+  });
+
+  test('be quiet says until when; you can talk again ends it; each one line', async () => {
+    const on = await sayIt('be quiet');
+    assert.equal(on.status, 200);
+    assert.match(on.data.spoken, /^Quiet until /);
+    assert.ok((await server.api('/today')).data.coaching.quiet_until > Date.now(), 'quiet holds');
+    const off = await sayIt('you can talk again');
+    assert.equal(off.data.spoken, "I'll speak up when something needs you.");
+    assert.equal((await server.api('/today')).data.coaching.quiet_until, null);
+    const lines = (await server.api('/journal?limit=20')).data.entries.filter((e) => e.verb === 'nudge.quiet');
+    assert.ok(lines.length >= 2);
   });
 });
