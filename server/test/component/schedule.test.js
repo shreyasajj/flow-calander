@@ -17,6 +17,14 @@ const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'flow-schedule-'));
 const post = (server, p, body) => server.api(p, { method: 'POST', body });
 
 /** Every row of the plan tables, read with a separate connection while the server is stopped. */
+const armed = (dataDir) => {
+  const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+  try {
+    return Boolean(db.prepare("SELECT 1 FROM kv WHERE key = 'nudges_armed_at'").get());
+  } finally {
+    db.close();
+  }
+};
 function snapshot(dataDir) {
   const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
   try {
@@ -159,14 +167,19 @@ describe('holding still', () => {
 describe('restarting and upgrading', () => {
   test('reading the plan writes nothing', async () => {
     const dataDir = tempDir();
-    let server = await startServer({}, { dataDir });
+    // A short tick, so the switch below is read before the server stops.
+    let server = await startServer({ TICK_MS: '200' }, { dataDir });
     try {
       await clearSeed(server);
+      // About the plan: Flow speaking up is switched off, as the tick has seen before it stops. With it
+      // on, the first pass after a restart writes what the tasks added since call for (nudges.test.js).
+      await server.api('/profile', { method: 'PUT', body: { values: { 'nudge.enabled': false } } });
       for (const title of ['One', 'Two', 'Three']) await post(server, '/tasks', { title, duration_minutes: 60 });
       // A repeating event that slides out of the way (topped up on every replan) and a fixed one-off.
       const tomorrow = new Date(Date.now() + 24 * H).setUTCHours(12, 0, 0, 0);
       await post(server, '/events', { title: 'Lunch walk', start_ts: tomorrow, end_ts: tomorrow + 30 * MIN, repeat: { freq: 'daily', until: new Date(tomorrow + 5 * 24 * H).toISOString().slice(0, 10) } });
       await post(server, '/events', { title: 'Dentist', start_ts: tomorrow + 3 * H, end_ts: tomorrow + 4 * H });
+      await waitFor(() => !armed(dataDir), { what: 'the tick to see the switch' });
       await server.stop();
       const before = snapshot(dataDir);
 
@@ -247,6 +260,10 @@ describe('the tick and the revision', () => {
   before(async () => {
     server = await startServer({ TICK_MS: '200' }, { dataDir });
     await clearSeed(server);
+    // These are about the plan. Flow speaking up moves the revision when it says something (API.md
+    // §4e.4: nudges.test.js), which a new task's block may call for at any hour: switched off here.
+    assert.equal((await server.api('/profile', { method: 'PUT', body: { values: { 'nudge.enabled': false } } })).status, 200);
+    await waitFor(() => !armed(dataDir), { what: 'the tick to see the switch' });
   });
   after(async () => {
     await server?.stop();
