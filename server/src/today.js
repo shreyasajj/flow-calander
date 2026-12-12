@@ -345,8 +345,18 @@ function tonightOf(input, profile) {
   const work = todays.filter((w) => w.area === 'work' && !w.discretionary).map((w) => Math.min(w.end_ts, today.to));
   const [y, m, d] = day.split('-').map(Number);
   const from = Math.max(now, ...(work.length ? work : [localAt(y, m - 1, d, EVENING_MINUTE)]));
-  const to = input.shape ? dayEndOf(input, profile) : Math.max(-Infinity, ...todays.map((w) => Math.min(w.end_ts, today.to)));
+  const to = input.shape ? bedtimeOf(input, today) : Math.max(-Infinity, ...todays.map((w) => Math.min(w.end_ts, today.to)));
   return { from, to };
+}
+
+/**
+ * The bedtime that ends the owner's day `today` (the first night starting in it, else the day's end).
+ * Not dayEndOf: after the rollover and before waking, the night covering now is last night's, and
+ * tonight is still ahead.
+ */
+function bedtimeOf(input, today) {
+  const starts = (input.busy ?? []).filter((x) => x.type === 'sleep' && x.start_ts >= today.from).map((x) => x.start_ts);
+  return starts.length ? Math.min(...starts) : today.to;
 }
 
 /**

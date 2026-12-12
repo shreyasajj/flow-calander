@@ -234,6 +234,19 @@ test('after the last window, tonight is over', () => {
   assert.throws(() => check(on.db, on.deps, night.start_ts + MIN, { span: 'tonight' }), (e) => e.fields.span === 'over', 'in the night');
 });
 
+test('early in the morning, after the rollover and still inside last night\'s sleep, tonight is ahead and not over', () => {
+  // Bedtime 23:30 and eight hours of sleep: the night runs to 07:30, past the 04:00 rollover. At
+  // 05:00 on Tuesday the owner's day is Tuesday, and Tuesday's evening has not begun.
+  const on = setup({ shape: true });
+  replan(on.db, 'test', at(1, 5), on.deps);
+  const nights = planInput(on.db, at(1, 5), on.deps).busy.filter((x) => x.type === 'sleep').sort((a, b) => a.start_ts - b.start_ts);
+  assert.ok(nights.some((x) => x.start_ts <= at(1, 5) && x.end_ts > at(1, 5)), 'the test is inside a night');
+  const tonight = nights.find((x) => x.start_ts > at(1, 5)).start_ts;
+  assert.deepEqual(check(on.db, on.deps, at(1, 5), { span: 'tonight' }).span, { from: at(1, 17), to: tonight, name: 'tonight' });
+  // Before the rollover the night still belongs to Monday, whose evening is over.
+  assert.throws(() => check(on.db, on.deps, at(1, 3), { span: 'tonight' }), (e) => e.fields.span === 'over', 'before the rollover');
+});
+
 test('tonight never spans work hours, starts at 17:00 on a day without work, and belongs to the day by the rollover', () => {
   const span = (db, deps, now) => check(db, deps, now, { span: 'tonight' }).span;
   // A day off (Saturday, personal 18:00–22:00): not the whole day, the evening.

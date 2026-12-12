@@ -245,27 +245,33 @@ describe('questions (P5)', () => {
 
   test('"can I take tonight off" with a hard deadline in the evening is a no that names it', async () => {
     await personalAllDay(async () => {
-      // Nothing else competes for the time before the deadline, whatever the hour: the open tasks of
-      // the earlier tests wait until after it (as the option defer_task would put them), so none of
-      // them holds a block in the next two hours that the deadline cannot take back.
+      // Whatever the hour: tonight is read first (with the whole day personal time it is never over:
+      // it runs to the rollover), and the task can be worked only in its first half hour (it may not
+      // start before tonight and is due half an hour in). The open tasks of the earlier tests wait
+      // until after it, so none of them holds that half hour. (Asked with a deadline three hours
+      // ahead, as before, the deadline fell before the evening whenever it was before 14:00, and
+      // taking the evening off rightly cost nothing.)
       const grid = (t) => Math.ceil(t / (15 * MIN)) * 15 * MIN;
-      const deadline = grid(Date.now()) + 3 * 60 * MIN;
+      const probe = (await sayIt({ text: 'is my evening free tonight' })).data;
+      const tonight = probe.results[0].data.span;
+      const start = grid(tonight.from);
+      const minutes = Math.min(30, Math.floor((tonight.to - start) / (15 * MIN)) * 15);
+      if (minutes < 15) {
+        // In the last quarter hour before the rollover, tonight holds no time work could use.
+        const { data } = await sayIt({ text: 'can I take tonight off' });
+        assert.deepEqual([data.results[0].data.verdict, data.results[0].data.late], ['yes', []]);
+        return;
+      }
+      const deadline = start + minutes * MIN;
       const others = (await server.api('/tasks')).data.filter((t) => t.status === 'todo' || t.status === 'in_progress');
       for (const t of others) await server.api(`/tasks/${t.id}`, { method: 'PATCH', body: { earliest_start_ts: deadline } });
-      // Three hours of work due in three hours: every quarter hour before the deadline is needed.
-      const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Tax return', category: 'personal', duration_minutes: 180, deadline_ts: deadline, deadline_kind: 'hard' } });
+      const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Tax return', category: 'personal', duration_minutes: minutes, earliest_start_ts: start, deadline_ts: deadline, deadline_kind: 'hard' } });
       try {
         const { status, data } = await sayIt({ text: 'can I take tonight off' });
         assert.equal(status, 200);
         assert.equal(data.results[0].topic, 'evening_off');
-        const { span } = data.results[0].data;
-        if (span.to <= grid(span.from)) {
-          // In the last quarter hour before the day rolls over, tonight holds no time work could use.
-          assert.deepEqual([data.results[0].data.verdict, data.results[0].data.late], ['yes', []]);
-        } else {
-          assert.equal(data.results[0].data.verdict, 'no');
-          assert.match(data.spoken, /^No\. ‘Tax return’ would miss .* by \d+ minutes\./);
-        }
+        assert.equal(data.results[0].data.verdict, 'no');
+        assert.match(data.spoken, /^No\. ‘Tax return’ would miss .* by \d+ minutes\./);
         assert.match(data.spoken, /I have not changed anything\./);
       } finally {
         await server.api(`/tasks/${created.task.id}`, { method: 'DELETE' });
