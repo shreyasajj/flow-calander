@@ -37,9 +37,9 @@ describe('today', () => {
     }
   });
 
-  test('Today says what this server can do (6a): take a change back, plan the day again, take time off', async () => {
+  test('Today says what this server can do (6a, 6b): take a change back, plan the day again, take time off, focus', async () => {
     const { data } = await get('/today');
-    assert.deepEqual(data.can, { undo: true, reset: true, take: true });
+    assert.deepEqual(data.can, { undo: true, reset: true, take: true, focus: true });
   });
 
   test('what now, before and after a task is added', async () => {

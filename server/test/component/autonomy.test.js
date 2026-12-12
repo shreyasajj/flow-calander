@@ -2,7 +2,7 @@
 // tick (a new day and blocks that ended are planned again), reads a calendar that drops one of its
 // own events, and sorts a capture into a task with the model fake: every task, project and
 // Flow-owned event there before is there after, and every act that was not the owner's names its
-// class and deleted nothing. GET /api/autonomy says the table as it is.
+// class and deleted nothing; so does the clock at the end of a focus session. GET /api/autonomy says the table as it is.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -81,6 +81,14 @@ test('the system never deletes a task, an event or a project', async () => {
     const c = (await server.api(`/captures/${said.capture.id}`)).data;
     return c.status === 'processed' || c.last_error !== null;
   }, { what: 'the capture to be sorted' });
+
+  // A focus session the clock reaches the end of: it goes on or ends by itself (6b), deleting nothing.
+  const focusTask = (await server.api('/tasks', { method: 'POST', body: { title: 'Focus here', duration_minutes: 60 } })).data.task;
+  assert.equal((await server.api('/focus/start', { method: 'POST', body: { task_id: focusTask.id, minutes: 15, force: true } })).status, 201);
+  const edit = new Database(path.join(dataDir, 'flow.db'));
+  edit.prepare('UPDATE focus_sessions SET until = ? WHERE open = 1').run(Date.now() - 1000);
+  edit.close();
+  await waitFor(() => read((d) => d.prepare("SELECT COUNT(*) AS n FROM journal WHERE verb IN ('focus.continue', 'focus.lapse')").get().n) > 0, { what: 'the clock to reach the session' });
 
   const now = records();
   for (const kind of ['tasks', 'projects', 'events']) assert.deepEqual(present[kind].filter((id) => !now[kind].includes(id)), [], `no ${kind} gone`);

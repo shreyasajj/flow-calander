@@ -3,6 +3,7 @@
 // stores nothing; taking the time it found is one act. Full sign-in only: no token scope reaches these routes (the spoken door is POST
 // /api/say).
 import { readToday, readObligations, checkFreedom, CheckError, explainRecommendation, explainBlock } from '../today.js';
+import { currentSession, endedSession } from '../focus-sessions.js';
 
 /**
  * @param app  Express app (sign-in already required under /api)
@@ -12,12 +13,25 @@ import { readToday, readObligations, checkFreedom, CheckError, explainRecommenda
 /**
  * What this server can do beyond reading, said with Today so a page knows without asking again:
  * take a change back (POST /api/journal/:id/undo), plan the rest of the day again (POST
- * /api/day/reset) and take time off (POST /api/freedom/take). A server without `can` has none of them.
+ * /api/day/reset), take time off (POST /api/freedom/take) and keep focus sessions (POST /api/focus/*).
+ * A server without `can` has none of them.
  */
-export const CAN = Object.freeze({ undo: true, reset: true, take: true });
+export const CAN = Object.freeze({ undo: true, reset: true, take: true, focus: true });
+
+/**
+ * GET /api/today: readToday, with the open session (`session`, or null), a session that lapsed in the
+ * last hour with none started since (`session_ended`, or null), and `current.session_id` when what
+ * covers now is the session's block. Reading writes nothing: the clock's due work is the tick's.
+ */
+function todayWithSession(db, now, deps) {
+  const today = readToday(db, now, deps);
+  const session = currentSession(db, now);
+  const current = today.current && session && today.current.kind === 'task' && today.current.id === session.task_id ? { ...today.current, session_id: session.id } : today.current;
+  return { ...today, current, session, session_ended: endedSession(db, now) };
+}
 
 export function installToday(app, { db, deps, now, take, actorOf }) {
-  app.get('/api/today', (req, res) => res.json({ ...readToday(db, now(), deps), can: CAN }));
+  app.get('/api/today', (req, res) => res.json({ ...todayWithSession(db, now(), deps), can: CAN }));
   app.get('/api/obligations', (req, res) => res.json(readObligations(db, now(), deps)));
   app.get('/api/freedom/check', (req, res) => {
     const { minutes, from, span } = req.query;

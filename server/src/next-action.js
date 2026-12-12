@@ -13,7 +13,7 @@ const RECENT_MS = 15 * MIN;
 
 /** Every reason a recommendation may give, each with the fields its words need. */
 export const TERMS = ['event_now', 'leave_by', 'break_due', 'sleep', 'at_risk', 'past_recommended_start', 'deadline', 'planned_now',
-  'planned_next', 'in_progress', 'asap', 'continues_project', 'fits_before', 'time_is_yours', 'work_hours', 'nothing_fits'];
+  'planned_next', 'in_progress', 'asap', 'continues_project', 'fits_before', 'time_is_yours', 'work_hours', 'nothing_fits', 'in_session', 'paused'];
 
 const covers = (x, at) => x.start_ts <= at && at < x.end_ts;
 const fixedWork = (input) => windowsOf(input).filter((w) => w.area === 'work' && !w.discretionary);
@@ -23,7 +23,9 @@ const fixedWork = (input) => windowsOf(input).filter((w) => w.area === 'work' &&
  * event_id?, title, until, minutes, reason: [term, …] (one or two), alternatives: [same without
  * alternatives] (at most two) }. The first rung that applies decides:
  * 1 an event covers now; 2 on the way to an event or a pin, or its leaving time within 15 minutes;
- * 3 a break of the plan; (the night); 4 an obligation that can be done now and is at risk, behind or
+ * 2½ a focus session holds its time (input.session): its task, until the earlier of its until and
+ * the next boundary the owner cannot move (`in_session`, or `paused` with `since`), and what the rule
+ * would otherwise have said first as its first alternative; 3 a break of the plan; (the night); 4 an obligation that can be done now and is at risk, behind or
  * due to start (hard before soft; behind, then at risk, each by date; then due to start by the
  * latest start) — before a block of the plan running now for something owed, only a hard date the
  * plan cannot meet, and nothing while that block is itself of a hard date (the plan is not
@@ -68,6 +70,17 @@ export function nextAction(input, plan, obligations, freedom) {
     const start = leave.kind === 'event' ? input.events.find((e) => e.id === leave.id).start_ts : plan.blocks.find((b) => b.id === leave.id).start_ts;
     const fields = leave.kind === 'event' ? { event_id: leave.id } : { task_id: plan.blocks.find((b) => b.id === leave.id).task_id };
     return say({ kind: 'prepare', ...fields, title: leave.title, until: start }, [{ term: 'leave_by', at: leave.at, start_ts: start }]);
+  }
+
+  // 2½. In a focus session: its task, whatever else the rule would say (that is its first alternative).
+  const session = input.session && input.session.until > now ? taskById.get(input.session.task_id) && input.session : null;
+  if (session) {
+    const task = taskById.get(session.task_id);
+    const firm = boundaries(input, plan, obligations, { except: task.id }).find((b) => b.firm && b.kind !== 'obligation' && b.kind !== 'planned');
+    const until = Math.min(session.until, firm?.at ?? Infinity);
+    const { alternatives: _a, ...other } = nextAction({ ...input, session: undefined }, plan, obligations, freedom);
+    const reason = session.state === 'paused' ? [{ term: 'paused', since: session.paused_at }] : [{ term: 'in_session', until }];
+    return say({ kind: 'task', task_id: task.id, title: task.title, until }, reason, other.task_id === task.id ? [] : [other]);
   }
 
   // 3. A break, or the night.

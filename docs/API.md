@@ -606,12 +606,13 @@ Everything here is **read**: worked out at the moment of the request from the pl
 - `200` always for a signed-in owner, also before any plan (`plan_stale`; the next action is then `free` or `idle` by the windows alone).
 - `current`: what covers now, first of: a timed event (`event`: `id`, `title`, `start_ts`, `end_ts`), travel (`travel`: busy travel or commute, or a travel row of the plan; `id`/`title` of its event or task, else `null`), a break (`break`: a recovery row; `start_ts`, `end_ts`), a planned block (`task`: `id` is the task, `block_id`, `title`); else `null`. All-day events are never here, nor anywhere in this section.
 - `next_action.kind`: `event` (stay in it), `prepare` (on the way, or time to leave within 15 minutes: `event_id` or `task_id`, `title`; a commute has `title: null`), `rest` (a break, or the night), `task` (`task_id`, `title`), `free` (own time nothing needs), `idle` (fixed work hours with no work that fits, or something due that cannot start before the next boundary). `until`: when this recommendation stops holding (`null` when nothing ends it); `minutes`: from now to then. `alternatives`: at most two tasks, never for `event`, `prepare`, `rest`. The rule is in `SCHEDULING.md` §9.
-- `reason`: one or two terms, each with the fields its words need: `event_now` (`end_ts`), `leave_by` (`at`, `start_ts`), `break_due` (`end_ts`), `sleep` (`end_ts`), `at_risk` (`short_minutes`; `deadline_kind`, added after P5's first release — an older server's is the kind of the `deadline` term with it), `past_recommended_start` (`at`), `deadline` (`deadline_ts`, `deadline_kind`), `planned_now` (`start_ts`, `end_ts`), `planned_next` (`start_ts`; on an `idle` answer also `task_id` and `title`: the block of the plan that comes before the working hours end, which ends the answer), `in_progress`, `asap`, `continues_project` (`project_id`), `fits_before` (`at`), `time_is_yours` (`until`), `work_hours` (`end_ts`), `nothing_fits`. A client that does not know a term leaves it out.
+- `reason`: one or two terms, each with the fields its words need: `event_now` (`end_ts`), `leave_by` (`at`, `start_ts`), `break_due` (`end_ts`), `sleep` (`end_ts`), `at_risk` (`short_minutes`; `deadline_kind`, added after P5's first release — an older server's is the kind of the `deadline` term with it), `past_recommended_start` (`at`), `deadline` (`deadline_ts`, `deadline_kind`), `planned_now` (`start_ts`, `end_ts`), `planned_next` (`start_ts`; on an `idle` answer also `task_id` and `title`: the block of the plan that comes before the working hours end, which ends the answer), `in_progress`, `asap`, `continues_project` (`project_id`), `fits_before` (`at`), `time_is_yours` (`until`), `work_hours` (`end_ts`), `nothing_fits`, and in 6b `in_session` (`until`) and `paused` (`since`) (§4d.3). A client that does not know a term leaves it out.
 - `freedom.context`: `event`, `travel`, `sleep`, `work_hours`, `own_time`. `free` is true only in own time with no block of the plan running now and nothing owed due now; `until` is then the next boundary and `because` that boundary (`{ at, kind: event|pin|obligation|planned|work_hours|sleep, id?, title?, firm, leave? }`; `planned`, added after P5's first release: the next planned block of a task with a date, hard or soft — a block of an undated task does not end free time and is counted in `flexible_minutes_today`); when not free, `until` is `null` and `because` says why (`{ kind: event|travel|sleep|work_hours|obligation|block, id?, title?, at (when it ends, or the obligation's recommended start), firm }`; `block`: a block of the plan is running now, `at` the end of its session). A client that does not know a kind says nothing for it. `caution`: hard obligations the plan cannot meet, at most three, whatever `free` says. `open_minutes_today`: personal and discretionary time to the end of the owner's day (bedtime with day shape on, else the rollover) with nothing in it; `flexible_minutes_today`: the minutes of blocks there nothing is owed for and not pinned. Fixed work hours count for neither.
 - `next_transition`: the first boundary (shape as `because` above, `title` and `leave` always present), or `null`. `next_commitment`: the next timed event, with `leave_at` (its start less its way there), or `null`. `next_block` (added after P5's first release): the first block of the plan that starts after now, `{ block_id, task_id, title, start_ts, end_ts }`, or `null`; a glance of Today holds no longer than its start.
 - `overload`: `null`, or `{ "work": { "needed_minutes", "available_minutes" }, "personal": { … }, "at_risk", "unplanned_minutes" }` when an area has more work left than free time to the horizon (personal time counted at each day's target with day shape on), or the plan holds a deadline issue: `at_risk` counts `hard_deadline_miss` and `window_too_small` issues, `unplanned_minutes` sums the shortfalls of `no_room_in_horizon`.
 - `firm_until`: now plus the freeze window (120 minutes): a block that starts after it, is not pinned and has no hard deadline may still move.
-- `can` (added in 6a): what this server can do beyond reading, `{ "undo": true, "reset": true, "take": true }`: take a change back (§4c.2), plan the rest of the day again (§4c.4), take time off (§4c.5). A server without `can` has none of them; a client shows a part only when its key is `true`.
+- `can` (added in 6a): what this server can do beyond reading, `{ "undo": true, "reset": true, "take": true, "focus": true }`: take a change back (§4c.2), plan the rest of the day again (§4c.4), take time off (§4c.5), keep focus sessions (§4d, added in 6b). A server without `can` has none of them; a client shows a part only when its key is `true`.
+- `session`, `session_ended`, `current.session_id` (added in 6b): §4d.3.
 - `zone` (added after P5's first release): the IANA zone the plan is made in (`settings.timeZone`), or `null` when none is set. A client says every time and "today" of this answer on that zone's clock; without it (an older server), on its own.
 
 ### 4b.2 New: `GET /api/obligations`
@@ -784,6 +785,51 @@ Full sign-in only; reads only (nothing is stored).
 - **Reset** is `POST /api/day/reset {}` from Today's "Plan the rest of today again" (shown once the day can no longer be started), and from the launch `reset-day` (the app's `FlowIntent`, or the PWA shortcut `/?action=reset-day`, acted on only when the app launched it). **Take it** posts `POST /api/freedom/take` with the span the check asked about, and `force: true` only from **Take it anyway** under a no.
 - **The phone** (`flow_calendar_app` `src/reminders.js`): after **Mark done** on a reminder succeeds, a quiet notification offers Undo for two minutes with the reply's `journal.id`.
 
+## 4d. P6b: focus sessions (built, firm)
+
+Everything here is additive. A session is the owner saying what they are working on now: Flow holds its time in the plan, counts the minutes it actively ran onto the task once (`done_minutes`, `done_at`), and says what holding it cost. There is at most one open session.
+
+### 4d.1 A session
+
+```json
+{ "id": "s1", "task_id": "t1", "title": "Write report", "state": "running", "pause_kind": null, "ended_how": null,
+  "started_at": 1894010400000, "planned_end": 1894014000000, "until": 1894014000000, "paused_at": null, "ended_at": null,
+  "active_minutes": 25, "extended_minutes": 0, "continued_minutes": 0, "planned": true, "step_minutes": 30,
+  "held": true, "rest_until": null }
+```
+
+- `state`: `running`, `paused` (`pause_kind`: `pause` or `interruption`), `ended` (`ended_how`: `done`, `stopped`, `abandoned`, `lapsed`, `switched`). `until`: the end of the time the session holds (`null` once interrupted or ended). `planned_end`: the `until` it started with. `planned`: it started on a block the plan had for that task.
+- `active_minutes`: the minutes it ran, paused time excluded. They are added to the task when the session pauses, stops, ends or is marked done; never twice, and minutes reported meanwhile (`PATCH /api/tasks/:id`) are not counted again.
+- `held`: the plan keeps its time (`running`, or a short pause until `until`); `false` after an interruption or a released pause.
+- `rest_until`: after **Stop for now** or an interruption, the task is not planned again before the time the session held runs out (unless a session on it starts again).
+- `step_minutes`: what **+30 min** asks for (profile `focus.extension_minutes`).
+
+### 4d.2 Routes
+
+Full sign-in only: no token scope reaches them (a say token reaches the spoken commands of §3 through `POST /api/say`, nothing else). Every reply carries `journal` and `schedule`. A refused call writes nothing and moves no revision. Every call first does what the clock has due (§4d.4).
+
+| Route | Request | Reply |
+|---|---|---|
+| `POST /api/focus/start` | `{ task_id?, minutes?, since?, force? }` | `201 { session, already_running: false, ended, overlaps, schedule, consequences: { moved, short }, journal }`; the same task already running: `200` with `already_running: true`, `journal: null`, nothing written; `400 nothing_to_start` (no `task_id` and Today's next action is not a task) or `400` with `fields`; `404 not_found`; `409 task_closed` |
+| `POST /api/focus/pause` \| `resume` \| `interrupt` \| `stop` \| `complete` \| `abandon` | `{ session_id? }` | `200 { session, ended, task, schedule, consequences, journal }` (`session` is `null` and `ended` is the session when the step ended it); `409 no_session`; `409 invalid_transition` with `state`; `409 not_current` with `current` (the open session, when `session_id` names another) |
+| `POST /api/focus/extend` | `{ minutes?, force?, session_id?, until? }` | `200 { ok: true, granted_minutes, verdict, forced, session, schedule, moved, late, journal }` or `200 { ok: false, code: "not_feasible", verdict: "no", stop, late, largest, session, journal }`; `409 no_session`, `invalid_transition` (not running), `not_current` (`session_id` or `until` is not the open session's: a retried request extends once) |
+
+- **start.** Without `task_id`: the task of Today's next action. Another session open: it is stopped first (`switched`, in `ended`). Length: `minutes` when given (15–720, on the quarter hour); else the end of the task's block planned now (`planned: true`); else the least of the preferred focus length and what the task has left, rounded up to the quarter hour (30 minutes when nothing is left). It ends no later than the first thing that is not the owner's to move (an event less its way there, another task's pin, bedtime; for a personal task also fixed work hours), but at least 15 minutes after now; started inside an event it lasts 15 minutes. `overlaps`: `[{ type: "event"|"pin", id, title, start_ts }]` it runs into. With `force: true` none of these limits apply. `since`: the id of the newest session of this task that lapsed less than three hours ago ("I kept working"): the new session starts at its `until`. `consequences.moved`: `[{ task_id, title }]` whose blocks moved; `short`: `[{ task_id, title, deadline_ts }]` hard dates the plan now misses.
+- **pause** holds the time for up to 15 minutes (then the clock gives it back, §4d.4); **resume** goes on. **interrupt** gives the held time back at once and remembers what was left; **resume** after it holds again for the restart buffer (profile `focus.restart_minutes`, when the interruption lasted 15 minutes or more) plus what was left, at least 15 minutes, no later than the next stop. **stop** ("Stop for now") ends it with its minutes counted. **complete** ("I'm done") counts the minutes and marks the task done. **abandon** ("Discard this session") ends it and takes its minutes back from the task (never below zero).
+- **extend** asks for `minutes` (15–240, on the quarter hour; default `step_minutes`). It is judged as the session's own task going on, never as an event: the plan the next replan makes with the session as it is, and with its `until` later. `yes` and `yes_but` are granted. `no` when the extra time runs into a stop (`stop: { at, kind, id?, title? }`) or makes another task's hard date late that was not (`late`; the session's own date is never called late by its own extension); then `largest: { minutes } | null` is the longest extension that is not a no, and one failure line is written. With `force: true` (**Extend anyway**) a no is granted, `forced: true`.
+- `PATCH /api/tasks/:id` with `status: "done"` while the task's session runs counts its minutes first (unless the request changes `done_minutes` itself) and ends the session. Deleting a task deletes its sessions; an undo of the delete gives them back.
+
+### 4d.3 On Today
+
+`GET /api/today` gains `session` (the open session of an open task, or `null`), `session_ended` (a session that lapsed in the last hour with none started since, or `null`; **I kept working** posts `start` with `since`), `current.session_id` (when what covers now is the session's task) and `can.focus: true`. While a session holds its time, `next_action` is its task until the earlier of its `until` and the next boundary the owner cannot move, with the reason `in_session` (`until`), or `paused` (`since`) during a short pause; its first alternative is what the rule would otherwise say. In own time `freedom.free` is never `true` while a session holds its time (`because.kind: "block"`, `at`: its `until`). Reading writes nothing.
+
+### 4d.4 What the clock does, and the journal
+
+- At `until`, a running session **goes on** by itself by `step_minutes` when nothing is in the way (the extension's check says `yes`), it is reached within two minutes, the switch is on (profile `focus.auto_continue`; class `session.continue` of `GET /api/autonomy`) and it would not pass the longest focus length; otherwise it **ends** at `until` (`lapsed`, its minutes counted to `until`). A pause becomes an interruption after 15 minutes (its time is given back; Resume is still offered); an interruption never resumed ends with the owner's day. Class `session.close`.
+- Verbs, one line each: `focus.start`, `focus.complete`, `focus.extend` are acts the owner can undo; `focus.pause`, `focus.resume`, `focus.interrupt`, `focus.stop`, `focus.abandon`, `focus.switch` are records (`undoable: false`, `why_not: "fact"`: time worked stays); the clock's `focus.continue`, `focus.lapse`, `focus.release` are Flow's own records (`actor: "system"`, `policy`). A refused extension leaves one failure line (`kind: "failure"`).
+- **Undo** of a start removes the session and its block and gives the plan back; it is refused (`409 moved_on`) after a pause, an extension, its end, or 15 minutes run. Undo of an extension gives back the `until` before; refused once the extra time has begun. Undo of `complete` reopens the task; the minutes stay.
+- Every change moves `GET /api/revision`.
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
@@ -792,15 +838,15 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 
 | Phase | Endpoint | Request | Structured result |
 |---|---|---|---|
-| P5 | `GET /api/today` | Built: §4b.1 | `coaching` (P7) and `current.session` (P6) are added by their phases |
+| P5 | `GET /api/today` | Built: §4b.1 | `coaching` (P7) is added by its phase; the session is `session` and `current.session_id` (§4d.3) |
 | P5 | `GET /api/obligations` | Built: §4b.2 | – |
 | P5 | `GET /api/freedom/check` (was a POST) | Built: §4b.3 | – |
 | P5 | `GET /api/explain` | Built: §4b.4 (`type=issue` and journal `sources` are not built: an issue already carries its `because`) | – |
 
 `POST /api/schedule/what-if { busy, remove_task_ids }` is not built: one check (§4b.3) covers every question of `SCHEDULING.md` §9, and P6 calls the same function when it acts on an answer.
-| P6b | `POST /api/focus/start` | `{ task_id?, minutes? }` (`project_id` is not accepted: a session has one task; by voice a project's name starts its first task) | `{ session, schedule_changes }` (provisional) |
-| P6b | `POST /api/focus/extend` (was `/api/focus/:id/extend`: there is at most one open session) | `{ minutes, session_id? }` (`session_id` must be the open one) | `{ session, granted_minutes, issues }`; when it does not fit: `ok: false` with `spoken` explaining the conflict and `results` offering the largest extension that does fit (provisional) |
-| P6b | `POST /api/focus/:id/pause`, `/resume`, `/complete`, `/abandon`, `/interrupt` | `{ note?, done_minutes? }` | `{ session }` (provisional) |
+| P6b | `POST /api/focus/start` | Built: §4d.2 (`{ task_id?, minutes?, since?, force? }`; the reply names `consequences` instead of `schedule_changes`) | – |
+| P6b | `POST /api/focus/extend` (was `/api/focus/:id/extend`: there is at most one open session) | Built: §4d.2 (`{ minutes?, force?, session_id?, until? }`; `200` either way, `ok: false` with `stop`, `late` and `largest` when it does not fit) | – |
+| P6b | `POST /api/focus/pause`, `/resume`, `/interrupt`, `/stop`, `/complete`, `/abandon` (was `/api/focus/:id/…`) | Built: §4d.2 (`{ session_id? }`; `stop` is new) | – |
 | P6a | `POST /api/day/reset` | Built: §4c.4 (body `{}`; the reply names `moved`, `later_minutes`, `short` and `journal` instead of `moved_to_later_days`, `issues`, `journal_id`) | – |
 | P6a | `GET /api/journal?limit=&before=&entity=`, `GET /api/journal/:id` | Built: §4c.2 (`{ entries, more }`) | – |
 | P6a | `POST /api/journal/:id/undo` | Built: §4c.2 (`409` with `code`: `already_undone`, `not_undoable`, `too_old`, `moved_on`) | – |

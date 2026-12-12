@@ -34,6 +34,7 @@ const FIELDS = {
   event_now: ['end_ts'], leave_by: ['at', 'start_ts'], break_due: ['end_ts'], sleep: ['end_ts'], at_risk: ['short_minutes', 'deadline_kind'],
   past_recommended_start: ['at'], deadline: ['deadline_ts', 'deadline_kind'], planned_now: ['start_ts', 'end_ts'], planned_next: ['start_ts'],
   in_progress: [], asap: [], continues_project: ['project_id'], fits_before: ['at'], time_is_yours: ['until'], work_hours: ['end_ts'], nothing_fits: [],
+  in_session: ['until'], paused: ['since'],
 };
 const seen = [];
 const checked = (a) => {
@@ -198,4 +199,27 @@ test('every reason is a known term with the fields its words need', () => {
     assert.ok(a.alternatives.length <= 2);
   }
   assert.deepEqual(Object.keys(FIELDS).sort(), [...TERMS].sort());
+});
+
+// ---------- a focus session (rung 2½) ----------
+
+test('a session holds the answer: its task until its until, and what the rule would say otherwise as the alternative', () => {
+  const a = task('a');
+  const b = task('b', { duration_minutes: 180 });
+  const now = at(0, 10);
+  const p = plan({ blocks: [block('b1', 'b', at(0, 9), at(0, 12))] });
+  const base = { tasks: [a, b], now };
+  const out = checked(ask(input({ ...base, session: { task_id: 'a', from: now, until: at(0, 11), state: 'running', paused_at: null } }), p));
+  assert.deepEqual([out.kind, out.task_id, out.until, terms(out)], ['task', 'a', at(0, 11), ['in_session']]);
+  assert.equal(out.reason[0].until, at(0, 11));
+  assert.deepEqual(out.alternatives.map((x) => x.task_id), ['b']);
+  // A meeting before until ends it there; paused, the reason says since when.
+  const meeting = { id: 'm', title: 'Meeting', start_ts: at(0, 10, 30), end_ts: at(0, 11) };
+  assert.equal(checked(ask(input({ ...base, events: [meeting], session: { task_id: 'a', from: now, until: at(0, 11), state: 'running', paused_at: null } }), p)).until, at(0, 10, 30));
+  const paused = checked(ask(input({ ...base, session: { task_id: 'a', from: now, until: at(0, 11), state: 'paused', paused_at: at(0, 9, 50) } }), p));
+  assert.deepEqual(paused.reason, [{ term: 'paused', since: at(0, 9, 50) }]);
+  // The rule's own answer is the session's task: no alternative. A session past its until, or of a task gone, is not read.
+  assert.deepEqual(checked(ask(input({ ...base, session: { task_id: 'b', from: now, until: at(0, 11), state: 'running', paused_at: null } }), p)).alternatives, []);
+  assert.equal(checked(ask(input({ ...base, session: { task_id: 'a', from: at(0, 9), until: now, state: 'running', paused_at: null } }), p)).task_id, 'b');
+  assert.equal(checked(ask(input({ ...base, session: { task_id: 'gone', from: now, until: at(0, 11), state: 'running', paused_at: null } }), p)).task_id, 'b');
 });

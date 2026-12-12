@@ -143,6 +143,9 @@ export function freedomOf(input, plan, obligations, { dayEnd }) {
   const today = { caution, open_minutes_today: minutesOf(open), flexible_minutes_today: minutesOf(minus(own, minus(own, flexible))) };
 
   if (context !== 'own_time') return { free: false, context, until: null, because: notOwn(input, plan, context), ...today };
+  // A focus session holding its time is not free, also when its task has nothing left: until its until.
+  const held = input.session && input.session.until > now ? taskById.get(input.session.task_id) : null;
+  if (held) return { free: false, context, until: null, because: { kind: 'block', id: held.id, title: held.title, at: input.session.until, firm: true }, ...today };
   // A block of the plan running now is not free time, whatever it is for: until its session ends.
   const running = plan.blocks.find((b) => covers(b, now) && taskById.has(b.task_id) && leftAt(taskById.get(b.task_id), plan, now) > 0);
   if (running) {

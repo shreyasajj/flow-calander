@@ -60,6 +60,9 @@ const PROTECTED = [
   ['GET', '/today'], ['GET', '/obligations'], ['GET', '/freedom/check'], ['GET', '/explain'], ['POST', '/day/x/windows'], ['DELETE', '/day/x/windows/x'],
   ['GET', '/journal'], ['GET', '/journal/x'], ['POST', '/journal/x/undo'],
   ['POST', '/day/reset'], ['POST', '/freedom/take'], ['GET', '/autonomy'],
+  // Focus sessions: a say token reaches them only through POST /say (its focus words), never here.
+  ['POST', '/focus/start'], ['POST', '/focus/pause'], ['POST', '/focus/resume'], ['POST', '/focus/interrupt'], ['POST', '/focus/stop'],
+  ['POST', '/focus/complete'], ['POST', '/focus/abandon'], ['POST', '/focus/extend'],
 ];
 const SAY_ALLOWED = ['POST /say', 'POST /capture'];
 

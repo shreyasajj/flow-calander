@@ -151,6 +151,21 @@ const WRITES = {
   // A reset that moves nothing (no work hours left today when the suite runs) leaves no line.
   'POST /day/reset': { leaves: 'act', verb: 'day.reset', whenChanged: true, call: () => send('POST', '/day/reset', {}) },
   'POST /freedom/take': { leaves: 'act', verb: 'time.off', call: () => send('POST', '/freedom/take', { minutes: 30, from: Date.now() + 3 * DAY }) },
+  // Focus sessions, in the order a session goes: each call acts on the one the call before left.
+  'POST /focus/start': { leaves: 'act', verb: 'focus.start', call: async () => send('POST', '/focus/start', { task_id: (await newTask('Focus')).id, minutes: 60 }), before: 1 },
+  'POST /focus/pause': { leaves: 'act', verb: 'focus.pause', call: () => send('POST', '/focus/pause', {}) },
+  'POST /focus/resume': { leaves: 'act', verb: 'focus.resume', call: () => send('POST', '/focus/resume', {}) },
+  'POST /focus/extend': { leaves: 'act', verb: 'focus.extend', call: () => send('POST', '/focus/extend', { force: true }) },
+  'POST /focus/interrupt': { leaves: 'act', verb: 'focus.interrupt', call: () => send('POST', '/focus/interrupt', {}) },
+  'POST /focus/stop': { leaves: 'act', verb: 'focus.stop', call: () => send('POST', '/focus/stop', {}) },
+  'POST /focus/complete': { leaves: 'act', verb: 'focus.complete', call: async () => {
+    await send('POST', '/focus/start', { task_id: (await newTask('Finish')).id, minutes: 60 });
+    return send('POST', '/focus/complete', {});
+  }, before: 2 },
+  'POST /focus/abandon': { leaves: 'act', verb: 'focus.abandon', call: async () => {
+    await send('POST', '/focus/start', { task_id: (await newTask('Drop')).id, minutes: 60 });
+    return send('POST', '/focus/abandon', {});
+  }, before: 2 },
   'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
   'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },
 };

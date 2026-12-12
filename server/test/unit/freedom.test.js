@@ -198,3 +198,14 @@ test('another task pinned now keeps a short obligation from claiming the moment,
   assert.equal(f.free, true, 'the way back from the pinned lesson');
   assert.deepEqual(f.caution.map((c) => c.task_id), ['tax']);
 });
+
+test('in a focus session in own time: not free until its until, also when its task has nothing left; past its until it is not read', () => {
+  const done = task('a', { category: 'personal', duration_minutes: 30, done_minutes: 30 });
+  const now = at(0, 19);
+  const held = { task_id: 'a', from: at(0, 18, 30), until: at(0, 20), state: 'running', paused_at: null };
+  const f = answer(input({ now, tasks: [done], session: held }));
+  assert.deepEqual([f.free, f.context, f.until], [false, 'own_time', null]);
+  assert.deepEqual(f.because, { kind: 'block', id: 'a', title: 'a', at: at(0, 20), firm: true });
+  assert.equal(answer(input({ now, tasks: [done], session: { ...held, until: now } })).free, true);
+  assert.equal(answer(input({ now, tasks: [], session: held })).free, true, 'a session of a task gone');
+});
