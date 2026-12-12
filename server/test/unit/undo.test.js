@@ -75,6 +75,22 @@ test('a deleted task comes back with its id, its fields and a higher version, an
   assert.equal(getLine(db, out.journal.id).undo_of, journal.id);
 });
 
+test('a task with two ended sessions, deleted and taken back, has both sessions again', () => {
+  // The delete takes its sessions with it (ON DELETE CASCADE); their images bring them back, in an
+  // order the deferred key allows.
+  const db = fresh();
+  addTask(db, T0, { id: 't1', title: 'Report' });
+  const session = db.prepare("INSERT INTO focus_sessions (id, task_id, state, ended_how, started_at, planned_end, until, ended_at, active_ms, settled_at, counted_minutes, created_at) VALUES (?, 't1', 'ended', 'stopped', ?, ?, ?, ?, ?, ?, ?, ?)");
+  session.run('f1', T0 - 3 * H, T0 - 2 * H, T0 - 2 * H, T0 - 2 * H, H, T0 - 2 * H, 60, T0 - 3 * H);
+  session.run('f2', T0 - H, T0 - 30 * MIN, T0 - 30 * MIN, T0 - 40 * MIN, 20 * MIN, T0 - 40 * MIN, 20, T0 - H);
+  const before = dump(db);
+  const { journal } = doing(db, T0 + MIN, 'task.delete', 'deleted', () => db.prepare("DELETE FROM tasks WHERE id = 't1'").run());
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM focus_sessions').get().n, 0);
+  undo(db, journal.id, T0 + 2 * MIN, deps());
+  assert.deepEqual(dump(db).focus_sessions, before.focus_sessions);
+  assert.deepEqual(db.prepare('SELECT id FROM focus_sessions ORDER BY id').all().map((r) => r.id), ['f1', 'f2']);
+});
+
 test('a task marked done is open again, and a changed deadline goes back while a title edited since stays', () => {
   const db = fresh();
   addTask(db, T0, { id: 't1', title: 'Report' });

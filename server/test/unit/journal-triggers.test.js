@@ -157,11 +157,11 @@ test('no journaled table is written with REPLACE', () => {
 });
 
 test('a journaled table a later migration makes: a fresh install and an upgrade from schema 8 both succeed, and its triggers exist', async () => {
-  // As 6b will: a migration 10 makes a table, and JOURNALED names it. Migration 9 runs before the
+  // As 6b did: a later migration makes a table, and JOURNALED names it. Migration 9 runs before the
   // table exists, so it must install what it can; the triggers are installed again after every migration.
   const { upgrade } = await import('../../src/migrations/index.js');
   const ten = {
-    version: 10,
+    version: MIGRATIONS.length + 1,
     name: 'later-table',
     up(db) { db.exec('CREATE TABLE later_rows (id TEXT PRIMARY KEY, title TEXT NOT NULL)'); },
   };
@@ -174,7 +174,7 @@ test('a journaled table a later migration makes: a fresh install and an upgrade 
     eight.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t1', 'Report', 1)").run();
     upgrade(eight, [...MIGRATIONS, ten]);
     for (const db of [empty, eight]) {
-      assert.equal(db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v, 10);
+      assert.equal(db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v, MIGRATIONS.length + 1);
       assert.deepEqual(installed(db), expected(db));
       assert.ok(installed(db).some((t) => t.name === 'journal_later_rows_insert'));
       open(db);
@@ -186,4 +186,18 @@ test('a journaled table a later migration makes: a fresh install and an upgrade 
   } finally {
     delete JOURNALED.later_rows;
   }
+});
+
+test('a session row: its start and its delete leave an image; an update of it records none', () => {
+  // Every change of a session but its start and its delete is a fact (time worked), never taken back.
+  const db = fresh();
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t1', 'Report', 1)").run();
+  open(db);
+  db.prepare("INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, settled_at, created_at) VALUES ('f1', 't1', 'running', 1, 1, 2, 1, 1)").run();
+  db.prepare("UPDATE focus_sessions SET state = 'paused', paused_at = 5, active_ms = 4 WHERE id = 'f1'").run();
+  db.prepare("UPDATE focus_sessions SET state = 'ended', open = NULL, ended_how = 'stopped' WHERE id = 'f1'").run();
+  db.prepare("DELETE FROM tasks WHERE id = 't1'").run();
+  close(db);
+  assert.deepEqual(changes(db).map((c) => [c.tbl, c.row_id, c.op]), [['focus_sessions', 'f1', 'insert'], ['focus_sessions', 'f1', 'delete'], ['tasks', 't1', 'delete']]);
+  assert.equal(changes(db)[1].before.state, 'ended');
 });

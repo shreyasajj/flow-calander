@@ -14,6 +14,7 @@ export const BOOKKEEPING = ['version', 'updated_at'];
  *   (series_id): their truth is a calendar or a rule, rebuilt on its own clock.
  * - schedule_blocks: only pinning and unpinning; every other block write is the planner's.
  * - capture_items: updates only (an item is made with its capture; sorting it is the act).
+ * - focus_sessions: inserts and deletes only (below).
  */
 export const JOURNALED = {
   tasks: { key: 'id', ops: ['insert', 'update', 'delete'] },
@@ -32,6 +33,9 @@ export const JOURNALED = {
   day_windows: { key: 'id', ops: ['insert', 'update', 'delete'] },
   day_state: { key: 'day', ops: ['insert', 'update', 'delete'] },
   capture_items: { key: 'id', ops: ['update'] },
+  // A start is an insert; a deleted task takes its sessions with it and an undo brings them back.
+  // Every other change of a session is a fact (time worked) and leaves no image.
+  focus_sessions: { key: 'id', ops: ['insert', 'delete'] },
 };
 
 /** A table's columns, in order. */

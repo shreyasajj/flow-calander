@@ -113,9 +113,11 @@ test('the Phase 4 page and app find every list and field they read, and their wr
     }
     const { data: profile } = await server.api('/profile');
     for (const k of P4_PROFILE_KEYS) assert.ok(k in profile.values, `profile ${k}`);
-    // What this phase adds is one more key, at its default: a Phase 4 page lists only what it knows.
-    assert.deepEqual(Object.keys(profile.values).filter((k) => !P4_PROFILE_KEYS.includes(k)), ['obligation.margin_percent']);
-    assert.deepEqual([profile.values['obligation.margin_percent'].value, profile.values['obligation.margin_percent'].source], [25, 'default']);
+    // What later phases add are keys at their defaults (Phase 5 the margin, 6b the three of a focus
+    // session): a Phase 4 page lists only what it knows.
+    const added = { 'obligation.margin_percent': 25, 'focus.extension_minutes': 30, 'focus.restart_minutes': 10, 'focus.auto_continue': true };
+    assert.deepEqual(Object.keys(profile.values).filter((k) => !P4_PROFILE_KEYS.includes(k)), Object.keys(added));
+    for (const [k, v] of Object.entries(added)) assert.deepEqual([profile.values[k].value, profile.values[k].source], [v, 'default'], k);
     // Its "Not now", its day type menu and its "Mark done" are answered as before.
     const declined = await server.api('/profile', { method: 'PUT', body: { version: profile.version, values: { day_shape: false } } });
     assert.equal(declined.status, 200);

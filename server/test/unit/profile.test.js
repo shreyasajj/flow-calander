@@ -92,6 +92,9 @@ test('each key refuses what is outside its range', () => {
     'transition.same_context_minutes': [-1, 121, 2.5],
     'transition.default_minutes': [-1, 121, 'none'],
     'obligation.margin_percent': [-1, 101, 12.5],
+    'focus.extension_minutes': [0, 135, 20, '30'],
+    'focus.restart_minutes': [-1, 31, 2.5],
+    'focus.auto_continue': ['yes', 1, 'true'],
   };
   assert.deepEqual(Object.keys(outside), Object.keys(PROFILE_KEYS), 'every key is tried');
   const db = fresh();
@@ -178,6 +181,7 @@ test('profileValues is what the planner is given', () => {
     rollover: 240,
     transition: { sameContext: 10, fallback: 15, pairs: undefined },
     margin: 25,
+    session: { extension: 30, restart: 10, autoContinue: true },
   });
   assert.equal(Object.keys(values.transition.pairs).length, 11);
   assert.equal(values.transition.pairs['errand>*'], 55);
@@ -187,8 +191,9 @@ test('every key either changes where blocks may go or is listed as not doing so'
   // A key missing from SHAPE_KEYS would make a change to it look ignored: kept blocks hide it.
   assert.deepEqual([...SHAPE_KEYS, ...NOT_SHAPING].sort(), Object.keys(PROFILE_KEYS).sort());
   assert.equal(SHAPE_KEYS.filter((k) => NOT_SHAPING.includes(k)).length, 0);
-  // The margin is what Flow says about a deadline, not where a block goes.
-  assert.deepEqual(NOT_SHAPING, ['obligation.margin_percent']);
+  // The margin is what Flow says about a deadline, not where a block goes; the three keys of a focus
+  // session say how a session goes, and a session is planned from its own row, not from the profile.
+  assert.deepEqual(NOT_SHAPING, ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue']);
 });
 
 test('the safety margin is a share of the work left, 25 unless stated, from 0 to 100', () => {
@@ -199,4 +204,15 @@ test('the safety margin is a share of the work left, 25 unless stated, from 0 to
   write(db, { values: { 'obligation.margin_percent': 100 } });
   assert.equal(readProfile(db).values['obligation.margin_percent'].source, 'stated');
   assert.equal(profileValues(db).margin, 100);
+});
+
+test('a focus session: +30 minutes, a restart of 10, going on by itself; each from its range', () => {
+  const db = fresh();
+  assert.deepEqual(profileValues(db).session, { extension: 30, restart: 10, autoContinue: true });
+  write(db, { values: { 'focus.extension_minutes': 120, 'focus.restart_minutes': 0, 'focus.auto_continue': false } });
+  assert.deepEqual(profileValues(db).session, { extension: 120, restart: 0, autoContinue: false });
+  write(db, { values: { 'focus.extension_minutes': 15, 'focus.restart_minutes': 30 } });
+  assert.deepEqual(profileValues(db).session, { extension: 15, restart: 30, autoContinue: false });
+  // None of the three changes where blocks may go, so a change to them never replans from scratch.
+  for (const key of ['focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue']) assert.ok(!SHAPE_KEYS.includes(key), key);
 });

@@ -626,7 +626,7 @@ test('migration 9 adds three empty tables and changes no row', () => {
   db.prepare("INSERT INTO day_windows (id, day, start_minute, end_minute, area, created_at) VALUES ('w1', '2030-01-08', 1080, 1200, 'work', 1)").run();
   db.prepare("INSERT INTO day_state (day, started_at, start_source, created_at) VALUES ('2030-01-08', 5, 'app', 5)").run();
   const before = snapshot(db);
-  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['journal']);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 9)).applied, ['journal']);
   const after = snapshot(db);
   const added = ['journal', 'journal_changes', 'journal_open'];
   assert.deepEqual(Object.keys(after.rows).filter((t) => !added.includes(t)), Object.keys(before.rows));
@@ -652,6 +652,82 @@ test('migration 9 failing leaves schema 8, the rows as they were and a backup th
   assert.deepEqual(snapshot(db), before);
   const backup = new Database(path.join(dir, 'flow-pre-v9-7.db'), { readonly: true });
   assert.equal(schemaVersion(backup), 8);
+  assert.deepEqual(snapshot(backup).rows, before.rows);
+  backup.close();
+  db.close();
+});
+
+// ---------- migration 10: focus sessions ----------
+
+/** A database at 9 with rows in every table an act can touch, and a journal line with an image. */
+function atNine() {
+  const db = atSix({ horizonDays: 9 });
+  migrate(db, MIGRATIONS.slice(0, 9));
+  db.prepare("INSERT INTO plans (id, created_at, reason, summary, duration_ms) VALUES ('p1', 5, 'test', '{}', 1)").run();
+  db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq, locked, plan_id) VALUES ('b1', 't', 100, 200, 0, 1, 'p1')").run();
+  db.prepare("INSERT INTO captures (id, text, status, next_attempt_at, created_at, kind) VALUES ('c1', 'buy milk', 'done', 0, 0, 'capture')").run();
+  db.prepare("INSERT INTO day_state (day, started_at, start_source, created_at) VALUES ('2030-01-08', 5, 'app', 5)").run();
+  db.prepare("INSERT INTO journal (id, ts, actor, verb, summary, undoable) VALUES ('j1', 5, 'user', 'task.update', 'Changed', 1)").run();
+  db.prepare("INSERT INTO journal_changes (entry_id, tbl, row_id, op, before, after) VALUES ('j1', 'tasks', 't', 'update', '{}', '{}')").run();
+  return db;
+}
+
+test('migration 10 adds one empty table and changes no row', () => {
+  const db = atNine();
+  const before = snapshot(db);
+  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['focus-sessions']);
+  const after = snapshot(db);
+  assert.deepEqual(Object.keys(after.rows).filter((t) => t !== 'focus_sessions'), Object.keys(before.rows));
+  for (const table of Object.keys(before.rows)) assert.deepEqual(after.rows[table], before.rows[table], table);
+  assert.deepEqual(after.rows.focus_sessions, []);
+  assert.deepEqual(after.schema.filter((x) => !before.schema.some((y) => y.name === x.name)).map((x) => `${x.type} ${x.name}`).sort(),
+    ['index focus_sessions_one_open', 'index focus_sessions_rest', 'index focus_sessions_task', 'index sqlite_autoindex_focus_sessions_1', 'table focus_sessions',
+      'trigger journal_focus_sessions_delete', 'trigger journal_focus_sessions_insert']);
+  assert.ok(columns(db, 'focus_sessions').includes('rest_until'));
+  for (const gone of ['project_id', 'capture_id']) assert.ok(!columns(db, 'focus_sessions').includes(gone), gone);
+});
+
+test('a second open session is refused by the index, a second ended one is not', () => {
+  const db = mem();
+  db.pragma('foreign_keys = ON');
+  migrate(db, MIGRATIONS);
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t', 'Report', 1)").run();
+  const add = db.prepare("INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, settled_at, created_at) VALUES (?, 't', ?, ?, 1, 2, 1, 1)");
+  add.run('f1', 'running', 1);
+  assert.throws(() => add.run('f2', 'paused', 1), /UNIQUE/);
+  add.run('f3', 'ended', null);
+  add.run('f4', 'ended', null);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM focus_sessions').get().n, 3);
+});
+
+test('a session may be written before its task in one transaction, and goes with its task', () => {
+  // Deferred: an undo that puts a task and its sessions back may insert them in either order.
+  const db = mem();
+  db.pragma('foreign_keys = ON');
+  migrate(db, MIGRATIONS);
+  db.transaction(() => {
+    db.prepare("INSERT INTO focus_sessions (id, task_id, state, started_at, planned_end, settled_at, created_at) VALUES ('f1', 't', 'ended', 1, 2, 1, 1)").run();
+    db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t', 'Report', 1)").run();
+  })();
+  assert.throws(() => db.transaction(() => db.prepare("INSERT INTO focus_sessions (id, task_id, state, started_at, planned_end, settled_at, created_at) VALUES ('f2', 'none', 'ended', 1, 2, 1, 1)").run())(), /FOREIGN KEY/);
+  db.prepare("DELETE FROM tasks WHERE id = 't'").run();
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM focus_sessions').get().n, 0);
+});
+
+test('migration 10 failing leaves schema 9, the rows as they were and a backup that opens', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'flow.db');
+  const db = new Database(file);
+  atSix(undefined, db);
+  migrate(db, MIGRATIONS.slice(0, 9));
+  db.prepare("INSERT INTO journal (id, ts, actor, verb, summary) VALUES ('j1', 5, 'user', 'task.update', 'Changed')").run();
+  const before = snapshot(db);
+  const broken = { ...MIGRATIONS[9], up(d) { MIGRATIONS[9].up(d); throw new Error('disk full'); } };
+  assert.throws(() => migrate(db, [...MIGRATIONS.slice(0, 9), broken], { backupDir: dir, now: () => 7 }), /Migration 10 focus-sessions failed: disk full/);
+  assert.equal(schemaVersion(db), 9);
+  assert.deepEqual(snapshot(db), before);
+  const backup = new Database(path.join(dir, 'flow-pre-v10-7.db'), { readonly: true });
+  assert.equal(schemaVersion(backup), 9);
   assert.deepEqual(snapshot(backup).rows, before.rows);
   backup.close();
   db.close();

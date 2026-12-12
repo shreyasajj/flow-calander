@@ -1,8 +1,8 @@
-// Component: the upgrade promise of migration 009 (the journal). A data directory at schema 8, as
-// Flow left it before this phase, with tasks, a pin, an event, a day type, extra hours, a started
+// Component: the upgrade promise of migrations 009 (the journal) and 010 (focus sessions). A data
+// directory at schema 8, as Flow left it before 6a, or at schema 9, as 6a left it, with tasks, a pin, an event, a day type, extra hours, a started
 // day and a stored plan, is started on this version. Every block keeps its id and time, no row of
 // any table it had is changed, the journal is empty, and the revision is where start-up puts it on
-// the same data already at schema 9 (the control). With day shape off and on. GET /api/autonomy on
+// the same data already upgraded (the control). With day shape off and on. GET /api/autonomy on
 // it says what the code did before.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,12 +21,12 @@ import { ids } from '../support/plan-corpus.js';
 const MIN = 60 * 1000;
 const day = (ts) => new Date(ts).toISOString().slice(0, 10);
 
-/** A data directory at schema 8 with rows in every table an act can touch, and its stored plan. */
-function schemaEight(dayShape) {
+/** A data directory at schema `version` (8 or 9) with rows in every table an act can touch, and its stored plan. */
+function schemaAt(version, dayShape) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-journal-compat-'));
   const db = new Database(path.join(dataDir, 'flow.db'));
   db.pragma('journal_mode = WAL');
-  migrate(db, MIGRATIONS.slice(0, 8));
+  migrate(db, MIGRATIONS.slice(0, version));
   db.prepare("INSERT INTO settings (key, value) VALUES ('app', ?)").run(JSON.stringify({ horizonDays: 5 }));
   db.prepare("INSERT INTO settings (key, value) VALUES ('seeded', '1')").run();
   writeProfile(db, { values: { day_shape: dayShape } }, { now: 0 });
@@ -50,6 +50,10 @@ function schemaEight(dayShape) {
     else process.env.TZ = own;
   }
   db.prepare('UPDATE schedule_blocks SET locked = 1 WHERE id = (SELECT id FROM schedule_blocks ORDER BY start_ts LIMIT 1)').run();
+  if (version >= 9) {
+    db.prepare("INSERT INTO journal (id, ts, actor, verb, summary, undoable) VALUES ('j1', ?, 'user', 'task.update', 'Changed ‘Report’', 1)").run(now - MIN);
+    db.prepare("INSERT INTO journal_changes (entry_id, tbl, row_id, op, before, after) VALUES ('j1', 'tasks', 'w1', 'update', '{}', '{}')").run();
+  }
   db.close();
   return dataDir;
 }
@@ -61,22 +65,23 @@ const dump = (dataDir) => {
       rows: Object.fromEntries(TABLES.map((t) => [t, db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()])),
       journal: ['journal', 'journal_changes', 'journal_open'].map((t) => (db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(t) ? db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n : null)),
       version: db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v,
+      sessions: db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'focus_sessions'").get() ? db.prepare('SELECT COUNT(*) AS n FROM focus_sessions').get().n : null,
     };
   } finally {
     db.close();
   }
 };
 
-for (const dayShape of [false, true]) {
-  test(`a database at schema 8 upgrades through 009 with every row and block as it was (day shape ${dayShape ? 'on' : 'off'})`, async () => {
-    const legacy = schemaEight(dayShape);
+for (const [version, dayShape] of [[8, false], [8, true], [9, false], [9, true]]) {
+  test(`a database at schema ${version} upgrades through ${version === 8 ? '009 and 010' : '010'} with every row and block as it was (day shape ${dayShape ? 'on' : 'off'})`, async () => {
+    const legacy = schemaAt(version, dayShape);
     const control = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-journal-control-'));
     fs.copyFileSync(path.join(legacy, 'flow.db'), path.join(control, 'flow.db'));
     const controlDb = new Database(path.join(control, 'flow.db'));
     migrate(controlDb, MIGRATIONS);
     controlDb.close();
     const before = dump(legacy);
-    assert.equal(before.version, 8);
+    assert.equal(before.version, version);
     const seen = {};
     try {
       for (const [name, dir] of [['upgraded', legacy], ['control', control]]) {
@@ -93,16 +98,18 @@ for (const dayShape of [false, true]) {
         }
       }
       const after = dump(legacy);
-      assert.equal(after.version, 9);
-      assert.deepEqual(after.journal, [0, 0, 0], 'the journal starts empty');
+      assert.equal(after.version, MIGRATIONS.length);
+      assert.deepEqual(after.journal, version === 8 ? [0, 0, 0] : [1, 1, 0], 'the journal starts empty, or keeps what it held');
+      assert.equal(after.sessions, 0, 'no session is made');
       assert.deepEqual(after.rows, before.rows, 'no row of any table it had is changed, and no plan is added');
       const stored = before.rows.schedule_blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked })).sort((a, b) => a.start_ts - b.start_ts);
       assert.ok(stored.length >= 4, `${stored.length} blocks stored`);
       assert.deepEqual(seen.upgraded.blocks.sort((a, b) => a.start_ts - b.start_ts), stored);
       assert.ok(Number.isInteger(seen.upgraded.revision), 'a revision is read');
       assert.deepEqual(seen.upgraded.autonomy.slice(0, 3), [['plan.replan', 'auto'], ['capture.create_task', 'auto'], ['buddy.create_task', 'notify']]);
-      assert.deepEqual(seen.upgraded, seen.control, 'the same blocks and revision as start-up gives the same data at schema 9');
-      assert.equal(fs.readdirSync(path.join(legacy, 'backups')).filter((f) => /^flow-pre-v9-\d+\.db$/.test(f)).length, 1, 'a backup was made');
+      assert.deepEqual(seen.upgraded, seen.control, 'the same blocks and revision as start-up gives the same data already upgraded');
+      const backup = new RegExp(`^flow-pre-v${version + 1}-\\d+\\.db$`);
+      assert.equal(fs.readdirSync(path.join(legacy, 'backups')).filter((f) => backup.test(f)).length, 1, 'a backup was made');
     } finally {
       fs.rmSync(legacy, { recursive: true, force: true });
       fs.rmSync(control, { recursive: true, force: true });

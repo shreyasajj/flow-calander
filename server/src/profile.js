@@ -27,9 +27,15 @@ export const PROFILE_KEYS = {
   // The safety margin before a date: a share of the work left (at least 15 minutes), counted in
   // time the task could be worked on (obligations.js). It moves no block.
   'obligation.margin_percent': { default: 25, spec: v.integer({ min: 0, max: 100 }) },
+  // A focus session (focus-sessions.js): how much "+30 min" and going on by itself add, the minutes
+  // after a long interruption that are held but not counted (0: none), and whether a session goes on
+  // by itself while nothing is in the way (the autonomy class session.continue). No Settings row.
+  'focus.extension_minutes': { default: 30, spec: minutes(15, 120) },
+  'focus.restart_minutes': { default: 10, spec: v.integer({ min: 0, max: 30 }) },
+  'focus.auto_continue': { default: true, spec: v.boolean },
 };
 /** Keys that change nothing about where blocks go: what is said about the plan, not the plan. */
-export const NOT_SHAPING = ['obligation.margin_percent'];
+export const NOT_SHAPING = ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue'];
 /** Keys whose change alters where blocks may go: a change to one of them replans from scratch (Task 12). */
 export const SHAPE_KEYS = Object.keys(PROFILE_KEYS).filter((key) => !NOT_SHAPING.includes(key));
 
@@ -63,7 +69,8 @@ export function readProfile(db) {
 /**
  * Plain values for code: { day_shape, focus: { preferred, min, max }, recovery: { minutes, min },
  * smallTask, utilisation, sleep: { bedtime, minutes }, rollover, transition: { sameContext, fallback,
- * pairs: { 'from>to': minutes } }, margin (percent) }
+ * pairs: { 'from>to': minutes } }, margin (percent), session: { extension, restart (minutes),
+ * autoContinue } }
  */
 export function profileValues(db) {
   const { values, transitions } = readProfile(db);
@@ -82,6 +89,7 @@ export function profileValues(db) {
       pairs: Object.fromEntries(transitions.map((t) => [pairKey(t.from, t.to), t.minutes])),
     },
     margin: get('obligation.margin_percent'),
+    session: { extension: get('focus.extension_minutes'), restart: get('focus.restart_minutes'), autoContinue: get('focus.auto_continue') },
   };
 }
 
