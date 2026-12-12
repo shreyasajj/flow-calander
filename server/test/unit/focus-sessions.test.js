@@ -773,8 +773,8 @@ test('at until with a planner that throws, the session ends at its until, the li
   assert.equal(quietly(() => db.transaction(() => advanceSessions(db, session.until + MIN, broken))())[0], null, 'a second pass does nothing');
 });
 
-test('a minute after until with a planner that throws, Pause, Stop and Done answer as after any lapse, never with the planner\'s error', () => {
-  for (const verb of ['pause', 'stop', 'complete']) {
+test('a minute after until with a planner that throws, Pause answers as after any lapse, never with the planner\'s error', () => {
+  for (const verb of ['pause']) {
     const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }] });
     const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
     const broken = { ...deps, getSettings: () => { throw new Error('planner down'); } };
@@ -784,6 +784,34 @@ test('a minute after until with a planner that throws, Pause, Stop and Done answ
     assert.deepEqual([sessions(db)[0].ended_how, sessions(db)[0].ended_at], ['lapsed', session.until], verb);
     assert.equal(task(db, 'a').done_minutes, 60, verb);
   }
+});
+
+test('Done or Stop on a session that ended at its time in the last hour: Done marks the task done, Stop says when it ended; later, nothing is running', () => {
+  for (const verb of ['stop', 'complete']) {
+    const { db, deps } = setup({ tasks: [{ id: 'a', title: 'Report', duration_minutes: 600 }] });
+    const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
+    const broken = { ...deps, getSettings: () => { throw new Error('planner down'); } };
+    const out = quietly(() => changeSession(db, session.until + MIN, broken, verb))[0];
+    assert.deepEqual([out.already_ended, out.session, out.ended.id, out.ended.ended_how], [true, null, session.id, 'lapsed'], verb);
+    assert.equal(task(db, 'a').status, verb === 'complete' ? 'done' : 'todo', verb);
+    assert.equal(out.said, verb === 'complete' ? 'It already ended at 11 AM. ‘Report’ is marked done.' : 'It already ended at 11 AM.', verb);
+    assert.equal(task(db, 'a').done_minutes, 60, verb);
+    if (verb === 'complete') {
+      assert.equal(out.journal.undoable, true);
+      undo(db, out.journal.id, session.until + 2 * MIN, deps);
+      assert.equal(task(db, 'a').status, 'todo');
+    }
+    // Another session's id, or more than an hour after: nothing is running.
+    refused(() => changeSession(db, session.until + 2 * MIN, deps, verb, { sessionId: 'other' }), 'no_session');
+    refused(() => changeSession(db, session.until + 61 * MIN, deps, verb), 'no_session');
+  }
+  // Done on a task closed since: said, nothing more.
+  const { db, deps } = setup({ tasks: [{ id: 'a', title: 'Report', duration_minutes: 600 }] });
+  const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
+  const broken = { ...deps, getSettings: () => { throw new Error('planner down'); } };
+  quietly(() => db.transaction(() => advanceSessions(db, session.until + MIN, broken))());
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'a'").run();
+  assert.deepEqual([changeSession(db, session.until + 2 * MIN, deps, 'complete').journal, changeSession(db, session.until + 2 * MIN, deps, 'complete').said], [null, 'It already ended at 11 AM.']);
 });
 
 test('the first tick after a long outage: a session lapses at until, a pause is released at fifteen minutes in, and a second tick does nothing', () => {

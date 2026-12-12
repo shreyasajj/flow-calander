@@ -251,10 +251,22 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds �
       } else if (VERBS.includes(op)) {
         const out = tryIt(() => changeSession(db, now, deps, op));
         if (out) {
-          // F13: the same step again is refused and writes nothing (a resume of a running session, a stop of none, …).
+          // F13: the same step again is refused, or (Stop or Done just after a session ended at its time)
+          // answered with when it ended, and writes nothing (a resume of a running session, a stop of none, …).
           const row = lastRow(db);
-          assert.throws(() => changeSession(db, now, deps, op), (e) => e instanceof SessionError && ['invalid_transition', 'no_session'].includes(e.code), at);
+          const journal = db.prepare('SELECT COUNT(*) AS n FROM journal').get().n;
+          let again = null;
+          try {
+            again = changeSession(db, now, deps, op);
+          } catch (e) {
+            assert.ok(e instanceof SessionError && ['invalid_transition', 'no_session'].includes(e.code), at);
+          }
+          if (again) {
+            assert.deepEqual([again.already_ended, again.journal], [true, null], at);
+            seen['done or stop after it ended'] = (seen['done or stop after it ended'] ?? 0) + 1;
+          }
           assert.equal(lastRow(db), row, at);
+          assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal').get().n, journal, at);
           // Two pauses in five: the owner stays away a quarter of an hour or more, and the next step finds it released.
           if (op === 'pause' && rnd() < 0.4) now += int(15, 20) * MIN;
         }

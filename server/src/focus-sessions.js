@@ -387,6 +387,10 @@ export function startSession(db, now, deps, { taskId, minutes, since, force = fa
 export function changeSession(db, now, deps, verb, { sessionId, actor, captureId } = {}) {
   return db.transaction(() => {
     advanceSessions(db, now, deps);
+    // Done or Stop on a session that ended at its time in the last hour (a button pressed late):
+    // Done marks the task done; Stop says when it ended. Both are answered as done.
+    const lapsed = !openRow(db) && (verb === 'complete' || verb === 'stop') ? endedSession(db, now) : null;
+    if (lapsed && (sessionId == null || sessionId === lapsed.id)) return afterLapse(db, now, deps, verb, lapsed, { actor, captureId });
     const s = named(db, now, sessionId);
     const before = readPlan(db);
     let row;
@@ -415,6 +419,24 @@ export function changeSession(db, now, deps, verb, { sessionId, actor, captureId
       schedule, consequences: { moved: movedNow(before, schedule, now, db), short: shortNow(before, schedule, db) }, journal,
     };
   })();
+}
+
+/** Done or Stop on a session that lapsed in the last hour: the task marked done (an act, undone as any), or nothing but what happened. */
+function afterLapse(db, now, deps, verb, ended, { actor, captureId }) {
+  const task = taskOf(db, ended.task_id);
+  const said = `It already ended at ${clockOf(ended.ended_at)}.`;
+  if (verb === 'stop' || !['todo', 'in_progress'].includes(task.status)) {
+    return { session: null, ended, task, schedule: readPlan(db), consequences: { moved: [], short: [] }, journal: null, already_ended: true, said };
+  }
+  const before = readPlan(db);
+  const { journal, ...after } = actOn(db, { ...who({ actor, captureId }), verb: 'task.done', summary: `${quoted(task.title)} marked done`, entity: { type: 'task', id: task.id } },
+    () => db.prepare("UPDATE tasks SET status = 'done', completed_at = COALESCE(completed_at, ?), version = version + 1, updated_at = ? WHERE id = ?").run(now, now, task.id), clock(deps, now));
+  const schedule = planAfter(db, 'task.changed', now, deps, after);
+  deps.emit('focus.changed', { session_id: ended.id });
+  return {
+    session: null, ended, task: taskOf(db, task.id), schedule,
+    consequences: { moved: movedNow(before, schedule, now, db), short: shortNow(before, schedule, db) }, journal, already_ended: true, said: `${said} ${quoted(task.title)} is marked done.`,
+  };
 }
 
 /**
