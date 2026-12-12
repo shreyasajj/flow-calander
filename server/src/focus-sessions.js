@@ -273,8 +273,8 @@ function factStep(db, now, deps, s, verb, ctx, meta) {
  * Start a session (Tasks 17, 18). Without `taskId`: the task of Today's next action, else
  * nothing_to_start. The same task already open: returned, `already_running`, nothing written.
  * Another task open: that one is stopped first (`switch`, a fact). `since`: the id of the newest
- * lapsed session of that task, ended less than three hours ago ("I kept working"): the new session
- * starts at its until.
+ * lapsed session of that task, ended less than three hours ago, with no session begun since its until
+ * ("I kept working"): the new session starts at its until.
  * → { session, already_running, ended, overlaps, schedule, consequences: { moved, short }, journal }
  */
 export function startSession(db, now, deps, { taskId, minutes, since, force = false, actor, captureId } = {}) {
@@ -297,7 +297,9 @@ export function startSession(db, now, deps, { taskId, minutes, since, force = fa
     let continues = null;
     if (since !== undefined && since !== null) {
       const last = db.prepare('SELECT * FROM focus_sessions WHERE task_id = ? ORDER BY started_at DESC LIMIT 1').get(id);
-      if (!last || last.id !== since || last.ended_how !== 'lapsed' || now - last.ended_at > 3 * 60 * MIN || open) throw new SessionError('invalid', 'That session cannot be continued', { fields: { since: 'invalid' } });
+      // Any session (of any task) begun since its until ran in that time: counting from there again would count those minutes twice.
+      const between = last && db.prepare('SELECT 1 FROM focus_sessions WHERE id <> ? AND started_at >= ?').get(last.id, last.until);
+      if (!last || last.id !== since || last.ended_how !== 'lapsed' || now - last.ended_at > 3 * 60 * MIN || open || between) throw new SessionError('invalid', 'That session cannot be continued', { fields: { since: 'invalid' } });
       from = last.until;
       continues = last.id;
     }

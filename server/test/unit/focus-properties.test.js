@@ -34,7 +34,7 @@ const MONDAY = new Date(2030, 0, 7).getTime();
 const SEEDS = Number(process.env.FOCUS_SEEDS ?? 120);
 const STEPS = 36;
 const VERBS = ['pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon'];
-const OPS = ['start', 'start', 'start', ...VERBS, 'extend', 'extend', 'report', 'advance', 'advance', 'until', 'tick', 'tick', 'reset', 'timeoff', 'reopen', 'undo', 'undo', 'elsewhere', 'delete'];
+const OPS = ['start', 'start', 'start', ...VERBS, 'extend', 'extend', 'report', 'advance', 'advance', 'until', 'tick', 'tick', 'reset', 'timeoff', 'reopen', 'undo', 'undo', 'elsewhere', 'delete', 'since'];
 
 let n = 0;
 const uid = () => `id${++n}`;
@@ -128,7 +128,7 @@ function wentOn(db, now, s, before, planBefore, at, prior) {
 }
 
 test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã— ${STEPS} steps)`, () => {
-  const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release', 'plan-only undone'].map((k) => [k, 0]));
+  const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release', 'plan-only undone', 'kept working'].map((k) => [k, 0]));
   for (let seed = 1; seed <= SEEDS; seed++) {
     const rnd = seeded(9100 + seed * 13);
     const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
@@ -247,6 +247,10 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
         if (held && held.until > now && (held.state === 'running' || (held.pause_kind === 'pause'))) {
           assert.ok(readPlan(db).blocks.some((b) => b.task_id === held.task_id && b.start_ts <= now && b.end_ts === held.until), `${at}: the held block reaches until`);
         }
+      } else if (op === 'since') {
+        // "I kept working" on the newest lapsed session (refused when anything ran after it).
+        const last = db.prepare("SELECT * FROM focus_sessions WHERE ended_how = 'lapsed' ORDER BY ended_at DESC LIMIT 1").get();
+        if (last && tryIt(() => startSession(db, now, deps, { taskId: last.task_id, since: last.id }))) seen['kept working'] += 1;
       } else if ((op === 'elsewhere' || op === 'delete') && tasks.length) {
         // As PATCH /api/tasks/:id { status: 'done' } and DELETE /api/tasks/:id do it: the session closed first, then the act, in one transaction.
         const id = rnd() < 0.6 && openRow(db) ? openRow(db).task_id : pick(tasks);
@@ -319,6 +323,15 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
       // F10: counted once, and only time that ran: never more than the clock moved, never past until.
       assert.ok(rows.reduce((a, s) => a + s.counted_minutes, 0) <= Math.floor((now - t0) / MIN), at);
       for (const s of rows) assert.ok(s.counted_minutes * MIN <= Math.max(0, (s.ended_at ?? now) - s.started_at), `${at}: session ${s.id}`);
+      // Over the time sessions covered, taken together: never more minutes counted than that time ("I kept working" counts no minute twice).
+      const spans = rows.map((s) => [s.started_at, Math.min(s.ended_at ?? now, now)]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+      let covered = 0;
+      let reach = -Infinity;
+      for (const [a, b] of spans) {
+        covered += Math.max(0, b - Math.max(a, reach));
+        reach = Math.max(reach, b);
+      }
+      assert.ok(rows.reduce((sum, s) => sum + s.counted_minutes, 0) <= Math.floor(covered / MIN), `${at}: more minutes counted than the sessions covered`);
 
       // F18: a stopped task rests: none of its blocks starts before the time it held ran out.
       for (const s of rows.filter((x) => x.rest_until !== null && x.rest_until > now)) {
@@ -333,9 +346,9 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
   }
   if (process.env.FOCUS_SEEN) console.log(JSON.stringify(seen));
   // The sequences are not trivial.
-  for (const k of ['start', 'pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon', 'extend', 'tick', 'reset', 'timeoff', 'undo', 'elsewhere', 'delete']) assert.ok(seen[k] >= SEEDS / 2, `${k}: ${seen[k]}`);
+  for (const k of ['start', 'pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon', 'extend', 'tick', 'reset', 'timeoff', 'undo', 'elsewhere', 'delete', 'since']) assert.ok(seen[k] >= SEEDS / 2, `${k}: ${seen[k]}`);
   for (const k of ['granted', 'undone', 'undo refused', 'rested', 'short named', 'focus.lapse', 'focus.release']) assert.ok(seen[k] >= SEEDS / 20, `${k}: ${seen[k]}`);
-  assert.ok(seen['plan-only undone'] >= SEEDS / 40, `plan-only undone: ${seen['plan-only undone']}`);
+  for (const k of ['plan-only undone', 'kept working']) assert.ok(seen[k] >= SEEDS / 40, `${k}: ${seen[k]}`);
 });
 
 test(`going on by itself costs nothing (F12, ${SEEDS} seeds, lighter weeks; half of them started on the planned block)`, () => {

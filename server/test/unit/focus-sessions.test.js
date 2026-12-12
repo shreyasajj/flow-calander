@@ -631,3 +631,15 @@ test('a stopped or switched task does not rest past the latest start that still 
   changeSession(db, T0 + 20 * MIN, deps, 'stop');
   assert.equal(sessions(db)[0].rest_until, session.until);
 });
+
+test('"I kept working" is refused once another session ran after the lapse: the same minutes are never counted twice', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }, { id: 'b', duration_minutes: 600 }] });
+  writeProfile(db, { values: { 'focus.auto_continue': false } }, { now: 1 });
+  const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 30 });
+  assert.equal(db.transaction(() => advanceSessions(db, session.until + 5 * MIN, deps))(), 'lapsed');
+  startSession(db, session.until + 5 * MIN, deps, { taskId: 'b', minutes: 60 });
+  changeSession(db, session.until + 60 * MIN, deps, 'stop');
+  refused(() => startSession(db, session.until + 66 * MIN, deps, { taskId: 'a', since: session.id }), 'invalid');
+  const counted = db.prepare('SELECT SUM(done_minutes) AS n FROM tasks').get().n;
+  assert.ok(counted <= 30 + 66, `${counted} minutes counted in 96 minutes of clock`);
+});
