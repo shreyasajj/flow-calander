@@ -809,7 +809,7 @@ Everything here is additive. A session is the owner saying what they are working
 - `state`: `running`, `paused` (`pause_kind`: `pause` or `interruption`), `ended` (`ended_how`: `done`, `stopped`, `abandoned`, `lapsed`, `switched`). `until`: the end of the time the session holds (`null` once interrupted or ended). `planned_end`: the `until` it started with. `planned`: it started on a block the plan had for that task.
 - `active_minutes`: the minutes it ran, paused time excluded. They are added to the task when the session pauses, stops, ends or is marked done; never twice, and minutes reported meanwhile (`PATCH /api/tasks/:id`) are not counted again.
 - `held`: the plan keeps its time (`running`, or a short pause until `until`); `false` after an interruption or a released pause.
-- `rest_until`: after **Stop for now** or an interruption, the task is not planned again before the time the session held runs out (unless a session on it starts again).
+- `rest_until`: after **Stop for now**, a switch or an interruption, the task is not planned again before the time the session held runs out (unless a session on it starts again), but never so long that its hard date becomes short: then it rests until the latest quarter hour that still meets the date, or not at all (`null`). The page says a session a start stopped ("Stopped “Email” after 25 min.") and each hard date a step made short (`consequences.short`) on Today for a minute; the phone says the first in a notification after Start.
 - `step_minutes`: what **+30 min** asks for (profile `focus.extension_minutes`).
 
 ### 4d.2 Routes

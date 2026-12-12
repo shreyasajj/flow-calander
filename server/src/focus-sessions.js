@@ -7,6 +7,7 @@ import { step, settle, stateOf, SUBSTANTIAL_MS } from './focus.js';
 import { note, quoted, clockOf } from './journal.js';
 import { replan, planInput, actOn, sessionsForPlan, heldNow } from './scheduler.js';
 import { readPlan } from './plan-store.js';
+import { planSchedule } from './plan.js';
 import { profileValues } from './profile.js';
 import { boundaries, eventTravel, contextAt } from './freedom.js';
 import { travelOf } from './plan-shape.js';
@@ -99,6 +100,35 @@ function trimBlock(db, taskId, at) {
   return b.id;
 }
 
+/**
+ * How long a task ended or interrupted at `now` rests (`want`: the until it had held): the whole
+ * time, unless that makes its hard date short when not resting would not; then until the latest
+ * quarter hour that still meets it (the earlier of `want` and the latest start), or not at all. The
+ * minutes are already on the task (facts first). → rest_until | null
+ */
+function fairRest(db, now, deps, taskId, want) {
+  const task = taskOf(db, taskId);
+  if (!want || want <= now || task.deadline_kind !== 'hard' || task.deadline_ts == null || task.deadline_ts <= now) return want ?? null;
+  const read = planInput(db, now, deps);
+  const { session: _held, ...base } = read;
+  const short = (until) => {
+    const tasks = base.tasks.map((t) => (t.id === taskId && until > now ? { ...t, earliest_start_ts: Math.max(t.earliest_start_ts ?? until, until) } : t));
+    const rested = until > now ? { ...(base.rested ?? {}), [taskId]: until } : base.rested;
+    return planSchedule({ ...base, tasks, ...(rested ? { rested } : {}), options: false }).issues
+      .some((i) => i.task_id === taskId && (i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small'));
+  };
+  if (!short(want) || short(now)) return short(want) ? null : want;
+  // The latest quarter hour of rest that still meets the date: short(lo) is false, short(hi) is true.
+  let lo = 0;
+  let hi = Math.ceil((want - now) / STEP);
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (short(now + mid * STEP)) hi = mid;
+    else lo = mid;
+  }
+  return lo ? now + lo * STEP : null;
+}
+
 /** Settle and apply one step outside any act: the minutes, the block, and the row's counters. → { row (the next row, not yet written), added } */
 function facts(db, now, s, verb, ctx = {}) {
   const task = taskOf(db, s.task_id);
@@ -110,6 +140,8 @@ function facts(db, now, s, verb, ctx = {}) {
   }
   const blockId = r.trim_to != null ? trimBlock(db, s.task_id, r.trim_to) : null;
   const row = { ...r.session, block_id: r.session.block_id ?? blockId };
+  // A task does not rest past what its hard date allows (the session is no longer held: its row is ended or interrupted).
+  if (row.rest_until && row.rest_until !== s.rest_until && ctx.deps) row.rest_until = fairRest(db, now, ctx.deps, s.task_id, row.rest_until);
   return { row, added, result: r };
 }
 
@@ -228,7 +260,7 @@ const afterMinutes = (s) => {
 
 /** One owner step recorded as a fact (pause, resume, interrupt, stop, abandon, switch): facts, then a line that keeps them. */
 function factStep(db, now, deps, s, verb, ctx, meta) {
-  const { row, added } = facts(db, now, s, verb, ctx);
+  const { row, added } = facts(db, now, s, verb, { ...ctx, deps });
   const task = taskOf(db, s.task_id);
   const { journal, link } = actOn(db, {
     ...meta, verb: `focus.${verb}`, images: false, whyNot: 'fact', entity: { type: 'task', id: s.task_id },
@@ -442,7 +474,7 @@ export function advanceSessions(db, now, deps) {
     return 'lapsed';
   }
   if (s.state === 'paused' && s.pause_kind === 'pause' && (s.paused_at + SUBSTANTIAL_MS <= now || s.until <= now)) {
-    const { row } = facts(db, now, s, 'interrupt', { by: 'system' });
+    const { row } = facts(db, now, s, 'interrupt', { by: 'system', deps });
     system('focus.release', 'session.close', { why: s.until <= now ? 'until' : 'paused' }, `${quoted(task.title)}: its held time is free again`, row);
     return 'released';
   }

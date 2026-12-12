@@ -224,7 +224,7 @@ export default function Today({
       </header>
       {resetNote && (
         <div className="today-reset-said" role="status">
-          <p>{resetNote.said}</p>
+          {resetNote.said && <p>{resetNote.said}</p>}
           {resetNote.cautions.map((c) => <p key={c} className="today-caution">⚠ {c}</p>)}
         </div>
       )}

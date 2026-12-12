@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { get, post, put, patch, del, apiUrl } from './api.js';
 import { zoneToFollow } from './timezone.js';
-import { timeAgo, daysToLoad, todayOf, todayValidUntil, describeReset } from './utils.js';
+import { timeAgo, daysToLoad, todayOf, todayValidUntil, describeReset, describeSessionChange } from './utils.js';
 import { platform } from './platform.js';
 import {
   flushCaptureQueue, unsentCaptures, waitingCaptures, discardUnsent, holdCapture, heldCaptures, releaseHeld, dropHeld, captureOrQueue, KEPT_ON_DEVICE,
@@ -141,7 +141,7 @@ export default function App() {
   const [startAsked, setStartAsked] = useState(false); // a host or a link asked to start the day
   const [resetAsked, setResetAsked] = useState(false); // the app was launched to reset the day
   const [resetting, setResetting] = useState(false);
-  const [resetNote, setResetNote] = useState(null); // what the last reset did, shown for a minute
+  const [resetNote, setResetNote] = useState(null); // what the last reset (or session step) did, shown for a minute
   const [settings, setSettings] = useState(null);
   const [modal, setModal] = useState(null);
   const [toast, setToast] = useState('');
@@ -448,6 +448,9 @@ export default function App() {
   // A session step answered (or null: the session had changed): the plan it made at once, then Today and the rest read again.
   const focusChanged = useCallback((reply) => {
     if (Array.isArray(reply?.schedule?.blocks)) setSchedule(reply.schedule);
+    // A session another start stopped, and a date a step made short, are said on Today for a minute.
+    const said = describeSessionChange(reply);
+    if (said) setResetNote(said);
     refresh().catch(() => {});
   }, [refresh]);
   // "Start now" in a task's form: started, the form closes on Today; refused, the form says why (it throws).

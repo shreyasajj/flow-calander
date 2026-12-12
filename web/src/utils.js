@@ -756,6 +756,18 @@ export function describeSession(session, now, asOf) {
   return { state: null, line: session.title };
 }
 
+/**
+ * What a session step did that the page says once on Today: the session another start stopped
+ * ("Stopped “Mow the lawn” after 25 min.") and each hard date it made short ("“Tax return” is now
+ * short for Fri 12:00."), after a switch or a Stop. → { said: string | null, cautions: [string] } | null
+ */
+export function describeSessionChange(reply, now = Date.now()) {
+  if (!reply) return null;
+  const said = reply.ended?.ended_how === 'switched' ? `Stopped ${quoted(reply.ended.title)} after ${fmtMinutes(reply.ended.active_minutes)}.` : null;
+  const cautions = (reply.consequences?.short ?? []).map((x) => `${quoted(x.title)} is now short for ${fmtWhen(x.deadline_ts, now)}.`);
+  return said || cautions.length ? { said, cautions } : null;
+}
+
 /** A session the clock ended (Today's `session_ended`): "“Write report” ended at 16:00.", or null. */
 export function describeSessionEnded(ended, now) {
   if (!ended) return null;

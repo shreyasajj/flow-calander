@@ -333,3 +333,14 @@ describe('the words of recent changes', () => {
     expect(describeLevel('later')).toBeNull();
   });
 });
+
+describe('describeSessionChange', () => {
+  it('says what a switch stopped and each date made short; nothing to say is null', async () => {
+    const { describeSessionChange } = await import('../../src/utils.js');
+    expect(describeSessionChange(null)).toBeNull();
+    expect(describeSessionChange({ ended: { ended_how: 'stopped', title: 'A', active_minutes: 5 }, consequences: { short: [] } })).toBeNull();
+    const now = new Date(2030, 0, 7, 14).getTime();
+    expect(describeSessionChange({ consequences: { short: [{ title: 'Tax', deadline_ts: new Date(2030, 0, 7, 16).getTime() }] } }, now).said).toBeNull();
+    expect(describeSessionChange({ ended: { ended_how: 'switched', title: 'A', active_minutes: 80 } }, now)).toEqual({ said: 'Stopped “A” after 1 h 20 min.', cautions: [] });
+  });
+});

@@ -2119,6 +2119,25 @@ describe('<App> focus sessions (a server from 6b on)', () => {
     expect(screen.queryByRole('button', { name: 'Start now' })).toBeNull();
   });
 
+  it('Start now while another session runs says on Today what it stopped, and a date it made short', async () => {
+    const other = { ...running(Date.now()), id: 's0', task_id: 't2', title: 'Mow the lawn' };
+    const data = { ...sampleData(), today: { ...todayInfo(Date.now()), can: CAN, session: other, session_ended: null } };
+    installFakeServer({ data, routes: { 'POST /focus/start': () => {
+      data.today = { ...data.today, session: running(Date.now()) };
+      return {
+        session: running(Date.now()), ended: { ...other, state: 'ended', ended_how: 'switched', active_minutes: 25 }, schedule: { blocks: [], health: {} }, journal: null,
+        consequences: { moved: [], short: [{ task_id: 't3', title: 'Tax return', deadline_ts: Date.now() + 3600e3 }] },
+      };
+    } } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(screen.getAllByRole('button', { name: /tasks/i })[0]);
+    await userEvent.click(await screen.findByText('Write report'));
+    await userEvent.click(screen.getByRole('button', { name: 'Start now' }));
+    expect(await screen.findByText('Stopped “Mow the lawn” after 25 min.')).toBeInTheDocument();
+    expect(screen.getByText(/“Tax return” is now short for/)).toBeInTheDocument();
+  });
+
   it('a server without focus (6a) shows none of it, also when it sends a session', async () => {
     const data = { ...sampleData(), today: { ...todayInfo(Date.now()), can: { undo: true, reset: true, take: true }, session: running(Date.now()) } };
     installFakeServer({ data });

@@ -9,6 +9,7 @@ import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan } from '../../src/scheduler.js';
 import { undo } from '../../src/undo.js';
+import { readPlan } from '../../src/plan-store.js';
 import { getLine } from '../../src/journal.js';
 import { writeProfile } from '../../src/profile.js';
 import {
@@ -38,6 +39,7 @@ function setup({ tasks = [], events = [] } = {}) {
   replan(db, 'test', T0 - H, deps, { inputsChanged: true });
   return { db, deps, emitted };
 }
+const readPlanIssues = (db) => readPlan(db).issues.filter((i) => ['hard_deadline_miss', 'window_too_small'].includes(i.kind));
 const blocksOf = (db, taskId) => db.prepare('SELECT id, start_ts, end_ts, locked FROM schedule_blocks WHERE task_id = ? ORDER BY start_ts').all(taskId);
 const allBlocks = (db) => db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks ORDER BY start_ts, id').all();
 const task = (db, id) => db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
@@ -602,4 +604,30 @@ test('deleting a task whose session runs ends the session first, with a line; an
     assert.equal(currentSession(db, T0 + 12 * MIN).task_id, 'review');
     assert.equal(task(db, 'report').status, 'todo');
   }
+});
+
+test('a stopped or switched task does not rest past the latest start that still meets its hard date', () => {
+  for (const off of [true, false]) {
+    for (const how of ['stop', 'switch', 'interrupt']) {
+      const name = `${off ? 'off' : 'on'} ${how}`;
+      const world = setup({ tasks: [{ id: 'due', duration_minutes: 90, deadline_ts: T0 + 2 * H, deadline_kind: 'hard', priority: 'high' }, { id: 'b', duration_minutes: 60 }] });
+      if (off) shapeOff(world);
+      const { db, deps } = world;
+      const { session } = startSession(db, T0, deps, { taskId: 'due', minutes: 120, force: true });
+      const out = how === 'switch' ? startSession(db, T0 + 20 * MIN, deps, { taskId: 'b' }) : changeSession(db, T0 + 20 * MIN, deps, how);
+      const row = sessions(db).find((s) => s.id === session.id);
+      assert.ok(row.rest_until === null || row.rest_until <= T0 + 50 * MIN, `${name}: rests until ${row.rest_until && new Date(row.rest_until).toISOString()}`);
+      // Day shape off, seventy minutes fit before the date: a stop or an interruption leaves nothing
+      // short. On, the break after a session may cost it, whatever the rest, and a switch's new session
+      // takes time of its own: then the reply names it.
+      const missed = readPlanIssues(db).some((i) => i.task_id === 'due');
+      if (off && how !== 'switch') assert.equal(missed, false, name);
+      assert.deepEqual(out.consequences.short.map((x) => x.task_id), missed ? ['due'] : [], name);
+    }
+  }
+  // A task with no date, or a date the rest does not touch, rests the whole time.
+  const { db, deps } = two();
+  const { session } = startSession(db, T0, deps, { taskId: 'report', minutes: 90 });
+  changeSession(db, T0 + 20 * MIN, deps, 'stop');
+  assert.equal(sessions(db)[0].rest_until, session.until);
 });
