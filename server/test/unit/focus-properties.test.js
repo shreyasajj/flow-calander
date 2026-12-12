@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { replan, replanIfDue, planInput, actOn } from '../../src/scheduler.js';
+import { replan, replanIfDue, planInput, actOn, startMyDay } from '../../src/scheduler.js';
 import { readPlan } from '../../src/plan-store.js';
 import { undo, UndoError } from '../../src/undo.js';
 import { resetMyDay } from '../../src/reset.js';
@@ -34,7 +34,7 @@ const MONDAY = new Date(2030, 0, 7).getTime();
 const SEEDS = Number(process.env.FOCUS_SEEDS ?? 120);
 const STEPS = 36;
 const VERBS = ['pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon'];
-const OPS = ['start', 'start', 'start', ...VERBS, 'extend', 'extend', 'report', 'advance', 'advance', 'until', 'tick', 'tick', 'reset', 'timeoff', 'reopen', 'undo', 'undo', 'elsewhere', 'delete', 'since'];
+const OPS = ['start', 'start', 'start', ...VERBS, 'extend', 'extend', 'report', 'advance', 'advance', 'until', 'tick', 'tick', 'reset', 'timeoff', 'reopen', 'undo', 'undo', 'elsewhere', 'delete', 'since', 'startday'];
 
 let n = 0;
 const uid = () => `id${++n}`;
@@ -92,6 +92,20 @@ function costs(db, now, blocks) {
   return { short, unplanned };
 }
 
+/** What an undo of a start must give back: the tasks (less version and updated_at), the sessions, the stored blocks. */
+const snapshot = (db) => ({
+  tasks: all(db, 'SELECT * FROM tasks ORDER BY id').map(({ version: _v, updated_at: _u, ...t }) => t),
+  sessions: sessions(db),
+  blocks: all(db, 'SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks ORDER BY start_ts, id'),
+});
+
+/** How far the task's blocks (its pins too) cover the time from `now` without a gap. */
+function heldTo(db, taskId, now) {
+  let at = now;
+  for (const b of readPlan(db).blocks.filter((x) => x.task_id === taskId).sort((x, y) => x.start_ts - y.start_ts)) if (b.start_ts <= at && b.end_ts > at) at = b.end_ts;
+  return at;
+}
+
 /** The open session's row with every column, or null. */
 const openRow = (db) => db.prepare('SELECT * FROM focus_sessions WHERE open = 1').get() ?? null;
 
@@ -122,12 +136,18 @@ function wentOn(db, now, s, before, planBefore, at, prior) {
   for (const [id, ms] of Object.entries(withIt.short)) assert.ok(ms <= (without.short[id] ?? 0), `${at}: ${id} is shorter of its date by ${ms / MIN} min`);
   const lost = (c) => Object.values(c.unplanned).reduce((a, b) => a + b, 0);
   assert.ok(lost(withIt) <= lost(without), `${at}: minutes planned nowhere`);
-  const pins = (plan) => plan.blocks.filter((b) => b.locked).map((b) => `${b.id}|${b.start_ts}|${b.end_ts}`).sort();
+  // No other task's pin moved. The task's own pins start where they did; one may end sooner, as any
+  // block takes at most what its task has left, and the minutes run are no longer left.
+  const pins = (plan) => plan.blocks.filter((b) => b.locked && b.task_id !== s.task_id).map((b) => `${b.id}|${b.start_ts}|${b.end_ts}`).sort();
   assert.deepEqual(pins(readPlan(db)), pins(planBefore), at);
+  for (const p of planBefore.blocks.filter((b) => b.locked && b.task_id === s.task_id && b.end_ts > now)) {
+    const nowPin = readPlan(db).blocks.find((b) => b.id === p.id);
+    assert.ok(!nowPin || (nowPin.locked && nowPin.start_ts === p.start_ts && nowPin.end_ts <= p.end_ts), `${at}: own pin ${p.id}`);
+  }
 }
 
 test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã— ${STEPS} steps)`, () => {
-  const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release', 'plan-only undone', 'kept working'].map((k) => [k, 0]));
+  const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release', 'plan-only undone', 'kept working', 'start undone at once', 'start on a pin', 'day started in a session'].map((k) => [k, 0]));
   for (let seed = 1; seed <= SEEDS; seed++) {
     const rnd = seeded(9100 + seed * 13);
     const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
@@ -163,9 +183,44 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
 
       if (op === 'start' && tasks.length) {
         db.transaction(() => advanceSessions(db, now, deps))();
+        const taskId = pick(tasks);
+        // One start in four is on a task with a pin of its own (pinned as the API does it: locked, then planned again).
+        if (rnd() < 0.25) {
+          const own = db.prepare('SELECT id FROM schedule_blocks WHERE task_id = ? AND end_ts > ? ORDER BY start_ts LIMIT 1').get(taskId, now);
+          if (own) {
+            db.prepare('UPDATE schedule_blocks SET locked = 1 WHERE id = ?').run(own.id);
+            replan(db, 'block.pinned', now, deps, { inputsChanged: true });
+            seen['start on a pin'] += 1;
+          }
+        }
         const planBefore = readPlan(db);
+        const state = snapshot(db);
+        const prior = db.serialize();
         const missed = (plan) => new Set(plan.issues.filter((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small').map((i) => i.task_id));
-        const out = tryIt(() => startSession(db, now, deps, { taskId: pick(tasks), ...(rnd() < 0.3 ? { minutes: int(1, 8) * 15 } : {}) }));
+        const out = tryIt(() => startSession(db, now, deps, { taskId, ...(rnd() < 0.3 ? { minutes: int(1, 8) * 15 } : {}) }));
+        if (out && !out.already_running && !out.ended) {
+          // P10: undone at once (on a copy), the start leaves the tasks and the sessions as they were, and
+          // the plan as it was whenever that plan is what the planner gives now (the server's tick keeps
+          // it so; here the clock and a report written straight to the table can leave it behind). A plan
+          // left behind is made again and said, never claimed as given back.
+          const copy = open(db.serialize());
+          const back = undo(copy, out.journal.id, now, deps);
+          const got = snapshot(copy);
+          copy.close();
+          assert.deepEqual([got.tasks, got.sessions], [state.tasks, state.sessions], `${at}: undone at once`);
+          const fresh = open(prior);
+          replan(fresh, 'tick', now, deps, { inputsChanged: true });
+          const where = (blocks) => blocks.filter((x) => x.end_ts > now).map((x) => `${x.id}|${x.task_id}|${x.start_ts}|${x.end_ts}|${x.locked}`).sort();
+          const current = JSON.stringify(where(snapshot(fresh).blocks)) === JSON.stringify(where(state.blocks));
+          fresh.close();
+          if (current) {
+            assert.deepEqual(got.blocks, state.blocks, `${at}: undone at once`);
+            assert.deepEqual(back.notes, [], at);
+            seen['start undone at once'] += 1;
+          } else if (back.notes.length) {
+            assert.ok(back.notes.some((x) => /new time/.test(x)), `${at}: ${back.notes}`);
+          }
+        }
         if (out && !out.already_running) {
           // F16: a hard date the plan now misses that it met before is named, in the reply and on the line.
           const was = missed(planBefore);
@@ -244,7 +299,18 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
           assert.deepEqual(openRow(db), held, `${at}, undone`);
         }
         if (held && held.until > now && (held.state === 'running' || (held.pause_kind === 'pause'))) {
-          assert.ok(readPlan(db).blocks.some((b) => b.task_id === held.task_id && b.start_ts <= now && b.end_ts === held.until), `${at}: the held block reaches until`);
+          assert.ok(heldTo(db, held.task_id, now) >= held.until, `${at}: the held time reaches until`);
+        }
+      } else if (op === 'startday') {
+        // P11: Start my day (the day planned again from now) while a session runs leaves the session as it
+        // was, and its time is still held to until.
+        db.transaction(() => advanceSessions(db, now, deps))();
+        const held = openRow(db);
+        const out = tryIt(() => startMyDay(db, now, deps));
+        assert.deepEqual(openRow(db), held, at);
+        if (out && !out.already_started && held && held.state === 'running' && held.until > now) {
+          seen['day started in a session'] += 1;
+          assert.ok(heldTo(db, held.task_id, now) >= held.until, `${at}: the held time reaches until`);
         }
       } else if (op === 'since') {
         // "I kept working" on the newest lapsed session (refused when anything ran after it).
@@ -332,11 +398,12 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
       }
       assert.ok(rows.reduce((sum, s) => sum + s.counted_minutes, 0) <= Math.floor(covered / MIN), `${at}: more minutes counted than the sessions covered`);
 
-      // F18: a stopped task rests: none of its blocks starts before the time it held ran out.
+      // F18: a stopped task rests: none of its blocks starts before the time it held ran out (its own pins
+      // aside: the owner fixed those, and a pin is never moved).
       for (const s of rows.filter((x) => x.rest_until !== null && x.rest_until > now)) {
         if (rows.some((x) => x.task_id === s.task_id && (x.started_at > s.started_at || (x.open === 1 && x.id !== s.id)))) continue;
         seen.rested += 1;
-        const early = readPlan(db).blocks.filter((b) => b.task_id === s.task_id && b.start_ts >= now && b.start_ts < s.rest_until);
+        const early = readPlan(db).blocks.filter((b) => b.task_id === s.task_id && !b.locked && b.start_ts >= now && b.start_ts < s.rest_until);
         assert.deepEqual(early, [], `${at}: ${s.task_id} rests until ${new Date(s.rest_until).toISOString()} now ${new Date(now).toISOString()} ${JSON.stringify(rows.map((x) => [x.id, x.task_id, x.state, x.ended_how, x.started_at, x.created_at]))} ${JSON.stringify(early)}`);
       }
     }
@@ -347,7 +414,8 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
   // The sequences are not trivial.
   for (const k of ['start', 'pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon', 'extend', 'tick', 'reset', 'timeoff', 'undo', 'elsewhere', 'delete', 'since']) assert.ok(seen[k] >= SEEDS / 2, `${k}: ${seen[k]}`);
   for (const k of ['granted', 'undone', 'undo refused', 'rested', 'short named', 'focus.lapse', 'focus.release']) assert.ok(seen[k] >= SEEDS / 20, `${k}: ${seen[k]}`);
-  for (const k of ['plan-only undone', 'kept working']) assert.ok(seen[k] >= SEEDS / 40, `${k}: ${seen[k]}`);
+  for (const k of ['plan-only undone', 'kept working', 'day started in a session']) assert.ok(seen[k] >= SEEDS / 40, `${k}: ${seen[k]}`);
+  for (const k of ['start undone at once', 'start on a pin']) assert.ok(seen[k] >= SEEDS / 4, `${k}: ${seen[k]}`);
 });
 
 test(`going on by itself costs nothing (F12, ${SEEDS} seeds, lighter weeks; half of them started on the planned block)`, () => {

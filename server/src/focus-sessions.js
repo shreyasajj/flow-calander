@@ -572,6 +572,10 @@ function undoStart(db, entry, now) {
   for (const b of db.prepare('SELECT id, start_ts, end_ts FROM schedule_blocks WHERE task_id = ? AND locked = 0 AND start_ts <= ? AND end_ts > ?').all(s.task_id, now, now)) {
     if (!kept.has(`${b.id}|${b.start_ts}|${b.end_ts}`)) db.prepare('DELETE FROM schedule_blocks WHERE id = ?').run(b.id);
   }
+  // The task's own pins as the owner set them: the session's minutes may have shortened one (a block
+  // takes at most what its task has left), and the plan given back keeps pins as they are stored.
+  const pin = db.prepare('UPDATE schedule_blocks SET start_ts = ?, end_ts = ? WHERE id = ? AND task_id = ? AND locked = 1');
+  for (const b of before.blocks.filter((x) => x.locked && x.task_id === s.task_id)) pin.run(b.start_ts, b.end_ts, b.id, s.task_id);
   return [];
 }
 

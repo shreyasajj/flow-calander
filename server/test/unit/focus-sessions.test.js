@@ -708,3 +708,54 @@ test('when the plan cannot be made at a stop, a task with a hard date does not r
   assert.equal(sessions(db)[0].rest_until, null);
   assert.deepEqual(warned.map((w) => w.split(':')[0]), ['plan for the rest failed', 'plan after focus.stop failed']);
 });
+
+test('the first tick after a long outage: a session lapses at until, a pause is released at fifteen minutes in, and a second tick does nothing', () => {
+  // Running, until three hours ago: it ended at until, counted to until, not to now.
+  {
+    const { db, deps } = two();
+    const { session } = startSession(db, T0, deps, { taskId: 'report', minutes: 60 });
+    const late = session.until + 3 * H;
+    assert.equal(db.transaction(() => advanceSessions(db, late, deps))(), 'lapsed');
+    const row = sessions(db)[0];
+    assert.deepEqual([row.state, row.ended_how, row.ended_at, row.counted_minutes], ['ended', 'lapsed', session.until, (session.until - T0) / MIN]);
+    assert.equal(task(db, 'report').done_minutes, (session.until - T0) / MIN);
+    assert.equal(JSON.parse(db.prepare("SELECT reason FROM journal WHERE verb = 'focus.lapse'").get().reason).why, 'late');
+    const lines = db.prepare('SELECT COUNT(*) AS n FROM journal').get().n;
+    assert.equal(db.transaction(() => advanceSessions(db, late, deps))(), null);
+    assert.equal(db.transaction(() => advanceSessions(db, late + H, deps))(), null);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal').get().n, lines);
+  }
+  // Paused twenty minutes in, the tick five hours later (the same day): released as of fifteen
+  // minutes into the pause, the interruption begun at the pause, and no minute counted for the pause.
+  {
+    const { db, deps } = two();
+    const { session } = startSession(db, T0, deps, { taskId: 'report', minutes: 120 });
+    const pausedAt = T0 + 20 * MIN;
+    changeSession(db, pausedAt, deps, 'pause');
+    const minutes = task(db, 'report').done_minutes;
+    const late = pausedAt + 5 * H;
+    assert.equal(db.transaction(() => advanceSessions(db, late, deps))(), 'released');
+    const row = sessions(db)[0];
+    assert.deepEqual([row.state, row.pause_kind, row.paused_at, row.until, row.held_left_ms], ['paused', 'interruption', pausedAt, null, session.until - pausedAt]);
+    assert.deepEqual([task(db, 'report').done_minutes, task(db, 'report').done_at, row.counted_minutes], [minutes, pausedAt + 15 * MIN, 20]);
+    const lines = db.prepare('SELECT COUNT(*) AS n FROM journal').get().n;
+    assert.equal(db.transaction(() => advanceSessions(db, late, deps))(), null);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal').get().n, lines);
+  }
+});
+
+test('undo of a start at once gives back a later pin of its task that the session\'s minutes shortened', () => {
+  // 'a' needs 150 minutes, all of it pinned tomorrow. A session of an hour now leaves 90 for the pin:
+  // the plan shortens it. Undone at once, the pin is as the owner set it, and so is the rest.
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 150 }, { id: 'b', duration_minutes: 60 }] });
+  db.prepare('DELETE FROM schedule_blocks').run();
+  db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq, locked) VALUES ('pin', 'a', ?, ?, 0, 1)").run(T0 + 24 * H, T0 + 24 * H + 150 * MIN);
+  replan(db, 'test', T0, deps, { inputsChanged: true });
+  const before = allBlocks(db);
+  const { journal } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
+  assert.equal(db.prepare("SELECT end_ts FROM schedule_blocks WHERE id = 'pin'").get().end_ts, T0 + 24 * H + 90 * MIN, 'the plan shortens the pin');
+  const out = undo(db, journal.id, T0, deps);
+  assert.deepEqual(allBlocks(db), before);
+  assert.deepEqual(out.notes, []);
+  assert.deepEqual(sessions(db), []);
+});
