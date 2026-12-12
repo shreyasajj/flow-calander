@@ -343,14 +343,20 @@ test('not now on a soft date: nothing about it today; on a hard date: nothing un
   const soft = first.rows.map((r) => ({ ...r, ...answerFields(first.rows, r, 'not_now', T + MIN, { dayEnd: DAY.to }) }));
   assert.equal(soft[0].silenced_until, DAY.to);
   const upNext = w('up_next', 'a', { key: 'up_next:blk:1', due: T + 3 * HOUR, expires: T + 4 * HOUR });
-  assert.deepEqual(step([upNext], soft, T + 3 * HOUR).decision.withdraw, [{ id: 'n1', why: 'silenced' }]);
+  // What it silences waits until the silence ends, and is judged again then.
+  const waits = step([upNext], soft, T + 3 * HOUR);
+  assert.deepEqual(waits.decision.hold, [{ id: 'n1', why: 'silenced', until: DAY.to }]);
+  assert.deepEqual(step([{ ...upNext, expires_at: DAY.to + HOUR }], waits.rows, DAY.to).decision.deliver, [{ id: 'n1', quiet: false }]);
+  // A leave about it is not silenced.
+  const pin = { ...w('leave', 'a', { level: 2, key: 'leave:p1:1', due: T + 3 * HOUR, expires: T + 4 * HOUR }), subject: { type: 'task', id: 'a' } };
+  assert.deepEqual(step([pin], soft, T + 3 * HOUR, { makeId: () => 'p' }).decision.deliver, [{ id: 'p', quiet: false }]);
   // Hard: silenced until the last call's due_at; the last call is said then.
   const call = w('last_call', 'a', { level: 3, due: T + 2 * HOUR, expires: T + 2 * HOUR + 15 * MIN });
   const both = step([start, call], [], T);
   const sent = both.rows.find((r) => r.kind === 'start');
   const hard = both.rows.map((r) => (r === sent ? { ...r, ...answerFields(both.rows, r, 'not_now', T + MIN, { dayEnd: DAY.to }) } : r));
   assert.equal(hard.find((r) => r.kind === 'start').silenced_until, T + 2 * HOUR);
-  assert.deepEqual(step([{ ...upNext, due_at: T + HOUR }, call], hard, T + HOUR).decision.withdraw, [{ id: 'n1', why: 'silenced' }]);
+  assert.deepEqual(step([{ ...upNext, due_at: T + HOUR }, call], hard, T + HOUR).decision.hold, [{ id: 'n1', why: 'silenced', until: T + 2 * HOUR }]);
   assert.deepEqual(step([call], hard, T + 2 * HOUR).decision.deliver, [{ id: 'n2', quiet: false }]);
 });
 
@@ -359,7 +365,7 @@ test('let slip: nothing about that task while its date is the same; a new date s
   const slipped = first.rows.map((r) => (r.kind === 'at_risk' ? { ...r, ...answerFields(first.rows, r, 'let_slip', T + MIN, { dayEnd: DAY.to }) } : r));
   const same = step([w('last_call', 'a', { due: T + HOUR, expires: T + 2 * HOUR }), w('up_next', 'a', { key: 'up_next:blk:1', due: T + HOUR })], slipped, T + HOUR);
   assert.deepEqual(same.decision.create, []);
-  assert.deepEqual(same.decision.withdraw, [{ id: 'n2', why: 'silenced' }]);
+  assert.deepEqual(same.decision.withdraw, [{ id: 'n2', why: 'let_slip' }]);
   const moved = String(at(5, 12));
   const later = step([w('start', 'a', { fact: moved, due: T + 2 * HOUR, expires: T + 3 * HOUR })], same.rows, T + 2 * HOUR, { makeId: () => 'new' });
   assert.deepEqual(later.decision.deliver, [{ id: 'new', quiet: false }]);

@@ -260,8 +260,15 @@ export function decide(wanted, rows, context, now, { armed, doable, day, makeId 
   for (const r of live) {
     if (r.due_at > now) continue;
     const s = subjectOf(r);
-    if ((s !== null && slipped.has(`${s}:${r.fact}`)) || (r.level < 3 && (silenced.get(s) ?? -Infinity) > now)) {
-      out.withdraw.push({ id: r.id, why: 'silenced' });
+    if (s !== null && slipped.has(`${s}:${r.fact}`)) {
+      out.withdraw.push({ id: r.id, why: 'let_slip' });
+      continue;
+    }
+    // Not now: what it silences waits until the silence ends and is judged again then. A leave (time
+    // to go) and anything at level 3 (a fixed date at stake) are not silenced.
+    const silent = silenced.get(s) ?? -Infinity;
+    if (r.kind !== 'leave' && r.level < 3 && silent > now) {
+      hold(r, 'silenced', silent);
       continue;
     }
     if (HELD_UNWORKABLE.has(r.kind) && !doable.has(r.subject_id)) {

@@ -359,6 +359,30 @@ test('quiet over the time a Not now said it would speak once more: the last call
   assert.equal(passes(row, contextOf({ input: { events: [] }, quietUntil: Date.UTC(2030, 0, 7, 23, 30) }, T0 + 5 * H + 25 * MIN)), null);
 });
 
+test('Not now on a task: the time to leave for its pinned block is still said; what it silences waits and is judged again', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'gym', title: 'Gym', category: 'personal', deadline_ts: T0 + 3 * 24 * H, deadline_kind: 'soft' }] });
+  said(db, { id: 'x1', subject: 'gym', fact: String(T0 + 3 * 24 * H) });
+  answerNudge(db, T0, deps, { id: 'x1', verb: 'not_now' });
+  // Pinned this evening at 6 PM.
+  const block = db.prepare("SELECT * FROM schedule_blocks WHERE task_id = 'gym' ORDER BY start_ts").get();
+  db.prepare('UPDATE schedule_blocks SET locked = 1, start_ts = ?, end_ts = ? WHERE id = ?').run(T0 + 8 * H, T0 + 9 * H, block.id);
+  bumpRevision(db);
+  pass(db, T0 + MIN, deps);
+  const said1 = pass(db, T0 + 8 * H - 5 * MIN, deps).said;
+  assert.deepEqual(said1.map((x) => [x.kind, x.subject.id]), [['leave', 'gym']]);
+});
+
+test('a row silenced by Not now waits until the silence ends', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 120, deadline_ts: T0 + 3 * 24 * H, deadline_kind: 'soft' }], events: [{ id: 'w', title: 'Standup', start_ts: T0, end_ts: T0 + H }] });
+  pass(db, T0, deps);
+  said(db, { id: 'x1', subject: 'report', fact: String(T0 + 3 * 24 * H) });
+  answerNudge(db, T0 + MIN, deps, { id: 'x1', verb: 'not_now' });
+  const until = db.prepare("SELECT silenced_until FROM nudges WHERE id = 'x1'").get().silenced_until;
+  const next = byKind(db, 'up_next').find((r) => r.status === 'pending');
+  pass(db, next.due_at, deps);
+  assert.deepEqual(db.prepare('SELECT status, why, held_until FROM nudges WHERE id = ?').get(next.id), { status: 'held', why: 'silenced', held_until: until });
+});
+
 test('Let it slip leaves one line and silences the task; a new date speaks', () => {
   const due = T0 + 4 * H;
   const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 600, deadline_ts: due, deadline_kind: 'hard' }] });

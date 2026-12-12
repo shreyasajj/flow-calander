@@ -369,7 +369,7 @@ function walk(seed) {
     L.check('N6 a dismissed nudge stays dismissed', label, () => {
       for (const r of said) {
         assert.ok(!answered.has(r.id), `${label}: ${r.key} said after its answer`);
-        if (r.level < 3) assert.ok(!((silenced.get(subjectKey(r)) ?? 0) > now), `${label}: ${r.key} said while silenced`);
+        if (r.level < 3 && r.kind !== 'leave') assert.ok(!((silenced.get(subjectKey(r)) ?? 0) > now), `${label}: ${r.key} said while silenced`);
         assert.ok(!slipped.has(`${subjectKey(r)}:${r.fact}`), `${label}: ${r.key} about a date let slip`);
       }
     });

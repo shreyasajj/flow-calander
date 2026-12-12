@@ -2902,13 +2902,14 @@ export const NUDGE_RULES = {
     assert.equal(new Set(keys).size, keys.length, `${c.label}: a key made twice`);
     for (const { row } of c.delivered) assert.ok(!c.before.some((r) => r.key === row.key && r.sent_at != null), `${c.label}: ${row.key} said twice`);
   },
-  'N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle while silenced, nothing about a date let slip'(c) {
+  'N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle but a leave while silenced, nothing about a date let slip'(c) {
     if (!c.delivered.length && !c.decision.create.length) return NOT_JUDGED;
     const now = c.input.now;
     for (const { row } of c.delivered) {
       assert.ok(!c.answered.has(row.key), `${c.label}: ${row.key} said after it was answered`);
       const s = subjectKey(row);
-      if (row.level < 3) assert.ok(!((c.silenced.get(s) ?? -Infinity) > now), `${c.label}: ${row.key} said while ${s} is silenced`);
+      // A Not now silences what is below level 3 about its subject, but never the time to leave.
+      if (row.level < 3 && row.kind !== 'leave') assert.ok(!((c.silenced.get(s) ?? -Infinity) > now), `${c.label}: ${row.key} said while ${s} is silenced`);
     }
     for (const row of [...c.decision.create, ...c.delivered.map((d) => d.row)]) {
       assert.ok(!c.slipped.has(`${subjectKey(row)}:${row.fact}`), `${c.label}: ${row.key} about a date let slip`);

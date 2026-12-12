@@ -136,8 +136,8 @@ export const MUTATIONS = {
   },
   '"Not now" is forgotten': {
     file: 'nudge-properties.test.js',
-    edits: [['src/nudges.js', ' || (r.level < 3 && (silenced.get(s) ?? -Infinity) > now)', '']],
-    must: ['N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle while silenced, nothing about a date let slip'],
+    edits: [['src/nudges.js', "    if (r.kind !== 'leave' && r.level < 3 && silent > now) {", '    if (false) {']],
+    must: ['N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle but a leave while silenced, nothing about a date let slip'],
   },
   // Phase 7a review: a fact that comes back speaks again.
   'a withdrawn row is never revived': {
@@ -154,6 +154,16 @@ export const MUTATIONS = {
     file: 'nudge-properties.test.js',
     edits: [['src/nudges.js', '    if (HELD_UNWORKABLE.has(r.kind) && !doable.has(r.subject_id)) {', "    if ((HELD_UNWORKABLE.has(r.kind) || r.kind === 'last_call') && !doable.has(r.subject_id)) {"]],
     must: ['N3 a last call is said at its time: once due, it waits for nothing but the night'],
+  },
+  'a Not now silences a last call': {
+    file: 'nudge-store.test.js',
+    edits: [['src/nudges.js', "    if (r.kind !== 'leave' && r.level < 3 && silent > now) {", "    if (r.kind !== 'leave' && silent > now) {"]],
+    must: ['Not now on an up-next, then a meeting moves the latest start an hour earlier: the last call is said'],
+  },
+  'a Not now silences the time to leave': {
+    file: 'nudge-store.test.js',
+    edits: [['src/nudges.js', "    if (r.kind !== 'leave' && r.level < 3 && silent > now) {", '    if (r.level < 3 && silent > now) {']],
+    must: ['Not now on a task: the time to leave for its pinned block is still said; what it silences waits and is judged again'],
   },
   // Phase 7 Task 8: the words.
   'an up-next says still': {
