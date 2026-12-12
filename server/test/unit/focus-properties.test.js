@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { replan, replanIfDue } from '../../src/scheduler.js';
+import { replan, replanIfDue, planInput } from '../../src/scheduler.js';
 import { readPlan } from '../../src/plan-store.js';
 import { undo, UndoError } from '../../src/undo.js';
 import { resetMyDay } from '../../src/reset.js';
@@ -107,6 +107,11 @@ function wentOn(db, now, s, before, planBefore, at, prior) {
   assert.ok(after.until - after.held_from <= profileValues(db).focus.max * MIN, at);
   const line = linesAfter(db, before.row).at(-1);
   assert.deepEqual([line.verb, line.actor, line.policy], ['focus.continue', 'system', 'session.continue'], at);
+  // F12 (and the one rule of stops): the time added overlaps no event, no pin of another task, no night.
+  const added = (x) => x.start_ts < after.until && x.end_ts > s.until;
+  assert.deepEqual(all(db, 'SELECT id FROM events WHERE start_ts < ? AND end_ts > ?', after.until, s.until), [], `${at}: an event in the time added`);
+  assert.deepEqual(readPlan(db).blocks.filter((b) => b.locked && b.task_id !== s.task_id && added(b)), [], `${at}: a pin in the time added`);
+  assert.deepEqual(planInput(db, now, deps).busy.filter((x) => x.type === 'sleep' && added(x)), [], `${at}: the night in the time added`);
   const copy = open(prior);
   writeProfile(copy, { values: { 'focus.auto_continue': false } }, { now: 1 });
   assert.equal(copy.transaction(() => advanceSessions(copy, now, deps))(), 'lapsed', at);

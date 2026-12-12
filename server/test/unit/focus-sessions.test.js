@@ -124,11 +124,14 @@ test('the length: the planned block\'s end; else the least of the preferred leng
   assert.equal(lengthOf('b', { minutes: 480, force: true }), 480, 'anyway');
 });
 
-test('started during a meeting: fifteen minutes, and the meeting is named', () => {
+test('started during a meeting: the owner works through it, so it runs its length and the meeting is named', () => {
   const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 120 }], events: [{ id: 'm', title: 'Meeting', start_ts: T0 - 30 * MIN, end_ts: T0 + H }] });
+  db.prepare('DELETE FROM schedule_blocks').run();
   const out = startSession(db, T0, deps, { taskId: 'a' });
-  assert.equal(out.session.until, T0 + 15 * MIN);
+  assert.equal(out.session.until, T0 + 120 * MIN, 'what the task has left, not fifteen minutes');
   assert.deepEqual(out.overlaps.map((o) => [o.type, o.title]), [['event', 'Meeting']]);
+  // Its extension is judged from until, after the meeting: granted.
+  assert.equal(extendSession(db, T0 + MIN, deps, { minutes: 30 }).ok, true);
 });
 
 test('the first stop of each kind', () => {
@@ -467,5 +470,35 @@ test('at until it does not go on when that would make a date late: a soft one sa
     const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
     assert.equal(advanceSessions(db, session.until + MIN, deps), 'lapsed', kind);
     assert.equal(JSON.parse(db.prepare("SELECT reason FROM journal WHERE verb = 'focus.lapse'").get().reason).why, why, kind);
+  }
+});
+
+test('an extension into something already under way at until is refused at until, and the clock does not go on into it', async () => {
+  const { takeTime } = await import('../../src/time-off.js');
+  const ways = {
+    event: (db, deps, until) => db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES ('e', 'Dentist', ?, ?, 1)").run(until - 10 * MIN, until + H),
+    'time off': (db, deps, until) => takeTime(db, T0 + 5 * MIN, deps, { minutes: 75, from: until - 15 * MIN, force: true }, { actor: 'user' }),
+    pin: (db, deps, until) => db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts, seq, locked) VALUES ('p', 'b', ?, ?, 99, 1)").run(until - 15 * MIN, until + H),
+    bedtime: (db) => writeProfile(db, { values: { 'sleep.bedtime_minute': 18 * 60 } }, { now: 1 }),
+  };
+  for (const [name, put] of Object.entries(ways)) {
+    for (const verb of ['extend', 'tick']) {
+      const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }, { id: 'b', duration_minutes: 60 }] });
+      // Bedtime at 18:00: a session from 17:30 to 18:30, started anyway.
+      const start = name === 'bedtime' ? T0 + 7 * H + 30 * MIN : T0;
+      const { session } = startSession(db, start, deps, { taskId: 'a', minutes: 60, force: name === 'bedtime' });
+      put(db, deps, session.until);
+      replan(db, 'test', start + 5 * MIN, deps, { inputsChanged: true });
+      if (verb === 'extend') {
+        const out = extendSession(db, start + 10 * MIN, deps, { minutes: 30 });
+        assert.equal(out.ok, false, name);
+        assert.equal(out.stop.at, session.until, name);
+        assert.equal(out.stop.kind, { event: 'event', 'time off': 'event', pin: 'pin', bedtime: 'sleep' }[name], name);
+        assert.equal(out.largest, null, name);
+      } else {
+        assert.equal(advanceSessions(db, session.until + MIN, deps), 'lapsed', name);
+        assert.equal(JSON.parse(db.prepare("SELECT reason FROM journal WHERE verb = 'focus.lapse'").get().reason).why, 'stop', name);
+      }
+    }
   }
 });

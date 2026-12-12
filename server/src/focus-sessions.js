@@ -8,7 +8,8 @@ import { note, quoted, clockOf } from './journal.js';
 import { replan, planInput, actOn, sessionsForPlan, heldNow } from './scheduler.js';
 import { readPlan } from './plan-store.js';
 import { profileValues } from './profile.js';
-import { boundaries } from './freedom.js';
+import { boundaries, eventTravel, contextAt } from './freedom.js';
+import { travelOf } from './plan-shape.js';
 import { readToday, checkExtension } from './today.js';
 import { UndoError, COMPENSATORS, PLAN_INPUTS } from './undo.js';
 import { levelOf } from './autonomy.js';
@@ -115,17 +116,41 @@ function facts(db, now, s, verb, ctx = {}) {
 // ---------- how long a session is when it starts (Task 18) ----------
 
 /**
- * The first moment after `from` that is not the owner's to move for a session on `task`: an event's
- * start less its way there, a pinned block of another task less its way there, bedtime, and for a
- * personal task the start of fixed work hours (freedom.js boundaries). → { at, kind, id?, title? } | null
+ * What is not the owner's to move for a session on `task` from `from` on: an event (with its way
+ * there), a pinned block of another task (with its way there and back), the night, and for a personal
+ * task fixed work hours. The one rule of start, resume, extend and continue: the first of them that
+ * covers `from` (then `at` is `from`) or begins after it (its start less its way there; freedom.js
+ * boundaries). `covering: false` (a start or a resume: the owner says they work now) leaves out what
+ * already covers `from`; the start names it in `overlaps`. → { at, kind, id?, title? } | null
  */
-export function firstStop(input, plan, task, from) {
+export function firstStop(input, plan, task, from, { covering = true } = {}) {
   const kinds = new Set(['event', 'pin', 'sleep', ...(task.category === 'personal' ? ['work_hours'] : [])]);
-  // A millisecond before `from`, so that what begins exactly then (time off taken from until) is a stop.
-  const at = { ...input, now: from - 1 };
   const blocks = plan.blocks.filter((b) => !(b.locked && b.task_id === task.id));
-  const stop = boundaries(at, { ...plan, blocks }, [], { except: task.id }).find((b) => kinds.has(b.kind) && b.at >= from);
-  return stop ? { at: stop.at, kind: stop.kind, ...(stop.id ? { id: stop.id } : {}), ...(stop.title ? { title: stop.title } : {}) } : null;
+  const shown = (x) => ({ at: x.at, kind: x.kind, ...(x.id ? { id: x.id } : {}), ...(x.title ? { title: x.title } : {}) });
+  if (covering) {
+    const under = coveringAt(input, blocks, kinds, from);
+    if (under) return shown({ ...under, at: from });
+  }
+  // A millisecond before `from`, so that what begins exactly then (time off taken from until) is a stop.
+  const stop = boundaries({ ...input, now: from - 1 }, { ...plan, blocks }, [], { except: task.id }).find((b) => kinds.has(b.kind) && b.at >= from);
+  return stop ? shown(stop) : null;
+}
+
+/** What of `kinds` covers `at`, already under way: { kind, id?, title? } | null */
+function coveringAt(input, blocks, kinds, at) {
+  const inside = (s, e) => s <= at && at < e;
+  const tasks = new Map(input.tasks.map((t) => [t.id, t]));
+  const event = input.events.find((e) => inside(e.start_ts - eventTravel(input, e), e.end_ts));
+  if (event) return { kind: 'event', id: event.id, title: event.title };
+  const pin = blocks.find((b) => {
+    if (!b.locked) return false;
+    const { before, after } = travelOf(tasks.get(b.task_id));
+    return inside(b.start_ts - before, b.end_ts + after);
+  });
+  if (pin) return { kind: 'pin', id: pin.id, title: tasks.get(pin.task_id)?.title ?? null };
+  if ((input.busy ?? []).some((x) => x.type === 'sleep' && inside(x.start_ts, x.end_ts))) return { kind: 'sleep' };
+  if (kinds.has('work_hours') && contextAt({ ...input, events: [], busy: [] }, at) === 'work_hours') return { kind: 'work_hours' };
+  return null;
 }
 
 /** What covers `at` and cannot move for a session: an event, another task's pin. → [{ type, id, title, start_ts }] */
@@ -144,8 +169,10 @@ const plannedBlock = (plan, taskId, now) => plan.blocks.filter((b) => b.task_id 
  * How long a session started now lasts (the table of Task 18): the planned block's end; else now +
  * `minutes`; else now + the least of the preferred length and what the task has left rounded up to
  * fifteen minutes (thirty when nothing is left), at least fifteen. Without `force` no later than the
- * first stop; when that is less than fifteen minutes away (or now is inside an event), fifteen
- * minutes, and `overlaps` names what it runs into. → { until, planned, overlaps, stop }
+ * first stop that begins after now (firstStop, `covering: false`); when that is less than fifteen
+ * minutes away, fifteen minutes. What covers now (a meeting the owner works through) does not
+ * shorten it: the owner said they work now, and `overlaps` names it with all it runs into.
+ * → { until, planned, overlaps, stop }
  */
 function lengthOf(db, now, deps, task, { minutes, force }) {
   const input = planInput(db, now, deps);
@@ -157,10 +184,8 @@ function lengthOf(db, now, deps, task, { minutes, force }) {
   if (minutes !== undefined) until = now + minutes * MIN;
   else if (block) until = block.end_ts;
   else until = now + Math.max(STEP, Math.min(profile.focus.preferred * MIN, left > 0 ? ceilStep(left) : 30 * MIN));
-  const stop = firstStop(input, plan, task, now);
+  const stop = firstStop(input, plan, task, now, { covering: false });
   if (!force && stop && stop.at < until) until = Math.max(stop.at, now + STEP);
-  const inEvent = input.events.some((e) => e.start_ts <= now && e.end_ts > now);
-  if (!force && inEvent) until = Math.min(until, now + STEP);
   return { until, planned: Boolean(block), overlaps: overlapsOf(input, plan, task.id, now, until), stop };
 }
 
@@ -314,7 +339,7 @@ function resumeUntil(db, now, deps, s) {
   const restart = now - s.paused_at >= SUBSTANTIAL_MS ? profileValues(db).session.restart * MIN : 0;
   const until = now + restart + Math.max(STEP, s.held_left_ms ?? 0);
   const task = taskOf(db, s.task_id);
-  const stop = firstStop(planInput(db, now, deps), readPlan(db), task, now);
+  const stop = firstStop(planInput(db, now, deps), readPlan(db), task, now, { covering: false });
   return stop && stop.at < until ? Math.max(stop.at, now + STEP) : until;
 }
 
