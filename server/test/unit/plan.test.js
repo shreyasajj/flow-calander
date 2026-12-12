@@ -415,6 +415,21 @@ test('a pinned block is shortened, not exceeded, when its task shrinks', () => {
   assert.deepEqual(r.blocks, [row('pin', a, at(0, 9), at(0, 10), { locked: 1 })]);
 });
 
+test('a pin shortened to what was left does not grow back when the estimate grows; the rest is planned elsewhere', () => {
+  // A pin fixes when a task is worked on, never more time than it has left (docs/SCHEDULING.md §6, "A
+  // pin and the work left"): stored shortened, it stays so when the estimate grows again.
+  const shrunk = task({ duration_minutes: 60 });
+  const first = again([row('pin', shrunk, at(0, 9), at(0, 11), { locked: 1 })], [shrunk]);
+  assert.deepEqual(first.blocks, [row('pin', shrunk, at(0, 9), at(0, 10), { locked: 1 })]);
+  const grown = { ...shrunk, duration_minutes: 120 };
+  const second = again(first.blocks, [grown]);
+  const pin = second.blocks.find((b) => b.id === 'pin');
+  assert.deepEqual([pin.start_ts, pin.end_ts, pin.locked], [at(0, 9), at(0, 10), 1]);
+  const elsewhere = second.blocks.filter((b) => b.id !== 'pin');
+  assert.equal(elsewhere.reduce((sum, b) => sum + b.end_ts - b.start_ts, 0), 60 * 60 * 1000);
+  assert.ok(elsewhere.every((b) => !b.locked && (b.start_ts >= at(0, 10) || b.end_ts <= at(0, 9))));
+});
+
 test('a pinned block goes when its task is done', () => {
   const a = task();
   assert.deepEqual(again([row('pin', a, at(0, 9), at(0, 10), { locked: 1 })], []).blocks, []);

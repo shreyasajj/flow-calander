@@ -108,6 +108,8 @@ issue = {
 | Keep-if-valid pass | Beyond the freeze window, each task is first offered the positions it held in the previous plan. A position is kept if it is still free and keeping it does not make any hard deadline miss; otherwise the task is placed normally |
 | Churn measure | `plans.summary.moved_minutes` = minutes of blocks whose start changed versus the previous plan. Shown in the status endpoint; a "significant schedule change" for the autonomy policy is defined on it |
 
+**A pin and the work left.** A pin fixes *when* a task is worked on; how long follows the work. Every carried block, a pin included, is cut to what its task has left (`plan.js` `run`), and the stored row follows. Three cases: (1) a smaller estimate: a pin of two hours on a task with one hour left becomes one hour; (2) work reported (by hand or a focus session's minutes): the pin shrinks by what was done, and goes when nothing is left; (3) the estimate grown again afterwards: the pin does **not** grow back, and the extra work is planned elsewhere like any other work. Keeping the length the owner first gave would reserve empty time, break the planner invariant "a task never gets more minutes than it has left" (a property, a mutation and the fingerprints stand behind it), and move blocks on the day it shipped. To give a pin its length back, pin the block again at the length wanted (Phase 7 decision 14; test `plan.test.js` "a pin shortened to what was left does not grow back when the estimate grows; the rest is planned elsewhere").
+
 Protecting the current activity (§9 "protect … current activities across replanning") is the freeze window. Protecting fixed commitments is the hard list of §4.
 
 ## 7. Step 5 (P3): correctness repairs
