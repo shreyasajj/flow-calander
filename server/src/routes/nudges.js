@@ -5,7 +5,7 @@
 // Full sign-in, except one form of one route: a `notify` token may post `{ action }` to
 // POST /api/nudges/answer for a nudge Flow sent through Home Assistant, and is answered in three fields.
 import { listNudges, pendingNudges, answerNudge, setQuiet, markRead, clearList, reportAlarms, NudgeError, VERBS } from '../nudge-store.js';
-import { channelView, setChannelToken, sentThrough, ChannelError } from '../nudge-channels.js';
+import { channelView, setChannelToken, sentThrough, ChannelError, relaySeen, sendTest, listDevices, TEST_ACTION } from '../nudge-channels.js';
 import { SessionError } from '../focus-sessions.js';
 
 const STATUS = { invalid: 400, not_found: 404, not_offered: 409 };
@@ -80,6 +80,8 @@ export function installNudges(app, { db, deps, now, actorOf }) {
   function relayed(req, res, body) {
     const others = Object.keys(body).filter((k) => k !== 'action');
     if (others.length) return invalid(res, Object.fromEntries(others.map((k) => [k, 'not_allowed'])));
+    // The test's one button: the relay works, and buttons are attached from now on (D26).
+    if (body.action === TEST_ACTION) return res.json({ ok: true, already: relaySeen(db, now()), said: 'Flow heard that.' });
     const parsed = actionOf(body.action);
     if (!parsed) return invalid(res, { action: 'invalid' });
     if (!sentThrough(db, parsed.id)) return res.status(404).json({ error: 'Nudge not found', code: 'not_found' });
@@ -93,6 +95,17 @@ export function installNudges(app, { db, deps, now, actorOf }) {
 
   // The channel outside Flow, for the Settings fold: one read, no secret in it.
   app.get('/api/nudges/channel', (req, res) => res.json(channelView(db, now(), deps)));
+
+  // A test notification, and the phones Home Assistant can notify: requests to the address stored and
+  // nowhere else; nothing of the owner's changes, so no line and no revision.
+  app.post('/api/nudges/test', async (req, res) => {
+    res.locals.revisionChangesFrom = Infinity;
+    res.json(await sendTest(db, now(), deps));
+  });
+  app.post('/api/nudges/channel/devices', async (req, res) => {
+    res.locals.revisionChangesFrom = Infinity;
+    res.json(await listDevices(db, deps));
+  });
 
   // Home Assistant's long-lived token: kept in a row of its own, never returned, never logged, and its
   // audit line names no value (journal.js AUDITED).

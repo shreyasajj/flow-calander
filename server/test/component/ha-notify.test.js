@@ -1,0 +1,232 @@
+// Component: nudges through Home Assistant (docs/superpowers/plans/2026-12-12-phase-7.md, "Phase 7b
+// addendum", B and Task 16), on the real server with a short tick against a fake Home Assistant that
+// encodes what Flow assumes of it (test/support/fakes.js fakeHomeAssistant; nothing here proves the
+// real one). With no channel entered no request leaves Flow; set up, a meeting's time to leave arrives
+// once with its buttons once the relay was confirmed; a pressed button relayed with a notify token
+// answers it and the tag is cleared; an answer in the page, a moved meeting, an outage, a restart in
+// the middle of a request and a refused token each do what section B says. Nothing depends on the time
+// of day: a leave at level 2 passes every context, and each meeting is removed before the next is made.
+import { describe, test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { startServer, clearSeed, waitFor } from '../support/server.js';
+import { fakeHomeAssistant, UNREACHABLE } from '../support/fakes.js';
+
+const MIN = 60 * 1000;
+const PASSWORD = 'ha-notify-test-password';
+const ENV = { APP_PASSWORD: PASSWORD, TICK_MS: '150' };
+const HA_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.fake-long-lived.c2ln';
+const ticks = (n) => new Promise((r) => setTimeout(r, n * Number(ENV.TICK_MS)));
+
+/** A server, its data, a fake Home Assistant, and the helpers each describe uses. */
+async function setUp(name) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), `flow-ha-${name}-`));
+  const ha = await fakeHomeAssistant();
+  const server = await startServer(ENV, { dataDir });
+  await clearSeed(server);
+  assert.equal((await server.api('/profile', { method: 'PUT', body: { values: { 'nudge.lead_minutes': 10 } } })).status, 200);
+  const read = (fn) => {
+    const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  };
+  await waitFor(() => read((db) => db.prepare("SELECT value FROM kv WHERE key = 'nudges_armed_at'").get()), { what: 'the first pass' });
+  return { dataDir, ha, server, read };
+}
+const connect = async ({ server, ha }) => {
+  assert.equal((await server.api('/nudges/channel-token', { method: 'PUT', body: { token: HA_TOKEN } })).status, 200);
+  const on = await server.api('/settings', { method: 'PUT', body: { notify: { homeAssistant: { enabled: true, url: ha.url, service: 'mobile_app_pixel_9' } } } });
+  assert.equal(on.status, 200, JSON.stringify(on.data));
+};
+/** A meeting in six minutes; its time to leave is due at once (lead 10). → { event, tag (once said), nudgeId } */
+async function meeting(ctx, title) {
+  const start = Date.now() + 6 * MIN;
+  const { data: { event } } = await ctx.server.api('/events', { method: 'POST', body: { title, start_ts: start, end_ts: start + 2 * MIN } });
+  const id = await waitFor(() => ctx.read((db) => db.prepare("SELECT id FROM nudges WHERE kind = 'leave' AND subject_id = ? AND status = 'sent'").get(event.id)?.id), { what: `the leave for ${title}` });
+  return { event, id, tag: `flow-${id}` };
+}
+const deliveryOf = (ctx, id) => ctx.read((db) => db.prepare("SELECT * FROM nudge_deliveries WHERE nudge_id = ? AND channel = 'home_assistant'").get(id));
+const sentFor = (ha, tag) => ha.notifications.filter((n) => n.data?.tag === tag);
+const cleared = (ha, tag) => ha.clears.filter((t) => t === tag).length;
+const relay = (ctx, token, body) => ctx.server.api('/nudges/answer', { method: 'POST', body, auth: false, headers: { Authorization: `Bearer ${token}` } });
+const tearDown = async (ctx) => {
+  await ctx?.server?.stop();
+  await ctx?.ha?.stop();
+  if (ctx?.dataDir) fs.rmSync(ctx.dataDir, { recursive: true, force: true });
+};
+
+describe('set up, delivered, answered', () => {
+  let ctx;
+  let notifyToken;
+  before(async () => {
+    ctx = await setUp('main');
+    notifyToken = (await ctx.server.api('/tokens', { method: 'POST', body: { name: 'Home Assistant', scopes: ['notify'] } })).data.token;
+  });
+  after(() => tearDown(ctx));
+
+  test('with no channel entered the server makes no request', async () => {
+    const { event } = await meeting(ctx, 'Before any channel');
+    await ticks(4);
+    assert.equal(deliveryOf(ctx, ctx.read((db) => db.prepare('SELECT id FROM nudges WHERE subject_id = ?').get(event.id).id)), undefined);
+    assert.deepEqual((await ctx.server.api('/nudges/test', { method: 'POST', body: {} })).data, { ok: false, error: 'not_set' });
+    assert.deepEqual((await ctx.server.api('/nudges/channel/devices', { method: 'POST', body: {} })).data, { error: 'not_set' });
+    assert.equal(ctx.ha.calls.length, 0);
+    assert.equal((await ctx.server.api('/nudges/pending')).data.alarms, true);
+    await ctx.server.api(`/events/${event.id}`, { method: 'DELETE' });
+  });
+
+  test('set up: the phones offered, the test sent, and It arrived confirms the relay and clears the test', async () => {
+    assert.equal((await ctx.server.api('/nudges/channel-token', { method: 'PUT', body: { token: HA_TOKEN } })).status, 200);
+    assert.equal((await ctx.server.api('/settings', { method: 'PUT', body: { notify: { homeAssistant: { url: ctx.ha.url } } } })).status, 200);
+    assert.deepEqual((await ctx.server.api('/nudges/channel/devices', { method: 'POST', body: {} })).data, { services: ['mobile_app_pixel_9'] });
+    assert.equal(ctx.ha.calls[0].headers.authorization, `Bearer ${HA_TOKEN}`);
+    await connect(ctx);
+    const lines = (await ctx.server.api('/journal?limit=100')).data.entries.length;
+    assert.deepEqual((await ctx.server.api('/nudges/test', { method: 'POST', body: {} })).data, { ok: true });
+    assert.equal(ctx.ha.shown.get('flow-test').data.actions[0].action, 'FLOW_TEST_OK');
+    assert.equal((await ctx.server.api('/nudges/channel')).data.home_assistant.state, 'ok');
+    assert.equal((await ctx.server.api('/journal?limit=100')).data.entries.length, lines, 'a test leaves no line');
+    const pressed = await relay(ctx, notifyToken, { action: 'FLOW_TEST_OK' });
+    assert.deepEqual(pressed.data, { ok: true, already: false, said: 'Flow heard that.' });
+    assert.ok((await ctx.server.api('/nudges/channel')).data.home_assistant.relay_ok_at > 0);
+    await waitFor(() => !ctx.ha.shown.has('flow-test'), { what: 'the test to be cleared' });
+    assert.equal((await relay(ctx, notifyToken, { action: 'FLOW_TEST_OK' })).data.already, true);
+  });
+
+  test('while the channel is active the phone is told to set no alarm', async () => {
+    const pending = (await ctx.server.api('/nudges/pending')).data;
+    assert.equal(pending.alarms, false);
+    assert.ok(pending.nudges.every((x) => x.alarm === null));
+  });
+
+  test('a meeting in six minutes arrives once, with its buttons; the pressed button, relayed, answers it once and it is cleared', async () => {
+    const m = await meeting(ctx, 'Standup');
+    await waitFor(() => ctx.ha.shown.has(m.tag), { what: 'the notification' });
+    await ticks(6);
+    assert.equal(sentFor(ctx.ha, m.tag).length, 1, 'once');
+    const shown = ctx.ha.shown.get(m.tag);
+    assert.deepEqual(shown.data.actions, [{ action: `FLOW_ACK_${m.id}`, title: 'OK' }]);
+    assert.match(shown.message, /Standup/, 'titles on');
+    const first = await relay(ctx, notifyToken, { action: `FLOW_ACK_${m.id}` });
+    assert.deepEqual(first.data, { ok: true, already: false, said: first.data.said });
+    assert.deepEqual(Object.keys(first.data).sort(), ['already', 'ok', 'said']);
+    const second = await relay(ctx, notifyToken, { action: `FLOW_ACK_${m.id}` });
+    assert.equal(second.data.already, true, 'a double relay answers once');
+    const row = ctx.read((db) => db.prepare('SELECT status, answer, answered_via FROM nudges WHERE id = ?').get(m.id));
+    assert.deepEqual(row, { status: 'answered', answer: 'ack', answered_via: 'home_assistant' });
+    await waitFor(() => !ctx.ha.shown.has(m.tag), { what: 'the clear' });
+    await ticks(4);
+    assert.equal(cleared(ctx.ha, m.tag), 1);
+    assert.equal(deliveryOf(ctx, m.id).status, 'withdrawn');
+    await ctx.server.api(`/events/${m.event.id}`, { method: 'DELETE' });
+  });
+
+  test('answered in the page: cleared on Home Assistant once', async () => {
+    const m = await meeting(ctx, 'Review');
+    await waitFor(() => ctx.ha.shown.has(m.tag), { what: 'the notification' });
+    assert.equal((await ctx.server.api('/nudges/answer', { method: 'POST', body: { id: m.id, verb: 'ack' } })).status, 200);
+    await waitFor(() => !ctx.ha.shown.has(m.tag), { what: 'the clear' });
+    await ticks(4);
+    assert.equal(cleared(ctx.ha, m.tag), 1);
+    assert.equal(sentFor(ctx.ha, m.tag).length, 1);
+    await ctx.server.api(`/events/${m.event.id}`, { method: 'DELETE' });
+  });
+
+  test('a meeting moved after it was said: the old time to leave is cleared', async () => {
+    const m = await meeting(ctx, 'Planning');
+    await waitFor(() => ctx.ha.shown.has(m.tag), { what: 'the notification' });
+    const later = m.event.start_ts + 3 * 60 * MIN;
+    assert.equal((await ctx.server.api(`/events/${m.event.id}`, { method: 'PATCH', body: { start_ts: later, end_ts: later + 2 * MIN } })).status, 200);
+    await waitFor(() => !ctx.ha.shown.has(m.tag), { what: 'the clear' });
+    assert.equal(cleared(ctx.ha, m.tag), 1);
+    await ctx.server.api(`/events/${m.event.id}`, { method: 'DELETE' });
+  });
+
+  test('switched off: nothing more is sent, and pending gives the phone its alarms back', async () => {
+    assert.equal((await ctx.server.api('/settings', { method: 'PUT', body: { notify: { homeAssistant: { enabled: false } } } })).status, 200);
+    const calls = ctx.ha.notifications.length;
+    const m = await meeting(ctx, 'After the switch');
+    await ticks(6);
+    assert.equal(ctx.ha.notifications.length, calls);
+    assert.equal(deliveryOf(ctx, m.id), undefined);
+    assert.equal((await ctx.server.api('/nudges/pending')).data.alarms, true);
+    await ctx.server.api(`/events/${m.event.id}`, { method: 'DELETE' });
+  });
+
+  test('no log line holds a title, the address or either token', () => {
+    const logs = ctx.server.logs.join('');
+    for (const secret of [HA_TOKEN, notifyToken, ctx.ha.url, 'Standup', 'Review', 'Planning']) assert.ok(!logs.includes(secret), secret);
+  });
+});
+
+describe('when Home Assistant fails', () => {
+  let ctx;
+  before(async () => {
+    ctx = await setUp('fails');
+    await connect(ctx);
+  });
+  after(() => tearDown(ctx));
+
+  test('down, then up: delivered once, while it applies', async () => {
+    ctx.ha.set('down');
+    const m = await meeting(ctx, 'Outage');
+    await waitFor(() => deliveryOf(ctx, m.id)?.status === 'failed', { what: 'a failed attempt' });
+    assert.equal(deliveryOf(ctx, m.id).error, 'status_502');
+    assert.ok(ctx.server.logs.join('').includes('nudge home_assistant failed: status_502'));
+    ctx.ha.set('ok');
+    // The second attempt is 30 seconds after the first.
+    await waitFor(() => ctx.ha.shown.has(m.tag), { what: 'the retry', timeout: 45000 });
+    await ticks(4);
+    assert.equal(sentFor(ctx.ha, m.tag).length, 1);
+    assert.equal(deliveryOf(ctx, m.id).attempts, 2);
+    await ctx.server.api(`/events/${m.event.id}`, { method: 'DELETE' });
+    await waitFor(() => !ctx.ha.shown.has(m.tag), { what: 'the clear' });
+  });
+
+  test('the server stopped between the request and its record: sent again with the same tag, and one notification is shown', async () => {
+    ctx.ha.set('hang');
+    const m = await meeting(ctx, 'Restart');
+    await waitFor(() => deliveryOf(ctx, m.id)?.status === 'sending', { what: 'the request in flight' });
+    await ctx.server.stop();
+    ctx.ha.set('ok');
+    ctx.server = await startServer(ENV, { dataDir: ctx.dataDir });
+    await waitFor(() => deliveryOf(ctx, m.id)?.status === 'sent', { what: 'the resend', timeout: 30000 });
+    assert.equal(deliveryOf(ctx, m.id).attempts, 2);
+    assert.equal(ctx.ha.shown.has(m.tag), true);
+    assert.equal(ctx.ha.notifications.filter((n) => n.data.tag === m.tag).length, 1, 'the hung one was never recorded by the fake: one shown');
+    await ctx.server.api(`/events/${m.event.id}`, { method: 'DELETE' });
+    await waitFor(() => !ctx.ha.shown.has(m.tag), { what: 'the clear' });
+  });
+
+  test('refused: one message in Flow\'s list, the phone\'s alarms back, and a new token makes it owed again', async () => {
+    ctx.ha.set('refuse');
+    const m = await meeting(ctx, 'Refused');
+    await waitFor(() => deliveryOf(ctx, m.id)?.status === 'refused', { what: 'the refusal' });
+    await ticks(4);
+    const messages = (await ctx.server.api('/nudges')).data.nudges.filter((x) => x.kind === 'message' && /refused Flow's token/.test(x.detail));
+    assert.equal(messages.length, 1);
+    assert.equal((await ctx.server.api('/nudges/channel')).data.home_assistant.state, 'refused');
+    assert.equal((await ctx.server.api('/nudges/pending')).data.alarms, true);
+    ctx.ha.set('ok');
+    assert.equal((await ctx.server.api('/nudges/channel-token', { method: 'PUT', body: { token: `${HA_TOKEN}2` } })).status, 200);
+    await waitFor(() => ctx.ha.shown.has(m.tag), { what: 'the send after a new token' });
+    assert.equal(ctx.ha.calls.at(-1).headers.authorization, `Bearer ${HA_TOKEN}2`);
+    await ctx.server.api(`/events/${m.event.id}`, { method: 'DELETE' });
+  });
+
+  test('the test: unreachable, refused, no service', async () => {
+    ctx.ha.set('refuse');
+    assert.deepEqual((await ctx.server.api('/nudges/test', { method: 'POST', body: {} })).data, { ok: false, error: 'refused' });
+    ctx.ha.set('missing');
+    assert.deepEqual((await ctx.server.api('/nudges/test', { method: 'POST', body: {} })).data, { ok: false, error: 'no_service' });
+    assert.equal((await ctx.server.api('/settings', { method: 'PUT', body: { notify: { homeAssistant: { url: UNREACHABLE } } } })).status, 200);
+    assert.deepEqual((await ctx.server.api('/nudges/test', { method: 'POST', body: {} })).data, { ok: false, error: 'unreachable' });
+    assert.deepEqual((await ctx.server.api('/nudges/channel/devices', { method: 'POST', body: {} })).data, { error: 'unreachable' });
+  });
+});

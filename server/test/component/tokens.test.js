@@ -19,8 +19,11 @@ const secrets = [PASSWORD];
 /** Secrets Flow must keep as they are to use them (Home Assistant's token, as a calendar's password): none may reach the log or a reply either. */
 const keptInClear = [];
 
+// The route table is walked several times over (every route, as each kind of token): past the default 600 a minute.
+const ENV = { APP_PASSWORD: PASSWORD, RATE_LIMIT_PER_MINUTE: '100000' };
+
 before(async () => {
-  server = await startServer({ APP_PASSWORD: PASSWORD }, { dataDir });
+  server = await startServer(ENV, { dataDir });
   await clearSeed(server);
 });
 after(async () => {
@@ -68,7 +71,7 @@ const PROTECTED = [
   // Nudges (7a): no token scope reaches them but one form of the answer (below); a say token answers only through POST /say.
   ['GET', '/nudges'], ['GET', '/nudges/pending'], ['POST', '/nudges/quiet'], ['POST', '/nudges/read'], ['DELETE', '/nudges'],
   // 7b: what a phone holds, and the channel outside Flow, likewise full sign-in only.
-  ['POST', '/nudges/alarms'], ['GET', '/nudges/channel'], ['PUT', '/nudges/channel-token'],
+  ['POST', '/nudges/alarms'], ['GET', '/nudges/channel'], ['PUT', '/nudges/channel-token'], ['POST', '/nudges/test'], ['POST', '/nudges/channel/devices'],
 ];
 const SAY_ALLOWED = ['POST /say', 'POST /capture'];
 /** The one route a notify token reaches (7b, D23): a button relayed by Home Assistant. */
@@ -560,7 +563,7 @@ test('the server log never contains a password, a session token or an integratio
 test('tokens survive a restart and stay hashed on disk', async () => {
   const { id, token } = await create('Survivor', ['read']);
   await server.stop();
-  server = await startServer({ APP_PASSWORD: PASSWORD }, { dataDir });
+  server = await startServer(ENV, { dataDir });
   assert.equal((await as(token, '/schedule')).status, 200);
   await server.stop();
   const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
@@ -572,7 +575,7 @@ test('tokens survive a restart and stay hashed on disk', async () => {
   const bytes = fs.readdirSync(dataDir, { recursive: true }).map((f) => path.join(dataDir, f))
     .filter((f) => fs.statSync(f).isFile()).map((f) => fs.readFileSync(f).toString('latin1')).join('\n');
   for (const secret of secrets) assert.ok(!bytes.includes(secret), 'no file holds a secret');
-  server = await startServer({ APP_PASSWORD: PASSWORD }, { dataDir });
+  server = await startServer(ENV, { dataDir });
 });
 
 test('an open server cannot create tokens', async () => {

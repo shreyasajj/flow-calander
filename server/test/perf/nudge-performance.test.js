@@ -5,7 +5,8 @@ process.env.TZ = 'UTC';
 // asks whether a pass is owed: under 1 ms. A full pass reads Today's facts and decides: within half
 // as much again as reading Today itself, and 5 ms (a ratio: both slow together on a busy machine).
 // What waits, as the phone reads it (GET /api/nudges/pending, with the plan's workable facts, E6):
-// within one reading of Today (a ratio too).
+// within one reading of Today (a ratio too). With Home Assistant on (7b, Task 16), the same pass routes
+// what sounds within the same budget, and delivering with nothing owed is one indexed read: under 1 ms.
 // And no write route runs a pass: only the tick.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,6 +21,7 @@ import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { readToday } from '../../src/today.js';
 import { pass, passOwed, pendingNudges } from '../../src/nudge-store.js';
+import { deliver, setChannelToken } from '../../src/nudge-channels.js';
 import { scenario, ids, cpuLowest, yardstick, judgeBudget, reportBudget, withinBudget, REGRESSION } from '../support/plan-corpus.js';
 
 const hours = (days, start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: days.includes(d), start, end }]));
@@ -62,6 +64,18 @@ test('a tick with nothing due costs under 1 ms; a full pass on 200 tasks is with
   console.log(`nudges: nothing due ${idle.lowest.toFixed(3)} ms; full pass ${full.lowest.toFixed(1)} ms; what waits (${waiting.length}) ${pending.lowest.toFixed(1)} ms; Today ${today.lowest.toFixed(1)} ms (lowest of nine)`);
   reportBudget(t, `what waits (Today ${today.lowest.toFixed(1)} ms)`, pending, judgeBudget({ ms: pending.lowest, budget: () => Math.min(today.lowest, today.lowest * PENDING_OVER_TODAY * REGRESSION), yardstick: [before, after], ratio: true }));
   reportBudget(t, `a full pass (Today ${today.lowest.toFixed(1)} ms)`, full, judgeBudget({ ms: full.lowest, budget: (scale) => Math.min(today.lowest * 1.5 + 5 * scale, today.lowest * FULL_OVER_TODAY * REGRESSION), yardstick: [before, after], ratio: true }));
+
+  // Home Assistant on: the pass also routes what it says (one read of the channel, one of a phone's row per row said).
+  const notify = { homeAssistant: { enabled: true, url: 'http://ha.lan:8123', service: 'mobile_app_x', titles: true }, speaker: { enabled: false, entity: '', tts: '' } };
+  const on = { ...deps, getSettings: () => ({ ...SETTINGS, notify }), fetch: () => { throw new Error('nothing is owed'); } };
+  setChannelToken(db, input.now, 'token');
+  const onBefore = yardstick();
+  const fullOn = cpuLowest(() => pass(db, input.now, on));
+  const onAfter = yardstick();
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudge_deliveries WHERE channel = 'home_assistant'").get().n, 0, 'nothing new was said: nothing is owed');
+  const delivering = withinBudget(t, 'delivering with nothing owed', () => deliver(db, later, on), 1, { quiet: 0.035 });
+  console.log(`nudges, Home Assistant on: full pass ${fullOn.lowest.toFixed(1)} ms; delivering with nothing owed ${delivering.lowest.toFixed(3)} ms (lowest of nine)`);
+  reportBudget(t, `a full pass, Home Assistant on (Today ${today.lowest.toFixed(1)} ms)`, fullOn, judgeBudget({ ms: fullOn.lowest, budget: (scale) => Math.min(today.lowest * 1.5 + 5 * scale, today.lowest * FULL_OVER_TODAY * REGRESSION), yardstick: [onBefore, onAfter], ratio: true }));
 });
 
 test('no write route runs a pass: only the tick\'s job (tickNudges) calls it, and only index.js calls that', () => {

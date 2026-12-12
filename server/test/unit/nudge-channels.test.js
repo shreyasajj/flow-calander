@@ -1,6 +1,7 @@
 process.env.TZ = 'UTC'; // These examples are written on the UTC clock.
 // Unit: the channel outside Flow (src/nudge-channels.js) on an in-memory database: the token, the
-// channel's state and what the Settings fold reads.
+// channel's state, what the Settings fold reads, and deliver with a recording fetch: every transition
+// of the delivery states (7b section B), the requests it makes and the ones it never makes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
@@ -11,6 +12,7 @@ import { setKv } from '../../src/plan-store.js';
 import { DEFAULT_NOTIFY } from '../../src/settings.js';
 import {
   channelToken, setChannelToken, channelOf, channelView, channelStatus, channelChanged, stateOf, saveState, sentThrough, ChannelError, FAILING_AFTER_MS, RELAY_KEY,
+  deliver, routeFor, relaySeen, sendTest, listDevices, REFUSED_MESSAGE, STALE_SENDING_MS,
 } from '../../src/nudge-channels.js';
 
 const MIN = 60 * 1000;
@@ -120,4 +122,320 @@ test('only a nudge given to Home Assistant can be answered through it', () => {
   assert.equal(sentThrough(db, 'n1'), true);
   assert.equal(sentThrough(db, 'n2'), false);
   assert.equal(sentThrough(db, 'nope'), false);
+});
+
+/**
+ * A recording fetch: each call is kept with its body read back; `answer(n, req)` says what the n-th
+ * call gets: { status, body } or { throw: an error class }. `onCall` sees the database at the moment of the call.
+ */
+function recorder(answer = () => ({ status: 200 }), onCall = () => {}) {
+  const calls = [];
+  const fetch = async (url, init) => {
+    const req = { url, method: init.method, headers: init.headers, redirect: init.redirect, body: init.body ? JSON.parse(init.body) : undefined };
+    calls.push(req);
+    onCall(req);
+    const a = answer(calls.length, req);
+    if (a.throw) throw Object.assign(new Error('no answer'), { name: a.throw });
+    return { status: a.status, json: async () => a.body ?? {} };
+  };
+  return { calls, fetch };
+}
+/** A channel set up (token stored) and its deps: what it logs and the messages it puts in Flow's list. */
+function channel(db, { ha = ON, answer, onCall } = {}) {
+  setChannelToken(db, T0 - MIN, TOKEN);
+  const rec = recorder(answer, onCall);
+  const logs = [];
+  const told = [];
+  const emitted = [];
+  const deps = { ...settings(ha), fetch: rec.fetch, log: (line) => logs.push(line), notify: (message, kind) => told.push([message, kind]), emit: (e) => emitted.push(e) };
+  return { ...rec, logs, told, emitted, deps };
+}
+const owe = (db, id, status = 'pending', fields = {}) => {
+  const row = { nudge_id: id, channel: 'home_assistant', status, attempts: 0, next_attempt_at: null, sent_at: null, withdrawn_at: null, error: null, ...fields };
+  db.prepare(`INSERT INTO nudge_deliveries (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map((k) => `@${k}`).join(', ')})`).run(row);
+};
+const delivery = (db, id) => db.prepare("SELECT status, attempts, next_attempt_at, sent_at, withdrawn_at, error FROM nudge_deliveries WHERE nudge_id = ? AND channel = 'home_assistant'").get(id);
+const nudgesOf = (db) => db.prepare('SELECT * FROM nudges ORDER BY id').all();
+
+test('with no channel entered, delivering asks no host', async () => {
+  const db = setup();
+  sentNudge(db, 'n1');
+  sentNudge(db, 'n2', { status: 'answered' });
+  owe(db, 'n1');
+  owe(db, 'n2', 'sent', { sent_at: T0 });
+  const fetch = () => { throw new Error('no request may be made'); };
+  assert.deepEqual(await deliver(db, T0, { ...settings(ON), fetch }), { sent: 0, failed: 0, withdrawn: 1 });
+  assert.equal(delivery(db, 'n1').status, 'cancelled');
+  assert.deepEqual(delivery(db, 'n2'), { status: 'withdrawn', attempts: 0, next_attempt_at: null, sent_at: T0, withdrawn_at: T0, error: 'not_set' });
+  // Nothing owed: nothing read past the one query, nothing written.
+  const before = db.prepare('SELECT COUNT(*) AS n FROM kv').get().n;
+  assert.deepEqual(await deliver(db, T0, { ...settings(ON), fetch }), { sent: 0, failed: 0, withdrawn: 0 });
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM kv').get().n, before);
+});
+
+test('a delivery owed is sent once, with its tag and its words at now; buttons only once the relay was seen', async () => {
+  const db = setup();
+  sentNudge(db, 'n1');
+  owe(db, 'n1');
+  const nudges = nudgesOf(db);
+  const { calls, deps, logs } = channel(db);
+  assert.deepEqual(await deliver(db, T0, deps), { sent: 1, failed: 0, withdrawn: 0 });
+  assert.equal(calls.length, 1);
+  const [req] = calls;
+  assert.equal(req.url, 'http://ha.lan:8123/api/services/notify/mobile_app_pixel_9');
+  assert.equal(req.redirect, 'error');
+  assert.equal(req.headers.authorization, `Bearer ${TOKEN}`);
+  assert.equal(req.body.data.tag, 'flow-n1');
+  assert.equal(req.body.data.actions, undefined, 'no button before the relay was seen');
+  assert.equal(req.body.data.timeout, 30 * 60);
+  assert.deepEqual(delivery(db, 'n1'), { status: 'sent', attempts: 1, next_attempt_at: null, sent_at: T0, withdrawn_at: null, error: null });
+  assert.equal(stateOf(db).state, 'ok');
+  assert.equal(stateOf(db).last_ok_at, T0);
+  assert.deepEqual(nudgesOf(db), nudges, 'the channel changes no column of nudges (N20)');
+  // Sent: however often it is called again, nothing more is asked while it stands.
+  for (let i = 1; i <= 5; i++) await deliver(db, T0 + i * MIN, deps);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(logs, []);
+  // With the relay seen, the next one carries the nudge's own buttons.
+  sentNudge(db, 'n2');
+  owe(db, 'n2');
+  setKv(db, RELAY_KEY, String(T0));
+  await deliver(db, T0 + 6 * MIN, deps);
+  assert.deepEqual(calls[1].body.data.actions, [{ action: 'FLOW_ACK_n2', title: 'OK' }]);
+});
+
+test('titles off: the message is the safe body and names no title; titles on: the detail', async () => {
+  const db = setup();
+  db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at, updated_at) VALUES ('e1', 'Dentist with Dr Rao', ?, ?, ?, ?)").run(T0 + 30 * MIN, T0 + 60 * MIN, T0, T0);
+  sentNudge(db, 'n1');
+  sentNudge(db, 'n2');
+  owe(db, 'n1');
+  const off = channel(db, { ha: { ...ON, titles: false } });
+  await deliver(db, T0, off.deps);
+  assert.ok(!JSON.stringify(off.calls[0].body).toLowerCase().includes('dentist'));
+  owe(db, 'n2');
+  const on = channel(db);
+  await deliver(db, T0, on.deps);
+  assert.ok(on.calls[0].body.message.includes('Dentist with Dr Rao'));
+  assert.ok(!on.calls[0].body.title.includes('Dentist'), 'the title is always the safe one');
+});
+
+test('the attempt is counted before the request; one left in doubt is sent again with the same tag', async () => {
+  const db = setup();
+  sentNudge(db, 'n1');
+  owe(db, 'n1');
+  const seen = [];
+  const { calls, deps } = channel(db, { onCall: () => seen.push(delivery(db, 'n1')) });
+  await deliver(db, T0, deps);
+  assert.deepEqual(seen[0], { status: 'sending', attempts: 1, next_attempt_at: T0, sent_at: null, withdrawn_at: null, error: null });
+  // A restart between the request and its record leaves it sending: in flight, nothing is asked; past STALE_SENDING_MS it is tried again.
+  db.prepare("UPDATE nudge_deliveries SET status = 'sending', sent_at = NULL, next_attempt_at = ? WHERE nudge_id = 'n1'").run(T0);
+  await deliver(db, T0 + STALE_SENDING_MS - 1, deps);
+  assert.equal(calls.length, 1);
+  await deliver(db, T0 + STALE_SENDING_MS, deps);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.data.tag, calls[0].body.data.tag);
+  assert.deepEqual(delivery(db, 'n1'), { status: 'sent', attempts: 2, next_attempt_at: null, sent_at: T0 + STALE_SENDING_MS, withdrawn_at: null, error: null });
+  // In doubt and no longer standing: a clear, not a send.
+  sentNudge(db, 'n2', { status: 'answered' });
+  owe(db, 'n2', 'sending', { attempts: 1, next_attempt_at: T0 });
+  await deliver(db, T0 + STALE_SENDING_MS, deps);
+  assert.deepEqual(calls[2].body, { message: 'clear_notification', data: { tag: 'flow-n2' } });
+});
+
+test('unreachable is tried again after 30 seconds, 2 minutes, 5 minutes, and never at or after expires_at', async () => {
+  const db = setup();
+  sentNudge(db, 'n1', { expires: T0 + 13 * MIN });
+  owe(db, 'n1');
+  const { calls, deps, logs } = channel(db, { answer: () => ({ throw: 'TimeoutError' }) });
+  const at = [];
+  for (let t = T0; t < T0 + 20 * MIN; t += 10 * 1000) {
+    const before = calls.length;
+    await deliver(db, t, deps);
+    if (calls.length > before) at.push((t - T0) / 1000);
+  }
+  assert.deepEqual(at, [0, 30, 150, 450, 750], 'then every 5 minutes; a sixth would be at 17.5 minutes, past expires_at');
+  assert.equal(delivery(db, 'n1').status, 'cancelled', 'the next attempt would reach expires_at');
+  assert.deepEqual(logs, Array(5).fill('nudge home_assistant failed: TimeoutError'));
+});
+
+test('a 5xx is a failure; the channel is failing after 15 minutes and says so once per outage', async () => {
+  const db = setup();
+  sentNudge(db, 'n1', { expires: T0 + 60 * MIN });
+  owe(db, 'n1');
+  let up = false;
+  const { deps, told, emitted, logs } = channel(db, { answer: () => (up ? { status: 200 } : { status: 502 }) });
+  for (let t = T0; t <= T0 + 16 * MIN; t += MIN) await deliver(db, t, deps);
+  assert.equal(logs[0], 'nudge home_assistant failed: status_502');
+  assert.deepEqual(told, [['Flow has not reached Home Assistant since 10 AM.', 'warning']]);
+  assert.deepEqual(emitted, ['nudges.changed']);
+  assert.equal(channelStatus(db, T0 + 16 * MIN, deps).home_assistant.state, 'failing');
+  up = true;
+  await deliver(db, T0 + 21 * MIN, deps);
+  assert.equal(delivery(db, 'n1').status, 'sent');
+  assert.equal(stateOf(db).failing_since, null);
+  assert.equal(told.length, 1);
+});
+
+test('at most three requests a call, clears first, then the highest level and the soonest', async () => {
+  const db = setup();
+  for (const id of ['a', 'b', 'c', 'd']) {
+    sentNudge(db, id);
+    owe(db, id);
+  }
+  db.prepare("UPDATE nudges SET level = 3 WHERE id = 'd'").run();
+  db.prepare("UPDATE nudges SET due_at = due_at - 1 WHERE id = 'c'").run();
+  sentNudge(db, 'gone', { status: 'withdrawn' });
+  owe(db, 'gone', 'sent', { sent_at: T0 - MIN });
+  const { calls, deps } = channel(db);
+  await deliver(db, T0, deps);
+  assert.deepEqual(calls.map((c) => c.body.data.tag), ['flow-gone', 'flow-d', 'flow-c']);
+  await deliver(db, T0, deps);
+  assert.deepEqual(calls.slice(3).map((c) => c.body.data.tag), ['flow-a', 'flow-b']);
+});
+
+test('a row answered, or the switch turned off, between the pass and the send: cancelled and never sent', async () => {
+  const db = setup();
+  sentNudge(db, 'n1', { status: 'answered' });
+  sentNudge(db, 'n2');
+  owe(db, 'n1');
+  owe(db, 'n2');
+  const off = channel(db, { ha: { ...ON, enabled: false } });
+  await deliver(db, T0, off.deps);
+  assert.equal(off.calls.length, 0);
+  assert.deepEqual([delivery(db, 'n1').status, delivery(db, 'n2').status], ['cancelled', 'cancelled']);
+  // nudge.send at confirm is off too.
+  sentNudge(db, 'n3');
+  owe(db, 'n3');
+  writeProfile(db, { values: { 'nudge.enabled': false } }, { now: T0 });
+  const on = channel(db);
+  await deliver(db, T0, on.deps);
+  assert.equal(on.calls.length, 0);
+  assert.equal(delivery(db, 'n3').status, 'cancelled');
+  // Answered after the settle and before its turn: read again, not sent.
+  writeProfile(db, { values: { 'nudge.enabled': true } }, { now: T0 });
+  sentNudge(db, 'n4');
+  sentNudge(db, 'n5');
+  owe(db, 'n4');
+  owe(db, 'n5');
+  const racing = channel(db, { onCall: () => db.prepare("UPDATE nudges SET status = 'answered' WHERE id = 'n5'").run() });
+  await deliver(db, T0, racing.deps);
+  assert.deepEqual(racing.calls.map((c) => c.body.data.tag), ['flow-n4']);
+  await deliver(db, T0, racing.deps);
+  assert.equal(delivery(db, 'n5').status, 'cancelled');
+});
+
+test('a nudge that ended, by an answer or by the clock with no pass run, is cleared: at most three tries, one success, none after', async () => {
+  const db = setup();
+  sentNudge(db, 'n1', { expires: T0 + 5 * MIN });
+  owe(db, 'n1', 'sent', { attempts: 1, sent_at: T0 });
+  let fails = 2;
+  const { calls, deps } = channel(db, { answer: () => (fails-- > 0 ? { throw: 'TypeError' } : { status: 200 }) });
+  await deliver(db, T0 + 4 * MIN, deps);
+  assert.equal(calls.length, 0, 'it stands: nothing is cleared');
+  for (let i = 0; i < 6; i++) await deliver(db, T0 + 5 * MIN + i, deps);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every((c) => c.body.message === 'clear_notification' && c.body.data.tag === 'flow-n1'));
+  assert.deepEqual(delivery(db, 'n1'), { status: 'withdrawn', attempts: 1, next_attempt_at: null, sent_at: T0, withdrawn_at: T0 + 5 * MIN + 2, error: null });
+  // Three failures: given up.
+  sentNudge(db, 'n2', { status: 'resolved' });
+  owe(db, 'n2', 'sent', { attempts: 1, sent_at: T0 });
+  const down = channel(db, { answer: () => ({ status: 500 }) });
+  for (let i = 0; i < 5; i++) await deliver(db, T0 + 6 * MIN + i, down.deps);
+  assert.equal(down.calls.length, 3);
+  assert.equal(delivery(db, 'n2').error, 'clear_failed');
+  // Refused: no request; withdrawn as it is.
+  sentNudge(db, 'n3', { status: 'resolved' });
+  owe(db, 'n3', 'sent', { attempts: 1, sent_at: T0 });
+  saveState(db, { ...stateOf(db), state: 'refused', told_refused: true });
+  const refused = channel(db);
+  saveState(db, { ...stateOf(db), state: 'refused', told_refused: true });
+  await deliver(db, T0 + 7 * MIN, refused.deps);
+  assert.equal(refused.calls.length, 0);
+  assert.equal(delivery(db, 'n3').error, 'refused');
+});
+
+test('refused: said once in Flow\'s list, what is owed waits refused, and a new token makes what still stands owed again', async () => {
+  const db = setup();
+  for (const id of ['n1', 'n2']) {
+    sentNudge(db, id);
+    owe(db, id);
+  }
+  const { calls, deps, told, logs } = channel(db, { answer: () => ({ status: 401 }) });
+  await deliver(db, T0, deps);
+  await deliver(db, T0 + MIN, deps);
+  assert.equal(calls.length, 1, 'one refusal stops every send');
+  assert.deepEqual(told, [[REFUSED_MESSAGE, 'warning']]);
+  assert.deepEqual(logs, ['nudge home_assistant refused: status_401']);
+  assert.deepEqual([delivery(db, 'n1').status, delivery(db, 'n2').status], ['refused', 'refused']);
+  assert.equal(channelOf(db, deps).active, false);
+  setChannelToken(db, T0 + 2 * MIN, 'a-new-token');
+  assert.deepEqual([delivery(db, 'n1').status, delivery(db, 'n2').status], ['pending', 'pending']);
+  // A 404 (no such service) is a refusal too; a test that then succeeds makes the refused owed again.
+  const missing = channel(db, { answer: (n) => (n === 1 ? { status: 404 } : { status: 200 }) });
+  await deliver(db, T0 + 3 * MIN, missing.deps);
+  assert.equal(stateOf(db).last_error, 'status_404');
+  assert.deepEqual(await sendTest(db, T0 + 4 * MIN, missing.deps), { ok: true });
+  await deliver(db, T0 + 5 * MIN, missing.deps);
+  assert.deepEqual([delivery(db, 'n1').status, delivery(db, 'n2').status], ['sent', 'sent']);
+});
+
+test('the route: Home Assistant only for what sounds, when active, and never beside an armed phone (N25)', () => {
+  const db = setup();
+  sentNudge(db, 'n1');
+  sentNudge(db, 'n2');
+  db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status) VALUES ('n2', 'phone:phone0001', 'armed')").run();
+  setChannelToken(db, T0, TOKEN);
+  const active = channelOf(db, settings(ON));
+  const row = (id, extra = {}) => ({ id, kind: 'leave', level: 2, ...extra });
+  assert.equal(routeFor(db, active, row('n1'), false), 'home_assistant');
+  assert.equal(routeFor(db, active, row('n1'), true), null, 'quiet');
+  assert.equal(routeFor(db, active, row('n1', { level: 0 }), false), null, 'level 0');
+  assert.equal(routeFor(db, active, row('n1', { kind: 'message' }), false), null, 'a message');
+  assert.equal(routeFor(db, active, row('n2'), false), null, 'the phone holds it');
+  assert.equal(routeFor(db, channelOf(db, settings({ ...ON, enabled: false })), row('n1'), false), null, 'off');
+});
+
+test('the test: not set, ok, unreachable, refused, no service; its button proves the relay and clears it', async () => {
+  const db = setup();
+  const none = recorder();
+  assert.deepEqual(await sendTest(db, T0, { ...settings(ON), fetch: none.fetch }), { ok: false, error: 'not_set' });
+  assert.deepEqual(await listDevices(db, { ...settings(ON), fetch: none.fetch }), { error: 'not_set' });
+  assert.equal(none.calls.length, 0);
+  const answers = [{ status: 200 }, { throw: 'TypeError' }, { status: 403 }, { status: 400 }];
+  const { calls, deps, logs } = channel(db, { answer: (n) => answers[n - 1] });
+  const replies = [];
+  for (let i = 0; i < 4; i++) replies.push(await sendTest(db, T0, deps));
+  assert.deepEqual(replies, [{ ok: true }, { ok: false, error: 'unreachable' }, { ok: false, error: 'refused' }, { ok: false, error: 'no_service' }]);
+  assert.deepEqual(calls[0].body.data.actions, [{ action: 'FLOW_TEST_OK', title: 'It arrived' }]);
+  assert.deepEqual(logs, ['nudge home_assistant test failed: TypeError', 'nudge home_assistant test refused: status_403', 'nudge home_assistant test no_service: status_400']);
+  assert.equal(stateOf(db).told_refused, true, 'the owner saw the refusal in the reply: no message as well');
+  // The relay is seen: buttons from now on, and the test notification is cleared at the next deliver.
+  setChannelToken(db, T0, TOKEN);
+  assert.equal(relaySeen(db, T0 + MIN), false);
+  assert.equal(relaySeen(db, T0 + 2 * MIN), true, 'a second press reports the first');
+  const after = channel(db);
+  await deliver(db, T0 + 3 * MIN, after.deps);
+  await deliver(db, T0 + 4 * MIN, after.deps);
+  assert.deepEqual(after.calls.map((c) => c.body), [{ message: 'clear_notification', data: { tag: 'flow-test' } }]);
+});
+
+test('the phones Home Assistant can notify, or why not', async () => {
+  const db = setup();
+  const services = [{ domain: 'notify', services: { mobile_app_pixel_9: {}, persistent_notification: {}, mobile_app_a: {} } }];
+  const { calls, deps } = channel(db, { ha: { ...ON, service: '' }, answer: (n) => [{ status: 200, body: services }, { throw: 'TimeoutError' }, { status: 401 }][n - 1] });
+  assert.deepEqual(await listDevices(db, deps), { services: ['mobile_app_a', 'mobile_app_pixel_9'] });
+  assert.equal(calls[0].url, 'http://ha.lan:8123/api/services');
+  assert.deepEqual(await listDevices(db, deps), { error: 'unreachable' });
+  assert.deepEqual(await listDevices(db, deps), { error: 'refused' });
+});
+
+test('a row whose reason cannot be read is sent with the words it was stored with', async () => {
+  const db = setup();
+  sentNudge(db, 'n1');
+  db.prepare("UPDATE nudges SET reason = 'not json', title = 'Stored title', body = 'Stored body', detail = 'Stored detail' WHERE id = 'n1'").run();
+  owe(db, 'n1');
+  const { calls, deps } = channel(db);
+  await deliver(db, T0, deps);
+  assert.deepEqual([calls[0].body.title, calls[0].body.message], ['Stored title', 'Stored detail']);
 });

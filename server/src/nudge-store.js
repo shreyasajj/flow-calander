@@ -17,7 +17,7 @@ import { note, quoted, clockOf } from './journal.js';
 import { UndoError, COMPENSATORS } from './undo.js';
 import { startSession, closeFor, planAfter, SessionError } from './focus-sessions.js';
 import { dayWords } from './words.js';
-import { channelStatus } from './nudge-channels.js';
+import { channelStatus, channelOf, routeFor } from './nudge-channels.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -155,13 +155,19 @@ function passIn(db, now, deps) {
     else if (JSON.stringify(toDb(old)) !== JSON.stringify(toDb(r))) update.run(toDb(r));
   }
   const deliver = db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts, sent_at) VALUES (?, 'in_app', 'sent', 1, ?)");
-  for (const { id } of decision.deliver) deliver.run(id, now);
+  const byId = new Map(after.map((r) => [r.id, r]));
+  // Outside Flow, decided here and once (7b section B): Home Assistant, for what sounds and no phone holds.
+  const ch = decision.deliver.length ? channelOf(db, deps) : null;
+  const route = db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts) VALUES (?, 'home_assistant', 'pending', 0)");
+  for (const { id, quiet } of decision.deliver) {
+    deliver.run(id, now);
+    if (routeFor(db, ch, byId.get(id), quiet)) route.run(id);
+  }
   if (!armed) setKv(db, 'nudges_armed_at', String(now));
   setKv(db, 'nudges_rev', String(revision(db)));
   // A waiting row expired is gone from the list too, and its place in the budget the alarms were predicted under.
   const expiredWaiting = decision.expire.some((id) => before.get(id)?.status !== 'sent');
   if (['create', 'revive', 'move', 'hold', 'withdraw'].some((k) => decision[k].length) || expiredWaiting) moveWaiting(db);
-  const byId = new Map(after.map((r) => [r.id, r]));
   const said = decision.deliver.map(({ id }) => viewOf(byId.get(id), titles, now));
   const cleared = [...decision.resolve, ...decision.expire].filter((id) => before.get(id)?.status === 'sent').map((id) => viewOf(byId.get(id), titles, now));
   // News: something said, or something said no longer standing. What only waits is not.
@@ -417,6 +423,8 @@ export function pendingNudges(db, now, deps) {
   const titles = titlesOf(db);
   const profile = profileValues(db);
   const waiting = rows.map(fromDb);
+  // While Home Assistant is the channel, the phone sets no alarm (7b section B): the pass is the only decider.
+  if (deps && channelOf(db, deps).active) return { now, alarms: false, lead_minutes: profile.nudge.lead, nudges: waiting.map((r) => ({ ...viewOf(r, titles, now), alarm: null })) };
   const workable = deps && waiting.some((r) => HELD_UNWORKABLE.has(r.kind)) ? workableFacts(planInput(db, now, deps), readPlan(db)) : {};
   const alarms = alarmsOf(waiting, { ...alarmFacts(db, now, profile), ...workable }, now);
   return { now, alarms: true, lead_minutes: profile.nudge.lead, nudges: waiting.map((r) => ({ ...viewOf(r, titles, now), alarm: alarms.get(r.id) })) };

@@ -16,6 +16,7 @@ import {
   addMessage, legacyList, nudgeStatus, NudgeError, PRUNE_AFTER_MS, PENDING_MAX, tickNudges,
 } from '../../src/nudge-store.js';
 import { passes, contextOf, wantedNudges } from '../../src/nudges.js';
+import { setChannelToken, saveState, stateOf } from '../../src/nudge-channels.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -76,6 +77,33 @@ test('the first pass on a database with a meeting in ten minutes and a task alre
   assert.deepEqual(at.said.map((x) => [x.kind, x.title, x.body]), [['leave', 'Starting soon', 'Your appointment starts at 10:10 AM.']]);
   assert.equal(db.prepare("SELECT status FROM nudges WHERE kind = 'at_risk'").get().status, 'baseline');
   assert.deepEqual(db.prepare('SELECT channel, status, attempts, sent_at FROM nudge_deliveries').all(), [{ channel: 'in_app', status: 'sent', attempts: 1, sent_at: T0 + 5 * MIN }]);
+});
+
+test('Home Assistant active: what sounds is given to it once, in the pass; never what is quiet, nor what a phone holds; pending then sets no alarm (7b B, N25)', () => {
+  const { db, deps } = setup({ events: [{ id: 'm', title: 'Standup', start_ts: T0 + 10 * MIN, end_ts: T0 + 25 * MIN }, { id: 'p', title: 'Call', start_ts: T0 + 3 * H, end_ts: T0 + 3 * H + 10 * MIN }] });
+  const notify = { homeAssistant: { enabled: true, url: 'http://ha.lan', service: 'mobile_app_x', titles: true }, speaker: { enabled: false, entity: '', tts: '' } };
+  const on = { ...deps, getSettings: () => ({ horizonDays: 7, notify }) };
+  setChannelToken(db, T0, 'token');
+  pass(db, T0, on);
+  const pendingNow = pendingNudges(db, T0, on);
+  assert.equal(pendingNow.alarms, false);
+  assert.ok(pendingNow.nudges.length > 0 && pendingNow.nudges.every((x) => x.alarm === null));
+  // The phone holds the second meeting's alarm (reported before the channel was active): it rings that one.
+  const call = db.prepare("SELECT id FROM nudges WHERE kind = 'leave' AND subject_id = 'p'").get().id;
+  db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status) VALUES (?, 'phone:phone0001', 'armed')").run(call);
+  pass(db, T0 + 5 * MIN, on);
+  pass(db, T0 + 3 * H - 5 * MIN, on);
+  const outside = db.prepare("SELECT n.subject_id, d.channel, d.status FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id WHERE d.channel <> 'in_app' ORDER BY n.subject_id").all();
+  assert.deepEqual(outside, [{ subject_id: 'm', channel: 'home_assistant', status: 'pending' }, { subject_id: 'p', channel: 'phone:phone0001', status: 'armed' }]);
+  pass(db, T0 + 3 * H, on);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudge_deliveries WHERE channel = 'home_assistant'").get().n, 1, 'once');
+  // Refused: the phone's alarms again.
+  saveState(db, { ...stateOf(db), state: 'refused' });
+  assert.equal(pendingNudges(db, T0 + 3 * H, on).alarms, true);
+  // A quiet row (level 0, or over the budget) is not given to it.
+  saveState(db, { ...stateOf(db), state: 'untested' });
+  addMessage(db, T0 + 3 * H, 'hello', 'info', uid);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id WHERE d.channel = 'home_assistant' AND (n.quiet = 1 OR n.kind = 'message')").get().n, 0);
 });
 
 test('a meeting added afterwards is said five minutes before it starts, once', () => {

@@ -4,9 +4,12 @@
 // refused, failed), never Home Assistant itself: every path and field is in ha-adapter.js. Quiet, holds
 // and the budget are decided by the pass (nudges.js decide); a channel is given what was said with a
 // sound and never decides again. Takes db and now (and deps with fetch); never imports ./db.js.
-import { getKv, setKv } from './plan-store.js';
+import { getKv, setKv, deleteKv } from './plan-store.js';
 import { levelOf } from './autonomy.js';
 import { DEFAULT_NOTIFY } from './settings.js';
+import { nudgeWords, actionsOf } from './nudge-words.js';
+import { clockOf } from './words.js';
+import { notifyRequest, clearRequest, testRequest, devicesRequest, devicesOf, send, outcomeOf, errorOf, tagOf, TEST_TAG, TEST_ACTION } from './ha-adapter.js';
 
 const MIN = 60 * 1000;
 
@@ -125,10 +128,229 @@ export function channelView(db, now, deps) {
 /** Whether a nudge was given to Home Assistant (a delivery row of any status): only such a nudge can be answered by a notify token. */
 export const sentThrough = (db, id) => Boolean(db.prepare("SELECT 1 FROM nudge_deliveries WHERE nudge_id = ? AND channel = 'home_assistant'").get(id));
 
+/** How long an attempt may stay `sending` before it is taken to have failed (a restart, a crash): past the request's own timeout. */
+export const STALE_SENDING_MS = 10 * 1000;
+/** After a failed attempt, the next one: 30 seconds, 2 minutes, then every 5 minutes. */
+export const BACKOFF_MS = [30 * 1000, 2 * MIN, 5 * MIN];
+/** A clear is asked for at most this many times. */
+export const CLEAR_TRIES = 3;
+/** The test notification's clear is owed (kv, its attempts so far) once its button was pressed. */
+const TEST_CLEAR_KEY = 'nudges_test_clear';
+export const REFUSED_MESSAGE = 'Home Assistant refused Flow\'s token. Nothing reaches your phone through it until a new one is entered.';
+export const failingMessage = (since) => `Flow has not reached Home Assistant since ${clockOf(since)}.`;
+
 /**
- * Send what is owed, at most `limit` requests; clear what no longer stands. Filled in by Task 16.
- * deps = { fetch, getSettings, log, notify, emit } → { sent, failed, withdrawn }
+ * Where a row the pass has just said goes besides Flow's list (section B): Home Assistant when the
+ * channel is active, the row sounds (said with quiet false, level 1 or more, not a message) and no
+ * phone holds an alarm for it; else nowhere. `ch` is channelOf, read once by the pass.
  */
-export async function deliver(db, now, deps, _options = {}) {
-  return { sent: 0, failed: 0, withdrawn: 0 };
+export function routeFor(db, ch, row, quiet) {
+  if (!ch.active || quiet || row.level < 1 || row.kind === 'message') return null;
+  const armed = db.prepare("SELECT 1 FROM nudge_deliveries WHERE nudge_id = ? AND channel LIKE 'phone:%' AND status = 'armed'").get(row.id);
+  return armed ? null : 'home_assistant';
+}
+
+const stands = (n, now) => n.status === 'sent' && now < n.expires_at;
+const subjectOf = (r) => (r.subject_type ? { type: r.subject_type, id: r.subject_id } : null);
+
+/** A row's words at `now`, as the list would read them; the stored words when its reason cannot be read. */
+function wordsAt(db, r, now) {
+  const subject = subjectOf(r);
+  const titles = {};
+  if (subject) {
+    const found = db.prepare(`SELECT title FROM ${subject.type === 'event' ? 'events' : 'tasks'} WHERE id = ?`).get(subject.id);
+    if (found) titles[subject.id] = found.title;
+  }
+  try {
+    const { title, body, detail } = nudgeWords(r.kind, JSON.parse(r.reason), { now, titles, subject, estimated: Boolean(r.estimated) });
+    return { title, body, detail };
+  } catch {
+    return { title: r.title, body: r.body, detail: r.detail };
+  }
+}
+
+/** What a request to Home Assistant came to, recorded in the channel's state. */
+function recordOutcome(db, now, result, { quietly = false } = {}) {
+  const st = stateOf(db);
+  const outcome = outcomeOf(result);
+  if (outcome === 'ok') {
+    saveState(db, { ...st, state: 'ok', since: st.state === 'ok' ? st.since : now, last_ok_at: now, last_error: null, failing_since: null, told_failing: null });
+  } else if (outcome === 'failed') {
+    saveState(db, { ...st, last_error: errorOf(result), failing_since: st.failing_since ?? now });
+  } else {
+    saveState(db, { ...st, state: 'refused', since: st.state === 'refused' ? st.since : now, last_error: errorOf(result), told_refused: st.told_refused || quietly });
+  }
+  return outcome;
+}
+
+/** The open deliveries of the channel, with their nudge: one indexed read. */
+const OPEN_ROWS = `SELECT d.nudge_id, d.status AS delivery, d.attempts, d.next_attempt_at, d.error, n.* FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id
+  WHERE d.channel = 'home_assistant' AND (d.status IN ('pending', 'sending', 'failed', 'refused', 'sent') OR (d.status = 'withdrawn' AND d.withdrawn_at IS NULL))`;
+
+/**
+ * Send what is owed, at most `limit` requests in all; clear what no longer stands (section B, Task 16).
+ * After the pass, outside its transaction: (1) settle without a request, (2) clears, (3) sends, level
+ * 3 first, then by due_at. Every attempt is counted in a committed write before its request.
+ * deps = { fetch, getSettings, log, notify (a message for Flow's list), emit } → { sent, failed, withdrawn }
+ */
+export async function deliver(db, now, deps, { limit = 3 } = {}) {
+  const out = { sent: 0, failed: 0, withdrawn: 0 };
+  const testClear = getKv(db, TEST_CLEAR_KEY);
+  const rows = db.prepare(OPEN_ROWS).all();
+  const st = stateOf(db);
+  if (!rows.length && testClear === undefined && !(st.failing_since != null && st.told_failing !== st.failing_since)) return out;
+  const ch = channelOf(db, deps);
+  const set = (id, fields) => db.prepare(`UPDATE nudge_deliveries SET ${Object.keys(fields).map((k) => `${k} = @${k}`).join(', ')} WHERE nudge_id = @id AND channel = 'home_assistant'`).run({ ...fields, id });
+  // A request may be made only to an address with a token, and a message only while the channel is on.
+  const reachable = ch.ready && ch.record.state !== 'refused';
+  const sending = ch.on && ch.ready;
+
+  // (1) Settle, without a request.
+  const clears = [];
+  const sends = [];
+  db.transaction(() => {
+    for (const r of rows) {
+      const live = stands(r, now);
+      const stale = r.delivery === 'sending' && now - r.next_attempt_at >= STALE_SENDING_MS;
+      if (r.delivery === 'withdrawn') clears.push({ ...r, tries: Number(r.error?.slice('clear:'.length)) || 0 });
+      else if (r.delivery === 'sent' || stale) {
+        // It reached Home Assistant, or may have: a clear is owed once it no longer stands; one in doubt that stands is tried again, same tag.
+        if (!live) {
+          set(r.id, { status: 'withdrawn', withdrawn_at: null, error: 'clear:0' });
+          clears.push({ ...r, tries: 0 });
+        } else if (stale) {
+          set(r.id, { status: 'failed', next_attempt_at: now });
+          sends.push(r);
+        }
+      } else if (r.delivery === 'sending') continue;
+      else if (!live || !sending || (r.delivery === 'failed' && r.next_attempt_at >= r.expires_at)) set(r.id, { status: 'cancelled', next_attempt_at: null });
+      else if (ch.record.state === 'refused') {
+        if (r.delivery !== 'refused') set(r.id, { status: 'refused', next_attempt_at: null });
+      } else if (r.delivery === 'refused') {
+        set(r.id, { status: 'pending', next_attempt_at: null });
+        sends.push(r);
+      } else if (r.delivery === 'pending' || r.next_attempt_at <= now) sends.push(r);
+    }
+  })();
+  let left = limit;
+  const request = async (req) => {
+    left -= 1;
+    return send(deps.fetch, req);
+  };
+  const log = (outcome, result) => deps.log?.(`nudge home_assistant ${outcome}: ${errorOf(result)}`);
+
+  // (2) Clears: each marked before its request; three tries, then given up.
+  for (const r of clears) {
+    if (!reachable) {
+      set(r.id, { withdrawn_at: now, error: ch.ready ? 'refused' : 'not_set' });
+      out.withdrawn += 1;
+      continue;
+    }
+    if (left <= 0) break;
+    const tries = r.tries + 1;
+    set(r.id, { error: `clear:${tries}` });
+    const result = await request(clearRequest(ch.ha, ch.token, tagOf(r.id)));
+    const outcome = recordOutcome(db, now, result);
+    if (outcome === 'ok' || tries >= CLEAR_TRIES) {
+      set(r.id, { withdrawn_at: now, error: outcome === 'ok' ? null : 'clear_failed' });
+      out.withdrawn += 1;
+    }
+    if (outcome !== 'ok') log(outcome, result);
+  }
+  // The test notification is taken away once its button was pressed.
+  if (testClear !== undefined && left > 0) {
+    if (!reachable) deleteKv(db, TEST_CLEAR_KEY);
+    else {
+      const tries = Number(testClear) + 1;
+      setKv(db, TEST_CLEAR_KEY, String(tries));
+      const result = await request(clearRequest(ch.ha, ch.token, TEST_TAG));
+      if (recordOutcome(db, now, result) === 'ok' || tries >= CLEAR_TRIES) deleteKv(db, TEST_CLEAR_KEY);
+    }
+  }
+
+  // (3) Sends, level 3 first, then the soonest due; each read again and marked before its request.
+  sends.sort((a, b) => b.level - a.level || a.due_at - b.due_at);
+  const buttons = getKv(db, RELAY_KEY) !== undefined;
+  for (const r of sends) {
+    if (left <= 0) break;
+    const again = db.prepare(`${OPEN_ROWS} AND d.nudge_id = ?`).get(r.id);
+    if (!again || !stands(again, now) || !sending || ch.record.state === 'refused' || !['pending', 'failed'].includes(again.delivery)) continue;
+    db.transaction(() => set(r.id, { status: 'sending', attempts: again.attempts + 1, next_attempt_at: now, error: null }))();
+    const words = wordsAt(db, again, now);
+    const result = await request(notifyRequest(ch.ha, ch.token, { id: again.id, expires_at: again.expires_at, actions: actionsOf(again.kind) }, words, { now, buttons }));
+    const outcome = recordOutcome(db, now, result);
+    if (outcome === 'ok') {
+      set(r.id, { status: 'sent', sent_at: now, next_attempt_at: null });
+      out.sent += 1;
+      continue;
+    }
+    log(outcome, result);
+    if (outcome === 'failed') {
+      const next = now + BACKOFF_MS[Math.min(again.attempts, BACKOFF_MS.length - 1)];
+      set(r.id, next >= again.expires_at ? { status: 'cancelled', next_attempt_at: null, error: errorOf(result) } : { status: 'failed', next_attempt_at: next, error: errorOf(result) });
+      out.failed += 1;
+      // Home Assistant did not answer: the rest wait for the next tick rather than each waiting out a timeout.
+      break;
+    }
+    set(r.id, { status: 'refused', next_attempt_at: null, error: errorOf(result) });
+    db.prepare("UPDATE nudge_deliveries SET status = 'refused', next_attempt_at = NULL WHERE channel = 'home_assistant' AND status IN ('pending', 'failed')").run();
+    break;
+  }
+  tell(db, now, deps);
+  return out;
+}
+
+/** The two messages of the channel, each said once: refused (once per refusal), not reached for 15 minutes (once per outage). */
+function tell(db, now, deps) {
+  const st = stateOf(db);
+  let told = null;
+  if (st.state === 'refused' && !st.told_refused) {
+    told = { ...st, told_refused: true };
+    deps.notify?.(REFUSED_MESSAGE, 'warning');
+  } else if (st.state !== 'refused' && st.failing_since != null && now - st.failing_since >= FAILING_AFTER_MS && st.told_failing !== st.failing_since) {
+    told = { ...st, told_failing: st.failing_since };
+    deps.notify?.(failingMessage(st.failing_since), 'warning');
+  }
+  if (!told) return;
+  saveState(db, told);
+  deps.emit?.('nudges.changed');
+}
+
+/** FLOW_TEST_OK was relayed: the relay works (buttons are attached from now on) and the test notification is cleared. → whether it had been seen before */
+export function relaySeen(db, now) {
+  const already = getKv(db, RELAY_KEY) !== undefined;
+  db.transaction(() => {
+    setKv(db, RELAY_KEY, String(now));
+    setKv(db, TEST_CLEAR_KEY, '0');
+  })();
+  return already;
+}
+export { TEST_ACTION };
+
+/**
+ * POST /api/nudges/test: one notification with the one button that proves the relay.
+ * → { ok: true } | { ok: false, error: 'not_set' | 'unreachable' | 'refused' | 'no_service' }
+ */
+export async function sendTest(db, now, deps) {
+  const ch = channelOf(db, deps);
+  if (!ch.ready) return { ok: false, error: 'not_set' };
+  const result = await send(deps.fetch, testRequest(ch.ha, ch.token));
+  const outcome = recordOutcome(db, now, result, { quietly: true });
+  if (outcome === 'ok') return { ok: true };
+  deps.log?.(`nudge home_assistant test ${outcome}: ${errorOf(result)}`);
+  return { ok: false, error: outcome === 'failed' ? 'unreachable' : outcome };
+}
+
+/**
+ * POST /api/nudges/channel/devices: the phones Home Assistant can notify.
+ * → { services: [name] } | { error: 'not_set' | 'unreachable' | 'refused' | 'no_service' }
+ */
+export async function listDevices(db, deps) {
+  const ch = channelOf(db, deps);
+  if (!ch.configured) return { error: 'not_set' };
+  const result = await send(deps.fetch, devicesRequest(ch.ha.url, ch.token));
+  const outcome = outcomeOf(result);
+  if (outcome === 'ok') return { services: devicesOf(result.body) };
+  deps.log?.(`nudge home_assistant devices ${outcome}: ${errorOf(result)}`);
+  return { error: outcome === 'failed' ? 'unreachable' : outcome };
 }

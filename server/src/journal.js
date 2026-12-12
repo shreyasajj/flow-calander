@@ -259,6 +259,8 @@ export const NOT_AUDITED = [
   ['*', /^\/notifications(\/|$)/, 'read marks'],
   ['POST', /^\/nudges\/read$/, 'read marks'],
   ['POST', /^\/nudges\/alarms$/, 'which alarms a phone holds: bookkeeping'],
+  ['POST', /^\/nudges\/test$/, 'a test notification: sends, changes nothing of the owner\'s'],
+  ['POST', /^\/nudges\/channel\/devices$/, 'a read of Home Assistant\'s services'],
   ['DELETE', /^\/nudges$/, 'read marks'],
   ['POST', /^\/journal\/[^/]+\/undo$/, 'an undo journals itself'],
 ];
