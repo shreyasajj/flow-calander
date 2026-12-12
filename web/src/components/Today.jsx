@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { get, post } from '../api.js';
 import Session from './Session.jsx';
-import { NudgeLine } from './Nudges.jsx';
+import { NudgeLine, InTheWay } from './Nudges.jsx';
 import {
   MIN, fmtWhen, describeAction, describeCurrent, describeFreedom, describeBoundary, describeUnknown, describeCaution,
   describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, describeTaken, timeLeft, setWhenZone, freeCountsDown,
@@ -178,7 +178,7 @@ function TakeOff({ now, canTake = false, onChanged }) {
  */
 export default function Today({
   today, offline = false, onOpenTask, onStartDay, starting = false, onReset, resetting = false, resetNote = null, canTake = false, onChanged, children,
-  canFocus = false, onFocusChanged, canNudges = false, onNudgeAnswered, onOpenNudges, onQuiet,
+  canFocus = false, onFocusChanged, canNudges = false, onNudgeAnswered, onOpenNudges, onQuiet, taskMap,
 }) {
   const [startNote, setStartNote] = useState(null);
   const clock = useMinute();
@@ -232,7 +232,10 @@ export default function Today({
       )}
       {/* From 7a: the one thing Flow said that waits for an answer, above what covers now. */}
       {canNudges && (
-        <NudgeLine coaching={today.coaching} offline={offline} now={now} onAnswered={onNudgeAnswered} onOpenList={onOpenNudges} onQuiet={onQuiet} />
+        <NudgeLine
+          coaching={today.coaching} offline={offline} now={now} onAnswered={onNudgeAnswered} onOpenList={onOpenNudges} onQuiet={onQuiet}
+          onGone={onChanged} onOpenTask={onOpenTask} taskMap={taskMap}
+        />
       )}
       {current && <p className="today-now"><span className="today-label">Now</span> {current}</p>}
       {canFocus && (
@@ -260,7 +263,13 @@ export default function Today({
           )}
         </div>
       )}
-      {(today.freedom?.caution ?? []).map((c) => <p key={c.task_id} className="today-caution">⚠ {describeCaution(c, now)}</p>)}
+      {/* From 7a a date that does not fit says, on asking, what is in the way (the plan's own issue). */}
+      {(today.freedom?.caution ?? []).map((c) => (
+        <div key={c.task_id} className="today-caution">
+          ⚠ {describeCaution(c, now)}
+          {canNudges && !offline && <> <InTheWay taskId={c.task_id} taskMap={taskMap} onOpenTask={onOpenTask} onGone={onChanged} /></>}
+        </div>
+      ))}
       {commitment && <p className="today-commitment"><span className="today-label">Next</span> {commitment}</p>}
       {open && <p className="today-open">{open}</p>}
       <Deadlines today={today} now={now} offline={offline} />

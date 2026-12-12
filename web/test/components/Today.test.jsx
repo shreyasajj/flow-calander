@@ -439,3 +439,17 @@ describe('<Today> what Flow says (7a)', () => {
     expect(screen.getByRole('region', { name: 'Flow says' })).toHaveTextContent('‘Dentist’ at 3 PM.OK');
   });
 });
+
+describe('<Today> what is in the way of a date (7a)', () => {
+  it('a cautioned date has "What is in the way" on a server with nudges, and not before', async () => {
+    const now = Date.now();
+    installFakeServer({ routes: { 'GET /explain': { issue: { kind: 'no_room_in_horizon', task_id: 't9', shortfall_minutes: 30, because: [], options: [] }, reasons: [], options: [] } } });
+    const base = todayInfo(now);
+    const today = { ...base, freedom: { ...base.freedom, caution: [{ task_id: 't9', title: 'Tax', short_minutes: 30, deadline_ts: now + H }] } };
+    const { rerender } = render(<Today today={today} onOpenTask={() => {}} />);
+    expect(screen.queryByRole('button', { name: 'What is in the way' })).toBeNull();
+    rerender(<Today today={today} onOpenTask={() => {}} canNudges />);
+    await userEvent.click(screen.getByRole('button', { name: 'What is in the way' }));
+    expect(await screen.findByText("30m doesn't fit")).toBeInTheDocument();
+  });
+});

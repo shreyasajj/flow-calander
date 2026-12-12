@@ -669,6 +669,7 @@ export default function App() {
             onNudgeAnswered={nudgeAnswered}
             onOpenNudges={openNotifications}
             onQuiet={quietChanged}
+            taskMap={taskMap}
           />
         )}
         {shown === 'calendar' && (

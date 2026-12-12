@@ -5,7 +5,7 @@ import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NudgeLine, NudgeList, Quiet } from '../../src/components/Nudges.jsx';
 import { installFakeServer, fail, offline } from '../fakeServer.js';
-import { fmtWhen } from '../../src/utils.js';
+import { fmtWhen, fmtDateTime } from '../../src/utils.js';
 
 const NOW = Date.now();
 const MIN = 60 * 1000;
@@ -36,7 +36,7 @@ describe('<NudgeLine>', () => {
     const region = screen.getByRole('region', { name: 'Flow says' });
     expect(within(region).getByText('‘Report’ is due Friday 12 PM. Starting now leaves room to spare.')).toBeInTheDocument();
     const buttons = within(region).getAllByRole('button');
-    expect(buttons.map((b) => b.textContent)).toEqual(['Start', 'Not now', 'Done']);
+    expect(buttons.map((b) => b.textContent)).toEqual(['Start', 'Not now', 'Done', 'Why?']);
     expect(buttons[0]).toHaveClass('primary');
     expect(buttons[1]).not.toHaveClass('primary');
     expect(within(region).queryByText(/more/)).toBeNull();
@@ -87,7 +87,7 @@ describe('<NudgeLine>', () => {
 
   it('and 1 more opens the list', async () => {
     const { onOpenList } = line({ nudge: nudge('n1', { kind: 'leave', level: 2, actions: ACTIONS.leave }), waiting: 2, quiet_until: null });
-    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['OK', 'and 1 more']);
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['OK', 'Why?', 'and 1 more']);
     await userEvent.click(screen.getByRole('button', { name: 'and 1 more' }));
     expect(onOpenList).toHaveBeenCalled();
   });
@@ -96,7 +96,7 @@ describe('<NudgeLine>', () => {
     const n = nudge('n1', { kind: 'a_later_kind', detail: 'Something new.', actions: [...ACTIONS.task, { verb: 'later_verb', title: 'Later' }] });
     const { server } = line({ nudge: n, waiting: 1, quiet_until: null }, { 'POST /nudges/answer': { ok: true, said: 'OK.', nudge: answered(n, 'start') } });
     expect(screen.getByText('Something new.')).toBeInTheDocument();
-    expect(screen.getAllByRole('button')).toHaveLength(3);
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Start', 'Not now', 'Done', 'Why?']);
     await userEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(posted(server, '/nudges/answer')[0].verb).toBe('done');
   });
@@ -204,5 +204,75 @@ describe('<NudgeList>', () => {
     render(<NudgeList onClose={vi.fn()} onCleared={vi.fn()} onAnswered={vi.fn()} onQuiet={vi.fn()} />);
     expect(await screen.findByText("Couldn't load what Flow said.")).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Quiet until tonight' })).toBeNull();
+  });
+});
+
+describe('Why? and what is in the way (7a)', () => {
+  const explained = (n, over = {}) => ({
+    nudge: n, reasons: n.reason, because: '‘Report’ is due Friday 12 PM, and starting now leaves room to spare.', level: { level: 1, why: 'hard_date' },
+    held: [{ why: 'session', from: NOW - 90 * MIN, until: NOW - 30 * MIN }, { why: 'not_workable', from: NOW - 30 * MIN, until: null }, { why: 'a_later_why', from: NOW - 20 * MIN, until: NOW - 10 * MIN }],
+    sent: [{ channel: 'in_app', status: 'sent', at: NOW - MIN }, { channel: 'a_later_channel', status: 'sent', at: NOW - MIN }], ...over,
+  });
+
+  it('Why shows the server\'s sentence, where the nudge was held and where it was sent; asked again it closes', async () => {
+    const n = nudge('n1');
+    const { server } = line({ nudge: n, waiting: 1, quiet_until: null }, { 'GET /explain': explained(n) });
+    await userEvent.click(screen.getByRole('button', { name: 'Why?' }));
+    const why = await screen.findByRole('status');
+    expect(server.calls.find((c) => c.path === '/explain').url).toMatch(/\/api\/explain\?type=nudge&id=n1$/);
+    expect([...why.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+      '‘Report’ is due Friday 12 PM, and starting now leaves room to spare.',
+      `Held while you were in a session, until ${fmtWhen(NOW - 30 * MIN, NOW)}.`,
+      'Held until it could be worked on.',
+      `Held, until ${fmtWhen(NOW - 10 * MIN, NOW)}.`,
+      `Shown in Flow at ${fmtWhen(NOW - MIN, NOW)}.`,
+    ]);
+    await userEvent.click(screen.getByRole('button', { name: 'Why?' }));
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('each way of being held is said in words', async () => {
+    const n = nudge('n1');
+    const held = ['night', 'time_off', 'quiet'].map((why) => ({ why, from: NOW - 60 * MIN, until: NOW - 30 * MIN }));
+    line({ nudge: n, waiting: 1, quiet_until: null }, { 'GET /explain': explained(n, { held, sent: [] }) });
+    await userEvent.click(screen.getByRole('button', { name: 'Why?' }));
+    const at = fmtWhen(NOW - 30 * MIN, NOW);
+    expect(await screen.findByText(`Held at night, until ${at}.`)).toBeInTheDocument();
+    expect(screen.getByText(`Held during time off, until ${at}.`)).toBeInTheDocument();
+    expect(screen.getByText(`Held while it was quiet, until ${at}.`)).toBeInTheDocument();
+  });
+
+  it('gone since: said, and the page reads again; a failure says so', async () => {
+    let explain = fail(404, 'Nudge not found');
+    const onGone = vi.fn();
+    line({ nudge: nudge('n1'), waiting: 1, quiet_until: null }, { 'GET /explain': (req) => explain(req) }, { onGone });
+    await userEvent.click(screen.getByRole('button', { name: 'Why?' }));
+    expect(await screen.findByText('That no longer applies.')).toBeInTheDocument();
+    expect(onGone).toHaveBeenCalledTimes(1);
+    explain = offline();
+    await userEvent.click(screen.getByRole('button', { name: 'Why?' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Why?' }));
+    expect(await screen.findByText("Couldn't say why: Flow could not reach the server.")).toBeInTheDocument();
+    expect(onGone).toHaveBeenCalledTimes(1);
+  });
+
+  const issue = {
+    kind: 'hard_deadline_miss', task_id: 't1', shortfall_minutes: 90,
+    because: [{ type: 'event', title: 'Offsite', minutes: 240 }, { type: 'a_later_reason' }],
+    options: [{ action: 'extend_deadline', to: Date.UTC(2030, 0, 12, 12) }, { action: 'reduce_estimate', minutes: 60 }, { action: 'a_later_option' }],
+  };
+
+  it('a date that does not fit shows the plan\'s reasons and options in the calendar\'s words', async () => {
+    const risk = nudge('r1', { kind: 'at_risk', level: 3, detail: '‘Report’ is 90 minutes short of Friday 12 PM. Open Flow for 2 ways to fix it.', actions: [{ verb: 'ack', title: 'OK' }, { verb: 'let_slip', title: 'Let it slip' }] });
+    const onOpenTask = vi.fn();
+    const { server } = line({ nudge: risk, waiting: 1, quiet_until: null }, { 'GET /explain': (req) => (new URL(req.url).searchParams.get('type') === 'issue' ? { issue, reasons: issue.because, options: issue.options } : explained(risk)) }, { onOpenTask });
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['OK', 'Let it slip', 'Why?', 'What is in the way']);
+    await userEvent.click(screen.getByRole('button', { name: 'What is in the way' }));
+    const box = await screen.findByRole('status');
+    expect(server.calls.find((c) => c.path === '/explain').url).toMatch(/\/api\/explain\?type=issue&id=t1$/);
+    expect(within(box).getByText('1h 30m won\'t fit before the deadline')).toBeInTheDocument();
+    expect([...box.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Offsite (4h)', `Move the deadline to ${fmtDateTime(Date.UTC(2030, 0, 12, 12))}`, 'Cut it to 1h']);
+    await userEvent.click(within(box).getByRole('button', { name: 'Open the task' }));
+    expect(onOpenTask).toHaveBeenCalledWith('t1');
   });
 });

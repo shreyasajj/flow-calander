@@ -2284,6 +2284,7 @@ describe('<App> what Flow says (a server from 7a on)', () => {
     await screen.findByRole('heading', { level: 1, name: 'Today' });
     expect(region()).toBeNull();
     expect(screen.queryByText(/Starting now leaves room/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
     await userEvent.click(sidebar().getByRole('button', { name: /Alerts 1/ }));
     expect(panel().getByText('Bob added a task')).toBeInTheDocument();
     expect(panel().queryByRole('button', { name: 'Quiet until tonight' })).toBeNull();

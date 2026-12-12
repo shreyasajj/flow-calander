@@ -747,3 +747,6 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .notif-panel .nudge-quiet { margin: 0 0 10px; }
 .nudge-row .nudge-answers { margin-top: 6px; }
 .nudge-row.level-3 { border-left: 3px solid #f0b429; padding-left: 10px; }
+.nudge-why { flex-basis: 100%; margin-top: 4px; font-size: 14px; }
+.nudge-why p { margin: 2px 0; }
+.nudge-why ul { margin: 4px 0; padding-left: 18px; }
