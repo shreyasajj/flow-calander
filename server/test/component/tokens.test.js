@@ -16,6 +16,8 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-tokens-'));
 let server;
 /** Every secret this file sees: none may reach the log. */
 const secrets = [PASSWORD];
+/** Secrets Flow must keep as they are to use them (Home Assistant's token, as a calendar's password): none may reach the log or a reply either. */
+const keptInClear = [];
 
 before(async () => {
   server = await startServer({ APP_PASSWORD: PASSWORD }, { dataDir });
@@ -63,12 +65,14 @@ const PROTECTED = [
   // Focus sessions: a say token reaches them only through POST /say (its focus words), never here.
   ['POST', '/focus/start'], ['POST', '/focus/pause'], ['POST', '/focus/resume'], ['POST', '/focus/interrupt'], ['POST', '/focus/stop'],
   ['POST', '/focus/complete'], ['POST', '/focus/abandon'], ['POST', '/focus/extend'],
-  // Nudges (7a): no token scope reaches them; a say token answers only through POST /say.
-  ['GET', '/nudges'], ['GET', '/nudges/pending'], ['POST', '/nudges/answer'], ['POST', '/nudges/quiet'], ['POST', '/nudges/read'], ['DELETE', '/nudges'],
-  // 7b: what a phone holds, likewise full sign-in only (a say, read or notify token is refused).
-  ['POST', '/nudges/alarms'],
+  // Nudges (7a): no token scope reaches them but one form of the answer (below); a say token answers only through POST /say.
+  ['GET', '/nudges'], ['GET', '/nudges/pending'], ['POST', '/nudges/quiet'], ['POST', '/nudges/read'], ['DELETE', '/nudges'],
+  // 7b: what a phone holds, and the channel outside Flow, likewise full sign-in only.
+  ['POST', '/nudges/alarms'], ['GET', '/nudges/channel'], ['PUT', '/nudges/channel-token'],
 ];
 const SAY_ALLOWED = ['POST /say', 'POST /capture'];
+/** The one route a notify token reaches (7b, D23): a button relayed by Home Assistant. */
+const NOTIFY_ALLOWED = ['POST /nudges/answer'];
 
 
 describe('creating and listing', () => {
@@ -206,7 +210,7 @@ describe('what a token may do', () => {
     const routes = expressRoutes();
     const listed = PROTECTED.map(([m, p]) => `${m} ${p}`);
     const registered = registeredRoutes(routes);
-    const missing = registered.filter((r) => !listed.includes(r) && !SAY_ALLOWED.includes(r));
+    const missing = registered.filter((r) => !listed.includes(r) && !SAY_ALLOWED.includes(r) && !NOTIFY_ALLOWED.includes(r));
     assert.deepEqual(missing, [], 'add new routes to PROTECTED (or to the allow-list on purpose)');
     assert.deepEqual(listed.filter((r) => !registered.includes(r)), [], 'every listed route exists');
     // The walk sees the whole app: public routes, the routes OIDC adds, and the page fallback.
@@ -324,6 +328,145 @@ describe('what a token may do', () => {
   });
 });
 
+/** A nudge said, written beside the server as a pass would, with a delivery on `channel` (or none). → its id */
+function saidNudge(id, { channel = 'home_assistant', kind = 'leave' } = {}) {
+  const db = new Database(path.join(dataDir, 'flow.db'));
+  try {
+    const now = Date.now();
+    const reason = kind === 'leave' ? [{ term: 'starts', start_ts: now + 3600000, end_ts: now + 7200000 }]
+      : [{ term: 'at_risk', short_minutes: 30, options: 0 }, { term: 'deadline', deadline_ts: now + 86400000, deadline_kind: 'hard' }];
+    db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
+      VALUES (?, ?, ?, 'event', 'gone', '1', 2, ?, ?, 't', 'b', 'd', ?, 'sent', 0, ?, ?, ?)`).run(id, `${kind}:${id}`, kind, now, now + 3600000, JSON.stringify(reason), now, now, now);
+    if (channel) db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts, sent_at) VALUES (?, ?, 'sent', 1, ?)").run(id, channel, now);
+  } finally {
+    db.close();
+  }
+  return id;
+}
+
+describe('a notify token (7b)', () => {
+  test('a notify token reaches one route and is refused on every other', async () => {
+    const { token } = await create('Relay', ['notify']);
+    for (const [method, p] of PROTECTED) {
+      const res = await as(token, p, { method, body: ['POST', 'PUT', 'PATCH'].includes(method) ? { action: 'FLOW_ACK_x' } : undefined });
+      assert.equal(res.status, 403, `${method} ${p}`);
+    }
+    for (const [method, p] of [['POST', '/say'], ['POST', '/capture'], ['GET', '/schedule'], ['GET', '/status']]) {
+      assert.equal((await as(token, p, { method, body: method === 'POST' ? { text: 'x' } : undefined })).status, 403, `${method} ${p}`);
+    }
+    const id = saidNudge('relay-ok');
+    const res = await as(token, '/nudges/answer', { method: 'POST', body: { action: `FLOW_ACK_${id}` } });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.data, { ok: true, already: false, said: 'OK.' });
+  });
+
+  test('a token\'s reply holds three keys; a second press reports the first', async () => {
+    const { token } = await create('Relay twice', ['notify']);
+    const id = saidNudge('relay-twice');
+    const first = await as(token, '/nudges/answer', { method: 'POST', body: { action: `FLOW_ACK_${id}` } });
+    const again = await as(token, '/nudges/answer', { method: 'POST', body: { action: `FLOW_ACK_${id}` } });
+    assert.deepEqual(Object.keys(first.data).sort(), ['already', 'ok', 'said']);
+    assert.deepEqual(again.data, { ok: true, already: true, said: 'OK.' });
+    const listed = (await server.api('/nudges')).data.nudges.find((n) => n.id === id);
+    assert.deepEqual([listed.status, listed.answer, listed.answered_via], ['answered', 'ack', 'home_assistant']);
+  });
+
+  test('with a token, the id and verb form is refused, and so is anything beside the action', async () => {
+    const { token } = await create('Relay form', ['notify']);
+    const id = saidNudge('relay-form');
+    for (const [body, field] of [[{ id, verb: 'ack' }, 'id'], [{ action: `FLOW_ACK_${id}`, via: 'page' }, 'via'], [{ action: `FLOW_ACK_${id}`, verb: 'ack' }, 'verb']]) {
+      const res = await as(token, '/nudges/answer', { method: 'POST', body });
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.equal(res.data.fields[field], 'not_allowed', JSON.stringify(body));
+    }
+    for (const action of [undefined, 'FLOW_', 'FLOW_SNOOZE_x', 'START_x', 7]) {
+      const res = await as(token, '/nudges/answer', { method: 'POST', body: action === undefined ? {} : { action } });
+      assert.deepEqual([res.status, res.data.fields], [400, { action: 'invalid' }], String(action));
+    }
+    assert.equal((await server.api('/nudges')).data.nudges.find((n) => n.id === id).status, 'sent', 'nothing was answered');
+  });
+
+  test('a token cannot answer a nudge that was never sent through Home Assistant', async () => {
+    const { token } = await create('Relay unsent', ['notify']);
+    for (const id of [saidNudge('only-in-flow', { channel: 'in_app' }), saidNudge('only-phone', { channel: 'phone:phone0001' }), saidNudge('no-delivery', { channel: null }), 'unknown']) {
+      const res = await as(token, '/nudges/answer', { method: 'POST', body: { action: `FLOW_ACK_${id}` } });
+      assert.deepEqual([res.status, res.data.code], [404, 'not_found'], id);
+    }
+    assert.equal((await server.api('/nudges')).data.nudges.find((n) => n.id === 'only-in-flow').status, 'sent');
+    // The page answers it as before.
+    assert.equal((await post('/nudges/answer', { action: 'FLOW_ACK_only-in-flow' })).data.ok, true);
+  });
+
+  test('a verb the nudge does not offer is refused through the relay as in the page', async () => {
+    const { token } = await create('Relay offer', ['notify']);
+    const id = saidNudge('relay-offer');
+    const res = await as(token, '/nudges/answer', { method: 'POST', body: { action: `FLOW_LET_SLIP_${id}` } });
+    assert.deepEqual([res.status, res.data.code], [409, 'not_offered']);
+  });
+
+  test('a say or read token is refused on the answer route, in either form', async () => {
+    const say = await create('Say on answer', ['say', 'read', 'capture', 'signals']);
+    const id = saidNudge('say-refused');
+    for (const body of [{ action: `FLOW_ACK_${id}` }, { id, verb: 'ack' }]) assert.equal((await as(say.token, '/nudges/answer', { method: 'POST', body })).status, 403);
+    assert.equal((await server.api('/nudges')).data.nudges.find((n) => n.id === id).status, 'sent');
+  });
+});
+
+describe('Home Assistant\'s own token (7b)', () => {
+  const HA_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.home-assistant-long-lived-token.c2lnbmF0dXJl';
+
+  test('the token is never returned by any route', async () => {
+    keptInClear.push(HA_TOKEN);
+    const set = await server.api('/nudges/channel-token', { method: 'PUT', body: { token: HA_TOKEN } });
+    assert.deepEqual([set.status, set.data], [200, { set: true }]);
+    assert.ok(!JSON.stringify(set.data).includes(HA_TOKEN));
+    const { data: task } = await post('/tasks', { title: 'Looked up' });
+    for (const [method, p] of PROTECTED.filter(([m]) => m === 'GET')) {
+      for (const target of [p, p.replace('/x', `/${task.task.id}`)]) {
+        const res = await server.api(target);
+        assert.ok(!JSON.stringify(res.data).includes(HA_TOKEN), `${method} ${target}`);
+        assert.ok(!JSON.stringify(res.data).includes(HA_TOKEN.slice(10, 40)), `${method} ${target}`);
+      }
+    }
+    assert.equal((await server.api('/nudges/channel')).data.home_assistant.token_set, true);
+    // The audit line names no value.
+    const line = (await server.api('/journal?limit=5')).data.entries.find((e) => e.verb === 'audit');
+    assert.equal(line.summary, 'The Home Assistant token was changed');
+    assert.ok(!JSON.stringify((await server.api('/journal?limit=50')).data).includes(HA_TOKEN));
+    await server.api(`/tasks/${task.task.id}`, { method: 'DELETE' });
+  });
+
+  test('a token that cannot be a header is refused and changes nothing', async () => {
+    for (const body of [{}, { token: '' }, { token: 'two words' }, { token: 5 }, { token: 'x', other: 1 }]) {
+      const res = await server.api('/nudges/channel-token', { method: 'PUT', body });
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.equal(res.data.code, 'invalid_request');
+    }
+    assert.equal((await server.api('/nudges/channel')).data.home_assistant.token_set, true);
+  });
+
+  test('the channel is switched on only with an address, a service and a token; an address that is not one is refused', async () => {
+    const put = (notify) => server.api('/settings', { method: 'PUT', body: { notify } });
+    const lacking = await put({ homeAssistant: { enabled: true } });
+    assert.equal(lacking.status, 400);
+    assert.deepEqual(lacking.data.fields, { 'notify.homeAssistant.enabled': 'not_ready' });
+    for (const url of ['ftp://ha.local', 'http://user:pw@ha.local', 'http://ha.local/?q=1', 'not a url']) {
+      assert.equal((await put({ homeAssistant: { url } })).status, 400, url);
+    }
+    assert.equal((await put({ homeAssistant: { service: 'Mobile App' } })).status, 400);
+    const on = await put({ homeAssistant: { enabled: true, url: 'http://127.0.0.1:9', service: 'mobile_app_pixel' } });
+    assert.equal(on.status, 200);
+    assert.deepEqual(on.data.settings.notify.homeAssistant, { enabled: true, url: 'http://127.0.0.1:9', service: 'mobile_app_pixel', titles: true });
+    assert.ok(!JSON.stringify(on.data).includes(HA_TOKEN));
+    const view = (await server.api('/nudges/channel')).data;
+    assert.equal(view.home_assistant.enabled, true);
+    assert.equal(view.home_assistant.url, 'http://127.0.0.1:9');
+    assert.equal(view.speaker.enabled, false);
+    assert.equal((await put({ homeAssistant: { enabled: false } })).status, 200);
+    assert.equal((await server.api('/nudges/channel')).data.home_assistant.enabled, false);
+  });
+});
+
 describe('refusals', () => {
   test('a revoked token is refused at once and says why', async () => {
     const { id, token } = await create('Revoked', ['say', 'read']);
@@ -410,8 +553,8 @@ test('the server log never contains a password, a session token or an integratio
   assert.equal((await broken('/auth/login', {}, `{"password": ${PASSWORD}`)).status, 400);
   await waitFor(() => (server.logs.join('').match(/request failed: SyntaxError/g) ?? []).length >= 3, { what: 'the failures to be logged' });
   const logs = server.logs.join('');
-  for (const secret of secrets) assert.ok(!logs.includes(secret), 'a secret reached the log');
-  assert.ok(secrets.length > 10, 'the tests above ran first');
+  for (const secret of [...secrets, ...keptInClear]) assert.ok(!logs.includes(secret), 'a secret reached the log');
+  assert.ok(secrets.length > 10 && keptInClear.length === 1, 'the tests above ran first');
 });
 
 test('tokens survive a restart and stay hashed on disk', async () => {

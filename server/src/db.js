@@ -6,7 +6,7 @@ import { dataDir, isValidTimeZone } from './config.js';
 import { upgrade } from './migrations/index.js';
 import { closeOpenActs } from './journal.js';
 import { addMessage } from './nudge-store.js';
-import { DEFAULT_WORK_HOURS, DEFAULT_PERSONAL_HOURS, readSettings } from './settings.js';
+import { DEFAULT_WORK_HOURS, DEFAULT_PERSONAL_HOURS, DEFAULT_NOTIFY, readSettings } from './settings.js';
 
 const DATA_DIR = dataDir(process.env, process.cwd());
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -48,6 +48,8 @@ const DEFAULT_SETTINGS = {
     // Clear commitments in a capture ("I need to…") become tasks without a review step.
     autoCreateTasks: true,
   },
+  // Where Flow may reach you when it is closed: Home Assistant and a speaker, both off (Phase 7b).
+  notify: structuredClone(DEFAULT_NOTIFY),
 };
 
 /** The settings a fresh install starts with (from env vars where set). */

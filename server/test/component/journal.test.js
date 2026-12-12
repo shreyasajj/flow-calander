@@ -178,6 +178,8 @@ const WRITES = {
   'POST /nudges/read': { leaves: 'none', call: () => send('POST', '/nudges/read') },
   'POST /nudges/alarms': { leaves: 'none', call: () => send('POST', '/nudges/alarms', { device: 'phone0001', ids: [] }) },
   'DELETE /nudges': { leaves: 'none', call: () => send('DELETE', '/nudges') },
+  // 7b: Home Assistant's token is an audit line that names no value.
+  'PUT /nudges/channel-token': { leaves: 'audit', says: 'The Home Assistant token was changed', call: () => send('PUT', '/nudges/channel-token', { token: 'eyJ.ha-token' }) },
   'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
   'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },
 };

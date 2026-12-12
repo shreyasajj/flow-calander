@@ -10,7 +10,6 @@ import { bumpRevision, readPlan } from './plan-store.js';
 import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
 import { tickNudges, legacyList, markRead, clearList, pruneNudges } from './nudge-store.js';
-import { deliver } from './nudge-channels.js';
 import { trustProxySetting, listenOptions, tickOptions } from './config.js';
 import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape, blockUid } from './sync.js';
 import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
@@ -32,7 +31,8 @@ import { insertEvent, takeTime } from './time-off.js';
 import { undo } from './undo.js';
 import { installGuard, policyOf, LEVELS } from './autonomy.js';
 import { safeEqual } from './auth.js';
-import { validateSettings } from './settings.js';
+import { validateSettings, notifyNotReady } from './settings.js';
+import { deliver, channelToken, channelChanged } from './nudge-channels.js';
 import { hoursFromWindows, applyHours } from './day-profiles.js';
 import { findOrCreateProject } from './projects.js';
 
@@ -745,6 +745,12 @@ app.put('/api/settings', (req, res) => {
   const next = { ...current, ...changes };
   // Hours merge per weekday, services per field.
   for (const key of ['workHours', 'personalHours', 'ollama', 'whisper', 'capture']) next[key] = { ...current[key], ...changes[key] };
+  // Where Flow may reach you, per part and field; a switch is never on over nothing (Phase 7b).
+  next.notify = Object.fromEntries(Object.keys(current.notify).map((part) => [part, { ...current.notify[part], ...changes.notify?.[part] }]));
+  if (changes.notify) {
+    const notReady = notifyNotReady(next.notify, channelToken(db) !== null);
+    if (notReady) return res.status(400).json({ error: 'Invalid setting: notify', code: 'invalid_request', fields: notReady });
+  }
   // The hours sent go to the usual week too, in one transaction with the rest: a body without hours
   // touches no window, and hours sent unchanged write nothing (an older Settings page saving its
   // model name sends them all).
@@ -758,6 +764,8 @@ app.put('/api/settings', (req, res) => {
     saveSettings(Object.fromEntries(Object.keys(changes).map((key) => [key, next[key]])));
     if (changes.workHours) applyHours(db, 'work', changes.workHours, { now, makeId: uid });
     if (changes.personalHours) applyHours(db, 'personal', changes.personalHours, { now, makeId: uid });
+    // A new address or service is worth trying again after a refusal.
+    if (['url', 'service'].some((k) => next.notify.homeAssistant[k] !== current.notify.homeAssistant[k])) channelChanged(db, now);
   })());
   if (next.timeZone !== current.timeZone) {
     // Work hours and repeats follow you: same local times, in the new zone.

@@ -17,6 +17,7 @@ import { note, quoted, clockOf } from './journal.js';
 import { UndoError, COMPENSATORS } from './undo.js';
 import { startSession, closeFor, planAfter, SessionError } from './focus-sessions.js';
 import { dayWords } from './words.js';
+import { channelStatus } from './nudge-channels.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -522,13 +523,17 @@ export function pruneNudges(db, now) {
   return db.prepare("DELETE FROM nudges WHERE kind <> 'message' AND expires_at < ? AND status NOT IN ('pending', 'held')").run(now - PRUNE_AFTER_MS).changes;
 }
 
-/** For GET /api/status. → { pending, held, last_sent_at, failed, last_failure: { at, error } | null } */
-export function nudgeStatus(db) {
+/**
+ * For GET /api/status. → { pending, held, last_sent_at, failed (deliveries outside Flow now failed),
+ * last_failure: { at, error } | null, channels: { home_assistant: { enabled, state, since, last_ok_at, last_error } } }
+ */
+export function nudgeStatus(db, now, deps) {
   const count = (status) => db.prepare('SELECT COUNT(*) AS n FROM nudges WHERE status = ?').get(status).n;
   return {
     pending: count('pending'), held: count('held'),
     last_sent_at: db.prepare("SELECT MAX(sent_at) AS t FROM nudges WHERE kind <> 'message'").get().t ?? null,
     failed: db.prepare("SELECT COUNT(*) AS n FROM nudge_deliveries WHERE status = 'failed'").get().n,
     last_failure: JSON.parse(getKv(db, 'nudges_failed') ?? 'null'),
+    channels: channelStatus(db, now, deps),
   };
 }

@@ -5,7 +5,7 @@
 // imports ./db.js.
 import { randomBytes, createHash } from 'node:crypto';
 
-/** `signals` and `notify` are accepted now and grant nothing until later phases. */
+/** `signals` is accepted now and grants nothing until a later phase; `notify` reaches one route (auth.js). */
 export const SCOPES = ['say', 'capture', 'read', 'signals', 'notify'];
 export const TOKEN_PREFIX = 'flow_';
 const MAX_NAME = 60;

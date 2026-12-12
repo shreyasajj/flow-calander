@@ -1,8 +1,11 @@
-// Nudges over HTTP (docs/API.md §4e): Flow's list, what waits, an answer, quiet, read and clear. Each
-// route is a thin call into nudge-store.js. Reading writes nothing (no GET makes or says a nudge: that
-// is the tick's). An answer and quiet are journaled (an act's line, or one audit line); read and clear
-// are bookkeeping. Full sign-in only: no token scope reaches these routes in 7a.
+// Nudges over HTTP (docs/API.md §4e, §4f): Flow's list, what waits, an answer, quiet, read and clear,
+// and the channel outside Flow (its token, its state). Each route is a thin call into nudge-store.js or
+// nudge-channels.js. Reading writes nothing (no GET makes or says a nudge: that is the tick's). An
+// answer and quiet are journaled (an act's line, or one audit line); read and clear are bookkeeping.
+// Full sign-in, except one form of one route: a `notify` token may post `{ action }` to
+// POST /api/nudges/answer for a nudge Flow sent through Home Assistant, and is answered in three fields.
 import { listNudges, pendingNudges, answerNudge, setQuiet, markRead, clearList, reportAlarms, NudgeError, VERBS } from '../nudge-store.js';
+import { channelView, setChannelToken, sentThrough, ChannelError } from '../nudge-channels.js';
 import { SessionError } from '../focus-sessions.js';
 
 const STATUS = { invalid: 400, not_found: 404, not_offered: 409 };
@@ -54,6 +57,7 @@ export function installNudges(app, { db, deps, now, actorOf }) {
   app.post('/api/nudges/answer', (req, res) => {
     res.locals.journaled = true;
     const body = req.body ?? {};
+    if (req.principal?.kind === 'token') return relayed(req, res, body);
     let answer = { id: body.id, verb: body.verb, via: body.via ?? 'page' };
     if (body.action !== undefined) {
       const parsed = actionOf(body.action);
@@ -64,6 +68,43 @@ export function installNudges(app, { db, deps, now, actorOf }) {
       return res.json(answerNudge(db, now(), deps, { ...answer, actor: actorOf(req) }));
     } catch (e) {
       return refusal(res, e);
+    }
+  });
+
+  /**
+   * A button pressed on the phone, relayed by Home Assistant with a notify token (D23): `{ action }`
+   * and nothing else, for a nudge Flow sent through Home Assistant (any other is not found: a token
+   * answers only what was sent through it), answered as the page's answer is (the same act, journaled,
+   * undoable, idempotent) and replied to in three fields; nothing is read back.
+   */
+  function relayed(req, res, body) {
+    const others = Object.keys(body).filter((k) => k !== 'action');
+    if (others.length) return invalid(res, Object.fromEntries(others.map((k) => [k, 'not_allowed'])));
+    const parsed = actionOf(body.action);
+    if (!parsed) return invalid(res, { action: 'invalid' });
+    if (!sentThrough(db, parsed.id)) return res.status(404).json({ error: 'Nudge not found', code: 'not_found' });
+    try {
+      const { ok, already, said } = answerNudge(db, now(), deps, { ...parsed, via: 'home_assistant', actor: actorOf(req) });
+      return res.json({ ok, already, said });
+    } catch (e) {
+      return refusal(res, e);
+    }
+  }
+
+  // The channel outside Flow, for the Settings fold: one read, no secret in it.
+  app.get('/api/nudges/channel', (req, res) => res.json(channelView(db, now(), deps)));
+
+  // Home Assistant's long-lived token: kept in a row of its own, never returned, never logged, and its
+  // audit line names no value (journal.js AUDITED).
+  app.put('/api/nudges/channel-token', (req, res) => {
+    const body = req.body ?? {};
+    const others = Object.keys(body).filter((k) => k !== 'token');
+    if (others.length) return invalid(res, Object.fromEntries(others.map((k) => [k, 'unknown'])));
+    try {
+      return res.json(setChannelToken(db, now(), body.token));
+    } catch (e) {
+      if (!(e instanceof ChannelError)) throw e;
+      return res.status(400).json({ error: 'Invalid token', code: 'invalid_request', fields: e.fields });
     }
   });
 

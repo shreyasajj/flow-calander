@@ -64,6 +64,41 @@ const onlyBoolean = (value) => ({ value: typeof value === 'boolean' ? value : un
 const URL_MAX = 2000;
 const NAME_MAX = 200;
 
+/**
+ * Where Flow may reach the owner when it is closed (Phase 7b, Task 15): Home Assistant's address, the
+ * notify service of the phone (the part after "notify."), whether titles are shown, the switch; and a
+ * speaker. Both off until the owner turns them on; the token is not a setting (nudge-channels.js).
+ */
+export const DEFAULT_NOTIFY = Object.freeze({
+  homeAssistant: Object.freeze({ enabled: false, url: '', service: '', titles: true }),
+  speaker: Object.freeze({ enabled: false, entity: '', tts: '' }),
+});
+const SERVICE = /^[a-z0-9_]{1,100}$/;
+const ENTITY = /^[a-z_]{1,100}\.[a-z0-9_]{1,155}$/;
+/**
+ * Home Assistant's address: http or https, at most 2000 characters, no user or password in it, no
+ * query or fragment (Flow adds the path), or '' (none).
+ */
+export function isAddress(value) {
+  if (value === '') return true;
+  if (typeof value !== 'string' || value.length > URL_MAX) return false;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash && !value.includes('#') && !value.includes('?');
+}
+const matching = (re) => (value) => value === '' || (typeof value === 'string' && re.test(value));
+const NOTIFY_FIELDS = {
+  homeAssistant: { enabled: (x) => typeof x === 'boolean', url: isAddress, service: matching(SERVICE), titles: (x) => typeof x === 'boolean' },
+  speaker: { enabled: (x) => typeof x === 'boolean', entity: matching(ENTITY), tts: matching(ENTITY) },
+};
+const field = (ok) => (value, path) => (ok(value) ? { value } : { fields: { [path]: 'invalid' } });
+const notifyShape = v.object(Object.fromEntries(Object.entries(NOTIFY_FIELDS).map(([part, fields]) => [part,
+  v.object(Object.fromEntries(Object.entries(fields).map(([k, ok]) => [k, field(ok)])), { partial: true })])), { partial: true });
+
 const SETTINGS = v.object({
   timeZone: zone,
   autoTimeZone: coerced,
@@ -75,6 +110,7 @@ const SETTINGS = v.object({
     url: v.string({ max: URL_MAX }), model: v.string({ max: NAME_MAX }), ttsModel: v.string({ max: NAME_MAX }), ttsVoice: v.string({ max: NAME_MAX }),
   }, { partial: true }),
   capture: v.object({ autoCreateTasks: onlyBoolean }, { partial: true }),
+  notify: notifyShape,
 }, { partial: true });
 
 /**
@@ -164,5 +200,54 @@ export function readSettings(stored, defaults) {
       else repaired.push('capture.autoCreateTasks');
     }
   }
+  if (has('notify') && stored.notify !== null) readNotify(stored.notify, value, repaired);
   return { value, repaired };
 }
+
+/**
+ * The stored notify over its defaults, field by field; a field that cannot be read is its default
+ * (off, none) and named. A switch left on over an address or a service that is not there is served
+ * as off: the channel is never on over nothing.
+ */
+function readNotify(stored, value, repaired) {
+  value.notify ??= structuredClone(DEFAULT_NOTIFY);
+  if (!isObject(stored)) {
+    repaired.push('notify');
+    return;
+  }
+  for (const [part, fields] of Object.entries(NOTIFY_FIELDS)) {
+    if (!Object.hasOwn(stored, part) || stored[part] === null) continue;
+    if (!isObject(stored[part])) {
+      repaired.push(`notify.${part}`);
+      continue;
+    }
+    for (const [key, ok] of Object.entries(fields).filter(([k]) => Object.hasOwn(stored[part], k))) {
+      if (ok(stored[part][key])) value.notify[part][key] = stored[part][key];
+      else repaired.push(`notify.${part}.${key}`);
+    }
+  }
+  const ha = value.notify.homeAssistant;
+  if (ha.enabled && !(ha.url && ha.service)) {
+    ha.enabled = false;
+    repaired.push('notify.homeAssistant.enabled');
+  }
+  if (value.notify.speaker.enabled && !speakerReady(value.notify.speaker)) {
+    value.notify.speaker.enabled = false;
+    repaired.push('notify.speaker.enabled');
+  }
+}
+
+/**
+ * A switch that would be on over nothing: Home Assistant without an address, a service or a token
+ * (`tokenSet`), a speaker without an entity it can be said to. → null, or the fields refused ('not_ready')
+ */
+export function notifyNotReady(notify, tokenSet) {
+  const fields = {};
+  const ha = notify.homeAssistant;
+  if (ha.enabled && !(ha.url && ha.service && tokenSet)) fields['notify.homeAssistant.enabled'] = 'not_ready';
+  if (notify.speaker.enabled && !speakerReady(notify.speaker)) fields['notify.speaker.enabled'] = 'not_ready';
+  return Object.keys(fields).length ? fields : null;
+}
+
+/** A speaker can be said to: a voice satellite, or a media player with a text-to-speech entity. */
+export const speakerReady = ({ entity, tts }) => Boolean(entity) && (entity.startsWith('assist_satellite.') || Boolean(tts));

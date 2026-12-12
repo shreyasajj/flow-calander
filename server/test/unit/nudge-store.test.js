@@ -741,7 +741,10 @@ test('pending: waiting rows due within 48 hours, soonest first, with the lead', 
   assert.deepEqual(p.nudges.map((x) => [x.kind, x.status, x.subject.id, x.due_at]), [['leave', 'pending', 'm', T0 + 55 * MIN]]);
   // The alarm the phone sets: the server's prediction of when it is said and whether it sounds.
   assert.deepEqual(p.nudges[0].alarm, { at: T0 + 55 * MIN, sound: true });
-  assert.deepEqual(nudgeStatus(db), { pending: 1, held: 0, last_sent_at: null, failed: 0, last_failure: null });
+  assert.deepEqual(nudgeStatus(db, T0), {
+    pending: 1, held: 0, last_sent_at: null, failed: 0, last_failure: null,
+    channels: { home_assistant: { enabled: false, state: 'off', since: null, last_ok_at: null, last_error: null } },
+  });
 });
 
 test('a pass that fails is recorded for the status, and the tick goes on; a last call the planner cannot confirm is said with about', () => {

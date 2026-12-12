@@ -241,7 +241,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       ai: { ...ai },
       plan: planStatus(db),
       profile: (({ version, values }) => ({ version, day_shape: values.day_shape.value }))(readProfile(db)),
-      nudges: nudgeStatus(db),
+      nudges: nudgeStatus(db, Date.now(), { getSettings }),
     });
   });
 

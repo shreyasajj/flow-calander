@@ -278,6 +278,7 @@ const AUDITED = [
   ['POST', /^\/captures\/[^/]+\/retry$/, 'A captured thought was sorted again'],
   ['POST', /^\/tokens$/, 'An access token was made'],
   ['DELETE', /^\/tokens\/[^/]+$/, 'An access token was revoked'],
+  ['PUT', /^\/nudges\/channel-token$/, 'The Home Assistant token was changed'],
 ];
 
 const matches = (method, path) => ([m, pattern]) => (m === '*' || m === method) && pattern.test(path);

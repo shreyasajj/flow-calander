@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  WEEKDAYS, DEFAULT_WORK_HOURS, DEFAULT_PERSONAL_HOURS, minutesOf, endMinutesOf, dayWindow, validateSettings, readSettings,
+  WEEKDAYS, DEFAULT_WORK_HOURS, DEFAULT_PERSONAL_HOURS, DEFAULT_NOTIFY, minutesOf, endMinutesOf, dayWindow, validateSettings, readSettings, isAddress, notifyNotReady,
 } from '../../src/settings.js';
 
 const DEFAULTS = {
@@ -205,9 +205,66 @@ test('whatever is stored, what is read can be saved again', () => {
   const samples = [
     {}, { horizonDays: 'x' }, { workHours: { mon: { enabled: true } } }, { personalHours: { sun: { enabled: true, start: '10:00', end: '30:00' } } },
     { whisper: { url: null, ttsVoice: 7 } }, { timeZone: '' }, { capture: null }, { ollama: 'none' }, { workHours: null },
+    { notify: 'x' }, { notify: { homeAssistant: { enabled: true, url: 'ftp://x' } } }, { notify: { speaker: { enabled: true, entity: 'media_player.x' } } },
   ];
   for (const stored of samples) {
     const { value } = readSettings(stored, DEFAULTS);
     assert.deepEqual(validateSettings(value), { value }, JSON.stringify(stored));
   }
+});
+
+// ---------- where Flow may reach you when it is closed (Phase 7b, Task 15) ----------
+
+const NOTIFY = (homeAssistant = {}, speaker = {}) => ({ notify: { homeAssistant, speaker } });
+
+test('the Home Assistant address: http or https, at most 2000 characters, no user, password, query or fragment', () => {
+  for (const ok of ['', 'http://homeassistant.local:8123', 'https://ha.example.com/', 'http://10.0.0.5:8123/ha', `https://h.example/${'a'.repeat(1970)}`]) assert.equal(isAddress(ok), true, ok);
+  for (const bad of ['ha.local', 'ftp://ha.local', 'https://user:pw@ha.local', 'https://user@ha.local', 'https://ha.local/?x=1', 'https://ha.local/#x', 'https://ha.local/?',
+    `https://h.example/${'a'.repeat(2000)}`, 'javascript:alert(1)', 7, null, 'http://']) assert.equal(isAddress(bad), false, String(bad));
+});
+
+test('each field of notify has its limits, and every mistake is named', () => {
+  assert.deepEqual(validateSettings(NOTIFY({ enabled: true, url: 'http://ha.lan:8123', service: 'mobile_app_pixel_9', titles: false })),
+    { value: NOTIFY({ enabled: true, url: 'http://ha.lan:8123', service: 'mobile_app_pixel_9', titles: false }) });
+  assert.deepEqual(validateSettings({ notify: { speaker: { entity: 'assist_satellite.kitchen' } } }), { value: { notify: { speaker: { entity: 'assist_satellite.kitchen' } } } });
+  assert.deepEqual(validateSettings(NOTIFY({ url: '', service: '' }, { entity: '', tts: '' })).value, NOTIFY({ url: '', service: '' }, { entity: '', tts: '' }), 'empty clears');
+  assert.deepEqual(fieldsOf(NOTIFY({ enabled: 'yes', url: 'ha', service: 'notify.mobile_app_x', titles: 1 }, { enabled: 0, entity: 'kitchen', tts: 'TTS.x' })), {
+    'notify.homeAssistant.enabled': 'invalid', 'notify.homeAssistant.url': 'invalid', 'notify.homeAssistant.service': 'invalid', 'notify.homeAssistant.titles': 'invalid',
+    'notify.speaker.enabled': 'invalid', 'notify.speaker.entity': 'invalid', 'notify.speaker.tts': 'invalid',
+  });
+  assert.deepEqual(fieldsOf(NOTIFY({ service: 'x'.repeat(101), token: 'secret' })), { 'notify.homeAssistant.service': 'invalid', 'notify.homeAssistant.token': 'unknown' });
+  assert.deepEqual(fieldsOf({ notify: { phone: {} } }), { 'notify.phone': 'unknown' });
+  assert.deepEqual(fieldsOf({ notify: [] }), { notify: 'invalid' });
+  assert.equal(validateSettings(NOTIFY({ service: 'x'.repeat(100) })).fields, undefined);
+});
+
+test('a switch is never on over nothing', () => {
+  const ready = { enabled: true, url: 'http://ha.lan', service: 'mobile_app_x', titles: true };
+  assert.equal(notifyNotReady({ homeAssistant: ready, speaker: DEFAULT_NOTIFY.speaker }, true), null);
+  for (const missing of ['url', 'service']) {
+    assert.deepEqual(notifyNotReady({ homeAssistant: { ...ready, [missing]: '' }, speaker: DEFAULT_NOTIFY.speaker }, true), { 'notify.homeAssistant.enabled': 'not_ready' }, missing);
+  }
+  assert.deepEqual(notifyNotReady({ homeAssistant: ready, speaker: DEFAULT_NOTIFY.speaker }, false), { 'notify.homeAssistant.enabled': 'not_ready' }, 'no token');
+  assert.equal(notifyNotReady({ homeAssistant: { ...ready, enabled: false, url: '' }, speaker: DEFAULT_NOTIFY.speaker }, false), null, 'off over nothing is fine');
+  // A speaker: a satellite alone, or a media player with a text-to-speech entity.
+  const speaker = (entity, tts = '') => notifyNotReady({ homeAssistant: DEFAULT_NOTIFY.homeAssistant, speaker: { enabled: true, entity, tts } }, false);
+  assert.equal(speaker('assist_satellite.kitchen'), null);
+  assert.equal(speaker('media_player.hall', 'tts.piper'), null);
+  assert.deepEqual(speaker('media_player.hall'), { 'notify.speaker.enabled': 'not_ready' });
+  assert.deepEqual(speaker(''), { 'notify.speaker.enabled': 'not_ready' });
+});
+
+test('a stored notify that cannot be read is served as off and repaired', () => {
+  const defaults = { ...DEFAULTS, notify: structuredClone(DEFAULT_NOTIFY) };
+  assert.deepEqual(readSettings(undefined, defaults).value.notify, DEFAULT_NOTIFY, 'both off by default, titles on');
+  const good = NOTIFY({ enabled: true, url: 'http://ha.lan', service: 'mobile_app_x', titles: false }, { enabled: true, entity: 'assist_satellite.k', tts: '' });
+  assert.deepEqual(readSettings(good, defaults), { value: { ...defaults, ...good }, repaired: [] });
+  const bad = readSettings(NOTIFY({ enabled: true, url: 'https://u:p@ha.lan', service: 'mobile_app_x', titles: 'no' }, { enabled: true, entity: 'media_player.x', extra: 1 }), defaults);
+  assert.deepEqual(bad.repaired, ['notify.homeAssistant.url', 'notify.homeAssistant.titles', 'notify.homeAssistant.enabled', 'notify.speaker.enabled']);
+  assert.deepEqual(bad.value.notify, { homeAssistant: { enabled: false, url: '', service: 'mobile_app_x', titles: true }, speaker: { enabled: false, entity: 'media_player.x', tts: '' } });
+  assert.deepEqual(readSettings({ notify: 'on' }, defaults).repaired, ['notify']);
+  assert.deepEqual(readSettings({ notify: { homeAssistant: 3, speaker: null } }, defaults).repaired, ['notify.homeAssistant']);
+  assert.deepEqual(readSettings({ notify: null }, defaults), { value: defaults, repaired: [] });
+  // Defaults from before 7b (no notify) still serve the safe one.
+  assert.deepEqual(readSettings({ notify: {} }, DEFAULTS).value.notify, DEFAULT_NOTIFY);
 });
