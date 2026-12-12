@@ -114,8 +114,11 @@ function walk(seed) {
       switch (op) {
         case 'clock': {
           // As the tick would: often to the next moment something is due or released, else a while on.
+          // Now and then a day or more passes between two ticks (the server was off, or nothing was due).
           const next = nextDue(db, now);
-          now = next != null && rnd() < 0.7 ? next : now + (1 + Math.floor(rnd() * 90)) * MIN;
+          const roll = rnd();
+          now = roll < 0.06 ? now + DAY + Math.floor(rnd() * 12 * 60) * MIN : next != null && roll < 0.7 ? next : now + (1 + Math.floor(rnd() * 90)) * MIN;
+          if (roll < 0.06) L.tally('a day or more passed');
           break;
         }
         case 'repeat': break;
@@ -263,6 +266,18 @@ function walk(seed) {
     const profile = profileValues(db);
     const day = daySpan(dayOf(now, profile.rollover), profile.rollover);
 
+    L.check('N8 what was said is cleared once it is no longer true, however long ago; then nothing is owed a minute later', label, () => {
+      if (off || !owed) return NOT_JUDGED;
+      const wanted = new Set(wantedAt(db, now, deps).wanted.map((w) => w.key));
+      for (const r of after.filter((x) => x.status === 'sent')) {
+        assert.ok(r.expires_at > now, `${label}: ${r.key} said and left open past its time`);
+        assert.ok(wanted.has(r.key), `${label}: ${r.key} said and left open when no longer wanted`);
+      }
+      const soon = now + MIN;
+      const changes = after.some((r) => (r.status === 'pending' && r.due_at <= soon) || (r.status === 'held' && r.held_until != null && r.held_until <= soon)
+        || (['pending', 'held', 'sent'].includes(r.status) && r.expires_at <= soon));
+      if (!changes) assert.equal(passOwed(db, soon), false, `${label}: a pass is owed a minute later with nothing changed`);
+    });
     L.check('N8 a fact that comes back speaks: no key wanted is left withdrawn as gone or off', label, () => {
       if (off || !owed || !getKv(db, 'nudges_armed_at')) return NOT_JUDGED;
       const byKey = new Map(after.map((r) => [r.key, r]));
@@ -374,8 +389,8 @@ function walk(seed) {
 }
 
 test('the walk is not trivial', (t) => {
-  t.diagnostic(['said aloud: leave', 'said aloud: up_next', 'said aloud: start', 'said aloud: last_call', 'said aloud: at_risk', 'said quietly by the budget', 'answered ack', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due', 'event moved back', 'event move undone'].map((x) => `${x}: ${L.count(x)}`).join(', '));
-  for (const name of ['said aloud: leave', 'said aloud: up_next', 'said aloud: at_risk', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due', 'event moved back', 'event move undone']) {
+  t.diagnostic(['said aloud: leave', 'said aloud: up_next', 'said aloud: start', 'said aloud: last_call', 'said aloud: at_risk', 'said quietly by the budget', 'answered ack', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due', 'event moved back', 'event move undone', 'a day or more passed'].map((x) => `${x}: ${L.count(x)}`).join(', '));
+  for (const name of ['said aloud: leave', 'said aloud: up_next', 'said aloud: at_risk', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due', 'event moved back', 'event move undone', 'a day or more passed']) {
     assert.ok(L.count(name) >= 3, `${name}: ${L.count(name)}`);
   }
 });

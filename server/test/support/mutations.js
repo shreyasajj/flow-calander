@@ -145,6 +145,11 @@ export const MUTATIONS = {
     edits: [['src/nudges.js', "} else if (r.status === 'withdrawn' && REVIVES.has(r.why)", "} else if (false && REVIVES.has(r.why)"]],
     must: ['an event moved and moved back is said at its time', 'the undo of an event moved: its time to leave is said', 'a session on a task with a fixed date, stopped with work left: its last call is said'],
   },
+  'a row said more than a day ago is not read': {
+    file: 'nudge-store.test.js',
+    edits: [['src/nudge-store.js', "AND (status IN ('pending', 'held', 'sent') OR sent_at >= ?", "AND (status IN ('pending', 'held') OR sent_at >= ?"]],
+    must: ['a row said more than a day ago is cleared when its task is done, and expires at its time'],
+  },
   // Phase 7 Task 8: the words.
   'an up-next says still': {
     file: 'nudge-properties.test.js',

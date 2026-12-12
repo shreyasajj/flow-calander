@@ -94,7 +94,9 @@ function passIn(db, now, deps) {
     return { said: [], cleared: [], full: false, wrote: waiting > 0 || disarmed };
   }
   const { input, plan, profile, obligations, session, wanted } = wantedAt(db, now, deps);
-  const rows = db.prepare(`SELECT * FROM nudges WHERE kind <> 'message' AND (status IN ('pending', 'held') OR sent_at >= ? OR silenced_until > ? OR answer = 'let_slip'
+  // Every row still open (a said one is cleared when it is no longer true, however long ago it was
+  // said), what the budget counts (said in the last day), what an answer holds, and every row of a key wanted.
+  const rows = db.prepare(`SELECT * FROM nudges WHERE kind <> 'message' AND (status IN ('pending', 'held', 'sent') OR sent_at >= ? OR silenced_until > ? OR answer = 'let_slip'
     OR key IN (SELECT value FROM json_each(?)))`).all(now - DAY, now, JSON.stringify(wanted.map((w) => w.key))).map(fromDb);
   const due = new Set(wanted.filter((w) => w.due_at <= now && TASK_KINDS.has(w.kind)).map((w) => w.subject.id));
   const doable = due.size ? doableTasks(input, plan, obligations, input.tasks.filter((t) => due.has(t.id))) : new Set();

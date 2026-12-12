@@ -11,6 +11,7 @@ import { TERMS as NEXT_TERMS } from './next-action.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
 
 /** The terms of a nudge's reason: those of next_action.reason and five of its own. */
 export const TERMS = [...NEXT_TERMS, 'latest_start', 'starts', 'pinned', 'owed_done', 'inbox_open'];
@@ -183,8 +184,8 @@ const sameReason = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * What to do at `now`, from what is wanted and what was stored. rows: the stored nudges that can still
- * matter (not final, or said in the last 24 hours, or answered with a silence or a let-slip still in
- * force), each { id, key, kind, subject_type, subject_id, fact, level, estimated, due_at, expires_at,
+ * matter (pending, held or said and not yet cleared; said in the last 24 hours, for the budget;
+ * answered with a silence or a let-slip still in force; any row of a key wanted), each { id, key, kind, subject_type, subject_id, fact, level, estimated, due_at, expires_at,
  * reason, status, why, held_until, quiet, sent_at, answer, silenced_until }.
  * options = { armed, doable: Set<task id>, day: { from, to } (the owner's day), makeId }
  * → { create: [row], revive: [{ id, status, due_at, expires_at, level, estimated, reason }], move: [{ id, due_at,
@@ -268,7 +269,7 @@ export function decide(wanted, rows, context, now, { armed, doable, day, makeId 
   }
   const rank = (r) => (r.level >= 3 ? 0 : r.level === 2 ? 1 : 2);
   ready.sort((a, b) => rank(a) - rank(b) || a.due_at - b.due_at || byKey(a, b));
-  const sounding = rows.filter((r) => r.sent_at != null && !r.quiet).map((r) => ({ at: r.sent_at, level: r.level, subject: subjectOf(r) }));
+  const sounding = rows.filter((r) => r.sent_at != null && r.sent_at >= now - DAY && !r.quiet).map((r) => ({ at: r.sent_at, level: r.level, subject: subjectOf(r) }));
   for (const r of ready) {
     const quiet = r.level === 0 || overBudget(sounding, r, now, day);
     out.deliver.push({ id: r.id, quiet });

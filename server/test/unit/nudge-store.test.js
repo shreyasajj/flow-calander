@@ -18,6 +18,7 @@ import {
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
+const DAY = 24 * H;
 /** Monday 2030-01-07 at 10:00 UTC: work hours are 09:00–17:00 on weekdays. */
 const T0 = Date.UTC(2030, 0, 7, 10);
 
@@ -126,6 +127,29 @@ test('the switch off: nothing is created, held or said, and what was waiting is 
   // Armed afresh: the leave of m2, due now, is recorded and not said; the leave of m, ahead, waits again and is said.
   assert.deepEqual(rows(db).map((r) => [r.key.split(':')[1], r.status, r.why]), [['m2', 'baseline', null], ['m', 'pending', null]]);
   assert.deepEqual(pass(db, T0 + 55 * MIN, deps).said.map((x) => x.subject.id), ['m']);
+});
+
+test('a row said more than a day ago is cleared when its task is done, and expires at its time', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 3000, deadline_ts: T0 + 3 * DAY, deadline_kind: 'hard' }] });
+  pass(db, T0 - 30 * MIN, deps);
+  // A second date lands after arming: it no longer fits, and that is said.
+  addTask(db, { id: 'tax', title: 'Tax', duration_minutes: 2400, deadline_ts: T0 + 2 * DAY, deadline_kind: 'hard' });
+  replan(db, 'test', T0, deps, { inputsChanged: true });
+  pass(db, T0, deps);
+  const risk = byKind(db, 'at_risk').find((r) => r.status === 'sent');
+  assert.ok(risk, 'an at-risk is said');
+  const later = T0 + 26 * H;
+  db.prepare("UPDATE tasks SET status = 'done', completed_at = ? WHERE id IN ('tax', 'report')").run(later);
+  replan(db, 'test', later, deps, { inputsChanged: true });
+  pass(db, later, deps);
+  assert.equal(db.prepare('SELECT status FROM nudges WHERE id = ?').get(risk.id).status, 'resolved');
+  assert.equal(coachingOf(db, later + MIN).nudge, null, 'Today says nothing of it');
+  // A said row left to its time: expired at the first pass after, and then nothing is owed.
+  said(db, { id: 'old', due: later - 30 * H, expires: later + H });
+  pass(db, later + H, deps);
+  assert.equal(db.prepare("SELECT status FROM nudges WHERE id = 'old'").get().status, 'expired');
+  assert.equal(somethingDue(db, later + H + MIN), false);
+  assert.equal(passOwed(db, later + H + MIN), false);
 });
 
 test('an event moved and moved back is said at its time', () => {
