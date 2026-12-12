@@ -119,7 +119,6 @@ function wentOn(db, now, s, before, planBefore, at, prior) {
   const without = costs(copy, now, readPlan(copy).blocks);
   copy.close();
   const withIt = costs(db, now, readPlan(db).blocks);
-  if (process.env.DBG) { const hm=(t)=>new Date(t).toISOString().slice(5,16); const c2=open(prior); writeProfile(c2, { values: { 'focus.auto_continue': false } }, { now: 1 }); c2.transaction(() => advanceSessions(c2, now, deps))(); console.log(at, 'now', hm(now), 's', s.task_id, hm(s.held_from), hm(s.until), JSON.stringify(withIt.short), JSON.stringify(without.short)); console.log(all(db,'SELECT id,duration_minutes,done_minutes,done_at,deadline_ts,deadline_kind,category FROM tasks').map(t=>JSON.stringify({...t,done_at:t.done_at&&hm(t.done_at),deadline_ts:t.deadline_ts&&hm(t.deadline_ts)}))); console.log('with', readPlan(db).blocks.map(b=>`${b.task_id} ${hm(b.start_ts)}-${hm(b.end_ts)}`).join(', ')); console.log('without', readPlan(c2).blocks.map(b=>`${b.task_id} ${hm(b.start_ts)}-${hm(b.end_ts)}`).join(', ')); console.log(all(db,'SELECT title,start_ts,end_ts FROM events').map(e=>`${e.title} ${hm(e.start_ts)}-${hm(e.end_ts)}`)); }
   for (const [id, ms] of Object.entries(withIt.short)) assert.ok(ms <= (without.short[id] ?? 0), `${at}: ${id} is shorter of its date by ${ms / MIN} min`);
   const lost = (c) => Object.values(c.unplanned).reduce((a, b) => a + b, 0);
   assert.ok(lost(withIt) <= lost(without), `${at}: minutes planned nowhere`);
