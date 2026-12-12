@@ -169,9 +169,27 @@ const WRITES = {
     await send('POST', '/focus/start', { task_id: (await newTask('Drop')).id, minutes: 60 });
     return send('POST', '/focus/abandon', {});
   }, before: 2 },
+  // Nudges (Phase 7): an answer that changes nothing of the owner's leaves a line of its own (Let it slip);
+  // quiet leaves one line; read and clear are bookkeeping (journal.js NOT_AUDITED).
+  'POST /nudges/answer': { leaves: 'act', verb: 'nudge.let_slip', call: async () => send('POST', '/nudges/answer', { id: atRisk((await newTask('Slipping')).id), verb: 'let_slip' }), before: 1 },
+  'POST /nudges/quiet': { leaves: 'act', verb: 'nudge.quiet', call: () => send('POST', '/nudges/quiet', { minutes: 60 }) },
+  'POST /nudges/read': { leaves: 'none', call: () => send('POST', '/nudges/read') },
+  'DELETE /nudges': { leaves: 'none', call: () => send('DELETE', '/nudges') },
   'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
   'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },
 };
+
+/** A said at_risk nudge about `taskId`, written beside the server as a pass would. → its id */
+function atRisk(taskId) {
+  const now = Date.now();
+  const id = `risk-${taskId}`;
+  write((db) => {
+    db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
+      VALUES (?, ?, 'at_risk', 'task', ?, ?, 2, ?, ?, 'A date at risk', 'Something with a fixed date no longer fits.', 'Short.', ?, 'sent', 0, ?, ?, ?)`)
+      .run(id, `at_risk:${taskId}`, taskId, String(now + DAY), now, now + DAY, JSON.stringify([{ term: 'at_risk', short_minutes: 30 }, { term: 'deadline', deadline_ts: now + DAY, deadline_kind: 'hard' }]), now, now, now);
+  });
+  return id;
+}
 
 /** An open inbox item, written beside the server. → its id */
 function inboxItem(id) {

@@ -3,8 +3,11 @@
 // added after the first pass is said once however many ticks pass and across a restart; moving it
 // withdraws what was waiting; a pass writes only its own tables; the revision moves only when
 // something is said; a buddy's message is in the list at once; and the old list keeps the fields a
-// 6b page reads. Nothing here depends on the time of day: a leave passes every context.
-import { test, before, after } from 'node:test';
+// 6b page reads. Then the routes (Task 11), on a server whose tick has passed once at start-up and not
+// again, with rows written beside it so each answer meets the row it was given: each route's happy
+// path and each refusal, quiet, "why", Today's line, and reads that write nothing (N17). Nothing here
+// depends on the time of day: a leave passes every context, and the rows are written as they are.
+import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -148,4 +151,242 @@ test('status counts what waits and when Flow last spoke, beside every field it h
   assert.equal(typeof data.nudges.held, 'number');
   assert.equal(typeof data.nudges.last_sent_at, 'number');
   await server.api(`/events/${event.id}`, { method: 'DELETE' });
+});
+
+describe('the routes', () => {
+  let quiet;
+  let quietDir;
+  let now;
+  let writeTo;
+  const api = (p, options) => quiet.api(p, options);
+  const answer = (body) => api('/nudges/answer', { method: 'POST', body });
+  const lineCount = async () => writeTo((db) => db.prepare('SELECT COUNT(*) AS n FROM journal').get().n);
+  const stored = (id) => {
+    const db = new Database(path.join(quietDir, 'flow.db'), { readonly: true });
+    try {
+      return db.prepare('SELECT * FROM nudges WHERE id = ?').get(id);
+    } finally {
+      db.close();
+    }
+  };
+  /** A row written beside the server, as a pass would have written it. */
+  const nudge = (id, fields) => writeTo((db) => {
+    const row = {
+      id, key: `test:${id}`, kind: 'up_next', subject_type: 'task', subject_id: null, fact: null, level: 1, estimated: 0,
+      due_at: now - MIN, expires_at: now + 60 * MIN, title: 'Up next', body: 'Your next block starts soon.', detail: 'Next.',
+      reason: JSON.stringify([{ term: 'planned_next', start_ts: now + 5 * MIN, end_ts: now + 65 * MIN }]), status: 'sent', why: null,
+      held_until: null, held: null, quiet: 0, sent_at: now - MIN, created_at: now - MIN, updated_at: now - MIN, ...fields,
+    };
+    db.prepare(`INSERT INTO nudges (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map((k) => `@${k}`).join(', ')})`).run(row);
+    if (row.sent_at != null) db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts, sent_at) VALUES (?, 'in_app', 'sent', 1, ?)").run(id, row.sent_at);
+  });
+  const newTask = async (title, extra = {}) => (await api('/tasks', { method: 'POST', body: { title, duration_minutes: 60, ...extra } })).data.task;
+
+  before(async () => {
+    quietDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-nudge-routes-'));
+    // The tick passes once at start-up; the next is an hour away, so the rows written here stay as written.
+    quiet = await startServer({ TICK_MS: String(60 * MIN) }, { dataDir: quietDir });
+    await clearSeed(quiet);
+    const db = new Database(path.join(quietDir, 'flow.db'));
+    await waitFor(() => db.prepare("SELECT value FROM kv WHERE key = 'nudges_armed_at'").get(), { what: 'the first pass' });
+    db.close();
+    writeTo = (fn) => {
+      const w = new Database(path.join(quietDir, 'flow.db'));
+      try {
+        return fn(w);
+      } finally {
+        w.close();
+      }
+    };
+    now = Date.now();
+  });
+  after(async () => {
+    await quiet?.stop();
+    if (quietDir) fs.rmSync(quietDir, { recursive: true, force: true });
+  });
+
+  test('the list: what was said, newest first, a page at a time; a limit or a before that is not a number is refused', async () => {
+    const task = await newTask('Report');
+    nudge('list1', { subject_id: task.id, sent_at: now - 3 * MIN });
+    nudge('list2', { kind: 'leave', subject_type: 'event', subject_id: 'gone-event', level: 2, sent_at: now - 2 * MIN, reason: JSON.stringify([{ term: 'starts', start_ts: now + 5 * MIN, end_ts: now + 20 * MIN }]) });
+    const { status, data } = await api('/nudges');
+    assert.equal(status, 200);
+    assert.deepEqual(data.nudges.slice(0, 2).map((n) => n.id), ['list2', 'list1']);
+    assert.equal(data.more, false);
+    assert.ok(data.unread >= 2);
+    assert.equal(data.quiet_until, null);
+    const first = data.nudges[1];
+    for (const key of ['id', 'kind', 'level', 'status', 'quiet', 'subject', 'title', 'body', 'detail', 'reason', 'actions', 'due_at', 'expires_at', 'sent_at', 'answered_at', 'answer', 'answered_via', 'read', 'estimated']) assert.ok(key in first, key);
+    assert.deepEqual(first.subject, { type: 'task', id: task.id, title: 'Report' });
+    assert.deepEqual(first.actions.map((a) => a.verb), ['start', 'not_now', 'done']);
+    assert.deepEqual(data.nudges[0].subject, { type: 'event', id: 'gone-event', title: null }, 'a subject that is gone has no title');
+    const page = (await api('/nudges?limit=1')).data;
+    assert.deepEqual([page.nudges.length, page.more], [1, true]);
+    assert.deepEqual((await api(`/nudges?limit=5&before=${page.nudges[0].sent_at}`)).data.nudges[0].id, 'list1');
+    for (const [q, field] of [['limit=0', 'limit'], ['limit=101', 'limit'], ['limit=ten', 'limit'], ['before=yesterday', 'before']]) {
+      const refused = await api(`/nudges?${q}`);
+      assert.equal(refused.status, 400, q);
+      assert.deepEqual([refused.data.code, refused.data.fields], ['invalid_request', { [field]: 'invalid' }], q);
+    }
+  });
+
+  test('pending: what waits within 48 hours, soonest first, with the lead the profile holds', async () => {
+    const task = await newTask('Pending');
+    nudge('wait2', { subject_id: task.id, status: 'pending', sent_at: null, due_at: now + 50 * MIN, expires_at: now + 70 * MIN });
+    nudge('wait1', { subject_id: task.id, status: 'held', why: 'night', held_until: now + 30 * MIN, sent_at: null, due_at: now + 20 * MIN, expires_at: now + 70 * MIN });
+    nudge('wait3', { subject_id: task.id, status: 'pending', sent_at: null, due_at: now + 49 * 60 * MIN, expires_at: now + 50 * 60 * MIN });
+    const { status, data } = await api('/nudges/pending');
+    assert.equal(status, 200);
+    assert.deepEqual([data.alarms, data.lead_minutes, typeof data.now], [true, 5, 'number']);
+    assert.deepEqual(data.nudges.map((n) => n.id).filter((id) => id.startsWith('wait')), ['wait1', 'wait2'], 'one due in 49 hours is not listed');
+    assert.deepEqual(data.nudges.find((n) => n.id === 'wait1').held, { why: 'night', until: now + 30 * MIN });
+  });
+
+  test('an answer: refused with the fields it lacks, an id that is not there, a verb its kind never offers', async () => {
+    let r = await answer({});
+    assert.deepEqual([r.status, r.data.code, r.data.fields], [400, 'invalid_request', { id: 'invalid', verb: 'invalid' }]);
+    r = await answer({ id: 'list2', verb: 'ack', via: 'fax' });
+    assert.deepEqual([r.status, r.data.fields], [400, { via: 'invalid' }]);
+    r = await answer({ action: 'FLOW_SHOUT_list2' });
+    assert.deepEqual([r.status, r.data.fields], [400, { action: 'invalid' }]);
+    r = await answer({ id: 'nothing-here', verb: 'ack' });
+    assert.deepEqual([r.status, r.data.code], [404, 'not_found']);
+    r = await answer({ id: 'list2', verb: 'start' });
+    assert.deepEqual([r.status, r.data.code], [409, 'not_offered']);
+    assert.equal(stored('list2').status, 'sent', 'nothing was answered');
+  });
+
+  test('OK on a leave is answered; the same answer again reports the first; another reader sees it at its next read', async () => {
+    const r = await answer({ id: 'list2', verb: 'ack' });
+    assert.equal(r.status, 200);
+    assert.deepEqual([r.data.ok, r.data.already, r.data.said, r.data.journal, r.data.nudge.status, r.data.nudge.answer, r.data.nudge.answered_via, r.data.nudge.actions],
+      [true, false, 'OK.', null, 'answered', 'ack', 'page', []]);
+    const again = await answer({ action: 'FLOW_ACK_list2' });
+    assert.deepEqual([again.status, again.data.already, again.data.nudge.answered_via], [200, true, 'page'], 'the first answer stands');
+    const seen = (await api('/nudges')).data.nudges.find((n) => n.id === 'list2');
+    assert.deepEqual([seen.status, seen.answer], ['answered', 'ack']);
+  });
+
+  test('Done on a task that is already done: the focus service refuses, and nothing is answered', async () => {
+    const task = await newTask('Closed');
+    assert.equal((await api(`/tasks/${task.id}`, { method: 'PATCH', body: { status: 'done' } })).status, 200);
+    nudge('closed', { subject_id: task.id });
+    const r = await answer({ id: 'closed', verb: 'done' });
+    assert.deepEqual([r.status, r.data.code], [409, 'task_closed']);
+    assert.equal(stored('closed').status, 'sent');
+  });
+
+  test('an answer to a withdrawn nudge: Start still starts, Not now says it no longer applies', async () => {
+    const task = await newTask('Withdrawn');
+    nudge('gone1', { subject_id: task.id, status: 'withdrawn', why: 'gone', sent_at: null });
+    nudge('gone2', { subject_id: task.id, status: 'withdrawn', why: 'gone', sent_at: null });
+    const lines = await lineCount();
+    const started = await answer({ id: 'gone1', verb: 'start', via: 'phone' });
+    assert.equal(started.status, 200);
+    assert.equal(started.data.session.task_id, task.id);
+    assert.ok(started.data.schedule && started.data.journal, 'answered as POST /api/focus/start answers');
+    assert.equal(started.data.nudge.answered_via, 'phone');
+    assert.equal(await lineCount(), lines + 1, 'the start is one act');
+    const later = await answer({ id: 'gone2', verb: 'not_now' });
+    assert.deepEqual([later.status, later.data.said, later.data.journal], [200, 'That one no longer applies.', null]);
+    assert.equal(stored('gone2').status, 'withdrawn');
+    assert.equal((await api('/focus/stop', { method: 'POST', body: {} })).status, 200);
+  });
+
+  test('Not now on a said nudge: nothing more about it today', async () => {
+    const r = await answer({ id: 'list1', verb: 'not_now' });
+    assert.deepEqual([r.status, r.data.said, r.data.nudge.answer], [200, 'OK. Nothing more about this today.', 'not_now']);
+    assert.ok(stored('list1').silenced_until > now);
+  });
+
+  test('quiet with no body lasts to the end of the owner\'s day; with minutes, that long; off ends it; each leaves one line', async () => {
+    const lines = await lineCount();
+    const tonight = await api('/nudges/quiet', { method: 'POST', body: {} });
+    assert.equal(tonight.status, 200);
+    assert.ok(tonight.data.quiet_until > Date.now() && tonight.data.quiet_until <= Date.now() + 24 * 60 * MIN, String(tonight.data.quiet_until));
+    assert.match(tonight.data.said, /^Quiet until .+, except when it is time to leave or a fixed date is at stake\.$/);
+    assert.equal(tonight.data.journal.summary.startsWith('Quiet until'), true);
+    assert.equal((await api('/nudges')).data.quiet_until, tonight.data.quiet_until);
+    const sent = Date.now();
+    const two = await api('/nudges/quiet', { method: 'POST', body: { minutes: 120 } });
+    assert.ok(Math.abs(two.data.quiet_until - (sent + 120 * MIN)) < 5000);
+    assert.equal((await api('/today')).data.coaching.quiet_until, two.data.quiet_until);
+    const off = await api('/nudges/quiet', { method: 'POST', body: { off: true } });
+    assert.deepEqual([off.status, off.data.quiet_until, off.data.journal.summary], [200, null, 'Quiet turned off']);
+    assert.equal(await lineCount(), lines + 3);
+    for (const [body, field, why] of [[{ minutes: 7 }, 'minutes', 'invalid'], [{ until: 1 }, 'until', 'invalid'], [{ off: 'yes' }, 'off', 'invalid'], [{ minutes: 30, off: true }, 'off', 'invalid'], [{ loud: true }, 'loud', 'unknown']]) {
+      const r = await api('/nudges/quiet', { method: 'POST', body });
+      assert.deepEqual([r.status, r.data.code, r.data.fields], [400, 'invalid_request', { [field]: why }], JSON.stringify(body));
+    }
+    assert.equal(await lineCount(), lines + 3, 'a refusal leaves no line');
+  });
+
+  test('today says can.nudges and the nudge that is waiting: the highest level, newest first', async () => {
+    const task = await newTask('Coached');
+    nudge('coach1', { subject_id: task.id, level: 1, sent_at: now - 30 * 1000 });
+    nudge('coach3', { kind: 'last_call', subject_id: task.id, level: 3, sent_at: now - 40 * 1000, reason: JSON.stringify([{ term: 'latest_start', at: now + 10 * MIN }, { term: 'deadline', deadline_ts: now + 3 * 60 * MIN, deadline_kind: 'hard' }]) });
+    const { data } = await api('/today');
+    assert.equal(data.can.nudges, true);
+    assert.equal(data.coaching.nudge.id, 'coach3');
+    assert.ok(data.coaching.waiting >= 2);
+    assert.equal(data.coaching.quiet_until, null);
+  });
+
+  test('explain a nudge: its reasons, one sentence, where it was held, where it was sent; 404 when there is none', async () => {
+    const task = await newTask('Explained');
+    nudge('why1', { subject_id: task.id, held: JSON.stringify([{ why: 'session', from: now - 30 * MIN, until: now - 2 * MIN }]) });
+    const { status, data } = await api('/explain?type=nudge&id=why1');
+    assert.equal(status, 200);
+    assert.deepEqual(data.reasons.map((t) => t.term), ['planned_next']);
+    assert.match(data.because, /^‘Explained’ is the next thing planned, at /);
+    assert.deepEqual(data.level, { level: 1, why: 'no_date' });
+    assert.deepEqual(data.held, [{ why: 'session', from: now - 30 * MIN, until: now - 2 * MIN }]);
+    assert.deepEqual(data.sent, [{ channel: 'in_app', status: 'sent', at: now - MIN }]);
+    assert.equal(data.nudge.id, 'why1');
+    const missing = await api('/explain?type=nudge&id=nope');
+    assert.deepEqual([missing.status, missing.data.code], [404, 'not_found']);
+    assert.equal((await api('/explain?type=nudge')).status, 400);
+    assert.equal((await api('/explain?type=constructor&id=x')).status, 400);
+  });
+
+  test('explain an issue: the plan\'s own reasons and options; 404 when the plan holds none', async () => {
+    const tight = await newTask('Too big', { duration_minutes: 600, deadline_ts: Date.now() + 2 * 60 * MIN, deadline_kind: 'hard' });
+    const easy = await newTask('Easy');
+    const issue = (await api('/schedule')).data.issues.find((i) => i.task_id === tight.id);
+    assert.ok(issue, 'the plan holds an issue for it');
+    const { status, data } = await api(`/explain?type=issue&id=${tight.id}`);
+    assert.equal(status, 200);
+    assert.deepEqual(data, { issue, reasons: issue.because, options: issue.options ?? [] });
+    const none = await api(`/explain?type=issue&id=${easy.id}`);
+    assert.deepEqual([none.status, none.data.code], [404, 'not_found']);
+  });
+
+  test('reading today, the list, pending, the old list, status and explain writes nothing (N17)', async () => {
+    // Something a pass would say: only the tick may say it.
+    const start = Date.now() + 8 * MIN;
+    await api('/events', { method: 'POST', body: { title: 'Unsaid', start_ts: start, end_ts: start + 15 * MIN } });
+    const snapshot = () => writeTo((db) => ({
+      nudges: db.prepare('SELECT * FROM nudges ORDER BY rowid').all(),
+      deliveries: db.prepare('SELECT * FROM nudge_deliveries ORDER BY rowid').all(),
+      journal: db.prepare('SELECT id FROM journal ORDER BY rowid').all(),
+      kv: db.prepare('SELECT * FROM kv ORDER BY key').all(),
+    }));
+    const before = snapshot();
+    const revision = (await api('/revision')).data.revision;
+    for (const p of ['/today', '/nudges', '/nudges?limit=1', '/nudges/pending', '/notifications', '/status', '/explain?type=nudge&id=why1', '/explain?type=issue&id=x', '/explain']) {
+      assert.ok((await api(p)).status < 500, p);
+    }
+    assert.deepEqual(snapshot(), before);
+    assert.equal((await api('/revision')).data.revision, revision);
+  });
+
+  test('read marks the list read and clear empties it, with no line', async () => {
+    const lines = await lineCount();
+    assert.deepEqual((await api('/nudges/read', { method: 'POST' })).data, { ok: true });
+    assert.equal((await api('/nudges')).data.unread, 0);
+    assert.deepEqual((await api('/nudges', { method: 'DELETE' })).data, { ok: true });
+    assert.deepEqual((await api('/nudges')).data.nudges, []);
+    assert.equal(stored('list1').cleared_at > 0, true, 'a cleared nudge keeps its key');
+    assert.equal(await lineCount(), lines);
+  });
 });

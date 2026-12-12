@@ -166,4 +166,16 @@ export const MUTATIONS = {
     edits: [['src/nudge-store.js', '  return somethingDue(db, now) || now - Number', '  return now - Number']],
     must: ['what Flow says, as a service (60 seeds × 30 steps)'],
   },
+  // Phase 7 Task 10: the tick asks before it passes.
+  'a pass is owed on every tick': {
+    file: 'nudge-store.test.js',
+    edits: [['src/nudge-store.js', '  return somethingDue(db, now) || now - Number', '  return true || now - Number']],
+    must: ['a pass with nothing changed and nothing due writes nothing, and is not owed'],
+  },
+  // Phase 7 Task 11: why a date does not fit.
+  'an issue is explained from another task': {
+    file: 'today.test.js',
+    edits: [['src/today.js', 'const issue = readPlan(db).issues.find((i) => i.task_id === taskId);', 'const issue = readPlan(db).issues[0];']],
+    must: ["explain an issue: the stored plan's own issue for the task, its reasons and options, and no plan made"],
+  },
 };

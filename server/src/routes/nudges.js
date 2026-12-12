@@ -1,0 +1,93 @@
+// Nudges over HTTP (docs/API.md §4e): Flow's list, what waits, an answer, quiet, read and clear. Each
+// route is a thin call into nudge-store.js. Reading writes nothing (no GET makes or says a nudge: that
+// is the tick's). An answer and quiet are journaled (an act's line, or one audit line); read and clear
+// are bookkeeping. Full sign-in only: no token scope reaches these routes in 7a.
+import { listNudges, pendingNudges, answerNudge, setQuiet, markRead, clearList, NudgeError, VERBS } from '../nudge-store.js';
+import { SessionError } from '../focus-sessions.js';
+
+const STATUS = { invalid: 400, not_found: 404, not_offered: 409 };
+const FOCUS_STATUS = { not_found: 404, invalid: 400 };
+
+/** A refused call as its status and body (API.md §1.2): { error, code, fields? }. */
+function refusal(res, e) {
+  if (e instanceof NudgeError) {
+    const code = e.code === 'invalid' ? 'invalid_request' : e.code;
+    return res.status(STATUS[e.code]).json({ error: e.message, code, ...(e.fields ? { fields: e.fields } : {}) });
+  }
+  // The focus service refused the act (a task that is done, a session that cannot start): nothing was answered.
+  if (!(e instanceof SessionError)) throw e;
+  return res.status(FOCUS_STATUS[e.code] ?? 409).json({ error: e.message, code: e.code, ...(e.fields ? { fields: e.fields } : {}) });
+}
+const invalid = (res, fields) => res.status(400).json({ error: `Invalid ${Object.keys(fields)[0]}`, code: 'invalid_request', fields });
+
+/** A whole number in [min, max] from a query string, the default when absent, or undefined when not one. */
+function queryInt(value, { min, max, absent }) {
+  if (value === undefined) return absent;
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) return undefined;
+  const n = Number(value);
+  return n >= min && n <= max ? n : undefined;
+}
+
+/** `FLOW_START_n1` (a Home Assistant action) → { verb, id }, or null. */
+export function actionOf(action) {
+  if (typeof action !== 'string') return null;
+  const verb = VERBS.find((v) => action.startsWith(`FLOW_${v.toUpperCase()}_`));
+  const id = verb && action.slice(`FLOW_${verb.toUpperCase()}_`.length);
+  return id ? { verb, id } : null;
+}
+
+/**
+ * @param app  Express app (sign-in already required under /api)
+ * @param {{ db, deps, now, actorOf }} deps   deps = replan's deps + { emit }; now() → ms; actorOf(req) → the actor of the request
+ */
+export function installNudges(app, { db, deps, now, actorOf }) {
+  app.get('/api/nudges', (req, res) => {
+    const limit = queryInt(req.query.limit, { min: 1, max: 100, absent: 50 });
+    if (limit === undefined) return invalid(res, { limit: 'invalid' });
+    const before = queryInt(req.query.before, { min: 0, max: Number.MAX_SAFE_INTEGER, absent: null });
+    if (before === undefined) return invalid(res, { before: 'invalid' });
+    return res.json(listNudges(db, now(), { limit, before }));
+  });
+
+  app.get('/api/nudges/pending', (req, res) => res.json(pendingNudges(db, now())));
+
+  app.post('/api/nudges/answer', (req, res) => {
+    res.locals.journaled = true;
+    const body = req.body ?? {};
+    let answer = { id: body.id, verb: body.verb, via: body.via ?? 'page' };
+    if (body.action !== undefined) {
+      const parsed = actionOf(body.action);
+      if (!parsed) return invalid(res, { action: 'invalid' });
+      answer = { ...parsed, via: 'home_assistant' };
+    }
+    try {
+      return res.json(answerNudge(db, now(), deps, { ...answer, actor: actorOf(req) }));
+    } catch (e) {
+      return refusal(res, e);
+    }
+  });
+
+  app.post('/api/nudges/quiet', (req, res) => {
+    res.locals.journaled = true;
+    const body = req.body ?? {};
+    if (typeof body !== 'object' || Array.isArray(body)) return invalid(res, { request: 'invalid' });
+    const unknown = Object.keys(body).filter((k) => !['minutes', 'until', 'off'].includes(k));
+    if (unknown.length) return invalid(res, Object.fromEntries(unknown.map((k) => [k, 'unknown'])));
+    try {
+      const { quiet_until, said, journal } = setQuiet(db, now(), deps, body, { actor: actorOf(req) });
+      return res.json({ quiet_until, said, journal });
+    } catch (e) {
+      return refusal(res, e);
+    }
+  });
+
+  app.post('/api/nudges/read', (req, res) => {
+    markRead(db, now());
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/nudges', (req, res) => {
+    clearList(db, now());
+    res.json({ ok: true });
+  });
+}

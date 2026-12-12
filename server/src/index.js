@@ -25,6 +25,7 @@ import { installProfile } from './routes/profile.js';
 import { installToday } from './routes/today.js';
 import { installJournal } from './routes/journal.js';
 import { installFocus } from './routes/focus.js';
+import { installNudges } from './routes/nudges.js';
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
 import { resetMyDay } from './reset.js';
 import { insertEvent, takeTime } from './time-off.js';
@@ -128,6 +129,7 @@ installDay(app, { db, uid, replan: replanNow, acting, changeDays: (change, optio
 installProfile(app, { db, replan: replanNow, now: () => Date.now() });
 installToday(app, { db, deps: planDeps, now: () => Date.now(), take: (query, who) => takeTime(db, Date.now(), planDeps, query, who), actorOf: (req) => actorOf(req.principal) });
 installFocus(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
+installNudges(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
 installJournal(app, { db, now: () => Date.now(), deps: planDeps, actorOf: (req) => actorOf(req.principal), autonomy: () => ({ levels: LEVELS, classes: policyOf(db, { getSettings }) }) });
 installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, acting, startDay: (now, options) => startMyDay(db, now, planDeps, options),
   // The commands of P6 said aloud: each one act of the speaker, linked to the sentence.

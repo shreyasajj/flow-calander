@@ -2,7 +2,8 @@
 // its input at the moment of the request. Reading writes nothing; the check plans in memory and
 // stores nothing; taking the time it found is one act. Full sign-in only: no token scope reaches these routes (the spoken door is POST
 // /api/say).
-import { readToday, readObligations, checkFreedom, CheckError, explainRecommendation, explainBlock } from '../today.js';
+import { readToday, readObligations, checkFreedom, CheckError, explainRecommendation, explainBlock, explainIssue } from '../today.js';
+import { coachingOf, explainNudge } from '../nudge-store.js';
 import { currentSession, endedSession } from '../focus-sessions.js';
 
 /**
@@ -13,10 +14,11 @@ import { currentSession, endedSession } from '../focus-sessions.js';
 /**
  * What this server can do beyond reading, said with Today so a page knows without asking again:
  * take a change back (POST /api/journal/:id/undo), plan the rest of the day again (POST
- * /api/day/reset), take time off (POST /api/freedom/take) and keep focus sessions (POST /api/focus/*).
- * A server without `can` has none of them.
+ * /api/day/reset), take time off (POST /api/freedom/take), keep focus sessions (POST /api/focus/*)
+ * and speak up (GET /api/nudges, POST /api/nudges/answer; `coaching` on Today). A server without
+ * `can` has none of them.
  */
-export const CAN = Object.freeze({ undo: true, reset: true, take: true, focus: true });
+export const CAN = Object.freeze({ undo: true, reset: true, take: true, focus: true, nudges: true });
 
 /**
  * GET /api/today: readToday, with the open session (`session`, or null), a session that lapsed in the
@@ -30,8 +32,18 @@ function todayWithSession(db, now, deps) {
   return { ...today, current, session, session_ended: endedSession(db, now) };
 }
 
+/** GET /api/explain?type=…&id=…: what each type reads, and what it is called when it is not found. */
+const EXPLAIN = new Map([
+  ['block', { name: 'Block', read: explainBlock }],
+  ['nudge', { name: 'Nudge', read: (db, now, deps, id) => explainNudge(db, now, id) }],
+  ['issue', { name: 'Issue', read: explainIssue }],
+]);
+
 export function installToday(app, { db, deps, now, take, actorOf }) {
-  app.get('/api/today', (req, res) => res.json({ ...todayWithSession(db, now(), deps), can: CAN }));
+  app.get('/api/today', (req, res) => {
+    const at = now();
+    res.json({ ...todayWithSession(db, at, deps), can: CAN, coaching: coachingOf(db, at) });
+  });
   app.get('/api/obligations', (req, res) => res.json(readObligations(db, now(), deps)));
   app.get('/api/freedom/check', (req, res) => {
     const { minutes, from, span } = req.query;
@@ -59,10 +71,11 @@ export function installToday(app, { db, deps, now, take, actorOf }) {
     const { type = 'recommendation', id } = req.query;
     const invalid = (fields) => res.status(400).json({ error: `Invalid ${Object.keys(fields)[0]}`, code: 'invalid_request', fields });
     if (type === 'recommendation') return res.json(explainRecommendation(db, now(), deps));
-    if (type !== 'block') return invalid({ type: 'invalid' });
+    const explain = EXPLAIN.get(type);
+    if (!explain) return invalid({ type: 'invalid' });
     if (typeof id !== 'string' || !id) return invalid({ id: 'required' });
-    const answer = explainBlock(db, now(), deps, id);
-    if (!answer) return res.status(404).json({ error: 'Block not found', code: 'not_found' });
+    const answer = explain.read(db, now(), deps, id);
+    if (!answer) return res.status(404).json({ error: `${explain.name} not found`, code: 'not_found' });
     return res.json(answer);
   });
 }

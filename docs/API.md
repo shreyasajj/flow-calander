@@ -229,6 +229,8 @@ From P3 it also has `plan`, the plan currently stored (every value `null` before
 
 From P4 it also has `profile: { "version": 7, "day_shape": true }`: the operating profile's version and whether day shape is on (§4a.6).
 
+From P7a it also has `nudges` (§4e.3).
+
 Later phases add keys (`plan`, `notifications`, `integrations`). Clients must ignore unknown keys.
 
 ### Settings addition
@@ -619,7 +621,7 @@ Everything here is **read**: worked out at the moment of the request from the pl
 - `next_transition`: the first boundary (shape as `because` above, `title` and `leave` always present), or `null`. `next_commitment`: the next timed event, with `leave_at` (its start less its way there), or `null`. `next_block` (added after P5's first release): the first block of the plan that starts after now, `{ block_id, task_id, title, start_ts, end_ts }`, or `null`; a glance of Today holds no longer than its start.
 - `overload`: `null`, or `{ "work": { "needed_minutes", "available_minutes" }, "personal": { … }, "at_risk", "unplanned_minutes" }` when an area has more work left than free time to the horizon (personal time counted at each day's target with day shape on), or the plan holds a deadline issue: `at_risk` counts `hard_deadline_miss` and `window_too_small` issues, `unplanned_minutes` sums the shortfalls of `no_room_in_horizon`.
 - `firm_until`: now plus the freeze window (120 minutes): a block that starts after it, is not pinned and has no hard deadline may still move.
-- `can` (added in 6a): what this server can do beyond reading, `{ "undo": true, "reset": true, "take": true, "focus": true }`: take a change back (§4c.2), plan the rest of the day again (§4c.4), take time off (§4c.5), keep focus sessions (§4d, added in 6b). A server without `can` has none of them; a client shows a part only when its key is `true`.
+- `can` (added in 6a): what this server can do beyond reading, `{ "undo": true, "reset": true, "take": true, "focus": true, "nudges": true }`: take a change back (§4c.2), plan the rest of the day again (§4c.4), take time off (§4c.5), keep focus sessions (§4d, added in 6b), speak up (§4e, added in 7a; with `coaching`). A server without `can` has none of them; a client shows a part only when its key is `true`.
 - `session`, `session_ended`, `current.session_id` (added in 6b): §4d.3.
 - `zone` (added after P5's first release): the IANA zone the plan is made in (`settings.timeZone`), or `null` when none is set. A client says every time and "today" of this answer on that zone's clock; without it (an older server), on its own.
 
@@ -663,7 +665,7 @@ Everything here is **read**: worked out at the moment of the request from the pl
 
 ### 4b.4 New: `GET /api/explain`
 
-Why. `?type=recommendation` (the default) or `?type=block&id=<block id>`. Reads only.
+Why. `?type=recommendation` (the default) or `?type=block&id=<block id>`; from P7a also `?type=nudge` and `?type=issue` (§4e.3). Reads only.
 
 ```json
 { "type": "recommendation", "subject": { "kind": "task", "task_id": "t1", "title": "Write report" },
@@ -711,7 +713,7 @@ Each route below is one **act** (one line in the journal, with the rows it chang
 | `POST /api/capture-items/:id/apply`, `PATCH /api/capture-items/:id` | `capture.apply`, `capture.item` | "‘T’ added from the inbox" / "‘T’ dismissed" (the item reply gains `journal`; an item applied names the task it made as its entity) |
 
 - The actor is the owner (`user`) or the integration token (`integration:<token id>`). Tasks made from something said are Flow's own act (`actor: "system"`, `verb: "capture.sort"`, `policy: "capture.create_task"`, linked to the capture: "3 tasks from what you said at 2:05 PM: ‘A’, ‘B’, ‘C’"; when it made one task, the line names it as its entity); a task a buddy adds is the buddy's (`buddy:<id>`, `buddy.task`).
-- Any other write that changes rows leaves one **audit** line (`verb: "audit"`, `undoable: false`, `why_not: "audit"`) that says what kind of thing changed and names no value ("Settings changed", "A calendar was added"; making or revoking an access token leaves "An access token was made" or "An access token was revoked", never its name, scopes or secret). Writes that leave none: sign-in and `/api/ai/*`, `POST /api/capture` and `POST /api/say` (the words are their own record; what they cause is an act), `/api/notifications` (read marks), an undo (it is its own act).
+- Any other write that changes rows leaves one **audit** line (`verb: "audit"`, `undoable: false`, `why_not: "audit"`) that says what kind of thing changed and names no value ("Settings changed", "A calendar was added"; making or revoking an access token leaves "An access token was made" or "An access token was revoked", never its name, scopes or secret). Writes that leave none: sign-in and `/api/ai/*`, `POST /api/capture` and `POST /api/say` (the words are their own record; what they cause is an act), `/api/notifications` (read marks), `POST /api/nudges/read` and `DELETE /api/nudges` (read marks, §4e.2), an undo (it is its own act).
 - A request that is refused (`400`, `404`, `409`) leaves no line. A write whose act changed nothing (no row differs, bookkeeping aside) does not move `GET /api/revision`, as before.
 
 ### 4c.2 New: recent changes and undo
@@ -839,6 +841,66 @@ Full sign-in only: no token scope reaches them (a say token reaches the spoken c
 - When the plan cannot be made after a step (the planner or the calendar fails), the step still stands: the reply carries the stored plan, kv `plan_dirty` makes the tick plan again, and the failure is logged. A stop or an interruption then gives a task with a hard date no rest (`rest_until: null`).
 - Every change moves `GET /api/revision`.
 
+## 4e. P7a: nudges (built, firm)
+
+Everything here is additive. A **nudge** is one thing Flow says because of one fact of the plan: when to leave, that a block is next, that owed work is best started, the last moment that keeps a fixed date, that a fixed date no longer fits. The server's tick decides what is said and when (§4e.4); a page or an app only shows the list, the one waiting on Today, and posts answers. Nothing leaves Flow in 7a: Flow's own list is the only channel.
+
+### 4e.1 A nudge
+
+```json
+{ "id": "n1", "kind": "last_call", "level": 3, "status": "sent", "quiet": false,
+  "subject": { "type": "task", "id": "t1", "title": "Report" },
+  "title": "The last moment to start", "body": "Starting by 3:25 PM keeps a fixed date. After that it does not fit.",
+  "detail": "Starting ‘Report’ by 3:25 PM keeps Friday 12 PM. After that it does not fit.",
+  "reason": [ { "term": "latest_start", "at": 0 }, { "term": "deadline", "deadline_ts": 0, "deadline_kind": "hard" } ],
+  "actions": [ { "verb": "start", "title": "Start" }, { "verb": "let_slip", "title": "Let it slip" } ],
+  "due_at": 0, "expires_at": 0, "sent_at": 0, "answered_at": null, "answer": null, "answered_via": null,
+  "read": false, "estimated": false }
+```
+
+- `kind` (closed in 7a; a client ignores one it does not know): `leave` (an event, or a pinned block, is about to start: leave now; level 2), `up_next` (the next planned block; level 1 when its task has a date, else 0), `start` (owed work is best started now; level 1), `last_call` (the last moment a hard date still fits; level 3 when the planner confirms it, else 1 with `estimated: true` and words that say "about"), `at_risk` (a hard date no longer fits; level 3), `message` (a line for the list, such as a buddy's answer; level 0). `day_clear` is reserved (7b).
+- `level`: 0 (in the list only), 1 (gentle), 2 (time-bound), 3 (a fixed date at stake). `quiet: true` when it was put in the list without a sound (the budget, quiet, or a message).
+- `status`: `pending` (waits for `due_at`), `held` (with `held: { why, until }`; `why`: `night`, `session`, `time_off`, `quiet`, `not_workable`; `until` may be `null`), `sent`, `answered`, `withdrawn` (no longer true before it was said), `resolved` (said, then no longer true), `expired`, `baseline` (already true on the first pass: recorded, never said).
+- `title` and `body` hold no title of a task, an event or a project (a speaker or a locked screen may say them); `detail` holds the titles and is what Flow shows. Every sentence is built by the server from `reason` and nothing else. `subject.title` is read at the moment of the reply, `null` when the subject is gone; `subject` is `null` for a message.
+- `reason`: the terms of `next_action.reason` (§4b.1) plus `latest_start` (`at`), `at_risk` (`short_minutes`, `options`), `starts` (`start_ts`, `end_ts`), `leave_by` (`at`, `start_ts`), `planned_next` (`start_ts`, `end_ts`), `pinned`; a message's `reason` is `[]`. A client never needs them to show a nudge.
+- `actions`: what may still be answered now, in order; empty once it is answered, withdrawn, resolved, expired or past `expires_at`. Offered per kind: `leave` → `ack`; `up_next`, `start` → `start`, `not_now`, `done`; `last_call` → `start`, `let_slip`; `at_risk` → `ack`, `let_slip`; `message` → none.
+
+### 4e.2 Routes
+
+Full sign-in only: no token scope reaches them in 7a (a `say` or `read` token is `403` on each; a say token's spoken commands go through `POST /api/say` only). Errors as §1.2. Reading writes nothing: no `GET` makes, holds or says a nudge.
+
+| Route | Request | Reply |
+|---|---|---|
+| `GET /api/nudges?limit=&before=` | `limit` 1–100, default 50; `before` a `sent_at` (older rows) | `200 { "nudges": [nudge…], "more": false, "unread": 2, "quiet_until": null }`: what was said (`sent`, `answered`, `resolved`, `expired`) and not cleared, newest first, messages among them. `400 invalid_request` (`fields.limit` or `fields.before`: `invalid`) |
+| `GET /api/nudges/pending` | – | `200 { "now": 0, "alarms": true, "lead_minutes": 5, "nudges": [nudge…] }`: `pending` and `held` rows due within 48 hours and not yet expired, soonest first, at most 60. `alarms` is always `true` in 7a |
+| `POST /api/nudges/answer` | `{ "id": "n1", "verb": "start", "via": "page" }` or `{ "action": "FLOW_START_n1" }` (`via` is then `home_assistant`; the verb in upper case: `START`, `NOT_NOW`, `DONE`, `ACK`, `LET_SLIP`). `via`: `page` (default), `phone`, `home_assistant`, `voice` | `200 { "ok": true, "already": false, "said": "…", "nudge": nudge, "journal": line or null }`, with `session` and `schedule` for `start` (as `POST /api/focus/start` answers) and `task` and `schedule` for `done`. `400 invalid_request` (`fields`: `id`, `verb`, `via` or `action`, each `invalid`); `404 not_found`; `409 not_offered` (a verb its kind never offers); `409` with the focus service's code (`task_closed`, `invalid_transition`, …; `404 not_found` for a task that is gone) and nothing answered |
+| `POST /api/nudges/quiet` | `{}` (until the end of the owner's day), `{ "minutes": 120 }` (15–1440, a multiple of 15), `{ "until": 0 }` (ahead, at most 7 days) or `{ "off": true }` | `200 { "quiet_until": 0 or null, "said": "Quiet until 11:30 PM, except when it is time to leave or a fixed date is at stake.", "journal": line }` (off: `"said": "I'll speak up when something needs you."`); one line (`verb: "nudge.quiet"`, `undoable: false`). `400 invalid_request`: two of the keys, or a value out of range (`fields.<key>: "invalid"`), or another key (`fields.<key>: "unknown"`) |
+| `POST /api/nudges/read` | – | `200 { "ok": true }`: marks what is listed as read. No line |
+| `DELETE /api/nudges` | – | `200 { "ok": true }`: clears the list (a cleared nudge keeps its key, so it is never said again); messages are deleted. No line |
+
+- **Answers.** `start` starts a session on the subject task (`focus.start`, one act); `done` marks it done (`task.done`, one act, undone as any task marked done; the nudge stays answered); `ack` and `not_now` change nothing of the owner's (`journal: null`); `let_slip` writes one line (`verb: "nudge.let_slip"`, `undoable: false`: "Let ‘Report’ slip past Friday 12 PM") and withdraws every waiting nudge about that date. `said` is the sentence to show: `not_now` on a hard date with a last call still ahead says when it will speak once more ("OK. I'll say it once more at 3:25 PM, the last moment that keeps Friday."), otherwise "OK. Nothing more about this today."; nothing else is said about that subject until then (or the end of the owner's day). A second answer to an answered nudge reports the first (`already: true`, `journal: null`, nothing written). An answer to a nudge that was withdrawn, resolved or has expired: `start` and `done` are still carried out (a button that names a task does what it says), the others answer `said: "That one no longer applies."` and change nothing.
+- `GET /api/notifications`, `POST /api/notifications/read`, `DELETE /api/notifications` keep their shape: `[{ id, message, kind, read, created_at }]`, newest first, at most 100, now read from the same list (`message` is `detail`; `kind` is `info`, a message keeps its own `success`, `warning` or `error`; `read` is `0` or `1`; `created_at` is when it was said). Read and clear act on both lists. The messages a database held before (`notifications`) are in the list after the upgrade, in the same order, read or not as they were.
+
+### 4e.3 On Today, why, and status
+
+- `GET /api/today` gains `can.nudges: true` and `"coaching": { "nudge": nudge or null, "waiting": 1, "quiet_until": null }`: `nudge` is the one to show at the top of Today, the unanswered `sent` row of the highest level (1 or more), newest first, not expired and not cleared; `waiting` how many such rows there are; `quiet_until` as below.
+- `GET /api/explain?type=nudge&id=<nudge id>`: `200 { "nudge": nudge, "reasons": [term…], "because": "‘Report’ is the next thing planned, at 2 PM.", "level": { "level": 1, "why": "soft_date" }, "held": [ { "why": "session", "from": 0, "until": 0 } ], "sent": [ { "channel": "in_app", "status": "sent", "at": 0 } ] }`. `level.why`: `message`, `leave`, `at_risk`, `confirmed` or `unconfirmed` (a last call), else `hard_date`, `soft_date` or `no_date`. `held` lists every time it was held. `404 not_found`.
+- `GET /api/explain?type=issue&id=<task id>`: `200 { "issue": the stored plan's issue for that task (§4.1; the first, deadline kinds first), "reasons": its because, "options": its options or [] }`; no plan is made. `404 not_found` when the plan holds none.
+- `GET /api/explain` with `type` other than `recommendation`, `block`, `nudge`, `issue`: `400` (`fields.type: "invalid"`); without `id` for the last three: `400` (`fields.id: "required"`).
+- `GET /api/status` gains `"nudges": { "pending": 3, "held": 1, "last_sent_at": 0 or null, "failed": 0 }` (`last_sent_at`: the last nudge said, messages aside; `failed` counts deliveries that failed, always `0` in 7a).
+- Quiet is `kv` `nudges_quiet_until`; every list reply and `coaching` carry `quiet_until` (`null` when not quiet or past).
+
+### 4e.4 What the tick does
+
+- The tick's last job (after the plan) asks whether a pass is owed: never armed, `GET /api/revision` moved since the last pass, something due (a `pending` row at its time, a `held` row at its `until`, a row past `expires_at`), or 15 minutes since the last. Otherwise it reads one row and writes nothing.
+- A pass reads what Today reads (the stored plan and its input), decides, and writes only `nudges`, `nudge_deliveries` and `kv`, in one transaction. When it said, cleared or answered something, the revision moves once (the pass remembers it, so it does not wake itself).
+- **The first pass** on a database (and the first after the switch is turned back on) records what is already due as `baseline` and says nothing; only what becomes true afterwards is said. An upgraded database plans the same blocks.
+- **Whether and when.** A `leave` is said whatever the context; level 3 is said except at night; a gentle nudge (below 2) is held at night, in a session, in time off and while quiet, and released when that ends if still true. An `up_next`, `start` or `last_call` about a task that cannot be worked on now (Today's rule, §4b.1) is held (`not_workable`) until its block starts, or until the next pass finds it workable. Lead: profile `nudge.lead_minutes` (0–30, default 5) before the time to leave and before a block starts. A due time already passed is now; a nudge past `expires_at` is never said.
+- **The budget.** Sounding nudges below level 2: one a pass, at most 2 an hour, 8 an owner's day, 2 a day about one subject and none within 3 hours of the last about it; of any level at most 6 an hour. Over it a nudge is put in the list quietly (`quiet: true`), never dropped. A pass says level 3 first, then level 2, then the rest by `due_at`.
+- **The switch.** Profile `nudge.enabled` (default `true`; class `nudge.send` of `GET /api/autonomy`). Off: every `pending` and `held` row is withdrawn and nothing is made or said; on again arms afresh.
+- Each nudge is said once (its `key` is unique: a kind, a subject and the fact it is about), across ticks and restarts. Rows whose time passed 90 days ago are pruned with the journal, messages aside.
+- `notify` (a buddy's answer, a setting repaired) writes a `message` row, said at once and quietly.
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
@@ -860,9 +922,9 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 | P6a | `GET /api/journal?limit=&before=&entity=`, `GET /api/journal/:id` | Built: §4c.2 (`{ entries, more }`) | – |
 | P6a | `POST /api/journal/:id/undo` | Built: §4c.2 (`409` with `code`: `already_undone`, `not_undoable`, `too_old`, `moved_on`) | – |
 | P6a | `POST /api/freedom/take`, `GET /api/autonomy` | Built: §4c.5, §4c.6 | – |
-| P7 | `GET /api/notifications/pending` | – | Outbox rows due or upcoming in the next 48 hours, for the app's local alarms |
-| P7 | `POST /api/notifications/:id/ack` | `{ action: "ack"|"done"|"snooze"|"start"|"extend"|"reschedule"|"override", minutes? }` | Envelope; idempotent (a second acknowledgement reports the first). Scope `notify` |
-| P7 | `POST /api/notifications/ack-action` | `{ action: "FLOW_ACK_<id>" }` (the string a Home Assistant notification button reports; verbs `ACK`, `DONE`, `SNOOZE`, `START`) | Same as the endpoint above; exists so the relay needs no templating. Scope `notify` |
+| P7 | `GET /api/notifications/pending` | Built as `GET /api/nudges/pending` (§4e.2; full sign-in in 7a) | – |
+| P7 | `POST /api/notifications/:id/ack` | Built as `POST /api/nudges/answer` with `{ id, verb }` (§4e.2; verbs `start`, `done`, `ack`, `not_now`, `let_slip`; a token's routes are matched exactly, so the id is in the body; full sign-in in 7a) | – |
+| P7 | `POST /api/notifications/ack-action` | Built as `POST /api/nudges/answer` with `{ action: "FLOW_START_<id>" }` (§4e.2) | – |
 | P7 | `GET /api/briefing?kind=morning|evening` | – | Envelope with `spoken` and a structured summary |
 | P8 | Goals, milestones, checkpoints: `GET/POST/PATCH/DELETE /api/goals`, `/api/projects/:id/milestones`, `/api/projects/:id/checkpoints` | Row fields | Row |
 | P8 | `POST /api/projects/:id/activate` | `{ replace_id?, override?: true }` | `ok: false`, `approval_required` and the list of what would be delayed when the limit is exceeded and no `override` |

@@ -424,6 +424,16 @@ const factsOf = (obligations, taskId) => {
 };
 
 /**
+ * Why a task's date does not fit, from the stored plan alone (no plan is made): the first issue the
+ * plan holds for that task (the plan orders them: deadline kinds first), its reasons and its options as
+ * stored. → { issue, reasons, options } | null when the plan holds none for it
+ */
+export function explainIssue(db, now, deps, taskId) {
+  const issue = readPlan(db).issues.find((i) => i.task_id === taskId);
+  return issue ? { issue, reasons: issue.because ?? [], options: issue.options ?? [] } : null;
+}
+
+/**
  * Why today's next action is recommended: its reasons as GET /api/today gives them at this moment
  * (the same function, so the two cannot disagree), and the obligation's row when it is one.
  * → { type: 'recommendation', subject: { kind, task_id? | event_id?, title }, reasons, facts, status, unknowns }

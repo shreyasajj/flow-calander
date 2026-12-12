@@ -10,7 +10,7 @@ import { replan } from '../../src/scheduler.js';
 import { setKv } from '../../src/plan-store.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
-import { readToday, readObligations, unknownsOf, checkFreedom, checkSpan, CheckError, explainRecommendation, explainBlock } from '../../src/today.js';
+import { readToday, readObligations, unknownsOf, checkFreedom, checkSpan, CheckError, explainRecommendation, explainBlock, explainIssue } from '../../src/today.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { planInput } from '../../src/scheduler.js';
 import { readPlan } from '../../src/plan-store.js';
@@ -616,4 +616,20 @@ test('tonight on a day with no hours after work is no evening, not an evening al
   const evening = setup();
   replan(evening.db, 'test', at(0, 9), evening.deps);
   assert.throws(() => check(evening.db, evening.deps, at(0, 23, 59), { span: 'tonight' }), (e) => e.fields.span === 'over');
+});
+
+test('explain an issue: the stored plan\'s own issue for the task, its reasons and options, and no plan made', () => {
+  const { db, deps, changes } = setup({ tasks: [{ id: 'big', title: 'Big', duration_minutes: 600, deadline_ts: at(0, 12), deadline_kind: 'hard' }, { id: 'small', title: 'Small' }] });
+  replan(db, 'test', at(0, 9), deps);
+  const issue = readPlan(db).issues.find((i) => i.task_id === 'big');
+  assert.equal(issue.kind, 'hard_deadline_miss');
+  const before = changes();
+  assert.deepEqual(explainIssue(db, at(0, 9, 30), deps, 'big'), { issue, reasons: issue.because, options: issue.options });
+  assert.equal(explainIssue(db, at(0, 9, 30), deps, 'small'), null, 'the plan holds none for it');
+  assert.equal(changes(), before, 'reading writes nothing');
+  // A plan stored before issues had reasons and options reads with both empty.
+  const plan = db.prepare('SELECT id, summary FROM plans ORDER BY created_at DESC, rowid DESC LIMIT 1').get();
+  const summary = JSON.parse(plan.summary);
+  db.prepare('UPDATE plans SET summary = ? WHERE id = ?').run(JSON.stringify({ ...summary, issues: [{ kind: 'no_room_in_horizon', task_id: 'small', shortfall_minutes: 60 }] }), plan.id);
+  assert.deepEqual(explainIssue(db, at(0, 9, 30), deps, 'small'), { issue: { kind: 'no_room_in_horizon', task_id: 'small', shortfall_minutes: 60 }, reasons: [], options: [] });
 });

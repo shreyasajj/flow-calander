@@ -63,6 +63,8 @@ const PROTECTED = [
   // Focus sessions: a say token reaches them only through POST /say (its focus words), never here.
   ['POST', '/focus/start'], ['POST', '/focus/pause'], ['POST', '/focus/resume'], ['POST', '/focus/interrupt'], ['POST', '/focus/stop'],
   ['POST', '/focus/complete'], ['POST', '/focus/abandon'], ['POST', '/focus/extend'],
+  // Nudges (7a): no token scope reaches them; a say token answers only through POST /say.
+  ['GET', '/nudges'], ['GET', '/nudges/pending'], ['POST', '/nudges/answer'], ['POST', '/nudges/quiet'], ['POST', '/nudges/read'], ['DELETE', '/nudges'],
 ];
 const SAY_ALLOWED = ['POST /say', 'POST /capture'];
 

@@ -37,9 +37,15 @@ describe('today', () => {
     }
   });
 
-  test('Today says what this server can do (6a, 6b): take a change back, plan the day again, take time off, focus', async () => {
+  test('Today says what this server can do (6a, 6b, 7a): take a change back, plan the day again, take time off, focus, speak up', async () => {
     const { data } = await get('/today');
-    assert.deepEqual(data.can, { undo: true, reset: true, take: true, focus: true });
+    assert.deepEqual(data.can, { undo: true, reset: true, take: true, focus: true, nudges: true });
+  });
+
+  test('today says can.nudges and the nudge that is waiting: none yet', async () => {
+    const { data } = await get('/today');
+    assert.equal(data.can.nudges, true);
+    assert.deepEqual(data.coaching, { nudge: null, waiting: 0, quiet_until: null });
   });
 
   test('what now, before and after a task is added', async () => {
@@ -202,7 +208,7 @@ describe('why', () => {
 
   test('an unknown block is not found, and a malformed question names its field', async () => {
     assert.deepEqual([(await get('/explain?type=block&id=nope')).status, (await get('/explain?type=block&id=nope')).data.code], [404, 'not_found']);
-    for (const [query, fields] of [['?type=issue', { type: 'invalid' }], ['?type=block', { id: 'required' }]]) {
+    for (const [query, fields] of [['?type=week', { type: 'invalid' }], ['?type=block', { id: 'required' }], ['?type=issue', { id: 'required' }], ['?type=nudge', { id: 'required' }]]) {
       const { status, data } = await get(`/explain${query}`);
       assert.deepEqual([status, data.code, data.fields], [400, 'invalid_request', fields], query);
     }
