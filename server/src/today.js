@@ -156,14 +156,15 @@ const STEP = 15 * MIN;
 const overlap = (x, from, to) => Math.max(0, Math.min(x.end_ts, to) - Math.max(x.start_ts, from));
 
 /**
- * The plan the next replan would make, with [from, to) taken when given: an event, the stored
- * blocks as `previous` (positions are kept as in any replan), no options tried.
- * → the planner's result
+ * The plan the next replan would make, with a trial when given: `{ span: { from, to } }` taken as an
+ * event, or `{ session }` (a running session with a later until); the stored blocks as `previous`
+ * (positions are kept as in any replan), no options tried. → the planner's result
  */
-function replanOf(input, plan, span) {
+function replanOf(input, plan, trial) {
   return planSchedule({
     ...input,
-    ...(span ? { events: [...input.events, { id: 'check', title: 'Time off', start_ts: span.from, end_ts: span.to }] } : {}),
+    ...(trial?.span ? { events: [...input.events, { id: 'check', title: 'Time off', start_ts: trial.span.from, end_ts: trial.span.to }] } : {}),
+    ...(trial?.session ? { session: trial.session } : {}),
     previous: plan.blocks,
     ...(input.shape ? { previousShape: plan.shape, previousRelaxed: plan.relaxed, past: plan.past ?? input.past } : {}),
     options: false,
@@ -178,21 +179,23 @@ function replanOf(input, plan, span) {
 const shortIn = (task, blocks, now) => Math.max(0, leftOf(task) - timeBefore(blocks.filter((b) => b.task_id === task.id), task.deadline_ts, countedFrom(task, now)));
 
 /**
- * Taking [from, to) off, against `base` (the replan without it): the tasks with a date inside the
- * horizon that fall shorter of it (`late`), the minutes `base` plans that the trial does not
- * (`unplanned_minutes`), and the verdict: `no` when a hard date is shorter, `yes_but` when only a
- * soft date is or minutes are lost, else `yes`.
+ * A trial (replanOf: time off, or a session held longer) against `base` (the replan without it):
+ * the tasks with a date inside the horizon that fall shorter of it (`late`), the minutes `base`
+ * plans that the trial does not (`unplanned_minutes`), and the verdict: `no` when a hard date is
+ * shorter, `yes_but` when only a soft date is or minutes are lost, else `yes`.
  */
-function judge(input, plan, base, span) {
+function judge(input, plan, base, change) {
   const { now } = input;
-  const trial = replanOf(input, plan, span);
+  const trial = replanOf(input, plan, change);
   const horizon = horizonEndOf(input.settings, now);
   const late = [];
   let unplanned = 0;
   for (const task of input.tasks) {
     const own = (blocks) => blocks.filter((b) => b.task_id === task.id).reduce((sum, b) => sum + overlap(b, now, Infinity), 0);
     unplanned += Math.max(0, own(base.blocks) - own(trial.blocks));
-    if (task.deadline_ts == null || task.deadline_ts <= now || task.deadline_ts > horizon) continue;
+    // A session held longer is not late against itself when the owner asks (time past its own date is
+    // their choice); going on by itself (`own`) counts its own date too.
+    if (task.deadline_ts == null || task.deadline_ts <= now || task.deadline_ts > horizon || (task.id === change.session?.task_id && !change.own)) continue;
     const after = shortIn(task, trial.blocks, now);
     if (after > shortIn(task, base.blocks, now)) late.push({ task_id: task.id, title: task.title, deadline_ts: task.deadline_ts, deadline_kind: isHard(task) ? 'hard' : 'soft', short_minutes: Math.ceil(after / MIN) });
   }
@@ -221,7 +224,7 @@ export const LARGEST_DOWN = 2;
  */
 export function checkSpan(input, plan, { from, to, rollover = 0 }) {
   const base = replanOf(input, plan, null);
-  const { verdict, trial, late, unplanned_minutes } = judge(input, plan, base, { from, to });
+  const { verdict, trial, late, unplanned_minutes } = judge(input, plan, base, { span: { from, to } });
   const tasks = new Map(input.tasks.map((t) => [t.id, t]));
   const inside = base.blocks.filter((b) => overlap(b, Math.max(from, input.now), to) > 0);
   const dayEnd = daySpan(dayOf(from, rollover), rollover).to;
@@ -235,7 +238,7 @@ export function checkSpan(input, plan, { from, to, rollover = 0 }) {
     // halving finds a stretch that fits, with fifteen minutes more a no, but not that it is the
     // largest: `exact: false`.
     const n = Math.ceil((to - from) / STEP);
-    const fits = (k) => judge(input, plan, base, { from, to: from + k * STEP }).verdict !== 'no';
+    const fits = (k) => judge(input, plan, base, { span: { from, to: from + k * STEP } }).verdict !== 'no';
     const stretch = (k, exact) => ({ from, to: from + k * STEP, minutes: k * 15, exact });
     const last = Math.max(1, n - LARGEST_DOWN);
     for (let k = n - 1; k >= last && !largest; k--) if (fits(k)) largest = stretch(k, true);
@@ -271,6 +274,37 @@ export function movedBetween(before, after, tasks, { from, to, next, dayEnd }) {
     const first = after.filter((b) => b.task_id === id && b.start_ts >= next && !was.has(key(b))).sort((a, b) => a.start_ts - b.start_ts)[0];
     return { task_id: id, title: tasks.get(id)?.title ?? null, minutes: Math.round(ms / MIN), to_ts: first?.start_ts ?? null, later_day: first ? first.start_ts >= dayEnd : false };
   }).sort((a, b) => b.minutes - a.minutes || (a.task_id < b.task_id ? -1 : 1));
+}
+
+/**
+ * Could the running session (input.session) go on `minutes` longer? Pure; plans in memory with
+ * options off. The extra time is work on the session's own task, so the two plans compared are the
+ * next replan with the session as it is and the same with its until later (never the time as an
+ * event: that would call a session late against itself). `stop`: the first moment after until that
+ * is not the owner's to move (focus-sessions.js firstStop), or null; inside the extension it is a
+ * `no`, and `largest` is the quarter hours up to it. Otherwise `no` when a hard date is shorter (then
+ * `largest`: the longest shorter extension, a quarter hour at a time, that is not a no), `yes_but`
+ * when only a soft date is or planned minutes are planned nowhere, else `yes`. `rollover` (minutes
+ * after midnight) says what a later day is. `own`: the session's own date counts too (the clock's
+ * going on by itself; an extension the owner asks for never calls its own task late). Changes neither argument.
+ * → { verdict, stop, late, moved, moved_count, unplanned_minutes, largest: { minutes } | null }
+ */
+export function checkExtension(input, plan, { minutes, stop = null, rollover = 0, own = false }) {
+  const { session } = input;
+  const to = session.until + minutes * MIN;
+  if (stop && stop.at < to) {
+    const fit = Math.floor((stop.at - session.until) / STEP) * 15;
+    return { verdict: 'no', stop, late: [], moved: [], moved_count: 0, unplanned_minutes: 0, largest: fit >= 15 ? { minutes: fit } : null };
+  }
+  const base = replanOf(input, plan, null);
+  const longer = (m) => judge(input, plan, base, { session: { ...session, until: session.until + m * MIN }, own });
+  const { verdict, trial, late, unplanned_minutes } = longer(minutes);
+  const tasks = new Map(input.tasks.map((t) => [t.id, t]));
+  const dayEnd = daySpan(dayOf(session.until, rollover), rollover).to;
+  const moved = movedBetween(base.blocks, trial.blocks, tasks, { from: session.until, to, next: to, dayEnd });
+  let largest = null;
+  for (let m = minutes - 15; verdict === 'no' && m >= 15 && !largest; m -= 15) if (longer(m).verdict !== 'no') largest = { minutes: m };
+  return { verdict, stop: null, late, moved: moved.slice(0, MOVED_LISTED), moved_count: moved.length, unplanned_minutes, largest };
 }
 
 /** A request to check that cannot be answered: `fields` names each part and what is wrong with it. */

@@ -172,6 +172,14 @@
    400,
    "04e509203bee"
   ],
+  "session: an extension granted without \"anyway\" makes no hard date late that was not": [
+   400,
+   "04e509203bee"
+  ],
+  "session: the session's own task is not called late by its own extension": [
+   400,
+   "04e509203bee"
+  ],
   "session: a reset during a session keeps its block to until": [
    100,
    "9b7bc5abc1f6"
@@ -399,6 +407,15 @@
   ],
   "tally sessions on a task with a date": [
    205
+  ],
+  "tally session extensions that say yes": [
+   303
+  ],
+  "tally session extensions that say yes_but": [
+   61
+  ],
+  "tally session extensions that say no": [
+   36
   ],
   "tally blocks": [
    15643
@@ -709,6 +726,14 @@
    400,
    "04e509203bee"
   ],
+  "session: an extension granted without \"anyway\" makes no hard date late that was not": [
+   400,
+   "04e509203bee"
+  ],
+  "session: the session's own task is not called late by its own extension": [
+   400,
+   "04e509203bee"
+  ],
   "session: a reset during a session keeps its block to until": [
    100,
    "9b7bc5abc1f6"
@@ -936,6 +961,15 @@
   ],
   "tally sessions on a task with a date": [
    205
+  ],
+  "tally session extensions that say yes": [
+   304
+  ],
+  "tally session extensions that say yes_but": [
+   58
+  ],
+  "tally session extensions that say no": [
+   38
   ],
   "tally blocks": [
    15643
@@ -1246,6 +1280,14 @@
    400,
    "04e509203bee"
   ],
+  "session: an extension granted without \"anyway\" makes no hard date late that was not": [
+   400,
+   "04e509203bee"
+  ],
+  "session: the session's own task is not called late by its own extension": [
+   400,
+   "04e509203bee"
+  ],
   "session: a reset during a session keeps its block to until": [
    100,
    "9b7bc5abc1f6"
@@ -1473,6 +1515,15 @@
   ],
   "tally sessions on a task with a date": [
    205
+  ],
+  "tally session extensions that say yes": [
+   304
+  ],
+  "tally session extensions that say yes_but": [
+   58
+  ],
+  "tally session extensions that say no": [
+   38
   ],
   "tally blocks": [
    15635
@@ -1823,6 +1874,14 @@
    195,
    "0b6e4652680c"
   ],
+  "session: an extension granted without \"anyway\" makes no hard date late that was not": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: the session's own task is not called late by its own extension": [
+   195,
+   "0b6e4652680c"
+  ],
   "session: a reset during a session keeps its block to until": [
    49,
    "ec14b330c192"
@@ -2066,6 +2125,15 @@
   ],
   "tally sessions on a task with a date": [
    75
+  ],
+  "tally session extensions that say yes": [
+   151
+  ],
+  "tally session extensions that say yes_but": [
+   25
+  ],
+  "tally session extensions that say no": [
+   19
   ],
   "tally tasks displaced": [
    484
@@ -2467,6 +2535,14 @@
    195,
    "0b6e4652680c"
   ],
+  "session: an extension granted without \"anyway\" makes no hard date late that was not": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: the session's own task is not called late by its own extension": [
+   195,
+   "0b6e4652680c"
+  ],
   "session: a reset during a session keeps its block to until": [
    49,
    "ec14b330c192"
@@ -2710,6 +2786,15 @@
   ],
   "tally sessions on a task with a date": [
    75
+  ],
+  "tally session extensions that say yes": [
+   153
+  ],
+  "tally session extensions that say yes_but": [
+   24
+  ],
+  "tally session extensions that say no": [
+   18
   ],
   "tally tasks displaced": [
    484
@@ -3111,6 +3196,14 @@
    195,
    "0b6e4652680c"
   ],
+  "session: an extension granted without \"anyway\" makes no hard date late that was not": [
+   195,
+   "0b6e4652680c"
+  ],
+  "session: the session's own task is not called late by its own extension": [
+   195,
+   "0b6e4652680c"
+  ],
   "session: a reset during a session keeps its block to until": [
    49,
    "ec14b330c192"
@@ -3354,6 +3447,15 @@
   ],
   "tally sessions on a task with a date": [
    75
+  ],
+  "tally session extensions that say yes": [
+   153
+  ],
+  "tally session extensions that say yes_but": [
+   24
+  ],
+  "tally session extensions that say no": [
+   18
   ],
   "tally tasks displaced": [
    482

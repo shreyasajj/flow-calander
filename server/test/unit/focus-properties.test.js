@@ -1,0 +1,331 @@
+process.env.TZ = process.env.FOCUS_TZ ?? 'UTC';
+// Unit: focus sessions as a service (src/focus-sessions.js) over generated weeks, by the real
+// scheduler on an in-memory database, driven by random sequences of what an owner and the clock do:
+// start, pause, resume, interrupt, extend, stop, done, discard, a manual report, the clock moving,
+// the tick, Reset My Day, time off, the database closed and opened, and undo of the last line.
+// After every step the properties of the 6b addendum (section E) that the service owns are checked:
+// F6 no change without a named cause, F8 undo never takes a counted minute, F9 minutes conserved,
+// F10 counted once and only time that ran, F12 going on by itself costs nothing, F13 asked twice
+// done once, F14 one open session on an open task, F15 other acts leave a session alone, F16 a
+// start says what it cost, F18 a stopped task rests.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { replan, replanIfDue } from '../../src/scheduler.js';
+import { readPlan } from '../../src/plan-store.js';
+import { undo, UndoError } from '../../src/undo.js';
+import { resetMyDay } from '../../src/reset.js';
+import { takeTime } from '../../src/time-off.js';
+import { CheckError } from '../../src/today.js';
+import { horizonEndOf } from '../../src/plan.js';
+import { leftOf, timeBefore, countedFrom } from '../../src/plan-issues.js';
+import { profileValues } from '../../src/profile.js';
+import { startSession, changeSession, extendSession, advanceSessions, SessionError, LATE_MS } from '../../src/focus-sessions.js';
+import { seeded } from '../support/plan-corpus.js';
+
+const MIN = 60 * 1000;
+const H = 60 * MIN;
+const DAY = 24 * H;
+/** Monday 2030-01-07 at 00:00 local. */
+const MONDAY = new Date(2030, 0, 7).getTime();
+const SEEDS = Number(process.env.FOCUS_SEEDS ?? 120);
+const STEPS = 30;
+const VERBS = ['pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon'];
+const OPS = ['start', 'start', 'start', ...VERBS, 'extend', 'extend', 'report', 'advance', 'advance', 'until', 'tick', 'tick', 'reset', 'timeoff', 'reopen', 'undo', 'undo'];
+
+let n = 0;
+const uid = () => `id${++n}`;
+const deps = { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId: uid, emit: () => {}, actor: 'user' };
+
+/** Every change of a focus_sessions row, seen beside it. */
+const PROBE = `CREATE TABLE IF NOT EXISTS probe_sessions (op TEXT);
+  CREATE TRIGGER IF NOT EXISTS probe_si AFTER INSERT ON focus_sessions BEGIN INSERT INTO probe_sessions VALUES ('insert'); END;
+  CREATE TRIGGER IF NOT EXISTS probe_su AFTER UPDATE ON focus_sessions BEGIN INSERT INTO probe_sessions VALUES ('update'); END;
+  CREATE TRIGGER IF NOT EXISTS probe_sd AFTER DELETE ON focus_sessions BEGIN INSERT INTO probe_sessions VALUES ('delete'); END;`;
+
+function open(source) {
+  const db = new Database(source);
+  db.pragma('foreign_keys = ON');
+  return db;
+}
+
+/** A database with a generated week: tasks of both areas, some with a date in the next three days, some events. */
+function world(rnd, now, { most = 8 } = {}) {
+  const db = open(':memory:');
+  migrate(db, MIGRATIONS);
+  db.exec(PROBE);
+  const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
+  const task = db.prepare(`INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, priority, created_at, updated_at, version)
+    VALUES (?, ?, ?, ?, 30, ?, ?, ?, 0, 0, 1)`);
+  for (let i = int(Math.min(2, most), most); i > 0; i--) {
+    const dated = rnd() < 0.5;
+    task.run(uid(), `Task ${i}`, rnd() < 0.6 ? 'work' : 'personal', int(1, 10) * 30,
+      dated ? now + int(2, 72) * H : null, dated && rnd() < 0.6 ? 'hard' : 'soft', ['low', 'medium', 'high'][int(0, 2)]);
+  }
+  const event = db.prepare('INSERT INTO events (id, title, start_ts, end_ts, created_at, updated_at, version) VALUES (?, ?, ?, ?, 0, 0, 1)');
+  for (let i = int(0, 4); i > 0; i--) {
+    const start = now + int(0, 24) * 30 * MIN;
+    event.run(uid(), `Event ${i}`, start, start + int(1, 4) * 30 * MIN);
+  }
+  return db;
+}
+
+const all = (db, sql, ...args) => db.prepare(sql).all(...args);
+const sessions = (db) => all(db, 'SELECT * FROM focus_sessions ORDER BY started_at, created_at, id');
+const minutesOf = (db) => Object.fromEntries(all(db, 'SELECT id, done_minutes FROM tasks').map((t) => [t.id, t.done_minutes ?? 0]));
+const lastRow = (db) => db.prepare('SELECT MAX(rowid) AS r FROM journal').get().r ?? 0;
+const linesAfter = (db, row) => all(db, 'SELECT * FROM journal WHERE rowid > ? ORDER BY rowid', row);
+
+/** For each dated task within the horizon: its shortfall in `blocks`, and for each task the minutes planned nowhere. */
+function costs(db, now, blocks) {
+  const horizon = horizonEndOf({ horizonDays: 7 }, now);
+  const short = {};
+  const unplanned = {};
+  for (const t of all(db, "SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')")) {
+    const mine = blocks.filter((b) => b.task_id === t.id);
+    if (t.deadline_ts !== null && t.deadline_ts > now && t.deadline_ts <= horizon) short[t.id] = Math.max(0, leftOf(t) - timeBefore(mine, t.deadline_ts, countedFrom(t, now)));
+    unplanned[t.id] = Math.max(0, leftOf(t) - timeBefore(mine, horizon, countedFrom(t, now)));
+  }
+  return { short, unplanned };
+}
+
+/** The open session's row with every column, or null. */
+const openRow = (db) => db.prepare('SELECT * FROM focus_sessions WHERE open = 1').get() ?? null;
+
+/**
+ * F12: a session that went on by itself at `now` (its row before: `s`) cost nothing: on time, within
+ * the longest session, recorded as Flow's own, and against the plan of the same moment with the
+ * session ended at its until instead, no date is shorter, no more minutes are planned nowhere, and
+ * no pin moved.
+ */
+function wentOn(db, now, s, before, planBefore, at) {
+  const after = openRow(db);
+  assert.ok(now - s.until <= LATE_MS, at);
+  assert.ok(after.until - after.held_from <= profileValues(db).focus.max * MIN, at);
+  const line = linesAfter(db, before.row).at(-1);
+  assert.deepEqual([line.verb, line.actor, line.policy], ['focus.continue', 'system', 'session.continue'], at);
+  const copy = open(db.serialize());
+  copy.prepare('UPDATE focus_sessions SET until = ? WHERE id = ?').run(s.until, s.id);
+  copy.prepare('UPDATE tasks SET done_minutes = ? WHERE id = ?').run(before.minutes[s.task_id], s.task_id);
+  replan(copy, 'focus.lapse', now, deps, { inputsChanged: true });
+  const without = costs(copy, now, readPlan(copy).blocks);
+  copy.close();
+  const withIt = costs(db, now, readPlan(db).blocks);
+  for (const [id, ms] of Object.entries(withIt.short)) assert.ok(ms <= (without.short[id] ?? 0), `${at}: ${id} is shorter of its date by ${ms / MIN} min`);
+  const lost = (c) => Object.values(c.unplanned).reduce((a, b) => a + b, 0);
+  assert.ok(lost(withIt) <= lost(without), `${at}: minutes planned nowhere`);
+  const pins = (plan) => plan.blocks.filter((b) => b.locked).map((b) => `${b.id}|${b.start_ts}|${b.end_ts}`).sort();
+  assert.deepEqual(pins(readPlan(db)), pins(planBefore), at);
+}
+
+test(`focus sessions keep their promises over random sequences (${SEEDS} seeds × ${STEPS} steps)`, () => {
+  const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release'].map((k) => [k, 0]));
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    const rnd = seeded(9100 + seed * 13);
+    const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
+    const pick = (xs) => xs[Math.floor(rnd() * xs.length)];
+    // Any quarter hour of a weekday from 07:00 to 20:00.
+    const t0 = MONDAY + int(0, 4) * DAY + int(28, 80) * 15 * MIN;
+    let now = t0;
+    let db = world(rnd, now);
+    replan(db, 'tick', now, deps);
+    const base = minutesOf(db);
+    const reported = Object.fromEntries(Object.keys(base).map((id) => [id, 0]));
+    const where = (step, op) => `seed ${seed} step ${step} ${op}`;
+
+    for (let step = 0; step < STEPS; step++) {
+      const op = pick(OPS);
+      const at = where(step, op);
+      seen[op] += 1;
+      const before = { minutes: minutesOf(db), row: lastRow(db), open: openRow(db) };
+      db.exec('DELETE FROM probe_sessions');
+      const tasks = all(db, "SELECT id FROM tasks WHERE status IN ('todo', 'in_progress')").map((t) => t.id);
+
+      const tryIt = (fn) => {
+        try {
+          return fn();
+        } catch (e) {
+          if (e instanceof SessionError || e instanceof UndoError || e instanceof CheckError) {
+            seen.refused += 1;
+            return null;
+          }
+          throw e;
+        }
+      };
+
+      if (op === 'start' && tasks.length) {
+        db.transaction(() => advanceSessions(db, now, deps))();
+        const planBefore = readPlan(db);
+        const missed = (plan) => new Set(plan.issues.filter((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small').map((i) => i.task_id));
+        const out = tryIt(() => startSession(db, now, deps, { taskId: pick(tasks), ...(rnd() < 0.3 ? { minutes: int(1, 8) * 15 } : {}) }));
+        if (out && !out.already_running) {
+          // F16: a hard date the plan now misses that it met before is named, in the reply and on the line.
+          const was = missed(planBefore);
+          const now_ = [...missed(readPlan(db))].filter((id) => !was.has(id)).sort();
+          assert.deepEqual(out.consequences.short.map((x) => x.task_id).sort(), now_, at);
+          const reason = JSON.parse(db.prepare('SELECT reason FROM journal WHERE id = ?').get(out.journal.id).reason);
+          assert.deepEqual([...reason.short].sort(), now_, at);
+          if (now_.length) seen['short named'] += 1;
+          // F13: asked again at once, nothing is written.
+          const row = lastRow(db);
+          const again = startSession(db, now, deps, { taskId: out.session.task_id });
+          assert.deepEqual([again.already_running, again.journal, lastRow(db)], [true, null, row], at);
+        }
+      } else if (VERBS.includes(op)) {
+        const out = tryIt(() => changeSession(db, now, deps, op));
+        if (out) {
+          // F13: the same step again is refused and writes nothing (a resume of a running session, a stop of none, …).
+          const row = lastRow(db);
+          assert.throws(() => changeSession(db, now, deps, op), (e) => e instanceof SessionError && ['invalid_transition', 'no_session'].includes(e.code), at);
+          assert.equal(lastRow(db), row, at);
+        }
+      } else if (op === 'extend') {
+        db.transaction(() => advanceSessions(db, now, deps))();
+        const held = openRow(db);
+        const blocks = readPlan(db).blocks;
+        const row = lastRow(db);
+        const seenUntil = held?.until;
+        const force = rnd() < 0.3;
+        const out = tryIt(() => extendSession(db, now, deps, { minutes: int(1, 6) * 15, force, until: seenUntil }));
+        if (out?.ok) {
+          seen.granted += 1;
+          const granted = lastRow(db);
+          assert.throws(() => extendSession(db, now, deps, { minutes: 15, until: seenUntil }), (e) => e instanceof SessionError && e.code === 'not_current', at);
+          assert.equal(lastRow(db), granted, at);
+          if (out.forced) assert.equal(JSON.parse(db.prepare('SELECT reason FROM journal WHERE id = ?').get(out.journal.id).reason).forced, true, at);
+        } else if (out) {
+          // F11, the service's half: refused, nothing written but one failure line.
+          assert.deepEqual(openRow(db), held, at);
+          assert.deepEqual(readPlan(db).blocks, blocks, at);
+          assert.deepEqual(linesAfter(db, row).map((l) => [l.kind, l.verb]), [['failure', 'focus.extend']], at);
+        }
+      } else if (op === 'report' && tasks.length) {
+        // A manual report, as PATCH /api/tasks/:id does it.
+        const id = pick(tasks);
+        const k = int(1, 4) * 15;
+        db.prepare('UPDATE tasks SET done_minutes = COALESCE(done_minutes, 0) + ?, done_at = ?, version = version + 1 WHERE id = ?').run(k, now, id);
+        reported[id] += k;
+      } else if (op === 'advance') {
+        now += int(1, 90) * MIN;
+      } else if (op === 'tick' || op === 'until') {
+        // 'until': first to the open session's until, or just past it, the clock's moment.
+        const due = openRow(db);
+        if (op === 'until' && due?.until > now) now = due.until + int(0, 2) * MIN;
+        const s = openRow(db);
+        const planBefore = readPlan(db);
+        const did = db.transaction(() => advanceSessions(db, now, deps))();
+        if (did) seen[did] = (seen[did] ?? 0) + 1;
+        if (did === 'continued') wentOn(db, now, s, before, planBefore, at);
+        // F13: the tick run twice at one instant acts once.
+        const row = lastRow(db);
+        assert.equal(db.transaction(() => advanceSessions(db, now, deps))(), null, at);
+        assert.equal(lastRow(db), row, at);
+        replanIfDue(db, now, deps);
+      } else if (op === 'reset' || op === 'timeoff') {
+        db.transaction(() => advanceSessions(db, now, deps))();
+        const held = openRow(db);
+        const out = tryIt(() => (op === 'reset' ? resetMyDay(db, now, deps) : takeTime(db, now, deps, { minutes: int(1, 4) * 30, from: now + int(0, 6) * 30 * MIN })));
+        // F15: other acts leave a session alone.
+        assert.deepEqual(openRow(db), held, at);
+        if (out?.journal?.undoable && rnd() < 0.5) {
+          tryIt(() => undo(db, out.journal.id, now, deps));
+          assert.deepEqual(openRow(db), held, `${at}, undone`);
+        }
+        if (held && held.until > now && (held.state === 'running' || (held.pause_kind === 'pause'))) {
+          assert.ok(readPlan(db).blocks.some((b) => b.task_id === held.task_id && b.start_ts <= now && b.end_ts === held.until), `${at}: the held block reaches until`);
+        }
+      } else if (op === 'reopen') {
+        // The database closed and opened again.
+        const bytes = db.serialize();
+        db.close();
+        db = open(bytes);
+      } else if (op === 'undo') {
+        // The newest line, or (one time in two) the newest the owner could undo.
+        const line = db.prepare(`SELECT id, verb FROM journal WHERE kind = 'action' AND undone_at IS NULL AND verb != 'journal.undo' ${rnd() < 0.5 ? 'AND undoable = 1' : ''} ORDER BY rowid DESC LIMIT 1`).get();
+        if (line) {
+          const undone = tryIt(() => undo(db, line.id, now, deps));
+          seen[undone ? 'undone' : 'undo refused'] += 1;
+          // F8: an undo never takes a counted minute.
+          const after = minutesOf(db);
+          for (const [id, m] of Object.entries(before.minutes)) if (id in after) assert.ok(after[id] >= m, `${at}: ${line.verb} took ${m - after[id]} min of ${id}`);
+        }
+      }
+
+      // F6: no change of a session without a named cause.
+      if (db.prepare('SELECT COUNT(*) AS n FROM probe_sessions').get().n) {
+        const added = linesAfter(db, before.row);
+        const focus = added.filter((l) => l.verb.startsWith('focus.') && l.kind === 'action');
+        const undoOfFocus = added.filter((l) => l.verb === 'journal.undo' && db.prepare('SELECT verb FROM journal WHERE id = ?').get(l.undo_of)?.verb.startsWith('focus.'));
+        assert.ok(focus.length + undoOfFocus.length > 0, `${at}: a session changed with no line (${added.map((l) => l.verb).join(', ')})`);
+        for (const l of focus) {
+          if (l.actor === 'system') assert.ok(['session.continue', 'session.close'].includes(l.policy), `${at}: ${l.verb} ${l.policy}`);
+          else assert.equal(l.actor, 'user', at);
+        }
+      }
+      for (const p of all(db, "SELECT id, reason FROM plans WHERE reason LIKE 'focus.%'")) {
+        assert.ok(db.prepare("SELECT 1 FROM journal WHERE plan_id = ? AND verb LIKE 'focus.%'").get(p.id), `${at}: the plan ${p.id} of ${p.reason} is linked from its line`);
+      }
+
+      // F14: one open session, on an open task.
+      const opened = all(db, 'SELECT f.*, t.status FROM focus_sessions f JOIN tasks t ON t.id = f.task_id WHERE f.open = 1');
+      assert.ok(opened.length <= 1, at);
+      if (opened.length) assert.ok(['todo', 'in_progress'].includes(opened[0].status), at);
+
+      // F9: minutes are conserved: what a task had, what was reported, what its sessions counted (a discarded one, nothing).
+      const rows = sessions(db);
+      const minutes = minutesOf(db);
+      for (const id of Object.keys(base)) {
+        const counted = rows.filter((s) => s.task_id === id && s.ended_how !== 'abandoned').reduce((a, s) => a + s.counted_minutes, 0);
+        assert.equal(minutes[id], base[id] + reported[id] + counted, `${at}: the minutes of ${id}`);
+      }
+      // F10: counted once, and only time that ran: never more than the clock moved, never past until.
+      assert.ok(rows.reduce((a, s) => a + s.counted_minutes, 0) <= Math.floor((now - t0) / MIN), at);
+      for (const s of rows) assert.ok(s.counted_minutes * MIN <= Math.max(0, (s.ended_at ?? now) - s.started_at), `${at}: session ${s.id}`);
+
+      // F18: a stopped task rests: none of its blocks starts before the time it held ran out.
+      for (const s of rows.filter((x) => x.rest_until !== null && x.rest_until > now)) {
+        if (rows.some((x) => x.task_id === s.task_id && (x.started_at > s.started_at || x.open === 1))) continue;
+        seen.rested += 1;
+        const early = readPlan(db).blocks.filter((b) => b.task_id === s.task_id && b.start_ts >= now && b.start_ts < s.rest_until);
+        assert.deepEqual(early, [], `${at}: ${s.task_id} rests until ${new Date(s.rest_until).toISOString()} now ${new Date(now).toISOString()} ${JSON.stringify(rows.map((x) => [x.id, x.task_id, x.state, x.ended_how, x.started_at, x.created_at]))} ${JSON.stringify(early)}`);
+      }
+    }
+    for (const { verb, k } of all(db, "SELECT verb, COUNT(*) AS k FROM journal WHERE verb IN ('focus.continue', 'focus.lapse', 'focus.release') GROUP BY verb")) seen[verb] = (seen[verb] ?? 0) + k;
+    db.close();
+  }
+  if (process.env.FOCUS_SEEN) console.log(JSON.stringify(seen));
+  // The sequences are not trivial.
+  for (const k of ['start', 'pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon', 'extend', 'tick', 'reset', 'timeoff', 'undo']) assert.ok(seen[k] >= SEEDS / 2, `${k}: ${seen[k]}`);
+  for (const k of ['granted', 'undone', 'undo refused', 'rested', 'short named', 'focus.lapse', 'focus.release']) assert.ok(seen[k] >= SEEDS / 20, `${k}: ${seen[k]}`);
+});
+
+test(`going on by itself costs nothing (F12, ${SEEDS} seeds, lighter weeks)`, () => {
+  let continued = 0;
+  let ended = 0;
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    const rnd = seeded(7300 + seed * 11);
+    const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
+    let now = MONDAY + int(0, 4) * DAY + int(32, 64) * 15 * MIN;
+    const db = world(rnd, now, { most: 3 });
+    replan(db, 'tick', now, deps);
+    const tasks = all(db, 'SELECT id FROM tasks').map((t) => t.id);
+    startSession(db, now, deps, { taskId: tasks[int(0, tasks.length - 1)], minutes: int(1, 4) * 15 });
+    // Up to four turns of the clock at until, each a chance to go on.
+    for (let turn = 0; turn < 4 && openRow(db); turn++) {
+      const s = openRow(db);
+      now = s.until + int(0, 2) * MIN;
+      const before = { minutes: minutesOf(db), row: lastRow(db) };
+      const planBefore = readPlan(db);
+      const did = db.transaction(() => advanceSessions(db, now, deps))();
+      if (did === 'continued') {
+        continued += 1;
+        wentOn(db, now, s, before, planBefore, `seed ${seed} turn ${turn}`);
+      } else ended += 1;
+    }
+    db.close();
+  }
+  assert.ok(continued >= SEEDS / 2, `${continued} went on`);
+  assert.ok(ended >= SEEDS / 4, `${ended} ended`);
+});

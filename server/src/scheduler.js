@@ -11,6 +11,26 @@ import { profileValues } from './profile.js';
 import { dayKey } from './recurrence.js';
 import { act, setPlan, dataChanges, clockOf } from './journal.js';
 
+/** Whether a session holds its time now: running, or paused for a moment with its until still ahead. */
+export const heldNow = (s, now) => s.state === 'running' || (s.state === 'paused' && s.pause_kind === 'pause' && s.until > now);
+
+/**
+ * What the planner reads of focus sessions (focus-sessions.js): the open session while it holds its
+ * time ({ task_id, from, until, state, paused_at }, the planner reads the first three), and the tasks
+ * resting until the time a stopped or interrupted session had held runs out (task id → rest_until): a
+ * start on the task since, or the time passing, ends it. Reads only.
+ */
+export function sessionsForPlan(db, now) {
+  const s = db.prepare("SELECT * FROM focus_sessions f WHERE open = 1 AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = f.task_id AND t.status IN ('todo', 'in_progress'))").get();
+  const session = s && heldNow(s, now) && s.until > now ? { task_id: s.task_id, from: s.held_from ?? s.started_at, until: s.until, state: s.state, paused_at: s.paused_at } : null;
+  const rested = {};
+  for (const r of db.prepare(`SELECT f.task_id, f.rest_until FROM focus_sessions f WHERE f.rest_until > ?
+    AND NOT EXISTS (SELECT 1 FROM focus_sessions g WHERE g.task_id = f.task_id AND (g.started_at > f.started_at OR g.open = 1))`).all(now)) {
+    rested[r.task_id] = Math.max(rested[r.task_id] ?? 0, r.rest_until);
+  }
+  return { session, rested };
+}
+
 /**
  * Replans that nothing but the clock asked for: no input was changed through the API. Their issues
  * are compared apart from the passage of time (plan-store.js storePlan), unless the caller says the
@@ -55,8 +75,12 @@ export function planInput(db, now, deps, options = {}) {
   const events = db.prepare('SELECT id, title, start_ts, end_ts, travel_before_minutes, travel_after_minutes FROM events WHERE all_day = 0').all();
   const profile = profileValues(db);
   const on = profile.day_shape === true;
+  // A task resting after a session gave its time up is planned no earlier than that time runs out
+  // (in the input only: the stored task is untouched).
+  const { session, rested } = sessionsForPlan(db, now);
   const input = {
-    tasks: db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all(),
+    tasks: db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all()
+      .map((t) => (rested[t.id] ? { ...t, earliest_start_ts: Math.max(t.earliest_start_ts ?? rested[t.id], rested[t.id]) } : t)),
     events: events.map(({ travel_before_minutes: _b, travel_after_minutes: _a, ...e }) => e),
     settings: { horizonDays },
     now,
@@ -68,6 +92,8 @@ export function planInput(db, now, deps, options = {}) {
     windows: expandWindows(model, from, to),
     busy: [...expandBusy(model, on ? { sleep: profile.sleep } : {}, from, to), ...eventTravel(events)],
     makeId: deps.makeId,
+    ...(session ? { session } : {}),
+    ...(Object.keys(rested).length ? { rested } : {}),
   };
   // Day shape off: nothing more, the plan of P3 (docs/SCHEDULING.md §8).
   if (!on) return input;

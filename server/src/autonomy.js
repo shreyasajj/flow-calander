@@ -4,6 +4,7 @@
 // never done by Flow, whatever is stored. The guard (journal.js GUARDS) holds every act of Flow's
 // own, or of a buddy, to this table. Takes db; never imports ./db.js.
 import { GUARDS } from './journal.js';
+import { profileValues } from './profile.js';
 
 export const LEVELS = ['auto', 'notify', 'confirm'];
 
@@ -16,7 +17,7 @@ export class AutonomyError extends Error {
 }
 
 /**
- * The table: class → { does, level(settings) → level, owner_can (in words), setting? (the switch,
+ * The table: class → { does, level(settings, profile) → level, owner_can (in words), setting? (the switch,
  * read where it is: never copied), floor }. `floor`: confirm whatever is stored; Flow has no code
  * that does it by itself, so there is nothing to lower.
  */
@@ -32,6 +33,10 @@ const POLICY = [
   { class: 'availability.change', does: 'Changes working hours', level: () => 'confirm', owner_can: NOTHING, floor: true },
   { class: 'monitoring.enable', does: 'Turns on a sensor', level: () => 'confirm', owner_can: NOTHING, floor: true },
   { class: 'external.share', does: 'Sends data out', level: () => 'confirm', owner_can: NOTHING, floor: true },
+  { class: 'session.continue', does: 'Lets a running session go on, 30 minutes at a time, while nothing is in the way', level: (s, p) => (p.session.autoContinue ? 'auto' : 'confirm'),
+    owner_can: 'Switch it', setting: { where: 'profile', key: 'focus.auto_continue' }, floor: false },
+  { class: 'session.close', does: 'Ends a session\'s record when its time is up, and frees a pause\'s time after 15 minutes', level: () => 'auto',
+    owner_can: 'Not switchable: the record must follow the clock', floor: false },
 ];
 
 const row = (cls) => POLICY.find((p) => p.class === cls);
@@ -42,9 +47,10 @@ const row = (cls) => POLICY.find((p) => p.class === cls);
  */
 export function policyOf(db, deps) {
   const settings = deps.getSettings();
+  const profile = profileValues(db);
   return POLICY.map((p) => ({
     class: p.class,
-    level: p.floor ? 'confirm' : p.level(settings),
+    level: p.floor ? 'confirm' : p.level(settings, profile),
     does: p.does,
     owner_can: p.owner_can,
     changeable: Boolean(p.setting),
@@ -57,7 +63,7 @@ export function policyOf(db, deps) {
 export function levelOf(db, deps, cls) {
   const p = row(cls);
   if (!p) throw new AutonomyError(`No such class: ${cls}`, cls);
-  return p.floor ? 'confirm' : p.level(deps.getSettings());
+  return p.floor ? 'confirm' : p.level(deps.getSettings(), profileValues(db));
 }
 
 /** The tables an act of Flow's own may never delete a row of. */

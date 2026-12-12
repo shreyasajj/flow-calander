@@ -301,12 +301,14 @@ describe('the words of recent changes', () => {
   });
 
   it('each why-not has its sentence; one this UI does not know has none', () => {
-    const codes = ['repeating', 'calendar', 'is_undo', 'too_large', 'too_old'];
+    const codes = ['repeating', 'calendar', 'is_undo', 'too_large', 'too_old', 'fact'];
     const said = codes.map(describeWhyNot);
     expect(said.every((s) => typeof s === 'string' && /^[A-Z].*\.$/.test(s))).toBe(true);
     expect(new Set(said).size).toBe(codes.length);
     expect(describeWhyNot('repeating')).toBe('Repeating events cannot be taken back here.');
     expect(describeWhyNot('too_old')).toBe('Older than a week.');
+    // A focus session's pause or stop (6b): time worked stays.
+    expect(describeWhyNot('fact')).toBe('That is a record of time worked, so it stays.');
     expect(describeWhyNot('newer_reason')).toBeNull();
     // An audit line is a note, not something refused: no sentence.
     expect(describeWhyNot('audit')).toBeNull();

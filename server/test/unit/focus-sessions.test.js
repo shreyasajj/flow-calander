@@ -1,0 +1,437 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock.
+// Unit: focus sessions as a service (src/focus-sessions.js) on an in-memory database planned by the
+// real scheduler: starting, pausing, stopping, finishing; the minutes counted once; what undo takes
+// back and what it refuses; "another half hour"; and what the clock does at until.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { replan } from '../../src/scheduler.js';
+import { undo } from '../../src/undo.js';
+import { getLine } from '../../src/journal.js';
+import { writeProfile } from '../../src/profile.js';
+import {
+  startSession, changeSession, extendSession, closeFor, advanceSessions, currentSession, endedSession, sessionsForPlan, firstStop,
+  SessionError, LATE_MS,
+} from '../../src/focus-sessions.js';
+
+const MIN = 60 * 1000;
+const H = 60 * MIN;
+/** Monday 2030-01-07 at 10:00 UTC: work hours are 09:00–17:00 on weekdays. */
+const T0 = Date.UTC(2030, 0, 7, 10);
+
+let n = 0;
+const uid = () => `id${++n}`;
+function setup({ tasks = [], events = [] } = {}) {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  migrate(db, MIGRATIONS);
+  const emitted = [];
+  const deps = { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId: uid, emit: (type) => emitted.push(type), actor: 'user' };
+  for (const t of tasks) {
+    db.prepare(`INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, priority, done_minutes, done_at, created_at, updated_at, version)
+      VALUES (@id, @title, @category, @duration_minutes, 30, @deadline_ts, @deadline_kind, @priority, @done_minutes, @done_at, 1, 1, 1)`)
+      .run({ category: 'work', deadline_ts: null, deadline_kind: 'soft', priority: 'medium', done_minutes: 0, done_at: null, title: t.id, ...t });
+  }
+  for (const e of events) db.prepare('INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES (?, ?, ?, ?, 1)').run(e.id, e.title, e.start_ts, e.end_ts);
+  replan(db, 'test', T0 - H, deps, { inputsChanged: true });
+  return { db, deps, emitted };
+}
+const blocksOf = (db, taskId) => db.prepare('SELECT id, start_ts, end_ts, locked FROM schedule_blocks WHERE task_id = ? ORDER BY start_ts').all(taskId);
+const allBlocks = (db) => db.prepare('SELECT id, task_id, start_ts, end_ts, seq, locked FROM schedule_blocks ORDER BY start_ts, id').all();
+const task = (db, id) => db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+const sessions = (db) => db.prepare('SELECT * FROM focus_sessions ORDER BY started_at, id').all();
+const lines = (db) => db.prepare('SELECT verb, actor, undoable, why_not, policy FROM journal ORDER BY ts, rowid').all();
+const refused = (fn, code) => assert.throws(fn, (e) => e instanceof SessionError && e.code === code, code);
+const two = () => setup({ tasks: [{ id: 'report', duration_minutes: 120 }, { id: 'review', duration_minutes: 180 }] });
+
+// ---------- starting ----------
+
+test('start on the planned block: no block moves and the session ends where the block does', () => {
+  const { db, deps } = two();
+  const before = allBlocks(db);
+  const block = before.find((b) => b.start_ts <= T0 && b.end_ts > T0);
+  const out = startSession(db, T0, deps, { taskId: block.task_id });
+  assert.equal(out.session.until, block.end_ts);
+  assert.equal(out.session.planned, true);
+  assert.deepEqual(allBlocks(db), before);
+  assert.deepEqual(out.consequences, { moved: [], short: [] });
+  assert.equal(out.journal.undoable, true);
+});
+
+test('start on a task with nothing planned now: what was planned here moves, and the reply names it', () => {
+  const { db, deps } = two();
+  const now = allBlocks(db).find((b) => b.start_ts <= T0 && b.end_ts > T0);
+  const other = now.task_id === 'report' ? 'review' : 'report';
+  const out = startSession(db, T0, deps, { taskId: other });
+  assert.equal(out.session.task_id, other);
+  assert.ok(out.consequences.moved.some((m) => m.task_id === now.task_id), 'the task planned now is named');
+  const held = blocksOf(db, other).find((b) => b.start_ts <= T0 && b.end_ts > T0);
+  assert.equal(held.end_ts, out.session.until);
+  assert.ok(!blocksOf(db, now.task_id).some((b) => b.start_ts < out.session.until && b.end_ts > T0), 'nothing else inside');
+});
+
+test('without a task the next action\'s task is started; with nothing to start it says so', () => {
+  const { db, deps } = two();
+  const out = startSession(db, T0, deps, {});
+  assert.ok(['report', 'review'].includes(out.session.task_id));
+  const empty = setup();
+  refused(() => startSession(empty.db, T0, empty.deps, {}), 'nothing_to_start');
+});
+
+test('start twice is one session; a task done or unknown is refused', () => {
+  const { db, deps } = two();
+  startSession(db, T0, deps, { taskId: 'report' });
+  const again = startSession(db, T0 + MIN, deps, { taskId: 'report' });
+  assert.equal(again.already_running, true);
+  assert.equal(again.journal, null);
+  assert.equal(sessions(db).length, 1);
+  refused(() => startSession(db, T0, deps, { taskId: 'nope' }), 'not_found');
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'review'").run();
+  refused(() => startSession(db, T0, deps, { taskId: 'review' }), 'task_closed');
+  refused(() => startSession(db, T0, deps, { taskId: 'report', minutes: 20 }), 'invalid');
+  refused(() => startSession(db, T0, deps, { taskId: 'report', force: 'yes' }), 'invalid');
+});
+
+test('a start on another task leaves two lines, and undoing the start leaves the first stopped with its minutes', () => {
+  const { db, deps } = two();
+  startSession(db, T0, deps, { taskId: 'report' });
+  const out = startSession(db, T0 + 30 * MIN, deps, { taskId: 'review' });
+  assert.equal(out.ended.ended_how, 'switched');
+  assert.equal(task(db, 'report').done_minutes, 30);
+  assert.deepEqual(lines(db).map((l) => l.verb), ['focus.start', 'focus.switch', 'focus.start']);
+  undo(db, out.journal.id, T0 + 31 * MIN, deps);
+  assert.equal(currentSession(db, T0 + 31 * MIN), null);
+  assert.equal(task(db, 'report').done_minutes, 30);
+  assert.equal(sessions(db)[0].ended_how, 'switched');
+});
+
+test('the length: the planned block\'s end; else the least of the preferred length and what is left, rounded up; a fixed event stops it', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 20 }, { id: 'b', duration_minutes: 600 }, { id: 'c', duration_minutes: 60, done_minutes: 60 }], events: [{ id: 'e1', title: 'Dentist', start_ts: T0 + 6 * H, end_ts: T0 + 7 * H }] });
+  db.prepare('DELETE FROM schedule_blocks').run();
+  const lengthOf = (taskId, opts = {}) => {
+    const out = startSession(db, T0, deps, { taskId, ...opts });
+    const until = out.session.until;
+    changeSession(db, T0, deps, 'abandon');
+    db.prepare('DELETE FROM focus_sessions').run();
+    return (until - T0) / MIN;
+  };
+  assert.equal(lengthOf('a'), 30, 'twenty minutes left: thirty');
+  assert.equal(lengthOf('c'), 30, 'nothing left: thirty');
+  assert.equal(lengthOf('b'), 150, 'the preferred length');
+  assert.equal(lengthOf('b', { minutes: 480 }), 360, 'until the dentist');
+  assert.equal(lengthOf('b', { minutes: 480, force: true }), 480, 'anyway');
+});
+
+test('started during a meeting: fifteen minutes, and the meeting is named', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 120 }], events: [{ id: 'm', title: 'Meeting', start_ts: T0 - 30 * MIN, end_ts: T0 + H }] });
+  const out = startSession(db, T0, deps, { taskId: 'a' });
+  assert.equal(out.session.until, T0 + 15 * MIN);
+  assert.deepEqual(out.overlaps.map((o) => [o.type, o.title]), [['event', 'Meeting']]);
+});
+
+test('the first stop of each kind', () => {
+  const input = {
+    now: T0, tasks: [{ id: 'p', category: 'personal' }, { id: 'w', category: 'work' }], events: [{ id: 'e', title: 'Call', start_ts: T0 + 3 * H, end_ts: T0 + 4 * H }],
+    windows: [{ start_ts: T0 + 2 * H, end_ts: T0 + 5 * H, area: 'work', discretionary: false }], busy: [{ start_ts: T0 + 12 * H, end_ts: T0 + 20 * H, type: 'sleep' }], settings: { horizonDays: 7 },
+  };
+  const plan = { blocks: [{ id: 'pin', task_id: 'w', start_ts: T0 + H, end_ts: T0 + 2 * H, locked: 1 }] };
+  assert.deepEqual(firstStop(input, plan, { id: 'p', category: 'personal' }, T0), { at: T0 + H, kind: 'pin', id: 'pin' });
+  assert.deepEqual(firstStop(input, { blocks: [] }, { id: 'p', category: 'personal' }, T0), { at: T0 + 2 * H, kind: 'work_hours' });
+  assert.equal(firstStop(input, plan, { id: 'w', category: 'work' }, T0).kind, 'event');
+  assert.equal(firstStop(input, { blocks: [] }, { id: 'w', category: 'work' }, T0 + 5 * H).kind, 'sleep');
+  assert.equal(firstStop(input, { blocks: [] }, { id: 'w', category: 'work' }, T0 + 21 * H), null);
+});
+
+// ---------- counting ----------
+
+test('a pause adds nothing; the minutes before it are on the task', () => {
+  const { db, deps } = two();
+  startSession(db, T0, deps, { taskId: 'report', minutes: 120 });
+  changeSession(db, T0 + 40 * MIN, deps, 'pause');
+  assert.equal(task(db, 'report').done_minutes, 40);
+  changeSession(db, T0 + 50 * MIN, deps, 'resume');
+  changeSession(db, T0 + 70 * MIN, deps, 'stop');
+  assert.equal(task(db, 'report').done_minutes, 60, 'forty running, ten paused, twenty running count sixty');
+});
+
+test('stop for now: the task is not planned before the time it held runs out, and is once that passes or it is started', () => {
+  const { db, deps } = two();
+  const { session } = startSession(db, T0, deps, { taskId: 'report', minutes: 90 });
+  const out = changeSession(db, T0 + 30 * MIN, deps, 'stop');
+  assert.equal(out.ended.rest_until, session.until);
+  assert.equal(task(db, 'report').status, 'todo');
+  assert.ok(blocksOf(db, 'report').every((b) => b.end_ts <= T0 + 30 * MIN || b.start_ts >= session.until), 'resting');
+  assert.deepEqual(sessionsForPlan(db, T0 + 31 * MIN).rested, { report: session.until });
+  assert.deepEqual(sessionsForPlan(db, session.until).rested, {});
+  startSession(db, T0 + 40 * MIN, deps, { taskId: 'report' });
+  assert.deepEqual(sessionsForPlan(db, T0 + 41 * MIN).rested, {});
+});
+
+test('done marks the task done once, with the minutes worked; its undo reopens the task and the minutes stay', () => {
+  const { db, deps } = two();
+  startSession(db, T0, deps, { taskId: 'report', minutes: 120 });
+  const out = changeSession(db, T0 + 100 * MIN, deps, 'complete');
+  assert.equal(task(db, 'report').status, 'done');
+  assert.equal(task(db, 'report').done_minutes, 100);
+  assert.equal(out.ended.ended_how, 'done');
+  assert.equal(out.journal.undoable, true);
+  refused(() => changeSession(db, T0 + 101 * MIN, deps, 'complete'), 'no_session');
+  undo(db, out.journal.id, T0 + 102 * MIN, deps);
+  assert.equal(task(db, 'report').status, 'todo');
+  assert.equal(task(db, 'report').done_minutes, 100);
+  assert.equal(sessions(db)[0].ended_how, 'done');
+});
+
+test('a manual report during a session is not counted again', () => {
+  const { db, deps } = two();
+  startSession(db, T0, deps, { taskId: 'report' });
+  db.prepare('UPDATE tasks SET done_minutes = 20, done_at = ? WHERE id = ?').run(T0 + 20 * MIN, 'report');
+  changeSession(db, T0 + 40 * MIN, deps, 'stop');
+  assert.equal(task(db, 'report').done_minutes, 40, 'twenty more, not forty');
+});
+
+test('abandon takes its minutes back, and no more than the task has', () => {
+  const { db, deps } = two();
+  startSession(db, T0, deps, { taskId: 'report' });
+  changeSession(db, T0 + 30 * MIN, deps, 'pause');
+  db.prepare('UPDATE tasks SET done_minutes = 10 WHERE id = ?').run('report');
+  changeSession(db, T0 + 35 * MIN, deps, 'abandon');
+  assert.equal(task(db, 'report').done_minutes, 0);
+  assert.equal(sessions(db)[0].ended_how, 'abandoned');
+});
+
+test('a session of forty seconds leaves no block of its own', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 60 }] });
+  db.prepare('DELETE FROM schedule_blocks').run();
+  startSession(db, T0, deps, { taskId: 'a' });
+  changeSession(db, T0 + 40 * 1000, deps, 'abandon');
+  assert.ok(!blocksOf(db, 'a').some((b) => b.start_ts <= T0 && b.end_ts > T0 + 40 * 1000 && b.end_ts <= T0 + MIN), 'no block of under a minute');
+});
+
+test('a task marked done elsewhere while its session runs keeps the minutes run; a deleted one leaves no session', () => {
+  const { db, deps } = two();
+  startSession(db, T0, deps, { taskId: 'report' });
+  assert.equal(closeFor(db, T0 + 25 * MIN, 'review'), false);
+  assert.equal(closeFor(db, T0 + 25 * MIN, 'report'), true);
+  assert.equal(task(db, 'report').done_minutes, 25);
+  assert.equal(currentSession(db, T0 + 26 * MIN), null);
+  startSession(db, T0 + 30 * MIN, deps, { taskId: 'review' });
+  db.prepare("DELETE FROM tasks WHERE id = 'review'").run();
+  assert.equal(currentSession(db, T0 + 31 * MIN), null);
+  assert.equal(advanceSessions(db, T0 + 31 * MIN, deps), null);
+});
+
+test('a task done by another route is closed by the clock; a second device\'s stale id is refused with the current one', () => {
+  const { db, deps } = two();
+  const { session } = startSession(db, T0, deps, { taskId: 'report' });
+  refused(() => changeSession(db, T0 + MIN, deps, 'pause', { sessionId: 'old' }), 'not_current');
+  assert.throws(() => changeSession(db, T0 + MIN, deps, 'resume'), (e) => e.code === 'invalid_transition' && e.state === 'running');
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'report'").run();
+  assert.equal(currentSession(db, T0 + 10 * MIN), null);
+  assert.equal(advanceSessions(db, T0 + 10 * MIN, deps), 'closed');
+  assert.equal(sessions(db)[0].id, session.id);
+  assert.equal(sessions(db)[0].ended_how, 'done');
+});
+
+test('every change says focus.changed once; a pause and a stop are records, not undoable', () => {
+  const { db, deps, emitted } = two();
+  emitted.length = 0;
+  startSession(db, T0, deps, { taskId: 'report' });
+  changeSession(db, T0 + 5 * MIN, deps, 'pause');
+  changeSession(db, T0 + 6 * MIN, deps, 'resume');
+  changeSession(db, T0 + 7 * MIN, deps, 'interrupt');
+  changeSession(db, T0 + 8 * MIN, deps, 'resume');
+  changeSession(db, T0 + 9 * MIN, deps, 'stop');
+  assert.equal(emitted.filter((e) => e === 'focus.changed').length, 6);
+  const facts = lines(db).filter((l) => l.verb !== 'focus.start');
+  assert.deepEqual(facts.map((l) => [l.verb, l.undoable, l.why_not]), ['pause', 'resume', 'interrupt', 'resume', 'stop'].map((v) => [`focus.${v}`, 0, 'fact']));
+  const pause = db.prepare("SELECT id FROM journal WHERE verb = 'focus.pause'").get();
+  assert.throws(() => undo(db, pause.id, T0 + 10 * MIN, deps), (e) => e.code === 'not_undoable');
+});
+
+// ---------- interrupted, and back (Task 21) ----------
+
+test('interrupted at 10:30 with an hour held: the time is given back; back at 11:00, the rest is held and counting starts after the buffer', () => {
+  const { db, deps } = two();
+  startSession(db, T0, deps, { taskId: 'report', minutes: 90 });
+  const left = (x) => x.duration_minutes - x.done_minutes;
+  const out = changeSession(db, T0 + 30 * MIN, deps, 'interrupt');
+  assert.equal(out.session.until, null);
+  assert.equal(out.session.held, false);
+  const leftThen = left(task(db, 'report'));
+  assert.ok(!blocksOf(db, 'report').some((b) => b.start_ts < T0 + 30 * MIN && b.end_ts > T0 + 30 * MIN), 'the block ends at the interruption');
+  const back = changeSession(db, T0 + 60 * MIN, deps, 'resume');
+  assert.equal(back.session.until, T0 + 60 * MIN + 10 * MIN + 60 * MIN);
+  assert.equal(left(task(db, 'report')), leftThen, 'what was left is the same before and after');
+  changeSession(db, T0 + 80 * MIN, deps, 'stop');
+  assert.equal(task(db, 'report').done_minutes, 30 + 10, 'counted from 11:10');
+});
+
+// ---------- undo of a start (section D) ----------
+
+test('undo of a start removes the session and its block and gives the plan before back', () => {
+  for (const shape of ['planned', 'not planned']) {
+    const { db, deps } = two();
+    const before = allBlocks(db);
+    const now = before.find((b) => b.start_ts <= T0 && b.end_ts > T0);
+    const taskId = shape === 'planned' ? now.task_id : (now.task_id === 'report' ? 'review' : 'report');
+    const tasks = db.prepare('SELECT id, done_minutes, done_at, status FROM tasks ORDER BY id').all();
+    const { journal } = startSession(db, T0, deps, { taskId });
+    undo(db, journal.id, T0 + 5 * MIN, deps);
+    assert.deepEqual(sessions(db), [], shape);
+    assert.deepEqual(allBlocks(db), before, shape);
+    assert.deepEqual(db.prepare('SELECT id, done_minutes, done_at, status FROM tasks ORDER BY id').all(), tasks, shape);
+  }
+});
+
+test('undo of a start is refused after a pause, after an extension, after it ended, and after fifteen minutes', () => {
+  const cases = {
+    'a pause': (db, deps) => changeSession(db, T0 + MIN, deps, 'pause'),
+    'an extension': (db, deps) => extendSession(db, T0 + MIN, deps, { minutes: 15 }),
+    'its end': (db, deps) => changeSession(db, T0 + MIN, deps, 'stop'),
+    'fifteen minutes': () => {},
+  };
+  for (const [name, then] of Object.entries(cases)) {
+    const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 240 }] });
+    const { journal } = startSession(db, T0, deps, { taskId: 'a' });
+    then(db, deps);
+    const at = name === 'fifteen minutes' ? T0 + 16 * MIN : T0 + 2 * MIN;
+    assert.throws(() => undo(db, journal.id, at, deps), (e) => e.code === 'moved_on' && /Nothing was changed/.test(e.message), name);
+    assert.equal(sessions(db).length, 1, name);
+  }
+});
+
+// ---------- "another half hour" (Task 19) ----------
+
+test('an extension with a free afternoon is granted: until is later, the block reaches it, one line; asked twice with the until first seen, once', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }] });
+  const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
+  const out = extendSession(db, T0 + 10 * MIN, deps, { until: session.until });
+  assert.equal(out.ok, true);
+  assert.equal(out.verdict, 'yes');
+  assert.equal(out.session.until, session.until + 30 * MIN);
+  assert.ok(blocksOf(db, 'a').some((b) => b.end_ts === session.until + 30 * MIN && b.start_ts <= T0));
+  refused(() => extendSession(db, T0 + 10 * MIN, deps, { until: session.until }), 'not_current');
+  assert.equal(currentSession(db, T0 + 10 * MIN).extended_minutes, 30);
+  assert.ok(getLine(db, out.journal.id).undoable);
+});
+
+test('undo of an extension gives back the until before; after the extra time has begun it is refused', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }] });
+  const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
+  const held = blocksOf(db, 'a').find((b) => b.start_ts <= T0 && b.end_ts > T0);
+  const { journal } = extendSession(db, T0 + 10 * MIN, deps, {});
+  undo(db, journal.id, T0 + 11 * MIN, deps);
+  assert.equal(currentSession(db, T0 + 11 * MIN).until, session.until);
+  // The ten minutes the extension counted stay (a fact), so later blocks may differ; the held block is as before.
+  assert.deepEqual(blocksOf(db, 'a').find((b) => b.start_ts <= T0 && b.end_ts > T0), held);
+  const again = extendSession(db, T0 + 12 * MIN, deps, {});
+  assert.throws(() => undo(db, again.journal.id, session.until + MIN, deps), (e) => e.code === 'moved_on');
+});
+
+test('an extension into a fixed event is refused with the stop named, one failure line, nothing else written; anyway is granted', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }], events: [{ id: 'e', title: 'Dentist', start_ts: T0 + 75 * MIN, end_ts: T0 + 2 * H }] });
+  const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
+  const blocks = allBlocks(db);
+  const out = extendSession(db, T0 + 5 * MIN, deps, { minutes: 60 });
+  assert.equal(out.ok, false);
+  assert.equal(out.code, 'not_feasible');
+  assert.equal(out.stop.kind, 'event');
+  assert.deepEqual(out.largest, { minutes: 15 });
+  assert.deepEqual(allBlocks(db), blocks);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM journal WHERE kind = 'failure' AND verb = 'focus.extend'").get().n, 1);
+  const forced = extendSession(db, T0 + 5 * MIN, deps, { minutes: 60, force: true });
+  assert.equal(forced.forced, true);
+  assert.equal(forced.session.until, session.until + H);
+  assert.equal(JSON.parse(db.prepare('SELECT reason FROM journal WHERE id = ?').get(forced.journal.id).reason).forced, true);
+});
+
+test('an extension is only for a running session, and its minutes are checked', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }] });
+  refused(() => extendSession(db, T0, deps, {}), 'no_session');
+  startSession(db, T0, deps, { taskId: 'a' });
+  refused(() => extendSession(db, T0, deps, { minutes: 10 }), 'invalid');
+  refused(() => extendSession(db, T0, deps, { force: 1 }), 'invalid');
+  changeSession(db, T0 + MIN, deps, 'pause');
+  refused(() => extendSession(db, T0 + 2 * MIN, deps, {}), 'invalid_transition');
+});
+
+// ---------- the clock (Task 20) ----------
+
+test('before until the clock does nothing; at until with a free afternoon it goes on thirty minutes, by itself, as a record', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }] });
+  const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
+  assert.equal(advanceSessions(db, session.until - MIN, deps), null);
+  assert.equal(advanceSessions(db, session.until + MIN, deps), 'continued');
+  assert.equal(advanceSessions(db, session.until + MIN, deps), null, 'run twice at the same instant, it acts once');
+  const s = currentSession(db, session.until + MIN);
+  assert.equal(s.until, session.until + 30 * MIN);
+  assert.equal(s.continued_minutes, 30);
+  const line = db.prepare("SELECT * FROM journal WHERE verb = 'focus.continue'").get();
+  assert.deepEqual([line.actor, line.policy, line.undoable, line.why_not], ['system', 'session.continue', 0, 'fact']);
+});
+
+test('at until it ends instead: with the switch off, found late, at the longest session', () => {
+  const ends = (name, prepare, at) => {
+    const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }] });
+    prepare(db);
+    const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
+    assert.equal(advanceSessions(db, at(session), deps), 'lapsed', name);
+    const ended = sessions(db)[0];
+    assert.equal(ended.ended_at, session.until, name);
+    assert.equal(task(db, 'a').done_minutes, 60, `${name}: counted to until`);
+    assert.equal(endedSession(db, at(session) + MIN).ended_how, 'lapsed');
+    return JSON.parse(db.prepare("SELECT reason FROM journal WHERE verb = 'focus.lapse'").get().reason).why;
+  };
+  assert.equal(ends('off', (db) => writeProfile(db, { values: { 'focus.auto_continue': false } }, { now: 1 }), (s) => s.until + MIN), 'off');
+  assert.equal(ends('late', () => {}, (s) => s.until + LATE_MS + MIN), 'late');
+  assert.equal(ends('longest', (db) => writeProfile(db, { values: { 'focus.max_minutes': 60, 'focus.min_minutes': 15, 'focus.preferred_minutes': 30 } }, { now: 1 }), (s) => s.until + MIN), 'longest_session');
+});
+
+test('paused fifteen minutes: its time is free again and Resume is still offered; interrupted and never back, it ends with the day', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }] });
+  startSession(db, T0, deps, { taskId: 'a', minutes: 120 });
+  changeSession(db, T0 + 20 * MIN, deps, 'pause');
+  assert.equal(advanceSessions(db, T0 + 30 * MIN, deps), null);
+  assert.equal(advanceSessions(db, T0 + 36 * MIN, deps), 'released');
+  const s = currentSession(db, T0 + 36 * MIN);
+  assert.deepEqual([s.state, s.pause_kind, s.held, s.paused_at], ['paused', 'interruption', false, T0 + 20 * MIN]);
+  assert.ok(!blocksOf(db, 'a').some((b) => b.start_ts < T0 + 36 * MIN && b.end_ts > T0 + 36 * MIN), 'the held time is free');
+  assert.equal(advanceSessions(db, T0 + 3 * H, deps), null);
+  assert.equal(advanceSessions(db, Date.UTC(2030, 0, 8, 5), deps), 'lapsed');
+  assert.equal(task(db, 'a').done_minutes, 20);
+});
+
+test('a start that makes a hard date short says so, in the reply and on its line', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }, { id: 'urgent', duration_minutes: 120, deadline_ts: T0 + 2 * H, deadline_kind: 'hard', priority: 'high' }] });
+  const out = startSession(db, T0, deps, { taskId: 'a', minutes: 120 });
+  assert.deepEqual(out.consequences.short, [{ task_id: 'urgent', title: 'urgent', deadline_ts: T0 + 2 * H }]);
+  assert.deepEqual(JSON.parse(db.prepare('SELECT reason FROM journal WHERE id = ?').get(out.journal.id).reason).short, ['urgent']);
+});
+
+test('"I kept working": a start since the lapsed session counts from its until; any other since is refused', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }] });
+  writeProfile(db, { values: { 'focus.auto_continue': false } }, { now: 1 });
+  const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
+  assert.equal(advanceSessions(db, session.until + MIN, deps), 'lapsed');
+  refused(() => startSession(db, session.until + 10 * MIN, deps, { taskId: 'a', since: 'nope' }), 'invalid');
+  const out = startSession(db, session.until + 10 * MIN, deps, { taskId: 'a', since: session.id });
+  assert.equal(out.session.started_at, session.until);
+  assert.equal(out.session.active_minutes, 10);
+  changeSession(db, session.until + 11 * MIN, deps, 'stop');
+  refused(() => startSession(db, session.until + 12 * MIN, deps, { taskId: 'a', since: session.id }), 'invalid');
+});
+
+test('time off taken during a session leaves the session as it was; an extension into it is refused with the event named', async () => {
+  const { takeTime } = await import('../../src/time-off.js');
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 600 }] });
+  const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 60 });
+  const row = sessions(db)[0];
+  takeTime(db, T0 + 5 * MIN, deps, { minutes: 60, from: session.until }, { actor: 'user' });
+  assert.deepEqual(sessions(db)[0], row);
+  const out = extendSession(db, T0 + 6 * MIN, deps, { minutes: 30 });
+  assert.equal(out.ok, false);
+  assert.deepEqual([out.stop.kind, out.stop.title, out.stop.at], ['event', 'Time off', session.until]);
+});

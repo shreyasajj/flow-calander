@@ -43,6 +43,8 @@ function schemaAt(version, dayShape) {
   const deps = { getSettings: () => ({ horizonDays: 5 }), makeId: ids('old-') };
   const own = process.env.TZ;
   process.env.TZ = 'UTC'; // the server plans in UTC (test/support/server.js)
+  // Today's planner reads focus sessions (schema 10); a temporary empty table, gone at close, stands in.
+  db.exec('CREATE TEMP TABLE focus_sessions (id TEXT, task_id TEXT, state TEXT, pause_kind TEXT, open INTEGER, started_at INTEGER, held_from INTEGER, until INTEGER, paused_at INTEGER, rest_until INTEGER)');
   try {
     storePlan(db, computePlan(db, now, deps), { reason: 'task.created', now, durationMs: 1, makeId: ids('plan-') });
   } finally {

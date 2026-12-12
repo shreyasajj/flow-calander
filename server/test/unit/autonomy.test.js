@@ -8,6 +8,7 @@ import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { act, GUARDS } from '../../src/journal.js';
 import { LEVELS, policyOf, levelOf, AutonomyError, installGuard } from '../../src/autonomy.js';
+import { writeProfile } from '../../src/profile.js';
 
 const on = { getSettings: () => ({ capture: { autoCreateTasks: true } }) };
 const off = { getSettings: () => ({ capture: { autoCreateTasks: false } }) };
@@ -32,7 +33,7 @@ function guarded(db, deps, fn) {
 
 test('the table: one row per class, its level, its floor and whether the owner has a switch', () => {
   assert.deepEqual(LEVELS, ['auto', 'notify', 'confirm']);
-  const rows = policyOf(null, on);
+  const rows = policyOf(fresh(), on);
   assert.deepEqual(rows.map((r) => [r.class, r.level, r.floor, r.changeable]), [
     ['plan.replan', 'auto', false, false],
     ['capture.create_task', 'auto', false, true],
@@ -42,22 +43,35 @@ test('the table: one row per class, its level, its floor and whether the owner h
     ['availability.change', 'confirm', true, false],
     ['monitoring.enable', 'confirm', true, false],
     ['external.share', 'confirm', true, false],
+    ['session.continue', 'auto', false, true],
+    ['session.close', 'auto', false, false],
   ]);
   assert.deepEqual(rows[1].setting, { where: 'settings', key: 'capture.autoCreateTasks' });
+  assert.deepEqual(rows[8].setting, { where: 'profile', key: 'focus.auto_continue' });
   for (const r of rows) assert.ok(r.does && r.owner_can, r.class);
 });
 
 test('tasks from captures follow the setting, both ways', () => {
-  assert.equal(levelOf(null, on, 'capture.create_task'), 'auto');
-  assert.equal(levelOf(null, off, 'capture.create_task'), 'confirm');
-  assert.equal(policyOf(null, off)[1].level, 'confirm');
+  const db = fresh();
+  assert.equal(levelOf(db, on, 'capture.create_task'), 'auto');
+  assert.equal(levelOf(db, off, 'capture.create_task'), 'confirm');
+  assert.equal(policyOf(db, off)[1].level, 'confirm');
   // A database that never stored the setting reads the default it always had.
-  assert.equal(levelOf(null, { getSettings: () => ({}) }, 'capture.create_task'), 'auto');
+  assert.equal(levelOf(db, { getSettings: () => ({}) }, 'capture.create_task'), 'auto');
+});
+
+test('a session goes on by itself unless the owner switched it off in the profile', () => {
+  const db = fresh();
+  assert.equal(levelOf(db, on, 'session.continue'), 'auto');
+  writeProfile(db, { values: { 'focus.auto_continue': false } }, { now: 1 });
+  assert.equal(levelOf(db, on, 'session.continue'), 'confirm');
+  assert.equal(levelOf(db, on, 'session.close'), 'auto');
 });
 
 test('a floor class is confirm whatever is stored; an unknown class is refused', () => {
-  for (const cls of ['record.delete', 'commitment.change', 'availability.change', 'monitoring.enable', 'external.share']) assert.equal(levelOf(null, on, cls), 'confirm');
-  assert.throws(() => levelOf(null, on, 'world.domination'), (e) => e instanceof AutonomyError && e.class === 'world.domination');
+  const db = fresh();
+  for (const cls of ['record.delete', 'commitment.change', 'availability.change', 'monitoring.enable', 'external.share']) assert.equal(levelOf(db, on, cls), 'confirm');
+  assert.throws(() => levelOf(db, on, 'world.domination'), (e) => e instanceof AutonomyError && e.class === 'world.domination');
 });
 
 test('a system act without a class is refused, and nothing is written', () => {

@@ -22,6 +22,7 @@ import { installDay } from './routes/day.js';
 import { installProfile } from './routes/profile.js';
 import { installToday } from './routes/today.js';
 import { installJournal } from './routes/journal.js';
+import { closeFor, advanceSessions } from './focus-sessions.js';
 import { resetMyDay } from './reset.js';
 import { insertEvent, takeTime } from './time-off.js';
 import { undo } from './undo.js';
@@ -101,7 +102,7 @@ applyTimeZone(getSettings().timeZone);
 // Background changes (a replan, a calendar sync, a capture sorted after its reply) move the
 // revision; HTTP writes move it through the counter installSchedule adds.
 const events = createDispatcher();
-for (const type of ['plan.changed', 'events.changed', 'calendar.synced', 'capture.processed']) events.on(type, () => bumpRevision(db));
+for (const type of ['plan.changed', 'events.changed', 'calendar.synced', 'capture.processed', 'focus.changed']) events.on(type, () => bumpRevision(db));
 // Every replan goes through here, naming why it ran (stored with the plan).
 const planDeps = { getSettings, refreshSeries, makeId: uid, emit: events.emit };
 const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
@@ -240,11 +241,20 @@ app.post('/api/tasks', (req, res) => {
   }
 });
 app.patch('/api/tasks/:id', (req, res) => {
-  const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
+  let existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
   if (isStale(req.body || {}, existing)) return conflict(res, 'This task was changed somewhere else', existing);
   try {
-    const t = taskFromBody(req.body || {}, existing);
+    let body = req.body || {};
+    taskFromBody(body, existing); // a request refused counts nothing
+    // Marked done while its focus session runs: the minutes it ran are counted first, as a fact
+    // outside this act (an undo of "done" never takes them back), and the session ends.
+    if (body.status === 'done' && existing.status !== 'done' && closeFor(db, Date.now(), existing.id)) {
+      const settled = db.prepare('SELECT * FROM tasks WHERE id = ?').get(existing.id);
+      if (body.done_minutes === undefined || body.done_minutes === existing.done_minutes) body = { ...body, done_minutes: settled.done_minutes };
+      existing = settled;
+    }
+    const t = taskFromBody(body, existing);
     const completed_at = t.status === 'done' ? existing.completed_at ?? Date.now() : null;
     // done_minutes is what was done as of done_at: the planner counts a block in progress from then on.
     const done_at = t.done_minutes !== existing.done_minutes ? Date.now() : existing.done_at;
@@ -774,6 +784,8 @@ startTick([
       if (await syncAllSources((changed) => replanNow('calendar.synced', { inputsChanged: changed }))) events.emit('calendar.synced');
     }),
   },
+  // A session at its until goes on or ends, and a long pause gives its time back, before the plan follows the clock.
+  { name: 'focus', run: (now) => { db.transaction(() => advanceSessions(db, now, planDeps))(); } },
   { name: 'plan', run: (now) => { replanIfDue(db, now, planDeps); } },
   { name: 'journal', run: every(24 * 60 * 60 * 1000, (now) => { prune(db, now); }) },
 ], { intervalMs: tickMs });

@@ -9,7 +9,7 @@ import { GRID_MS, FREEZE_MINUTES, taskOrder, hardOrder } from '../../src/plan.js
 import { obligationsOf, walksOf } from '../../src/obligations.js';
 import { freedomOf } from '../../src/freedom.js';
 import { nextAction } from '../../src/next-action.js';
-import { checkSpan, blockReasons } from '../../src/today.js';
+import { checkSpan, checkExtension, blockReasons } from '../../src/today.js';
 import { runIntent } from '../../src/intents.js';
 import { planSchedule, localAt as planLocalAt, windowsFromHours } from '../../src/plan.js';
 
@@ -2691,7 +2691,23 @@ export const SESSION_RULES = {
   'planning again with the same session changes nothing'(input, result, { again }) {
     assert.deepEqual(placements(again), placements(result), `seed ${input.seed}`);
   },
+  // 6b Task 19 (F11, pure): another hour asked of every session.
+  'an extension granted without "anyway" makes no hard date late that was not'(input, result, { extension, planFn }) {
+    if (extension.verdict === 'no') return;
+    const stored = replanOf(input, result, { options: false });
+    const before = planFn(stored, 'eb');
+    const after = planFn({ ...stored, session: { ...input.session, until: input.session.until + EXTENSION_TRIED * MIN } }, 'ea');
+    // Every other task's: the session's own date is the owner's to work past (the next rule).
+    for (const task of input.tasks.filter((t) => t.id !== input.session.task_id && t.deadline_kind === 'hard' && t.deadline_ts > input.now && t.deadline_ts <= horizonOf(input))) {
+      assert.ok(shortOf(input, result, task, after.blocks) <= shortOf(input, result, task, before.blocks), `seed ${input.seed}: ${task.id} is later than it was after an extension said ${extension.verdict}`);
+    }
+  },
+  'the session\'s own task is not called late by its own extension'(input, result, { extension }) {
+    assert.ok(!extension.late.some((l) => l.task_id === input.session.task_id), `seed ${input.seed}: ${input.session.task_id} is called late by its own extension`);
+  },
 };
+/** The extension every session of the corpus is asked about, in minutes. */
+const EXTENSION_TRIED = 60;
 
 
 /** The rule of a reset with a session (planned with rebuildDay ahead): its block still reaches until. */
@@ -2716,8 +2732,10 @@ export function sessionJudge(planFn, L, every = 2) {
       if ((left.duration_minutes - (left.done_minutes ?? 0)) * MIN < session.until - Math.max(s.now, session.from)) L.tally('sessions past what the task has left');
       if (base.blocks.some((b) => b.task_id !== session.task_id && !b.locked && b.start_ts <= s.now && b.end_ts > s.now) && !result.blocks.some((b) => b.task_id !== session.task_id && b.start_ts <= s.now && b.end_ts > s.now)) L.tally('sessions over a block released');
       if (session.from % GRID_MS !== 0) L.tally('sessions off the grid');
+      const extension = checkExtension({ ...s, session }, result, { minutes: EXTENSION_TRIED });
+      L.tally(`session extensions that say ${extension.verdict}`);
       if (s.tasks.some((t) => t.id === session.task_id && t.deadline_ts != null && t.deadline_ts > s.now && t.deadline_ts <= horizonOf(s))) L.tally('sessions on a task with a date');
-      for (const [rule, fn] of Object.entries(SESSION_RULES)) L.check(`session: ${rule}`, name, () => fn(s, result, { base, again }));
+      for (const [rule, fn] of Object.entries(SESSION_RULES)) L.check(`session: ${rule}`, name, () => fn(s, result, { base, again, extension, planFn }));
       if ((n - 1) % 4 === 0) {
         const reset = planFn({ ...s, rebuildDay: { ...resetDay(s), ahead: true } }, 'z');
         L.check(`session: ${SESSION_RESET_RULE}`, name, () => SESSION_RULES['a running session\'s time is held: one block of its task covers now to until, whatever the task has left'](s, reset));
@@ -2728,4 +2746,5 @@ export function sessionJudge(planFn, L, every = 2) {
 
 /** The tallies sessionJudge keeps, for checkRuleCounts. */
 export const SESSION_TALLIES = ['sessions on the block in progress', 'sessions on a task with nothing planned now', 'sessions past its estimate', 'sessions over another task\'s block in progress',
-  'sessions past what the task has left', 'sessions over a block released', 'sessions off the grid', 'sessions on a task with a date'];
+  'sessions past what the task has left', 'sessions over a block released', 'sessions off the grid', 'sessions on a task with a date',
+  'session extensions that say yes', 'session extensions that say yes_but', 'session extensions that say no'];

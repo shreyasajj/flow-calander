@@ -18,6 +18,12 @@ export class UndoError extends Error {
 
 /** Verbs undone by an act of their own instead of by images (6b registers some). name → (db, entry, now, deps) => value */
 export const COMPENSATORS = new Map();
+/**
+ * What the planner reads that no image holds and that may change after an act (6b registers the
+ * focus session): (db, entry) → true when it changed since `entry`. The plan of before is then
+ * not given back as it was: it is made again from the rows.
+ */
+export const PLAN_INPUTS = [];
 
 const compared = (row) => Object.keys(row).filter((k) => !BOOKKEEPING.includes(k));
 const same = (a, b) => (a ?? null) === (b ?? null);
@@ -203,10 +209,11 @@ function undoNow(db, id, now, deps) {
     return { journal, notes, schedule };
   };
   // The rows are given back exactly or not at all (above). The plan of before is given back when
-  // it can be: the act changed only the plan, or no plan was stored since the one it caused. An
+  // it can be: the act changed only the plan, or no plan was stored since the one it caused, and
+  // nothing else the planner reads (PLAN_INPUTS) changed since. An
   // act that changed rows tries that in a savepoint; when the planner does not give every block
   // ahead back as it was, the attempt is rolled back and the plan is made again from the rows.
-  const exact = planBefore && (!images.length || latestPlanId(db) === (entry.plan_id ?? planBefore.plan_id));
+  const exact = planBefore && (!images.length || latestPlanId(db) === (entry.plan_id ?? planBefore.plan_id)) && !PLAN_INPUTS.some((changed) => changed(db, entry));
   let out;
   if (exact && images.length) {
     try {

@@ -665,6 +665,7 @@ const WHY_NOT = {
   is_undo: 'This was an undo.',
   too_large: 'Too large to take back.',
   too_old: 'Older than a week.',
+  fact: 'That is a record of time worked, so it stays.',
 };
 
 /** Why a change cannot be taken back (a line's `why_not`), in one sentence, or null. */

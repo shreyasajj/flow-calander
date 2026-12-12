@@ -96,4 +96,15 @@ export const MUTATIONS = {
     edits: [['src/plan.js', '      for (const list of [free.work, free.personal]) cut(list, block.start_ts, block.end_ts);\n      for (const list of [pads.work, pads.personal]) cutExact(list, block.start_ts, block.end_ts);\n', '']],
     must: ['session: nothing else is planned inside a running session'],
   },
+  // 6b Task 19: another half hour.
+  'an extension is granted on a no': {
+    file: 'plan-properties.test.js',
+    edits: [['src/today.js', 'return { verdict, stop: null, late, moved: moved.slice(0, MOVED_LISTED)', 'return { verdict: verdict === \'no\' ? \'yes_but\' : verdict, stop: null, late, moved: moved.slice(0, MOVED_LISTED)']],
+    must: ['session: an extension granted without "anyway" makes no hard date late that was not'],
+  },
+  'the extension is judged as an event': {
+    file: 'plan-properties.test.js',
+    edits: [['src/today.js', 'const longer = (m) => judge(input, plan, base, { session: { ...session, until: session.until + m * MIN }, own });', 'const longer = (m) => judge(input, plan, base, { span: { from: session.until, to: session.until + m * MIN }, own });']],
+    must: ['session: the session\'s own task is not called late by its own extension'],
+  },
 };
