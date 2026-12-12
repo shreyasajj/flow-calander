@@ -80,6 +80,14 @@ export function pass(db, now, deps) {
   return { said: out.said, cleared: out.cleared, full: out.full };
 }
 
+/**
+ * What waits changed (GET /api/revision `waiting`, Phase 7b E7): kv nudges_waiting, moved once by a
+ * pass that made, revived, moved, held or withdrew a waiting row, and by an answer that changed what
+ * waits. The revision is not moved for these: it would reload every open page for what only a phone needs.
+ */
+export const waitingOf = (db) => Number(getKv(db, 'nudges_waiting') ?? 0);
+const moveWaiting = (db) => setKv(db, 'nudges_waiting', String(waitingOf(db) + 1));
+
 /** The events the owner is not going to: marked free, or declined (migration 012; Phase 7b E1). */
 const unattendedOf = (db) => new Set(db.prepare("SELECT id FROM events WHERE transparent = 1 OR own_partstat = 'DECLINED'").all().map((r) => r.id));
 
@@ -118,6 +126,7 @@ function passIn(db, now, deps) {
     const disarmed = deleteKv(db, 'nudges_armed_at');
     // What waited is withdrawn: nothing that was said changes, so the revision stays.
     if (waiting > 0 || disarmed) setKv(db, 'nudges_rev', String(revision(db)));
+    if (waiting > 0) moveWaiting(db);
     return { said: [], cleared: [], full: false, news: false };
   }
   // The pass's first write (its transaction's mark: what follows, to the next tick, is the pass's).
@@ -148,6 +157,7 @@ function passIn(db, now, deps) {
   for (const { id } of decision.deliver) deliver.run(id, now);
   if (!armed) setKv(db, 'nudges_armed_at', String(now));
   setKv(db, 'nudges_rev', String(revision(db)));
+  if (['create', 'revive', 'move', 'hold', 'withdraw'].some((k) => decision[k].length)) moveWaiting(db);
   const byId = new Map(after.map((r) => [r.id, r]));
   const said = decision.deliver.map(({ id }) => viewOf(byId.get(id), titles, now));
   const cleared = [...decision.resolve, ...decision.expire].filter((id) => before.get(id)?.status === 'sent').map((id) => viewOf(byId.get(id), titles, now));
@@ -266,10 +276,12 @@ function answerRow(db, now, deps, row, verb, { via, actor, captureId, dayEnd, ti
   const set = answerFields(all, row, verb, now, { via, dayEnd });
   db.prepare('UPDATE nudges SET status = @status, answer = @answer, answered_at = @answered_at, answered_via = @answered_via, silenced_until = @silenced_until, updated_at = @now WHERE id = @id')
     .run({ ...set, now, id: row.id });
+  // What waits changed: the row itself waited, a silence holds others, or (below) a let-slip withdraws them.
+  let moved = row.status === 'pending' || row.status === 'held' || set.silenced_until != null;
   if (verb === 'let_slip') {
     // Every waiting nudge about that date goes with it; none is made while the date is the same.
-    db.prepare("UPDATE nudges SET status = 'withdrawn', why = 'let_slip', updated_at = ? WHERE subject_type IS ? AND subject_id IS ? AND fact IS ? AND status IN ('pending', 'held')")
-      .run(now, row.subject_type, row.subject_id, row.fact);
+    moved = db.prepare("UPDATE nudges SET status = 'withdrawn', why = 'let_slip', updated_at = ? WHERE subject_type IS ? AND subject_id IS ? AND fact IS ? AND status IN ('pending', 'held')")
+      .run(now, row.subject_type, row.subject_id, row.fact).changes > 0 || moved;
     const deadline = row.reason.find((t) => t.term === 'deadline');
     journal = note(db, {
       actor, captureId, verb: 'nudge.let_slip', kind: 'action', entity: { type: 'task', id: row.subject_id }, undoable: true,
@@ -277,6 +289,7 @@ function answerRow(db, now, deps, row, verb, { via, actor, captureId, dayEnd, ti
       reason: { nudge_id: row.id, deadline_ts: deadline?.deadline_ts ?? null },
     }, clock(deps, now));
   }
+  if (moved) moveWaiting(db);
   const said = saidAfter(verb, row, extra, { now, silencedUntil: set.silenced_until, dayEnd, titles });
   deps.emit('nudges.changed');
   return { ok: true, already: false, said, nudge: nudgeOf(db, row.id, now), journal, ...extra };

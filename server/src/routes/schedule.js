@@ -2,6 +2,7 @@
 // Reading never plans: the plan is made on every write and by the server's own tick, and
 // GET /api/schedule returns it as stored.
 import { readPlan, revision, bumpRevision, countsAsWrite } from '../plan-store.js';
+import { waitingOf } from '../nudge-store.js';
 import { dataChanges, note, auditSummary, actorOf, quoted, clockOf } from '../journal.js';
 
 const invalid = (res, name) => res.status(400).json({ error: `${name} must be true or false`, code: 'invalid_request', fields: { [name]: 'invalid' } });
@@ -42,7 +43,8 @@ export function installSchedule(app, { db, replan, acting, makeId, now }) {
     next();
   });
 
-  app.get('/api/revision', (req, res) => res.json({ revision: revision(db) }));
+  // `waiting` (Phase 7b E7): moves when what waits changed (nudge-store.js waitingOf), for the app's alarms.
+  app.get('/api/revision', (req, res) => res.json({ revision: revision(db), waiting: waitingOf(db) }));
   app.get('/api/schedule', (req, res) => res.json(readPlan(db)));
 
   // Replan now. With fresh, previous positions are dropped except pins and a block in progress:

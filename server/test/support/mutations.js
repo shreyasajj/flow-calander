@@ -241,6 +241,12 @@ export const MUTATIONS = {
     edits: [['src/nudges.js', 'const sound = r.level > 0 && !overBudget(log, r, at, dayOf(at));', 'const sound = r.level > 0;']],
     must: ['N23 what is predicted is what is said: with nothing changed, each leave, last call and at-risk is delivered at its predicted time, sounding as predicted, and one predicted none is not delivered'],
   },
+  // Phase 7b E7: what waits moves a number (N24, judged inside the service walk).
+  'a pass that changes what waits moves no number': {
+    file: 'nudge-service-properties.test.js',
+    edits: [['src/nudge-store.js', "  if (['create', 'revive', 'move', 'hold', 'withdraw'].some((k) => decision[k].length)) moveWaiting(db);", '']],
+    must: ['what Flow says, as a service (60 seeds × 30 steps)'],
+  },
   // Phase 7 Task 11: why a date does not fit.
   'an issue is explained from another task': {
     file: 'today.test.js',

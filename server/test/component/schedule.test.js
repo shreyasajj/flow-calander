@@ -272,7 +272,9 @@ describe('the tick and the revision', () => {
   const revision = async () => {
     const { status, data } = await server.api('/revision');
     assert.equal(status, 200);
-    assert.deepEqual(Object.keys(data), ['revision']);
+    // `waiting` since 7b (E7): what waits for the phone's alarms, beside the revision.
+    assert.deepEqual(Object.keys(data), ['revision', 'waiting']);
+    assert.ok(Number.isInteger(data.waiting));
     return data.revision;
   };
 

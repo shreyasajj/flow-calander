@@ -12,7 +12,7 @@ import { getKv, bumpRevision } from '../../src/plan-store.js';
 import { writeProfile } from '../../src/profile.js';
 import { SessionError, startSession, changeSession } from '../../src/focus-sessions.js';
 import {
-  pass, passOwed, somethingDue, answerNudge, setQuiet, listNudges, pendingNudges, coachingOf, explainNudge, markRead, clearList, pruneNudges,
+  pass, passOwed, somethingDue, waitingOf, answerNudge, setQuiet, listNudges, pendingNudges, coachingOf, explainNudge, markRead, clearList, pruneNudges,
   addMessage, legacyList, nudgeStatus, NudgeError, PRUNE_AFTER_MS, PENDING_MAX, tickNudges,
 } from '../../src/nudge-store.js';
 import { passes, contextOf, wantedNudges } from '../../src/nudges.js';
@@ -130,6 +130,34 @@ test('a pass with nothing changed and nothing due writes nothing, and is not owe
   assert.equal(changes(db) - before, 1);
   assert.deepEqual(emitted, []);
   assert.equal(passOwed(db, T0 + 17 * MIN), true, 'a quarter hour later it is owed again');
+});
+
+test('waiting: a second number moves once when a pass makes, moves, holds or withdraws what waits, and when an answer silences; never for a pass that changes nothing (E7)', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', duration_minutes: 60, deadline_ts: T0 + 3 * DAY, deadline_kind: 'soft' }], events: [{ id: 'm', start_ts: T0 + 3 * H, end_ts: T0 + 4 * H }] });
+  assert.equal(waitingOf(db), 0, 'none before any pass');
+  pass(db, T0, deps);
+  const made = waitingOf(db);
+  assert.equal(made, 1, 'the first pass made what waits: once');
+  pass(db, T0 + MIN, deps);
+  assert.equal(waitingOf(db), made, 'a pass that changes nothing moves nothing');
+  // The meeting moves: its leave is withdrawn and another made, in one pass: once.
+  db.prepare("UPDATE events SET start_ts = start_ts + ?, end_ts = end_ts + ? WHERE id = 'm'").run(H, H);
+  replan(db, 'test', T0 + 2 * MIN, deps, { inputsChanged: true });
+  pass(db, T0 + 2 * MIN, deps);
+  assert.equal(waitingOf(db), made + 1);
+  // Quiet: a gentle row due inside it is held: once more.
+  const upNext = db.prepare("SELECT due_at FROM nudges WHERE kind = 'up_next' AND status = 'pending' ORDER BY due_at").get();
+  setQuiet(db, upNext.due_at, deps, { minutes: 60 });
+  pass(db, upNext.due_at, deps);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE status = 'held'").get().n > 0, true);
+  assert.equal(waitingOf(db), made + 2);
+  // An answer that silences moves it; one that does not, on a row that no longer waits, does not.
+  said(db, { id: 'x1', subject: 'report', due: upNext.due_at, expires: upNext.due_at + H });
+  answerNudge(db, upNext.due_at, deps, { id: 'x1', verb: 'not_now' });
+  assert.equal(waitingOf(db), made + 3);
+  said(db, { id: 'x2', kind: 'leave', subject: 'report', due: upNext.due_at, expires: upNext.due_at + H });
+  answerNudge(db, upNext.due_at, deps, { id: 'x2', verb: 'ack' });
+  assert.equal(waitingOf(db), made + 3);
 });
 
 test('the switch off: nothing is created, held or said, and what was waiting is withdrawn; on again arms afresh and what is ahead waits again', () => {

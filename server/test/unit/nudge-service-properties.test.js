@@ -8,20 +8,23 @@ process.env.TZ = process.env.NUDGE_TZ ?? 'UTC';
 // judged through the ledger: N1 the budget, N2 not while it cannot matter, N3 still possible, N4
 // explained, N5 once, N6 a dismissed nudge stays dismissed, N8 obsolete means gone, N9 levels, N10
 // stops when resolved, N11 off means off, N14 a pass writes only its own tables, N15 a restart
-// neither loses nor repeats. (A channel outside Flow, off or failing, comes with 7b.)
+// neither loses nor repeats; N24 (7b E7) what waits moves a number: between two readings where neither
+// the revision nor `waiting` moved, GET /api/nudges/pending reads the same but for what the clock ran
+// out (the walk's emit moves the revision, as index.js's listener does). (A channel outside Flow, off
+// or failing, comes with 7b.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan, sessionsForPlan, actOn } from '../../src/scheduler.js';
-import { bumpRevision, getKv } from '../../src/plan-store.js';
+import { bumpRevision, getKv, revision } from '../../src/plan-store.js';
 import { undo } from '../../src/undo.js';
 import { writeProfile, profileValues } from '../../src/profile.js';
 import { readDayModel } from '../../src/day-profiles.js';
 import { expandBusy, dayOf, daySpan } from '../../src/day-windows.js';
 import { startSession, changeSession } from '../../src/focus-sessions.js';
-import { pass, passOwed, answerNudge, setQuiet, wantedAt } from '../../src/nudge-store.js';
+import { pass, passOwed, answerNudge, setQuiet, wantedAt, pendingNudges, waitingOf } from '../../src/nudge-store.js';
 import { ANSWERS, TERMS, TIME_OFF } from '../../src/nudges.js';
 import { nudgeWords } from '../../src/nudge-words.js';
 import { seeded } from '../support/plan-corpus.js';
@@ -87,7 +90,8 @@ function walk(seed) {
   let now = MONDAY + Math.floor(rnd() * 5) * DAY + (6 + Math.floor(rnd() * 14)) * H + Math.floor(rnd() * 60) * MIN;
   let db = world(rnd, now);
   const emitted = [];
-  const deps = { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId: uid, emit: (type) => emitted.push(type), actor: 'user' };
+  // As index.js: nudges.changed (and every other event the server listens for) moves the revision.
+  const deps = { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId: uid, emit: (type) => { emitted.push(type); bumpRevision(db); }, actor: 'user' };
   replan(db, 'test', now, deps, { inputsChanged: true });
   // What the walk knows: answers, silences, let-slips, tasks closed, the sounding log, keys said.
   const answered = new Set();
@@ -97,6 +101,9 @@ function walk(seed) {
   const log = [];
   let lastLine = null;
   let first = true;
+  // What the phone last read (N24): the two numbers, the clock, and the list then.
+  let read = null;
+  const readList = (at) => pendingNudges(db, at, deps).nudges.map((x) => ({ id: x.id, expires_at: x.expires_at, alarm: x.alarm }));
   // Events moved, with the move that takes each back.
   const moved = new Map();
   const changed = () => {
@@ -274,6 +281,20 @@ function walk(seed) {
     const profile = profileValues(db);
     const day = daySpan(dayOf(now, profile.rollover), profile.rollover);
 
+    L.check('N24 what waits moves a number: when neither the revision nor waiting moved, what waits reads as it did, but for what the clock ran out', label, () => {
+      const numbers = { revision: revision(db), waiting: waitingOf(db) };
+      const last = read;
+      read = { ...numbers, at: now, list: readList(now) };
+      if (!last || last.revision !== numbers.revision || last.waiting !== numbers.waiting) return NOT_JUDGED;
+      const live = (list) => list.filter((x) => x.expires_at > now);
+      // Each id whose alarm (or presence) differs, named with its row as it is now.
+      const alarms = (list) => new Map(live(list).map((x) => [x.id, JSON.stringify(x.alarm)]));
+      const was = alarms(last.list);
+      const is = alarms(readList(last.at));
+      const diff = [...new Set([...was.keys(), ...is.keys()])].filter((id) => was.get(id) !== is.get(id))
+        .map((id) => `${id} after ${op}: ${was.get(id)} → ${is.get(id)} ${JSON.stringify(db.prepare('SELECT kind, status, why, due_at, held_until, expires_at FROM nudges WHERE id = ?').get(id))}`);
+      assert.deepEqual(diff, [], `${label}: read at ${last.at}, neither number moved: ${diff.join(' | ')}`);
+    });
     L.check('N8 what was said is cleared once it is no longer true, however long ago; then nothing is owed a minute later', label, () => {
       if (off || !owed) return NOT_JUDGED;
       const wanted = new Set(wantedAt(db, now, deps).wanted.map((w) => w.key));

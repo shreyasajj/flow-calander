@@ -52,7 +52,8 @@ test('a meeting added after the first pass is said once, however many ticks pass
   const { data: { event } } = await server.api('/events', { method: 'POST', body: { title: 'Standup', start_ts: start, end_ts: start + 15 * MIN } });
   const key = `leave:${event.id}:${start}`;
   await waitFor(() => said(key).length === 1, { what: 'the leave to be said' });
-  const revision = (await server.api('/revision')).data.revision;
+  const { revision, waiting } = (await server.api('/revision')).data;
+  assert.equal(typeof waiting, 'number', 'the revision carries what waits (7b)');
   await ticks(6);
   assert.equal(said(key).length, 1);
   const row = said(key)[0];
@@ -61,7 +62,7 @@ test('a meeting added after the first pass is said once, however many ticks pass
   assert.equal(row.title, 'Starting soon');
   assert.match(row.detail, /Standup/);
   assert.deepEqual(deliveries().filter((d) => d.nudge_id === row.id).map((d) => [d.channel, d.status]), [['in_app', 'sent']]);
-  assert.equal((await server.api('/revision')).data.revision, revision, 'passes that say nothing do not move the revision');
+  assert.deepEqual((await server.api('/revision')).data, { revision, waiting }, 'passes that say nothing and change nothing that waits move neither number');
 
   await server.stop();
   server = await startServer(TICK, { dataDir });

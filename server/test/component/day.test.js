@@ -62,7 +62,8 @@ describe('a day type for one date', () => {
     assert.deepEqual([same.data.day.override, same.data.schedule.planId], [false, plan.planId]);
     const none = await put(`/day/${tomorrow.day}/profile`, { day_profile_id: null });
     assert.deepEqual([none.status, none.data.day.override], [200, false]);
-    assert.deepEqual((await get('/revision')).data, before);
+    // The revision alone: `waiting` (7b) belongs to the tick's passes, which run beside this request.
+    assert.equal((await get('/revision')).data.revision, before.revision);
     assert.deepEqual((await get('/day-profiles')).data.overrides, {});
   });
 
