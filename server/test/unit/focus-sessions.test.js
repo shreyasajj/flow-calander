@@ -7,11 +7,12 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { replan } from '../../src/scheduler.js';
+import { replan, replanIfDue } from '../../src/scheduler.js';
 import { undo } from '../../src/undo.js';
 import { readPlan } from '../../src/plan-store.js';
 import { getLine } from '../../src/journal.js';
 import { writeProfile } from '../../src/profile.js';
+import { explainBlock } from '../../src/today.js';
 import {
   startSession, changeSession, extendSession, closeFor, advanceSessions, currentSession, endedSession, sessionsForPlan, firstStop,
   SessionError, LATE_MS,
@@ -834,4 +835,29 @@ test('undo of a start at once gives back a later pin of its task that the sessio
   assert.deepEqual(allBlocks(db), before);
   assert.deepEqual(out.notes, []);
   assert.deepEqual(sessions(db), []);
+});
+
+test('a stop whose replan fails: the next plan that is stored is linked from the stop\'s line, and "Why here" names the stop', () => {
+  const { db, deps } = two();
+  startSession(db, T0, deps, { taskId: 'report', minutes: 90 });
+  const broken = { ...deps, refreshSeries: () => { throw new Error('planner down'); } };
+  const [stopped] = quietly(() => changeSession(db, T0 + 20 * MIN, broken, 'stop'));
+  assert.equal(getLine(db, stopped.journal.id).plan_id, null);
+  assert.equal(replanIfDue(db, T0 + 21 * MIN, deps), 'retry');
+  const plan = readPlan(db);
+  assert.equal(getLine(db, stopped.journal.id).plan_id, plan.planId);
+  const moved = db.prepare('SELECT id FROM schedule_blocks WHERE plan_id = ?').get(plan.planId);
+  assert.equal(explainBlock(db, T0 + 21 * MIN, deps, moved.id).placed.journal_id, stopped.journal.id);
+});
+
+test('two acts whose replans fail are both linked to the one plan that follows', () => {
+  const { db, deps } = two();
+  startSession(db, T0, deps, { taskId: 'report', minutes: 90 });
+  const broken = { ...deps, refreshSeries: () => { throw new Error('planner down'); } };
+  const [paused] = quietly(() => changeSession(db, T0 + 10 * MIN, broken, 'pause'));
+  const [stopped] = quietly(() => changeSession(db, T0 + 12 * MIN, broken, 'stop'));
+  replanIfDue(db, T0 + 13 * MIN, deps);
+  const { planId } = readPlan(db);
+  assert.deepEqual([getLine(db, paused.journal.id).plan_id, getLine(db, stopped.journal.id).plan_id], [planId, planId]);
+  assert.equal(db.prepare("SELECT value FROM kv WHERE key = 'plan_owed'").get(), undefined);
 });

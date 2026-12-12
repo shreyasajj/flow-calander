@@ -175,11 +175,15 @@ export function planBefore(db) {
   return { blocks, ...planMemory(db), plan_id: latestPlanId(db) };
 }
 
+/** Lines whose replan failed, kept for the plan made after them (kv plan_owed): at most this many, the oldest dropped. */
+export const OWED_KEPT = 20;
+
 /**
  * One act (journal.js act) with the plan before it kept for its undo (not for an act recorded
  * without images: it cannot be undone). clock = { makeId, now() }
- * → { value, journal, link(schedule) → schedule }: link records on the line the plan the act's
- * replan stored, when it stored one (a plan that did not change is not the act's).
+ * → { value, journal, link(schedule) → schedule, owe() }: link records on the line the plan the
+ * act's replan stored, when it stored one (a plan that did not change is not the act's); owe, when
+ * that replan failed, keeps the line for the next plan that is stored (replan links it).
  */
 export function actOn(db, meta, fn, clock) {
   const before = meta.images === false ? null : planBefore(db);
@@ -189,7 +193,26 @@ export function actOn(db, meta, fn, clock) {
     if (out.journal && schedule.planId !== prior) setPlan(db, out.journal.id, schedule.planId);
     return schedule;
   };
-  return { ...out, link };
+  const owe = () => {
+    if (!out.journal) return;
+    setKv(db, 'plan_owed', JSON.stringify([...owedLines(db), out.journal.id].slice(-OWED_KEPT)));
+  };
+  return { ...out, link, owe };
+}
+
+/** The lines kept in kv plan_owed. */
+const owedLines = (db) => JSON.parse(getKv(db, 'plan_owed') ?? '[]');
+
+/** Link the plan just stored to every owed line that still exists and has none, and forget them; a replan that stored none forgets them too. */
+function payOwed(db, stored) {
+  const owed = owedLines(db);
+  if (!owed.length) return;
+  if (stored.changed) {
+    for (const id of owed) {
+      if (db.prepare('SELECT 1 FROM journal WHERE id = ? AND plan_id IS NULL').get(id)) setPlan(db, id, stored.planId);
+    }
+  }
+  deleteKv(db, 'plan_owed');
 }
 
 /** The id of the newest stored plan, or null. */
@@ -236,6 +259,7 @@ export function replan(db, reason, now, deps, options = {}) {
     const plan = computePlan(db, now, deps, options);
     const clock = CLOCK_REASONS.has(reason) && !options.inputsChanged;
     stored = storePlan(db, plan, { reason, now, durationMs: Math.round(performance.now() - started), makeId: deps.makeId, clock });
+    payOwed(db, stored);
     deleteKv(db, 'plan_dirty');
     setKv(db, 'plan_day', dayKey(now));
     // The owner's day by the rollover: with day shape on, a new one is a reason to plan.

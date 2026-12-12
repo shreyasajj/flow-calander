@@ -147,7 +147,7 @@ function wentOn(db, now, s, before, planBefore, at, prior) {
 }
 
 test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã— ${STEPS} steps)`, () => {
-  const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release', 'plan-only undone', 'kept working', 'start undone at once', 'start on a pin', 'day started in a session', 'unjudged', 'switched from a hard date'].map((k) => [k, 0]));
+  const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release', 'plan-only undone', 'kept working', 'start undone at once', 'start on a pin', 'day started in a session', 'unjudged', 'switched from a hard date', 'owed linked'].map((k) => [k, 0]));
   for (let seed = 1; seed <= SEEDS; seed++) {
     const rnd = seeded(9100 + seed * 13);
     const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
@@ -321,7 +321,14 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
         } finally {
           console.warn = warn;
         }
+        const owed = JSON.parse(db.prepare("SELECT value FROM kv WHERE key = 'plan_owed'").get()?.value ?? '[]');
+        const planBefore = readPlan(db).planId;
         replanIfDue(db, now, deps);
+        // F6: every line whose replan failed is linked to the plan stored after it (none stored: none to link).
+        if (readPlan(db).planId !== planBefore) {
+          for (const id of owed) assert.equal(db.prepare('SELECT plan_id FROM journal WHERE id = ?').get(id).plan_id, readPlan(db).planId, `${at}: ${id}`);
+          if (owed.length) seen['owed linked'] += 1;
+        }
       } else if (op === 'reset' || op === 'timeoff') {
         db.transaction(() => advanceSessions(db, now, deps))();
         const held = openRow(db);
@@ -403,6 +410,8 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
           else assert.equal(l.actor, 'user', at);
         }
       }
+      // F6: lines are owed a plan only while the tick still has to plan again.
+      if (db.prepare("SELECT 1 FROM kv WHERE key = 'plan_owed'").get()) assert.ok(db.prepare("SELECT 1 FROM kv WHERE key = 'plan_dirty'").get(), `${at}: lines owed a plan with none due`);
       for (const p of all(db, "SELECT id, reason FROM plans WHERE reason LIKE 'focus.%'")) {
         assert.ok(db.prepare("SELECT 1 FROM journal WHERE plan_id = ? AND verb LIKE 'focus.%'").get(p.id), `${at}: the plan ${p.id} of ${p.reason} is linked from its line`);
       }
@@ -449,7 +458,7 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
   for (const k of ['start', 'pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon', 'extend', 'tick', 'reset', 'timeoff', 'undo', 'elsewhere', 'delete', 'since', 'broken']) assert.ok(seen[k] >= SEEDS / 2, `${k}: ${seen[k]}`);
   for (const k of ['granted', 'undone', 'undo refused', 'rested', 'short named', 'focus.lapse', 'focus.release']) assert.ok(seen[k] >= SEEDS / 20, `${k}: ${seen[k]}`);
   assert.ok(seen['switched from a hard date'] >= SEEDS / 6, `switched from a hard date: ${seen['switched from a hard date']}`);
-  for (const k of ['plan-only undone', 'kept working', 'day started in a session', 'unjudged']) assert.ok(seen[k] >= SEEDS / 40, `${k}: ${seen[k]}`);
+  for (const k of ['plan-only undone', 'kept working', 'day started in a session', 'unjudged', 'owed linked']) assert.ok(seen[k] >= SEEDS / 40, `${k}: ${seen[k]}`);
   for (const k of ['start undone at once', 'start on a pin']) assert.ok(seen[k] >= SEEDS / 4, `${k}: ${seen[k]}`);
 });
 

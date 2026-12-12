@@ -7,10 +7,11 @@ import { performance } from 'node:perf_hooks';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { computePlan, planInput, replan, planDue, replanIfDue, startMyDay, changeDays } from '../../src/scheduler.js';
+import { computePlan, planInput, replan, planDue, replanIfDue, startMyDay, changeDays, actOn } from '../../src/scheduler.js';
 import { planSchedule } from '../../src/plan.js';
 import { startTick } from '../../src/tick.js';
 import { readPlan, getKv } from '../../src/plan-store.js';
+import { prune, ENTRIES_KEPT_MS } from '../../src/journal.js';
 import { scenario, ids } from '../support/plan-corpus.js';
 import { applyHours, setOverride, setWeekdays, updateDayProfile, readDayModel } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
@@ -734,4 +735,62 @@ test('with day shape off the start is recorded and nothing is planned', () => {
   const r = startMyDay(db, at(0, 11, 40), deps);
   assert.deepEqual([r.already_started, count('day_state'), count('plans'), calls.emitted.length], [false, 1, 1, emitted]);
   assert.deepEqual([r.schedule, readPlan(db)], [before, before]);
+});
+
+// ---------- lines owed a plan (Phase 7, Task 3) ----------
+
+/** One act whose replan failed: its line is owed the next plan (as focus-sessions.js planAfter does). */
+function failedAct(db, deps, at, id) {
+  const acted = actOn(db, { actor: 'user', verb: 'task.update', summary: `changed ${id}`, entity: { type: 'task', id } },
+    () => db.prepare('UPDATE tasks SET duration_minutes = duration_minutes + 30 WHERE id = ?').run(id), { makeId: deps.makeId, now: () => at });
+  acted.owe();
+  return acted.journal;
+}
+
+test('a replan with nothing owed touches no journal row', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a' }] });
+  replan(db, 'test', at(0, 8), deps);
+  db.prepare("INSERT INTO journal (id, ts, actor, kind, verb, summary) VALUES ('j', 1, 'user', 'action', 'task.update', 'x')").run();
+  const lines = () => db.prepare('SELECT * FROM journal').all();
+  const before = lines();
+  db.prepare("UPDATE tasks SET duration_minutes = 90 WHERE id = 'a'").run();
+  replan(db, 'task.changed', at(0, 8), deps);
+  assert.deepEqual(lines(), before);
+  assert.equal(getKv(db, 'plan_owed'), undefined);
+});
+
+test('lines owed a plan are linked to the next plan stored, once; a replan that stores none forgets them', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a' }, { id: 'b' }] });
+  replan(db, 'test', at(0, 8), deps);
+  const one = failedAct(db, deps, at(0, 8), 'a');
+  const two = failedAct(db, deps, at(0, 8, 5), 'b');
+  assert.deepEqual(JSON.parse(getKv(db, 'plan_owed')), [one.id, two.id]);
+  const plan = replan(db, 'retry', at(0, 8, 10), deps);
+  const planOf = (id) => db.prepare('SELECT plan_id FROM journal WHERE id = ?').get(id).plan_id;
+  assert.deepEqual([planOf(one.id), planOf(two.id)], [plan.planId, plan.planId]);
+  assert.equal(getKv(db, 'plan_owed'), undefined);
+  // Owed again, and the replan changes nothing: forgotten, unlinked.
+  const three = actOn(db, { actor: 'user', verb: 'task.update', summary: 'nothing', entity: { type: 'task', id: 'a' } },
+    () => db.prepare("UPDATE tasks SET title = 'Task a' WHERE id = 'a'").run(), { makeId: deps.makeId, now: () => at(0, 9) });
+  three.owe();
+  replan(db, 'retry', at(0, 8, 10), deps);
+  assert.equal(planOf(three.journal.id), null);
+  assert.equal(getKv(db, 'plan_owed'), undefined);
+});
+
+test('a line pruned since is skipped; at most twenty lines are owed', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a' }] });
+  replan(db, 'test', at(0, 8), deps);
+  const old = failedAct(db, deps, at(0, 8) - ENTRIES_KEPT_MS - 1, 'a');
+  prune(db, at(0, 8));
+  assert.equal(db.prepare('SELECT 1 FROM journal WHERE id = ?').get(old.id), undefined);
+  const kept = failedAct(db, deps, at(0, 8), 'a');
+  replan(db, 'retry', at(0, 8), deps);
+  assert.ok(db.prepare('SELECT plan_id FROM journal WHERE id = ?').get(kept.id).plan_id);
+  for (let i = 0; i < 25; i++) failedAct(db, deps, at(0, 9, i), 'a');
+  assert.equal(JSON.parse(getKv(db, 'plan_owed')).length, 20);
+  // An act that left no line owes nothing.
+  const none = actOn(db, { actor: 'user', verb: 'task.update', summary: 'nothing', entity: { type: 'task', id: 'a' } }, () => {}, { makeId: deps.makeId, now: () => at(0, 9) });
+  none.owe();
+  assert.equal(JSON.parse(getKv(db, 'plan_owed')).length, 20);
 });

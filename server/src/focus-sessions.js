@@ -288,12 +288,14 @@ const afterMinutes = (s) => {
 /**
  * The replan after a session's act, in a savepoint of its own. When the plan cannot be made, the act
  * stands (a pause, a stop or a done is never lost to the planner): the stored plan is answered,
- * unlinked, kv plan_dirty tells the tick to plan again, and the failure is logged. → the stored schedule
+ * unlinked, kv plan_dirty tells the tick to plan again, the act's line is owed the plan made then
+ * (scheduler.js actOn owe), and the failure is logged. → the stored schedule
  */
-function planAfter(db, reason, now, deps, link) {
+function planAfter(db, reason, now, deps, { link, owe }) {
   try {
     return link(db.transaction(() => replan(db, reason, now, deps, { inputsChanged: true }))());
   } catch (e) {
+    owe();
     setKv(db, 'plan_dirty', '1');
     console.warn(`plan after ${reason} failed:`, e.message);
     return readPlan(db);
@@ -304,11 +306,11 @@ function planAfter(db, reason, now, deps, link) {
 function factStep(db, now, deps, s, verb, ctx, meta) {
   const { row, added, result } = facts(db, now, s, verb, { ...ctx, deps });
   const task = taskOf(db, s.task_id);
-  const { journal, link } = actOn(db, {
+  const { journal, link, owe } = actOn(db, {
     ...meta, verb: `focus.${verb}`, images: false, whyNot: 'fact', entity: { type: 'task', id: s.task_id },
     summary: `${VERB_WORDS[verb]} ${quoted(task.title)}${row.state === 'ended' ? ` after ${afterMinutes(row)}` : ''}`,
   }, () => writeRow(db, row), clock(deps, now));
-  return { row, added, journal, link, want: result.session.rest_until };
+  return { row, added, journal, after: { link, owe }, want: result.session.rest_until };
 }
 
 /**
@@ -354,7 +356,7 @@ export function startSession(db, now, deps, { taskId, minutes, since, force = fa
       id: deps.makeId(), task_id: id, state: 'running', open: 1, started_at: from, planned_end: until, held_from: from, until,
       active_ms: 0, settled_at: Math.max(from, task.done_at ?? -Infinity), planned: planned ? 1 : 0, continues_id: continues, created_at: now,
     };
-    const { journal, link } = actOn(db, {
+    const { journal, ...after } = actOn(db, {
       ...who({ actor, captureId }), verb: 'focus.start', entity: { type: 'task', id },
       summary: `Started ${quoted(task.title)} until ${clockOf(until)}`, reason: { session_id: row.id, until, short: [] },
     }, () => {
@@ -366,7 +368,7 @@ export function startSession(db, now, deps, { taskId, minutes, since, force = fa
         if (rest !== ended.rest_until) db.prepare('UPDATE focus_sessions SET rest_until = ? WHERE id = ?').run(rest, ended.id);
       }
     }, clock(deps, now));
-    const schedule = planAfter(db, 'focus.start', now, deps, link);
+    const schedule = planAfter(db, 'focus.start', now, deps, after);
     const short = shortNow(before, schedule, db);
     if (short.length) db.prepare('UPDATE journal SET reason = ? WHERE id = ?').run(JSON.stringify({ session_id: row.id, until, short: short.map((x) => x.task_id) }), journal.id);
     deps.emit('focus.changed', { session_id: row.id });
@@ -389,11 +391,11 @@ export function changeSession(db, now, deps, verb, { sessionId, actor, captureId
     const before = readPlan(db);
     let row;
     let journal;
-    let link;
+    let after;
     if (verb === 'complete') {
       ({ row } = facts(db, now, s, 'complete'));
       const task = taskOf(db, s.task_id);
-      ({ journal, link } = actOn(db, {
+      ({ journal, ...after } = actOn(db, {
         ...who({ actor, captureId }), verb: 'focus.complete', entity: { type: 'task', id: s.task_id },
         summary: `Marked ${quoted(task.title)} done after ${afterMinutes(row)}`,
       }, () => {
@@ -403,9 +405,9 @@ export function changeSession(db, now, deps, verb, { sessionId, actor, captureId
     } else {
       let ctx = {};
       if (verb === 'resume' && s.pause_kind === 'interruption') ctx = { until: resumeUntil(db, now, deps, s) };
-      ({ row, journal, link } = factStep(db, now, deps, s, verb, ctx, who({ actor, captureId })));
+      ({ row, journal, after } = factStep(db, now, deps, s, verb, ctx, who({ actor, captureId })));
     }
-    const schedule = planAfter(db, `focus.${verb}`, now, deps, link);
+    const schedule = planAfter(db, `focus.${verb}`, now, deps, after);
     deps.emit('focus.changed', { session_id: s.id });
     const view = sessionView(db, rowOf(db, s.id), now);
     return {
@@ -460,12 +462,12 @@ export function extendSession(db, now, deps, { minutes, force = false, sessionId
     const forced = check.verdict === 'no';
     const next = s.until + step * MIN;
     const { row } = facts(db, now, s, 'extend', { until: next });
-    const { journal, link } = actOn(db, {
+    const { journal, ...after } = actOn(db, {
       ...who({ actor, captureId }), verb: 'focus.extend', entity: { type: 'task', id: s.task_id }, planOnly: true, changed: () => true,
       summary: `${quoted(task.title)} until ${clockOf(next)}${forced ? ' anyway' : ''}`,
       reason: { session_id: s.id, asked: step, granted: step, verdict: check.verdict, forced, until_before: s.until, until_after: next, late: check.late.map((l) => l.task_id) },
     }, () => writeRow(db, row), clock(deps, now));
-    const schedule = planAfter(db, 'focus.extend', now, deps, link);
+    const schedule = planAfter(db, 'focus.extend', now, deps, after);
     deps.emit('focus.changed', { session_id: s.id });
     return { ok: true, granted_minutes: step, verdict: check.verdict, forced, session: sessionView(db, rowOf(db, s.id), now), schedule, moved: check.moved, late: check.late, journal };
   })();
@@ -509,8 +511,8 @@ export function advanceSessions(db, now, deps) {
     return 'closed';
   }
   const system = (verb, policy, reason, summary, row) => {
-    const { link } = actOn(db, { actor: 'system', verb, policy, images: false, whyNot: 'fact', entity: { type: 'task', id: s.task_id }, reason, summary }, () => writeRow(db, row), clock(deps, now));
-    planAfter(db, verb, now, deps, link);
+    const { journal: _line, ...after } = actOn(db, { actor: 'system', verb, policy, images: false, whyNot: 'fact', entity: { type: 'task', id: s.task_id }, reason, summary }, () => writeRow(db, row), clock(deps, now));
+    planAfter(db, verb, now, deps, after);
     deps.emit('focus.changed', { session_id: s.id });
   };
   if (s.state === 'running' && s.until <= now) {
