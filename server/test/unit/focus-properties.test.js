@@ -304,7 +304,7 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
 
       // F18: a stopped task rests: none of its blocks starts before the time it held ran out.
       for (const s of rows.filter((x) => x.rest_until !== null && x.rest_until > now)) {
-        if (rows.some((x) => x.task_id === s.task_id && (x.started_at > s.started_at || x.open === 1))) continue;
+        if (rows.some((x) => x.task_id === s.task_id && (x.started_at > s.started_at || (x.open === 1 && x.id !== s.id)))) continue;
         seen.rested += 1;
         const early = readPlan(db).blocks.filter((b) => b.task_id === s.task_id && b.start_ts >= now && b.start_ts < s.rest_until);
         assert.deepEqual(early, [], `${at}: ${s.task_id} rests until ${new Date(s.rest_until).toISOString()} now ${new Date(now).toISOString()} ${JSON.stringify(rows.map((x) => [x.id, x.task_id, x.state, x.ended_how, x.started_at, x.created_at]))} ${JSON.stringify(early)}`);

@@ -18,14 +18,15 @@ export const heldNow = (s, now) => s.state === 'running' || (s.state === 'paused
  * What the planner reads of focus sessions (focus-sessions.js): the open session while it holds its
  * time ({ task_id, from, until, state, paused_at }, the planner reads the first three), and the tasks
  * resting until the time a stopped or interrupted session had held runs out (task id → rest_until): a
- * start on the task since, or the time passing, ends it. Reads only.
+ * start on the task since (another session of it, later or open; an interrupted session is open
+ * and rests itself until resumed), or the time passing, ends it. Reads only.
  */
 export function sessionsForPlan(db, now) {
   const s = db.prepare("SELECT * FROM focus_sessions f WHERE open = 1 AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = f.task_id AND t.status IN ('todo', 'in_progress'))").get();
   const session = s && heldNow(s, now) && s.until > now ? { task_id: s.task_id, from: s.held_from ?? s.started_at, until: s.until, state: s.state, paused_at: s.paused_at } : null;
   const rested = {};
   for (const r of db.prepare(`SELECT f.task_id, f.rest_until FROM focus_sessions f WHERE f.rest_until > ?
-    AND NOT EXISTS (SELECT 1 FROM focus_sessions g WHERE g.task_id = f.task_id AND (g.started_at > f.started_at OR g.open = 1))`).all(now)) {
+    AND NOT EXISTS (SELECT 1 FROM focus_sessions g WHERE g.task_id = f.task_id AND (g.started_at > f.started_at OR (g.open = 1 AND g.id <> f.id)))`).all(now)) {
     rested[r.task_id] = Math.max(rested[r.task_id] ?? 0, r.rest_until);
   }
   return { session, rested };

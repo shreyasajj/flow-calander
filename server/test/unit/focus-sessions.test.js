@@ -402,6 +402,7 @@ test('paused fifteen minutes: its time is free again and Resume is still offered
   const s = currentSession(db, T0 + 36 * MIN);
   assert.deepEqual([s.state, s.pause_kind, s.held, s.paused_at], ['paused', 'interruption', false, T0 + 20 * MIN]);
   assert.ok(!blocksOf(db, 'a').some((b) => b.start_ts < T0 + 36 * MIN && b.end_ts > T0 + 36 * MIN), 'the held time is free');
+  assert.deepEqual(blocksOf(db, 'a').filter((b) => b.start_ts >= T0 + 36 * MIN && b.start_ts < T0 + 120 * MIN), [], 'and the task rests until the time it held runs out');
   assert.equal(advanceSessions(db, T0 + 3 * H, deps), null);
   assert.equal(advanceSessions(db, Date.UTC(2030, 0, 8, 5), deps), 'lapsed');
   assert.equal(task(db, 'a').done_minutes, 20);
@@ -525,6 +526,31 @@ test('undo of Reset My Day after a session gives the plan before back, or is ref
     } catch (e) {
       assert.ok(e instanceof UndoError && e.code === 'moved_on' && /Nothing was changed/.test(e.message), then);
       assert.deepEqual(ahead(db, now), just, then);
+    }
+  }
+});
+
+test('an interrupted, stopped, switched or released task rests: none of its blocks starts before rest_until (both day shapes); a resume lifts it', () => {
+  for (const off of [false, true]) {
+    for (const how of ['interrupt', 'stop', 'switch', 'release']) {
+      const name = `${off ? 'off' : 'on'} ${how}`;
+      const world = setup({ tasks: [{ id: 'a', duration_minutes: 90 }, { id: 'b', duration_minutes: 30 }] });
+      if (off) shapeOff(world);
+      const { db, deps } = world;
+      const { session } = startSession(db, T0, deps, { taskId: 'a', minutes: 90 });
+      let now = T0 + 20 * MIN;
+      if (how === 'switch') startSession(db, now, deps, { taskId: 'b' });
+      else if (how === 'release') {
+        changeSession(db, now, deps, 'pause');
+        now = T0 + 36 * MIN;
+        assert.equal(db.transaction(() => advanceSessions(db, now, deps))(), 'released', name);
+      } else changeSession(db, now, deps, how);
+      assert.deepEqual(sessionsForPlan(db, now).rested, { a: session.until }, name);
+      assert.deepEqual(blocksOf(db, 'a').filter((b) => b.start_ts >= now && b.start_ts < session.until), [], name);
+      if (how === 'interrupt' || how === 'release') {
+        changeSession(db, now + MIN, deps, 'resume');
+        assert.deepEqual(sessionsForPlan(db, now + MIN).rested, {}, `${name}: resumed`);
+      }
     }
   }
 });
