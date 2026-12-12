@@ -67,13 +67,13 @@ export function passOwed(db, now) {
 /**
  * One pass, in one transaction: the facts Today reads → wantedNudges → decide → the rows written, their
  * words made, an in_app delivery for each row said. With the switch off (nudge.send at confirm): what
- * waits is withdrawn and the next pass on arms afresh. After the transaction, when anything was
- * written: deps.emit('nudges.changed'), and the revision that moves is the one the pass remembers, so
- * it does not wake itself. → { said: [nudge], cleared: [nudge], full }
+ * waits is withdrawn and the next pass on arms afresh. After the transaction, when something was said
+ * or something said was cleared (only then: a row that waits is not news): deps.emit('nudges.changed'),
+ * and the revision that moves is the one the pass remembers, so it does not wake itself. → { said: [nudge], cleared: [nudge], full }
  */
 export function pass(db, now, deps) {
   const out = db.transaction(() => passIn(db, now, deps))();
-  if (out.wrote) {
+  if (out.news) {
     deps.emit('nudges.changed');
     setKv(db, 'nudges_rev', String(revision(db)));
   }
@@ -112,7 +112,9 @@ function passIn(db, now, deps) {
   if (levelOf(db, deps, 'nudge.send') === 'confirm') {
     const waiting = db.prepare("UPDATE nudges SET status = 'withdrawn', why = 'off', updated_at = ? WHERE status IN ('pending', 'held')").run(now).changes;
     const disarmed = deleteKv(db, 'nudges_armed_at');
-    return { said: [], cleared: [], full: false, wrote: waiting > 0 || disarmed };
+    // What waited is withdrawn: nothing that was said changes, so the revision stays.
+    if (waiting > 0 || disarmed) setKv(db, 'nudges_rev', String(revision(db)));
+    return { said: [], cleared: [], full: false, news: false };
   }
   const { input, plan, profile, obligations, session, wanted } = wantedAt(db, now, deps, { onError: (e) => failed(db, now, e) });
   // Every row still open (a said one is cleared when it is no longer true, however long ago it was
@@ -131,23 +133,22 @@ function passIn(db, now, deps) {
   const before = new Map(rows.map((r) => [r.id, r]));
   const insert = db.prepare(`INSERT INTO nudges (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map((c) => `@${c}`).join(', ')})`);
   const update = db.prepare(`UPDATE nudges SET ${COLUMNS.filter((c) => c !== 'id').map((c) => `${c} = @${c}`).join(', ')} WHERE id = @id`);
-  let wrote = false;
   for (const r of after) {
     const old = before.get(r.id);
     if (!old) insert.run(toDb(r));
     else if (JSON.stringify(toDb(old)) !== JSON.stringify(toDb(r))) update.run(toDb(r));
-    else continue;
-    wrote = true;
   }
   const deliver = db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts, sent_at) VALUES (?, 'in_app', 'sent', 1, ?)");
   for (const { id } of decision.deliver) deliver.run(id, now);
-  if (!armed) wrote = setKv(db, 'nudges_armed_at', String(now)) || wrote;
+  if (!armed) setKv(db, 'nudges_armed_at', String(now));
   setKv(db, 'nudges_at', String(now));
   setKv(db, 'nudges_rev', String(revision(db)));
   const byId = new Map(after.map((r) => [r.id, r]));
   const said = decision.deliver.map(({ id }) => viewOf(byId.get(id), titles, now));
   const cleared = [...decision.resolve, ...decision.expire].filter((id) => before.get(id)?.status === 'sent').map((id) => viewOf(byId.get(id), titles, now));
-  return { said, cleared, full: true, wrote };
+  // News: something said, or something said no longer standing. What only waits is not.
+  const news = said.length > 0 || rows.some((r) => r.status === 'sent' && byId.get(r.id).status !== 'sent');
+  return { said, cleared, full: true, news };
 }
 
 /** Every title a nudge may name: tasks (open or not) and events. */

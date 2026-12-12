@@ -323,7 +323,7 @@ describe('the routes', () => {
 
   test('today says can.nudges and the nudge that is waiting: the highest level, newest first', async () => {
     const task = await newTask('Coached');
-    nudge('coach1', { subject_id: task.id, level: 1, sent_at: now - 30 * 1000 });
+    nudge('coach1', { kind: 'start', subject_id: task.id, level: 1, sent_at: now - 30 * 1000, reason: JSON.stringify([{ term: 'past_recommended_start', at: now - MIN, margin_minutes: 0 }]) });
     nudge('coach3', { kind: 'last_call', subject_id: task.id, level: 3, sent_at: now - 40 * 1000, reason: JSON.stringify([{ term: 'latest_start', at: now + 10 * MIN }, { term: 'deadline', deadline_ts: now + 3 * 60 * MIN, deadline_kind: 'hard' }]) });
     const { data } = await api('/today');
     assert.equal(data.can.nudges, true);

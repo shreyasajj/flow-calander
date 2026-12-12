@@ -96,6 +96,28 @@ test('a meeting added afterwards is said five minutes before it starts, once', (
   assert.equal(pass(db, T0 + 56 * MIN, deps).said.length, 0);
 });
 
+test('the revision moves only when something is said, cleared or answered', () => {
+  const { db, deps, emitted } = setup({ events: [{ id: 'm', start_ts: T0 + H, end_ts: T0 + 2 * H }] });
+  const news = () => emitted.filter((x) => x === 'nudges.changed').length;
+  pass(db, T0, deps);
+  assert.equal(news(), 0, 'arming and a row that waits are not news');
+  addEvent(db, { id: 'n', start_ts: T0 + 3 * H, end_ts: T0 + 4 * H });
+  bumpRevision(db);
+  pass(db, T0 + MIN, deps);
+  assert.equal(news(), 0, 'a new row that waits is not news either');
+  assert.equal(passOwed(db, T0 + MIN), false);
+  pass(db, T0 + 55 * MIN, deps);
+  assert.equal(news(), 1, 'said');
+  pass(db, T0 + H, deps);
+  assert.equal(news(), 2, 'cleared at its time');
+  // A waiting row withdrawn (its event gone): not news.
+  db.prepare("DELETE FROM events WHERE id = 'n'").run();
+  bumpRevision(db);
+  pass(db, T0 + H + MIN, deps);
+  assert.equal(byKind(db, 'leave').find((r) => r.subject_id === 'n').status, 'withdrawn');
+  assert.equal(news(), 2);
+});
+
 test('a pass with nothing changed and nothing due writes nothing, and is not owed', () => {
   const { db, deps, emitted } = setup({ tasks: [{ id: 'report' }] });
   pass(db, T0, deps);
