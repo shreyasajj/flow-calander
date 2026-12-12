@@ -93,7 +93,7 @@ export const MUTATIONS = {
   },
   'the lists are not cut for the session': {
     file: 'plan-properties.test.js',
-    edits: [['src/plan.js', '      for (const list of [free.work, free.personal]) cut(list, block.start_ts, block.end_ts);\n      for (const list of [pads.work, pads.personal]) cutExact(list, block.start_ts, block.end_ts);\n', '']],
+    edits: [['src/plan.js', '      for (const list of [free.work, free.personal]) cut(list, from, to);\n      for (const list of [pads.work, pads.personal]) cutExact(list, from, to);\n', '']],
     must: ['session: nothing else is planned inside a running session'],
   },
   // 6b Task 19: another half hour.
