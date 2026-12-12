@@ -49,7 +49,7 @@ export function installNudges(app, { db, deps, now, actorOf }) {
     return res.json(listNudges(db, now(), { limit, before }));
   });
 
-  app.get('/api/nudges/pending', (req, res) => res.json(pendingNudges(db, now())));
+  app.get('/api/nudges/pending', (req, res) => res.json(pendingNudges(db, now(), deps)));
 
   app.post('/api/nudges/answer', (req, res) => {
     res.locals.journaled = true;

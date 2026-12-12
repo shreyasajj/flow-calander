@@ -348,6 +348,27 @@ test('pending: each alarm as the passes to come would say it, through quiet, a s
   assert.deepEqual(next().alarm.at, due + 5 * MIN);
 });
 
+test('pending: with the plan, an alarm waits for its task to be workable; without it, as before (E6)', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 60, deadline_ts: T0 + 3 * DAY, deadline_kind: 'soft' }], events: [{ id: 'w', start_ts: T0 - H, end_ts: T0 + H }] });
+  pass(db, T0, deps);
+  const upNext = (d) => pendingNudges(db, T0, d).nudges.find((x) => x.kind === 'up_next');
+  const block = db.prepare("SELECT start_ts FROM schedule_blocks WHERE task_id = 'report' ORDER BY start_ts").get().start_ts;
+  assert.equal(block, T0 + H, 'planned as the meeting ends');
+  // Due five minutes before its block, while the meeting runs: the pass holds it until the block starts.
+  assert.equal(upNext().alarm.at, block - 5 * MIN);
+  assert.equal(upNext(deps).alarm.at, block);
+  // A start held as not workable with no end known: none without the plan; with it, when the meeting ends.
+  db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, level, due_at, expires_at, title, body, detail, reason, status, why, created_at, updated_at)
+    VALUES ('st', 'start:report:x', 'start', 'task', 'report', 1, ?, ?, 'T', 'B', 'D', '[]', 'held', 'not_workable', 0, 0)`).run(T0 - MIN, T0 + 5 * H);
+  const start = (d) => pendingNudges(db, T0, d).nudges.find((x) => x.id === 'st').alarm;
+  assert.equal(start(), null);
+  assert.equal(start(deps).at, T0 + H);
+  // Reading writes nothing.
+  const before = changes(db);
+  pendingNudges(db, T0, deps);
+  assert.equal(changes(db), before);
+});
+
 test('quiet: minutes, until, and what it refuses', () => {
   const { db, deps } = setup();
   assert.equal(setQuiet(db, T0, deps, { minutes: 120 }).quiet_until, T0 + 2 * H);

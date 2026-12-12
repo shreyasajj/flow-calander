@@ -4,6 +4,8 @@ process.env.TZ = 'UTC';
 // judged against a yardstick read before and after (plan-corpus.js, E4). With nothing due a tick only
 // asks whether a pass is owed: under 1 ms. A full pass reads Today's facts and decides: within half
 // as much again as reading Today itself, and 5 ms (a ratio: both slow together on a busy machine).
+// What waits, as the phone reads it (GET /api/nudges/pending, with the plan's workable facts, E6):
+// within one reading of Today (a ratio too).
 // And no write route runs a pass: only the tick.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,7 +19,7 @@ import { replan } from '../../src/scheduler.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { readToday } from '../../src/today.js';
-import { pass, passOwed } from '../../src/nudge-store.js';
+import { pass, passOwed, pendingNudges } from '../../src/nudge-store.js';
 import { scenario, ids, cpuLowest, yardstick, judgeBudget, reportBudget, withinBudget, REGRESSION } from '../support/plan-corpus.js';
 
 const hours = (days, start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: days.includes(d), start, end }]));
@@ -25,8 +27,10 @@ const SETTINGS = { horizonDays: 30, workHours: hours(['mon', 'tue', 'wed', 'thu'
 
 /** A full pass's cost over Today's, recorded on the quiet machine (the highest of three runs on 2026-12-12: 12.3 ms over 17.4): a doubling fails. */
 const FULL_OVER_TODAY = 0.71;
+/** What waits over Today, recorded likewise (the highest of three runs on 2026-12-12: 1.4 ms over 17.8, 13 rows waiting). */
+const PENDING_OVER_TODAY = 0.08;
 
-test('a tick with nothing due costs under 1 ms; a full pass on 200 tasks is within Today × 1.5 + 5 ms', (t) => {
+test('a tick with nothing due costs under 1 ms; a full pass on 200 tasks is within Today × 1.5 + 5 ms; what waits within Today', (t) => {
   const input = scenario(1, { tasks: 200, events: 60, horizonDays: 30, with: { hard: 0.5 } });
   const db = new Database(':memory:');
   migrate(db, MIGRATIONS);
@@ -51,8 +55,12 @@ test('a tick with nothing due costs under 1 ms; a full pass on 200 tasks is with
   const before = yardstick();
   const today = cpuLowest(() => readToday(db, input.now, deps));
   const full = cpuLowest(() => pass(db, input.now, deps));
+  const waiting = pendingNudges(db, input.now, deps).nudges;
+  assert.ok(waiting.some((n) => n.kind === 'up_next' || n.kind === 'start'), 'an up-next or start waits: the workable facts are read');
+  const pending = cpuLowest(() => pendingNudges(db, input.now, deps));
   const after = yardstick();
-  console.log(`nudges: nothing due ${idle.lowest.toFixed(3)} ms; full pass ${full.lowest.toFixed(1)} ms; Today ${today.lowest.toFixed(1)} ms (lowest of nine)`);
+  console.log(`nudges: nothing due ${idle.lowest.toFixed(3)} ms; full pass ${full.lowest.toFixed(1)} ms; what waits (${waiting.length}) ${pending.lowest.toFixed(1)} ms; Today ${today.lowest.toFixed(1)} ms (lowest of nine)`);
+  reportBudget(t, `what waits (Today ${today.lowest.toFixed(1)} ms)`, pending, judgeBudget({ ms: pending.lowest, budget: () => Math.min(today.lowest, today.lowest * PENDING_OVER_TODAY * REGRESSION), yardstick: [before, after], ratio: true }));
   reportBudget(t, `a full pass (Today ${today.lowest.toFixed(1)} ms)`, full, judgeBudget({ ms: full.lowest, budget: (scale) => Math.min(today.lowest * 1.5 + 5 * scale, today.lowest * FULL_OVER_TODAY * REGRESSION), yardstick: [before, after], ratio: true }));
 });
 

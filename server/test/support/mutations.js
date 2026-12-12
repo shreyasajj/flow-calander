@@ -230,6 +230,17 @@ export const MUTATIONS = {
     edits: [['src/nudges.js', 'level: way ? 2 : 1, estimated: false', 'level: 2, estimated: false']],
     must: ['N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, and a day has at most one per event or pin start'],
   },
+  // Phase 7b E6: the phone's prediction knows when a task cannot be worked on, and is what the pass says.
+  'the prediction ignores whether the task can be worked on': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', 'const judged = workable && HELD_UNWORKABLE.has(r.kind);', 'const judged = false;']],
+    must: ['N22 the phone is not told to ring while the task cannot be worked on: no up-next or start is predicted at a moment its task is not workable'],
+  },
+  'the prediction ignores the budget': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', 'const sound = r.level > 0 && !overBudget(log, r, at, dayOf(at));', 'const sound = r.level > 0;']],
+    must: ['N23 what is predicted is what is said: with nothing changed, each leave, last call and at-risk is delivered at its predicted time, sounding as predicted, and one predicted none is not delivered'],
+  },
   // Phase 7 Task 11: why a date does not fit.
   'an issue is explained from another task': {
     file: 'today.test.js',

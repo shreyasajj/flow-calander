@@ -3,7 +3,7 @@ process.env.TZ = 'UTC';
 // (wantedNudges), each kind with a fixture built by hand.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { wantedNudges, decide, applyDecision, passes, contextOf, answerFields, alarmsOf, KINDS, CONTEXTS, TIME_OFF, LAST_CALL_MS } from '../../src/nudges.js';
+import { wantedNudges, decide, applyDecision, passes, contextOf, answerFields, alarmsOf, workableFacts, KINDS, CONTEXTS, TIME_OFF, LAST_CALL_MS } from '../../src/nudges.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { planSchedule } from '../../src/plan.js';
 import { TIME_OFF_TITLE } from '../../src/time-off.js';
@@ -558,4 +558,38 @@ test('alarmsOf: when the phone rings what waits, through silence, night, time of
   // A gentle leave counts as gentle; level 2 is not counted against the gentle budget.
   const mixed = alarmsOf([row('e', { kind: 'leave', level: 2 }), row('a'), row('b', { due_at: T + MIN })], facts(), T - HOUR);
   assert.deepEqual([...mixed.values()].map((x) => x.sound), [true, true, true]);
+});
+
+test('alarmsOf with the plan: an up-next not workable at its time rings at its block; a start rings when it first can be worked on, or not at all (E6, N22)', () => {
+  const dayOf = (t) => ({ from: t - (t % (24 * HOUR)), to: t - (t % (24 * HOUR)) + 24 * HOUR });
+  const now = at(0, 10);
+  const report = task('report', { deadline_ts: at(0, 20), deadline_kind: 'hard' });
+  const meeting = { id: 'm', title: 'Meeting', start_ts: at(0, 11), end_ts: at(0, 12, 30) };
+  const inp = input({ tasks: [report], events: [meeting], now });
+  const p = plan({ blocks: [block('r1', 'report', at(0, 12, 30), at(0, 13, 30))] });
+  const facts = { night: [], events: [], quietUntil: null, session: null, silenced: new Map(), sounding: [], dayOf, ...workableFacts(inp, p) };
+  const row = (id, fields) => ({ id, key: id, subject_type: 'task', subject_id: 'report', level: 1, status: 'pending', held_until: null, why: null, expires_at: at(0, 19), ...fields });
+  const upNext = row('u', { kind: 'up_next', due_at: at(0, 12, 25), expires_at: at(0, 12, 45), reason: [{ term: 'planned_next', start_ts: at(0, 12, 30), end_ts: at(0, 13, 30) }] });
+  const start = row('s', { kind: 'start', due_at: at(0, 11, 15), reason: [] });
+  const held = row('h', { kind: 'start', status: 'held', why: 'not_workable', held_until: null, due_at: at(0, 10, 30), reason: [] });
+  const leave = row('l', { kind: 'leave', subject_type: 'event', subject_id: 'm', level: 2, due_at: at(0, 10, 55), expires_at: at(0, 11), reason: [] });
+  // Each alone: two gentle rows about one task at one moment would be the budget's to judge.
+  const got = new Map([upNext, start, held, leave].map((r) => [r.id, alarmsOf([r], facts, now).get(r.id)]));
+  assert.deepEqual(got.get('u'), { at: at(0, 12, 30), sound: true }, 'at its block, as the pass holds it');
+  assert.deepEqual(got.get('s'), { at: at(0, 12, 30), sound: true }, 'when the meeting ends');
+  assert.deepEqual(got.get('h'), { at: now, sound: true }, 'held with no end known, workable now: rings now');
+  assert.deepEqual(got.get('l'), { at: at(0, 10, 55), sound: true }, 'a leave is not judged so');
+  // Not workable before it expires: no alarm. A block's start past its own time: none either.
+  assert.equal(alarmsOf([{ ...start, expires_at: at(0, 12, 30) }], facts, now).get('s'), null);
+  assert.equal(alarmsOf([{ ...upNext, due_at: at(0, 12, 40), reason: [{ term: 'planned_next', start_ts: at(0, 12, 30), end_ts: at(0, 13, 30) }] }], { ...facts, workable: () => false }, now).get('u'), null);
+  // A task that is gone is never workable; without the plan's facts (an older caller), as before.
+  assert.equal(alarmsOf([{ ...start, subject_id: 'gone' }], facts, now).get('s'), null);
+  const plain = { ...facts, workable: undefined, moments: undefined };
+  assert.deepEqual(alarmsOf([start], plain, now).get('s'), { at: at(0, 11, 15), sound: true });
+  assert.equal(alarmsOf([held], plain, now).get('h'), null);
+  // The moments are what ends or starts ahead: the meeting's end, the windows' starts, an earliest start.
+  const later = { ...report, earliest_start_ts: at(0, 15, 10) };
+  const m = workableFacts({ ...inp, tasks: [later] }, p).moments;
+  assert.ok(m.includes(at(0, 12, 30)) && m.includes(at(0, 18)) && m.includes(at(0, 15, 10)) && m.every((x) => x > now), m.join());
+  assert.deepEqual(alarmsOf([{ ...start, due_at: at(0, 14) }], { ...facts, ...workableFacts({ ...inp, tasks: [later] }, p) }, now).get('s'), { at: at(0, 15, 10), sound: true });
 });

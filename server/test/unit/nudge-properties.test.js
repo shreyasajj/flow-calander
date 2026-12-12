@@ -13,7 +13,7 @@ import { ledger } from '../support/ledger.js';
 import { planSchedule } from '../../src/plan.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { doableTasks } from '../../src/next-action.js';
-import { wantedNudges, decide, applyDecision, contextOf, answerFields, alarmsOf, ANSWERS, HELD_UNWORKABLE, TIME_OFF, TERMS, CONTEXTS } from '../../src/nudges.js';
+import { wantedNudges, decide, applyDecision, contextOf, answerFields, alarmsOf, workableFacts, ANSWERS, HELD_UNWORKABLE, TIME_OFF, TERMS, CONTEXTS } from '../../src/nudges.js';
 import { nudgeWords, saidBack, NEVER, LIMITS } from '../../src/nudge-words.js';
 
 const MIN = 60 * 1000;
@@ -28,6 +28,9 @@ const CORPUS = [
   ...[...range(1, 300).map((seed) => [seed, { with: FIELDS, day: {} }]), ...range(1001, 1100).map((seed) => [seed, { tasks: 60, events: 40, horizonDays: 10, with: FIELDS, day: {} }])].filter((_, i) => i % 2 === 0),
 ];
 const MOMENTS = 24;
+/** The frozen walk (N23): every FROZEN_EVERY-th scenario, from its FROZEN_AT-th moment. */
+const FROZEN_EVERY = 4;
+const FROZEN_AT = 6;
 
 const LEAD = 5 * MIN;
 
@@ -171,14 +174,18 @@ function walkOne(i, seed, options) {
       if (r.kind === 'up_next' && wanted.some((w) => w.kind === 'up_next' && w.subject.id === r.subject_id)) L.tally('withdrawn by a moved block');
     }
     for (const id of decision.expire) if (heldBy.has(id)) L.tally('held, then dropped as no longer true');
-    const c = { seed, label, input, plan: result, obligations, wanted, again, before, after: rows, decision, redecided, context, delivered, log, answered, silenced, slipped, done, session: held, doable, day, titles, words, said };
-    said = [];
-    for (const [name, fn] of Object.entries(NUDGE_RULES)) L.check(name, label, () => fn(c, { TERMS, plan, NEVER, LIMITS }));
+    // What the phone is told (as GET /api/nudges/pending tells it: with the plan's workable facts).
     const waiting = rows.filter((r) => r.status === 'pending' || r.status === 'held');
     const predicted = alarmsOf(waiting, {
       night, events: input.events, quietUntil, session: held, silenced, dayOf: localDay,
       sounding: log.filter((x) => x.at >= now - DAY).map((x) => ({ at: x.at, level: x.level, subject: x.subject })),
+      ...workableFacts(input, result),
     }, now);
+    // A frozen walk for a share of the seeds (N23): nothing changes from here, the clock is stepped to each predicted time.
+    const frozen = i % FROZEN_EVERY === 0 && k === FROZEN_AT ? freeze(now, predicted) : null;
+    const c = { seed, label, input, plan: result, obligations, wanted, again, before, after: rows, decision, redecided, context, delivered, log, answered, silenced, slipped, done, session: held, doable, day, titles, words, said, waiting, predicted, frozen };
+    said = [];
+    for (const [name, fn] of Object.entries(NUDGE_RULES)) L.check(name, label, () => fn(c, { TERMS, plan, NEVER, LIMITS }));
     ahead = waiting.flatMap((r) => (predicted.get(r.id)
       ? [{ ...predicted.get(r.id), level: r.level, kind: r.kind, key: r.key, fact: r.fact, expires_at: r.expires_at, subject_type: r.subject_type, subject_id: r.subject_id, ...(r.kind === 'leave' ? { cause: causeOf(r, held) } : {}) }]
       : []));
@@ -214,6 +221,57 @@ function walkOne(i, seed, options) {
       worst.rung = { label: label0, day: new Date(Number(d)).toISOString().slice(0, 10), level2: two.length, ...dayHeld(d), causes: byCause(two.filter((x) => x.kind === 'leave')),
         changed: list.filter((x) => x.changed).length, changedLevel2: two.filter((x) => x.changed).length, rings: list.length };
     }
+  }
+
+  /**
+   * From `now`, with no change made: step the clock to each predicted time (the first dozen), plan,
+   * decide and apply as the pass does, and compare what is delivered with what was predicted for the
+   * kinds that are never held for workability (leave, last_call, at_risk). A row the passes moved or
+   * withdrew (its facts changed as time went by) is set aside, and so is any prediction at or after
+   * the time a moved row was predicted to sound (its budget counted that row). → { judged, moved, failures: [text] }
+   */
+  function freeze(now, predicted) {
+    let fid = 0;
+    let fRows = rows;
+    let fBlocks = blocks;
+    const tracked = rows.filter((r) => (r.status === 'pending' || r.status === 'held') && ['leave', 'last_call', 'at_risk'].includes(r.kind));
+    // Every predicted time is stepped to (what rings between counts against the hour's budget); only the tracked kinds are judged.
+    const times = [...new Set([...predicted.values()].flatMap((p) => (p ? [p.at] : [])))].filter((t) => t > now).sort((a, b) => a - b).slice(0, 12);
+    const moved = new Set();
+    const seen = new Map();
+    const failures = [];
+    for (const t of times) {
+      const fInput = { ...input, now: t };
+      const fHeld = session && session.until > t ? session : null;
+      const fPlan = planSchedule({ ...fInput, previous: fBlocks, options: false, ...(fHeld ? { session: fHeld } : {}), makeId: () => `f${++fid}` });
+      fBlocks = fPlan.blocks;
+      const fObl = obligationsOf(fInput, fPlan, { checks: 8, wholePlans: 0, confirm: 0 });
+      const fWanted = wantedNudges({ input: fInput, plan: fPlan, obligations: fObl, unknowns: [], lead: LEAD, session: fHeld, resting: {} });
+      const dueIds = new Set(fWanted.filter((w) => w.due_at <= t && HELD_UNWORKABLE.has(w.kind)).map((w) => w.subject.id));
+      const fDoable = doableTasks(fInput, fPlan, fObl, fInput.tasks.filter((x) => dueIds.has(x.id)));
+      const fContext = contextOf({ input: fInput, night, session: fHeld, quietUntil }, t);
+      const d = decide(fWanted, fRows, fContext, t, { armed: true, doable: fDoable, day: localDay(t), makeId: () => `fn${++fid}` });
+      for (const x of [...d.move, ...d.withdraw, ...d.revive]) moved.add(x.id);
+      for (const { id, quiet } of d.deliver) seen.set(id, { at: t, quiet });
+      fRows = applyDecision(fRows, d, t, {});
+    }
+    let judged = 0;
+    const last = times.at(-1) ?? now;
+    // A row moved or withdrawn before a prediction's time also changes that prediction's budget: set aside too.
+    const movedAt = Math.min(...rows.filter((r) => moved.has(r.id) && predicted.get(r.id)?.sound).map((r) => predicted.get(r.id).at));
+    for (const r of tracked) {
+      const p = predicted.get(r.id);
+      if (moved.has(r.id) || (p && p.at >= movedAt)) continue;
+      const got = seen.get(r.id);
+      if (p === null) {
+        judged++;
+        if (got) failures.push(`${r.key} predicted no alarm, delivered at ${got.at}`);
+      } else if (p.at <= last) {
+        judged++;
+        if (!got || got.at !== p.at || got.quiet !== !p.sound) failures.push(`${r.key} predicted ${JSON.stringify(p)}, delivered ${JSON.stringify(got ?? null)}`);
+      }
+    }
+    return { judged, moved: moved.size, failures };
   }
 
   function nextMoment(now) {

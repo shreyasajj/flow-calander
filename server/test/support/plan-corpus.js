@@ -8,11 +8,11 @@ import { test } from 'node:test';
 import { NOT_JUDGED } from './ledger.js';
 import { GRID_MS, FREEZE_MINUTES, taskOrder, hardOrder } from '../../src/plan.js';
 import { obligationsOf, walksOf } from '../../src/obligations.js';
-import { freedomOf } from '../../src/freedom.js';
+import { freedomOf, workableAt } from '../../src/freedom.js';
 import { nextAction } from '../../src/next-action.js';
 import { checkSpan, checkExtension, blockReasons } from '../../src/today.js';
 import { runIntent } from '../../src/intents.js';
-import { wantedNudges } from '../../src/nudges.js';
+import { wantedNudges, HELD_UNWORKABLE } from '../../src/nudges.js';
 import { planSchedule, localAt as planLocalAt, windowsFromHours } from '../../src/plan.js';
 
 const MIN = 60 * 1000;
@@ -3141,6 +3141,19 @@ export const NUDGE_RULES = {
       assert.ok(!seen.has(k), `${c.label}: two sounding ${k}`);
       seen.add(k);
     }
+  },
+  'N22 the phone is not told to ring while the task cannot be worked on: no up-next or start is predicted at a moment its task is not workable'(c) {
+    const judged = c.waiting.filter((r) => HELD_UNWORKABLE.has(r.kind) && c.predicted.get(r.id));
+    if (!judged.length) return NOT_JUDGED;
+    for (const r of judged) {
+      const { at } = c.predicted.get(r.id);
+      const task = c.input.tasks.find((t) => t.id === r.subject_id);
+      assert.ok(task && workableAt(c.input, c.plan, task, at), `${c.label}: ${r.key} predicted at ${at}, when its task cannot be worked on`);
+    }
+  },
+  'N23 what is predicted is what is said: with nothing changed, each leave, last call and at-risk is delivered at its predicted time, sounding as predicted, and one predicted none is not delivered'(c) {
+    if (!c.frozen?.judged) return NOT_JUDGED;
+    assert.deepEqual(c.frozen.failures, [], `${c.frozen.failures.length} of ${c.frozen.judged} predictions broken: ${c.frozen.failures.join("; ")}`);
   },
   'N19 not going, not announced: no leave for an event marked free or declined, and removing such events changes no other leave\'s level'(c) {
     // Every fourth event of the step taken as one the owner does not attend (the walk's own rows are

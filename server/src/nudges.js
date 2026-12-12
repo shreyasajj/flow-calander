@@ -5,8 +5,9 @@
 // said and answered, and with where the owner is, and says what to create, move, withdraw, hold,
 // expire and deliver. A nudge exists because a fact is true, is delivered only while acting on it can
 // still change something, and is said once. There is no rule table and no timer that raises a level.
-import { boundaries, eventTravel } from './freedom.js';
-import { confirmLatest } from './obligations.js';
+import { boundaries, eventTravel, workableAt } from './freedom.js';
+import { confirmLatest, windowsOf } from './obligations.js';
+import { areaLists } from './plan.js';
 import { travelOf } from './plan-shape.js';
 import { TERMS as NEXT_TERMS } from './next-action.js';
 
@@ -346,25 +347,43 @@ export function decide(wanted, rows, context, now, { armed, doable, day, makeId 
  * from its time (a held row: when it is released; none known: no alarm), after a Not now's silence
  * (never a leave's, nor level 3's), then held on by night, time off, quiet and the session's end
  * (passes), and whether it sounds by the budget (level 0 never does), in time order after what was
- * said. Not predicted: whether its task can be worked on then (judged at its time by the pass).
+ * said. With `workable` (workableFacts; Phase 7b E6), an up-next or start whose task cannot be
+ * worked on at that time moves as the pass would hold it: an up-next to its block's start, a start
+ * (and one held as not workable with no end known, from now) to the first of `moments` at which it
+ * can, none before it expires: no alarm; the contexts are then applied again, to a fixed point. The
+ * limit: the pass asks doableNow, which also wants the task's smallest block to fit before the next
+ * firm thing; this asks workableAt alone, so in that one case an alarm can ring a little early.
  * rows: pending and held rows. facts = { night: [{ start_ts, end_ts }], events (time off among them),
  * quietUntil, session: { until } | null, silenced: Map(subject → until), sounding: [{ at, level,
- * subject }] (said aloud in the last day), dayOf(at) → { from, to } (the owner's day) }
+ * subject }] (said aloud in the last day), dayOf(at) → { from, to } (the owner's day), workable?:
+ * (row, at) → boolean, moments?: [ts] ascending }
  * → Map(id → { at, sound } | null)
  */
 export function alarmsOf(rows, facts, now) {
-  const { night, events, quietUntil, session, silenced, sounding, dayOf } = facts;
+  const { night, events, quietUntil, session, silenced, sounding, dayOf, workable, moments = [] } = facts;
   const timed = [];
   const out = new Map();
   for (const r of rows) {
     const holdAt = (t) => passes(r, contextOf({ input: { events }, night, session, quietUntil }, t));
-    let at = r.status === 'held' ? r.held_until : r.due_at;
+    const judged = workable && HELD_UNWORKABLE.has(r.kind);
+    let at = r.status === 'held' ? r.held_until ?? (judged && r.why === 'not_workable' ? now : null) : r.due_at;
     if (at != null) {
       at = Math.max(at, now);
       const silent = r.kind === 'leave' || r.level >= 3 ? null : silenced.get(subjectOf(r));
       if (silent > at) at = silent;
-      // Each context that holds it moves it to that context's end, until none does (each ends later).
-      for (let held = holdAt(at); held; held = holdAt(at)) at = held.until;
+      // Each context that holds it moves it to that context's end, until none does (each ends later);
+      // then, when its task cannot be worked on, to when it can, and the contexts again.
+      for (;;) {
+        for (let held = holdAt(at); held; held = holdAt(at)) at = held.until;
+        if (!judged || at >= r.expires_at || workable(r, at)) break;
+        const start = r.kind === 'up_next' ? r.reason.find((t) => t.term === 'planned_next')?.start_ts : null;
+        const next = r.kind === 'up_next' ? (start > at ? start : null) : moments.find((m) => m > at) ?? null;
+        if (next === null) {
+          at = null;
+          break;
+        }
+        at = next;
+      }
     }
     if (at === null || at >= r.expires_at) out.set(r.id, null);
     else timed.push([r, at]);
@@ -377,6 +396,27 @@ export function alarmsOf(rows, facts, now) {
     if (sound) log.push({ at, level: r.level, subject: subjectOf(r), predicted: true });
   }
   return new Map(rows.map((r) => [r.id, out.get(r.id)]));
+}
+
+/**
+ * What alarmsOf needs to know when a task can be worked on, from the input and the stored plan (a
+ * read; no plan is made): workable(row, at) → workableAt for the row's task (a task gone: never), and
+ * the moments after now at which that may change: the ends of events, busy time and pins (with their
+ * way back), the starts of the windows, and earliest starts.
+ */
+export function workableFacts(input, plan) {
+  const tasks = new Map(input.tasks.map((t) => [t.id, t]));
+  const lists = areaLists(windowsOf(input));
+  const moments = [
+    ...input.events.map((e) => e.end_ts), ...(input.busy ?? []).map((x) => x.end_ts),
+    ...plan.blocks.filter((b) => b.locked).map((b) => b.end_ts + travelOf(tasks.get(b.task_id)).after),
+    ...Object.values(lists).flatMap((list) => list.map(([start]) => start)),
+    ...input.tasks.map((t) => t.earliest_start_ts ?? -Infinity),
+  ];
+  return {
+    workable: (row, at) => tasks.has(row.subject_id) && workableAt(input, plan, tasks.get(row.subject_id), at),
+    moments: [...new Set(moments)].filter((t) => t > input.now).sort((a, b) => a - b),
+  };
 }
 
 /** Whether one more sounding delivery of `row` at `now` breaks the budget (Decision 13). */

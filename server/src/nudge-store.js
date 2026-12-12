@@ -3,11 +3,11 @@
 // and the readings of the list. The two tables are bookkeeping, not the owner's data: no journal
 // line for a pass; an answer that changes the owner's data is an ordinary act with its own line.
 // Takes the database as an argument; never imports ./db.js. deps = planInput's deps + { emit }.
-import { wantedNudges, decide, applyDecision, contextOf, answerFields, alarmsOf, ANSWERS, HELD_UNWORKABLE, FINAL, TIME_OFF } from './nudges.js';
+import { wantedNudges, decide, applyDecision, contextOf, answerFields, alarmsOf, workableFacts, ANSWERS, HELD_UNWORKABLE, FINAL, TIME_OFF } from './nudges.js';
 import { nudgeWords, actionsOf, saidBack, quietWords, becauseWords, quote, NO_LONGER } from './nudge-words.js';
 import { readFacts, dayEndOf } from './today.js';
 import { planInput, sessionsForPlan, actOn } from './scheduler.js';
-import { getKv, setKv, deleteKv, revision } from './plan-store.js';
+import { getKv, setKv, deleteKv, revision, readPlan } from './plan-store.js';
 import { profileValues } from './profile.js';
 import { readDayModel } from './day-profiles.js';
 import { expandBusy, dayOf, daySpan } from './day-windows.js';
@@ -389,15 +389,20 @@ export function addMessage(db, now, message, kind, makeId) {
   return id;
 }
 
-/** What waits: pending and held rows due within 48 hours, soonest first, at most 60. → { now, alarms, lead_minutes, nudges } */
-export function pendingNudges(db, now) {
+/**
+ * What waits: pending and held rows due within 48 hours, soonest first, at most 60. With `deps`
+ * (planInput's), each alarm also waits for its task to be workable (workableFacts: the input and the
+ * stored plan, read; no plan is made). → { now, alarms, lead_minutes, nudges }
+ */
+export function pendingNudges(db, now, deps) {
   // Past PENDING_MAX, level 0 (never sounding) is dropped first, then the latest.
   const rows = db.prepare(`SELECT * FROM (SELECT *, rowid AS n FROM nudges WHERE status IN ('pending', 'held') AND due_at <= ? AND expires_at > ?
     ORDER BY level = 0, due_at, rowid LIMIT ?) ORDER BY due_at, n`).all(now + PENDING_AHEAD_MS, now, PENDING_MAX);
   const titles = titlesOf(db);
   const profile = profileValues(db);
   const waiting = rows.map(fromDb);
-  const alarms = alarmsOf(waiting, alarmFacts(db, now, profile), now);
+  const workable = deps && waiting.some((r) => HELD_UNWORKABLE.has(r.kind)) ? workableFacts(planInput(db, now, deps), readPlan(db)) : {};
+  const alarms = alarmsOf(waiting, { ...alarmFacts(db, now, profile), ...workable }, now);
   return { now, alarms: true, lead_minutes: profile.nudge.lead, nudges: waiting.map((r) => ({ ...viewOf(r, titles, now), alarm: alarms.get(r.id) })) };
 }
 

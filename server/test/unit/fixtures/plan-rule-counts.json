@@ -28,6 +28,10 @@
    6309,
    "bfa15c3a0ee7"
   ],
+  "N22 the phone is not told to ring while the task cannot be worked on: no up-next or start is predicted at a moment its task is not workable": [
+   5556,
+   "8a1f5ca5b285"
+  ],
   "N19 not going, not announced: no leave for an event marked free or declined, and removing such events changes no other leave's level": [
    5785,
    "936bbaea9341"
@@ -51,6 +55,10 @@
   "N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, and a day has at most one per event or pin start": [
    1789,
    "22051a2e6b3a"
+  ],
+  "N23 what is predicted is what is said: with nothing changed, each leave, last call and at-risk is delivered at its predicted time, sounding as predicted, and one predicted none is not delivered": [
+   72,
+   "635de45b1e65"
   ],
   "N18 a last call said without \"about\" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not": [
    170,
@@ -157,6 +165,10 @@
    6312,
    "b4074339145e"
   ],
+  "N22 the phone is not told to ring while the task cannot be worked on: no up-next or start is predicted at a moment its task is not workable": [
+   5534,
+   "aa2c5c300b99"
+  ],
   "N19 not going, not announced: no leave for an event marked free or declined, and removing such events changes no other leave's level": [
    5784,
    "a8401960b540"
@@ -180,6 +192,10 @@
   "N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, and a day has at most one per event or pin start": [
    1789,
    "5efeb94fac86"
+  ],
+  "N23 what is predicted is what is said: with nothing changed, each leave, last call and at-risk is delivered at its predicted time, sounding as predicted, and one predicted none is not delivered": [
+   72,
+   "635de45b1e65"
   ],
   "N18 a last call said without \"about\" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not": [
    173,
