@@ -255,6 +255,52 @@ test('the noise figure: sounding deliveries per simulated day, median and worst,
     const s = [...list].sort((a, b) => a - b);
     return s.length ? `median ${s[Math.floor(s.length / 2)]}, worst ${s[s.length - 1]}` : 'none';
   };
+  for (const n of ['said aloud: start', 'said aloud: last_call', 'said aloud: at_risk']) t.diagnostic(`${n}: ${L.count(n)}`);
   t.diagnostic(`noise over ${noise.all.length} days with a sound: all ${stat(noise.all)}; level 1 ${stat(noise[1])}; level 2 ${stat(noise[2])}; level 3 ${stat(noise[3])}`);
   assert.ok(noise[0].every((x) => x === 0), 'level 0 sounded');
+});
+
+/**
+ * Targeted: a start is rarely said over the corpus (the planner puts a block at a recommended start,
+ * and its up-next says it). Here obligations are made by hand, a fixed date each, with a recommended
+ * start up to four hours before its latest start and a margin or none, and time walks from one due
+ * moment to the next: a start and a last call about one date are never said within a quarter hour of
+ * each other, a start is never said after its last call, and "room to spare" only with a margin.
+ */
+test('a start and a last call about one date are never said within a quarter hour (targeted)', (t) => {
+  const rnd = seeded(7717);
+  const T0 = new Date(2030, 0, 7, 9).getTime();
+  const windows = Array.from({ length: 6 }, (_, d) => ({ start_ts: new Date(2030, 0, 7 + d, 0).getTime(), end_ts: new Date(2030, 0, 8 + d, 0).getTime(), area: 'work', discretionary: false }));
+  let starts = 0;
+  for (let k = 0; k < 300; k++) {
+    const latest = T0 + (2 + Math.floor(rnd() * 100)) * 15 * MIN;
+    const rec = latest - Math.floor(rnd() * 17) * 15 * MIN;
+    const margin = rnd() < 0.5 ? 0 : 15 * (1 + Math.floor(rnd() * 4));
+    const task = { id: 't', title: 'Report', priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: latest + 60 * MIN, deadline_kind: 'hard', created_at: 0 };
+    let rows = [];
+    let n = 0;
+    const said = [];
+    for (let now = T0, step = 0; now < latest && step < 12; step++) {
+      const o = { type: 'task', id: 't', title: 'Report', deadline_ts: task.deadline_ts, deadline_kind: 'hard', remaining_minutes: 60, margin_minutes: margin,
+        state: rec <= now ? 'due_to_start' : 'protected', latest_start: latest, recommended_start: rec, short_minutes: 0, planned_start: null, planned_end: null };
+      const inp = { tasks: [task], events: [], settings: { horizonDays: 7 }, now, windows, busy: [] };
+      const wanted = wantedNudges({ input: inp, plan: { blocks: [], issues: [], health: {} }, obligations: [o], unknowns: [], lead: LEAD });
+      const decision = decide(wanted, rows, { night: null, session: null, time_off: null, quiet: null }, now, { armed: true, doable: new Set(['t']), day: localDay(now), makeId: () => `r${++n}` });
+      rows = applyDecision(rows, decision, now, { words: (r) => nudgeWords(r.kind, r.reason, { now, titles: { t: 'Report' }, subject: { type: 'task', id: 't' } }) });
+      for (const { id, quiet } of decision.deliver) {
+        const r = rows.find((x) => x.id === id);
+        if (!quiet) said.push({ kind: r.kind, at: now, detail: r.detail });
+      }
+      const ahead = rows.filter((r) => r.status === 'pending' && r.due_at > now).map((r) => r.due_at);
+      if (!ahead.length) break;
+      now = Math.min(...ahead);
+    }
+    const start = said.find((x) => x.kind === 'start');
+    const call = said.find((x) => x.kind === 'last_call');
+    if (start) starts += 1;
+    if (start && call) assert.ok(call.at - start.at >= 15 * MIN, `case ${k}: a start at ${start.at} and a last call at ${call.at}`);
+    if (start) assert.equal(start.detail.includes('room to spare'), margin > 0, `case ${k}: ${start.detail}`);
+  }
+  assert.ok(starts >= 50, `starts said: ${starts}`);
+  t.diagnostic(`starts said: ${starts}`);
 });

@@ -30,7 +30,7 @@ test('each row of the table of words', () => {
   assert.deepEqual(say('up_next', [{ term: 'planned_next', start_ts: at(0, 19), end_ts: at(0, 20) }], { subject: task('shelf') }),
     ['Up next', 'Your next block starts at 7 PM.', '‘Shelf’ 7 PM to 8 PM.']);
   assert.deepEqual(say('start', [{ term: 'past_recommended_start', at: NOW }, FRIDAY], { subject: task('r') }),
-    ['A good time to start', 'Something with a date is best started now.', '‘Report’ is due Friday 12 PM. Starting now leaves room to spare.']);
+    ['A good time to start', 'Something with a date is best started now.', '‘Report’ is due Friday 12 PM.']);
   assert.deepEqual(say('last_call', [{ term: 'latest_start', at: at(0, 15, 40) }, FRIDAY], { subject: task('r') }),
     ['The last moment to start', 'Starting by 3:40 PM keeps a fixed date. After that it does not fit.', 'Starting ‘Report’ by 3:40 PM keeps Friday 12 PM. After that it does not fit.']);
   assert.deepEqual(say('at_risk', [{ term: 'at_risk', short_minutes: 90, options: 2 }, FRIDAY], { subject: task('r') }),
@@ -45,7 +45,9 @@ test('each row of the table of words', () => {
   assert.deepEqual(say('message', [{ tone: 'info' }]), ['Flow', 'A message is in Flow.', 'A message is in Flow.']);
   // An event that starts now, and a date tomorrow.
   assert.equal(say('leave', [{ term: 'starts', start_ts: NOW, end_ts: at(0, 15) }], { subject: { type: 'event', id: 'e' } })[1], 'Your 2:15 PM appointment starts now.');
-  assert.equal(say('start', [{ term: 'past_recommended_start', at: NOW }, { ...FRIDAY, deadline_ts: at(1, 9) }], { subject: task('r') })[2], '‘Report’ is due tomorrow 9 AM. Starting now leaves room to spare.');
+  assert.equal(say('start', [{ term: 'past_recommended_start', at: NOW, margin_minutes: 30 }, { ...FRIDAY, deadline_ts: at(1, 9) }], { subject: task('r') })[2], '‘Report’ is due tomorrow 9 AM. Starting now leaves room to spare.');
+  // With no margin (or a row from before the margin was kept), nothing is said of room to spare.
+  assert.equal(say('start', [{ term: 'past_recommended_start', at: NOW, margin_minutes: 0 }, FRIDAY], { subject: task('r') })[2], '‘Report’ is due Friday 12 PM.');
 });
 
 test('the answers each kind offers, with their buttons', () => {
@@ -69,7 +71,7 @@ test('a title with quotes, of 200 characters, or empty is cut and never breaks a
   assert.equal(quote(null), 'this');
   assert.equal(quote('  two\n lines  '), '‘two lines’');
   const reason = [{ term: 'past_recommended_start', at: NOW }, FRIDAY];
-  assert.equal(nudgeWords('start', reason, { now: NOW, titles: {}, subject: task('gone') }).detail, 'This is due Friday 12 PM. Starting now leaves room to spare.');
+  assert.equal(nudgeWords('start', reason, { now: NOW, titles: {}, subject: task('gone') }).detail, 'This is due Friday 12 PM.');
   const long = nudgeWords('last_call', [{ term: 'latest_start', at: at(0, 15, 40) }, FRIDAY], { now: NOW, titles: { r: 'y'.repeat(200) }, subject: task('r'), estimated: true });
   assert.ok(long.detail.length <= LIMITS.detail, long.detail);
 });
@@ -164,7 +166,8 @@ test('why, in one sentence, from the reason alone', () => {
   assert.equal(because('leave', [{ term: 'pinned' }, { term: 'starts', start_ts: at(0, 18), end_ts: at(0, 19) }], 'gym'), 'You pinned ‘Gym’ for 6 PM.');
   assert.equal(because('leave', [{ term: 'pinned' }, { term: 'leave_by', at: at(0, 17, 30), start_ts: at(0, 18) }], 'gym'), 'You pinned ‘Gym’ for 6 PM, and it takes until then to get there from 5:30 PM.');
   assert.equal(because('up_next', [{ term: 'planned_next', start_ts: at(0, 16), end_ts: at(0, 17) }]), '‘Report’ is the next thing planned, at 4 PM.');
-  assert.equal(because('start', [{ term: 'past_recommended_start', at: NOW }, FRIDAY]), '‘Report’ is due Friday 12 PM, and starting now leaves room to spare.');
+  assert.equal(because('start', [{ term: 'past_recommended_start', at: NOW, margin_minutes: 15 }, FRIDAY]), '‘Report’ is due Friday 12 PM, and starting now leaves room to spare.');
+  assert.equal(because('start', [{ term: 'past_recommended_start', at: NOW, margin_minutes: 0 }, FRIDAY]), '‘Report’ is due Friday 12 PM, and now is a good time to start.');
   assert.equal(because('last_call', [{ term: 'latest_start', at: at(0, 15, 40) }, FRIDAY]), 'Started after 3:40 PM, ‘Report’ does not fit before Friday 12 PM.');
   assert.equal(because('at_risk', [{ term: 'at_risk', short_minutes: 90, options: 0 }, FRIDAY]), '‘Report’ is 90 minutes short of Friday 12 PM.');
   assert.equal(because('day_clear', []), 'Nothing owed is left for today.');

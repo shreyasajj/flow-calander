@@ -2947,6 +2947,13 @@ export const NUDGE_RULES = {
       if (r.level === 3) assert.ok(r.kind === 'at_risk' || r.kind === 'last_call', `${c.label}: ${r.key} at level 3`);
       if (r.kind === 'last_call') assert.equal(r.level, 3, `${c.label}: ${r.key} a last call below level 3`);
     }
+    // A start and a last call about one date are never said within a quarter hour of each other.
+    for (const x of c.log.filter((y) => y.kind === 'start' && y.at === c.input.now)) {
+      for (const y of c.log.filter((z) => z.kind === 'last_call' && z.subject === x.subject && z.fact === x.fact)) assert.ok(Math.abs(y.at - x.at) >= 15 * MIN, `${c.label}: a start and a last call about ${x.subject} ${Math.abs(y.at - x.at) / MIN} minutes apart`);
+    }
+    for (const x of c.log.filter((y) => y.kind === 'last_call' && y.at === c.input.now)) {
+      for (const y of c.log.filter((z) => z.kind === 'start' && z.subject === x.subject && z.fact === x.fact)) assert.ok(Math.abs(y.at - x.at) >= 15 * MIN, `${c.label}: a start and a last call about ${x.subject} ${Math.abs(y.at - x.at) / MIN} minutes apart`);
+    }
     const seen = new Set();
     for (const x of c.log) {
       if (!['start', 'last_call', 'at_risk'].includes(x.kind)) continue;

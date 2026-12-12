@@ -32,6 +32,8 @@ const dayAndTime = (ts, now) => {
 };
 /** "Friday", "tomorrow", "today": the day of a date. */
 const dayOf = (ts, now) => dayWords(ts, now).replace(/^on /, '') || 'today';
+/** Whether a start leaves room to spare: its margin, when the reason holds one. */
+const spare = (reason) => term(reason, 'past_recommended_start')?.margin_minutes > 0;
 const about = (estimated) => (estimated ? 'about ' : '');
 const minutes = (n) => (n === 1 ? '1 minute' : `${n} minutes`);
 
@@ -73,7 +75,7 @@ const TEMPLATES = {
     };
   },
   start(reason, { name, due }) {
-    return { title: 'A good time to start', body: 'Something with a date is best started now.', detail: `${capital(name)} is due ${due}. Starting now leaves room to spare.` };
+    return { title: 'A good time to start', body: 'Something with a date is best started now.', detail: `${capital(name)} is due ${due}.${spare(reason) ? ' Starting now leaves room to spare.' : ''}` };
   },
   last_call(reason, { now, name, deadline, estimated }) {
     const by = `${about(estimated)}${sayTime(term(reason, 'latest_start').at)}`;
@@ -138,7 +140,7 @@ export function becauseWords(kind, reason, { now, titles = {}, subject = null })
       return leave ? `${capital(name)} starts at ${starts}, and getting there takes from ${sayTime(leave.at)}.` : `${capital(name)} starts at ${starts}.`;
     }
     case 'up_next': return `${capital(name)} is the next thing planned, at ${sayTime(term(reason, 'planned_next').start_ts)}.`;
-    case 'start': return `${capital(name)} is due ${due}, and starting now leaves room to spare.`;
+    case 'start': return spare(reason) ? `${capital(name)} is due ${due}, and starting now leaves room to spare.` : `${capital(name)} is due ${due}, and now is a good time to start.`;
     case 'last_call': return `Started after ${sayTime(term(reason, 'latest_start').at)}, ${name} does not fit before ${due}.`;
     case 'at_risk': return `${capital(name)} is ${minutes(term(reason, 'at_risk').short_minutes)} short of ${due}.`;
     case 'day_clear': return 'Nothing owed is left for today.';

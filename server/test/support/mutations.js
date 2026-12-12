@@ -165,6 +165,11 @@ export const MUTATIONS = {
     edits: [['src/nudges.js', "    if (r.kind !== 'leave' && r.level < 3 && silent > now) {", '    if (r.level < 3 && silent > now) {']],
     must: ['Not now on a task: the time to leave for its pinned block is still said; what it silences waits and is judged again'],
   },
+  'a start is said with its last call': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', ' && !(call && o.recommended_start > call.due_at - START_GAP_MS)) {', ') {']],
+    must: ['a start and a last call about one date are never said within a quarter hour (targeted)'],
+  },
   // Phase 7 Task 8: the words.
   'an up-next says still': {
     file: 'nudge-properties.test.js',

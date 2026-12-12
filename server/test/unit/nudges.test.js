@@ -110,7 +110,7 @@ test('recommended start at 4 PM with no block then: start at 4 PM until the late
   const start = wanted.find((n) => n.kind === 'start');
   assert.ok(o.recommended_start > at(0, 10), 'ahead');
   assert.deepEqual([start.key, start.level, start.due_at, start.expires_at], [`start:report:${at(1, 9)}`, 1, o.recommended_start, o.latest_start]);
-  assert.deepEqual(start.reason, [{ term: 'past_recommended_start', at: o.recommended_start }, { term: 'deadline', deadline_ts: at(1, 9), deadline_kind: 'soft' }]);
+  assert.deepEqual(start.reason, [{ term: 'past_recommended_start', at: o.recommended_start, margin_minutes: o.margin_minutes }, { term: 'deadline', deadline_ts: at(1, 9), deadline_kind: 'soft' }]);
   // A block of its own covering that moment: its up-next says it instead.
   const own = want(input({ tasks: [report] }), plan({ blocks: [block('r1', 'report', o.recommended_start, o.recommended_start + 60 * MIN)], health: { report: {} } }));
   assert.deepEqual(kinds(own), ['up_next']);
@@ -144,6 +144,20 @@ test('a hard date\'s last call is fifteen minutes before its latest start', () =
   const near = { ...inp, now: o.latest_start - 20 * MIN };
   const close = want(near, planSchedule({ ...near, previous: p.blocks, makeId: () => 'x' })).find((n) => n.kind === 'last_call');
   assert.deepEqual([close.level, close.estimated], [3, false]);
+});
+
+test('a start only well before its last call, and expiring at it; room to spare only with a margin', () => {
+  const report = task('report', { duration_minutes: 120, deadline_ts: at(3, 12), deadline_kind: 'hard' });
+  const inp = input({ tasks: [report] });
+  const o = (rec, margin) => ({ type: 'task', id: 'report', title: 'report', deadline_ts: at(3, 12), deadline_kind: 'hard', remaining_minutes: 120, margin_minutes: margin,
+    state: 'protected', latest_start: at(3, 10), recommended_start: rec, short_minutes: 0, planned_start: null, planned_end: null });
+  const wanted = (rec, margin = 0) => wantedNudges({ input: inp, plan: plan(), obligations: [o(rec, margin)], unknowns: [], lead: 5 * MIN }, { horizonMs: 4 * 24 * HOUR });
+  // The last call is due at 9:45 AM: a start at 9:45 or 9:31 is the last call's to say.
+  for (const rec of [at(3, 9, 45), at(3, 9, 31)]) assert.deepEqual(kinds(wanted(rec)), ['last_call'], new Date(rec).toISOString());
+  const [start, call] = wanted(at(3, 9, 30));
+  assert.deepEqual([start.kind, start.due_at, start.expires_at, call.kind, call.due_at], ['start', at(3, 9, 30), at(3, 9, 45), 'last_call', at(3, 9, 45)]);
+  assert.deepEqual(start.reason[0], { term: 'past_recommended_start', at: at(3, 9, 30), margin_minutes: 0 });
+  assert.equal(wanted(at(3, 8), 30)[0].reason[0].margin_minutes, 30);
 });
 
 test('a hard date the plan misses: at_risk and no start, no last call', () => {

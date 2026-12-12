@@ -19,6 +19,8 @@ export const TERMS = [...NEXT_TERMS, 'latest_start', 'starts', 'pinned', 'owed_d
 export const KINDS = ['leave', 'up_next', 'start', 'last_call', 'at_risk', 'day_clear', 'message'];
 /** A last call is said this long before the latest start. */
 export const LAST_CALL_MS = 15 * MIN;
+/** A start is said only this long before its last call, or not at all. */
+export const START_GAP_MS = 15 * MIN;
 /** A block's up-next is still worth saying this long after it started. */
 export const UP_NEXT_LATE_MS = 15 * MIN;
 /** How far ahead nudges are listed. */
@@ -116,31 +118,35 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     const subject = { type: 'task', id: task.id };
     const key = (kind) => `${kind}:${task.id}:${task.deadline_ts}`;
     const meets = o.state === 'due_to_start' || o.state === 'protected';
-    if (meets && o.recommended_start !== null && o.remaining_minutes > 0) {
-      const own = plan.blocks.some((b) => b.task_id === o.id && b.start_ts <= o.recommended_start && o.recommended_start < b.end_ts);
-      if (o.state === 'due_to_start' || (o.recommended_start > now && !own)) {
-        add({
-          key: key('start'), kind: 'start', subject, fact: factOf(task), level: 1, estimated: Boolean(o.estimated),
-          due_at: o.recommended_start, expires_at: o.latest_start ?? o.deadline_ts,
-          reason: [{ term: 'past_recommended_start', at: o.recommended_start }, deadlineTerm(task)],
-        });
-      }
-    }
+    // The last call of a fixed date: at stake whatever the planner confirms; unconfirmed, its time is
+    // said as "about". Near its moment the whole planner is asked (a few plans), early enough to find
+    // a latest start that the rest of the plan pulls earlier than the quick check's.
+    let call = null;
     if (meets && o.deadline_kind === 'hard' && o.latest_start !== null && o.latest_start > now && o.remaining_minutes > 0) {
-      // A fixed date's last call is at stake whatever the planner confirms; unconfirmed, its time is
-      // said as "about". Near its moment the whole planner is asked (a few plans), early enough to find
-      // a latest start that the rest of the plan pulls earlier than the quick check's.
       const near = o.latest_start - LAST_CALL_MS - CONFIRM_EARLY_MS <= now + CONFIRM_AHEAD_MS;
       const confirmed = near ? confirmLatest(input, plan, task, o.latest_start) : null;
       const latest = confirmed ?? o.latest_start;
       if (latest > now) {
-        add({
+        call = {
           key: key('last_call'), kind: 'last_call', subject, fact: factOf(task), level: 3, estimated: confirmed === null,
           due_at: latest - LAST_CALL_MS, expires_at: latest,
           reason: [{ term: 'latest_start', at: latest }, deadlineTerm(task)],
+        };
+      }
+    }
+    // Its start: a good time to begin, said only when it comes well before the last call (else the
+    // last call says it), and no later than that; "room to spare" only with a margin.
+    if (meets && o.recommended_start !== null && o.remaining_minutes > 0 && !(call && o.recommended_start > call.due_at - START_GAP_MS)) {
+      const own = plan.blocks.some((b) => b.task_id === o.id && b.start_ts <= o.recommended_start && o.recommended_start < b.end_ts);
+      if (o.state === 'due_to_start' || (o.recommended_start > now && !own)) {
+        add({
+          key: key('start'), kind: 'start', subject, fact: factOf(task), level: 1, estimated: Boolean(o.estimated),
+          due_at: o.recommended_start, expires_at: call?.due_at ?? o.latest_start ?? o.deadline_ts,
+          reason: [{ term: 'past_recommended_start', at: o.recommended_start, margin_minutes: o.margin_minutes }, deadlineTerm(task)],
         });
       }
     }
+    if (call) add(call);
     if (!stale && o.deadline_kind === 'hard' && (o.state === 'at_risk' || o.state === 'behind')) {
       const issue = (plan.issues ?? []).find((i) => i.task_id === o.id && (i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small'));
       add({
