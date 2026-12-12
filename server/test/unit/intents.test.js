@@ -892,3 +892,14 @@ test('resolveIntent: a sentence that could be a thought is a command only while 
   assert.equal(resolveIntent(db, 'time_for', 'give me another hour'), 'focus_extend');
   assert.equal(resolveIntent(db, 'time_for', 'do I have an hour'), 'time_for');
 });
+
+test('a focus command whose service fails for a reason of its own lets the failure through', () => {
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  const broken = () => { throw new Error('disk full'); };
+  assert.throws(() => runIntent(db, 'focus_pause', { now: NOW, text: 'pause focus', focus: broken }), /disk full/);
+  // The refusals the service names are said instead.
+  const refuse = (code) => () => { throw Object.assign(new Error('That session is over'), { code }); };
+  assert.equal(runIntent(db, 'focus_start', { now: NOW, text: 'start focus', focus: refuse('nothing_to_start') }).spoken, 'Nothing is ready to start right now. Nothing was changed.');
+  assert.equal(runIntent(db, 'focus_resume', { now: NOW, text: "i'm back", focus: refuse('invalid_transition') }).spoken, 'I could not do that: that session is over. Nothing was changed.');
+});
