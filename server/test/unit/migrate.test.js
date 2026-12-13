@@ -206,6 +206,25 @@ test('a failing migration names the backup to restore', () => {
   db.close();
 });
 
+test('a backup copies the Home Assistant token stored in clear; its name, its path and the messages that name it do not hold it', () => {
+  const dir = tmp();
+  const db = new Database(path.join(dir, 'flow.db'));
+  migrate(db, MIGRATIONS);
+  const token = 'test-token-abc123';
+  db.prepare("INSERT INTO settings (key, value) VALUES ('nudge_channel_token', ?)").run(token);
+  const next = { version: MIGRATIONS.length + 1, name: 'next', up() {} };
+  const result = migrate(db, [...MIGRATIONS, next], { backupDir: dir, now: () => 7 });
+  assert.equal(path.basename(result.backup), `flow-pre-v${next.version}-7.db`);
+  assert.ok(!JSON.stringify(result).includes(token));
+  // The copy holds the token, as the database does: both are what to protect (README).
+  const copy = new Database(result.backup, { readonly: true });
+  assert.equal(copy.prepare("SELECT value FROM settings WHERE key = 'nudge_channel_token'").get().value, token);
+  copy.close();
+  const broken = { version: next.version + 1, name: 'broken', up() { throw new Error('boom'); } };
+  assert.throws(() => migrate(db, [...MIGRATIONS, next, broken], { backupDir: dir, now: () => 8 }), (e) => e.message.includes('flow-pre-v') && !e.message.includes(token));
+  db.close();
+});
+
 test('a new database is not backed up', () => {
   const dir = tmp();
   const db = new Database(path.join(dir, 'flow.db'));

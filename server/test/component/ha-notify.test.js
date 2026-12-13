@@ -159,6 +159,29 @@ describe('set up, delivered, answered', () => {
     await ctx.server.api(`/events/${m.event.id}`, { method: 'DELETE' });
   });
 
+  test('the stored token is in no reply to any GET, no journal line and no backup name; it is in the database file', async () => {
+    // Every GET route the server has, read from its source, with each :param filled in.
+    const src = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../src');
+    const files = [...fs.readdirSync(src).map((f) => path.join(src, f)), ...fs.readdirSync(path.join(src, 'routes')).map((f) => path.join(src, 'routes', f))].filter((f) => f.endsWith('.js'));
+    const routes = [...new Set(files.flatMap((f) => [...fs.readFileSync(f, 'utf8').matchAll(/app\.get\(['`](\/api\/[^'`]*)['`]/g)].map((m) => m[1])))];
+    assert.ok(routes.length >= 30 && routes.includes('/api/nudges/channel') && routes.includes('/api/settings'), routes.join());
+    const queries = { '/api/briefing': '?kind=morning', '/api/freedom/check': '?minutes=30', '/api/journal': '?limit=100', '/api/nudges': '?limit=100' };
+    const session = (await ctx.server.api('/auth/login', { method: 'POST', body: { password: PASSWORD }, auth: false })).data.token;
+    for (const route of routes) {
+      const url = `${ctx.server.url}${route.replace(/:[a-z_]+/g, 'x')}${queries[route] ?? ''}`;
+      const res = await fetch(url, { headers: { 'x-auth-token': session }, redirect: 'manual' });
+      assert.ok(!(await res.text()).includes(HA_TOKEN), route);
+    }
+    assert.equal((await ctx.server.api('/nudges/channel')).data.home_assistant.token_set, true);
+    const journal = ctx.read((db) => db.prepare('SELECT * FROM journal').all());
+    assert.ok(journal.length > 0 && !JSON.stringify(journal).includes(HA_TOKEN), 'no journal line holds it');
+    // What a backup is called and where it goes hold no secret; the copy itself holds the token, as the database does.
+    const backups = path.join(ctx.dataDir, 'backups');
+    const names = fs.existsSync(backups) ? fs.readdirSync(backups) : [];
+    assert.ok(names.every((n) => /^flow-pre-v\d+-\d+\.db$/.test(n)), names.join());
+    assert.equal(ctx.read((db) => db.prepare("SELECT value FROM settings WHERE key = 'nudge_channel_token'").get().value), HA_TOKEN, 'stored in clear, as the calendar passwords are');
+  });
+
   test('no log line holds a title, the address or either token', () => {
     const logs = ctx.server.logs.join('');
     for (const secret of [HA_TOKEN, notifyToken, ctx.ha.url, 'Standup', 'Review', 'Planning']) assert.ok(!logs.includes(secret), secret);

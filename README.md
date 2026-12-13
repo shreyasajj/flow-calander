@@ -160,6 +160,8 @@ Set these in `docker-compose.yml` (or with `-e` on `docker run`):
 
 **Backup** = copy one file: `docker cp flow-calendar:/data/flow.db ./backup.db` (stop the container first, or the newest changes may still be in `flow.db-wal`). Copies taken before each upgrade are in `/data/backups` (see [Updating](#updating)).
 
+**What to protect.** `flow.db`, its `-wal` file, every copy in `backups/` and every backup you take hold, in clear, the passwords of the calendars you import, the secrets shared with your buddies and the Home Assistant long-lived token Flow uses to send notifications (Flow has to send them as they are, so it cannot keep only a fingerprint). Keep the data volume and your copies where only you can read them. Flow never returns them: no reply of any route, no log line, no line in the list of changes and no backup's name holds them. Flow's own sign-in tokens (Home Assistant's voice token, sessions) are stored only as fingerprints. If a copy may have leaked, revoke the long-lived token in Home Assistant (your profile → Security) and change the calendar passwords.
+
 > **HTTPS matters for phones:** installing the PWA and using the microphone require a secure context. Put Flow behind HTTPS with Caddy, Traefik, nginx + Let's Encrypt, a Cloudflare Tunnel, or Tailscale (`tailscale serve` gives you HTTPS with zero config) — and set `APP_PASSWORD` if it's reachable from the internet.
 
 ## Phone & Android app
