@@ -61,9 +61,17 @@ for (const dayShape of [false, true]) {
       assert.deepEqual(data.moved.map((m) => m.task_id), now.start_ts < was.start_ts ? [second.id] : []);
       assert.equal(data.moved_count, data.moved.length);
       assert.deepEqual(data.short, []);
-      // Step 10: Today, read right after, names a task of the new plan.
+      // Step 10: Today, read right after, follows the new plan: it names one of its tasks, or, when the
+      // plan holds no work until later (late at night: past the work hours, or asleep with day shape
+      // on), it says idle, free or rest until a time no planned task starts before.
       const today = (await server.api('/today')).data;
-      assert.ok([second.id, third.id].includes(today.next_action.task_id ?? today.current?.id), JSON.stringify(today.next_action));
+      const named = today.next_action.task_id ?? today.current?.id;
+      const first = data.schedule.blocks.filter((b) => [second.id, third.id].includes(b.task_id) && b.end_ts > today.now).sort((a, b) => a.start_ts - b.start_ts)[0];
+      if (named !== undefined) assert.ok([second.id, third.id].includes(named), JSON.stringify(today.next_action));
+      else {
+        assert.ok(['idle', 'free', 'rest'].includes(today.next_action.kind), JSON.stringify(today.next_action));
+        assert.ok(first.start_ts > today.now && first.start_ts >= today.next_action.until, `${JSON.stringify(today.next_action)} with ${first.start_ts}`);
+      }
       assert.doesNotMatch(JSON.stringify(data.moved) + data.journal.summary, BLAME);
     });
 
