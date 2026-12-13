@@ -68,7 +68,7 @@ Rules for every phase:
 ## P2: Voice front door
 
 - **Goal:** I pull out my phone, invoke Home Assistant, say "Flow, …", and hear a truthful confirmation.
-- **Scope:** `api_tokens` with scopes; session tokens replacing the password-as-token; constant-time comparison; buddy secrets no longer listed; `POST /api/say` (capture plus a first table of deterministic intents: today's plan, what is next); token management in Settings; Home Assistant configuration as in `docs/HOME_ASSISTANT.md` §2, verified on the owner's instance; small defect fix: the assistant no longer inserts a project before the user confirms (`server/src/ai.js:83-103`, done).
+- **Scope:** `api_tokens` with scopes; session tokens replacing the password-as-token; constant-time comparison; buddy secrets no longer listed; `POST /api/say` (capture plus a first table of deterministic intents: today's plan, what is next); token management in Settings; Home Assistant configuration as in `docs/HOME_ASSISTANT.md` §2, to be checked on the owner's instance (outstanding: §2.4); small defect fix: the assistant no longer inserts a project before the user confirms (`server/src/ai.js:83-103`, done).
 - **Non-goals:** notifications through Home Assistant (P7); sensors (P12); a custom integration; conversations.
 - **Dependencies:** P1.
 - **Acceptance:** S-14 (Home Assistant retry with the same key creates one task), S-02 (five obligations captured by voice during a session), spoken replies truthful with Ollama down; a token with scope `say` gets `403` on `/api/settings`.

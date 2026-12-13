@@ -6,23 +6,25 @@ Built in P2 (voice in), P7 (notifications out) and P12 (sensors in). Endpoints a
 
 Each Home Assistant behaviour this design relies on is marked:
 
-- **[verified]** read in the Home Assistant documentation on 2026-12-09.
-- **[assumed]** believed true; the P2 plan must confirm it on the owner's Home Assistant version before relying on it.
+- **[documented]** read in the Home Assistant documentation on 2026-12-09, and nothing more: not seen on the owner's Home Assistant, and not exercised by any Flow test (it is Home Assistant's side of the wiring, which Flow's tests cannot run; they run against a fake that behaves as the documentation says).
+- **[assumed]** believed true, and not even read in the documentation as stated here; to be confirmed on the owner's Home Assistant version before relying on it.
+
+Nothing in this file has been seen on the owner's Home Assistant. Until the owner's checks (§2.4, and `scripts/ha-check.mjs` in §5.5) are run and recorded, every row below is at most documented.
 
 ## 1. What is used, and nothing else
 
 | Need | Built-in Home Assistant feature | Status |
 |---|---|---|
-| Call Flow | `rest_command` with `url`, `method`, `headers`, `payload`, `content_type`, `timeout` (default 10 s) | [verified] |
-| Keep the token out of YAML under version control | `!secret` in `headers` | [verified] (shown in the documentation's example) |
-| Read Flow's answer | The action returns `status`, `content` and `headers`; captured with `response_variable`; `content` is the body "as text or JSON" | [verified] |
-| Hear a free-form sentence | A sentence trigger with a wildcard: `"flow {text}"`; the captured text is in `trigger.slots.text`. Wildcards match greedily; surrounding words make the match specific | [verified] |
-| Flow sentences take priority over built-in ones | "Home Assistant checks sentence triggers before the built-in sentences" | [verified] |
+| Call Flow | `rest_command` with `url`, `method`, `headers`, `payload`, `content_type`, `timeout` (default 10 s) | [documented] |
+| Keep the token out of YAML under version control | `!secret` in `headers` | [documented] (shown in the documentation's example) |
+| Read Flow's answer | The action returns `status`, `content` and `headers`; captured with `response_variable`; `content` is the body "as text or JSON" | [documented] |
+| Hear a free-form sentence | A sentence trigger with a wildcard: `"flow {text}"`; the captured text is in `trigger.slots.text`. Wildcards match greedily; surrounding words make the match specific | [documented] |
+| Flow sentences take priority over built-in ones | "Home Assistant checks sentence triggers before the built-in sentences" | [documented] |
 | Speak Flow's answer | `set_conversation_response` in the automation's actions | [assumed] |
 | One idempotency key per spoken sentence | `context.id`, fixed in a `variables` step before the call, so a retry inside the same run sends the same key | [assumed] |
 | A device id for the sentence | `trigger.device_id`, which can be missing; `default('unknown', true)` turns a missing or empty value into text | [assumed] |
 | Assist waits for a slow answer | Assist keeps listening for the answer while Flow waits up to `wait_ms` (6 s) for the model; if it gives up sooner, lower `wait_ms` to 3000 | [assumed] |
-| Alternative wiring | `intent_script` with `action` and a `speech` template that can read the action's result as `action_response` | [verified]; wildcard lists in `custom_sentences` YAML are [assumed] |
+| Alternative wiring | `intent_script` with `action` and a `speech` template that can read the action's result as `action_response` | [documented]; wildcard lists in `custom_sentences` YAML are [assumed] |
 | Actionable phone notifications | `notify.mobile_app_<device>` with `data.actions: [{ action, title }]`; a tap fires the event `mobile_app_notification_action` with `action` (and on Android the notification's other data, including `tag`) | [assumed] (read in the documentation; not yet seen on the owner's instance: §5.6) |
 | Replace or withdraw a notification | `tag` to replace; `message: clear_notification` with the same `tag` to withdraw | [assumed] (§5.6) |
 | Speak on a speaker | `tts.speak` or `assist_satellite.announce` | [assumed] (§5.6) |
@@ -137,7 +139,7 @@ The automated checks (`server/test/component/ha-check.test.js`, `server/test/int
 - [ ] In Assist, typed first, then by voice, then through the phone's default-assistant gesture: "Flow, what's my plan today" (Flow's answer is spoken); "Flow, remind me to order an Ethernet cable" (spoken "Saved…", and the task or inbox item appears once); "turn off the kitchen light" (stays with Home Assistant, nothing reaches Flow).
 - [ ] Confirm or correct each **[assumed]** item of §1 on the installed version: `set_conversation_response` speaks the text; `context.id` stays the same when the action is retried inside one run; `trigger.device_id` is present; Assist waits long enough for a 6-second `wait_ms` (if it gives up sooner, lower `wait_ms` in the payload to 3000).
 - [ ] Revoke the token in Settings and say "Flow, what's next": Home Assistant speaks "Flow did not accept this device…". Create a new token afterwards.
-- [ ] Record the Home Assistant version and the outcome in the pull request, change the markers in §1 to [verified] or correct them, and set the Home Assistant rows of the traceability matrix to Implemented.
+- [ ] Record the Home Assistant version and the outcome in the pull request, mark each row of §1 as seen on that version (with the version) or correct it, and set the Home Assistant rows of the traceability matrix to Implemented.
 
 ## 3. Credentials and transport
 
