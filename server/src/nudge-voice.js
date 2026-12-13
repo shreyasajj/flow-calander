@@ -4,7 +4,7 @@
 // not yet answered or past its time; the newest such row is "the one". A sentence that is a command
 // only in context is a thought without one (intents.js resolveIntent). Reads write nothing.
 // Takes the database as an argument; never imports ./db.js.
-import { explainNudge } from './nudge-store.js';
+import { explainNudge, PRESENT } from './nudge-store.js';
 import { ANSWERS } from './nudges.js';
 
 const MIN = 60 * 1000;
@@ -17,9 +17,9 @@ export const NOTHING_NEEDS_YOU = 'Nothing needs you right now.';
 export const LAST_MOMENT = 'This is the last moment for it. Say ‘let it slip’ to let the date go.';
 const GO_BACK = 'Say ‘undo that’ to go back.';
 
-/** The one: the newest nudge said with sound in the last 15 minutes, unanswered and still true, or null. */
+/** The one: the newest nudge said with sound in the last 15 minutes, unanswered and still true (its task or event still in Flow), or null. */
 export function theOne(db, now) {
-  return db.prepare(`SELECT * FROM nudges WHERE kind <> 'message' AND status = 'sent' AND quiet = 0 AND level >= 1 AND sent_at >= ? AND expires_at > ?
+  return db.prepare(`SELECT * FROM nudges WHERE kind <> 'message' AND status = 'sent' AND quiet = 0 AND level >= 1 AND sent_at >= ? AND expires_at > ? AND ${PRESENT}
     ORDER BY sent_at DESC, rowid DESC LIMIT 1`).get(now - CONTEXT_MS, now) ?? null;
 }
 /** Whether the one offers `verb`. */
@@ -34,7 +34,7 @@ const none = (spoken, topic, data = null) => ({ spoken, topic, action: 'none', i
  * `dayClear(now)` gives a sentence (briefing.js), that sentence.
  */
 export function needsYou(db, now, { dayClear = () => null } = {}) {
-  const rows = db.prepare(`SELECT id FROM nudges WHERE kind <> 'message' AND status = 'sent' AND level >= 1 AND expires_at > ?
+  const rows = db.prepare(`SELECT id FROM nudges WHERE kind <> 'message' AND status = 'sent' AND level >= 1 AND expires_at > ? AND ${PRESENT}
     ORDER BY level DESC, sent_at DESC, rowid DESC`).all(now);
   if (!rows.length) {
     const clear = dayClear(now);

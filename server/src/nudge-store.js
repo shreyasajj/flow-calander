@@ -376,12 +376,21 @@ export function setQuiet(db, now, deps, body = {}, { actor = 'user', captureId }
   })();
 }
 
+/**
+ * A row whose task or event is still in Flow, or that has no subject (SQL over `nudges`, no parameter).
+ * One whose subject was removed is not read out or shown anywhere (list, Today, what waits, voice):
+ * within a tick of the removal the pass has not yet settled it, and after, it is not history worth
+ * showing ("a task that was removed").
+ */
+export const PRESENT = `(nudges.subject_id IS NULL OR NOT ((nudges.subject_type IS 'task' AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = nudges.subject_id))
+  OR (nudges.subject_type IS 'event' AND NOT EXISTS (SELECT 1 FROM events WHERE events.id = nudges.subject_id))))`;
+
 /** What the bell counts while unread: a message, or a nudge of level 1 or more said, unanswered and still true at `now` (SQL over nudges, one bound parameter: now). */
 const COUNTS = "(kind = 'message' OR (level >= 1 AND status = 'sent' AND expires_at > ?))";
 
 /** What was said and not cleared, newest first. → { nudges, more, unread, quiet_until } */
 export function listNudges(db, now, { limit = 50, before } = {}) {
-  const listed = "sent_at IS NOT NULL AND cleared_at IS NULL AND status IN ('sent', 'answered', 'resolved', 'expired')";
+  const listed = `sent_at IS NOT NULL AND cleared_at IS NULL AND status IN ('sent', 'answered', 'resolved', 'expired') AND ${PRESENT}`;
   const rows = db.prepare(`SELECT * FROM nudges WHERE ${listed} AND (? IS NULL OR sent_at < ?) ORDER BY sent_at DESC, rowid DESC LIMIT ?`).all(before ?? null, before ?? null, limit + 1);
   const titles = titlesOf(db);
   return {
@@ -397,7 +406,7 @@ export function listNudges(db, now, { limit = 50, before } = {}) {
 export function legacyList(db, now) {
   const titles = titlesOf(db);
   return db.prepare(`SELECT *, ${COUNTS} AS counts FROM nudges WHERE sent_at IS NOT NULL AND cleared_at IS NULL AND status IN ('sent', 'answered', 'resolved', 'expired')
-    ORDER BY sent_at DESC, rowid DESC LIMIT 100`).all(now).map((r) => {
+    AND ${PRESENT} ORDER BY sent_at DESC, rowid DESC LIMIT 100`).all(now).map((r) => {
     const tone = JSON.parse(r.reason)?.tone;
     return { id: r.id, message: wordsNow(fromDb(r), titles, now).detail, kind: typeof tone === 'string' ? tone : 'info', read: r.read_at == null && r.counts ? 0 : 1, created_at: r.sent_at };
   });
@@ -421,7 +430,7 @@ export function addMessage(db, now, message, kind, makeId) {
  */
 export function pendingNudges(db, now, deps) {
   // Past PENDING_MAX, level 0 (never sounding) is dropped first, then the latest.
-  const rows = db.prepare(`SELECT * FROM (SELECT *, rowid AS n FROM nudges WHERE status IN ('pending', 'held') AND due_at <= ? AND expires_at > ?
+  const rows = db.prepare(`SELECT * FROM (SELECT *, rowid AS n FROM nudges WHERE status IN ('pending', 'held') AND due_at <= ? AND expires_at > ? AND ${PRESENT}
     ORDER BY level = 0, due_at, rowid LIMIT ?) ORDER BY due_at, n`).all(now + PENDING_AHEAD_MS, now, PENDING_MAX);
   const titles = titlesOf(db);
   const profile = profileValues(db);
@@ -450,7 +459,7 @@ function alarmFacts(db, now, profile) {
 /** The one to show at the top of Today: the unanswered said leave, start, last call or at-risk of the highest level (1 or more), newest first, then an unread message. → { nudge, waiting, quiet_until } */
 export function coachingOf(db, now) {
   // An up-next is not said again here: it is in the list and on the phone, and Today shows the plan.
-  const rows = db.prepare(`SELECT * FROM nudges WHERE status = 'sent' AND cleared_at IS NULL
+  const rows = db.prepare(`SELECT * FROM nudges WHERE status = 'sent' AND cleared_at IS NULL AND ${PRESENT}
     AND ((kind = 'message' AND read_at IS NULL) OR (kind <> 'up_next' AND level >= 1 AND expires_at > ?))
     ORDER BY level DESC, sent_at DESC, rowid DESC`).all(now);
   return { nudge: rows.length ? viewOf(fromDb(rows[0]), titlesOf(db), now) : null, waiting: rows.length, quiet_until: quietOf(db, now) };

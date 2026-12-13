@@ -133,6 +133,8 @@ test('a pass writes only its own tables', async () => {
   await server.api(`/events/${event.id}`, { method: 'DELETE' });
 });
 
+/** The event of the answered leave, removed once the old list has been read. */
+let checkIn;
 test('a nudge a real pass said is answered: OK answers it, the bell counts it no more, and the same answer again reports the first', async () => {
   const start = Date.now() + 6 * MIN;
   const { data: { event } } = await server.api('/events', { method: 'POST', body: { title: 'Check-in', start_ts: start, end_ts: start + 15 * MIN } });
@@ -150,7 +152,8 @@ test('a nudge a real pass said is answered: OK answers it, the bell counts it no
   assert.deepEqual([again.status, again.data.already, again.data.nudge.answered_via], [200, true, 'page']);
   await ticks(4);
   assert.equal(rows().find((n) => n.id === id).status, 'answered', 'the passes after leave the answer as it is');
-  await server.api(`/events/${event.id}`, { method: 'DELETE' });
+  // Kept for the old list below: a nudge about an event that is gone is not listed at all.
+  checkIn = event.id;
 });
 
 test('a buddy\'s message is in the list at once, as a said and quiet nudge', async () => {
@@ -186,6 +189,7 @@ test('a 6b page finds every field it reads in the old list, and read and clear w
   assert.ok((await server.api('/notifications')).data.every((n) => n.read === 1));
   assert.deepEqual((await server.api('/notifications', { method: 'DELETE' })).data, { ok: true });
   assert.deepEqual((await server.api('/notifications')).data, []);
+  await server.api(`/events/${checkIn}`, { method: 'DELETE' });
 });
 
 test('status counts what waits and when Flow last spoke, beside every field it had', async () => {
@@ -257,7 +261,8 @@ describe('the routes', () => {
   test('the list: what was said, newest first, a page at a time; a limit or a before that is not a number is refused', async () => {
     const task = await newTask('Report');
     nudge('list1', { subject_id: task.id, sent_at: now - 3 * MIN });
-    nudge('list2', { kind: 'leave', subject_type: 'event', subject_id: 'gone-event', level: 2, sent_at: now - 2 * MIN, reason: JSON.stringify([{ term: 'starts', start_ts: now + 5 * MIN, end_ts: now + 20 * MIN }]) });
+    const { data: made } = await api('/events', { method: 'POST', body: { title: 'Dentist', start_ts: now + 5 * MIN, end_ts: now + 20 * MIN } });
+    nudge('list2', { kind: 'leave', subject_type: 'event', subject_id: made.event.id, level: 2, sent_at: now - 2 * MIN, reason: JSON.stringify([{ term: 'starts', start_ts: now + 5 * MIN, end_ts: now + 20 * MIN }]) });
     const { status, data } = await api('/nudges');
     assert.equal(status, 200);
     assert.deepEqual(data.nudges.slice(0, 2).map((n) => n.id), ['list2', 'list1']);
@@ -268,7 +273,7 @@ describe('the routes', () => {
     for (const key of ['id', 'kind', 'level', 'status', 'quiet', 'subject', 'title', 'body', 'detail', 'reason', 'actions', 'due_at', 'expires_at', 'sent_at', 'answered_at', 'answer', 'answered_via', 'read', 'estimated']) assert.ok(key in first, key);
     assert.deepEqual(first.subject, { type: 'task', id: task.id, title: 'Report' });
     assert.deepEqual(first.actions.map((a) => a.verb), ['start', 'not_now', 'done']);
-    assert.deepEqual(data.nudges[0].subject, { type: 'event', id: 'gone-event', title: null }, 'a subject that is gone has no title');
+    assert.deepEqual(data.nudges[0].subject, { type: 'event', id: made.event.id, title: 'Dentist' });
     const page = (await api('/nudges?limit=1')).data;
     assert.deepEqual([page.nudges.length, page.more], [1, true]);
     assert.deepEqual((await api(`/nudges?limit=5&before=${page.nudges[0].sent_at}`)).data.nudges[0].id, 'list1');
@@ -328,6 +333,21 @@ describe('the routes', () => {
     assert.deepEqual([again.status, again.data.already, again.data.nudge.answered_via], [200, true, 'page'], 'the first answer stands');
     const seen = (await api('/nudges')).data.nudges.find((n) => n.id === 'list2');
     assert.deepEqual([seen.status, seen.answer], ['answered', 'ack']);
+  });
+
+  test('a said nudge whose event is removed is gone at once from the list, the bell, Today and the old list, before any pass', async () => {
+    const { data: made } = await api('/events', { method: 'POST', body: { title: 'Physio', start_ts: now + 6 * MIN, end_ts: now + 40 * MIN } });
+    nudge('removed1', { kind: 'leave', subject_type: 'event', subject_id: made.event.id, level: 3, sent_at: now - MIN, reason: JSON.stringify([{ term: 'starts', start_ts: now + 6 * MIN, end_ts: now + 40 * MIN }]) });
+    const shown = async () => {
+      const list = (await api('/nudges')).data;
+      return [list.nudges.some((n) => n.id === 'removed1'), (await api('/today')).data.coaching?.nudge?.id === 'removed1', (await api('/notifications')).data.some((n) => n.id === 'removed1'), list.unread];
+    };
+    const [listed, today, old, unread] = await shown();
+    assert.deepEqual([listed, today, old], [true, true, true]);
+    assert.equal((await api(`/events/${made.event.id}`, { method: 'DELETE' })).status, 200);
+    const after = await shown();
+    assert.deepEqual(after, [false, false, false, unread - 1]);
+    assert.equal(stored('removed1').status, 'sent', 'no pass has run: the row is only skipped');
   });
 
   test('Done on a task that is already done: the focus service refuses, and nothing is answered', async () => {

@@ -17,6 +17,7 @@ import {
 } from '../../src/nudge-store.js';
 import { passes, contextOf, wantedNudges } from '../../src/nudges.js';
 import { setChannelToken, saveState, stateOf } from '../../src/nudge-channels.js';
+import { needsYou, repeatOne } from '../../src/nudge-voice.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -533,12 +534,13 @@ test('words are made when read: a task renamed, a day gone by, a meeting at its 
   said(db, { id: 'x1', kind: 'start', fact: String(tomorrow), reason: [{ term: 'past_recommended_start', at: T0 }, { term: 'deadline', deadline_ts: tomorrow, deadline_kind: 'hard' }], expires: T0 + 30 * H });
   assert.equal(listNudges(db, T0).nudges.find((x) => x.id === 'x1').detail, '‘Annual report’ is due tomorrow 9 AM.');
   assert.equal(listNudges(db, T0 + 20 * H).nudges.find((x) => x.id === 'x1').detail, '‘Annual report’ is due today 9 AM.');
-  // A task removed: said so, not by its old title.
+  // A task removed: its nudge is not shown at all (not even as "a task that was removed").
   db.prepare('PRAGMA foreign_keys = OFF').run();
   db.prepare("DELETE FROM tasks WHERE id = 'report'").run();
-  assert.equal(listNudges(db, T0 + 20 * H).nudges.find((x) => x.id === 'x1').detail, 'A task that was removed is due today 9 AM.');
+  assert.equal(listNudges(db, T0 + 20 * H).nudges.some((x) => x.id === 'x1'), false);
   // A row whose reason cannot be read keeps the words it was stored with.
   said(db, { id: 'x2', kind: 'last_call', reason: [] });
+  db.prepare("UPDATE nudges SET subject_type = NULL, subject_id = NULL WHERE id = 'x2'").run();
   assert.equal(listNudges(db, T0).nudges.find((x) => x.id === 'x2').detail, 'D');
 });
 
@@ -827,6 +829,39 @@ test('a pruned row\'s key can be made again only when its time has passed, so it
   bumpRevision(db);
   pass(db, T0 + H + PRUNE_AFTER_MS + 2, deps);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE key = ?").get(`leave:m:${T0 + H}`).n, 0);
+});
+
+test('a nudge whose task or event is gone is neither read out nor shown, before the pass and after it', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 120, deadline_ts: T0 + 30 * H, deadline_kind: 'hard' }, { id: 'kept', title: 'Kept' }],
+    events: [{ id: 'm', title: 'Dentist', start_ts: T0 + 20 * MIN, end_ts: T0 + H }] });
+  const reason = [{ term: 'past_recommended_start', at: T0 }, { term: 'deadline', deadline_ts: T0 + 30 * H, deadline_kind: 'hard' }];
+  said(db, { id: 'x1', kind: 'start', fact: String(T0 + 30 * H), reason, expires: T0 + 30 * H });
+  said(db, { id: 'x2', kind: 'leave', subject: 'm', level: 2, reason: [{ term: 'starts', start_ts: T0 + 20 * MIN, end_ts: T0 + H }], expires: T0 + 20 * MIN });
+  db.prepare("UPDATE nudges SET subject_type = 'event' WHERE id = 'x2'").run();
+  said(db, { id: 'x3', kind: 'start', subject: 'kept', level: 1, reason: [{ term: 'past_recommended_start', at: T0 }] });
+  db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, level, due_at, expires_at, title, body, detail, reason, status, created_at, updated_at)
+    VALUES ('x4', 'last_call:x4', 'last_call', 'task', 'report', 2, ?, ?, 'T', 'B', 'D', ?, 'pending', 1, 1)`).run(T0 + 30 * MIN, T0 + 2 * H, JSON.stringify(reason));
+  const now = T0 + MIN;
+  const shown = () => ({
+    list: listNudges(db, now).nudges.map((x) => x.id).sort(), unread: listNudges(db, now).unread, old: legacyList(db, now).map((x) => x.id).sort(),
+    today: coachingOf(db, now).nudge?.id ?? null, waiting: coachingOf(db, now).waiting, pending: pendingNudges(db, now, deps).nudges.map((x) => x.id).filter((id) => id.startsWith('x')),
+    voice: needsYou(db, now).data.nudges, more: needsYou(db, now).data.more, one: repeatOne(db, now).data?.nudge ?? null,
+  });
+  // Before anything is removed, all four are there.
+  assert.deepEqual(shown(), { list: ['x1', 'x2', 'x3'], unread: 3, old: ['x1', 'x2', 'x3'], today: 'x2', waiting: 3, pending: ['x4'], voice: ['x2', 'x3'], more: 1, one: 'x3' });
+  db.prepare('PRAGMA foreign_keys = OFF').run();
+  db.prepare("DELETE FROM tasks WHERE id = 'report'").run();
+  db.prepare("DELETE FROM events WHERE id = 'm'").run();
+  // Within the tick: what is about a removed task or event is skipped everywhere it is read.
+  const left = { list: ['x3'], unread: 1, old: ['x3'], today: 'x3', waiting: 1, pending: [], voice: ['x3'], more: 0, one: 'x3' };
+  assert.deepEqual(shown(), left);
+  assert.doesNotMatch(needsYou(db, now).spoken, /removed/);
+  // The pass then settles them, and nothing about them comes back.
+  pass(db, now, deps);
+  assert.ok(db.prepare("SELECT status FROM nudges WHERE id IN ('x1', 'x2', 'x4')").all().every((r) => !['sent', 'pending'].includes(r.status)));
+  const after = shown();
+  assert.deepEqual([after.list, after.old], [['x3'], ['x3']]);
+  assert.ok(![after.today, after.one, ...after.pending, ...after.voice].some((id) => ['x1', 'x2', 'x4'].includes(id)));
 });
 
 // ---------- what the owner is not going to (Phase 7b, E1) ----------
