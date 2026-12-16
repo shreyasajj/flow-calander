@@ -417,6 +417,40 @@ test('pending: each alarm as the passes to come would say it, through quiet, a s
   assert.deepEqual(next().alarm.at, due + 5 * MIN);
 });
 
+test('the alarms of GET /api/nudges/pending, day shape off and on: none but a leave at level 2 or more falls between the profile\'s bedtime and waking (E8)', () => {
+  // The night is worked out here from the profile's two values alone (TZ=UTC: the local day is the
+  // UTC day), not from what the store hands alarmsOf, so a wrong night built by the store is seen.
+  const kinds = [['up_next', 1], ['start', 1], ['at_risk', 1], ['last_call', 2], ['last_call', 3], ['leave', 1], ['leave', 2], ['leave', 3], ['day_clear', 0]];
+  let moved = 0;
+  for (const shape of [false, true]) {
+    for (const [bedtime, minutes] of [[1380, 450], [1500, 360], [1080, 720]]) {
+      const { db, deps } = setup({ shape, tasks: [{ id: 'report', title: 'Report' }], events: [{ id: 'trip', start_ts: T0 + 3 * DAY, end_ts: T0 + 3 * DAY + H }] });
+      writeProfile(db, { values: { 'sleep.bedtime_minute': bedtime, 'sleep.minutes': minutes } }, { now: T0 });
+      const midnight = Date.UTC(2030, 0, 7);
+      const nights = [-1, 0, 1, 2, 3].map((d) => ({ from: midnight + d * DAY + bedtime * MIN, to: midnight + d * DAY + (bedtime + minutes) * MIN }));
+      const inNight = (t) => nights.some((x) => x.from <= t && t < x.to);
+      const wanted = [];
+      for (let i = 0; i < 80; i++) {
+        const [kind, level] = kinds[i % kinds.length];
+        const due = T0 + i * 30 * MIN;
+        const subject = kind === 'leave' ? ['event', 'trip'] : ['task', 'report'];
+        db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, 'T', 'B', 'D', '[]', 'pending', ?, ?)`).run(`n${i}`, `${kind}:n${i}`, kind, ...subject, level, due, due + 12 * H, T0, T0);
+        wanted.push({ id: `n${i}`, kind, level, due });
+      }
+      const { nudges } = pendingNudges(db, T0, deps);
+      for (const w of wanted) {
+        const alarm = nudges.find((x) => x.id === w.id)?.alarm;
+        if (!alarm) continue;
+        if (w.kind === 'leave' && w.level >= 2) continue;
+        assert.ok(!inNight(alarm.at), `${w.kind} at level ${w.level}, due ${new Date(w.due).toISOString()}, rings at ${new Date(alarm.at).toISOString()} in the night (shape ${shape}, bedtime ${bedtime}, ${minutes} minutes)`);
+        if (inNight(w.due)) moved++;
+      }
+    }
+  }
+  assert.ok(moved >= 50, `the walk is not trivial: ${moved} alarms due in the night were moved out of it`);
+});
+
 test('pending: with the plan, an alarm waits for its task to be workable; without it, as before (E6)', () => {
   const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 60, deadline_ts: T0 + 3 * DAY, deadline_kind: 'soft' }], events: [{ id: 'w', start_ts: T0 - H, end_ts: T0 + H }] });
   pass(db, T0, deps);

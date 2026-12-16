@@ -357,4 +357,11 @@ export const MUTATIONS = {
     edits: [['src/nudge-store.js', 'const set = answerFields(all, row, verb, now, { via, dayEnd });', "const set = answerFields(all, row, verb, via === 'home_assistant' ? now + 1 : now, { via, dayEnd });"]],
     must: ['N32 a relayed answer is the same answer: every table equal but for answered_via and the actor; idempotent; the same undo'],
   },
+  // E8: the rule counts of the walks can fail. The service walk never pins a block: the rules judged
+  // on pinned blocks are judged on other cases than recorded.
+  'the service walk loses an op': {
+    file: 'nudge-service-properties.test.js',
+    edits: [['test/unit/nudge-service-properties.test.js', "'unevent', 'pin', 'start',", "'unevent', 'start',"]],
+    must: ['every rule is judged on the cases it was judged on before'],
+  },
 };
