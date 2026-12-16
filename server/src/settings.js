@@ -76,20 +76,37 @@ export const DEFAULT_NOTIFY = Object.freeze({
 const SERVICE = /^[a-z0-9_]{1,100}$/;
 const ENTITY = /^[a-z_]{1,100}\.[a-z0-9_]{1,155}$/;
 /**
- * Home Assistant's address: http or https, at most 2000 characters, no user or password in it, no
- * query or fragment (Flow adds the path), or '' (none).
+ * Home Assistant's address as it was accepted up to 7b (and may be stored): whatever `new URL` parses
+ * with http or https, at most 2000 characters, no user or password in it, no query or fragment. → the
+ * parsed URL, or null
  */
-export function isAddress(value) {
-  if (value === '') return true;
-  if (typeof value !== 'string' || value.length > URL_MAX) return false;
+function parsedAddress(value) {
+  if (typeof value !== 'string' || value.length > URL_MAX) return null;
   let url;
   try {
     url = new URL(value);
   } catch {
-    return false;
+    return null;
   }
-  return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash && !value.includes('#') && !value.includes('?');
+  return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash && !value.includes('#') && !value.includes('?') ? url : null;
 }
+
+/**
+ * Home Assistant's address as it is given now: '' (none), or an address in the form it is used (8a
+ * E5): with trailing slashes removed it is the parsed origin and path, so nothing a parser would repair
+ * (spaces, tabs, line breaks, a backslash, `http:host`, a scheme or host in capitals, a default port,
+ * dots in the path) is accepted. Flow adds the path.
+ */
+export function isAddress(value) {
+  if (value === '') return true;
+  const url = parsedAddress(value);
+  const bare = (text) => text.replace(/\/+$/, '');
+  return url !== null && bare(value) === bare(url.origin + url.pathname);
+}
+
+/** An address already stored is read as it was accepted when it was saved: never judged again (8a E5). */
+const isStoredAddress = (value) => value === '' || parsedAddress(value) !== null;
+
 const matching = (re) => (value) => value === '' || (typeof value === 'string' && re.test(value));
 const NOTIFY_FIELDS = {
   homeAssistant: { enabled: (x) => typeof x === 'boolean', url: isAddress, service: matching(SERVICE), titles: (x) => typeof x === 'boolean' },
@@ -115,10 +132,15 @@ const SETTINGS = v.object({
 
 /**
  * A PUT /api/settings body → { value } with only the keys sent (hours per weekday sent, services
- * per field sent), or { error, fields } naming every mistake. No body changes nothing.
+ * per field sent), or { error, fields } naming every mistake. No body changes nothing. `stored`, the
+ * settings saved now: Home Assistant's address sent exactly as stored is not judged again (8a E5), so
+ * an address saved before the rule tightened never stops a save of another field.
  */
-export function validateSettings(body) {
-  const result = check(body ?? {}, SETTINGS);
+export function validateSettings(body, stored) {
+  const url = body?.notify?.homeAssistant?.url;
+  const kept = url !== undefined && url === stored?.notify?.homeAssistant?.url;
+  const result = check(kept ? { ...body, notify: { ...body.notify, homeAssistant: { ...body.notify.homeAssistant, url: '' } } } : body ?? {}, SETTINGS);
+  if (kept && result.value) result.value.notify.homeAssistant.url = url;
   if (!result.fields) return result;
   const [path, message] = Object.entries(result.fields)[0];
   if (path === '') return { error: 'The settings must be an object', fields: result.fields };
@@ -222,7 +244,8 @@ function readNotify(stored, value, repaired) {
       continue;
     }
     for (const [key, ok] of Object.entries(fields).filter(([k]) => Object.hasOwn(stored[part], k))) {
-      if (ok(stored[part][key])) value.notify[part][key] = stored[part][key];
+      const readable = part === 'homeAssistant' && key === 'url' ? isStoredAddress : ok;
+      if (readable(stored[part][key])) value.notify[part][key] = stored[part][key];
       else repaired.push(`notify.${part}.${key}`);
     }
   }

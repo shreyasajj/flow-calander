@@ -758,7 +758,7 @@ function servedSettings() {
 app.get('/api/settings', (req, res) => res.json(servedSettings()));
 app.put('/api/settings', (req, res) => {
   // Checked whole before anything is saved: a refused request leaves no trace.
-  const checked = validateSettings(req.body);
+  const checked = validateSettings(req.body, getSettings());
   if (checked.fields) return res.status(400).json({ error: checked.error, code: 'invalid_request', fields: checked.fields });
   const changes = checked.value;
   const current = servedSettings();

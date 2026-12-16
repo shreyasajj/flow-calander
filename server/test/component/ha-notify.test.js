@@ -455,3 +455,41 @@ describe('the speaker (off by default; not tried on a real one)', () => {
     assert.equal(ctx.ha.spoken.length, 1, 'no departure, nothing spoken');
   });
 });
+
+test('an address stored before it was checked as now (8a E5): the page saves another field, and the address is kept as it was', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-ha-address-'));
+  try {
+    const stored = ' http://HA.lan:8123';
+    const server = await startServer({}, { dataDir });
+    try {
+      const db = new Database(path.join(dataDir, 'flow.db'));
+      try {
+        const app = JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'app'").get()?.value ?? '{}');
+        db.prepare("INSERT INTO settings (key, value) VALUES ('app', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+          .run(JSON.stringify({ ...app, notify: { homeAssistant: { enabled: false, url: stored, service: '', titles: true } } }));
+      } finally {
+        db.close();
+      }
+    } finally {
+      await server.stop();
+    }
+    const again = await startServer({}, { dataDir });
+    try {
+      const { data: settings } = await again.api('/settings');
+      assert.equal(settings.notify.homeAssistant.url, stored);
+      // The Settings page sends the whole part back, the stored address with it.
+      const saved = await again.api('/settings', { method: 'PUT', body: { horizonDays: 9, notify: { homeAssistant: { ...settings.notify.homeAssistant, titles: false } } } });
+      assert.equal(saved.status, 200, JSON.stringify(saved.data));
+      const after = (await again.api('/settings')).data;
+      assert.deepEqual([after.horizonDays, after.notify.homeAssistant.titles, after.notify.homeAssistant.url], [9, false, stored]);
+      // Typed again as it is, or changed, it is judged.
+      const typed = await again.api('/settings', { method: 'PUT', body: { notify: { homeAssistant: { url: 'http://HA.lan:8123' } } } });
+      assert.deepEqual([typed.status, typed.data.fields], [400, { 'notify.homeAssistant.url': 'invalid' }]);
+      assert.equal((await again.api('/settings')).data.notify.homeAssistant.url, stored, 'a refused request changes nothing');
+    } finally {
+      await again.stop();
+    }
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

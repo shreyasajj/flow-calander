@@ -223,6 +223,40 @@ test('the Home Assistant address: http or https, at most 2000 characters, no use
     `https://h.example/${'a'.repeat(2000)}`, 'javascript:alert(1)', 7, null, 'http://']) assert.equal(isAddress(bad), false, String(bad));
 });
 
+test('spaces, a line break, http:host, a backslash and an upper-case scheme are refused (E5)', () => {
+  for (const bad of [' http://ha.lan:8123', 'http://ha.lan:8123 ', 'http://ha.lan:8123\n', 'http://ha.\tlan:8123', 'http://ha.lan\n:8123', 'http:ha.lan:8123', 'http:/ha.lan',
+    'http:\\\\ha.lan', 'http://ha.lan\\api', 'HTTP://ha.lan', 'Https://ha.lan', 'http://HA.lan', 'http://ha.lan:80', 'https://ha.lan:443/', 'http://ha.lan/a/../b', 'http://ha.lan/a b',
+    'http://ha.lan/./x']) {
+    assert.equal(isAddress(bad), false, JSON.stringify(bad));
+  }
+});
+
+test('an origin, with a port, with a path, with a trailing slash are accepted (E5)', () => {
+  for (const ok of ['http://ha.lan', 'http://ha.lan:8123', 'https://ha.example.com/ha', 'http://10.0.0.5:8123/', 'https://ha.example.com/ha/', 'http://ha.lan:8123//',
+    'http://[fd00::5]:8123', 'https://ha.example.com/a-b_c.d~e/%20']) {
+    assert.equal(isAddress(ok), true, ok);
+  }
+});
+
+test('a stored address that would now be refused is kept when another field is saved (E5)', () => {
+  const stored = { notify: { homeAssistant: { url: ' http://HA.lan:8123', service: 'mobile_app_x' } } };
+  // The Settings page sends the whole part back, the stored address with it.
+  assert.deepEqual(validateSettings(NOTIFY({ url: ' http://HA.lan:8123', titles: false }), stored), { value: NOTIFY({ url: ' http://HA.lan:8123', titles: false }) });
+  assert.deepEqual(validateSettings({ horizonDays: 7, ...NOTIFY({ url: ' http://HA.lan:8123' }) }, stored).value.horizonDays, 7);
+  // Typed again, changed, or with nothing stored to compare: judged.
+  assert.deepEqual(fieldsOf(NOTIFY({ url: 'http://HA.lan:8123' })), { 'notify.homeAssistant.url': 'invalid' });
+  assert.deepEqual(validateSettings(NOTIFY({ url: ' http://HA.lan:8124' }), stored).fields, { 'notify.homeAssistant.url': 'invalid' });
+  assert.deepEqual(validateSettings(NOTIFY({ url: ' http://HA.lan:8123' }), {}).fields, { 'notify.homeAssistant.url': 'invalid' });
+  assert.deepEqual(validateSettings(NOTIFY({ url: ' http://HA.lan:8123' })).fields, { 'notify.homeAssistant.url': 'invalid' });
+  // Read back from the store it is served as stored, not repaired to none.
+  assert.deepEqual(readSettings({ notify: { homeAssistant: { url: ' http://HA.lan:8123' } } }, DEFAULTS).value.notify.homeAssistant.url, ' http://HA.lan:8123');
+  assert.deepEqual(readSettings({ notify: { homeAssistant: { url: 'ftp://ha.lan' } } }, DEFAULTS).repaired, ['notify.homeAssistant.url'], 'what was never accepted is still repaired');
+  // What was sent is not changed by being kept.
+  const body = NOTIFY({ url: ' http://HA.lan:8123' });
+  validateSettings(body, stored);
+  assert.equal(body.notify.homeAssistant.url, ' http://HA.lan:8123');
+});
+
 test('each field of notify has its limits, and every mistake is named', () => {
   assert.deepEqual(validateSettings(NOTIFY({ enabled: true, url: 'http://ha.lan:8123', service: 'mobile_app_pixel_9', titles: false })),
     { value: NOTIFY({ enabled: true, url: 'http://ha.lan:8123', service: 'mobile_app_pixel_9', titles: false }) });
