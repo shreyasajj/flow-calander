@@ -668,6 +668,8 @@ describe('<App> staying in sync', () => {
     const server = flakyServer();
     render(<App />);
     await screen.findByText(/Auto-scheduled/);
+    // The page listens for coming back once its effects have run, and the first load is over (E6).
+    await act(() => server.idle());
     server.state.down = true;
     setVisibility('visible');
     expect(await offlineBanner(server)).toBeInTheDocument();
@@ -677,6 +679,7 @@ describe('<App> staying in sync', () => {
     const server = flakyServer();
     render(<App />);
     await screen.findByText(/Auto-scheduled/);
+    await act(() => server.idle());
     localStorage.clear();
     server.state.down = true;
     setVisibility('visible');

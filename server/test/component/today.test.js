@@ -3,7 +3,7 @@
 // depend on the hour the suite runs: every moment is fixed work hours.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer, clearSeed, movers, whatMoved } from '../support/server.js';
+import { startServer, clearSeed, movers, whatMoved, settled } from '../support/server.js';
 
 const PASSWORD = 'today-secret';
 const MIN = 60 * 1000;
@@ -16,8 +16,14 @@ const get = (p) => server.api(p);
 const post = (p, body) => server.api(p, { method: 'POST', body });
 const del = (p) => server.api(p, { method: 'DELETE' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-/** The revision now and what could move it, read together (`read`: the client asking). */
-const still = async (read = get) => ({ rev: (await read('/revision')).data.revision, seen: movers(server) });
+/**
+ * The revision now and what could move it, read together (`read`: the client asking), once nothing
+ * else can move it: no capture being sorted and the start-up pass done (E6).
+ */
+const still = async (read = get) => {
+  await settled(server);
+  return { rev: (await read('/revision')).data.revision, seen: movers(server) };
+};
 /** Fails, naming what was written meanwhile, when the revision is not `at.rev` (E6). */
 const assertStill = async (at, why, read = get) => {
   const now = (await read('/revision')).data.revision;
@@ -31,7 +37,10 @@ const leftBehind = async (made) => {
 };
 
 before(async () => {
-  server = await startServer({ APP_PASSWORD: PASSWORD });
+  // The tick runs once at start-up and not again during the file: its nudge pass wrote between two
+  // readings of the revision (a leave nudge for the event of "a value changes …"), and what that test
+  // then left behind failed S-29 and S-30 (E6).
+  server = await startServer({ APP_PASSWORD: PASSWORD, TICK_MS: String(60 * MIN) });
   await clearSeed(server);
   assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false) } })).status, 200);
 });
@@ -94,14 +103,17 @@ describe('today', () => {
     const start = Date.now() + 3000;
     const { data } = await post('/events', { title: 'Call', start_ts: start, end_ts: start + 30 * MIN });
     const { id } = data.event;
-    const rev = await still();
-    const before = (await get('/today')).data;
-    assert.notEqual(before.next_action.kind, 'event');
-    await sleep(Math.max(0, start - Date.now()) + 300);
-    const later = (await get('/today')).data;
-    assert.deepEqual([later.current?.kind, later.current?.id, later.next_action.kind, later.next_action.event_id], ['event', id, 'event', id]);
-    await assertStill(rev, 'nothing was written');
-    await del(`/events/${id}`);
+    try {
+      const rev = await still();
+      const before = (await get('/today')).data;
+      assert.notEqual(before.next_action.kind, 'event');
+      await sleep(Math.max(0, start - Date.now()) + 300);
+      const later = (await get('/today')).data;
+      assert.deepEqual([later.current?.kind, later.current?.id, later.next_action.kind, later.next_action.event_id], ['event', id, 'event', id]);
+      await assertStill(rev, 'nothing was written');
+    } finally {
+      await del(`/events/${id}`);
+    }
   });
 
   test('asking writes nothing', async () => {
