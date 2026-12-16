@@ -859,7 +859,8 @@ export function describeNotifyRefusal(fields = {}) {
  * with this server's address filled in: the rest_command and the one automation.
  */
 export function relayYaml(origin) {
-  return `# configuration.yaml
+  return `# Assumed, not tried: Home Assistant 2024.10 or later (the triggers:, trigger: and action: keys).
+# configuration.yaml
 rest_command:
   flow_nudge_answer:
     url: "${origin}/api/nudges/answer"
@@ -868,7 +869,7 @@ rest_command:
     timeout: 10
     headers:
       authorization: !secret flow_notify_token
-    payload: '{"action": "{{ action }}"}'
+    payload: '{{ {"action": action} | tojson }}'
 
 # One automation (in the automation editor: Edit in YAML)
 alias: Flow notification buttons

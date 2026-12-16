@@ -53,6 +53,13 @@ describe('the channel in words', () => {
     expect(yaml).toContain("startswith('FLOW_')");
     expect(yaml).not.toMatch(/Bearer/);
   });
+
+  it('the action reaches Flow as JSON whatever it holds, and the YAML names the Home Assistant it assumes (review L9)', () => {
+    const yaml = relayYaml('http://flow.test:3000');
+    expect(yaml).toContain(`payload: '{{ {"action": action} | tojson }}'`);
+    expect(yaml).not.toContain('"{{ action }}"');
+    expect(yaml).toMatch(/# Assumed, not tried: Home Assistant 2024\.10 or later/);
+  });
 });
 
 describe('which brief Today offers', () => {

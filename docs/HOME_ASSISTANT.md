@@ -217,7 +217,7 @@ rest_command:
     timeout: 10
     headers:
       authorization: !secret flow_notify_token
-    payload: '{"action": "{{ action }}"}'
+    payload: '{{ {"action": action} | tojson }}'
 ```
 
 One automation:
@@ -235,6 +235,8 @@ actions:
     data:
       action: "{{ trigger.event.data.action }}"
 ```
+
+The payload is built with `tojson`, so an action holding a quote or a backslash still reaches Flow as valid JSON (Flow then refuses what is not its own, `400` or `404`). The automation is written in the syntax of Home Assistant 2024.10 and later (`triggers:`, `trigger: event`, `conditions:`, `actions:` with `action:`); that this is the minimum version is **[assumed]**, not tried; on an older version write `trigger:` with `platform: event`, `condition:`, and `action:` with `service:`.
 
 `FLOW_TEST_OK` (the test's button) answers `{ "ok": true, "already": false, "said": "Flow heard that." }` (`already: true` when the relay had been seen before), records that the relay works (`relay_ok_at` in `GET /api/nudges/channel`), and the test notification is cleared at the next tick. From then on nudges carry their buttons. The fold keeps the YAML within reach afterwards ("The set-up for the buttons"): a new server address or a new notify token needs it again, and a new notify token (or one revoked) or another phone makes Flow forget that the buttons work until It arrived is pressed again. The next tick after any answer clears the nudge's tag on every device that showed it.
 
