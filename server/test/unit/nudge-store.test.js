@@ -286,16 +286,16 @@ test('a session on a task with a fixed date, stopped with work left: its last ca
   assert.ok(before);
 });
 
-test('a last call is at level 3; until the planner confirms it, it says about', () => {
+test('a last call is at level 3 once the planner confirms it; until then it says about, at level 2, a margin earlier', () => {
   // A meeting until 12:30; an hour due at 2 PM, fixed: its latest start is 1 PM, its last call 12:45.
   const { db, deps } = setup({ tasks: [{ id: 'deck', title: 'Deck', deadline_ts: T0 + 4 * H, deadline_kind: 'hard' }], events: [{ id: 'm', title: 'Workshop', start_ts: T0, end_ts: T0 + 150 * MIN }] });
   pass(db, T0, deps);
   const far = byKind(db, 'last_call')[0];
-  assert.deepEqual([far.level, far.estimated, far.due_at, far.status], [3, 1, T0 + 165 * MIN, 'pending']);
+  assert.deepEqual([far.level, far.estimated, far.due_at, far.status], [2, 1, T0 + 150 * MIN, 'pending']);
   assert.match(far.body, /by about 1 PM/);
   pass(db, T0 + 140 * MIN, deps);
   const near = byKind(db, 'last_call')[0];
-  assert.deepEqual([near.level, near.estimated, near.status], [3, 0, 'pending']);
+  assert.deepEqual([near.level, near.estimated, near.due_at, near.status], [3, 0, T0 + 165 * MIN, 'pending']);
   assert.equal(near.body, 'Starting by 1 PM keeps a fixed date. After that it does not fit.');
   assert.deepEqual(pass(db, T0 + 165 * MIN, deps).said.filter((x) => x.kind === 'last_call').map((x) => [x.level, x.quiet]), [[3, false]]);
 });
@@ -327,7 +327,8 @@ test('two fixed dates in one window: a last call is said before the first no lon
   const risk = said.findIndex((x) => x[1] === 'at_risk');
   const call = said.findIndex((x) => x[1] === 'last_call');
   assert.ok(call >= 0 && (risk < 0 || call < risk), JSON.stringify(said));
-  assert.deepEqual([said[call][2], said[call][3]], [3, false]);
+  // Sounding, through quiet; at level 3 when confirmed, else at level 2 with "about" (review E9).
+  assert.deepEqual([said[call][2], said[call][3]], [/ by about /.test(said[call][5]) ? 2 : 3, false]);
 });
 
 test('Not now on an up-next, then a meeting moves the latest start an hour earlier: the last call is said', () => {
@@ -793,7 +794,7 @@ test('a pass that fails is recorded for the status, and the tick goes on; a last
   const failures = [];
   const plan = { blocks: [], get shape() { throw new TypeError('no shape'); } };
   const wanted = wantedNudges({ input: { tasks: [task], events: [], now: T0, settings: { horizonDays: 7 }, windows: [], busy: [], shape: {} }, plan, obligations: [o], lead: 0, onError: (e) => failures.push(e.name) });
-  assert.deepEqual(wanted.filter((w) => w.kind === 'last_call').map((w) => [w.level, w.estimated]), [[3, true]]);
+  assert.deepEqual(wanted.filter((w) => w.kind === 'last_call').map((w) => [w.level, w.estimated]), [[2, true]]);
   assert.deepEqual(failures, ['TypeError']);
 });
 

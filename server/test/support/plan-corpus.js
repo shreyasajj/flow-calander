@@ -3031,10 +3031,14 @@ export const NUDGE_RULES = {
       assert.equal(w.level, cause.level, `${c.label}: ${w.key} at level ${w.level}, ${cause.why}`);
     }
   },
-  'N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, and a day has at most one per event or pin start'(c) {
+  'N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9), and a day has at most one per event or pin start or date'(c) {
     const loud = c.delivered.filter((d) => !d.quiet && d.row.level === 2);
     if (!loud.length) return NOT_JUDGED;
     for (const { row } of loud) {
+      if (row.kind === 'last_call') {
+        assert.ok(row.estimated, `${c.label}: ${row.key} a confirmed last call sounds at level 2`);
+        continue;
+      }
       assert.equal(row.kind, 'leave', `${c.label}: ${row.key} sounds at level 2`);
       const w = c.wanted.find((x) => x.key === row.key);
       if (!w) continue; // said this pass while no longer wanted is N8's to judge
@@ -3115,8 +3119,8 @@ export const NUDGE_RULES = {
     for (const { row } of c.delivered) {
       assert.ok(!c.answered.has(row.key), `${c.label}: ${row.key} said after it was answered`);
       const s = subjectKey(row);
-      // A Not now silences what is below level 3 about its subject, but never the time to leave.
-      if (row.level < 3 && row.kind !== 'leave') assert.ok(!((c.silenced.get(s) ?? -Infinity) > now), `${c.label}: ${row.key} said while ${s} is silenced`);
+      // A Not now silences what is below level 3 about its subject, but never the time to leave, nor a last call (review E9).
+      if (row.level < 3 && row.kind !== 'leave' && row.kind !== 'last_call') assert.ok(!((c.silenced.get(s) ?? -Infinity) > now), `${c.label}: ${row.key} said while ${s} is silenced`);
     }
     for (const row of [...c.decision.create, ...c.delivered.map((d) => d.row)]) {
       assert.ok(!c.slipped.has(`${subjectKey(row)}:${row.fact}`), `${c.label}: ${row.key} about a date let slip`);
@@ -3150,9 +3154,9 @@ export const NUDGE_RULES = {
       else if (t.deadline_kind !== 'hard') assert.ok(r.level <= 1, `${c.label}: ${r.key} above 1 for a soft date`);
     }
     for (const r of c.after) {
-      // Level 3 is a fixed date at stake: its last call (confirmed or said as "about") or its at-risk; and a last call is always at 3.
+      // Level 3 is a fixed date at stake: its confirmed last call or its at-risk; a last call said as "about" is at 2 (review E9).
       if (r.level === 3) assert.ok(r.kind === 'at_risk' || r.kind === 'last_call', `${c.label}: ${r.key} at level 3`);
-      if (r.kind === 'last_call') assert.equal(r.level, 3, `${c.label}: ${r.key} a last call below level 3`);
+      if (r.kind === 'last_call') assert.equal(r.level, r.estimated ? 2 : 3, `${c.label}: ${r.key} a last call at level ${r.level}, estimated ${r.estimated}`);
     }
     // A start and a last call about one date are never said within a quarter hour of each other.
     for (const x of c.log.filter((y) => y.kind === 'start' && y.at === c.input.now)) {

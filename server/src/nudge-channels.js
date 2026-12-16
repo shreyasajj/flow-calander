@@ -193,10 +193,10 @@ export const sentThrough = (db, id) => Boolean(db.prepare("SELECT 1 FROM nudge_d
 /**
  * A gentle nudge (below level 3, not a time to leave) is given to Home Assistant for this long after it
  * was said, and not later: a reminder hours late is noise (it stays in Flow's list). A `leave` and a
- * level 3 are tried until their time.
+ * level 3 and a last call (any level: review E9) are tried until their time.
  */
 export const LATE_AFTER_MS = 15 * MIN;
-const late = (r, now) => r.level < 3 && r.kind !== 'leave' && now - r.sent_at > LATE_AFTER_MS;
+const late = (r, now) => r.level < 3 && r.kind !== 'leave' && r.kind !== 'last_call' && now - r.sent_at > LATE_AFTER_MS;
 
 /** How long an attempt may stay `sending` before it is taken to have failed (a restart, a crash): past the request's own timeout. */
 export const STALE_SENDING_MS = 10 * 1000;

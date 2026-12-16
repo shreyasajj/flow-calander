@@ -304,7 +304,7 @@ async function walk(seed) {
     L.check('N28 no repeats: per nudge, requests at most one plus the failures and the unrecorded, one tag, none after a success, none when it does not stand', label, () => {
       for (const c of mine.filter((x) => x.kind === 'notify')) {
         assert.ok(c.standing && c.at < c.expires_at, `${label}: ${c.tag} sent when it did not stand`);
-        if (c.level < 3 && c.nudgeKind !== 'leave') assert.ok(c.at - c.said_at <= 15 * MIN, `${label}: ${c.tag} (gentle) sent ${(c.at - c.said_at) / MIN} minutes after it was said`);
+        if (c.level < 3 && c.nudgeKind !== 'leave' && c.nudgeKind !== 'last_call') assert.ok(c.at - c.said_at <= 15 * MIN, `${label}: ${c.tag} (gentle) sent ${(c.at - c.said_at) / MIN} minutes after it was said`);
         assert.equal(c.tag, `flow-${c.id}`);
       }
       const ids = new Set(mine.filter((x) => x.kind === 'notify').map((x) => x.id));

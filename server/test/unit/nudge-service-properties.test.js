@@ -365,7 +365,8 @@ function walk(seed) {
     L.check('N15 a restart neither loses nor repeats: every row due is judged at the first pass after', label, () => {
       if (!restarted) return NOT_JUDGED;
       assert.ok(owed || !dueBefore.length, `${label}: no pass owed after a restart with a row due`);
-      for (const r of dueBefore) assert.notEqual(byId.get(r.id)?.status, 'pending', `${label}: ${r.key} still pending after the restart`);
+      // Judged: said, held, ended, or moved to a later time (a last call confirmed when its unconfirmed time came moves to its own: review E9); never left due.
+      for (const r of dueBefore) assert.ok(!(byId.get(r.id)?.status === 'pending' && byId.get(r.id).due_at <= now), `${label}: ${r.key} still pending after the restart`);
     });
     if (!said.length) {
       L.check('N10 stops when resolved: nothing waits about a task closed, deleted or in a session', label, () => {
@@ -421,9 +422,15 @@ function walk(seed) {
     L.check('N6 a dismissed nudge stays dismissed', label, () => {
       for (const r of said) {
         assert.ok(!answered.has(r.id), `${label}: ${r.key} said after its answer`);
-        if (r.level < 3 && r.kind !== 'leave') assert.ok(!((silenced.get(subjectKey(r)) ?? 0) > now), `${label}: ${r.key} said while silenced`);
+        if (r.level < 3 && r.kind !== 'leave' && r.kind !== 'last_call') assert.ok(!((silenced.get(subjectKey(r)) ?? 0) > now), `${label}: ${r.key} said while silenced`);
         assert.ok(!slipped.has(`${subjectKey(r)}:${r.fact}`), `${label}: ${r.key} about a date let slip`);
       }
+    });
+    L.check('E9 a last call, confirmed or not, is never held by Not now or as not workable, nor by anything but the night', label, () => {
+      const held = after.filter((r) => r.kind === 'last_call' && r.status === 'held');
+      if (!after.some((r) => r.kind === 'last_call')) return NOT_JUDGED;
+      for (const r of held) assert.equal(r.why, 'night', `${label}: ${r.key} (level ${r.level}) held by ${r.why}`);
+      for (const r of after.filter((x) => x.kind === 'last_call' && x.status !== 'baseline')) assert.equal(r.level, r.estimated ? 2 : 3, `${label}: ${r.key} level ${r.level}, estimated ${r.estimated}`);
     });
     L.check('N8 obsolete means gone: what is said is about something still there', label, () => {
       for (const r of said.filter((x) => x.subject_type === 'event')) assert.ok(db.prepare('SELECT 1 FROM events WHERE id = ? AND start_ts = ?').get(r.subject_id, Number(r.fact)), `${label}: ${r.key} about an event gone or moved`);
@@ -438,7 +445,8 @@ function walk(seed) {
         if (t.deadline_ts == null) assert.equal(r.level, 0, `${label}: ${r.key} above 0 without a date`);
         else if (t.deadline_kind !== 'hard') assert.ok(r.level <= 1, `${label}: ${r.key} above 1 on a soft date`);
         if (r.level === 3) assert.ok(r.kind === 'at_risk' || r.kind === 'last_call', `${label}: ${r.key} at 3`);
-        if (r.kind === 'last_call') assert.equal(r.level, 3, `${label}: ${r.key} a last call below 3`);
+        // A last call: 3 when the planner confirmed it, 2 with "about" when not (review E9).
+        if (r.kind === 'last_call') assert.equal(r.level, r.estimated ? 2 : 3, `${label}: ${r.key} a last call at ${r.level}, estimated ${r.estimated}`);
       }
     });
     first = false;

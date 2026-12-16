@@ -27,6 +27,8 @@ export const START_GAP_MS = 15 * MIN;
 export const UP_NEXT_LATE_MS = 15 * MIN;
 /** How far ahead nudges are listed. */
 export const HORIZON_MS = 48 * HOUR;
+/** An unconfirmed last call ("about", level 2) is said this much earlier than a confirmed one (review E9): one more last-call margin. */
+export const ABOUT_EARLIER_MS = LAST_CALL_MS;
 /** A last call this close to its moment is confirmed by the whole planner (obligations.js confirmLatest), and then said without "about". */
 export const CONFIRM_AHEAD_MS = 30 * MIN;
 /** The most whole-planner plans one reading makes to confirm last calls; past it a last call is said with "about". */
@@ -135,8 +137,10 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     const subject = { type: 'task', id: task.id };
     const key = (kind) => `${kind}:${task.id}:${task.deadline_ts}`;
     const meets = o.state === 'due_to_start' || o.state === 'protected';
-    // The last call of a fixed date: at stake whatever the planner confirms; unconfirmed, its time is
-    // said as "about". Near its moment the whole planner is asked (two plans, a few more when the rest
+    // The last call of a fixed date: at stake whatever the planner confirms, so always said, never
+    // silenced by Not now and never held as not workable; only its loudness follows the confirmation
+    // (review E9): confirmed, level 3 a margin before; unconfirmed, level 2 with "about", one margin
+    // earlier still. Near its moment the whole planner is asked (two plans, a few more when the rest
     // of the plan pulls the latest start earlier than the quick check's), within the reading's budget.
     let call = null;
     if (meets && o.deadline_kind === 'hard' && o.latest_start !== null && o.latest_start > now && o.remaining_minutes > 0) {
@@ -145,8 +149,11 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
       const latest = confirmed ?? o.latest_start;
       if (latest > now) {
         call = {
-          key: key('last_call'), kind: 'last_call', subject, fact: factOf(task), level: 3, estimated: confirmed === null,
-          due_at: latest - LAST_CALL_MS, expires_at: latest,
+          key: key('last_call'), kind: 'last_call', subject, fact: factOf(task), level: confirmed === null ? 2 : 3, estimated: confirmed === null,
+          // The confirmation is asked from CONFIRM_AHEAD_MS before the confirmed time, a margin before
+          // the unconfirmed one, and a pass comes at least every PASS_EVERY_MS: confirmed, it is said
+          // at its own time; confirmed only when the unconfirmed time has come, it moves to its own.
+          due_at: latest - LAST_CALL_MS - (confirmed === null ? ABOUT_EARLIER_MS : 0), expires_at: latest,
           reason: [{ term: 'latest_start', at: latest }, deadlineTerm(task)],
         };
       }
@@ -225,16 +232,22 @@ export function contextOf({ input, night = [], session = null, quietUntil = null
 
 /**
  * null when `nudge` may be said in `context`, else { why, until }: the context that holds it with the
- * earliest end (ties in the order of CONTEXTS). A leave at level 2 passes everything; level 3 everything
- * but the night; anything else (a gentle leave too) is held by any context.
+ * earliest end (ties in the order of CONTEXTS). A leave at level 2 passes everything; level 3 and any
+ * last call (confirmed or not: review E9) everything but the night; anything else (a gentle leave
+ * too) is held by any context.
  */
 export function passes(nudge, context) {
   if (nudge.kind === 'leave' && nudge.level >= 2) return null;
-  const holding = (nudge.level >= 3 ? ['night'] : CONTEXTS).filter((c) => context[c]);
+  const holding = (atStake(nudge) ? ['night'] : CONTEXTS).filter((c) => context[c]);
   if (!holding.length) return null;
   const why = holding.reduce((a, c) => (context[c].until < context[a].until ? c : a));
   return { why, until: context[why].until };
 }
+
+/** A fixed date at stake: level 3, or a last call at any level (review E9: an unconfirmed one is quieter, never held more). */
+const atStake = (r) => r.level >= 3 || r.kind === 'last_call';
+/** Not silenced by Not now: a leave (time to go) and a fixed date at stake. */
+const unsilenced = (r) => r.kind === 'leave' || atStake(r);
 
 const subjectOf = (row) => (row.subject_type == null ? null : `${row.subject_type}:${row.subject_id}`);
 const sameReason = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -315,9 +328,9 @@ export function decide(wanted, rows, context, now, { armed, doable, day, makeId 
       continue;
     }
     // Not now: what it silences waits until the silence ends and is judged again then. A leave (time
-    // to go) and anything at level 3 (a fixed date at stake) are not silenced.
+    // to go) and a fixed date at stake (level 3, any last call) are not silenced.
     const silent = silenced.get(s) ?? -Infinity;
-    if (r.kind !== 'leave' && r.level < 3 && silent > now) {
+    if (!unsilenced(r) && silent > now) {
       hold(r, 'silenced', silent);
       continue;
     }
@@ -369,7 +382,7 @@ export function alarmsOf(rows, facts, now) {
     let at = r.status === 'held' ? r.held_until ?? (judged && r.why === 'not_workable' ? now : null) : r.due_at;
     if (at != null) {
       at = Math.max(at, now);
-      const silent = r.kind === 'leave' || r.level >= 3 ? null : silenced.get(subjectOf(r));
+      const silent = unsilenced(r) ? null : silenced.get(subjectOf(r));
       if (silent > at) at = silent;
       // Each context that holds it moves it to that context's end, until none does (each ends later);
       // then, when its task cannot be worked on, to when it can, and the contexts again.

@@ -3,7 +3,7 @@ process.env.TZ = 'UTC';
 // (wantedNudges), each kind with a fixture built by hand.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { wantedNudges, decide, applyDecision, passes, contextOf, answerFields, alarmsOf, workableFacts, KINDS, CONTEXTS, TIME_OFF, LAST_CALL_MS } from '../../src/nudges.js';
+import { wantedNudges, decide, applyDecision, passes, contextOf, answerFields, alarmsOf, workableFacts, KINDS, CONTEXTS, TIME_OFF, LAST_CALL_MS, ABOUT_EARLIER_MS } from '../../src/nudges.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { planSchedule } from '../../src/plan.js';
 import { TIME_OFF_TITLE } from '../../src/time-off.js';
@@ -203,20 +203,21 @@ test('a soft date gets no last call', () => {
   assert.ok(!kinds(planned(input({ tasks: [report] })).wanted).includes('last_call'));
 });
 
-test('a hard date\'s last call is fifteen minutes before its latest start', () => {
+test('a hard date\'s last call is fifteen minutes before its latest start when confirmed; unconfirmed, at level 2 with about, fifteen earlier still', () => {
   const report = task('report', { duration_minutes: 120, deadline_ts: at(1, 12), deadline_kind: 'hard' });
   const inp = input({ tasks: [report] });
   const { plan: p, wanted } = planned(inp);
   const o = obligationsOf(inp, p, { checks: 8, wholePlans: 0, confirm: 0 })[0];
   const call = wanted.find((n) => n.kind === 'last_call');
-  assert.deepEqual([call.key, call.due_at, call.expires_at], [`last_call:report:${at(1, 12)}`, o.latest_start - LAST_CALL_MS, o.latest_start]);
+  assert.deepEqual([call.key, call.due_at, call.expires_at], [`last_call:report:${at(1, 12)}`, o.latest_start - LAST_CALL_MS - ABOUT_EARLIER_MS, o.latest_start]);
+  assert.equal(ABOUT_EARLIER_MS, LAST_CALL_MS, 'one margin earlier');
   assert.deepEqual(call.reason, [{ term: 'latest_start', at: o.latest_start }, { term: 'deadline', deadline_ts: at(1, 12), deadline_kind: 'hard' }]);
-  // Far from its moment it is not yet confirmed: at stake all the same, its time an estimate.
-  assert.deepEqual([call.level, call.estimated], [3, true]);
-  // Read near its moment, the planner confirms it: level 3.
-  const near = { ...inp, now: o.latest_start - 20 * MIN };
+  // Far from its moment it is not yet confirmed: said all the same, its time an estimate, one level lower and earlier.
+  assert.deepEqual([call.level, call.estimated], [2, true]);
+  // Read near its moment, the planner confirms it: level 3, a margin before.
+  const near = { ...inp, now: o.latest_start - 40 * MIN };
   const close = want(near, planSchedule({ ...near, previous: p.blocks, makeId: () => 'x' })).find((n) => n.kind === 'last_call');
-  assert.deepEqual([close.level, close.estimated], [3, false]);
+  assert.deepEqual([close.level, close.estimated, close.due_at], [3, false, close.expires_at - LAST_CALL_MS]);
 });
 
 test('a start only well before its last call, and expiring at it; room to spare only with a margin', () => {
@@ -225,11 +226,11 @@ test('a start only well before its last call, and expiring at it; room to spare 
   const o = (rec, margin) => ({ type: 'task', id: 'report', title: 'report', deadline_ts: at(3, 12), deadline_kind: 'hard', remaining_minutes: 120, margin_minutes: margin,
     state: 'protected', latest_start: at(3, 10), recommended_start: rec, short_minutes: 0, planned_start: null, planned_end: null });
   const wanted = (rec, margin = 0) => wantedNudges({ input: inp, plan: plan(), obligations: [o(rec, margin)], unknowns: [], lead: 5 * MIN }, { horizonMs: 4 * 24 * HOUR });
-  // The last call is due at 9:45 AM: a start at 9:45 or 9:31 is the last call's to say.
-  for (const rec of [at(3, 9, 45), at(3, 9, 31)]) assert.deepEqual(kinds(wanted(rec)), ['last_call'], new Date(rec).toISOString());
-  const [start, call] = wanted(at(3, 9, 30));
-  assert.deepEqual([start.kind, start.due_at, start.expires_at, call.kind, call.due_at], ['start', at(3, 9, 30), at(3, 9, 45), 'last_call', at(3, 9, 45)]);
-  assert.deepEqual(start.reason[0], { term: 'past_recommended_start', at: at(3, 9, 30), margin_minutes: 0 });
+  // Unconfirmed (three days ahead), the last call is due at 9:30 AM: a start at 9:30 or 9:16 is the last call's to say.
+  for (const rec of [at(3, 9, 30), at(3, 9, 16)]) assert.deepEqual(kinds(wanted(rec)), ['last_call'], new Date(rec).toISOString());
+  const [start, call] = wanted(at(3, 9, 15));
+  assert.deepEqual([start.kind, start.due_at, start.expires_at, call.kind, call.due_at, call.level], ['start', at(3, 9, 15), at(3, 9, 30), 'last_call', at(3, 9, 30), 2]);
+  assert.deepEqual(start.reason[0], { term: 'past_recommended_start', at: at(3, 9, 15), margin_minutes: 0 });
   assert.equal(wanted(at(3, 8), 30)[0].reason[0].margin_minutes, 30);
 });
 
@@ -294,7 +295,8 @@ test('passes: 7 kinds × 4 levels × the 16 contexts, against the table', () => 
   const UNTIL = { night: 420, session: 60, time_off: 120, quiet: 180 };
   // For each set of contexts (n night, s session, t time off, q quiet): what holds a nudge below
   // level 3 that is not a leave, and what holds one at level 3. A leave at level 2 is never held; one
-  // at level 1 (no way there, after planned work) is held like anything gentle.
+  // at level 1 (no way there, after planned work) is held like anything gentle. A last call at any
+  // level is held as level 3 is (review E9: unconfirmed, it is quieter, never held more).
   const TABLE = {
     '': [null, null], n: ['night', 'night'], s: ['session', null], t: ['time_off', null], q: ['quiet', null],
     ns: ['session', 'night'], nt: ['time_off', 'night'], nq: ['quiet', 'night'], st: ['session', null], sq: ['session', null], tq: ['time_off', null],
@@ -308,7 +310,7 @@ test('passes: 7 kinds × 4 levels × the 16 contexts, against the table', () => 
     const [gentle, strong] = TABLE[on.map((c) => LETTERS[c]).join('')];
     for (const kind of KINDS) {
       for (const level of [0, 1, 2, 3]) {
-        const why = kind === 'leave' && level >= 2 ? null : level === 3 ? strong : gentle;
+        const why = kind === 'leave' && level >= 2 ? null : level === 3 || kind === 'last_call' ? strong : gentle;
         assert.deepEqual(passes({ kind, level }, context), why && { why, until: context[why].until }, `${kind} ${level} ${on}`);
         judged += 1;
       }
@@ -446,6 +448,12 @@ test('not now on a soft date: nothing about it today; on a hard date: nothing un
   assert.equal(hard.find((r) => r.kind === 'start').silenced_until, T + 2 * HOUR);
   assert.deepEqual(step([{ ...upNext, due_at: T + HOUR }, call], hard, T + HOUR).decision.hold, [{ id: 'n1', why: 'silenced', until: T + 2 * HOUR }]);
   assert.deepEqual(step([call], hard, T + 2 * HOUR).decision.deliver, [{ id: 'n2', quiet: false }]);
+  // An unconfirmed last call (level 2, about) is not silenced either, nor held as not workable, nor by quiet (review E9).
+  const about = { ...w('last_call', 'a', { level: 2, due: T + 3 * HOUR, expires: T + 4 * HOUR }), estimated: true };
+  const quiet = { ...NONE, quiet: { until: DAY.to }, session: { until: DAY.to } };
+  assert.deepEqual(step([about], soft, T + 3 * HOUR, { makeId: () => 'u', doable: new Set(), context: quiet }).decision.deliver, [{ id: 'u', quiet: false }]);
+  // The night holds it, as it holds a confirmed one.
+  assert.deepEqual(step([about], soft, T + 3 * HOUR, { makeId: () => 'u', context: { ...NONE, night: { until: DAY.to } } }).decision.hold, [{ id: 'u', why: 'night', until: DAY.to }]);
 });
 
 test('let slip: nothing about that task while its date is the same; a new date speaks', () => {
