@@ -307,9 +307,18 @@ async function checkService(db, now, ch, request) {
   } else saveState(db, { ...st, check_service: false });
 }
 
-/** The open deliveries of the channel, with their nudge: one indexed read. */
+/**
+ * A delivery in doubt: an attempt was begun and its last outcome is no HTTP status (a timeout, no
+ * connection, or never recorded), so Home Assistant may have shown it. Such a delivery is owed a clear
+ * once its nudge stops standing, as a `sent` one is (SQL beside it: `IN_DOUBT`).
+ */
+const inDoubt = (r) => r.attempts > 0 && !String(r.error ?? '').startsWith('status_');
+const IN_DOUBT = "d.attempts > 0 AND (d.error IS NULL OR d.error NOT LIKE 'status\\_%' ESCAPE '\\')";
+
+/** The open deliveries of the channel, with their nudge: one indexed read. A cancelled one in doubt stays open until its clear. */
 const OPEN_ROWS = `SELECT d.nudge_id, d.status AS delivery, d.attempts, d.next_attempt_at, d.error, n.* FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id
-  WHERE d.channel = 'home_assistant' AND (d.status IN ('pending', 'sending', 'failed', 'refused', 'sent') OR (d.status = 'withdrawn' AND d.withdrawn_at IS NULL))`;
+  WHERE d.channel = 'home_assistant' AND (d.status IN ('pending', 'sending', 'failed', 'refused', 'sent') OR (d.status = 'withdrawn' AND d.withdrawn_at IS NULL)
+    OR (d.status = 'cancelled' AND d.withdrawn_at IS NULL AND ${IN_DOUBT}))`;
 
 /** A speaker's deliveries not yet spoken, with their nudge. */
 const SPEAK_ROWS = `SELECT d.nudge_id, n.* FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id WHERE d.channel = 'speaker' AND d.status = 'pending'`;
@@ -369,6 +378,11 @@ export async function deliver(db, now, deps, { limit = 3 } = {}) {
           sends.push(r);
         }
       } else if (r.delivery === 'sending') continue;
+      else if (!live && inDoubt(r)) {
+        // It may have reached Home Assistant (no status came back): cleared as a sent one is.
+        set(r.id, { status: 'withdrawn', withdrawn_at: null, error: 'clear:0' });
+        clears.push({ ...r, tries: 0 });
+      } else if (r.delivery === 'cancelled') continue;
       else if (!live || !sending || (r.delivery === 'failed' && r.next_attempt_at >= r.expires_at)) set(r.id, { status: 'cancelled', next_attempt_at: null });
       else if (blocked) {
         if (r.delivery !== 'refused') set(r.id, { status: 'refused', next_attempt_at: null });

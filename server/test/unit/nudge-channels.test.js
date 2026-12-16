@@ -278,6 +278,44 @@ test('the attempt is counted before the request; one left in doubt is sent again
   assert.deepEqual(calls[2].body, { message: 'clear_notification', data: { tag: 'flow-n2' } });
 });
 
+test('a send that timed out may have been shown: once the nudge is answered it is cleared, exactly once', async () => {
+  const db = setup();
+  sentNudge(db, 'n1', { expires: T0 + 60 * MIN });
+  owe(db, 'n1');
+  // Home Assistant took the request and its answer never came back.
+  const { calls, deps } = channel(db, { answer: (n) => (n === 1 ? { throw: 'TimeoutError' } : { status: 200 }) });
+  await deliver(db, T0, deps);
+  assert.deepEqual(delivery(db, 'n1'), { status: 'failed', attempts: 1, next_attempt_at: T0 + 30 * 1000, sent_at: null, withdrawn_at: null, error: 'TimeoutError' });
+  db.prepare("UPDATE nudges SET status = 'answered' WHERE id = 'n1'").run();
+  for (let t = T0 + 31 * 1000; t < T0 + 10 * MIN; t += 30 * 1000) await deliver(db, t, deps);
+  const clears = calls.filter((c) => c.body?.message === 'clear_notification');
+  assert.deepEqual(clears.map((c) => c.body.data.tag), ['flow-n1']);
+  assert.equal(calls.filter((c) => c.body?.data?.tag === 'flow-n1' && c.body.message !== 'clear_notification').length, 1, 'not sent again');
+  assert.equal(delivery(db, 'n1').status, 'withdrawn');
+  assert.equal(delivery(db, 'n1').withdrawn_at, T0 + 31 * 1000);
+  // Cancelled while in doubt (the switch turned off), then answered: cleared too.
+  sentNudge(db, 'n2', { expires: T0 + 60 * MIN });
+  owe(db, 'n2', 'failed', { attempts: 1, next_attempt_at: T0 + 11 * MIN, error: 'TypeError' });
+  const off = channel(db, { ha: { ...ON, enabled: false } });
+  await deliver(db, T0 + 11 * MIN, off.deps);
+  assert.equal(delivery(db, 'n2').status, 'cancelled');
+  await deliver(db, T0 + 12 * MIN, off.deps);
+  assert.equal(off.calls.length, 0, 'it still stands: nothing to clear');
+  db.prepare("UPDATE nudges SET status = 'answered' WHERE id = 'n2'").run();
+  await deliver(db, T0 + 13 * MIN, off.deps);
+  assert.deepEqual(off.calls.map((c) => c.body), [{ message: 'clear_notification', data: { tag: 'flow-n2' } }]);
+  assert.equal(delivery(db, 'n2').status, 'withdrawn');
+  // A delivery that got an HTTP status, or never left, is never cleared.
+  for (const [id, fields] of [['n3', { attempts: 1, error: 'status_502' }], ['n4', { attempts: 0 }]]) {
+    sentNudge(db, id, { status: 'answered' });
+    owe(db, id, 'failed', { next_attempt_at: T0, ...fields });
+  }
+  const after = channel(db);
+  await deliver(db, T0 + 14 * MIN, after.deps);
+  assert.equal(after.calls.length, 0);
+  assert.deepEqual([delivery(db, 'n3').status, delivery(db, 'n4').status], ['cancelled', 'cancelled']);
+});
+
 test('unreachable is tried again after 30 seconds, 2 minutes, 5 minutes, and never at or after expires_at', async () => {
   const db = setup();
   sentNudge(db, 'n1', { expires: T0 + 13 * MIN });
@@ -289,10 +327,13 @@ test('unreachable is tried again after 30 seconds, 2 minutes, 5 minutes, and nev
     await deliver(db, t, deps);
     if (calls.length > before) at.push((t - T0) / 1000);
   }
-  assert.deepEqual(at, [0, 30, 150, 450, 750, 900], 'then every 5 minutes; a sixth would be at 17.5 minutes, past expires_at (at 15 minutes, the probe)');
-  assert.deepEqual(calls.map((c) => c.method), ['POST', 'POST', 'POST', 'POST', 'POST', 'GET']);
-  assert.equal(delivery(db, 'n1').status, 'cancelled', 'the next attempt would reach expires_at');
-  assert.deepEqual(logs, Array(5).fill('nudge home_assistant failed: TimeoutError'));
+  const sends = calls.map((c, i) => [c, at[i]]).filter(([c]) => c.method === 'POST' && c.body.message !== 'clear_notification').map(([, t]) => t);
+  assert.deepEqual(sends, [0, 30, 150, 450, 750], 'then every 5 minutes; a sixth would be at 17.5 minutes, past expires_at');
+  assert.ok(calls.some((c, i) => c.method === 'GET' && at[i] === 900), 'at 15 minutes, the probe');
+  // Every attempt timed out, so each may have been shown: once the nudge's time passed, it is cleared.
+  assert.ok(calls.every((c, i) => c.body?.message !== 'clear_notification' || at[i] >= 780));
+  assert.equal(delivery(db, 'n1').status, 'withdrawn');
+  assert.deepEqual(logs.slice(0, 5), Array(5).fill('nudge home_assistant failed: TimeoutError'));
 });
 
 test('a 5xx is a failure; the channel is failing after 15 minutes and says so once per outage', async () => {
@@ -487,18 +528,24 @@ test('refused (401 or 403): a probe every 15 minutes, and once Home Assistant an
 
 test('not reached is said only after a failed probe: one timeout, then Home Assistant answers, and nothing is said', async () => {
   const db = setup();
-  sentNudge(db, 'n1', { expires: T0 + 60 * MIN });
-  owe(db, 'n1');
   const { calls, deps, told, clock } = timed(db, (n) => (n === 1 ? { throw: 'TimeoutError' } : { status: 200 }));
-  await deliver(db, T0, deps);
-  db.prepare("UPDATE nudges SET status = 'answered' WHERE id = 'n1'").run();
+  assert.deepEqual(await sendTest(db, T0, deps), { ok: false, error: 'unreachable' });
+  assert.equal(stateOf(db).failing_since, T0);
   for (clock.now = T0 + MIN; clock.now <= T0 + 16 * MIN; clock.now += 30 * 1000) {
     await deliver(db, clock.now, deps);
     assert.notEqual(channelStatus(db, clock.now, deps).home_assistant.state, 'failing');
   }
   assert.deepEqual(told, []);
-  assert.ok(calls.some((c) => c.method === 'GET' && c.url === 'http://ha.lan:8123/api/' && c.at === T0 + 15 * MIN), 'the probe at 15 minutes');
+  assert.deepEqual(calls.slice(1).map((c) => [c.method, c.url, c.at]), [['GET', 'http://ha.lan:8123/api/', T0 + 15 * MIN]], 'the one probe, at 15 minutes');
   assert.equal(stateOf(db).failing_since, null);
+  // The send that timed out and was then answered: its clear goes through, and nothing is said either.
+  sentNudge(db, 'n1', { expires: T0 + 60 * MIN });
+  owe(db, 'n1');
+  const again = timed(db, (n) => (n === 1 ? { throw: 'TimeoutError' } : { status: 200 }));
+  await deliver(db, T0 + 20 * MIN, again.deps);
+  db.prepare("UPDATE nudges SET status = 'answered' WHERE id = 'n1'").run();
+  for (let t = T0 + 21 * MIN; t <= T0 + 40 * MIN; t += 30 * 1000) await deliver(db, t, again.deps);
+  assert.deepEqual(again.told, []);
 });
 
 test('the route: Home Assistant only for what sounds, when active, and never beside an armed phone (N25)', () => {

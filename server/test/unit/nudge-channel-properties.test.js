@@ -297,7 +297,7 @@ async function walk(seed) {
       if (restarted) return;
       for (const r of rows.filter((x) => !stands({ status: x.nudge_status, expires_at: x.expires_at }, now))) {
         assert.ok(!['sent', 'pending', 'failed', 'refused'].includes(r.status), `${label}: ${r.nudge_id} no longer stands and is ${r.status}`);
-        if (r.status === 'cancelled') assert.ok(!calls.some((x) => x.kind === 'notify' && x.id === r.nudge_id && x.outcome === 'ok'), `${label}: ${r.nudge_id} shown and cancelled without a clear`);
+        if (r.status === 'cancelled') assert.ok(!calls.some((x) => x.kind === 'notify' && x.id === r.nudge_id && ['ok', 'unrecorded'].includes(x.outcome)), `${label}: ${r.nudge_id} shown, or maybe shown, and cancelled without a clear`);
       }
     });
     L.check('N28 no repeats: per nudge, requests at most one plus the failures and the unrecorded, one tag, none after a success, none when it does not stand', label, () => {
