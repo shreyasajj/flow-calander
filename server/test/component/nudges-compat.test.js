@@ -23,8 +23,11 @@ import { ids } from '../support/plan-corpus.js';
 const MIN = 60 * 1000;
 const H = 60 * MIN;
 
-/** A data directory at schema 10 with rows in every table an act can touch, three messages and its stored plan. */
-function schemaTen(dayShape) {
+/**
+ * A data directory at schema 10 with rows in every table an act can touch, three messages and its stored
+ * plan, made as if at `planAhead` ms from now (0: now; later: its first block starts no sooner).
+ */
+function schemaTen(dayShape, { planAhead = 0 } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-nudges-compat-'));
   const db = new Database(path.join(dataDir, 'flow.db'));
   db.pragma('journal_mode = WAL');
@@ -49,7 +52,7 @@ function schemaTen(dayShape) {
   const own = process.env.TZ;
   process.env.TZ = 'UTC'; // the server plans in UTC (test/support/server.js)
   try {
-    storePlan(db, computePlan(db, now, deps), { reason: 'task.created', now, durationMs: 1, makeId: ids('plan-') });
+    storePlan(db, computePlan(db, now + planAhead, deps), { reason: 'task.created', now, durationMs: 1, makeId: ids('plan-') });
   } finally {
     if (own === undefined) delete process.env.TZ;
     else process.env.TZ = own;
@@ -138,7 +141,9 @@ test('the messages that were in the list are in it after, in the same order, rea
 
 for (const dayShape of [false, true]) {
   test(`a database from before plans the same blocks after 012, and says and withdraws nothing by the upgrade (day shape ${dayShape ? 'on' : 'off'})`, async () => {
-    const dataDir = schemaTen(dayShape);
+    // The stored plan starts three hours ahead, whatever the time of day: nothing of it comes due while the
+    // test runs, so the upgrade can be held to saying nothing at all.
+    const dataDir = schemaTen(dayShape, { planAhead: 3 * H });
     try {
       // Schema 11, armed, with a leave waiting for the dentist and one said for an earlier meeting.
       const db = new Database(path.join(dataDir, 'flow.db'));
@@ -168,11 +173,8 @@ for (const dayShape of [false, true]) {
       assert.deepEqual(blocks.sort((a, b) => a.start_ts - b.start_ts), stored);
       const rows = readOnly(dataDir, (d) => d.prepare("SELECT id, status, due_at FROM nudges WHERE kind <> 'message'").all());
       assert.deepEqual(rows.find((r) => r.id === 'wait'), { id: 'wait', status: 'pending', due_at: e1 - 5 * MIN }, 'what waited still waits');
-      // The database was armed an hour ago, so the pass after the upgrade is an ordinary one: a block
-      // the stored plan starts within minutes (the plan's first slot, which depends on the time of
-      // day the suite runs) has come due and is said. Nothing else is: nothing withdrawn, nothing early.
-      const stopped = Date.now();
-      assert.ok(rows.every((r) => r.status === 'pending' || (r.status === 'sent' && r.due_at <= stopped)), `nothing said early or withdrawn by the upgrade: ${JSON.stringify(rows)}`);
+      assert.ok(Math.min(...stored.map((b) => b.start_ts)) >= now + 3 * H - MIN, 'the stored plan starts three hours ahead');
+      assert.deepEqual([...new Set(rows.map((r) => r.status))], ['pending'], `nothing said or withdrawn by the upgrade: ${JSON.stringify(rows)}`);
       assert.equal(fs.readdirSync(path.join(dataDir, 'backups')).filter((f) => /^flow-pre-v12-\d+\.db$/.test(f)).length, 1, 'a backup was made');
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
