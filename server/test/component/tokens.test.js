@@ -14,6 +14,8 @@ import { walkRoutes, expressRoutes, registeredRoutes } from '../support/routes.j
 const PASSWORD = 'tokens-test-password';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-tokens-'));
 let server;
+/** A real event the nudges below are about: a nudge whose event is gone is never read or answered. */
+let aboutEvent;
 /** Every secret this file sees: none may reach the log. */
 const secrets = [PASSWORD];
 /** Secrets Flow must keep as they are to use them (Home Assistant's token, as a calendar's password): none may reach the log or a reply either. */
@@ -25,6 +27,8 @@ const ENV = { APP_PASSWORD: PASSWORD, RATE_LIMIT_PER_MINUTE: '100000' };
 before(async () => {
   server = await startServer(ENV, { dataDir });
   await clearSeed(server);
+  // Ten days ahead, so no pass of the server's own says anything about it while the suite runs.
+  aboutEvent = (await server.api('/events', { method: 'POST', body: { title: 'Planning', start_ts: Date.now() + 240 * 3600000, end_ts: Date.now() + 241 * 3600000 } })).data.event.id;
 });
 after(async () => {
   await server?.stop();
@@ -352,7 +356,7 @@ function saidNudge(id, { channel = 'home_assistant', kind = 'leave' } = {}) {
     const reason = kind === 'leave' ? [{ term: 'starts', start_ts: now + 3600000, end_ts: now + 7200000 }]
       : [{ term: 'at_risk', short_minutes: 30, options: 0 }, { term: 'deadline', deadline_ts: now + 86400000, deadline_kind: 'hard' }];
     db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
-      VALUES (?, ?, ?, 'event', 'gone', '1', 2, ?, ?, 't', 'b', 'd', ?, 'sent', 0, ?, ?, ?)`).run(id, `${kind}:${id}`, kind, now, now + 3600000, JSON.stringify(reason), now, now, now);
+      VALUES (?, ?, ?, 'event', ?, '1', 2, ?, ?, 't', 'b', 'd', ?, 'sent', 0, ?, ?, ?)`).run(id, `${kind}:${id}`, kind, aboutEvent, now, now + 3600000, JSON.stringify(reason), now, now, now);
     if (channel) db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts, sent_at) VALUES (?, ?, 'sent', 1, ?)").run(id, channel, now);
   } finally {
     db.close();
