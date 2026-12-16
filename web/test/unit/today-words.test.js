@@ -307,16 +307,16 @@ describe('the words of acting on the day', () => {
   it('a reset in words: what moved, nothing moved, something short', () => {
     expect(describeReset(reset({ changed: false }), NOW)).toEqual({ said: 'Nothing needed to move.', cautions: [] });
     expect(describeReset(reset({ moved: [move('A', true), move('B', true)], moved_count: 2, later_minutes: 120 }), NOW).said)
-      .toBe(`Planned again from ${fmtTime(NOW)}. 2 things moved to another day.`);
-    expect(describeReset(reset({ moved: [move('A', false)], moved_count: 1 }), NOW).said).toBe(`Planned again from ${fmtTime(NOW)}. 1 thing moved within today.`);
+      .toBe('Planned the rest of today again. 2 things moved to another day.');
+    expect(describeReset(reset({ moved: [move('A', false)], moved_count: 1 }), NOW).said).toBe('Planned the rest of today again. 1 thing moved within today.');
     expect(describeReset(reset({ moved: [move('A', true), move('B', false)], moved_count: 7 }), NOW).said)
-      .toBe(`Planned again from ${fmtTime(NOW)}. 7 things moved, some to another day.`);
-    expect(describeReset(reset(), NOW).said).toBe(`Planned again from ${fmtTime(NOW)}.`);
+      .toBe('Planned the rest of today again. 7 things moved, some to another day.');
+    expect(describeReset(reset(), NOW).said).toBe('Planned the rest of today again.');
     // A hard date the new plan cannot meet: the caution line Today already has.
     const short = [{ task_id: 't', title: 'Tax return', deadline_ts: at(4, 12), short_minutes: 60 }];
     expect(describeReset(reset({ short, moved: [move('A', true)], moved_count: 1 }), NOW).cautions).toEqual([`“Tax return” is 1 h short for Fri ${fmtTime(at(4, 12))}.`]);
     // A newer server's fields are ignored; an older reply without lists says only what it can.
-    expect(describeReset({ ok: true, changed: true, extra: 1 }, NOW)).toEqual({ said: `Planned again from ${fmtTime(NOW)}.`, cautions: [] });
+    expect(describeReset({ ok: true, changed: true, extra: 1 }, NOW)).toEqual({ said: 'Planned the rest of today again.', cautions: [] });
   });
 
   const taken = (over = {}) => ({

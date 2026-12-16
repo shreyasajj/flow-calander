@@ -264,7 +264,7 @@ describe('<Today> acting on the day (a server from 6a on)', () => {
   });
 
   it('the answer of a reset replaces the link, with a hard date it cannot meet as a caution', () => {
-    const note = { said: 'Planned again from 15:00. 2 things moved to another day.', cautions: ['“Tax return” is 1 h short for Fri 12:00.'] };
+    const note = { said: 'Planned the rest of today again. 2 things moved to another day.', cautions: ['“Tax return” is 1 h short for Fri 12:00.'] };
     render(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} onReset={() => {}} resetNote={note} />);
     expect(screen.queryByRole('button', { name: 'Plan the rest of today again' })).toBeNull();
     expect(screen.getByText(note.said)).toBeInTheDocument();

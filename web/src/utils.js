@@ -701,13 +701,13 @@ const laterWords = (count, moved, all) => {
   return later === count ? all : ', some to another day';
 };
 
-/** The reply of POST /day/reset in words: { said, cautions } — "Planned again from 15:00. 2 things moved to another day." */
+/** The reply of POST /day/reset in words: { said, cautions } — "Planned the rest of today again. 2 things moved to another day." */
 export function describeReset(r, now = Date.now()) {
   const cautions = (r.short ?? []).map((c) => describeCaution(c, now));
   if (!r.changed) return { said: 'Nothing needed to move.', cautions };
   const count = r.moved_count ?? 0;
   const moved = count ? ` ${things(count)} moved${laterWords(count, r.moved ?? [], ' to another day') || ' within today'}.` : '';
-  return { said: `Planned again from ${fmtWhen(now, now)}.${moved}`, cautions };
+  return { said: `Planned the rest of today again.${moved}`, cautions };
 }
 
 /**

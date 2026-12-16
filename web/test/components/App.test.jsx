@@ -2010,7 +2010,7 @@ describe('<App> plan the rest of today again, and take it (a server from 6a on)'
     const loads = calls(server, 'GET', '/tasks').length;
     vi.useFakeTimers({ shouldAdvanceTime: true });
     await userEvent.click(link());
-    expect(await screen.findByText(/^Planned again from .*\. 1 thing moved to another day\.$/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Planned the rest of today again\. 1 thing moved to another day\.$/)).toBeInTheDocument();
     expect(calls(server, 'POST', '/day/reset')[0].body).toEqual({});
     expect(screen.getByText('Planned the rest of today again from 3 PM ·', { exact: false })).toBeInTheDocument();
     expect(link()).toBeNull();
@@ -2060,7 +2060,7 @@ describe('<App> plan the rest of today again, and take it (a server from 6a on)'
     window.history.replaceState(null, '', '/?action=reset-day');
     setPlatform({ launch: 'reset-day' });
     const server = await renderToday({ 'POST /day/reset': resetReply() });
-    expect(await screen.findByText(/^Planned again from /)).toBeInTheDocument();
+    expect(await screen.findByText(/^Planned the rest of today again\./)).toBeInTheDocument();
     expect(link()).toBeNull();
     expect(window.location.search).toBe('');
     act(() => { window.dispatchEvent(new Event('flow:refresh')); });
