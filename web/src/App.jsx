@@ -364,6 +364,10 @@ export default function App() {
   useEffect(() => {
     if (authState !== 'ready') return;
     let busy = false;
+    // A check asked for while one is in flight runs once when that one ends (its answer may predate
+    // what the second was asked for: a connection lost meanwhile). `again` says whether it came back.
+    let again = null;
+    let live = true;
     const catchUp = async (cameBack) => {
       const { revision, at } = loaded.current;
       const age = Date.now() - at;
@@ -381,17 +385,26 @@ export default function App() {
       if (todayRef.current && Date.now() >= todayValidUntil(todayRef.current)) await readToday();
     };
     const tick = (cameBack = false) => {
-      if (busy || document.visibilityState === 'hidden') return;
+      if (document.visibilityState === 'hidden') return;
+      if (busy) {
+        again = Boolean(again) || cameBack;
+        return;
+      }
       busy = true;
       catchUp(cameBack)
         .then(() => followDeviceZone({ settings: settingsRef.current }))
         .catch(() => setOfflineSince((s) => s ?? loadSnapshot()?.saved_at ?? Date.now()))
-        .finally(() => { busy = false; });
+        .finally(() => {
+          busy = false;
+          const next = again;
+          again = null;
+          if (live && next !== null) tick(next);
+        });
     };
     const id = setInterval(tick, POLL_MS);
     const onVisible = () => document.visibilityState === 'visible' && tick(true);
     document.addEventListener('visibilitychange', onVisible);
-    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
+    return () => { live = false; clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
   }, [authState, refresh, offlineSince, followDeviceZone, readToday, readWaiting]);
 
   const notify = useCallback((msg) => {

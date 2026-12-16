@@ -683,6 +683,24 @@ describe('<App> staying in sync', () => {
     expect(await offlineBanner(server)).toBeInTheDocument();
   });
 
+  it('coming back while a check is in flight checks once more when it ends: a connection lost meanwhile is noticed at once', async () => {
+    let held = null;
+    const server = flakyServer({ routes: { 'GET /revision': async () => { await held; return { revision: 1 }; } } });
+    render(<App />);
+    await screen.findByText(/Auto-scheduled/);
+    await act(() => server.idle());
+    let answer;
+    held = new Promise((resolve) => { answer = resolve; });
+    setVisibility('visible');
+    expect(server.inFlight()).toEqual(['GET /revision']);
+    server.state.down = true;
+    setVisibility('visible');
+    answer();
+    expect(await offlineBanner(server)).toBeInTheDocument();
+    const asked = server.fetch.mock.calls.filter(([url]) => String(url).endsWith('/revision'));
+    expect(asked).toHaveLength(1 + 2);
+  });
+
   it('while offline, a failed catch-up keeps the snapshot time and Retry says still offline', async () => {
     localStorage.setItem('flow_snapshot', JSON.stringify({ ...sampleData(), saved_at: Date.now() - 5 * MIN }));
     const server = flakyServer({ down: true });

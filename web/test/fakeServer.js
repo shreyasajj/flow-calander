@@ -112,6 +112,7 @@ export function installFakeServer({ data = sampleData(), routes = {}, authRequir
   const calls = [];
   // The requests not yet answered, so a test can say what was in flight when it gave up (E6).
   const open = new Set();
+  const waiting = [];
   const defaults = {
     'GET /auth': { required: authRequired },
     'GET /tasks': () => data.tasks,
@@ -155,11 +156,14 @@ export function installFakeServer({ data = sampleData(), routes = {}, authRequir
       return new Response(JSON.stringify(out), { status: 200, headers: { 'Content-Type': 'application/json' } });
     } finally {
       open.delete(req);
+      if (!open.size) for (const resolve of waiting.splice(0)) resolve();
     }
   });
   vi.stubGlobal('fetch', fetchMock);
   const inFlight = () => [...open].map((r) => `${r.method} ${r.path}`);
-  return { calls, data, fetch: fetchMock, inFlight };
+  /** Resolves once no request is in flight (at once when none is). */
+  const idle = () => (open.size ? new Promise((resolve) => { waiting.push(resolve); }) : Promise.resolve());
+  return { calls, data, fetch: fetchMock, inFlight, idle };
 }
 
 /** A route handler that answers with an API error, e.g. fail(400, 'Title is required'). */
