@@ -28,7 +28,7 @@ const TOKEN = /^[\x21-\x7e]{1,4096}$/;
 const STATE_KEY = 'nudges_ha';
 /** The states in which nothing is sent: the token refused (401, 403), or the phone not listed by Home Assistant. */
 export const BLOCKED = new Set(['refused', 'no_service']);
-/** While blocked, Home Assistant is asked whether it would answer again this often; failing, once after this long. */
+/** While the phone is not listed, Home Assistant is asked whether it would answer again this often; failing, once after this long. */
 export const PROBE_EVERY_MS = 15 * MIN;
 /** When the relay was last seen to work (FLOW_TEST_OK pressed): buttons are attached from then on (D26). */
 export const RELAY_KEY = 'nudges_relay_ok_at';
@@ -287,9 +287,10 @@ function recordOutcome(db, now, result, { quietly = false } = {}) {
 const holdOwed = (db) => db.prepare("UPDATE nudge_deliveries SET status = 'refused', next_attempt_at = NULL WHERE channel = 'home_assistant' AND status IN ('pending', 'failed')").run();
 
 /**
- * The one health probe (pingRequest): while the channel is blocked, every PROBE_EVERY_MS (an answer
- * makes it untested again, and what it held is owed again at the next settle); while Home Assistant has
- * not answered for FAILING_AFTER_MS, once, and only a failed probe confirms the outage (it is then said).
+ * The one health probe (pingRequest): while the phone is not listed, every PROBE_EVERY_MS (an answer
+ * makes it untested again, and what it held is owed again at the next settle; a 401 or 403 makes it
+ * refused); while Home Assistant has not answered for FAILING_AFTER_MS, once, and only a failed probe
+ * confirms the outage (it is then said). A refused channel is never probed (deliver).
  */
 async function probe(db, now, ch, request) {
   const st = stateOf(db);
@@ -297,7 +298,7 @@ async function probe(db, now, ch, request) {
   const outcome = outcomeOf(result);
   if (BLOCKED.has(st.state)) {
     if (outcome === 'ok') saveState(db, { ...st, state: 'untested', since: now, probed_at: now, last_error: null, check_service: false });
-    else if (outcome === 'refused' && st.state !== 'refused') recordOutcome(db, now, result);
+    else if (outcome === 'refused') recordOutcome(db, now, result);
     else saveState(db, { ...st, probed_at: now, last_error: errorOf(result) });
     return;
   }
@@ -360,9 +361,12 @@ export async function deliver(db, now, deps, { limit = 3 } = {}) {
   const rows = db.prepare(OPEN_ROWS).all();
   const speak = db.prepare(SPEAK_ROWS).all();
   const st = stateOf(db);
-  // The health probe is owed: blocked and not asked for PROBE_EVERY_MS, or not reached for FAILING_AFTER_MS and not yet checked.
-  const probing = BLOCKED.has(st.state) ? now - (st.probed_at ?? st.since ?? 0) >= PROBE_EVERY_MS
-    : st.failing_since != null && now - st.failing_since >= FAILING_AFTER_MS && st.failing_checked !== st.failing_since;
+  // The health probe is owed: the phone not listed and not asked for PROBE_EVERY_MS, or not reached for
+  // FAILING_AFTER_MS and not yet checked. A refused token is never sent again by itself (8a E4: Home
+  // Assistant may ban an address after failed sign-ins): refused ends when the owner saves the channel
+  // (channelChanged) or tests it (sendTest).
+  const probing = st.state === 'no_service' ? now - (st.probed_at ?? st.since ?? 0) >= PROBE_EVERY_MS
+    : st.state !== 'refused' && st.failing_since != null && now - st.failing_since >= FAILING_AFTER_MS && st.failing_checked !== st.failing_since;
   if (!rows.length && !speak.length && testClear === undefined && !probing && !st.check_service) return out;
   let ch = channelOf(db, deps);
   const set = (id, fields) => db.prepare(`UPDATE nudge_deliveries SET ${Object.keys(fields).map((k) => `${k} = @${k}`).join(', ')} WHERE nudge_id = @id AND channel = 'home_assistant'`).run({ ...fields, id });

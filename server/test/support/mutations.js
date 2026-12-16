@@ -376,4 +376,11 @@ export const MUTATIONS = {
     edits: [['src/scheduler.js', 'WHERE all_day = 0 AND NOT ${NOT_GOING_SQL}`', 'WHERE all_day = 0`']],
     must: ["a declined meeting and one marked free are not in the planner's input; a tentative one, one not answered and one from a calendar with no address are (E2)"],
   },
+  // E4: a refused token is never sent again by itself. The walk's rules are judged inside the walk's
+  // test: it fails with H3's words ("refused, and asked by itself").
+  'a refused token is probed': {
+    file: 'nudge-channel-properties.test.js',
+    edits: [['src/nudge-channels.js', "const probing = st.state === 'no_service' ? now", 'const probing = BLOCKED.has(st.state) ? now']],
+    must: ['what Flow says outside Flow (60 seeds × 40 steps)'],
+  },
 };

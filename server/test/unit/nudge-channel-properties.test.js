@@ -345,11 +345,15 @@ async function walk(seed) {
       if (!madeSpeakers.length && !spoken) return NOT_JUDGED;
       L.tally('said on a speaker', spoken);
     });
-    L.check('H2 a blocked channel is asked again every 15 minutes while it is on, and only a 401 or 403 is said to be the token', label, () => {
+    L.check('H2 a phone not listed is asked again every 15 minutes while the channel is on, and only a 401 or 403 is said to be the token', label, () => {
       for (const m of toldNow.filter((x) => /token/i.test(x))) assert.ok(mine.some((c) => c.outcome === 'refused'), `${label}: "${m}" said with no 401 or 403`);
       const after = channelOf(db, deps);
-      if (restarted || !BLOCKED.has(after.record.state) || !after.on || !after.configured) return NOT_JUDGED;
-      assert.ok(now - (after.record.probed_at ?? after.record.since) < 15 * MIN, `${label}: blocked (${after.record.state}) and not asked since ${after.record.probed_at}`);
+      if (restarted || after.record.state !== 'no_service' || !after.on || !after.configured) return NOT_JUDGED;
+      assert.ok(now - (after.record.probed_at ?? after.record.since) < 15 * MIN, `${label}: no_service and not asked since ${after.record.probed_at}`);
+    });
+    L.check('H3 while the state is refused no request is made until the owner changes the channel or tests it', label, () => {
+      if (ch.record.state !== 'refused') return NOT_JUDGED;
+      assert.deepEqual(mine.map((c) => `${c.kind} ${c.outcome}`), [], `${label}: refused, and asked by itself`);
     });
     L.check('N24 pending.alarms never changes without the revision or waiting changing (the channel refusing, a test refused, the phone not listed, a probe answered)', label, () => {
       const reading = { revision: revision(db), waiting: waitingOf(db), alarms: pendingNudges(db, now, deps).alarms };

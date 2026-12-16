@@ -5,8 +5,8 @@
    "f2dd628f48f2"
   ],
   "N25 one nudge, one sound: never a home_assistant row beside an armed phone row; while active the phone is told to set no alarm": [
-   790,
-   "6932f73af8d0"
+   782,
+   "c8d3840cf49e"
   ],
   "N26 nothing delivered with the switch off or the channel removed: no row made, no message sent; no request at all without an address and a token": [
    2400,
@@ -21,24 +21,28 @@
    "f2dd628f48f2"
   ],
   "N24 pending.alarms never changes without the revision or waiting changing (the channel refusing, a test refused, the phone not listed, a probe answered)": [
-   1160,
-   "262ad6c3cd57"
+   1158,
+   "88eabd8d1152"
   ],
   "N28 no repeats: per nudge, requests at most one plus the failures and the unrecorded, one tag, none after a success, none when it does not stand": [
-   174,
-   "1c2d4851b597"
+   170,
+   "365fae4fef4a"
   ],
   "N30 titles: none in a request with titles off, none in a log line; no address or token in a log": [
-   174,
-   "1c2d4851b597"
-  ],
-  "H2 a blocked channel is asked again every 15 minutes while it is on, and only a 401 or 403 is said to be the token": [
-   62,
-   "f039735937c9"
+   170,
+   "365fae4fef4a"
   ],
   "N29 a speaker speaks at most once, and only a departure said with sound beside a Home Assistant delivery, outside quiet": [
    10,
    "badd7ef906cb"
+  ],
+  "H3 while the state is refused no request is made until the owner changes the channel or tests it": [
+   40,
+   "ec4cca5a5808"
+  ],
+  "H2 a phone not listed is asked again every 15 minutes while the channel is on, and only a 401 or 403 is said to be the token": [
+   31,
+   "14bed09c7918"
   ]
  },
  "nudge-service UTC": {

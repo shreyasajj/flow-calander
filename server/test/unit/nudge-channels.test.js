@@ -620,29 +620,44 @@ test('the phone no longer listed: no_service, said once without naming the token
   assert.ok(longestSilence(calls.filter((c) => c.at <= T0 + 60 * MIN + 15 * MIN), T0, T0 + 60 * MIN + 15 * MIN) <= 15 * MIN);
 });
 
-test('refused (401 or 403): a probe every 15 minutes, and once Home Assistant answers it the channel is untested and what still stands is sent', async () => {
+test('refused (401 or 403): never asked again by itself, however long; a new token, or a test that passes, and what still stands is sent (E4)', async () => {
+  const db = setup();
+  sentNudge(db, 'n1', { expires: T0 + 30 * 60 * MIN });
+  owe(db, 'n1');
+  let good = false;
+  const { calls, deps, told, clock } = timed(db, () => (good ? { status: 200 } : { status: 403 }));
+  for (clock.now = T0; clock.now <= T0 + 24 * 60 * MIN; clock.now += 60 * 1000) await deliver(db, clock.now, deps);
+  assert.deepEqual(told, [[REFUSED_MESSAGE, 'warning']]);
+  assert.deepEqual(calls.map((c) => [c.method, (c.at - T0) / MIN]), [['POST', 0]], 'the one refused send, and no request after it in a day');
+  assert.equal(stateOf(db).state, 'refused');
+  assert.equal(delivery(db, 'n1').status, 'refused');
+  // Home Assistant would answer again (the owner fixed it there): still nothing is asked by itself.
+  good = true;
+  for (let t = clock.now; t <= clock.now + 60 * MIN; t += 60 * 1000) await deliver(db, t, deps);
+  assert.equal(calls.length, 1, 'not noticed until the owner acts');
+  // The owner tests it: answered, untested no more, and what still stands is sent at the next tick.
+  clock.now += 61 * MIN;
+  assert.deepEqual(await sendTest(db, clock.now, deps), { ok: true });
+  clock.now += 30 * 1000;
+  await deliver(db, clock.now, deps);
+  assert.equal(delivery(db, 'n1').status, 'sent');
+  assert.equal(stateOf(db).state, 'ok');
+});
+
+test('refused, then a new token is saved: the channel is untested and asked at once (E4)', async () => {
   const db = setup();
   sentNudge(db, 'n1', { expires: T0 + 3 * 60 * MIN });
   owe(db, 'n1');
   let good = false;
-  const { calls, deps, told, clock } = timed(db, () => (good ? { status: 200 } : { status: 403 }));
+  const { calls, deps, clock } = timed(db, () => (good ? { status: 200 } : { status: 401 }));
   for (clock.now = T0; clock.now <= T0 + 60 * MIN; clock.now += 30 * 1000) await deliver(db, clock.now, deps);
-  assert.deepEqual(told, [[REFUSED_MESSAGE, 'warning']]);
-  assert.deepEqual(calls.map((c) => (c.at - T0) / MIN), [0, 15, 30, 45, 60]);
-  assert.ok(calls.slice(1).every((c) => c.method === 'GET' && c.url === 'http://ha.lan:8123/api/'), 'the probe is the ping');
+  assert.equal(calls.length, 1);
   good = true;
-  for (; clock.now <= T0 + 2 * 60 * MIN; clock.now += 30 * 1000) await deliver(db, clock.now, deps);
-  assert.equal(delivery(db, 'n1').status, 'sent');
-  assert.equal(delivery(db, 'n1').sent_at, T0 + 75 * MIN, 'the probe at 75 minutes answered, and the send right after it');
-  // Switched off: no probe.
-  saveState(db, { ...stateOf(db), state: 'refused', probed_at: null, since: clock.now });
-  const n = calls.length;
-  const off = channel(db, { ha: { ...ON, enabled: false } });
   setChannelToken(db, clock.now, TOKEN);
-  saveState(db, { ...stateOf(db), state: 'refused', probed_at: null, since: clock.now });
-  for (let t = clock.now; t <= clock.now + 60 * MIN; t += MIN) await deliver(db, t, off.deps);
-  assert.equal(calls.length, n);
-  assert.equal(off.calls.length, 0);
+  assert.equal(stateOf(db).state, 'untested');
+  await deliver(db, clock.now, deps);
+  assert.equal(delivery(db, 'n1').status, 'sent');
+  assert.equal(calls.length, 2);
 });
 
 test('not reached is said only after a failed probe: one timeout, then Home Assistant answers, and nothing is said', async () => {
