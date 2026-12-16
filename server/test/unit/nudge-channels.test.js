@@ -305,6 +305,15 @@ test('a send that timed out may have been shown: once the nudge is answered it i
   await deliver(db, T0 + 13 * MIN, off.deps);
   assert.deepEqual(off.calls.map((c) => c.body), [{ message: 'clear_notification', data: { tag: 'flow-n2' } }]);
   assert.equal(delivery(db, 'n2').status, 'withdrawn');
+  // In doubt, then answered with a status: still in doubt (the first may have been shown).
+  sentNudge(db, 'n5', { expires: T0 + 60 * MIN });
+  owe(db, 'n5', 'failed', { attempts: 1, next_attempt_at: T0, error: 'TimeoutError' });
+  const later = channel(db, { answer: (n) => (n === 1 ? { status: 502 } : { status: 200 }) });
+  await deliver(db, T0 + 13 * MIN, later.deps);
+  assert.equal(delivery(db, 'n5').error, 'status_502+doubt');
+  db.prepare("UPDATE nudges SET status = 'answered' WHERE id = 'n5'").run();
+  await deliver(db, T0 + 13 * MIN, later.deps);
+  assert.deepEqual(later.calls[1].body, { message: 'clear_notification', data: { tag: 'flow-n5' } });
   // A delivery that got an HTTP status, or never left, is never cleared.
   for (const [id, fields] of [['n3', { attempts: 1, error: 'status_502' }], ['n4', { attempts: 0 }]]) {
     sentNudge(db, id, { status: 'answered' });

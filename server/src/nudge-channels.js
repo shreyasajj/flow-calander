@@ -308,12 +308,16 @@ async function checkService(db, now, ch, request) {
 }
 
 /**
- * A delivery in doubt: an attempt was begun and its last outcome is no HTTP status (a timeout, no
- * connection, or never recorded), so Home Assistant may have shown it. Such a delivery is owed a clear
- * once its nudge stops standing, as a `sent` one is (SQL beside it: `IN_DOUBT`).
+ * A delivery in doubt: an attempt was begun and got no HTTP status back (a timeout, no connection, or
+ * never recorded), so Home Assistant may have shown it; a later status does not take that back (its
+ * error is then marked `+doubt`). Such a delivery is owed a clear once its nudge stops standing, as a
+ * `sent` one is (SQL beside it: `IN_DOUBT`).
  */
-const inDoubt = (r) => r.attempts > 0 && !String(r.error ?? '').startsWith('status_');
-const IN_DOUBT = "d.attempts > 0 AND (d.error IS NULL OR d.error NOT LIKE 'status\\_%' ESCAPE '\\')";
+const DOUBT = '+doubt';
+const inDoubt = (r) => r.attempts > 0 && (!String(r.error ?? '').startsWith('status_') || r.error.endsWith(DOUBT));
+const IN_DOUBT = `d.attempts > 0 AND (d.error IS NULL OR d.error NOT LIKE 'status\\_%' ESCAPE '\\' OR d.error LIKE '%${DOUBT}')`;
+/** The error an attempt leaves on its delivery: its class or status, marked when an earlier attempt left it in doubt. */
+const errorAfter = (before, result) => `${errorOf(result)}${inDoubt(before) && result.error === undefined ? DOUBT : ''}`;
 
 /** The open deliveries of the channel, with their nudge: one indexed read. A cancelled one in doubt stays open until its clear. */
 const OPEN_ROWS = `SELECT d.nudge_id, d.status AS delivery, d.attempts, d.next_attempt_at, d.error, n.* FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id
@@ -460,13 +464,14 @@ export async function deliver(db, now, deps, { limit = 3 } = {}) {
     log(outcome, result);
     if (outcome === 'refused') {
       // The token (401, 403): nothing more is sent until it is entered again or a probe is answered.
-      set(r.id, { status: 'refused', next_attempt_at: null, error: errorOf(result) });
+      set(r.id, { status: 'refused', next_attempt_at: null, error: errorAfter(again, result) });
       holdOwed(db);
       break;
     }
     // No answer, or this request refused (400, 404): this row is tried again later, as a failure.
     const next = now + BACKOFF_MS[Math.min(again.attempts, BACKOFF_MS.length - 1)];
-    set(r.id, next >= again.expires_at ? { status: 'cancelled', next_attempt_at: null, error: errorOf(result) } : { status: 'failed', next_attempt_at: next, error: errorOf(result) });
+    const error = errorAfter(again, result);
+    set(r.id, next >= again.expires_at ? { status: 'cancelled', next_attempt_at: null, error } : { status: 'failed', next_attempt_at: next, error });
     out.failed += 1;
     if (outcome === 'no_service') {
       // Is the phone still listed? Asked now when a request is left, else at the next tick.
