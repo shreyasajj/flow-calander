@@ -969,7 +969,7 @@ Full sign-in only: a token of any scope is `403` on each. `GET /api/status` `nud
 - Body: `{ "action": "FLOW_<VERB>_<nudge id>" }` and nothing else (another key: `400 invalid_request`, `fields.<key>: "not_allowed"`; an `action` that cannot be read: `fields.action: "invalid"`).
 - Only a nudge that Flow gave to Home Assistant can be answered this way; any other id is `404 not_found`, as an unknown one is.
 - It is answered exactly as the page's answer (§4e.2) with `via: "home_assistant"`: the same act, the same journal line, undoable the same way, idempotent the same way. The reply is only `200 { "ok": true, "already": false, "said": "…" }`; nothing else of the owner's is read back. Refusals are those of §4e.2 (`409 not_offered`, the focus service's codes).
-- `{ "action": "FLOW_TEST_OK" }`, the test's button: `200 { "ok": true, "already": false, "said": "Flow heard that." }` (`already: true` when it was seen before). It records `relay_ok_at`; from then on the notifications carry their buttons.
+- `{ "action": "FLOW_TEST_OK" }`, the test's button (handled before anything else, from a notify token, a session, or a server with no sign-in configured, where Home Assistant's header is not read): `200 { "ok": true, "already": false, "said": "Flow heard that." }` (`already: true` when it was seen before). It records `relay_ok_at`; from then on the notifications carry their buttons.
 - The same `{ "action" }` body with a full sign-in is the form of §4e.2 and is not limited to nudges given to Home Assistant.
 
 ### 4f.4 What the tick gives Home Assistant

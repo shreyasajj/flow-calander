@@ -57,6 +57,9 @@ export function installNudges(app, { db, deps, now, actorOf }) {
   app.post('/api/nudges/answer', (req, res) => {
     res.locals.journaled = true;
     const body = req.body ?? {};
+    // The test's one button, from whoever relays it (a notify token, a session, or a server with no
+    // sign-in at all): the relay works, and buttons are attached from now on (D26).
+    if (body.action === TEST_ACTION && Object.keys(body).length === 1) return res.json({ ok: true, already: relaySeen(db, now()), said: 'Flow heard that.' });
     if (req.principal?.kind === 'token') return relayed(req, res, body);
     let answer = { id: body.id, verb: body.verb, via: body.via ?? 'page' };
     if (body.action !== undefined) {
@@ -80,8 +83,6 @@ export function installNudges(app, { db, deps, now, actorOf }) {
   function relayed(req, res, body) {
     const others = Object.keys(body).filter((k) => k !== 'action');
     if (others.length) return invalid(res, Object.fromEntries(others.map((k) => [k, 'not_allowed'])));
-    // The test's one button: the relay works, and buttons are attached from now on (D26).
-    if (body.action === TEST_ACTION) return res.json({ ok: true, already: relaySeen(db, now()), said: 'Flow heard that.' });
     const parsed = actionOf(body.action);
     if (!parsed) return invalid(res, { action: 'invalid' });
     if (!sentThrough(db, parsed.id)) return res.status(404).json({ error: 'Nudge not found', code: 'not_found' });

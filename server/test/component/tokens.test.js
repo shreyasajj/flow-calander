@@ -595,13 +595,17 @@ test('tokens survive a restart and stay hashed on disk', async () => {
   server = await startServer(ENV, { dataDir });
 });
 
-test('an open server cannot create tokens', async () => {
+test('an open server cannot create tokens, and the test\'s button relayed to it is still heard', async () => {
   const open = await startServer();
   try {
     const res = await open.api('/tokens', { method: 'POST', body: { name: 'HA', scopes: ['say'] } });
     assert.equal(res.status, 400);
     assert.deepEqual(res.data, { error: 'Set APP_PASSWORD or OIDC before creating tokens', code: 'invalid_request' });
     assert.deepEqual((await open.api('/tokens')).data, []);
+    // Home Assistant's rest_command sends its header anyway; with no sign-in configured the relay is confirmed all the same.
+    const pressed = await open.api('/nudges/answer', { method: 'POST', body: { action: 'FLOW_TEST_OK' }, auth: false, headers: { Authorization: 'Bearer test-token' } });
+    assert.deepEqual([pressed.status, pressed.data], [200, { ok: true, already: false, said: 'Flow heard that.' }]);
+    assert.ok((await open.api('/nudges/channel')).data.home_assistant.relay_ok_at > 0);
   } finally {
     await open.stop();
   }
