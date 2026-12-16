@@ -146,7 +146,7 @@ export const MUTATIONS = {
   },
   '"Not now" is forgotten': {
     file: 'nudge-properties.test.js',
-    edits: [['src/nudges.js', "    if (r.kind !== 'leave' && r.level < 3 && silent > now) {", '    if (false) {']],
+    edits: [['src/nudges.js', '    if (!unsilenced(r) && silent > now) {', '    if (false) {']],
     must: ['N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle but a leave while silenced, nothing about a date let slip'],
   },
   // Phase 7a review: a fact that comes back speaks again.
@@ -167,12 +167,12 @@ export const MUTATIONS = {
   },
   'a Not now silences a last call': {
     file: 'nudge-store.test.js',
-    edits: [['src/nudges.js', "    if (r.kind !== 'leave' && r.level < 3 && silent > now) {", "    if (r.kind !== 'leave' && silent > now) {"]],
+    edits: [['src/nudges.js', '    if (!unsilenced(r) && silent > now) {', "    if (r.kind !== 'leave' && silent > now) {"]],
     must: ['Not now on an up-next, then a meeting moves the latest start an hour earlier: the last call is said'],
   },
   'a Not now silences the time to leave': {
     file: 'nudge-store.test.js',
-    edits: [['src/nudges.js', "    if (r.kind !== 'leave' && r.level < 3 && silent > now) {", '    if (r.level < 3 && silent > now) {']],
+    edits: [['src/nudges.js', '    if (!unsilenced(r) && silent > now) {', "    if (r.level < 3 && r.kind !== 'last_call' && silent > now) {"]],
     must: ['Not now on a task: the time to leave for its pinned block is still said; what it silences waits and is judged again'],
   },
   'a start is said with its last call': {
@@ -305,6 +305,52 @@ export const MUTATIONS = {
     file: 'nudge-channels.test.js',
     edits: [['src/nudge-channels.js', "speakSet(r.id, { status: 'failed', error: errorOf(result) });", "speakSet(r.id, { status: 'pending', error: errorOf(result) });"]],
     must: ['a speaker is given body and nothing else, once, even when the server stops in the middle; a failure is never tried again'],
+  },
+  // The review of 7b: one per rule it added or changed.
+  'an unconfirmed last call is said at level 3': {
+    file: 'nudges.test.js',
+    edits: [['src/nudges.js', "level: confirmed === null ? 2 : 3, estimated: confirmed === null,", 'level: 3, estimated: confirmed === null,']],
+    must: ['a hard date\'s last call is fifteen minutes before its latest start when confirmed; unconfirmed, at level 2 with about, fifteen earlier still'],
+  },
+  'an unconfirmed last call is not said earlier': {
+    file: 'nudges.test.js',
+    edits: [['src/nudges.js', 'due_at: latest - LAST_CALL_MS - (confirmed === null ? ABOUT_EARLIER_MS : 0), expires_at: latest,', 'due_at: latest - LAST_CALL_MS, expires_at: latest,']],
+    must: ['a hard date\'s last call is fifteen minutes before its latest start when confirmed; unconfirmed, at level 2 with about, fifteen earlier still'],
+  },
+  'the owner\'s address for a calendar is ignored': {
+    file: 'attendance.test.js',
+    edits: [['src/attendance.js', '  if (source.own_address_given) return source.own_address_given;\n', '']],
+    must: ['the owner\'s own answer about a calendar comes first: an address, or nobody (review M9)'],
+  },
+  'a relayed reply names the task': {
+    file: 'nudge-store.test.js',
+    edits: [['src/nudge-store.js', 'const words = named ? titles : {};', 'const words = titles;']],
+    must: ['an answer for a notify token names no task: Start that stops another says the one before (review L1)'],
+  },
+  'a silent phone is forgotten only when another reports': {
+    file: 'nudge-store.test.js',
+    edits: [['src/nudge-store.js', '  forgetSilentPhones(db, now);\n', '']],
+    must: ['a phone silent for three days is forgotten by the next pass, though no other phone reports (review L3)'],
+  },
+  'Home Assistant\'s answer is read whatever its size': {
+    file: 'ha-adapter.test.js',
+    edits: [['src/ha-adapter.js', 'export const BODY_LIMIT = 4 * 1024 * 1024;', 'export const BODY_LIMIT = Infinity;']],
+    must: ['an answer is read no further than its limit; past it, a failure and never an empty list (review L2)'],
+  },
+  'a success at the old address is trusted at the new one': {
+    file: 'nudge-channels.test.js',
+    edits: [['src/nudge-channels.js', "      saveState(db, { ...st, state: 'untested', since: now, last_ok_at: null, failing_since: null, failing_checked: null, told_failing: null });\n", '']],
+    must: ['a success at another address or phone is not trusted: the last success and the failing go, the state is untested (review L4)'],
+  },
+  'quiet alone with nothing said is taken as a thought': {
+    file: 'intents.test.js',
+    edits: [['src/intents.js', "return !alone || one || open ? intent : 'nudge_none';", 'return !alone || one || open ? intent : null;']],
+    must: ['7b: reading is always a question; the short answers are commands only in context'],
+  },
+  'the work hours are said after work has ended': {
+    file: 'briefing.test.js',
+    edits: [['src/briefing.js', 'if (f.workHours && f.workHours.to > now) lines.push(', 'if (f.workHours) lines.push(']],
+    must: ['review L7: no work hours once work has ended; a long title shortened, never dropped; the caution always said; the question once a day'],
   },
   'a relayed answer is answered a moment later': {
     file: 'nudge-channel-properties.test.js',

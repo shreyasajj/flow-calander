@@ -142,9 +142,11 @@ test('an answer is read no further than its limit; past it, a failure and never 
   assert.deepEqual(await send(answer(''), pingRequest(HA.url, TOKEN)), { status: 200, body: null });
   // Past the limit in a stream of parts: the rest is not read.
   let pulled = 0;
-  const huge = new ReadableStream({ pull(c) { pulled += 1; c.enqueue(new Uint8Array(1024 * 1024)); } });
+  // 64 MB in all, so a reader with no limit ends too; the limit is 4 MB whatever the constant says.
+  const huge = new ReadableStream({ pull(c) { pulled += 1; if (pulled > 64) c.close(); else c.enqueue(new Uint8Array(1024 * 1024)); } });
   assert.deepEqual(await send(async () => new Response(huge, { status: 200 }), devicesRequest(HA.url, TOKEN)), { error: 'TooLarge' });
-  assert.ok(pulled <= BODY_LIMIT / (1024 * 1024) + 2, `read ${pulled} MB`);
+  assert.equal(BODY_LIMIT, 4 * 1024 * 1024);
+  assert.ok(pulled <= 6, `read ${pulled} MB`);
   assert.equal(outcomeOf({ error: 'TooLarge' }), 'failed');
 });
 
