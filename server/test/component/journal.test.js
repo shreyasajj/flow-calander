@@ -83,6 +83,8 @@ function removeProbe(db) {
 const BOOKKEEPING = new Set(['journal', 'journal_changes', 'journal_open', 'plans', 'kv', 'captures', 'nudges', 'nudge_deliveries']);
 const newTask = async (title = 'Report', extra = {}) => (await send('POST', '/tasks', { title, duration_minutes: 60, ...extra })).data.task;
 const dayAhead = (n) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+/** The first Monday to Friday at least `n` days ahead: a weekday that is a workday whatever day the suite runs (Saturday is made a day off below, Sunday may be one). */
+const weekdayAhead = (n) => { let d = n; while ([0, 6].includes(new Date(Date.now() + d * DAY).getUTCDay())) d++; return dayAhead(d); };
 
 /**
  * Every write route below /api: how to call it so it succeeds (or, for one left out, how it is
@@ -142,7 +144,7 @@ const WRITES = {
   'PATCH /day-profiles/x': { leaves: 'audit', call: async () => send('PATCH', `/day-profiles/${(await send('POST', '/day-profiles', { name: 'Fair' })).data.profile.id}`, { name: 'Book fair' }), before: 1 },
   'DELETE /day-profiles/x': { leaves: 'audit', call: async () => send('DELETE', `/day-profiles/${(await send('POST', '/day-profiles', { name: 'Gone' })).data.profile.id}`), before: 1 },
   'PUT /weekdays': { leaves: 'audit', call: () => send('PUT', '/weekdays', { 6: 'day_off' }) },
-  'PUT /day/x/profile': { leaves: 'act', verb: 'day.type', call: () => send('PUT', `/day/${dayAhead(3)}/profile`, { day_profile_id: 'day_off' }) },
+  'PUT /day/x/profile': { leaves: 'act', verb: 'day.type', call: () => send('PUT', `/day/${weekdayAhead(3)}/profile`, { day_profile_id: 'day_off' }) },
   'PUT /profile': { leaves: 'audit', says: 'Day shape settings changed', call: () => send('PUT', '/profile', { values: { day_shape: true } }) },
   'POST /day/start': { leaves: 'act', verb: 'day.start', call: () => send('POST', '/day/start', {}) },
   'POST /day/x/windows': { leaves: 'act', verb: 'day.hours', call: () => send('POST', `/day/${dayAhead(2)}/windows`, { start_minute: 300, end_minute: 360, area: 'work' }) },
