@@ -196,7 +196,7 @@ function walkOne(i, seed, options) {
     }, now);
     // A frozen walk for a share of the seeds (N23): nothing changes from here, the clock is stepped to each predicted time.
     const frozen = i % FROZEN_EVERY === 0 && k === FROZEN_AT ? freeze(now, predicted) : null;
-    const c = { seed, label, input, plan: result, obligations, wanted, again, before, after: rows, decision, redecided, context, delivered, log, answered, silenced, slipped, done, session: held, doable, day, titles, words, said, waiting, predicted, frozen };
+    const c = { seed, label, input, plan: result, obligations, wanted, again, before, after: rows, decision, redecided, context, delivered, log, answered, silenced, slipped, done, session: held, doable, day, titles, words, said, waiting, predicted, frozen, night };
     said = [];
     for (const [name, fn] of Object.entries(NUDGE_RULES)) L.check(name, label, () => fn(c, { TERMS, plan, NEVER, LIMITS }));
     ahead = waiting.flatMap((r) => (predicted.get(r.id)

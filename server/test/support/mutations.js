@@ -241,6 +241,12 @@ export const MUTATIONS = {
     edits: [['src/nudges.js', 'const sound = r.level > 0 && !overBudget(log, r, at, dayOf(at));', 'const sound = r.level > 0;']],
     must: ['N23 what is predicted is what is said: with nothing changed, each leave, last call and at-risk is delivered at its predicted time, sounding as predicted, and one predicted none is not delivered'],
   },
+  // Review of 7b: the phone's alarm is held by the night as the pass holds it.
+  'the prediction ignores the night': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', 'const holdAt = (t) => passes(r, contextOf({ input: { events }, night, session, quietUntil }, t));', 'const holdAt = (t) => passes(r, contextOf({ input: { events }, night: [], session, quietUntil }, t));']],
+    must: ['N23 no alarm rings in the night for what the night holds: every predicted time of a row other than a leave at level 2 or more is outside the night'],
+  },
   // Phase 7b E7: what waits moves a number (N24, judged inside the service walk).
   'a pass that changes what waits moves no number': {
     file: 'nudge-service-properties.test.js',
@@ -263,37 +269,37 @@ export const MUTATIONS = {
   'Home Assistant is given what was said quietly': {
     file: 'nudge-channel-properties.test.js',
     edits: [['src/nudge-channels.js', "if (!ch.active || quiet || row.level < 1 || row.kind === 'message') return null;", "if (!ch.active || row.kind === 'message') return null;"]],
-    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+    must: ['what Flow says outside Flow (60 seeds × 40 steps)'],
   },
   'Home Assistant is given what a phone holds': {
     file: 'nudge-channel-properties.test.js',
     edits: [['src/nudge-channels.js', "return armed ? null : 'home_assistant';", "return 'home_assistant';"]],
-    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+    must: ['what Flow says outside Flow (60 seeds × 40 steps)'],
   },
   'a message is sent with the switch off': {
     file: 'nudge-channel-properties.test.js',
     edits: [['src/nudge-channels.js', 'const sending = ch.on && ch.ready;', 'const sending = ch.ready;']],
-    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+    must: ['what Flow says outside Flow (60 seeds × 40 steps)'],
   },
   'a nudge that ended is never cleared': {
     file: 'nudge-channel-properties.test.js',
     edits: [['src/nudge-channels.js', "          set(r.id, { status: 'withdrawn', withdrawn_at: null, error: 'clear:0' });\n          clears.push({ ...r, tries: 0 });\n", '']],
-    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+    must: ['what Flow says outside Flow (60 seeds × 40 steps)'],
   },
   'what Home Assistant accepted is sent again': {
     file: 'nudge-channel-properties.test.js',
     edits: [['src/nudge-channels.js', "set(r.id, { status: 'sent', sent_at: now, next_attempt_at: null });", "set(r.id, { status: 'pending', sent_at: now, next_attempt_at: null });"]],
-    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+    must: ['what Flow says outside Flow (60 seeds × 40 steps)'],
   },
   'titles reach the phone with titles off': {
     file: 'nudge-channel-properties.test.js',
     edits: [['src/ha-adapter.js', 'message: titles ? words.detail : words.body', 'message: words.detail']],
-    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+    must: ['what Flow says outside Flow (60 seeds × 40 steps)'],
   },
   'a speaker says what is not a departure': {
     file: 'nudge-channel-properties.test.js',
     edits: [['src/nudge-channels.js', "  if (!row.reason.some((t) => t.term === 'leave_by')) return false;\n", '']],
-    must: ['what Flow says outside Flow (40 seeds × 40 steps)'],
+    must: ['what Flow says outside Flow (60 seeds × 40 steps)'],
   },
   'a speaker is tried again after a failure': {
     file: 'nudge-channels.test.js',

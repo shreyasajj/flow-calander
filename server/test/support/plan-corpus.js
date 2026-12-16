@@ -3186,6 +3186,18 @@ export const NUDGE_RULES = {
     if (!c.frozen?.judged) return NOT_JUDGED;
     assert.deepEqual(c.frozen.failures, [], `${c.frozen.failures.length} of ${c.frozen.judged} predictions broken: ${c.frozen.failures.join("; ")}`);
   },
+  'N23 no alarm rings in the night for what the night holds: every predicted time of a row other than a leave at level 2 or more is outside the night'(c) {
+    // Independent of contextOf and passes: the night is the walk's sleep intervals, and only a leave at
+    // level 2 or more is said in it (src/nudges.js passes; added by the review of 7b).
+    const night = c.night ?? [];
+    const judged = c.waiting.filter((r) => c.predicted.get(r.id) && !(r.kind === 'leave' && r.level >= 2));
+    if (!night.length || !judged.length) return NOT_JUDGED;
+    for (const r of judged) {
+      const { at } = c.predicted.get(r.id);
+      const inside = night.find((x) => x.start_ts <= at && at < x.end_ts);
+      assert.equal(inside, undefined, `${c.label}: ${r.key} (${r.kind}, level ${r.level}) predicted at ${at}, inside the night ${JSON.stringify(inside)}`);
+    }
+  },
   'N19 not going, not announced: no leave for an event marked free or declined, and removing such events changes no other leave\'s level'(c) {
     // Every fourth event of the step taken as one the owner does not attend (the walk's own rows are
     // left as they are, so every other rule is judged on the cases it was judged on before).
