@@ -370,4 +370,10 @@ export const MUTATIONS = {
     edits: [['src/obligations.js', "{ at: at + lo * GRID_MS, why: 'confirmed' }", "{ at: at + (lo + 1) * GRID_MS, why: 'confirmed' }"]],
     must: ['N18 a last call said without "about" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not'],
   },
+  // E2: what the owner is not going to is not handed to the planner.
+  'a declined meeting holds time': {
+    file: 'scheduler.test.js',
+    edits: [['src/scheduler.js', 'WHERE all_day = 0 AND NOT ${NOT_GOING_SQL}`', 'WHERE all_day = 0`']],
+    must: ["a declined meeting and one marked free are not in the planner's input; a tentative one, one not answered and one from a calendar with no address are (E2)"],
+  },
 };

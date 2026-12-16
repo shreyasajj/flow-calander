@@ -550,14 +550,34 @@ test('a change releases from the first day whose hours it changed: the days befo
 /** Turn day shape on or off, as PUT /api/profile does. */
 const dayShape = (db, on) => writeProfile(db, { values: { day_shape: on } }, { now: 0 });
 
-test('the planner is given neither free nor declined (D20): an event\'s keys are the ones it had', () => {
+test('the planner is given neither column (D20): an event\'s keys are the ones it had', () => {
   const { db, deps } = setup({ events: [{ id: 'e', title: 'Review', start_ts: at(0, 10), end_ts: at(0, 11) }] });
-  db.prepare("UPDATE events SET transparent = 1, own_partstat = 'DECLINED' WHERE id = 'e'").run();
+  db.prepare("UPDATE events SET own_partstat = 'TENTATIVE' WHERE id = 'e'").run();
   const [event] = planInput(db, at(0, 8), deps).events;
   assert.deepEqual(Object.keys(event).sort(), ['end_ts', 'id', 'start_ts', 'title']);
-  assert.ok(computePlan(db, at(0, 8), deps).blocks.length === 0, 'nothing to plan');
-  db.prepare("INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, created_at) VALUES ('t', 'T', 'medium', 'todo', 'work', 180, 30, 1)").run();
-  assert.ok(computePlan(db, at(0, 8), deps).blocks.every((b) => b.end_ts <= at(0, 10) || b.start_ts >= at(0, 11)), 'its time stays held');
+});
+
+test('a declined meeting and one marked free are not in the planner\'s input; a tentative one, one not answered and one from a calendar with no address are (E2)', () => {
+  const ev = (id, h) => ({ id, title: id, start_ts: at(0, h), end_ts: at(0, h + 1) });
+  const { db, deps } = setup({ events: [ev('declined', 9), ev('free', 10), ev('both', 11), ev('tentative', 12), ev('unanswered', 13), ev('nobody', 14), ev('accepted', 15)] });
+  const set = db.prepare('UPDATE events SET transparent = ?, own_partstat = ? WHERE id = ?');
+  for (const [id, transparent, partstat] of [['declined', 0, 'DECLINED'], ['free', 1, null], ['both', 1, 'DECLINED'], ['tentative', 0, 'TENTATIVE'], ['unanswered', 0, 'NEEDS-ACTION'], ['nobody', 0, null], ['accepted', 0, 'ACCEPTED']]) set.run(transparent, partstat, id);
+  const input = planInput(db, at(0, 8), deps);
+  assert.deepEqual(input.events.map((e) => e.id).sort(), ['accepted', 'nobody', 'tentative', 'unanswered']);
+  assert.ok(input.events.every((e) => Object.keys(e).sort().join() === 'end_ts,id,start_ts,title'), 'the event rows still hold exactly id, title, start_ts, end_ts');
+});
+
+test('a task that did not fit beside a declined meeting fits after it (E2)', () => {
+  // Monday is one meeting from 9 AM to 5 PM; three hours due at 5 PM. Accepted, the date does not fit;
+  // declined, it holds no time and the task is planned inside it.
+  const { db, deps } = setup({ events: [{ id: 'e', title: 'Offsite', start_ts: at(0, 9), end_ts: at(0, 17) }] });
+  db.prepare("INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, created_at) VALUES ('t', 'Report', 'medium', 'todo', 'work', 180, 30, ?, 'hard', 1)").run(at(0, 17));
+  const before = replan(db, 'task.changed', at(0, 8), deps);
+  assert.ok(before.issues.some((i) => i.task_id === 't' && i.kind === 'hard_deadline_miss'), 'it did not fit');
+  db.prepare("UPDATE events SET own_partstat = 'DECLINED' WHERE id = 'e'").run();
+  const after = replan(db, 'calendar.synced', at(0, 8), deps, { inputsChanged: true });
+  assert.deepEqual(after.issues.filter((i) => i.task_id === 't'), []);
+  assert.ok(after.blocks.some((b) => b.task_id === 't' && b.start_ts >= at(0, 9) && b.end_ts <= at(0, 17)), 'planned where the meeting was');
 });
 
 test('with day shape off the planner is given no rules', () => {

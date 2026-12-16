@@ -64,15 +64,18 @@ test('after migration 8 a database at schema 7 plans the same blocks, health and
     const later = [now + 20 * MIN, now + 7 * 60 * MIN].map((at) => [at, planSchedule({ ...schema7Input(db, at, deps()), makeId: ids(`n${seed}-`) })]);
 
     assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 8)).applied, ['day-windows'], `seed ${seed}`);
-    // Today's planner reads focus sessions (schema 10); a temporary empty table stands in.
-    db.exec('CREATE TEMP TABLE focus_sessions (id TEXT, task_id TEXT, state TEXT, pause_kind TEXT, open INTEGER, started_at INTEGER, held_from INTEGER, until INTEGER, paused_at INTEGER, rest_until INTEGER)');
+    // Today's planner reads what later migrations add (focus sessions, attendance): it plans on a copy
+    // of the rows at schema 8 brought up to date, as the server would at its next start.
+    const today = new Database(db.serialize());
+    migrate(today, MIGRATIONS);
     const key = (x) => `${x.id} ${x.task_id} ${x.start_ts}-${x.end_ts} ${x.seq} ${x.locked}`;
-    assert.deepEqual(computePlan(db, now, deps()).blocks.map(key).sort(), previous.map(key).sort(), `seed ${seed}: the stored blocks at the moment of the upgrade`);
+    assert.deepEqual(computePlan(today, now, deps()).blocks.map(key).sort(), previous.map(key).sort(), `seed ${seed}: the stored blocks at the moment of the upgrade`);
     for (const [at, old] of later) {
-      const after = computePlan(db, at, deps());
+      const after = computePlan(today, at, deps());
       assert.deepEqual([after.blocks, after.health, after.issues], [old.blocks, old.health, old.issues], `seed ${seed} at +${(at - now) / MIN} min`);
     }
     blocks += previous.length;
+    today.close();
     db.close();
   }
   assert.ok(blocks > 500, `${blocks} blocks compared`);

@@ -51,11 +51,19 @@ function schemaTen(dayShape, { planAhead = 0 } = {}) {
   const deps = { getSettings: () => ({ horizonDays: 5 }), makeId: ids('old-') };
   const own = process.env.TZ;
   process.env.TZ = 'UTC'; // the server plans in UTC (test/support/server.js)
+  // Today's planner reads what later migrations add (attendance): it plans on an upgraded copy in
+  // memory, which holds the same rows, and the plan is stored in the old database.
+  const image = db.serialize();
+  image[18] = 1; // the file is in WAL mode; the copy in memory reads it as a rollback journal file
+  image[19] = 1;
+  const upgraded = new Database(image);
+  migrate(upgraded, MIGRATIONS);
   try {
-    storePlan(db, computePlan(db, now + planAhead, deps), { reason: 'task.created', now, durationMs: 1, makeId: ids('plan-') });
+    storePlan(db, computePlan(upgraded, now + planAhead, deps), { reason: 'task.created', now, durationMs: 1, makeId: ids('plan-') });
   } finally {
     if (own === undefined) delete process.env.TZ;
     else process.env.TZ = own;
+    upgraded.close();
   }
   db.prepare('UPDATE schedule_blocks SET locked = 1 WHERE id = (SELECT id FROM schedule_blocks ORDER BY start_ts LIMIT 1)').run();
   db.close();
@@ -176,6 +184,30 @@ for (const dayShape of [false, true]) {
       assert.ok(Math.min(...stored.map((b) => b.start_ts)) >= now + 3 * H - MIN, 'the stored plan starts three hours ahead');
       assert.deepEqual([...new Set(rows.map((r) => r.status))], ['pending'], `nothing said or withdrawn by the upgrade: ${JSON.stringify(rows)}`);
       assert.equal(fs.readdirSync(path.join(dataDir, 'backups')).filter((f) => /^flow-pre-v12-\d+\.db$/.test(f)).length, 1, 'a backup was made');
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const dayShape of [false, true]) {
+  test(`a database with a declined event keeps every block where it was at the first replan after this version (8a E2, day shape ${dayShape ? 'on' : 'off'})`, async () => {
+    // Schema 13 (7b), its dentist declined at the last sync and its plan made around it three hours ahead.
+    const dataDir = schemaTen(dayShape, { planAhead: 3 * H });
+    try {
+      const db = new Database(path.join(dataDir, 'flow.db'));
+      migrate(db, MIGRATIONS.slice(0, 13));
+      db.prepare("UPDATE events SET own_partstat = 'DECLINED' WHERE id = 'e1'").run();
+      db.close();
+      const stored = readOnly(dataDir, (d) => d.prepare('SELECT id, start_ts, end_ts, locked FROM schedule_blocks ORDER BY start_ts').all());
+      const server = await startServer({}, { dataDir });
+      try {
+        const blocks = (await server.api('/schedule')).data.blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked }));
+        assert.deepEqual(blocks.sort((a, b) => a.start_ts - b.start_ts), stored, 'the start-up replan moves no block');
+        assert.equal((await server.api('/status')).data.plan.events_not_held, 1);
+      } finally {
+        await server.stop();
+      }
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }

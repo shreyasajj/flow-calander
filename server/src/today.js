@@ -3,6 +3,7 @@
 // the planner (docs/SCHEDULING.md §9, docs/API.md "Today").
 import { planInput } from './scheduler.js';
 import { readPlan, getKv, setKv } from './plan-store.js';
+import { NOT_GOING_SQL } from './attendance.js';
 import { profileValues } from './profile.js';
 import { dayOf, daySpan } from './day-windows.js';
 import { FREEZE_MINUTES, areaLists, horizonEndOf, mergeIntervals, planSchedule, localAt } from './plan.js';
@@ -554,7 +555,7 @@ function placedBy(db, row) {
 
 const DAY_MS = 24 * 60 * MIN;
 /** The events the owner is not going to (marked free or declined, migration 012) and time off: never a commitment. */
-const unattendedIds = (db) => new Set(db.prepare("SELECT id FROM events WHERE transparent = 1 OR own_partstat = 'DECLINED' OR title = 'Time off'").all().map((r) => r.id));
+const unattendedIds = (db) => new Set(db.prepare(`SELECT id FROM events WHERE ${NOT_GOING_SQL} OR title = 'Time off'`).all().map((r) => r.id));
 
 /**
  * What briefing.js reads, at `now`: Today, the end of the owner's day, the commitments ahead today,

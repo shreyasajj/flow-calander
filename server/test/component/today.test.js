@@ -3,6 +3,8 @@
 // depend on the hour the suite runs: every moment is fixed work hours.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import Database from 'better-sqlite3';
 import { startServer, clearSeed, movers, whatMoved, settled } from '../support/server.js';
 
 const PASSWORD = 'today-secret';
@@ -111,6 +113,28 @@ describe('today', () => {
       const later = (await get('/today')).data;
       assert.deepEqual([later.current?.kind, later.current?.id, later.next_action.kind, later.next_action.event_id], ['event', id, 'event', id]);
       await assertStill(rev, 'nothing was written');
+    } finally {
+      await del(`/events/${id}`);
+    }
+  });
+
+  test('free until is not cut by a declined meeting (8a E2): the next thing ahead is not it', async () => {
+    const start = Math.ceil((Date.now() + 30 * MIN) / GRID) * GRID;
+    const { data } = await post('/events', { title: 'Declined sync', start_ts: start, end_ts: start + 30 * MIN });
+    const { id } = data.event;
+    try {
+      const before = (await get('/today')).data;
+      assert.deepEqual([before.next_transition?.id, before.next_commitment?.id], [id, id], 'accepted, it is what comes next');
+      const db = new Database(path.join(server.dataDir, 'flow.db'));
+      try {
+        db.prepare("UPDATE events SET own_partstat = 'DECLINED' WHERE id = ?").run(id);
+      } finally {
+        db.close();
+      }
+      const after = (await get('/today')).data;
+      assert.notEqual(after.next_transition?.id, id);
+      assert.notEqual(after.next_commitment?.id, id);
+      assert.ok(after.freedom.because?.id !== id, 'not what ends the time');
     } finally {
       await del(`/events/${id}`);
     }

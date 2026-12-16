@@ -44,13 +44,19 @@ function schemaAt(version, dayShape) {
   const deps = { getSettings: () => ({ horizonDays: 5 }), makeId: ids('old-') };
   const own = process.env.TZ;
   process.env.TZ = 'UTC'; // the server plans in UTC (test/support/server.js)
-  // Today's planner reads focus sessions (schema 10); a temporary empty table, gone at close, stands in.
-  db.exec('CREATE TEMP TABLE focus_sessions (id TEXT, task_id TEXT, state TEXT, pause_kind TEXT, open INTEGER, started_at INTEGER, held_from INTEGER, until INTEGER, paused_at INTEGER, rest_until INTEGER)');
+  // Today's planner reads what later migrations add (focus sessions, attendance): it plans on an
+  // upgraded copy in memory, which holds the same rows, and the plan is stored in the old database.
+  const image = db.serialize();
+  image[18] = 1; // the file is in WAL mode; the copy in memory reads it as a rollback journal file
+  image[19] = 1;
+  const upgraded = new Database(image);
+  migrate(upgraded, MIGRATIONS);
   try {
-    storePlan(db, computePlan(db, now, deps), { reason: 'task.created', now, durationMs: 1, makeId: ids('plan-') });
+    storePlan(db, computePlan(upgraded, now, deps), { reason: 'task.created', now, durationMs: 1, makeId: ids('plan-') });
   } finally {
     if (own === undefined) delete process.env.TZ;
     else process.env.TZ = own;
+    upgraded.close();
   }
   db.prepare('UPDATE schedule_blocks SET locked = 1 WHERE id = (SELECT id FROM schedule_blocks ORDER BY start_ts LIMIT 1)').run();
   if (version >= 9) {

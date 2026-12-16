@@ -7,6 +7,17 @@
 // from that calendar is treated as declined: the failure is the behaviour before E1, never a meeting
 // silently dropped.
 
+/**
+ * The events the owner is not going to, as SQL over `events` (8a E2, Decision 2): marked free, or
+ * declined by the owner's own address. They are imported, drawn and never announced, and the planner
+ * is not given them: they hold no time. Tentative, not answered, and a calendar with no known address
+ * hold time as any event does.
+ */
+// IS, not =: an event with no answer (own_partstat NULL) is one the owner is going to, also under NOT.
+export const NOT_GOING_SQL = "(transparent = 1 OR own_partstat IS 'DECLINED')";
+/** Whether an event row (with `transparent`, `own_partstat`) is one the owner is not going to (NOT_GOING_SQL). */
+export const notGoing = (row) => row.transparent === 1 || row.own_partstat === 'DECLINED';
+
 /** What the owner may give as a calendar's own address: nobody. */
 export const NONE = 'none';
 

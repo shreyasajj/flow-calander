@@ -526,3 +526,63 @@ describe('what the owner is not going to (Phase 7b, E1)', () => {
     await own.api(`/sources/${id}`, { method: 'DELETE' });
   });
 });
+
+describe('what the owner is not going to holds no time (8a, E2)', () => {
+  const MIN = 60 * 1000;
+  const GRID = 15 * MIN;
+  const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  const every = (start, end, enabled = true) => Object.fromEntries(WEEK.map((d) => [d, { enabled, start, end }]));
+  let own;
+  let source;
+  let task;
+  // A four-hour workshop from the next quarter hour, in a calendar whose own address is the owner's.
+  const start = Math.ceil((Date.now() + GRID) / GRID) * GRID;
+  const end = start + 4 * H;
+  const feed = (partstat) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'X-WR-CALNAME:me@example.com', 'BEGIN:VEVENT', 'UID:w1', 'SUMMARY:Workshop',
+    `DTSTART:${toIcsUtc(start)}`, `DTEND:${toIcsUtc(end)}`, `ATTENDEE;PARTSTAT=${partstat}:mailto:me@example.com`, 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+  const plans = () => {
+    const db = new Database(path.join(own.dataDir, 'flow.db'), { readonly: true });
+    try {
+      return db.prepare("SELECT COUNT(*) AS n FROM plans WHERE reason = 'calendar.synced'").get().n;
+    } finally {
+      db.close();
+    }
+  };
+  const inside = (b) => b.start_ts < end && b.end_ts > start;
+  const sync = () => own.api(`/sources/${source}/sync`, { method: 'POST' });
+
+  before(async () => {
+    own = await startServer();
+    await clearSeed(own);
+    assert.equal((await own.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false) } })).status, 200);
+    cal.on('GET /workshop.ics', { body: feed('ACCEPTED') });
+    const added = await own.api('/sources', { method: 'POST', body: { name: 'Mine', url: `${cal.url}/workshop.ics` } });
+    source = added.data.source.id;
+    // Two hours due when the workshop ends: accepted, it cannot fit.
+    const made = await own.api('/tasks', { method: 'POST', body: { title: 'Brief', duration_minutes: 120, deadline_ts: end, deadline_kind: 'hard' } });
+    task = made.data.task.id;
+    assert.ok(made.data.schedule.issues.some((i) => i.task_id === task), 'it does not fit beside an accepted workshop');
+  });
+  after(() => own?.stop());
+
+  test('accepted then declined at the next sync: one replan, the time is open', async () => {
+    cal.on('GET /workshop.ics', { body: feed('DECLINED') });
+    const was = plans();
+    const { data } = await sync();
+    assert.equal(plans(), was + 1, 'one replan stored');
+    assert.deepEqual(data.schedule.issues.filter((i) => i.task_id === task), [], 'it fits now');
+    assert.ok(data.schedule.blocks.some((b) => b.task_id === task && inside(b)), 'planned in the time the workshop held');
+    assert.equal((await own.api('/status')).data.plan.events_not_held, 1);
+    const again = await sync();
+    assert.equal(plans(), was + 1, 'a sync with nothing changed stores no plan');
+    assert.deepEqual(again.data.schedule.blocks, data.schedule.blocks);
+  });
+
+  test('declined then accepted: the time is held again and a block over it moves', async () => {
+    cal.on('GET /workshop.ics', { body: feed('ACCEPTED') });
+    const { data } = await sync();
+    assert.ok(data.schedule.blocks.filter((b) => b.task_id === task).every((b) => !inside(b)), 'nothing planned over the workshop');
+    assert.ok(data.schedule.issues.some((i) => i.task_id === task), 'it does not fit again');
+    assert.equal((await own.api('/status')).data.plan.events_not_held, 0);
+  });
+});

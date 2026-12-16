@@ -8,6 +8,7 @@ import { nudgeWords, actionsOf, saidBack, quietWords, becauseWords, quote, NO_LO
 import { readFacts, dayEndOf } from './today.js';
 import { planInput, sessionsForPlan, actOn } from './scheduler.js';
 import { getKv, setKv, deleteKv, revision, readPlan } from './plan-store.js';
+import { NOT_GOING_SQL } from './attendance.js';
 import { profileValues } from './profile.js';
 import { readDayModel } from './day-profiles.js';
 import { expandBusy, dayOf, daySpan } from './day-windows.js';
@@ -91,7 +92,7 @@ export function pass(db, now, deps) {
 export { waitingOf };
 
 /** The events the owner is not going to: marked free, or declined (migration 012; Phase 7b E1). */
-const unattendedOf = (db) => new Set(db.prepare("SELECT id FROM events WHERE transparent = 1 OR own_partstat = 'DECLINED'").all().map((r) => r.id));
+const unattendedOf = (db) => new Set(db.prepare(`SELECT id FROM events WHERE ${NOT_GOING_SQL}`).all().map((r) => r.id));
 
 /** What the facts call for at `now`: Today's facts, the session, and wantedNudges of them. → { input, plan, profile, obligations, unknowns, session, wanted } */
 export function wantedAt(db, now, deps, { onError } = {}) {

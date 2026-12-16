@@ -3,6 +3,7 @@
 // as arguments; never imports ./db.js.
 import { performance } from 'node:perf_hooks';
 import { planSchedule, horizonEndOf } from './plan.js';
+import { NOT_GOING_SQL } from './attendance.js';
 import { readDayModel } from './day-profiles.js';
 import { expandWindows, expandBusy, daysBetween, dayOf, daySpan, profileFor } from './day-windows.js';
 import { startDay } from './day.js';
@@ -73,7 +74,9 @@ export function planInput(db, now, deps, options = {}) {
   const from = Math.min(now - DAY, ...previous.filter((b) => b.end_ts > now).map((b) => b.start_ts));
   const to = horizonEndOf({ horizonDays }, now);
   const model = readDayModel(db);
-  const events = db.prepare('SELECT id, title, start_ts, end_ts, travel_before_minutes, travel_after_minutes FROM events WHERE all_day = 0').all();
+  // What the owner is not going to (marked free, declined) is not given to the planner: it holds no
+  // time, has no way there and bounds no free time (8a E2). Its row keys are the ones it always had.
+  const events = db.prepare(`SELECT id, title, start_ts, end_ts, travel_before_minutes, travel_after_minutes FROM events WHERE all_day = 0 AND NOT ${NOT_GOING_SQL}`).all();
   const profile = profileValues(db);
   const on = profile.day_shape === true;
   // A task resting after a session gave its time up is planned no earlier than that time runs out
@@ -108,6 +111,14 @@ export function planInput(db, now, deps, options = {}) {
     past: memory.past,
     previousRelaxed: memory.relaxed,
   };
+}
+
+/**
+ * How many timed events from now to the horizon the owner is not going to (NOT_GOING_SQL): what holds
+ * no time in the plan (GET /api/status, 8a E2). Reads only.
+ */
+export function eventsNotHeld(db, now, settings) {
+  return db.prepare(`SELECT COUNT(*) AS n FROM events WHERE all_day = 0 AND ${NOT_GOING_SQL} AND end_ts > ? AND start_ts < ?`).get(now, horizonEndOf(settings, now)).n;
 }
 
 /**

@@ -1,7 +1,7 @@
 import { db, uid } from './db.js';
 import { parseICS, toIcsUtc, icsEscape, buildVEvent } from './ics.js';
 import { trimTrailingSlashes } from './url.js';
-import { ownAddressOf, attendanceOf } from './attendance.js';
+import { ownAddressOf, attendanceOf, notGoing } from './attendance.js';
 
 export { toIcsUtc, icsEscape, buildVEvent };
 
@@ -81,8 +81,10 @@ export async function syncSource(source) {
     // reasons) stays right, and the travel the owner gave it, which its calendar does not know;
     // `changed` says whether any event was added, changed or removed (a sync never changes travel).
     const apply = db.transaction(() => {
-      const shape = (rows) => JSON.stringify(rows.map((r) => [r.external_uid, r.title, r.start_ts, r.end_ts, r.all_day]).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
-      const before = db.prepare(`SELECT id, external_uid, title, start_ts, end_ts, all_day, travel_before_minutes, travel_after_minutes
+      // Whether the owner is going is part of it: a change of attendance alone starts the one replan a
+      // sync starts (8a E2: what is not going holds no time).
+      const shape = (rows) => JSON.stringify(rows.map((r) => [r.external_uid, r.title, r.start_ts, r.end_ts, r.all_day, notGoing(r)]).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+      const before = db.prepare(`SELECT id, external_uid, title, start_ts, end_ts, all_day, travel_before_minutes, travel_after_minutes, transparent, own_partstat
         FROM events WHERE source_id = ?`).all(source.id);
       const kept = new Map(before.map((r) => [r.external_uid, r]));
       // An imported occurrence's UID ends in its start: one that moved is a new UID. When the feed's
@@ -108,7 +110,7 @@ export async function syncSource(source) {
         // Free or declined is stored, and never announced (nudges.js); planning reads neither (D20).
         const { transparent, own_partstat } = attendanceOf(o, own);
         insert.run(old?.id ?? uid(), row.title, row.start_ts, row.end_ts, '#636e72', row.all_day, source.id, o.uid, Date.now(), travel?.travel_before_minutes ?? 0, travel?.travel_after_minutes ?? 0, transparent, own_partstat);
-        after.push(row);
+        after.push({ ...row, transparent, own_partstat });
       }
       db.prepare('UPDATE calendar_sources SET last_sync_ts = ?, last_error = NULL, own_address = ? WHERE id = ?')
         .run(Date.now(), own, source.id);

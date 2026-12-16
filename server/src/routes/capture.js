@@ -16,7 +16,7 @@ import { planStatus } from '../plan-store.js';
 import { nudgeStatus } from '../nudge-store.js';
 import { readProfile } from '../profile.js';
 import { quoted, clockOf } from '../journal.js';
-import { actOn } from '../scheduler.js';
+import { actOn, eventsNotHeld } from '../scheduler.js';
 
 const CODES = { 400: 'invalid_request', 404: 'not_found', 409: 'conflict' };
 const PATHS = ['/api/capture', '/api/captures', '/api/capture-items', '/api/say'];
@@ -241,7 +241,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       schema_version: schemaVersion(db),
       captures: { pending: queue.pending, oldest_pending_at: queue.oldest, last_error: failed?.last_error ?? null },
       ai: { ...ai },
-      plan: planStatus(db),
+      // How many events ahead, to the horizon, hold no time because the owner is not going (8a E2).
+      plan: { ...planStatus(db), events_not_held: eventsNotHeld(db, Date.now(), getSettings()) },
       profile: (({ version, values }) => ({ version, day_shape: values.day_shape.value }))(readProfile(db)),
       nudges: nudgeStatus(db, Date.now(), { getSettings }),
     });
