@@ -133,6 +133,7 @@ function passIn(db, now, deps) {
   }
   // The pass's first write (its transaction's mark: what follows, to the next tick, is the pass's).
   setKv(db, 'nudges_at', String(now));
+  forgetSilentPhones(db, now);
   const { input, plan, profile, obligations, session, wanted } = wantedAt(db, now, deps, { onError: (e) => failed(db, now, e) });
   // Every row still open (a said one is cleared when it is no longer true, however long ago it was
   // said), what the budget counts (said in the last day), what an answer holds, and every row of a key wanted.
@@ -527,6 +528,23 @@ export function reportAlarms(db, now, { device, ids } = {}) {
     setKv(db, 'nudges_phones', JSON.stringify(Object.fromEntries(kept)));
     return { ok: true, drop: asked.filter((id) => !armed.has(id)) };
   })();
+}
+
+/**
+ * Phones silent for PHONE_FORGOTTEN_MS are forgotten, with the alarms they were said to hold (review
+ * L3): by the clock, at each pass, and not only when another phone reports, so a phone that was
+ * thrown away stops keeping its nudges from Home Assistant. → how many were forgotten
+ */
+export function forgetSilentPhones(db, now) {
+  const phones = JSON.parse(getKv(db, 'nudges_phones') ?? '{}');
+  const silent = Object.keys(phones).filter((d) => phones[d] <= now - PHONE_FORGOTTEN_MS);
+  if (!silent.length) return 0;
+  for (const d of silent) {
+    db.prepare('DELETE FROM nudge_deliveries WHERE channel = ?').run(`${PHONE}${d}`);
+    delete phones[d];
+  }
+  setKv(db, 'nudges_phones', JSON.stringify(phones));
+  return silent.length;
 }
 
 /** Marks what is listed as read. */

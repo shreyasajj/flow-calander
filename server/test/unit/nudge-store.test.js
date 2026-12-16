@@ -12,7 +12,7 @@ import { getKv, bumpRevision, revision } from '../../src/plan-store.js';
 import { writeProfile } from '../../src/profile.js';
 import { SessionError, startSession, changeSession } from '../../src/focus-sessions.js';
 import {
-  pass, passOwed, somethingDue, waitingOf, reportAlarms, answerNudge, setQuiet, listNudges, pendingNudges, coachingOf, explainNudge, markRead, clearList, pruneNudges,
+  pass, passOwed, somethingDue, waitingOf, reportAlarms, forgetSilentPhones, answerNudge, setQuiet, listNudges, pendingNudges, coachingOf, explainNudge, markRead, clearList, pruneNudges,
   addMessage, legacyList, nudgeStatus, NudgeError, PRUNE_AFTER_MS, PENDING_MAX, tickNudges,
 } from '../../src/nudge-store.js';
 import { passes, contextOf, wantedNudges } from '../../src/nudges.js';
@@ -505,6 +505,21 @@ test('phones: at most eight remembered, one silent for three days forgotten with
     assert.throws(() => reportAlarms(db, T0, body), (e) => e instanceof NudgeError && e.code === 'invalid', JSON.stringify(body).slice(0, 80));
   }
   assert.throws(() => reportAlarms(db, T0), (e) => e.code === 'invalid');
+});
+
+test('a phone silent for three days is forgotten by the next pass, though no other phone reports (review L3)', () => {
+  const { db, deps } = phoneSetup();
+  reportAlarms(db, T0, { device: 'phone0001', ids: ['w1'] });
+  reportAlarms(db, T0 + H, { device: 'phone0002', ids: ['w2'] });
+  assert.equal(forgetSilentPhones(db, T0 + 3 * DAY - 1), 0, 'not yet');
+  assert.equal(phoneRows(db).length, 2);
+  assert.equal(forgetSilentPhones(db, T0 + 3 * DAY), 1);
+  assert.deepEqual(phoneRows(db).map((r) => r.channel), ['phone:phone0002'], 'its alarms with it');
+  assert.deepEqual(JSON.parse(getKv(db, 'nudges_phones')), { phone0002: T0 + H });
+  // The pass does it by the clock.
+  pass(db, T0 + 3 * DAY + H, deps);
+  assert.deepEqual(JSON.parse(getKv(db, 'nudges_phones')), {});
+  assert.equal(forgetSilentPhones(db, T0 + 4 * DAY), 0, 'nothing left: nothing written');
 });
 
 test('quiet: minutes, until, and what it refuses', () => {
