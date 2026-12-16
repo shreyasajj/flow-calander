@@ -1,0 +1,225 @@
+// Projects as a portfolio (docs/superpowers/plans/2026-12-16-phase-8.md, 8a): the five states, the
+// one rule for what is planned, the facts of the limit on active projects, the next step of a note
+// left when stopping, the resume, and every sentence said about them. Pure: reads no clock, touches
+// no database; imports only words.js and briefing.js's q.
+import { atTime, list, minutesWords, capital } from './words.js';
+import { q } from './briefing.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+/** A project's states. Any state may follow any other. */
+export const STATES = ['idea', 'active', 'paused', 'done', 'dropped'];
+/** A suggestion to finish a project is made only when this many minutes or fewer are left in it. */
+export const FINISH_MINUTES = 120;
+/** The longest next step: a longer sentence is not one step. */
+export const NEXT_MAX = 300;
+/** Words of a note said back when it has no next step; of a next step when spoken. */
+const SAID_WORDS = 30;
+const SPOKEN_NEXT_WORDS = 25;
+const PRIORITY_ORDER = ['asap', 'high', 'medium', 'low'];
+const OPEN = new Set(['todo', 'in_progress']);
+
+/**
+ * Whether a task is handed to the planner: one with no project (or a project no longer there), of an
+ * active project, with a date (a date is never hidden, whatever the state), or held by a session
+ * (`held`: the task of an open session and every task resting after one).
+ */
+export const plannable = (task, project, held) => !task.project_id || !project || project.status === 'active' || task.deadline_ts != null || held.has(task.id);
+
+const isOpen = (task) => OPEN.has(task.status);
+const tasksOf = (project, tasks) => tasks.filter((t) => t.project_id === project.id);
+
+/**
+ * The latest sign of work on a project: a session started on one of its tasks, a task of it
+ * completed, a note left on it, its state changed. null when none.
+ */
+export function activityOf(project, { tasks = [], sessions = [], checkpoints = [] } = {}) {
+  const ids = new Set(tasksOf(project, tasks).map((t) => t.id));
+  const times = [
+    ...sessions.filter((s) => ids.has(s.task_id)).map((s) => s.started_at),
+    ...tasksOf(project, tasks).map((t) => t.completed_at),
+    ...checkpoints.filter((c) => c.project_id === project.id).map((c) => c.created_at),
+    project.status_at,
+  ].filter((x) => x != null);
+  return times.length ? Math.max(...times) : null;
+}
+
+/** Open tasks, the minutes left in them (never below 0 each) and those with a date. */
+export function workOf(project, tasks) {
+  const open = tasksOf(project, tasks).filter(isOpen);
+  return {
+    open_tasks: open.length,
+    left_minutes: open.reduce((sum, t) => sum + Math.max(0, (t.duration_minutes ?? 0) - (t.done_minutes ?? 0)), 0),
+    dated_tasks: open.filter((t) => t.deadline_ts != null).length,
+  };
+}
+
+const byAge = (a, b) => a.created_at - b.created_at;
+
+/**
+ * The limit's facts: the active projects other than `except` (the one being activated), whether one
+ * more is over `limit`, and what to suggest: finish the one with the least left (two hours or less,
+ * at least one open task), pause the one touched longest ago (never touched first), never the same one.
+ * → { over, active_count, active: [{ id, name, open_tasks, left_minutes, last_activity_at }], suggest: { finish, pause } }
+ */
+export function limitFacts({ projects, tasks = [], sessions = [], checkpoints = [], limit, except = null }) {
+  const active = projects.filter((p) => p.status === 'active' && p.id !== except).sort(byAge).map((p) => {
+    const { open_tasks, left_minutes } = workOf(p, tasks);
+    return { id: p.id, name: p.name, open_tasks, left_minutes, last_activity_at: activityOf(p, { tasks, sessions, checkpoints }), created_at: p.created_at };
+  });
+  const finishable = active.filter((p) => p.open_tasks > 0 && p.left_minutes <= FINISH_MINUTES)
+    .sort((a, b) => a.left_minutes - b.left_minutes || a.created_at - b.created_at);
+  const finish = finishable[0]?.id ?? null;
+  const pausable = active.filter((p) => p.id !== finish)
+    .sort((a, b) => (a.last_activity_at ?? -Infinity) - (b.last_activity_at ?? -Infinity) || a.created_at - b.created_at);
+  return {
+    over: active.length >= limit,
+    active_count: active.length,
+    active: active.map(({ created_at: _c, ...p }) => p),
+    suggest: { finish, pause: pausable[0]?.id ?? null },
+  };
+}
+
+/**
+ * The next task of a project: for an active one, the open task with the earliest of `blocks` (the
+ * stored plan's blocks ahead); else, or when none is planned, the first open task by priority and
+ * age. null with no open task. → { id, title } | null
+ */
+export function nextTaskOf(project, tasks, blocks = []) {
+  const open = tasksOf(project, tasks).filter(isOpen);
+  if (!open.length) return null;
+  const ids = new Set(open.map((t) => t.id));
+  const planned = project.status === 'active' ? blocks.filter((b) => ids.has(b.task_id)).sort((a, b) => a.start_ts - b.start_ts)[0] : undefined;
+  const rank = (t) => {
+    const i = PRIORITY_ORDER.indexOf(t.priority);
+    return i === -1 ? PRIORITY_ORDER.length : i;
+  };
+  const task = planned ? open.find((t) => t.id === planned.task_id) : [...open].sort((a, b) => rank(a) - rank(b) || byAge(a, b))[0];
+  return { id: task.id, title: task.title };
+}
+
+/** The rule for a next step in a note: one constant, matched without case on each sentence. */
+export const NEXT_RULE = /\bnext (time|step|up|thing|i|is|:)|\bnext,|^next\b|\b(still|then i|i still) (need|have) to\b|\bto ?do:/i;
+
+/** The sentences of a note: its pieces between . ! ? ; and line ends, trimmed, none empty. */
+export const sentencesOf = (text) => String(text).split(/[.!?;\r\n]+/).map((s) => s.trim()).filter(Boolean);
+
+/**
+ * The next step of a note: the last sentence that matches NEXT_RULE, as written; null when none
+ * does or when that one is longer than NEXT_MAX (it is not one step). Always null or a part of `text`.
+ */
+export function nextOf(text) {
+  const found = sentencesOf(text).filter((s) => NEXT_RULE.test(s)).at(-1);
+  return found && found.length <= NEXT_MAX ? found : null;
+}
+
+/** The newest note that applies to a task: its own, or its project's. null when none. */
+export function resumeOf(checkpoints, task) {
+  const applies = (c) => c.task_id === task.id || (task.project_id != null && c.project_id === task.project_id);
+  return checkpoints.filter(applies).reduce((best, c) => (!best || c.created_at > best.created_at ? c : best), null);
+}
+
+/** `text` up to the end of its `n`th word, exactly as written, and whether it was cut there. */
+function firstWords(text, n) {
+  const words = [...text.matchAll(/\S+/g)];
+  if (words.length <= n) return { part: text.trim(), cut: false };
+  const last = words[n - 1];
+  return { part: text.slice(words[0].index, last.index + last[0].length), cut: true };
+}
+
+/**
+ * The resume as said: "Last time, <day and time>: <next>", or without a next step "Last time, <day
+ * and time>, you said: <the first 30 words>" ("…" when cut). Spoken, a next step is cut at 25 words.
+ */
+export function resumeWords(checkpoint, now, { spoken = false } = {}) {
+  const when = atTime(checkpoint.created_at, now).replace(/^at /, 'today at ');
+  if (checkpoint.next) {
+    const { part, cut } = spoken ? firstWords(checkpoint.next, SPOKEN_NEXT_WORDS) : { part: checkpoint.next, cut: false };
+    return `Last time, ${when}: ${part}${cut ? '…' : ''}`;
+  }
+  const { part, cut } = firstWords(checkpoint.text, SAID_WORDS);
+  return `Last time, ${when}, you said: ${part}${cut ? '…' : ''}`;
+}
+
+/** The resume as a reply carries it: { checkpoint_id, at, text, next, said }. */
+export const resumeView = (checkpoint, now, options) => ({
+  checkpoint_id: checkpoint.id, at: checkpoint.created_at, text: checkpoint.text, next: checkpoint.next, said: resumeWords(checkpoint, now, options),
+});
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const daysAgo = (at, now) => {
+  const days = Math.floor((now - at) / DAY);
+  return days < 1 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
+};
+
+/**
+ * The limit's answer in words: { error, said }. "That would be 4 active projects. Your limit is 3."
+ * and, said, the same with what the suggestions rest on: what is left in the one to finish, when the
+ * one to pause was last touched.
+ */
+export function overLimitWords(facts, limit, now) {
+  const count = facts.active_count + 1;
+  const error = `That would be ${plural(count, 'active project')}. Your limit is ${limit}.`;
+  const named = (id) => facts.active.find((p) => p.id === id);
+  const finish = named(facts.suggest.finish);
+  const pause = named(facts.suggest.pause);
+  const parts = [`That would be ${plural(count, 'active project')}; your limit is ${limit}.`];
+  if (finish) parts.push(`${q(finish.name)} has ${minutesWords(finish.left_minutes)} left.`);
+  if (pause) parts.push(pause.last_activity_at == null ? `${q(pause.name)} has had no work on it.` : `${q(pause.name)} was last touched ${daysAgo(pause.last_activity_at, now)}.`);
+  return { error, said: parts.join(' ') };
+}
+
+/** A date as said after "due": "today at 5 PM", "tomorrow at 9 AM", "Friday at 5 PM". */
+const dueWords = (ts, now) => atTime(ts, now).replace(/^on /, '').replace(/^at /, 'today at ');
+const STATE_SAID = { idea: 'is kept as an idea', active: 'is active', paused: 'is paused', done: 'is finished', dropped: 'is dropped' };
+
+/**
+ * A change of state said back: "‘Flow’ is paused. 3 tasks left the plan; ‘Report’ stays, it is due
+ * Friday." `left`: { unplanned, dated: [{ title, deadline_ts }] } (absent: nothing to say about the plan).
+ */
+export function stateWords(project, left, now) {
+  const head = `${q(project.name)} ${STATE_SAID[project.status]}.`;
+  if (!left) return head;
+  const parts = [];
+  if (left.unplanned) parts.push(`${plural(left.unplanned, 'task')} left the plan`);
+  const dated = left.dated ?? [];
+  if (dated.length === 1) parts.push(`${q(dated[0].title)} stays, it is due ${dueWords(dated[0].deadline_ts, now)}`);
+  else if (dated.length > 1) parts.push(`${list([...dated.slice(0, 2).map((d) => q(d.title)), ...(dated.length > 2 ? [plural(dated.length - 2, 'other')] : [])])} stay, each has a date`);
+  return parts.length ? `${head} ${capital(parts.join('; '))}.` : head;
+}
+
+/** The portfolio in words: "3 active: ‘A’, ‘B’ and ‘C’. 2 paused. 4 ideas." */
+export function listWords(projects) {
+  if (!projects.length) return 'There are no projects.';
+  const of = (status) => projects.filter((p) => p.status === status);
+  const active = of('active');
+  const named = [...active.slice(0, 5).map((p) => q(p.name)), ...(active.length > 5 ? [plural(active.length - 5, 'other')] : [])];
+  const parts = [active.length ? `${active.length} active: ${list(named)}.` : 'None active.'];
+  if (of('paused').length) parts.push(`${of('paused').length} paused.`);
+  if (of('idea').length) parts.push(`${plural(of('idea').length, 'idea')}.`);
+  return parts.join(' ');
+}
+
+/** The said-back answers of a note and of a name. */
+export const keptWords = (project) => `Kept for ${q(project.name)}.`;
+export const KEPT_AS_THOUGHT = 'Kept as a thought: no session was running and no project was named.';
+export const nothingNotedWords = (project) => `Nothing was noted for ${q(project.name)}.`;
+export const NO_SUCH_PROJECT = 'I know no project called that.';
+export const manyWords = (names) => `More than one project matches: ${list(names.slice(0, 3).map(q))}.`;
+
+/**
+ * The project a spoken name means: the one of that name (any case), else the only one whose name
+ * starts with the words said, else the only one containing them.
+ * → { project } | { none: true } | { many: [names] }
+ */
+export function matchProject(projects, spoken) {
+  const said = String(spoken ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!said) return { none: true };
+  const named = (p) => p.name.toLowerCase().replace(/\s+/g, ' ');
+  const tests = [(p) => named(p) === said, (p) => named(p).startsWith(said), (p) => named(p).includes(said)];
+  for (const [i, ok] of tests.entries()) {
+    const found = projects.filter(ok);
+    if (found.length === 1 || (i === 0 && found.length)) return { project: found[0] };
+    if (found.length > 1) return { many: found.map((p) => p.name) };
+  }
+  return { none: true };
+}
