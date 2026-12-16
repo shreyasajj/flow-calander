@@ -168,6 +168,40 @@ export async function settled(server, { timeout = 15000 } = {}) {
   }
 }
 
+/**
+ * What can move the revision, read beside the server: kv, the journal, the plans, the captures and
+ * the nudges. Taken with the first reading of the revision, so a test that finds it moved can name
+ * what moved it (a call that must move nothing; the tick and the capture loop run beside it).
+ */
+export function movers(server) {
+  const db = new Database(path.join(server.dataDir, 'flow.db'), { readonly: true });
+  try {
+    return {
+      kv: Object.fromEntries(db.prepare('SELECT key, value FROM kv').all().map((r) => [r.key, r.value])),
+      journal: db.prepare('SELECT id, actor, verb, summary FROM journal ORDER BY ts, rowid').all(),
+      plans: db.prepare('SELECT id, reason, created_at FROM plans').all(),
+      captures: db.prepare('SELECT id, status, attempts, processed_at FROM captures').all(),
+      nudges: db.prepare('SELECT id, key, status, updated_at FROM nudges').all(),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/** What differs between two readings of movers(), in words; '' when nothing does. */
+export function whatMoved(a, b) {
+  const kv = [...new Set([...Object.keys(a.kv), ...Object.keys(b.kv)])].filter((k) => a.kv[k] !== b.kv[k]).map((k) => `${k}: ${a.kv[k]} → ${b.kv[k]}`);
+  const fresh = (x, y) => y.filter((r) => !x.some((o) => JSON.stringify(o) === JSON.stringify(r)));
+  const parts = [
+    kv.length && `kv ${kv.join(', ')}`,
+    fresh(a.journal, b.journal).length && `journal ${JSON.stringify(fresh(a.journal, b.journal))}`,
+    fresh(a.plans, b.plans).length && `plans ${JSON.stringify(fresh(a.plans, b.plans))}`,
+    fresh(a.captures, b.captures).length && `captures ${JSON.stringify(fresh(a.captures, b.captures))}`,
+    fresh(a.nudges, b.nudges).length && `nudges ${JSON.stringify(fresh(a.nudges, b.nudges))}`,
+  ];
+  return parts.filter(Boolean).join('; ');
+}
+
 /** Tasks the seed data creates on a fresh database; most tests clear them. */
 export async function clearSeed(server) {
   const { data: tasks } = await server.api('/tasks');

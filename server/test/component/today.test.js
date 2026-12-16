@@ -3,7 +3,7 @@
 // depend on the hour the suite runs: every moment is fixed work hours.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer, clearSeed } from '../support/server.js';
+import { startServer, clearSeed, movers, whatMoved } from '../support/server.js';
 
 const PASSWORD = 'today-secret';
 const MIN = 60 * 1000;
@@ -16,6 +16,19 @@ const get = (p) => server.api(p);
 const post = (p, body) => server.api(p, { method: 'POST', body });
 const del = (p) => server.api(p, { method: 'DELETE' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** The revision now and what could move it, read together (`read`: the client asking). */
+const still = async (read = get) => ({ rev: (await read('/revision')).data.revision, seen: movers(server) });
+/** Fails, naming what was written meanwhile, when the revision is not `at.rev` (E6). */
+const assertStill = async (at, why, read = get) => {
+  const now = (await read('/revision')).data.revision;
+  if (now !== at.rev) assert.fail(`${why}: the revision moved ${at.rev} → ${now}; written meanwhile: ${whatMoved(at.seen, movers(server)) || 'nothing seen'}`);
+};
+/** The tasks and events a test did not make, in words: what an earlier test left behind (E6). */
+const leftBehind = async (made) => {
+  const tasks = (await get('/tasks')).data.filter((t) => !made.includes(t.id) && t.status !== 'done').map((t) => `task ‘${t.title}’ due ${t.deadline_ts}`);
+  const events = (await get('/events')).data.filter((e) => !made.includes(e.id)).map((e) => `event ‘${e.title}’ ${e.start_ts}–${e.end_ts}`);
+  return `left by an earlier test: ${[...tasks, ...events].join(', ') || 'nothing'}`;
+};
 
 before(async () => {
   server = await startServer({ APP_PASSWORD: PASSWORD });
@@ -81,25 +94,25 @@ describe('today', () => {
     const start = Date.now() + 3000;
     const { data } = await post('/events', { title: 'Call', start_ts: start, end_ts: start + 30 * MIN });
     const { id } = data.event;
-    const { data: rev } = await get('/revision');
+    const rev = await still();
     const before = (await get('/today')).data;
     assert.notEqual(before.next_action.kind, 'event');
     await sleep(Math.max(0, start - Date.now()) + 300);
     const later = (await get('/today')).data;
     assert.deepEqual([later.current?.kind, later.current?.id, later.next_action.kind, later.next_action.event_id], ['event', id, 'event', id]);
-    assert.equal((await get('/revision')).data.revision, rev.revision, 'nothing was written');
+    await assertStill(rev, 'nothing was written');
     await del(`/events/${id}`);
   });
 
   test('asking writes nothing', async () => {
     const { data: created } = await post('/tasks', { title: 'Expenses', duration_minutes: 30, deadline_ts: Date.now() + 26 * 60 * MIN, deadline_kind: 'soft' });
-    const { data: rev } = await get('/revision');
+    const rev = await still();
     const { data: plan } = await get('/schedule');
     for (let i = 0; i < 5; i++) {
       assert.equal((await get('/today')).status, 200);
       assert.equal((await get('/obligations')).status, 200);
     }
-    assert.equal((await get('/revision')).data.revision, rev.revision);
+    await assertStill(rev, 'nothing was written');
     assert.equal((await get('/schedule')).data.planId, plan.planId);
     await del(`/tasks/${created.task.id}`);
   });
@@ -117,7 +130,7 @@ describe('today', () => {
 
   test('the day in brief and in review: read when asked, writing nothing; another kind is refused (7b)', async () => {
     const { data: created } = await post('/tasks', { title: 'Expenses', duration_minutes: 30, deadline_ts: Date.now() + 2 * 60 * MIN, deadline_kind: 'hard' });
-    const { data: rev } = await get('/revision');
+    const rev = await still();
     for (const kind of ['morning', 'evening']) {
       const { status, data } = await get(`/briefing?kind=${kind}`);
       assert.equal(status, 200, kind);
@@ -141,7 +154,7 @@ describe('today', () => {
       assert.equal(typeof data.spoken, 'string');
       if (text === 'how did today go') assert.ok(data.spoken.includes('Anything on your mind?'), 'asked aloud the first time');
     }
-    assert.equal((await get('/revision')).data.revision, rev.revision, 'asking moves no revision');
+    await assertStill(rev, 'asking moves no revision');
     // The closing question was said aloud by "how did today go": not again this day, aloud or read (review L7).
     for (let i = 0; i < 2; i++) assert.ok(!(await get('/briefing?kind=evening')).data.spoken.includes('Anything on your mind?'));
     assert.ok(!(await post('/say', { text: 'how did today go' })).data.spoken.includes('Anything on your mind?'));
@@ -160,7 +173,7 @@ describe('could I take this time off?', () => {
     const { data: created } = await post('/tasks', { title: 'Expenses', duration_minutes: 60 });
     const { data: login } = await server.api('/auth/login', { method: 'POST', body: { password: PASSWORD }, auth: false });
     const other = (p) => server.api(p, { auth: false, headers: { 'x-auth-token': login.token } });
-    const { data: rev } = await other('/revision');
+    const rev = await still(other);
     const { data: plan } = await get('/schedule');
     const { status, data } = await get('/freedom/check?span=after_current&minutes=60');
     assert.equal(status, 200);
@@ -169,7 +182,7 @@ describe('could I take this time off?', () => {
     assert.ok(['yes', 'yes_but'].includes(data.verdict), data.verdict);
     assert.equal(data.span.to - data.span.from, 60 * MIN);
     assert.equal((await get('/freedom/check?minutes=120')).status, 200);
-    assert.equal((await other('/revision')).data.revision, rev.revision, 'no client is woken');
+    await assertStill(rev, 'no client is woken', other);
     const after = (await get('/schedule')).data;
     assert.equal(after.planId, plan.planId);
     assert.deepEqual(after.blocks, plan.blocks);
@@ -185,8 +198,8 @@ describe('could I take this time off?', () => {
     }
     const { status, data } = await get('/freedom/check?minutes=120');
     assert.equal(status, 200);
-    assert.equal(data.verdict, 'no');
-    assert.ok(data.late.length >= 1 && data.late.every((x) => made.includes(x.task_id) && x.deadline_kind === 'hard' && x.deadline_ts === deadline && x.short_minutes > 0), JSON.stringify(data.late));
+    assert.equal(data.verdict, 'no', await leftBehind(made));
+    assert.ok(data.late.length >= 1 && data.late.every((x) => made.includes(x.task_id) && x.deadline_kind === 'hard' && x.deadline_ts === deadline && x.short_minutes > 0), `${JSON.stringify(data.late)}; ${await leftBehind(made)}`);
     assert.ok(data.largest === null || data.largest.minutes < 120);
     for (const id of made) await del(`/tasks/${id}`);
   });
@@ -213,7 +226,7 @@ describe('why', () => {
     const id = created.task.id;
     const why = (await get('/explain')).data;
     const today = (await get('/today')).data;
-    assert.deepEqual(why.subject, { kind: 'task', task_id: id, title: 'Board pack' });
+    assert.deepEqual(why.subject, { kind: 'task', task_id: id, title: 'Board pack' }, await leftBehind([id]));
     assert.deepEqual(why.reasons, today.next_action.reason);
     // Every time it names is stored: the planned start, the deadline (the hour of the run decides which terms apply).
     const cites = (answer, kind) => {
@@ -249,12 +262,12 @@ describe('why', () => {
 
   test('asking why writes nothing', async () => {
     const { data: created } = await post('/tasks', { title: 'Expenses', duration_minutes: 30 });
-    const { data: rev } = await get('/revision');
+    const rev = await still();
     const { data: plan } = await get('/schedule');
     const block = plan.blocks.find((b) => b.task_id === created.task.id);
     assert.equal((await get('/explain?type=recommendation')).status, 200);
     assert.equal((await get(`/explain?type=block&id=${block.id}`)).status, 200);
-    assert.equal((await get('/revision')).data.revision, rev.revision);
+    await assertStill(rev, 'nothing was written');
     assert.equal((await get('/schedule')).data.planId, plan.planId);
     await del(`/tasks/${created.task.id}`);
   });
@@ -262,7 +275,6 @@ describe('why', () => {
 
 describe('taking the time a check found', () => {
   const at = (minutes) => Math.ceil((Date.now() + minutes * MIN) / GRID) * GRID;
-  const revision = async () => (await get('/revision')).data.revision;
 
   test('the reply of taking equals the check asked a moment before, and undo gives the time back to the plan', async () => {
     for (const t of (await get('/tasks')).data) await del(`/tasks/${t.id}`);
@@ -287,10 +299,10 @@ describe('taking the time a check found', () => {
     for (const t of (await get('/tasks')).data) await del(`/tasks/${t.id}`);
     const due = at(120);
     await post('/tasks', { title: 'Filing', duration_minutes: 90, deadline_ts: due, deadline_kind: 'hard' });
-    const rev = await revision();
+    const rev = await still();
     const { status, data } = await post('/freedom/take', { minutes: 120, from: at(0) });
     assert.deepEqual([status, data.ok, data.code, data.verdict], [200, false, 'not_feasible', 'no']);
-    assert.equal(await revision(), rev);
+    await assertStill(rev, 'a refusal writes nothing');
     const forced = await post('/freedom/take', { minutes: 120, from: at(0), force: true });
     assert.deepEqual([forced.status, forced.data.forced, forced.data.verdict], [201, true, 'no']);
     await post(`/journal/${forced.data.journal.id}/undo`);

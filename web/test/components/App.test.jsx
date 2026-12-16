@@ -138,6 +138,17 @@ function flakyServer({ down = false, ...opts } = {}) {
   return Object.assign(server, { state });
 }
 
+/**
+ * The offline banner, or, when it does not come, what the fake saw: every request in order and
+ * those still unanswered (a check in flight), so the failure names its cause (E6).
+ */
+const offlineBanner = (server) => screen.findByText(/Offline — showing your plan from just now/, {}, {
+  onTimeout: (error) => {
+    error.message = `${error.message.split('\n')[0]}\nrequests seen: ${server.calls.map((c) => `${c.method} ${c.path}`).join(', ')}\nin flight: ${server.inFlight().join(', ') || 'none'}`;
+    return error;
+  },
+});
+
 const setVisibility = (value) => {
   Object.defineProperty(document, 'visibilityState', { value, configurable: true });
   act(() => { document.dispatchEvent(new Event('visibilitychange')); });
@@ -659,7 +670,7 @@ describe('<App> staying in sync', () => {
     await screen.findByText(/Auto-scheduled/);
     server.state.down = true;
     setVisibility('visible');
-    expect(await screen.findByText(/Offline — showing your plan from just now/)).toBeInTheDocument();
+    expect(await offlineBanner(server)).toBeInTheDocument();
   });
 
   it('losing the connection with nothing saved still says the app is offline', async () => {
@@ -669,7 +680,7 @@ describe('<App> staying in sync', () => {
     localStorage.clear();
     server.state.down = true;
     setVisibility('visible');
-    expect(await screen.findByText(/Offline — showing your plan from just now/)).toBeInTheDocument();
+    expect(await offlineBanner(server)).toBeInTheDocument();
   });
 
   it('while offline, a failed catch-up keeps the snapshot time and Retry says still offline', async () => {

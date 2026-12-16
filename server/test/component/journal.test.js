@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { startServer, clearSeed, waitFor, settled } from '../support/server.js';
+import { startServer, clearSeed, waitFor, settled, movers as moversOf, whatMoved } from '../support/server.js';
 import { startFake, UNREACHABLE } from '../support/fakes.js';
 import { registeredRoutes } from '../support/routes.js';
 import { JOURNALED } from '../../src/journal-triggers.js';
@@ -401,31 +401,7 @@ describe('what a line says', () => {
   });
 });
 
-/**
- * What can move the revision, read beside the server: kv, the journal, the plans, the captures and
- * the nudges. Taken with the first reading of the revision, so a test that finds it moved can name
- * what moved it (E3: a refused call must move nothing; the tick and the capture loop run beside it).
- */
-const movers = () => read((db) => ({
-  kv: Object.fromEntries(db.prepare('SELECT key, value FROM kv').all().map((r) => [r.key, r.value])),
-  journal: db.prepare('SELECT id, actor, verb, summary FROM journal ORDER BY ts, rowid').all(),
-  plans: db.prepare('SELECT id, reason, created_at FROM plans').all(),
-  captures: db.prepare('SELECT id, status, attempts, processed_at FROM captures').all(),
-  nudges: db.prepare('SELECT id, key, status, updated_at FROM nudges').all(),
-}));
-/** What differs between two readings of movers(), in words; '' when nothing does. */
-function whatMoved(a, b) {
-  const kv = [...new Set([...Object.keys(a.kv), ...Object.keys(b.kv)])].filter((k) => a.kv[k] !== b.kv[k]).map((k) => `${k}: ${a.kv[k]} → ${b.kv[k]}`);
-  const fresh = (x, y) => y.filter((r) => !x.some((o) => JSON.stringify(o) === JSON.stringify(r)));
-  const parts = [
-    kv.length && `kv ${kv.join(', ')}`,
-    fresh(a.journal, b.journal).length && `journal ${JSON.stringify(fresh(a.journal, b.journal))}`,
-    fresh(a.plans, b.plans).length && `plans ${JSON.stringify(fresh(a.plans, b.plans))}`,
-    fresh(a.captures, b.captures).length && `captures ${JSON.stringify(fresh(a.captures, b.captures))}`,
-    fresh(a.nudges, b.nudges).length && `nudges ${JSON.stringify(fresh(a.nudges, b.nudges))}`,
-  ];
-  return parts.filter(Boolean).join('; ');
-}
+const movers = () => moversOf(server);
 
 describe('recent changes and undo over HTTP', () => {
   const revision = async () => (await server.api('/revision')).data.revision;

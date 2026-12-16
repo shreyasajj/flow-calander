@@ -110,6 +110,8 @@ export function sampleData(now = Date.now()) {
  */
 export function installFakeServer({ data = sampleData(), routes = {}, authRequired = false } = {}) {
   const calls = [];
+  // The requests not yet answered, so a test can say what was in flight when it gave up (E6).
+  const open = new Set();
   const defaults = {
     'GET /auth': { required: authRequired },
     'GET /tasks': () => data.tasks,
@@ -146,12 +148,18 @@ export function installFakeServer({ data = sampleData(), routes = {}, authRequir
     calls.push(req);
     const handler = table[`${method} ${apiPath}`];
     if (handler === undefined) return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
-    const out = typeof handler === 'function' ? await handler(req) : handler;
-    if (out instanceof Response) return out;
-    return new Response(JSON.stringify(out), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    open.add(req);
+    try {
+      const out = typeof handler === 'function' ? await handler(req) : handler;
+      if (out instanceof Response) return out;
+      return new Response(JSON.stringify(out), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    } finally {
+      open.delete(req);
+    }
   });
   vi.stubGlobal('fetch', fetchMock);
-  return { calls, data, fetch: fetchMock };
+  const inFlight = () => [...open].map((r) => `${r.method} ${r.path}`);
+  return { calls, data, fetch: fetchMock, inFlight };
 }
 
 /** A route handler that answers with an API error, e.g. fail(400, 'Title is required'). */
