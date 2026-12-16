@@ -197,7 +197,7 @@ function taskEdit(existing, next) {
 }
 
 // ---------- Projects ----------
-installProjects(app, { db, uid, acting });
+installProjects(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
 
 // ---------- Tasks ----------
 app.get('/api/tasks', (req, res) => {

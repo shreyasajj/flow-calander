@@ -584,3 +584,27 @@ describe('times sent as fractions', () => {
     assert.equal((await send('PATCH', `/events/${moved.data.event.id}`, { start_ts: start + 0.5 })).status, 400);
   });
 });
+
+describe('a project\'s state (8a Task 4)', () => {
+  test('each change of state is one project.state line in its words, linked to the plan it made; a rename stays project.update', async () => {
+    const other = (await send('POST', '/projects', { name: 'Garden' })).data;
+    const p = (await send('POST', '/projects', { name: 'Flow', status: 'idea' })).data;
+    const said = [];
+    for (const status of ['paused', 'active', 'done', 'dropped', 'idea']) {
+      // Other files' projects stand in this database: the activation is forced past the limit.
+      const r = await send('PATCH', `/projects/${p.id}`, { status, ...(status === 'active' ? { force: true } : {}) });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      const line = read((db) => db.prepare('SELECT verb, summary, plan_id, plan_before FROM journal WHERE id = ?').get(r.data.journal.id));
+      assert.equal(line.verb, 'project.state');
+      assert.ok(line.plan_before, 'the plan before is kept for its undo');
+      assert.equal(line.plan_id ?? r.data.schedule.planId, r.data.schedule.planId, 'linked to the plan it made, when it made one');
+      said.push(line.summary);
+    }
+    assert.deepEqual(said, ['‘Flow’ paused', '‘Flow’ activated', '‘Flow’ finished', '‘Flow’ dropped', '‘Flow’ kept as an idea']);
+    const swapped = await send('PATCH', `/projects/${p.id}`, { status: 'active', instead: other.id });
+    assert.equal(swapped.data.journal.summary, '‘Flow’ activated instead of ‘Garden’');
+    const renamed = await send('PATCH', `/projects/${p.id}`, { note: 'Why it matters.' });
+    assert.equal(read((db) => db.prepare('SELECT verb FROM journal WHERE id = ?').get(renamed.data.journal.id).verb), 'project.update');
+    for (const id of [p.id, other.id]) await send('DELETE', `/projects/${id}`);
+  });
+});

@@ -1,43 +1,40 @@
-// Projects over HTTP: the list, a project added, renamed or recoloured, and deleted (its tasks are
-// kept, without it). Full sign-in only. Every write is one act of the journal (`acting`, index.js).
-import { quoted } from '../journal.js';
+// Projects over HTTP (docs/API.md; 8a Task 4): the list with what each holds, a project made, changed,
+// given a state (the limit on active projects asked first) and deleted. Full sign-in only: no token
+// scope reaches these routes (routes.js). Every write is one act of the journal (projects-store.js).
+import { listProjects, createProject, changeProject, deleteProject, ProjectError } from '../projects-store.js';
+
+const STATUS = { invalid_request: 400, not_found: 404 };
+
+/** A refused request as its status and body. */
+function refusal(res, e) {
+  if (!(e instanceof ProjectError)) throw e;
+  if (e.code === 'over_limit') return res.status(409).json(e.answer);
+  return res.status(STATUS[e.code]).json({ error: e.message, code: e.code, ...(e.fields ? { fields: e.fields } : {}) });
+}
 
 /**
  * @param app  Express app (sign-in already required under /api)
- * @param {{ db, uid, acting }} deps   uid() → a new id; acting(req, res, meta, fn) → { journal } (index.js)
+ * @param {{ db, deps, now, actorOf }} deps   deps = replan's deps; now() → ms; actorOf(req) → the actor of the request
  */
-export function installProjects(app, { db, uid, acting }) {
-  app.get('/api/projects', (req, res) => {
-    res.json(db.prepare('SELECT * FROM projects ORDER BY created_at').all());
-  });
-  app.post('/api/projects', (req, res) => {
-    const { name, color = '#6c5ce7' } = req.body || {};
-    if (!name?.trim()) return res.status(400).json({ error: 'Name is required' });
-    const project = { id: uid(), name: name.trim(), color, created_at: Date.now() };
-    const { journal } = acting(req, res, { verb: 'project.create', summary: `Project ${quoted(project.name)} added`, entity: { type: 'project', id: project.id } },
-      () => db.prepare('INSERT INTO projects (id, name, color, created_at) VALUES (?, ?, ?, ?)').run(project.id, project.name, project.color, project.created_at));
-    res.json({ ...project, journal });
-  });
-  app.patch('/api/projects/:id', (req, res) => {
-    const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(req.params.id);
-    if (!project) return res.status(404).json({ error: 'Not found' });
-    const name = req.body?.name?.trim() || project.name;
-    const color = req.body?.color || project.color;
-    if (name === project.name && color === project.color) {
-      res.locals.journaled = true;
-      return res.json({ ...project, journal: null });
+export function installProjects(app, { db, deps, now, actorOf }) {
+  const who = (req) => ({ actor: actorOf(req) });
+  const run = (fn) => (req, res) => {
+    res.locals.journaled = true;
+    try {
+      fn(req, res);
+    } catch (e) {
+      refusal(res, e);
     }
-    const { journal } = acting(req, res, { verb: 'project.update', summary: `Project ${quoted(name)} changed`, entity: { type: 'project', id: project.id } },
-      () => db.prepare('UPDATE projects SET name = ?, color = ? WHERE id = ?').run(name, color, project.id));
-    res.json({ ...project, name, color, journal });
-  });
-  app.delete('/api/projects/:id', (req, res) => {
-    const project = db.prepare('SELECT name FROM projects WHERE id = ?').get(req.params.id);
-    const { journal } = acting(req, res, { verb: 'project.delete', summary: () => `Project ${quoted(project.name)} deleted`, entity: { type: 'project', id: req.params.id } }, () => {
-      // Unassigning is a change to each task: a device holding the old version is told.
-      db.prepare('UPDATE tasks SET project_id = NULL, version = version + 1, updated_at = ? WHERE project_id = ?').run(Date.now(), req.params.id);
-      db.prepare('DELETE FROM projects WHERE id = ?').run(req.params.id);
-    });
-    res.json({ ok: true, journal });
-  });
+  };
+
+  app.get('/api/projects', (req, res) => res.json(listProjects(db, now())));
+  app.post('/api/projects', run((req, res) => {
+    const { project, journal, schedule } = createProject(db, now(), deps, req.body, who(req));
+    res.json({ ...project, journal, ...(schedule ? { schedule } : {}) });
+  }));
+  app.patch('/api/projects/:id', run((req, res) => {
+    const { project, ...rest } = changeProject(db, now(), deps, req.params.id, req.body, who(req));
+    res.json({ ...project, ...rest });
+  }));
+  app.delete('/api/projects/:id', run((req, res) => res.json({ ok: true, ...deleteProject(db, now(), deps, req.params.id, who(req)) })));
 }

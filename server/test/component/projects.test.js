@@ -1,0 +1,227 @@
+// Component: projects as a portfolio over HTTP (8a Task 4): states, the limit on active projects
+// (asked once, and nothing written when it asks), what a change of state takes out of the plan and
+// what stays because it has a date, undo, and older clients that name no state.
+import { describe, test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { startServer, clearSeed, settled } from '../support/server.js';
+
+const MIN = 60 * 1000;
+const H = 60 * MIN;
+const DAY = 24 * H;
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-projects-'));
+let server;
+
+const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+const every = (start, end, enabled = true) => Object.fromEntries(WEEK.map((d) => [d, { enabled, start, end }]));
+
+before(async () => {
+  // The tick runs once at start-up and not again during the file: a test that expects the revision
+  // unmoved is not moved by a tick.
+  server = await startServer({ TICK_MS: String(60 * MIN) }, { dataDir });
+  await clearSeed(server);
+  for (const p of (await server.api('/projects')).data) await server.api(`/projects/${p.id}`, { method: 'DELETE' });
+  assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false) } })).status, 200);
+});
+after(async () => {
+  await server?.stop();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+function read(fn) {
+  const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+const send = (method, p, body) => server.api(p, { method, body });
+/** Every table's rows (a checksum of the database) and the revision. */
+const everything = async () => {
+  await settled(server);
+  const tables = read((db) => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((t) => t.name));
+  return { rows: read((db) => Object.fromEntries(tables.map((t) => [t, db.prepare(`SELECT * FROM "${t}" ORDER BY rowid`).all()]))), revision: (await server.api('/revision')).data };
+};
+const project = async (name, body = {}) => (await send('POST', '/projects', { name, ...body })).data;
+const task = async (fields) => (await send('POST', '/tasks', { duration_minutes: 60, ...fields })).data.task;
+const remove = async (ids) => {
+  for (const id of ids) await send('DELETE', `/projects/${id}`);
+};
+
+describe('the limit on active projects (S-07)', () => {
+  test('the fourth activation writes nothing and answers over_limit', async () => {
+    const made = [];
+    try {
+      for (const name of ['Alpha', 'Beta', 'Gamma']) made.push(await project(name));
+      const idea = await project('Delta', { status: 'idea' });
+      made.push(idea);
+      await task({ title: 'Delta work', project_id: idea.id, duration_minutes: 120 });
+      const before = await everything();
+      const refused = await send('PATCH', `/projects/${idea.id}`, { status: 'active' });
+      assert.equal(refused.status, 409);
+      assert.equal(refused.data.code, 'over_limit');
+      assert.equal(refused.data.error, 'That would be 4 active projects. Your limit is 3.');
+      assert.deepEqual([refused.data.limit, refused.data.active_count, refused.data.active.map((p) => p.name)], [3, 3, ['Alpha', 'Beta', 'Gamma']]);
+      assert.ok(refused.data.impact && refused.data.impact.added_minutes > 0, JSON.stringify(refused.data.impact));
+      assert.match(refused.data.said, /^That would be 4 active projects; your limit is 3\./);
+      assert.deepEqual(await everything(), before, 'no row of any table, and no revision, moved');
+      // The status in another case, force as text, instead naming itself or a missing project: refused, nothing written.
+      for (const body of [{ status: 'Active' }, { status: 'active', force: 'true' }, { status: 'active', instead: idea.id }, { status: 'active', instead: 'missing' }]) {
+        const r = await send('PATCH', `/projects/${idea.id}`, body);
+        assert.equal(r.status, 400, JSON.stringify(body));
+        assert.equal(r.data.code, 'invalid_request');
+      }
+      assert.deepEqual(await everything(), before);
+    } finally {
+      await remove(made.map((p) => p.id));
+    }
+  });
+
+  test('force activates and the line says it was an override', async () => {
+    const made = [];
+    try {
+      for (const name of ['A', 'B', 'C']) made.push(await project(name));
+      const extra = await project('D', { status: 'idea' });
+      made.push(extra);
+      const forced = await send('PATCH', `/projects/${extra.id}`, { status: 'active', force: true });
+      assert.equal(forced.status, 200);
+      assert.equal(forced.data.status, 'active');
+      const line = read((db) => db.prepare('SELECT * FROM journal WHERE id = ?').get(forced.data.journal.id));
+      assert.equal(line.verb, 'project.state');
+      assert.deepEqual(JSON.parse(line.reason), { override: 'over_limit', limit: 3, active_count: 3 });
+    } finally {
+      await remove(made.map((p) => p.id));
+    }
+  });
+
+  test('instead pauses one and activates the other in one line, and one undo takes both back', async () => {
+    const made = [];
+    try {
+      for (const name of ['A', 'B', 'C']) made.push(await project(name));
+      const next = await project('D', { status: 'idea' });
+      made.push(next);
+      const swapped = await send('PATCH', `/projects/${next.id}`, { status: 'active', instead: made[1].id });
+      assert.equal(swapped.status, 200, JSON.stringify(swapped.data));
+      const states = () => read((db) => db.prepare('SELECT id, status FROM projects ORDER BY created_at').all().map((p) => p.status));
+      assert.deepEqual(states(), ['active', 'paused', 'active', 'active']);
+      assert.equal((await server.api('/projects')).data.filter((p) => p.status === 'active').length, 3, 'the active count is unchanged');
+      const images = read((db) => db.prepare('SELECT tbl, row_id FROM journal_changes WHERE entry_id = ?').all(swapped.data.journal.id));
+      assert.deepEqual(images.map((i) => i.row_id).sort(), [made[1].id, next.id].sort(), 'both rows in one line');
+      assert.equal((await send('POST', `/journal/${swapped.data.journal.id}/undo`)).status, 200);
+      assert.deepEqual(states(), ['active', 'active', 'active', 'idea']);
+    } finally {
+      await remove(made.map((p) => p.id));
+    }
+  });
+
+  test('a new project asked for as active at the limit is refused and not made', async () => {
+    const made = [];
+    try {
+      for (const name of ['A', 'B', 'C']) made.push(await project(name));
+      const before = await everything();
+      const refused = await send('POST', '/projects', { name: 'Fourth', status: 'active' });
+      assert.equal(refused.status, 409);
+      assert.equal(refused.data.impact, null, 'a new project has nothing to plan');
+      assert.deepEqual(await everything(), before);
+      const idea = await send('POST', '/projects', { name: 'Fourth', status: 'idea' });
+      assert.equal(idea.data.status, 'idea');
+      made.push(idea.data);
+    } finally {
+      await remove(made.map((p) => p.id));
+    }
+  });
+
+  test('an older client\'s POST and PATCH with a name and a colour: no state changes, never refused (PJ13)', async () => {
+    const made = [];
+    try {
+      for (const name of ['A', 'B', 'C', 'D', 'E']) {
+        const r = await send('POST', '/projects', { name, color: '#00b894' });
+        assert.equal(r.status, 200);
+        assert.equal(r.data.status, 'active');
+        for (const key of ['id', 'name', 'color', 'created_at', 'journal']) assert.ok(key in r.data, key);
+        made.push(r.data);
+      }
+      const paused = await send('PATCH', `/projects/${made[0].id}`, { status: 'paused' });
+      assert.equal(paused.status, 200);
+      const renamed = await send('PATCH', `/projects/${made[0].id}`, { name: 'Renamed', color: '#e17055' });
+      assert.equal(renamed.status, 200);
+      assert.deepEqual([renamed.data.name, renamed.data.color, renamed.data.status], ['Renamed', '#e17055', 'paused'], 'its state is kept');
+    } finally {
+      await remove(made.map((p) => p.id));
+    }
+  });
+});
+
+describe('what a change of state takes out of the plan', () => {
+  test('a pause answers what left the plan and which dated tasks stay; undoing it plans them again', async () => {
+    const p = await project('Garden');
+    try {
+      const a = await task({ title: 'Dig', project_id: p.id, duration_minutes: 120 });
+      const b = await task({ title: 'Plant', project_id: p.id, duration_minutes: 60 });
+      const due = Date.now() + 2 * DAY;
+      const c = await task({ title: 'Order seeds', project_id: p.id, duration_minutes: 30, deadline_ts: due, deadline_kind: 'hard' });
+      const planned = (schedule, id) => schedule.blocks.some((x) => x.task_id === id);
+      const paused = await send('PATCH', `/projects/${p.id}`, { status: 'paused' });
+      assert.equal(paused.status, 200);
+      assert.deepEqual(paused.data.left, { unplanned: 2, dated: [{ task_id: c.id, title: 'Order seeds', deadline_ts: due }] });
+      assert.ok(!planned(paused.data.schedule, a.id) && !planned(paused.data.schedule, b.id) && planned(paused.data.schedule, c.id));
+      const undone = await send('POST', `/journal/${paused.data.journal.id}/undo`);
+      assert.equal(undone.status, 200);
+      const schedule = (await server.api('/schedule')).data;
+      assert.ok(planned(schedule, a.id) && planned(schedule, b.id) && planned(schedule, c.id), 'planned again');
+      for (const t of [a, b, c]) await send('DELETE', `/tasks/${t.id}`);
+    } finally {
+      await remove([p.id]);
+    }
+  });
+
+  test('finishing with tasks open leaves them open and unplanned', async () => {
+    const p = await project('Shed');
+    try {
+      const a = await task({ title: 'Paint', project_id: p.id });
+      const done = await send('PATCH', `/projects/${p.id}`, { status: 'done' });
+      assert.equal(done.status, 200);
+      assert.deepEqual(done.data.left, { unplanned: 1, dated: [] });
+      assert.equal(read((db) => db.prepare('SELECT status FROM tasks WHERE id = ?').get(a.id).status), 'todo');
+      assert.ok(!done.data.schedule.blocks.some((x) => x.task_id === a.id));
+      await send('DELETE', `/tasks/${a.id}`);
+    } finally {
+      await remove([p.id]);
+    }
+  });
+
+  test('reading the list writes nothing, and its computed fields are there (PJ10)', async () => {
+    const p = await project('Read me', { note: 'Why: because.', done_when: 'It ships.' });
+    try {
+      const before = await everything();
+      const list = (await server.api('/projects')).data;
+      assert.ok(Array.isArray(list));
+      const mine = list.find((x) => x.id === p.id);
+      for (const key of ['status', 'status_at', 'note', 'done_when', 'open_tasks', 'left_minutes', 'dated_tasks', 'last_activity_at', 'next_task', 'last_checkpoint']) assert.ok(key in mine, key);
+      assert.deepEqual([mine.note, mine.done_when], ['Why: because.', 'It ships.']);
+      assert.deepEqual(await everything(), before);
+    } finally {
+      await remove([p.id]);
+    }
+  });
+
+  test('a note and its "done when" have their limits', async () => {
+    const p = await project('Limits');
+    try {
+      assert.equal((await send('PATCH', `/projects/${p.id}`, { note: 'x'.repeat(2001) })).status, 400);
+      assert.equal((await send('PATCH', `/projects/${p.id}`, { done_when: 'x'.repeat(301) })).status, 400);
+      assert.equal((await send('PATCH', `/projects/${p.id}`, { note: 'x'.repeat(2000), done_when: 'x'.repeat(300) })).status, 200);
+    } finally {
+      await remove([p.id]);
+    }
+  });
+});
+
+describe('deleting a project', () => {
+  // Written with Task 4; its checkpoints arrive with Task 5, which removes the skip.
+  test.skip('deleting a project and undoing gives back its checkpoints', async () => {});
+});
