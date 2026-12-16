@@ -875,7 +875,7 @@ test('migration 13 adds one column on calendar_sources and changes no row', () =
   migrate(db, MIGRATIONS.slice(0, 12));
   db.prepare("UPDATE calendar_sources SET own_address = 'me@example.com'").run();
   const before = snapshot(db);
-  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['own-address-given']);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 13)).applied, ['own-address-given']);
   const after = snapshot(db);
   for (const table of Object.keys(before.rows)) {
     const old = before.rows[table].map((r) => Object.keys(r));
@@ -883,6 +883,53 @@ test('migration 13 adds one column on calendar_sources and changes no row', () =
   }
   assert.deepEqual(after.rows.calendar_sources.map((r) => [r.own_address, r.own_address_given]), [['me@example.com', null]], 'found from the source, as before');
   assert.equal(schemaVersion(db), 13);
-  assert.deepEqual(migrate(db, MIGRATIONS).applied, [], 'once');
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 13)).applied, [], 'once');
+  db.close();
+});
+
+// ---------- migration 14: projects as a portfolio (8a Task 1) ----------
+
+test('migration 14 adds five columns and one table, makes every project active, and changes no other row', () => {
+  const db = atEleven();
+  migrate(db, MIGRATIONS.slice(0, 13));
+  db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p1', 'Home', '#123456', 1), ('p2', 'Garden', '#654321', 2)").run();
+  db.prepare("UPDATE tasks SET project_id = 'p2' WHERE id = (SELECT id FROM tasks ORDER BY rowid LIMIT 1)").run();
+  const before = snapshot(db);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 14)).applied, ['projects-checkpoints']);
+  const after = snapshot(db);
+  assert.deepEqual(Object.keys(after.rows).filter((t) => t !== 'checkpoints'), Object.keys(before.rows), 'one table made, none dropped');
+  for (const table of Object.keys(before.rows)) {
+    const old = before.rows[table].map((r) => Object.keys(r));
+    // Every row keeps every column it had, with its value: a checksum of every table but the new columns.
+    assert.deepEqual(after.rows[table].map((r, i) => Object.fromEntries(old[i].map((k) => [k, r[k]]))), before.rows[table], table);
+    assert.equal(after.rows[table].length, before.rows[table].length, table);
+  }
+  assert.ok(before.rows.projects.length >= 2);
+  assert.deepEqual(after.rows.projects.map((p) => [p.status, p.status_at, p.note, p.done_when, p.capture_id]), before.rows.projects.map(() => ['active', null, '', '', null]));
+  assert.deepEqual(columns(db, 'projects').slice(-5), ['status', 'status_at', 'note', 'done_when', 'capture_id']);
+  assert.deepEqual(columns(db, 'checkpoints'), ['id', 'project_id', 'task_id', 'session_id', 'capture_id', 'text', 'next', 'source', 'created_at', 'updated_at']);
+  assert.deepEqual(after.rows.checkpoints, []);
+  const made = after.schema.filter((x) => !before.schema.some((y) => y.name === x.name)).map((x) => `${x.type} ${x.name}`).sort();
+  assert.deepEqual(made, ['index checkpoints_project', 'index checkpoints_task', 'index sqlite_autoindex_checkpoints_1', 'table checkpoints',
+    'trigger journal_checkpoints_delete', 'trigger journal_checkpoints_insert', 'trigger journal_checkpoints_update']);
+  const triggers = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'projects'").all().map((t) => t.sql);
+  assert.ok(triggers.length === 3 && triggers.every((sql) => ['status', 'status_at', 'note', 'done_when', 'capture_id'].every((c) => sql.includes(`'${c}'`))), 'the images of projects hold the new columns');
+  assert.equal(schemaVersion(db), 14);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 14)).applied, [], 'once');
+  db.close();
+});
+
+test('migration 14: a checkpoint goes with its project, and keeps its project when its task goes', () => {
+  const db = mem();
+  db.pragma('foreign_keys = ON');
+  migrate(db, MIGRATIONS);
+  db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p', 'Flow', '#123456', 1)").run();
+  db.prepare("INSERT INTO tasks (id, title, project_id, created_at) VALUES ('t', 'Proxy', 'p', 1)").run();
+  db.prepare("INSERT INTO checkpoints (id, project_id, task_id, text, created_at, updated_at) VALUES ('c', 'p', 't', 'Next: the proxy', 1, 1)").run();
+  assert.equal(db.prepare("SELECT source FROM checkpoints WHERE id = 'c'").get().source, 'typed');
+  db.prepare("DELETE FROM tasks WHERE id = 't'").run();
+  assert.deepEqual(db.prepare("SELECT project_id, task_id FROM checkpoints WHERE id = 'c'").get(), { project_id: 'p', task_id: null });
+  db.prepare("DELETE FROM projects WHERE id = 'p'").run();
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM checkpoints').get().n, 0);
   db.close();
 });

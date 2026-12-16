@@ -36,6 +36,9 @@ export const JOURNALED = {
   // A start is an insert; a deleted task takes its sessions with it and an undo brings them back.
   // Every other change of a session is a fact (time worked) and leaves no image.
   focus_sessions: { key: 'id', ops: ['insert', 'delete'] },
+  // What the owner says when stopping (8a): each added, changed or removed in an act of its own, or
+  // with the project or task it goes with.
+  checkpoints: { key: 'id', ops: ['insert', 'update', 'delete'] },
 };
 
 /** A table's columns, in order. */

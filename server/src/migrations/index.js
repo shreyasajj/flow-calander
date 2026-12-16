@@ -13,10 +13,11 @@ import focusSessions from './010-focus-sessions.js';
 import nudges from './011-nudges.js';
 import eventAttendance from './012-event-attendance.js';
 import ownAddressGiven from './013-own-address-given.js';
+import projectsCheckpoints from './014-projects-checkpoints.js';
 import { migrate } from '../migrate.js';
 import { installJournalTriggers } from '../journal-triggers.js';
 
-export const MIGRATIONS = [baseline, captures, tokensSessions, plans, taskPlanningFields, taskDoneAt, profile, dayWindows, journal, focusSessions, nudges, eventAttendance, ownAddressGiven];
+export const MIGRATIONS = [baseline, captures, tokensSessions, plans, taskPlanningFields, taskDoneAt, profile, dayWindows, journal, focusSessions, nudges, eventAttendance, ownAddressGiven, projectsCheckpoints];
 
 /**
  * Bring `db` up to the newest migration (migrate.js), then install the journal triggers from the

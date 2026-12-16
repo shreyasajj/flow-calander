@@ -154,3 +154,32 @@ test('an event deleted before 012 is given back by its undo after it, attended',
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('a project deleted before 014 is given back by its undo after it, active', async () => {
+  const dataDir = schemaAt(13, false);
+  try {
+    const db = new Database(path.join(dataDir, 'flow.db'));
+    const home = db.prepare("SELECT * FROM projects WHERE id = 'p1'").get();
+    const done = act(db, { actor: 'user', verb: 'project.delete', summary: 'Project ‘Home’ deleted', entity: { type: 'project', id: 'p1' } }, () => {
+      db.prepare("UPDATE tasks SET project_id = NULL WHERE project_id = 'p1'").run();
+      db.prepare("DELETE FROM projects WHERE id = 'p1'").run();
+    }, { makeId: () => 'jdel', now: () => Date.now() });
+    db.close();
+    assert.equal(done.journal.undoable, true);
+    const server = await startServer({}, { dataDir });
+    try {
+      const undone = await server.api('/journal/jdel/undo', { method: 'POST' });
+      assert.equal(undone.status, 200, JSON.stringify(undone.data));
+      const back = (await server.api('/projects')).data.find((p) => p.id === 'p1');
+      // The image was taken at schema 13: the columns it had come back as they were, the new ones at their defaults.
+      for (const k of Object.keys(home)) assert.equal(back[k], home[k], k);
+      assert.deepEqual([back.status, back.status_at, back.note, back.done_when, back.capture_id], ['active', null, '', '', null]);
+      const tasks = (await server.api('/tasks')).data.filter((t) => t.project_id === 'p1').map((t) => t.id).sort();
+      assert.deepEqual(tasks, ['p2', 'w1'], 'its tasks are its own again');
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

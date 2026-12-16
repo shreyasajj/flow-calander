@@ -18,7 +18,7 @@ test('an existing project is found whatever the capitalisation', () => {
   const { db, deps, count } = setup();
   db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('launch', 'Launch', '#123456', 1)").run();
   const found = findOrCreateProject(db, 'launch', deps);
-  assert.deepEqual(found, { id: 'launch', name: 'Launch', color: '#123456', created_at: 1 });
+  assert.deepEqual(found, { id: 'launch', name: 'Launch', color: '#123456', created_at: 1, status: 'active', status_at: null, note: '', done_when: '', capture_id: null });
   assert.equal(count(), 1);
 });
 
@@ -27,6 +27,7 @@ test('an unknown name becomes a project with one of the standard colours', () =>
   const created = findOrCreateProject(db, 'Q3 Sprint', { ...deps, pick: () => 0.99 });
   assert.equal(created.name, 'Q3 Sprint');
   assert.equal(created.created_at, 1000);
+  assert.equal(created.status, 'active', 'a project made from a task form is active, as it always was (8a)');
   assert.ok(PROJECT_COLORS.includes(created.color));
   assert.equal(created.color, PROJECT_COLORS.at(-1));
   assert.deepEqual(db.prepare('SELECT * FROM projects WHERE id = ?').get(created.id), created);

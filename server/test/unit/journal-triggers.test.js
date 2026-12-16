@@ -45,6 +45,19 @@ test('every column of every journaled table is in its triggers', () => {
   assert.deepEqual(installed(db), expected(db));
 });
 
+test('every column of projects and of checkpoints is in its triggers (8a Task 1)', () => {
+  const db = fresh();
+  assert.deepEqual(JOURNALED.checkpoints, { key: 'id', ops: ['insert', 'update', 'delete'] });
+  for (const table of ['projects', 'checkpoints']) {
+    const columns = columnsOf(db, table);
+    assert.ok(table !== 'projects' || ['status', 'status_at', 'note', 'done_when', 'capture_id'].every((c) => columns.includes(c)), 'the five columns of 014');
+    for (const op of ['insert', 'update', 'delete']) {
+      const { sql } = installed(db).find((t) => t.name === `journal_${table}_${op}`);
+      for (const column of columns) assert.ok(sql.includes(`'${column}', `), `${table} ${op}: ${column}`);
+    }
+  }
+});
+
 test('an insert, an update and a delete each leave one image, in order', () => {
   const db = fresh();
   open(db);

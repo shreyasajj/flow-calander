@@ -97,6 +97,7 @@ test('each key refuses what is outside its range', () => {
     'focus.auto_continue': ['yes', 1, 'true'],
     'nudge.enabled': ['yes', 1, 'true'],
     'nudge.lead_minutes': [-1, 31, 2.5, '5'],
+    'projects.active_limit': [0, 21, 2.5, '3'],
   };
   assert.deepEqual(Object.keys(outside), Object.keys(PROFILE_KEYS), 'every key is tried');
   const db = fresh();
@@ -185,6 +186,7 @@ test('profileValues is what the planner is given', () => {
     margin: 25,
     session: { extension: 30, restart: 10, autoContinue: true },
     nudge: { enabled: true, lead: 5 },
+    projects: { limit: 3 },
   });
   assert.equal(Object.keys(values.transition.pairs).length, 11);
   assert.equal(values.transition.pairs['errand>*'], 55);
@@ -197,7 +199,20 @@ test('every key either changes where blocks may go or is listed as not doing so'
   // The margin is what Flow says about a deadline, not where a block goes; the three keys of a focus
   // session say how a session goes, and a session is planned from its own row, not from the profile.
   // The two keys of nudges (Phase 7) say when Flow speaks, never where a block goes.
-  assert.deepEqual(NOT_SHAPING, ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue', 'nudge.enabled', 'nudge.lead_minutes']);
+  // The limit on active projects (8a) says when Flow asks, never where a block goes.
+  assert.deepEqual(NOT_SHAPING, ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue', 'nudge.enabled', 'nudge.lead_minutes',
+    'projects.active_limit']);
+});
+
+test('the limit on active projects: 3 unless stated, from 1 to 20; no row until stated; it moves no block (8a)', () => {
+  const db = fresh();
+  assert.deepEqual(profileValues(db).projects, { limit: 3 });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM profile WHERE key = 'projects.active_limit'").get().n, 0);
+  write(db, { values: { 'projects.active_limit': 1 } });
+  assert.deepEqual(profileValues(db).projects, { limit: 1 });
+  write(db, { values: { 'projects.active_limit': 20 } });
+  assert.equal(readProfile(db).values['projects.active_limit'].source, 'stated');
+  assert.ok(!SHAPE_KEYS.includes('projects.active_limit'));
 });
 
 test('the safety margin is a share of the work left, 25 unless stated, from 0 to 100', () => {
