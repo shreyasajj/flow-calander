@@ -170,14 +170,13 @@ describe('today', () => {
     for (const kind of ['morning', 'evening']) {
       const { status, data } = await get(`/briefing?kind=${kind}`);
       assert.equal(status, 200, kind);
-      if (kind === 'evening') assert.ok(data.spoken.endsWith('Anything on your mind? Say it and I\'ll keep it.'), 'asked the first time today');
+      if (kind === 'evening') assert.ok(!data.spoken.includes('Anything on your mind?'), 'the page is not asked (8a E3)');
       assert.deepEqual(Object.keys(data).sort(), ['day', 'kind', 'lines', 'spoken', 'status', 'unknowns']);
       assert.equal(data.kind, kind);
       assert.ok(data.spoken.split(/\s+/).length < 60, data.spoken);
       assert.ok(data.lines.every((l) => typeof l.term === 'string'));
     }
     assert.ok((await get('/briefing?kind=morning')).data.lines.some((l) => l.term === 'work_hours'));
-    assert.ok((await get('/briefing?kind=evening')).data.spoken.includes('Anything on your mind?'), 'a read remembers nothing (N17): asked again until it is said aloud');
     for (const p of ['/briefing', '/briefing?kind=weekly', '/briefing?kind=']) {
       const { status, data } = await get(p);
       assert.equal(status, 400, p);
@@ -195,6 +194,20 @@ describe('today', () => {
     for (let i = 0; i < 2; i++) assert.ok(!(await get('/briefing?kind=evening')).data.spoken.includes('Anything on your mind?'));
     assert.ok(!(await post('/say', { text: 'how did today go' })).data.spoken.includes('Anything on your mind?'));
     await del(`/tasks/${created.task.id}`);
+  });
+
+  test('the review read on the page never ends with the question, before or after it was said aloud (8a E3)', async () => {
+    const asks = (spoken) => spoken.includes('Anything on your mind?');
+    const db = new Database(path.join(server.dataDir, 'flow.db'));
+    try {
+      db.prepare("DELETE FROM kv WHERE key = 'briefing_asked'").run();
+    } finally {
+      db.close();
+    }
+    for (let i = 0; i < 2; i++) assert.equal(asks((await get('/briefing?kind=evening')).data.spoken), false, 'before');
+    assert.equal(asks((await post('/say', { text: 'how did today go' })).data.spoken), true, 'said aloud, once that day');
+    assert.equal(asks((await get('/briefing?kind=evening')).data.spoken), false, 'after');
+    assert.equal(asks((await post('/say', { text: 'how did today go' })).data.spoken), false, 'not aloud a second time');
   });
 
   test('the routes need a sign-in', async () => {
