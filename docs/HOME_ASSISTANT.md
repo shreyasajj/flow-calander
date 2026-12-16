@@ -250,7 +250,7 @@ actions:
 # Flow's side: what a notify token reaches (with FLOW_TOKEN, a say token, one step more)
 FLOW_URL=http://flow.lan:3000 FLOW_NOTIFY_TOKEN=flow_… node server/scripts/ha-check.mjs
 # Your Home Assistant: sends real notifications to the real phone, and says so first
-HA_URL=http://homeassistant.local:8123 HA_TOKEN=… HA_SERVICE=mobile_app_pixel_9 [HA_SPEAKER=assist_satellite.kitchen] node server/scripts/ha-check.mjs
+HA_URL=http://homeassistant.local:8123 HA_TOKEN=… HA_SERVICE=mobile_app_pixel_9 [HA_SPEAKER=assist_satellite.kitchen] [HA_CHECK_WRONG_TOKEN=1] node server/scripts/ha-check.mjs
 ```
 
 The first: an action for a nudge never sent is `404`; the id and verb form is `400`; `GET /api/nudges/pending` is `403`; a `say` token on the answer route is `403`; an action with no nudge in it is `400`. It never sends `FLOW_TEST_OK`: that would tell Flow the buttons work when only the press on the phone proves it, so the relay is confirmed by pressing **It arrived** on the phone after **Send a test**. A server with no sign-in configured hears that press too. The second reports what Home Assistant **answered** to each request of §5.6's last column; what the phone **showed** it cannot see, so after each step it prints the one thing you should now see. It never prints a token.
@@ -268,7 +268,7 @@ Nothing in this table is verified. Reading Home Assistant's documentation is not
 
 | # | Assumed | In `ha-adapter.js` | If it is otherwise | What `ha-check.mjs` does, and what only the owner can see |
 |---|---|---|---|---|
-| 1 | `GET <address>/api/` with the token answers `200`, and `401` for a bad token | `pingRequest`, `outcomeOf` | The "refused" wording is wrong; `outcomeOf` changes | Calls it with the token and with one character changed; reports both |
+| 1 | `GET <address>/api/` with the token answers `200`, and `401` for a bad token | `pingRequest`, `outcomeOf` | The "refused" wording is wrong; `outcomeOf` changes | Calls it with the token. Only with `HA_CHECK_WRONG_TOKEN=1` also with one character changed, and reports both; it says before it runs that Home Assistant may log that as a failed login, and with `ip_ban_enabled` and `login_attempts_threshold: 1` ban the machine's address (assumed) |
 | 2 | `GET <address>/api/services` lists each domain's services; a phone with the companion app is `notify` → `mobile_app_<device>` | `devicesRequest`, `devicesOf` | The service name is typed in instead | Lists the phones found; fails when `HA_SERVICE` is not among them |
 | 2a | That list is under 4 MB, and a phone's service name is at most 100 characters (review L2: Flow reads no more than 4 MB of any answer, and keeps at most 50 phones) | `send` (`BODY_LIMIT`), `devicesOf` (`PHONES_LISTED`, `PHONE_NAME_MAX`) | A larger list is a failure (`TooLarge`): the phones cannot be listed and are typed in; a longer name is not offered | The size of `/api/services` on the owner's instance |
 | 3 | `POST /api/services/notify/<service>` with `{ title, message, data }` shows a notification; `2xx` means accepted, not shown | `notifyRequest`, `outcomeOf` | – | "Flow check 1 of 4". **Owner:** it arrived |

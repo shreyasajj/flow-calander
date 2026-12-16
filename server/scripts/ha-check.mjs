@@ -12,6 +12,10 @@
 //    real phone, and says so first. It reports what Home Assistant answered; what the phone showed it
 //    cannot see, so after each step it prints what the owner should now see.
 //      HA_URL=http://homeassistant.local:8123 HA_TOKEN=… HA_SERVICE=mobile_app_pixel_9 [HA_SPEAKER=assist_satellite.kitchen] [HA_TTS=tts.piper]
+//    Only with HA_CHECK_WRONG_TOKEN=1 does it also send one deliberately wrong token (the token with its
+//    last character changed) to see that Home Assistant refuses it. Home Assistant may log that as a
+//    failed login and notify about it, and with `ip_ban_enabled` and a `login_attempts_threshold` of 1
+//    it bans this machine's address (review L8): it says so before it runs.
 //
 // Exits 1 when a step fails, 2 when nothing is configured. It never prints a token.
 import { randomUUID } from 'node:crypto';
@@ -24,6 +28,7 @@ const token = process.env.FLOW_TOKEN ?? '';
 const notifyToken = process.env.FLOW_NOTIFY_TOKEN ?? '';
 const ha = { url: process.env.HA_URL ?? '', token: process.env.HA_TOKEN ?? '', service: process.env.HA_SERVICE ?? '', speaker: process.env.HA_SPEAKER ?? '', tts: process.env.HA_TTS ?? '' };
 const thought = process.env.HA_CHECK_TEXT || 'Home Assistant check: remember to water the plants';
+const wrongToken = process.env.HA_CHECK_WRONG_TOKEN === '1';
 const voice = Boolean(url && token);
 const relay = Boolean(url && notifyToken);
 const home = Boolean(ha.url && ha.token && ha.service);
@@ -145,8 +150,9 @@ const check = (n, text, expiresIn = 10 * 60 * 1000) => {
   return notifyRequest({ url: ha.url, service: ha.service, titles: false }, ha.token, { id: 'check', expires_at: now + expiresIn, actions: [], kind: 'check', level: n === 1 ? 3 : 1 }, words(n, text), { now, buttons: false });
 };
 const homeSteps = [
-  ['the token is good, and one changed is refused', async () => {
+  [wrongToken ? 'the token is good, and one changed is refused' : 'the token is good', async () => {
     const good = await sendToHa(fetch, pingRequest(ha.url, ha.token));
+    if (!wrongToken) return [outcomeOf(good) === 'ok', `${haOutcome(good)} (no wrong token sent: HA_CHECK_WRONG_TOKEN=1 sends one)`, null];
     const bad = await sendToHa(fetch, pingRequest(ha.url, changedLast(ha.token)));
     return [outcomeOf(good) === 'ok' && outcomeOf(bad) === 'refused', `${haOutcome(good)}; with one character changed: ${haOutcome(bad)}`, null];
   }],
@@ -204,6 +210,10 @@ if (relay) {
 }
 if (home) {
   console.log('\nYour Home Assistant: this sends real notifications to your phone now. Nothing here is verified until you have seen it.');
+  if (wrongToken) {
+    console.log('It also sends one deliberately wrong token (yours with its last character changed), once. Home Assistant may log it as a failed login and notify you of it;');
+    console.log('with ip_ban_enabled and login_attempts_threshold: 1 in its http settings it bans this machine\'s address (remove it from ip_bans.yaml to undo).');
+  }
   for (const [name, run] of homeSteps) {
     const [passed, answered, see] = await run();
     count += 1;

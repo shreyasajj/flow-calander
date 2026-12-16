@@ -114,17 +114,27 @@ test('the third part, against a fake Home Assistant: what it answered, and what 
   const HA_TOKEN = 'eyJ.ha-check.fake-token';
   const ha = await fakeHomeAssistant({ token: HA_TOKEN });
   try {
-    const run3 = await runCheck(undefined, undefined, { HA_URL: ha.url, HA_TOKEN, HA_SERVICE: 'mobile_app_pixel_9', HA_SPEAKER: 'assist_satellite.kitchen' });
+    // By default no wrong token is sent (review L8): one request with the token, and it says how to opt in.
+    const plain = await runCheck(undefined, undefined, { HA_URL: ha.url, HA_TOKEN, HA_SERVICE: 'mobile_app_pixel_9' });
+    assert.equal(plain.code, 0, plain.stdout + plain.stderr);
+    assert.match(plain.stdout, /ok +1 the token is good: Home Assistant answered 200 \(ok\) \(no wrong token sent: HA_CHECK_WRONG_TOKEN=1 sends one\)/);
+    assert.doesNotMatch(plain.stdout, /deliberately wrong token/);
+    assert.equal(ha.calls.filter((c) => c.headers.authorization !== `Bearer ${HA_TOKEN}`).length, 0, 'no wrong token reached Home Assistant');
+    const run3 = await runCheck(undefined, undefined, { HA_URL: ha.url, HA_TOKEN, HA_SERVICE: 'mobile_app_pixel_9', HA_SPEAKER: 'assist_satellite.kitchen', HA_CHECK_WRONG_TOKEN: '1' });
     assert.equal(run3.code, 0, run3.stdout + run3.stderr);
     assert.match(run3.stdout, /sends real notifications to your phone/);
+    // Said before the steps run: the wrong token, and what Home Assistant may do about it.
+    const warned = run3.stdout.indexOf('deliberately wrong token');
+    assert.ok(warned > 0 && warned < run3.stdout.indexOf('ok     1'), run3.stdout);
+    assert.match(run3.stdout, /ip_ban_enabled and login_attempts_threshold: 1/);
     const steps = run3.stdout.split('\n').filter((l) => /^(ok|FAILED)\b/.test(l));
     assert.equal(steps.length, 9);
     assert.match(steps[0], /answered 200 \(ok\); with one character changed: 401 \(refused\)/);
     assert.match(steps[3], /answered 400 \(no_service\)/);
     assert.equal(run3.stdout.split('\n').filter((l) => l.includes('You should now see:')).length, 6);
     assert.ok(!run3.stdout.includes(HA_TOKEN) && !run3.stderr.includes(HA_TOKEN));
-    assert.deepEqual(ha.clears, ['flow-check']);
-    assert.deepEqual(ha.spoken, [{ entity_id: 'assist_satellite.kitchen', message: 'Flow check.' }]);
+    assert.deepEqual(ha.clears, ['flow-check', 'flow-check']);
+    assert.deepEqual(ha.spoken, [{ entity_id: 'assist_satellite.kitchen', message: 'Flow check.' }], 'only the run with a speaker speaks');
     assert.ok(ha.notifications.some((n) => n.data.actions?.[0]?.action === 'FLOW_TEST_OK'));
     const missing = await runCheck(undefined, undefined, { HA_URL: ha.url, HA_TOKEN, HA_SERVICE: 'mobile_app_gone' });
     assert.equal(missing.code, 1);
