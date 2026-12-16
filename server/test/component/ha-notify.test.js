@@ -283,6 +283,23 @@ describe('when Home Assistant fails', () => {
     await ctx.server.api(`/events/${m.event.id}`, { method: 'DELETE' });
   });
 
+  test('the phone no longer listed: one message that names no token, the phone\'s alarms back, and a test that goes through sends what still stands', async () => {
+    ctx.ha.set('missing');
+    const m = await meeting(ctx, 'Unlisted');
+    await waitFor(async () => (await ctx.server.api('/nudges/channel')).data.home_assistant.state === 'no_service', { what: 'the phone found missing' });
+    await ticks(4);
+    const messages = (await ctx.server.api('/nudges')).data.nudges.filter((x) => x.kind === 'message' && x.detail === 'Home Assistant does not know that phone.');
+    assert.equal(messages.length, 1);
+    assert.equal(ctx.server.logs.join('').includes('nudge home_assistant no_service: status_404'), true);
+    assert.equal((await ctx.server.api('/nudges/pending')).data.alarms, true);
+    assert.equal(deliveryOf(ctx, m.id).status, 'refused');
+    ctx.ha.set('ok');
+    assert.deepEqual((await ctx.server.api('/nudges/test', { method: 'POST', body: {} })).data, { ok: true });
+    await waitFor(() => ctx.ha.shown.has(m.tag), { what: 'the send once the phone is back' });
+    await ctx.server.api(`/events/${m.event.id}`, { method: 'DELETE' });
+    await waitFor(() => !ctx.ha.shown.has(m.tag), { what: 'the clear' });
+  });
+
   test('the test: unreachable, refused, no service', async () => {
     ctx.ha.set('refuse');
     assert.deepEqual((await ctx.server.api('/nudges/test', { method: 'POST', body: {} })).data, { ok: false, error: 'refused' });

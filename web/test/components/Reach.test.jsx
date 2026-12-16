@@ -148,7 +148,7 @@ describe('<ReachSection> set up from empty', () => {
     const f = await screen.findByRole('heading', { name: 'When Flow is closed' }).then((h) => h.closest('section'));
     expect(within(f).queryByLabelText('Notify service')).toBeNull();
     await userEvent.click(within(f).getByRole('button', { name: 'Find my phone' }));
-    expect(await within(f).findByText('Home Assistant does not know that device.')).toBeInTheDocument();
+    expect(await within(f).findByText('Home Assistant does not know that phone.')).toBeInTheDocument();
     await userEvent.type(within(f).getByLabelText('Notify service'), 'mobile_app_watch');
     await userEvent.click(within(f).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(ch.home_assistant.service).toBe('mobile_app_watch'));
@@ -174,7 +174,7 @@ describe('<ReachSection> the test, the buttons and the state', () => {
     channelServer({ over: { home_assistant: ready }, routes: { 'POST /nudges/test': () => replies.shift() } });
     view();
     const f = await screen.findByRole('heading', { name: 'When Flow is closed' }).then((h) => h.closest('section'));
-    for (const said of ['Home Assistant refused the token.', 'Flow could not reach that address.', 'Home Assistant does not know that device.']) {
+    for (const said of ['Home Assistant refused the token.', 'Flow could not reach that address.', 'Home Assistant does not know that phone.']) {
       await userEvent.click(within(f).getByRole('button', { name: 'Send a test' }));
       expect(await within(f).findByText(said)).toBeInTheDocument();
     }

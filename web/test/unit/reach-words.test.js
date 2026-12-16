@@ -13,6 +13,7 @@ describe('the channel in words', () => {
     expect(describeChannelState({ state: 'untested' })).toBe('Not tested yet.');
     expect(describeChannelState({ state: 'off' })).toBe('Off.');
     expect(describeChannelState({ state: 'refused' })).toBe('Home Assistant refused the token.');
+    expect(describeChannelState({ state: 'no_service' })).toBe('Home Assistant does not know that phone.');
     expect(describeChannelState({ state: 'failing', last_ok_at: at }, at + 30 * 60000)).toBe(`Home Assistant has not answered since ${fmtWhen(at, at + 30 * 60000)}.`);
     expect(describeChannelState({ state: 'failing', last_ok_at: null })).toBe('Home Assistant has not answered.');
     expect(describeChannelState({ state: 'paused' })).toBe('Not known.');
@@ -24,7 +25,7 @@ describe('the channel in words', () => {
     expect(describeChannelTest({ ok: true })).toBe('Sent. Check your phone.');
     expect(describeChannelTest({ ok: false, error: 'refused' })).toBe('Home Assistant refused the token.');
     expect(describeChannelTest({ ok: false, error: 'unreachable' })).toBe('Flow could not reach that address.');
-    expect(describeChannelTest({ ok: false, error: 'no_service' })).toBe('Home Assistant does not know that device.');
+    expect(describeChannelTest({ ok: false, error: 'no_service' })).toBe('Home Assistant does not know that phone.');
     expect(describeChannelTest({ ok: false, error: 'not_set' })).toBe('Enter the address and the token first.');
     expect(describeChannelTest({ ok: false, error: 'teapot' })).toBe('Home Assistant answered in a way Flow does not know.');
     expect(describeChannelTest(null)).toBe('Home Assistant answered in a way Flow does not know.');

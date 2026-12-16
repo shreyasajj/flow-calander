@@ -20,7 +20,7 @@ import { bumpRevision } from '../../src/plan-store.js';
 import { undo } from '../../src/undo.js';
 import { writeProfile, profileValues } from '../../src/profile.js';
 import { pass, passOwed, answerNudge, pendingNudges, reportAlarms, setQuiet } from '../../src/nudge-store.js';
-import { deliver, setChannelToken, channelOf, stateOf } from '../../src/nudge-channels.js';
+import { deliver, setChannelToken, channelOf, stateOf, BLOCKED } from '../../src/nudge-channels.js';
 import { ANSWERS } from '../../src/nudges.js';
 import { seeded } from '../support/plan-corpus.js';
 import { ledger, NOT_JUDGED } from '../support/ledger.js';
@@ -35,7 +35,7 @@ const STEPS = 40;
 const URL_ = 'http://ha.lan:8123';
 const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.channel-properties';
 const OPS = ['clock', 'clock', 'clock', 'clock', 'clock', 'clock', 'clock', 'clock', 'event', 'event', 'event', 'move', 'unevent', 'done', 'date', 'answer', 'button', 'button',
-  'channel', 'titles', 'token', 'switch', 'fail', 'refuse', 'hang', 'phone', 'reopen', 'speaker', 'quiet'];
+  'channel', 'titles', 'token', 'switch', 'fail', 'refuse', 'missing', 'hang', 'phone', 'reopen', 'speaker', 'quiet'];
 /** Words no template of Flow's says: a title found in a request is a title, not a word of Flow's own. */
 const NAMES = ['Zephyrine', 'Quokkaball', 'Marrowgate', 'Tulipwick', 'Brindlemoss', 'Oxtonbury', 'Fennimore', 'Larkspurrow'];
 const L = ledger();
@@ -88,27 +88,31 @@ async function walk(seed) {
   const breaches = [];
   let hung = null;
   const fetch = (url, init) => {
-    const body = JSON.parse(init.body);
+    const body = init.body ? JSON.parse(init.body) : {};
     const tag = body.data?.tag;
     const id = tag?.slice('flow-'.length);
     const row = db.prepare('SELECT * FROM nudges WHERE id = ?').get(id);
     const ch = channelOf(db, deps);
-    const call = { at: now, kind: !url.includes('/notify/') ? 'speak' : body.message === 'clear_notification' ? 'clear' : 'notify', tag, id, body: init.body, standing: stands(row, now), expires_at: row?.expires_at,
-      on: ch.on, refused: ch.record.state === 'refused', titles: notify.homeAssistant.titles, configured: ch.configured, url, outcome: 'unrecorded' };
+    const kind = init.method === 'GET' ? (url.endsWith('/api/services') ? 'list' : 'probe') : !url.includes('/notify/') ? 'speak' : body.message === 'clear_notification' ? 'clear' : 'notify';
+    const call = { at: now, kind, tag, id, body: init.body ?? '', standing: stands(row, now), expires_at: row?.expires_at,
+      on: ch.on, refused: BLOCKED.has(ch.record.state), titles: notify.homeAssistant.titles, configured: ch.configured, url, outcome: 'unrecorded' };
     calls.push(call);
     if (!ch.configured) breaches.push(`a request with no address or token: ${url}`);
     if (answer === 'hang') {
       answer = 'ok';
       return new Promise(() => { hung.resolve(); });
     }
-    const status = { ok: 200, down: 502, refuse: 401 }[answer];
-    call.outcome = status === 200 ? 'ok' : status === 401 ? 'refused' : 'failed';
-    return Promise.resolve({ status, json: async () => [] });
+    // Home Assistant that no longer knows the phone: the ping answers, the list lacks it, a notify is 404.
+    const status = answer === 'missing' ? (kind === 'notify' || kind === 'clear' ? 404 : 200) : { ok: 200, down: 502, refuse: 401 }[answer];
+    call.outcome = status === 200 ? 'ok' : status === 401 ? 'refused' : status === 404 ? 'no_service' : 'failed';
+    const listed = answer === 'missing' ? {} : { mobile_app_pixel_9: {} };
+    return Promise.resolve({ status, json: async () => (kind === 'list' ? [{ domain: 'notify', services: listed }] : []) });
   };
   const deps = {
     getSettings: () => ({ horizonDays: 7, notify }), refreshSeries: () => 0, makeId: uid, emit: () => bumpRevision(db), actor: 'user',
-    fetch, log: (line) => logs.push(line), notify: () => {},
+    fetch, log: (line) => logs.push(line), notify: (message) => told.push(message),
   };
+  const told = [];
   setChannelToken(db, now, TOKEN);
   replan(db, 'test', now, deps, { inputsChanged: true });
   const changed = () => {
@@ -181,6 +185,7 @@ async function walk(seed) {
         }
         case 'fail': answer = answer === 'down' ? 'ok' : 'down'; L.tally('the channel fails'); break;
         case 'refuse': answer = 'refuse'; L.tally('the channel refuses'); break;
+        case 'missing': answer = 'missing'; L.tally('the phone is not listed'); break;
         case 'hang': answer = 'hang'; break;
         case 'phone': {
           const ids = pendingNudges(db, now, deps).nudges.map((x) => x.id);
@@ -201,11 +206,13 @@ async function walk(seed) {
       L.check('no step throws', `${label} ${op}`, () => { throw e; });
       continue;
     }
-    // A refusal is answered by a new token, as the owner would: the next op may enter one.
+    // A refusal is answered by a new token, as the owner would: the next op may enter one; a phone not
+    // listed comes back (the companion app signed in again), and the probe finds it.
     if (answer === 'refuse' && stateOf(db).state === 'refused' && rnd() < 0.5) {
       answer = 'ok';
       setChannelToken(db, now, TOKEN);
     }
+    if (answer === 'missing' && rnd() < 0.1) answer = 'ok';
 
     // The tick: the pass, then deliver.
     const ch = channelOf(db, deps);
@@ -240,6 +247,7 @@ async function walk(seed) {
     }
     const mine = calls.slice(from);
     const rows = haRows(db);
+    const toldNow = told.splice(0);
 
     L.check('N20 decided once: a home_assistant row only for a nudge said with a sound, level 1 or more, not a message; deliver changes no column of nudges', label, () => {
       for (const r of rows) assert.ok(r.quiet === 0 && r.level >= 1 && r.kind !== 'message' && r.said_at != null, `${label}: ${r.nudge_id} given to Home Assistant (${r.kind}, level ${r.level}, quiet ${r.quiet})`);
@@ -322,6 +330,12 @@ async function walk(seed) {
       if (!madeSpeakers.length && !spoken) return NOT_JUDGED;
       L.tally('said on a speaker', spoken);
     });
+    L.check('H2 a blocked channel is asked again every 15 minutes while it is on, and only a 401 or 403 is said to be the token', label, () => {
+      for (const m of toldNow.filter((x) => /token/i.test(x))) assert.ok(mine.some((c) => c.outcome === 'refused'), `${label}: "${m}" said with no 401 or 403`);
+      const after = channelOf(db, deps);
+      if (restarted || !BLOCKED.has(after.record.state) || !after.on || !after.configured) return NOT_JUDGED;
+      assert.ok(now - (after.record.probed_at ?? after.record.since) < 15 * MIN, `${label}: blocked (${after.record.state}) and not asked since ${after.record.probed_at}`);
+    });
     L.check('N31 answers, never alerts: no row of kind day_clear, and no delivery names one', label, () => {
       assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE kind = 'day_clear'").get().n, 0, `${label}: a day_clear row`);
     });
@@ -332,7 +346,7 @@ async function walk(seed) {
 
 test('the walk is not trivial', (t) => {
   const names = ['said on a speaker', 'notify ok', 'notify failed', 'notify refused', 'notify unrecorded', 'clear ok', 'clear failed', 'channel on', 'channel off', 'token removed', 'token entered',
-    'the channel fails', 'the channel refuses', 'stopped in the middle of a request', 'answered from the page', 'answered from the phone', 'the phone reported', 'judged after a report'];
+    'the channel fails', 'the channel refuses', 'the phone is not listed', 'probe ok', 'list ok', 'notify no_service', 'stopped in the middle of a request', 'answered from the page', 'answered from the phone', 'the phone reported', 'judged after a report'];
   t.diagnostic(names.map((x) => `${x}: ${L.count(x)}`).join(', '));
   for (const name of names) assert.ok(L.count(name) >= 3, `${name}: ${L.count(name)}`);
 });

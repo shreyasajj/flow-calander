@@ -12,7 +12,7 @@ import { setKv } from '../../src/plan-store.js';
 import { DEFAULT_NOTIFY } from '../../src/settings.js';
 import {
   channelToken, setChannelToken, channelOf, channelView, channelStatus, channelChanged, stateOf, saveState, sentThrough, ChannelError, FAILING_AFTER_MS, RELAY_KEY,
-  deliver, routeFor, speakFor, relaySeen, sendTest, listDevices, REFUSED_MESSAGE, STALE_SENDING_MS, addressChanged, relayForgotten,
+  deliver, routeFor, speakFor, relaySeen, sendTest, listDevices, REFUSED_MESSAGE, NO_SERVICE_MESSAGE, STALE_SENDING_MS, addressChanged, relayForgotten,
 } from '../../src/nudge-channels.js';
 
 const MIN = 60 * 1000;
@@ -75,8 +75,11 @@ test('the state said: off, untested, ok, failing after 15 minutes, refused', () 
   assert.equal(word({ ...ON, enabled: false }), 'off');
   assert.equal(word(), 'untested');
   saveState(db, { ...stateOf(db), state: 'ok', last_ok_at: T0 - MIN, failing_since: T0 });
-  assert.equal(word(ON, T0 + FAILING_AFTER_MS - 1), 'ok');
+  assert.equal(word(ON, T0 + FAILING_AFTER_MS), 'ok', 'not answered for 15 minutes is not failing until a probe failed');
+  saveState(db, { ...stateOf(db), failing_checked: T0 });
   assert.equal(word(ON, T0 + FAILING_AFTER_MS), 'failing');
+  saveState(db, { ...stateOf(db), state: 'no_service' });
+  assert.equal(word(), 'no_service');
   saveState(db, { ...stateOf(db), state: 'refused' });
   assert.equal(word(), 'refused');
   assert.deepEqual(channelStatus(db, T0, settings(ON)), { home_assistant: { enabled: true, state: 'refused', since: null, last_ok_at: T0 - MIN, last_error: null } });
@@ -93,7 +96,7 @@ test('a saved token, address or service makes a refused channel untested, and wh
   assert.deepEqual(db.prepare("SELECT status FROM nudge_deliveries ORDER BY nudge_id").all().map((r) => r.status), ['refused', 'refused', 'refused']);
   saveState(db, { ...stateOf(db), state: 'refused', last_error: 'status_401', told_refused: true });
   setChannelToken(db, T0, TOKEN);
-  assert.deepEqual(stateOf(db), { state: 'untested', since: T0, last_ok_at: null, last_error: null, failing_since: null, told_failing: null, told_refused: false });
+  assert.deepEqual(stateOf(db), { state: 'untested', since: T0, last_ok_at: null, last_error: null, failing_since: null, failing_checked: null, told_failing: null, told_refused: false, probed_at: null, check_service: false });
   assert.deepEqual(db.prepare('SELECT nudge_id, status, error FROM nudge_deliveries ORDER BY nudge_id').all(),
     [{ nudge_id: 'n1', status: 'pending', error: null }, { nudge_id: 'n2', status: 'refused', error: 'status_401' }, { nudge_id: 'n3', status: 'refused', error: 'status_401' }]);
 });
@@ -285,7 +288,8 @@ test('unreachable is tried again after 30 seconds, 2 minutes, 5 minutes, and nev
     await deliver(db, t, deps);
     if (calls.length > before) at.push((t - T0) / 1000);
   }
-  assert.deepEqual(at, [0, 30, 150, 450, 750], 'then every 5 minutes; a sixth would be at 17.5 minutes, past expires_at');
+  assert.deepEqual(at, [0, 30, 150, 450, 750, 900], 'then every 5 minutes; a sixth would be at 17.5 minutes, past expires_at (at 15 minutes, the probe)');
+  assert.deepEqual(calls.map((c) => c.method), ['POST', 'POST', 'POST', 'POST', 'POST', 'GET']);
   assert.equal(delivery(db, 'n1').status, 'cancelled', 'the next attempt would reach expires_at');
   assert.deepEqual(logs, Array(5).fill('nudge home_assistant failed: TimeoutError'));
 });
@@ -402,13 +406,98 @@ test('refused: said once in Flow\'s list, what is owed waits refused, and a new 
   assert.equal(channelOf(db, deps).active, false);
   setChannelToken(db, T0 + 2 * MIN, 'a-new-token');
   assert.deepEqual([delivery(db, 'n1').status, delivery(db, 'n2').status], ['pending', 'pending']);
-  // A 404 (no such service) is a refusal too; a test that then succeeds makes the refused owed again.
-  const missing = channel(db, { answer: (n) => (n === 1 ? { status: 404 } : { status: 200 }) });
-  await deliver(db, T0 + 3 * MIN, missing.deps);
-  assert.equal(stateOf(db).last_error, 'status_404');
-  assert.deepEqual(await sendTest(db, T0 + 4 * MIN, missing.deps), { ok: true });
-  await deliver(db, T0 + 5 * MIN, missing.deps);
-  assert.deepEqual([delivery(db, 'n1').status, delivery(db, 'n2').status], ['sent', 'sent']);
+});
+
+/** The longest stretch between `from`, the requests made and `to`. */
+const longestSilence = (calls, from, to) => {
+  const at = [from, ...calls.map((c) => c.at), to];
+  return Math.max(...at.slice(1).map((t, i) => t - at[i]));
+};
+/** A recorder that notes when each request was made (`clock.now`). */
+function timed(db, answer) {
+  const clock = { now: T0 };
+  const c = channel(db, { answer: (n, req) => answer(n, req, clock.now), onCall: (req) => { req.at = clock.now; } });
+  return { ...c, clock };
+}
+
+test('a single 400 or 404 fails that row only and names no token; the phone still listed, it is sent at the next try', async () => {
+  const db = setup();
+  sentNudge(db, 'n1', { expires: T0 + 2 * 60 * MIN });
+  owe(db, 'n1');
+  const services = [{ domain: 'notify', services: { mobile_app_pixel_9: {} } }];
+  const { calls, deps, told, clock } = timed(db, (n, req) => (n === 1 ? { status: 404 } : req.method === 'GET' ? { status: 200, body: services } : { status: 200 }));
+  for (clock.now = T0; clock.now < T0 + 2 * 60 * MIN; clock.now += 30 * 1000) await deliver(db, clock.now, deps);
+  assert.deepEqual(calls.map((c) => [c.method, c.url.replace('http://ha.lan:8123', ''), (c.at - T0) / 1000]),
+    [['POST', '/api/services/notify/mobile_app_pixel_9', 0], ['GET', '/api/services', 0], ['POST', '/api/services/notify/mobile_app_pixel_9', 30]]);
+  assert.equal(delivery(db, 'n1').status, 'sent');
+  assert.deepEqual(told, [], 'nothing said: Home Assistant still lists the phone');
+  assert.equal(stateOf(db).state, 'ok');
+  assert.equal(channelOf(db, deps).active, true);
+});
+
+test('the phone no longer listed: no_service, said once without naming the token, a probe every 15 minutes, and back once Home Assistant answers', async () => {
+  const db = setup();
+  sentNudge(db, 'n1', { expires: T0 + 3 * 60 * MIN });
+  owe(db, 'n1');
+  let listed = false;
+  const { calls, deps, told, clock } = timed(db, (n, req) => {
+    if (req.method === 'GET' && req.url.endsWith('/api/services')) return { status: 200, body: [{ domain: 'notify', services: listed ? { mobile_app_pixel_9: {} } : {} }] };
+    if (req.method === 'GET') return { status: 200, body: { message: 'API running.' } };
+    return listed ? { status: 200 } : { status: 404 };
+  });
+  for (clock.now = T0; clock.now <= T0 + 60 * MIN; clock.now += 30 * 1000) await deliver(db, clock.now, deps);
+  assert.deepEqual(told, [[NO_SERVICE_MESSAGE, 'warning']]);
+  assert.ok(told.every(([m]) => !/token/i.test(m)));
+  assert.equal(channelStatus(db, clock.now, deps).home_assistant.state, 'no_service');
+  assert.equal(channelOf(db, deps).active, false, 'the phone\'s own alarms are back');
+  assert.ok(longestSilence(calls, T0, T0 + 60 * MIN) <= 15 * MIN, 'never more than 15 minutes with no request');
+  listed = true;
+  for (; clock.now <= T0 + 2 * 60 * MIN; clock.now += 30 * 1000) await deliver(db, clock.now, deps);
+  assert.equal(delivery(db, 'n1').status, 'sent');
+  assert.equal(stateOf(db).state, 'ok');
+  assert.equal(told.length, 1);
+  assert.ok(longestSilence(calls.filter((c) => c.at <= T0 + 60 * MIN + 15 * MIN), T0, T0 + 60 * MIN + 15 * MIN) <= 15 * MIN);
+});
+
+test('refused (401 or 403): a probe every 15 minutes, and once Home Assistant answers it the channel is untested and what still stands is sent', async () => {
+  const db = setup();
+  sentNudge(db, 'n1', { expires: T0 + 3 * 60 * MIN });
+  owe(db, 'n1');
+  let good = false;
+  const { calls, deps, told, clock } = timed(db, () => (good ? { status: 200 } : { status: 403 }));
+  for (clock.now = T0; clock.now <= T0 + 60 * MIN; clock.now += 30 * 1000) await deliver(db, clock.now, deps);
+  assert.deepEqual(told, [[REFUSED_MESSAGE, 'warning']]);
+  assert.deepEqual(calls.map((c) => (c.at - T0) / MIN), [0, 15, 30, 45, 60]);
+  assert.ok(calls.slice(1).every((c) => c.method === 'GET' && c.url === 'http://ha.lan:8123/api/'), 'the probe is the ping');
+  good = true;
+  for (; clock.now <= T0 + 2 * 60 * MIN; clock.now += 30 * 1000) await deliver(db, clock.now, deps);
+  assert.equal(delivery(db, 'n1').status, 'sent');
+  assert.equal(delivery(db, 'n1').sent_at, T0 + 75 * MIN, 'the probe at 75 minutes answered, and the send right after it');
+  // Switched off: no probe.
+  saveState(db, { ...stateOf(db), state: 'refused', probed_at: null, since: clock.now });
+  const n = calls.length;
+  const off = channel(db, { ha: { ...ON, enabled: false } });
+  setChannelToken(db, clock.now, TOKEN);
+  saveState(db, { ...stateOf(db), state: 'refused', probed_at: null, since: clock.now });
+  for (let t = clock.now; t <= clock.now + 60 * MIN; t += MIN) await deliver(db, t, off.deps);
+  assert.equal(calls.length, n);
+  assert.equal(off.calls.length, 0);
+});
+
+test('not reached is said only after a failed probe: one timeout, then Home Assistant answers, and nothing is said', async () => {
+  const db = setup();
+  sentNudge(db, 'n1', { expires: T0 + 60 * MIN });
+  owe(db, 'n1');
+  const { calls, deps, told, clock } = timed(db, (n) => (n === 1 ? { throw: 'TimeoutError' } : { status: 200 }));
+  await deliver(db, T0, deps);
+  db.prepare("UPDATE nudges SET status = 'answered' WHERE id = 'n1'").run();
+  for (clock.now = T0 + MIN; clock.now <= T0 + 16 * MIN; clock.now += 30 * 1000) {
+    await deliver(db, clock.now, deps);
+    assert.notEqual(channelStatus(db, clock.now, deps).home_assistant.state, 'failing');
+  }
+  assert.deepEqual(told, []);
+  assert.ok(calls.some((c) => c.method === 'GET' && c.url === 'http://ha.lan:8123/api/' && c.at === T0 + 15 * MIN), 'the probe at 15 minutes');
+  assert.equal(stateOf(db).failing_since, null);
 });
 
 test('the route: Home Assistant only for what sounds, when active, and never beside an armed phone (N25)', () => {
@@ -440,7 +529,7 @@ test('the test: not set, ok, unreachable, refused, no service; its button proves
   assert.deepEqual(replies, [{ ok: true }, { ok: false, error: 'unreachable' }, { ok: false, error: 'refused' }, { ok: false, error: 'no_service' }]);
   assert.deepEqual(calls[0].body.data.actions, [{ action: 'FLOW_TEST_OK', title: 'It arrived' }]);
   assert.deepEqual(logs, ['nudge home_assistant test failed: TypeError', 'nudge home_assistant test refused: status_403', 'nudge home_assistant test no_service: status_400']);
-  assert.equal(stateOf(db).told_refused, true, 'the owner saw the refusal in the reply: no message as well');
+  assert.equal(stateOf(db).told_refused, 'refused', 'the owner saw the refusal in the reply: no message as well');
   // The relay is seen: buttons from now on, and the test notification is cleared at the next deliver.
   setChannelToken(db, T0, TOKEN);
   assert.equal(relaySeen(db, T0 + MIN), false);

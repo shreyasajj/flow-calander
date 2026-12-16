@@ -802,7 +802,8 @@ export const costsAHardDate = (r) => !r.stop && (r.late ?? []).some((l) => l.dea
 
 /**
  * The channel's state in one plain line (GET /nudges/channel `home_assistant`): "Working.", "Not tested
- * yet.", "Home Assistant has not answered since 15:10.", "Home Assistant refused the token.", "Off.". A
+ * yet.", "Home Assistant has not answered since 15:10.", "Home Assistant refused the token." (only after a 401 or
+ * 403), "Home Assistant does not know that phone.", "Off.". A
  * state this page does not know is "Not known.", never shown as working.
  */
 export function describeChannelState(ha, now = Date.now()) {
@@ -812,6 +813,7 @@ export function describeChannelState(ha, now = Date.now()) {
     case 'ok': return 'Working.';
     case 'failing': return ha.last_ok_at != null ? `Home Assistant has not answered since ${fmtWhen(ha.last_ok_at, now)}.` : 'Home Assistant has not answered.';
     case 'refused': return 'Home Assistant refused the token.';
+    case 'no_service': return 'Home Assistant does not know that phone.';
     default: return 'Not known.';
   }
 }
@@ -821,7 +823,7 @@ const CHANNEL_ERRORS = {
   not_set: 'Enter the address and the token first.',
   unreachable: 'Flow could not reach that address.',
   refused: 'Home Assistant refused the token.',
-  no_service: 'Home Assistant does not know that device.',
+  no_service: 'Home Assistant does not know that phone.',
 };
 export const describeChannelError = (error) => CHANNEL_ERRORS[error] ?? 'Home Assistant answered in a way Flow does not know.';
 
