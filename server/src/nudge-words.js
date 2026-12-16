@@ -103,7 +103,7 @@ const TEMPLATES = {
   day_clear(reason) {
     const inbox = term(reason, 'inbox_open')?.count ?? 0;
     const rest = 'The rest of today is yours.';
-    const extra = inbox > 1 ? ` ${inbox} things in the inbox can wait for a free minute.` : inbox === 1 ? ' One thing in the inbox can wait for a free minute.' : '';
+    const extra = inbox > 1 ? ` ${inbox} things in the inbox are not sorted.` : inbox === 1 ? ' One thing in the inbox is not sorted.' : '';
     return { title: 'Nothing more is owed today', body: rest, detail: `${rest}${extra}` };
   },
   message() {

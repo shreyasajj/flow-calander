@@ -484,6 +484,15 @@ describe('<Today> the day in brief (7b, can.brief)', () => {
     expect(new URL(server.calls.find((c) => c.path === '/briefing').url).searchParams.get('kind')).toBe('evening');
   });
 
+  it('at 1 AM, before the day\'s rollover, the day before is still the owner\'s: its review (review L7)', async () => {
+    at(1);
+    const server = installFakeServer({ routes: { 'GET /briefing': { kind: 'evening', lines: [], spoken: 'Done today: ‘Report’.' } } });
+    render(<Today today={{ ...todayInfo(Date.now(), { zone: 'UTC' }), day: '2030-01-06' }} onOpenTask={() => {}} canBrief />);
+    expect(screen.queryByRole('button', { name: 'Today in brief' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'The day in review' }));
+    expect(new URL(server.calls.find((c) => c.path === '/briefing').url).searchParams.get('kind')).toBe('evening');
+  });
+
   it('a failure is said; a server without the route loses the link; offline, or an older server, there is none', async () => {
     at(9);
     installFakeServer({ routes: { 'GET /briefing': fail(500, 'boom') } });

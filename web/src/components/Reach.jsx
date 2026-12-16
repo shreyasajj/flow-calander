@@ -300,13 +300,14 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
 }
 
 /**
- * "Today in brief" before 5 PM by the plan's clock, "The day in review" from then (a server from 7b on,
+ * "Today in brief" before 5 PM by the plan's clock, "The day in review" from then and until the day's
+ * rollover (`day`: GET /api/today `day`; a server from 7b on,
  * `can.brief`): a quiet link that reads GET /briefing when opened, each time, and shows the server's
  * words under it; asked again it closes. An answer, never an alert: nothing is read until it is
  * asked for. A server without the route loses the link.
  */
-export function Brief({ now = Date.now() }) {
-  const kind = briefKind(now);
+export function Brief({ now = Date.now(), day = null }) {
+  const kind = briefKind(now, undefined, day);
   const [reply, setReply] = useState(null); // null (closed) | { spoken } | { note } | { reading }
   const [missing, setMissing] = useState(false);
   if (missing) return null;

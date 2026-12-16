@@ -70,4 +70,14 @@ describe('which brief Today offers', () => {
     // With no zone, this device's clock.
     expect(briefKind(new Date(2030, 0, 7, 9).getTime(), undefined)).toBe('morning');
   });
+
+  it('before the day\'s rollover the day before is still the owner\'s day: its review, never "Today in brief" at 1 AM (review L7)', () => {
+    const utc = (d, h) => Date.UTC(2030, 0, d, h);
+    expect(briefKind(utc(8, 1), 'UTC', '2030-01-07')).toBe('evening');
+    expect(briefKind(utc(8, 1), 'UTC')).toBe('morning', 'with no day given, the clock alone');
+    expect(briefKind(utc(8, 5), 'UTC', '2030-01-08')).toBe('morning', 'past the rollover: the new day');
+    expect(briefKind(utc(8, 18), 'UTC', '2030-01-08')).toBe('evening');
+    // 20:00 UTC on the 7th is 01:30 on the 8th in Kolkata; the server's day there is still the 7th.
+    expect(briefKind(Date.UTC(2030, 0, 7, 20), 'Asia/Kolkata', '2030-01-07')).toBe('evening');
+  });
 });

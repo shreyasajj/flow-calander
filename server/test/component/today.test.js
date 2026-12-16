@@ -121,6 +121,7 @@ describe('today', () => {
     for (const kind of ['morning', 'evening']) {
       const { status, data } = await get(`/briefing?kind=${kind}`);
       assert.equal(status, 200, kind);
+      if (kind === 'evening') assert.ok(data.spoken.endsWith('Anything on your mind? Say it and I\'ll keep it.'), 'asked the first time today');
       assert.deepEqual(Object.keys(data).sort(), ['day', 'kind', 'lines', 'spoken', 'status', 'unknowns']);
       assert.equal(data.kind, kind);
       assert.ok(data.spoken.split(/\s+/).length < 60, data.spoken);
@@ -138,7 +139,9 @@ describe('today', () => {
       assert.equal(data.results[0].topic, text === 'brief me' ? 'brief_morning' : 'brief_evening');
       assert.equal(typeof data.spoken, 'string');
     }
-    assert.equal((await get('/revision')).data.revision, rev.revision, 'asking writes nothing');
+    assert.equal((await get('/revision')).data.revision, rev.revision, 'asking moves no revision');
+    // The closing question was said by the first review: not again this day (review L7).
+    for (let i = 0; i < 2; i++) assert.ok(!(await get('/briefing?kind=evening')).data.spoken.includes('Anything on your mind?'));
     await del(`/tasks/${created.task.id}`);
   });
 

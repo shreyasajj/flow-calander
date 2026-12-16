@@ -5,13 +5,25 @@
 // a fixed order, while the whole stays under 60 words. Nothing here is pushed: it is called by GET
 // /api/briefing, by the intents that ask, and by "anything I should know", and by nothing else.
 import { nudgeWords } from './nudge-words.js';
-import { sayTime, untilTime, atTime, q, list, minutesWords, capital } from './words.js';
+import { sayTime, untilTime, atTime, list, minutesWords, capital } from './words.js';
 
 /** A brief is said in fewer words than this. */
 export const MAX_WORDS = 60;
 export const KINDS = ['morning', 'evening'];
 const ASK = 'Anything on your mind? Say it and I\'ll keep it.';
 const words = (text) => text.split(/\s+/).filter(Boolean).length;
+/** A title in a brief: at most TITLE_WORDS words and TITLE_CHARS characters, an ellipsis when cut, never left out (review L7). */
+export const TITLE_WORDS = 6;
+export const TITLE_CHARS = 40;
+export function q(title) {
+  const all = String(title ?? '').replace(/\s+/g, ' ').trim();
+  let t = all.split(' ').slice(0, TITLE_WORDS).join(' ');
+  if (t.length > TITLE_CHARS) {
+    const cut = t.slice(0, TITLE_CHARS - 1);
+    t = cut.includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut;
+  }
+  return `‘${t.length < all.length ? `${t}…` : t}’`;
+}
 
 /**
  * Nothing more is owed today, or null. Only when the answer is not an estimate (an item open in the
@@ -49,7 +61,8 @@ function morningLines(f, now) {
     lines.push({ term: 'commitments', count: f.events.length, first: { id: first.id, title: first.title, start_ts: first.start_ts, leave_at: first.leave_at },
       said: `${f.events.length === 1 ? 'One commitment' : `${f.events.length} commitments`}: ${q(first.title)} at ${sayTime(first.start_ts)}${leave}.` });
   }
-  if (f.workHours) lines.push({ term: 'work_hours', from: f.workHours.from, to: f.workHours.to, said: `Work from ${sayTime(f.workHours.from)} to ${sayTime(f.workHours.to)}.` });
+  // Work hours only while some are ahead (review L7: never "Work from 9 AM to 5 PM." at 7 PM).
+  if (f.workHours && f.workHours.to > now) lines.push({ term: 'work_hours', from: f.workHours.from, to: f.workHours.to, said: `Work from ${sayTime(f.workHours.from)} to ${sayTime(f.workHours.to)}.` });
   const next = f.today.next_action;
   const owed = f.today.obligations.find((o) => o.task_id !== next?.task_id);
   if ((next && next.kind === 'task') || owed) {
@@ -60,7 +73,7 @@ function morningLines(f, now) {
   const open = f.today.freedom.open_minutes_today;
   if (open >= 15) lines.push({ term: 'free', open_minutes: open, said: `${capital(minutesWords(open))} of your own time today.` });
   const caution = f.today.freedom.caution;
-  if (caution.length) lines.push({ term: 'caution', tasks: caution.map((c) => ({ task_id: c.task_id, title: c.title })), said: `${q(caution[0].title)} no longer fits before its date.` });
+  if (caution.length) lines.push({ term: 'caution', tasks: caution.map((c) => ({ task_id: c.task_id, title: c.title })), said: `${q(caution[0].title)} no longer fits before its date.`, kept: true });
   if (f.today.overload) lines.push({ term: 'overload', said: 'There is more to do than time to do it in.' });
   const inbox = f.unknowns.find((u) => u.type === 'inbox_open');
   if (inbox) lines.push({ term: 'inbox_open', count: inbox.count, said: `${inbox.count === 1 ? 'One thing' : `${inbox.count} things`} in the inbox to sort.` });
@@ -82,7 +95,7 @@ function eveningLines(f, now) {
   for (const o of f.owedOpen.slice(0, 2)) {
     lines.push(o.planned_at != null
       ? { term: 'planned_next', task_id: o.task_id, title: o.title, at: o.planned_at, said: `${q(o.title)} is planned for ${untilTime(o.planned_at, now)}.` }
-      : { term: 'owed_done', task_id: o.task_id, title: o.title, said: `${q(o.title)} was due today and is not done.` });
+      : { term: 'owed_done', task_id: o.task_id, title: o.title, said: `${q(o.title)} is still open.` });
   }
   const t = f.tomorrow;
   if (t.first_commitment || t.first_owed) {
@@ -97,20 +110,25 @@ function eveningLines(f, now) {
 
 /**
  * The brief (morning) or the review (evening), from the facts (today.js readBriefingFacts).
- * → { kind, day, status, unknowns, lines: [{ term, …, said }], spoken (under 60 words) }
+ * `facts.asked`: the closing question was said already this day (review L7: at most once a day).
+ * A line `kept` (a date that no longer fits) is said whatever else fits; the others in their order
+ * while the whole stays under MAX_WORDS.
+ * → { kind, day, status, unknowns, lines: [{ term, …, said }], spoken (under 60 words), asks }
  */
 export function briefingOf(kind, facts, now) {
   const all = kind === 'morning' ? morningLines(facts, now) : eveningLines(facts, now);
-  const close = kind === 'evening' ? ASK : '';
-  const kept = [];
-  let spoken = '';
-  for (const line of all) {
-    const next = [spoken, line.said].filter(Boolean).join(' ');
-    if (words([next, close].filter(Boolean).join(' ')) >= MAX_WORDS) continue;
-    kept.push(line);
-    spoken = next;
+  const close = kind === 'evening' && !facts.asked ? ASK : '';
+  const reserved = all.filter((l) => l.kept).reduce((n, l) => n + words(l.said), 0);
+  const chosen = new Set(all.filter((l) => l.kept));
+  let used = reserved + words(close);
+  for (const line of all.filter((l) => !l.kept)) {
+    if (used + words(line.said) >= MAX_WORDS) continue;
+    chosen.add(line);
+    used += words(line.said);
   }
+  const kept = all.filter((l) => chosen.has(l));
+  let spoken = kept.map((l) => l.said).join(' ');
   if (!kept.length && kind === 'morning') spoken = 'Nothing is planned today.';
   spoken = [spoken, close].filter(Boolean).join(' ');
-  return { kind, day: facts.day, status: facts.status, unknowns: facts.unknowns, lines: kept.map(({ said, ...line }) => line), spoken };
+  return { kind, day: facts.day, status: facts.status, unknowns: facts.unknowns, lines: kept.map(({ said, kept: _, ...line }) => line), spoken, asks: Boolean(close) };
 }

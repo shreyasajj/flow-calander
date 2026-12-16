@@ -275,7 +275,7 @@ export default function Today({
       {commitment && <p className="today-commitment"><span className="today-label">Next</span> {commitment}</p>}
       {open && <p className="today-open">{open}</p>}
       {/* From 7b the day in brief (or in review), on asking: an answer, never an alert. */}
-      {canBrief && !offline && <Brief now={now} />}
+      {canBrief && !offline && <Brief now={now} day={today.day ?? null} />}
       <Deadlines today={today} now={now} offline={offline} />
       {!offline && <TakeOff now={now} canTake={canTake} onChanged={onChanged} />}
       {children}

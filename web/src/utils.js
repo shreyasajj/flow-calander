@@ -885,8 +885,15 @@ actions:
 `;
 }
 
-/** Which brief Today offers at `now` (the plan's clock, setWhenZone): the day in brief before 5 PM, the day in review from then. */
-export function briefKind(now = Date.now(), zone = whenZone) {
-  const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', ...(zone ? { timeZone: zone } : {}) }).format(now));
-  return hour < 17 ? 'morning' : 'evening';
+/**
+ * Which brief Today offers at `now` (the plan's clock, setWhenZone): the day in brief before 5 PM, the
+ * day in review from then. `day`: the owner's day as the server names it (GET /api/today `day`, by
+ * the day's rollover): while the clock's date is past it (1 AM, before the rollover) the day is still
+ * the one before, so its review is offered, never "Today in brief" (review L7).
+ */
+export function briefKind(now = Date.now(), zone = whenZone, day = null) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23', ...(zone ? { timeZone: zone } : {}) })
+    .formatToParts(now).map((p) => [p.type, p.value]));
+  if (day && `${parts.year}-${parts.month}-${parts.day}` > day) return 'evening';
+  return Number(parts.hour) < 17 ? 'morning' : 'evening';
 }

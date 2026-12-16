@@ -44,8 +44,8 @@ test('each row of the table of words', () => {
     ['A fixed date is 40 hours short. Open Flow to see what is in the way.', '‘Report’ is 40 hours short of Friday 12 PM. Open Flow to see what is in the way.']);
   assert.equal(say('at_risk', [{ term: 'at_risk', short_minutes: 100, options: 1 }, FRIDAY], { subject: task('r') })[2], '‘Report’ is about 2 hours short of Friday 12 PM. Open Flow for a way to fix it.');
   assert.deepEqual(say('day_clear', []), ['Nothing more is owed today', 'The rest of today is yours.', 'The rest of today is yours.']);
-  assert.deepEqual(say('day_clear', [{ term: 'inbox_open', count: 2 }])[2], 'The rest of today is yours. 2 things in the inbox can wait for a free minute.');
-  assert.deepEqual(say('day_clear', [{ term: 'inbox_open', count: 1 }])[2], 'The rest of today is yours. One thing in the inbox can wait for a free minute.');
+  assert.deepEqual(say('day_clear', [{ term: 'inbox_open', count: 2 }])[2], 'The rest of today is yours. 2 things in the inbox are not sorted.');
+  assert.deepEqual(say('day_clear', [{ term: 'inbox_open', count: 1 }])[2], 'The rest of today is yours. One thing in the inbox is not sorted.');
   assert.deepEqual(say('message', [{ tone: 'info' }]), ['Flow', 'A message is in Flow.', 'A message is in Flow.']);
   // An event that starts now, and a date tomorrow.
   assert.equal(say('leave', [{ term: 'starts', start_ts: NOW, end_ts: at(0, 15) }], { subject: { type: 'event', id: 'e' } })[1], 'Your appointment starts at 2:15 PM.');

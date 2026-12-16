@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { briefingOf, dayClearOf, dayClearWords, MAX_WORDS } from '../../src/briefing.js';
+import { briefingOf, dayClearOf, dayClearWords, MAX_WORDS, q, TITLE_WORDS, TITLE_CHARS } from '../../src/briefing.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -83,7 +83,7 @@ test('an evening with nothing done: no done line at all, straight to what is owe
     owedOpen: [{ task_id: 't3', title: 'Expenses', planned_at: null }],
     tomorrow: { first_commitment: null, first_owed: { task_id: 't4', title: 'Visa form', deadline_ts: EVENING + 17 * H } },
   }), EVENING);
-  assert.equal(review.spoken, '‘Expenses’ was due today and is not done. Next: ‘Visa form’ due tomorrow at 12 PM. Anything on your mind? Say it and I\'ll keep it.');
+  assert.equal(review.spoken, '‘Expenses’ is still open. Next: ‘Visa form’ due tomorrow at 12 PM. Anything on your mind? Say it and I\'ll keep it.');
   assert.ok(!review.lines.some((l) => l.term === 'done'));
 });
 
@@ -99,7 +99,7 @@ test('nothing more is owed: only when the rest of the day is free, nothing is ca
   assert.equal(dayClearOf(facts({ ...owed, status: 'estimated', unknowns: [{ type: 'captures_pending', count: 1 }] }), { dayEnd: DAY_END }), null, 'an unsorted thought: not yet');
   // An item open in the inbox is said, not a reason to stay silent.
   const inbox = facts({ ...owed, status: 'estimated', unknowns: [{ type: 'inbox_open', count: 2 }] });
-  assert.equal(dayClearWords(inbox, { dayEnd: DAY_END, now: EVENING }), 'The rest of today is yours. 2 things in the inbox can wait for a free minute.');
+  assert.equal(dayClearWords(inbox, { dayEnd: DAY_END, now: EVENING }), 'The rest of today is yours. 2 things in the inbox are not sorted.');
   assert.equal(dayClearWords(facts(), { dayEnd: DAY_END, now: EVENING }), null);
   const review = briefingOf('evening', facts(owed), EVENING);
   assert.equal(review.spoken, 'The rest of today is yours. Anything on your mind? Say it and I\'ll keep it.');
@@ -117,4 +117,54 @@ test('N31 answers, never alerts: briefingOf and dayClearOf are called by the rea
   assert.deepEqual([...new Set(callers('readDayClear'))], ['routes/capture.js']);
   const index = fs.readFileSync(path.join(src, 'index.js'), 'utf8');
   assert.ok(!/briefing|readDayClear|dayClear/i.test(index), 'the tick, and the server around it, never brief');
+});
+
+test('review L7: no work hours once work has ended; a long title shortened, never dropped; the caution always said; the question once a day', () => {
+  const hours = { workHours: { from: MORNING + H, to: MORNING + 9 * H } };
+  assert.ok(briefingOf('morning', facts(hours), MORNING).spoken.includes('Work from 9 AM to 5 PM.'));
+  assert.ok(!briefingOf('morning', facts(hours), MORNING + 9 * H).spoken.includes('Work from'), 'not at 5 PM');
+  assert.ok(!briefingOf('morning', facts(hours), MORNING + 11 * H).lines.some((l) => l.term === 'work_hours'), 'not at 7 PM');
+  // Titles: at most six words and forty characters, with an ellipsis when cut.
+  assert.equal(q('Dentist'), '‘Dentist’');
+  assert.equal(q('one two three four five six seven'), '‘one two three four five six…’');
+  assert.equal(q('x'.repeat(60)), `‘${'x'.repeat(TITLE_CHARS - 1)}…’`);
+  assert.equal(q('  spaced   out  '), '‘spaced out’');
+  assert.equal(q(null), '‘’');
+  assert.equal(TITLE_WORDS, 6);
+  const long = 'Quarterly planning with the whole regional sales team and every partner agency in the region for the coming year';
+  const full = briefingOf('morning', facts({
+    status: 'estimated', unknowns: [{ type: 'inbox_open', count: 2 }],
+    events: [{ id: 'e1', title: long, start_ts: MORNING + H, end_ts: MORNING + 4 * H, leave_at: MORNING + H }],
+    ...hours,
+    today: {
+      next_action: { kind: 'task', task_id: 't1', title: long },
+      obligations: [{ task_id: 't2', title: long, deadline_ts: MORNING + 8 * H }],
+      overload: { work: {} },
+      freedom: { free: false, until: null, caution: [{ task_id: 't2', title: long }], open_minutes_today: 90 },
+    },
+  }), MORNING);
+  assert.ok(words(full.spoken) < MAX_WORDS, `${words(full.spoken)} words`);
+  assert.ok(full.lines.some((l) => l.term === 'commitments'), 'the long title is shortened, its line said');
+  assert.ok(full.spoken.includes('‘Quarterly planning with the whole…’ at 9 AM'), full.spoken);
+  assert.ok(full.lines.some((l) => l.term === 'caution'), 'the caution survives');
+  assert.ok(full.spoken.includes('no longer fits before its date.'));
+  // The caution survives even when every line before it would fill the brief.
+  const crowded = briefingOf('morning', facts({
+    events: Array.from({ length: 3 }, (_, i) => ({ id: `e${i}`, title: 'a b c d e f', start_ts: MORNING + H, end_ts: MORNING + 2 * H, leave_at: MORNING })),
+    ...hours,
+    today: {
+      next_action: { kind: 'task', task_id: 't1', title: 'a b c d e f' }, obligations: [{ task_id: 't2', title: 'a b c d e f', deadline_ts: MORNING + 8 * H }],
+      overload: {}, freedom: { free: false, until: null, caution: [{ task_id: 't2', title: 'g h i j k l' }], open_minutes_today: 90 },
+    },
+    status: 'estimated', unknowns: [{ type: 'inbox_open', count: 5 }],
+  }), MORNING);
+  assert.ok(crowded.lines.some((l) => l.term === 'caution'));
+  assert.ok(words(crowded.spoken) < MAX_WORDS);
+  // The closing question: once a day.
+  const owed = facts({ attendedEndedToday: true });
+  const first = briefingOf('evening', owed, EVENING);
+  assert.deepEqual([first.asks, first.spoken.endsWith('Say it and I\'ll keep it.')], [true, true]);
+  const again = briefingOf('evening', { ...owed, asked: true }, EVENING);
+  assert.deepEqual([again.asks, again.spoken], [false, 'The rest of today is yours.']);
+  assert.equal(briefingOf('morning', facts(), MORNING).asks, false);
 });

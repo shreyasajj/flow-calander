@@ -47,6 +47,17 @@ const own = (db, info) => {
 };
 
 /**
+ * Run `fn`, and count what it writes as bookkeeping, not a change of the owner's data (it moves no
+ * revision and leaves no audit line): the day the review's closing question was said (today.js). → fn's result
+ */
+export function uncounted(db, fn) {
+  const before = db.prepare('SELECT total_changes() AS n').get().n;
+  const out = fn();
+  own(db, { changes: db.prepare('SELECT total_changes() AS n').get().n - before });
+  return out;
+}
+
+/**
  * The connection's total of changed rows (SQLite total_changes), less the rows the journal wrote
  * itself: what the revision counter and "did this write change anything" compare. An act that
  * changed nothing leaves this total as it was, though its line was written and dropped.

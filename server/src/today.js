@@ -2,7 +2,7 @@
 // in one go, at one `now`. Takes `db` and `now`; never imports ./db.js; writes nothing and never runs
 // the planner (docs/SCHEDULING.md §9, docs/API.md "Today").
 import { planInput } from './scheduler.js';
-import { readPlan, getKv } from './plan-store.js';
+import { readPlan, getKv, setKv } from './plan-store.js';
 import { profileValues } from './profile.js';
 import { dayOf, daySpan } from './day-windows.js';
 import { FREEZE_MINUTES, areaLists, horizonEndOf, mergeIntervals, planSchedule, localAt } from './plan.js';
@@ -11,6 +11,7 @@ import { obligationsOf, leftAt, windowsOf, minus } from './obligations.js';
 import { freedomOf, boundaries, breakAt, travelBefore, eventTravel } from './freedom.js';
 import { nextAction } from './next-action.js';
 import { briefingOf, dayClearWords } from './briefing.js';
+import { uncounted } from './journal.js';
 
 const MIN = 60 * 1000;
 const covers = (x, at) => x.start_ts <= at && at < x.end_ts;
@@ -590,9 +591,16 @@ export function readBriefingFacts(db, now, deps) {
   };
 }
 
-/** GET /api/briefing and "brief me", "how did today go": read, never pushed. → briefingOf's answer */
+/**
+ * GET /api/briefing and "brief me", "how did today go": read, never pushed. The review's closing
+ * question is said once a day (review L7): the day it was said is kept in kv `briefing_asked`, the
+ * one write here, bookkeeping (journal.js uncounted: no revision moves, no audit line). → briefingOf's answer
+ */
 export function readBriefing(db, now, deps, kind) {
-  return briefingOf(kind, readBriefingFacts(db, now, deps), now);
+  const facts = readBriefingFacts(db, now, deps);
+  const { asks, ...out } = briefingOf(kind, { ...facts, asked: getKv(db, 'briefing_asked') === facts.day }, now);
+  if (asks) uncounted(db, () => setKv(db, 'briefing_asked', facts.day));
+  return out;
 }
 
 /** "Nothing more is owed today", as asked for ("anything I should know"), or null. */
