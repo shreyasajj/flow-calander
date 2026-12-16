@@ -166,9 +166,13 @@ for (const dayShape of [false, true]) {
       assert.deepEqual(after.rows.events.map((e) => [e.id, e.transparent, e.own_partstat]), [['e1', 0, null]], 'every event as attended until the next sync');
       const stored = before.rows.schedule_blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked })).sort((a, b) => a.start_ts - b.start_ts);
       assert.deepEqual(blocks.sort((a, b) => a.start_ts - b.start_ts), stored);
-      const rows = readOnly(dataDir, (d) => d.prepare("SELECT id, status FROM nudges WHERE kind <> 'message'").all());
-      assert.deepEqual(rows.find((r) => r.id === 'wait'), { id: 'wait', status: 'pending' }, 'what waited still waits');
-      assert.deepEqual([...new Set(rows.map((r) => r.status))], ['pending'], 'nothing said or withdrawn by the upgrade');
+      const rows = readOnly(dataDir, (d) => d.prepare("SELECT id, status, due_at FROM nudges WHERE kind <> 'message'").all());
+      assert.deepEqual(rows.find((r) => r.id === 'wait'), { id: 'wait', status: 'pending', due_at: e1 - 5 * MIN }, 'what waited still waits');
+      // The database was armed an hour ago, so the pass after the upgrade is an ordinary one: a block
+      // the stored plan starts within minutes (the plan's first slot, which depends on the time of
+      // day the suite runs) has come due and is said. Nothing else is: nothing withdrawn, nothing early.
+      const stopped = Date.now();
+      assert.ok(rows.every((r) => r.status === 'pending' || (r.status === 'sent' && r.due_at <= stopped)), `nothing said early or withdrawn by the upgrade: ${JSON.stringify(rows)}`);
       assert.equal(fs.readdirSync(path.join(dataDir, 'backups')).filter((f) => /^flow-pre-v12-\d+\.db$/.test(f)).length, 1, 'a backup was made');
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
