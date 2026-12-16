@@ -9,6 +9,7 @@ import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { writeProfile } from '../../src/profile.js';
 import { setKv } from '../../src/plan-store.js';
+import { pendingNudges, waitingOf } from '../../src/nudge-store.js';
 import { DEFAULT_NOTIFY } from '../../src/settings.js';
 import {
   channelToken, setChannelToken, channelOf, channelView, channelStatus, channelChanged, stateOf, saveState, sentThrough, ChannelError, FAILING_AFTER_MS, RELAY_KEY,
@@ -538,6 +539,25 @@ test('the test: not set, ok, unreachable, refused, no service; its button proves
   await deliver(db, T0 + 3 * MIN, after.deps);
   await deliver(db, T0 + 4 * MIN, after.deps);
   assert.deepEqual(after.calls.map((c) => c.body), [{ message: 'clear_notification', data: { tag: 'flow-test' } }]);
+});
+
+test('blocked or unblocked moves waiting, as pending.alarms changes then; nothing else the state records does', async () => {
+  const db = setup();
+  const { deps } = channel(db, { answer: (n) => [{ status: 200 }, { status: 401 }, { throw: 'TimeoutError' }, { status: 200 }][n - 1] });
+  const alarms = () => pendingNudges(db, T0, deps).alarms;
+  const w0 = waitingOf(db);
+  assert.equal(alarms(), false);
+  await sendTest(db, T0, deps);
+  assert.equal(waitingOf(db), w0, 'ok: nothing for a phone changed');
+  await sendTest(db, T0, deps);
+  assert.equal(alarms(), true);
+  assert.equal(waitingOf(db), w0 + 1, 'a test refused');
+  saveState(db, { ...stateOf(db), last_error: 'x' });
+  assert.equal(waitingOf(db), w0 + 1);
+  saveState(db, { ...stateOf(db), state: 'no_service' });
+  assert.equal(waitingOf(db), w0 + 1, 'still blocked');
+  saveState(db, { ...stateOf(db), state: 'untested' });
+  assert.equal([alarms(), waitingOf(db)].join(), `false,${w0 + 2}`);
 });
 
 test('the phones Home Assistant can notify, or why not', async () => {

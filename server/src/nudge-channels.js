@@ -68,10 +68,22 @@ export function stateOf(db) {
     ...JSON.parse(getKv(db, STATE_KEY) ?? '{}'),
   };
 }
-/** Write the state; only what changed is written (a pass that changes nothing writes nothing). */
+/**
+ * What waits changed for a phone (GET /api/revision `waiting`, Phase 7b E7): kv nudges_waiting. Moved
+ * by the pass and the answers (nudge-store.js), and here whenever the channel is blocked or unblocked,
+ * since `GET /api/nudges/pending` then answers another `alarms` (and no route's write moves the revision
+ * for a tick or a test).
+ */
+export const waitingOf = (db) => Number(getKv(db, 'nudges_waiting') ?? 0);
+export const moveWaiting = (db) => setKv(db, 'nudges_waiting', String(waitingOf(db) + 1));
+
+/** Write the state; only what changed is written (a pass that changes nothing writes nothing). Blocked or unblocked moves `waiting`. */
 export function saveState(db, state) {
   const text = JSON.stringify(state);
-  if (getKv(db, STATE_KEY) !== text) setKv(db, STATE_KEY, text);
+  const was = getKv(db, STATE_KEY);
+  if (was === text) return;
+  setKv(db, STATE_KEY, text);
+  if (BLOCKED.has(JSON.parse(was ?? '{}').state) !== BLOCKED.has(state.state)) moveWaiting(db);
 }
 
 /**

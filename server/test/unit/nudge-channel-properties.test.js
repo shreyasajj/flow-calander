@@ -9,18 +9,20 @@ process.env.TZ = process.env.NUDGE_TZ ?? 'UTC';
 // Assistant failing, refusing or hanging, a phone's report, and the database closed and opened.
 // Judged through the ledger after each tick: N20 decided once, N25 one nudge one sound, N26 nothing
 // with the switch off or the channel removed, N27 withdrawn on every channel it reached, N28 no
-// repeats, N29 a speaker at most once and only a departure, N30 no title where it may not go, N31 no day_clear row; and N32 a relayed answer is the same answer.
+// repeats, N29 a speaker at most once and only a departure, N30 no title where it may not go, N31 no day_clear row; N24 for the
+// channel: `pending.alarms` never changes unless the revision or `waiting` moved (a tick or a test that
+// blocks or unblocks the channel moves `waiting`); and N32 a relayed answer is the same answer.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan } from '../../src/scheduler.js';
-import { bumpRevision } from '../../src/plan-store.js';
+import { bumpRevision, revision } from '../../src/plan-store.js';
 import { undo } from '../../src/undo.js';
 import { writeProfile, profileValues } from '../../src/profile.js';
-import { pass, passOwed, answerNudge, pendingNudges, reportAlarms, setQuiet } from '../../src/nudge-store.js';
-import { deliver, setChannelToken, channelOf, stateOf, BLOCKED } from '../../src/nudge-channels.js';
+import { pass, passOwed, answerNudge, pendingNudges, reportAlarms, setQuiet, waitingOf } from '../../src/nudge-store.js';
+import { deliver, setChannelToken, channelOf, stateOf, sendTest, BLOCKED } from '../../src/nudge-channels.js';
 import { ANSWERS } from '../../src/nudges.js';
 import { seeded } from '../support/plan-corpus.js';
 import { ledger, NOT_JUDGED } from '../support/ledger.js';
@@ -30,12 +32,12 @@ const H = 60 * MIN;
 const DAY = 24 * H;
 /** Monday 2030-01-07 at 00:00 local. */
 const MONDAY = new Date(2030, 0, 7).getTime();
-const SEEDS = Number(process.env.NUDGE_SEEDS ?? 40);
+const SEEDS = Number(process.env.NUDGE_SEEDS ?? 60);
 const STEPS = 40;
 const URL_ = 'http://ha.lan:8123';
 const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.channel-properties';
 const OPS = ['clock', 'clock', 'clock', 'clock', 'clock', 'clock', 'clock', 'clock', 'event', 'event', 'event', 'move', 'unevent', 'done', 'date', 'answer', 'button', 'button',
-  'channel', 'titles', 'token', 'switch', 'fail', 'refuse', 'missing', 'hang', 'phone', 'reopen', 'speaker', 'quiet'];
+  'channel', 'titles', 'token', 'switch', 'fail', 'refuse', 'missing', 'hang', 'phone', 'reopen', 'speaker', 'quiet', 'test'];
 /** Words no template of Flow's says: a title found in a request is a title, not a word of Flow's own. */
 const NAMES = ['Zephyrine', 'Quokkaball', 'Marrowgate', 'Tulipwick', 'Brindlemoss', 'Oxtonbury', 'Fennimore', 'Larkspurrow'];
 const L = ledger();
@@ -113,6 +115,7 @@ async function walk(seed) {
     fetch, log: (line) => logs.push(line), notify: (message) => told.push(message),
   };
   const told = [];
+  let lastReading = null;
   setChannelToken(db, now, TOKEN);
   replan(db, 'test', now, deps, { inputsChanged: true });
   const changed = () => {
@@ -167,13 +170,15 @@ async function walk(seed) {
           bumpRevision(db);
           break;
         }
-        case 'channel': notify.homeAssistant.enabled = !notify.homeAssistant.enabled; L.tally(notify.homeAssistant.enabled ? 'channel on' : 'channel off'); break;
+        // As PUT /api/settings: a write that moves the revision.
+        case 'channel': notify.homeAssistant.enabled = !notify.homeAssistant.enabled; bumpRevision(db); L.tally(notify.homeAssistant.enabled ? 'channel on' : 'channel off'); break;
         case 'titles': notify.homeAssistant.titles = !notify.homeAssistant.titles; break;
         case 'speaker': notify.speaker.enabled = !notify.speaker.enabled; break;
         case 'quiet': setQuiet(db, now, deps, rnd() < 0.5 ? { minutes: 60 } : { off: true }); bumpRevision(db); break;
         case 'token': {
           const had = channelOf(db, deps).token !== null;
           setChannelToken(db, now, had ? null : TOKEN);
+          bumpRevision(db);
           L.tally(had ? 'token removed' : 'token entered');
           break;
         }
@@ -181,6 +186,13 @@ async function walk(seed) {
           const on = profileValues(db).nudge.enabled;
           writeProfile(db, { values: { 'nudge.enabled': !on } }, { now });
           bumpRevision(db);
+          break;
+        }
+        case 'test': {
+          // POST /api/nudges/test: a request, and no revision (the route counts no write). (A hang is a deliver's.)
+          if (answer === 'hang') break;
+          const reply = await sendTest(db, now, deps);
+          if (reply.error === 'refused') L.tally('a test is refused');
           break;
         }
         case 'fail': answer = answer === 'down' ? 'ok' : 'down'; L.tally('the channel fails'); break;
@@ -211,6 +223,7 @@ async function walk(seed) {
     if (answer === 'refuse' && stateOf(db).state === 'refused' && rnd() < 0.5) {
       answer = 'ok';
       setChannelToken(db, now, TOKEN);
+      bumpRevision(db);
     }
     if (answer === 'missing' && rnd() < 0.1) answer = 'ok';
 
@@ -336,6 +349,13 @@ async function walk(seed) {
       if (restarted || !BLOCKED.has(after.record.state) || !after.on || !after.configured) return NOT_JUDGED;
       assert.ok(now - (after.record.probed_at ?? after.record.since) < 15 * MIN, `${label}: blocked (${after.record.state}) and not asked since ${after.record.probed_at}`);
     });
+    L.check('N24 pending.alarms never changes without the revision or waiting changing (the channel refusing, a test refused, the phone not listed, a probe answered)', label, () => {
+      const reading = { revision: revision(db), waiting: waitingOf(db), alarms: pendingNudges(db, now, deps).alarms };
+      const last = lastReading;
+      lastReading = reading;
+      if (!last || last.revision !== reading.revision || last.waiting !== reading.waiting) return NOT_JUDGED;
+      assert.equal(reading.alarms, last.alarms, `${label}: alarms ${last.alarms} → ${reading.alarms} after ${op}, and neither number moved`);
+    });
     L.check('N31 answers, never alerts: no row of kind day_clear, and no delivery names one', label, () => {
       assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE kind = 'day_clear'").get().n, 0, `${label}: a day_clear row`);
     });
@@ -346,7 +366,7 @@ async function walk(seed) {
 
 test('the walk is not trivial', (t) => {
   const names = ['said on a speaker', 'notify ok', 'notify failed', 'notify refused', 'notify unrecorded', 'clear ok', 'clear failed', 'channel on', 'channel off', 'token removed', 'token entered',
-    'the channel fails', 'the channel refuses', 'the phone is not listed', 'probe ok', 'list ok', 'notify no_service', 'stopped in the middle of a request', 'answered from the page', 'answered from the phone', 'the phone reported', 'judged after a report'];
+    'the channel fails', 'the channel refuses', 'a test is refused', 'the phone is not listed', 'probe ok', 'list ok', 'notify no_service', 'stopped in the middle of a request', 'answered from the page', 'answered from the phone', 'the phone reported', 'judged after a report'];
   t.diagnostic(names.map((x) => `${x}: ${L.count(x)}`).join(', '));
   for (const name of names) assert.ok(L.count(name) >= 3, `${name}: ${L.count(name)}`);
 });

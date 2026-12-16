@@ -17,7 +17,7 @@ import { note, quoted, clockOf } from './journal.js';
 import { UndoError, COMPENSATORS } from './undo.js';
 import { startSession, closeFor, planAfter, SessionError } from './focus-sessions.js';
 import { dayWords } from './words.js';
-import { channelStatus, channelOf, routeFor, speakFor } from './nudge-channels.js';
+import { channelStatus, channelOf, routeFor, speakFor, waitingOf, moveWaiting } from './nudge-channels.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -84,10 +84,11 @@ export function pass(db, now, deps) {
 /**
  * What waits changed (GET /api/revision `waiting`, Phase 7b E7): kv nudges_waiting, moved once by a
  * pass that made, revived, moved, held, withdrew or expired a waiting row, and by an answer that
- * changed what waits. The revision is not moved for these: it would reload every open page for what only a phone needs.
+ * changed what waits, and by the channel whenever it is blocked or unblocked (nudge-channels.js
+ * saveState: `pending.alarms` follows it). The revision is not moved for these: it would reload every
+ * open page for what only a phone needs.
  */
-export const waitingOf = (db) => Number(getKv(db, 'nudges_waiting') ?? 0);
-const moveWaiting = (db) => setKv(db, 'nudges_waiting', String(waitingOf(db) + 1));
+export { waitingOf };
 
 /** The events the owner is not going to: marked free, or declined (migration 012; Phase 7b E1). */
 const unattendedOf = (db) => new Set(db.prepare("SELECT id FROM events WHERE transparent = 1 OR own_partstat = 'DECLINED'").all().map((r) => r.id));
