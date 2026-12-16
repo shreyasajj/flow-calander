@@ -1,4 +1,120 @@
 {
+ "nudge-channel UTC": {
+  "N20 decided once: a home_assistant row only for a nudge said with a sound, level 1 or more, not a message; deliver changes no column of nudges": [
+   2400,
+   "f2dd628f48f2"
+  ],
+  "N25 one nudge, one sound: never a home_assistant row beside an armed phone row; while active the phone is told to set no alarm": [
+   799,
+   "10b8a9ca9a7b"
+  ],
+  "N26 nothing delivered with the switch off or the channel removed: no row made, no message sent; no request at all without an address and a token": [
+   2400,
+   "f2dd628f48f2"
+  ],
+  "N27 withdrawn on every channel it reached: a clear only once it stopped standing, only for what may have reached it, tried again no sooner than 30 seconds, past three only before its time, one success": [
+   2400,
+   "f2dd628f48f2"
+  ],
+  "N31 answers, never alerts: no row of kind day_clear, and no delivery names one": [
+   2400,
+   "f2dd628f48f2"
+  ],
+  "N24 pending.alarms never changes without the revision or waiting changing (the channel refusing, a test refused, the phone not listed, a probe answered)": [
+   1159,
+   "66be663d15bc"
+  ],
+  "N28 no repeats: per nudge, requests at most one plus the failures and the unrecorded, one tag, none after a success, none when it does not stand": [
+   178,
+   "5d3c3244e18c"
+  ],
+  "N30 titles: none in a request with titles off, none in a log line; no address or token in a log": [
+   178,
+   "5d3c3244e18c"
+  ],
+  "H2 a blocked channel is asked again every 15 minutes while it is on, and only a 401 or 403 is said to be the token": [
+   63,
+   "4d2b03598f0c"
+  ],
+  "N29 a speaker speaks at most once, and only a departure said with sound beside a Home Assistant delivery, outside quiet": [
+   10,
+   "badd7ef906cb"
+  ]
+ },
+ "nudge-service UTC": {
+  "N8 what was said is cleared once it is no longer true, however long ago; then nothing is owed a minute later": [
+   1025,
+   "f6e78e25f22a"
+  ],
+  "N3 a last call is said at its time: once due, it waits for nothing but the night": [
+   1025,
+   "f6e78e25f22a"
+  ],
+  "N8 a fact that comes back speaks: no key wanted is left withdrawn as gone or off": [
+   1025,
+   "f6e78e25f22a"
+  ],
+  "N14 a pass writes only nudges, nudge_deliveries and kv; the first says nothing": [
+   1800,
+   "490ebed73412"
+  ],
+  "N5 once: a pass twice at one instant writes nothing the second time and says nothing": [
+   1800,
+   "490ebed73412"
+  ],
+  "N10 stops when resolved: nothing waits about a task closed, deleted or in a session": [
+   1638,
+   "8f5e038e344e"
+  ],
+  "N24 what waits moves a number: when neither the revision nor waiting moved, what waits reads as it did, but for what the clock ran out": [
+   521,
+   "962af8d0f1bd"
+  ],
+  "N15 a restart neither loses nor repeats: every row due is judged at the first pass after": [
+   67,
+   "c9fa8ca6c407"
+  ],
+  "N1 the budget": [
+   162,
+   "c650bd59005c"
+  ],
+  "N2 not while it cannot matter": [
+   162,
+   "c650bd59005c"
+  ],
+  "N3 still possible: at delivery its time has not passed, its task is open and not the session's": [
+   162,
+   "c650bd59005c"
+  ],
+  "N4 explained: known terms, and the words made again from the stored reason": [
+   162,
+   "c650bd59005c"
+  ],
+  "N6 a dismissed nudge stays dismissed": [
+   162,
+   "c650bd59005c"
+  ],
+  "E9 a last call, confirmed or not, is never held by Not now or as not workable, nor by anything but the night": [
+   134,
+   "76c0599b1464"
+  ],
+  "N8 obsolete means gone: what is said is about something still there": [
+   162,
+   "c650bd59005c"
+  ],
+  "N9 levels follow what is at stake": [
+   162,
+   "c650bd59005c"
+  ],
+  "N11 off means off: no row created, held or said and no delivery written while the switch is off": [
+   532,
+   "a2aeaf7257cc"
+  ],
+  "N25 a phone's alarm is armed only for what waits and was not given to Home Assistant, and no Home Assistant row is made beside one": [
+   57,
+   "d10ff45b69ee"
+  ]
+ },
  "nudges America/New_York": {
   "N2 the time to leave is worth saying: an event with a way there, after free time or while a session holds its time at level 2, after planned work at level 1; a pin at level 2 only with a way there, else 1; never for an event or a pin with no way there that starts inside an event or a quarter hour after one ends": [
    5876,

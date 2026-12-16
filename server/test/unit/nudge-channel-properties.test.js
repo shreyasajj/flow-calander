@@ -24,7 +24,7 @@ import { writeProfile, profileValues } from '../../src/profile.js';
 import { pass, passOwed, answerNudge, pendingNudges, reportAlarms, setQuiet, waitingOf } from '../../src/nudge-store.js';
 import { deliver, setChannelToken, channelOf, stateOf, sendTest, BLOCKED } from '../../src/nudge-channels.js';
 import { ANSWERS } from '../../src/nudges.js';
-import { seeded } from '../support/plan-corpus.js';
+import { seeded, checkRuleCounts } from '../support/plan-corpus.js';
 import { ledger, NOT_JUDGED } from '../support/ledger.js';
 
 const MIN = 60 * 1000;
@@ -462,3 +462,11 @@ function norm(tables) {
   }
   return out;
 }
+
+// Each rule of this walk (the 7b rules among them) is judged on the same cases as when recorded
+// (test/unit/fixtures/plan-rule-counts.json): a change that makes a rule judge less fails here.
+// Recorded for the default walk only; UPDATE_RULE_COUNTS=1 records it (one file at a time).
+test('every rule is judged on the cases it was judged on before', (t) => {
+  if (process.env.NUDGE_SEEDS) return t.skip('a walk of other than the default seeds is not recorded');
+  checkRuleCounts('nudge-channel', L, []);
+});
