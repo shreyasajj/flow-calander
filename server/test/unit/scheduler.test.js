@@ -14,6 +14,7 @@ import { prune, ENTRIES_KEPT_MS } from '../../src/journal.js';
 import { scenario, ids } from '../support/plan-corpus.js';
 import { applyHours, setOverride, setWeekdays, updateDayProfile, readDayModel } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
+import { wantedAt } from '../../src/nudge-store.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -789,4 +790,99 @@ test('a line pruned since is skipped; at most twenty lines are owed', () => {
   const none = actOn(db, { actor: 'user', verb: 'task.update', summary: 'nothing', entity: { type: 'task', id: 'a' } }, () => {}, { makeId: deps.makeId, now: () => at(0, 9) });
   none.owe();
   assert.equal(JSON.parse(getKv(db, 'plan_owed')).length, 20);
+});
+
+// ---------- projects as a portfolio (8a Task 3): only an active project's undated work is planned ----------
+
+/** Monday: a project with two undated tasks and one due Wednesday, and a task of no project. */
+function portfolio() {
+  const env = setup({ tasks: [{ id: 'u1', duration_minutes: 120 }, { id: 'u2', duration_minutes: 60 }, { id: 'dated', duration_minutes: 90, deadline_ts: at(2, 17) }, { id: 'free', duration_minutes: 60 }] });
+  env.db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p', 'Flow', '#123456', 1)").run();
+  env.db.prepare("UPDATE tasks SET project_id = 'p', deadline_kind = CASE WHEN deadline_ts IS NULL THEN deadline_kind ELSE 'hard' END WHERE id IN ('u1', 'u2', 'dated')").run();
+  const state = (status) => env.db.prepare('UPDATE projects SET status = ? WHERE id = ?').run(status, 'p');
+  const inputIds = (now = at(0, 8)) => planInput(env.db, now, env.deps).tasks.map((t) => t.id).sort();
+  return { ...env, state, inputIds };
+}
+
+test('with every project active the input is what it was', () => {
+  const { inputIds } = portfolio();
+  assert.deepEqual(inputIds(), ['dated', 'free', 'u1', 'u2']);
+});
+
+test('a paused project\'s undated tasks are not in the input and have no block after the replan', () => {
+  const { db, deps, state, inputIds } = portfolio();
+  const first = replan(db, 'task.changed', at(0, 8), deps);
+  assert.ok(['u1', 'u2'].every((id) => first.blocks.some((b) => b.task_id === id)));
+  state('paused');
+  assert.deepEqual(inputIds(), ['dated', 'free']);
+  const after = replan(db, 'project.state', at(0, 8), deps, { inputsChanged: true });
+  assert.deepEqual(after.blocks.filter((b) => ['u1', 'u2'].includes(b.task_id)), []);
+  assert.ok(after.blocks.some((b) => b.task_id === 'dated'), 'the dated task keeps its time');
+  assert.deepEqual(after.issues.filter((i) => ['u1', 'u2'].includes(i.task_id)), [], 'not reported as without room: it is not asked for');
+});
+
+test('a pinned block of a task that leaves the plan is dropped by the replan, as for a task marked done (read first, 8a Task 3)', () => {
+  const { db, deps, state } = portfolio();
+  const first = replan(db, 'task.changed', at(0, 8), deps);
+  const pin = first.blocks.find((b) => b.task_id === 'u1');
+  db.prepare('UPDATE schedule_blocks SET locked = 1 WHERE id = ?').run(pin.id);
+  state('paused');
+  const after = replan(db, 'project.state', at(0, 8), deps, { inputsChanged: true });
+  assert.equal(after.blocks.some((b) => b.id === pin.id), false, 'the pin is gone with the task');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM schedule_blocks WHERE id = ?').get(pin.id).n, 0);
+});
+
+test('a paused project\'s task with a fixed date is planned, owed and announced as before', () => {
+  // Wednesday 2 PM: the date is at 5 PM, the last call near. Its obligation row and its last call are
+  // those it has with the project active.
+  const seen = {};
+  for (const status of ['active', 'paused', 'idea', 'done', 'dropped']) {
+    const { db, deps, state } = portfolio();
+    state(status);
+    replan(db, 'project.state', at(2, 14), deps, { inputsChanged: true });
+    const { input, obligations, wanted } = wantedAt(db, at(2, 14), deps);
+    assert.ok(input.tasks.some((t) => t.id === 'dated'), status);
+    const row = obligations.find((o) => o.id === 'dated');
+    const call = wanted.find((w) => w.kind === 'last_call' && w.subject.id === 'dated');
+    seen[status] = { row: { class: row.class, deadline_ts: row.deadline_ts, latest_start: row.latest_start, state: row.state }, call: call && { key: call.key, level: call.level, due_at: call.due_at } };
+  }
+  assert.ok(seen.active.call, 'a last call is wanted');
+  for (const status of ['paused', 'idea', 'done', 'dropped']) assert.deepEqual(seen[status], seen.active, status);
+});
+
+test('an idea\'s task is never planned', () => {
+  const { state, inputIds } = portfolio();
+  state('idea');
+  assert.deepEqual(inputIds(), ['dated', 'free']);
+  for (const status of ['done', 'dropped']) {
+    state(status);
+    assert.deepEqual(inputIds(), ['dated', 'free'], status);
+  }
+});
+
+test('a session started on a paused project\'s task: that task is in the input while the session is open and while it rests, and not after', () => {
+  const { db, state, inputIds } = portfolio();
+  state('paused');
+  const session = db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, held_from, until, settled_at, created_at)
+    VALUES ('f', 'u1', 'running', 1, ?, ?, ?, ?, ?, ?)`);
+  session.run(at(0, 9), at(0, 10), at(0, 9), at(0, 10), at(0, 9), at(0, 9));
+  assert.deepEqual(inputIds(at(0, 9, 30)), ['dated', 'free', 'u1'], 'running');
+  db.prepare("UPDATE focus_sessions SET state = 'paused', paused_at = ? WHERE id = 'f'").run(at(0, 9, 40));
+  assert.deepEqual(inputIds(at(0, 9, 45)), ['dated', 'free', 'u1'], 'paused');
+  db.prepare("UPDATE focus_sessions SET state = 'ended', open = NULL, ended_how = 'stopped', ended_at = ?, rest_until = ? WHERE id = 'f'").run(at(0, 9, 50), at(0, 11));
+  assert.deepEqual(inputIds(at(0, 10)), ['dated', 'free', 'u1'], 'resting');
+  assert.deepEqual(inputIds(at(0, 11)), ['dated', 'free'], 'after its rest');
+});
+
+test('activating again plans them again', () => {
+  const { db, deps, state } = portfolio();
+  const first = replan(db, 'task.changed', at(0, 8), deps);
+  state('paused');
+  replan(db, 'project.state', at(0, 8), deps, { inputsChanged: true });
+  state('active');
+  const again = replan(db, 'project.state', at(0, 8), deps, { inputsChanged: true });
+  for (const id of ['u1', 'u2']) {
+    const minutes = (blocks) => blocks.filter((b) => b.task_id === id).reduce((s, b) => s + (b.end_ts - b.start_ts), 0);
+    assert.equal(minutes(again.blocks), minutes(first.blocks), id);
+  }
 });
