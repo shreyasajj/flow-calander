@@ -473,7 +473,7 @@ export async function deliver(db, now, deps, { limit = 3 } = {}) {
     if (!again || !stands(again, now) || !sending || BLOCKED.has(stateOf(db).state) || !['pending', 'failed'].includes(again.delivery)) continue;
     db.transaction(() => set(r.id, { status: 'sending', attempts: again.attempts + 1, next_attempt_at: now, error: null }))();
     const words = wordsAt(db, again, now);
-    const result = await request(notifyRequest(ch.ha, ch.token, { id: again.id, expires_at: again.expires_at, actions: actionsOf(again.kind) }, words, { now, buttons }));
+    const result = await request(notifyRequest(ch.ha, ch.token, { id: again.id, expires_at: again.expires_at, kind: again.kind, level: again.level, actions: actionsOf(again.kind) }, words, { now, buttons }));
     const outcome = recordOutcome(db, now, result);
     if (outcome === 'ok') {
       set(r.id, { status: 'sent', sent_at: now, next_attempt_at: null });

@@ -139,9 +139,10 @@ const relaySteps = [
 /** What Home Assistant answered, said as a status: never judged beyond it. */
 const haOutcome = (r) => (r.error ? `no answer (${r.error})` : `${r.status} (${outcomeOf(r)})`);
 const words = (n, text) => ({ title: 'Flow check', body: `Flow check ${n} of 4. ${text}`, detail: `Flow check ${n} of 4. ${text}` });
+/** A check notification; the first goes on the channel of fixed dates (level 3), the rest on the gentle one, so both exist in Android's settings. */
 const check = (n, text, expiresIn = 10 * 60 * 1000) => {
   const now = Date.now();
-  return notifyRequest({ url: ha.url, service: ha.service, titles: false }, ha.token, { id: 'check', expires_at: now + expiresIn, actions: [] }, words(n, text), { now, buttons: false });
+  return notifyRequest({ url: ha.url, service: ha.service, titles: false }, ha.token, { id: 'check', expires_at: now + expiresIn, actions: [], kind: 'check', level: n === 1 ? 3 : 1 }, words(n, text), { now, buttons: false });
 };
 const homeSteps = [
   ['the token is good, and one changed is refused', async () => {
@@ -156,15 +157,15 @@ const homeSteps = [
   }],
   ['a notification is accepted', async () => {
     const r = await sendToHa(fetch, check(1, 'Sent at ' + new Date().toLocaleTimeString() + '.'));
-    return [outcomeOf(r) === 'ok', haOutcome(r), `one notification, "Flow check 1 of 4", on the phone (with the screen off, note when it arrived against ${new Date().toLocaleTimeString()})`];
+    return [outcomeOf(r) === 'ok', haOutcome(r), `one notification, "Flow check 1 of 4", on the phone (with the screen off, note when it arrived against ${new Date().toLocaleTimeString()}); Android's settings for the companion app now list a channel "Flow fixed dates"`];
   }],
   ['a service that cannot exist is refused, not failed', async () => {
-    const r = await sendToHa(fetch, notifyRequest({ url: ha.url, service: 'flow_check_no_such_service', titles: false }, ha.token, { id: 'none', expires_at: Date.now() + 60000, actions: [] }, words(0, ''), { now: Date.now(), buttons: false }));
+    const r = await sendToHa(fetch, notifyRequest({ url: ha.url, service: 'flow_check_no_such_service', titles: false }, ha.token, { id: 'none', expires_at: Date.now() + 60000, actions: [], kind: 'check', level: 1 }, words(0, ''), { now: Date.now(), buttons: false }));
     return [outcomeOf(r) === 'no_service', haOutcome(r), null];
   }],
   ['the same tag again is accepted', async () => {
     const r = await sendToHa(fetch, check(2, 'This replaces 1 of 4.'));
-    return [outcomeOf(r) === 'ok', haOutcome(r), 'still one notification, now saying "Flow check 2 of 4"'];
+    return [outcomeOf(r) === 'ok', haOutcome(r), 'still one notification, now saying "Flow check 2 of 4" (Android may keep the first one\'s channel or move it to "Flow": note which)'];
   }],
   ['the clear is accepted', async () => {
     const r = await sendToHa(fetch, clearRequest({ url: ha.url, service: ha.service }, ha.token, tagOf('check')));

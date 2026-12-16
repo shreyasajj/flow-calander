@@ -23,7 +23,8 @@ const REASONS = {
   at_risk: [{ term: 'at_risk', short_minutes: 90, options: 2 }, { term: 'deadline', deadline_ts: NOW + 86400000, deadline_kind: 'hard' }],
 };
 const subjectOf = (kind) => (kind === 'leave' ? { type: 'event', id: 'e1' } : { type: 'task', id: 't1' });
-const nudgeOf = (kind) => ({ id: `n-${kind}`, expires_at: NOW + 30 * 60000 + 500, actions: actionsOf(kind) });
+const LEVELS = { leave: 2, up_next: 1, start: 2, last_call: 3, at_risk: 3 };
+const nudgeOf = (kind) => ({ id: `n-${kind}`, expires_at: NOW + 30 * 60000 + 500, actions: actionsOf(kind), kind, level: LEVELS[kind] });
 const wordsOf = (kind) => nudgeWords(kind, REASONS[kind], { now: NOW, titles: TITLES, subject: subjectOf(kind) });
 
 test('a nudge of each kind, field by field', () => {
@@ -36,11 +37,20 @@ test('a nudge of each kind, field by field', () => {
     assert.deepEqual(JSON.parse(r.body), {
       title: words.title, message: words.detail,
       data: {
-        tag: `flow-n-${kind}`, group: 'flow', channel: 'Flow', importance: 'high', ttl: 0, priority: 'high', timeout: 1801,
+        tag: `flow-n-${kind}`, group: 'flow', ...(kind === 'leave' || LEVELS[kind] === 3 ? { channel: 'Flow fixed dates', importance: 'high' } : { channel: 'Flow', importance: 'default' }),
+        ttl: 0, priority: 'high', timeout: 1801,
         actions: actionsOf(kind).map((a) => ({ action: `FLOW_${a.verb.toUpperCase()}_n-${kind}`, title: a.title })),
       },
     }, kind);
   }
+});
+
+test('two Android channels: a time to leave and a level 3 on "Flow fixed dates", every gentle one on "Flow"', () => {
+  const channelOf = (kind, level) => JSON.parse(notifyRequest(HA, TOKEN, { ...nudgeOf(kind), level }, wordsOf(kind), { now: NOW, buttons: false }).body).data;
+  assert.deepEqual([channelOf('leave', 1).channel, channelOf('leave', 2).channel], ['Flow fixed dates', 'Flow fixed dates'], 'a leave whatever its level');
+  assert.deepEqual([channelOf('start', 3).channel, channelOf('start', 2).channel, channelOf('up_next', 1).channel], ['Flow fixed dates', 'Flow', 'Flow']);
+  assert.deepEqual([channelOf('start', 2).importance, channelOf('at_risk', 3).importance], ['default', 'high']);
+  assert.equal(JSON.parse(testRequest(HA, TOKEN).body).data.channel, 'Flow', 'the test makes the gentle channel');
 });
 
 test('titles off sends the safe text and no title of the database', () => {

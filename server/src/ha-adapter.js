@@ -7,8 +7,13 @@ import { trimTrailingSlashes } from './url.js';
 
 /** How long one request may take. */
 export const TIMEOUT_MS = 4000;
-/** The one Android channel Flow's notifications use (row 10: made at first use; its sound is the owner's to set). */
+/**
+ * The two Android channels (row 10: each made at its first use with the importance it is sent with,
+ * which Android then keeps; its sound is the owner's to set): "Flow" for what is gentle, "Flow fixed
+ * dates" for a time to leave and every level 3 (a last call, a date at risk).
+ */
 export const CHANNEL = 'Flow';
+export const FIXED_CHANNEL = 'Flow fixed dates';
 /** The tag and the button of the test notification. */
 export const TEST_TAG = 'flow-test';
 export const TEST_ACTION = 'FLOW_TEST_OK';
@@ -21,8 +26,11 @@ export const actionOf = (verb, id) => `FLOW_${verb.toUpperCase()}_${id}`;
 const base = (url) => trimTrailingSlashes(url);
 const auth = (token) => ({ authorization: `Bearer ${token}` });
 const post = (url, token, body) => ({ url, method: 'POST', headers: { ...auth(token), 'content-type': 'application/json' }, body: JSON.stringify(body) });
-/** What every notification carries: one group, one channel, at once (rows 10, 11). */
-const delivery = { group: 'flow', channel: CHANNEL, importance: 'high', ttl: 0, priority: 'high' };
+/** What every notification carries: one group, its channel, at once (rows 10, 11). */
+const delivery = { group: 'flow', channel: CHANNEL, importance: 'default', ttl: 0, priority: 'high' };
+const fixed = { ...delivery, channel: FIXED_CHANNEL, importance: 'high' };
+/** The channel of a nudge: a time to leave or a level 3 is a fixed date at stake. */
+const deliveryOf = (nudge) => (nudge.kind === 'leave' || nudge.level >= 3 ? fixed : delivery);
 
 /** Row 1: is the token good? */
 export const pingRequest = (url, token) => ({ url: `${base(url)}/api/`, method: 'GET', headers: auth(token) });
@@ -41,10 +49,10 @@ export function devicesOf(body) {
  * Row 3: one nudge as a notification. `words` = { title, body, detail } made at `now`; `title` is
  * always the safe one, the message is `detail` with titles on and `body` without (D24). Buttons
  * (row 7) only with `buttons` (the relay was seen to work, D26). It removes itself at its time (row 9).
- * nudge = { id, expires_at, actions: [{ verb, title }] }
+ * nudge = { id, expires_at, kind, level, actions: [{ verb, title }] }
  */
 export function notifyRequest({ url, service, titles }, token, nudge, words, { now, buttons }) {
-  const data = { tag: tagOf(nudge.id), ...delivery, timeout: Math.max(1, Math.ceil((nudge.expires_at - now) / 1000)) };
+  const data = { tag: tagOf(nudge.id), ...deliveryOf(nudge), timeout: Math.max(1, Math.ceil((nudge.expires_at - now) / 1000)) };
   if (buttons && nudge.actions.length) data.actions = nudge.actions.map((a) => ({ action: actionOf(a.verb, nudge.id), title: a.title }));
   return post(`${base(url)}/api/services/notify/${service}`, token, { title: words.title, message: titles ? words.detail : words.body, data });
 }

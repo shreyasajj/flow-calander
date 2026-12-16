@@ -177,7 +177,7 @@ POST <address>/api/services/notify/<service>
 Authorization: Bearer <long-lived token>
 { "title": "Time to leave",
   "message": "<the nudge's detail with titles on; its body with them off>",
-  "data": { "tag": "flow-<nudge id>", "group": "flow", "channel": "Flow", "importance": "high",
+  "data": { "tag": "flow-<nudge id>", "group": "flow", "channel": "Flow fixed dates", "importance": "high",
             "ttl": 0, "priority": "high", "timeout": <seconds until the nudge's time passes>,
             "actions": [ { "action": "FLOW_ACK_<nudge id>", "title": "OK" } ] } }
 ```
@@ -277,7 +277,8 @@ Nothing in this table is verified. Reading Home Assistant's documentation is not
 | 7 | `data.actions: [{ action, title }]` shows buttons; a press fires `mobile_app_notification_action` with `data.action` the string sent, from the lock screen and a watch too | `notifyRequest` (`actions`), the YAML of §5.3 | Buttons are not attached; answers are given in Flow or by voice | Sends the test notification with It arrived. **Owner:** presses it; Flow then shows the relay seen |
 | 8 | A press dismisses the notification on that device | – (Flow clears the tag after any answer) | Nothing: the clear covers it | – |
 | 9 | `data.timeout` (seconds) removes the notification by itself | `notifyRequest` (`timeout`) | Only Flow's clear removes it; with Flow down a stale one stays | "4 of 4" with 20 seconds. **Owner:** it disappears by itself |
-| 10 | `data.channel` names an Android channel made at first use; its importance cannot be changed by Flow afterwards | `notifyRequest` (channel "Flow", importance `high`) | Sound and vibration are what the owner sets for that channel in Android | – (**Owner:** the channel exists in Android's settings) |
+| 10 | `data.channel` names an Android channel made at first use; its importance cannot be changed by Flow afterwards | `notifyRequest` (channel "Flow", importance `default`, for what is gentle) | Sound and vibration are what the owner sets for that channel in Android | Check 2 goes there. **Owner:** the channel "Flow" exists in Android's settings; set its sound |
+| 10b | A second channel, "Flow fixed dates", made the same way at its first use with importance `high`, carries a time to leave and every level 3 (a last call, a date at risk), so the owner can give fixed dates a louder sound than the rest. A channel "Flow" made by an earlier build at importance `high` keeps it: Android does not lower it | `notifyRequest` (`FIXED_CHANNEL`) | Both arrive alike; the owner sets them apart by hand | Check 1 goes there. **Owner:** "Flow fixed dates" exists; set its sound and whether it may break through Do Not Disturb |
 | 11 | `data.ttl: 0` and `data.priority: "high"` make it arrive at once while the phone sleeps | `notifyRequest` | A nudge may arrive minutes late | **Owner:** with the screen off, check 1's arrival against the time printed |
 | 12 | By default the push travels through Home Assistant's relay and Google's messaging; with "persistent connection" it stays on the local network | – | The privacy sentence is corrected | **Owner:** records which was on |
 | 13 | `rest_command` with a templated JSON payload and a header from `!secret`, called by an automation on the event of row 7 | The YAML of §5.3 | The YAML is corrected; Flow's side does not change | The first part proves Flow's side; row 7 proves the loop |
