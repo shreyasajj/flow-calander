@@ -133,6 +133,34 @@ test('a new origin for Home Assistant forgets the token, the relay and what was 
   assert.equal(channelView(db, T0, settings(ON)).home_assistant.relay_ok_at, null);
 });
 
+test('a success at another address or phone is not trusted: the last success and the failing go, the state is untested (review L4)', () => {
+  const db = setup();
+  setChannelToken(db, T0, TOKEN);
+  const was = { ...stateOf(db), state: 'ok', since: T0, last_ok_at: T0, failing_since: T0 + MIN, failing_checked: T0 + MIN, told_failing: T0 + MIN };
+  for (const after of [{ ...ON, service: 'mobile_app_other' }, { ...ON, url: 'http://ha.lan:8123/path' }]) {
+    saveState(db, was);
+    assert.deepEqual(addressChanged(db, T0 + 5 * MIN, ON, after), { moved: false });
+    const st = stateOf(db);
+    assert.deepEqual([st.state, st.since, st.last_ok_at, st.failing_since, st.failing_checked, st.told_failing], ['untested', T0 + 5 * MIN, null, null, null, null], JSON.stringify(after));
+    assert.equal(channelToken(db), TOKEN, 'the same origin keeps the token');
+  }
+  // Nothing learnt: nothing written.
+  saveState(db, { ...stateOf(db), since: T0 });
+  addressChanged(db, T0 + 6 * MIN, ON, { ...ON, service: 'mobile_app_third' });
+  assert.equal(stateOf(db).since, T0);
+  // The same address and phone: nothing forgotten.
+  saveState(db, was);
+  addressChanged(db, T0 + 7 * MIN, ON, { ...ON, titles: false });
+  assert.equal(stateOf(db).last_ok_at, T0);
+});
+
+test('the fold reads whether Flow speaks up at all (review L4)', () => {
+  const db = setup();
+  assert.equal(channelView(db, T0, settings(ON)).home_assistant.nudges_on, true);
+  writeProfile(db, { values: { 'nudge.enabled': false } }, { now: T0 });
+  assert.equal(channelView(db, T0, settings(ON)).home_assistant.nudges_on, false);
+});
+
 test('what the fold reads: the settings, whether a token is set, the state, the relay and the phones', () => {
   const db = setup();
   setKv(db, 'nudges_phones', JSON.stringify({ phone0001: T0 }));
@@ -140,7 +168,7 @@ test('what the fold reads: the settings, whether a token is set, the state, the 
   sentNudge(db, 'w2', { status: 'sent' });
   db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status) VALUES ('w1', 'phone:phone0001', 'armed'), ('w2', 'phone:phone0001', 'armed')").run();
   assert.deepEqual(channelView(db, T0, settings({ url: 'http://ha.lan' }, { entity: 'assist_satellite.k' })), {
-    home_assistant: { enabled: false, url: 'http://ha.lan', service: '', titles: true, token_set: false, state: 'off', since: null, last_ok_at: null, last_error: null, relay_ok_at: null },
+    home_assistant: { enabled: false, url: 'http://ha.lan', service: '', titles: true, token_set: false, state: 'off', since: null, last_ok_at: null, last_error: null, relay_ok_at: null, nudges_on: true },
     speaker: { enabled: false, entity: 'assist_satellite.k', tts: '' },
     phones: { reporting: 1, armed: 1 },
   });

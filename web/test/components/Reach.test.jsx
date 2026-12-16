@@ -29,6 +29,8 @@ function channelServer({ over = {}, devices = { services: ['mobile_app_pixel_9']
         if (homeAssistant.enabled && !(ha.url && ha.service && ha.token_set && !moved)) return refusedNotReady();
         // As the server: a new origin forgets the token, the relay and the last success, and the switch goes off.
         if (moved) Object.assign(ha, { token_set: false, relay_ok_at: null, last_ok_at: null, enabled: false });
+        // A new address or phone: a success elsewhere is not trusted.
+        if ((homeAssistant.url !== undefined && homeAssistant.url !== ha.url) || (homeAssistant.service !== undefined && homeAssistant.service !== ha.service)) ha.last_ok_at = null;
         Object.assign(ha, homeAssistant);
         Object.assign(ch.speaker, speaker);
         ha.state = !ha.enabled ? 'off' : ha.last_ok_at ? 'ok' : 'untested';
@@ -102,7 +104,7 @@ describe('<ReachSection> set up from empty', () => {
     const { server, ch } = channelServer();
     view();
     const f = await screen.findByRole('heading', { name: 'When Flow is closed' }).then((h) => h.closest('section'));
-    expect(within(f).getByRole('status')).toHaveTextContent('Home Assistant: Off.');
+    expect(within(f).getByRole('status')).toHaveTextContent('Home Assistant: Not set up.');
     const sw = within(f).getByLabelText("Send Flow's reminders through Home Assistant");
     expect(sw).toBeDisabled();
     expect(within(f).getByText('Send a test first.')).toBeInTheDocument();
@@ -122,7 +124,7 @@ describe('<ReachSection> set up from empty', () => {
     expect(await within(f).findByText('Sent. Check your phone.')).toBeInTheDocument();
     await waitFor(() => expect(within(f).getByLabelText("Send Flow's reminders through Home Assistant")).toBeEnabled());
     await userEvent.click(within(f).getByLabelText("Send Flow's reminders through Home Assistant"));
-    await waitFor(() => expect(within(f).getAllByRole('status')[0]).toHaveTextContent('Home Assistant: Working.'));
+    await waitFor(() => expect(within(f).getAllByRole('status')[0]).toHaveTextContent('Home Assistant: Home Assistant accepts Flow\'s messages.'));
     expect(sent(server, 'PUT', '/settings').at(-1).body).toEqual({ notify: { homeAssistant: { enabled: true } } });
   });
 
@@ -249,17 +251,74 @@ describe('<ReachSection> the test, the buttons and the state', () => {
 
   it('the state line says each state plainly, and one it does not know as not known', async () => {
     const at = Date.now() - 40 * 60 * 1000;
+    const set = { url: 'http://ha.test:8123', token_set: true };
     for (const [over, said] of [
-      [{ state: 'failing', last_ok_at: at }, /^Home Assistant: Home Assistant has not answered since /],
-      [{ state: 'refused' }, /^Home Assistant: Home Assistant refused the token\.$/],
-      [{ state: 'untested' }, /^Home Assistant: Not tested yet\.$/],
-      [{ state: 'sleeping' }, /^Home Assistant: Not known\.$/],
+      [{ ...set, state: 'failing', last_ok_at: at }, /^Home Assistant: Home Assistant has not answered since /],
+      [{ ...set, state: 'refused' }, /^Home Assistant: Home Assistant refused the token\.$/],
+      [{ ...set, state: 'untested' }, /^Home Assistant: Not tested yet\.$/],
+      [{ ...set, state: 'ok' }, /^Home Assistant: Home Assistant accepts Flow's messages\.$/],
+      [{ ...set, state: 'sleeping' }, /^Home Assistant: Not known\.$/],
+      // What stops anything being sent comes first (review L4).
+      [{ ...set, state: 'ok', token_set: false }, /^Home Assistant: No token\. Paste one to use Home Assistant\.$/],
+      [{ state: 'off' }, /^Home Assistant: Not set up\.$/],
+      [{ ...set, state: 'ok', nudges_on: false }, /^Home Assistant: Nothing is sent: Flow is set to stay silent until asked\.$/],
     ]) {
       channelServer({ over: { home_assistant: over } });
       const { unmount } = view();
       expect(await screen.findByText(said)).toBeInTheDocument();
       unmount();
     }
+  });
+});
+
+describe('<ReachSection> removing, reloading and another phone (review L4)', () => {
+  it('the address and the token can be removed: the switch goes off and nothing is left to send with', async () => {
+    const { server, ch } = channelServer({ over: { home_assistant: { url: 'http://ha.test:8123', service: 'mobile_app_pixel_9', token_set: true, enabled: true, state: 'ok', last_ok_at: 1, relay_ok_at: 1 } } });
+    view();
+    const f = await screen.findByRole('heading', { name: 'When Flow is closed' }).then((h) => h.closest('section'));
+    await userEvent.click(within(f).getByRole('button', { name: 'Remove the address and the token' }));
+    await waitFor(() => expect(within(f).getAllByRole('status')[0]).toHaveTextContent('Home Assistant: Not set up.'));
+    expect(sent(server, 'PUT', '/nudges/channel-token').at(-1).body).toEqual({ token: null });
+    expect(sent(server, 'PUT', '/settings').at(-1).body).toEqual({ notify: { homeAssistant: { url: '', service: '', enabled: false } } });
+    expect([ch.home_assistant.token_set, ch.home_assistant.enabled, ch.home_assistant.url]).toEqual([false, false, '']);
+    expect(within(f).getByLabelText("Home Assistant's address")).toHaveValue('');
+    expect(within(f).queryByRole('button', { name: 'Remove the address and the token' })).toBeNull();
+    expect(within(f).getByLabelText("Send Flow's reminders through Home Assistant")).toBeDisabled();
+  });
+
+  it('a reload that fails keeps the fold as it was read and says so; the next one clears it', async () => {
+    let down = false;
+    let kept = null;
+    const { ch } = channelServer({
+      over: { home_assistant: { url: 'http://ha.test:8123', service: 'mobile_app_pixel_9', token_set: true, enabled: true, state: 'ok', last_ok_at: 1 } },
+      routes: { 'GET /nudges/channel': () => { if (down) throw new TypeError('Failed to fetch'); return structuredClone(kept); } },
+    });
+    kept = ch;
+    view();
+    const f = await screen.findByRole('heading', { name: 'When Flow is closed' }).then((h) => h.closest('section'));
+    down = true;
+    await userEvent.click(within(f).getByLabelText('Show titles in notifications'));
+    expect(await within(f).findByText("Couldn't load how Flow reaches you just now. What is shown may be out of date.")).toBeInTheDocument();
+    expect(within(f).getByLabelText("Home Assistant's address")).toHaveValue('http://ha.test:8123');
+    expect(within(f).getAllByRole('status')[0]).toHaveTextContent("Home Assistant: Home Assistant accepts Flow's messages.");
+    down = false;
+    await userEvent.click(within(f).getByLabelText('Show titles in notifications'));
+    await waitFor(() => expect(within(f).queryByText(/What is shown may be out of date/)).toBeNull());
+  });
+
+  it('another phone: a success with the one before does not allow the switch', async () => {
+    const { ch } = channelServer({
+      over: { home_assistant: { url: 'http://ha.test:8123', service: 'mobile_app_pixel_9', token_set: true, enabled: false, state: 'off', last_ok_at: 1 } },
+      devices: { services: ['mobile_app_pixel_9', 'mobile_app_tablet'] },
+    });
+    view();
+    const f = await screen.findByRole('heading', { name: 'When Flow is closed' }).then((h) => h.closest('section'));
+    expect(within(f).getByLabelText("Send Flow's reminders through Home Assistant")).toBeEnabled();
+    await userEvent.click(within(f).getByRole('button', { name: 'Find my phone' }));
+    await userEvent.selectOptions(await within(f).findByLabelText('Your phone'), 'mobile_app_tablet');
+    await waitFor(() => expect(ch.home_assistant.service).toBe('mobile_app_tablet'));
+    await waitFor(() => expect(within(f).getByLabelText("Send Flow's reminders through Home Assistant")).toBeDisabled());
+    expect(within(f).getByText('Send a test first.')).toBeInTheDocument();
   });
 });
 

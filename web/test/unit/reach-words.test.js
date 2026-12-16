@@ -9,7 +9,7 @@ describe('the channel in words', () => {
   it('each state the server names is one plain line; one it does not know is not known, never working', () => {
     const at = Date.UTC(2030, 0, 7, 15, 10);
     setWhenZone('UTC');
-    expect(describeChannelState({ state: 'ok' })).toBe('Working.');
+    expect(describeChannelState({ state: 'ok' })).toBe('Home Assistant accepts Flow\'s messages.');
     expect(describeChannelState({ state: 'untested' })).toBe('Not tested yet.');
     expect(describeChannelState({ state: 'off' })).toBe('Off.');
     expect(describeChannelState({ state: 'refused' })).toBe('Home Assistant refused the token.');

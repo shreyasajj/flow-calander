@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { get, post, put, serverOrigin } from '../api.js';
 import {
-  describeChannelState, describeChannelError, describeChannelTest, describeNotifyRefusal, relayYaml, briefKind,
+  describeReach, describeChannelError, describeChannelTest, describeNotifyRefusal, relayYaml, briefKind,
 } from '../utils.js';
 
 /** How often the fold looks again for the test's button, while it waits for it, and for how long. */
@@ -9,6 +9,7 @@ export const RELAY_POLL_MS = 5000;
 export const RELAY_WAIT_MS = 2 * 60 * 1000;
 const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 const NEW_ADDRESS = 'Paste the token again for the new address.';
+const STALE = 'Couldn\'t load how Flow reaches you just now. What is shown may be out of date.';
 const failure = (e) => (e instanceof TypeError ? OFFLINE : describeNotifyRefusal(e.fields) ?? e.message);
 /** A speaker entity Home Assistant announces on by itself; any other needs a voice (a `tts` entity). */
 const SATELLITE = /^assist_satellite\./;
@@ -90,15 +91,21 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
   const [busy, setBusy] = useState(false);
   const [speaker, setSpeaker] = useState(null); // the speaker's form while it is open: { entity, tts }
   const [showRelay, setShowRelay] = useState(false); // the YAML again, once the buttons work (a new server address, a new token)
+  const [stale, setStale] = useState(false); // a reload failed: what is shown is the last read
   const loaded = useRef(false);
 
+  // Once read, a failed reload keeps the fold and says so (review L4); only a first read that fails replaces it.
   const load = () => get('/nudges/channel').then((c) => {
     setChannel(c);
     setState('ready');
+    setStale(false);
     if (!loaded.current) setUrl(c.home_assistant?.url ?? '');
     loaded.current = true;
     return c;
-  }, (e) => setState(e.status === 404 ? 'missing' : 'failed'));
+  }, (e) => {
+    if (loaded.current) setStale(true);
+    else setState(e.status === 404 ? 'missing' : 'failed');
+  });
   useEffect(() => {
     if (canNudges) load();
   }, [canNudges]);
@@ -164,6 +171,14 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
     setTested({ said: describeChannelTest(await post('/nudges/test', {})), at: Date.now() });
   });
   const toggle = (patch) => act(() => save(patch));
+  // The token and the address removed, the switch off: nothing more is sent to Home Assistant.
+  const forget = () => act(async () => {
+    await put('/nudges/channel-token', { token: null });
+    await save({ homeAssistant: { url: '', service: '', enabled: false } });
+    setUrl('');
+    setDevices(null);
+    setTested(null);
+  });
 
   const services = devices?.services ?? [];
   const listed = services.length > 0;
@@ -175,7 +190,8 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
   return (
     <section className="reach">
       <h2>When Flow is closed</h2>
-      <p className="reach-state" role="status">Home Assistant: {describeChannelState(ha)}</p>
+      <p className="reach-state" role="status">Home Assistant: {describeReach(ha)}</p>
+      {stale && <p className="error">{STALE}</p>}
       <p className="hint">Flow can reach your phone through Home Assistant when Flow itself is closed.</p>
       <div className="form-grid">
         <label>
@@ -196,6 +212,7 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
       <p className="hint">The token: in Home Assistant, your profile → Security → Long-lived access tokens → Create token.</p>
       <div className="inline-row">
         <button type="button" className="btn" disabled={busy || !url.trim()} onClick={find}>Find my phone</button>
+        {(ha.url || ha.token_set) && <button type="button" className="btn danger" disabled={busy} onClick={forget}>Remove the address and the token</button>}
       </div>
       {devices?.error && <p className="hint">{describeChannelError(devices.error)}</p>}
       {listed && (

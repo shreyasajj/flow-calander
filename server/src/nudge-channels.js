@@ -113,7 +113,9 @@ export function originOf(url) {
  * the address moves to another origin, the token was given for the old one: it is forgotten, with
  * everything learnt of the old address (the relay seen, the state, the last success), so that no
  * request carries it to the new one; the caller turns the switch off in the same transaction. A new
- * service forgets the relay (the buttons were seen on another phone). Any other change of the address
+ * service forgets the relay (the buttons were seen on another phone). A new service or any new
+ * address forgets the last success and what was failing (review L4: the switch trusts a success at
+ * this address and phone only), and the state is untested. Any other change of the address
  * or the service is worth trying again after a refusal (channelChanged). → { moved }
  */
 export function addressChanged(db, now, before, after) {
@@ -127,7 +129,13 @@ export function addressChanged(db, now, before, after) {
     return { moved };
   }
   if (before.service !== after.service) deleteKv(db, RELAY_KEY);
-  if (before.url !== after.url || before.service !== after.service) channelChanged(db, now);
+  if (before.url !== after.url || before.service !== after.service) {
+    channelChanged(db, now);
+    const st = stateOf(db);
+    if (st.last_ok_at !== null || st.state === 'ok' || st.failing_since !== null) {
+      saveState(db, { ...st, state: 'untested', since: now, last_ok_at: null, failing_since: null, failing_checked: null, told_failing: null });
+    }
+  }
   return { moved };
 }
 
@@ -167,8 +175,9 @@ export function channelStatus(db, now, deps) {
 }
 
 /**
- * GET /api/nudges/channel: one read for the Settings fold, no secret in it.
- * → { home_assistant: { enabled, url, service, titles, token_set, state, since, last_ok_at, last_error, relay_ok_at }, speaker: { enabled, entity, tts },
+ * GET /api/nudges/channel: one read for the Settings fold, no secret in it. `nudges_on`: whether Flow
+ * speaks up at all (profile nudge.enabled; review L4), without which the switch sends nothing.
+ * → { home_assistant: { enabled, url, service, titles, token_set, state, since, last_ok_at, last_error, relay_ok_at, nudges_on }, speaker: { enabled, entity, tts },
  *     phones: { reporting (phones known to report), armed (alarms they hold for what waits) } }
  */
 export function channelView(db, now, deps) {
@@ -178,6 +187,7 @@ export function channelView(db, now, deps) {
   return {
     home_assistant: {
       enabled, url, service, titles, token_set: ch.token !== null, ...channelStatus(db, now, deps).home_assistant, relay_ok_at: relay === undefined ? null : Number(relay),
+      nudges_on: levelOf(db, deps, 'nudge.send') === 'auto',
     },
     speaker: { ...ch.speaker },
     phones: {

@@ -810,12 +810,24 @@ export function describeChannelState(ha, now = Date.now()) {
   switch (ha?.state) {
     case 'off': return 'Off.';
     case 'untested': return 'Not tested yet.';
-    case 'ok': return 'Working.';
+    case 'ok': return 'Home Assistant accepts Flow\'s messages.';
     case 'failing': return ha.last_ok_at != null ? `Home Assistant has not answered since ${fmtWhen(ha.last_ok_at, now)}.` : 'Home Assistant has not answered.';
     case 'refused': return 'Home Assistant refused the token.';
     case 'no_service': return 'Home Assistant does not know that phone.';
     default: return 'Not known.';
   }
+}
+
+/**
+ * The fold's state line (review L4): what stops anything being sent comes first (Flow set to stay
+ * silent, no address, no token), then the channel's state.
+ */
+export function describeReach(ha, now = Date.now()) {
+  if (ha?.state === undefined) return describeChannelState(ha, now);
+  if (ha.nudges_on === false) return 'Nothing is sent: Flow is set to stay silent until asked.';
+  if (!ha.url) return 'Not set up.';
+  if (!ha.token_set) return 'No token. Paste one to use Home Assistant.';
+  return describeChannelState(ha, now);
 }
 
 /** Why a request to Home Assistant came to nothing (`error` of POST /nudges/test or /nudges/channel/devices), in words. */
