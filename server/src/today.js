@@ -593,13 +593,16 @@ export function readBriefingFacts(db, now, deps) {
 
 /**
  * GET /api/briefing and "brief me", "how did today go": read, never pushed. The review's closing
- * question is said once a day (review L7): the day it was said is kept in kv `briefing_asked`, the
- * one write here, bookkeeping (journal.js uncounted: no revision moves, no audit line). → briefingOf's answer
+ * question is said once a day where it is said aloud (review L7): `remember` (POST /api/say, a write
+ * already) keeps the day it was said in kv `briefing_asked`, bookkeeping (journal.js uncounted: no
+ * revision moves, no audit line). GET /api/briefing reads that day and writes nothing (N17): read on
+ * the page, the question is left out once it was said aloud, and is shown again on each read before.
+ * → briefingOf's answer
  */
-export function readBriefing(db, now, deps, kind) {
+export function readBriefing(db, now, deps, kind, { remember = false } = {}) {
   const facts = readBriefingFacts(db, now, deps);
   const { asks, ...out } = briefingOf(kind, { ...facts, asked: getKv(db, 'briefing_asked') === facts.day }, now);
-  if (asks) uncounted(db, () => setKv(db, 'briefing_asked', facts.day));
+  if (asks && remember) uncounted(db, () => setKv(db, 'briefing_asked', facts.day));
   return out;
 }
 

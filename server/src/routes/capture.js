@@ -158,7 +158,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     obligations: (now) => readObligations(db, now, planDeps),
     check: (now, query) => checkFreedom(db, now, planDeps, query),
     explain: (now) => explainRecommendation(db, now, planDeps),
-    briefing: (now, kind) => readBriefing(db, now, planDeps, kind),
+    briefing: (now, kind) => readBriefing(db, now, planDeps, kind, { remember: true }),
     dayClear: (now) => readDayClear(db, now, planDeps),
   };
   app.post('/api/say', handle(async (req, res) => {

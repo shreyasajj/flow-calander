@@ -128,6 +128,7 @@ describe('today', () => {
       assert.ok(data.lines.every((l) => typeof l.term === 'string'));
     }
     assert.ok((await get('/briefing?kind=morning')).data.lines.some((l) => l.term === 'work_hours'));
+    assert.ok((await get('/briefing?kind=evening')).data.spoken.includes('Anything on your mind?'), 'a read remembers nothing (N17): asked again until it is said aloud');
     for (const p of ['/briefing', '/briefing?kind=weekly', '/briefing?kind=']) {
       const { status, data } = await get(p);
       assert.equal(status, 400, p);
@@ -138,10 +139,12 @@ describe('today', () => {
       assert.equal(status, 200, text);
       assert.equal(data.results[0].topic, text === 'brief me' ? 'brief_morning' : 'brief_evening');
       assert.equal(typeof data.spoken, 'string');
+      if (text === 'how did today go') assert.ok(data.spoken.includes('Anything on your mind?'), 'asked aloud the first time');
     }
     assert.equal((await get('/revision')).data.revision, rev.revision, 'asking moves no revision');
-    // The closing question was said by the first review: not again this day (review L7).
+    // The closing question was said aloud by "how did today go": not again this day, aloud or read (review L7).
     for (let i = 0; i < 2; i++) assert.ok(!(await get('/briefing?kind=evening')).data.spoken.includes('Anything on your mind?'));
+    assert.ok(!(await post('/say', { text: 'how did today go' })).data.spoken.includes('Anything on your mind?'));
     await del(`/tasks/${created.task.id}`);
   });
 
