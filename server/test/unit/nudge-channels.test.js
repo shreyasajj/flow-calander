@@ -411,7 +411,37 @@ test('a row answered, or the switch turned off, between the pass and the send: c
   assert.equal(delivery(db, 'n5').status, 'cancelled');
 });
 
-test('a nudge that ended, by an answer or by the clock with no pass run, is cleared: at most three tries, one success, none after', async () => {
+test('a clear that fails for three minutes and then goes through: cleared, while the notification may still be up', async () => {
+  const db = setup();
+  sentNudge(db, 'n1', { expires: T0 + 60 * MIN });
+  owe(db, 'n1', 'sent', { attempts: 1, sent_at: T0 });
+  db.prepare("UPDATE nudges SET status = 'answered' WHERE id = 'n1'").run();
+  const clock = { now: T0 };
+  const { calls, deps } = channel(db, { answer: () => (clock.now < T0 + 3 * MIN ? { throw: 'TimeoutError' } : { status: 200 }) });
+  for (clock.now = T0; clock.now < T0 + 20 * MIN; clock.now += 10 * 1000) await deliver(db, clock.now, deps);
+  assert.equal(delivery(db, 'n1').status, 'withdrawn');
+  assert.equal(delivery(db, 'n1').error, null, 'cleared, not given up');
+  assert.equal(calls.length, 4, 'at 0, 30 seconds, 2.5 and 7.5 minutes');
+  assert.equal(delivery(db, 'n1').withdrawn_at, T0 + 450 * 1000);
+});
+
+test('one request of a tick is kept for a level 3 send: clears never crowd out a fixed date', async () => {
+  const db = setup();
+  for (const id of ['c1', 'c2', 'c3']) {
+    sentNudge(db, id, { status: 'answered' });
+    owe(db, id, 'sent', { attempts: 1, sent_at: T0 - MIN });
+  }
+  sentNudge(db, 'last');
+  db.prepare("UPDATE nudges SET kind = 'last_call', level = 3 WHERE id = 'last'").run();
+  owe(db, 'last');
+  const { calls, deps } = channel(db);
+  await deliver(db, T0, deps);
+  assert.deepEqual(calls.map((c) => c.body.data.tag), ['flow-c1', 'flow-c2', 'flow-last']);
+  await deliver(db, T0 + 1000, deps);
+  assert.deepEqual(calls.slice(3).map((c) => c.body.data.tag), ['flow-c3'], 'no level 3 owed: the clears have every request');
+});
+
+test('a nudge that ended, by an answer or by the clock with no pass run, is cleared: tried again as a send is, one success, none after', async () => {
   const db = setup();
   sentNudge(db, 'n1', { expires: T0 + 5 * MIN });
   owe(db, 'n1', 'sent', { attempts: 1, sent_at: T0 });
@@ -419,16 +449,21 @@ test('a nudge that ended, by an answer or by the clock with no pass run, is clea
   const { calls, deps } = channel(db, { answer: () => (fails-- > 0 ? { throw: 'TypeError' } : { status: 200 }) });
   await deliver(db, T0 + 4 * MIN, deps);
   assert.equal(calls.length, 0, 'it stands: nothing is cleared');
-  for (let i = 0; i < 6; i++) await deliver(db, T0 + 5 * MIN + i, deps);
-  assert.equal(calls.length, 3);
+  const at = [];
+  for (let t = T0 + 5 * MIN; t < T0 + 15 * MIN; t += 10 * 1000) {
+    const n = calls.length;
+    await deliver(db, t, deps);
+    if (calls.length > n) at.push((t - T0 - 5 * MIN) / 1000);
+  }
+  assert.deepEqual(at, [0, 30, 150], 'its time passed: three tries, 30 seconds and 2 minutes apart');
   assert.ok(calls.every((c) => c.body.message === 'clear_notification' && c.body.data.tag === 'flow-n1'));
-  assert.deepEqual(delivery(db, 'n1'), { status: 'withdrawn', attempts: 1, next_attempt_at: null, sent_at: T0, withdrawn_at: T0 + 5 * MIN + 2, error: null });
-  // Three failures: given up.
-  sentNudge(db, 'n2', { status: 'resolved' });
+  assert.deepEqual(delivery(db, 'n1'), { status: 'withdrawn', attempts: 1, next_attempt_at: null, sent_at: T0, withdrawn_at: T0 + 5 * MIN + 150 * 1000, error: null });
+  // Failing past its time and three tries: given up.
+  sentNudge(db, 'n2', { status: 'resolved', expires: T0 + 5 * MIN });
   owe(db, 'n2', 'sent', { attempts: 1, sent_at: T0 });
   const down = channel(db, { answer: () => ({ status: 500 }) });
-  for (let i = 0; i < 5; i++) await deliver(db, T0 + 6 * MIN + i, down.deps);
-  assert.equal(down.calls.length, 3);
+  for (let t = T0 + 6 * MIN; t < T0 + 30 * MIN; t += 10 * 1000) await deliver(db, t, down.deps);
+  assert.equal(down.calls.filter((c) => c.body?.message === 'clear_notification').length, 3);
   assert.equal(delivery(db, 'n2').error, 'clear_failed');
   // Refused: no request; withdrawn as it is.
   sentNudge(db, 'n3', { status: 'resolved' });

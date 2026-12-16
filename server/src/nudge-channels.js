@@ -194,7 +194,10 @@ export const sentThrough = (db, id) => Boolean(db.prepare("SELECT 1 FROM nudge_d
 export const STALE_SENDING_MS = 10 * 1000;
 /** After a failed attempt, the next one: 30 seconds, 2 minutes, then every 5 minutes. */
 export const BACKOFF_MS = [30 * 1000, 2 * MIN, 5 * MIN];
-/** A clear is asked for at most this many times. */
+/**
+ * A clear that fails is asked for again after BACKOFF_MS, as a send is, while the nudge's notification
+ * may still be up (until its expires_at, when it removes itself, row 9) and at least this many times.
+ */
 export const CLEAR_TRIES = 3;
 /** The test notification's clear is owed (kv, its attempts so far) once its button was pressed. */
 const TEST_CLEAR_KEY = 'nudges_test_clear';
@@ -371,11 +374,13 @@ export async function deliver(db, now, deps, { limit = 3 } = {}) {
     for (const r of rows) {
       const live = stands(r, now);
       const stale = r.delivery === 'sending' && now - r.next_attempt_at >= STALE_SENDING_MS;
-      if (r.delivery === 'withdrawn') clears.push({ ...r, tries: Number(r.error?.slice('clear:'.length)) || 0 });
+      if (r.delivery === 'withdrawn') {
+        if (r.next_attempt_at == null || r.next_attempt_at <= now) clears.push({ ...r, tries: Number(r.error?.slice('clear:'.length)) || 0 });
+      }
       else if (r.delivery === 'sent' || stale) {
         // It reached Home Assistant, or may have: a clear is owed once it no longer stands; one in doubt that stands is tried again, same tag.
         if (!live) {
-          set(r.id, { status: 'withdrawn', withdrawn_at: null, error: 'clear:0' });
+          set(r.id, { status: 'withdrawn', withdrawn_at: null, next_attempt_at: null, error: 'clear:0' });
           clears.push({ ...r, tries: 0 });
         } else if (stale) {
           set(r.id, { status: 'failed', next_attempt_at: now });
@@ -384,7 +389,7 @@ export async function deliver(db, now, deps, { limit = 3 } = {}) {
       } else if (r.delivery === 'sending') continue;
       else if (!live && inDoubt(r)) {
         // It may have reached Home Assistant (no status came back): cleared as a sent one is.
-        set(r.id, { status: 'withdrawn', withdrawn_at: null, error: 'clear:0' });
+        set(r.id, { status: 'withdrawn', withdrawn_at: null, next_attempt_at: null, error: 'clear:0' });
         clears.push({ ...r, tries: 0 });
       } else if (r.delivery === 'cancelled') continue;
       else if (!live || !sending || (r.delivery === 'failed' && r.next_attempt_at >= r.expires_at)) set(r.id, { status: 'cancelled', next_attempt_at: null });
@@ -397,27 +402,32 @@ export async function deliver(db, now, deps, { limit = 3 } = {}) {
     }
   })();
   const log = (outcome, result) => deps.log?.(`nudge home_assistant ${outcome}: ${errorOf(result)}`);
+  // One request of the tick is kept for a level 3 send when one is owed (a fixed date at stake goes before any clear).
+  const reserve = sends.some((r) => r.level >= 3) ? 1 : 0;
 
-  // (2) Clears: each marked before its request; three tries, then given up.
+  // (2) Clears: each marked before its request; a failure is tried again after 30 seconds, 2 minutes,
+  // then every 5 minutes, until the notification's own time has passed and three were tried.
   for (const r of clears) {
     if (!reachable) {
       set(r.id, { withdrawn_at: now, error: ch.ready ? 'refused' : 'not_set' });
       out.withdrawn += 1;
       continue;
     }
-    if (left <= 0) break;
+    if (left <= reserve) break;
     const tries = r.tries + 1;
-    set(r.id, { error: `clear:${tries}` });
+    // Marked with its next try before the request: a restart in the middle waits as a failure would.
+    const next = now + BACKOFF_MS[Math.min(tries - 1, BACKOFF_MS.length - 1)];
+    set(r.id, { error: `clear:${tries}`, next_attempt_at: next });
     const result = await request(clearRequest(ch.ha, ch.token, tagOf(r.id)));
     const outcome = recordOutcome(db, now, result);
-    if (outcome === 'ok' || tries >= CLEAR_TRIES) {
-      set(r.id, { withdrawn_at: now, error: outcome === 'ok' ? null : 'clear_failed' });
+    if (outcome === 'ok' || (tries >= CLEAR_TRIES && next >= r.expires_at)) {
+      set(r.id, { withdrawn_at: now, next_attempt_at: null, error: outcome === 'ok' ? null : 'clear_failed' });
       out.withdrawn += 1;
     }
     if (outcome !== 'ok') log(outcome, result);
   }
   // The test notification is taken away once its button was pressed.
-  if (testClear !== undefined && left > 0) {
+  if (testClear !== undefined && left > reserve) {
     if (!reachable) deleteKv(db, TEST_CLEAR_KEY);
     else {
       const tries = Number(testClear) + 1;
@@ -435,7 +445,7 @@ export async function deliver(db, now, deps, { limit = 3 } = {}) {
       speakSet(r.id, { status: 'cancelled' });
       continue;
     }
-    if (left <= 0) break;
+    if (left <= reserve) break;
     speakSet(r.id, { status: 'sent', attempts: 1, sent_at: now });
     const result = await request(speakRequest(ch.ha.url, ch.token, ch.speaker, wordsAt(db, r, now).body));
     const outcome = outcomeOf(result);

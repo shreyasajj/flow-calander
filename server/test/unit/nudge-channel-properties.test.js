@@ -283,7 +283,7 @@ async function walk(seed) {
       if (!ch.active) assert.deepEqual(made.map((r) => r.nudge_id), [], `${label}: a row made while the channel was not active`);
       for (const c of mine.filter((x) => x.kind === 'notify')) assert.ok(c.on && !c.refused, `${label}: a message sent with the switch off or refused`);
     });
-    L.check('N27 withdrawn on every channel it reached: a clear only once it stopped standing, only for what may have reached it, at most three, one success', label, () => {
+    L.check('N27 withdrawn on every channel it reached: a clear only once it stopped standing, only for what may have reached it, tried again no sooner than 30 seconds, past three only before its time, one success', label, () => {
       for (const c of mine.filter((x) => x.kind === 'clear')) {
         assert.ok(!c.standing, `${label}: ${c.tag} cleared while it stands`);
         assert.ok(calls.some((x) => x.kind === 'notify' && x.tag === c.tag), `${label}: ${c.tag} cleared though never sent`);
@@ -291,7 +291,8 @@ async function walk(seed) {
       const tags = new Set(calls.filter((x) => x.kind === 'clear').map((x) => x.tag));
       for (const tag of tags) {
         const clears = calls.filter((x) => x.kind === 'clear' && x.tag === tag);
-        assert.ok(clears.length <= 3, `${label}: ${tag} cleared ${clears.length} times`);
+        for (const c of clears.slice(3)) assert.ok(c.at < c.expires_at, `${label}: ${tag} cleared a fourth time after its time`);
+        for (let i = 1; i < clears.length; i++) assert.ok(clears[i].at - clears[i - 1].at >= 30 * 1000, `${label}: ${tag} cleared again within 30 seconds`);
         assert.ok(clears.filter((x) => x.outcome === 'ok').length <= 1, `${label}: ${tag} cleared twice`);
       }
       if (restarted) return;
