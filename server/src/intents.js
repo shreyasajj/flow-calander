@@ -11,7 +11,7 @@
 // Takes the database as an argument; never imports ./db.js; never calls a model.
 
 import { UndoError, describeBlocked } from './undo.js';
-import { theOne, offers, needsYou, repeatOne, whyOne, answerOne, quietByVoice } from './nudge-voice.js';
+import { theOne, offers, needsYou, repeatOne, whyOne, noneSaid, answerOne, quietByVoice } from './nudge-voice.js';
 import { sayTime, midnight, dayWords, atTime, untilTime, list, q, minutesWords, capital, reasonWords } from './words.js';
 
 /** "9 AM", "9:30 AM", "12 PM" (words.js): kept here for those that read it from here. */
@@ -165,11 +165,18 @@ function nudgeIntent(db, intent, sentence, text, now, open) {
   const one = theOne(db, now);
   if (intent === 'focus_start') return one && /^start (?:it|that)$/.test(sentence) && offers(one, 'start') ? 'nudge_start' : undefined;
   if (intent === 'quiet_on') {
-    // "Quiet" alone (said as "quiet please" it is asked for): in context or in a session, else a thought.
+    // "Quiet" alone (said as "quiet please" it is asked for): in context or in a session, else nothing
+    // was said to be quiet about (D29; review L6: answered, never kept as a thought).
     const alone = sentence === 'quiet' && !/\bplease\b/i.test(text);
-    return !alone || one || open ? intent : null;
+    return !alone || one || open ? intent : 'nudge_none';
   }
-  if (!one) return intent === 'why' ? 'why' : null;
+  // Out of context, a sentence that only answers what was just said ("why", "not now", "later", "got
+  // it", "let it slip": D27, D29) is told nothing was said, and is not kept as a thought (review L6). A
+  // longer sentence that starts with such a word ("later I'll call Sam") matches no intent: a thought.
+  if (!one) {
+    if (intent === 'why') return 'why';
+    return intent === 'why_alone' ? 'nudge_why' : intent;
+  }
   if (intent === 'why') {
     const asked = db.prepare("SELECT text FROM captures WHERE kind = 'command' AND created_at > ?").all(one.sent_at).some((c) => matchIntent(c.text) === 'next_action');
     return asked ? 'why' : 'nudge_why';
@@ -612,6 +619,7 @@ const ANSWERS = {
   nudges_read: (db, now, deps) => needsYou(db, now, { dayClear: deps.dayClear }),
   nudge_repeat: (db, now) => repeatOne(db, now),
   nudge_why: (db, now) => whyOne(db, now),
+  nudge_none: () => noneSaid(),
 };
 
 /** The P5 questions: deps.today(now), deps.obligations(now), deps.check(now, query), deps.explain(now). */
@@ -663,6 +671,7 @@ export function runIntent(db, intent, deps) {
     const { spoken, topic, items, data } = QUESTIONS[intent](deps.text ?? '', deps);
     return { spoken, results: [{ type: 'answer', action: 'found', topic, items, data }] };
   }
-  const { spoken, items, data } = ANSWERS[intent](db, now, deps);
-  return { spoken, results: [{ type: 'answer', action: 'found', topic: intent, items, ...(data ? { data } : {}) }] };
+  // "Found", unless nothing was said to answer (nudge-voice.js NONE_SAID: review L6).
+  const { spoken, items, data, action = 'found' } = ANSWERS[intent](db, now, deps);
+  return { spoken, results: [{ type: 'answer', action, topic: intent, items, ...(data ? { data } : {}) }] };
 }

@@ -48,15 +48,18 @@ export function needsYou(db, now, { dayClear = () => null } = {}) {
 /** "What did you say": the one, as its detail (the owner asked: titles are said). */
 export function repeatOne(db, now) {
   const one = theOne(db, now);
-  if (!one) return answer(NONE_SAID, 'nudge_repeat');
+  if (!one) return none(NONE_SAID, 'nudge_repeat');
   const { nudge } = explainNudge(db, now, one.id);
   return answer(nudge.detail, 'nudge_repeat', { nudge: nudge.id });
 }
 
+/** "Quiet" alone with nothing said and no session (review L6): nothing was said to answer. */
+export const noneSaid = () => none(NONE_SAID, 'nudge_none');
+
 /** "Why did you say that", and "why" in context: the one's reason in one sentence. */
 export function whyOne(db, now) {
   const one = theOne(db, now);
-  if (!one) return answer(NONE_SAID, 'nudge_why');
+  if (!one) return none(NONE_SAID, 'nudge_why');
   const { because, nudge } = explainNudge(db, now, one.id);
   return answer(because, 'nudge_why', { nudge: nudge.id });
 }

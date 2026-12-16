@@ -380,7 +380,7 @@ const QUESTIONS = {
 };
 /** Near misses: each stays a thought, captured and interpreted as usual. */
 const STILL_THOUGHTS = [
-  'why', 'Why?', 'why did the build fail', 'why not go to the lake', 'why that plumber never called back is a mystery',
+  'why did the build fail', 'why not go to the lake', 'why that plumber never called back is a mystery',
   'what should I do about the roof', 'what should I do next week', 'what now for the garden', 'what should I do',
   'am I free on Friday', 'how long do I have to wait for the plumber', 'free', 'I am free after the call', 'free the bike from the shed',
   'give me another idea for the hallway', 'I have two hours free', 'two hours of gardening on Sunday', 'do I have time',
@@ -404,9 +404,10 @@ test('each listed question is recognised', () => {
 });
 
 test('a near miss of a question is a thought', () => {
-  // "Why" alone is matched, and a thought unless a nudge was just said (7b): with none, resolved to nothing.
   const { db } = setup();
   for (const s of STILL_THOUGHTS) assert.equal(resolveIntent(db, matchIntent(s), s, NOW), null, s);
+  // "Why" alone is matched: in context the one's reason, with nothing said told so (review L6), never a thought.
+  for (const s of ['why', 'Why?']) assert.equal(resolveIntent(db, matchIntent(s), s, NOW), 'nudge_why', s);
 });
 
 test('a length is read from digits and from words', () => {
@@ -942,14 +943,17 @@ test('7b: reading is always a question; the short answers are commands only in c
   for (const s of ['anything I should know', 'what did you say', 'why did you say that', 'be quiet', 'quiet please', 'quiet for an hour', 'you can talk again', 'quiet until tomorrow']) {
     assert.equal(r(s), matchIntent(s), `${s}: always`);
   }
-  for (const s of ['not now', 'later', 'got it', 'let it slip', 'why', 'quiet']) assert.equal(r(s), null, `${s}: a thought with nothing said`);
+  // With nothing said: told so, never a thought (review L6).
+  for (const [s, intent] of [['not now', 'nudge_not_now'], ['later', 'nudge_not_now'], ['got it', 'nudge_ack'], ['let it slip', 'nudge_let_slip'], ['why', 'nudge_why'], ['quiet', 'nudge_none']]) {
+    assert.equal(r(s), intent, `${s}: nothing was said`);
+  }
   assert.equal(r('why that'), 'why', 'the recommendation, as before');
   assert.equal(r('start it'), 'focus_start', 'the focus start, as before');
   // A quiet one, one over a quarter hour ago, one answered: still no context.
   saidNudge(db, { id: 'q', quiet: 1 });
   saidNudge(db, { id: 'old', ago: 16 * 60 * 1000 });
   saidNudge(db, { id: 'done', status: 'answered' });
-  assert.equal(r('not now'), null);
+  assert.equal(r('not now'), 'nudge_not_now', 'answered: nothing was said');
   // An up-next said with sound four minutes ago: in context.
   saidNudge(db, { id: 'up', ago: 4 * 60 * 1000, subject: 't1' });
   assert.equal(r('not now'), 'nudge_not_now');
@@ -960,7 +964,7 @@ test('7b: reading is always a question; the short answers are commands only in c
   assert.equal(r('start it'), 'nudge_start');
   assert.equal(r('start working on report'), 'focus_start', 'a name is the focus start');
   assert.equal(r('quiet'), 'quiet_on');
-  assert.equal(r('not now', NOW + 12 * 60 * 1000), null, 'a quarter hour later it is a thought again');
+  assert.equal(r('quiet', NOW + 12 * 60 * 1000), 'nudge_none', 'a quarter hour later nothing was said');
   db.prepare("INSERT INTO captures (id, text, kind, status, next_attempt_at, created_at) VALUES ('c1', 'what should I do now', 'command', 'processed', 0, ?)").run(NOW - 60 * 1000);
   assert.equal(r('why that'), 'why', 'a recommendation asked for since: that is what "why that" asks about');
   // A last call: not now is a command (it says how to let the date go); let it slip is offered.

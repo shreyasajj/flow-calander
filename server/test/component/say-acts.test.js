@@ -204,15 +204,34 @@ describe('nudges by voice (7b)', () => {
   };
   const task = async (title) => (await send('POST', '/tasks', { title, duration_minutes: 60, deadline: Date.now() + 5 * 60 * MIN, deadline_kind: 'hard' })).data.task;
 
-  test('with nothing said in the last 15 minutes, each sentence that needs context is a thought and changes no nudge', async () => {
+  test('with nothing said in the last 15 minutes, each sentence that needs context says so, keeps no thought and changes no nudge (review L6)', async () => {
     const t = await task('Water the ferns');
     const id = said('stale', { taskId: t.id, ago: 20 * MIN });
-    for (const text of ['not now', 'later', 'got it', 'let it slip', 'why', 'quiet']) {
+    const thoughts = () => {
+      const db = new Database(path.join(server.dataDir, 'flow.db'), { readonly: true });
+      try {
+        return db.prepare("SELECT COUNT(*) AS n FROM captures WHERE kind = 'capture'").get().n;
+      } finally {
+        db.close();
+      }
+    };
+    const before = thoughts();
+    for (const text of ['not now', 'later', 'got it', 'let it slip', 'why', 'quiet', 'Quiet.', 'Later!']) {
+      const { status, data } = await sayIt(text);
+      assert.equal(status, 200, text);
+      assert.equal(data.capture.status, 'processed', text);
+      assert.match(data.spoken, /^I have not said anything in the last 15 minutes\./, text);
+      assert.equal(data.results[0].action, 'none', text);
+    }
+    assert.equal(thoughts(), before, 'no thought kept');
+    assert.deepEqual(row(id), { status: 'sent', answer: null, answered_via: null, silenced_until: null });
+    // A thought that merely starts with such a word is a thought.
+    for (const text of ['later I need to call the plumber', 'why is the sky blue', 'got it from the store, the blue paint', 'quiet morning walk by the river']) {
       const { status, data } = await sayIt(text);
       assert.equal(status, 201, text);
       assert.equal(data.capture.kind ?? 'capture', 'capture', text);
     }
-    assert.deepEqual(row(id), { status: 'sent', answer: null, answered_via: null, silenced_until: null });
+    assert.equal(thoughts(), before + 4);
   });
 
   test('with one said: not now answers it once, a retry is done once, and what did you say changes nothing', async () => {

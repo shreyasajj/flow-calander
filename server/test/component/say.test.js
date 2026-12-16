@@ -299,7 +299,8 @@ describe('questions (P5)', () => {
     const { subject, reasons } = why.results[0].data;
     assert.deepEqual([subject.kind, subject.task_id ?? null, subject.title ?? null], [what.kind, what.task_id ?? null, what.title ?? null]);
     assert.deepEqual(reasons, what.reason);
-    assert.equal((await sayIt({ text: 'why' })).status, 201, 'a lone "why" is a thought');
+    const alone = await sayIt({ text: 'why' });
+    assert.deepEqual([alone.status, alone.data.spoken], [200, 'I have not said anything in the last 15 minutes.'], 'a lone "why" with nothing said: told so, never a thought (review L6)');
     await server.api(`/tasks/${created.task.id}`, { method: 'DELETE' });
   });
 
