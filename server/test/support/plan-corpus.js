@@ -1275,6 +1275,14 @@ export const MAX_SCALE = 3;
 export const YARDSTICK_SPREAD = 0.5;
 /** A case fails at this many times its recorded quiet cost (scaled like the budget), so a doubling fails on the quiet machine (proved: every absolute case timed twice failed). */
 export const REGRESSION = 1.5;
+/**
+ * The machine-independent budget: a case with a recorded quiet cost fails when its reading ÷ the
+ * yardstick's passes its recorded ratio (quiet cost ÷ YARDSTICK_MS) by this factor, so a faster machine
+ * tightens the limit and a regression cannot hide behind the scale. Judged from RATIO_FROM_MS of quiet
+ * cost up: below a millisecond the CPU clock's grain is a large share of the reading.
+ */
+export const RATIO_SLACK = 1.3;
+export const RATIO_FROM_MS = 1;
 
 let yardDb = null;
 /** The yardstick's own table: 2000 seeded rows, made once per process. */
@@ -1354,31 +1362,50 @@ export function yardstick() {
  * scale = max(1, the lower yardstick ÷ base); the limit is `budget(min(scale, MAX_SCALE))`: never
  * tighter than written, never looser than three times. Not judged when the scale is past MAX_SCALE or
  * the two readings differ by more than half. A budget that is a ratio of two readings taken side by
- * side (`ratio`) is judged however slow the machine, since both sides slow together. Pure.
+ * side (`ratio`) is judged however slow the machine, since both sides slow together. With `quiet`
+ * (the case's cost on the quiet machine, RATIO_FROM_MS or more), the reading ÷ the yardstick must also
+ * stay within RATIO_SLACK of quiet ÷ base, on a fast machine too. Pure.
  * → { verdict: 'pass' | 'fail' | 'not_judged', limit, scale, why }
  */
-export function judgeBudget({ ms, budget, yardstick: [before, after], base = YARDSTICK_MS, ratio = false }) {
+export function judgeBudget({ ms, budget, yardstick: [before, after], base = YARDSTICK_MS, ratio = false, quiet }) {
   const low = Math.min(before, after);
   const scale = Math.max(1, low / base);
-  const limit = budget(Math.min(scale, MAX_SCALE));
-  const yard = `yardstick ${before.toFixed(1)} ms before, ${after.toFixed(1)} after, quiet ${base} ms`;
+  let limit = budget(Math.min(scale, MAX_SCALE));
+  let yard = `yardstick ${before.toFixed(1)} ms before, ${after.toFixed(1)} after, quiet ${base} ms`;
   if (Math.max(before, after) - low > YARDSTICK_SPREAD * low) return { verdict: 'not_judged', limit, scale, why: `the machine's speed changed during the measurement (${yard})` };
   if (scale > MAX_SCALE && !ratio) return { verdict: 'not_judged', limit, scale, why: `the machine is ${scale.toFixed(1)} times slower than the quiet one (${yard})` };
+  if (quiet !== undefined && quiet >= RATIO_FROM_MS) {
+    const allowed = (quiet / base) * RATIO_SLACK;
+    limit = Math.min(limit, allowed * low);
+    yard += `; ${(ms / low).toFixed(2)} times the yardstick, at most ${allowed.toFixed(2)}`;
+  }
   return { verdict: ms < limit ? 'pass' : 'fail', limit, scale, why: yard };
 }
+
+/** The budgets not judged in this process, said again as the last thing the file prints, so no summary can hide them. */
+const notJudged = [];
+const banner = () => {
+  if (!notJudged.length) return;
+  const line = '!'.repeat(72);
+  console.log([line, `!! ${notJudged.length} PERFORMANCE BUDGET${notJudged.length === 1 ? '' : 'S'} NOT JUDGED: this run says nothing about ${notJudged.length === 1 ? 'it' : 'them'}.`,
+    ...notJudged.map((x) => `!!   ${x}`), '!! Run `npm run test:perf --prefix server` alone with PERF_STRICT=1 to judge them.', line].join('\n'));
+};
 
 /**
  * What a judgement does to test `t`: a pass is a diagnostic; a failure fails; "not judged" is said
  * loudly and the test is skipped with the reason, or, with PERF_STRICT=1 (the measured runs and CI),
  * fails, so a budget cannot rot unseen. → whether the test may go on
  */
+export { banner as notJudgedBanner, notJudged };
 export function reportBudget(t, what, { lowest, median }, verdict, { strict = process.env.PERF_STRICT === '1', log = console.log } = {}) {
   const read = `${what}: lowest ${lowest.toFixed(2)} ms of CPU (median ${median.toFixed(2)}), limit ${verdict.limit.toFixed(1)} ms at scale ${verdict.scale.toFixed(2)}`;
   if (verdict.verdict === 'not_judged') {
     const said = `NOT JUDGED: ${read}; ${verdict.why}`;
     if (strict) assert.fail(`${said} (PERF_STRICT=1)`);
     log(said);
-    t.skip(`not judged: ${verdict.why}`);
+    if (!notJudged.length) process.once('exit', banner);
+    notJudged.push(`${what}: ${verdict.why}`);
+    t.skip(`NOT JUDGED: ${verdict.why}`);
     return false;
   }
   assert.ok(verdict.verdict === 'pass', `${read}; ${verdict.why}`);
@@ -1402,7 +1429,7 @@ export function withinBudget(t, what, fn, budget, { runs = 9, quiet } = {}) {
   const m = cpuLowest(fn, runs);
   const after = yardstick();
   const limit = typeof budget === 'function' ? budget : limitOf(budget, quiet);
-  const judged = reportBudget(t, what, m, judgeBudget({ ms: m.lowest, budget: limit, yardstick: [before, after] }));
+  const judged = reportBudget(t, what, m, judgeBudget({ ms: m.lowest, budget: limit, yardstick: [before, after], quiet }));
   return { ...m, judged };
 }
 
