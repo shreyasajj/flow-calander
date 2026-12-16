@@ -6,6 +6,7 @@ import { timeAgo } from '../utils.js';
 import { platform } from '../platform.js';
 import DayShape from './DayShape.jsx';
 import Changes from './Changes.jsx';
+import { ReachSection } from './Reach.jsx';
 
 const DAYS = [
   ['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'],
@@ -550,7 +551,7 @@ const withOvernight = (hours) => Object.fromEntries(Object.entries(hours).map(([
   return [key, endsNextDay(rest) ? { ...rest, overnight: true } : rest];
 }));
 
-export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null }) {
+export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null, canNudges = false }) {
   // A server from P4 on (it describes its days): hours may pass midnight, and day shape has a section.
   const p4 = dayInfo !== null;
   const [refused, setRefused] = useState({}); // { workHours: ['mon'], … } named by a refused save
@@ -632,6 +633,7 @@ export default function Settings({ settings, buddies, auth, refresh, notify, day
         <SourcesSection notify={notify} refresh={refresh} />
         <PublishSection notify={notify} />
         <IntegrationsSection auth={auth} notify={notify} />
+        <ReachSection canNudges={canNudges} notify={notify} />
         <BuddiesSection buddies={buddies} refresh={refresh} notify={notify} />
         <Changes buddies={buddies} refresh={refresh} notify={notify} />
       </div>

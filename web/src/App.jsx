@@ -688,6 +688,7 @@ export default function App() {
             onOpenNudges={openNotifications}
             onQuiet={quietChanged}
             taskMap={taskMap}
+            canBrief={can.brief === true}
           />
         )}
         {shown === 'calendar' && (
@@ -732,7 +733,7 @@ export default function App() {
         )}
         {shown === 'settings' && (
           <>
-            <Settings settings={settings} buddies={buddies} auth={auth} refresh={refresh} notify={notify} dayInfo={dayInfo} />
+            <Settings settings={settings} buddies={buddies} auth={auth} refresh={refresh} notify={notify} dayInfo={dayInfo} canNudges={canNudges} />
             {auth.required && <button className="btn" onClick={signOut}>Sign out</button>}
           </>
         )}

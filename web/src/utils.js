@@ -797,3 +797,82 @@ export function describeRefusal(r, now = Date.now()) {
 
 /** Whether a refused extension is refused only for a hard date it would cost: then, and only then, it may be taken anyway. */
 export const costsAHardDate = (r) => !r.stop && (r.late ?? []).some((l) => l.deadline_kind === 'hard');
+
+// ---------- When Flow is closed: Home Assistant (a server from 7b on, docs/API.md §4f) ----------
+
+/**
+ * The channel's state in one plain line (GET /nudges/channel `home_assistant`): "Working.", "Not tested
+ * yet.", "Home Assistant has not answered since 15:10.", "Home Assistant refused the token.", "Off.". A
+ * state this page does not know is "Not known.", never shown as working.
+ */
+export function describeChannelState(ha, now = Date.now()) {
+  switch (ha?.state) {
+    case 'off': return 'Off.';
+    case 'untested': return 'Not tested yet.';
+    case 'ok': return 'Working.';
+    case 'failing': return ha.last_ok_at != null ? `Home Assistant has not answered since ${fmtWhen(ha.last_ok_at, now)}.` : 'Home Assistant has not answered.';
+    case 'refused': return 'Home Assistant refused the token.';
+    default: return 'Not known.';
+  }
+}
+
+/** Why a request to Home Assistant came to nothing (`error` of POST /nudges/test or /nudges/channel/devices), in words. */
+const CHANNEL_ERRORS = {
+  not_set: 'Enter the address and the token first.',
+  unreachable: 'Flow could not reach that address.',
+  refused: 'Home Assistant refused the token.',
+  no_service: 'Home Assistant does not know that device.',
+};
+export const describeChannelError = (error) => CHANNEL_ERRORS[error] ?? 'Home Assistant answered in a way Flow does not know.';
+
+/** POST /nudges/test in words: "Sent. Check your phone." or why not. */
+export const describeChannelTest = (reply) => (reply?.ok ? 'Sent. Check your phone.' : describeChannelError(reply?.error));
+
+/** A refused save of `notify` (PUT /settings `fields`), in words, or null when no field of it was named. */
+export function describeNotifyRefusal(fields = {}) {
+  const named = Object.entries(fields ?? {}).filter(([k]) => k.startsWith('notify.'));
+  if (!named.length) return null;
+  const [key, why] = named[0];
+  if (why === 'not_ready') return key.startsWith('notify.speaker') ? 'The speaker needs its entity (and, for a media player, a voice).' : 'Flow needs the address, the phone and the token first.';
+  if (key.endsWith('.url')) return 'Flow cannot use that address: it starts with http:// or https://, with nothing after a path.';
+  if (key.endsWith('.service')) return 'That is not the name of a notify service (like mobile_app_pixel_9).';
+  if (key.endsWith('.entity') || key.endsWith('.tts')) return 'That is not an entity (like media_player.kitchen).';
+  return `Flow cannot use that (${key}).`;
+}
+
+/**
+ * What Home Assistant needs so the buttons on a notification answer Flow (docs/HOME_ASSISTANT.md §5.3),
+ * with this server's address filled in: the rest_command and the one automation.
+ */
+export function relayYaml(origin) {
+  return `# configuration.yaml
+rest_command:
+  flow_nudge_answer:
+    url: "${origin}/api/nudges/answer"
+    method: post
+    content_type: "application/json"
+    timeout: 10
+    headers:
+      authorization: !secret flow_notify_token
+    payload: '{"action": "{{ action }}"}'
+
+# One automation (in the automation editor: Edit in YAML)
+alias: Flow notification buttons
+triggers:
+  - trigger: event
+    event_type: mobile_app_notification_action
+conditions:
+  - condition: template
+    value_template: "{{ trigger.event.data.action.startswith('FLOW_') }}"
+actions:
+  - action: rest_command.flow_nudge_answer
+    data:
+      action: "{{ trigger.event.data.action }}"
+`;
+}
+
+/** Which brief Today offers at `now` (the plan's clock, setWhenZone): the day in brief before 5 PM, the day in review from then. */
+export function briefKind(now = Date.now(), zone = whenZone) {
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', ...(zone ? { timeZone: zone } : {}) }).format(now));
+  return hour < 17 ? 'morning' : 'evening';
+}

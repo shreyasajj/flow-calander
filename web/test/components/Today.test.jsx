@@ -453,3 +453,61 @@ describe('<Today> what is in the way of a date (7a)', () => {
     expect(await screen.findByText("30m doesn't fit")).toBeInTheDocument();
   });
 });
+
+describe('<Today> the day in brief (7b, can.brief)', () => {
+  const spoken = 'One commitment: ‘Dentist’ at 3 PM. Work from 9 AM to 5 PM.';
+  // The plan's clock is UTC here; Date alone is faked, so the hour is fixed and nothing else waits.
+  const at = (h) => vi.useFakeTimers({ now: Date.UTC(2030, 0, 7, h), toFake: ['Date'] });
+
+  it('a quiet link, read only when opened (each time), showing the server\'s words; asked again it closes', async () => {
+    at(9);
+    const server = installFakeServer({ routes: { 'GET /briefing': (req) => ({ kind: new URL(req.url).searchParams.get('kind'), lines: [], spoken }) } });
+    render(<Today today={todayInfo(Date.now(), { zone: 'UTC' })} onOpenTask={() => {}} canBrief />);
+    const link = screen.getByRole('button', { name: 'Today in brief' });
+    expect(server.calls.filter((c) => c.path === '/briefing')).toHaveLength(0);
+    await userEvent.click(link);
+    expect(await screen.findByText(spoken)).toBeInTheDocument();
+    expect(server.calls.filter((c) => c.path === '/briefing').map((c) => new URL(c.url).searchParams.get('kind'))).toEqual(['morning']);
+    await userEvent.click(link);
+    expect(screen.queryByText(spoken)).toBeNull();
+    await userEvent.click(link);
+    expect(await screen.findByText(spoken)).toBeInTheDocument();
+    expect(server.calls.filter((c) => c.path === '/briefing')).toHaveLength(2);
+  });
+
+  it('from 5 PM on the plan\'s clock it is the day in review', async () => {
+    at(18);
+    const server = installFakeServer({ routes: { 'GET /briefing': { kind: 'evening', lines: [], spoken: 'Done today: ‘Report’.' } } });
+    render(<Today today={todayInfo(Date.now(), { zone: 'UTC' })} onOpenTask={() => {}} canBrief />);
+    await userEvent.click(screen.getByRole('button', { name: 'The day in review' }));
+    expect(await screen.findByText('Done today: ‘Report’.')).toBeInTheDocument();
+    expect(new URL(server.calls.find((c) => c.path === '/briefing').url).searchParams.get('kind')).toBe('evening');
+  });
+
+  it('a failure is said; a server without the route loses the link; offline, or an older server, there is none', async () => {
+    at(9);
+    installFakeServer({ routes: { 'GET /briefing': fail(500, 'boom') } });
+    const { unmount } = render(<Today today={todayInfo(Date.now(), { zone: 'UTC' })} onOpenTask={() => {}} canBrief />);
+    await userEvent.click(screen.getByRole('button', { name: 'Today in brief' }));
+    expect(await screen.findByText("Couldn't read it: boom")).toBeInTheDocument();
+    unmount();
+    installFakeServer({ routes: { 'GET /briefing': () => { throw new TypeError('Failed to fetch'); } } });
+    const second = render(<Today today={todayInfo(Date.now(), { zone: 'UTC' })} onOpenTask={() => {}} canBrief />);
+    await userEvent.click(screen.getByRole('button', { name: 'Today in brief' }));
+    expect(await screen.findByText('Flow could not reach the server.')).toBeInTheDocument();
+    second.unmount();
+    installFakeServer();
+    const third = render(<Today today={todayInfo(Date.now(), { zone: 'UTC' })} onOpenTask={() => {}} canBrief />);
+    await userEvent.click(screen.getByRole('button', { name: 'Today in brief' }));
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Today in brief' })).toBeNull());
+    third.unmount();
+    render(<Today today={todayInfo(Date.now(), { zone: 'UTC' })} onOpenTask={() => {}} canBrief offline />);
+    expect(screen.queryByRole('button', { name: 'Today in brief' })).toBeNull();
+  });
+
+  it('nothing about a brief without can.brief', () => {
+    at(9);
+    render(<Today today={todayInfo(Date.now(), { zone: 'UTC' })} onOpenTask={() => {}} />);
+    expect(screen.queryByRole('button', { name: /in brief|in review/ })).toBeNull();
+  });
+});
