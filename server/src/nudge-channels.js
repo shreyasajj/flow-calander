@@ -190,6 +190,14 @@ export function channelView(db, now, deps) {
 /** Whether a nudge was given to Home Assistant (a delivery row of any status): only such a nudge can be answered by a notify token. */
 export const sentThrough = (db, id) => Boolean(db.prepare("SELECT 1 FROM nudge_deliveries WHERE nudge_id = ? AND channel = 'home_assistant'").get(id));
 
+/**
+ * A gentle nudge (below level 3, not a time to leave) is given to Home Assistant for this long after it
+ * was said, and not later: a reminder hours late is noise (it stays in Flow's list). A `leave` and a
+ * level 3 are tried until their time.
+ */
+export const LATE_AFTER_MS = 15 * MIN;
+const late = (r, now) => r.level < 3 && r.kind !== 'leave' && now - r.sent_at > LATE_AFTER_MS;
+
 /** How long an attempt may stay `sending` before it is taken to have failed (a restart, a crash): past the request's own timeout. */
 export const STALE_SENDING_MS = 10 * 1000;
 /** After a failed attempt, the next one: 30 seconds, 2 minutes, then every 5 minutes. */
@@ -382,7 +390,8 @@ export async function deliver(db, now, deps, { limit = 3 } = {}) {
         if (!live) {
           set(r.id, { status: 'withdrawn', withdrawn_at: null, next_attempt_at: null, error: 'clear:0' });
           clears.push({ ...r, tries: 0 });
-        } else if (stale) {
+        } else if (stale && late(r, now)) set(r.id, { status: 'cancelled', next_attempt_at: null });
+        else if (stale) {
           set(r.id, { status: 'failed', next_attempt_at: now });
           sends.push(r);
         }
@@ -392,7 +401,7 @@ export async function deliver(db, now, deps, { limit = 3 } = {}) {
         set(r.id, { status: 'withdrawn', withdrawn_at: null, next_attempt_at: null, error: 'clear:0' });
         clears.push({ ...r, tries: 0 });
       } else if (r.delivery === 'cancelled') continue;
-      else if (!live || !sending || (r.delivery === 'failed' && r.next_attempt_at >= r.expires_at)) set(r.id, { status: 'cancelled', next_attempt_at: null });
+      else if (!live || !sending || late(r, now) || (r.delivery === 'failed' && r.next_attempt_at >= r.expires_at)) set(r.id, { status: 'cancelled', next_attempt_at: null });
       else if (blocked) {
         if (r.delivery !== 'refused') set(r.id, { status: 'refused', next_attempt_at: null });
       } else if (r.delivery === 'refused') {

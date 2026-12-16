@@ -325,6 +325,29 @@ test('a send that timed out may have been shown: once the nudge is answered it i
   assert.deepEqual([delivery(db, 'n3').status, delivery(db, 'n4').status], ['cancelled', 'cancelled']);
 });
 
+test('a gentle nudge is not given to Home Assistant more than 15 minutes after it was said; a time to leave and a level 3 are, until their time', async () => {
+  const db = setup();
+  const kinds = { gentle: ['up_next', 1], leave: ['leave', 2], last: ['last_call', 3] };
+  for (const [id, [kind, level]] of Object.entries(kinds)) {
+    sentNudge(db, id, { expires: T0 + 6 * 60 * MIN });
+    db.prepare('UPDATE nudges SET kind = ?, level = ? WHERE id = ?').run(kind, level, id);
+    owe(db, id);
+  }
+  // Home Assistant fails at T, through the night, and is back five hours later.
+  const { calls, deps, clock } = timed(db, (n, req, at) => (at < T0 + 5 * 60 * MIN ? { throw: 'TypeError' } : { status: 200 }));
+  for (clock.now = T0; clock.now < T0 + 6 * 60 * MIN - MIN; clock.now += MIN) await deliver(db, clock.now, deps);
+  const notifies = (id) => calls.filter((c) => c.body?.data?.tag === `flow-${id}` && c.body.message !== 'clear_notification');
+  assert.ok(notifies('gentle').length > 0);
+  assert.ok(notifies('gentle').every((c) => c.at <= T0 + 15 * MIN), 'no notify for the gentle one after 15 minutes');
+  assert.equal(delivery(db, 'gentle').status, 'cancelled');
+  assert.deepEqual([delivery(db, 'leave').status, delivery(db, 'last').status], ['sent', 'sent']);
+  assert.ok(delivery(db, 'leave').sent_at >= T0 + 5 * 60 * MIN && delivery(db, 'leave').sent_at <= T0 + 5 * 60 * MIN + 5 * MIN, 'at its next try once Home Assistant is back');
+  // Its attempts got no answer, so it may have been shown: once it stops standing it is cleared.
+  db.prepare("UPDATE nudges SET status = 'answered' WHERE id = 'gentle'").run();
+  await deliver(db, clock.now, deps);
+  assert.deepEqual(calls.at(-1).body, { message: 'clear_notification', data: { tag: 'flow-gentle' } });
+});
+
 test('unreachable is tried again after 30 seconds, 2 minutes, 5 minutes, and never at or after expires_at', async () => {
   const db = setup();
   sentNudge(db, 'n1', { expires: T0 + 13 * MIN });

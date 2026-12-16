@@ -96,7 +96,7 @@ async function walk(seed) {
     const row = db.prepare('SELECT * FROM nudges WHERE id = ?').get(id);
     const ch = channelOf(db, deps);
     const kind = init.method === 'GET' ? (url.endsWith('/api/services') ? 'list' : 'probe') : !url.includes('/notify/') ? 'speak' : body.message === 'clear_notification' ? 'clear' : 'notify';
-    const call = { at: now, kind, tag, id, body: init.body ?? '', standing: stands(row, now), expires_at: row?.expires_at,
+    const call = { at: now, kind, tag, id, body: init.body ?? '', standing: stands(row, now), expires_at: row?.expires_at, level: row?.level, nudgeKind: row?.kind, said_at: row?.sent_at,
       on: ch.on, refused: BLOCKED.has(ch.record.state), titles: notify.homeAssistant.titles, configured: ch.configured, url, outcome: 'unrecorded' };
     calls.push(call);
     if (!ch.configured) breaches.push(`a request with no address or token: ${url}`);
@@ -304,6 +304,7 @@ async function walk(seed) {
     L.check('N28 no repeats: per nudge, requests at most one plus the failures and the unrecorded, one tag, none after a success, none when it does not stand', label, () => {
       for (const c of mine.filter((x) => x.kind === 'notify')) {
         assert.ok(c.standing && c.at < c.expires_at, `${label}: ${c.tag} sent when it did not stand`);
+        if (c.level < 3 && c.nudgeKind !== 'leave') assert.ok(c.at - c.said_at <= 15 * MIN, `${label}: ${c.tag} (gentle) sent ${(c.at - c.said_at) / MIN} minutes after it was said`);
         assert.equal(c.tag, `flow-${c.id}`);
       }
       const ids = new Set(mine.filter((x) => x.kind === 'notify').map((x) => x.id));
