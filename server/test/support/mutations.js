@@ -116,7 +116,7 @@ export const MUTATIONS = {
   // Phase 7 Task 7: what Flow says (nudge-properties.test.js).
   'a gentle nudge is said in a session': {
     file: 'nudge-properties.test.js',
-    edits: [['src/nudges.js', "const holding = (nudge.level >= 3 ? ['night'] : CONTEXTS)", "const holding = (nudge.level >= 3 ? ['night'] : nudge.level === 1 ? ['night', 'time_off', 'quiet'] : CONTEXTS)"]],
+    edits: [['src/nudges.js', "const holding = (atStake(nudge) ? ['night'] : CONTEXTS)", "const holding = (atStake(nudge) ? ['night'] : nudge.level === 1 ? ['night', 'time_off', 'quiet'] : CONTEXTS)"]],
     must: ['N2 not while it cannot matter: nothing at night but a leave at level 2, nothing gentle (a gentle leave too) in a session, time off or quiet, level 0 never sounds'],
   },
   'every event is announced at level 2': {
@@ -228,7 +228,7 @@ export const MUTATIONS = {
   'every pin is level 2': {
     file: 'nudge-properties.test.js',
     edits: [['src/nudges.js', 'level: way ? 2 : 1, estimated: false', 'level: 2, estimated: false']],
-    must: ['N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, and a day has at most one per event or pin start'],
+    must: ['N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9), and a day has at most one per event or pin start or date'],
   },
   // Phase 7b E6: the phone's prediction knows when a task cannot be worked on, and is what the pass says.
   'the prediction ignores whether the task can be worked on': {
@@ -283,7 +283,7 @@ export const MUTATIONS = {
   },
   'a nudge that ended is never cleared': {
     file: 'nudge-channel-properties.test.js',
-    edits: [['src/nudge-channels.js', "          set(r.id, { status: 'withdrawn', withdrawn_at: null, error: 'clear:0' });\n          clears.push({ ...r, tries: 0 });\n", '']],
+    edits: [['src/nudge-channels.js', "        if (!live) {\n          set(r.id, { status: 'withdrawn', withdrawn_at: null, next_attempt_at: null, error: 'clear:0' });\n          clears.push({ ...r, tries: 0 });\n        } else", '        if (false) {\n        } else']],
     must: ['what Flow says outside Flow (60 seeds × 40 steps)'],
   },
   'what Home Assistant accepted is sent again': {
