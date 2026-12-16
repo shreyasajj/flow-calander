@@ -62,6 +62,12 @@ test('the answers each kind offers, with their buttons', () => {
   assert.deepEqual(actions('at_risk'), [{ verb: 'ack', title: 'OK' }, { verb: 'let_slip', title: 'Let it slip' }]);
 });
 
+test('a last call that only now keeps says now (E1)', () => {
+  assert.deepEqual(say('last_call', [{ term: 'latest_start', at: at(0, 14, 30), now: true }, FRIDAY], { subject: task('r') }),
+    ['The last moment to start', 'Starting now keeps a fixed date. Any later and it does not fit.', 'Starting ‘Report’ now keeps Friday 12 PM. Any later and it does not fit.']);
+  assert.equal(becauseWords('last_call', [{ term: 'latest_start', at: at(0, 14, 30), now: true }, FRIDAY], { now: NOW, titles: TITLES, subject: task('r') }), 'Started any later than now, ‘Report’ does not fit before Friday 12 PM.');
+});
+
 test('an estimate says about', () => {
   const [, body, detail] = say('last_call', [{ term: 'latest_start', at: at(0, 15, 40) }, FRIDAY], { subject: task('r'), estimated: true });
   assert.equal(body, 'Starting by about 3:40 PM keeps a fixed date. After that it does not fit.');

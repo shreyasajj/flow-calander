@@ -3,7 +3,8 @@ process.env.TZ = 'UTC';
 // start of everything with a date (obligationsOf).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CLASSES, classOf, isOwed, obligationsOf, confirmLatest, MIN_MARGIN_MINUTES } from '../../src/obligations.js';
+import { CLASSES, classOf, isOwed, obligationsOf, confirmLatest, confirmLatestWhy, MIN_MARGIN_MINUTES } from '../../src/obligations.js';
+import { CONFIRM_PLANS } from '../../src/nudges.js';
 import { CONTEXTS } from '../../src/profile.js';
 import { planSchedule } from '../../src/plan.js';
 
@@ -288,12 +289,13 @@ test('confirmLatest: two whole plans say the latest start is true; one the rest 
   const p = planSchedule({ ...inp, previous: [{ id: 'b0', task_id: 'r', start_ts: at(0, 12, 30), end_ts: at(0, 14, 30), seq: 0, locked: 0 }], makeId: () => 'x' });
   assert.equal(one(inp, p)('r').latest_start, at(0, 13, 15));
   assert.equal(confirmLatest(inp, p, r, at(0, 13, 15)), at(0, 13, 15));
-  // Not the latest: a quarter hour later still meets it (one earlier: unconfirmed), or it does not
-  // meet it (one later: the step back finds the true one).
-  assert.equal(confirmLatest(inp, p, r, at(0, 13)), null);
+  // Not the latest: a quarter hour later still meets it (one earlier: the step forward finds the
+  // true one, E1), or it does not meet it (one later: the step back finds the true one).
+  assert.equal(confirmLatest(inp, p, r, at(0, 13)), at(0, 13, 15));
   assert.equal(confirmLatest(inp, p, r, at(0, 13, 30)), at(0, 13, 15));
-  // Never before now; far later, found by halving.
-  assert.equal(confirmLatest({ ...inp, now: at(0, 13, 20) }, p, r, at(0, 13, 30)), null);
+  // Never before now: at 1:20 PM no step from now meets it, and its block running since 12:30 PM
+  // does: only now keeps it (E1). Far later, found by halving.
+  assert.deepEqual(confirmLatestWhy({ ...inp, now: at(0, 13, 20) }, p, r, at(0, 13, 30)), { at: at(0, 13, 30), why: 'now' });
   assert.equal(confirmLatest(inp, p, r, at(0, 15, 45)), at(0, 13, 15));
   // A shared budget of plans: spent by each, and when it runs out the latest start stays unconfirmed.
   const budget = { plans: 3 };
@@ -303,4 +305,65 @@ test('confirmLatest: two whole plans say the latest start is true; one the rest 
   assert.equal(budget.plans, 0);
   // Anything else a plan throws is thrown on.
   assert.throws(() => confirmLatest({ ...inp, tasks: null }, p, r, at(0, 13, 15)), TypeError);
+});
+
+// ---------- E1: the true last moment, later or now ----------
+
+/** Whether `r`, not startable before `from`, meets its date in a plan made with `p`'s blocks kept (as confirmLatest asks). */
+const meetsFrom = (inp, p, r, from) => !planSchedule({
+  ...inp, tasks: inp.tasks.map((t) => (t.id === r.id ? { ...t, earliest_start_ts: from } : t)),
+  previous: p.blocks.filter((b) => b.task_id !== r.id || b.start_ts >= from), options: false, makeId: () => 'x',
+}).issues.some((i) => i.task_id === r.id && ['hard_deadline_miss', 'window_too_small'].includes(i.kind));
+
+test('a date the planner still meets an hour after the quick latest start is confirmed at the later moment, and not a step after it', () => {
+  // Three dates on one day: the quick check gives the others their time first and says 1 PM for the
+  // one due at 3 PM; the whole planner puts the others earlier, so it can start as late as 2 PM.
+  const tasks = [hard('u', 60, at(0, 15)), hard('s', 120, at(0, 16)), hard('r', 60, at(0, 17))];
+  const inp = input(tasks, { now: at(0, 9) });
+  const p = planSchedule({ ...inp, makeId: () => 'b' });
+  const quick = one(inp, p)('u').latest_start;
+  assert.equal(quick, at(0, 13));
+  const budget = { plans: 100 };
+  assert.deepEqual(confirmLatestWhy(inp, p, tasks[0], quick, budget), { at: at(0, 14), why: 'confirmed' });
+  assert.ok(100 - budget.plans <= 8, `${100 - budget.plans} plans`);
+  assert.deepEqual([meetsFrom(inp, p, tasks[0], at(0, 14)), meetsFrom(inp, p, tasks[0], at(0, 14, 15))], [true, false]);
+});
+
+test('forty minutes before a latest start the rest of the plan needs now: confirmed as now', () => {
+  // An hour due 11:30 AM, its block running since 9 AM; ninety minutes due 12:15 PM after it. At
+  // 9:20 AM the quick check says 10 AM; started at 9:30 AM or later, the other date takes the time first.
+  const r = hard('r', 60, at(0, 11, 30));
+  const inp = input([r, hard('s', 90, at(0, 12, 15))], { now: at(0, 9, 20) });
+  const first = planSchedule({ ...inp, now: at(0, 9), makeId: (() => { let n = 0; return () => `b${++n}`; })() });
+  assert.deepEqual(first.blocks.map((b) => [b.task_id, b.start_ts]), [['r', at(0, 9)], ['s', at(0, 10)]]);
+  const p = planSchedule({ ...inp, previous: first.blocks, makeId: () => 'x' });
+  assert.deepEqual(p.issues, []);
+  assert.equal(one(inp, p)('r').latest_start, at(0, 10));
+  assert.deepEqual(confirmLatestWhy(inp, p, r, at(0, 10)), { at: at(0, 9, 30), why: 'now' });
+  assert.equal(meetsFrom(inp, p, r, at(0, 9, 30)), false);
+});
+
+test('two fixed dates near at once share the budget: the sooner is confirmed, the other is said with about when the plans run out', () => {
+  // At 11:15 AM the quick check says 11:30 AM for the date at 2 PM and noon for the one at 3 PM: both
+  // near their last call, each found by searching forward (six plans each), soonest date first. The
+  // reading's budget stays CONFIRM_PLANS: out of plans was under one in ten of the walk's last calls
+  // after the forward search (E1), so the per-task budget was not built.
+  const tasks = [hard('t0', 60, at(0, 15)), hard('t1', 120, at(0, 15)), hard('t2', 30, at(0, 12)), hard('t3', 30, at(0, 14))];
+  const inp = input(tasks, { now: at(0, 11, 15) });
+  const p = planSchedule({ ...inp, makeId: () => 'b' });
+  assert.deepEqual(['t3', 't0'].map((id) => one(inp, p)(id).latest_start), [at(0, 11, 30), at(0, 12)]);
+  const budget = { plans: CONFIRM_PLANS };
+  const answers = ['t3', 't0'].map((id) => confirmLatestWhy(inp, p, tasks.find((t) => t.id === id), one(inp, p)(id).latest_start, budget));
+  assert.deepEqual(answers, [{ at: at(0, 13, 30), why: 'confirmed' }, { at: null, why: 'out_of_plans' }]);
+  // With plans enough, the other is confirmed at its own later moment.
+  assert.deepEqual(confirmLatestWhy(inp, p, tasks[0], at(0, 12)), { at: at(0, 14), why: 'confirmed' });
+});
+
+test('a planner that never meets it: unconfirmed, as before', () => {
+  // Ten hours due at noon: no start meets it, and the stored plan does not either.
+  const r = hard('r', 600, at(0, 12));
+  const inp = input([r], { now: at(0, 9) });
+  const p = planSchedule({ ...inp, makeId: () => 'b' });
+  assert.deepEqual(confirmLatestWhy(inp, p, r, at(0, 10)), { at: null, why: 'none_back' });
+  assert.equal(confirmLatest(inp, p, r, at(0, 10)), null);
 });

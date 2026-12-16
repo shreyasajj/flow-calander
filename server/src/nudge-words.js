@@ -86,6 +86,14 @@ const TEMPLATES = {
     return { title: 'A good time to start', body: 'Something with a date is best started now.', detail: `${capital(name)} is due ${due}.${spare(reason) ? ' Starting now leaves room to spare.' : ''}` };
   },
   last_call(reason, { now, name, deadline, estimated }) {
+    // Only now keeps it (E1): the planner found no later moment.
+    if (term(reason, 'latest_start').now) {
+      return {
+        title: 'The last moment to start',
+        body: 'Starting now keeps a fixed date. Any later and it does not fit.',
+        detail: `Starting ${name} now keeps ${dayAndTime(deadline.deadline_ts, now)}. Any later and it does not fit.`,
+      };
+    }
     const by = `${about(estimated)}${sayTime(term(reason, 'latest_start').at)}`;
     return {
       title: 'The last moment to start',
@@ -150,7 +158,7 @@ export function becauseWords(kind, reason, { now, titles = {}, subject = null })
     }
     case 'up_next': return `${capital(name)} is the next thing planned, at ${sayTime(term(reason, 'planned_next').start_ts)}.`;
     case 'start': return spare(reason) ? `${capital(name)} is due ${due}, and starting now leaves room to spare.` : `${capital(name)} is due ${due}, and now is a good time to start.`;
-    case 'last_call': return `Started after ${sayTime(term(reason, 'latest_start').at)}, ${name} does not fit before ${due}.`;
+    case 'last_call': return term(reason, 'latest_start').now ? `Started any later than now, ${name} does not fit before ${due}.` : `Started after ${sayTime(term(reason, 'latest_start').at)}, ${name} does not fit before ${due}.`;
     case 'at_risk': {
       const short = term(reason, 'at_risk').short_minutes;
       return short <= 1 ? `${capital(name)} no longer fits before ${due}.` : `${capital(name)} is ${shortBy(short)} short of ${due}.`;

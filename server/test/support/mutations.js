@@ -364,4 +364,10 @@ export const MUTATIONS = {
     edits: [['test/unit/nudge-service-properties.test.js', "'unevent', 'pin', 'start',", "'unevent', 'start',"]],
     must: ['every rule is judged on the cases it was judged on before'],
   },
+  // E1: a moment found by searching forward is never later than the truth.
+  'the forward search answers a step late': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/obligations.js', "{ at: at + lo * GRID_MS, why: 'confirmed' }", "{ at: at + (lo + 1) * GRID_MS, why: 'confirmed' }"]],
+    must: ['N18 a last call said without "about" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not'],
+  },
 };

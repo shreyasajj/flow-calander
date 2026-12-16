@@ -3216,18 +3216,23 @@ export const NUDGE_RULES = {
     if (!calls.length) return NOT_JUDGED;
     for (const w of calls) {
       const task = c.input.tasks.find((t) => t.id === w.subject.id);
-      const later = w.reason.find((x) => x.term === 'latest_start').at + GRID_MS;
+      const latest = w.reason.find((x) => x.term === 'latest_start');
       const o = c.obligations.find((x) => x.id === task.id);
       const meets = (blocks) => minutesBefore(blocks.filter((b) => b.task_id === task.id), task.deadline_ts, c.input.now) >= o.remaining_minutes;
       assert.ok(meets(c.plan.blocks), `${c.label}: ${w.key}: the plan from now does not meet the date`);
-      // Not started before then: its own blocks before then are let go, and so is what a block of it
+      // Not started before `from`: its own blocks before then are let go, and so is what a block of it
       // running now did (as obligationsOf's checks judge a start that is not now).
-      const result = planFn({
-        ...c.input, tasks: c.input.tasks.map((t) => (t.id === task.id ? { ...t, earliest_start_ts: Math.max(t.earliest_start_ts ?? later, later) } : t)),
-        previous: c.plan.blocks.filter((b) => b.task_id !== task.id || b.start_ts >= later), options: false,
-      });
+      const minutesFrom = (from) => minutesBefore(planFn({
+        ...c.input, tasks: c.input.tasks.map((t) => (t.id === task.id ? { ...t, earliest_start_ts: Math.max(t.earliest_start_ts ?? from, from) } : t)),
+        previous: c.plan.blocks.filter((b) => b.task_id !== task.id || b.start_ts >= from), options: false,
+      }).blocks.filter((b) => b.task_id === task.id), task.deadline_ts, c.input.now);
       const left = task.duration_minutes - (task.done_minutes ?? 0);
-      assert.ok(minutesBefore(result.blocks.filter((b) => b.task_id === task.id), task.deadline_ts, c.input.now) < left, `${c.label}: ${w.key}: not startable until a step after its latest start, the date is still met`);
+      // E1: a moment confirmed later than the quick check's is never later than the truth: from it the
+      // date is met. Only now keeps it (`now`): from its moment, the first grid step after now, it is not.
+      if (!latest.now) assert.ok(minutesFrom(latest.at) >= left, `${c.label}: ${w.key}: not startable until its latest start, the date is not met`);
+      const later = latest.now ? latest.at : latest.at + GRID_MS;
+      assert.ok(minutesFrom(later) < left, `${c.label}: ${w.key}: not startable until ${latest.now ? 'the first step after now' : 'a step after its latest start'}, the date is still met`);
+      assert.ok(w.due_at <= (latest.now ? c.input.now : Math.max(c.input.now, latest.at - 15 * MIN)), `${c.label}: ${w.key}: due after its moment`);
     }
   },
 };

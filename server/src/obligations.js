@@ -437,24 +437,33 @@ export const WHOLE_PLANS = 8;
 export const CONFIRM_BACK_PLANS = 6;
 /** How far back that search reaches: 63 grid steps, under 16 hours. */
 export const CONFIRM_BACK_STEPS = 2 ** CONFIRM_BACK_PLANS - 1;
+/** How far forward confirmLatest looks when the task also meets its date from a step later (E1): 63 grid steps, at most six plans more. */
+export const CONFIRM_FWD_STEPS = 63;
 
 /**
  * The latest start of `task` as the whole planner finds it (the stored blocks as kept positions, no
- * options), from `at`, the quick check's: `at` when the task not started before `at` meets its date
- * and not started before a grid step later does not (two plans). When it does not meet it from `at`
- * (the rest of the plan needs that time too), the latest start up to CONFIRM_BACK_STEPS grid steps
- * earlier, not before now, from which it does, found by halving (at most CONFIRM_BACK_PLANS plans more).
- * null when neither, or when `budget.plans` (shared by the calls of one reading, and spent here) runs
- * out first: the walk's guess stands, unconfirmed. Pure but for the budget.
+ * options), from `at`, the quick check's; null when it is not confirmed. See confirmLatestWhy.
  */
 export function confirmLatest(input, plan, task, at, budget = { plans: Infinity }) {
   return confirmLatestWhy(input, plan, task, at, budget).at;
 }
 
 /**
- * confirmLatest with why it answers as it does (E1): `confirmed` (a moment), or, with `at: null`,
- * `later_also_meets` (it also meets its date from a step after `at`), `none_back` (no step tried
- * back meets it) or `out_of_plans` (the budget ran out). → { at, why }
+ * The latest start of `task` as the whole planner finds it (the stored blocks as kept positions, no
+ * options), from `at`, the quick check's, and why (E1). → { at, why }:
+ * - `confirmed`, `at` a moment from which the task, not started before it, meets its date, and not
+ *   started before a grid step later does not: `at` itself (two plans); when it also meets from a step
+ *   later, the latest such step up to CONFIRM_FWD_STEPS later and no later than the date less what is
+ *   left, found by halving (at most six plans more); when it does not meet from `at` (the rest of the
+ *   plan needs that time too), the latest start up to CONFIRM_BACK_STEPS earlier, not before now, from
+ *   which it does (at most CONFIRM_BACK_PLANS plans more).
+ * - `now`, `at` the first grid step after now: no step back meets it, every step from now on was
+ *   tried, and the stored plan meets the date with the task startable now (its block running): only
+ *   now keeps it.
+ * - with `at: null`: `later_also_meets` (it meets from past the forward search's reach), `none_back`
+ *   (nothing meets it) or `out_of_plans` (`budget.plans`, shared by the calls of one reading and spent
+ *   here, ran out): the walk's guess stands, unconfirmed.
+ * Pure but for the budget.
  */
 export function confirmLatestWhy(input, plan, task, at, budget = { plans: Infinity }) {
   const meets = (from) => {
@@ -465,14 +474,28 @@ export function confirmLatestWhy(input, plan, task, at, budget = { plans: Infini
       ...input, tasks, previous: plan.blocks.filter((b) => b.task_id !== task.id || b.start_ts >= from), options: false, makeId: () => 'what-if',
       ...(input.shape ? { previousShape: plan.shape ?? [], previousRelaxed: plan.relaxed ?? [], past: plan.past ?? input.past } : {}),
     });
-    return !result.issues.some((i) => i.task_id === task.id && (i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small'));
+    return !result.issues.some((i) => i.task_id === task.id && MISSES.has(i.kind));
   };
   try {
-    if (meets(at)) return meets(at + GRID_MS) ? { at: null, why: 'later_also_meets' } : { at, why: 'confirmed' };
+    if (meets(at)) {
+      if (!meets(at + GRID_MS)) return { at, why: 'confirmed' };
+      // The latest step that still meets it, by halving: a later start never meets more. The search
+      // reaches one step past its bound; ending there, the true moment is beyond it (unconfirmed).
+      const bound = Math.max(1, Math.min(CONFIRM_FWD_STEPS, Math.floor((task.deadline_ts - leftOf(task) - at) / GRID_MS)));
+      let lo = 1;
+      let hi = bound + 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (meets(at + mid * GRID_MS)) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo > bound ? { at: null, why: 'later_also_meets' } : { at: at + lo * GRID_MS, why: 'confirmed' };
+    }
     // The fewest steps back from which it meets its date (an earlier start never meets less).
     let found = null;
     let lo = 1;
-    let hi = Math.min(CONFIRM_BACK_STEPS, Math.floor((at - input.now) / GRID_MS));
+    const reach = Math.floor((at - input.now) / GRID_MS);
+    let hi = Math.min(CONFIRM_BACK_STEPS, reach);
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
       if (meets(at - mid * GRID_MS)) {
@@ -480,11 +503,16 @@ export function confirmLatestWhy(input, plan, task, at, budget = { plans: Infini
         hi = mid - 1;
       } else lo = mid + 1;
     }
-    return found === null ? { at: null, why: 'none_back' } : { at: at - found * GRID_MS, why: 'confirmed' };
+    if (found !== null) return { at: at - found * GRID_MS, why: 'confirmed' };
+    // Every grid step from now on fails; now itself was not tried. The stored plan, made with the
+    // task startable now, meets it: the first grid step after now is the last call's moment.
+    const storedMeets = !(plan.issues ?? []).some((i) => i.task_id === task.id && MISSES.has(i.kind));
+    return reach <= CONFIRM_BACK_STEPS && storedMeets ? { at: ceilGrid(input.now + 1), why: 'now' } : { at: null, why: 'none_back' };
   } catch (e) {
     if (e !== OUT_OF_PLANS) throw e;
     return { at: null, why: 'out_of_plans' };
   }
 }
+const MISSES = new Set(['hard_deadline_miss', 'window_too_small']);
 /** Thrown inside confirmLatest when its budget of plans is spent: the answer is then unconfirmed. */
 const OUT_OF_PLANS = Symbol('out of plans');

@@ -146,16 +146,20 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     let call = null;
     if (meets && o.deadline_kind === 'hard' && o.latest_start !== null && o.latest_start > now && o.remaining_minutes > 0) {
       const near = o.latest_start - LAST_CALL_MS <= now + CONFIRM_AHEAD_MS;
-      const confirmed = near ? confirmSafely(input, plan, task, o.latest_start, budget, facts) : null;
+      const answer = near ? confirmSafely(input, plan, task, o.latest_start, budget, facts) : { at: null };
+      const confirmed = answer.at;
+      // Only now keeps it (E1): said at once, until the first grid step after now.
+      const atOnce = answer.why === 'now';
       const latest = confirmed ?? o.latest_start;
       if (latest > now) {
         call = {
           key: key('last_call'), kind: 'last_call', subject, fact: factOf(task), level: confirmed === null ? 2 : 3, estimated: confirmed === null,
           // The confirmation is asked from CONFIRM_AHEAD_MS before the confirmed time, a margin before
           // the unconfirmed one, and a pass comes at least every PASS_EVERY_MS: confirmed, it is said
-          // at its own time; confirmed only when the unconfirmed time has come, it moves to its own.
-          due_at: latest - LAST_CALL_MS - (confirmed === null ? ABOUT_EARLIER_MS : 0), expires_at: latest,
-          reason: [{ term: 'latest_start', at: latest }, deadlineTerm(task)],
+          // at its own time (earlier or later than the quick check's: the row moves, its key stays);
+          // confirmed only when the unconfirmed time has come, it moves to its own.
+          due_at: atOnce ? now : latest - LAST_CALL_MS - (confirmed === null ? ABOUT_EARLIER_MS : 0), expires_at: latest,
+          reason: [{ term: 'latest_start', at: latest, ...(atOnce ? { now: true } : {}) }, deadlineTerm(task)],
         };
       }
     }
@@ -202,8 +206,8 @@ const insideEvent = (input, start, unattended, except = null) => input.events
   .some((x) => x.id !== except && x.title !== TIME_OFF && !unattended.has(x.id) && x.start_ts < start && x.end_ts >= start - LEAVE_AFTER_MS);
 
 /**
- * confirmLatest, or null (unconfirmed: said with "about") when a plan it makes throws; `facts.onError`
- * is told. `facts.onConfirm`, when given, hears { task_id, asked, at, why } of every confirmation (E1).
+ * confirmLatestWhy's { at, why }, or { at: null, why: 'failed' } (unconfirmed: said with "about") when
+ * a plan it makes throws; `facts.onError` is told. `facts.onConfirm`, when given, hears { task_id, asked, at, why } of every confirmation (E1).
  */
 function confirmSafely(input, plan, task, at, budget, { onError = () => {}, onConfirm = () => {} }) {
   let answer;
@@ -214,7 +218,7 @@ function confirmSafely(input, plan, task, at, budget, { onError = () => {}, onCo
     answer = { at: null, why: 'failed' };
   }
   onConfirm({ task_id: task.id, asked: at, at: answer.at, why: answer.why });
-  return answer.at;
+  return answer;
 }
 
 const byKey = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);

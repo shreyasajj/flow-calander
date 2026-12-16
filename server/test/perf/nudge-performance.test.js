@@ -16,7 +16,8 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { replan } from '../../src/scheduler.js';
+import { replan, planInput } from '../../src/scheduler.js';
+import { planSchedule } from '../../src/plan.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { readToday } from '../../src/today.js';
@@ -76,6 +77,44 @@ test('a tick with nothing due costs under 1 ms; a full pass on 200 tasks is with
   const delivering = withinBudget(t, 'delivering with nothing owed', () => deliver(db, later, on), 1, { quiet: 0.035 });
   console.log(`nudges, Home Assistant on: full pass ${fullOn.lowest.toFixed(1)} ms; delivering with nothing owed ${delivering.lowest.toFixed(3)} ms (lowest of nine)`);
   reportBudget(t, `a full pass, Home Assistant on (Today ${today.lowest.toFixed(1)} ms)`, fullOn, judgeBudget({ ms: fullOn.lowest, budget: (scale) => Math.min(today.lowest * 1.5 + 5 * scale, today.lowest * FULL_OVER_TODAY * REGRESSION), yardstick: [onBefore, onAfter], ratio: true }));
+});
+
+test('a pass at which a last call is confirmed: recorded; what the confirmation adds is within ten plans\' time (E1)', (t) => {
+  // Four fixed dates on Monday 7 January 2030. At 11:15 AM two last calls are near their moment, each
+  // confirmed by searching forward (the reading's budget of plans spent on them); at 9 AM none is.
+  const at = (h, m = 0) => Date.UTC(2030, 0, 7, h, m);
+  const deps = { getSettings: () => SETTINGS, refreshSeries: () => {}, makeId: ids('id'), emit: () => {}, actor: 'user' };
+  const setup = (now) => {
+    const db = new Database(':memory:');
+    migrate(db, MIGRATIONS);
+    writeProfile(db, { values: { day_shape: false } }, { now: 0 });
+    applyHours(db, 'work', SETTINGS.workHours, { now: 0, makeId: ids('w') });
+    const insert = db.prepare(`INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, created_at)
+      VALUES (?, ?, 'medium', 'todo', 'work', ?, 30, ?, 'hard', 1)`);
+    for (const [id, minutes, due] of [['t0', 60, at(15)], ['t1', 120, at(15)], ['t2', 30, at(12)], ['t3', 30, at(14)]]) insert.run(id, id, minutes, due);
+    // Sixty undated tasks after them, so a plan weighs what it does on a real list.
+    const filler = db.prepare("INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, created_at) VALUES (?, ?, 'low', 'todo', 'work', 60, 30, 1)");
+    for (let i = 0; i < 60; i++) filler.run(`f${i}`, `f${i}`);
+    replan(db, 'test', now, deps);
+    pass(db, now, deps);
+    return db;
+  };
+  const near = setup(at(11, 15));
+  const far = setup(at(9));
+  const levels = (db) => db.prepare("SELECT subject_id, level FROM nudges WHERE kind = 'last_call' ORDER BY subject_id").all().map((r) => `${r.subject_id} ${r.level}`);
+  assert.ok(levels(near).includes('t3 3'), `confirmed near its moment: ${levels(near)}`);
+  assert.ok(levels(far).every((x) => x.endsWith(' 2')), `none confirmed far from it: ${levels(far)}`);
+  const before = yardstick();
+  // One plan as the confirmation makes it: the task not startable before a moment, the rest kept.
+  const input = planInput(near, at(11, 15), deps);
+  const whatIf = { ...input, tasks: input.tasks.map((x) => (x.id === 't3' ? { ...x, earliest_start_ts: at(13, 30) } : x)), previous: input.previous.filter((b) => b.task_id !== 't3'), options: false, makeId: () => 'what-if' };
+  const plan = cpuLowest(() => planSchedule(whatIf));
+  const confirming = cpuLowest(() => pass(near, at(11, 15), deps));
+  const plain = cpuLowest(() => pass(far, at(9), deps));
+  const after = yardstick();
+  const added = { lowest: Math.max(0, confirming.lowest - plain.lowest), median: Math.max(0, confirming.median - plain.median) };
+  console.log(`nudges, last calls confirmed: a pass ${confirming.lowest.toFixed(2)} ms, one with none near ${plain.lowest.toFixed(2)} ms, one plan ${plan.lowest.toFixed(2)} ms (lowest of nine)`);
+  reportBudget(t, `what confirming adds to a pass (one plan ${plan.lowest.toFixed(2)} ms)`, added, judgeBudget({ ms: added.lowest, budget: () => 10 * plan.lowest, yardstick: [before, after], ratio: true }));
 });
 
 test('no write route runs a pass: only the tick\'s job (tickNudges) calls it, and only index.js calls that', () => {

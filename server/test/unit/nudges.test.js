@@ -203,6 +203,37 @@ test('a soft date gets no last call', () => {
   assert.ok(!kinds(planned(input({ tasks: [report] })).wanted).includes('last_call'));
 });
 
+test('a last call confirmed later moves to its own time and keeps its key (E1)', () => {
+  // Four dates on Monday: at 9 AM the quick check says 11:30 AM for the one due at 2 PM, unconfirmed
+  // (about, level 2, at 11 AM). At 11:15 AM the planner, asked near it, finds 1:30 PM: the row moves to
+  // 1:15 PM at level 3 and keeps its key.
+  const tasks = [
+    task('t0', { deadline_ts: at(0, 15), deadline_kind: 'hard' }), task('t1', { duration_minutes: 120, deadline_ts: at(0, 15), deadline_kind: 'hard' }),
+    task('t2', { duration_minutes: 30, deadline_ts: at(0, 12), deadline_kind: 'hard' }), task('t3', { duration_minutes: 30, deadline_ts: at(0, 14), deadline_kind: 'hard' }),
+  ];
+  const callOf = (wanted) => wanted.find((n) => n.kind === 'last_call' && n.subject.id === 't3');
+  const day = { from: at(0, 0), to: at(1, 0) };
+  const morning = input({ tasks, now: at(0, 9) });
+  const early = callOf(planned(morning).wanted);
+  assert.deepEqual([early.level, early.estimated, early.due_at, early.expires_at], [2, true, at(0, 11), at(0, 11, 30)]);
+  const made = decide([early], [], contextOf({ input: morning }, morning.now), morning.now, { armed: true, doable: new Set(), day, makeId: () => 'row' });
+  const rows = applyDecision([], made, morning.now, { words: () => ({ title: 'T', body: 'B', detail: 'D' }) });
+  const later = input({ tasks, now: at(0, 11, 15) });
+  const close = callOf(planned(later).wanted);
+  assert.deepEqual([close.key, close.level, close.estimated, close.due_at, close.expires_at], [early.key, 3, false, at(0, 13, 15), at(0, 13, 30)]);
+  const moved = decide([close], rows, contextOf({ input: later }, later.now), later.now, { armed: true, doable: new Set(), day, makeId: () => 'new' });
+  assert.deepEqual([moved.create, moved.move.map((m) => [m.id, m.due_at, m.expires_at, m.level])], [[], [['row', at(0, 13, 15), at(0, 13, 30), 3]]]);
+});
+
+test('only now keeps a date: the last call is said at once, at level 3, until the first grid step after now (E1)', () => {
+  // An hour due 11:30 AM whose block has run since 9 AM; ninety minutes due 12:15 PM after it. At 9:20 AM.
+  const tasks = [task('r', { deadline_ts: at(0, 11, 30), deadline_kind: 'hard' }), task('s', { duration_minutes: 90, deadline_ts: at(0, 12, 15), deadline_kind: 'hard' })];
+  const inp = input({ tasks, now: at(0, 9, 20) });
+  const p = planSchedule({ ...inp, previous: [block('b0', 'r', at(0, 9), at(0, 10)), block('b1', 's', at(0, 10), at(0, 11, 30))], makeId: () => 'x' });
+  const call = want(inp, p).find((n) => n.kind === 'last_call' && n.subject.id === 'r');
+  assert.deepEqual([call.level, call.estimated, call.due_at, call.expires_at, call.reason[0]], [3, false, at(0, 9, 20), at(0, 9, 30), { term: 'latest_start', at: at(0, 9, 30), now: true }]);
+});
+
 test('a hard date\'s last call is fifteen minutes before its latest start when confirmed; unconfirmed, at level 2 with about, fifteen earlier still', () => {
   const report = task('report', { duration_minutes: 120, deadline_ts: at(1, 12), deadline_kind: 'hard' });
   const inp = input({ tasks: [report] });
