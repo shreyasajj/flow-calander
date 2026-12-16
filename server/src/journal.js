@@ -273,6 +273,7 @@ const AUDITED = [
   ['*', /^\/day-profiles(\/|$)/, 'Day types changed'],
   ['POST', /^\/sources$/, 'A calendar was added'],
   ['POST', /^\/sources\/[^/]+\/sync$/, 'A calendar was read again'],
+  ['PATCH', /^\/sources\/[^/]+$/, 'Whose calendar it is was changed'],
   ['DELETE', /^\/sources\/[^/]+$/, 'A calendar was removed'],
   ['*', /^\/buddies(\/|$)/, 'Buddies changed'],
   ['POST', /^\/feed-info\/rotate$/, 'The calendar feed link was renewed'],

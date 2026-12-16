@@ -54,7 +54,7 @@ const PROTECTED = [
   ['GET', '/projects'], ['POST', '/projects'], ['PATCH', '/projects/x'], ['DELETE', '/projects/x'],
   ['GET', '/tasks'], ['POST', '/tasks'], ['PATCH', '/tasks/x'], ['DELETE', '/tasks/x'],
   ['GET', '/events'], ['POST', '/events'], ['PATCH', '/events/x'], ['DELETE', '/events/x'],
-  ['GET', '/sources'], ['POST', '/sources'], ['POST', '/sources/x/sync'], ['DELETE', '/sources/x'],
+  ['GET', '/sources'], ['POST', '/sources'], ['POST', '/sources/x/sync'], ['PATCH', '/sources/x'], ['DELETE', '/sources/x'],
   ['GET', '/feed-info'], ['POST', '/feed-info/rotate'],
   ['GET', '/notifications'], ['DELETE', '/notifications'], ['POST', '/notifications/read'],
   ['POST', '/ai/task'], ['POST', '/ai/assist'], ['POST', '/ai/speech'], ['POST', '/ai/test'], ['POST', '/ai/whisper-test'], ['POST', '/ai/transcribe'],

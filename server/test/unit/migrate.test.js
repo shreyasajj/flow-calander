@@ -834,7 +834,7 @@ function atEleven(file = undefined) {
 test('migration 12 adds three columns, changes no row, and the journal\'s triggers hold the new columns', () => {
   const db = atEleven();
   const before = snapshot(db);
-  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['event-attendance']);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 12)).applied, ['event-attendance']);
   const after = snapshot(db);
   assert.deepEqual(Object.keys(after.rows), Object.keys(before.rows), 'no table made or dropped');
   for (const table of Object.keys(before.rows)) {
@@ -849,7 +849,7 @@ test('migration 12 adds three columns, changes no row, and the journal\'s trigge
   assert.deepEqual(columns('calendar_sources').slice(-1), ['own_address']);
   const triggers = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'events'").all().map((t) => t.sql);
   assert.ok(triggers.length > 0 && triggers.every((sql) => sql.includes("'transparent'") && sql.includes("'own_partstat'")), 'the journal\'s images of events hold the new columns');
-  assert.deepEqual(migrate(db, MIGRATIONS).applied, [], 'once');
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 12)).applied, [], 'once');
 });
 
 test('migration 12 failing leaves schema 11, the rows as they were and a backup that opens', () => {
@@ -865,5 +865,24 @@ test('migration 12 failing leaves schema 11, the rows as they were and a backup 
   assert.equal(schemaVersion(backup), 11);
   assert.deepEqual(snapshot(backup).rows, before.rows);
   backup.close();
+  db.close();
+});
+
+// ---------- migration 13: whose calendar it is, as the owner says (Phase 7b, review M9) ----------
+
+test('migration 13 adds one column on calendar_sources and changes no row', () => {
+  const db = atEleven();
+  migrate(db, MIGRATIONS.slice(0, 12));
+  db.prepare("UPDATE calendar_sources SET own_address = 'me@example.com'").run();
+  const before = snapshot(db);
+  assert.deepEqual(migrate(db, MIGRATIONS).applied, ['own-address-given']);
+  const after = snapshot(db);
+  for (const table of Object.keys(before.rows)) {
+    const old = before.rows[table].map((r) => Object.keys(r));
+    assert.deepEqual(after.rows[table].map((r, i) => Object.fromEntries(old[i].map((k) => [k, r[k]]))), before.rows[table], table);
+  }
+  assert.deepEqual(after.rows.calendar_sources.map((r) => [r.own_address, r.own_address_given]), [['me@example.com', null]], 'found from the source, as before');
+  assert.equal(schemaVersion(db), 13);
+  assert.deepEqual(migrate(db, MIGRATIONS).applied, [], 'once');
   db.close();
 });

@@ -415,7 +415,15 @@ const travelOf = (form) => ({ travel_before_minutes: minutesOf(form.travel_befor
  * An imported event is read-only: its calendar manages it. On a server from P4 on (`dayAware`) its
  * travel time is Flow's own and can be set here.
  */
+/** Why an imported event is not announced, said where it is shown (review M9), or null. */
+export function notAnnounced(event) {
+  if (event.transparent) return 'Not announced: marked free.';
+  if (event.own_partstat === 'DECLINED') return 'Not announced: declined.';
+  return null;
+}
+
 function SyncedEventModal({ event, onClose, onSaved, dayAware = false }) {
+  const quiet = notAnnounced(event);
   const [form, setForm] = useState({ travel_before: event.travel_before_minutes || 0, travel_after: event.travel_after_minutes || 0 });
   const [error, setError] = useState('');
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -434,6 +442,7 @@ function SyncedEventModal({ event, onClose, onSaved, dayAware = false }) {
       <Modal title={event.title} onClose={onClose}>
         <form className="form" onSubmit={save}>
           <p className="hint">⇅ Imported from a synced calendar — edit it in the source calendar and it will update here on the next sync.</p>
+          {quiet && <p className="hint">{quiet}</p>}
           <TravelFields form={form} set={set} />
           <p className="hint">Flow keeps this for this event even when the calendar it comes from updates it</p>
           {error && <div className="error">{error}</div>}
@@ -455,6 +464,7 @@ function SyncedEventModal({ event, onClose, onSaved, dayAware = false }) {
             : `${new Date(event.start_ts).toLocaleString()} – ${new Date(event.end_ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`}
         </p>
         <p className="hint">⇅ Imported from a synced calendar — edit it in the source calendar and it will update here on the next sync.</p>
+        {quiet && <p className="hint">{quiet}</p>}
         <div className="modal-actions">
           <span className="spacer" />
           <button type="button" className="btn" onClick={onClose}>Close</button>

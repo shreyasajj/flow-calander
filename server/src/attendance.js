@@ -7,6 +7,9 @@
 // from that calendar is treated as declined: the failure is the behaviour before E1, never a meeting
 // silently dropped.
 
+/** What the owner may give as a calendar's own address: nobody. */
+export const NONE = 'none';
+
 const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 /** A calendar of Google's own (shared, public, imported), not a person's. */
 const NOT_A_PERSON = /@([a-z0-9.-]+\.)?calendar\.google\.com$/;
@@ -32,11 +35,27 @@ function googleAddress(url) {
  * The owner's address for a calendar source, in lower case, or null; the first of: the source's
  * `username` when it is an address (a CalDAV account is usually signed in to by its address); the
  * address in a Google link `…/calendar/ical/<address>/…`; the feed's X-WR-CALNAME when it is an
- * address. A calendar of Google's own (`…@group.calendar.google.com`, `…@import.calendar.google.com`)
+ * address. The owner's own answer (`own_address_given`: an address, or NONE for nobody) comes before
+ * all of them (review M9: a partner's feed is named for the partner). A calendar of Google's own (`…@group.calendar.google.com`, `…@import.calendar.google.com`)
  * is nobody's.
  */
 export function ownAddressOf(source, { calname = null } = {}) {
+  if (source.own_address_given === NONE) return null;
+  if (source.own_address_given) return source.own_address_given;
   return personal(source.username) ?? personal(googleAddress(source.url)) ?? personal(calname);
+}
+
+/**
+ * The owner's answer to "whose calendar is it" for `PATCH /api/sources/:id` (review M9): null (find
+ * it from the source), NONE (nobody: nothing from it is treated as declined), or an address of at most
+ * 254 characters, trimmed and in lower case. → { value } or { error }
+ */
+export function givenAddress(value) {
+  if (value === null) return { value: null };
+  const text = typeof value === 'string' ? value.trim().toLowerCase() : null;
+  if (text === NONE) return { value: NONE };
+  if (text === null || text.length > 254 || !ADDRESS.test(text)) return { error: 'The calendar\'s own address must be an email address, "none", or null' };
+  return { value: text };
 }
 
 /**

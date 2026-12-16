@@ -62,6 +62,18 @@ describe('<EventModal> times and colours', () => {
     const day = new Date(at(11, 0)).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
     expect(screen.getByText(`${day} · all day`)).toBeInTheDocument();
   });
+
+  it('an imported event that is not announced says why where it is shown (review M9)', () => {
+    installFakeServer();
+    const { unmount } = render(<EventModal event={{ ...event, source_id: 's1', transparent: 1 }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByText('Not announced: marked free.')).toBeInTheDocument();
+    unmount();
+    const again = render(<EventModal dayAware event={{ ...event, source_id: 's1', transparent: 0, own_partstat: 'DECLINED' }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByText('Not announced: declined.')).toBeInTheDocument();
+    again.unmount();
+    render(<EventModal event={{ ...event, source_id: 's1', transparent: 0, own_partstat: 'TENTATIVE' }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByText(/Not announced/)).toBeNull();
+  });
 });
 
 describe('<EventModal> unhappy paths', () => {

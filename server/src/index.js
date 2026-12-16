@@ -11,6 +11,7 @@ import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
 import { tickNudges, legacyList, markRead, clearList, pruneNudges, answerNudge, setQuiet } from './nudge-store.js';
 import { trustProxySetting, listenOptions, tickOptions } from './config.js';
+import { givenAddress } from './attendance.js';
 import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape, blockUid } from './sync.js';
 import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
 import { listEvents, getSeries, repeatInfo, seriesFromEvent, seriesDay, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
@@ -462,8 +463,24 @@ app.delete('/api/events/:id', (req, res) => {
 });
 
 // ---------- Calendar sources (ICS / CalDAV import) ----------
+// What is shown of a source: never its password.
+const SOURCE_SHOWN = 'id, name, type, url, username, push_enabled, last_sync_ts, last_error, created_at, own_address, own_address_given';
 app.get('/api/sources', (req, res) => {
-  res.json(db.prepare('SELECT id, name, type, url, username, push_enabled, last_sync_ts, last_error, created_at, own_address FROM calendar_sources ORDER BY created_at').all());
+  res.json(db.prepare(`SELECT ${SOURCE_SHOWN} FROM calendar_sources ORDER BY created_at`).all());
+});
+// Whose calendar it is, as the owner says (review M9): an address, "none" (nothing from it is taken
+// as declined) or null (found from the source again); the source is synced at once so what is
+// announced follows.
+app.patch('/api/sources/:id', async (req, res) => {
+  const body = req.body ?? {};
+  if (!Object.hasOwn(body, 'own_address')) return res.status(400).json({ error: 'Nothing to change: give own_address' });
+  const given = givenAddress(body.own_address);
+  if (given.error) return res.status(400).json({ error: given.error });
+  if (!db.prepare('UPDATE calendar_sources SET own_address_given = ? WHERE id = ?').run(given.value, req.params.id).changes) return res.status(404).json({ error: 'Not found' });
+  const source = db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(req.params.id);
+  const { changed: _, ...result } = await syncSource(source);
+  const schedule = replanNow('calendar.synced', { inputsChanged: true });
+  res.json({ source: db.prepare(`SELECT ${SOURCE_SHOWN} FROM calendar_sources WHERE id = ?`).get(req.params.id), sync: result, schedule });
 });
 app.post('/api/sources', async (req, res) => {
   const { name, type = 'ics', url, username = null, password = null, push_enabled = false } = req.body || {};

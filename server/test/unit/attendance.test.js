@@ -3,7 +3,7 @@
 // frequency; unknown, nothing is treated as declined.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ownAddressOf, attendanceOf } from '../../src/attendance.js';
+import { ownAddressOf, attendanceOf, givenAddress, NONE } from '../../src/attendance.js';
 
 test('the account a CalDAV calendar is signed in to, when it is an address', () => {
   assert.equal(ownAddressOf({ type: 'caldav', username: 'Me@Example.com', url: 'https://dav.example.com/cal/' }), 'me@example.com');
@@ -51,4 +51,17 @@ test('the owner\'s own answer is read from the attendee with the owner\'s addres
   assert.deepEqual(attendanceOf({ transparent: true, attendees: [] }, null), { transparent: 1, own_partstat: null });
   assert.deepEqual(attendanceOf({ transparent: false, attendees: [{ address: 'me@example.com', partstat: null }] }, 'me@example.com'), { transparent: 0, own_partstat: null });
   assert.deepEqual(attendanceOf({}, 'me@example.com'), { transparent: 0, own_partstat: null }, 'an occurrence without the fields');
+});
+
+test('the owner\'s own answer about a calendar comes first: an address, or nobody (review M9)', () => {
+  const partner = { type: 'ics', username: null, url: 'https://calendar.google.com/calendar/ical/partner%40example.com/private-abc123/basic.ics' };
+  assert.equal(ownAddressOf(partner), 'partner@example.com', 'found from the link');
+  assert.equal(ownAddressOf({ ...partner, own_address_given: 'me@example.com' }), 'me@example.com');
+  assert.equal(ownAddressOf({ ...partner, own_address_given: NONE }, { calname: 'partner@example.com' }), null, 'nobody: nothing is declined');
+  assert.equal(ownAddressOf({ ...partner, own_address_given: null }), 'partner@example.com', 'cleared: found again');
+  assert.deepEqual(givenAddress(null), { value: null });
+  assert.deepEqual(givenAddress(' NONE '), { value: NONE });
+  assert.deepEqual(givenAddress(' Me@Example.com '), { value: 'me@example.com' });
+  for (const bad of [undefined, 42, '', 'me', 'a@b', `${'x'.repeat(243)}@example.com`]) assert.ok(givenAddress(bad).error, String(bad));
+  assert.deepEqual(givenAddress(`${'x'.repeat(242)}@example.com`), { value: `${'x'.repeat(242)}@example.com` }, '254 characters');
 });

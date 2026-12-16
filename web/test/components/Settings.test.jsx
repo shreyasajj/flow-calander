@@ -80,6 +80,45 @@ describe('<Settings> happy paths', () => {
     vi.unstubAllGlobals();
   });
 
+  it('a calendar\'s own address: the one found is shown, and the owner can give one, "none", or clear it (review M9)', async () => {
+    let sources = [{ id: 's1', name: 'Partner', type: 'ics', url: 'https://cal.example/p.ics', own_address: 'partner@example.com', own_address_given: null }];
+    const { server, props } = setup({
+      routes: {
+        'GET /sources': () => sources,
+        'PATCH /sources/s1': ({ body }) => {
+          sources = [{ ...sources[0], own_address_given: body.own_address, own_address: body.own_address === 'none' ? null : body.own_address ?? 'partner@example.com' }];
+          return { source: sources[0], sync: { ok: true } };
+        },
+      },
+    });
+    const feeds = section('Calendar feeds');
+    expect(await within(feeds).findByText('Your address in this calendar: partner@example.com, found from the calendar. If it is not yours, give yours.')).toBeInTheDocument();
+    const field = within(feeds).getByLabelText('Your address in Partner');
+    await userEvent.type(field, ' me@example.com ');
+    await userEvent.click(within(feeds).getByRole('button', { name: 'Save address' }));
+    expect(lastCall(server, 'PATCH', '/sources/s1').body).toEqual({ own_address: 'me@example.com' });
+    expect(props.notify).toHaveBeenCalledWith('Saved the address for Partner');
+    expect(await within(feeds).findByText('Your address in this calendar: me@example.com.')).toBeInTheDocument();
+    expect(props.refresh).toHaveBeenCalled();
+    await userEvent.clear(field);
+    await userEvent.type(field, 'none');
+    await userEvent.click(within(feeds).getByRole('button', { name: 'Save address' }));
+    expect(await within(feeds).findByText('Your address in this calendar: none. Nothing from it is treated as declined.')).toBeInTheDocument();
+    await userEvent.clear(field);
+    await userEvent.click(within(feeds).getByRole('button', { name: 'Save address' }));
+    expect(lastCall(server, 'PATCH', '/sources/s1').body).toEqual({ own_address: null });
+    expect(await within(feeds).findByText(/partner@example.com, found from the calendar/)).toBeInTheDocument();
+  });
+
+  it('a calendar with no address known says so; a refused address says why', async () => {
+    setup({ routes: { 'GET /sources': [{ id: 's1', name: 'Other', type: 'ics', url: 'https://cal.example/o.ics', own_address: null, own_address_given: null }], 'PATCH /sources/s1': fail(400, 'The calendar\'s own address must be an email address, "none", or null') } });
+    const feeds = section('Calendar feeds');
+    expect(await within(feeds).findByText('Your address in this calendar: not known. Nothing from it is treated as declined.')).toBeInTheDocument();
+    await userEvent.type(within(feeds).getByLabelText('Your address in Other'), 'me');
+    await userEvent.click(within(feeds).getByRole('button', { name: 'Save address' }));
+    expect(await within(feeds).findByText(/must be an email address/)).toBeInTheDocument();
+  });
+
   it('adds a calendar feed, reports the import and lists it', async () => {
     const source = { id: 's1', name: 'Work', type: 'ics', url: 'https://cal.example/work.ics', last_sync_ts: Date.now(), last_error: null };
     let sources = [];

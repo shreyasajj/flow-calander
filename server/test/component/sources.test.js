@@ -483,4 +483,46 @@ describe('what the owner is not going to (Phase 7b, E1)', () => {
     assert.deepEqual(saidTitles(), ['Accepted sync', 'Declined elsewhere', 'Tentative lunch']);
     assert.deepEqual(nudgeRows().filter((r) => ['Declined review', 'Free entry'].includes(r.title)), [], 'nothing made for them at all');
   });
+
+  test('a partner\'s calendar: the partner declined, the owner accepted; the address it was taken for is shown, and the owner can set it', async () => {
+    // Three hours ahead: clear of the meetings above (a leave is made for the first of meetings that touch).
+    const start = Math.ceil((Date.now() + 180 * MIN) / 1000) * 1000;
+    const feed = (uid) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'X-WR-CALNAME:partner@example.com',
+      ...event(uid, `Dinner ${uid}`, start, 'ATTENDEE;PARTSTAT=DECLINED:mailto:partner@example.com', 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com'),
+      'END:VCALENDAR', ''].join('\r\n');
+    cal.on('GET /partner.ics', { body: feed('p1') });
+    const added = await own.api('/sources', { method: 'POST', body: { name: 'Partner', url: `${cal.url}/partner.ics` } });
+    const id = added.data.source.id;
+    const source = async () => (await own.api('/sources')).data.find((s) => s.id === id);
+    const dinner = async (uid) => (await own.api('/events')).data.find((e) => e.title === `Dinner ${uid}`);
+    // Taken from the feed's own name: the partner's address, shown, so a wrong one can be seen.
+    assert.deepEqual([(await source()).own_address, (await source()).own_address_given], ['partner@example.com', null]);
+    assert.equal((await dinner('p1')).own_partstat, 'DECLINED', 'the partner\'s answer, read as the owner\'s');
+    await new Promise((r) => setTimeout(r, 6 * 150));
+    assert.deepEqual(nudgeRows().filter((r) => r.title === 'Dinner p1'), [], 'nothing made while the address is the partner\'s');
+
+    // The owner gives the address: the next sync reads the owner's own answer, and it is announced.
+    const set = await own.api(`/sources/${id}`, { method: 'PATCH', body: { own_address: ' Me@Example.com ' } });
+    assert.equal(set.status, 200);
+    assert.deepEqual([set.data.source.own_address, set.data.source.own_address_given], ['me@example.com', 'me@example.com']);
+    assert.equal((await dinner('p1')).own_partstat, 'ACCEPTED', 'synced again at once');
+    await waitFor(() => nudgeRows().some((r) => r.title === 'Dinner p1' && r.status === 'pending'), { what: 'the dinner\'s leave to be made' });
+
+    // "none": nothing from this calendar is taken as declined, whatever its name says.
+    cal.on('GET /partner.ics', { body: feed('p2') });
+    const none = await own.api(`/sources/${id}`, { method: 'PATCH', body: { own_address: 'none' } });
+    assert.deepEqual([none.data.source.own_address, none.data.source.own_address_given], [null, 'none']);
+    assert.equal((await dinner('p2')).own_partstat, null);
+
+    // Cleared: found from the feed again.
+    const cleared = await own.api(`/sources/${id}`, { method: 'PATCH', body: { own_address: null } });
+    assert.deepEqual([cleared.data.source.own_address, cleared.data.source.own_address_given], ['partner@example.com', null]);
+
+    for (const bad of ['not an address', 42, 'a@b', `${'x'.repeat(250)}@example.com`]) {
+      assert.equal((await own.api(`/sources/${id}`, { method: 'PATCH', body: { own_address: bad } })).status, 400, String(bad));
+    }
+    assert.equal((await own.api(`/sources/${id}`, { method: 'PATCH', body: {} })).status, 400, 'nothing to change');
+    assert.equal((await own.api('/sources/nope', { method: 'PATCH', body: { own_address: null } })).status, 404);
+    await own.api(`/sources/${id}`, { method: 'DELETE' });
+  });
 });

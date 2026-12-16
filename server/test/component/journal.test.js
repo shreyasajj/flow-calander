@@ -104,6 +104,7 @@ const WRITES = {
   'DELETE /events/x': { leaves: 'act', verb: 'event.delete', call: async () => send('DELETE', `/events/${(await send('POST', '/events', { title: 'Call', start_ts: Date.now() + DAY, end_ts: Date.now() + DAY + 30 * MIN })).data.event.id}`), before: 1 },
   'POST /sources': { leaves: 'audit', says: 'A calendar was added', call: () => send('POST', '/sources', { name: 'Work', url: `${UNREACHABLE}/work.ics` }) },
   'POST /sources/x/sync': { leaves: 'audit', call: async () => send('POST', `/sources/${(await send('POST', '/sources', { name: 'Home', url: `${UNREACHABLE}/home.ics` })).data.source.id}/sync`), before: 1 },
+  'PATCH /sources/x': { leaves: 'audit', says: 'Whose calendar it is was changed', call: async () => send('PATCH', `/sources/${(await send('POST', '/sources', { name: 'Shared', url: `${UNREACHABLE}/shared.ics` })).data.source.id}`, { own_address: 'none' }), before: 1 },
   'DELETE /sources/x': { leaves: 'audit', call: async () => send('DELETE', `/sources/${(await send('POST', '/sources', { name: 'Old', url: `${UNREACHABLE}/old.ics` })).data.source.id}`), before: 1 },
   'POST /feed-info/rotate': { leaves: 'audit', call: () => send('POST', '/feed-info/rotate') },
   'POST /notifications/read': { leaves: 'none', call: () => send('POST', '/notifications/read') },

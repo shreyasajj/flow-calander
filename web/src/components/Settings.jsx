@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { speak } from '../speech.js';
-import { get, post, put, del, serverOrigin } from '../api.js';
+import { get, post, put, patch, del, serverOrigin } from '../api.js';
 import { deviceTimeZone, allTimeZones } from '../timezone.js';
 import { timeAgo } from '../utils.js';
 import { platform } from '../platform.js';
@@ -343,6 +343,46 @@ function IntegrationsSection({ auth, notify }) {
   );
 }
 
+/** What the owner's address in a calendar is said as (review M9). */
+export function ownAddressLine(source) {
+  if (source.own_address_given === 'none') return 'Your address in this calendar: none. Nothing from it is treated as declined.';
+  if (source.own_address_given) return `Your address in this calendar: ${source.own_address_given}.`;
+  if (source.own_address) return `Your address in this calendar: ${source.own_address}, found from the calendar. If it is not yours, give yours.`;
+  return 'Your address in this calendar: not known. Nothing from it is treated as declined.';
+}
+
+/**
+ * The calendar's own address, given by the owner (PATCH /api/sources/:id): an address, "none", or
+ * empty to find it from the calendar again. What is found is shown, so a partner's address taken for
+ * the owner's can be seen.
+ */
+function OwnAddress({ source, notify, saved }) {
+  const [value, setValue] = useState(source.own_address_given ?? '');
+  const [error, setError] = useState('');
+  const save = async (e) => {
+    e.preventDefault();
+    setError('');
+    try {
+      await patch(`/sources/${source.id}`, { own_address: value.trim() === '' ? null : value.trim() });
+      notify(`Saved the address for ${source.name}`);
+      await saved();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+  return (
+    <form className="inline-row" onSubmit={save}>
+      <div className="hint">{ownAddressLine(source)}</div>
+      <label>
+        Your address in {source.name}
+        <input value={value} placeholder="found from the calendar; or none" onChange={(e) => setValue(e.target.value)} />
+      </label>
+      <button type="submit" className="btn">Save address</button>
+      {error && <div className="error">{error}</div>}
+    </form>
+  );
+}
+
 function SourcesSection({ notify, refresh }) {
   const [sources, setSources] = useState([]);
   const [form, setForm] = useState({ name: '', type: 'ics', url: '', username: '', password: '', push_enabled: false });
@@ -414,6 +454,7 @@ function SourcesSection({ notify, refresh }) {
             {s.last_error
               ? <div className="error">Last sync failed: {s.last_error}</div>
               : s.last_sync_ts && <div className="hint">Synced {new Date(s.last_sync_ts).toLocaleTimeString()}</div>}
+            <OwnAddress source={s} notify={notify} saved={async () => { await load(); refresh(); }} />
           </div>
           <button className="btn" onClick={() => sync(s.id)}>Sync</button>
           <button className="btn danger" onClick={() => remove(s.id)}>Remove</button>
