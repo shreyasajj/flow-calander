@@ -6,6 +6,7 @@
 //      FLOW_URL=http://flow.lan:3000 FLOW_TOKEN=flow_… node server/scripts/ha-check.mjs
 //    Optional: HA_CHECK_TEXT, the thought to capture. It creates one capture (named at the end).
 // 2. Answers relayed from the phone, against Flow (§5): what a notify token reaches and what it does not.
+//    It never presses It arrived (FLOW_TEST_OK): only the button pressed on the phone proves the relay.
 //      … FLOW_NOTIFY_TOKEN=flow_… (with FLOW_URL; FLOW_TOKEN, a say token, adds one step)
 // 3. The owner's Home Assistant (§5, the table of what is assumed): sends real notifications to the
 //    real phone, and says so first. It reports what Home Assistant answered; what the phone showed it
@@ -129,9 +130,9 @@ const relaySteps = [
     const r = await relayed({ action: TEST_ACTION }, token);
     return [r.status === 403, r];
   }]] : []),
-  ['It arrived (FLOW_TEST_OK) is heard', async () => {
-    const r = await relayed({ action: TEST_ACTION });
-    return [r.status === 200 && r.data?.ok === true && typeof r.data?.said === 'string' && Object.keys(r.data).length === 3, r];
+  ['an action with no nudge in it is refused', async () => {
+    const r = await relayed({ action: 'FLOW_ACK_' });
+    return [r.status === 400, r];
   }],
 ];
 
@@ -194,7 +195,7 @@ if (voice) {
   }
 }
 if (relay) {
-  console.log('\nAnswers relayed from the phone: what a notify token reaches (the last step tells Flow the buttons work, as pressing It arrived would)');
+  console.log('\nAnswers relayed from the phone: what a notify token reaches. Flow is not told the buttons work: press It arrived on the phone for that.');
   for (const [name, run] of relaySteps) {
     const [passed, r] = await run();
     report(++count, name, passed, r);

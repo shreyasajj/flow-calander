@@ -204,6 +204,11 @@ describe('<ReachSection> the test, the buttons and the state', () => {
     ch.home_assistant.relay_ok_at = Date.now();
     expect(await within(f).findByText('The buttons work.')).toBeInTheDocument();
     expect(within(f).queryByLabelText('The YAML for Home Assistant')).toBeNull();
+    // Still within reach, for a new server address or a new token.
+    await userEvent.click(within(f).getByRole('button', { name: 'The set-up for the buttons' }));
+    expect(within(f).getByLabelText('The YAML for Home Assistant').textContent).toContain('/api/nudges/answer');
+    await userEvent.click(within(f).getByRole('button', { name: 'The set-up for the buttons' }));
+    expect(within(f).queryByLabelText('The YAML for Home Assistant')).toBeNull();
   });
 
   it('it stops looking for the button two minutes after the test', async () => {

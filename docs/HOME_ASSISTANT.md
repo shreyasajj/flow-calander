@@ -236,7 +236,7 @@ actions:
       action: "{{ trigger.event.data.action }}"
 ```
 
-`FLOW_TEST_OK` (the test's button) answers `{ "ok": true, "already": false, "said": "Flow heard that." }` (`already: true` when the relay had been seen before), records that the relay works (`relay_ok_at` in `GET /api/nudges/channel`), and the test notification is cleared at the next tick. From then on nudges carry their buttons. The next tick after any answer clears the nudge's tag on every device that showed it.
+`FLOW_TEST_OK` (the test's button) answers `{ "ok": true, "already": false, "said": "Flow heard that." }` (`already: true` when the relay had been seen before), records that the relay works (`relay_ok_at` in `GET /api/nudges/channel`), and the test notification is cleared at the next tick. From then on nudges carry their buttons. The fold keeps the YAML within reach afterwards ("The set-up for the buttons"): a new server address or a new notify token needs it again, and a new notify token (or one revoked) or another phone makes Flow forget that the buttons work until It arrived is pressed again. The next tick after any answer clears the nudge's tag on every device that showed it.
 
 ### 5.4 A speaker (off by default)
 
@@ -253,7 +253,7 @@ FLOW_URL=http://flow.lan:3000 FLOW_NOTIFY_TOKEN=flow_… node server/scripts/ha-
 HA_URL=http://homeassistant.local:8123 HA_TOKEN=… HA_SERVICE=mobile_app_pixel_9 [HA_SPEAKER=assist_satellite.kitchen] node server/scripts/ha-check.mjs
 ```
 
-The first: an action for a nudge never sent is `404`; the id and verb form is `400`; `GET /api/nudges/pending` is `403`; a `say` token on the answer route is `403`; `FLOW_TEST_OK` is heard (this records that the buttons work, as pressing It arrived would). The second reports what Home Assistant **answered** to each request of §5.6's last column; what the phone **showed** it cannot see, so after each step it prints the one thing you should now see. It never prints a token.
+The first: an action for a nudge never sent is `404`; the id and verb form is `400`; `GET /api/nudges/pending` is `403`; a `say` token on the answer route is `403`; an action with no nudge in it is `400`. It never sends `FLOW_TEST_OK`: that would tell Flow the buttons work when only the press on the phone proves it, so the relay is confirmed by pressing **It arrived** on the phone after **Send a test**. A server with no sign-in configured hears that press too. The second reports what Home Assistant **answered** to each request of §5.6's last column; what the phone **showed** it cannot see, so after each step it prints the one thing you should now see. It never prints a token.
 
 Owner steps, outstanding:
 

@@ -89,6 +89,7 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [speaker, setSpeaker] = useState(null); // the speaker's form while it is open: { entity, tts }
+  const [showRelay, setShowRelay] = useState(false); // the YAML again, once the buttons work (a new server address, a new token)
   const loaded = useRef(false);
 
   const load = () => get('/nudges/channel').then((c) => {
@@ -220,7 +221,14 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
         <button type="button" className="btn" disabled={busy || !ha.service || !ha.token_set} onClick={test}>Send a test</button>
         {tested && <span className="hint" role="status">{tested.said}</span>}
       </div>
-      {ha.service && (relaySeen ? <p className="hint">The buttons work.</p> : <Relay notify={notify} />)}
+      {ha.service && !relaySeen && <Relay notify={notify} />}
+      {ha.service && relaySeen && (
+        <div className="inline-row">
+          <p className="hint">The buttons work.</p>
+          <button type="button" className="link-btn" aria-expanded={showRelay} onClick={() => setShowRelay(!showRelay)}>The set-up for the buttons</button>
+        </div>
+      )}
+      {ha.service && relaySeen && showRelay && <Relay notify={notify} />}
       <label className="workday-toggle">
         <input type="checkbox" checked={Boolean(ha.enabled)} disabled={busy || !canSwitch} onChange={(e) => toggle({ homeAssistant: { enabled: e.target.checked } })} />
         Send Flow's reminders through Home Assistant

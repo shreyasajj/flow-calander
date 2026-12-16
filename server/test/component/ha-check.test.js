@@ -93,7 +93,7 @@ test('a server that cannot be reached is reported, not thrown', async () => {
   assert.ok(!unreachable.stdout.includes(token) && !unreachable.stderr.includes(token));
 });
 
-test('the second part, against Flow: a notify token reaches the one route, for what was sent, and It arrived is heard', async () => {
+test('the second part, against Flow: a notify token reaches the one route, for what was sent, and the relay is not marked as seen', async () => {
   const say = await createToken(['say']);
   const notify = await createToken(['notify']);
   const relay = await runCheck(server.url, undefined, { FLOW_NOTIFY_TOKEN: notify, FLOW_TOKEN: undefined });
@@ -103,7 +103,8 @@ test('the second part, against Flow: a notify token reaches the one route, for w
   assert.equal(both.code, 0, both.stdout + both.stderr);
   assert.equal(both.stdout.split('\n').filter((l) => /^ok\b/.test(l)).length, 8 + 5, 'the voice steps, then five');
   assert.match(both.stdout, /a say token cannot answer a nudge: 403/);
-  assert.ok((await server.api('/nudges/channel')).data.home_assistant.relay_ok_at > 0);
+  assert.equal((await server.api('/nudges/channel')).data.home_assistant.relay_ok_at, null, 'only the button pressed on the phone proves the relay');
+  assert.match(both.stdout, /an action with no nudge in it is refused: 400/);
   for (const secret of [say, notify]) assert.ok(!both.stdout.includes(secret) && !both.stderr.includes(secret));
   const wrong = await runCheck(server.url, undefined, { FLOW_NOTIFY_TOKEN: say, FLOW_TOKEN: undefined });
   assert.equal(wrong.code, 1, 'a say token given as the notify token fails');
