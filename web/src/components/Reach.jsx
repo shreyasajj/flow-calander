@@ -8,6 +8,7 @@ import {
 export const RELAY_POLL_MS = 5000;
 export const RELAY_WAIT_MS = 2 * 60 * 1000;
 const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
+const NEW_ADDRESS = 'Paste the token again for the new address.';
 const failure = (e) => (e instanceof TypeError ? OFFLINE : describeNotifyRefusal(e.fields) ?? e.message);
 /** A speaker entity Home Assistant announces on by itself; any other needs a voice (a `tts` entity). */
 const SATELLITE = /^assist_satellite\./;
@@ -138,8 +139,15 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
   const save = (notifyPatch) => put('/settings', { notify: notifyPatch });
 
   // One button for the first step: the address and the token saved, then the phones Home Assistant lists.
+  // A new origin makes the server forget the token given for the old one: it is asked for again.
   const find = () => act(async () => {
-    if (url.trim() !== (ha.url ?? '')) await save({ homeAssistant: { url: url.trim() } });
+    if (url.trim() !== (ha.url ?? '')) {
+      await save({ homeAssistant: { url: url.trim() } });
+      if (ha.token_set && !token.trim() && !(await get('/nudges/channel')).home_assistant?.token_set) {
+        setNote(NEW_ADDRESS);
+        return;
+      }
+    }
     if (token.trim()) {
       await put('/nudges/channel-token', { token: token.trim() });
       setToken('');

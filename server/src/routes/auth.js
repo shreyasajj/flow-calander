@@ -3,6 +3,7 @@
 // Nothing here writes a password, a session token or an integration token to the log.
 import { SessionStore, sessionTtl } from '../sessions.js';
 import { findToken, createToken, listTokens, revokeToken } from '../tokens.js';
+import { relayForgotten } from '../nudge-channels.js';
 import { safeEqual, isPublicPath, syncPasswordSessions, identify, tokenMayCall } from '../auth.js';
 
 const BAD_TOKEN = {
@@ -98,14 +99,19 @@ export function installTokens(app, { db, required, uid }) {
   app.post('/api/tokens', (req, res) => {
     if (!required) return res.status(400).json({ error: 'Set APP_PASSWORD or OIDC before creating tokens', code: 'invalid_request' });
     try {
-      res.json(createToken(db, req.body ?? {}, { makeId: uid, now: Date.now() }));
+      const made = createToken(db, req.body ?? {}, { makeId: uid, now: Date.now() });
+      // A new notify token: the relay is not known to work with it until the test's button is pressed again.
+      if (made.scopes.includes('notify')) relayForgotten(db);
+      res.json(made);
     } catch (e) {
       if (e.status !== 400) throw e;
       res.status(400).json({ error: e.message, code: 'invalid_request', fields: e.fields });
     }
   });
   app.delete('/api/tokens/:id', (req, res) => {
+    const notify = listTokens(db).find((t) => t.id === req.params.id)?.scopes.includes('notify');
     if (!revokeToken(db, req.params.id, Date.now())) return res.status(404).json({ error: 'Token not found', code: 'not_found' });
+    if (notify) relayForgotten(db);
     res.json({ ok: true });
   });
 }

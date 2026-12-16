@@ -159,6 +159,46 @@ describe('set up, delivered, answered', () => {
     await ctx.server.api(`/events/${m.event.id}`, { method: 'DELETE' });
   });
 
+  test('a new origin for Home Assistant: the token is forgotten, the switch goes off, and nothing reaches the new address until a token is entered', async () => {
+    const other = await fakeHomeAssistant();
+    try {
+      assert.equal((await ctx.server.api('/settings', { method: 'PUT', body: { notify: { homeAssistant: { enabled: true } } } })).status, 200);
+      // The switch asked for with the new address is refused: there is no token for it.
+      const refused = await ctx.server.api('/settings', { method: 'PUT', body: { notify: { homeAssistant: { url: other.url, enabled: true } } } });
+      assert.equal(refused.status, 400);
+      assert.deepEqual(refused.data.fields, { 'notify.homeAssistant.enabled': 'not_ready' });
+      assert.equal(ctx.read((db) => db.prepare("SELECT value FROM settings WHERE key = 'nudge_channel_token'").get()?.value), HA_TOKEN, 'a refused request changes nothing');
+      assert.equal((await ctx.server.api('/settings', { method: 'PUT', body: { notify: { homeAssistant: { url: other.url } } } })).status, 200);
+      assert.equal(ctx.read((db) => db.prepare("SELECT value FROM settings WHERE key = 'nudge_channel_token'").get()), undefined, 'the token row is gone');
+      const view = (await ctx.server.api('/nudges/channel')).data.home_assistant;
+      assert.deepEqual([view.enabled, view.token_set, view.relay_ok_at, view.last_ok_at, view.state], [false, false, null, null, 'off']);
+      assert.deepEqual((await ctx.server.api('/nudges/test', { method: 'POST', body: {} })).data, { ok: false, error: 'not_set' });
+      assert.deepEqual((await ctx.server.api('/nudges/channel/devices', { method: 'POST', body: {} })).data, { error: 'not_set' });
+      await ticks(4);
+      assert.equal(other.calls.length, 0, 'no request reached the new address');
+    } finally {
+      await other.stop();
+    }
+    // Back to the fake, set up again as the owner would: the address, then the token, then the switch.
+    assert.equal((await ctx.server.api('/settings', { method: 'PUT', body: { notify: { homeAssistant: { url: ctx.ha.url } } } })).status, 200);
+    await connect(ctx);
+    assert.deepEqual((await ctx.server.api('/nudges/test', { method: 'POST', body: {} })).data, { ok: true });
+    assert.equal((await relay(ctx, notifyToken, { action: 'FLOW_TEST_OK' })).status, 200);
+    // Another notify token made, or one revoked: the relay is not known to work until the button is pressed again.
+    const relayAt = async () => (await ctx.server.api('/nudges/channel')).data.home_assistant.relay_ok_at;
+    const second = (await ctx.server.api('/tokens', { method: 'POST', body: { name: 'Another', scopes: ['notify'] } })).data;
+    assert.equal(await relayAt(), null);
+    assert.equal((await relay(ctx, second.token, { action: 'FLOW_TEST_OK' })).status, 200);
+    assert.ok(await relayAt() > 0);
+    const say = (await ctx.server.api('/tokens', { method: 'POST', body: { name: 'Voice', scopes: ['say'] } })).data;
+    assert.ok(await relayAt() > 0, 'a token of another scope changes nothing');
+    assert.equal((await ctx.server.api(`/tokens/${say.id}`, { method: 'DELETE' })).status, 200);
+    assert.ok(await relayAt() > 0);
+    assert.equal((await ctx.server.api(`/tokens/${second.id}`, { method: 'DELETE' })).status, 200);
+    assert.equal(await relayAt(), null);
+    assert.equal((await relay(ctx, notifyToken, { action: 'FLOW_TEST_OK' })).status, 200);
+  });
+
   test('the stored token is in no reply to any GET, no journal line and no backup name; it is in the database file', async () => {
     // Every GET route the server has, read from its source, with each :param filled in.
     const src = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../src');
@@ -249,6 +289,8 @@ describe('when Home Assistant fails', () => {
     ctx.ha.set('missing');
     assert.deepEqual((await ctx.server.api('/nudges/test', { method: 'POST', body: {} })).data, { ok: false, error: 'no_service' });
     assert.equal((await ctx.server.api('/settings', { method: 'PUT', body: { notify: { homeAssistant: { url: UNREACHABLE } } } })).status, 200);
+    assert.deepEqual((await ctx.server.api('/nudges/test', { method: 'POST', body: {} })).data, { ok: false, error: 'not_set' }, 'a new address: the token is asked for again');
+    assert.equal((await ctx.server.api('/nudges/channel-token', { method: 'PUT', body: { token: HA_TOKEN } })).status, 200);
     assert.deepEqual((await ctx.server.api('/nudges/test', { method: 'POST', body: {} })).data, { ok: false, error: 'unreachable' });
     assert.deepEqual((await ctx.server.api('/nudges/channel/devices', { method: 'POST', body: {} })).data, { error: 'unreachable' });
   });

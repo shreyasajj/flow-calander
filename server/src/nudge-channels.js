@@ -74,6 +74,43 @@ export function channelChanged(db, now) {
     AND nudge_id IN (SELECT id FROM nudges WHERE status = 'sent' AND expires_at > ?)`).run(now);
 }
 
+/** The origin (scheme, host, port) of an address, or null for none. */
+export function originOf(url) {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The owner saved Home Assistant's settings: `before` and `after` are the homeAssistant parts. When
+ * the address moves to another origin, the token was given for the old one: it is forgotten, with
+ * everything learnt of the old address (the relay seen, the state, the last success), so that no
+ * request carries it to the new one; the caller turns the switch off in the same transaction. A new
+ * service forgets the relay (the buttons were seen on another phone). Any other change of the address
+ * or the service is worth trying again after a refusal (channelChanged). → { moved }
+ */
+export function addressChanged(db, now, before, after) {
+  const was = originOf(before.url);
+  const moved = was !== null && originOf(after.url) !== was;
+  if (moved) {
+    db.prepare('DELETE FROM settings WHERE key = ?').run(TOKEN_KEY);
+    deleteKv(db, RELAY_KEY);
+    deleteKv(db, TEST_CLEAR_KEY);
+    saveState(db, { ...stateOf(db), state: 'untested', since: now, last_ok_at: null, last_error: null, failing_since: null, told_failing: null, told_refused: false });
+    return { moved };
+  }
+  if (before.service !== after.service) deleteKv(db, RELAY_KEY);
+  if (before.url !== after.url || before.service !== after.service) channelChanged(db, now);
+  return { moved };
+}
+
+/** A notify token was made or revoked: the relay may now use another, or none, and is not known to work until the test's button is pressed again. */
+export function relayForgotten(db) {
+  deleteKv(db, RELAY_KEY);
+}
+
 /**
  * The channel as it is now. deps = { getSettings }.
  * → { ha: { enabled, url, service, titles }, speaker, token, record (the state), configured (an

@@ -32,7 +32,7 @@ import { undo } from './undo.js';
 import { installGuard, policyOf, LEVELS } from './autonomy.js';
 import { safeEqual } from './auth.js';
 import { validateSettings, notifyNotReady } from './settings.js';
-import { deliver, channelToken, channelChanged } from './nudge-channels.js';
+import { deliver, channelToken, addressChanged, originOf } from './nudge-channels.js';
 import { hoursFromWindows, applyHours } from './day-profiles.js';
 import { findOrCreateProject } from './projects.js';
 
@@ -750,10 +750,15 @@ app.put('/api/settings', (req, res) => {
   for (const key of ['workHours', 'personalHours', 'ollama', 'whisper', 'capture']) next[key] = { ...current[key], ...changes[key] };
   // Where Flow may reach you, per part and field; a switch is never on over nothing (Phase 7b).
   next.notify = Object.fromEntries(Object.keys(current.notify).map((part) => [part, { ...current.notify[part], ...changes.notify?.[part] }]));
+  // A new origin for Home Assistant: the token entered for the old one is forgotten, and the switch goes off with it.
+  const moved = originOf(current.notify.homeAssistant.url) !== null && originOf(next.notify.homeAssistant.url) !== originOf(current.notify.homeAssistant.url);
   if (changes.notify) {
-    const notReady = notifyNotReady(next.notify, channelToken(db) !== null);
+    // The switch asked for over the new address is refused: there is no token for it.
+    const asked = { ...next.notify, homeAssistant: { ...next.notify.homeAssistant, enabled: moved ? changes.notify.homeAssistant?.enabled === true : next.notify.homeAssistant.enabled } };
+    const notReady = notifyNotReady(asked, channelToken(db) !== null && !moved);
     if (notReady) return res.status(400).json({ error: 'Invalid setting: notify', code: 'invalid_request', fields: notReady });
   }
+  if (moved) next.notify.homeAssistant.enabled = false;
   // The hours sent go to the usual week too, in one transaction with the rest: a body without hours
   // touches no window, and hours sent unchanged write nothing (an older Settings page saving its
   // model name sends them all).
@@ -767,8 +772,8 @@ app.put('/api/settings', (req, res) => {
     saveSettings(Object.fromEntries(Object.keys(changes).map((key) => [key, next[key]])));
     if (changes.workHours) applyHours(db, 'work', changes.workHours, { now, makeId: uid });
     if (changes.personalHours) applyHours(db, 'personal', changes.personalHours, { now, makeId: uid });
-    // A new address or service is worth trying again after a refusal.
-    if (['url', 'service'].some((k) => next.notify.homeAssistant[k] !== current.notify.homeAssistant[k])) channelChanged(db, now);
+    // A new address or service: a new origin forgets the token; any change is worth trying again after a refusal.
+    if (changes.notify) addressChanged(db, now, current.notify.homeAssistant, next.notify.homeAssistant);
   })());
   if (next.timeZone !== current.timeZone) {
     // Work hours and repeats follow you: same local times, in the new zone.

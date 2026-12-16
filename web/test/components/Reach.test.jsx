@@ -24,7 +24,11 @@ function channelServer({ over = {}, devices = { services: ['mobile_app_pixel_9']
       'PUT /settings': (req) => {
         const { homeAssistant = {}, speaker = {} } = req.body.notify ?? {};
         const ha = ch.home_assistant;
-        if (homeAssistant.enabled && !(ha.url && ha.service && ha.token_set)) return refusedNotReady();
+        const origin = (u) => (u ? new URL(u).origin : null);
+        const moved = homeAssistant.url !== undefined && origin(ha.url) !== null && origin(homeAssistant.url) !== origin(ha.url);
+        if (homeAssistant.enabled && !(ha.url && ha.service && ha.token_set && !moved)) return refusedNotReady();
+        // As the server: a new origin forgets the token, the relay and the last success, and the switch goes off.
+        if (moved) Object.assign(ha, { token_set: false, relay_ok_at: null, last_ok_at: null, enabled: false });
         Object.assign(ha, homeAssistant);
         Object.assign(ch.speaker, speaker);
         ha.state = !ha.enabled ? 'off' : ha.last_ok_at ? 'ok' : 'untested';
@@ -53,6 +57,44 @@ const sent = (server, method, path) => server.calls.filter((c) => c.method === m
 afterEach(() => {
   notify.mockReset();
   delete navigator.clipboard;
+});
+
+describe('<ReachSection> a new address', () => {
+  it('another origin: the token is asked for again, and nothing is asked of Home Assistant until it is pasted', async () => {
+    const { server, ch } = channelServer({ over: { home_assistant: { url: 'http://ha.test:8123', service: 'mobile_app_pixel_9', token_set: true, enabled: true, state: 'ok', last_ok_at: 1, relay_ok_at: 1 } } });
+    view();
+    const f = await screen.findByRole('heading', { name: 'When Flow is closed' }).then((h) => h.closest('section'));
+    const address = within(f).getByLabelText("Home Assistant's address");
+    await userEvent.clear(address);
+    await userEvent.type(address, 'http://other.test:8123');
+    await userEvent.click(within(f).getByRole('button', { name: 'Find my phone' }));
+    expect(await within(f).findByText('Paste the token again for the new address.')).toBeInTheDocument();
+    expect(within(f).getByLabelText(/^Token/)).toHaveAccessibleName('Token (not set)');
+    expect(sent(server, 'POST', '/nudges/channel/devices')).toHaveLength(0);
+    expect(ch.home_assistant.enabled).toBe(false);
+    expect(within(f).getByLabelText("Send Flow's reminders through Home Assistant")).not.toBeChecked();
+    // Pasted: the phones are looked for at the new address.
+    await userEvent.type(within(f).getByLabelText(/^Token/), TOKEN);
+    await userEvent.click(within(f).getByRole('button', { name: 'Find my phone' }));
+    await waitFor(() => expect(sent(server, 'POST', '/nudges/channel/devices')).toHaveLength(1));
+    expect(within(f).queryByText('Paste the token again for the new address.')).not.toBeInTheDocument();
+  });
+
+  it('the same origin, or a token pasted with the new address: no sentence', async () => {
+    const { server } = channelServer({ over: { home_assistant: { url: 'http://ha.test:8123', service: 'mobile_app_pixel_9', token_set: true } } });
+    view();
+    const f = await screen.findByRole('heading', { name: 'When Flow is closed' }).then((h) => h.closest('section'));
+    const address = within(f).getByLabelText("Home Assistant's address");
+    await userEvent.type(address, '/');
+    await userEvent.click(within(f).getByRole('button', { name: 'Find my phone' }));
+    await waitFor(() => expect(sent(server, 'POST', '/nudges/channel/devices')).toHaveLength(1));
+    await userEvent.clear(address);
+    await userEvent.type(address, 'http://other.test:8123');
+    await userEvent.type(within(f).getByLabelText(/^Token/), TOKEN);
+    await userEvent.click(within(f).getByRole('button', { name: 'Find my phone' }));
+    await waitFor(() => expect(sent(server, 'POST', '/nudges/channel/devices')).toHaveLength(2));
+    expect(within(f).queryByText('Paste the token again for the new address.')).not.toBeInTheDocument();
+  });
 });
 
 describe('<ReachSection> set up from empty', () => {

@@ -12,7 +12,7 @@ import { setKv } from '../../src/plan-store.js';
 import { DEFAULT_NOTIFY } from '../../src/settings.js';
 import {
   channelToken, setChannelToken, channelOf, channelView, channelStatus, channelChanged, stateOf, saveState, sentThrough, ChannelError, FAILING_AFTER_MS, RELAY_KEY,
-  deliver, routeFor, speakFor, relaySeen, sendTest, listDevices, REFUSED_MESSAGE, STALE_SENDING_MS,
+  deliver, routeFor, speakFor, relaySeen, sendTest, listDevices, REFUSED_MESSAGE, STALE_SENDING_MS, addressChanged, relayForgotten,
 } from '../../src/nudge-channels.js';
 
 const MIN = 60 * 1000;
@@ -96,6 +96,37 @@ test('a saved token, address or service makes a refused channel untested, and wh
   assert.deepEqual(stateOf(db), { state: 'untested', since: T0, last_ok_at: null, last_error: null, failing_since: null, told_failing: null, told_refused: false });
   assert.deepEqual(db.prepare('SELECT nudge_id, status, error FROM nudge_deliveries ORDER BY nudge_id').all(),
     [{ nudge_id: 'n1', status: 'pending', error: null }, { nudge_id: 'n2', status: 'refused', error: 'status_401' }, { nudge_id: 'n3', status: 'refused', error: 'status_401' }]);
+});
+
+test('a new origin for Home Assistant forgets the token, the relay and what was learnt of the old one; a new service forgets the relay', () => {
+  const db = setup();
+  setChannelToken(db, T0, TOKEN);
+  setKv(db, RELAY_KEY, String(T0));
+  saveState(db, { ...stateOf(db), state: 'ok', since: T0, last_ok_at: T0 });
+  // The same origin, another path: the token stays.
+  assert.deepEqual(addressChanged(db, T0 + MIN, ON, { ...ON, url: 'http://ha.lan:8123/' }), { moved: false });
+  assert.equal(channelToken(db), TOKEN);
+  assert.equal(channelView(db, T0, settings(ON)).home_assistant.relay_ok_at, T0);
+  // No address before: nothing to forget (the token may be entered first).
+  assert.deepEqual(addressChanged(db, T0 + MIN, { ...ON, url: '' }, ON), { moved: false });
+  assert.equal(channelToken(db), TOKEN);
+  for (const url of ['https://ha.lan:8123', 'http://ha.lan:8124', 'http://other.test:8123', '']) {
+    setChannelToken(db, T0, TOKEN);
+    setKv(db, RELAY_KEY, String(T0));
+    saveState(db, { ...stateOf(db), state: 'ok', since: T0, last_ok_at: T0 });
+    assert.deepEqual(addressChanged(db, T0 + 2 * MIN, ON, { ...ON, url }), { moved: true }, url);
+    assert.equal(channelToken(db), null, url);
+    const view = channelView(db, T0 + 2 * MIN, settings({ ...ON, url, enabled: false })).home_assistant;
+    assert.deepEqual([view.token_set, view.relay_ok_at, view.state, view.last_ok_at, view.since], [false, null, 'off', null, T0 + 2 * MIN], url);
+  }
+  setChannelToken(db, T0, TOKEN);
+  setKv(db, RELAY_KEY, String(T0));
+  assert.deepEqual(addressChanged(db, T0 + 3 * MIN, ON, { ...ON, service: 'mobile_app_other' }), { moved: false });
+  assert.equal(channelToken(db), TOKEN);
+  assert.equal(channelView(db, T0, settings(ON)).home_assistant.relay_ok_at, null, 'another phone: the relay is not known to work there');
+  setKv(db, RELAY_KEY, String(T0));
+  relayForgotten(db);
+  assert.equal(channelView(db, T0, settings(ON)).home_assistant.relay_ok_at, null);
 });
 
 test('what the fold reads: the settings, whether a token is set, the state, the relay and the phones', () => {
