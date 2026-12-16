@@ -424,6 +424,30 @@ describe('a notify token (7b)', () => {
     assert.deepEqual([res.status, res.data.code], [409, 'not_offered']);
   });
 
+  test('a token\'s reply names no task, whatever titles says; the page\'s names it (review L1)', async () => {
+    const { token } = await create('Relay names', ['notify']);
+    const { task } = (await post('/tasks', { title: 'Quarterly tax return', duration_minutes: 30 })).data;
+    const db = new Database(path.join(dataDir, 'flow.db'));
+    try {
+      const now = Date.now();
+      const reason = JSON.stringify([{ term: 'at_risk', short_minutes: 30, options: 0 }, { term: 'deadline', deadline_ts: now + 86400000, deadline_kind: 'hard' }]);
+      for (const id of ['named-relay', 'named-page']) {
+        db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
+          VALUES (?, ?, 'at_risk', 'task', ?, ?, 3, ?, ?, 't', 'b', 'd', ?, 'sent', 0, ?, ?, ?)`).run(id, `at_risk:${id}`, task.id, String(now + 86400000 + (id === 'named-page' ? 1 : 0)), now, now + 3600000, reason, now, now, now);
+        db.prepare("INSERT INTO nudge_deliveries (nudge_id, channel, status, attempts, sent_at) VALUES (?, 'home_assistant', 'sent', 1, ?)").run(id, now);
+      }
+    } finally {
+      db.close();
+    }
+    const relayed = await as(token, '/nudges/answer', { method: 'POST', body: { action: 'FLOW_LET_SLIP_named-relay' } });
+    assert.deepEqual(relayed.data, { ok: true, already: false, said: 'OK. Nothing more about this unless its date changes.' });
+    const again = await as(token, '/nudges/answer', { method: 'POST', body: { action: 'FLOW_LET_SLIP_named-relay' } });
+    assert.ok(!again.data.said.includes('Quarterly'), again.data.said);
+    const page = await post('/nudges/answer', { action: 'FLOW_LET_SLIP_named-page' });
+    assert.equal(page.data.said, 'OK. Nothing more about ‘Quarterly tax return’ unless its date changes.');
+    await server.api(`/tasks/${task.id}`, { method: 'DELETE' });
+  });
+
   test('a say or read token is refused on the answer route, in either form', async () => {
     const say = await create('Say on answer', ['say', 'read', 'capture', 'signals']);
     const id = saidNudge('say-refused');

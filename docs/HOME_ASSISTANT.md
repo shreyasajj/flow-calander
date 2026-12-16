@@ -198,7 +198,7 @@ Authorization: Bearer <long-lived token>
 
 ### 5.3 Button presses back to Flow
 
-A `notify` token (Flow's Settings, or `POST /api/tokens { "name": "Home Assistant buttons", "scopes": ["notify"] }`) reaches exactly one route, `POST /api/nudges/answer`, and of its two forms only `{ "action": "FLOW_<VERB>_<nudge id>" }`, for a nudge Flow sent through Home Assistant (any other is `404`; a body with `id`, `verb` or `via` is `400`). It is answered `{ "ok", "already", "said" }` and nothing else. The answer is the same answer as in Flow (the same act, journaled where it changes something, undoable in Changes, idempotent: a second press reports the first), with `answered_via: home_assistant` and the actor `integration:<token id>`. It reads nothing.
+A `notify` token (Flow's Settings, or `POST /api/tokens { "name": "Home Assistant buttons", "scopes": ["notify"] }`) reaches exactly one route, `POST /api/nudges/answer`, and of its two forms only `{ "action": "FLOW_<VERB>_<nudge id>" }`, for a nudge Flow sent through Home Assistant (any other is `404`; a body with `id`, `verb` or `via` is `400`). It is answered `{ "ok", "already", "said" }` and nothing else; `said` never names a task, whatever "Show titles" says ("Started this.", "OK. Nothing more about this unless its date changes."), since it goes back to Home Assistant (review L1). The answer is the same answer as in Flow (the same act, journaled where it changes something, undoable in Changes, idempotent: a second press reports the first), with `answered_via: home_assistant` and the actor `integration:<token id>`. It reads nothing.
 
 `secrets.yaml`:
 

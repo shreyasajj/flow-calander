@@ -87,7 +87,8 @@ export function installNudges(app, { db, deps, now, actorOf }) {
     if (!parsed) return invalid(res, { action: 'invalid' });
     if (!sentThrough(db, parsed.id)) return res.status(404).json({ error: 'Nudge not found', code: 'not_found' });
     try {
-      const { ok, already, said } = answerNudge(db, now(), deps, { ...parsed, via: 'home_assistant', actor: actorOf(req) });
+      // Its reply goes back to Home Assistant: it names no task, whatever titles says (review L1).
+      const { ok, already, said } = answerNudge(db, now(), deps, { ...parsed, via: 'home_assistant', actor: actorOf(req), named: false });
       return res.json({ ok, already, said });
     } catch (e) {
       return refusal(res, e);

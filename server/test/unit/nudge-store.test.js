@@ -888,3 +888,12 @@ test('a meeting marked free or declined is never announced, a tentative one is, 
   assert.deepEqual(later.said, []);
   assert.deepEqual(pendingNudges(db, T0 + MIN).nudges.filter((x) => x.kind === 'leave'), [], 'nothing predicted for the phone');
 });
+
+test('an answer for a notify token names no task: Start that stops another says the one before (review L1)', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }, { id: 'deck', title: 'Deck' }] });
+  said(db, { id: 'y1' });
+  assert.equal(answerNudge(db, T0, deps, { id: 'y1', verb: 'start', named: false }).said, 'Started this.');
+  said(db, { id: 'y2', subject: 'deck' });
+  assert.equal(answerNudge(db, T0 + MIN, deps, { id: 'y2', verb: 'start', named: false }).said, 'Started this. Stopped the one before.');
+  assert.equal(answerNudge(db, T0 + 2 * MIN, deps, { id: 'y2', verb: 'start', named: false }).said, 'Started this.', 'answered before: still nameless');
+});

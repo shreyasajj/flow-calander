@@ -237,9 +237,10 @@ const nudgeOf = (db, id, now) => viewOf(rowOf(db, id), titlesOf(db), now);
 /**
  * An answer to a nudge. → { ok, already, said, nudge, journal, session?, task?, schedule? }. Throws
  * NudgeError (invalid, not_found, not_offered) or the focus service's SessionError; when the act
- * throws, nothing is answered.
+ * throws, nothing is answered. `named: false`: `said` names no task (a reply to a notify token, which
+ * goes back to Home Assistant: review L1), as titles off would have it.
  */
-export function answerNudge(db, now, deps, { id, verb, via = 'page', actor = 'user', captureId } = {}) {
+export function answerNudge(db, now, deps, { id, verb, via = 'page', actor = 'user', captureId, named = true } = {}) {
   const fields = {};
   if (typeof id !== 'string' || !id) fields.id = 'invalid';
   if (!VERBS.includes(verb)) fields.verb = 'invalid';
@@ -250,12 +251,13 @@ export function answerNudge(db, now, deps, { id, verb, via = 'page', actor = 'us
     if (!row) throw new NudgeError('not_found', 'Nudge not found');
     if (!ANSWERS[row.kind].includes(verb)) throw new NudgeError('not_offered', `A ${row.kind} nudge does not offer ${verb}`);
     const titles = titlesOf(db);
+    const words = named ? titles : {};
     const dayEnd = dayEndOf(planInput(db, now, deps), profileValues(db));
     // A button that names a task (Start, Done) is carried out whatever became of the row: answered
     // with another verb (the first answer stands), withdrawn, resolved, expired or never said.
     const acts = verb === 'start' || verb === 'done';
     if (row.status === 'answered' && !(acts && row.answer !== verb)) {
-      return { ok: true, already: true, said: saidBack(row.answer, row, { now, silencedUntil: row.silenced_until, dayEnd, titles }), nudge: viewOf(row, titles, now), journal: null };
+      return { ok: true, already: true, said: saidBack(row.answer, row, { now, silencedUntil: row.silenced_until, dayEnd, titles: words }), nudge: viewOf(row, titles, now), journal: null };
     }
     const gone = FINAL.has(row.status) || now >= row.expires_at;
     if (gone && !acts) return { ok: true, already: false, said: NO_LONGER, nudge: viewOf(row, titles, now), journal: null };
@@ -270,20 +272,21 @@ export function answerNudge(db, now, deps, { id, verb, via = 'page', actor = 'us
     }
     if (row.status === 'answered') {
       deps.emit('nudges.changed');
-      return { ok: true, already: false, said: saidAfter(verb, row, extra, { now, dayEnd, titles }), nudge: viewOf(row, titles, now), journal, ...extra };
+      return { ok: true, already: false, said: saidAfter(verb, row, extra, { now, dayEnd, titles: words, named }), nudge: viewOf(row, titles, now), journal, ...extra };
     }
-    return answerRow(db, now, deps, row, verb, { via, actor, captureId, dayEnd, titles, journal, extra });
+    return answerRow(db, now, deps, row, verb, { via, actor, captureId, dayEnd, titles, words, named, journal, extra });
   })();
 }
 
 /** What is said back to an answer; to a Start that stopped another session, which one. */
-function saidAfter(verb, row, extra, { now, silencedUntil = null, dayEnd, titles }) {
+function saidAfter(verb, row, extra, { now, silencedUntil = null, dayEnd, titles, named = true }) {
   const said = saidBack(verb, row, { now, silencedUntil, dayEnd, titles });
-  return extra.ended ? `${said} Stopped ${quote(titles[extra.ended.task_id])}.` : said;
+  if (!extra.ended) return said;
+  return `${said} Stopped ${named ? quote(titles[extra.ended.task_id]) : 'the one before'}.`;
 }
 
 /** The answer written on an open (or withdrawn) row, and what it does beyond the act: a silence, a let-slip. */
-function answerRow(db, now, deps, row, verb, { via, actor, captureId, dayEnd, titles, journal: acted, extra }) {
+function answerRow(db, now, deps, row, verb, { via, actor, captureId, dayEnd, titles, words, named, journal: acted, extra }) {
   let journal = acted;
   const all = db.prepare("SELECT * FROM nudges WHERE subject_type IS ? AND subject_id IS ? AND kind <> 'message'").all(row.subject_type, row.subject_id).map(fromDb);
   const set = answerFields(all, row, verb, now, { via, dayEnd });
@@ -303,7 +306,7 @@ function answerRow(db, now, deps, row, verb, { via, actor, captureId, dayEnd, ti
     }, clock(deps, now));
   }
   if (moved) moveWaiting(db);
-  const said = saidAfter(verb, row, extra, { now, silencedUntil: set.silenced_until, dayEnd, titles });
+  const said = saidAfter(verb, row, extra, { now, silencedUntil: set.silenced_until, dayEnd, titles: words, named });
   deps.emit('nudges.changed');
   return { ok: true, already: false, said, nudge: nudgeOf(db, row.id, now), journal, ...extra };
 }
