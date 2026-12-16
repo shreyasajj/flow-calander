@@ -572,6 +572,30 @@ test('a single 400 or 404 fails that row only and names no token; the phone stil
   assert.equal(channelOf(db, deps).active, true);
 });
 
+test('a 400 or 404 on the last request of a tick: the list is asked at the next tick, and a refused list is the token refused', async () => {
+  const db = setup();
+  for (const id of ['n1', 'n2', 'n3']) {
+    sentNudge(db, id, { expires: T0 + 2 * 60 * MIN });
+    owe(db, id);
+  }
+  let posts = 0;
+  const { calls, deps, clock } = timed(db, (n, req) => {
+    if (req.method === 'GET') return { status: 401 };
+    posts += 1;
+    return posts === 3 ? { status: 404 } : { status: 200 };
+  });
+  await deliver(db, clock.now, deps);
+  assert.equal(calls.length, 3, 'three requests a tick, the last a 404');
+  assert.equal(stateOf(db).check_service, true, 'the list is still to be asked');
+  assert.equal(calls.some((c) => c.method === 'GET'), false, 'no request was left this tick');
+  clock.now += 30 * 1000;
+  await deliver(db, clock.now, deps);
+  assert.deepEqual(calls.slice(3).map((c) => [c.method, c.url]), [['GET', 'http://ha.lan:8123/api/services']]);
+  assert.equal(stateOf(db).state, 'refused', 'the list refused: the token');
+  assert.equal(stateOf(db).check_service, false);
+  assert.equal(delivery(db, 'n3').status, 'refused', 'what waits is held');
+});
+
 test('the phone no longer listed: no_service, said once without naming the token, a probe every 15 minutes, and back once Home Assistant answers', async () => {
   const db = setup();
   sentNudge(db, 'n1', { expires: T0 + 3 * 60 * MIN });
