@@ -1,5 +1,6 @@
-# Weekly grouped updates of the npm dependencies of server/ and web/, the pinned GitHub Actions
-# (the shreyasajj/ci workflows are used at @latest and need no updates) and the Docker base image,
+# Weekly grouped updates of the npm dependencies of server/ and web/, the Python packages of the
+# Radicale server the integration tests use, the pinned GitHub Actions (the shreyasajj/ci workflows
+# are used at @latest and need no updates) and the Docker base image,
 # on top of GitHub's security updates. Every update is auto-merged once CI passes
 # (.github/workflows/automerge.yml).
 version: 2
@@ -41,6 +42,20 @@ updates:
       react:
         patterns: ["react", "react-dom"]
       web:
+        patterns: ["*"]
+    commit-message:
+      prefix: fix(deps)
+
+  # Radicale, the CalDAV server the integration tests run against (ci/radicale/requirements.in,
+  # compiled with hashes by pip-compile).
+  - package-ecosystem: pip
+    directory: /ci/radicale
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      radicale:
         patterns: ["*"]
     commit-message:
       prefix: fix(deps)
