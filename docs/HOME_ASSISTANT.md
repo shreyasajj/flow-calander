@@ -191,8 +191,8 @@ Authorization: Bearer <long-lived token>
 ### 5.2 The long-lived token, the address and the phone
 
 1. In Home Assistant: your profile → **Security** → **Long-lived access tokens** → **Create token**. Copy it once.
-2. In Flow's Settings ("When Flow is closed"; the web fold is not built yet, the routes are): the address of Home Assistant as Flow's server reaches it (`http://homeassistant.local:8123`; `http` or `https`, no user, password, query or fragment), `PUT /api/settings { "notify": { "homeAssistant": { "url": "…" } } }`; the token, `PUT /api/nudges/channel-token { "token": "…" }`.
-3. The phone: `POST /api/nudges/channel/devices {}` answers `{ "services": ["mobile_app_pixel_9"] }` (the `notify` services that begin `mobile_app_`); save one as `notify.homeAssistant.service`.
+2. In Flow's Settings ("When Flow is closed", `web/src/components/Reach.jsx`; `API.md` §4f.7 says what it shows): type the address and paste the token, then **Find my phone**, **Send a test**, press **It arrived** on the phone, copy the YAML the fold shows (§5.3) and turn the switch on. Underneath, the address of Home Assistant as Flow's server reaches it (`http://homeassistant.local:8123`; `http` or `https`, no user, password, query or fragment), `PUT /api/settings { "notify": { "homeAssistant": { "url": "…" } } }`; the token, `PUT /api/nudges/channel-token { "token": "…" }`.
+3. The phone (the fold chooses it by itself when there is one): `POST /api/nudges/channel/devices {}` answers `{ "services": ["mobile_app_pixel_9"] }` (the `notify` services that begin `mobile_app_`); save one as `notify.homeAssistant.service`.
 4. `POST /api/nudges/test {}` sends "Flow can reach this device." with one button, **It arrived**, and answers `{ "ok": true }` or `{ "ok": false, "error": "not_set" | "unreachable" | "refused" | "no_service" }`.
 5. The switch: `notify.homeAssistant.enabled: true` is refused (`fields['notify.homeAssistant.enabled']: 'not_ready'`) until the address, the service and the token are stored.
 

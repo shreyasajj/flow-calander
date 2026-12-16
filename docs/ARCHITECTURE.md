@@ -307,6 +307,17 @@ Platform restriction stated plainly: an Android app that is not running cannot b
 - **Where it runs.** The tick's last job, after the plan, in one transaction (`server/src/nudge-store.js` `pass`); no `GET` and no write route runs it. The first pass on a database records what is already true and says nothing.
 - **Channels.** Flow's own list only (`server/src/nudge-channels.js` `CHANNELS = ['in_app']`; `deliver` is in place and does nothing). The page shows the waiting nudge on Today and the list under the bell; the Flow app sets its local alarms from `GET /api/nudges/pending` each time the page loads (`APP.md` §8). With the app closed, the phone rings only what was in that list when the page last ran, and a nudge withdrawn since can still ring (its buttons then change nothing). Home Assistant, a speaker, the briefings, and the Java background refresh are **not built** (7b and app tasks AJ1–AJ4).
 
+### 8.4 As built in 7b
+
+7b added one channel outside Flow and the day's brief. What it is and what is still only assumed:
+
+- **Home Assistant's companion app** (`server/src/nudge-channels.js`, `server/src/ha-adapter.js`, the only file that knows Home Assistant's paths). A nudge said with sound is given to Home Assistant when the channel is on, set and not refused, and no phone reported holding an alarm for it (one sound per nudge); while the channel is active `GET /api/nudges/pending` says `alarms: false` and the Flow app cancels its nudge alarms and reports none. A delivery is `pending`, `sending` (counted before the request), `sent`, `failed` (tried again after 30 s, 2 min, then every 5 min, never after the nudge's time, always with the same tag) or `refused` (401/403/400/404: nothing more until the address, service or token is saved again). A nudge that stops applying is cleared by its tag. The state the owner sees (`API.md` §4f) is off, untested, ok, failing (no answer for 15 minutes) or refused. Buttons are attached only once the relay was seen: the companion app's button fires an event, an automation forwards it with a `notify` token to `POST /api/nudges/answer`, which answers it as Flow would (`HOME_ASSISTANT.md` §5.3).
+- **A speaker** says only that it is time to leave (`body`, never a name), at most once, never at night, in quiet or in time off; off by default.
+- **The day in brief and in review** (`server/src/briefing.js`) are answers read when asked (`GET /api/briefing`, by voice, Today's quiet link), never pushed.
+- **Settings → "When Flow is closed"** (`web/src/components/Reach.jsx`) sets all of it; it is shown only when the server answers `GET /api/nudges/channel`, so an older server shows nothing new.
+- **What rests on assumption.** Every Home Assistant path, field and behaviour is read from its documentation only (`HOME_ASSISTANT.md` §5.6); Flow's tests run against `fakeHomeAssistant`, which proves Flow against the assumption, not the assumption. Nothing of 7b has been tried on the owner's Home Assistant or phone.
+- **Limits.** An app older than 7b keeps the alarms it set for up to two days and they ring beside Home Assistant until it is updated and opened. Without Home Assistant the Flow app still rings only what it knew when the page last ran (AJ1–AJ4, Java, not built). Home Assistant's long-lived token is stored in clear in the database, since Flow has to send it: the database file and its backups are what to protect.
+
 ---
 
 ## 9. Clients
