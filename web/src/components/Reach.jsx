@@ -252,9 +252,9 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
             return undefined;
           }}
         />
-        Say it on a speaker
+        Say it on a speaker (not tried yet)
       </label>
-      <p className="hint">Says only that it is time to leave, never a name, never at night or while quiet.</p>
+      <p className="hint">Says only that it is time to leave, never a name, never at night or while quiet. Not yet tried on a real speaker: it may say nothing.</p>
       {form && (
         <div className="form-grid">
           <label>

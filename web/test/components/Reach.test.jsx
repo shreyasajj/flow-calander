@@ -295,8 +295,8 @@ describe('<ReachSection> the phone, titles and the speaker', () => {
     const { server, ch } = channelServer();
     view();
     const f = await screen.findByRole('heading', { name: 'When Flow is closed' }).then((h) => h.closest('section'));
-    expect(within(f).getByText('Says only that it is time to leave, never a name, never at night or while quiet.')).toBeInTheDocument();
-    const box = within(f).getByLabelText('Say it on a speaker');
+    expect(within(f).getByText('Says only that it is time to leave, never a name, never at night or while quiet. Not yet tried on a real speaker: it may say nothing.')).toBeInTheDocument();
+    const box = within(f).getByLabelText('Say it on a speaker (not tried yet)');
     expect(box).not.toBeChecked();
     expect(within(f).queryByLabelText('Speaker')).toBeNull();
     await userEvent.click(box);
@@ -310,13 +310,13 @@ describe('<ReachSection> the phone, titles and the speaker', () => {
     expect(within(f).queryByLabelText('Voice')).toBeNull();
     await userEvent.click(within(f).getByRole('button', { name: 'Save the speaker' }));
     await waitFor(() => expect(ch.speaker).toEqual({ enabled: true, entity: 'assist_satellite.hall', tts: '' }));
-    await userEvent.click(within(f).getByLabelText('Say it on a speaker'));
+    await userEvent.click(within(f).getByLabelText('Say it on a speaker (not tried yet)'));
     await waitFor(() => expect(ch.speaker.enabled).toBe(false));
     expect(sent(server, 'PUT', '/settings').at(-1).body).toEqual({ notify: { speaker: { enabled: false } } });
     // Opened and closed without saving: nothing is sent.
     const before = sent(server, 'PUT', '/settings').length;
-    await userEvent.click(within(f).getByLabelText('Say it on a speaker'));
-    await userEvent.click(within(f).getByLabelText('Say it on a speaker'));
+    await userEvent.click(within(f).getByLabelText('Say it on a speaker (not tried yet)'));
+    await userEvent.click(within(f).getByLabelText('Say it on a speaker (not tried yet)'));
     expect(sent(server, 'PUT', '/settings')).toHaveLength(before);
   });
 

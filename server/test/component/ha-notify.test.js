@@ -312,3 +312,52 @@ describe('when Home Assistant fails', () => {
     assert.deepEqual((await ctx.server.api('/nudges/channel/devices', { method: 'POST', body: {} })).data, { error: 'unreachable' });
   });
 });
+
+describe('the speaker (off by default; not tried on a real one)', () => {
+  let ctx;
+  before(async () => {
+    ctx = await setUp('speaker');
+    // The night away from now, whatever the hour, in the plan's zone: bedtime 6 PM unless now is near it, then 6 AM (four hours each).
+    const zone = (await ctx.server.api('/settings')).data.timeZone;
+    const [h, m] = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date()).split(':').map(Number);
+    const minute = h * 60 + m;
+    const bedtime = minute >= 17 * 60 && minute < 23 * 60 ? 1800 : 1080;
+    assert.equal((await ctx.server.api('/profile', { method: 'PUT', body: { values: { 'sleep.bedtime_minute': bedtime, 'sleep.minutes': 240 } } })).status, 200);
+  });
+  after(() => tearDown(ctx));
+
+  test('off, nothing is spoken; on, a real departure is announced once with its words and no name, and a meeting with no way there is not', async () => {
+    await connect(ctx);
+    assert.equal((await ctx.server.api('/nudges/channel')).data.speaker.enabled, false, 'off by default');
+    // Due at once (lead 10): twenty minutes ahead with fifteen of travel, or six ahead with none.
+    const leave = async (title, travel) => {
+      const start = Date.now() + (travel ? 20 : 6) * MIN;
+      const { data: { event } } = await ctx.server.api('/events', { method: 'POST', body: { title, start_ts: start, end_ts: start + 2 * MIN, travel_before_minutes: travel } });
+      const id = await waitFor(() => ctx.read((db) => db.prepare("SELECT id FROM nudges WHERE kind = 'leave' AND subject_id = ? AND status = 'sent'").get(event.id)?.id), { what: `the leave for ${title}` });
+      await waitFor(() => sentFor(ctx.ha, `flow-${id}`).length === 1, { what: `${title} on the phone` });
+      return { event, id };
+    };
+    const first = await leave('Dentist downtown', 15);
+    await ticks(4);
+    assert.deepEqual(ctx.ha.spoken, [], 'nothing spoken while the speaker is off');
+    await ctx.server.api(`/events/${first.event.id}`, { method: 'DELETE' });
+
+    const on = await ctx.server.api('/settings', { method: 'PUT', body: { notify: { speaker: { enabled: true, entity: 'assist_satellite.kitchen' } } } });
+    assert.equal(on.status, 200, JSON.stringify(on.data));
+    const second = await leave('Clinic across town', 15);
+    await waitFor(() => ctx.ha.spoken.length === 1, { what: 'the announcement' });
+    const said = ctx.ha.spoken[0];
+    assert.equal(said.entity_id, 'assist_satellite.kitchen');
+    assert.ok(!JSON.stringify(said).includes('Clinic'), 'never a name');
+    assert.equal(ctx.ha.calls.filter((c) => c.path.endsWith('/assist_satellite/announce'))[0].headers.authorization, `Bearer ${HA_TOKEN}`);
+    assert.equal(ctx.read((db) => db.prepare("SELECT status FROM nudge_deliveries WHERE nudge_id = ? AND channel = 'speaker'").get(second.id)).status, 'sent');
+    await ticks(4);
+    assert.equal(ctx.ha.spoken.length, 1, 'once, ever');
+    await ctx.server.api(`/events/${second.event.id}`, { method: 'DELETE' });
+
+    // No way there: a meeting in six minutes with no travel is a leave, but not a departure.
+    await leave('Call at my desk', 0);
+    await ticks(4);
+    assert.equal(ctx.ha.spoken.length, 1, 'no departure, nothing spoken');
+  });
+});
