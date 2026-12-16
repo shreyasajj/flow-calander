@@ -14,6 +14,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, waitFor } from '../support/server.js';
 import { fakeHomeAssistant, UNREACHABLE } from '../support/fakes.js';
+import { seeded } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const PASSWORD = 'ha-notify-test-password';
@@ -310,6 +311,99 @@ describe('when Home Assistant fails', () => {
     assert.equal((await ctx.server.api('/nudges/channel-token', { method: 'PUT', body: { token: HA_TOKEN } })).status, 200);
     assert.deepEqual((await ctx.server.api('/nudges/test', { method: 'POST', body: {} })).data, { ok: false, error: 'unreachable' });
     assert.deepEqual((await ctx.server.api('/nudges/channel/devices', { method: 'POST', body: {} })).data, { error: 'unreachable' });
+  });
+});
+
+describe('a generated walk: neither token leaks (review probe 10)', () => {
+  let ctx;
+  after(() => tearDown(ctx));
+
+  test('after a seeded walk of set-up, sends, failures, answers and misuse, no reply, log line, journal row, kv value or nudge row holds either token', async () => {
+    ctx = await setUp('walk');
+    const notifyToken = (await ctx.server.api('/tokens', { method: 'POST', body: { name: 'Home Assistant', scopes: ['notify'] } })).data.token;
+    await connect(ctx);
+    const rnd = seeded(4242);
+    const pick = (list) => list[Math.floor(rnd() * list.length)];
+    const replies = [];
+    const call = async (p, opts) => {
+      const res = await ctx.server.api(p, opts);
+      replies.push(`${opts?.method ?? 'GET'} ${p} ${res.status} ${JSON.stringify(res.data)}`);
+      return res;
+    };
+    const bearer = (token, p, method = 'GET', body = undefined) => call(p, { method, body, auth: false, headers: { Authorization: `Bearer ${token}` } });
+    const meetings = [];
+    const ids = () => ctx.read((db) => db.prepare('SELECT id FROM nudges').all().map((r) => r.id));
+    const seen = new Set();
+    const OPS = ['meeting', 'meeting', 'unmeeting', 'relay', 'relay', 'page', 'ha', 'ha', 'token', 'titles', 'switch', 'test', 'devices', 'read', 'read', 'misuse', 'tick', 'tick'];
+    for (let k = 0; k < 90; k++) {
+      const op = pick(OPS);
+      seen.add(op);
+      switch (op) {
+        case 'meeting': {
+          if (meetings.length >= 3) await call(`/events/${meetings.shift().id}`, { method: 'DELETE' });
+          const start = Date.now() + 6 * MIN;
+          meetings.push((await call('/events', { method: 'POST', body: { title: `Walk ${k}`, start_ts: start, end_ts: start + 2 * MIN } })).data.event);
+          break;
+        }
+        case 'unmeeting': if (meetings.length) await call(`/events/${meetings.splice(Math.floor(rnd() * meetings.length), 1)[0].id}`, { method: 'DELETE' }); break;
+        case 'relay': {
+          // The test's button, or a button of what was sent through Home Assistant (or of nothing).
+          const sent = ctx.read((db) => db.prepare("SELECT nudge_id FROM nudge_deliveries WHERE channel = 'home_assistant'").all().map((r) => r.nudge_id));
+          const action = rnd() < 0.3 ? 'FLOW_TEST_OK' : `FLOW_${pick(['ACK', 'ACK', 'START', 'NOT_NOW', 'DONE', 'LET_SLIP'])}_${pick([...sent, ...sent, 'unknown'])}`;
+          await bearer(notifyToken, '/nudges/answer', 'POST', { action });
+          break;
+        }
+        case 'page': await call('/nudges/answer', { method: 'POST', body: { action: `FLOW_${pick(['ACK', 'NOT_NOW', 'LET_SLIP'])}_${pick([...ids(), 'unknown'])}` } }); break;
+        case 'ha': ctx.ha.set(pick(['ok', 'ok', 'down', 'refuse', 'missing', 'echo'])); break;
+        case 'token': await call('/nudges/channel-token', { method: 'PUT', body: { token: HA_TOKEN } }); break;
+        case 'titles': await call('/settings', { method: 'PUT', body: { notify: { homeAssistant: { titles: rnd() < 0.5 } } } }); break;
+        case 'switch': await call('/settings', { method: 'PUT', body: { notify: { homeAssistant: { enabled: rnd() < 0.7 } } } }); break;
+        case 'test': await call('/nudges/test', { method: 'POST', body: {} }); break;
+        case 'devices': await call('/nudges/channel/devices', { method: 'POST', body: {} }); break;
+        case 'read': await call(pick(['/nudges/channel', '/status', '/nudges?limit=100', '/nudges/pending', '/journal?limit=100', '/settings', '/revision', '/today', '/tokens'])); break;
+        case 'misuse': {
+          // Home Assistant's token offered to Flow, the notify token where it reaches nothing, and a channel token Flow refuses.
+          await bearer(HA_TOKEN, pick(['/nudges/answer', '/status', '/nudges/channel']), 'GET');
+          await bearer(notifyToken, pick(['/nudges/channel', '/settings', '/tokens', '/journal']));
+          await bearer(notifyToken, '/nudges/channel-token', 'PUT', { token: HA_TOKEN });
+          await call('/nudges/channel-token', { method: 'PUT', body: { token: `${HA_TOKEN} ${notifyToken}` } });
+          break;
+        }
+        case 'tick': await ticks(2); break;
+        default: throw new Error(op);
+      }
+    }
+    // Whatever the walk drew, each answer of Home Assistant's is met at least once: the echo of a proxy that repeats the token too.
+    for (const answer of ['refuse', 'missing', 'down', 'echo']) {
+      ctx.ha.set(answer);
+      await call('/nudges/test', { method: 'POST', body: {} });
+      await call('/nudges/channel/devices', { method: 'POST', body: {} });
+      await call('/nudges/channel');
+      await call('/status');
+      await ticks(2);
+    }
+    ctx.ha.set('ok');
+    await call('/nudges/channel-token', { method: 'PUT', body: { token: HA_TOKEN } });
+    await ticks(4);
+    // The walk did what it is for: the channel sent, failed, was answered through the relay and refused.
+    assert.deepEqual([...seen].sort(), [...new Set(OPS)].sort());
+    assert.ok(ctx.ha.notifications.length > 0, 'something was sent');
+    assert.ok(replies.some((r) => r.startsWith('POST /nudges/answer 200')), 'something was answered');
+    assert.ok(ctx.ha.calls.some((c) => c.headers.authorization === `Bearer ${HA_TOKEN}`), 'Home Assistant was given its token');
+    const stored = ctx.read((db) => ({
+      journal: db.prepare('SELECT * FROM journal').all(),
+      kv: db.prepare('SELECT * FROM kv').all(),
+      nudges: db.prepare('SELECT * FROM nudges').all(),
+      deliveries: db.prepare('SELECT * FROM nudge_deliveries').all(),
+      tokens: db.prepare('SELECT * FROM api_tokens').all(),
+    }));
+    assert.ok(stored.journal.length > 0 && stored.kv.length > 0);
+    const places = { replies: replies.join('\n'), logs: ctx.server.logs.join(''), ...Object.fromEntries(Object.entries(stored).map(([k, v]) => [k, JSON.stringify(v)])) };
+    for (const [where, text] of Object.entries(places)) {
+      for (const [name, secret] of [['Home Assistant token', HA_TOKEN], ['notify token', notifyToken]]) {
+        assert.ok(!text.includes(secret), `the ${name} is in ${where}`);
+      }
+    }
   });
 });
 

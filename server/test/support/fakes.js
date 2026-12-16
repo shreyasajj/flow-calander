@@ -63,7 +63,8 @@ export const UNREACHABLE = 'http://127.0.0.1:9';
  * list of services, and keeps what each notify call would show, by tag (a second with the same tag
  * replaces the first; `clear_notification` removes it). `answer` is what every request gets now:
  * 'ok', 'down' (502), 'refuse' (401), 'missing' (the phone is gone: a notify is 404 and the list of
- * services lacks it; the ping answers) or 'hang'. With `token`, any other token is
+ * services lacks it; the ping answers), 'echo' (a proxy that fails with 500 and repeats the request's
+ * Authorization header and body in its answer) or 'hang'. With `token`, any other token is
  * refused (401); a notify service it does not list is not found (404).
  * → startFake's handle + { shown (tag → the last notification shown), notifications (every notify
  *   body that was not a clear), clears (tags asked to clear), spoken (what a satellite was asked to say), set(answer) }
@@ -78,6 +79,7 @@ export async function fakeHomeAssistant({ services = ['mobile_app_pixel_9'], tok
     if (answer === 'hang') return { hang: true };
     if (token !== null && call.headers.authorization !== `Bearer ${token}`) return { status: 401, json: { message: 'Unauthorized' } };
     if (answer === 'down') return { status: 502, body: 'Bad Gateway' };
+    if (answer === 'echo') return { status: 500, json: { message: `Refused: ${call.headers.authorization}`, request: call.text } };
     if (answer === 'refuse') return { status: 401, json: { message: 'Unauthorized' } };
     if (answer === 'missing' && notifies) return { status: 404, json: { message: 'Service not found.' } };
     return ok();
