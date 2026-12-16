@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   pingRequest, devicesRequest, devicesOf, notifyRequest, clearRequest, testRequest, speakRequest, outcomeOf, errorOf, send,
-  tagOf, actionOf, TIMEOUT_MS, TEST_ACTION, TEST_TAG,
+  tagOf, actionOf, TIMEOUT_MS, TEST_ACTION, TEST_TAG, BODY_LIMIT, PHONES_LISTED, PHONE_NAME_MAX,
 } from '../../src/ha-adapter.js';
 import { nudgeWords, actionsOf } from '../../src/nudge-words.js';
 import { KINDS } from '../../src/nudges.js';
@@ -133,6 +133,29 @@ test('one request: to that address only, no redirect followed, a time limit, and
   assert.deepEqual(await send(async () => ({ status: 500, json: async () => { throw new SyntaxError('x'); } }), pingRequest(HA.url, TOKEN)), { status: 500, body: null });
   assert.deepEqual(await send(async () => { throw Object.assign(new Error('secret text'), { name: 'TimeoutError' }); }, pingRequest(HA.url, TOKEN)), { error: 'TimeoutError' });
   assert.deepEqual(await send(async () => { throw null; }, pingRequest(HA.url, TOKEN)), { error: 'Error' });
+});
+
+test('an answer is read no further than its limit; past it, a failure and never an empty list (review L2)', async () => {
+  const answer = (text) => async () => new Response(text, { status: 200 });
+  assert.deepEqual(await send(answer('[{"domain":"notify","services":{"mobile_app_a":{}}}]'), devicesRequest(HA.url, TOKEN)), { status: 200, body: [{ domain: 'notify', services: { mobile_app_a: {} } }] });
+  assert.deepEqual(await send(answer('not json'), pingRequest(HA.url, TOKEN)), { status: 200, body: null });
+  assert.deepEqual(await send(answer(''), pingRequest(HA.url, TOKEN)), { status: 200, body: null });
+  // Past the limit in a stream of parts: the rest is not read.
+  let pulled = 0;
+  const huge = new ReadableStream({ pull(c) { pulled += 1; c.enqueue(new Uint8Array(1024 * 1024)); } });
+  assert.deepEqual(await send(async () => new Response(huge, { status: 200 }), devicesRequest(HA.url, TOKEN)), { error: 'TooLarge' });
+  assert.ok(pulled <= BODY_LIMIT / (1024 * 1024) + 2, `read ${pulled} MB`);
+  assert.equal(outcomeOf({ error: 'TooLarge' }), 'failed');
+});
+
+test('the phones read from the list: at most 50, none with a name over 100 characters (review L2)', () => {
+  const list = (names) => [{ domain: 'notify', services: Object.fromEntries(names.map((n) => [n, {}])) }];
+  const many = Array.from({ length: 80 }, (_, i) => `mobile_app_${String(i).padStart(3, '0')}`);
+  assert.deepEqual(devicesOf(list(many)), many.slice(0, PHONES_LISTED));
+  const long = `mobile_app_${'x'.repeat(PHONE_NAME_MAX)}`;
+  const edge = `mobile_app_${'y'.repeat(PHONE_NAME_MAX - 11)}`;
+  assert.deepEqual(devicesOf(list([long, edge, 'mobile_app_pixel'])), ['mobile_app_pixel', edge]);
+  assert.equal(edge.length, PHONE_NAME_MAX);
 });
 
 test('every kind that can sound has words a phone can show', () => {

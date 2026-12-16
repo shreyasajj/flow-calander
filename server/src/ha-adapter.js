@@ -8,9 +8,18 @@ import { trimTrailingSlashes } from './url.js';
 /** How long one request may take. */
 export const TIMEOUT_MS = 4000;
 /**
+ * The most of an answer read (review L2): Home Assistant's list of services is the largest answer
+ * read, and grows with its integrations; an answer past this is given up as `TooLarge`, a failure,
+ * never read as an empty list. An assumption: a list this large has not been seen.
+ */
+export const BODY_LIMIT = 4 * 1024 * 1024;
+/** The most phones read from the list, and the longest name of one (review L2). */
+export const PHONES_LISTED = 50;
+export const PHONE_NAME_MAX = 100;
+/**
  * The two Android channels (row 10: each made at its first use with the importance it is sent with,
  * which Android then keeps; its sound is the owner's to set): "Flow" for what is gentle, "Flow fixed
- * dates" for a time to leave and every level 3 (a last call, a date at risk).
+ * dates" for a time to leave and every level 3 (a confirmed last call, a date at risk).
  */
 export const CHANNEL = 'Flow';
 export const FIXED_CHANNEL = 'Flow fixed dates';
@@ -38,11 +47,14 @@ export const pingRequest = (url, token) => ({ url: `${base(url)}/api/`, method: 
 /** Row 2: the services Home Assistant offers. */
 export const devicesRequest = (url, token) => ({ url: `${base(url)}/api/services`, method: 'GET', headers: auth(token) });
 
-/** Row 2: the phones among them: the services of `notify` that begin `mobile_app_`, sorted. */
+/**
+ * Row 2: the phones among them: the services of `notify` that begin `mobile_app_`, sorted; a name
+ * longer than PHONE_NAME_MAX is not a phone's, and at most PHONES_LISTED are kept.
+ */
 export function devicesOf(body) {
   const notify = Array.isArray(body) ? body.find((d) => d?.domain === 'notify') : null;
   const services = notify && typeof notify.services === 'object' && notify.services !== null ? Object.keys(notify.services) : [];
-  return services.filter((s) => s.startsWith('mobile_app_')).sort();
+  return services.filter((s) => s.startsWith('mobile_app_') && s.length <= PHONE_NAME_MAX).sort().slice(0, PHONES_LISTED);
 }
 
 /**
@@ -90,15 +102,40 @@ export function outcomeOf(result) {
 /** What an outcome is called in a log or a status: an error's class or the status, never text. */
 export const errorOf = (result) => result.error ?? `status_${result.status}`;
 
+const TOO_LARGE = Symbol('too large');
+
+/** The JSON of an answer, read no further than BODY_LIMIT bytes: the value, null (not JSON), or TOO_LARGE. */
+async function bodyOf(res) {
+  // A stand-in answer with no stream (the tests' fetches) is read whole.
+  if (!res.body?.getReader) return res.json().catch(() => null);
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (let part = await reader.read(); !part.done; part = await reader.read()) {
+    size += part.value.byteLength;
+    if (size > BODY_LIMIT) {
+      await reader.cancel().catch(() => {});
+      return TOO_LARGE;
+    }
+    chunks.push(part.value);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Make one request. → { status, body } (body: the JSON answered, or null), or { error: the error's
- * class } when there was no answer (refused connection, timeout, a redirect). Never throws.
+ * class } when there was no answer (refused connection, timeout, a redirect), or `TooLarge` past
+ * BODY_LIMIT. Never throws.
  */
 export async function send(fetch, { url, method, headers, body }) {
   try {
     const res = await fetch(url, { method, headers, body, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
-    const answer = await res.json().catch(() => null);
-    return { status: res.status, body: answer };
+    const answer = await bodyOf(res);
+    return answer === TOO_LARGE ? { error: 'TooLarge' } : { status: res.status, body: answer };
   } catch (e) {
     return { error: e?.name ?? 'Error' };
   }
