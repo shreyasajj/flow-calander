@@ -456,6 +456,54 @@ describe('a notify token (7b)', () => {
   });
 });
 
+describe('the answer route, against every scope set (review probe 9)', () => {
+  /** What each route needs, written out here rather than read from auth.js, so a change there must change this too. */
+  const NEEDS = { 'POST /say': ['say'], 'POST /capture': ['capture', 'say'], 'GET /schedule': ['read'], 'GET /status': ['read'], 'POST /nudges/answer': ['notify'] };
+  const SCOPES = ['say', 'capture', 'read', 'signals', 'notify'];
+  const SETS = Array.from({ length: (1 << SCOPES.length) - 1 }, (_, i) => SCOPES.filter((__, b) => (i + 1) & (1 << b)));
+
+  test('of all 31 scope sets, only one holding notify reaches POST /nudges/answer, and notify reaches nothing else', async () => {
+    const routes = registeredRoutes(expressRoutes()).map((r) => r.split(' '));
+    assert.ok(routes.length > 90, `the walk found ${routes.length} routes`);
+    const id = saidNudge('every-scope-set');
+    const reached = [];
+    for (const scopes of SETS) {
+      const { token } = await create(`Set ${scopes.join('+')}`, scopes);
+      for (const [method, p] of routes) {
+        const may = (NEEDS[`${method} ${p}`] ?? []).some((s) => scopes.includes(s));
+        // The routes a set may call (other than the answer) have their own tests above; calling them here would capture.
+        if (may && p !== '/nudges/answer') continue;
+        // An answer for a nudge never sent, so nothing is answered while the table is walked.
+        const res = await as(token, p, { method, body: ['POST', 'PUT', 'PATCH'].includes(method) ? { action: 'FLOW_ACK_never-sent' } : undefined });
+        if (res.status !== 403) reached.push(`${scopes.join('+')} ${method} ${p} ${res.status}`);
+      }
+    }
+    const expected = SETS.filter((s) => s.includes('notify')).map((s) => `${s.join('+')} POST /nudges/answer 404`);
+    assert.deepEqual(reached.sort(), expected.sort());
+    assert.equal((await server.api('/nudges')).data.nudges.find((n) => n.id === id).status, 'sent', 'nothing was answered');
+  });
+
+  test('odd bodies on the answer route are 400 or 404, never 500, from a token and from the page', async () => {
+    const { token } = await create('Relay fuzz', ['notify']);
+    const id = saidNudge('fuzz-target');
+    const long = `FLOW_ACK_${'x'.repeat(10 * 1024)}`;
+    const bodies = [
+      [], ['FLOW_ACK_x'], [{ action: `FLOW_ACK_${id}` }], 7, 0, -1, 1e308, true, null, 'FLOW_ACK_x', {},
+      { action: 7 }, { action: 1.5 }, { action: null }, { action: true }, { action: [] }, { action: [`FLOW_ACK_${id}`] }, { action: {} }, { action: { toString: 'FLOW_ACK_x' } },
+      { action: long }, { action: 'FLOW_START_' }, { action: 'FLOW_START_ ' }, { action: 'FLOW_' }, { action: '' }, { action: 'FLOW_ACK_\u0000' }, { action: 'FLOW_ACK_../../x' },
+      { action: `flow_ack_${id}` }, { action: ` FLOW_ACK_${id}` }, { action: 'FLOW_TEST_OK', extra: 1 }, { action: ['FLOW_TEST_OK'] },
+      { id: [], verb: {} }, { id: 7, verb: 'ack' }, { id, verb: ['ack'] }, { id, verb: 'ACK' }, { id: 'x'.repeat(10 * 1024), verb: 'ack' }, { __proto__: { action: `FLOW_ACK_${id}` } },
+    ];
+    for (const body of bodies) {
+      for (const [who, send] of [['token', () => as(token, '/nudges/answer', { method: 'POST', body })], ['page', () => post('/nudges/answer', body)]]) {
+        const res = await send();
+        assert.ok([400, 404].includes(res.status), `${who} ${JSON.stringify(body).slice(0, 80)}: ${res.status} ${JSON.stringify(res.data).slice(0, 200)}`);
+      }
+    }
+    assert.equal((await server.api('/nudges')).data.nudges.find((n) => n.id === id).status, 'sent', 'nothing was answered');
+  });
+});
+
 describe('Home Assistant\'s own token (7b)', () => {
   const HA_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.home-assistant-long-lived-token.c2lnbmF0dXJl';
 
