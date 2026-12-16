@@ -448,6 +448,15 @@ export const CONFIRM_BACK_STEPS = 2 ** CONFIRM_BACK_PLANS - 1;
  * out first: the walk's guess stands, unconfirmed. Pure but for the budget.
  */
 export function confirmLatest(input, plan, task, at, budget = { plans: Infinity }) {
+  return confirmLatestWhy(input, plan, task, at, budget).at;
+}
+
+/**
+ * confirmLatest with why it answers as it does (E1): `confirmed` (a moment), or, with `at: null`,
+ * `later_also_meets` (it also meets its date from a step after `at`), `none_back` (no step tried
+ * back meets it) or `out_of_plans` (the budget ran out). → { at, why }
+ */
+export function confirmLatestWhy(input, plan, task, at, budget = { plans: Infinity }) {
   const meets = (from) => {
     if (budget.plans <= 0) throw OUT_OF_PLANS;
     budget.plans -= 1;
@@ -459,7 +468,7 @@ export function confirmLatest(input, plan, task, at, budget = { plans: Infinity 
     return !result.issues.some((i) => i.task_id === task.id && (i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small'));
   };
   try {
-    if (meets(at)) return meets(at + GRID_MS) ? null : at;
+    if (meets(at)) return meets(at + GRID_MS) ? { at: null, why: 'later_also_meets' } : { at, why: 'confirmed' };
     // The fewest steps back from which it meets its date (an earlier start never meets less).
     let found = null;
     let lo = 1;
@@ -471,10 +480,10 @@ export function confirmLatest(input, plan, task, at, budget = { plans: Infinity 
         hi = mid - 1;
       } else lo = mid + 1;
     }
-    return found === null ? null : at - found * GRID_MS;
+    return found === null ? { at: null, why: 'none_back' } : { at: at - found * GRID_MS, why: 'confirmed' };
   } catch (e) {
     if (e !== OUT_OF_PLANS) throw e;
-    return null;
+    return { at: null, why: 'out_of_plans' };
   }
 }
 /** Thrown inside confirmLatest when its budget of plans is spent: the answer is then unconfirmed. */

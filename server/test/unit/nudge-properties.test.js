@@ -70,6 +70,13 @@ const causeOf = (r, session) => {
  * confirm included) — a reading beside the walk that changes nothing in it.
  */
 const lastCalls = { said: { off: [0, 0], on: [0, 0] }, today: { off: [0, 0], on: [0, 0] } };
+/**
+ * The last calls said in the walk, by why the whole planner answered as it did (E1:
+ * obligations.js confirmLatestWhy), by day shape; `none_back` split by whether the quick latest start
+ * was under three grid steps ahead.
+ */
+const lastCallWhy = { off: new Map(), on: new Map() };
+const THREE_STEPS = 45 * MIN;
 const countCause = (map, level, cause) => map.set(`level ${level}: ${cause}`, (map.get(`level ${level}: ${cause}`) ?? 0) + 1);
 
 function walk() {
@@ -131,12 +138,13 @@ function walkOne(i, seed, options) {
     const result = plan({ ...input, previous: blocks, options: false, ...(held ? { session: held } : {}) });
     blocks = result.blocks;
     const obligations = obligationsOf(input, result, { checks: 8, wholePlans: 0, confirm: 0 });
-    const facts = { input, plan: result, obligations, unknowns: [], lead: LEAD, session: held, resting: {} };
+    const whys = new Map();
+    const facts = { input, plan: result, obligations, unknowns: [], lead: LEAD, session: held, resting: {}, onConfirm: (x) => whys.set(x.task_id, x) };
     const wanted = wantedNudges(facts);
     const again = wantedNudges(facts);
     if (i % 4 === 0) {
       // Only what is due now: one further ahead is "about" until it nears its moment, when it is confirmed.
-      const asToday = wantedNudges({ ...facts, obligations: obligationsOf(input, result, TODAY_CHECKS) });
+      const asToday = wantedNudges({ ...facts, onConfirm: undefined, obligations: obligationsOf(input, result, TODAY_CHECKS) });
       for (const w of asToday.filter((x) => x.kind === 'last_call' && x.due_at <= now)) lastCalls.today[options.day ? 'on' : 'off'][w.estimated ? 1 : 0]++;
     }
     // A ring since the last moment whose subject this moment changed: its event or pin moved or went, or (another kind) it is no longer wanted before its time ran out.
@@ -167,7 +175,13 @@ function walkOne(i, seed, options) {
         L.tally(`said aloud: ${row.kind}`);
         const d = `${day.from}`;
         days.set(d, [...(days.get(d) ?? []), row.level]);
-        if (row.kind === 'last_call') lastCalls.said[options.day ? 'on' : 'off'][row.estimated ? 1 : 0]++;
+        if (row.kind === 'last_call') {
+          lastCalls.said[options.day ? 'on' : 'off'][row.estimated ? 1 : 0]++;
+          const w = whys.get(row.subject_id);
+          const why = !w ? 'not asked' : w.why === 'none_back' ? `none_back, ${w.asked - now < THREE_STEPS ? 'under' : 'not under'} three steps` : w.why;
+          const map = lastCallWhy[options.day ? 'on' : 'off'];
+          map.set(why, (map.get(why) ?? 0) + 1);
+        }
         if (row.kind === 'leave') {
           const cause = causeOf(row, held);
           countCause(causes.said, row.level, cause);
@@ -411,6 +425,7 @@ test('the noise figure: sounding deliveries per simulated day, median and worst,
   for (const [who, w] of Object.entries(worst)) t.diagnostic(`the worst day ${who}: ${JSON.stringify(w)}`);
   const share = ([sure, about]) => `${about} of ${sure + about} with "about"${sure + about ? ` (${Math.round((100 * about) / (sure + about))}%)` : ''}`;
   for (const [how, by] of Object.entries(lastCalls)) t.diagnostic(`last calls ${how === 'said' ? 'said in the walk' : 'read as Today reads them'}: day shape off ${share(by.off)}; on ${share(by.on)}`);
+  for (const [shape, map] of Object.entries(lastCallWhy)) t.diagnostic(`last calls said in the walk by why, day shape ${shape}: ${[...map].sort().map(([k, v]) => `${k} ${v}`).join('; ')}`);
   assert.ok(noise[0].every((x) => x === 0), 'level 0 sounded');
   assert.ok(phone[0].every((x) => x === 0), 'a level 0 alarm sounded');
   assert.ok(phone.all.length > 0, 'the phone rang somewhere');

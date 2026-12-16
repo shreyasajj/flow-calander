@@ -6,7 +6,7 @@
 // expire and deliver. A nudge exists because a fact is true, is delivered only while acting on it can
 // still change something, and is said once. There is no rule table and no timer that raises a level.
 import { boundaries, eventTravel, workableAt } from './freedom.js';
-import { confirmLatest, windowsOf } from './obligations.js';
+import { confirmLatestWhy, windowsOf } from './obligations.js';
 import { areaLists } from './plan.js';
 import { travelOf } from './plan-shape.js';
 import { TERMS as NEXT_TERMS } from './next-action.js';
@@ -62,7 +62,8 @@ const factOf = (t) => (t.deadline_ts == null ? null : String(t.deadline_ts));
  * facts = { input, plan, obligations, unknowns, lead (ms), session: { task_id, until } | null (held
  * now), resting: { [task_id]: until }, unattended?: Set of event ids the owner is not going to (marked
  * free, or declined: never announced, and not counted as an event the owner is in; Phase 7b E1),
- * onError?: (error) → told when a confirmation fails }
+ * onError?: (error) → told when a confirmation fails, onConfirm?: ({ task_id, asked, at, why }) → told
+ * of every confirmation of a last call (E1) }
  * → [{ key, kind, subject: { type, id } | null, fact, level, estimated, due_at, expires_at, reason: [term…] }]
  * A due_at before now is now. Nothing is wanted about a subject whose own time has passed.
  */
@@ -145,7 +146,7 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     let call = null;
     if (meets && o.deadline_kind === 'hard' && o.latest_start !== null && o.latest_start > now && o.remaining_minutes > 0) {
       const near = o.latest_start - LAST_CALL_MS <= now + CONFIRM_AHEAD_MS;
-      const confirmed = near ? confirmSafely(input, plan, task, o.latest_start, budget, facts.onError) : null;
+      const confirmed = near ? confirmSafely(input, plan, task, o.latest_start, budget, facts) : null;
       const latest = confirmed ?? o.latest_start;
       if (latest > now) {
         call = {
@@ -200,14 +201,20 @@ function leaveLevel(input, plan, e, unattended) {
 const insideEvent = (input, start, unattended, except = null) => input.events
   .some((x) => x.id !== except && x.title !== TIME_OFF && !unattended.has(x.id) && x.start_ts < start && x.end_ts >= start - LEAVE_AFTER_MS);
 
-/** confirmLatest, or null (unconfirmed: said with "about") when a plan it makes throws; `onError` is told. */
-function confirmSafely(input, plan, task, at, budget, onError = () => {}) {
+/**
+ * confirmLatest, or null (unconfirmed: said with "about") when a plan it makes throws; `facts.onError`
+ * is told. `facts.onConfirm`, when given, hears { task_id, asked, at, why } of every confirmation (E1).
+ */
+function confirmSafely(input, plan, task, at, budget, { onError = () => {}, onConfirm = () => {} }) {
+  let answer;
   try {
-    return confirmLatest(input, plan, task, at, budget);
+    answer = confirmLatestWhy(input, plan, task, at, budget);
   } catch (e) {
     onError(e);
-    return null;
+    answer = { at: null, why: 'failed' };
   }
+  onConfirm({ task_id: task.id, asked: at, at: answer.at, why: answer.why });
+  return answer.at;
 }
 
 const byKey = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
