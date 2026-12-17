@@ -10,6 +10,7 @@ import { parseCaptureRequest, createCapture, captureReply, replyEnvelope } from 
 import { matchIntent, resolveIntent, runIntent, thoughtWords } from './intents.js';
 import { readPlan, planStatus } from './plan-store.js';
 import { actorOf, dataChanges, note } from './journal.js';
+import { remember, subjectOfAnswer } from './said-context.js';
 
 const DEFAULT_WAIT_MS = 5000;
 /** The questions of P5: answered from today.js. */
@@ -67,62 +68,75 @@ export async function say(db, body, headerKey, principal, deps) {
   // answered as what was stored.
   if (capture.kind === 'command') {
     const changesFrom = dataChanges(db);
-    const stored = { id: capture.id, status: 'processed', duplicate };
-    const who = { actor, captureId: capture.id };
-    // A stored command that no longer resolves (a session said "I'm done" to has ended since) is
-    // answered from its line when it has one, else changes nothing.
-    const commanded = resolveIntent(db, matchIntent(capture.text), capture.text, deps.now());
-    if (!commanded) {
-      const done = db.prepare("SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' ORDER BY ts DESC, rowid DESC LIMIT 1").get(capture.id);
-      const spoken = done ? `I did that a moment ago: ${done.summary.charAt(0).toLowerCase()}${done.summary.slice(1)}. Nothing more was changed.` : 'Nothing was changed.';
-      return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: null, items: [], data: done ? { journal: done } : null }] }) };
-    }
-    // Done once: a repeat of a sentence whose act still stands is answered from its line. An act
-    // taken back since is not "done a moment ago": asked again, it is done again.
-    // A focus step is a repeat only while no later focus step was taken: pause, resume, pause is three steps.
-    const later = commanded.startsWith('focus_') ? " AND NOT EXISTS (SELECT 1 FROM journal j WHERE j.verb LIKE 'focus.%' AND j.kind = 'action' AND j.rowid > journal.rowid)" : '';
-    const line = duplicate && ONCE.has(commanded)
-      ? db.prepare(`SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' AND undone_at IS NULL${later} ORDER BY ts DESC, rowid DESC LIMIT 1`).get(capture.id)
-      : undefined;
-    // Said long before it arrived (a device that was offline): what it would change may no longer be meant.
-    if (WRITES.has(commanded) && request.capturedAt !== null && deps.now() - request.capturedAt > LATE_COMMAND_MS) {
-      const spoken = 'That was said too long ago for me to act on it now. Nothing was changed.';
-      return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: commanded, items: [], data: { captured_at: request.capturedAt } }] }) };
-    }
-    if (line) {
-      const spoken = `I did that a moment ago: ${line.summary.charAt(0).toLowerCase()}${line.summary.slice(1)}. Nothing more was changed.`;
-      return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: commanded, items: [], data: { journal: line } }] }) };
-    }
-    try {
-      const { spoken, results } = runIntent(db, commanded, {
-        now: deps.now(), text: capture.text,
-        startDay: (now, options) => deps.startDay(now, { ...options, ...who }),
-        today: deps.today, obligations: deps.obligations, check: deps.check, explain: deps.explain, briefing: deps.briefing,
-        reset: (now) => deps.reset(now, who), take: (now, query) => deps.take(now, query, who), undo: (id, now) => deps.undo(id, now, who),
-        focus: (now, verb, options) => deps.focus(now, verb, options, who),
-        checkpoint: (now, body) => deps.checkpoint(now, { ...body, capture_id: capture.id }, who), projectState: (now, id, body) => deps.projectState(now, id, body, who),
-        answerNudge: (now, answer) => deps.answerNudge(now, answer, who), quiet: (now, body) => deps.quiet(now, body, who), dayClear: deps.dayClear,
-        wait: (now, id, body) => deps.wait(now, id, body, who), release: (now, id) => deps.release(now, id, who), loops: deps.loops,
-      });
-      const scheduleChanges = commanded === 'day_start' ? dayChanges(db, results[0].action === 'started' && 'day.started')
-        : ACTS[commanded] ? dayChanges(db, results[0].action !== 'none' && ACTS[commanded]) : undefined;
-      return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results, ...(scheduleChanges ? { scheduleChanges } : {}) }) };
-    } catch {
-      if (ACTS[commanded]) {
-        note(db, { actor, verb: ACTS[commanded], summary: `Could not carry out ‘${capture.text}’`, captureId: capture.id }, { makeId: deps.makeId, now: deps.now });
-        return failed(stored, "I couldn't do that just now. Nothing was changed.", 'Could not do that');
-      }
-      const [spoken, error] = commanded === 'day_start' ? ["I couldn't start your day just now.", 'Could not start the day']
-        : QUESTIONS.has(commanded) ? ["I couldn't work that out just now.", 'Could not answer the question'] : ["I couldn't read your plan just now.", 'Could not read the plan'];
-      return failed(stored, spoken, error);
-    }
+    const reply = commandReply(db, request, capture, duplicate, actor, deps, changesFrom);
+    // After every answer: what "that" now is (said-context.js), written uncounted.
+    const answer = reply.body.results ?? [];
+    const line = db.prepare("SELECT entity_type AS type, entity_id AS id FROM journal WHERE capture_id = ? AND kind = 'action' AND undone_at IS NULL ORDER BY ts DESC, rowid DESC LIMIT 1").get(capture.id);
+    const intent = answer.find((r) => r.type === 'answer')?.topic ?? null;
+    remember(db, deps.now(), { captureId: capture.id, subject: intent ? subjectOfAnswer(intent, answer, line ? { entity: line } : null) : null });
+    return reply;
   }
+  // A thought: its subject is read, when asked, from the one task it made (said-context.js subjectOf).
+  remember(db, deps.now(), { captureId: capture.id });
   // 8a: a note said that could not be placed is kept as a thought, and said so (PJ8).
   const kept = thoughtWords(db, capture.text, deps.now());
   const reply = (body) => (kept ? { ...body, spoken: kept } : body);
   if (duplicate) return { status: 200, body: reply(captureReply(db, capture.id, { duplicate: true })) };
   await deps.interpret(capture.id, request.waitMs);
   return { status: 201, body: reply(captureReply(db, capture.id)) };
+}
+
+/** The answer to a sentence stored as a command (say's command branch). */
+function commandReply(db, request, capture, duplicate, actor, deps, changesFrom) {
+  const stored = { id: capture.id, status: 'processed', duplicate };
+  const who = { actor, captureId: capture.id };
+  // A stored command that no longer resolves (a session said "I'm done" to has ended since) is
+  // answered from its line when it has one, else changes nothing.
+  const commanded = resolveIntent(db, matchIntent(capture.text), capture.text, deps.now());
+  if (!commanded) {
+    const done = db.prepare("SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' ORDER BY ts DESC, rowid DESC LIMIT 1").get(capture.id);
+    const spoken = done ? `I did that a moment ago: ${done.summary.charAt(0).toLowerCase()}${done.summary.slice(1)}. Nothing more was changed.` : 'Nothing was changed.';
+    return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: null, items: [], data: done ? { journal: done } : null }] }) };
+  }
+  // Done once: a repeat of a sentence whose act still stands is answered from its line. An act
+  // taken back since is not "done a moment ago": asked again, it is done again.
+  // A focus step is a repeat only while no later focus step was taken: pause, resume, pause is three steps.
+  const later = commanded.startsWith('focus_') ? " AND NOT EXISTS (SELECT 1 FROM journal j WHERE j.verb LIKE 'focus.%' AND j.kind = 'action' AND j.rowid > journal.rowid)" : '';
+  const line = duplicate && ONCE.has(commanded)
+    ? db.prepare(`SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' AND undone_at IS NULL${later} ORDER BY ts DESC, rowid DESC LIMIT 1`).get(capture.id)
+    : undefined;
+  // Said long before it arrived (a device that was offline): what it would change may no longer be meant.
+  if (WRITES.has(commanded) && request.capturedAt !== null && deps.now() - request.capturedAt > LATE_COMMAND_MS) {
+    const spoken = 'That was said too long ago for me to act on it now. Nothing was changed.';
+    return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: commanded, items: [], data: { captured_at: request.capturedAt } }] }) };
+  }
+  if (line) {
+    const spoken = `I did that a moment ago: ${line.summary.charAt(0).toLowerCase()}${line.summary.slice(1)}. Nothing more was changed.`;
+    return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: commanded, items: [], data: { journal: line } }] }) };
+  }
+  try {
+    const { spoken, results } = runIntent(db, commanded, {
+      now: deps.now(), text: capture.text,
+      startDay: (now, options) => deps.startDay(now, { ...options, ...who }),
+      today: deps.today, obligations: deps.obligations, check: deps.check, explain: deps.explain, briefing: deps.briefing,
+      reset: (now) => deps.reset(now, who), take: (now, query) => deps.take(now, query, who), undo: (id, now) => deps.undo(id, now, who),
+      focus: (now, verb, options) => deps.focus(now, verb, options, who),
+      checkpoint: (now, body) => deps.checkpoint(now, { ...body, capture_id: capture.id }, who), projectState: (now, id, body) => deps.projectState(now, id, body, who),
+      answerNudge: (now, answer) => deps.answerNudge(now, answer, who), quiet: (now, body) => deps.quiet(now, body, who), dayClear: deps.dayClear,
+      wait: (now, id, body) => deps.wait(now, id, body, who), release: (now, id) => deps.release(now, id, who), loops: deps.loops,
+    });
+    const scheduleChanges = commanded === 'day_start' ? dayChanges(db, results[0].action === 'started' && 'day.started')
+      : ACTS[commanded] ? dayChanges(db, results[0].action !== 'none' && ACTS[commanded]) : undefined;
+    return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results, ...(scheduleChanges ? { scheduleChanges } : {}) }) };
+  } catch {
+    if (ACTS[commanded]) {
+      note(db, { actor, verb: ACTS[commanded], summary: `Could not carry out ‘${capture.text}’`, captureId: capture.id }, { makeId: deps.makeId, now: deps.now });
+      return failed(stored, "I couldn't do that just now. Nothing was changed.", 'Could not do that');
+    }
+    const [spoken, error] = commanded === 'day_start' ? ["I couldn't start your day just now.", 'Could not start the day']
+      : QUESTIONS.has(commanded) ? ["I couldn't work that out just now.", 'Could not answer the question'] : ["I couldn't read your plan just now.", 'Could not read the plan'];
+    return failed(stored, spoken, error);
+  }
 }
 
 const failed = (stored, spoken, error) => ({ status: 500, body: { ...replyEnvelope({ spoken, capture: stored, results: [] }), ok: false, error, code: 'internal' } });

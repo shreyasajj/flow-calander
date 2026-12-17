@@ -18,6 +18,10 @@ import { applyHours } from '../../src/day-profiles.js';
 import { SAID_UNDO_MS } from '../../src/intents.js';
 import { startSession, changeSession, extendSession } from '../../src/focus-sessions.js';
 import { ids } from '../support/plan-corpus.js';
+import { readContext, subjectOf, remember } from '../../src/said-context.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 const T0 = Date.UTC(2030, 0, 8, 13);
 const ENVELOPE = ['ok', 'spoken', 'capture', 'conversation_id', 'results', 'schedule_changes', 'follow_up', 'warnings', 'approval_required'];
@@ -660,4 +664,44 @@ test('starting while another session runs says what it stopped', async () => {
   v.clock.now += 25 * MIN;
   const out = await v.call('start working on slides');
   assert.match(out.body.spoken, /^Stopped ‘Report’ after 25 minutes\. Started ‘Slides’ until /);
+});
+
+// ---------- the context: what "that" is (Phase 9 Task 3) ----------
+
+test('after a start "that" is the task started; after a list of the day, a thought or an unknown sentence, none', async () => {
+  const v = voiced();
+  await v.call('start working on report');
+  assert.deepEqual(subjectOf(v.db, v.clock.now), { type: 'task', id: 'report', title: 'Report' });
+  assert.equal(readContext(v.db).capture_id, v.db.prepare("SELECT id FROM captures WHERE kind = 'command'").get().id);
+  await v.call("what's my plan today");
+  assert.equal(subjectOf(v.db, v.clock.now), null, 'a list names no one thing');
+  await v.call('start working on report');
+  await v.call('call the plumber about the sink');
+  assert.equal(subjectOf(v.db, v.clock.now), null, 'a thought not sorted yet');
+  assert.equal(readContext(v.db).subject, null);
+});
+
+test('a question asked moves no revision and leaves no line', async () => {
+  const v = voiced();
+  await v.call('start working on report');
+  const lines = v.db.prepare('SELECT COUNT(*) AS n FROM journal').get().n;
+  const asked = await v.call("what's next");
+  assert.equal(asked.status, 200);
+  assert.equal(dataChanges(v.db), asked.changesFrom, 'only the sentence was stored');
+  assert.equal(v.db.prepare('SELECT COUNT(*) AS n FROM journal').get().n, lines);
+  assert.ok(readContext(v.db).at === v.clock.now);
+});
+
+test('the context survives a restart (a second connection reads it)', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'flow-said-'));
+  const file = path.join(dir, 'flow.db');
+  const db = new Database(file);
+  migrate(db, MIGRATIONS);
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t1', 'Report', 1)").run();
+  remember(db, T0, { captureId: 'c1', subject: { type: 'task', id: 't1' } });
+  db.close();
+  const again = new Database(file);
+  assert.deepEqual(subjectOf(again, T0 + 60000), { type: 'task', id: 't1', title: 'Report' });
+  again.close();
+  rmSync(dir, { recursive: true, force: true });
 });

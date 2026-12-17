@@ -788,12 +788,12 @@ function resumeAnswer(db, now, deps) {
   const open = db.prepare('SELECT f.task_id, t.title FROM focus_sessions f JOIN tasks t ON t.id = f.task_id WHERE f.open = 1').get();
   if (open) {
     const resume = readResume(db, now, { taskId: open.task_id }, { spoken: true });
-    return resume ? answer(resume.said, { resume }) : answer(nothingNotedWords({ name: open.title }));
+    return resume ? answer(resume.said, { resume, task_id: open.task_id }) : answer(nothingNotedWords({ name: open.title }));
   }
   const newest = db.prepare('SELECT * FROM checkpoints ORDER BY created_at DESC, rowid DESC LIMIT 1').get();
   if (!newest) return answer('Nothing was noted.');
   const resume = resumeView(newest, now, { spoken: true });
-  return answer(resume.said, { resume });
+  return answer(resume.said, { resume, task_id: newest.task_id });
 }
 
 // ---------- 8b: waiting by voice ----------
