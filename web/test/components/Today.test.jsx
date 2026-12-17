@@ -727,22 +727,57 @@ describe('<Today> at home, and a tired day (a server from Phase 10 on, can.upkee
     expect(screen.queryByText(/connection/)).toBeNull();
   });
 
-  it('tired: one button in the fold; while low, a line above the next action with Back to normal', async () => {
+  it('tired: a quiet link "Something easier" under the next action, not in the fold; while low, a line above it with Back to normal (review Decision 5)', async () => {
     const server = installFakeServer({ routes: { 'POST /day/energy': (req) => ({ energy: req.body.level === 'low' ? { low: true, since: Date.now(), until: Date.now() + 14 * H } : NORMAL, journal: { id: 'j2', summary: 'Taking it easy today', undoable: true } }) } });
     const onChanged = vi.fn();
     const { rerender } = render(<Today today={home()} canEnergy onOpenTask={() => {}} onChanged={onChanged} />);
     expect(screen.queryByText('Taking it easy today')).toBeNull();
+    const easier = screen.getByRole('button', { name: 'Something easier' });
+    expect(easier).toHaveClass('link-btn');
+    const first = screen.getByRole('button', { name: 'Write report' });
+    expect(first.compareDocumentPosition(easier) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(easier.compareDocumentPosition(screen.getByRole('button', { name: 'Mow the lawn' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await userEvent.click(screen.getByText('Could I take time off?'));
-    await userEvent.click(screen.getByRole('button', { name: 'I\'m tired today' }));
+    expect(screen.queryByRole('button', { name: 'I\'m tired today' })).toBeNull();
+    await userEvent.click(easier);
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
     rerender(<Today today={home(upkeepToday(), { energy: { low: true, since: Date.now(), until: Date.now() + 14 * H } })} canEnergy onOpenTask={() => {}} onChanged={onChanged} />);
     const easy = screen.getByText('Taking it easy today');
     const next = screen.getByRole('button', { name: 'Write report' });
     expect(easy.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'I\'m tired today' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Something easier' })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Back to normal' }));
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
     expect(server.calls.filter((c) => c.path === '/day/energy').map((c) => c.body)).toEqual([{ level: 'low' }, { level: 'normal' }]);
+  });
+
+  it('"Something easier" only for a task, with can.energy, online', () => {
+    installFakeServer();
+    const now = Date.now();
+    const free = home(upkeepToday(), { next_action: { kind: 'free', until: now + H, minutes: 60, reason: [], alternatives: [] } });
+    const { rerender } = render(<Today today={free} canEnergy onOpenTask={() => {}} />);
+    expect(screen.queryByRole('button', { name: 'Something easier' })).toBeNull();
+    rerender(<Today today={home()} canEnergy offline onOpenTask={() => {}} />);
+    expect(screen.queryByRole('button', { name: 'Something easier' })).toBeNull();
+    rerender(<Today today={home()} onOpenTask={() => {}} />);
+    expect(screen.queryByRole('button', { name: 'Something easier' })).toBeNull();
+  });
+
+  it('low is over at its until, read on the page\'s own minute with no new read of Today (review probe)', () => {
+    vi.useFakeTimers({ now: new Date('2030-01-09T03:58:30Z') });
+    try {
+      installFakeServer();
+      const at = Date.UTC(2030, 0, 9, 3, 58, 30);
+      render(<Today today={home(upkeepToday(), { energy: { low: true, since: at - 30 * MIN, until: Date.UTC(2030, 0, 9, 4) } })} canEnergy onOpenTask={() => {}} />);
+      expect(screen.getByText('Taking it easy today')).toBeInTheDocument();
+      act(() => { vi.advanceTimersByTime(MIN); });
+      expect(screen.getByText('Taking it easy today')).toBeInTheDocument();
+      act(() => { vi.advanceTimersByTime(MIN); });
+      expect(screen.queryByText('Taking it easy today')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Something easier' })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a tired day that cannot be said says why; offline there is no Back to normal', async () => {
@@ -770,8 +805,7 @@ describe('<Today> at home, and a tired day (a server from Phase 10 on, can.upkee
     expect(screen.queryByText(/At home/)).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByText('Taking it easy today')).toBeNull();
-    await userEvent.click(screen.getByText('Could I take time off?'));
-    expect(screen.queryByRole('button', { name: 'I\'m tired today' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Something easier' })).toBeNull();
     expect(server.calls.some((c) => c.path.startsWith('/upkeep') || c.path === '/day/energy')).toBe(false);
   });
 });

@@ -100,7 +100,7 @@ const CHECKS = [['The next hour', 'minutes=60', { minutes: 60 }], ['The next two
  * the time becomes an event, "Time off", and what it cost is said; the undo line follows, as for any
  * change. A server without the check loses the fold; once tonight has ended, "Tonight" goes.
  */
-function TakeOff({ now, canTake = false, onChanged, onTired }) {
+function TakeOff({ now, canTake = false, onChanged }) {
   const [asked, setAsked] = useState(null); // { label, body, answer? | taken? | note?, busy? }
   const [missing, setMissing] = useState(false);
   const [tonightOver, setTonightOver] = useState(false);
@@ -144,8 +144,6 @@ function TakeOff({ now, canTake = false, onChanged, onTired }) {
   return (
     <details className="today-more">
       <summary>Could I take time off?</summary>
-      {/* From Phase 10 (`can.energy`): a tired day said with one tap, beside taking time off. */}
-      {onTired && <p><button type="button" className="btn" onClick={onTired}>I'm tired today</button></p>}
       <div className="inline-row">
         {CHECKS.filter(([label]) => !(tonightOver && label === 'Tonight')).map(([label, query, body]) => (
           <button key={label} type="button" className="btn" disabled={asked?.busy} onClick={() => ask(label, query, body)}>{label}</button>
@@ -244,7 +242,7 @@ function HomeLine({ upkeep, offline, onChanged }) {
  * on asking, and from 8a (`canProjects`) where work was left, under the next action and in the session,
  * with one optional line after a session ends (`focusNote`: asked for, it takes the focus), and from 8b (`canLoops`)
  * "Am I forgetting anything?" beside the brief (`loopsAsked`: Flow was opened to ask it), and from Phase 10 what is due at
- * home with a tick each (`canUpkeep`) and a tired day said with one tap (`canEnergy`). Offline it shows the last answer and since
+ * home with a tick each (`canUpkeep`) and a tired day said with one tap, "Something easier" under a task recommended (`canEnergy`). Offline it shows the last answer and since
  * when, without a countdown and without buttons.
  */
 export default function Today({
@@ -298,8 +296,9 @@ export default function Today({
       setHereNote(e instanceof TypeError ? 'Flow could not reach the server. Nothing was changed.' : `Couldn't update it: ${e.message}`);
     }
   } : undefined;
-  // A tired day (Phase 10, `can.energy`): said or ended with one tap; Today is read again.
-  const low = canEnergy && today.energy?.low === true;
+  // A tired day (Phase 10, `can.energy`): said or ended with one tap; Today is read again. Over at
+  // its `until` (the rollover) on the page's own minute, with no new read of Today (review probe).
+  const low = canEnergy && today.energy?.low === true && !(today.energy.until && now >= today.energy.until);
   const setEnergy = canEnergy && !offline ? async (level) => {
     setEnergyNote(null);
     try {
@@ -352,6 +351,10 @@ export default function Today({
         {(!session || taskNow !== sessionTask) && <Action action={today.next_action} now={now} onOpenTask={onOpenTask} onStart={start} quiet={Boolean(onStartDay)} />}
         {/* From 8a (`canProjects`): where the next action's task was left, folded, under it. */}
         {canProjects && (!session || taskNow !== sessionTask) && <ResumeLine resume={today.next_action?.resume} now={now} />}
+        {/* A tired day, said where the work is (review Decision 5): under a task recommended, while the day is not low. */}
+        {setEnergy && !low && taskNow && (!session || taskNow !== sessionTask) && (
+          <p><button type="button" className="link-btn" onClick={() => setEnergy('low')}>Something easier</button></p>
+        )}
         {/* From 8b: the recommended task waits (it has a date, or its session is open): said under it. */}
         {waits && (
           <p className="hint waiting-hint">
@@ -395,7 +398,7 @@ export default function Today({
       {/* From 8b, beside the brief: "Am I forgetting anything?", read only when asked. */}
       {canLoops && !offline && <Loops now={now} asked={loopsAsked} seen={today.now} onOpenTask={onOpenTask} onOpenProject={onOpenProject} />}
       <Deadlines today={today} now={now} offline={offline} />
-      {!offline && <TakeOff now={now} canTake={canTake} onChanged={onChanged} onTired={setEnergy && !low ? () => setEnergy('low') : undefined} />}
+      {!offline && <TakeOff now={now} canTake={canTake} onChanged={onChanged} />}
       {children}
     </section>
   );

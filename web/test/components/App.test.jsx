@@ -2797,7 +2797,7 @@ describe('<App> at home and a tired day on Today (a server from Phase 10 on, can
     expect(server.calls.filter((c) => c.path === '/journal/j1/undo')).toHaveLength(1);
   });
 
-  it('I\'m tired today, then Back to normal, each read Today again', async () => {
+  it('Something easier, then Back to normal, each read Today again', async () => {
     const data = withCan();
     const server = installFakeServer({ data, routes: {
       'POST /day/energy': (req) => {
@@ -2808,8 +2808,7 @@ describe('<App> at home and a tired day on Today (a server from Phase 10 on, can
     } });
     render(<App />);
     await screen.findByRole('heading', { level: 1, name: 'Today' });
-    await userEvent.click(screen.getByText('Could I take time off?'));
-    await userEvent.click(screen.getByRole('button', { name: 'I\'m tired today' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Something easier' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Back to normal' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Back to normal' })).toBeNull());
     expect(server.calls.filter((c) => c.path === '/day/energy').map((c) => c.body)).toEqual([{ level: 'low' }, { level: 'normal' }]);
@@ -2821,8 +2820,7 @@ describe('<App> at home and a tired day on Today (a server from Phase 10 on, can
     await screen.findByRole('heading', { level: 1, name: 'Today' });
     expect(screen.queryByText(/At home/)).toBeNull();
     expect(screen.queryByText('Taking it easy today')).toBeNull();
-    await userEvent.click(screen.getByText('Could I take time off?'));
-    expect(screen.queryByRole('button', { name: 'I\'m tired today' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Something easier' })).toBeNull();
     expect(server.calls.some((c) => c.path.startsWith('/upkeep') || c.path.startsWith('/day/energy'))).toBe(false);
   });
 
