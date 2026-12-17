@@ -41,6 +41,8 @@ test('today for 200 tasks over 30 days is composed within 30 ms, the whole list 
   if (!withinBudget(t, 'Today', () => readToday(db, input.now, deps), 30, { quiet: 18.5 }).judged) return;
   // The whole list checks more of its starts with the planner (obligations.js), and still within 150 ms.
   withinBudget(t, 'the list of obligations', () => readObligations(db, input.now, deps), 150, { runs: 5, quiet: 37 });
-  // 8a: GET /api/projects reads within Today's budget.
-  withinBudget(t, 'the list of projects', () => listProjects(db, input.now), 30);
+  // 8a: GET /api/projects reads within Today's budget. 8b (Task 18): with waiting_tasks, next_block_at
+  // and the marks, recorded on the quiet machine at 0.39–0.40 ms against 8a's 0.35–0.37 (2026-12-17);
+  // a doubling of that fails.
+  withinBudget(t, 'the list of projects', () => listProjects(db, input.now), 30, { quiet: 0.4 });
 });

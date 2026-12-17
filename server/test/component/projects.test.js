@@ -331,3 +331,21 @@ describe('a task in a project that is not active (review H2)', () => {
     }
   });
 });
+
+describe('marks (Phase 8b Task 18)', () => {
+  test('GET /api/projects stays an array and an 8a client reads every field it read; each row gains waiting_tasks, next_block_at and marks', async () => {
+    const p = await project('Shed roof');
+    const t = await task({ title: 'Buy felt', project_id: p.id, waiting_on: 'the merchant' });
+    const { status, data } = await server.api('/projects');
+    assert.equal(status, 200);
+    assert.ok(Array.isArray(data));
+    const row = data.find((x) => x.id === p.id);
+    for (const key of ['id', 'name', 'color', 'created_at', 'status', 'status_at', 'note', 'done_when', 'capture_id', 'open_tasks', 'left_minutes', 'dated_tasks', 'last_activity_at', 'next_task', 'last_checkpoint']) assert.ok(key in row, key);
+    assert.deepEqual([row.waiting_tasks, row.next_block_at, row.marks], [1, null, [{ kind: 'blocked', said: 'Everything in it waits.', waiting_tasks: 1 }]]);
+    // A write's reply carries the same row.
+    const changed = await send('PATCH', `/projects/${p.id}`, { note: 'Felt first.' });
+    assert.deepEqual(changed.data.marks, row.marks);
+    await send('DELETE', `/tasks/${t.id}`);
+    await remove([p.id]);
+  });
+});

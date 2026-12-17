@@ -9,7 +9,8 @@ import { profileValues } from './profile.js';
 import { quoted } from './journal.js';
 import { planAfter } from './focus-sessions.js';
 import { PROJECT_COLORS } from './projects.js';
-import { STATES, workOf, nextTaskOf, limitFacts, overLimitWords, nextOf, resumeOf, resumeView, notPlannedOf, plannable } from './portfolio.js';
+import { STATES, workOf, nextTaskOf, limitFacts, overLimitWords, nextOf, resumeOf, resumeView, notPlannedOf, plannable, marksOf } from './portfolio.js';
+import { getKv } from './plan-store.js';
 import { waitingOf, circularOf, waitView, CHAIN_MAX } from './waiting.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -43,7 +44,9 @@ function portfolioOf(db) {
 /**
  * What the list's computed fields read, bounded (review: unbounded reads): the open tasks of projects,
  * and per project the latest session started on its tasks, task completed and note left, by aggregate;
- * `id`: one project only (a write's reply). → { projects, open: Map, started: Map, completed: Map, noted: Map }
+ * the waits in force among its open tasks (Phase 8b: the open tasks that wait, and the open tasks they
+ * wait on, through the two indexes of 016); `id`: one project only (a write's reply).
+ * → { projects, open: Map, started: Map, completed: Map, noted: Map, waiting: Map(task id → wait) }
  */
 function listFacts(db, id = null) {
   const one = (column) => (id === null ? '' : ` AND ${column} = ?`);
@@ -60,22 +63,58 @@ function listFacts(db, id = null) {
     completed: byProject(db.prepare(`SELECT project_id, MAX(completed_at) AS at FROM tasks WHERE project_id IS NOT NULL${one('project_id')} GROUP BY project_id`).all(...args)),
     noted: byProject(db.prepare(`SELECT c.project_id, c.id, c.text, c.next, c.created_at FROM checkpoints c WHERE c.project_id IS NOT NULL${one('c.project_id')}
       AND c.rowid = (SELECT d.rowid FROM checkpoints d WHERE d.project_id = c.project_id ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1)`).all(...args)),
+    waiting: waitsOf(db, one, args),
   };
 }
 
-/** One project as every route returns it (the contract "A project"). */
-function viewOf(p, facts, blocks) {
+/** The waits in force among projects' open tasks: those that wait, and the open tasks they wait on, each read through its index of 016. */
+function waitsOf(db, one, args) {
+  const waiting = db.prepare(`${WAIT_SELECT} WHERE waiting_since IS NOT NULL AND status IN ('todo', 'in_progress') AND project_id IS NOT NULL${one('project_id')}`).all(...args);
+  if (!waiting.length) return new Map();
+  const ids = new Set(waiting.map((t) => t.id));
+  const awaited = db.prepare(`${WAIT_SELECT} WHERE status IN ('todo', 'in_progress') AND id IN (SELECT after_task_id FROM tasks WHERE after_task_id IS NOT NULL
+    AND status IN ('todo', 'in_progress') AND project_id IS NOT NULL${one('project_id')})`).all(...args).filter((t) => !ids.has(t.id));
+  return waitingOf([...waiting, ...awaited]);
+}
+
+/**
+ * One project as every route returns it (the contract "A project"; Phase 8b: `waiting_tasks`,
+ * `next_block_at` and `marks`, portfolio.js marksOf). `blocks`: the stored blocks ending after now;
+ * `stale`: whether the stored plan is stale.
+ */
+function viewOf(p, facts, blocks, { now, stale }) {
   const tasks = facts.open.get(p.id) ?? [];
   const last = facts.noted.get(p.id);
   const times = [facts.started.get(p.id)?.at, facts.completed.get(p.id)?.at, last?.created_at, p.status_at].filter((x) => x != null);
-  return {
+  const starts = tasks.map((t) => firstStarts(blocks).get(t.id)).filter((x) => x !== undefined);
+  const waits = tasks.filter((t) => facts.waiting.has(t.id));
+  const free = tasks.filter((t) => t.deadline_ts == null && !facts.waiting.has(t.id)).reduce((sum, t) => sum + Math.max(0, (t.duration_minutes ?? 0) - (t.done_minutes ?? 0)), 0);
+  const view = {
     ...p,
     ...workOf(p, tasks),
     last_activity_at: times.length ? Math.max(...times) : null,
     next_task: nextTaskOf(p, tasks, blocks),
     last_checkpoint: last ? { id: last.id, at: last.created_at, text: last.text, next: last.next } : null,
+    waiting_tasks: waits.length,
+    next_block_at: starts.length ? Math.min(...starts) : null,
   };
+  return { ...view, marks: marksOf({ ...view, free_left_minutes: free }, { now, stale }) };
 }
+
+/** The earliest start of each task's blocks in `blocks`, made once per list of blocks. */
+const FIRST = new WeakMap();
+function firstStarts(blocks) {
+  let map = FIRST.get(blocks);
+  if (!map) {
+    map = new Map();
+    for (const b of blocks) if (!(map.get(b.task_id) <= b.start_ts)) map.set(b.task_id, b.start_ts);
+    FIRST.set(blocks, map);
+  }
+  return map;
+}
+
+/** Whether the stored plan is stale, as Today's unknowns say it (today.js unknownsOf): one kv read and one row. */
+const staleOf = (db) => getKv(db, 'plan_dirty') !== undefined || !db.prepare('SELECT 1 FROM plans LIMIT 1').get();
 
 const OPEN_STATUS = new Set(['todo', 'in_progress']);
 const WAIT_SELECT = 'SELECT id, title, status, waiting_on, waiting_since, follow_up_ts, after_task_id FROM tasks';
@@ -140,14 +179,15 @@ export function waitingView(db, taskId) {
 export function listProjects(db, now) {
   const facts = listFacts(db);
   const blocks = db.prepare('SELECT task_id, start_ts FROM schedule_blocks WHERE end_ts > ?').all(now);
-  return facts.projects.map((p) => viewOf(p, facts, blocks));
+  const stale = staleOf(db);
+  return facts.projects.map((p) => viewOf(p, facts, blocks, { now, stale }));
 }
 
 /** One project as the routes return it, or null: its own rows only, not the whole list. */
 export function projectView(db, now, id) {
   const facts = listFacts(db, id);
   const blocks = db.prepare('SELECT b.task_id, b.start_ts FROM schedule_blocks b JOIN tasks t ON t.id = b.task_id WHERE b.end_ts > ? AND t.project_id = ?').all(now, id);
-  return facts.projects.length ? viewOf(facts.projects[0], facts, blocks) : null;
+  return facts.projects.length ? viewOf(facts.projects[0], facts, blocks, { now, stale: staleOf(db) }) : null;
 }
 
 const text = (body, key, max) => {

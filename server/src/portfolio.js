@@ -279,3 +279,41 @@ export function matchProject(projects, spoken, fits = () => true) {
   }
   return { none: true };
 }
+
+// ---------- marks on a project (Phase 8b Task 18) ----------
+
+/** The marks, in the order they are judged: at most one of the first four, then nearly_done beside it. */
+export const MARKS = ['blocked', 'no_next', 'no_time_ahead', 'untouched', 'nearly_done'];
+/** Days without activity that make a project untouched. */
+export const UNTOUCHED_DAYS = 21;
+/** How far ahead an active project's work is looked for in the plan. */
+export const AHEAD_DAYS = 7;
+/** A wait this long is long (the open-loops answer's flag). */
+export const WAITING_LONG_DAYS = 14;
+
+const tasksWords = (n) => (n === 1 ? '1 task' : `${n} tasks`);
+
+/**
+ * The marks of a project at `now` (the contract "A project's marks"), pure. view = { status,
+ * created_at, last_activity_at, open_tasks, left_minutes, waiting_tasks (open tasks with a wait in
+ * force), free_left_minutes (minutes left on open tasks with no date and no wait), next_block_at (the
+ * earliest start of a stored block of its tasks ending after now, or null) }; `stale`: whether the
+ * stored plan is stale (then nothing is said of time ahead). Only an active project has marks.
+ * → [{ kind, said, … }]
+ */
+export function marksOf(view, { now, stale }) {
+  if (view.status !== 'active') return [];
+  const out = [];
+  const blocked = view.open_tasks > 0 && view.waiting_tasks === view.open_tasks;
+  const days = Math.floor((now - (view.last_activity_at ?? view.created_at)) / DAY);
+  if (blocked) out.push({ kind: 'blocked', said: 'Everything in it waits.', waiting_tasks: view.waiting_tasks });
+  else if (view.open_tasks === 0) out.push({ kind: 'no_next', said: 'No next step.' });
+  else if (view.free_left_minutes > 0 && !stale && (view.next_block_at == null || view.next_block_at >= now + AHEAD_DAYS * DAY)) {
+    out.push({ kind: 'no_time_ahead', said: 'No time planned in the next seven days.', left_minutes: view.left_minutes });
+  } else if (days >= UNTOUCHED_DAYS) out.push({ kind: 'untouched', said: `Not touched for ${Math.floor(days / 7)} weeks.`, days });
+  if (!blocked && view.open_tasks >= 1 && view.open_tasks <= 2 && view.left_minutes <= FINISH_MINUTES) {
+    const said = view.left_minutes > 0 ? `Nearly done: ${minutesWords(view.left_minutes)} left in ${tasksWords(view.open_tasks)}.` : `Nearly done: ${tasksWords(view.open_tasks)} left.`;
+    out.push({ kind: 'nearly_done', said, open_tasks: view.open_tasks, left_minutes: view.left_minutes });
+  }
+  return out;
+}

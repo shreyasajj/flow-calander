@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {
   STATES, plannable, notPlannedOf, activityOf, workOf, limitFacts, nextTaskOf, nextOf, sentencesOf, resumeOf, resumeWords, resumeView, overLimitWords, stateWords, listWords,
   keptWords, KEPT_AS_THOUGHT, nothingNotedWords, NO_SUCH_PROJECT, manyWords, matchProject, FINISH_MINUTES, NEXT_MAX,
+  marksOf, MARKS, UNTOUCHED_DAYS, AHEAD_DAYS, WAITING_LONG_DAYS,
 } from '../../src/portfolio.js';
 import { NEVER } from '../../src/nudge-words.js';
 import { seeded } from '../support/plan-corpus.js';
@@ -453,4 +454,104 @@ test('PJ6, PJ7, PJ9 and PJ15 hold on 300 generated cases', () => {
   }
   // The cases are not trivial.
   assert.ok(tallies.over >= 40 && tallies.finish >= 40 && tallies.pause >= 80 && tallies.next >= 100 && tallies.resumes >= 200 && tallies.many >= 20, JSON.stringify(tallies));
+});
+
+// ---------- marks (Phase 8b Task 18) ----------
+
+/** A project's view as marksOf reads it: active, two hours left over two open tasks, planned tomorrow. */
+const view = (fields = {}) => ({
+  status: 'active', created_at: NOW - 30 * DAY, last_activity_at: NOW - DAY, open_tasks: 3, left_minutes: 300, waiting_tasks: 0, free_left_minutes: 300, next_block_at: NOW + DAY, ...fields,
+});
+const marks = (fields, stale = false) => marksOf(view(fields), { now: NOW, stale });
+
+test('the constants of the marks', () => {
+  assert.deepEqual([UNTOUCHED_DAYS, AHEAD_DAYS, WAITING_LONG_DAYS, FINISH_MINUTES], [21, 7, 14, 120]);
+  assert.deepEqual(MARKS, ['blocked', 'no_next', 'no_time_ahead', 'untouched', 'nearly_done']);
+  assert.deepEqual(marks({}), []);
+});
+
+test('blocked: open tasks and every one waits; one that does not wait is not blocked', () => {
+  assert.deepEqual(marks({ waiting_tasks: 3, free_left_minutes: 0 }), [{ kind: 'blocked', said: 'Everything in it waits.', waiting_tasks: 3 }]);
+  assert.deepEqual(marks({ waiting_tasks: 2 }), []);
+});
+
+test('no next step: no open task', () => {
+  assert.deepEqual(marks({ open_tasks: 0, left_minutes: 0, free_left_minutes: 0, next_block_at: null }), [{ kind: 'no_next', said: 'No next step.' }]);
+});
+
+test('no time ahead: a block on the eighth day is none; on the seventh there is; a stale plan says nothing; nothing free left says nothing', () => {
+  const none = [{ kind: 'no_time_ahead', said: 'No time planned in the next seven days.', left_minutes: 300 }];
+  assert.deepEqual(marks({ next_block_at: NOW + 7 * DAY + MIN }), none);
+  assert.deepEqual(marks({ next_block_at: null }), none);
+  assert.deepEqual(marks({ next_block_at: NOW + 7 * DAY - MIN }), []);
+  assert.deepEqual(marks({ next_block_at: null }, true), [], 'a stale plan gives no no_time_ahead');
+  assert.deepEqual(marks({ next_block_at: null, free_left_minutes: 0 }), [], 'only dated or waiting work left');
+});
+
+test('untouched: 21 days or more, in whole weeks; twenty days is not untouched; with no activity, from its making', () => {
+  assert.deepEqual(marks({ last_activity_at: NOW - 21 * DAY }), [{ kind: 'untouched', said: 'Not touched for 3 weeks.', days: 21 }]);
+  assert.deepEqual(marks({ last_activity_at: NOW - 30 * DAY }), [{ kind: 'untouched', said: 'Not touched for 4 weeks.', days: 30 }]);
+  assert.deepEqual(marks({ last_activity_at: NOW - 20 * DAY }), []);
+  assert.deepEqual(marks({ last_activity_at: null, created_at: NOW - 22 * DAY }), [{ kind: 'untouched', said: 'Not touched for 3 weeks.', days: 22 }]);
+  assert.deepEqual(marks({ last_activity_at: null, created_at: NOW - 2 * DAY }), []);
+});
+
+test('nearly done: one or two open tasks and two hours or less; three open tasks are not; a blocked project is not', () => {
+  assert.deepEqual(marks({ open_tasks: 1, left_minutes: 45, free_left_minutes: 45 }), [{ kind: 'nearly_done', said: 'Nearly done: 45 minutes left in 1 task.', open_tasks: 1, left_minutes: 45 }]);
+  assert.deepEqual(marks({ open_tasks: 2, left_minutes: 120, free_left_minutes: 120 })[0].said, 'Nearly done: 2 hours left in 2 tasks.');
+  assert.deepEqual(marks({ open_tasks: 1, left_minutes: 0, free_left_minutes: 0 })[0].said, 'Nearly done: 1 task left.');
+  assert.deepEqual(marks({ open_tasks: 3, left_minutes: 90, free_left_minutes: 90 }), []);
+  assert.deepEqual(marks({ open_tasks: 2, left_minutes: 121, free_left_minutes: 121 }), []);
+  assert.deepEqual(marks({ open_tasks: 2, left_minutes: 60, waiting_tasks: 2, free_left_minutes: 0 }).map((m) => m.kind), ['blocked']);
+});
+
+test('at most one of the first four, in order; nearly done may stand beside it', () => {
+  // Untouched and no time ahead together: no time ahead first.
+  assert.deepEqual(marks({ last_activity_at: NOW - 40 * DAY, next_block_at: null }).map((m) => m.kind), ['no_time_ahead']);
+  // Blocked over untouched.
+  assert.deepEqual(marks({ last_activity_at: NOW - 40 * DAY, waiting_tasks: 3, free_left_minutes: 0 }).map((m) => m.kind), ['blocked']);
+  // Untouched and nearly done.
+  assert.deepEqual(marks({ last_activity_at: NOW - 40 * DAY, open_tasks: 1, left_minutes: 30, free_left_minutes: 30 }).map((m) => m.kind), ['untouched', 'nearly_done']);
+});
+
+test('a paused project, an idea and a finished one have no marks', () => {
+  for (const status of STATES.filter((x) => x !== 'active')) assert.deepEqual(marks({ status, open_tasks: 0, last_activity_at: NOW - 90 * DAY }), [], status);
+});
+
+test('every mark\'s facts equal a recount, and its words pass the list (PJ24, PJ15), over 300 generated views', () => {
+  const never = new RegExp(`\\b(?:${NEVER.join('|')})\\b`, 'i');
+  let judged = 0;
+  for (let seed = 1; seed <= 300; seed++) {
+    const rnd = seeded(18000 + seed);
+    const open = Math.floor(rnd() * 5);
+    const waiting = Math.floor(rnd() * (open + 1));
+    const left = open ? Math.floor(rnd() * 400) : 0;
+    const free = waiting === open ? 0 : Math.floor(rnd() * (left + 1));
+    const v = view({
+      status: rnd() < 0.8 ? 'active' : STATES[Math.floor(rnd() * STATES.length)], open_tasks: open, waiting_tasks: waiting, left_minutes: left, free_left_minutes: free,
+      last_activity_at: rnd() < 0.2 ? null : NOW - Math.floor(rnd() * 40) * DAY, created_at: NOW - Math.floor(rnd() * 60) * DAY,
+      next_block_at: rnd() < 0.3 ? null : NOW + Math.floor(rnd() * 10 * 24) * H,
+    });
+    const stale = rnd() < 0.2;
+    const got = marksOf(v, { now: NOW, stale });
+    // The recount, plainly from the view.
+    const expect = [];
+    if (v.status === 'active') {
+      const days = Math.floor((NOW - (v.last_activity_at ?? v.created_at)) / DAY);
+      const blocked = v.open_tasks > 0 && v.waiting_tasks === v.open_tasks;
+      const first = blocked ? 'blocked' : v.open_tasks === 0 ? 'no_next'
+        : v.free_left_minutes > 0 && !stale && (v.next_block_at == null || v.next_block_at >= NOW + 7 * DAY) ? 'no_time_ahead' : days >= 21 ? 'untouched' : null;
+      if (first) expect.push(first);
+      if (v.open_tasks >= 1 && v.open_tasks <= 2 && v.left_minutes <= 120 && !blocked) expect.push('nearly_done');
+    }
+    assert.deepEqual(got.map((m) => m.kind), expect, `seed ${seed}`);
+    for (const m of got) {
+      assert.ok(!never.test(m.said) && !m.said.includes('!') && m.said.length <= 80, m.said);
+      if (m.kind === 'nearly_done') assert.deepEqual([m.open_tasks, m.left_minutes], [v.open_tasks, v.left_minutes]);
+      if (m.kind === 'blocked') assert.equal(m.waiting_tasks, v.waiting_tasks);
+      if (m.kind === 'no_time_ahead') assert.equal(m.left_minutes, v.left_minutes);
+    }
+    judged += 1;
+  }
+  assert.equal(judged, 300);
 });

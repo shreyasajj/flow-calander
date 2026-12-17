@@ -184,6 +184,46 @@ test('one task is read by its chain, at most CHAIN_MAX + 1 rows by key', () => {
   assert.equal(withNotPlanned(db, db.prepare('SELECT * FROM tasks').all()).find((t) => t.id === 'k0').waiting.circular, true, 'the list sees the whole circle');
 });
 
+// ---------- marks (Phase 8b Task 18) ----------
+
+test('each project row gains waiting_tasks, next_block_at and its marks, read alone as listed; a stale plan says nothing of time ahead', () => {
+  const { db, deps, project, task } = setup();
+  const now = at(0, 8);
+  project('plain', { created_at: 1, status_at: now - H });
+  project('blocked', { created_at: 2, status_at: now - H });
+  project('empty', { created_at: 3, status_at: now - H });
+  project('old', { created_at: 4, status_at: now - 30 * 24 * H });
+  project('paused', { created_at: 5, status: 'paused' });
+  task('p1', { project_id: 'plain', duration_minutes: 45 });
+  task('b1', { project_id: 'blocked' });
+  task('b2', { project_id: 'blocked' });
+  task('x', { title: 'x' });
+  db.prepare("UPDATE tasks SET waiting_on = 'Sam', waiting_since = 5 WHERE id = 'b1'").run();
+  db.prepare("UPDATE tasks SET after_task_id = 'x', waiting_since = 5 WHERE id = 'b2'").run();
+  task('o1', { project_id: 'old', duration_minutes: 600 });
+  task('o2', { project_id: 'old', duration_minutes: 600 });
+  task('o3', { project_id: 'old', duration_minutes: 600 });
+  task('q1', { project_id: 'paused' });
+  replan(db, 'test', now, deps, { inputsChanged: true });
+  const list = Object.fromEntries(listProjects(db, now).map((p) => [p.id, p]));
+  const first = db.prepare("SELECT MIN(start_ts) AS s FROM schedule_blocks WHERE task_id = 'p1'").get().s;
+  assert.deepEqual([list.plain.waiting_tasks, list.plain.next_block_at, list.plain.marks.map((m) => m.kind)], [0, first, ['nearly_done']]);
+  assert.equal(list.plain.marks[0].said, 'Nearly done: 45 minutes left in 1 task.');
+  assert.deepEqual([list.blocked.waiting_tasks, list.blocked.next_block_at, list.blocked.marks], [2, null, [{ kind: 'blocked', said: 'Everything in it waits.', waiting_tasks: 2 }]]);
+  assert.deepEqual(list.empty.marks, [{ kind: 'no_next', said: 'No next step.' }]);
+  assert.deepEqual(list.old.marks.map((m) => m.kind), ['untouched'], 'its work is planned within the week');
+  assert.deepEqual([list.paused.marks, list.paused.waiting_tasks], [[], 0]);
+  for (const p of Object.values(list)) assert.deepEqual(projectView(db, now, p.id), p, `${p.id} read alone`);
+  // The awaited task done: b2 waits no more, and the project is not blocked.
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'x'").run();
+  assert.deepEqual([projectView(db, now, 'blocked').waiting_tasks, projectView(db, now, 'blocked').marks.map((m) => m.kind)], [1, ['no_time_ahead', 'nearly_done']], 'not planned until the next plan');
+  // No block in the week for 'old' and the plan stale: nothing said of time ahead.
+  db.prepare("DELETE FROM schedule_blocks WHERE task_id IN ('o1', 'o2', 'o3')").run();
+  assert.deepEqual(projectView(db, now, 'old').marks.map((m) => m.kind), ['no_time_ahead']);
+  db.prepare("INSERT INTO kv (key, value) VALUES ('plan_dirty', '1')").run();
+  assert.deepEqual(projectView(db, now, 'old').marks.map((m) => m.kind), ['untouched']);
+});
+
 // ---------- checkpoints (8a Task 5) ----------
 
 test('with nothing named it belongs to the open session\'s task; else to the one that ended within thirty minutes; else needs_subject', () => {
