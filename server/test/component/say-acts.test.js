@@ -411,6 +411,23 @@ describe('waiting and the open loops by voice (8b)', () => {
     if (Date.now() % (24 * 60 * MIN) < 23 * 60 * MIN) assert.ok(blocks.length, 'planned again');
   });
 
+  test('"the dog is waiting for a walk" and other ordinary sentences change no task row and write no line (review H1)', async () => {
+    ollama.on('POST /api/chat', { hang: true });
+    await send('POST', '/tasks', { title: 'Walk the dog', duration_minutes: 30 });
+    const car = (await send('POST', '/tasks', { title: 'Sell the car', duration_minutes: 30 })).data.task;
+    await send('PATCH', `/tasks/${car.id}`, { waiting_on: 'buyer' });
+    const rows = () => read((db) => db.prepare('SELECT * FROM tasks ORDER BY id').all());
+    const lines = () => read((db) => db.prepare("SELECT COUNT(*) AS n FROM journal WHERE kind = 'action' AND verb LIKE 'task.%'").get().n);
+    const [before, linesBefore] = [rows(), lines()];
+    for (const s of ['the dog is waiting for a walk', 'I have the car', 'I got the car back', 'the car is here', "I'm working on the car"]) {
+      const said = await server.api('/say', { method: 'POST', body: { text: s, source: 'voice', wait_ms: 0 } });
+      assert.equal(said.status, 201, `${s}: kept as a thought`);
+      await send('DELETE', `/captures/${said.data.capture.id}`);
+    }
+    assert.deepEqual(rows(), before);
+    assert.equal(lines(), linesBefore);
+  });
+
   test('"am I forgetting anything" writes nothing but its command row, and says it cannot be sure while a thought is unsorted', async () => {
     ollama.on('POST /api/chat', { hang: true });
     const thought = await server.api('/capture', { method: 'POST', body: { text: 'something to sort later', wait_ms: 0 } });

@@ -1274,6 +1274,71 @@ test('8b: a wait said is a command only when it names one open task; else a thou
   assert.equal(two.r('the report on taxes is waiting on ann'), 'wait_on');
 });
 
+/**
+ * 8b review H1: ordinary sentences that hold one common word of an open task's title (or of a
+ * project's name) are thoughts. A name said is a task only when it is the whole title (its words but
+ * "the", "my", …) or holds at least two of its words; the same for a project put on hold and for a
+ * task said to be worked on.
+ */
+const ORDINARY = [
+  // [sentence, the intent the words alone would match]
+  ['The dog is waiting for a walk', 'wait_on'],
+  ['Mum is waiting for me', 'wait_on'],
+  ['the car is waiting for the buyer', 'wait_on'],
+  ['time is waiting for no one', 'wait_on'],
+  ["I'm waiting on the buyer for the car", 'wait_on'],
+  ['I am waiting for mum about the dog', 'wait_on'],
+  ['I have time', null],
+  ['I have the car', null],
+  ['I got the car', 'wait_over'],
+  ['I got the car back', 'wait_over'],
+  ['i have the car back', 'wait_over'],
+  ['the car is here', 'wait_over'],
+  ['the car came', 'wait_over'],
+  ['time is here', 'wait_over'],
+  ['the dentist arrived', 'wait_over'],
+  ['the buyer is back', 'wait_over'],
+  ['I got time', 'wait_over'],
+  ["I'm no longer waiting for the car", 'wait_over'],
+  ["I'm working on the car", 'focus_start'],
+  ['I want to work on the dog', 'focus_start'],
+  ['let me work on time', 'focus_start'],
+  ["I'm going to work on the car", 'focus_start'],
+  ['put dinner on hold', 'project_pause'],
+  ['put the call on hold', 'project_pause'],
+];
+
+test('8b review H1: an ordinary sentence with one word of a title changes nothing; the whole title or two of its words do', () => {
+  const { db, row, r } = waits([
+    ['dog', 'Walk the dog'], ['mum', 'Call mum'], ['dentist', 'Book time with dentist', { waiting_on: 'reception', waiting_since: 1 }],
+    ['car', 'Sell the car', { waiting_on: 'buyer', waiting_since: 1 }], ['lease', 'Signed lease from landlord', { waiting_on: 'Landlord', waiting_since: 1 }],
+  ]);
+  db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('dinner', 'Dinner party', '#123456', 1), ('cal', 'Callisto', '#123456', 2)").run();
+  for (const [s, intent] of ORDINARY) {
+    assert.equal(matchIntent(s), intent, s);
+    assert.equal(r(s), null, s);
+    assert.equal(thoughtWords(db, s, NOW), null, `${s}: a thought like any other, nothing said about a task`);
+  }
+  // The whole title, or two of its words, is a command.
+  for (const [s, intent] of [
+    ['walk the dog is waiting on Sam', 'wait_on'], ["I'm waiting on Sam for walk the dog", 'wait_on'], ['sell the car is back', 'wait_over'],
+    ['I got the signed lease back', 'wait_over'], ['the signed lease arrived', 'wait_over'], ['i got the signed lease from landlord', 'wait_over'],
+    ["I'm working on sell the car", 'focus_start'], ['let me work on call mum', 'focus_start'], ['put the dinner party on hold', 'project_pause'],
+  ]) assert.equal(r(s), intent, s);
+  // "No longer waiting on <who>" names the one task that waits on that person.
+  assert.equal(r("I'm no longer waiting on the buyer"), 'wait_over');
+  assert.equal(r('i am no longer waiting for reception'), 'wait_over');
+  row('van', 'Sell the van', { waiting_on: 'Buyer', waiting_since: 1 });
+  assert.equal(r("I'm no longer waiting on the buyer"), null, 'two tasks wait on the buyer: a thought');
+  // Released through the service, by the one waiting on that person.
+  const calls = [];
+  const out = runIntent(db, 'wait_over', { now: NOW, text: 'i am no longer waiting for reception', release: (now, id) => { calls.push(id); return { journal: { summary: '‘Book time with dentist’ no longer waits' } }; } });
+  assert.deepEqual([calls, out.spoken], [['dentist'], '‘Book time with dentist’ no longer waits.']);
+  // A project said with "project" is asked by its name as before; "start working on" one task as before.
+  assert.equal(r('pause project dinner'), 'project_pause');
+  assert.equal(r('start working on the dog'), 'focus_start');
+});
+
 test('8b: a wait said goes through the service bound to the sentence, the follow-up at 10 AM of the day said, the name as said', () => {
   const { db, r } = waits();
   const calls = [];

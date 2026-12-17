@@ -79,10 +79,26 @@ const PROJECT_PATTERNS = [
 const WAIT_WORDS = 20;
 const ASK = '(?: ask me (tomorrow|in (\\d+|[a-z]+) days|in a week|next week))?';
 const WAIT_ON = [new RegExp(`^(?:im|i am) waiting (?:on|for) (.+?)${ASK}$`), new RegExp(`^(.+) is waiting (?:on|for) (.+?)${ASK}$`)];
-const WAIT_OVER = /^(?:(.+) (?:is back|is here|came|arrived)|i (?:got|have) (.+?)(?: back)?|(?:im|i am) no longer waiting (?:on|for) (.+))$/;
+// "I have <x>" alone is ordinary speech ("I have time"): only "I have <x> back" ends a wait (review H1).
+const WAIT_OVER = /^(?:(.+) (?:is back|is here|came|arrived)|i got (.+?)(?: back)?|i have (.+) back|(?:im|i am) no longer waiting (?:on|for) (.+))$/;
 const NUDGE_LATER = /^(?:ask me )?in a week$/;
 /** A task's name as said: "the report" is the report. */
 const bare = (name) => name.replace(/^(?:the|my) /, '');
+/** Words that name nothing by themselves: a title's other words are its content (review H1). */
+const SMALL = new Set(['the', 'a', 'an', 'my', 'our', 'your', 'his', 'her', 'their', 'its', 'this', 'that', 'some', 'to', 'for', 'with', 'of', 'on', 'in', 'at', 'by', 'and', 'or', 'from', 'about', 'up', 'me', 'i', 'it']);
+const contentWords = (words) => words.split(' ').filter((w) => w && !SMALL.has(w));
+/**
+ * How a name said names a title (both as words): 'whole' when it is the title, or holds at least two
+ * of the title's content words in order; 'part' when the title only holds it as whole words ("the
+ * dog" in "Walk the dog"); else null. Only 'whole' may cause a write from an ordinary sentence (review
+ * H1: "the dog is waiting for a walk" names no task).
+ */
+function nameFit(title, name) {
+  const n = bare(name);
+  if (title !== n && !` ${title} `.includes(` ${n} `)) return null;
+  const said = contentWords(n);
+  return said.join(' ') === contentWords(title).join(' ') || said.length >= 2 ? 'whole' : 'part';
+}
 
 const PATTERNS = [
   ['plan_today', new RegExp('^(?:'
@@ -155,9 +171,13 @@ const PATTERNS = [
 /** "Quiet until tomorrow" names another day and is still a command: it ends by itself, with the owner's day. */
 const QUIET_UNTIL = /^(?:be )?quiet until tomorrow(?: morning)?$/;
 
-/** The open tasks whose normalised title is `name`, or holds it as whole words. */
-const tasksNamed = (db, name) => db.prepare("SELECT id, title FROM tasks WHERE status IN ('todo', 'in_progress')").all()
+/**
+ * The open tasks whose normalised title is `name`, or holds it as whole words; `whole`: only those
+ * the name names whole (nameFit), for a sentence that may be ordinary speech (review H1).
+ */
+const tasksNamed = (db, name, whole = false) => db.prepare("SELECT id, title FROM tasks WHERE status IN ('todo', 'in_progress')").all()
   .filter((t) => {
+    if (whole) return nameFit(plainWords(t.title), name) === 'whole';
     const title = normalizeUtterance(t.title);
     return title === name || ` ${title} `.includes(` ${name} `);
   });
@@ -165,6 +185,13 @@ const tasksNamed = (db, name) => db.prepare("SELECT id, title FROM tasks WHERE s
 const EXTEND = /^(?:give me another|(?:can|could) i have another)\b/;
 /** The name a "start working on …" sentence gives, or null. */
 const nameOf = (sentence) => sentence.match(/^(?:(?:start|begin) (?:working on|work on)|i want to work on|(?:im|i am) (?:going to work|working) on|let me work on) (.+)$/)?.[1] ?? null;
+/**
+ * Whether a start names its task as ordinary speech does ("I'm working on the car", "let me work on
+ * …"): then the name must be the task's whole title (review H1). "Start working on …" asks Flow.
+ */
+const saidInPassing = (sentence) => !/^(?:start|begin) /.test(sentence);
+/** "Put <x> on hold" is ordinary speech too: the project must be named whole (review H1). */
+const ON_HOLD = /^put (?:the )?(.+) on hold$/;
 
 /**
  * Whether a matched intent is a command now (Decision 25 of the 6b addendum), read from the
@@ -183,11 +210,12 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
   // question): "is there room for another hour" is answered from the check and writes nothing.
   if (intent === 'checkpoint') return checkpointSaid(db, text, now)?.why ? null : intent;
   if (intent === 'wait_on' || intent === 'wait_over') return waitTarget(db, intent, sentence)?.task ? intent : null;
+  if (intent === 'project_pause' && ON_HOLD.test(sentence)) return projectRows(db).some((p) => nameFit(plainWords(p.name), sentence.match(ON_HOLD)[1]) === 'whole') ? intent : null;
   if (intent === 'time_for') return open?.state === 'running' && EXTEND.test(sentence) && !/\boff\b/.test(sentence) ? 'focus_extend' : intent;
   if (!intent.startsWith('focus_')) return intent;
   if (intent === 'focus_start') {
     const name = nameOf(sentence);
-    return name === null || tasksNamed(db, name).length === 1 ? intent : null;
+    return name === null || tasksNamed(db, name, saidInPassing(sentence)).length === 1 ? intent : null;
   }
   const named = /\b(?:focus|session)\b/.test(sentence);
   return open || named ? intent : null;
@@ -606,7 +634,8 @@ function focusAnswer(db, intent, text, deps) {
   try {
     if (intent === 'focus_start') {
       const name = nameOf(normalizeUtterance(text));
-      out = deps.focus(now, 'start', name === null ? {} : { taskId: tasksNamed(db, name)[0].id });
+      const sentence = normalizeUtterance(text);
+      out = deps.focus(now, 'start', name === null ? {} : { taskId: tasksNamed(db, name, saidInPassing(sentence))[0].id });
     } else if (intent === 'focus_extend') out = deps.focus(now, 'extend', { minutes: lengthOf(text).minutes });
     else out = deps.focus(now, FOCUS_VERBS[intent], {});
   } catch (e) {
@@ -665,8 +694,8 @@ const FITS = {
  * The project a name said means (portfolio.js matchProject over the names as words), preferring one
  * whose state `fits` the verb. → { project } | { none } | { many: [names] }
  */
-function projectNamed(db, spoken, fits = FITS.open) {
-  const rows = projectRows(db);
+function projectNamed(db, spoken, fits = FITS.open, whole = false) {
+  const rows = projectRows(db).filter((p) => !whole || nameFit(plainWords(p.name), plainWords(spoken)) === 'whole');
   const found = matchProject(rows.map((p) => ({ id: p.id, name: plainWords(p.name), status: p.status })), plainWords(spoken), fits);
   if (found.project) return { project: rows.find((p) => p.id === found.project.id) };
   if (found.many) return { many: found.ids.map((id) => rows.find((p) => p.id === id).name) };
@@ -748,7 +777,7 @@ function projectStateAnswer(db, intent, text, deps) {
   const { now } = deps;
   const sentence = normalizeUtterance(text);
   const none = (spoken) => ({ spoken, topic: intent, action: 'none', items: [], data: null });
-  const found = projectNamed(db, nameIn(sentence, intent), intent === 'project_pause' ? FITS.pause : FITS.activate);
+  const found = projectNamed(db, nameIn(sentence, intent), intent === 'project_pause' ? FITS.pause : FITS.activate, ON_HOLD.test(sentence));
   if (found.none) return none(`${NO_SUCH_PROJECT} ${UNCHANGED}`);
   if (found.many) return none(`${manyWords(found.many)} ${UNCHANGED}`);
   const anyway = intent === 'project_activate' && / anyway$/.test(sentence);
@@ -829,11 +858,11 @@ function asSaid(text, who) {
   return String(text).match(new RegExp(words.join("[^\\p{L}\\p{N}]+"), 'iu'))?.[0] ?? who;
 }
 const waitRows = (db) => db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all();
-const calledThat = (rows, name) => rows.filter((t) => {
-  const title = normalizeUtterance(t.title);
-  const n = bare(name);
-  return title === n || ` ${title} `.includes(` ${n} `);
-});
+/** The tasks a name said names whole, and whether it named any only in part (nameFit). */
+function calledThat(rows, name) {
+  const fits = rows.map((t) => [t, nameFit(plainWords(t.title), name)]);
+  return { whole: fits.filter(([, f]) => f === 'whole').map(([t]) => t), part: fits.some(([, f]) => f === 'part') };
+}
 
 /**
  * The task a wait said is about (resolveIntent, thoughtWords and the command read it alike).
@@ -845,15 +874,21 @@ function waitTarget(db, intent, sentence) {
   const rows = waitRows(db);
   if (intent === 'wait_over') {
     const m = sentence.match(WAIT_OVER);
-    const found = calledThat(rows, m[1] ?? m[2] ?? m[3]).filter((t) => t.waiting_on != null);
+    const name = m[1] ?? m[2] ?? m[3] ?? m[4];
+    const found = calledThat(rows, name).whole.filter((t) => t.waiting_on != null);
     if (found.length === 1) return { task: found[0] };
-    return found.length ? { why: 'many', n: found.length, title: found[0].title } : null;
+    if (found.length) return { why: 'many', n: found.length, title: found[0].title };
+    // "No longer waiting on Sam": the one task that waits on Sam (review H1).
+    const on = m[4] === undefined ? [] : rows.filter((t) => t.waiting_on != null && plainWords(t.waiting_on) === bare(name));
+    return on.length === 1 ? { task: on[0] } : null;
   }
   const said = waitWords(sentence);
   const picks = [];
   let many = null;
+  let part = false;
   for (const split of said.splits) {
-    const found = calledThat(rows, split.name);
+    const { whole: found, part: some } = calledThat(rows, split.name);
+    part ||= some;
     const free = found.filter((t) => t.waiting_on == null && t.after_task_id == null);
     const task = found.length === 1 ? found[0] : free.length === 1 ? free[0] : null;
     if (task) picks.push({ task, who: split.who, ask: said.ask });
@@ -861,7 +896,8 @@ function waitTarget(db, intent, sentence) {
   }
   if (picks.length === 1) return picks[0];
   if (picks.length) return { why: 'two_ways' };
-  return many ?? { why: 'none' };
+  // A word of a title in an ordinary sentence ("the dog is waiting for a walk"): a thought, nothing said.
+  return many ?? (part ? null : { why: 'none' });
 }
 /** What is said when a wait said is kept as a thought, or null. */
 function waitThought(found) {
