@@ -17,6 +17,7 @@ import { matchProject, listWords, stateWords, keptWords, KEPT_AS_THOUGHT, nothin
 import { readResume, ProjectError, RECENT_STOP_MS } from './projects-store.js';
 import { waitSaid, waitingListWords, NO_OPEN_TASK, manyTasksWords, TWO_WAYS } from './waiting.js';
 import { GROUPS } from './loops.js';
+import { bare, nameFit, plainWords } from './naming.js';
 
 /** "9 AM", "9:30 AM", "12 PM" (words.js): kept here for those that read it from here. */
 export { sayTime };
@@ -82,23 +83,6 @@ const WAIT_ON = [new RegExp(`^(?:im|i am) waiting (?:on|for) (.+?)${ASK}$`), new
 // "I have <x>" alone is ordinary speech ("I have time"): only "I have <x> back" ends a wait (review H1).
 const WAIT_OVER = /^(?:(.+) (?:is back|is here|came|arrived)|i got (.+?)(?: back)?|i have (.+) back|(?:im|i am) no longer waiting (?:on|for) (.+))$/;
 const NUDGE_LATER = /^(?:ask me )?in a week$/;
-/** A task's name as said: "the report" is the report. */
-const bare = (name) => name.replace(/^(?:the|my) /, '');
-/** Words that name nothing by themselves: a title's other words are its content (review H1). */
-const SMALL = new Set(['the', 'a', 'an', 'my', 'our', 'your', 'his', 'her', 'their', 'its', 'this', 'that', 'some', 'to', 'for', 'with', 'of', 'on', 'in', 'at', 'by', 'and', 'or', 'from', 'about', 'up', 'me', 'i', 'it']);
-const contentWords = (words) => words.split(' ').filter((w) => w && !SMALL.has(w));
-/**
- * How a name said names a title (both as words): 'whole' when it is the title, or holds at least two
- * of the title's content words in order; 'part' when the title only holds it as whole words ("the
- * dog" in "Walk the dog"); else null. Only 'whole' may cause a write from an ordinary sentence (review
- * H1: "the dog is waiting for a walk" names no task).
- */
-function nameFit(title, name) {
-  const n = bare(name);
-  if (title !== n && !` ${title} `.includes(` ${n} `)) return null;
-  const said = contentWords(n);
-  return said.join(' ') === contentWords(title).join(' ') || said.length >= 2 ? 'whole' : 'part';
-}
 
 const PATTERNS = [
   ['plan_today', new RegExp('^(?:'
@@ -680,8 +664,6 @@ function focusAnswer(db, intent, text, deps) {
 
 // ---------- 8a: projects and notes by voice ----------
 
-/** A name as words: lower case, apostrophes removed, punctuation to spaces (no leading word dropped: a project may be called "Flow"). */
-const plainWords = (text) => String(text).toLowerCase().replace(/['’`]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const projectRows = (db) => db.prepare('SELECT * FROM projects ORDER BY created_at, rowid').all();
 /** What a project's state must be for what is asked of it by name (review: duplicate names). */
 const OPEN_STATES = new Set(['active', 'paused', 'idea']);
