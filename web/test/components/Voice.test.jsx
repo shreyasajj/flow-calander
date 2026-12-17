@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import VoiceModal from '../../src/components/Voice.jsx';
 import { setPlatform } from '../../src/platform.js';
@@ -932,6 +932,64 @@ describe('<VoiceModal> the rule first (a server from 9a on, can.assistant)', () 
     expect(await screen.findByText('Remembered.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
     expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  describe('Save for later tries the rule first (Decision 2, taken by default)', () => {
+    const NOT = { ok: true, not_command: true, capture: null, results: [], spoken: '' };
+    const KEPT = { ok: true, spoken: 'Saved. I added 1 task.', capture: { id: 'c1', status: 'processed', duplicate: false }, results: [] };
+    const saveIt = () => userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('a command is carried out and said where a kept thought is said; nothing is kept as a thought', async () => {
+      const server = installFakeServer({ routes: { 'POST /say': DEFERRED, 'POST /capture': KEPT } });
+      const onCaptured = vi.fn();
+      const onChanged = vi.fn();
+      render(<VoiceModal canAssistant initialText="move report to friday" onChanged={onChanged} onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+      await saveIt();
+      await waitFor(() => expect(onCaptured).toHaveBeenCalledWith('‘Write report’ will not be planned before Friday. Say ‘undo that’ to go back.'));
+      expect(sent(server, '/say')[0].body).toEqual({ text: 'move report to friday', source: 'app', only: 'command' });
+      expect(sent(server, '/capture')).toHaveLength(0);
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+
+    it('no command: kept as before; a question asked stays in the dialog with its buttons', async () => {
+      const options = [{ n: 1, type: 'task', id: 't3', title: 'Report draft' }, { n: 2, type: 'task', id: 't9', title: 'Report review' }];
+      const question = said('Which one: ‘Report draft’ or ‘Report review’? Say ‘the first one’ or ‘the second one’.', [],
+        { follow_up: { question: 'Which one?', expects: 'choice', until: Date.now() + 120000, options } });
+      const replies = [NOT, question];
+      const server = installFakeServer({ routes: { 'POST /say': () => replies.shift(), 'POST /capture': KEPT } });
+      const onCaptured = vi.fn();
+      render(<VoiceModal canAssistant initialText="order a cable" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+      await saveIt();
+      await waitFor(() => expect(onCaptured).toHaveBeenCalledWith('Saved. I added 1 task.'));
+      expect(sent(server, '/capture')[0].body).toMatchObject({ text: 'order a cable' });
+      cleanup();
+      onCaptured.mockClear();
+      render(<VoiceModal canAssistant initialText="start working on report" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+      await saveIt();
+      expect(await screen.findByRole('button', { name: 'Report draft' })).toBeInTheDocument();
+      expect(onCaptured).not.toHaveBeenCalled();
+      expect(sent(server, '/capture')).toHaveLength(1);
+    });
+
+    it('offline, shared text, or an older server: kept as before, the rule not asked', async () => {
+      const server = installFakeServer({ routes: { 'POST /say': DEFERRED, 'POST /capture': KEPT } });
+      const onCaptured = vi.fn();
+      vi.stubGlobal('navigator', { ...navigator, onLine: false });
+      render(<VoiceModal canAssistant initialText="move report to friday" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+      await saveIt();
+      await waitFor(() => expect(onCaptured).toHaveBeenCalled());
+      vi.unstubAllGlobals();
+      cleanup();
+      render(<VoiceModal canAssistant shared initialText="move report to friday" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+      await saveIt();
+      await waitFor(() => expect(onCaptured).toHaveBeenCalledTimes(2));
+      cleanup();
+      render(<VoiceModal initialText="move report to friday" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+      await saveIt();
+      await waitFor(() => expect(onCaptured).toHaveBeenCalledTimes(3));
+      expect(sent(server, '/say')).toHaveLength(0);
+    });
   });
 
   it('fewer things to read: a line with Undo, or a question with its buttons, is shown without the words that say the same; spoken, they are kept', async () => {

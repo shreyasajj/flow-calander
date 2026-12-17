@@ -259,14 +259,21 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
   };
 
   // Usable while the AI is thinking: a hung AI must not hold the words hostage. Its late answer is ignored.
+  // With can.assistant and a connection, the rule is asked first (Decision 2, taken by default): a
+  // command it carries out is said where a kept thought is; a question it asks stays here. Shared
+  // text, no connection or an older server: kept as before.
   const saveForLater = async () => {
-    askRef.current += 1;
+    const ask = ++askRef.current;
+    // Pressed while the words are being asked about (the rule or the model is slow): kept at once.
+    const asking = busy;
     setBusy(false);
     setSaving(true);
     setError('');
     stopSpeaking();
+    const words = text.trim();
+    if (canAssistant && !shared && !asking && navigator.onLine !== false && await byRule(words, words, ask, true)) return setSaving(false);
     try {
-      await keep(text.trim(), origin());
+      await keep(words, origin());
     } catch (e) {
       setError(e.message);
       setSaving(false);
@@ -276,8 +283,9 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
   /**
    * Offer `said` to the rule (a server from 9a on). → true when the rule answered it (the thread has
    * its line), false when it is no command or the request failed: the caller goes on as before.
+   * `kept` (from Save for later): an answer with no question is said through onCaptured instead.
    */
-  const byRule = async (said, shown, ask) => {
+  const byRule = async (said, shown, ask, kept = false) => {
     let reply;
     try {
       reply = await post('/say', { text: said, source: origin(), only: 'command' });
@@ -288,6 +296,11 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
     if (speakReplies) speak(reply.spoken);
     const journal = undoableLine(reply);
     const asking = reply.follow_up?.expects === 'choice' && Array.isArray(reply.follow_up.options) ? reply.follow_up : null;
+    if (kept && !asking) {
+      if (wrote(reply)) onChanged();
+      onCaptured(reply.spoken);
+      return true;
+    }
     setMessages((m) => [...m, { role: 'user', content: shown, rule: true }, { role: 'assistant', content: shownWords(reply.spoken, journal, asking), rule: true, journal }]);
     setQuestion(asking);
     setText('');
