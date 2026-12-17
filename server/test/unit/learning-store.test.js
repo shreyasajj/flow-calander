@@ -14,7 +14,7 @@ import { undo, UndoError } from '../../src/undo.js';
 import { installGuard } from '../../src/autonomy.js';
 import { GUARDS } from '../../src/journal.js';
 import { startSession, changeSession, advanceSessions } from '../../src/focus-sessions.js';
-import { learnIfDue, readLearned, readObservations, marginsFor } from '../../src/learning-store.js';
+import { learnIfDue, readLearned, readObservations, marginsFor, readLearning, resetLearned, LearningError } from '../../src/learning-store.js';
 import { profileValues } from '../../src/profile.js';
 
 const MIN = 60 * 1000;
@@ -233,4 +233,114 @@ test('the margin in force: the stated one, or the larger learned one; the switch
   writeProfile(db, { values: { 'obligation.margin_percent': 25, 'learning.enabled': false } }, { now: MONDAY });
   assert.equal(marginsFor(db, profileValues(db)).marginFor(p1), 25);
   assert.deepEqual(readLearned(db).map((r) => [r.key, r.name]), [['p1', 'Flow app']]);
+});
+
+// ---------- Task 5: read, and Forget ----------
+
+const owner = { actor: 'user' };
+const withP2 = (db, deps) => five(db, deps, { project: 'p2', prefix: 'b', ran: 130 });
+
+test('GET /api/learning\'s answer: what is in force, a project\'s by name and then kinds, with its sentence; nothing else', () => {
+  const { db, deps } = setup();
+  five(db, deps);
+  five(db, deps, { project: null, context: 'admin', prefix: 'c', ran: 90 });
+  withP2(db, deps);
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  const read = readLearning(db);
+  assert.deepEqual([read.enabled, read.margin_percent, read.day], [true, 25, '2026-12-08']);
+  assert.deepEqual(read.values.map((v) => [v.scope, v.key, v.name, v.percent, v.in_force]), [['project', 'p1', 'Flow app', 50, true], ['project', 'p2', 'Shed', 100, true], ['context', 'admin', 'admin work', 50, true]]);
+  assert.equal(read.values[0].said, 'Flow allows 50% more time here: when this was set on Tuesday 8 December, the last 5 finished tasks in ‘Flow app’ had taken about 1.6 times their estimates.');
+  assert.deepEqual(Object.keys(read.values[0]).sort(), ['changed_at', 'in_force', 'key', 'median_x100', 'name', 'observed', 'percent', 'previous', 'said', 'scope']);
+  writeProfile(db, { values: { 'obligation.margin_percent': 75 } }, { now: MONDAY });
+  assert.deepEqual(readLearning(db).values.map((v) => v.in_force), [false, true, false], 'at or below the stated margin: not in force');
+  writeProfile(db, { values: { 'learning.enabled': false } }, { now: MONDAY });
+  assert.deepEqual(readLearning(db).values.map((v) => v.in_force), [false, false, false]);
+  db.prepare("DELETE FROM tasks WHERE project_id = 'p2'").run();
+  db.prepare("DELETE FROM projects WHERE id = 'p2'").run();
+  assert.deepEqual(readLearning(db).values.map((v) => v.key), ['p1', 'admin'], 'a project gone is left out; its row is kept');
+  assert.equal(readLearned(db).length, 3);
+  assert.deepEqual(readLearning(setup().db), { enabled: true, margin_percent: 25, day: null, values: [] });
+});
+
+test('Forget one: its tasks have the stated margin at once, and five new finished tasks are needed', () => {
+  const { db, deps } = setup();
+  five(db, deps);
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  const at = nextMorning(MONDAY) + 5 * H;
+  const [count, stored] = [plans(db), blocks(db)];
+  const out = resetLearned(db, at, { scope: 'project', key: 'p1' }, owner, deps);
+  assert.deepEqual([plans(db), blocks(db)], [count, stored], 'no plan is stored by Forget, no block moves');
+  assert.equal(out.removed, 1);
+  assert.equal(out.journal.summary, 'Cleared what was learned for ‘Flow app’.');
+  const [line] = lines(db).filter((l) => l.verb === 'learning.reset');
+  assert.deepEqual([line.actor, line.kind, line.undoable, line.entity_type, line.entity_id], ['user', 'action', 1, 'project', 'p1']);
+  assert.equal(marginsFor(db, profileValues(db)).marginFor({ project_id: 'p1', context: null }), 25, 'at once');
+  assert.deepEqual(readLearning(db).values, []);
+  // The next mornings: what was finished before the Forget teaches nothing; four new are not enough, five are.
+  learnIfDue(db, nextMorning(at), deps);
+  assert.equal(learned(db)[0].percent, 0);
+  const wed = nextMorning(at) + 5 * H;
+  for (let i = 0; i < 4; i++) finish(db, deps, taskOf(db, `n${i}`), wed + i * 100 * MIN, 96);
+  learnIfDue(db, nextMorning(wed), deps);
+  assert.equal(learned(db)[0].percent, 0, 'four are not five');
+  finish(db, deps, taskOf(db, 'n4'), nextMorning(wed) + 5 * H, 96);
+  learnIfDue(db, nextMorning(nextMorning(wed) + 5 * H), deps);
+  assert.deepEqual([learned(db)[0].percent, learned(db)[0].observed], [50, 5]);
+});
+
+test('Forget all covers a group that had no row', () => {
+  const { db, deps } = setup();
+  five(db, deps);
+  // Four of a kind: no row yet. Forget all, then one more: still four after the Forget, none before.
+  for (let i = 0; i < 4; i++) finish(db, deps, taskOf(db, `k${i}`, { project: null, context: 'errand' }), MONDAY + (6 + i) * 100 * MIN, 96);
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  assert.deepEqual(learned(db).map((r) => r.key), ['p1']);
+  const at = nextMorning(MONDAY) + 5 * H;
+  const out = resetLearned(db, at, {}, owner, deps);
+  assert.deepEqual([out.removed, out.journal.summary], [2, 'Cleared everything learned about how long work takes.']);
+  assert.deepEqual(learned(db).map((r) => [r.scope, r.key, r.percent, r.observed]), [['all', '', 0, 0], ['project', 'p1', 0, 0]]);
+  finish(db, deps, taskOf(db, 'k4', { project: null, context: 'errand' }), at + H, 96);
+  learnIfDue(db, nextMorning(at), deps);
+  assert.ok(learned(db).every((r) => r.percent === 0), 'the four before the Forget do not count');
+});
+
+test('nothing to forget writes nothing; an unknown group is refused with its field', () => {
+  const { db, deps } = setup();
+  const count = db.prepare('SELECT total_changes() AS n').get().n;
+  assert.deepEqual(resetLearned(db, MONDAY, {}, owner, deps), { ok: true, removed: 0, journal: null });
+  assert.deepEqual(resetLearned(db, MONDAY, { scope: 'context', key: 'admin' }, owner, deps), { ok: true, removed: 0, journal: null });
+  assert.equal(db.prepare('SELECT total_changes() AS n').get().n, count);
+  const refused = (body, fields) => assert.throws(() => resetLearned(db, MONDAY, body, owner, deps), (e) => e instanceof LearningError && e.status === 400 && e.code === 'invalid_request' && JSON.stringify(e.fields) === JSON.stringify(fields));
+  refused({ scope: 'task', key: 'x' }, { scope: 'invalid' });
+  refused({ scope: 'project' }, { key: 'required' });
+  refused({ key: 'p1' }, { scope: 'required' });
+  refused({ scope: 'project', key: 'nope' }, { key: 'unknown' });
+  refused({ scope: 'context', key: 'gardening' }, { key: 'unknown' });
+  refused({ scope: 'project', key: 7 }, { key: 'invalid' });
+  refused([], { body: 'invalid' });
+});
+
+test('the undo puts the rows back; after another night\'s change it is refused, and says so', () => {
+  const { db, deps } = setup();
+  five(db, deps);
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  const was = learned(db);
+  const at = nextMorning(MONDAY) + 5 * H;
+  const { journal } = resetLearned(db, at, { scope: 'project', key: 'p1' }, owner, deps);
+  // A task written beside the plan: an undo that planned would place it.
+  taskOf(db, 'unplanned');
+  const [count, stored] = [plans(db), blocks(db)];
+  const back = undo(db, journal.id, at + MIN, { ...deps, actor: 'user' });
+  assert.equal(back.undone.summary, 'Cleared what was learned for ‘Flow app’.');
+  assert.deepEqual(learned(db), was);
+  assert.deepEqual([plans(db), blocks(db)], [count, stored], 'the undo stores no plan');
+  assert.throws(() => undo(db, journal.id, at + 2 * MIN, { ...deps, actor: 'user' }), (e) => e instanceof UndoError && e.code === 'already_undone');
+  // Forget again; a night changes what is learned (another project rises); the undo is refused, nothing changed.
+  const again = resetLearned(db, at + 3 * MIN, { scope: 'project', key: 'p1' }, owner, deps).journal;
+  withP2(db, deps);
+  learnIfDue(db, nextMorning(at), deps);
+  const now = learned(db);
+  assert.throws(() => undo(db, again.id, nextMorning(at) + H, { ...deps, actor: 'user' }),
+    (e) => e instanceof UndoError && e.code === 'moved_on' && e.message === 'Not taken back: what was learned has changed since. Nothing was changed.');
+  assert.deepEqual(learned(db), now);
 });

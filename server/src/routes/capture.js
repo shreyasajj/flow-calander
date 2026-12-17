@@ -25,6 +25,7 @@ import { readProfile } from '../profile.js';
 import { quoted, clockOf } from '../journal.js';
 import { actOn, eventsNotHeld } from '../scheduler.js';
 import { withNotPlanned } from '../projects-store.js';
+import { learningStatus } from '../learning-store.js';
 
 const CODES = { 400: 'invalid_request', 404: 'not_found', 409: 'conflict' };
 const PATHS = ['/api/capture', '/api/captures', '/api/capture-items', '/api/say'];
@@ -313,6 +314,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       nudges: nudgeStatus(db, Date.now(), { getSettings }),
       // Phase 10: how many are kept up at home, due (past its gap included) and past it; never a name.
       upkeep: upkeepCounts(db, Date.now()),
+      // Phase 11: whether Flow learns, and how many learned margins are in force; never a name or a number learned.
+      learning: learningStatus(db),
     });
   });
 

@@ -59,6 +59,8 @@ const PROTECTED = [
   ['GET', '/memories'], ['POST', '/memories'], ['PATCH', '/memories/x'], ['DELETE', '/memories/x'],
   // What is kept up at home (Phase 10): a say or capture token records a chore only through its words.
   ['GET', '/upkeep'], ['POST', '/upkeep'], ['PATCH', '/upkeep/x'], ['DELETE', '/upkeep/x'], ['POST', '/upkeep/x/done'], ['POST', '/day/energy'],
+  // What is learned (Phase 11): read and forgotten with a full sign-in only; status counts it for a read token.
+  ['GET', '/learning'], ['POST', '/learning/reset'],
   ['GET', '/events'], ['POST', '/events'], ['PATCH', '/events/x'], ['DELETE', '/events/x'],
   ['GET', '/sources'], ['POST', '/sources'], ['POST', '/sources/x/sync'], ['PATCH', '/sources/x'], ['DELETE', '/sources/x'],
   ['GET', '/feed-info'], ['POST', '/feed-info/rotate'],

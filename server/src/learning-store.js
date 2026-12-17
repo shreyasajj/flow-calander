@@ -5,11 +5,12 @@
 // as one act of Flow's own (class learning.adjust, switched by learning.enabled). It stores no plan
 // and calls no replan: only recommended starts read what it writes. Takes db, now and deps; never
 // imports ./db.js.
-import { observationOf, groupsOf, evidenceOf, nextPercent, percentFor, adjustSummary, MIN_OBSERVED, CONTEXT_NAMES } from './learning.js';
+import { observationOf, groupsOf, evidenceOf, nextPercent, percentFor, adjustSummary, resetWords, learnedWords, MIN_OBSERVED, CONTEXT_NAMES } from './learning.js';
 import { profileValues, CONTEXTS } from './profile.js';
 import { dayOf, daySpan } from './day-windows.js';
 import { getKv, setKv } from './plan-store.js';
-import { act, uncounted } from './journal.js';
+import { act, note, uncounted } from './journal.js';
+import { COMPENSATORS, PLANS_NOTHING, UndoError } from './undo.js';
 import { levelOf } from './autonomy.js';
 
 const keyOf = (scope, key) => `${scope}|${key}`;
@@ -130,3 +131,101 @@ export function marginsFor(db, profile) {
   const of = (task) => percentFor(task, rows, { enabled: profile.learning.enabled, margin: profile.margin });
   return { of, marginFor: (task) => of(task).percent };
 }
+
+/**
+ * What is in force, as GET /api/learning answers: the switch, the stated margin, the day last worked
+ * out, and each row with evidence and a margin above 0 (a project's by name, then kinds; a project
+ * gone is left out), with whether it is in force now and its sentence.
+ * → { enabled, margin_percent, day, values: [{ scope, key, name, percent, in_force, observed, median_x100, previous, changed_at, said }] }
+ */
+export function readLearning(db) {
+  const { margin, learning: { enabled } } = profileValues(db);
+  const values = readLearned(db).filter((r) => r.scope !== 'all' && r.name !== null && r.observed >= MIN_OBSERVED && r.percent > 0)
+    .sort(changeOrder)
+    .map((r) => ({ scope: r.scope, key: r.key, name: r.name, percent: r.percent, in_force: enabled && r.percent > margin, observed: r.observed,
+      median_x100: r.median_x100, previous: r.previous, changed_at: r.changed_at, said: learnedWords(r) }));
+  return { enabled, margin_percent: margin, day: getKv(db, 'learning_day') ?? null, values };
+}
+
+/** GET /api/status: whether Flow learns, and how many learned margins are in force. → { enabled, in_force } */
+export function learningStatus(db) {
+  const { enabled, values } = readLearning(db);
+  return { enabled, in_force: values.filter((v) => v.in_force).length };
+}
+
+/** A refused Forget: 400 invalid_request, with the field that is wrong. */
+export class LearningError extends Error {
+  constructor(fields) {
+    super('Invalid request');
+    this.status = 400;
+    this.code = 'invalid_request';
+    this.fields = fields;
+  }
+}
+
+const SCOPES = ['project', 'context'];
+/** The group a Forget names: null for all, else { scope, key }; or a refusal. */
+function groupOf(db, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new LearningError({ body: 'invalid' });
+  const { scope, key } = body;
+  if (scope === undefined && key === undefined) return null;
+  if (scope === undefined) throw new LearningError({ scope: 'required' });
+  if (!SCOPES.includes(scope)) throw new LearningError({ scope: 'invalid' });
+  if (key === undefined) throw new LearningError({ key: 'required' });
+  if (typeof key !== 'string') throw new LearningError({ key: 'invalid' });
+  const known = scope === 'context' ? CONTEXTS.includes(key)
+    : Boolean(db.prepare('SELECT 1 FROM projects WHERE id = ?').get(key) || db.prepare("SELECT 1 FROM learned WHERE scope = 'project' AND key = ?").get(key));
+  if (!known) throw new LearningError({ key: 'unknown' });
+  return { scope, key };
+}
+
+const allRows = (db) => db.prepare('SELECT scope, key, percent, observed, median_x100, previous, changed_at, since, updated_at FROM learned ORDER BY scope, key').all();
+
+/**
+ * Forget (POST /api/learning/reset): what was learned for one group, or for all, is cleared at once:
+ * the group's row is emptied (made if absent) with `since = now`, so that only work finished after
+ * it teaches again; all: every row so, and ('all', '') too. Nothing learned in the scope (no row
+ * with evidence, no observation): nothing is written. One act of the owner's (learning.reset),
+ * undone by its compensator; it stores no plan. body: {} | { scope, key }; who = { actor, captureId? };
+ * deps = { makeId } → { ok: true, removed, journal }. Throws LearningError.
+ */
+export function resetLearned(db, now, body, who, deps) {
+  const group = groupOf(db, body);
+  return db.transaction(() => {
+    const before = allRows(db);
+    const { byGroup } = readObservations(db, { before: now + 1 });
+    const evident = new Set([...before.filter((r) => r.scope !== 'all' && r.observed > 0).map((r) => keyOf(r.scope, r.key)), ...byGroup.keys()]);
+    const target = group ? [keyOf(group.scope, group.key)] : [...new Set([...before.filter((r) => r.scope !== 'all').map((r) => keyOf(r.scope, r.key)), keyOf('all', '')])];
+    // One group: whether it had anything; all: every group that had (a row with evidence, or observations).
+    const removed = group ? Number(evident.has(target[0])) : evident.size;
+    if (!removed) return { ok: true, removed: 0, journal: null };
+    const rows = new Map(before.map((r) => [keyOf(r.scope, r.key), r]));
+    for (const k of target) {
+      const [scope, key] = k.split('|');
+      const row = rows.get(k);
+      upsert(db, { scope, key, percent: 0, observed: 0, median_x100: 0, previous: row?.previous ?? null, changed_at: row?.changed_at ?? null, since: now, updated_at: now });
+    }
+    const name = group?.scope === 'project' ? db.prepare('SELECT name FROM projects WHERE id = ?').get(group.key)?.name ?? null : group ? CONTEXT_NAMES[group.key] : null;
+    const journal = note(db, {
+      actor: who.actor, captureId: who.captureId, verb: 'learning.reset', kind: 'action', undoable: true,
+      entity: group?.scope === 'project' ? { type: 'project', id: group.key } : undefined,
+      summary: resetWords(group ? { ...group, name } : null),
+      reason: { scope: group?.scope ?? null, key: group?.key ?? null, removed, before, after: allRows(db) },
+    }, { makeId: deps.makeId, now: () => now });
+    return { ok: true, removed, journal };
+  })();
+}
+
+/**
+ * The undo of Forget (undo.js COMPENSATORS): the rows as they were, when no row of `learned` changed
+ * since; else refused. Nothing is planned (PLANS_NOTHING).
+ */
+function undoReset(db, entry) {
+  const { before, after } = JSON.parse(entry.reason);
+  if (JSON.stringify(allRows(db)) !== JSON.stringify(after)) throw new UndoError('moved_on', 'Not taken back: what was learned has changed since. Nothing was changed.');
+  db.prepare('DELETE FROM learned').run();
+  for (const row of before) upsert(db, row);
+  return [];
+}
+COMPENSATORS.set('learning.reset', undoReset);
+PLANS_NOTHING.add('learning.reset');

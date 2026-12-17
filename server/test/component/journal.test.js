@@ -81,8 +81,10 @@ function removeProbe(db) {
  * `nudges`, `nudge_deliveries`: what Flow said and how it was answered (Phase 7). They follow the
  * plan as the revision does: the tick's pass writes them beside any request, an undo never unsays a
  * nudge, and an answer that changes the owner's data is an act with its own line.
+ * `learned` (Phase 11): what is learned; Forget's line holds the rows as they were, and its undo (a
+ * compensator) gives them back.
  */
-const BOOKKEEPING = new Set(['journal', 'journal_changes', 'journal_open', 'plans', 'kv', 'captures', 'nudges', 'nudge_deliveries']);
+const BOOKKEEPING = new Set(['journal', 'journal_changes', 'journal_open', 'plans', 'kv', 'captures', 'nudges', 'nudge_deliveries', 'learned']);
 const newTask = async (title = 'Report', extra = {}) => (await send('POST', '/tasks', { title, duration_minutes: 60, ...extra })).data.task;
 const dayAhead = (n) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
 /** The first Monday to Friday at least `n` days ahead: a weekday that is a workday whatever day the suite runs (Saturday is made a day off below, Sunday may be one). */
@@ -208,6 +210,11 @@ const WRITES = {
   'DELETE /upkeep/x': { leaves: 'act', verb: 'upkeep.delete', call: async () => send('DELETE', `/upkeep/${(await send('POST', '/upkeep', { name: 'Gutters', every_days: 90, minutes: 30 })).data.items[0].id}`), before: 1 },
   'POST /upkeep/x/done': { leaves: 'act', verb: 'upkeep.done', call: async () => send('POST', `/upkeep/${(await send('POST', '/upkeep', { name: 'Plants', every_days: 3, minutes: 5 })).data.items[0].id}/done`, {}), before: 1 },
   'POST /day/energy': { leaves: 'act', verb: 'energy.set', call: () => send('POST', '/day/energy', { level: 'low' }) },
+  // Phase 11: Forget, one act of the owner's; a row learned is written beside the server first.
+  'POST /learning/reset': { leaves: 'act', verb: 'learning.reset', call: () => {
+    write((db) => db.prepare("INSERT INTO learned (scope, key, percent, observed, median_x100, previous, changed_at, since, updated_at) VALUES ('context', 'admin', 50, 6, 170, 0, 1, 0, 1)").run());
+    return send('POST', '/learning/reset', { scope: 'context', key: 'admin' });
+  } },
   'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
   'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },
 };

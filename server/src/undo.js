@@ -37,6 +37,11 @@ export const PLAN_INPUTS = [];
  * as nothing was planned when it was done.
  */
 export const NOT_PLANNED = new Set(['upkeep_items', 'day_energy']);
+/**
+ * Verbs whose compensator changes nothing the planner reads (Phase 11: Forget, learning.reset): their
+ * undo is taken back by the compensator alone, and nothing is planned.
+ */
+export const PLANS_NOTHING = new Set();
 
 const compared = (row) => Object.keys(row).filter((k) => !BOOKKEEPING.includes(k));
 const same = (a, b) => (a ?? null) === (b ?? null);
@@ -245,7 +250,7 @@ function undoNow(db, id, now, deps) {
     db.prepare('UPDATE journal SET undone_at = ? WHERE id = ?').run(now, entry.id);
     return notes;
   }, { makeId: deps.makeId, now: () => now });
-  if (!compensator && images.length && images.every((i) => NOT_PLANNED.has(i.tbl))) {
+  if (compensator ? PLANS_NOTHING.has(entry.verb) : images.length && images.every((i) => NOT_PLANNED.has(i.tbl))) {
     const { value: notes, journal } = takeBack();
     return { journal, undone: { id: entry.id, summary: entry.summary }, notes: [...notes, ...NOTES.map((note) => note(db, entry, now)).filter(Boolean)], schedule: readPlan(db) };
   }
