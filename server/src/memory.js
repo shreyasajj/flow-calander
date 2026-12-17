@@ -167,6 +167,10 @@ export function saidText(text) {
 }
 
 export const REMEMBERED = { note: 'Remembered.', decision: 'Remembered as a decision.' };
+/** A need kept as a note ("remember that I need to …"): it is not a task (Decision 3, taken by default). */
+export const NOT_A_TASK = 'Remembered. It is not a task.';
+/** Whether the words kept say something the owner needs to do. */
+export const saysANeed = (words) => /^i\s+(?:need to|have to|must|ought to|should)\b/i.test(String(words).trim());
 export const ASK_WORDS = 'Say ‘remember that’ and then what to keep.';
 export const TOO_LONG = 'That is too long to remember whole, so I kept it as a thought.';
 export const NOTHING_MATCHES = 'Nothing remembered matches that.';

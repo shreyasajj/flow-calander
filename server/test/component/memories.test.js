@@ -90,6 +90,12 @@ describe('"remember that …" on every path', () => {
     assert.deepEqual(said, [{ text: 'the van is booked for Saturday.', source: 'said' }, { text: 'the van key is with Ann.', source: 'typed' }, { text: 'the van needs fuel first.', source: 'typed' }]);
     const decided = await send('POST', '/say', { text: 'I decided that we rent the bigger van' });
     assert.equal(decided.data.spoken, 'Remembered as a decision.');
+    // Decision 3 (taken by default): a need kept as a memory says it is not a task, and no task is made.
+    const tasks = look('SELECT COUNT(*) AS n FROM tasks')[0].n;
+    for (const text of ['Remember that I need to renew the passport', 'remember that I have to call the bank back', "Remember that I must feed the ferns"]) {
+      assert.equal((await send('POST', '/say', { text })).data.spoken, 'Remembered. It is not a task.', text);
+    }
+    assert.equal(look('SELECT COUNT(*) AS n FROM tasks')[0].n, tasks);
     assert.equal((await send('POST', '/say', { text: 'remember that' })).data.spoken, 'Say ‘remember that’ and then what to keep.');
     const long = await send('POST', '/say', { text: `remember that ${'word '.repeat(500)}`, wait_ms: 0 });
     assert.deepEqual([long.status, long.data.spoken], [201, 'That is too long to remember whole, so I kept it as a thought.']);

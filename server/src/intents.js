@@ -21,7 +21,7 @@ import { GROUPS } from './loops.js';
 import { bare, nameFit, plainWords, decide, refersTo } from './naming.js';
 import { workedWords, whichWords, optionDetails, manyWords as manyCalled, CANCELLED, GONE, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, sameStartWords, fileWords, doneWords, deferSummary, fileSummary } from './said-words.js';
 import { subjectOf } from './said-context.js';
-import { memorySaid, foundWords, REMEMBERED, ASK_WORDS, TOO_LONG, NO_SESSION } from './memory.js';
+import { memorySaid, foundWords, REMEMBERED, NOT_A_TASK, saysANeed, ASK_WORDS, TOO_LONG, NO_SESSION } from './memory.js';
 
 /** "9 AM", "9:30 AM", "12 PM" (words.js): kept here for those that read it from here. */
 export { sayTime };
@@ -1180,7 +1180,7 @@ const COMMANDS = {
   memory_add: (db, text, deps) => {
     const { kind, text: words } = memorySaid(text);
     const { memory, journal } = deps.memoryAdd(deps.now, { text: words, kind });
-    return { spoken: REMEMBERED[kind], topic: 'memory_add', action: 'created', items: [], data: { journal }, result: { type: 'memory', id: memory.id, action: 'created', kind, data: { journal } } };
+    return { spoken: kind === 'note' && saysANeed(words) ? NOT_A_TASK : REMEMBERED[kind], topic: 'memory_add', action: 'created', items: [], data: { journal }, result: { type: 'memory', id: memory.id, action: 'created', kind, data: { journal } } };
   },
   // Phase 9: not before a day, under a project, done.
   task_defer: (db, text, deps) => taskAnswer(db, 'task_defer', text, deps),
