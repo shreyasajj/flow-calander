@@ -62,6 +62,16 @@ export function listUpkeep(db, now) {
   };
 }
 
+/**
+ * The counts GET /api/status gives (no name): items not paused, those due or past their longest gap
+ * (`due` includes `past`), and those past it. Reads only. → { items, due, past }
+ */
+export function upkeepCounts(db, now) {
+  const { today, rollover } = settingsOf(db, now);
+  const kept = withStates(rows(db), today, rollover).filter((x) => x.state !== 'paused');
+  return { items: kept.length, due: kept.filter((x) => x.state === 'due' || x.state === 'over').length, past: kept.filter((x) => x.state === 'over').length };
+}
+
 /** The key two names are one by: their words. */
 const keyOf = (name) => plainWords(name);
 

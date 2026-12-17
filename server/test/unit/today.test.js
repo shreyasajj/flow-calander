@@ -19,6 +19,7 @@ import { runIntent } from '../../src/intents.js';
 import { takeTime } from '../../src/time-off.js';
 import { undo } from '../../src/undo.js';
 import { setEnergy } from '../../src/energy-store.js';
+import { readBriefingFacts } from '../../src/today.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -682,4 +683,17 @@ test('Phase 10: something easy: at most two light tasks doable now in the tie or
   assert.equal(typeof empty.free_until, 'number', JSON.stringify(empty));
   assert.equal(changes(), written, 'reading writes nothing');
   assert.equal(written, before + 1);
+});
+
+test('Phase 10: Today carries what is due at home (null with no item) and how the day feels; the brief reads them', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  replan(db, 'test', at(0, 9), deps);
+  const plain = readToday(db, at(0, 9, 30), deps);
+  assert.deepEqual([plain.upkeep, plain.energy], [null, { low: false, since: null, until: null }]);
+  db.prepare("INSERT INTO upkeep_items (id, name, every_days, max_days, minutes, created_at, updated_at) VALUES ('u1', 'Trash', 3, 5, 5, 1, 1)").run();
+  setEnergy(db, at(0, 9), 'low', { actor: 'user' }, { makeId: ids('e') });
+  const today = readToday(db, at(0, 9, 30), deps);
+  assert.deepEqual(today.upkeep.session, [{ id: 'u1', name: 'Trash', minutes: 5 }]);
+  assert.deepEqual(today.energy, { low: true, since: at(0, 9), until: at(1, 4) });
+  assert.deepEqual(readBriefingFacts(db, at(0, 9, 30), deps).upkeep, today.upkeep);
 });

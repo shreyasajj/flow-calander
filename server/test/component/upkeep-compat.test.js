@@ -105,6 +105,9 @@ for (const dayShape of [false, true]) {
       let blocks;
       try {
         blocks = (await server.api('/schedule')).data.blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked }));
+        // Phase 10 Task 8: Today says nothing is kept up at home and the day is not low.
+        const today = (await server.api('/today')).data;
+        assert.deepEqual([today.upkeep, today.energy.low, today.can.upkeep, today.can.energy], [null, false, true, true]);
         await waitFor(() => readOnly(dataDir, (d) => d.prepare("SELECT value FROM kv WHERE key = 'nudges_at'").get()), { what: 'a pass after the upgrade' });
       } finally {
         await server.stop();

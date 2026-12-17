@@ -141,6 +141,9 @@ export function readToday(db, now, deps) {
     next_action: resume || waiting ? { ...today.next_action, ...(resume ? { resume } : {}), ...(waiting ? { waiting } : {}) } : today.next_action,
     projects: { active: db.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'active'").get().n, limit: profileValues(db).projects.limit },
     zone: deps.getSettings().timeZone ?? null,
+    // Phase 10: what is due at home (null while nothing is kept up), and how the day feels.
+    upkeep: readUpkeep(db, now),
+    energy: readEnergy(db, now),
   };
 }
 
@@ -624,6 +627,8 @@ export function readBriefingFacts(db, now, deps) {
     attendedEndedToday: attended.some((e) => e.end_ts >= span.from && e.end_ts <= now),
     datedDoneToday: done.some((t) => t.deadline_ts != null),
     noted,
+    // Phase 10: what is due and done at home, for the two lines of the brief.
+    upkeep: readUpkeep(db, now),
   };
 }
 

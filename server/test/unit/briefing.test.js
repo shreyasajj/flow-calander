@@ -195,3 +195,60 @@ test('8a: under 60 words with the notes line, which is dropped first when words 
   assert.ok(!review.lines.some((l) => l.term === 'notes'), 'the notes line gave way');
   assert.ok(review.lines.some((l) => l.term === 'tomorrow'), 'what comes after it was kept');
 });
+
+// ---------- Phase 10: at home ----------
+
+const home = (session, past = [], doneToday = []) => ({ budget_minutes: 25, done_minutes: 0, session, session_minutes: session.reduce((s, x) => s + x.minutes, 0), past, more_due: 0, done_today: doneToday });
+const chore = (id, name, minutes) => ({ id, name, minutes });
+
+test('Phase 10: with nothing kept up at home, every brief is what it was', () => {
+  const busy = {
+    events: [{ id: 'e1', title: 'Dentist', start_ts: MORNING + 2 * H, end_ts: MORNING + 3 * H, leave_at: MORNING + 90 * MIN }],
+    workHours: { from: MORNING + H, to: MORNING + 9 * H },
+    done: [{ id: 't1', title: 'Report' }],
+  };
+  for (const kind of ['morning', 'evening']) {
+    for (const f of [facts(), facts(busy)]) {
+      assert.deepEqual(briefingOf(kind, { ...f, upkeep: null }, MORNING), briefingOf(kind, f, MORNING));
+      assert.deepEqual(briefingOf(kind, { ...f, upkeep: home([]) }, MORNING), briefingOf(kind, f, MORNING), 'nothing due: nothing said');
+    }
+  }
+});
+
+test('Phase 10: a morning with two due is one line, the last to be kept, under 60 words; something past its gap is said when there is room', () => {
+  const upkeep = home([chore('u1', 'Trash', 5), chore('u2', 'Dishes', 5), chore('u3', 'Kitchen', 10)], [chore('u4', 'Deep clean', 60)]);
+  const brief = briefingOf('morning', facts({ workHours: { from: MORNING + H, to: MORNING + 9 * H }, upkeep }), MORNING);
+  assert.equal(brief.spoken, 'Work from 9 AM to 5 PM. At home: trash, dishes and 1 more, about 20 minutes. Deep clean is past its longest gap.');
+  assert.deepEqual(brief.lines.slice(1), [
+    { term: 'upkeep', items: [{ id: 'u1', name: 'Trash' }, { id: 'u2', name: 'Dishes' }, { id: 'u3', name: 'Kitchen' }], minutes: 20, past: [{ id: 'u4', name: 'Deep clean' }] },
+    { term: 'upkeep_past', items: [{ id: 'u4', name: 'Deep clean' }] },
+  ]);
+  // Long lines before it: the home lines give way first, the past one before the session's.
+  const long = 'Quarterly planning with the whole regional sales team';
+  const full = briefingOf('morning', facts({
+    events: [{ id: 'e1', title: long, start_ts: MORNING + H, end_ts: MORNING + 4 * H, leave_at: MORNING + H }],
+    workHours: { from: MORNING + H, to: MORNING + 9 * H },
+    unknowns: [{ type: 'inbox_open', count: 2 }], status: 'estimated',
+    today: { next_action: { kind: 'task', task_id: 't1', title: 'Board deck for the annual general meeting' }, obligations: [{ task_id: 't2', title: 'Tax return for the household', deadline_ts: MORNING + 8 * H }], freedom: { free: false, until: null, caution: [], open_minutes_today: 200 } },
+    upkeep,
+  }), MORNING);
+  assert.ok(words(full.spoken) < MAX_WORDS, full.spoken);
+  const terms = full.lines.map((l) => l.term);
+  assert.ok(!terms.includes('upkeep_past') || terms.includes('upkeep'), terms.join());
+  assert.deepEqual(terms.filter((t) => !t.startsWith('upkeep')), briefingOf('morning', facts({
+    events: [{ id: 'e1', title: long, start_ts: MORNING + H, end_ts: MORNING + 4 * H, leave_at: MORNING + H }],
+    workHours: { from: MORNING + H, to: MORNING + 9 * H },
+    unknowns: [{ type: 'inbox_open', count: 2 }], status: 'estimated',
+    today: { next_action: { kind: 'task', task_id: 't1', title: 'Board deck for the annual general meeting' }, obligations: [{ task_id: 't2', title: 'Tax return for the household', deadline_ts: MORNING + 8 * H }], freedom: { free: false, until: null, caution: [], open_minutes_today: 200 } },
+  }), MORNING).lines.map((l) => l.term), 'every other line is kept as it was');
+});
+
+test('Phase 10: an evening names what was done at home and never what was not', () => {
+  const upkeep = home([chore('u1', 'Trash', 5)], [chore('u4', 'Deep clean', 60)], [chore('u2', 'Kitchen', 10), chore('u3', 'Laundry', 20)]);
+  const review = briefingOf('evening', facts({ done: [{ id: 't1', title: 'Report' }], upkeep, asked: true }), EVENING);
+  assert.equal(review.spoken, 'Done today: ‘Report’. At home: kitchen and laundry done.');
+  assert.deepEqual(review.lines.map((l) => l.term), ['done', 'upkeep_done']);
+  assert.deepEqual(review.lines[1], { term: 'upkeep_done', items: [{ id: 'u2', name: 'Kitchen' }, { id: 'u3', name: 'Laundry' }] });
+  const none = briefingOf('evening', facts({ upkeep: home([chore('u1', 'Trash', 5)], [chore('u4', 'Deep clean', 60)]), asked: true }), EVENING);
+  assert.doesNotMatch(none.spoken, /home|trash|deep clean/i);
+});

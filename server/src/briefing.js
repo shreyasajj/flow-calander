@@ -6,6 +6,7 @@
 // /api/briefing, by the intents that ask, and by "anything I should know", and by nothing else.
 import { nudgeWords } from './nudge-words.js';
 import { sayTime, untilTime, atTime, list, minutesWords, capital } from './words.js';
+import { briefLine, pastLine, eveningLine, BRIEF_NAMED } from './upkeep.js';
 
 /** A brief is said in fewer words than this. */
 export const MAX_WORDS = 60;
@@ -79,11 +80,17 @@ function morningLines(f, now) {
   if (inbox) lines.push({ term: 'inbox_open', count: inbox.count, said: `${inbox.count === 1 ? 'One thing' : `${inbox.count} things`} in the inbox to sort.` });
   const estimate = estimateLine(f);
   if (estimate) lines.push(estimate);
+  // Phase 10: at home, the session's few, then what is past its longest gap (both SPARE, in that order).
+  const home = briefLine(f.upkeep);
+  const brief = (xs) => xs.map((x) => ({ id: x.id, name: x.name }));
+  if (home) lines.push({ term: 'upkeep', items: brief(f.upkeep.session), minutes: f.upkeep.session_minutes, past: brief(f.upkeep.past), said: home });
+  const past = pastLine(f.upkeep);
+  if (past) lines.push({ term: 'upkeep_past', items: brief(f.upkeep.past.slice(0, BRIEF_NAMED)), said: past });
   return lines;
 }
 
 /** Terms said only when the rest leaves room (8a: the notes of the day). */
-const SPARE = new Set(['notes']);
+const SPARE = new Set(['notes', 'upkeep', 'upkeep_past', 'upkeep_done']);
 
 /** Evening: what was done, what was owed today and where the plan now holds it, tomorrow; nothing more is owed when it is so. */
 function eveningLines(f, now) {
@@ -105,6 +112,9 @@ function eveningLines(f, now) {
       ? { term: 'planned_next', task_id: o.task_id, title: o.title, at: o.planned_at, said: `${q(o.title)} is planned for ${untilTime(o.planned_at, now)}.` }
       : { term: 'owed_done', task_id: o.task_id, title: o.title, said: `${q(o.title)} is open.` });
   }
+  // Phase 10: what was done at home today, never what was not (SPARE).
+  const home = eveningLine(f.upkeep);
+  if (home) lines.push({ term: 'upkeep_done', items: f.upkeep.done_today.map((x) => ({ id: x.id, name: x.name })), said: home });
   const t = f.tomorrow;
   if (t.first_commitment || t.first_owed) {
     const parts = [...(t.first_commitment ? [`${q(t.first_commitment.title)} ${atTime(t.first_commitment.start_ts, now)}`] : []),

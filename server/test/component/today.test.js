@@ -63,7 +63,7 @@ describe('today', () => {
 
   test('Today says what this server can do (6a, 6b, 7a, 7b, 8a, 8b): take a change back, plan the day again, take time off, focus, speak up, brief, projects, waiting', async () => {
     const { data } = await get('/today');
-    assert.deepEqual(data.can, { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true, projects_dated: true, waiting: true, loops: true, assistant: true, memory: true });
+    assert.deepEqual(data.can, { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true, projects_dated: true, waiting: true, loops: true, assistant: true, memory: true, upkeep: true, energy: true });
   });
 
   test('the next action says when its task waits (8b): a dated task that waits is recommended and says so', async () => {
@@ -373,5 +373,28 @@ describe('taking the time a check found', () => {
       const { status, data } = await post('/freedom/take', body);
       assert.deepEqual([status, data.code, Object.keys(data.fields)], [400, 'invalid_request', [field]], JSON.stringify(body));
     }
+  });
+});
+
+describe('at home, and a tired day (Phase 10 Task 8)', () => {
+  test('Today carries upkeep and energy; with no item, null; status counts items, due and past, and holds no name and no energy (UP11)', async () => {
+    for (const x of (await server.api('/upkeep')).data.items) await server.api(`/upkeep/${x.id}`, { method: 'DELETE' });
+    const before = (await server.api('/today')).data;
+    assert.deepEqual([before.upkeep, before.energy], [null, { low: false, since: null, until: null }]);
+    const status0 = (await server.api('/status')).data;
+    assert.deepEqual(status0.upkeep, { items: 0, due: 0, past: 0 });
+    await server.api('/upkeep', { method: 'POST', body: { items: [{ name: 'Marker chore alpha', every_days: 3, minutes: 5 }, { name: 'Marker chore beta', every_days: 7, minutes: 10 }, { name: 'Marker chore gamma', every_days: 2, minutes: 5, paused: true }] } });
+    await server.api('/day/energy', { method: 'POST', body: { level: 'low' } });
+    const today = (await server.api('/today')).data;
+    assert.ok(!today.upkeep.session.some((x) => x.name === 'Marker chore gamma'), 'a paused item is never in the session');
+    assert.equal(today.upkeep.session.length + today.upkeep.more_due + today.upkeep.past.length, 2);
+    assert.equal(today.energy.low, true);
+    const { data: token } = await server.api('/tokens', { method: 'POST', body: { name: 'Reader', scopes: ['read'] } });
+    const status = await server.api('/status', { auth: false, headers: { Authorization: `Bearer ${token.token}` } });
+    assert.equal(status.status, 200);
+    assert.deepEqual(status.data.upkeep, { items: 2, due: 2, past: 0 }, 'a paused item is not counted; never done, the others are due');
+    assert.doesNotMatch(JSON.stringify(status.data), /Marker chore|energy|"low"/);
+    await server.api('/day/energy', { method: 'POST', body: { level: 'normal' } });
+    for (const x of (await server.api('/upkeep')).data.items) await server.api(`/upkeep/${x.id}`, { method: 'DELETE' });
   });
 });

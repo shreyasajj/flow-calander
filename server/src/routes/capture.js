@@ -15,7 +15,7 @@ import {
 } from '../capture.js';
 import { say } from '../say.js';
 import { matchIntent, resolveIntent } from '../intents.js';
-import { readUpkeep, markDone } from '../upkeep-store.js';
+import { readUpkeep, markDone, upkeepCounts } from '../upkeep-store.js';
 import { memorySaid } from '../memory.js';
 import { clearPending } from '../said-context.js';
 import { isLocalAddress } from '../url.js';
@@ -310,6 +310,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       plan: { ...planStatus(db), events_not_held: eventsNotHeld(db, Date.now(), getSettings()) },
       profile: (({ version, values }) => ({ version, day_shape: values.day_shape.value }))(readProfile(db)),
       nudges: nudgeStatus(db, Date.now(), { getSettings }),
+      // Phase 10: how many are kept up at home, due (past its gap included) and past it; never a name.
+      upkeep: upkeepCounts(db, Date.now()),
     });
   });
 
