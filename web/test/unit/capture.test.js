@@ -97,6 +97,18 @@ describe('captures while the server cannot be reached', () => {
     expect(queuedCaptures()).toEqual([]);
   });
 
+  it('a queued "remember that …" answered 200 with a memory is sent; one the server failed to keep (500) stays queued to try again', async () => {
+    const remembered = { ...envelope('Remembered.'), results: [{ type: 'memory', id: 'm1', action: 'created', kind: 'note', data: { journal: { id: 'j1' } } }] };
+    queue(entry('remember that the key is with Ann', 'k1'));
+    installFakeServer({ routes: { 'POST /capture': () => new Response(JSON.stringify(remembered), { status: 200, headers: { 'Content-Type': 'application/json' } }) } });
+    expect(await flushCaptureQueue()).toBe(1);
+    expect(queuedCaptures()).toEqual([]);
+    queue(entry('remember that the gate code is 4471', 'k2'));
+    installFakeServer({ routes: { 'POST /capture': fail(500, 'Could not do that') } });
+    expect(await flushCaptureQueue()).toBe(0);
+    expect(queuedCaptures().map((q) => q.key)).toEqual(['k2']);
+  });
+
   it('a server without the endpoint keeps the queue', async () => {
     queue(entry('first', 'k1'));
     installFakeServer({ routes: { 'POST /capture': fail(404, 'not found') } });
