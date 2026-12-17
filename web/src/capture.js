@@ -175,16 +175,19 @@ async function sendQueued(entry) {
 
 /**
  * Send what is waiting, oldest first. Stops at the first one that cannot be sent now. One the
- * server refuses (400) is moved to the unsent list, never dropped, so the rest can go.
+ * server refuses (400) is moved to the unsent list, never dropped, so the rest can go. A sentence the
+ * server answered as a command (a chore done, a memory kept: a result of type `answer`) hands what
+ * it said to `onAnswer`, so the owner hears it once it is sent; a thought kept for the inbox does not.
  * @returns {Promise<number>} how many were delivered
  */
-export async function flushCaptureQueue() {
+export async function flushCaptureQueue(onAnswer) {
   let delivered = 0;
   const handled = new Set();
   for (const entry of queuedCaptures().filter((q) => !q.review)) {
     try {
-      await sendQueued(entry);
+      const { reply } = await sendQueued(entry);
       delivered += 1;
+      if (reply?.results?.some((r) => r.type === 'answer') && reply.spoken) onAnswer?.(reply.spoken);
     } catch (e) {
       if (e.status !== 400) break;
       try {

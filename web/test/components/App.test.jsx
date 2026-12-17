@@ -1064,6 +1064,15 @@ describe('<App> captures kept on the device', () => {
     await waitFor(() => expect(calls(server, 'GET', '/captures')).toHaveLength(2));
   });
 
+  it('a chore said while out of reach, sent from the queue, says the server\'s answer once it is sent', async () => {
+    localStorage.setItem('flow_capture_queue', JSON.stringify([{ ...waiting[0], text: 'the dishes are done' }]));
+    const answer = { ...envelope, spoken: 'Dishes done. Next due tomorrow.', results: [{ type: 'answer', action: 'none', topic: 'upkeep_done', items: [], data: null }] };
+    const server = installFakeServer({ routes: { 'POST /capture': answer } });
+    render(<App />);
+    expect(await screen.findByText('Dishes done. Next due tomorrow.')).toHaveClass('toast');
+    expect(calls(server, 'POST', '/capture')[0].body.captured_at).toBe(waiting[0].queued_at);
+  });
+
   it('words the server refused are listed in the inbox to copy or discard', async () => {
     localStorage.setItem('flow_capture_queue', JSON.stringify([{ ...waiting[0], text: 'far too long' }]));
     installFakeServer({ routes: { 'POST /capture': fail(400, 'Text is longer than 8000 characters') } });

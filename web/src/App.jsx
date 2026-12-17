@@ -215,8 +215,14 @@ export default function App() {
     platform.onData?.(data);
     // Captures kept on this device while offline go out now; load again to show them in the inbox.
     if (captures) {
-      flushCaptureQueue().then((n) => {
+      // What the server answered to a command said while out of reach (a chore done) is said once sent.
+      const answers = [];
+      flushCaptureQueue((said) => answers.push(said)).then((n) => {
         syncDevice();
+        if (answers.length) {
+          setToast(answers.join(' '));
+          setTimeout(() => setToast(''), 3000);
+        }
         if (n) refresh().catch(() => {});
       }).catch(() => {});
     }

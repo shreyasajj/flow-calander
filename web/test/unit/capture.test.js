@@ -82,6 +82,15 @@ describe('captures while the server cannot be reached', () => {
     expect(queuedCaptures()).toEqual([]);
   });
 
+  it('a command answered from the queue (a chore said while out of reach) hands on what the server said; a thought does not', async () => {
+    queue(entry('the dishes are done', 'k1'), entry('call the plumber', 'k2'));
+    const answer = { ...envelope(), spoken: 'Dishes done. Next due tomorrow.', results: [{ type: 'answer', action: 'none', topic: 'upkeep_done', items: [], data: { journal: { id: 'j1', summary: '‘Dishes’ done' } } }] };
+    installFakeServer({ routes: { 'POST /capture': inTurn(() => answer, () => envelope()) } });
+    const said = [];
+    expect(await flushCaptureQueue((words) => said.push(words))).toBe(2);
+    expect(said).toEqual(['Dishes done. Next due tomorrow.']);
+  });
+
   it('sending stops at the first failure and keeps the rest', async () => {
     queue(entry('first', 'k1'), entry('second', 'k2'), entry('third', 'k3'));
     const server = installFakeServer({ routes: { 'POST /capture': inTurn(() => envelope(), offline()) } });
