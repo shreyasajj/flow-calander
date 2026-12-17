@@ -5,8 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, uid, newSecret, getSettings, saveSettings, repairSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken, applyTimeZone } from './db.js';
 import { replan, computePlan, replanIfDue, startMyDay, changeDays, changedDay, actOn } from './scheduler.js';
-import { actorOf, quoted, prune, dataChanges } from './journal.js';
-import { bumpRevision, readPlan } from './plan-store.js';
+import { actorOf, quoted, prune, dataChanges, uncounted } from './journal.js';
+import { bumpRevision, readPlan, getKv, setKv } from './plan-store.js';
 import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
 import { tickNudges, legacyList, markRead, clearList, pruneNudges, answerNudge, setQuiet, waitOn, endWait } from './nudge-store.js';
@@ -141,13 +141,15 @@ installToday(app, { db, deps: planDeps, now: () => Date.now(), take: (query, who
 installFocus(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
 installNudges(app, { db, deps: { ...planDeps, fetch, log: console.warn }, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
 installJournal(app, { db, now: () => Date.now(), deps: planDeps, actorOf: (req) => actorOf(req.principal), autonomy: () => ({ levels: LEVELS, classes: policyOf(db, { getSettings }) }) });
-// Searches of what was remembered since start-up, and those that found nothing: counts, never words (GET /api/status).
-const searches = { searches: 0, misses: 0 };
-const searched = (found) => {
-  searches.searches += 1;
-  if (!found) searches.misses += 1;
-};
-installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, acting, searches, startDay: (now, options) => startMyDay(db, now, planDeps, options),
+// Searches of what was remembered, and those that found nothing: counts, never words (GET /api/status).
+// Kept in kv so they survive a restart (Phase 11, E4); written as bookkeeping inside the request that
+// searched (a POST that already stored its command row): no revision moves and no line is left.
+const searched = (found) => uncounted(db, () => {
+  const bump = (key) => setKv(db, key, String(Number(getKv(db, key) ?? 0) + 1));
+  bump('memory_searches');
+  if (!found) bump('memory_misses');
+});
+installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, acting, startDay: (now, options) => startMyDay(db, now, planDeps, options),
   // The commands of P6 said aloud: each one act of the speaker, linked to the sentence.
   voice: {
     reset: (now, who) => resetMyDay(db, now, planDeps, who),

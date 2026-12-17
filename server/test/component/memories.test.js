@@ -4,6 +4,8 @@
 // memories; reading writes nothing (AS12). The model is down throughout: none of it needs one.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed } from '../support/server.js';
@@ -248,5 +250,41 @@ describe('reading writes nothing (AS12)', () => {
     assert.equal(await revision(), rev);
     const odd = await send('POST', '/say', { text: 'buy oat milk', only: 'commands' });
     assert.deepEqual([odd.status, odd.data.code, odd.data.fields], [400, 'invalid_request', { only: 'invalid' }]);
+  });
+});
+
+describe('searches are counted across a restart (Phase 11, E4)', () => {
+  test('a search that finds nothing is counted, and the count is there after a restart on the same data directory', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-memory-counts-'));
+    try {
+      let own = await startServer({ APP_PASSWORD: 'memories-secret' }, { dataDir });
+      try {
+        await own.api('/memories', { method: 'POST', body: { text: 'The bins go out on Tuesday.' } });
+        for (const text of ['what do I know about the bins', 'what do I know about the zeppelin']) assert.equal((await own.api('/say', { method: 'POST', body: { text } })).status, 200, text);
+        assert.deepEqual((({ searches, misses }) => ({ searches, misses }))((await own.api('/status')).data.memory), { searches: 2, misses: 1 });
+      } finally {
+        await own.stop();
+      }
+      own = await startServer({ APP_PASSWORD: 'memories-secret' }, { dataDir });
+      try {
+        assert.deepEqual((({ searches, misses }) => ({ searches, misses }))((await own.api('/status')).data.memory), { searches: 2, misses: 1 }, 'kept over the restart');
+      } finally {
+        await own.stop();
+      }
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('counting moves no revision and leaves no line', async () => {
+    const rev = await revision();
+    const lines = look('SELECT COUNT(*) AS n FROM journal')[0].n;
+    const before = (await server.api('/status')).data.memory;
+    assert.equal((await send('POST', '/say', { text: 'what do I know about the gazebo' })).status, 200);
+    const after = (await server.api('/status')).data.memory;
+    assert.deepEqual([after.searches - before.searches, after.misses - before.misses], [1, 1]);
+    assert.deepEqual(look("SELECT key FROM kv WHERE key LIKE 'memory_%' ORDER BY key").map((r) => r.key), ['memory_misses', 'memory_searches']);
+    assert.equal(look('SELECT COUNT(*) AS n FROM journal')[0].n, lines, 'no line');
+    assert.equal(await revision(), rev, 'no revision moved');
   });
 });
