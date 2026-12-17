@@ -1,16 +1,16 @@
 {
  "assistant UTC": {
   "AS5 every write is one act, the owner's": [
-   3865,
-   "83e45b53fab6"
+   3863,
+   "445afb35b16f"
   ],
   "AS1 one naming rule: an act changed only the record named whole and alone, the subject of a reference, or the option chosen": [
-   2053,
-   "a11e039de46b"
+   2049,
+   "d0741ef62b82"
   ],
   "AS4 a reference with no subject changes nothing and stores no thought": [
-   643,
-   "0818eba1a52c"
+   642,
+   "acb19864d84b"
   ],
   "a note with nowhere to go is remembered, word for word": [
    88,
@@ -18,7 +18,7 @@
   ],
   "AS8 a memory is the owner's words": [
    343,
-   "6be9b83dc891"
+   "8475a26ec851"
   ],
   "AS10 forgotten is gone: no row of memories, journal, journal_changes, kv or a command holds its words; its lines stay and say forgotten": [
    113,
@@ -30,19 +30,19 @@
   ],
   "AS4 after 15 minutes there is no subject": [
    318,
-   "7c855c488708"
+   "30a6f106d25f"
   ],
   "AS9 recall is relevant, bounded and current": [
-   417,
-   "64c8ccba64c9"
+   416,
+   "45586a185e51"
   ],
   "AS12 a search by voice writes its command row and nothing else": [
-   417,
-   "64c8ccba64c9"
+   416,
+   "45586a185e51"
   ],
   "AS1 a name that fits no title whole changes nothing": [
-   242,
-   "dd34d61f4e70"
+   241,
+   "72db767a2f32"
   ],
   "AS1 a filing under no project named whole makes none and moves nothing": [
    125,
@@ -53,8 +53,8 @@
    "df2fecb1ace7"
   ],
   "a note said in a session is the session's": [
-   146,
-   "ad6bb7ca5b29"
+   145,
+   "623a1dfcbfaf"
   ],
   "AS6 nothing is set that was not said": [
    275,
@@ -77,20 +77,24 @@
    "43ec63c1b1f9"
   ],
   "AS3 after the question lapses an ordinal is no answer": [
-   46,
-   "d3d722ad5abb"
+   47,
+   "d57ad19b5f41"
   ],
   "AS7 a date is not passed": [
    32,
    "8af776d6ac67"
   ],
+  "AS3 an answer to a live question acts": [
+   95,
+   "7dc0bbfc5640"
+  ],
   "AS9 after a change only the new words match": [
    121,
-   "6ad901f1ba33"
+   "d0566f18d5b9"
   ],
   "AS3 a chosen act happens once: the same answer again writes nothing": [
-   40,
-   "0881488837c5"
+   41,
+   "5efd22720e58"
   ],
   "AS3 never mind writes nothing": [
    22,
@@ -110,10 +114,10 @@
    93
   ],
   "tally one-word near misses kept": [
-   242
+   241
   ],
   "tally answered by ordinal": [
-   52
+   53
   ],
   "tally answered by name": [
    20
@@ -122,13 +126,13 @@
    22
   ],
   "tally questions left to lapse": [
-   46
+   47
   ],
   "tally references that acted": [
    92
   ],
   "tally references with no subject": [
-   643
+   642
   ],
   "tally references after 15 minutes": [
    94
@@ -140,10 +144,10 @@
    88
   ],
   "tally recalls": [
-   417
+   416
   ],
   "tally recalls that found nothing": [
-   256
+   255
   ],
   "tally deletes": [
    120
@@ -155,9 +159,12 @@
    110
   ],
   "tally restarts": [
-   210
+   211
   ],
   "tally shared and kept as a thought": [
+   95
+  ],
+  "tally answers to a live question": [
    95
   ]
  },

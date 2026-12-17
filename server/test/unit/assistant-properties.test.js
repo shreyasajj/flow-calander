@@ -63,7 +63,8 @@ const OPS = ['task', 'task', 'project', 'project_state', 'say', 'say', 'say', 's
   'remember', 'remember', 'note', 'find', 'find', 'change', 'delete', 'forget', 'seconds', 'minutes', 'quarter', 'session', 'undo', 'undo_that', 'restart', 'replan'];
 const TALLIES = ['acted on a name said whole', 'asked about two or three', 'four or more named', 'one-word near misses kept', 'answered by ordinal', 'answered by name',
   'answered by never mind', 'questions left to lapse', 'references that acted', 'references with no subject', 'references after 15 minutes', 'memories added',
-  'memories added by a note with nowhere', 'recalls', 'recalls that found nothing', 'deletes', 'forgets', 'undos', 'restarts', 'shared and kept as a thought'];
+  'memories added by a note with nowhere', 'recalls', 'recalls that found nothing', 'deletes', 'forgets', 'undos', 'restarts', 'shared and kept as a thought',
+  'answers to a live question'];
 
 let n = 0;
 const uid = () => `id${++n}`;
@@ -364,6 +365,21 @@ async function walk(seed) {
         const lapsed = asked && now > asked.at + PENDING_MS;
         const r = await sayIt(label, text, again && answeredSource ? { source: answeredSource } : {});
         const acted = db.prepare("SELECT COUNT(*) AS n FROM journal WHERE kind = 'action'").get().n - linesBefore;
+        // Liveness: an answer to a question that lives and has no answer yet acts on the option it chose,
+        // whatever was said before it (the same words to another question just now included): a line, a
+        // second question (the filing's project), or the act's own refusal; never "done a moment ago".
+        const at = /first|^1$/.test(text) ? 0 : /second|^2$/.test(text) ? 1 : /three|third|^3$/.test(text) ? 2 : text === named ? pending.options.findIndex((o) => own(o).includes(text)) : -1;
+        if (pending && !pending.answered && !lapsed && !again && at >= 0 && at < pending.options.length) {
+          L.check('AS3 an answer to a live question acts', label, () => {
+            assert.equal(r.status, 200, `${label}: "${text}" was a thought`);
+            assert.doesNotMatch(r.body.spoken, /a moment ago|^OK\./, `${label}: "${text}"`);
+            const option = pending.options[at];
+            const gone = r.body.results[0]?.data?.gone;
+            assert.ok(acted > 0 || r.body.follow_up || (gone && gone.id === option.id) || r.body.results[0]?.data?.code || r.body.results[0]?.data?.journal === null || r.body.results[0]?.data?.already_running,
+              `${label}: "${text}" for ${option.title}: ${r.body.spoken}`);
+          });
+          L.tally('answers to a live question');
+        }
         if (lapsed && /first|second|third|^\d$|number/.test(text)) {
           L.check('AS3 after the question lapses an ordinal is no answer', label, () => assert.equal(acted, 0, label));
           L.tally('questions left to lapse');
@@ -605,9 +621,11 @@ test('the walk is not trivial', () => {
   // Floors a little under the measured walk (80 seeds × 80 steps, 2026-12-17, peak 555 MB at the 384 MB
   // heap cap: 120 seeds reached 644 MB). The plan's floors, where this is under them: 80 asked about
   // (measured 79), 60 answered by ordinal (52) and 30 by name (20): more seeds do not fit under 600 MB.
+  // Re-measured after an answer to a second question was no longer taken for the first (review H1):
+  // 53 by ordinal, 20 by name, 95 answers to a live question judged; peak 546 MB.
   const floors = {
-    'acted on a name said whole': 190, 'asked about two or three': 70, 'four or more named': 30, 'one-word near misses kept': 60, 'answered by ordinal': 45,
-    'answered by name': 18, 'answered by never mind': 20, 'questions left to lapse': 30, 'references that acted': 80, 'references with no subject': 40,
+    'acted on a name said whole': 190, 'asked about two or three': 70, 'four or more named': 30, 'one-word near misses kept': 60, 'answered by ordinal': 50,
+    'answered by name': 18, 'answers to a live question': 85, 'answered by never mind': 20, 'questions left to lapse': 30, 'references that acted': 80, 'references with no subject': 40,
     'references after 15 minutes': 30, 'memories added': 150, 'memories added by a note with nowhere': 40, 'recalls': 80, 'recalls that found nothing': 30,
     'deletes': 40, 'forgets': 20, 'undos': 60, 'restarts': 20, 'shared and kept as a thought': 20,
   };

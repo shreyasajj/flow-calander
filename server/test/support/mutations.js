@@ -709,6 +709,22 @@ export const MUTATIONS = {
     must: [WALK],
     rules: ['AS2'],
   },
+  // Review H1: "the first one" said to a second question within two minutes was taken for the answer
+  // to the first one (the same words from the same device: one capture), and nothing acted.
+  'an answer to a second question is taken for the first': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/say.js', 'const fresh = Boolean(pick) && !asked.answered;', 'const fresh = false;']],
+    must: [WALK],
+    rules: ['AS3 an answer to a live question acts'],
+    alone: 'AS3 an answer to a live question acts',
+  },
+  'an answer never acts': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/intents.js', '  if (pick.cancel) return none(CANCELLED, { cancelled: true });', '  if (pick) return none(CANCELLED, { cancelled: true });']],
+    must: [WALK],
+    rules: ['AS3 an answer to a live question acts'],
+    alone: 'AS3 an answer to a live question acts',
+  },
   'a question never lapses': {
     file: 'assistant-properties.test.js',
     edits: [['src/said-context.js', 'return pending && now <= pending.until ? pending : null;', 'return pending ? pending : null;']],

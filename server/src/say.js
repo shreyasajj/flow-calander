@@ -84,7 +84,10 @@ export async function say(db, body, headerKey, principal, deps) {
   // A command that writes is an act of whoever said it, linked to the sentence.
   const actor = actorOf(principal);
   // Committed before anything that can fail runs: from here the sentence cannot be lost.
-  const { capture, duplicate } = createCapture(db, { ...request, kind: intent ? 'command' : 'capture', tokenId }, { makeId: deps.makeId, now: deps.now() });
+  // An answer to a question no sentence has answered yet is never the same words said just now to
+  // another question (H1): it is stored anew and acts. Said again to this question, it is a repeat.
+  const fresh = Boolean(pick) && !asked.answered;
+  const { capture, duplicate } = createCapture(db, { ...request, kind: intent ? 'command' : 'capture', tokenId, fresh }, { makeId: deps.makeId, now: deps.now() });
 
   // The stored row decides: a repeat (same key and same words, or the same words just now) is
   // answered as what was stored.
@@ -149,7 +152,8 @@ function commandReply(db, request, capture, duplicate, actor, deps, changesFrom,
   }
   if (line) {
     const spoken = `I did that a moment ago: ${line.summary.charAt(0).toLowerCase()}${line.summary.slice(1)}. Nothing more was changed.`;
-    return { status: 200, changesFrom, answered: commanded === 'choice', body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: commanded, items: [], data: { journal: line } }] }) };
+    // A retry (by its key) of the answer to another question answers nothing that lives now.
+    return { status: 200, changesFrom, answered: commanded === 'choice' && asked.answered === capture.id, body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: commanded, items: [], data: { journal: line } }] }) };
   }
   try {
     const { spoken, results, ask, keep } = runIntent(db, commanded, {

@@ -109,9 +109,11 @@ export function parseCaptureRequest(body, headerKey, now = Date.now()) {
  * (see say.js): stored already processed, so it is never interpreted. tokenId is the integration
  * token that sent it. A key repeats a capture only together with the same text: other words sent
  * with a key already used are stored as a new capture without the key, so they are never lost.
+ * `fresh`: the same words just now are not a repeat (an answer to a question not answered yet: the
+ * same words answered another question before it, say.js).
  * @returns {{ capture: object, duplicate: boolean }}
  */
-export function createCapture(db, { text, source, idempotencyKey, capturedAt = null, kind = 'capture', tokenId = null }, { makeId, now }) {
+export function createCapture(db, { text, source, idempotencyKey, capturedAt = null, kind = 'capture', tokenId = null, fresh = false }, { makeId, now }) {
   return db.transaction(() => {
     let key = idempotencyKey;
     const byKey = key && db.prepare('SELECT * FROM captures WHERE idempotency_key = ?').get(key);
@@ -123,7 +125,7 @@ export function createCapture(db, { text, source, idempotencyKey, capturedAt = n
     const repeat = db.prepare(`SELECT * FROM captures WHERE text = ? AND source = ? AND kind = ?
       AND (CASE WHEN kind = 'command' THEN processed_at ELSE created_at END) >= ?
       ORDER BY created_at DESC LIMIT 1`).get(text, source, kind, now - DUPLICATE_WINDOW_MS);
-    if (repeat) return { capture: repeat, duplicate: true };
+    if (repeat && !fresh) return { capture: repeat, duplicate: true };
     const id = makeId();
     const command = kind === 'command';
     db.prepare(`INSERT INTO captures (id, text, source, idempotency_key, status, attempts, bad_outputs, next_attempt_at, created_at,

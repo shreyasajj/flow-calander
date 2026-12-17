@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { addMemory, findMemories } from '../../src/memory-store.js';
 import { changeTaskBy } from '../../src/tasks-store.js';
+import { changeProject } from '../../src/projects-store.js';
 
 const T0 = Date.UTC(2030, 0, 8, 13);
 const ENVELOPE = ['ok', 'spoken', 'capture', 'conversation_id', 'results', 'schedule_changes', 'follow_up', 'warnings', 'approval_required'];
@@ -335,6 +336,7 @@ function voiced() {
     focus: (now, verb, options, who) => (verb === 'start' ? startSession(db, now, planDeps, { ...options, ...who })
       : verb === 'extend' ? extendSession(db, now, planDeps, { ...options, ...who }) : changeSession(db, now, planDeps, verb, who)),
     changeTask: (now, task, body, who, edit) => changeTaskBy(db, now, planDeps, task, body, who, edit),
+    projectState: (now, id, body, who) => changeProject(db, now, planDeps, id, body, who),
     memoryAdd: (now, body, who) => addMemory(db, now, body, who, { makeId }),
     memories: (now, query, filters) => findMemories(db, query, filters),
   };
@@ -794,6 +796,28 @@ test('four that fit: "say its whole title", no question', async () => {
   assert.equal(many.body.spoken, '4 tasks are called that. Say its whole title.');
   assert.equal(many.body.follow_up, null);
   assert.equal((await v.call('the first one')).status, 201, 'nothing was asked');
+});
+
+test('a second question answered with the same words within two minutes is answered, not taken for the first answer', async () => {
+  const v = voiced();
+  twins(v);
+  for (const [id, at] of [['k1', 1], ['k2', 2]]) v.db.prepare("INSERT INTO projects (id, name, color, created_at, status) VALUES (?, 'Kitchen', '#123456', ?, 'active')").run(id, at);
+  await v.call('start working on book flights');
+  const first = await v.call('the first one');
+  assert.match(first.body.spoken, /^Started ‘Book flights’/);
+  v.clock.now += 10 * 1000;
+  const asked = await v.call('pause project kitchen');
+  assert.deepEqual(asked.body.follow_up.options.map((o) => o.id), ['k1', 'k2']);
+  const answer = await v.call('the first one');
+  assert.doesNotMatch(answer.body.spoken, /a moment ago/);
+  assert.equal(v.lines('project.state').length, 1);
+  assert.equal(v.db.prepare("SELECT status FROM projects WHERE id = 'k1'").get().status, 'paused');
+  assert.equal(v.lines('project.state')[0].capture_id, answer.body.capture.id);
+  // The same answer to this question again: once.
+  const again = await v.call('the first one');
+  assert.match(again.body.spoken, /^I did that a moment ago/);
+  assert.equal(v.lines('project.state').length, 1);
+  assert.equal(v.lines('focus.start').length, 1);
 });
 
 // ---------- "that", and three changes by voice (Phase 9 Task 5) ----------
