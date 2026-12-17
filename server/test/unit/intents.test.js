@@ -1195,3 +1195,21 @@ test('8a: pause and activate by voice go through the service; the limit\'s refus
   assert.equal(runIntent(db, 'project_pause', { now: NOW, text: 'pause project docker', projectState: () => ({ project: { id: 'docker', name: 'Docker', status: 'paused' }, journal: null }) }).results[0].action, 'none', 'already paused');
   assert.throws(() => runIntent(db, 'project_pause', { now: NOW, text: 'pause project docker', projectState: () => { throw new Error('disk full'); } }), /disk full/);
 });
+
+test('8a review: two projects of one name: pausing reaches the active one, activating the one that is not; two that fit are said and nothing changes', () => {
+  const { db } = portfolio();
+  db.prepare("INSERT INTO projects (id, name, color, created_at, status) VALUES ('k1', 'Kiln', '#123456', 5, 'done'), ('k2', 'Kiln', '#123456', 6, 'active')").run();
+  const calls = [];
+  const projectState = (now, id, body) => {
+    calls.push([id, body.status]);
+    return { project: { id, name: 'Kiln', status: body.status }, journal: { id: 'j' }, left: { unplanned: 0, dated: [] } };
+  };
+  const say = (text) => runIntent(db, matchIntent(text), { now: NOW, text, projectState });
+  say('pause project kiln');
+  say('activate project kiln');
+  assert.deepEqual(calls, [['k2', 'paused'], ['k1', 'active']]);
+  db.prepare("UPDATE projects SET status = 'active' WHERE id = 'k1'").run();
+  const many = say('pause project kiln');
+  assert.equal(many.spoken, 'There are 2 projects called ‘Kiln’. Rename one in Flow to tell them apart. Nothing was changed.');
+  assert.equal(calls.length, 2, 'nothing asked of the service');
+});

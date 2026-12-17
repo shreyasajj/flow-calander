@@ -241,22 +241,27 @@ export const keptWords = (project) => `Kept for ${q(project.name)}.`;
 export const KEPT_AS_THOUGHT = 'Kept as a thought: no session was running and no project was named.';
 export const nothingNotedWords = (project) => `Nothing was noted for ${q(project.name)}.`;
 export const NO_SUCH_PROJECT = 'I know no project called that.';
-export const manyWords = (names) => `More than one project matches: ${list(names.slice(0, 3).map(q))}.`;
+export const manyWords = (names) => (names.length > 1 && new Set(names).size === 1
+  ? `There are ${names.length} projects called ${q(names[0])}. Rename one in Flow to tell them apart.`
+  : `More than one project matches: ${list(names.slice(0, 3).map(q))}.`);
 
 /**
- * The project a spoken name means: the one of that name (any case), else the only one whose name
- * starts with the words said, else the only one containing them.
- * → { project } | { none: true } | { many: [names] }
+ * The project a spoken name means: those of that name (any case), else those whose name starts with
+ * the words said, else those containing them; of those, the ones whose state `fits` what is asked
+ * (pausing: an active one), when any does (review: duplicate names). One is the answer; several are
+ * said, never guessed. → { project } | { none: true } | { many: [names], ids: [ids] }
  */
-export function matchProject(projects, spoken) {
+export function matchProject(projects, spoken, fits = () => true) {
   const said = String(spoken ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
   if (!said) return { none: true };
   const named = (p) => p.name.toLowerCase().replace(/\s+/g, ' ');
   const tests = [(p) => named(p) === said, (p) => named(p).startsWith(said), (p) => named(p).includes(said)];
-  for (const [i, ok] of tests.entries()) {
+  for (const ok of tests) {
     const found = projects.filter(ok);
-    if (found.length === 1 || (i === 0 && found.length)) return { project: found[0] };
-    if (found.length > 1) return { many: found.map((p) => p.name) };
+    if (!found.length) continue;
+    const fitting = found.filter(fits);
+    const pool = fitting.length ? fitting : found;
+    return pool.length === 1 ? { project: pool[0] } : { many: pool.map((p) => p.name), ids: pool.map((p) => p.id) };
   }
   return { none: true };
 }

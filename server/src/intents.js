@@ -628,12 +628,22 @@ function focusAnswer(db, intent, text, deps) {
 /** A name as words: lower case, apostrophes removed, punctuation to spaces (no leading word dropped: a project may be called "Flow"). */
 const plainWords = (text) => String(text).toLowerCase().replace(/['’`]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const projectRows = (db) => db.prepare('SELECT * FROM projects ORDER BY created_at, rowid').all();
-/** The project a name said means (portfolio.js matchProject over the names as words). → { project } | { none } | { many: [names] } */
-function projectNamed(db, spoken) {
+/** What a project's state must be for what is asked of it by name (review: duplicate names). */
+const OPEN_STATES = new Set(['active', 'paused', 'idea']);
+const FITS = {
+  pause: (p) => p.status === 'active',
+  activate: (p) => p.status !== 'active',
+  open: (p) => OPEN_STATES.has(p.status),
+};
+/**
+ * The project a name said means (portfolio.js matchProject over the names as words), preferring one
+ * whose state `fits` the verb. → { project } | { none } | { many: [names] }
+ */
+function projectNamed(db, spoken, fits = FITS.open) {
   const rows = projectRows(db);
-  const found = matchProject(rows.map((p) => ({ id: p.id, name: plainWords(p.name) })), plainWords(spoken));
+  const found = matchProject(rows.map((p) => ({ id: p.id, name: plainWords(p.name), status: p.status })), plainWords(spoken), fits);
   if (found.project) return { project: rows.find((p) => p.id === found.project.id) };
-  if (found.many) return { many: rows.filter((p) => found.many.includes(plainWords(p.name))).map((p) => p.name) };
+  if (found.many) return { many: found.ids.map((id) => rows.find((p) => p.id === id).name) };
   return found;
 }
 /** The command of a note said, read from the words as said (the stored text keeps its own punctuation). */
@@ -710,7 +720,7 @@ function projectStateAnswer(db, intent, text, deps) {
   const { now } = deps;
   const sentence = normalizeUtterance(text);
   const none = (spoken) => ({ spoken, topic: intent, action: 'none', items: [], data: null });
-  const found = projectNamed(db, nameIn(sentence, intent));
+  const found = projectNamed(db, nameIn(sentence, intent), intent === 'project_pause' ? FITS.pause : FITS.activate);
   if (found.none) return none(`${NO_SUCH_PROJECT} ${UNCHANGED}`);
   if (found.many) return none(`${manyWords(found.many)} ${UNCHANGED}`);
   const anyway = intent === 'project_activate' && / anyway$/.test(sentence);

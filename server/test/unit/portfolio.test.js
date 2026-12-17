@@ -260,11 +260,24 @@ test('a name said: the same name, else the only one it starts, else the only one
   assert.deepEqual(matchProject(ps, 'flow s'), { project: ps[2] });
   assert.equal(matchProject(ps, 'garden shed').project.id, 'g');
   assert.equal(matchProject(ps, 'shed').project.id, 'g');
-  assert.deepEqual(matchProject(ps, 'server'), { many: ['Flow server', 'Home server'] });
-  assert.deepEqual(matchProject(ps.slice(1), 'flow'), { many: ['Flow app', 'Flow server'] });
+  assert.deepEqual(matchProject(ps, 'server'), { many: ['Flow server', 'Home server'], ids: ['fs', 'h'] });
+  assert.deepEqual(matchProject(ps.slice(1), 'flow'), { many: ['Flow app', 'Flow server'], ids: ['fa', 'fs'] });
   assert.deepEqual(matchProject(ps, 'boat'), { none: true });
   assert.deepEqual(matchProject(ps, '  '), { none: true });
   assert.deepEqual(matchProject(ps, undefined), { none: true });
+});
+
+test('two projects of one name: the one whose state fits what is asked; several fitting are said, never guessed (review: duplicate names)', () => {
+  const ps = [project('f1', { name: 'Flow', status: 'done' }), project('f2', { name: 'Flow', status: 'active' }), project('f3', { name: 'Flow', status: 'paused' })];
+  const active = (p) => p.status === 'active';
+  const notActive = (p) => p.status !== 'active';
+  assert.equal(matchProject(ps, 'flow', active).project.id, 'f2');
+  assert.deepEqual(matchProject(ps, 'flow', notActive), { many: ['Flow', 'Flow'], ids: ['f1', 'f3'] });
+  assert.deepEqual(matchProject(ps, 'flow'), { many: ['Flow', 'Flow', 'Flow'], ids: ['f1', 'f2', 'f3'] });
+  // None fits: the one of that name, or every one of it, as without a preference.
+  assert.equal(matchProject(ps.slice(0, 1), 'flow', active).project.id, 'f1');
+  assert.deepEqual(matchProject(ps.slice(0, 2), 'flow', () => false), { many: ['Flow', 'Flow'], ids: ['f1', 'f2'] });
+  assert.equal(manyWords(['Flow', 'Flow']), 'There are 2 projects called ‘Flow’. Rename one in Flow to tell them apart.');
 });
 
 // ---------- properties over generated cases ----------
