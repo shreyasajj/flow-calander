@@ -118,6 +118,24 @@ test('the limit in words: the error, and said with what each suggestion rests on
   assert.equal(overLimitWords(limitFacts({ projects: [], limit: 0 }), 0, NOW).said, 'That would be 1 active project; your limit is 0.');
 });
 
+// Phase 8b F1 (Decision 24): what a further project adds, and how much of it finds no room; never what it delays.
+test('the limit in words names the minutes with no room and never a task delayed', () => {
+  const facts = limitFacts({ projects: [project('A', { status_at: NOW - H })], limit: 1 });
+  const base = 'That would be 2 active projects; your limit is 1. ‘A’ was last touched today.';
+  const said = (impact) => overLimitWords(facts, 1, NOW, impact).said;
+  assert.equal(said({ added_minutes: 300, late: [], unplaced_minutes: 180, horizon_days: 14 }), `${base} About 3 hours of it would find no room in the next 14 days.`);
+  assert.equal(said({ added_minutes: 0, late: [], unplaced_minutes: 70, horizon_days: 7 }), `${base} About an hour of it would find no room in the next 7 days.`);
+  assert.equal(said({ added_minutes: 0, late: [], unplaced_minutes: 45, horizon_days: 1 }), `${base} About 45 minutes of it would find no room in the next day.`);
+  assert.equal(said({ added_minutes: 0, late: [], unplaced_minutes: 150, horizon_days: 7 }), `${base} About 3 hours of it would find no room in the next 7 days.`);
+  assert.equal(said({ added_minutes: 480, late: [], unplaced_minutes: 0, horizon_days: 14 }), base, 'with room for all of it, nothing is said');
+  assert.equal(said(null), base, 'no impact: a project with nothing to plan');
+  assert.equal(said(undefined), base);
+  for (const s of [said({ added_minutes: 0, late: [], unplaced_minutes: 600, horizon_days: 14 })]) {
+    assert.doesNotMatch(s, /delay|late|behind/i);
+    assert.ok(!NEVER_RE.test(plain(s)), s);
+  }
+});
+
 // ---------- the next task ----------
 
 test('the next task: for an active project the earliest planned, else by priority and age; none with nothing open', () => {
@@ -376,7 +394,8 @@ test('PJ6, PJ7, PJ9 and PJ15 hold on 300 generated cases', () => {
     // PJ15: every sentence: no word of the list, no exclamation mark, under 60 words, names quoted.
     const left = { unplanned: Math.floor(c.rnd() * 5), dated: c.tasks.filter((t) => t.deadline_ts).slice(0, Math.floor(c.rnd() * 4)) };
     const said = [
-      overLimitWords(facts, c.limit, NOW).error, overLimitWords(facts, c.limit, NOW).said, listWords(c.projects), KEPT_AS_THOUGHT, NO_SUCH_PROJECT,
+      overLimitWords(facts, c.limit, NOW).error, overLimitWords(facts, c.limit, NOW).said, listWords(c.projects),
+      overLimitWords(facts, c.limit, NOW, { added_minutes: 0, late: [], unplaced_minutes: left.unplanned * 97, horizon_days: 7 + left.unplanned }).said, KEPT_AS_THOUGHT, NO_SUCH_PROJECT,
       ...c.projects.flatMap((p) => [stateWords(p, left, NOW), stateWords(p, undefined, NOW), keptWords(p), nothingNotedWords(p)]),
       manyWords(c.projects.map((p) => p.name)),
     ];

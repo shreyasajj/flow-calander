@@ -188,12 +188,16 @@ const daysAgo = (at, now) => {
   return days < 1 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
 };
 
+/** Minutes said roughly: under an hour as they are, else to the nearest hour ("an hour", "3 hours"). */
+const aboutMinutes = (n) => minutesWords(n < 60 ? n : Math.round(n / 60) * 60);
+
 /**
  * The limit's answer in words: { error, said }. "That would be 4 active projects. Your limit is 3."
  * and, said, the same with what the suggestions rest on: what is left in the one to finish, when the
- * one to pause was last touched.
+ * one to pause was last touched; with `impact` (Phase 8b F1), how much of the project's own work
+ * would find no room in the horizon. Never what it would delay (Decision 24).
  */
-export function overLimitWords(facts, limit, now) {
+export function overLimitWords(facts, limit, now, impact = null) {
   const count = facts.active_count + 1;
   const error = `That would be ${plural(count, 'active project')}. Your limit is ${limit}.`;
   const named = (id) => facts.active.find((p) => p.id === id);
@@ -202,6 +206,7 @@ export function overLimitWords(facts, limit, now) {
   const parts = [`That would be ${plural(count, 'active project')}; your limit is ${limit}.`];
   if (finish) parts.push(`${q(finish.name)} has ${minutesWords(finish.left_minutes)} left.`);
   if (pause) parts.push(pause.last_activity_at == null ? `${q(pause.name)} has had no work on it.` : `${q(pause.name)} was last touched ${daysAgo(pause.last_activity_at, now)}.`);
+  if (impact?.unplaced_minutes > 0) parts.push(`About ${aboutMinutes(impact.unplaced_minutes)} of it would find no room in the next ${impact.horizon_days === 1 ? 'day' : `${impact.horizon_days} days`}.`);
   return { error, said: parts.join(' ') };
 }
 

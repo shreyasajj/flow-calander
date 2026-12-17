@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { replan } from '../../src/scheduler.js';
+import { replan, planInput } from '../../src/scheduler.js';
+import { planSchedule } from '../../src/plan.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { ids } from '../support/plan-corpus.js';
@@ -81,10 +82,51 @@ test('the impact: the minutes placed in the next seven days, no date made late b
   const answer = limitAnswer(db, at(0, 9), deps, { id: 'big' });
   assert.equal(answer.code, 'over_limit');
   // All eight hours of the project fit in the week.
-  assert.deepEqual(answer.impact, { added_minutes: 480, late: [] });
+  assert.deepEqual(answer.impact, { added_minutes: 480, late: [], unplaced_minutes: 0, horizon_days: 7 });
   assert.ok(db.prepare("SELECT 1 FROM schedule_blocks WHERE task_id = 'report'").get(), 'the report is planned in the stored plan');
   assert.equal(limitAnswer(db, at(0, 9), deps, { id: 'idea' }).impact, null, 'an idea with no tasks');
   assert.equal(limitAnswer(db, at(0, 9), deps, { id: 'x' }), null, 'one already active is not counted against itself');
+});
+
+// Phase 8b F1 (Decision 24): the impact says what a project adds and how much of it finds no room in
+// the horizon; `late` stays empty by rule (PJ6 as restated), even when a plan made now would miss a date
+// the stored plan does not name (here: a date added after the stored plan was made).
+test('in a full fortnight the impact says how much of the new project finds no room, and late is empty', () => {
+  const { db, deps, project, task } = setup();
+  const fortnight = { ...deps, getSettings: () => ({ ...deps.getSettings(), horizonDays: 14 }) };
+  project('x');
+  project('big', { status: 'paused' });
+  // Ten weekdays of eight hours: 4800 minutes; the project holds 6000.
+  for (let i = 0; i < 10; i++) task(`big${i}`, { project_id: 'big', duration_minutes: 600, created_at: i });
+  replan(db, 'test', at(0, 9), fortnight, { inputsChanged: true });
+  // A hard date the stored plan never saw, and that no plan can meet: the old comparison named it as late.
+  task('urgent', { duration_minutes: 600, deadline_ts: at(0, 11), deadline_kind: 'hard' });
+  writeProfile(db, { values: { 'projects.active_limit': 1 } }, { now: 0 });
+  const answer = limitAnswer(db, at(0, 9), fortnight, { id: 'big' });
+  assert.equal(answer.code, 'over_limit');
+  assert.deepEqual(answer.impact.late, [], 'late is empty by rule');
+  // A recount from a plan made here with the project active.
+  const plan = planSchedule({ ...planInput(db, at(0, 9), fortnight, { active: 'big' }), options: false, makeId: () => 'recount' });
+  assert.ok(plan.issues.some((i) => i.task_id === 'urgent' && i.kind === 'hard_deadline_miss'), 'the plan made now misses the date');
+  const mine = new Set(Array.from({ length: 10 }, (_, i) => `big${i}`));
+  const recount = plan.issues.filter((i) => i.kind === 'no_room_in_horizon' && mine.has(i.task_id)).reduce((sum, i) => sum + i.shortfall_minutes, 0);
+  assert.ok(recount > 0, 'some of it finds no room');
+  assert.equal(answer.impact.unplaced_minutes, recount);
+  assert.equal(answer.impact.horizon_days, 14);
+  assert.match(answer.said, / of it would find no room in the next 14 days\.$/);
+  assert.doesNotMatch(answer.said, /delay|late/);
+});
+
+test('with room for all of it, unplaced_minutes is 0 and the sentence is not said', () => {
+  const { db, deps, project, task } = setup();
+  project('x');
+  project('small', { status: 'paused' });
+  task('s1', { project_id: 'small', duration_minutes: 90 });
+  replan(db, 'test', at(0, 9), deps, { inputsChanged: true });
+  writeProfile(db, { values: { 'projects.active_limit': 1 } }, { now: 0 });
+  const answer = limitAnswer(db, at(0, 9), deps, { id: 'small' });
+  assert.deepEqual(answer.impact, { added_minutes: 90, late: [], unplaced_minutes: 0, horizon_days: 7 });
+  assert.doesNotMatch(answer.said, /no room/);
 });
 
 // ---------- checkpoints (8a Task 5) ----------

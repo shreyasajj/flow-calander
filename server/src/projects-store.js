@@ -5,7 +5,6 @@
 // (replan's: getSettings, makeId); never imports ./db.js.
 import { actOn, planInput } from './scheduler.js';
 import { planSchedule } from './plan.js';
-import { readPlan } from './plan-store.js';
 import { profileValues } from './profile.js';
 import { quoted } from './journal.js';
 import { planAfter } from './focus-sessions.js';
@@ -17,11 +16,7 @@ const MIN = 60 * 1000;
 /** The longest note and "done when". */
 export const NOTE_MAX = 2000;
 export const DONE_WHEN_MAX = 300;
-/** At most this many tasks are named as made late by an activation. */
-const LATE_NAMED = 5;
 const IMPACT_DAYS = 7;
-/** A date the plan misses (plan-issues.js). */
-const MISSES = new Set(['hard_deadline_miss', 'window_too_small']);
 
 /** A refused request: `code` and the HTTP status the route answers, with what the reply carries. */
 export class ProjectError extends Error {
@@ -155,31 +150,31 @@ export function limitAnswer(db, now, deps, project) {
   const limit = profileValues(db).projects.limit;
   const facts = limitFacts({ ...all, limit, except: project.id });
   if (!facts.over) return null;
-  const { error, said } = overLimitWords(facts, limit, now);
+  const impact = impactOf(db, now, deps, project, all);
+  const { error, said } = overLimitWords(facts, limit, now, impact);
   return {
-    error, code: 'over_limit', limit, active_count: facts.active_count, active: facts.active, suggest: facts.suggest,
-    impact: impactOf(db, now, deps, project, all), said,
+    error, code: 'over_limit', limit, active_count: facts.active_count, active: facts.active, suggest: facts.suggest, impact, said,
   };
 }
 
 /**
- * What activating `project` would do to the plan: its minutes placed in the next seven days and the
- * dated tasks the stored plan meets and that plan would not. null when it has no open undated task.
+ * What activating `project` would do to the plan (Phase 8b F1, Decision 24): its minutes placed in the
+ * next seven days, and of its own open undated work the minutes the what-if plan finds no room for
+ * before the horizon. `late` is always empty: hard dates are planned first and undated work last, and
+ * kept positions are kept, so a further project delays nothing placed (kept for older pages).
+ * null when it has no open undated task.
  */
 function impactOf(db, now, deps, project, all) {
   const mine = all.tasks.filter((t) => t.project_id === project.id && ['todo', 'in_progress'].includes(t.status));
-  if (!mine.some((t) => t.deadline_ts == null)) return null;
+  const undated = new Set(mine.filter((t) => t.deadline_ts == null).map((t) => t.id));
+  if (!undated.size) return null;
   const input = planInput(db, now, deps, { active: project.id });
   const plan = planSchedule({ ...input, options: false, makeId: () => 'what-if' });
   const ids = new Set(mine.map((t) => t.id));
   const end = now + IMPACT_DAYS * DAY;
   const added = plan.blocks.filter((b) => ids.has(b.task_id)).reduce((sum, b) => sum + Math.max(0, Math.min(b.end_ts, end) - Math.max(b.start_ts, now)), 0);
-  const misses = (issues) => new Set(issues.filter((i) => MISSES.has(i.kind)).map((i) => i.task_id));
-  const before = misses(readPlan(db).issues ?? []);
-  const after = misses(plan.issues);
-  const late = all.tasks.filter((t) => t.deadline_ts != null && ['todo', 'in_progress'].includes(t.status) && !before.has(t.id) && after.has(t.id))
-    .sort((a, b) => a.deadline_ts - b.deadline_ts).slice(0, LATE_NAMED).map((t) => ({ task_id: t.id, title: t.title, deadline_ts: t.deadline_ts }));
-  return { added_minutes: Math.round(added / MIN), late };
+  const unplaced = plan.issues.filter((i) => i.kind === 'no_room_in_horizon' && undated.has(i.task_id)).reduce((sum, i) => sum + i.shortfall_minutes, 0);
+  return { added_minutes: Math.round(added / MIN), late: [], unplaced_minutes: unplaced, horizon_days: input.settings.horizonDays };
 }
 
 /** The ids of the tasks the planner is given now. */

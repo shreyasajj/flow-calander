@@ -488,4 +488,15 @@ export const MUTATIONS = {
     edits: [['src/projects-store.js', '  } else if (body.session_id != null) {', '  } else if (false) {']],
     must: ['a note naming its session is filed on that session\'s task, however long ago it ended, whatever runs now (review M3)'],
   },
+  // Phase 8b F1 (Decision 24): the what-if's misses compared with the stored plan's again, so `late`
+  // fills with a date the stored plan never saw (a plan made now misses it).
+  'the limit says a task is delayed': {
+    file: 'projects-store.test.js',
+    edits: [
+      ['src/projects-store.js', "import { planSchedule } from './plan.js';\n", "import { planSchedule } from './plan.js';\nimport { readPlan } from './plan-store.js';\n"],
+      ['src/projects-store.js', "return { added_minutes: Math.round(added / MIN), late: [], unplaced_minutes",
+        "const misses = (issues) => new Set(issues.filter((i) => ['hard_deadline_miss', 'window_too_small'].includes(i.kind)).map((i) => i.task_id));\n  const before = misses(readPlan(db).issues ?? []);\n  const after = misses(plan.issues);\n  const late = all.tasks.filter((t) => t.deadline_ts != null && ['todo', 'in_progress'].includes(t.status) && !before.has(t.id) && after.has(t.id)).map((t) => ({ task_id: t.id, title: t.title, deadline_ts: t.deadline_ts }));\n  return { added_minutes: Math.round(added / MIN), late, unplaced_minutes"],
+    ],
+    must: ['in a full fortnight the impact says how much of the new project finds no room, and late is empty'],
+  },
 };
