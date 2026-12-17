@@ -184,6 +184,34 @@ test('a soft date takes what hard dates leave', () => {
   assert.equal(o.find((x) => x.id === 's').class, 'responsibility');
 });
 
+// Phase 11, Task 4: a margin per task (`marginFor`), beside the one percent for all.
+const THREE = () => [hard('r', 180, at(4, 12)), hard('w', 120, at(2, 12)), soft('s', 60, at(3, 12))];
+
+test('LR1: without marginFor, and with one that answers the stated percent, the rows are equal', () => {
+  for (const percent of [0, 25, 60, 100]) {
+    const before = obligationsOf(input(THREE()), EMPTY, { marginPercent: percent });
+    assert.deepEqual(obligationsOf(input(THREE()), EMPTY, { marginPercent: percent, marginFor: () => percent }), before);
+  }
+  assert.deepEqual(obligationsOf(input(THREE()), EMPTY, { marginFor: () => 25 }), obligationsOf(input(THREE()), EMPTY));
+});
+
+test('with 100 for one task its recommended start is earlier, its latest start is the same, and no other row changes', () => {
+  const before = obligationsOf(input(THREE()), EMPTY);
+  const after = obligationsOf(input(THREE()), EMPTY, { marginFor: (t) => (t.id === 'r' ? 100 : 25) });
+  const r = (rows) => rows.find((o) => o.id === 'r');
+  assert.equal(r(after).margin_minutes, 180);
+  assert.ok(r(after).recommended_start < r(before).recommended_start, 'earlier');
+  assert.equal(r(after).recommended_start, at(3, 14), 'three hours before Friday 09:00');
+  assert.equal(r(after).latest_start, r(before).latest_start);
+  assert.deepEqual(after.filter((o) => o.id !== 'r'), before.filter((o) => o.id !== 'r'));
+});
+
+test('a margin per task that does not fit gives the first workable moment, as before', () => {
+  // Due at 10:00 with an hour of work: no margin fits before the latest start, 09:00.
+  const o = one(input([hard('a', 60, at(0, 10))]), EMPTY, { marginFor: () => 200 })('a');
+  assert.deepEqual([o.margin_minutes, o.latest_start, o.recommended_start], [120, at(0, 9), at(0, 9)]);
+});
+
 test('the recommended start is never before the first moment the task can be worked on', () => {
   // Due at 10:00 with an hour of work: the latest start is 09:00, and the margin does not fit before it.
   const o = one(input([hard('a', 60, at(0, 10))]))('a');

@@ -170,8 +170,9 @@ describe('today', () => {
     assert.equal(status, 200);
     assert.deepEqual(Object.keys(data).sort(), ['now', 'obligations', 'status', 'unknowns']);
     const o = data.obligations.find((x) => x.id === a.task.id);
-    assert.deepEqual(Object.keys(o).sort(), ['class', 'deadline_kind', 'deadline_ts', 'id', 'latest_start', 'margin_minutes', 'planned_end', 'planned_start', 'recommended_start', 'remaining_minutes', 'short_minutes', 'state', 'title', 'type']);
-    assert.deepEqual([o.class, o.deadline_kind, o.remaining_minutes, o.margin_minutes], ['commitment', 'hard', 60, 15]);
+    // Phase 11: margin_percent, and margin_learned only where a learned row decided the margin.
+    assert.deepEqual(Object.keys(o).sort(), ['class', 'deadline_kind', 'deadline_ts', 'id', 'latest_start', 'margin_minutes', 'margin_percent', 'planned_end', 'planned_start', 'recommended_start', 'remaining_minutes', 'short_minutes', 'state', 'title', 'type']);
+    assert.deepEqual([o.class, o.deadline_kind, o.remaining_minutes, o.margin_minutes, o.margin_percent], ['commitment', 'hard', 60, 15, 25]);
     await del(`/tasks/${a.task.id}`);
   });
 

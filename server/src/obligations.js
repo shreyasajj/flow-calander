@@ -161,10 +161,11 @@ export function leftAt(task, plan, now) {
  * the time it can use, and a soft date never takes time from a hard one. When that order leaves one
  * short that could be met (time both areas may use, taken by one that had other time), the one left
  * short is walked first in its group (`promoted`) as long as that leaves less short in all, hard
- * minutes before soft. → { order: [task], promoted: [id], left: Map(id → ms), margin: Map(id → ms),
+ * minutes before soft. `marginFor(task)` (Phase 11), where given, is each task's percent in place of
+ * `marginPercent`: the margin it is worked out with, never the latest start. → { order: [task], promoted: [id], left: Map(id → ms), margin: Map(id → ms),
  *   exact / margined: Map(id → { start, short, pieces, taken, first }) }
  */
-export function walksOf(input, plan, { marginPercent = 25 } = {}) {
+export function walksOf(input, plan, { marginPercent = 25, marginFor } = {}) {
   const { now } = input;
   const horizon = horizonEndOf(input.settings, now);
   const areas = areaLists(windowsOf(input));
@@ -177,7 +178,8 @@ export function walksOf(input, plan, { marginPercent = 25 } = {}) {
   const walkOrder = (a, b) => fromOf(b) - fromOf(a) || hardOrder(b, a);
   const groups = [judged.filter(isHard).sort(walkOrder), judged.filter((t) => !isHard(t)).sort(walkOrder)];
   const left = new Map(judged.map((t) => [t.id, leftAt(t, plan, now)]));
-  const margin = new Map(judged.map((t) => [t.id, left.get(t.id) > 0 ? ceilGrid(Math.max(MIN_MARGIN_MINUTES * MIN, (left.get(t.id) * marginPercent) / 100)) : 0]));
+  const percentOf = (t) => (marginFor ? marginFor(t) : marginPercent);
+  const margin = new Map(judged.map((t) => [t.id, left.get(t.id) > 0 ? ceilGrid(Math.max(MIN_MARGIN_MINUTES * MIN, (left.get(t.id) * percentOf(t)) / 100)) : 0]));
   // A task with a block in progress may go on from now itself.
   const running = new Set(plan.blocks.filter((b) => b.start_ts <= now && b.end_ts > now).map((b) => b.task_id));
   const runningFrom = (t) => (running.has(t.id) ? now : null);

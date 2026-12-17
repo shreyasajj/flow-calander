@@ -17,6 +17,8 @@ import { briefLine } from './upkeep.js';
 import { briefingOf, dayClearWords } from './briefing.js';
 import { uncounted } from './journal.js';
 import { readResume, waitingView } from './projects-store.js';
+import { marginsFor } from './learning-store.js';
+import { learnedWords } from './learning.js';
 
 const MIN = 60 * 1000;
 const covers = (x, at) => x.start_ts <= at && at < x.end_ts;
@@ -46,12 +48,34 @@ export function unknownsOf(db) {
 export const TODAY_CHECKS = { checks: 40, wholePlans: 1, confirm: 1 };
 export const LIST_CHECKS = { checks: 400, wholePlans: 8 };
 
+/** A learned row as an obligation carries it: the stored evidence and its sentence. */
+const learnedOf = (row) => ({ scope: row.scope, key: row.key, name: row.name, percent: row.percent, observed: row.observed, median_x100: row.median_x100, changed_at: row.changed_at, said: learnedWords(row) });
+
+/**
+ * The next action's reason, with what was learned said directly after "should have been started"
+ * when the task's start came from a learned margin (Phase 11).
+ */
+function withLearned(action, obligations) {
+  const learned = action.task_id ? obligations.find((o) => o.id === action.task_id)?.margin_learned : undefined;
+  const at = action.reason?.findIndex((r) => r.term === 'past_recommended_start') ?? -1;
+  if (!learned || at < 0) return action;
+  const term = { term: 'learned_margin', scope: learned.scope, name: learned.name, percent: learned.percent, said: learned.said };
+  return { ...action, reason: [...action.reason.slice(0, at + 1), term, ...action.reason.slice(at + 1)] };
+}
+
 /** The input, the plan and what is read from them, at `now`: what Today reads, and what the nudge rule reads (nudge-store.js). */
 export function readFacts(db, now, deps, checks = TODAY_CHECKS) {
   const input = planInput(db, now, deps);
   const plan = readPlan(db);
   const profile = profileValues(db);
-  const obligations = obligationsOf(input, plan, { marginPercent: profile.margin, ...checks });
+  // Phase 11: each dated task's margin is the stated one, or more where finished work of its project
+  // or kind has run over (learning-store.js marginsFor); each row says which, and why.
+  const margins = marginsFor(db, profile);
+  const tasks = new Map(input.tasks.map((t) => [t.id, t]));
+  const obligations = obligationsOf(input, plan, { marginPercent: profile.margin, marginFor: margins.marginFor, ...checks }).map((o) => {
+    const { percent, learned } = margins.of(tasks.get(o.id));
+    return { ...o, margin_percent: percent, ...(learned ? { margin_learned: learnedOf(learned) } : {}) };
+  });
   const unknowns = unknownsOf(db);
   // Phase 10: a tired day changes what is recommended, never the plan (next-action.js).
   const energy = { low: readEnergy(db, now).low, small: profile.smallTask };
@@ -172,7 +196,7 @@ function todayOf({ input, plan, profile, obligations, unknowns, energy, status }
     status,
     unknowns,
     current: currentOf(input, plan),
-    next_action: nextAction(input, plan, obligations, freedom, energy),
+    next_action: withLearned(nextAction(input, plan, obligations, freedom, energy), obligations),
     freedom,
     next_transition: transition ? { title: null, leave: false, ...transition } : null,
     next_block: nextBlockOf(input, plan),

@@ -54,7 +54,7 @@ export const q = (title) => `‘${String(title ?? '').slice(0, MAX_TITLE)}’`;
 export const minutesWords = (n) => (n === 60 ? 'an hour' : n % 60 === 0 ? `${n / 60} hours` : `${n} minutes`);
 export const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** One sentence per reason term of a task recommended, in its order; terms said elsewhere say nothing. */
+/** One sentence per reason term of a task recommended, in its order (what was learned last); terms said elsewhere say nothing. */
 export function reasonWords(reason, now) {
   // A soft date that slips is later than meant; only a hard one is "short". The kind is the
   // term's own (a newer server) or that of the date given with it.
@@ -72,5 +72,7 @@ export function reasonWords(reason, now) {
     // Phase 10: chosen on a tired day.
     easy_now: () => 'It is easy, for a tired day.',
   };
-  return reason.map((r) => say[r.term]?.(r)).filter(Boolean);
+  // Phase 11: what was learned is said last, from the sentence the row carries.
+  const learned = reason.filter((r) => r.term === 'learned_margin').map((r) => r.said);
+  return [...reason.map((r) => say[r.term]?.(r)), ...learned].filter(Boolean);
 }

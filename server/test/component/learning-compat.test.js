@@ -16,7 +16,9 @@ import { startServer, waitFor } from '../support/server.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { computePlan, planInput } from '../../src/scheduler.js';
-import { storePlan } from '../../src/plan-store.js';
+import { storePlan, readPlan } from '../../src/plan-store.js';
+import { obligationsOf } from '../../src/obligations.js';
+import { LIST_CHECKS } from '../../src/today.js';
 import { writeProfile } from '../../src/profile.js';
 import { ids } from '../support/plan-corpus.js';
 import { pinnedClock } from '../support/clock.js';
@@ -115,8 +117,10 @@ for (const dayShape of [false, true]) {
       assert.equal(before.version, BEFORE);
       const server = await startServer(pinnedClock(now), { dataDir });
       let blocks;
+      let listed;
       try {
         blocks = (await server.api('/schedule')).data.blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked }));
+        listed = (await server.api('/obligations')).data;
         await waitFor(() => readOnly(dataDir, (d) => d.prepare("SELECT value FROM kv WHERE key = 'nudges_at'").get()), { what: 'a pass after the upgrade' });
         // The first working-out ran at the first tick: five tasks finished in sessions from before 019 teach nothing.
         assert.equal(readOnly(dataDir, (d) => d.prepare("SELECT value FROM kv WHERE key = 'learning_day'").get()?.value), '2026-12-16');
@@ -139,6 +143,10 @@ for (const dayShape of [false, true]) {
       const db = new Database(path.join(dataDir, 'flow.db'));
       try {
         assert.deepEqual(inUtc(() => planInput(db, now + 3 * H, deps).tasks.map((t) => t.id).sort()), taskIds);
+        // The obligations are what they were but for margin_percent: the stated margin, and nothing learned.
+        const was = inUtc(() => obligationsOf(planInput(db, listed.now, deps), readPlan(db), { marginPercent: 25, ...LIST_CHECKS }));
+        assert.ok(was.length > 0);
+        assert.deepEqual(listed.obligations, was.map((o) => ({ ...o, margin_percent: 25 })));
       } finally {
         db.close();
       }

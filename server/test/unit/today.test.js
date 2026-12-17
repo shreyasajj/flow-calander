@@ -20,6 +20,8 @@ import { takeTime } from '../../src/time-off.js';
 import { undo } from '../../src/undo.js';
 import { setEnergy } from '../../src/energy-store.js';
 import { readBriefingFacts } from '../../src/today.js';
+import { startSession, changeSession } from '../../src/focus-sessions.js';
+import { learnIfDue } from '../../src/learning-store.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -62,7 +64,8 @@ test('today is composed from the stored plan and the inputs', () => {
   assert.deepEqual(today.next_commitment, { type: 'event', id: 'm', title: 'Meeting', start_ts: at(0, 15), leave_at: at(0, 15) });
   assert.deepEqual(today.next_transition, { at: at(0, 15), kind: 'event', id: 'm', title: 'Meeting', firm: true, leave: false });
   const input = planInput(db, at(0, 9, 30), deps);
-  assert.deepEqual(today.obligations, obligationsOf(input, readPlan(db)).slice(0, 3));
+  // Phase 11: each row says the margin percent it was worked out with.
+  assert.deepEqual(today.obligations, obligationsOf(input, readPlan(db)).slice(0, 3).map((o) => ({ ...o, margin_percent: 25 })));
   assert.equal(today.obligations[0].state, 'protected');
   assert.equal(today.overload, null);
   assert.equal(today.firm_until, at(0, 11, 30));
@@ -696,4 +699,93 @@ test('Phase 10: Today carries what is due at home (null with no item) and how th
   assert.deepEqual(today.upkeep.session, [{ id: 'u1', name: 'Trash', minutes: 5 }]);
   assert.deepEqual(today.energy, { low: true, since: at(0, 9), until: at(1, 4) });
   assert.deepEqual(readBriefingFacts(db, at(0, 9, 30), deps).upkeep, today.upkeep);
+});
+
+// ---------- Phase 11, Task 4: the margin in force, and why ----------
+
+/** The project ‘Garden shed’ and its dated task ‘Build the deck’: three hours, due by `due`. */
+function shed(due, more = []) {
+  const s = setup({ tasks: [{ id: 'deck', title: 'Build the deck', duration_minutes: 180, deadline_ts: due, deadline_kind: 'hard' }, ...more] });
+  s.db.prepare("INSERT INTO projects (id, name, created_at) VALUES ('p1', 'Garden shed', 1)").run();
+  s.db.prepare("UPDATE tasks SET project_id = 'p1' WHERE id = 'deck'").run();
+  return s;
+}
+/** A learned row for the shed, as the day's working-out stores it. */
+const learn = (db, percent, changedAt = at(0, 4, 1)) => db.prepare(`INSERT INTO learned (scope, key, percent, observed, median_x100, previous, changed_at, since, updated_at)
+  VALUES ('project', 'p1', ?, 6, 210, 25, ?, 0, ?)`).run(percent, changedAt, changedAt);
+const SAID_100 = 'Flow allows 100% more time here: when this was set on Monday 7 January, the last 6 finished tasks in ‘Garden shed’ had taken about 2.1 times their estimates.';
+
+test('S-08: after five overruns in a project, the next morning its dated task says an earlier start, with the sentence of why; the day before it did not', () => {
+  const { db, deps } = shed(at(2, 12));
+  replan(db, 'test', at(0, 8), deps);
+  const session = { ...deps, actor: 'user' };
+  for (let i = 0; i < 5; i++) {
+    db.prepare(`INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_kind, project_id, created_at) VALUES (?, ?, 'medium', 'todo', 'work', 60, 15, 'soft', 'p1', 1)`).run(`f${i}`, `Fence post ${i}`);
+    startSession(db, at(0, 9) + i * 100 * MIN, session, { taskId: `f${i}`, minutes: 105, force: true });
+    changeSession(db, at(0, 9) + (i * 100 + 96) * MIN, session, 'complete');
+  }
+  learnIfDue(db, at(0, 20), session);
+  const evening = readToday(db, at(0, 20), deps).obligations.find((o) => o.id === 'deck');
+  assert.deepEqual([evening.margin_percent, evening.margin_learned, evening.recommended_start], [25, undefined, at(1, 16, 15)], 'finished today, learned from tomorrow');
+  learnIfDue(db, at(1, 4, 1), session);
+  const morning = readToday(db, at(1, 8), deps).obligations.find((o) => o.id === 'deck');
+  assert.equal(morning.margin_percent, 50);
+  assert.equal(morning.recommended_start, at(1, 15, 30), 'ninety minutes before Wednesday 09:00');
+  assert.equal(morning.latest_start, evening.latest_start, 'the latest start is not moved');
+  assert.deepEqual(morning.margin_learned, { scope: 'project', key: 'p1', name: 'Garden shed', percent: 50, observed: 5, median_x100: 160, changed_at: at(1, 4, 1),
+    said: 'Flow allows 50% more time here: when this was set on Tuesday 8 January, the last 5 finished tasks in ‘Garden shed’ had taken about 1.6 times their estimates.' });
+  assert.deepEqual(readObligations(db, at(1, 8), deps).obligations.find((o) => o.id === 'deck').margin_learned, morning.margin_learned, 'the list says the same');
+});
+
+test('the stated margin raised above the learned one: the stated one is used and no learned sentence is said', () => {
+  const { db, deps } = shed(at(2, 12));
+  replan(db, 'test', at(0, 8), deps);
+  learn(db, 50);
+  writeProfile(db, { values: { 'obligation.margin_percent': 75 } }, { now: at(0, 7) });
+  const o = readToday(db, at(1, 8), deps).obligations.find((x) => x.id === 'deck');
+  assert.deepEqual([o.margin_percent, o.margin_learned, o.recommended_start], [75, undefined, at(1, 14, 45)]);
+  writeProfile(db, { values: { 'obligation.margin_percent': 25, 'learning.enabled': false } }, { now: at(0, 7) });
+  const off = readToday(db, at(1, 8), deps).obligations.find((x) => x.id === 'deck');
+  assert.deepEqual([off.margin_percent, off.margin_learned, off.recommended_start], [25, undefined, at(1, 16, 15)], 'switched off: as stated');
+});
+
+test('why names what was learned, from the stored row, as its last sentence', () => {
+  const { db, deps } = shed(at(1, 12));
+  replan(db, 'test', at(0, 9), deps);
+  // The deck's block was 09:00 to 12:00 and nothing was reported: at 14:30 it is owed with 100, not with 25.
+  assert.equal(readToday(db, at(0, 14, 30), deps).obligations[0].state, 'protected');
+  learn(db, 100);
+  const today = readToday(db, at(0, 14, 30), deps);
+  // Three hours of margin no longer fit before Tuesday 09:00 from 14:30: the first workable moment, now.
+  assert.deepEqual([today.obligations[0].state, today.obligations[0].recommended_start], ['due_to_start', at(0, 14, 30)]);
+  assert.deepEqual(today.next_action.reason.map((r) => r.term), ['past_recommended_start', 'learned_margin', 'deadline']);
+  assert.deepEqual(today.next_action.reason[1], { term: 'learned_margin', scope: 'project', name: 'Garden shed', percent: 100, said: SAID_100 });
+  const why = explainRecommendation(db, at(0, 14, 30), deps);
+  assert.deepEqual(why.reasons, today.next_action.reason);
+  const said = runIntent(db, 'why', { now: at(0, 14, 30), explain: (now) => explainRecommendation(db, now, deps) });
+  assert.ok(said.spoken.startsWith('I recommended ‘Build the deck’. It should have been started by 2:30 PM. It is due tomorrow at 12 PM.'), said.spoken);
+  assert.ok(said.spoken.endsWith(SAID_100), said.spoken);
+  // The row stays true when the project is renamed later: the name is read, the evidence stored.
+  assert.equal(today.obligations[0].margin_learned.changed_at, at(0, 4, 1));
+});
+
+test('free until ends at the earlier start', () => {
+  // The deck as an evening job (personal, 18:00 to 22:00), due Tuesday 22:00, and no plan yet: free
+  // on Monday evening until work on Tuesday; with 100, until 20:00 that evening.
+  const { db, deps } = shed(at(1, 22));
+  db.prepare("UPDATE tasks SET category = 'personal' WHERE id = 'deck'").run();
+  const before = readToday(db, at(0, 18, 30), deps).freedom;
+  learn(db, 100);
+  const after = readToday(db, at(0, 18, 30), deps).freedom;
+  assert.deepEqual([before.free, before.until, after.free, after.until], [true, at(1, 9), true, at(0, 20)]);
+  assert.deepEqual([after.because.kind, after.because.id], ['obligation', 'deck']);
+});
+
+test('tired, with a dated task past its learned start: it keeps its place (Decision 25)', () => {
+  const { db, deps } = shed(at(1, 12), [{ id: 'mail', title: 'Answer the mail', duration_minutes: 15, min_chunk_minutes: 15, created_at: 2 }]);
+  replan(db, 'test', at(0, 9), deps);
+  learn(db, 100);
+  setEnergy(db, at(0, 14), 'low', { actor: 'user' }, { makeId: ids('e') });
+  const n = readToday(db, at(0, 14, 30), deps).next_action;
+  assert.deepEqual([n.task_id, n.reason.map((r) => r.term)], ['deck', ['past_recommended_start', 'learned_margin', 'deadline']]);
 });
