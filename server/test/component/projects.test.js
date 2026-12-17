@@ -222,6 +222,17 @@ describe('what a change of state takes out of the plan', () => {
 });
 
 describe('deleting a project', () => {
-  // Written with Task 4; its checkpoints arrive with Task 5, which removes the skip.
-  test.skip('deleting a project and undoing gives back its checkpoints', async () => {});
+  test('deleting a project and undoing gives back its checkpoints', async () => {
+    const other = (await send('POST', '/projects', { name: 'Garden' })).data;
+    const notes = [];
+    for (const text of ['One. Next: two.', 'Three. Still need to do four.']) notes.push((await send('POST', '/checkpoints', { text, project_id: other.id })).data);
+    const deleted = await send('DELETE', `/projects/${other.id}`);
+    assert.equal(read((db) => db.prepare('SELECT COUNT(*) AS n FROM checkpoints WHERE project_id = ?').get(other.id).n), 0);
+    const images = read((db) => db.prepare("SELECT row_id FROM journal_changes WHERE entry_id = ? AND tbl = 'checkpoints'").all(deleted.data.journal.id));
+    assert.deepEqual(images.map((i) => i.row_id).sort(), notes.map((c) => c.id).sort(), 'each note is in the line');
+    assert.equal((await send('POST', `/journal/${deleted.data.journal.id}/undo`)).status, 200);
+    assert.deepEqual(read((db) => db.prepare('SELECT id FROM checkpoints WHERE project_id = ? ORDER BY created_at').all(other.id)).map((c) => c.id), notes.map((c) => c.id));
+    assert.deepEqual(read((db) => db.prepare('PRAGMA foreign_key_check').all()), []);
+    await send('DELETE', `/projects/${other.id}`);
+  });
 });

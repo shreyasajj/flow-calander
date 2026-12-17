@@ -10,7 +10,8 @@ import { replan } from '../../src/scheduler.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { ids } from '../support/plan-corpus.js';
-import { listProjects, limitAnswer } from '../../src/projects-store.js';
+import { listProjects, limitAnswer, addCheckpoint, changeCheckpoint, removeCheckpoint, listCheckpoints, readResume, ProjectError } from '../../src/projects-store.js';
+import { startSession, changeSession } from '../../src/focus-sessions.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -77,4 +78,81 @@ test('the impact: the minutes placed in the next seven days, no date made late b
   assert.ok(db.prepare("SELECT 1 FROM schedule_blocks WHERE task_id = 'report'").get(), 'the report is planned in the stored plan');
   assert.equal(limitAnswer(db, at(0, 9), deps, { id: 'idea' }).impact, null, 'an idea with no tasks');
   assert.equal(limitAnswer(db, at(0, 9), deps, { id: 'x' }), null, 'one already active is not counted against itself');
+});
+
+// ---------- checkpoints (8a Task 5) ----------
+
+test('with nothing named it belongs to the open session\'s task; else to the one that ended within thirty minutes; else needs_subject', () => {
+  const { db, deps, project, task } = setup();
+  const who = { actor: 'user' };
+  project('p');
+  task('t1', { project_id: 'p' });
+  task('t2');
+  const refused = (now) => assert.throws(() => addCheckpoint(db, now, deps, { text: 'Next: x' }, who), (e) => e instanceof ProjectError && e.code === 'needs_subject');
+  refused(at(0, 9));
+  startSession(db, at(0, 9), deps, { taskId: 't1' });
+  const during = addCheckpoint(db, at(0, 9, 10), deps, { text: 'Halfway.' }, who).checkpoint;
+  assert.deepEqual([during.task_id, during.project_id, during.source], ['t1', 'p', 'typed']);
+  assert.equal(during.session_id, db.prepare('SELECT id FROM focus_sessions').get().id);
+  changeSession(db, at(0, 9, 20), deps, 'stop');
+  startSession(db, at(0, 9, 25), deps, { taskId: 't2' });
+  changeSession(db, at(0, 9, 30), deps, 'stop');
+  const after = addCheckpoint(db, at(0, 10), deps, { text: 'Stopped there.' }, who).checkpoint;
+  assert.deepEqual([after.task_id, after.project_id], ['t2', null], 'the session that ended most recently');
+  refused(at(0, 10, 1));
+});
+
+test('it takes the task\'s project at that moment, and keeps it when the task moves', () => {
+  const { db, deps, project, task } = setup();
+  const who = { actor: 'user' };
+  project('p');
+  project('q');
+  task('t', { project_id: 'p' });
+  const kept = addCheckpoint(db, at(0, 9), deps, { text: 'Next: one', task_id: 't' }, who).checkpoint;
+  assert.equal(kept.project_id, 'p');
+  db.prepare("UPDATE tasks SET project_id = 'q' WHERE id = 't'").run();
+  assert.equal(db.prepare('SELECT project_id FROM checkpoints WHERE id = ?').get(kept.id).project_id, 'p');
+  const named = addCheckpoint(db, at(0, 9), deps, { text: 'On q.', project_id: 'q', source: 'phone' }, who).checkpoint;
+  assert.deepEqual([named.project_id, named.task_id, named.source], ['q', null, 'phone']);
+  assert.throws(() => addCheckpoint(db, at(0, 9), deps, { text: 'x', project_id: 'q', source: 'fax' }, who), (e) => e.code === 'invalid_request');
+  for (const body of [null, [], { text: 'x', task_id: 7 }]) assert.throws(() => addCheckpoint(db, at(0, 9), deps, body, who), (e) => e.code === 'invalid_request');
+});
+
+test('changing the text makes next again; the same text changes nothing', () => {
+  const { db, deps, project } = setup();
+  const who = { actor: 'user' };
+  project('p');
+  const { checkpoint } = addCheckpoint(db, at(0, 9), deps, { text: 'Next: one', project_id: 'p' }, who);
+  const changed = changeCheckpoint(db, at(0, 10), deps, checkpoint.id, { text: ' Two. Still need to do three ' }, who);
+  assert.deepEqual([changed.checkpoint.text, changed.checkpoint.next, changed.checkpoint.updated_at], ['Two. Still need to do three', 'Still need to do three', at(0, 10)]);
+  assert.equal(changeCheckpoint(db, at(0, 11), deps, checkpoint.id, { text: 'Two. Still need to do three' }, who).journal, null);
+  assert.equal(changeCheckpoint(db, at(0, 11), deps, checkpoint.id, { text: 'No step here.' }, who).checkpoint.next, null);
+});
+
+test('the resume is the newest of the task or its project; after a deletion, the one before; never another project\'s (PJ9)', () => {
+  const { db, deps, project, task } = setup();
+  const who = { actor: 'user' };
+  project('p');
+  project('q');
+  task('t', { project_id: 'p' });
+  task('u', { project_id: 'p' });
+  task('lone');
+  const add = (now, body) => addCheckpoint(db, now, deps, { text: `Next: at ${now}`, ...body }, who).checkpoint;
+  const a = add(at(0, 9), { task_id: 't' });
+  const b = add(at(0, 10), { project_id: 'p' });
+  add(at(0, 11), { project_id: 'q' });
+  const c = add(at(0, 12), { task_id: 'lone' });
+  assert.equal(readResume(db, at(1, 9), { taskId: 't' }).checkpoint_id, b.id);
+  assert.equal(readResume(db, at(1, 9), { taskId: 'u' }).checkpoint_id, b.id, 'its project\'s');
+  assert.equal(readResume(db, at(1, 9), { taskId: 'lone' }).checkpoint_id, c.id);
+  assert.equal(readResume(db, at(1, 9), { projectId: 'p' }).checkpoint_id, b.id);
+  removeCheckpoint(db, at(1, 9), deps, b.id, who);
+  assert.equal(readResume(db, at(1, 9), { taskId: 't' }).checkpoint_id, a.id, 'the one before');
+  assert.equal(readResume(db, at(1, 9), { taskId: 'u' }).checkpoint_id, a.id, 'a note on the project\'s other task is the project\'s');
+  assert.equal(readResume(db, at(1, 9), { taskId: 'missing' }), null);
+  assert.equal(readResume(db, at(1, 9), { projectId: 'none' }), null);
+  assert.deepEqual(listCheckpoints(db, { project_id: 'p', limit: 20 }).map((k) => k.id), [a.id]);
+  assert.deepEqual(listCheckpoints(db, { task_id: 'lone', limit: 1 }).map((k) => k.id), [c.id]);
+  assert.throws(() => removeCheckpoint(db, at(1, 9), deps, 'gone', who), (e) => e.code === 'not_found');
+  assert.throws(() => changeCheckpoint(db, at(1, 9), deps, 'gone', { text: 'x' }, who), (e) => e.code === 'not_found');
 });

@@ -52,6 +52,8 @@ const sha256 = (value) => createHash('sha256').update(value).digest('hex');
  */
 const PROTECTED = [
   ['GET', '/projects'], ['POST', '/projects'], ['PATCH', '/projects/x'], ['DELETE', '/projects/x'],
+  // Checkpoints and the resume (8a): a say token adds a checkpoint only through POST /say.
+  ['GET', '/checkpoints'], ['POST', '/checkpoints'], ['PATCH', '/checkpoints/x'], ['DELETE', '/checkpoints/x'], ['GET', '/resume'],
   ['GET', '/tasks'], ['POST', '/tasks'], ['PATCH', '/tasks/x'], ['DELETE', '/tasks/x'],
   ['GET', '/events'], ['POST', '/events'], ['PATCH', '/events/x'], ['DELETE', '/events/x'],
   ['GET', '/sources'], ['POST', '/sources'], ['POST', '/sources/x/sync'], ['PATCH', '/sources/x'], ['DELETE', '/sources/x'],

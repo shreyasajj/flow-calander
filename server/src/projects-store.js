@@ -1,6 +1,7 @@
-// Projects as a portfolio, stored (docs/superpowers/plans/2026-12-16-phase-8.md, 8a Task 4): the
+// Projects as a portfolio, stored (docs/superpowers/plans/2026-12-16-phase-8.md, 8a Tasks 4, 5): the
 // list with what each project holds, a project made, changed or given a state (with the limit on
-// active projects asked first, and nothing written when it asks), and deleted with its notes. Every write is one act of the journal. Takes `db`, `now` and `deps`
+// active projects asked first, and nothing written when it asks), deleted with its notes, and the
+// notes left when stopping. Every write is one act of the journal. Takes `db`, `now` and `deps`
 // (replan's: getSettings, makeId); never imports ./db.js.
 import { actOn, planInput } from './scheduler.js';
 import { planSchedule } from './plan.js';
@@ -9,7 +10,7 @@ import { profileValues } from './profile.js';
 import { quoted } from './journal.js';
 import { planAfter } from './focus-sessions.js';
 import { PROJECT_COLORS } from './projects.js';
-import { STATES, workOf, activityOf, nextTaskOf, limitFacts, overLimitWords } from './portfolio.js';
+import { STATES, workOf, activityOf, nextTaskOf, limitFacts, overLimitWords, nextOf, resumeOf, resumeView } from './portfolio.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MIN = 60 * 1000;
@@ -239,4 +240,120 @@ export function deleteProject(db, now, deps, id, who) {
     db.prepare('DELETE FROM projects WHERE id = ?').run(id);
   }, { makeId: deps.makeId, now: () => now });
   return { journal };
+}
+
+// ---------- Checkpoints (Task 5) ----------
+
+/** The longest note. */
+export const CHECKPOINT_MAX = 4000;
+export const SOURCES = ['typed', 'said', 'phone'];
+/** A stop this recent is the one a note with no subject belongs to. */
+export const RECENT_STOP_MS = 30 * MIN;
+
+/** A checkpoint row as the routes return it. */
+const checkpointOf = (db, id) => db.prepare('SELECT * FROM checkpoints WHERE id = ?').get(id);
+
+/** The text of a note, checked: 1 to 4000 characters once trimmed. → the trimmed text */
+function noteText(value) {
+  const t = typeof value === 'string' ? value.trim() : '';
+  if (!t || t.length > CHECKPOINT_MAX) throw invalid('text');
+  return t;
+}
+
+/**
+ * Where a note with nothing named belongs: the task of the open session, else of the session that
+ * ended most recently within 30 minutes. → { task, session_id } | null
+ */
+function subjectNow(db, now) {
+  const s = db.prepare('SELECT id, task_id FROM focus_sessions WHERE open = 1').get()
+    ?? db.prepare('SELECT id, task_id FROM focus_sessions WHERE open IS NULL AND ended_at IS NOT NULL AND ended_at >= ? AND ended_at <= ? ORDER BY ended_at DESC LIMIT 1').get(now - RECENT_STOP_MS, now);
+  if (!s) return null;
+  return { task: db.prepare('SELECT id, title, project_id FROM tasks WHERE id = ?').get(s.task_id), session_id: s.id };
+}
+
+const nameFor = (db, row) => (row.project_id ? db.prepare('SELECT name FROM projects WHERE id = ?').get(row.project_id).name
+  : db.prepare('SELECT title FROM tasks WHERE id = ?').get(row.task_id).title);
+
+/**
+ * POST /api/checkpoints: the owner's words, kept whole, with the sentence that is the next step. One
+ * act; no replan. → { checkpoint, journal }; throws ProjectError (invalid_request, needs_subject, not_found)
+ */
+export function addCheckpoint(db, now, deps, body, who) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) throw invalid('body');
+  const text = noteText(body.text);
+  for (const key of ['project_id', 'task_id', 'session_id', 'capture_id']) if (body[key] != null && typeof body[key] !== 'string') throw invalid(key);
+  const source = body.source ?? 'typed';
+  if (!SOURCES.includes(source)) throw invalid('source');
+  let task = null;
+  let projectId;
+  let sessionId = body.session_id ?? null;
+  if (body.task_id != null) {
+    task = db.prepare('SELECT id, title, project_id FROM tasks WHERE id = ?').get(body.task_id);
+    if (!task) throw new ProjectError('not_found', 'No such task');
+    projectId = task.project_id;
+  } else if (body.project_id != null) {
+    if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(body.project_id)) throw new ProjectError('not_found', 'No such project');
+    projectId = body.project_id;
+  } else {
+    const found = subjectNow(db, now);
+    if (!found) throw new ProjectError('needs_subject', 'Say which project or task this note is for');
+    ({ task } = found);
+    projectId = task.project_id;
+    sessionId ??= found.session_id;
+  }
+  const row = {
+    id: deps.makeId(), project_id: projectId, task_id: task?.id ?? null, session_id: sessionId, capture_id: body.capture_id ?? null,
+    text, next: nextOf(text), source, created_at: now, updated_at: now,
+  };
+  const { journal } = actOn(db, {
+    ...who, verb: 'checkpoint.add', summary: `Note kept for ${quoted(nameFor(db, row))}`, entity: { type: 'checkpoint', id: row.id },
+  }, () => db.prepare(`INSERT INTO checkpoints (id, project_id, task_id, session_id, capture_id, text, next, source, created_at, updated_at)
+    VALUES (@id, @project_id, @task_id, @session_id, @capture_id, @text, @next, @source, @created_at, @updated_at)`).run(row), { makeId: deps.makeId, now: () => now });
+  return { checkpoint: checkpointOf(db, row.id), journal };
+}
+
+/** PATCH /api/checkpoints/:id { text }: the words changed, the next step made again. → { checkpoint, journal } */
+export function changeCheckpoint(db, now, deps, id, body, who) {
+  const row = checkpointOf(db, id);
+  if (!row) throw new ProjectError('not_found', 'Not found');
+  const text = noteText(body?.text);
+  if (text === row.text) return { checkpoint: row, journal: null };
+  const { journal } = actOn(db, {
+    ...who, verb: 'checkpoint.update', summary: `Note for ${quoted(nameFor(db, row))} changed`, entity: { type: 'checkpoint', id },
+  }, () => db.prepare('UPDATE checkpoints SET text = ?, next = ?, updated_at = ? WHERE id = ?').run(text, nextOf(text), now, id), { makeId: deps.makeId, now: () => now });
+  return { checkpoint: checkpointOf(db, id), journal };
+}
+
+/** DELETE /api/checkpoints/:id. → { journal } */
+export function removeCheckpoint(db, now, deps, id, who) {
+  const row = checkpointOf(db, id);
+  if (!row) throw new ProjectError('not_found', 'Not found');
+  const { journal } = actOn(db, {
+    ...who, verb: 'checkpoint.delete', summary: `Note for ${quoted(nameFor(db, row))} deleted`, entity: { type: 'checkpoint', id },
+  }, () => db.prepare('DELETE FROM checkpoints WHERE id = ?').run(id), { makeId: deps.makeId, now: () => now });
+  return { journal };
+}
+
+/** GET /api/checkpoints: a project's or a task's notes, newest first. Writes nothing. */
+export function listCheckpoints(db, { project_id: projectId, task_id: taskId, limit = 20 }) {
+  const column = taskId !== undefined ? 'task_id' : 'project_id';
+  return db.prepare(`SELECT * FROM checkpoints WHERE ${column} = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(taskId ?? projectId, limit);
+}
+
+/**
+ * The resume of a task (its newest note, or its project's) or of a project (its newest note): two
+ * indexed reads, no scan. → { checkpoint_id, at, text, next, said } | null
+ */
+export function readResume(db, now, { taskId, projectId }, options) {
+  let found;
+  if (taskId !== undefined) {
+    const task = db.prepare('SELECT id, project_id FROM tasks WHERE id = ?').get(taskId);
+    if (!task) return null;
+    const own = db.prepare('SELECT * FROM checkpoints WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(task.id);
+    const its = task.project_id ? db.prepare('SELECT * FROM checkpoints WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(task.project_id) : undefined;
+    found = resumeOf([own, its].filter(Boolean), task);
+  } else {
+    found = db.prepare('SELECT * FROM checkpoints WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(projectId) ?? null;
+  }
+  return found ? resumeView(found, now, options) : null;
 }
