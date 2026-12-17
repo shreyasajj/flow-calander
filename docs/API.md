@@ -1147,7 +1147,7 @@ Every task returned (`GET /api/tasks`, the `task` of each reply) carries the fou
 |---|---|---|---|
 | `blocked` | it has open tasks and each has a wait in force | "Everything in it waits." | `waiting_tasks` |
 | `no_next` | no open task | "No next step." | – |
-| `no_time_ahead` | an open task with no date and no wait has minutes left, no block of the project starts within 7 days, and the plan is not stale | "No time planned in the next seven days." | `left_minutes` |
+| `no_time_ahead` | an open task with no date and no wait, able to start within 7 days (no `earliest_start_ts` 7 days or more ahead; 8b review L6), has minutes left, no block of the project starts within 7 days, and the plan is not stale | "No time planned in the next seven days." | `left_minutes` |
 | `untouched` | its last activity (else `created_at`) is 21 days or more ago | "Not touched for 3 weeks." (whole weeks) | `days` |
 | `nearly_done` | one or two open tasks, 120 minutes or less left, not `blocked`, and some of its work done: a task completed, minutes done on an open task, or a focus session on one of its tasks (8b review L5: a new project with one small task is not nearly done) | "Nearly done: 45 minutes left in 1 task." | `open_tasks`, `left_minutes` |
 

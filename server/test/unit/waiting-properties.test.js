@@ -598,7 +598,9 @@ function walk(seed) {
         const mine = open.filter((t) => t.project_id === p.id);
         const left = (t) => Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
         const leftAll = mine.reduce((a, t) => a + left(t), 0);
-        const free = mine.filter((t) => t.deadline_ts === null && !waits.has(t.id)).reduce((a, t) => a + left(t), 0);
+        // Free: no date, no wait, able to start within the seven days (review L6).
+        const free = mine.filter((t) => t.deadline_ts === null && !waits.has(t.id) && !(t.earliest_start_ts >= now + 7 * DAY)).reduce((a, t) => a + left(t), 0);
+        if (mine.some((t) => t.deadline_ts === null && !waits.has(t.id) && t.earliest_start_ts >= now + 7 * DAY)) L.tally('a project with free work that starts after the week');
         const starts = db.prepare(`SELECT MIN(b.start_ts) AS at FROM schedule_blocks b JOIN tasks t ON t.id = b.task_id WHERE t.project_id = ? AND b.end_ts > ?`).get(p.id, now).at;
         const want = [];
         if (p.status === 'active') {
@@ -686,7 +688,7 @@ const TALLIES = ['a wait on a person begun', 'a follow-up set', 'a wait on a per
   'the awaited task ended: done', 'the awaited task ended: complete', 'the awaited task ended: delete', 'a task reopened', 'a circle brought back by an undo', 'a session on a waiting task',
   'a follow-up said', 'a follow-up said quietly', 'a follow-up held', 'a follow-up answered: arrived', 'a follow-up answered: later', 'a follow-up answered twice: arrived', 'a follow-up answered twice: later',
   'a follow-up answered after the wait changed', 'a follow-up answered after its row was gone', 'the open loops read complete', 'the open loops read not complete', 'a mark: blocked', 'a mark: no_next', 'a mark: no_time_ahead', 'a mark: untouched',
-  'a mark: nearly_done', 'a small project with nothing done yet', 'a wait undone', 'a release judged against a fresh plan', 'an undo', 'a restart', 'an open task unplaced with a fresh plan', 'a home: starts_later', 'a home: plan_due', 'a home: date_does_not_fit', 'active projects read', 'active projects with no time ahead'];
+  'a mark: nearly_done', 'a small project with nothing done yet', 'a project with free work that starts after the week', 'a wait undone', 'a release judged against a fresh plan', 'an undo', 'a restart', 'an open task unplaced with a fresh plan', 'a home: starts_later', 'a home: plan_due', 'a home: date_does_not_fit', 'active projects read', 'active projects with no time ahead'];
 
 test('the walk is not trivial', () => {
   // Floors a little under the measured default walk (24 seeds, 2026-12-17: 209, 125, 34, 57, 42, 1, 77, 11, 3, 8, 7, 7, 6, 13, 5,

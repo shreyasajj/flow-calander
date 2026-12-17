@@ -9,7 +9,7 @@ import { profileValues } from './profile.js';
 import { quoted } from './journal.js';
 import { planAfter } from './focus-sessions.js';
 import { PROJECT_COLORS } from './projects.js';
-import { STATES, workOf, nextTaskOf, limitFacts, overLimitWords, nextOf, resumeOf, resumeView, notPlannedOf, plannable, marksOf } from './portfolio.js';
+import { STATES, workOf, nextTaskOf, limitFacts, overLimitWords, nextOf, resumeOf, resumeView, notPlannedOf, plannable, marksOf, AHEAD_DAYS } from './portfolio.js';
 import { getKv } from './plan-store.js';
 import { waitingOf, circularOf, waitView, CHAIN_MAX } from './waiting.js';
 
@@ -53,7 +53,7 @@ function listFacts(db, id = null) {
   const args = id === null ? [] : [id];
   const byProject = (rows) => new Map(rows.map((r) => [r.project_id, r]));
   const open = new Map();
-  for (const t of db.prepare(`SELECT id, title, project_id, status, priority, duration_minutes, done_minutes, deadline_ts, created_at FROM tasks
+  for (const t of db.prepare(`SELECT id, title, project_id, status, priority, duration_minutes, done_minutes, deadline_ts, earliest_start_ts, created_at FROM tasks
     WHERE project_id IS NOT NULL AND status IN ('todo', 'in_progress')${one('project_id')}`).all(...args)) open.set(t.project_id, [...(open.get(t.project_id) ?? []), t]);
   return {
     projects: db.prepare(`SELECT * FROM projects WHERE 1 = 1${one('id')} ORDER BY created_at, rowid`).all(...args),
@@ -88,7 +88,9 @@ function viewOf(p, facts, blocks, { now, stale }) {
   const times = [facts.started.get(p.id)?.at, facts.completed.get(p.id)?.at, last?.created_at, p.status_at].filter((x) => x != null);
   const starts = tasks.map((t) => firstStarts(blocks).get(t.id)).filter((x) => x !== undefined);
   const waits = tasks.filter((t) => facts.waiting.has(t.id));
-  const free = tasks.filter((t) => t.deadline_ts == null && !facts.waiting.has(t.id)).reduce((sum, t) => sum + Math.max(0, (t.duration_minutes ?? 0) - (t.done_minutes ?? 0)), 0);
+  // Free work: no date, no wait, and able to start within the days a mark looks at (review L6).
+  const ahead = now + AHEAD_DAYS * DAY;
+  const free = tasks.filter((t) => t.deadline_ts == null && !facts.waiting.has(t.id) && (t.earliest_start_ts == null || t.earliest_start_ts < ahead)).reduce((sum, t) => sum + Math.max(0, (t.duration_minutes ?? 0) - (t.done_minutes ?? 0)), 0);
   const worked = facts.started.get(p.id)?.at != null || facts.completed.get(p.id)?.at != null || tasks.some((t) => t.done_minutes > 0);
   const view = {
     ...p,

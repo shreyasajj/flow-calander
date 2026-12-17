@@ -227,6 +227,25 @@ test('each project row gains waiting_tasks, next_block_at and its marks, read al
   assert.deepEqual(projectView(db, now, 'old').marks.map((m) => m.kind), ['untouched']);
 });
 
+test('review L6: work that cannot start within the seven days is no "No time planned in the next seven days"', () => {
+  const { db, deps, project, task } = setup();
+  const now = at(0, 8);
+  project('later', { status_at: now - H });
+  project('soon', { status_at: now - H });
+  task('l1', { project_id: 'later', duration_minutes: 600 });
+  task('l2', { project_id: 'later', duration_minutes: 600 });
+  task('l3', { project_id: 'later', duration_minutes: 600 });
+  task('s1', { project_id: 'soon', duration_minutes: 600 });
+  task('s2', { project_id: 'soon', duration_minutes: 600 });
+  task('s3', { project_id: 'soon', duration_minutes: 600 });
+  db.prepare("UPDATE tasks SET earliest_start_ts = ? WHERE project_id = 'later'").run(now + 10 * 24 * H);
+  db.prepare("UPDATE tasks SET earliest_start_ts = ? WHERE project_id = 'soon'").run(now + 6 * 24 * H);
+  replan(db, 'test', now, deps, { inputsChanged: true });
+  db.prepare("DELETE FROM schedule_blocks WHERE task_id IN ('s1', 's2', 's3')").run();
+  assert.deepEqual(projectView(db, now, 'later').marks, [], 'it starts in ten days: nothing in the week can be asked of it');
+  assert.deepEqual(projectView(db, now, 'soon').marks.map((m) => m.kind), ['no_time_ahead'], 'it may start within the week and nothing is planned');
+});
+
 test('review L5: "Nearly done" only once some of its work was done: a task completed, minutes done, or a session on it', () => {
   const { db, deps, project, task } = setup();
   const now = at(0, 8);
