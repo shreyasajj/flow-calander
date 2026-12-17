@@ -19,7 +19,7 @@ import { readPlan } from './plan-store.js';
 import { waitSaid, waitingListWords, NO_OPEN_TASK, TWO_WAYS } from './waiting.js';
 import { GROUPS } from './loops.js';
 import { bare, nameFit, plainWords, decide, refersTo } from './naming.js';
-import { workedWords, whichWords, optionDetails, manyWords as manyCalled, CANCELLED, GONE, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, fileWords, doneWords, deferSummary, fileSummary } from './said-words.js';
+import { workedWords, whichWords, optionDetails, manyWords as manyCalled, CANCELLED, GONE, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, sameStartWords, fileWords, doneWords, deferSummary, fileSummary } from './said-words.js';
 import { subjectOf } from './said-context.js';
 import { memorySaid, foundWords, REMEMBERED, ASK_WORDS, TOO_LONG, NO_SESSION } from './memory.js';
 
@@ -865,7 +865,7 @@ function taskAnswer(db, intent, text, deps) {
   } else body = { status: 'done' };
   const out = deps.changeTask(now, task, body, edit);
   const data = { task_id: task.id, journal: out.journal };
-  if (!out.journal) return { ...none(`${capital(sameWords(intent, task))} ${UNCHANGED}`, data), items };
+  if (!out.journal) return { ...none(`${capital(sameWords(intent, task, now))} ${UNCHANGED}`, data), items };
   const after = withNotPlanned(db, db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id));
   // What the plan now says of it: an issue that names it, or that it is not planned.
   const issue = readPlan(db).issues.find((i) => i.task_id === task.id)?.kind ?? null;
@@ -877,7 +877,7 @@ function taskAnswer(db, intent, text, deps) {
   return { spoken, topic: intent, action: 'updated', items, data };
 }
 /** A change that changed nothing (it was so already). */
-const sameWords = (intent, task) => ({ task_defer: `${q(task.title)} already starts so.`, task_file: `${q(task.title)} is already there.`, task_done: `${q(task.title)} is already done.` }[intent]);
+const sameWords = (intent, task, now) => ({ task_defer: sameStartWords(task, now), task_file: `${q(task.title)} is already there.`, task_done: `${q(task.title)} is already done.` }[intent]);
 
 // ---------- 8a: projects and notes by voice ----------
 

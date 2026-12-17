@@ -124,6 +124,8 @@ export const deferWords = (task, now, issue) => {
   const passed = task.deadline_ts != null && task.deadline_ts <= now ? ` It was due ${passedName(task.deadline_ts, now)}.` : '';
   return `${start}${passed}${issueSaid(issue)} ${GO_BACK}`;
 };
+/** A start already so (review L10): "‘Report’ already starts no earlier than Friday." / "can already start any day." */
+export const sameStartWords = (task, now) => (task.earliest_start_ts === null ? `${q(task.title)} can already start any day.` : `${q(task.title)} already starts no earlier than ${dayName(task.earliest_start_ts, now)}.`);
 /** After a filing: and when its project is not active, that it is not planned. */
 export const fileWords = (task, project, notPlanned) => `${q(task.title)} is now in ${q(project)}.${notPlanned ? ` ${notPlanned}` : ''} ${GO_BACK}`;
 /** After a task marked done. */

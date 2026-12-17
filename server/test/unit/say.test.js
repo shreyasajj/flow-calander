@@ -898,6 +898,14 @@ test('to a day after its date: refused, nothing written (AS7); "not today" is to
   assert.equal(v.lines('task.defer').at(-1).summary, '‘Report’ may start any day');
 });
 
+test('review L10: a start already so is said in plain words, the day named', async () => {
+  const v = voiced();
+  await v.call('move report to tomorrow');
+  assert.equal((await v.call('push report to tomorrow')).body.spoken, '‘Report’ already starts no earlier than tomorrow. Nothing was changed.');
+  await v.call('do report today');
+  assert.equal((await v.call('move report to today')).body.spoken, '‘Report’ can already start any day. Nothing was changed.');
+});
+
 test('review M8: a task whose date has passed may be put off; Flow says when it was due, by its date', async () => {
   const v = voiced();
   const due = Date.UTC(2030, 0, 4, 12);
