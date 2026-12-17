@@ -1075,7 +1075,7 @@ A note: `{ id, project_id, task_id, session_id, capture_id, text, next, source, 
 | `GET /api/resume` | `?task_id=` or `?project_id=` (exactly one) | `{ resume: { checkpoint_id, at, text, next, said } \| null }`. Writes nothing |
 
 - **Where a note belongs** when the request names nothing: the open session's task; else the task of the session that ended most recently within 30 minutes; else `400 needs_subject`. A note on a task takes the task's project at that moment and keeps it if the task moves later.
-- Acts `checkpoint.add` ("Note kept for ‘Flow’"), `checkpoint.update`, `checkpoint.delete`: each one act, each undoable; none replans. Deleting a task removes its notes that have no project and releases (`task_id: null`) those with one, in the task's act.
+- Acts `checkpoint.add` ("Note kept for ‘Flow’"), `checkpoint.update`, `checkpoint.delete`: each one act, each undoable; none replans. Deleting a task removes its notes that have no project and releases (`task_id: null`) those with one, in the task's act. Undoing a task's creation does the same in the undo's act, so a note kept for the task meanwhile is never left pointing at no task (a later change of a note with no subject left is summed up as "Note changed" / "Note deleted").
 - **The resume** of a task: its newest note, or its project's newest when that is newer (two indexed reads, no scan); of two notes made at one instant, the later stored. `said`: "Last time, <day and time>: <next>", or without `next` "Last time, <day and time>, you said: <the first 30 words>…". Nothing else is in it.
 
 ### 4g.5 Where it shows
