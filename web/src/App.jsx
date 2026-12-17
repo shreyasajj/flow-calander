@@ -162,6 +162,13 @@ export default function App() {
   // Moved after every undo, so Remembered reads its list again (an undo there is the undo line's).
   const [undoCount, setUndoCount] = useState(0);
   const [toast, setToast] = useState('');
+  // A toast for `ms`: its timer clears only itself, never one shown after it (review L6).
+  const toastShown = useRef(0);
+  const showToast = useCallback((msg, ms = 3000) => {
+    const mine = ++toastShown.current;
+    setToast(msg);
+    setTimeout(() => { if (toastShown.current === mine) setToast(''); }, ms);
+  }, []);
   const [offlineSince, setOfflineSince] = useState(null); // timestamp of the snapshot being shown
   // The last full load: the server's revision then (null: an older server without one), what waits
   // then (`waiting`, 7b; null without it) and when.
@@ -219,15 +226,15 @@ export default function App() {
       const answers = [];
       flushCaptureQueue((said) => answers.push(said)).then((n) => {
         syncDevice();
+        // The last answer, with how many more there were: one toast holds one sentence (review L6).
         if (answers.length) {
-          setToast(answers.join(' '));
-          setTimeout(() => setToast(''), 3000);
+          showToast(answers.length > 1 ? `${answers.at(-1)} (and ${answers.length - 1} more)` : answers[0]);
         }
         if (n) refresh().catch(() => {});
       }).catch(() => {});
     }
     return data;
-  }, [apply, syncDevice]);
+  }, [apply, syncDevice, showToast]);
 
   // Travelled? Move the plan to this device's time zone (see timezone.js).
   const followDeviceZone = useCallback(async ({ settings }) => {
@@ -236,10 +243,9 @@ export default function App() {
     try {
       await put('/settings', { timeZone: zone });
       await refresh();
-      setToast(`Time zone changed to ${zone.replace(/_/g, ' ')} — plan updated`);
-      setTimeout(() => setToast(''), 4000);
+      showToast(`Time zone changed to ${zone.replace(/_/g, ' ')} — plan updated`, 4000);
     } catch { /* offline: try again on the next refresh */ }
-  }, [refresh]);
+  }, [refresh, showToast]);
 
   // Shared text opens the voice/AI modal prefilled, ready to turn into a task. Before anything
   // else (a sign-in, a reload, a request that fails) it is kept on this device, and it is offered
@@ -439,10 +445,7 @@ export default function App() {
     return () => { live = false; clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
   }, [authState, refresh, offlineSince, followDeviceZone, readToday, readWaiting]);
 
-  const notify = useCallback((msg) => {
-    setToast(msg);
-    setTimeout(() => setToast(''), 3000);
-  }, []);
+  const notify = useCallback((msg) => showToast(msg), [showToast]);
 
   // Today, as the server describes it, and whether it can be started now: day shape on, not started
   // yet, and the server reachable.

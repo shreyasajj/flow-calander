@@ -1073,6 +1073,33 @@ describe('<App> captures kept on the device', () => {
     expect(calls(server, 'POST', '/capture')[0].body.captured_at).toBe(waiting[0].queued_at);
   });
 
+  it('several answers sent from the queue: the last is said, with how many more; its timer clears only itself (review L6)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    localStorage.setItem('flow_capture_queue', JSON.stringify([
+      { ...waiting[0], key: 'k1', text: 'the dishes are done' },
+      { ...waiting[0], key: 'k2', text: 'I took out the trash' },
+      { ...waiting[0], key: 'k3', text: 'I watered the plants' },
+    ]));
+    const spoken = { k1: 'Dishes done. Next due tomorrow.', k2: 'Trash done. Next due in 3 days.', k3: 'Plants done. Next due in 3 days.' };
+    installFakeServer({ routes: {
+      'POST /capture': (req) => ({ ...envelope, spoken: spoken[req.body.idempotency_key], results: [{ type: 'answer', action: 'none', topic: 'upkeep_done', items: [], data: null }] }),
+      'POST /tasks': { task: {} },
+    } });
+    render(<App />);
+    expect(await screen.findByText('Plants done. Next due in 3 days. (and 2 more)')).toHaveClass('toast');
+    act(() => { vi.advanceTimersByTime(2000); });
+    // Another toast before the first's three seconds are up keeps its own three.
+    await user.click(sidebar().getByRole('button', { name: '+ New task' }));
+    await user.type(screen.getByPlaceholderText('Task name'), 'Pay rent');
+    await user.click(screen.getByRole('button', { name: 'Add & schedule' }));
+    expect(await screen.findByText('Schedule updated')).toHaveClass('toast');
+    act(() => { vi.advanceTimersByTime(1500); });
+    expect(screen.getByText('Schedule updated')).toHaveClass('toast');
+    act(() => { vi.advanceTimersByTime(1600); });
+    expect(screen.queryByText('Schedule updated')).toBeNull();
+  });
+
   it('words the server refused are listed in the inbox to copy or discard', async () => {
     localStorage.setItem('flow_capture_queue', JSON.stringify([{ ...waiting[0], text: 'far too long' }]));
     installFakeServer({ routes: { 'POST /capture': fail(400, 'Text is longer than 8000 characters') } });
