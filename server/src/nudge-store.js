@@ -391,15 +391,23 @@ function releaseWait(db, now, deps, task, { actor, captureId }) {
 }
 
 /**
- * A wait said by voice (8b Task 23): waiting_on and, when said, the follow-up, one act (task.wait),
- * then the plan. Throws WaitError for a value refused. → { task, schedule, journal }
+ * A change of a task's wait as one act (8b Task 23: a wait said by voice), as the task route names it:
+ * `body` holds any of waiting_on, follow_up_ts, after_task_id (checked against the open tasks: a
+ * circle is refused). task.release when nothing waits after it; task.wait otherwise, its line the
+ * follow-up alone when only that changed. Then the plan. Throws WaitError for a value refused.
+ * → { task, schedule, journal }
  */
 export function waitOn(db, now, deps, taskId, body, { actor = 'user', captureId } = {}) {
   return db.transaction(() => {
-    const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
-    const fields = waitFields(task, body, now);
-    const after = fields.after_task_id && db.prepare('SELECT title FROM tasks WHERE id = ?').get(fields.after_task_id)?.title;
-    return waitAct(db, now, deps, task, fields, { verb: 'task.wait', summary: waitSummary({ title: task.title, on: fields.waiting_on, after }), actor, captureId });
+    const byId = db.prepare('SELECT * FROM tasks WHERE id = ?');
+    const task = byId.get(taskId);
+    const fields = waitFields(task, body, now, { get: (id) => byId.get(id) });
+    if (fields.waiting_on === null && fields.after_task_id === null) return waitAct(db, now, deps, task, fields, { verb: 'task.release', summary: releaseSummary(task.title), actor, captureId });
+    const same = (task.waiting_on ?? null) === fields.waiting_on && (task.after_task_id ?? null) === fields.after_task_id;
+    const after = fields.after_task_id && byId.get(fields.after_task_id).title;
+    const summary = !same ? waitSummary({ title: task.title, on: fields.waiting_on, after })
+      : fields.follow_up_ts === null ? `No follow-up for ${quoted(task.title)}` : followUpSummary(task.title, fields.follow_up_ts);
+    return waitAct(db, now, deps, task, fields, { verb: 'task.wait', summary, actor, captureId });
   })();
 }
 

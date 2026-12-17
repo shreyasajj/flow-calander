@@ -1095,3 +1095,17 @@ test('8b: a wait said by voice is one act with its follow-up, planned after, und
   db.prepare("UPDATE tasks SET after_task_id = NULL, waiting_on = 'Ann' WHERE id = 'report'").run();
   assert.deepEqual([verbOf(endWait(db, T0 + 4 * MIN, deps, 'report').journal), db.prepare("SELECT waiting_since FROM tasks WHERE id = 'report'").get().waiting_since], ['task.release', null]);
 });
+
+test('8b: the wait service puts a task after another, refuses a circle, names a follow-up alone and a release as such', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }] });
+  const verbOf = (j) => db.prepare('SELECT verb FROM journal WHERE id = ?').get(j.id).verb;
+  const after = waitOn(db, T0, deps, 'a', { after_task_id: 'b' });
+  assert.deepEqual([verbOf(after.journal), after.journal.summary, after.task.waiting_since], ['task.wait', '‘A’ waits until ‘B’ is done', T0]);
+  assert.throws(() => waitOn(db, T0, deps, 'b', { after_task_id: 'a' }), (e) => e.fields?.after_task_id === 'circular');
+  const on = waitOn(db, T0 + MIN, deps, 'a', { waiting_on: 'Sam' });
+  const follow = waitOn(db, T0 + 2 * MIN, deps, 'a', { follow_up_ts: T0 + DAY });
+  assert.equal(follow.journal.summary, 'Follow-up for ‘A’ on Tuesday 8 January');
+  assert.equal(waitOn(db, T0 + 3 * MIN, deps, 'a', { follow_up_ts: null }).journal.summary, 'No follow-up for ‘A’');
+  const off = waitOn(db, T0 + 4 * MIN, deps, 'a', { waiting_on: null, after_task_id: null });
+  assert.deepEqual([verbOf(off.journal), off.journal.summary, off.task.waiting_since, on.task.waiting_since], ['task.release', '‘A’ no longer waits', null, T0]);
+});
