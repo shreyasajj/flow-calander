@@ -35,8 +35,8 @@ How to read this document:
 | 15 | Checkpoints | – | – | Everything | P8 |
 | 16 | Activity awareness | – | – | Everything | P12 |
 | 17 | Location and travel | – | – | Everything | P4 (manual buffers), P12 |
-| 18 | Energy | – | – | Everything | P10 |
-| 19 | Household maintenance | Flexible repeating events can stand in for chores | – | Rolling maintenance model | P10 |
+| 18 | Energy | P10: low or not for the owner's day, said or tapped; light work first in the next action; a break as time off | Six categories and meal windows not built (challenged) | Activity requirement learned from use; sensors (P12) | P10 |
+| 19 | Household maintenance | P10: items with every / at most days, a daily budget, today's few derived, said done by rule, a starter list | Location (P12); no log, no seasons, no reminders (challenged) | – | P10 |
 | 20 | Open loops | At-risk badge on tasks | – | Tracker, "am I forgetting anything" | P8 |
 | 21 | Capacity and overload | `unscheduledMinutes` per task | – | Utilisation target, overload detection, trade-offs | P3, P4, P5 |
 | 22 | Learning | `completed_at` is stored | – | Everything | P11 |
@@ -172,6 +172,8 @@ Missing. Blocks are packed back to back with each other and with events; there i
 
 *Status after P4:* with day shape on, blocks form sessions of a preferred length with a break after each, gaps between kinds of activity follow a transition table (context categories of §14 on tasks), small tasks wait for what is left, and a hard deadline may shorten breaks and says so. The focus-session lifecycle (start, extend, interrupt) is P6; checkpoints P8; energy P10.
 
+*Status after P10 (§18):* energy is low or not, for the owner's day, said ("I'm tired", "I didn't sleep well") or tapped (**I'm tired today**), and over by itself at the rollover (`energy-store.js`). Low changes the next action only: light work first, a planned block of undated, unowed work gives way to a light task and stays one tap away, anything owed keeps its place; no block moves (`SCHEDULING.md` §9d). "I want something easy" names light tasks; "I need a break" and "I'm not ready to start yet" are time off for the break length. Not built, each recorded against its requirement (`ARCHITECTURE.md` §12 items 49–52, 54): six energy categories (light or not is derived), energy in placement, a "high" state, meal windows. Activity sensors are P12.
+
 ### §16 Activity, §17 Location and travel
 
 Missing. No location field exists on any table.
@@ -181,6 +183,8 @@ Missing. No location field exists on any table.
 ### §19 Household maintenance
 
 Missing as a model. A flexible repeating event ("clean kitchen, daily, flexible") is the nearest existing tool (`server/src/recurrence.js:101-133`), but it has no notion of "done early", last completion or urgency.
+
+*Status after P10:* a rolling model built (`upkeep.js`, `upkeep-store.js`, `API.md` §4j): an item is a name, every N days, at most M days, minutes, a note and Pause, with its last date; what is due and today's few (the most due that fit the daily budget, 25 minutes by default) are derived when read and shown on Today, in the morning brief and when asked; "I cleaned the kitchen" and "the dishes are done" are recorded by rule on every path, dated when said; a tick removes a chore and never brings another in (S-11). Ten starter items are offered while none exists. Not built, each recorded against its requirement (`ARCHITECTURE.md` §12 items 45–48, 53): a log (one date per item), a block or calendar row for a session, time reserved in the plan (Decision 3, reopened by M3: in about 18% of readings the day's free time was less than the session), reminders, seasons (Pause instead), supplies (one note). Location is P12.
 
 ### §20 Open loops, §21 Capacity
 

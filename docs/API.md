@@ -317,6 +317,12 @@ Behaviour:
    - `open_loops` gains "what is open", "what's still open", "what is on my plate": the same answer, word for word.
    - Aliases: `undo` gains "I changed my mind"; `resume` gains "let's continue where we left off", "continue where I left off"; a leading "actually" is dropped as "please" is.
    - A `say` token may say all of these (it reaches no route of §4i); a `capture` token's "remember that …" is a memory.
+6h. From P10, the home kept up and a tired day (§4j), by rule on every path; no model is asked. The acts are under the rules of point 6b (one act of whoever said it; once per sentence; "undo that" reaches them), except that a chore said is never too late: it is dated when it was said (`captured_at`, never later than now). The reads write nothing but the command row. The table of forms and answers is §4j.5.
+   - `energy_low` ("I'm tired", "I'm exhausted", "I didn't sleep well", "I slept badly", "I have no energy"): low for the owner's day, then the next action as read after it. `energy_normal` ("I'm feeling productive", "I'm not tired anymore", "back to normal"): ends low, or, when not low, only says the next action.
+   - `easy_now` ("I want something easy", "anything easy", "what can I do that's easy"): at most two light tasks that can be done now; writes nothing.
+   - `time_off` gains "I need a break" and "I'm not ready (to start) (yet)": time off for the profile's `recovery.minutes` (45 by default), checked and undone as "clear the next hour" is; with a focus session running, "I need a break" is `focus_pause`.
+   - `upkeep_done` ("I cleaned the kitchen and did the laundry", "the dishes are done", and the task forms "mark X as done", "I finished X", "X is done" when X names no open task): tried last, only where the sentence would otherwise be a thought, after the rule that keeps a sentence naming another day a thought. `upkeep_list` ("what needs doing at home", "what should I clean", "what chores are due", "what's due at home", "what needs cleaning").
+   - A `say` token may say all of these; a `capture` token's chore said is recorded (never from shared text); no token reaches the routes of §4j.
 7a. From 9a, `only: "command"` (the dialog's first step): when the sentence is not a command now (after the question that lives is tried), `200 { "ok": true, "not_command": true, "capture": null, "results": [], "spoken": "" }`, and nothing is stored or written; a command is answered as ever. Any other value of `only` is `400` with `fields: { only: "invalid" }`.
 8. There is no assistant turn and no `conversation_id` continuity (9a: one thread, the context of point 6g; `ARCHITECTURE.md` §6).
 
@@ -347,7 +353,7 @@ Intents available by phase:
 | P7 | Built (7b): the sentences of point 6d ("anything I should know", "what did you say", "why did you say that", "not now", "got it", "let it slip", "start it", "be quiet", "you can talk again", "brief me", "how did today go") | `nudge-voice.js`, `briefing.js` |
 | P8 | Built (8a): the sentences of point 6e ("checkpoint: …", "save my progress …", "where was I", "what are my projects", "pause project X", "activate project X"). Built (8b): the sentences of point 6f ("am I forgetting anything", "what am I waiting on", "I'm waiting on Sam for the report", "the report is back", "it's here", "ask me in a week"). Not built: "what projects should I finish", "am I taking on too much" (the marks and the limit's line in the answer to "am I forgetting anything" stand in) | `projects-store.js`, `portfolio.js` (8a); `loops.js`, `loops-store.js`, `waiting.js`, `nudge-voice.js` (8b) |
 | P9 | Built (9a): the sentences of point 6g ("move that to tomorrow", "add that to the Flow project", "mark that done", "the second one", "remember that …", "what do I know about …", "what did I do yesterday", "what is open", "I changed my mind") | `naming.js`, `said-context.js`, `tasks-store.js`, `memory-store.js` |
-| P10 | "I cleaned the …", "I'm tired", "I want something easy" | Maintenance log, energy state |
+| P10 | Built: the sentences of point 6h ("I cleaned the kitchen", "the dishes are done", "what needs doing at home", "I'm tired", "I'm feeling productive", "I want something easy", "I need a break", "I'm not ready to start yet"). No maintenance log and no energy scale (§4j) | `upkeep.js`, `upkeep-store.js`, `energy.js`, `energy-store.js`, `next-action.js` |
 | P12 | "I'm heading home", "I'm at the office" | Location declaration |
 
 ### Tokens
@@ -1255,6 +1261,84 @@ Refusals, each `{ error, code }` (review L5: the codes the routes send): `400` w
   - *Settings → AI* (`components/Settings.jsx`), with `can.assistant`: under the model's address, **What the model is sent** (`GET /api/ai/sent`, in the server's words, and what it is never sent); with `address_local: false`, "This address is not on your network. What you say, your projects' names and the titles of your events and planned work are sent there." in place of "Nothing leaves your machines." The list is folded closed; that line stays in view. With `speech_local: false`, under the speech address, "This address is not on your network. What you say is sent there to be written down." and no "Nothing leaves your machines." Saving the settings reads `GET /api/ai/sent` again.
 - **The app** (`flow_calendar_app`): the page above arrives with the next build; a native request to open `remember` becomes `/?do=remember` (A1, `APP.md` §4). The launcher shortcut and the tile's answer without opening Flow need Java (AJ8, AJ9; not built).
 
+## 4j. P10: upkeep and a tired day (built, firm)
+
+No model call is added, no block moves and nothing rings. Every write is one act of the journal, the owner's (or a token's, with its capture), and can be undone; none of them stores a plan, and neither does its undo (`undo.js` `NOT_PLANNED`). Neither table is in any prompt (`prompt-manifest.js` `NEVER`).
+
+### 4j.1 An item, and its state
+
+`{ id, name, every_days, max_days, minutes, note, paused, last_done_at, state, days_since, due_day }`. `name`: 1 to 60 characters once trimmed, with at least one content word; unique by its words (`plainWords`: "Kitchen!" and "kitchen" are one name). `every_days`: 1 to 365. `max_days`: at least `every_days`, at most 730; `2 × every_days` when not given. `minutes`: 5 to 240, in fives. `note`: up to 200 characters (`''` by default). `paused`: a boolean. `last_done_at`: ms, or `null` (never done). At most 60 items.
+
+Derived when read, never stored (`upkeep.js` `stateOf`), with days counted as calendar dates of the owner's day (the rollover), never as 24-hour spans: `state` is `paused`, `done_today`, `fresh` (not yet due), `due` (`days_since ≥ every_days`) or `over` (`days_since ≥ max_days`, past its longest gap); an item never done is due the day it is made. `due_day` is the day last done plus `every_days`.
+
+**Today's few** (`sessionOf`, a reading): `{ budget_minutes, done_minutes, session: [{ id, name, minutes }], session_minutes, past: [{ id, name, minutes }], more_due, done_today: [{ id, name, minutes }] }`. The session is the most due first (past the gap first, then the share of the interval gone, then days, name, id), stopping at the **first** item that does not fit what is left of the budget after today's done minutes; an item longer than the whole budget is never in a session. Items past their longest gap that are not in it are listed in `past`, never added. `more_due` counts the due items in neither. A done never brings another item in (S-11, UP4). The budget is the profile key `upkeep.minutes` (default 25, 5 to 120 in fives), written with `PUT /api/profile { values: { "upkeep.minutes": n } }`; it replans as any key does, but no plan is stored since upkeep is no planner input.
+
+### 4j.2 Routes (full sign-in; no token reaches them)
+
+| Route | Body | Reply |
+|---|---|---|
+| `GET /api/upkeep` | – | `{ budget_minutes, load_minutes, items, today, starter? }`: `items` in the order of urgency, then those not due by their due day, then paused; `today` as §4j.1; `load_minutes` = Σ `minutes / every_days` over items not paused, rounded up (said beside the budget, never enforced); `starter` (ten items: Dishes 1/2/5, Kitchen 3/6/10, Laundry 7/10/20, Bedroom 7/14/10, Vacuuming 7/14/15, Bathroom 7/14/20, Trash 3/5/5, Tidying 4/8/10, Deep clean 30/45/60, Appliance care 90/120/30, as every/at most/minutes; load 25) only while no item exists. Reading writes nothing |
+| `POST /api/upkeep` | one item's fields, or `{ items: [fields…] }` (1 to 20) | `201 { items, journal }`, one act `upkeep.add` for all ("‘Kitchen’ added", "10 things to keep up at home added"); any refused, none written |
+| `PATCH /api/upkeep/:id` | any of `name`, `every_days`, `max_days`, `minutes`, `note`, `paused` | `{ item, journal }`, one act `upkeep.change` ("‘Kitchen’ changed"); the same values write nothing (`journal: null`) |
+| `DELETE /api/upkeep/:id` | – | `{ ok: true, journal }`, one act `upkeep.delete` ("‘Kitchen’ removed") |
+| `POST /api/upkeep/:id/done` | `{ at? }` (ms; now when absent) | `{ item, today, journal }`, one act `upkeep.done` ("‘Kitchen’ done"). Already done on that day, or a time not after the one stored: nothing written, `{ item, today, journal: null, already: true }` |
+
+**Refusals as the routes send them**, each `{ error, code, fields? }` (the codes are their own, as memories' are, not `invalid_request`):
+
+| Status | `code` | When | `fields` |
+|---|---|---|---|
+| `400` | `invalid` | A field out of its range or of the wrong type; a body that is not an object; `{ items }` not 1 to 20; `at` not an integer | `{ "<field>": "invalid" }`; for several items keyed `items.<i>.<field>` (`items.2.minutes`); `{ items: "invalid" }` for the count; `{ at: "invalid" }` |
+| `404` | `not_found` | No such item | – |
+| `409` | `taken` | A name already kept (or two of one name in the same request) | `{ name: "taken" }`, or `items.<i>.name` |
+| `409` | `full` | More than 60 items would be kept | `{ items: "full" }` |
+| `400` | `before` | `at` on an earlier day than the one stored | `{ at: "before" }` |
+| `400` | `future` | `at` after now | `{ at: "future" }` |
+
+Without a sign-in, `401`; with any token, `403`.
+
+### 4j.3 A tired day
+
+`POST /api/day/energy { level: "low" | "normal" }` (full sign-in) → `{ energy: { low, since, until }, journal }`, one act `energy.set` ("Taking it easy today", "Back to normal"); the level already held writes nothing (`journal: null`). Any other `level` is `400` with `code: "invalid_request"` and `fields: { level: "invalid" }`, as the other routes of `/api/day` answer. Low belongs to the owner's day (`day_energy`, keyed by the day after the rollover) and is over by itself at the next rollover, with no write (EN5). `since` is when it was said, `until` the end of that day; both `null` when not low. Only the owner's sentence or tap writes it (EN8).
+
+What low changes is the next action only (`SCHEDULING.md` §9d): light work first, and a planned block of undated, unowed work gives way to a light task, staying the first alternative; anything owed keeps its place. Its reason term is `easy_now`, said "It is easy, for a tired day." No block, nudge or date changes.
+
+### 4j.4 What the server says about itself
+
+- `GET /api/today` gains `upkeep` (§4j.1's reading, or `null` while no item exists) and `energy: { low, since, until }`; `can` gains `upkeep: true` and `energy: true`; `next_action.reason` may hold `{ term: "easy_now" }`.
+- `GET /api/status` gains `upkeep: { items, due, past }`: counts of the items not paused (`due` includes `past`). No name, and nothing about energy. A `read` token sees these three numbers.
+- `GET /api/briefing`: the morning gains `{ term: "upkeep", items: [{ id, name }], minutes, past, said }` ("At home: trash, dishes and 1 more, about 20 minutes.", at most two named) and, as a line of its own, `{ term: "upkeep_past", items, said }` ("Deep clean is past its longest gap.", at most two named, nothing counted); the evening gains `{ term: "upkeep_done", items, said }` ("At home: kitchen and laundry done."). All three give way first when words run short. Nothing about a chore not done is ever said. With no item, every brief is as it was.
+
+### 4j.5 The sentences
+
+| Intent | Forms | Answer |
+|---|---|---|
+| `energy_low` (writes once) | "I'm / I am / I feel / I'm feeling [really / so / very / too] tired / exhausted / worn out / wiped out / low on energy [today]"; "I didn't sleep well / much / enough [last night]"; "I slept badly [last night]"; "I have no energy [today]" | "Taking it easy today. What has a date stays where it is." and the next action's sentence. Already low: "You said so at 9 AM. Nothing was changed." and the same |
+| `energy_normal` (writes when low) | "I'm / I am feeling productive / better / rested / good"; "I feel …"; "I'm productive / rested / full of energy"; "I'm not tired anymore"; "back to normal" | Low: "Back to the plan." and the next action's sentence. Not low: the next action's sentence; nothing written |
+| `easy_now` (a question) | "I want [to do] something easy / light / small / simple"; "give me / what's something easy [to do]"; "anything / something easy [to do]"; "what can I do that's easy" | "Easy now: ‘Pay the invoice’, 15 minutes, or ‘Water the plants’, 10 minutes." (at most two light tasks that can be done now, in the tie order); in own time, the line at home; nothing: "Nothing easy is open right now." and, when the time is free, "Nothing is due before 3 PM." |
+| `time_off` (two forms added) | "I need a break"; "I'm not ready [to start] [yet]" | The time-off answer for `recovery.minutes`; with a session running, "I need a break" pauses it |
+| `upkeep_done` (writes once) | A: "I [have / 've] [already / just] *verb* *item* [and [I] [*verb*] *item*]… [today / just now / this morning / earlier]"; B: "*item* is / are done / finished / clean / tidy / empty"; C: the task forms, when no open task is named whole | Only when **every** part names exactly one item whole, not paused (an equal name wins over a longer one); a task of the same name wins. "Kitchen done. Next due on Thursday." ("tomorrow", "in 12 days" beyond a week); several: "Kitchen and laundry done." Done that day already: "Kitchen was already done today. Nothing was changed." Two items fit a part: "Two fit ‘kitchen floor’. Say its whole name. Nothing was changed." Otherwise the sentence is what it was before P10 (a thought) |
+| `upkeep_list` (a question) | "what needs doing at home / around the house"; "what should I clean [today]"; "what chores are due / do I have [today]"; "what's due at home"; "what needs cleaning" | "At home today: trash and dishes, about 10 minutes." and, if any, "Past its longest gap: deep clean, about an hour." None due: "Nothing at home needs doing today." No item: "Nothing is set up to keep up at home. Add it in Flow under Tasks, Home." |
+
+The verbs of form A are a closed list (`upkeep.js` `DID`): did, done, cleaned (up), tidied (up), washed, vacuumed, hoovered, mopped, swept, dusted, wiped, scrubbed, emptied, took out, put away, changed, sorted, cleared, organised, organized, folded, watered, descaled. A verb said alone ("I vacuumed") names the one item whose name is one content word of the verb's stem ("Vacuuming"). A sentence naming another day ("I did the laundry yesterday") stays a thought. Shared text never records a chore. An answer about upkeep names no task, so it sets no "that"; the energy answers and `easy_now` set "that" to the task they name.
+
+### 4j.6 What tokens reach
+
+| Scope | Reaches in P10 |
+|---|---|
+| Full sign-in | Everything |
+| `say` | `POST /api/say`: every sentence of §4j.5. Whoever is in the room with the speaker can ask what needs doing at home and say a chore done (`HOME_ASSISTANT.md` §2.3) |
+| `capture` | `POST /api/capture`: a chore said (`upkeep_done`) only, beyond what it reached before |
+| `read` | `GET /api/status`: the three counts |
+| `notify` | Nothing new |
+
+### 4j.7 How the web UI and the app use these (built)
+
+- **The web** (`web/src`), only with `can.upkeep === true` or `can.energy === true`; against a 9a or older server nothing below is shown and no request is made to `/api/upkeep` or `/api/day/energy`.
+  - *Today* (`components/Today.jsx`), with `can.upkeep`: no line until an item exists. Then one line "At home", a tick per item of the session ("Trash · 5 min") and the total, and "Past its longest gap: …" beside it; with everything done, "At home: done for today."; offline the ticks are disabled ("Ticks need a connection."). A tick sends `POST /api/upkeep/:id/done {}` and offers Undo. With `can.energy`: **I'm tired today** inside the fold "Could I take time off?" (not offline, not while low); while low, "Taking it easy today" with **Back to normal** above the next action.
+  - *Tasks → Home* (`components/Home.jsx`), with `can.upkeep`: a third tab. With no item, the starter list ("Flow keeps the dates and shows on Today the few that are due. Untick what you do not need."), each row's interval and minutes editable, and **Add these** (one act). Then the list (name, its state in words: "due today", "due in 3 days", "past its longest gap", "paused", "done today"; every N days; minutes) with **Done**; a name opens the item (Name, Every … days, Minutes; under **More**: At most … days and Note; **Pause** / **Resume**, **Remove**, **Save**, **Cancel**); **Add**. The budget: "About 20 of your 25 minutes a day" (or "About 30 minutes a day; your budget is 25.") with **Change** (Minutes a day, **Save budget**).
+  - The phone's queue: a command sent from the device's queue now says the server's answer as a notice (a chore said while out of reach, recorded at the time it was said).
+- **The app** (`flow_calendar_app`): the page above arrives with the next build. The glance handed to the widget gains `home: { line } | null` (the Today line's words, only in free time) and `easy` (A1); the widget ignores both until AJ10 (Java, not built; `APP.md` §8). No chore reminder exists.
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
@@ -1300,8 +1384,8 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 | P9 | `POST /api/approvals/:id` | Not built: nothing is deleted by voice or by a model, so there is nothing to approve; forgetting for good needs a second press in the page |
 | P9 | `GET/POST/PATCH/DELETE /api/memories`, `GET /api/memories/search?q=` | Built as §4i.2: search is `GET /api/memories?q=`; no `status` (a memory is present or deleted); `DELETE` is the owner's tap, `?forget=1` the second one |
 | P9 (9b, not built) | A proposed short list of next steps for a project; the dialog's draft on the server | Outlined in the phase plan; fixed after 9a is reviewed |
-| P10 | `GET/POST/PATCH/DELETE /api/maintenance`, `POST /api/maintenance/:id/done` | `done` is idempotent per item per hour |
-| P10 | `POST /api/day/energy` | `{ level: "low"|"normal"|"high", note? }` |
+| P10 | `GET/POST/PATCH/DELETE /api/maintenance`, `POST /api/maintenance/:id/done` | Built as `/api/upkeep` and `/api/upkeep/:id/done` (§4j.2): a second done on the same day of the owner writes nothing |
+| P10 | `POST /api/day/energy` | Built as §4j.3: `{ level: "low" \| "normal" }`; no "high", no note |
 | P11 | `GET /api/learning`, `PATCH /api/learning/:key` (`{ active: false }`), `POST /api/learning/reset` | Learned values with the observations behind them |
 | P11 | `GET /api/review?kind=weekly` | Envelope |
 | P12 | `POST /api/signals` | `{ signals: [{ key, value, observed_at? }] }`, scope `signals`; idempotent by `(key, observed_at)` |

@@ -46,7 +46,7 @@ Every input is classified once, in one table in the code, so that the answer to 
 | Sleep window (P4) | Utilisation target for discretionary time |
 | Travel buffers attached to events (P4) | Keeping the previous plan's placement |
 | `earliest_start_ts` | Soft deadlines |
-| (Dependencies between tasks: not built; P8 chose waiting, not a graph, `ARCHITECTURE.md` §12 item 31; a waiting task is left out of the input, below) | Project continuity; interest; energy fit |
+| (Dependencies between tasks: not built; P8 chose waiting, not a graph, `ARCHITECTURE.md` §12 item 31; a waiting task is left out of the input, below) | Project continuity; interest; energy fit (P10: not a planner input; a tired day changes the next action only, §9d, `ARCHITECTURE.md` §12 item 50) |
 | Hard deadlines | Preferred routines |
 | The current focus session and blocks inside the freeze window (§6) | |
 
@@ -449,6 +449,26 @@ The target, at most one in five said with "about", is **met with day shape on (1
 
 **Changed after 8a's review (M4): "now" said as firm only when it is.** The "now" answer's what-ifs keep the other tasks' blocks where they are, so "Any later and it does not fit" overclaimed when moving the rest would have let a later start fit. When the answer is "now", `confirmLatestWhy` asks one plan more: from the first grid step after now, with the other tasks' blocks let go but for pins and what has begun. Only when that also misses the date is the answer `firm` (level 3, "Starting now keeps a fixed date. Any later and it does not fit."); otherwise, or when the reading's budget has no plan left for it, the moment is kept and said at level 2 as the surest one ("Best started now: Start now to be sure of a fixed date."), the reason's `latest_start` term carrying `now: true, firm: false`. The extra plan comes from the same budget of eight: `out_of_plans` stayed at 2 (off) and 3 (on). N18 gained the clause: a now at level 3 does not meet its date from that step with the rest let go; N9 and N21 count a now that is not firm as level 2. In the walk, UTC (America/New_York, Asia/Kolkata): of the "now" calls, firm 6 (6, 6) and not firm 9 (11, 9) with day shape off, firm 3 (2, 3) and not firm 3 (3, 2) on. Last calls at level 3 against level 2: day shape off 51/14 (78%) → 42/23 (65%) (New York 41/24, 63%; Kolkata 42/23, 65%); on 38/7 (84%) → 35/10 (78%) (New York 33/12, 73%; Kolkata 34/9, 79%). The noise figure is unchanged: per day with a sound, median 3, worst 16; level 2 median 1, worst 16; level 3 median 0, worst 9; the phone's predicted alarms median 4, worst 22 (Kolkata 20 at level 2).
 
+## 9d. What P10 reads: energy changes the recommendation, never the plan
+
+The planner is not changed by P10: no file of it is edited, no input is added to `planInput`, no fingerprint is regenerated, and no write of upkeep or energy (or its undo) stores a plan. Upkeep is beside the plan (a reading on Today, `API.md` §4j.1) and takes no block: it uses the time the utilisation target (§8.5) keeps free.
+
+**Measured (M3):** in the upkeep walk, the readings where the day's own free time (`freedom.open_minutes_today`) was less than the session's minutes: **287 of 1600, about 18%**. The plan's line was one in ten, so Decision 3 (no time reserved for upkeep) is reopened for the owner. Its alternative, lowering each day's target by the budget, is an edit to `plan.js` with a new shape key, and blocks may move when the budget changes; nothing was changed in P10.
+
+The one rule that changes is the next action: `nextAction(input, plan, obligations, freedom, energy)`, `energy = { low, small }` (pure). With `low` false or absent the answer is what it was, for every input (EN1). With `low` true, where a task is light when `energy.js` `lightOf` says so (at most `small_task.minutes`, 30, left; or kind admin, household or errand with at most 60 left):
+
+| Rung | With low |
+|---|---|
+| 1 an event, 2 on the way or leaving, 2½ a focus session, 3 a break or the night | Unchanged |
+| 4 something owed that is due, at risk or behind | Unchanged. Its alternatives: the owed ones first as before, then light before other |
+| 5 the block planned now | If its task is light, has a date or is owed: unchanged. Otherwise, if a light task can be done now (the rule's own `doable`, in the same area rule): that task, by the tie order among light ones, reason `[easy_now, fits_before or planned_next]`; the planned block is the first alternative, with the reason it had (`5beede2`: also when its minimum block no longer fits before what comes next) |
+| 6 fixed work hours, nothing planned now | Light work tasks first, then the tie order; a light one chosen carries `easy_now` first |
+| 7 own time, nothing planned now | Kind and reason unchanged; alternatives light first |
+
+How it meets what exists: day shape, breaks, sessions, the target and the ladder read nothing of energy; freedom, the check and time off are unchanged ("I need a break" is the existing time off with the profile's break length); `nudges.js` reads no energy and a last call still rings on a tired day (EN4); a waiting undated task and a task of a project not active are not in the input, so never offered as easy (EN6). Today and the calendar may differ on a tired day; Today says why ("Taking it easy today", the reason "It is easy, for a tired day").
+
+**Measured (M4):** before the numbers were fixed, over the corpus (seeds 1 to 60, day shape off and on, six moments each; 233 cases with something doable), 170 of 1168 doable tasks were light: 14.6%, inside the plan's 10% to 70%, so Decision 10's numbers stand.
+
 ## 10. When to move beyond greedy
 
 Greedy stays until **one** of these is measured. Each is computed from data the system already records.
@@ -468,3 +488,8 @@ Response, in order of preference: (1) fix the heuristic that caused it; (2) add 
 - A fixture corpus (`server/test/unit/fixtures/plans/*.json`: inputs and expected properties) grows with each step: no overlap, hard inputs honoured, every issue has a non-empty `because`, determinism (same input, same output), stability (unrelated change moves nothing inside the freeze window).
 - Each of scenarios 1, 3, 5, 17, 18, 20, 22, 23 and 29 has a named fixture.
 - P6b adds `SESSION_RULES` (`server/test/support/plan-corpus.js`), judged in all six property files on every case with a running session placed in it: a running session's time is held (one block of its task covers now to `until`, whatever the task has left); nothing else is planned inside it; it moves nothing in the next two hours that it does not overlap; planning again with the same session changes nothing; an extension granted without "anyway" makes no hard date late that was not; the session's own date is not called late by its own extension; free is never said while a session is held. A reset of each case keeps the session's time. Six session shapes, two of them with the task's own pin (later in the session's time, and covering now). The service's properties (F6, F8–F10, F12–F16, F18 of the 6b addendum) are `server/test/unit/focus-properties.test.js`.
+- P10 adds two walks, each in its own file, judged through the ledger with recorded rule counts (`plan-rule-counts.json` sections "upkeep UTC" and "energy UTC"; no other section changed):
+  - `server/test/unit/upkeep-properties.test.js`: the service (an in-memory database, the real `say()`, the stores, the scheduler, undo and a nudge pass), 20 seeds of 80 steps, peak 452 MB alone (the plan's 24 seeds reached 504 MB, over the 500 MB ceiling). Rules UP1–UP9, UP14, EN4, EN5, EN8; M3 is read here.
+  - `server/test/unit/energy-properties.test.js`: the corpus of `plan-corpus.js`, seeds 1 to 300, both day shapes, 16 moments each, the next action read with low off and on; peak 304 MB. Rules EN1, EN2, EN3, EN6, EN7. It found `5beede2` (a block that gave way was dropped from the alternatives when its minimum block no longer fitted).
+  - Floors below the plan's starting asks, because 20 seeds is what fits under 500 MB: dones by route 120 (asked 150), two items 32 (40), off the list 16 (20), naming nothing 15 (20), lows said 57 (60), low ended by the rollover 21 (30), by a sentence 17 (30); in the corpus, a planned block gave way 55 (asked 100; only 64 of 9600 cases have one).
+  - 24 mutations of the plan's table, each run once alone, all caught.
