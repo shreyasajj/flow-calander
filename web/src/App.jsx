@@ -800,6 +800,7 @@ export default function App() {
                 onEdit={(project, opts) => setModal({ type: 'project', project, note: opts?.note === true })}
                 onStart={canFocus ? startFromProjects : undefined}
                 asked={projectAsk}
+                canDated={can.projects_dated === true}
               />
             ) : null}
           />

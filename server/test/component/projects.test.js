@@ -194,6 +194,48 @@ describe('what a change of state takes out of the plan', () => {
     }
   });
 
+  test('finishing or dropping with dated tasks: kept planned, marked done or their dates removed, as asked, in one act its undo takes back (review M6)', async () => {
+    const due = Date.now() + 2 * DAY;
+    const planned = (schedule, id) => schedule.blocks.some((x) => x.task_id === id);
+    const row = (id) => read((db) => db.prepare('SELECT status, deadline_ts, deadline_kind, completed_at FROM tasks WHERE id = ?').get(id));
+    for (const [status, dated] of [['done', 'done'], ['dropped', 'undate'], ['done', 'keep'], ['dropped', undefined]]) {
+      const p = await project(`Porch ${status} ${dated}`);
+      try {
+        const open = await task({ title: 'Sand', project_id: p.id, duration_minutes: 60 });
+        const d = await task({ title: 'Varnish', project_id: p.id, duration_minutes: 60, deadline_ts: due, deadline_kind: 'hard' });
+        const before = row(d.id);
+        const r = await send('PATCH', `/projects/${p.id}`, { status, ...(dated ? { dated } : {}) });
+        assert.equal(r.status, 200, JSON.stringify(r.data));
+        const after = row(d.id);
+        if (dated === 'done') {
+          assert.equal(after.status, 'done');
+          assert.ok(!planned(r.data.schedule, d.id));
+          assert.equal(r.data.journal.summary, `‘Porch done done’ finished; 1 task with a date marked done`);
+        } else if (dated === 'undate') {
+          assert.deepEqual([after.status, after.deadline_ts, after.deadline_kind], ['todo', null, 'soft']);
+          assert.ok(!planned(r.data.schedule, d.id));
+          assert.equal(r.data.journal.summary, `‘Porch dropped undate’ dropped; 1 task's date removed`);
+        } else {
+          assert.deepEqual(after, before, 'kept as it was');
+          assert.ok(planned(r.data.schedule, d.id), 'still planned');
+        }
+        assert.equal(row(open.id).status, 'todo', 'an undated task stays open');
+        const undone = await send('POST', `/journal/${r.data.journal.id}/undo`);
+        assert.equal(undone.status, 200);
+        assert.deepEqual(row(d.id), before, 'given back by the one undo');
+        for (const t of [open, d]) await send('DELETE', `/tasks/${t.id}`);
+      } finally {
+        await remove([p.id]);
+      }
+    }
+    const p = await project('Porch refused');
+    try {
+      assert.equal((await send('PATCH', `/projects/${p.id}`, { status: 'done', dated: 'later' })).status, 400);
+    } finally {
+      await remove([p.id]);
+    }
+  });
+
   test('reading the list writes nothing, and its computed fields are there (PJ10)', async () => {
     const p = await project('Read me', { note: 'Why: because.', done_when: 'It ships.' });
     try {

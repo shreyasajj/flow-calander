@@ -114,6 +114,8 @@ function fieldsOf(body, { create }) {
   out.force = body.force === true;
   if (body.instead !== undefined && typeof body.instead !== 'string') throw invalid('instead');
   out.instead = body.instead;
+  if (body.dated !== undefined && !DATED_WAYS.includes(body.dated)) throw invalid('dated');
+  out.dated = body.dated ?? 'keep';
   return out;
 }
 
@@ -158,6 +160,15 @@ const plannedIds = (db, now, deps) => new Set(planInput(db, now, deps).tasks.map
 
 /** The verb's words for a change of state. */
 const STATE_SUMMARY = { idea: 'kept as an idea', active: 'activated', paused: 'paused', done: 'finished', dropped: 'dropped' };
+/**
+ * What becomes of a project's open tasks with a date when it is finished or dropped (review M6):
+ * kept planned (as before, the default), marked done, or their dates removed (then they leave the plan).
+ */
+export const DATED_WAYS = ['keep', 'done', 'undate'];
+const DATED_SAID = {
+  done: (n) => `${n === 1 ? '1 task' : `${n} tasks`} with a date marked done`,
+  undate: (n) => (n === 1 ? "1 task's date removed" : `${n} tasks' dates removed`),
+};
 
 /**
  * Check a request that would make a project active. → { reason, instead } (instead: the project paused
@@ -227,14 +238,24 @@ export function changeProject(db, now, deps, id, body, who) {
   if (!stateChange && !fieldsChange) return { project: projectView(db, now, id), journal: null };
   const { reason, instead } = stateChange && f.status === 'active' ? asked(db, now, deps, project, f) : {};
   const before = stateChange ? plannedIds(db, now, deps) : null;
+  // Finished or dropped with tasks that have a date: those the owner chose to close or undate, in this
+  // same act. A task with its session open is left to the session.
+  const dated = stateChange && ['done', 'dropped'].includes(next.status) && f.dated !== 'keep'
+    ? db.prepare(`SELECT id FROM tasks WHERE project_id = ? AND status IN ('todo', 'in_progress') AND deadline_ts IS NOT NULL
+      AND id NOT IN (SELECT task_id FROM focus_sessions WHERE open = 1)`).all(id).map((t) => t.id)
+    : [];
   const summary = stateChange
-    ? `${quoted(next.name)} ${STATE_SUMMARY[next.status]}${instead ? ` instead of ${quoted(instead.name)}` : ''}`
+    ? `${quoted(next.name)} ${STATE_SUMMARY[next.status]}${instead ? ` instead of ${quoted(instead.name)}` : ''}${dated.length ? `; ${DATED_SAID[f.dated](dated.length)}` : ''}`
     : `Project ${quoted(next.name)} changed`;
   const { journal, link, owe } = actOn(db, {
     ...who, verb: stateChange ? 'project.state' : 'project.update', summary, entity: { type: 'project', id }, ...(reason ? { reason } : {}),
   }, () => {
     db.prepare('UPDATE projects SET name = @name, color = @color, note = @note, done_when = @done_when, status = @status, status_at = @status_at WHERE id = @id').run(next);
     if (instead) db.prepare("UPDATE projects SET status = 'paused', status_at = ? WHERE id = ?").run(now, instead.id);
+    const close = f.dated === 'done'
+      ? db.prepare("UPDATE tasks SET status = 'done', completed_at = @now, updated_at = @now, version = version + 1 WHERE id = @id")
+      : db.prepare("UPDATE tasks SET deadline_ts = NULL, deadline_kind = 'soft', updated_at = @now, version = version + 1 WHERE id = @id");
+    for (const taskId of dated) close.run({ now, id: taskId });
   }, { makeId: deps.makeId, now: () => now });
   if (!stateChange) return { project: projectView(db, now, id), journal };
   const schedule = planAfter(db, 'project.state', now, deps, { link, owe });

@@ -47,12 +47,20 @@ function LimitQuestion({ asking, busy, onKeep, onInstead, onAnyway }) {
   );
 }
 
-/** One project's row: its name (opens it), what its state shows, and the acts its state offers. */
-function ProjectItem({ project: p, now, offline, busy, onEdit, onStart, setState }) {
-  const [finishing, setFinishing] = useState(false); // Finish asked once more: what "done when" says and what stays open
+/**
+ * One project's row: its name (opens it), what its state shows, and the acts its state offers. Finish
+ * asks once more when there is a "done when" or open work; Finish and Drop also ask, on a server that
+ * can (`canDated`), what becomes of its tasks with a date (review M6): kept planned (first, focused),
+ * marked done, or their dates removed, sent with the change as one act.
+ */
+function ProjectItem({ project: p, now, offline, busy, onEdit, onStart, setState, canDated = false }) {
+  const [closing, setClosing] = useState(null); // 'done' | 'dropped' asked once more
   const status = p.status ?? 'active';
   const note = p.last_checkpoint;
   const off = offline || busy;
+  const dated = canDated ? p.dated_tasks ?? 0 : 0;
+  const closeWith = (way) => { const to = closing; setClosing(null); setState(p, to, way ? { dated: way } : {}); };
+  const them = dated === 1 ? 'it' : 'them';
   return (
     <div className="project-item">
       <div className="project-head">
@@ -73,18 +81,30 @@ function ProjectItem({ project: p, now, offline, busy, onEdit, onStart, setState
             <summary>More</summary>
             <button type="button" className="link-btn" onClick={() => onEdit(p, { note: true })}>Note</button>
             <button type="button" className="link-btn" disabled={off} onClick={() => setState(p, 'paused')}>Pause</button>
-            <button type="button" className="link-btn" disabled={off} onClick={() => (p.done_when || p.open_tasks ? setFinishing(true) : setState(p, 'done'))}>Finish</button>
-            <button type="button" className="link-btn" disabled={off} onClick={() => setState(p, 'dropped')}>Drop</button>
+            <button type="button" className="link-btn" disabled={off} onClick={() => (p.done_when || p.open_tasks || dated ? setClosing('done') : setState(p, 'done'))}>Finish</button>
+            <button type="button" className="link-btn" disabled={off} onClick={() => (dated ? setClosing('dropped') : setState(p, 'dropped'))}>Drop</button>
             <button type="button" className="link-btn" onClick={() => onEdit(p)}>Edit</button>
           </details>
-          {finishing && (
-            <div className="project-finish" role="group" aria-label="Finish">
-              {p.done_when && <p>Done when: {p.done_when}</p>}
-              {p.open_tasks > 0 && <p className="hint">{p.open_tasks === 1 ? '1 task stays open. It leaves the plan unless it has a date.' : `${p.open_tasks} tasks stay open. They leave the plan unless they have a date.`}</p>}
-              <div className="inline-row">
-                <button type="button" className="btn small" disabled={off} onClick={() => { setFinishing(false); setState(p, 'done'); }}>Finish it</button>
-                <button type="button" className="link-btn" onClick={() => setFinishing(false)}>Cancel</button>
-              </div>
+          {closing && (
+            <div className="project-finish" role="group" aria-label={closing === 'done' ? 'Finish' : 'Drop'}>
+              {closing === 'done' && p.done_when && <p>Done when: {p.done_when}</p>}
+              {closing === 'done' && p.open_tasks > 0 && <p className="hint">{p.open_tasks === 1 ? '1 task stays open. It leaves the plan unless it has a date.' : `${p.open_tasks} tasks stay open. They leave the plan unless they have a date.`}</p>}
+              {dated > 0 ? (
+                <>
+                  <p className="hint">{dated === 1 ? '1 task has a date, and stays planned unless you say otherwise.' : `${dated} tasks have a date, and stay planned unless you say otherwise.`}</p>
+                  <div className="inline-row">
+                    <button type="button" className="btn small primary" autoFocus disabled={off} onClick={() => closeWith('keep')}>{`Keep ${them} planned`}</button>
+                    <button type="button" className="btn small" disabled={off} onClick={() => closeWith('done')}>{`Mark ${them} done`}</button>
+                    <button type="button" className="btn small" disabled={off} onClick={() => closeWith('undate')}>{dated === 1 ? 'Remove its date' : 'Remove their dates'}</button>
+                    <button type="button" className="link-btn" onClick={() => setClosing(null)}>Cancel</button>
+                  </div>
+                </>
+              ) : (
+                <div className="inline-row">
+                  <button type="button" className="btn small" disabled={off} onClick={() => closeWith(null)}>Finish it</button>
+                  <button type="button" className="link-btn" onClick={() => setClosing(null)}>Cancel</button>
+                </div>
+              )}
             </div>
           )}
         </>
@@ -112,7 +132,7 @@ function ProjectItem({ project: p, now, offline, busy, onEdit, onStart, setState
  * the undo line follows, as for any change. `asked` changes when the page asks for a new project
  * (the sidebar's +). Offline every act is disabled.
  */
-export default function Projects({ projects, limit, offline = false, refresh, notify, onEdit, onStart, asked = 0 }) {
+export default function Projects({ projects, limit, offline = false, refresh, notify, onEdit, onStart, asked = 0, canDated = false }) {
   const [creating, setCreating] = useState(Boolean(asked));
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -182,7 +202,7 @@ export default function Projects({ projects, limit, offline = false, refresh, no
       {groups.length === 0 && <div className="empty">No projects. A new one starts active; an idea can wait here without being planned.</div>}
       {groups.map((g) => {
         const items = g.projects.map((p) => (
-          <ProjectItem key={p.id} project={p} now={now} offline={offline} busy={busy} onEdit={onEdit} onStart={onStart} setState={setState} />
+          <ProjectItem key={p.id} project={p} now={now} offline={offline} busy={busy} onEdit={onEdit} onStart={onStart} setState={setState} canDated={canDated} />
         ));
         // Finished or dropped more than thirty days ago: folded, closed, and each still opens (review M5).
         if (g.key === 'earlier') {

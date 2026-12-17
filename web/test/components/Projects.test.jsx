@@ -213,6 +213,45 @@ describe('<Projects>', () => {
     await waitFor(() => expect(sent(server, 'PATCH', '/projects/p2')).toEqual([{ status: 'done' }]));
   });
 
+  it('Finish and Drop with tasks that have a date ask once what becomes of them, keeping them planned first (review M6)', async () => {
+    const { server } = setup({
+      canDated: true,
+      projects: [projectRow({ open_tasks: 2, dated_tasks: 2 }), projectRow({ id: 'p2', name: 'Shed', open_tasks: 1, dated_tasks: 1, next_task: null })],
+      routes: {
+        'PATCH /projects/p1': (req) => ({ ...projectRow({ status: req.body.status }), journal: journal('‘Launch’ finished') }),
+        'PATCH /projects/p2': (req) => ({ ...projectRow({ id: 'p2', status: req.body.status }), journal: journal('‘Shed’ dropped') }),
+      },
+    });
+    await userEvent.click(row('Launch').getByText('More'));
+    await userEvent.click(row('Launch').getByRole('button', { name: 'Finish' }));
+    const finish = within(row('Launch').getByRole('group', { name: 'Finish' }));
+    expect(finish.getByText('2 tasks have a date, and stay planned unless you say otherwise.')).toBeInTheDocument();
+    expect(finish.getByRole('button', { name: 'Keep them planned' })).toHaveFocus();
+    await userEvent.click(finish.getByRole('button', { name: 'Mark them done' }));
+    await waitFor(() => expect(sent(server, 'PATCH', '/projects/p1')).toEqual([{ status: 'done', dated: 'done' }]));
+    await userEvent.click(row('Launch').getByRole('button', { name: 'Finish' }));
+    await userEvent.click(row('Launch').getByRole('button', { name: 'Keep them planned' }));
+    await waitFor(() => expect(sent(server, 'PATCH', '/projects/p1')).toHaveLength(2));
+    expect(sent(server, 'PATCH', '/projects/p1')[1]).toEqual({ status: 'done', dated: 'keep' });
+    await userEvent.click(row('Shed').getByText('More'));
+    await userEvent.click(row('Shed').getByRole('button', { name: 'Drop' }));
+    const drop = within(row('Shed').getByRole('group', { name: 'Drop' }));
+    expect(drop.getByText('1 task has a date, and stays planned unless you say otherwise.')).toBeInTheDocument();
+    expect(drop.getByRole('button', { name: 'Mark it done' })).toBeInTheDocument();
+    await userEvent.click(drop.getByRole('button', { name: 'Cancel' }));
+    expect(sent(server, 'PATCH', '/projects/p2')).toEqual([]);
+    await userEvent.click(row('Shed').getByRole('button', { name: 'Drop' }));
+    await userEvent.click(row('Shed').getByRole('button', { name: 'Remove its date' }));
+    await waitFor(() => expect(sent(server, 'PATCH', '/projects/p2')).toEqual([{ status: 'dropped', dated: 'undate' }]));
+  });
+
+  it('a server that cannot be asked about dated tasks: Drop is at once and Finish asks as before', async () => {
+    const { server } = setup({ projects: [projectRow({ open_tasks: 0, dated_tasks: 1, next_task: null })], routes: { 'PATCH /projects/p1': () => ({ ...projectRow({ status: 'dropped' }), journal: journal('‘Launch’ dropped') }) } });
+    await userEvent.click(row('Launch').getByText('More'));
+    await userEvent.click(row('Launch').getByRole('button', { name: 'Drop' }));
+    await waitFor(() => expect(sent(server, 'PATCH', '/projects/p1')).toEqual([{ status: 'dropped' }]));
+  });
+
   it('Start starts a session on the next task; without sessions or offline there is none', async () => {
     const { onStart, rerender } = setup({ projects: [projectRow()] });
     await userEvent.click(row('Launch').getByRole('button', { name: 'Start Write report' }));
