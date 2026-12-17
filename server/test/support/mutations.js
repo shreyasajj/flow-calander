@@ -431,6 +431,17 @@ export const MUTATIONS = {
     edits: [['src/portfolio.js', 'return found && found.length <= NEXT_MAX ? found : null;', 'return found && found.length <= NEXT_MAX ? found.trim().toLowerCase() : null;']],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
   },
+  // Review M1: a dot inside a file name or an address ends the next step again; "next" anywhere is a step.
+  'a dot inside a word ends the next step': {
+    file: 'portfolio.test.js',
+    edits: [['src/portfolio.js', 'export const sentencesOf = (text) => String(text).split(SENTENCE_END)', 'export const sentencesOf = (text) => String(text).split(/[.!?;\\r\\n]+/)']],
+    must: ['a dot inside a word, an address or a version does not end the next step (review M1)', 'a sentence ends at . ! ? ; followed by a space or the end, or at a line end (review M1)'],
+  },
+  'any "next" is a next step': {
+    file: 'portfolio.test.js',
+    edits: [['src/portfolio.js', 'export const NEXT_RULE = /^next\\s*[:,]|', 'export const NEXT_RULE = /\\bnext\\b|^next\\s*[:,]|']],
+    must: ['"next" as a plain word is not a next step (review M1)'],
+  },
   // Caught by the pure part of PJ9: over HTTP readResume hands resumeOf only the task's newest note and
   // its project's newest, so the walk cannot see this one (it is not caught there).
   'the resume is another project\'s': {

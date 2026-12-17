@@ -1062,7 +1062,7 @@ Stored: `id, name, color, created_at, status, status_at, note, done_when, captur
 
 ### 4g.4 Checkpoints (notes on where work was left)
 
-A note: `{ id, project_id, task_id, session_id, capture_id, text, next, source, created_at, updated_at }`. `text` is 1–4000 characters once trimmed and stored trimmed; it is never rewritten. `source`: `typed`, `said` or `phone`. `next` is `nextOf(text)` (`portfolio.js`, rule `NEXT_RULE`): the **last** sentence that names a next step ("next time …", "next: …", "I still need to …", "to do: …"), as it occurs in the text, or `null` (also over 300 characters); made again on every change.
+A note: `{ id, project_id, task_id, session_id, capture_id, text, next, source, created_at, updated_at }`. `text` is 1–4000 characters once trimmed and stored trimmed; it is never rewritten. `source`: `typed`, `said` or `phone`. `next` is `nextOf(text)` (`portfolio.js`, rule `NEXT_RULE`): the **last** sentence that names a next step ("next time …", "next step …", "Next: …", "I still need to …", "to do: …"; "Next week is …" and "what comes next is …" are not steps), as it occurs in the text, or `null` (also over 300 characters); made again on every change. A sentence ends at `.` `!` `?` or `;` followed by a space or the end of the text, or at a line end: a dot inside a file name, an address or a version (`compose.yml`, `docs.example.io`, `v1.3`) and the dot of an abbreviation (`e.g.`, `i.e.`, `etc.`) do not end it.
 
 | Route | Request | Reply |
 |---|---|---|

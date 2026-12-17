@@ -97,11 +97,24 @@ export function nextTaskOf(project, tasks, blocks = []) {
   return { id: task.id, title: task.title };
 }
 
-/** The rule for a next step in a note: one constant, matched without case on each sentence. */
-export const NEXT_RULE = /\bnext (time|step|up|thing|i|is|:)|\bnext,|^next\b|\b(still|then i|i still) (need|have) to\b|\bto ?do:/i;
+/**
+ * The rule for a next step in a note: one constant, matched without case on each sentence. "Next"
+ * opens the sentence with a colon or a comma, or as "next time / step / up / thing / I / is"; "next
+ * time" and "next step" anywhere; "still need to", "then I have to", "to do:". "Next week is the
+ * demo" and "what comes next is unclear" are not steps.
+ */
+export const NEXT_RULE = /^next\s*[:,]|^next (time|step|up|thing|i|is)\b|\bnext (time|step)\b|\b(still|then i|i still) (need|have) to\b|\bto ?do:/i;
 
-/** The sentences of a note: its pieces between . ! ? ; and line ends, trimmed, none empty. */
-export const sentencesOf = (text) => String(text).split(/[.!?;\r\n]+/).map((s) => s.trim()).filter(Boolean);
+/**
+ * Where a sentence ends: at . ! ? or ; followed by a space or the end of the text, or at a line end.
+ * So a dot inside a word, an address or a version ("compose.yml", "docs.example.io", "v1.3") is part
+ * of the sentence, and so is the dot of an abbreviation: letters joined by dots ("e.g.", "i.e.") or
+ * one of a few short words ("etc.", "vs.", "Dr.").
+ */
+const SENTENCE_END = /(?:(?<!(?:^|[^\p{L}])(?:\p{L}\.)+\p{L}|\b(?:etc|vs|cf|approx|incl|mr|mrs|ms|dr))\.|[!?])[.!?]*(?=\s|$)|;+(?=\s|$)|[\r\n]+/iu;
+
+/** The sentences of a note: its pieces between the ends above, trimmed, none empty. */
+export const sentencesOf = (text) => String(text).split(SENTENCE_END).map((s) => s.trim()).filter(Boolean);
 
 /**
  * The next step of a note: the last sentence that matches NEXT_RULE, as written; null when none

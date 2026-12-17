@@ -158,6 +158,26 @@ test('each phrasing of the rule is a next step, in any case', () => {
   }
 });
 
+test('a dot inside a word, an address or a version does not end the next step (review M1)', () => {
+  assert.equal(nextOf('Next time I need to edit docker-compose.yml and restart nginx.'), 'Next time I need to edit docker-compose.yml and restart nginx');
+  assert.equal(nextOf('Next: read https://docs.example.io/guide'), 'Next: read https://docs.example.io/guide');
+  assert.equal(nextOf('Next step is v1.3'), 'Next step is v1.3');
+  assert.equal(nextOf('I still need to e.g. check logs'), 'I still need to e.g. check logs');
+  assert.equal(nextOf('Fixed the build. I still need to e.g. check logs, i.e. the proxy ones.'), 'I still need to e.g. check logs, i.e. the proxy ones');
+});
+
+test('"next" as a plain word is not a next step (review M1)', () => {
+  for (const text of ['Next week is the demo', 'what comes next is unclear', 'The next door neighbour called.', 'Next Tuesday I am away', 'It is the next one in the list.']) {
+    assert.equal(nextOf(text), null, text);
+  }
+  assert.equal(nextOf('Next week is the demo. Next step: the slides'), 'Next step: the slides');
+});
+
+test('a sentence ends at . ! ? ; followed by a space or the end, or at a line end (review M1)', () => {
+  assert.deepEqual(sentencesOf('Edit a.b and c;d. Then e!f? Done'), ['Edit a.b and c;d', 'Then e!f', 'Done']);
+  assert.deepEqual(sentencesOf('One. two, e.g. three, i.e. this etc. and U.S. law\nFour'), ['One', 'two, e.g. three, i.e. this etc. and U.S. law', 'Four'], 'the dot of an abbreviation');
+});
+
 test('a next step longer than 300 characters is not one step', () => {
   const long = `Next step: ${'a'.repeat(NEXT_MAX)}`;
   assert.equal(nextOf(long), null);
