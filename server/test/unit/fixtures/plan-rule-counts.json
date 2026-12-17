@@ -47,80 +47,80 @@
  },
  "nudge-service UTC": {
   "N8 what was said is cleared once it is no longer true, however long ago; then nothing is owed a minute later": [
-   905,
-   "e1dc8091ff51"
+   661,
+   "b63ae35b992e"
   ],
   "N3 a last call is said at its time: once due, it waits for nothing but the night": [
-   905,
-   "e1dc8091ff51"
+   661,
+   "b63ae35b992e"
   ],
   "N8 a fact that comes back speaks: no key wanted is left withdrawn as gone or off": [
-   905,
-   "e1dc8091ff51"
+   661,
+   "b63ae35b992e"
   ],
   "N14 a pass writes only nudges, nudge_deliveries and kv; the first says nothing": [
-   1800,
-   "490ebed73412"
+   1350,
+   "659e16c789ac"
   ],
   "N5 once: a pass twice at one instant writes nothing the second time and says nothing": [
-   1800,
-   "490ebed73412"
+   1350,
+   "659e16c789ac"
   ],
   "N10 stops when resolved: nothing waits about a task closed, deleted or in a session": [
-   1660,
-   "cb7f55f23295"
+   1254,
+   "96b92bf08092"
   ],
   "N24 what waits moves a number: when neither the revision nor waiting moved, what waits reads as it did, but for what the clock ran out": [
-   590,
-   "dec080b33483"
+   449,
+   "7b2aaa7cacf5"
   ],
   "N25 a phone's alarm is armed only for what waits and was not given to Home Assistant, and no Home Assistant row is made beside one": [
-   63,
-   "ba97b18e9721"
+   51,
+   "9e5719939751"
   ],
   "PJ11 nothing new speaks: every row is of a known kind and names no project or note; a pass after a pause leaves nothing waiting about a task that left the input": [
-   24,
-   "0bd38699dbea"
+   18,
+   "c7c522d3c514"
   ],
   "N15 a restart neither loses nor repeats: every row due is judged at the first pass after": [
-   65,
-   "f1d2bb503480"
+   48,
+   "09572942a85b"
   ],
   "N1 the budget": [
-   140,
-   "8271eb250687"
+   96,
+   "f3273d37093e"
   ],
   "N2 not while it cannot matter": [
-   140,
-   "8271eb250687"
+   96,
+   "f3273d37093e"
   ],
   "N3 still possible: at delivery its time has not passed, its task is open and not the session's": [
-   140,
-   "8271eb250687"
+   96,
+   "f3273d37093e"
   ],
   "N4 explained: known terms, and the words made again from the stored reason": [
-   140,
-   "8271eb250687"
+   96,
+   "f3273d37093e"
   ],
   "N6 a dismissed nudge stays dismissed": [
-   140,
-   "8271eb250687"
+   96,
+   "f3273d37093e"
   ],
   "E9 a last call, confirmed or not, is never held by Not now or as not workable, nor by anything but the night": [
-   117,
-   "ab243b2cd396"
+   81,
+   "03e806a06a5d"
   ],
   "N8 obsolete means gone: what is said is about something still there": [
-   140,
-   "8271eb250687"
+   96,
+   "f3273d37093e"
   ],
   "N9 levels follow what is at stake": [
-   140,
-   "8271eb250687"
+   96,
+   "f3273d37093e"
   ],
   "N11 off means off: no row created, held or said and no delivery written while the switch is off": [
-   669,
-   "06f626def065"
+   517,
+   "dd0c27785014"
   ]
  },
  "nudges America/New_York": {

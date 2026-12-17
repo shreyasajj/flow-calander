@@ -38,7 +38,9 @@ const H = 60 * MIN;
 const DAY = 24 * H;
 /** Monday 2030-01-07 at 00:00 local. */
 const MONDAY = new Date(2030, 0, 7).getTime();
-const SEEDS = Number(process.env.NUDGE_SEEDS ?? 60);
+// 45 seeds (60 before 8a's review): sixty peaked at 602 MiB of memory, over the 600 MB budget; 45 at
+// 538 MiB, with every floor of 'the walk is not trivial' still met (measured, seeded, pinned by rule counts).
+const SEEDS = Number(process.env.NUDGE_SEEDS ?? 45);
 const STEPS = 30;
 const OPS = ['clock', 'clock', 'clock', 'clock', 'clock', 'repeat', 'done', 'delete', 'date', 'size', 'event', 'move', 'unevent', 'pin', 'start', 'pause', 'stop',
   'timeoff', 'quiet', 'unquiet', 'answer', 'answer', 'answer', 'switch', 'reopen', 'undo', 'phone', 'project_pause', 'project_activate'];

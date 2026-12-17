@@ -119,6 +119,9 @@ const lineCount = (db) => db.prepare('SELECT COUNT(*) AS n FROM journal').get().
 
 test(`projects as a portfolio, as a service (${SEEDS} seeds × ${STEPS} steps)`, () => {
   for (let s = 1; s <= SEEDS; s++) walk(s);
+  // Every rule that breaks is named, each on its line (review: a mutation names the rule that catches it).
+  const broken = L.broken();
+  assert.equal(broken.length, 0, `${broken.length} rules break:\n${broken.join('\n')}`);
   for (const name of L.names()) L.expect(name);
 });
 

@@ -185,12 +185,13 @@ describe('<InboxPanel>', () => {
 
 describe('<InboxPanel> captures the server refused', () => {
   const long = `${'call the plumber about the leak, '.repeat(300)}end`;
-  const unsent = [{ text: long, source: 'assist_fallback', key: 'k1', queued_at: Date.now() - 5 * MIN, error: 'Text is longer than 8000 characters' }];
+  // Made when a test shows it, at that test's clock (review: not when the file is collected).
+  const unsent = () => [{ text: long, source: 'assist_fallback', key: 'k1', queued_at: Date.now() - 5 * MIN, error: 'Text is longer than 8000 characters' }];
   const show = (extra = {}) => {
     installFakeServer();
     const props = {
       inbox: { captures: [], counts: { pending: 0, open_items: 0 } }, onClose: vi.fn(), refresh: vi.fn(), notify: vi.fn(),
-      onReviewEvent: vi.fn(), unsent, onDiscardUnsent: vi.fn(), ...extra,
+      onReviewEvent: vi.fn(), unsent: unsent(), onDiscardUnsent: vi.fn(), ...extra,
     };
     render(<InboxPanel {...props} />);
     return props;
@@ -219,13 +220,14 @@ describe('<InboxPanel> captures the server refused', () => {
 });
 
 describe('<InboxPanel> captures still on this device', () => {
-  const queued = [
+  // Made when a test shows it, at that test's clock (review: not when the file is collected).
+  const queued = () => [
     { text: 'call the plumber', source: 'app', key: 'k1', queued_at: Date.now() - 5 * MIN },
     { text: 'renew the passport', source: 'voice', key: 'k2', queued_at: Date.now() - 2 * MIN },
   ];
   const show = (inbox = { captures: [], counts: { pending: 0, open_items: 0 } }) => {
     installFakeServer();
-    render(<InboxPanel inbox={inbox} onClose={vi.fn()} refresh={vi.fn()} notify={vi.fn()} onReviewEvent={vi.fn()} waiting={queued} />);
+    render(<InboxPanel inbox={inbox} onClose={vi.fn()} refresh={vi.fn()} notify={vi.fn()} onReviewEvent={vi.fn()} waiting={queued()} />);
   };
 
   it('are listed with their count and what waiting means', () => {

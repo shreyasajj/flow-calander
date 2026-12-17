@@ -1,13 +1,15 @@
 // What Flow said (a server from 7a on): the one that waits on Today with its buttons, Flow's list
 // with the buttons that still apply, and quiet. The words and the buttons are the server's.
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NudgeLine, NudgeList, Quiet } from '../../src/components/Nudges.jsx';
 import { installFakeServer, fail, offline } from '../fakeServer.js';
 import { fmtWhen, fmtDateTime } from '../../src/utils.js';
 
-const NOW = Date.now();
+// The clock of each test, read when it starts (review: no fixture is built when the file is collected).
+let NOW = Date.now();
+beforeEach(() => { NOW = Date.now(); });
 const MIN = 60 * 1000;
 const ACTIONS = {
   task: [{ verb: 'start', title: 'Start' }, { verb: 'not_now', title: 'Not now' }, { verb: 'done', title: 'Done' }],
@@ -130,11 +132,12 @@ describe('<Quiet>', () => {
 });
 
 describe('<NudgeList>', () => {
-  const said = [
+  let said;
+  beforeEach(() => { said = [
     nudge('n3', { kind: 'leave', level: 2, detail: '‘Dentist’ at 3 PM. Leave by 2:20 PM.', actions: ACTIONS.leave, sent_at: NOW - MIN }),
     answered(nudge('n2', { detail: '‘Shelf’ 7 PM to 8 PM.', sent_at: NOW - 5 * MIN }), 'not_now'),
     nudge('m1', { kind: 'message', level: 0, subject: null, detail: 'Sam added ‘Cake’.', actions: [], sent_at: NOW - 3 * 60 * MIN, status: 'sent' }),
-  ];
+  ]; });
   function list(routes = {}) {
     const server = installFakeServer({ routes: { 'GET /nudges': { nudges: said, more: false, unread: 2, quiet_until: null }, ...routes } });
     const handlers = { onClose: vi.fn(), onCleared: vi.fn(), onAnswered: vi.fn(), onQuiet: vi.fn() };

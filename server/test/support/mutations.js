@@ -200,12 +200,12 @@ export const MUTATIONS = {
   'the switch is not read': {
     file: 'nudge-service-properties.test.js',
     edits: [['src/nudge-store.js', "  if (levelOf(db, deps, 'nudge.send') === 'confirm') {", '  if (levelOf(db, deps, \'nudge.send\') === \'never\') {']],
-    must: ['what Flow says, as a service (60 seeds × 30 steps)'],
+    must: ['what Flow says, as a service (45 seeds × 30 steps)'],
   },
   'a restart forgets what is due': {
     file: 'nudge-service-properties.test.js',
     edits: [['src/nudge-store.js', '  return somethingDue(db, now) || now - Number', '  return now - Number']],
-    must: ['what Flow says, as a service (60 seeds × 30 steps)'],
+    must: ['what Flow says, as a service (45 seeds × 30 steps)'],
   },
   // Phase 7 Task 10: the tick asks before it passes.
   'a pass is owed on every tick': {
@@ -251,13 +251,13 @@ export const MUTATIONS = {
   'a pass that changes what waits moves no number': {
     file: 'nudge-service-properties.test.js',
     edits: [['src/nudge-store.js', "  if (['create', 'revive', 'move', 'hold', 'withdraw'].some((k) => decision[k].length) || expiredWaiting) moveWaiting(db);", '']],
-    must: ['what Flow says, as a service (60 seeds × 30 steps)'],
+    must: ['what Flow says, as a service (45 seeds × 30 steps)'],
   },
   // Phase 7b E8: a phone's alarm is armed only for what waits (N25, judged inside the service walk).
   'a phone arms what no longer waits': {
     file: 'nudge-service-properties.test.js',
     edits: [['src/nudge-store.js', "WHERE id IN (SELECT value FROM json_each(?)) AND status IN ('pending', 'held')", 'WHERE id IN (SELECT value FROM json_each(?))']],
-    must: ['what Flow says, as a service (60 seeds × 30 steps)'],
+    must: ['what Flow says, as a service (45 seeds × 30 steps)'],
   },
   // Phase 7 Task 11: why a date does not fit.
   'an issue is explained from another task': {
@@ -385,20 +385,26 @@ export const MUTATIONS = {
   },
   // Phase 8a (Task 9): what a project's state does to the plan, the limit, the notes and the resume.
   // Each is caught by the walk (project-properties.test.js), whose rules are judged inside its test.
+  // Caught by PJ2 and by PJ3; run with only PJ3's failures kept (`alone`), PJ3's twin (every project
+  // active) is shown to catch it by itself (review).
   'a date no longer keeps a paused task planned': {
     file: 'project-properties.test.js',
     edits: [['src/portfolio.js', " || task.deadline_ts != null || held.has(task.id);", " || held.has(task.id);"]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+    rules: ['PJ3 a date is never hidden'],
+    alone: 'PJ3',
   },
   'a paused project is planned': {
     file: 'project-properties.test.js',
     edits: [['src/portfolio.js', "project.status === 'active' || task.deadline_ts", "project.status !== 'dropped' || task.deadline_ts"]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+    rules: ['PJ2 one rule decides'],
   },
   'a session no longer holds its task in the plan': {
     file: 'project-properties.test.js',
     edits: [['src/portfolio.js', "task.deadline_ts != null || held.has(task.id);", "task.deadline_ts != null;"]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+    rules: ['PJ2 one rule decides'],
   },
   // Review H1: a task resting after a stop is held again, so a paused project's task stopped early is
   // planned from the end of its rest, and nothing plans it again when that rest runs out.
@@ -407,6 +413,7 @@ export const MUTATIONS = {
     edits: [['src/scheduler.js', "const held = new Set(db.prepare('SELECT task_id FROM focus_sessions WHERE open = 1').all().map((s) => s.task_id));",
       "const held = new Set([...db.prepare('SELECT task_id FROM focus_sessions WHERE open = 1').all().map((s) => s.task_id), ...Object.keys(rested)]);"]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+    rules: ['PJ2 one rule decides'],
   },
   // Review H2(c): a task made with a project's name is filed under a finished or dropped one again.
   'a finished project is found by its name': {
@@ -418,6 +425,7 @@ export const MUTATIONS = {
     file: 'project-properties.test.js',
     edits: [['src/portfolio.js', 'over: active.length >= limit,', 'over: active.length > limit,']],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+    rules: ['PJ5 the limit asks'],
   },
   // The state is written, then the limit asked: a refusal leaves the write behind.
   'a refused activation writes': {
@@ -425,17 +433,20 @@ export const MUTATIONS = {
     edits: [['src/projects-store.js', "const { reason, instead } = stateChange && f.status === 'active' ? asked(db, now, deps, project, f) : {};",
       "const { reason, instead } = stateChange && f.status === 'active' ? (db.prepare('UPDATE projects SET status = ? WHERE id = ?').run(f.status, id), asked(db, now, deps, project, f)) : {};"]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+    rules: ['PJ5 the limit asks', 'PJ4 a change of state is one act'],
   },
   // Asked whenever the stored state would be active, so a rename of an active project is asked too.
   'an older client is checked': {
     file: 'project-properties.test.js',
     edits: [['src/projects-store.js', "const { reason, instead } = stateChange && f.status === 'active' ? asked(", "const { reason, instead } = next.status === 'active' ? asked("]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+    rules: ['no step throws'],
   },
   'the next step is made up': {
     file: 'project-properties.test.js',
     edits: [['src/portfolio.js', 'return found && found.length <= NEXT_MAX ? found : null;', 'return found && found.length <= NEXT_MAX ? found.trim().toLowerCase() : null;']],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+    rules: ['PJ7 a note is the owner'],
   },
   // Review M1: a dot inside a file name or an address ends the next step again; "next" anywhere is a step.
   'a dot inside a word ends the next step': {
@@ -462,6 +473,7 @@ export const MUTATIONS = {
     file: 'project-properties.test.js',
     edits: [['src/projects-store.js', "    db.prepare('DELETE FROM checkpoints WHERE project_id = ?').run(id);\n", "    db.prepare('UPDATE checkpoints SET project_id = NULL WHERE project_id = ?').run(id);\n"]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+    rules: ['PJ14 a project'],
   },
   // Review M4: "any later and it does not fit" asked with the other tasks' blocks kept, not let go:
   // every now is firm, and said at level 3 when moving the rest would let a later start fit.

@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Apply one named mutation (test/support/mutations.js), run its property file in one process with
-// a heap cap, require every listed test to be reported `not ok`, and write the sources back.
+// a heap cap, require every listed test to be reported `not ok` and, for a walk that judges its rules
+// inside one test, every listed rule (`rules`, the start of each name) to be named in its failure;
+// with `alone`, only that rule's failures are kept (WALK_ONLY_RULE, ledger.js), so it is shown to
+// catch the mutation by itself. Then write the sources back.
 //   node test/support/mutate.mjs <name>      one mutation
 //   node test/support/mutate.mjs --list      the names
 // Refuses to start when server/src has changes. One at a time; never inside the suites.
@@ -54,7 +57,8 @@ try {
   const cap = process.env.MUTATE_CAP ?? '640';
   const out = await new Promise((resolve, reject) => {
     let text = '';
-    child = spawn(process.execPath, [`--max-old-space-size=${cap}`, '--test-reporter=tap', join('test', 'unit', mutation.file)], { cwd: server, env: { ...process.env, ...zone } });
+    const only = mutation.alone ? { WALK_ONLY_RULE: mutation.alone } : {};
+    child = spawn(process.execPath, [`--max-old-space-size=${cap}`, '--test-reporter=tap', join('test', 'unit', mutation.file)], { cwd: server, env: { ...process.env, ...zone, ...only } });
     child.stdout.on('data', (d) => { text += d; });
     child.stderr.on('data', () => {});
     child.on('error', reject);
@@ -63,12 +67,17 @@ try {
   const notOk = new Set([...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1].trim()));
   const caught = mutation.must.filter((t) => notOk.has(t));
   const missed = mutation.must.filter((t) => !notOk.has(t));
-  console.log(`mutation: ${name}`);
+  // A rule is named in a failure as `<name>: <n> of <m> break it` (ledger.js broken).
+  const named = (rule) => out.split('\n').some((l) => l.includes(rule) && / of \d+ break it/.test(l));
+  const rulesMissed = (mutation.rules ?? []).filter((r) => !named(r));
+  console.log(`mutation: ${name}${mutation.alone ? ` (only ${mutation.alone} kept)` : ''}`);
   for (const t of caught) console.log(`  caught by: ${t}`);
   for (const t of missed) console.log(`  NOT caught by: ${t}`);
+  for (const r of mutation.rules ?? []) console.log(`  ${rulesMissed.includes(r) ? 'rule NOT named' : 'rule named'}: ${r}`);
+  if (process.env.MUTATE_SHOW_RULES) for (const l of out.split('\n').filter((x) => / of \d+ break it/.test(x))) console.log(`  ${l.trim().slice(0, 200)}`);
   const others = [...notOk].filter((t) => !mutation.must.includes(t));
   if (others.length) console.log(`  also not ok: ${others.length} (${others.slice(0, 4).join(' | ')}${others.length > 4 ? ' | …' : ''})`);
-  code = missed.length ? 1 : 0;
+  code = missed.length || rulesMissed.length ? 1 : 0;
 } catch (e) {
   console.error(e.message);
   code = 2;

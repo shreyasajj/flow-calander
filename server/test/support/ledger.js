@@ -24,12 +24,16 @@ const labelHash = (label) => createHash('sha256').update(label).digest().readUIn
  *   count(name), size(name), members(name) (sorted), judged(name), digest(name), failed(name), failures(name)
  *   expect(name, { atLeast })   throws `${failed} of ${judged} break it; the first: …`, or when fewer
  *                               than `atLeast` (by default 1) cases were judged
+ *   broken()                    every rule with a failure, each as `${name}: ${failed} of ${judged} break it; …`
+ * With WALK_ONLY_RULE set (test/support/mutate.mjs, a mutation's `alone`), only the failures of rules
+ * whose name starts with it are kept: the others are judged and counted as passing, so a mutation is
+ * shown to be caught by that rule alone.
  *   names()                     every rule judged, in first-seen order
  *   rules()                     { name: [judged, digest] } for every rule judged
  *   checkpoint(label)           with MEM_TRACE=1 and --expose-gc: collect, then print the heap in use
  * }
  */
-export function ledger() {
+export function ledger({ only = process.env.WALK_ONLY_RULE } = {}) {
   const rules = new Map();
   const tallies = new Map();
   const sets = new Map();
@@ -51,6 +55,7 @@ export function ledger() {
         if (r.judged === 0 && r.failed === 0) rules.delete(name);
         return undefined;
       } catch (e) {
+        if (only && !name.startsWith(only)) return undefined;
         r.failed += 1;
         if (r.failures.length < KEPT) r.failures.push(`${label}: ${e?.message ?? e}`.slice(0, CUT));
         return undefined;
@@ -77,6 +82,7 @@ export function ledger() {
       assert.ok(r.judged >= atLeast, `${r.judged} judged, fewer than ${atLeast}`);
     },
     names: () => [...rules.keys()],
+    broken: () => [...rules].filter(([, r]) => r.failed).map(([name, r]) => `${name}: ${r.failed} of ${r.judged} break it; the first: ${r.failures[0]}`),
     rules() {
       return Object.fromEntries([...rules.keys()].map((name) => [name, [rules.get(name).judged, this.digest(name)]]));
     },
