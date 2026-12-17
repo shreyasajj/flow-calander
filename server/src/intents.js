@@ -643,8 +643,8 @@ const NAME_WORD = { checkpoint: 'for', 'save my progress': 'on' };
 /**
  * Where a note said goes, and its words. With a name ("checkpoint for docker: …"): the project it
  * names, the name ending at ":" or "," or, with neither, the longest project name the words begin
- * with. With none: the open session's task, or the one stopped within thirty minutes (the service
- * decides which). → { text, project? } | { why: 'unnamed' | 'none' | 'many', names? } | null (not a
+ * with. With none, or a name that is no project: the open session's task, or the one stopped within
+ * thirty minutes (the service decides which), the words as said. → { text, project? } | { why: 'unnamed' | 'none' | 'many', names? } | null (not a
  * note: no command, or fewer than three words). Reads only.
  */
 export function checkpointSaid(db, text, now) {
@@ -669,15 +669,17 @@ export function checkpointSaid(db, text, now) {
     }
   }
   if (plainWords(rest).split(' ').filter(Boolean).length < NOTE_WORDS) return null;
+  const held = () => db.prepare('SELECT 1 FROM focus_sessions WHERE open = 1').get()
+    ?? db.prepare('SELECT 1 FROM focus_sessions WHERE open IS NULL AND ended_at IS NOT NULL AND ended_at >= ? AND ended_at <= ?').get(now - RECENT_STOP_MS, now);
   if (named !== null) {
     const found = projectNamed(db, named);
-    if (found.none) return { why: 'none' };
+    // A name that is no project ("checkpoint for tomorrow: …") with a session to note: the session's,
+    // every word as said (review).
+    if (found.none) return held() ? { text: said[2].trim() } : { why: 'none' };
     if (found.many) return { why: 'many', names: found.many };
     return { text: rest, project: found.project };
   }
-  const held = db.prepare('SELECT 1 FROM focus_sessions WHERE open = 1').get()
-    ?? db.prepare('SELECT 1 FROM focus_sessions WHERE open IS NULL AND ended_at IS NOT NULL AND ended_at >= ? AND ended_at <= ?').get(now - RECENT_STOP_MS, now);
-  return held ? { text: rest } : { why: 'unnamed' };
+  return held() ? { text: rest } : { why: 'unnamed' };
 }
 
 /** What is said when a note said could not be placed and was kept as a thought (PJ8), or null. */

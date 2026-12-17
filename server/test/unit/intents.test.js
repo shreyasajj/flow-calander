@@ -1110,6 +1110,12 @@ test('8a: where a spoken note goes, and the words kept', () => {
   }
   const during = portfolio({ session: true });
   assert.deepEqual(checkpointSaid(during.db, 'note for next time: Check the proxy. Then the docs!', NOW), { text: 'Check the proxy. Then the docs!' });
+  // A name that is no project, said during a session: the note is the session's, with every word said (review).
+  assert.deepEqual(checkpointSaid(during.db, 'checkpoint for tomorrow: finish the tests', NOW), { text: 'for tomorrow: finish the tests' });
+  assert.deepEqual(checkpointSaid(during.db, 'checkpoint for the parser is half done', NOW), { text: 'for the parser is half done' });
+  assert.equal(resolveIntent(during.db, matchIntent('checkpoint for tomorrow: finish the tests'), 'checkpoint for tomorrow: finish the tests', NOW), 'checkpoint');
+  // More than one project matching is still asked about, never guessed.
+  assert.equal(checkpointSaid(during.db, 'checkpoint for flow: got it built today', NOW).why, 'many');
 });
 
 test('8a: a checkpoint said is added through the service and said back; refused shapes say why', () => {
