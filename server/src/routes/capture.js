@@ -13,6 +13,7 @@ import {
   processCapture, processDue, captureReply, applyItem, updateItem, pruneCommands, keepAsProject,
 } from '../capture.js';
 import { say } from '../say.js';
+import { memorySaid } from '../memory.js';
 import { planStatus } from '../plan-store.js';
 import { nudgeStatus } from '../nudge-store.js';
 import { readProfile } from '../profile.js';
@@ -142,6 +143,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     } catch (e) {
       throw Object.assign(e, { spoken: spokenRefusal(e.fields) });
     }
+    // Phase 9: "remember that …" is the owner's command on every path; say() keeps it, with say's reply.
+    if (memorySaid(request.text, { source: request.source })?.text) return answerSaid(req, res);
     const tokenId = req.principal?.kind === 'token' ? req.principal.id : null;
     const { capture, duplicate } = createCapture(db, { ...request, tokenId }, { makeId: uid, now: Date.now() });
     if (duplicate) return res.status(200).json(captureReply(db, capture.id, { duplicate: true }));
@@ -164,7 +167,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     dayClear: (now) => readDayClear(db, now, planDeps),
     loops: (now) => readOpenLoops(db, now, planDeps),
   };
-  app.post('/api/say', handle(async (req, res) => {
+  /** A sentence answered by say(): its reply, and the revision counted from after its command row. */
+  async function answerSaid(req, res) {
     let result;
     try {
       result = await say(db, req.body, req.headers['idempotency-key'], req.principal, sayDeps);
@@ -175,7 +179,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     // only what was written after it.
     if (result.changesFrom !== undefined) res.locals.revisionChangesFrom = result.changesFrom;
     res.status(result.status).json(result.body);
-  }));
+  }
+  app.post('/api/say', handle(answerSaid));
 
   app.get('/api/captures', (req, res) => {
     const n = Number.parseInt(req.query.limit, 10);

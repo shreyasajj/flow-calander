@@ -76,12 +76,17 @@ const usedBy = (db, id, rowOf) => db.prepare('SELECT id FROM tasks WHERE project
 const goneType = (db, image) => image.tbl === 'day_overrides' && image.before?.day_profile_id != null
   && !db.prepare('SELECT 1 FROM day_profiles WHERE id = ?').get(image.before.day_profile_id);
 
-/** A task's project deleted since: the task comes back without it, and a note says so. → the row to write */
-function withoutGoneProject(db, row, notes) {
+/**
+ * A task's (or a memory's, Phase 9) project deleted since: it comes back without it, and a note says
+ * so; of a memory, none of its words. → the row to write
+ */
+function withoutGoneProject(db, row, notes, tbl = 'tasks') {
   if (!row.project_id || db.prepare('SELECT 1 FROM projects WHERE id = ?').get(row.project_id)) return row;
-  notes.push(`${quoted(row.title)} came back without its project, which was deleted since.`);
+  notes.push(tbl === 'memories' ? 'Something remembered came back without its project, which was deleted since.' : `${quoted(row.title)} came back without its project, which was deleted since.`);
   return { ...row, project_id: null };
 }
+/** The tables whose rows name a project that may be gone by the time of an undo. */
+const FILED = new Set(['tasks', 'memories']);
 
 /**
  * Inside an act that removes a task (its delete, or an undo that takes its creation back): its notes,
@@ -111,12 +116,12 @@ function apply(db, images, now) {
       const current = db.prepare(`SELECT * FROM ${image.tbl} WHERE "${key}" = ?`).get(image.row_id);
       const fields = compared(image.after).filter((k) => !same(image.before[k], image.after[k]));
       let back = Object.fromEntries(fields.map((k) => [k, image.before[k]]));
-      if (image.tbl === 'tasks' && 'project_id' in back) back = withoutGoneProject(db, { ...back, title: current.title }, notes);
+      if (FILED.has(image.tbl) && 'project_id' in back) back = withoutGoneProject(db, { ...back, title: current.title }, notes, image.tbl);
       const set = stamp({ ...back, version: current.version, updated_at: current.updated_at });
       const names = Object.keys(set).filter((k) => columns.includes(k));
       db.prepare(`UPDATE ${image.tbl} SET ${names.map((k) => `"${k}" = @${k}`).join(', ')} WHERE "${key}" = @__key`).run({ ...pick(set, names), __key: image.row_id });
     } else {
-      const row = image.tbl === 'tasks' ? withoutGoneProject(db, stamp(image.before), notes) : stamp(image.before);
+      const row = FILED.has(image.tbl) ? withoutGoneProject(db, stamp(image.before), notes, image.tbl) : stamp(image.before);
       const names = Object.keys(row).filter((k) => columns.includes(k));
       db.prepare(`INSERT INTO ${image.tbl} (${names.map((k) => `"${k}"`).join(', ')}) VALUES (${names.map((k) => `@${k}`).join(', ')})`).run(pick(row, names));
     }

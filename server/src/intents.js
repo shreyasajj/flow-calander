@@ -21,6 +21,7 @@ import { GROUPS } from './loops.js';
 import { bare, nameFit, plainWords, decide, refersTo } from './naming.js';
 import { whichWords, manyWords as manyCalled, CANCELLED, GONE, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, fileWords, doneWords, deferSummary, fileSummary } from './said-words.js';
 import { subjectOf } from './said-context.js';
+import { memorySaid, REMEMBERED, ASK_WORDS, TOO_LONG } from './memory.js';
 
 /** "9 AM", "9:30 AM", "12 PM" (words.js): kept here for those that read it from here. */
 export { sayTime };
@@ -307,6 +308,10 @@ export function matchIntent(text) {
   if (CHECKPOINT_ALONE.test(sentence)) return 'checkpoint_alone';
   const note = sentence.match(CHECKPOINT);
   if (note) return note[1] && note[1].split(' ').length >= NOTE_WORDS ? 'checkpoint' : null;
+  // Phase 9: what to remember, read from the words as said; no word limit, before another day.
+  const memory = memorySaid(text);
+  if (memory?.alone) return 'memory_alone';
+  if (memory?.text) return 'memory_add';
   if (NUDGE_LATER.test(sentence)) return 'nudge_later';
   if (words <= WAIT_WORDS && waitWords(sentence)) return 'wait_on';
   // "That's done" is the focus form's while a session is open (resolveIntent).
@@ -897,6 +902,7 @@ export function checkpointSaid(db, text, now) {
 
 /** What is said when a note said could not be placed and was kept as a thought (PJ8), or null. */
 export function thoughtWords(db, text, now) {
+  if (memorySaid(text)?.tooLong) return TOO_LONG;
   const intent = matchIntent(text);
   if (intent === 'wait_on' || intent === 'wait_over') return waitThought(waitTarget(db, intent, normalizeUtterance(text)));
   const found = intent === 'checkpoint' ? checkpointSaid(db, text, now) : null;
@@ -1109,6 +1115,12 @@ const COMMANDS = {
   // 8b: a wait said, and ended.
   wait_on: (db, text, deps) => waitAnswer(db, 'wait_on', text, deps),
   wait_over: (db, text, deps) => waitAnswer(db, 'wait_over', text, deps),
+  // Phase 9: a memory added, as said (deps.memoryAdd: memory-store.js addMemory, bound to the sentence).
+  memory_add: (db, text, deps) => {
+    const { kind, text: words } = memorySaid(text);
+    const { memory, journal } = deps.memoryAdd(deps.now, { text: words, kind });
+    return { spoken: REMEMBERED[kind], topic: 'memory_add', action: 'created', items: [], data: { journal }, result: { type: 'memory', id: memory.id, action: 'created', kind } };
+  },
   // Phase 9: not before a day, under a project, done.
   task_defer: (db, text, deps) => taskAnswer(db, 'task_defer', text, deps),
   task_file: (db, text, deps) => taskAnswer(db, 'task_file', text, deps),
@@ -1125,6 +1137,7 @@ const ANSWERS = {
   nudge_none: () => noneSaid(),
   // 8a: read only.
   checkpoint_alone: () => ({ spoken: 'Say ‘checkpoint’ and then what to remember.', items: [], action: 'none' }),
+  memory_alone: () => ({ spoken: ASK_WORDS, items: [], action: 'none' }),
   resume: resumeAnswer,
   projects: (db) => ({ spoken: listWords(projectRows(db)), items: [] }),
 };
@@ -1178,8 +1191,8 @@ export function runIntent(db, intent, deps) {
   }
   if (intent === 'choice') return choiceAnswer(db, deps);
   if (COMMANDS[intent]) {
-    const { spoken, topic, action, items, data, ask, keep } = COMMANDS[intent](db, deps.text ?? '', deps);
-    return { spoken, results: [{ type: 'answer', action, topic, items, data }], ...(ask ? { ask } : {}), ...(keep ? { keep } : {}) };
+    const { spoken, topic, action, items, data, ask, keep, result } = COMMANDS[intent](db, deps.text ?? '', deps);
+    return { spoken, results: [result ?? { type: 'answer', action, topic, items, data }], ...(ask ? { ask } : {}), ...(keep ? { keep } : {}) };
   }
   if (QUESTIONS[intent]) {
     const { spoken, topic, items, data } = QUESTIONS[intent](deps.text ?? '', deps);

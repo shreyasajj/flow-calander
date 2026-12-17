@@ -7,7 +7,7 @@
 // What is said back names only what was read or written in this request.
 // Takes the database as an argument; never imports ./db.js.
 import { parseCaptureRequest, createCapture, captureReply, replyEnvelope } from './capture.js';
-import { matchIntent, resolveIntent, runIntent, thoughtWords } from './intents.js';
+import { matchIntent, resolveIntent, runIntent, thoughtWords, SPOKEN_SOURCES } from './intents.js';
 import { readPlan, planStatus } from './plan-store.js';
 import { actorOf, dataChanges, note } from './journal.js';
 import { remember, subjectOfAnswer, pendingOf, PENDING_MS } from './said-context.js';
@@ -27,7 +27,7 @@ const ACTS = {
   // 8b: a wait said and ended, and a follow-up answered.
   wait_on: 'task.wait', wait_over: 'task.release', nudge_arrived: 'task.release', nudge_later: 'task.wait',
   // Phase 9: not before a day, under a project, done.
-  task_defer: 'task.defer', task_file: 'task.file', task_done: 'task.done',
+  task_defer: 'task.defer', task_file: 'task.file', task_done: 'task.done', memory_add: 'memory.add',
 };
 /**
  * Commands that write: done once per sentence. Not "undo that": said again it takes back the newest
@@ -35,11 +35,21 @@ const ACTS = {
  */
 const ONCE = new Set(['choice', 'day_start', 'day_reset', 'time_off', 'focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend',
   'nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'nudge_start', 'quiet_on', 'quiet_off', 'checkpoint', 'project_pause', 'project_activate',
-  'wait_on', 'wait_over', 'nudge_arrived', 'nudge_later', 'task_defer', 'task_file', 'task_done']);
+  'wait_on', 'wait_over', 'nudge_arrived', 'nudge_later', 'task_defer', 'task_file', 'task_done', 'memory_add']);
 /** Commands that change something. */
 const WRITES = new Set([...ONCE, 'undo']);
 /** A command that changes something is carried out only when it was said at most this long before it arrived. */
 export const LATE_COMMAND_MS = 2 * 60 * 1000;
+/** The commands that only add (Phase 9: a memory): never too late to act on. */
+const ONLY_ADDS = new Set(['memory_add']);
+/** What is remembered by voice is never taken from shared text (a quote is not the owner's command). */
+const NOT_SHARED = new Set(['memory_add', 'memory_alone']);
+
+/** The command a sentence is now, from its source (resolveIntent), or null: a thought. */
+function commandOf(db, text, source, now) {
+  const matched = matchIntent(text);
+  return source === 'share' && NOT_SHARED.has(matched) ? null : resolveIntent(db, matched, text, now);
+}
 
 /**
  * One spoken or typed sentence. Stores it, then answers a known command or treats it as a capture.
@@ -49,7 +59,7 @@ export const LATE_COMMAND_MS = 2 * 60 * 1000;
  *   reset(now, who), take(now, query, who), undo(id, now, who) } (reset.js, time-off.js, undo.js; who = { actor, captureId }),
  *   answerNudge(now, { id, verb }, who), quiet(now, body, who) (nudge-store.js, via voice), dayClear(now) (briefing.js: a sentence or null),
  *   wait(now, id, body, who), release(now, id, who) (nudge-store.js waitOn, endWait), loops(now) (loops-store.js readOpenLoops),
- *   changeTask(now, task, body, who, edit) (tasks-store.js changeTask, planned again)
+ *   changeTask(now, task, body, who, edit) (tasks-store.js changeTask, planned again), memoryAdd(now, body, who) (memory-store.js addMemory)
  * @returns {Promise<{ status: number, body: object, changesFrom?: number }>}   never throws for a valid
  *   request. `changesFrom` (a command): the connection's total of changed rows once the command row
  *   was stored; only what was written after it (a day started) is a change clients need to learn of.
@@ -64,7 +74,7 @@ export async function say(db, body, headerKey, principal, deps) {
   // Phase 9: while a question Flow asked lives, the sentence is tried as its answer first (naming.js chosen).
   const asked = pendingOf(db, deps.now());
   const pick = asked ? chosen(request.text, asked.options) : null;
-  const intent = pick ? 'choice' : resolveIntent(db, matchIntent(request.text), request.text, deps.now());
+  const intent = pick ? 'choice' : commandOf(db, request.text, request.source, deps.now());
   const tokenId = principal?.kind === 'token' ? principal.id : null;
   // A command that writes is an act of whoever said it, linked to the sentence.
   const actor = actorOf(principal);
@@ -107,7 +117,7 @@ function commandReply(db, request, capture, duplicate, actor, deps, changesFrom,
   const who = { actor, captureId: capture.id };
   // A stored command that no longer resolves (a session said "I'm done" to has ended since) is
   // answered from its line when it has one, else changes nothing.
-  const commanded = pick ? 'choice' : resolveIntent(db, matchIntent(capture.text), capture.text, deps.now());
+  const commanded = pick ? 'choice' : commandOf(db, capture.text, capture.source, deps.now());
   // A question answered already, by another sentence: answered from what that one did (AS3).
   if (commanded === 'choice' && asked.answered && asked.answered !== capture.id) {
     const done = db.prepare("SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' AND undone_at IS NULL ORDER BY ts DESC, rowid DESC LIMIT 1").get(asked.answered);
@@ -128,7 +138,7 @@ function commandReply(db, request, capture, duplicate, actor, deps, changesFrom,
     ? db.prepare(`SELECT id, summary FROM journal WHERE capture_id = ? AND kind = 'action' AND undone_at IS NULL${later} ORDER BY ts DESC, rowid DESC LIMIT 1`).get(capture.id)
     : undefined;
   // Said long before it arrived (a device that was offline): what it would change may no longer be meant.
-  if (WRITES.has(commanded) && request.capturedAt !== null && deps.now() - request.capturedAt > LATE_COMMAND_MS) {
+  if (WRITES.has(commanded) && !ONLY_ADDS.has(commanded) && request.capturedAt !== null && deps.now() - request.capturedAt > LATE_COMMAND_MS) {
     const spoken = 'That was said too long ago for me to act on it now. Nothing was changed.';
     return { status: 200, changesFrom, body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: commanded, items: [], data: { captured_at: request.capturedAt } }] }) };
   }
@@ -147,6 +157,7 @@ function commandReply(db, request, capture, duplicate, actor, deps, changesFrom,
       answerNudge: (now, answer) => deps.answerNudge(now, answer, who), quiet: (now, body) => deps.quiet(now, body, who), dayClear: deps.dayClear,
       wait: (now, id, body) => deps.wait(now, id, body, who), release: (now, id) => deps.release(now, id, who), loops: deps.loops,
       changeTask: (now, task, body, edit) => deps.changeTask(now, task, body, who, edit),
+      memoryAdd: (now, body) => deps.memoryAdd(now, { ...body, source: SPOKEN_SOURCES.includes(capture.source) ? 'said' : 'typed' }, who),
     });
     const scheduleChanges = commanded === 'day_start' ? dayChanges(db, results[0].action === 'started' && 'day.started')
       : verb ? dayChanges(db, results[0].action !== 'none' && verb) : undefined;

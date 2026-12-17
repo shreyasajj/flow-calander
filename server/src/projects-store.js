@@ -396,6 +396,8 @@ export function deleteProject(db, now, deps, id, who) {
     ...who, verb: 'project.delete', summary: () => `Project ${quoted(project.name)} deleted`, entity: { type: 'project', id },
   }, () => {
     db.prepare('DELETE FROM checkpoints WHERE project_id = ?').run(id);
+    // Phase 9: what was remembered under it is kept, under no project (by statement, so undo files it again).
+    db.prepare('UPDATE memories SET project_id = NULL, updated_at = ? WHERE project_id = ?').run(now, id);
     // Unassigning is a change to each task: a device holding the old version is told.
     db.prepare('UPDATE tasks SET project_id = NULL, version = version + 1, updated_at = ? WHERE project_id = ?').run(now, id);
     db.prepare('DELETE FROM projects WHERE id = ?').run(id);

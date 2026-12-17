@@ -133,7 +133,7 @@ export function createCapture(db, { text, source, idempotencyKey, capturedAt = n
   })();
 }
 
-const ENTITY_TABLES = new Map([['task', 'tasks'], ['event', 'events'], ['project', 'projects']]);
+const ENTITY_TABLES = new Map([['task', 'tasks'], ['event', 'events'], ['project', 'projects'], ['memory', 'memories']]);
 
 function itemView(db, row) {
   const table = ENTITY_TABLES.get(row.entity_type);

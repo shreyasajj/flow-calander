@@ -195,6 +195,11 @@ const WRITES = {
   'POST /nudges/test': { leaves: 'none', call: () => send('POST', '/nudges/test', {}) },
   'POST /nudges/channel/devices': { leaves: 'none', call: () => send('POST', '/nudges/channel/devices', {}) },
   'PUT /nudges/channel-token': { leaves: 'audit', says: 'The Home Assistant token was changed', call: () => send('PUT', '/nudges/channel-token', { token: 'eyJ.ha-token' }) },
+  // Phase 9a: what is remembered is journaled like a task; forgetting leaves a line that cannot be undone.
+  'POST /memories': { leaves: 'act', verb: 'memory.add', call: () => send('POST', '/memories', { text: 'The plumber is called Dev.' }) },
+  'PATCH /memories/x': { leaves: 'act', verb: 'memory.change', call: async () => send('PATCH', `/memories/${(await send('POST', '/memories', { text: 'Gate code 4411.' })).data.memory.id}`, { text: 'Gate code 4412.' }), before: 1 },
+  'DELETE /memories/x': { leaves: 'act', verb: 'memory.delete', call: async () => send('DELETE', `/memories/${(await send('POST', '/memories', { text: 'Bins go out Tuesday.' })).data.memory.id}`), before: 1 },
+  'DELETE /memories/x?forget=1': { leaves: 'act', verb: 'memory.forget', call: async () => send('DELETE', `/memories/${(await send('POST', '/memories', { text: 'Wifi is on the router.' })).data.memory.id}?forget=1`), before: 1 },
   'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
   'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },
 };

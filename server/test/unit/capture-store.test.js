@@ -8,6 +8,7 @@ import baseline from '../../src/migrations/001-baseline.js';
 import {
   parseCaptureRequest, createCapture, getCapture, listCaptures, deleteCapture, claimCapture,
   releaseCapture, dueCaptures, recoverInterrupted, backoffMs, MAX_TEXT, SOURCES, replyEnvelope, pruneCommands, COMMAND_KEEP_MS, keepAsProject,
+  updateItem,
 } from '../../src/capture.js';
 
 const T0 = 1_800_000_000_000;
@@ -412,4 +413,15 @@ test('only an idea, a note or a question is kept as a project; its name is the t
   assert.throws(() => keepAsProject(db, 'long', deps), (e) => e.status === 409 && e.current.status === 'applied');
   item('q', 'question', 'x'.repeat(80).toUpperCase());
   assert.throws(() => keepAsProject(db, 'q', deps), (e) => e.status === 409 && e.current.id === project.id, 'the same name in another case');
+});
+
+test('9a: an item applied to something remembered names it, and says when it is gone', () => {
+  const { db, capture } = setup();
+  const { capture: c } = capture('the gate code is 4411');
+  addItem(db, { id: 'i1', captureId: c.id, kind: 'idea' });
+  db.prepare("INSERT INTO memories (id, kind, text, source, created_at, updated_at) VALUES ('m1', 'note', 'the gate code is 4411', 'typed', 1, 1)").run();
+  assert.deepEqual(updateItem(db, 'i1', { status: 'applied', entity_type: 'memory', entity_id: 'm1' }).entity, { type: 'memory', id: 'm1', exists: true });
+  db.prepare("DELETE FROM memories WHERE id = 'm1'").run();
+  assert.deepEqual(getCapture(db, c.id).items[0].entity, { type: 'memory', id: 'm1', exists: false });
+  assert.throws(() => updateItem(db, 'i1', { status: 'applied', entity_type: 'memory', entity_id: 'gone' }), (e) => e.status === 400);
 });

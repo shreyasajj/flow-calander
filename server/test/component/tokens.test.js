@@ -55,6 +55,8 @@ const PROTECTED = [
   // Checkpoints and the resume (8a): a say token adds a checkpoint only through POST /say.
   ['GET', '/checkpoints'], ['POST', '/checkpoints'], ['PATCH', '/checkpoints/x'], ['DELETE', '/checkpoints/x'], ['GET', '/resume'],
   ['GET', '/tasks'], ['POST', '/tasks'], ['PATCH', '/tasks/x'], ['DELETE', '/tasks/x'],
+  // What is remembered (9a): a say or capture token adds one only through its words ("remember that …").
+  ['GET', '/memories'], ['POST', '/memories'], ['PATCH', '/memories/x'], ['DELETE', '/memories/x'],
   ['GET', '/events'], ['POST', '/events'], ['PATCH', '/events/x'], ['DELETE', '/events/x'],
   ['GET', '/sources'], ['POST', '/sources'], ['POST', '/sources/x/sync'], ['PATCH', '/sources/x'], ['DELETE', '/sources/x'],
   ['GET', '/feed-info'], ['POST', '/feed-info/rotate'],
@@ -360,6 +362,12 @@ describe('what a token may do', () => {
     assert.equal((await as(token, '/capture', { method: 'POST', body: { text: 'capture token text', wait_ms: 0 } })).status, 201);
     assert.equal((await as(token, '/say', { method: 'POST', body: { text: 'hello' } })).status, 403);
     assert.equal((await as(token, '/schedule')).status, 403);
+    // 9a: "remember that" through the capture route is kept whole and answered as said (200, say's reply);
+    // the list itself stays out of reach.
+    const kept = await as(token, '/capture', { method: 'POST', body: { text: 'remember that the meter is under the stairs', wait_ms: 0 } });
+    assert.equal(kept.status, 200);
+    assert.equal((await server.api('/memories')).data.memories.filter((m) => m.text === 'the meter is under the stairs').length, 1);
+    assert.equal((await as(token, '/memories')).status, 403);
   });
 
   test('a token cannot create or revoke tokens', async () => {

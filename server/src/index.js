@@ -30,6 +30,8 @@ import { installFocus } from './routes/focus.js';
 import { installNudges } from './routes/nudges.js';
 import { installProjects } from './routes/projects.js';
 import { installLoops } from './routes/loops.js';
+import { installMemories } from './routes/memories.js';
+import { addMemory } from './memory-store.js';
 import { addCheckpoint, changeProject, releaseTaskNotes, withNotPlanned } from './projects-store.js';
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
 import { resetMyDay } from './reset.js';
@@ -157,6 +159,8 @@ installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replan
     release: (now, id, who) => endWait(db, now, planDeps, id, who),
     // Phase 9: not before a day, under a project, done, by voice: the page's own update.
     changeTask: (now, task, body, who, edit) => changeTaskBy(db, now, planDeps, task, body, who, edit),
+    // Phase 9: "remember that …", by voice or the capture box.
+    memoryAdd: (now, body, who) => addMemory(db, now, body, who, { makeId: uid }),
   } });
 
 /** A refused task write: 400, with `code` and `fields` when one field says why (a wait). */
@@ -193,6 +197,7 @@ function respondWithSchedule(res, extra, reason, options = {}, acted = undefined
 // ---------- Projects ----------
 installProjects(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
 installLoops(app, { db, deps: planDeps, now: () => Date.now() });
+installMemories(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal) });
 
 // ---------- Tasks ----------
 app.get('/api/tasks', (req, res) => {
