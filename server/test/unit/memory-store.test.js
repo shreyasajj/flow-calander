@@ -11,6 +11,10 @@ import { addMemory, listMemories, findMemories, changeMemory, deleteMemory, forg
 import { undo } from '../../src/undo.js';
 import { ids } from '../support/plan-corpus.js';
 import { deleteProject } from '../../src/projects-store.js';
+import { ITEM_KINDS } from '../../src/extract.js';
+import { KINDS } from '../../src/memory.js';
+import { STATES } from '../../src/portfolio.js';
+import { KEY as SAID_KEY } from '../../src/said-context.js';
 
 const NOW = Date.UTC(2030, 11, 17, 15);
 const MARK = 'zebra-marker-77';
@@ -201,4 +205,39 @@ test('review M4 (b): forget after a plain delete, or after the add was undone: t
   assert.deepEqual(holds(other), []);
   refused(() => forgetMemory(db, NOW, 'never-was', who, deps), 'not_found');
   refused(() => forgetMemory(db, NOW, added.memory.id, who, deps), 'not_found');
+});
+
+// R-07-02 (review, flagged 9): each thing the specification lists to remember has a home, named here.
+// A home is a table (and, where it says so, a kind within it); a later phase is named where none is built.
+const HOMES = [
+  ['interests', { table: 'memories', kind: 'note' }],
+  ['working preferences', { table: 'profile' }],
+  ['ambitions', { table: 'projects', status: 'idea' }],
+  ['current projects', { table: 'projects', status: 'active' }],
+  ['previous conversations', { table: 'kv', key: 'said_context', note: 'one pointer only (Phase 9 Decision 2)' }],
+  ['ideas', { table: 'capture_items', item: 'idea' }],
+  ['commitments', { table: 'tasks' }],
+  ['decisions and reasons', { table: 'memories', kind: 'decision' }],
+  ['project progress', { table: 'checkpoints' }],
+  ['recurring challenges', { table: 'memories', kind: 'note' }],
+  ['routines', { table: 'event_series' }],
+  ['places', { later: 'P12' }],
+  ['preferred environments', { later: 'P12' }],
+  ['learned scheduling preferences', { table: 'profile', later: 'P11 (learning)' }],
+  ['attempted solutions', { table: 'memories', kind: 'note' }],
+  ['unresolved questions', { table: 'capture_items', item: 'question' }],
+];
+
+test('R-07-02: every thing the specification lists to remember has a home, or the phase that builds it', () => {
+  const { db } = setup();
+  const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name));
+  assert.equal(HOMES.length, 16, 'the sixteen of the list');
+  for (const [what, home] of HOMES) {
+    assert.ok(home.table || home.later, what);
+    if (home.table) assert.ok(tables.has(home.table), `${what}: ${home.table}`);
+    if (home.kind) assert.ok(KINDS.includes(home.kind), `${what}: ${home.kind}`);
+    if (home.item) assert.ok(ITEM_KINDS.includes(home.item), `${what}: ${home.item}`);
+    if (home.status) assert.ok(STATES.includes(home.status), `${what}: ${home.status}`);
+    if (home.key) assert.ok(SAID_KEY === home.key, `${what}: ${home.key}`);
+  }
 });
