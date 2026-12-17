@@ -205,6 +205,7 @@ const WRITES = {
   'PATCH /upkeep/x': { leaves: 'act', verb: 'upkeep.change', call: async () => send('PATCH', `/upkeep/${(await send('POST', '/upkeep', { name: 'Oven', every_days: 7, minutes: 10 })).data.items[0].id}`, { minutes: 15 }), before: 1 },
   'DELETE /upkeep/x': { leaves: 'act', verb: 'upkeep.delete', call: async () => send('DELETE', `/upkeep/${(await send('POST', '/upkeep', { name: 'Gutters', every_days: 90, minutes: 30 })).data.items[0].id}`), before: 1 },
   'POST /upkeep/x/done': { leaves: 'act', verb: 'upkeep.done', call: async () => send('POST', `/upkeep/${(await send('POST', '/upkeep', { name: 'Plants', every_days: 3, minutes: 5 })).data.items[0].id}/done`, {}), before: 1 },
+  'POST /day/energy': { leaves: 'act', verb: 'energy.set', call: () => send('POST', '/day/energy', { level: 'low' }) },
   'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
   'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },
 };

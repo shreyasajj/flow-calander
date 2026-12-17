@@ -58,7 +58,7 @@ const PROTECTED = [
   // What is remembered (9a): a say or capture token adds one only through its words ("remember that …").
   ['GET', '/memories'], ['POST', '/memories'], ['PATCH', '/memories/x'], ['DELETE', '/memories/x'],
   // What is kept up at home (Phase 10): a say or capture token records a chore only through its words.
-  ['GET', '/upkeep'], ['POST', '/upkeep'], ['PATCH', '/upkeep/x'], ['DELETE', '/upkeep/x'], ['POST', '/upkeep/x/done'],
+  ['GET', '/upkeep'], ['POST', '/upkeep'], ['PATCH', '/upkeep/x'], ['DELETE', '/upkeep/x'], ['POST', '/upkeep/x/done'], ['POST', '/day/energy'],
   ['GET', '/events'], ['POST', '/events'], ['PATCH', '/events/x'], ['DELETE', '/events/x'],
   ['GET', '/sources'], ['POST', '/sources'], ['POST', '/sources/x/sync'], ['PATCH', '/sources/x'], ['DELETE', '/sources/x'],
   ['GET', '/feed-info'], ['POST', '/feed-info/rotate'],

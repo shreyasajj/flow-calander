@@ -5,6 +5,7 @@
 // Full sign-in only: no token scope reaches these routes.
 import { describeDays, todayOf, DayStartError } from '../day.js';
 import { quoted, actorOf, clockOfMinute } from '../journal.js';
+import { setEnergy, LEVELS } from '../energy-store.js';
 import { readDayModel, createDayProfile, updateDayProfile, deleteDayProfile, setWeekdays, setOverride, isDay, DayProfileError, addDayWindow, removeDayWindow } from '../day-profiles.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -106,6 +107,15 @@ export function installDay(app, { db, uid, replan, acting, changeDays, now, star
       return invalid(res, e.fields);
     }
     res.json({ ok: true, day: describeDays(db, now(), { day: started.day }).days[0], already_started: started.already_started, schedule: started.schedule, journal: started.journal });
+  });
+
+  // Phase 10: a tired day, said by a tap: low for the owner's day, or back to normal; one act, no
+  // replan (energy-store.js). The level already held writes nothing.
+  app.post('/api/day/energy', (req, res) => {
+    const level = req.body?.level;
+    if (!LEVELS.includes(level)) return invalid(res, { level: 'invalid' });
+    res.locals.journaled = true;
+    res.json(setEnergy(db, now(), level, { actor: actorOf(req.principal) }, { makeId: uid }));
   });
 
   // Reset My Day: the rest of today planned again from now, as one act; with day shape on or off.

@@ -390,3 +390,56 @@ describe('extra hours for one date', () => {
     for (const id of ids) assert.equal((await del(`/day/${day}/windows/${id}`)).status, 200);
   });
 });
+
+describe('a tired day (Phase 10 Task 5)', () => {
+  const look = (sql) => {
+    const db = new Database(path.join(server.dataDir, 'flow.db'), { readonly: true });
+    try {
+      return db.prepare(sql).all();
+    } finally {
+      db.close();
+    }
+  };
+  const plans = () => JSON.stringify([look('SELECT id FROM plans ORDER BY rowid'), look('SELECT * FROM schedule_blocks ORDER BY id')]);
+  const lines = () => look("SELECT * FROM journal WHERE kind = 'action' ORDER BY rowid");
+
+  test('low and normal: the shapes, one act each, the same level again writing nothing, each taken back whole; no plan stored (UP6, UP8)', async () => {
+    await post('/tasks', { title: 'Something planned', duration_minutes: 60 });
+    const planned = plans();
+    const low = await post('/day/energy', { level: 'low' });
+    assert.equal(low.status, 200);
+    assert.deepEqual(Object.keys(low.data).sort(), ['energy', 'journal']);
+    assert.deepEqual(Object.keys(low.data.energy).sort(), ['low', 'since', 'until']);
+    assert.equal(low.data.energy.low, true);
+    assert.ok(low.data.energy.until > low.data.energy.since);
+    assert.deepEqual([low.data.journal.summary, lines().at(-1).verb, lines().at(-1).actor], ['Taking it easy today', 'energy.set', 'user']);
+    const count = lines().length;
+    const again = await post('/day/energy', { level: 'low' });
+    assert.deepEqual([again.status, again.data.journal, again.data.energy.since], [200, null, low.data.energy.since]);
+    assert.equal(lines().length, count);
+    const undone = await post(`/journal/${low.data.journal.id}/undo`, {});
+    assert.equal(undone.status, 200);
+    assert.deepEqual(look('SELECT * FROM day_energy'), []);
+    assert.equal((await post(`/journal/${low.data.journal.id}/undo`, {})).status, 409, 'a second undo is refused');
+    await post('/day/energy', { level: 'low' });
+    const normal = await post('/day/energy', { level: 'normal' });
+    assert.deepEqual([normal.data.energy, normal.data.journal.summary], [{ low: false, since: null, until: null }, 'Back to normal']);
+    assert.deepEqual(look('SELECT * FROM day_energy'), []);
+    assert.equal(plans(), planned, 'no plan stored by any of it');
+  });
+
+  test('a level that is not low or normal is refused and writes nothing; no token reaches it', async () => {
+    const count = lines().length;
+    for (const body of [{}, { level: 'high' }, { level: 1 }, { level: 'LOW' }]) {
+      const r = await post('/day/energy', body);
+      assert.deepEqual([r.status, r.data.code, r.data.fields], [400, 'invalid_request', { level: 'invalid' }], JSON.stringify(body));
+    }
+    for (const scopes of [['say'], ['capture'], ['read'], ['notify'], ['say', 'capture', 'read', 'notify']]) {
+      const { data } = await post('/tokens', { name: `Energy ${scopes.join(' ')}`, scopes });
+      const r = await server.api('/day/energy', { method: 'POST', body: { level: 'low' }, auth: false, headers: { Authorization: `Bearer ${data.token}` } });
+      assert.equal(r.status, 403, scopes.join(' '));
+    }
+    assert.deepEqual(lines().slice(count).filter((l) => l.verb === 'energy.set'), [], 'only the tokens made are new lines');
+    assert.deepEqual(look('SELECT * FROM day_energy'), []);
+  });
+});
