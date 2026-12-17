@@ -232,6 +232,8 @@ From P4 it also has `profile: { "version": 7, "day_shape": true }`: the operatin
 
 From P7a it also has `nudges` (§4e.3).
 
+From 8a `plan` also has `events_not_held`: the timed events from now to the horizon that hold no time because the calendar marks them free or the owner declined them (§4e.6), or `0`.
+
 Later phases add keys (`plan`, `notifications`, `integrations`). Clients must ignore unknown keys.
 
 ### Settings addition
@@ -286,6 +288,12 @@ Behaviour:
    - `quiet_on` ("be quiet", "do not disturb", "no interruptions", "quiet for two hours", "quiet until tomorrow (morning)"; "quiet" alone only in context, in a session, or said with "please"), `quiet_off` ("you can talk again", "quiet off", "end quiet"): `POST /api/nudges/quiet` with `{}` (until the end of the owner's day), `{ minutes }` or `{ off: true }`; `said` spoken; `data: { quiet_until, journal }`.
    - `brief_morning` ("brief me", "(give me) the / my / a (morning) briefing", "morning briefing", "what does today look like"), `brief_evening` ("how did today / the day / my day go", "evening review", "good night"): `GET /api/briefing` (§4f.6) as it reads now; its `spoken`; `data: { kind, lines, status }`.
    - A `say` token may say all of these. It still reaches none of the routes of §4e and §4f (`/api/nudges…`, `/api/briefing`).
+6e. From 8a, projects and notes (§4g) by voice. The acts are under the rules of point 6b (one act of whoever said it, linked to the sentence; once per sentence, so a repeat is answered from its line and "undo that" reaches them; not carried out when said more than 2 minutes before it arrived); the reads write nothing but the command row.
+   - `checkpoint` ("checkpoint[ for <name>][:,] <words>", "save my progress[ on <name>][:,] <words>", "note for next time[:,] <words>"; at least three words after the command, and no length limit on the sentence): `POST /api/checkpoints` with `source: "said"` and the words as said (punctuation kept). A name ends at ":" or ","; with neither it is the longest project name the words begin with. Names are compared as plain words (a project may be called Flow). With no name, the note belongs to the open session's task, else to the session that ended within the last 30 minutes. "Kept for ‘X’." A note that cannot be placed (no name and no such session; a name matching no project or several) is **stored as a thought** (`kind = 'capture'`, in the inbox) and said so: "Kept as a thought: no session was running and no project was named.", "Kept as a thought. I know no project called that." or "Kept as a thought. More than one project matches: …". "checkpoint" alone asks for the words and writes nothing beyond its command row.
+   - `resume` ("where was I", "where did I leave off", each also with "on" or "with" a name, "catch me up on X"): the resume of §4g.4 for the named project; with no name, the open session's task's, else the newest note of all ("Nothing was noted." with none). "Nothing was noted for ‘X’." when the project or task has none (the plan's "… yet" is on Phase 7's list of words never used). A name matching none or several: "I know no project called that." or "More than one project matches: …".
+   - `projects` ("what are my projects", "what am I working on", "how many projects …"): "3 active: ‘A’, ‘B’ and ‘C’. 2 paused. 4 ideas." (counts plural-aware).
+   - `project_pause` ("pause (the) project X", "put X on hold"), `project_activate` ("activate project X", "resume (the) project X"; "… anyway" activates past the limit, as `force`): `PATCH /api/projects/:id { status }` (§4g.2). At the limit the refusal is the limit's `said` and "Say ‘activate project X anyway’, or pause one first."
+   - A `say` token may say all of these; it reaches none of the routes of §4g.
 7. Anything else is exactly `POST /api/capture`: `201` with the envelope, or `200` with `capture.duplicate: true` for a repeat.
 8. From P9, questions and change requests that extraction identifies go to the assistant, with `conversation_id` continuity.
 
@@ -314,7 +322,7 @@ Intents available by phase:
 | P6a | Built: "reset my day", "clear my evening" (and the other `time_off` phrasings), "undo that": the three commands of point 6b | `reset.js`, `time-off.js`, `undo.js` |
 | P6b | Built: the focus sentences of point 6c ("start working on X", "I'm done", "pause focus", "I'm back", "something came up", "stop focus", "give me another hour") | `focus-sessions.js` |
 | P7 | Built (7b): the sentences of point 6d ("anything I should know", "what did you say", "why did you say that", "not now", "got it", "let it slip", "start it", "be quiet", "you can talk again", "brief me", "how did today go") | `nudge-voice.js`, `briefing.js` |
-| P8 | "what am I forgetting", "save my progress …", "what projects should I finish", "am I taking on too much" | Open loops, checkpoint, portfolio review |
+| P8 | Built (8a): the sentences of point 6e ("checkpoint: …", "save my progress …", "where was I", "what are my projects", "pause project X", "activate project X"). Not built (8b): "what am I forgetting", "what projects should I finish", "am I taking on too much" | `projects-store.js`, `portfolio.js` (8a); open loops (8b) |
 | P10 | "I cleaned the …", "I'm tired", "I want something easy" | Maintenance log, energy state |
 | P12 | "I'm heading home", "I'm at the office" | Location declaration |
 
@@ -920,8 +928,9 @@ Additive (migration `012`, `MIGRATIONS.md` §6).
 - `GET /api/sources` gains `own_address` on each source, the address Flow takes to be the owner's for that calendar, at each sync: the owner's own answer `own_address_given` when there is one, else inferred (the source's sign-in name when it is an address, else the address in a Google `…/calendar/ical/<address>/…` feed address, else the feed's name `X-WR-CALNAME` when it is an address; a Google group, import or public calendar address never counts), or `null`. With `null`, nothing from that calendar is treated as declined.
 - `GET /api/sources` also gains `own_address_given`: what the owner said (`null`: find it as above; `"none"`: nobody, nothing from it is treated as declined; or an address in lower case). Added with the review of 7b (M9): a partner's Google feed is named for the partner, so the partner's answer was read as the owner's and a meeting the owner accepted was not announced.
 - `PATCH /api/sources/:id` `{ own_address: "me@example.com" | "none" | null }` sets it (trimmed, lower case, an address of at most 254 characters), syncs that source at once and replans → `{ source, sync, schedule }` (`source` as in the list). `400` with no `own_address` or one that is not an address, `"none"` or `null`; `404` for an unknown source. The web's Calendar feeds list shows the address found and the field to give one; an imported event not announced says "Not announced: marked free." or "Not announced: declined." where it is shown.
-- **The rule.** No `leave` nudge is made for an event that is free or that the owner declined, and such an event neither hides nor softens another event's `leave` (§4e.1). Tentative and unanswered invitations are announced as before. **Planning is unchanged (D20):** a free or declined event still holds its time, so no block moves into it and no date is reported fitting because of it.
-- **What the upgrade changes.** Nothing on the day of the upgrade: every event starts `transparent: 0`, `own_partstat: null`. At the next calendar sync the fields fill; from then on a waiting `leave` for an event marked free or declined is withdrawn and one already said is resolved, both without a sound, and a `leave` it used to hide or soften may be made or raised. A change of these fields alone starts no replan. An older page or app ignores the new fields; a newer client reading an older server finds them absent and treats every event as attended.
+- **The rule.** No `leave` nudge is made for an event that is free or that the owner declined, and such an event neither hides nor softens another event's `leave` (§4e.1). Tentative and unanswered invitations are announced as before. In 7b planning was unchanged (D20): a free or declined event still held its time.
+- **Changed in 8a (E2, Decision 2): what is not announced is not planned around.** The planner's input (`planInput`) leaves out every timed event marked free or declined by the owner's own address (one constant, `NOT_GOING_SQL` in `server/src/attendance.js`, read by the planner's input, Today and the nudges; it uses `IS`, so an event with no answer stays held). Tentative, not answered, and every event of a calendar with no known address hold time as before. From the first replan after the upgrade, work may be placed in that time and a date reported short may fit; nothing moves on the day of the upgrade itself (the start-up replan keeps every block where it was). A wrong calendar address would put work over a meeting the owner attends; Settings shows the address. `GET /api/status` `plan.events_not_held` counts them (§2).
+- **What the upgrade changes.** Nothing on the day of the upgrade: every event starts `transparent: 0`, `own_partstat: null`. At the next calendar sync the fields fill; from then on a waiting `leave` for an event marked free or declined is withdrawn and one already said is resolved, both without a sound, and a `leave` it used to hide or soften may be made or raised. In 7b a change of these fields alone started no replan; from 8a it is part of the sync's shape, so it starts the one replan a sync starts. An older page or app ignores the new fields; a newer client reading an older server finds them absent and treats every event as attended.
 
 ### 4e.5 How the web UI and the app use these (built)
 
@@ -987,7 +996,7 @@ With `notify.speaker` on and set, a `leave` that is a real departure (its reason
 
 ### 4f.6 The day in brief, and nothing more owed today
 
-- `GET /api/briefing?kind=morning|evening`: `200 { "kind", "day", "status", "unknowns", "lines": [{ "term", … }], "spoken" }`, read from the stored plan as Today reads it; is never pushed. `spoken` is under 60 words; lines are kept in a fixed order while they fit, a `caution` line always (review L7), and a title is cut to six words and 40 characters with "…", never left out. It writes nothing; said by voice, the day the review's closing question was said aloud is kept in kv `briefing_asked`, which moves no revision. Morning terms: `commitments` (`count`, `first: { id, title, start_ts, leave_at }`), `work_hours` (`from`, `to`; only while work hours are still ahead), `top` (`next`, `owed`), `free` (`open_minutes`), `caution` (`tasks`), `overload`, `inbox_open` (`count`), `estimate` (`unknowns`); with none, "Nothing is planned today." Evening terms: `done` (`count`, `titles`, `worked_minutes`; absent when nothing was done: a review never counts what was not done), `planned_next` (`task_id`, `title`, `at`) or `owed_done` (`task_id`, `title`; "‘Expenses’ is still open."), `tomorrow` (`first_commitment`, `first_owed`), `day_clear` (`reason`); it ends "Anything on your mind? Say it and I'll keep it." until it was said aloud that day ("how did today go" through `POST /api/say`), and not after: a read through this route writes nothing (N17), so the page shows the question on each read until then. `400 invalid_request` (`fields.kind: "invalid"`). Full sign-in, or said by voice (§3 point 6d); no token scope reaches the route.
+- `GET /api/briefing?kind=morning|evening`: `200 { "kind", "day", "status", "unknowns", "lines": [{ "term", … }], "spoken" }`, read from the stored plan as Today reads it; is never pushed. `spoken` is under 60 words; lines are kept in a fixed order while they fit, a `caution` line always (review L7), and a title is cut to six words and 40 characters with "…", never left out. It writes nothing; said by voice, the day the review's closing question was said aloud is kept in kv `briefing_asked`, which moves no revision. Morning terms: `commitments` (`count`, `first: { id, title, start_ts, leave_at }`), `work_hours` (`from`, `to`; only while work hours are still ahead), `top` (`next`, `owed`), `free` (`open_minutes`), `caution` (`tasks`), `overload`, `inbox_open` (`count`), `estimate` (`unknowns`); with none, "Nothing is planned today." Evening terms: `done` (`count`, `titles`, `worked_minutes`; absent when nothing was done: a review never counts what was not done), `planned_next` (`task_id`, `title`, `at`) or `owed_done` (`task_id`, `title`; "‘Expenses’ is still open."), `tomorrow` (`first_commitment`, `first_owed`), `day_clear` (`reason`); from 8a also `notes` (`projects`: up to two names of projects that got a note today, by the first note of each; said "Notes left for ‘A’ and ‘B’.", "and N more" as the done line says it; offered the room last, so it is the first line to give way when words run out). Said aloud (`POST /api/say`, "how did today go"), the review ends "Anything on your mind? Say it and I'll keep it." once a day, and not after. **Changed in 8a (E3, Decision 3):** this route never asks it, before or after it was said: on the page the capture box is already the answer. There is no stored acknowledgement and no new route; a read still writes nothing (N17). `400 invalid_request` (`fields.kind: "invalid"`). Full sign-in, or said by voice (§3 point 6d); no token scope reaches the route.
 - `GET /api/today` `can` gains `brief: true`.
 - **Nothing more owed today** (`day_clear`) is an answer, never a row and never a sound: said in the evening review and after "Nothing needs you right now." (§3 point 6d) only when the answer is not an estimate (an item open in the inbox aside), the rest of the day is free to its end, no fixed date is cautioned, and something was owed today (an event attended that ended today, or a task with a date done today). "The rest of today is yours." (and "One thing in the inbox is not sorted." when so; review L7: "not sorted yet" was asked for, but "yet" is on the list of words a nudge never uses, `nudge-words.js` `NEVER`). The nudge kind `day_clear` stays reserved.
 
@@ -998,6 +1007,90 @@ With `notify.speaker` on and set, a `leave` that is a real departure (its reason
 - **The web fold** (`web/src/components/Reach.jsx` `ReachSection`, Settings → "When Flow is closed", shown only when `GET /api/nudges/channel` answers): a line "Home Assistant: …": what stops anything being sent first ("Nothing is sent: Flow is set to stay silent until asked." with `nudges_on: false`, "Not set up." with no address, "No token. Paste one to use Home Assistant."), else "Home Assistant accepts Flow's messages." | "Not tested yet." | "Home Assistant has not answered since HH:MM." | "Home Assistant refused the token." | "Home Assistant does not know that phone." ("Not known." for any other state, or a reply without the parts it reads); a reload that fails after the first keeps the fold as read and says "Couldn't load how Flow reaches you just now. What is shown may be out of date." (only a first read that fails replaces it); **Remove the address and the token** (shown while either is set: `PUT /api/nudges/channel-token { token: null }`, then `PUT /api/settings` with `url: ""`, `service: ""`, `enabled: false`); the address and the token (a password field: the token is never shown, only whether one is set); **Find my phone** saves what was typed and lists the phones (one is chosen by itself; the service can be typed only when the list could not be read for another reason than the token); **Send a test**, then the page reads the channel every few seconds for two minutes until `relay_ok_at` is set; until then the relay YAML (a `rest_command` and an automation, `!secret flow_notify_token`) is shown for copying with **Make a token for the buttons** (`POST /api/tokens { name: "Home Assistant buttons", scopes: ["notify"] }`, shown once), and after it "The buttons work."; the switch "Send Flow's reminders through Home Assistant" (usable once a test went through or it is on); **Show titles in notifications**; **Say it on a speaker (not tried yet)**, off by default, with "Says only that it is time to leave, never a name, never at night or while quiet. Not yet tried on a real speaker: it may say nothing." and the speaker and voice. When phones hold alarms it says how many and to open Flow on the phone; when no phone reports, that an older app keeps the alarms it set for up to two days and they ring beside Home Assistant. Nothing else.
 - **The brief on Today** (`Brief` in the same file): when `can.brief` is true, a quiet link "Today in brief" before 5 PM in the plan's zone, "The day in review" after, and until the day's rollover (`GET /api/today` `day`: at 1 AM the day before is still the owner's day, review L7); each open reads `GET /api/briefing?kind=morning|evening` and shows `spoken`. Nothing is pushed.
 - **The app** (`flow_calendar_app` `src/AppSettings.jsx`): while `alarms` is `false` its Settings says "Home Assistant delivers Flow's reminders on this phone."
+
+## 4g. P8a: projects and checkpoints (built, firm)
+
+Built by `docs/superpowers/plans/2026-12-16-phase-8.md` (8a, Tasks 1–12) in `server/src/portfolio.js` (pure: states, what is planned, the limit's facts, the next step of a note, the words), `server/src/projects-store.js` and `server/src/routes/projects.js`. Migration `014` (`MIGRATIONS.md` §6). Every route of this section needs a full sign-in: a `say`, `read` or `notify` token is refused on each (`server/src/auth.js` `tokenMayCall` lists none of them); by voice, §3 point 6e.
+
+### 4g.1 A project
+
+Stored: `id, name, color, created_at, status, status_at, note, done_when, capture_id`. `GET /api/projects` stays an array, oldest first, and each row gains what is computed:
+
+```json
+{ "id": "p1", "name": "Flow", "color": "#6c5ce7", "created_at": 0,
+  "status": "active", "status_at": null, "note": "", "done_when": "", "capture_id": null,
+  "open_tasks": 4, "left_minutes": 315, "dated_tasks": 1,
+  "last_activity_at": 1797430000000,
+  "next_task": { "id": "t9", "title": "Inspect the reverse proxy" },
+  "last_checkpoint": { "id": "c3", "at": 1797430000000, "text": "…", "next": "…" } }
+```
+
+- `status`: `idea`, `active`, `paused`, `done` or `dropped` (`portfolio.js` `STATES`); any state may follow any other, and `status_at` is set whenever it changes (`null`: never). Every project that existed before `014` is `active`. A client that meets a state it does not know shows it under its own word with no acts (the web does).
+- `note` (at most 2000 characters) and `done_when` (at most 300): the owner's words; `''` when none.
+- `left_minutes`: the sum over open tasks of `duration_minutes − done_minutes`, never below 0 each. `dated_tasks`: open tasks with a date. `last_activity_at`: the latest of a session started on one of its tasks, a task of it completed, a note on it and `status_at`; `null` when none. `next_task`: for an active project the open task with the earliest block ahead in the stored plan, else the first open task by priority and age; `null` with no open task. `last_checkpoint`: its newest note, or `null`.
+- **What is planned.** A task is handed to the planner when it has no project, its project is `active`, it has a date (`deadline_ts`), or a session holds it (the open one, running or paused, and every task resting after one) (`plannable`). So pausing, finishing or dropping a project, or keeping it as an idea, takes its **undated** work out of the plan; anything with a date stays planned, owed and announced whatever the state. A session may be started on a paused project's task; the task is planned while its session is open or resting, and the project stays paused.
+
+### 4g.2 Routes for projects
+
+| Route | Request | Reply |
+|---|---|---|
+| `GET /api/projects` | – | The array above. Writes nothing |
+| `POST /api/projects` | `{ name, color?, status?: "idea" \| "active", note?, done_when?, force?, instead? }` | The project and `journal`; with `instead` also `schedule`. `409 over_limit` (§4g.3) |
+| `PATCH /api/projects/:id` | `{ name?, color?, status?, note?, done_when?, force?, instead? }` | The project and `journal` (`null` when nothing changed). For a change of state also `schedule` and `left`: `{ unplanned: n, dated: [{ task_id, title, deadline_ts }] }` (what left the plan, and what stays because it has a date; `dated` is empty when the project became active). `409 over_limit`; `400 invalid_request` with `fields`; `404` |
+| `DELETE /api/projects/:id` | – | As before; its notes are deleted first, by statement, in the same act, so its undo gives them back |
+
+- Name, colour and the two notes are one act `project.update`; a change of state is one act `project.state` ("‘Flow’ paused", "activated", "activated instead of ‘Garden’", "finished", "dropped", "kept as an idea") that replans inside the act and is undone with the plan before it. `project.create` says "‘X’ added" (and "instead of ‘Y’").
+- **Older clients.** A request with no `status` key is never asked against the limit and never changes a state: `POST` makes an active project as it always did. The 7b app's contract against this server is held by `server/test/component/today-compat.test.js` and the unchanged array of `GET /api/projects`.
+
+### 4g.3 The limit
+
+`projects.active_limit` (default 3, 1–20; `OPERATING_PROFILE.md`). Only a request naming `status: "active"` (a `PATCH` of a project not active, or a `POST`) is asked, and only when the other active projects number the limit or more and neither `force: true` nor `instead` is given:
+
+```json
+409 { "error": "That would be 4 active projects. Your limit is 3.", "code": "over_limit",
+  "limit": 3, "active_count": 3,
+  "active": [ { "id": "p1", "name": "Flow", "open_tasks": 1, "left_minutes": 45, "last_activity_at": 1797430000000 } ],
+  "suggest": { "finish": "p1", "pause": "p7" },
+  "impact": { "added_minutes": 360, "late": [] },
+  "said": "That would be 4 active projects; your limit is 3. ‘Flow’ has 45 minutes left. ‘Garden’ was last touched 12 days ago." }
+```
+
+- **Nothing is written:** no row, no journal line, the revision does not move.
+- `suggest.finish`: the active project with an open task and the least `left_minutes`, when 120 or less, else `null`. `suggest.pause`: the one touched longest ago (never touched counts as oldest; ties by `created_at`), never the one named by `finish`.
+- `impact`: `null` when the project has no open undated task. Otherwise one planner run with the project's tasks made plannable (`planInput` `options.active`): `added_minutes` is the project's minutes placed in the next seven days. **`late` is always `[]` as built:** the planner places hard dates in its first pass, before any undated work (`plan.js` `passOrder`), so making a project's undated tasks plannable cannot make late a date the stored plan meets. The key is kept so a later planner can fill it.
+- `force: true`: carried out; the line's `reason` holds `{ override: "over_limit", limit, active_count }`. `instead: "<id>"`: that project becomes `paused` and this one `active` in one act; `400` when it names no active project, or this one.
+
+### 4g.4 Checkpoints (notes on where work was left)
+
+A note: `{ id, project_id, task_id, session_id, capture_id, text, next, source, created_at, updated_at }`. `text` is 1–4000 characters once trimmed and stored trimmed; it is never rewritten. `source`: `typed`, `said` or `phone`. `next` is `nextOf(text)` (`portfolio.js`, rule `NEXT_RULE`): the **last** sentence that names a next step ("next time …", "next: …", "I still need to …", "to do: …"), as it occurs in the text, or `null` (also over 300 characters); made again on every change.
+
+| Route | Request | Reply |
+|---|---|---|
+| `GET /api/checkpoints` | `?project_id=` or `?task_id=` (exactly one), `&limit=` (1–100, default 20) | `{ checkpoints: [...] }`, newest first. Writes nothing |
+| `POST /api/checkpoints` | `{ text, project_id?, task_id?, session_id?, source? }` | `201` the note and `journal`; `400 needs_subject`, `400 invalid_request`; `404` for a subject that does not exist (nothing written) |
+| `PATCH /api/checkpoints/:id` | `{ text }` | The note (`next` made again) and `journal` |
+| `DELETE /api/checkpoints/:id` | – | `{ ok: true, journal }` |
+| `GET /api/resume` | `?task_id=` or `?project_id=` (exactly one) | `{ resume: { checkpoint_id, at, text, next, said } \| null }`. Writes nothing |
+
+- **Where a note belongs** when the request names nothing: the open session's task; else the task of the session that ended most recently within 30 minutes; else `400 needs_subject`. A note on a task takes the task's project at that moment and keeps it if the task moves later.
+- Acts `checkpoint.add` ("Note kept for ‘Flow’"), `checkpoint.update`, `checkpoint.delete`: each one act, each undoable; none replans. Deleting a task removes its notes that have no project and releases (`task_id: null`) those with one, in the task's act.
+- **The resume** of a task: its newest note, or its project's newest when that is newer (two indexed reads, no scan); of two notes made at one instant, the later stored. `said`: "Last time, <day and time>: <next>", or without `next` "Last time, <day and time>, you said: <the first 30 words>…". Nothing else is in it.
+
+### 4g.5 Where it shows
+
+- `GET /api/today` gains `can.projects: true`, `projects: { active, limit }`, `next_action.resume` and `session.resume` (absent when nothing was noted), and `session_ended.noted` (a note names that session). `POST /api/focus/start` gains `resume` (the started task's, or `null`). An older client ignores them; `today-compat.test.js` holds that an older client reads what it read.
+- `POST /api/capture-items/:id/apply` accepts `{ as: "project" }` for an item of kind `idea`, `note` or `question`: a project in state `idea`, named with the item's title (cut to 80 characters), its note the item's detail (at most 2000), `capture_id` the thought it came from; nothing is planned, so no replan and no `schedule`. Reply `{ item, project, journal }`; one undoable act ("‘X’ kept as a project idea"; its undo removes the project and opens the item again). A name already used (in any case) is `409` with the project it names in `current`; a task or event item, or another `as`, is `400`.
+- The evening review's `notes` line (§4f.6). Nothing about projects is ever a nudge (PJ11).
+
+### 4g.6 How the web UI and the app use these (built)
+
+- **The web** (`web/src`), only with `can.projects === true`; against an older server nothing new is shown and the sidebar's project list opens a project's form as before.
+  - *Tasks → Projects* (`components/Projects.jsx`): Active (with "N active · limit L"), Paused, Ideas, Finished lately (30 days); each row's name opens its form; an active row shows its next task with **Start**, the last note's line, and under **More**: Note, Pause, Finish, Drop, Edit. **Finish** asks again when there is a "done when" or an open task ("N tasks stay open. They leave the plan unless they have a date."). A change of state says what left the plan ("1 task left the plan."); the undo line follows, as for every act. **New project** posts `status: "active"`; the `409` opens a question whose first, focused way is **Keep as an idea** (for a project being activated, "Leave it paused/finished/dropped"), then **Activate instead** of a chosen active project (the suggested one to pause first) and **Activate anyway**. The sidebar's heading and rows open the tab; its **+** opens the new-project field.
+  - A project's form gains **Note** and **Done when (optional)**, and its notes: newest first, each changed in place or deleted, and **Leave a note** (links open in a new tab).
+  - The inbox gains **Keep as project idea** on an idea, note or question; once kept, **Open** opens the project's form (not the tab). A name already used says "There is a project called “X” already. Nothing was changed."
+  - *Today*: under the next action, "Last time, <when>: <next or the first line>" folded, opening to the whole note; the same line in the session. After **Stop for now** or **Done** on this page, one optional field "Where did you leave it? (optional)" with **Keep** and **×** ("Not now") for 30 minutes (or under a session the clock ended, when no note names it); offline the words stay in the field and it says so.
+  - The installed web app's shortcut **Leave a note** (`/?do=checkpoint`, and `flow:open` with `checkpoint` from the app): Today with the field focused when a session ended in the last 30 minutes and no note names it, else the Projects tab (a note goes in a project's form). The plan said "a note form"; there is no note form of its own.
+- **The app** (`flow_calendar_app` A1, page side): against a server with `can.projects` the session payload carries `resume_next`; a running session's notification says "Last time: …" (else "Focus session"), and the paused one gains a third button, **Note**, a text field where the device shows one (Capacitor's `input` action; Android's plugin source supports it, its types say iOS only). The words are posted as `POST /api/checkpoints { session_id, text, source: "phone" }`; a quiet notification says "Kept for ‘<task>’." (the plan said the project; the task is what the notification shows), or offline "Flow could not reach your server. Your note was not kept: <words>". No words opens Flow at the note field. Against an older server: two buttons and the old body.
 
 ---
 
@@ -1024,10 +1117,12 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 | P7 | `POST /api/notifications/:id/ack` | Built as `POST /api/nudges/answer` with `{ id, verb }` (§4e.2; verbs `start`, `done`, `ack`, `not_now`, `let_slip`; a token's routes are matched exactly, so the id is in the body; full sign-in in 7a) | – |
 | P7 | `POST /api/notifications/ack-action` | Built as `POST /api/nudges/answer` with `{ action: "FLOW_START_<id>" }` (§4e.2) | – |
 | P7 | `GET /api/briefing?kind=morning|evening` | Not built in 7a (planned for 7b; still provisional) | Envelope with `spoken` and a structured summary |
-| P8 | Goals, milestones, checkpoints: `GET/POST/PATCH/DELETE /api/goals`, `/api/projects/:id/milestones`, `/api/projects/:id/checkpoints` | Row fields | Row |
-| P8 | `POST /api/projects/:id/activate` | `{ replace_id?, override?: true }` | `ok: false`, `approval_required` and the list of what would be delayed when the limit is exceeded and no `override` |
-| P8 | `GET /api/open-loops` | – | `{ commitments: [], at_risk: [], unscheduled: [], waiting: [], decisions: [], unprocessed: [], complete: bool, unknowns: [] }` |
-| P8 | `GET /api/projects/:id/resume` | – | `{ briefing, checkpoint }` |
+| P8 | Goals: `/api/goals` | Not built (Decision 14: no goals table; a project's note says why) | – |
+| P8 | Milestones: `/api/projects/:id/milestones` | Not built in 8a (8b: a short list as a field of the project) | – |
+| P8 | Checkpoints: `/api/projects/:id/checkpoints` | Built as `GET/POST /api/checkpoints`, `PATCH/DELETE /api/checkpoints/:id` (§4g.4): the subject in the query or the body | – |
+| P8 | `POST /api/projects/:id/activate` `{ replace_id?, override? }` | Built as `PATCH /api/projects/:id { status: "active", instead?, force? }` (§4g.2, §4g.3): `409 over_limit` with the facts, and nothing written | – |
+| P8 | `GET /api/projects/:id/resume` | Built as `GET /api/resume?task_id=\|project_id=` → `{ resume }` (§4g.4) | – |
+| P8 | `GET /api/open-loops` | Not built in 8a (8b) | `{ commitments: [], at_risk: [], unscheduled: [], waiting: [], decisions: [], unprocessed: [], complete: bool, unknowns: [] }` |
 
 ---
 

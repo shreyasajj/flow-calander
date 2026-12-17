@@ -46,7 +46,7 @@ Every input is classified once, in one table in the code, so that the answer to 
 | Sleep window (P4) | Utilisation target for discretionary time |
 | Travel buffers attached to events (P4) | Keeping the previous plan's placement |
 | `earliest_start_ts` | Soft deadlines |
-| Dependencies: a task starts after its prerequisites end (P8) | Project continuity; interest; energy fit |
+| (Dependencies between tasks: not built; P8 chose waiting, not a graph, `ARCHITECTURE.md` §12 item 31) | Project continuity; interest; energy fit |
 | Hard deadlines | Preferred routines |
 | The current focus session and blocks inside the freeze window (§6) | |
 
@@ -62,6 +62,11 @@ Deadline kinds. The spec lists six; the planner needs two behaviours and two ext
 | No deadline | `deadline_ts IS NULL` |
 
 Existing tasks are backfilled as `soft`, which preserves today's behaviour (a deadline that orders and warns). The task form gains one switch, "must be done by then".
+
+**What is handed to the planner (from 8a).** `planInput` decides which rows the planner sees at all, before any of the above:
+
+- **Tasks:** a task is handed over when it has no project, its project is `active`, it has a date (`deadline_ts`), or a session holds it (the open one, running or paused, and every task resting after one) (`server/src/portfolio.js` `plannable`). A project paused, finished, dropped or kept as an idea takes its undated work out; a date is planned, owed and announced whatever the state (PJ3, `server/test/unit/project-properties.test.js`). The replan that follows drops the blocks of a task that left, as for a task marked done, a pinned block included; undo gives them back through the plan before. `planInput` `options.active` plans one project as if active: the limit's one what-if plan (`API.md` §4g.3).
+- **Events:** every timed event except those marked free (`TRANSP:TRANSPARENT`) or declined by the owner's own address (E2, `server/src/attendance.js` `NOT_GOING_SQL`); tentative, unanswered and events of a calendar with no known address hold time. The rows handed over keep exactly `id, title, start_ts, end_ts`.
 
 Placement order becomes two passes over the same free time:
 
@@ -425,6 +430,21 @@ Built by `docs/superpowers/plans/2026-12-12-phase-7.md` (Tasks 1–11). A nudge 
 Nothing is said about a task that is closed, whose date has passed, or whose session holds its time. Whether a nudge is said now (night, session, time off, quiet; a task that cannot be worked on now, Today's rule of §9a) and the budget are decided after, by `passes` and `decide`, from the same facts.
 
 **Measured:** `server/test/perf/nudge-performance.test.js` (`a tick with nothing due costs under 1 ms; a full pass on 200 tasks is within 15 ms of reading Today`); `no write route runs a pass: only the tick calls it`. An upgraded database plans the same blocks (`nudges-compat.test.js`).
+
+**Changed in 8a (E1, Decision 4): a last call that knows its moment.** In 7b a last call was at full strength only when `confirmLatest` confirmed, with two plans, that starting at the quick latest start met the date and a quarter hour later did not; otherwise it was said with "about". Counting why (`confirmLatestWhy`, `server/src/obligations.js`, commit `ae320f0`) found two causes, not one: the planner still met the date one grid step later (the quick latest start was early: `later_also_meets`), and no start up to three steps back met it while the stored plan did (the moment was now or already past: `none_back`). The budget of eight plans per pass ran out in none of the walk's calls, so it is unchanged. As built (`93b4e2b`): when the planner also meets the date a step later, a forward search (halving, at most 63 steps, never past the date less the work left) finds the last start that still meets it, and that one is confirmed; the call moves to its own time under the same key. When nothing back meets it but the stored plan does, the answer is "now": the call is due at once and says "Starting now keeps …". N18 judges every call that is not "now": not startable before L meets, L + 15 minutes does not, due no later than L − 15 minutes. Two fixed dates near at once share the budget: the sooner is confirmed and the other is said with "about" when the plans run out (the plan's test asked for both confirmed; it is kept as what the code does at the limit).
+
+Last calls said in the nudge walk (`server/test/unit/nudge-properties.test.js`), by cause, UTC (America/New_York in brackets where it differs), before → after:
+
+| Cause | Day shape off | Day shape on |
+|---|---|---|
+| Last calls said | 69 → 65 | 50 → 45 |
+| Confirmed | 37 (36) → 36 | 32 (31) → 32 |
+| `later_also_meets` | 21 (21) → 12 | 12 (13) → 4 |
+| `none_back` | 11 (11) → 0 (15 said as now) | 6 (5) → 0 (6 said as now) |
+| `out_of_plans` | 0 → 2 | 0 → 3 |
+| **Said with "about"** | **32 (46%) → 14 (22%)**; Asia/Kolkata after 14/65 (22%) | **18 (36%) → 7 (16%)**; Asia/Kolkata after 7/43 (16%) |
+
+The target, at most one in five said with "about", is **met with day shape on (16%) and not met with it off (22%)**. What remains is `later_also_meets`: the true last moment is more than 63 search steps away (overnight) or past the date bound, so the call is still said with "about". The noise figure is unchanged (median 3, worst 16; at level 3 median 0, worst 9). A pass at which a last call is confirmed costs 2.6–2.9 ms more than before (about eight or nine what-if plans of 0.33–0.37 ms each).
 
 ## 10. When to move beyond greedy
 

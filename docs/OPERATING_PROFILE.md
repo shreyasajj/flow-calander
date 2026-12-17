@@ -50,6 +50,12 @@ From P7 (7a) two more keys change when Flow speaks up, not where blocks go (`NOT
 | `nudge.enabled` | on | boolean | Whether Flow speaks up by itself (class `nudge.send`). Off: every waiting nudge is withdrawn and nothing is made or said; on again starts afresh, saying nothing about what was already true (`API.md` §4e.4) |
 | `nudge.lead_minutes` | 5 | 0–30 | How long before the time to leave, and before a block starts, the nudge is said |
 
+From 8a one more key, with no Settings row (set it through `PUT /api/profile { values: { "projects.active_limit": 4 } }`). It is not shaping (`NOT_SHAPING`): a change plans nothing again; it is read when a project is activated (`API.md` §4g.3).
+
+| Key | Default | Range | What it changes |
+|---|---|---|---|
+| `projects.active_limit` | 3 | 1–20 | How many projects may be active before activating one more, or making a new one from the Projects tab, asks first (keep it as an idea, activate it instead of one, or anyway). Every active project counts; projects that were active before the upgrade are not asked about. `GET /api/today` `projects.limit` and `profileValues` `projects.limit` read it |
+
 Rules that hold across keys: `focus.min_minutes` ≤ `focus.preferred_minutes` ≤ `focus.max_minutes`, and `recovery.min_minutes` ≤ `recovery.minutes`. A save that would break them is refused and names the fields.
 
 ### 2.1 Transitions between kinds of activity
