@@ -1,6 +1,6 @@
 # The operating profile
 
-What Flow assumes about how its owner works, in one place. Every number here is a starting assumption the owner can change (Settings → Day shape → Advanced, or `PUT /api/profile`, `API.md` §4a.6). Nothing here is learned yet: learned values come with P11.
+What Flow assumes about how its owner works, in one place. Every number here is a starting assumption the owner can change (Settings → Day shape → Advanced, or `PUT /api/profile`, `API.md` §4a.6). Nothing here is learned. From P11 one thing is learned beside it: a larger margin before a date for a project or kind of activity whose finished work kept running over its estimates (§4, `API.md` §4k); it never replaces a number here and is never below `obligation.margin_percent`.
 
 Built in P4 (`docs/superpowers/plans/2026-12-10-phase-4.md`). Code: `server/src/profile.js` (keys, ranges, validation), `server/src/day-profiles.js` (day types), `server/src/day-windows.js` (a day's windows by the local clock), `server/src/day.js` (the day and day start), `server/src/migrations/007-profile.js` (tables and seeds).
 
@@ -33,7 +33,7 @@ Minutes are on the 15-minute grid unless the row says otherwise. `null` returns 
 | `day.rollover_minute` | 240 (04:00) | 0–720 | §10 "days that extend past midnight" | When one day ends and the next begins (§4) |
 | `transition.same_context_minutes` | 10 | 0–120, any integer | §14 "similar computer activities: 5–10 minutes" | The gap between two tasks of the same kind of activity (different projects) |
 | `transition.default_minutes` | 15 | 0–120, any integer | §14 | The gap between two kinds of activity no pair names |
-| `obligation.margin_percent` | 25 | 0–100, any integer | §21 "uncertainty"; §11 recommended start | The safety margin before a date: this share of the work left (at least 15 minutes) is added when the recommended start is worked out, counted in time the task could be worked on (`SCHEDULING.md` §9). It moves no block: a change replans nothing from scratch (`NOT_SHAPING`). P11 replaces it with what it learns |
+| `obligation.margin_percent` | 25 | 0–100, any integer | §21 "uncertainty"; §11 recommended start | The safety margin before a date: this share of the work left (at least 15 minutes) is added when the recommended start is worked out, counted in time the task could be worked on (`SCHEDULING.md` §9). It moves no block: a change replans nothing from scratch (`NOT_SHAPING`). From P11 a margin learned for a task's project or kind may be larger; P11 never goes below this one (`SCHEDULING.md` §9e) |
 
 From P6b three more keys change how a focus session behaves, not where blocks go (`NOT_SHAPING`, `server/src/profile.js`). They have **no Settings row** (owner decision for 6b: no new rows); the one the owner can switch is under Settings → Changes → What Flow does by itself.
 
@@ -55,6 +55,12 @@ From 8a one more key, with no Settings row (set it through `PUT /api/profile { v
 | Key | Default | Range | What it changes |
 |---|---|---|---|
 | `projects.active_limit` | 3 | 1–20 | How many projects may be active before activating one more, or making a new one from the Projects tab, asks first (keep it as an idea, activate it instead of one, or anyway). Every active project counts; projects that were active before the upgrade are not asked about. `GET /api/today` `projects.limit` and `profileValues` `projects.limit` read it |
+
+From P11 one more key, with no Settings row of its own: the switch is under Settings → Changes → What Flow does by itself ("Flow allows more time where work has run over"). It is not shaping (`NOT_SHAPING`): a margin moves no block.
+
+| Key | Default | Range | What it changes |
+|---|---|---|---|
+| `learning.enabled` | on | boolean | Whether Flow works out, once a day, a larger margin before a date from finished work that ran over its estimates (class `learning.adjust`), and uses it. Off: every margin is `obligation.margin_percent` again; what was learned is kept, not used, and nothing more is worked out. On again uses it the next morning (`API.md` §4k.2) |
 
 Rules that hold across keys: `focus.min_minutes` ≤ `focus.preferred_minutes` ≤ `focus.max_minutes`, and `recovery.min_minutes` ≤ `recovery.minutes`. A save that would break them is refused and names the fields.
 
@@ -110,7 +116,7 @@ Personal work is never placed in work time, even when work is done early (§3 "d
 | What | Phase |
 |---|---|
 | A start of the day from sensors (phone activity, computer login, presence) with confidence thresholds | P12 |
-| Values learned from what really happened (session length, transitions, estimates) | P11 |
+| Values learned from what really happened beyond the margin before a date: session length, transitions, a corrected estimate, the start of the day (P11 learns only the margin, `ARCHITECTURE.md` §12 items 55–64) | Not planned yet |
 | Energy states ("I'm tired", "something easy") | P10 |
 | A weekly floor for goals without deadlines | P8 |
 | Interruption tolerance and coaching intensity (focus-session extensions are P6b; when a nudge is held during a session, at night, in time off or while quiet is fixed in code in 7a, `API.md` §4e.4) | Not planned yet |

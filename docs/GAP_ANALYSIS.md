@@ -31,7 +31,7 @@ How to read this document:
 | 11 | Obligation guardian | Work tasks only in work hours | – | Day profiles, latest feasible start | P4, P5 |
 | 12 | Freedom Mode | – | "When am I free" answered by the model from a text dump | Everything deterministic | P5, P6 |
 | 13 | Focus sessions | Minimum chunk size per task | – | Sessions, lifecycle, recovery, protection | P4, P6 |
-| 14 | Context switching | – | – | Everything | P4, P11 |
+| 14 | Context switching | – | – | Everything | P4, P11 (P11: transitions not learned, Decision 13) |
 | 15 | Checkpoints | – | – | Everything | P8 |
 | 16 | Activity awareness | – | – | Everything | P12 |
 | 17 | Location and travel | – | – | Everything | P4 (manual buffers), P12 |
@@ -39,13 +39,13 @@ How to read this document:
 | 19 | Household maintenance | P10: items with every / at most days, a daily budget, today's few derived, said done by rule, a starter list | Location (P12); no log, no seasons, no reminders (challenged) | – | P10 |
 | 20 | Open loops | At-risk badge on tasks | – | Tracker, "am I forgetting anything" | P8 |
 | 21 | Capacity and overload | `unscheduledMinutes` per task | – | Utilisation target, overload detection, trade-offs | P3, P4, P5 |
-| 22 | Learning | `completed_at` is stored | – | Everything | P11 |
+| 22 | Learning | `completed_at` is stored | – | Everything | P11 (built: the margin before a date only, §22 below) |
 | 23 | Coaching | – | – | Everything | P7 |
 | 24 | Notifications | In-app list; Android local reminders with actions | Reminders are rebuilt when the app refreshes | Server-generated notifications, channels, dedupe, invalidation | P7 |
 | 25 | Home Assistant | REST API usable with a header token | Spoken text field on assistant replies | Scoped tokens, single voice endpoint, idempotency, docs | P2 |
 | 26 | Next best action | – | – | Everything | P5 |
 | 27 | Reset My Day | Full replan from "now" on every write | – | Reset with completed work, recovery, undo | P6 |
-| 28 | Reviews | "What's my plan today?" quick ask | – | Morning, evening, weekly | P7, P11 |
+| 28 | Reviews | "What's my plan today?" quick ask | – | Morning, evening, weekly | P7, P11 (P11: the last seven days, when asked) |
 | 29 | UX | Calendar, task list, settings, offline read view | Mobile layout | Today dashboard, inbox, memory, project views, block kinds | P1, P5, P8 |
 | 30 | Autonomy boundaries | Every AI result goes through a review form | – | Policy, audit, tiers | P1 (capture), P6, P9 |
 | 31 | Data model | 12 tables | Add-column upgrades | Versioned migrations, most entities | P1 onward |
@@ -174,6 +174,8 @@ Missing. Blocks are packed back to back with each other and with events; there i
 
 *Status after P10 (§18):* energy is low or not, for the owner's day, said ("I'm tired", "I didn't sleep well") or tapped (**Something easier** under a task recommended on Today), and over by itself at the rollover (`energy-store.js`). Low changes the next action only: light work first, a planned block of undated, unowed work gives way to a light task and stays one tap away, anything owed keeps its place; no block moves (`SCHEDULING.md` §9d). "I want something easy" names light tasks; "I need a break" and "I'm not ready to start yet" are time off for the break length. Not built, each recorded against its requirement (`ARCHITECTURE.md` §12 items 49–52, 54): six energy categories (light or not is derived), energy in placement, a "high" state, meal windows. Activity sensors are P12.
 
+*Status after P11 (§14):* transition gaps are not learned (Phase 11 Decision 13): the seeded table and its two profile defaults stay the owner's numbers (`ARCHITECTURE.md` §12 item 58). Session length is not learned either (Decision 14).
+
 ### §16 Activity, §17 Location and travel
 
 Missing. No location field exists on any table.
@@ -199,6 +201,8 @@ Missing as a model. A flexible repeating event ("clean kitchen, daily, flexible"
 
 Missing. There is no record of actual time spent, so there is nothing to learn from yet. This is why focus sessions (P6) must precede learning (P11).
 
+*Status after P11:* one thing is learned: the margin before a date, per project and per kind of activity, from finished tasks timed in focus sessions begun on this version (the median of the newest 12, at least 5; steps of 25 points, 0 to 200; worked out once a day at the first tick of the owner's day; never below the owner's own margin). It moves the recommended start, and so the next action and the `start` reminder, never a block, estimate, last call or date (`SCHEDULING.md` §9e, `API.md` §4k). It is said on the deadline's row, by "why", in the brief on the day it changes and in the last seven days; it is seen and cleared under Settings → Changes → What Flow does by itself, one switch and **Clear**, which can be taken back. Not built, each recorded against its requirement (`ARCHITECTURE.md` §12 items 55–64): an observations table (derived when read), rescaled estimates and block sizes (Decision 2's alternative; M4 measured what it would move), the 3× band, learned transitions and session length, preference suggestions, a learning view or editable number, a notification of a change, backfill from sessions before `019`.
+
 ### §23 Coaching, §24 Notifications
 
 - Exists: `notifications` table and in-app list (`server/src/index.js:369-379`); the only writers are the five buddy-flow `notify()` calls (`server/src/index.js:480-526`). Android local notifications with "Mark done" and "Snooze 10 min" (`app:src/reminders.js`).
@@ -216,6 +220,8 @@ Missing. There is no record of actual time spent, so there is nothing to learn f
 - Missing: Today dashboard, inbox, memory view, project and goal views, visual distinction between block kinds (there is only one kind of generated block).
 
 *Status after P5:* the Today screen is the first screen on a server that has it (current activity, next action with why, free or not and until when, next commitment, open time, deadlines and the check behind folds); blocks that may still move are drawn lighter. Inbox (P1) and block kinds (P4) exist; memory (P9), project and goal views (P8) and reviews (P11) remain.
+
+*Status after P11 (§28):* the weekly review is built as **The last seven days**: an answer when asked (from the brief on Today, `/?do=week`, or "how did my week go" by voice), never pushed or stored, over the 168 hours ending at the reading. It says, each only when there is something to say, tasks done, time in focus, dates met, projects finished, things done at home and what Flow learned, with at most one suggestion (a date no longer fits, a project to pause, finish or give time); it counts nothing not done and holds no score, streak, target, percentage or comparison (`API.md` §4k.6). Not built: the evening review (P7's brief stands), goals in the review (none exist), switching counts and the review's three questions (`ARCHITECTURE.md` §12 item 62).
 
 ### §30 Autonomy, §33 Explainability and undo
 
