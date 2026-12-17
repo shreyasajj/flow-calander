@@ -4442,5 +4442,77 @@
    3,
    "39d23d21a938"
   ]
+ },
+ "waiting UTC": {
+  "PJ25 a wait is one act and comes back whole: one line; its undo gives the row and the input back; a second undo is refused": [
+   115,
+   "a22bfc8205a3"
+  ],
+  "PJ17 one rule decides, waits included: the input is exactly the open tasks the rule holds for, worked out from the rows; no block ahead names a task outside it": [
+   960,
+   "d60416f0b6d7"
+  ],
+  "PJ3 a date is never hidden, by a state or by a wait: the dated tasks of the input and the obligations are those of a twin where nothing waits and every project is active": [
+   834,
+   "30e02360c17e"
+  ],
+  "PJ18 a wait ends only by an act: a step that only moves the clock or ticks leaves the waits as they were, and what they kept out of the input out of it": [
+   126,
+   "91df1434899a"
+  ],
+  "PJ22 reading the tasks, the open loops and the projects changes no row and moves no revision": [
+   531,
+   "002ddddc3a19"
+  ],
+  "PJ19 it says why, on the task: not_planned iff not in the input, its reason waiting iff a wait keeps it out; waiting a recount from the rows": [
+   531,
+   "002ddddc3a19"
+  ],
+  "PJ20 nothing has no home: one home each, the six counts sum to the open tasks, unplaced lists exactly those, and makes the answer not complete": [
+   531,
+   "002ddddc3a19"
+  ],
+  "PJ21 never complete with something unknown: unknowns a recount, complete iff none, the sentence begins so iff not complete": [
+   531,
+   "002ddddc3a19"
+  ],
+  "PJ22 what is listed is there: every item open now, each count a recount, at most five items, no empty group": [
+   531,
+   "002ddddc3a19"
+  ],
+  "PJ24 a mark's fact equals a recount from the rows and the stored blocks; only an active project has any; at most one of the first four": [
+   531,
+   "002ddddc3a19"
+  ],
+  "PJ23 no circle is made: a link is refused as circular iff the chain of open tasks leads back": [
+   56,
+   "3306ceffbda5"
+  ],
+  "PJ18 a wait begun on an undated task that is not held leaves no block of it ahead": [
+   106,
+   "d356fc438f33"
+  ],
+  "N33 a follow-up is said once, at its time or after, and only for a wait that holds": [
+   137,
+   "6a3f364c5af2"
+  ],
+  "PJ18 the plan follows in the act that ends a wait: before any further step the stored blocks name the released task iff a plan made afresh names it": [
+   51,
+   "f5d01763f96f"
+  ],
+  "N35 answered by id, for the wait it named, the same however it arrives": [
+   36,
+   "766b79168069"
+  ],
+  "PJ23 no circle is made but by an undo; a task on a circle is planned when the rest of the rule allows": [
+   39,
+   "15c793fa86bd"
+  ],
+  "tally an open task unplaced with a fresh plan": [
+   83
+  ],
+  "tally active projects with no time ahead": [
+   9
+  ]
  }
 }

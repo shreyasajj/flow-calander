@@ -531,4 +531,95 @@ export const MUTATIONS = {
     edits: [['src/nudge-store.js', "  if (task.waiting_since !== row.reason.find((t) => t.term === 'waiting')?.since) return false;\n", '']],
     must: ['the wait released and begun again since: "That one no longer applies." and nothing written'],
   },
+  // Phase 8b (Task 24): what waits, caught by its walk (waiting-properties.test.js), whose rules are
+  // judged inside its test; with `alone`, the rule named is shown to catch it by itself.
+  'a waiting task is planned': {
+    file: 'waiting-properties.test.js',
+    edits: [['src/portfolio.js', "  || (!waiting.has(task.id) && (!task.project_id", "  || ((!task.project_id"]],
+    must: ['what waits, as a service (24 seeds × 40 steps)'],
+    rules: ['PJ17 one rule decides'],
+    alone: 'PJ17',
+  },
+  'a wait hides a date': {
+    file: 'waiting-properties.test.js',
+    edits: [['src/portfolio.js', "=> held.has(task.id) || task.deadline_ts != null\n  || (!waiting.has(task.id) && (!task.project_id",
+      "=> held.has(task.id)\n  || (!waiting.has(task.id) && (task.deadline_ts != null || !task.project_id"]],
+    must: ['what waits, as a service (24 seeds × 40 steps)'],
+    rules: ['PJ3 a date is never hidden'],
+    alone: 'PJ3',
+  },
+  'a session no longer holds a waiting task': {
+    file: 'waiting-properties.test.js',
+    edits: [['src/portfolio.js', "=> held.has(task.id) || task.deadline_ts != null\n  || (!waiting.has(task.id) && (!task.project_id",
+      "=> task.deadline_ts != null\n  || (!waiting.has(task.id) && (held.has(task.id) || !task.project_id"]],
+    must: ['what waits, as a service (24 seeds × 40 steps)'],
+    rules: ['PJ17 one rule decides'],
+  },
+  // waitingOf takes no clock; the planner's input gives it one: a person's wait lapses at its follow-up.
+  'a wait ends by the clock': {
+    file: 'waiting-properties.test.js',
+    edits: [['src/scheduler.js', '  const waiting = waitingOf(open);', '  const waiting = waitingOf(open.map((t) => (t.follow_up_ts != null && t.follow_up_ts <= now ? { ...t, waiting_on: null } : t)));']],
+    must: ['what waits, as a service (24 seeds × 40 steps)'],
+    rules: ['PJ18 a wait ends only by an act'],
+    alone: 'PJ18',
+  },
+  'the awaited task done releases nothing': {
+    file: 'waiting-properties.test.js',
+    edits: [['src/waiting.js', "!circle.has(t.id) ? byId.get(t.after_task_id) : undefined;", "!circle.has(t.id) ? byId.get(t.after_task_id) ?? { id: t.after_task_id, title: '' } : undefined;"]],
+    must: ['what waits, as a service (24 seeds × 40 steps)'],
+    rules: ['PJ18 the plan follows in the act that ends a wait'],
+  },
+  'a circle is stored': {
+    file: 'waiting-properties.test.js',
+    edits: [
+      ['src/waiting.js', "  if (afterId === taskId) return 'circular';", '  if (afterId === taskId) return null;'],
+      ['src/waiting.js', "    if (at.after_task_id === taskId) return 'circular';", '    if (at.after_task_id === taskId) return null;'],
+    ],
+    must: ['what waits, as a service (24 seeds × 40 steps)'],
+    rules: ['PJ23 no circle is made'],
+  },
+  'a circle waits for ever': {
+    file: 'waiting-properties.test.js',
+    edits: [['src/waiting.js', "const awaited = t.after_task_id != null && !circle.has(t.id) ? byId", 'const awaited = t.after_task_id != null ? byId']],
+    must: ['what waits, as a service (24 seeds × 40 steps)'],
+    rules: ['PJ23 no circle is made but by an undo'],
+    alone: 'PJ23',
+  },
+  'not planned without a reason': {
+    file: 'waiting-properties.test.js',
+    edits: [['src/projects-store.js', '    const why = notPlannedOf(t, project, held, waiting);', "    const why = [notPlannedOf(t, project, held, waiting)].find((x) => x?.reason !== 'waiting') ?? null;"]],
+    must: ['what waits, as a service (24 seeds × 40 steps)'],
+    rules: ['PJ19 it says why, on the task'],
+  },
+  // The walk sorts no thought: the generator of loops.test.js judges PJ21's pure part.
+  'the answer says complete with a thought unsorted': {
+    file: 'loops.test.js',
+    edits: [['src/loops.js', 'complete: unknowns.length === 0,', "complete: unknowns.filter((u) => u.type !== 'captures_pending').length === 0,"]],
+    must: ['under 60 words whatever is given; no word of the list; begins "I cannot be sure" iff not complete (PJ15, PJ21) — 300 generated cases',
+      'with a thought unsorted the sentence begins "I cannot be sure" and never says nothing is open'],
+  },
+  'a finished task is listed as waiting': {
+    file: 'waiting-properties.test.js',
+    edits: [['src/loops-store.js', `"SELECT * FROM tasks WHERE status IN ('todo', 'in_progress') ORDER BY created_at, id"`, `"SELECT * FROM tasks WHERE waiting_since IS NOT NULL OR status IN ('todo', 'in_progress') ORDER BY created_at, id"`]],
+    must: ['what waits, as a service (24 seeds × 40 steps)'],
+    rules: ['PJ22 what is listed is there'],
+  },
+  'a waiting task has no home': {
+    file: 'waiting-properties.test.js',
+    edits: [['src/loops.js', "  if (why?.reason === 'waiting') return 'waiting';\n", '']],
+    must: ['what waits, as a service (24 seeds × 40 steps)'],
+    rules: ['PJ20 nothing has no home'],
+    alone: 'PJ20',
+  },
+  'a mark from the wrong date': {
+    file: 'waiting-properties.test.js',
+    edits: [['src/portfolio.js', '(now - (view.last_activity_at ?? view.created_at)) / DAY', '(now - view.created_at) / DAY']],
+    must: ['what waits, as a service (24 seeds × 40 steps)'],
+    rules: ['PJ24 a mark'],
+  },
+  'the waiting walk loses an op': {
+    file: 'waiting-properties.test.js',
+    edits: [['test/unit/waiting-properties.test.js', "'unafter', 'loop',", "'unafter',"]],
+    must: ['every rule is judged on the cases it was judged on before'],
+  },
 };

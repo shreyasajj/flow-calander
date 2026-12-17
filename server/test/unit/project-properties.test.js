@@ -418,7 +418,8 @@ function walk(seed) {
     if (PASS_AFTER.has(op)) pass(db, now, deps);
     L.check('PJ11 nothing new speaks: every row is of a known kind and names no project or note; after a pause what was pending about a task that left the input is no longer pending (a date stays: PJ3)', label, () => {
       for (const r of db.prepare('SELECT kind, reason, subject_type FROM nudges').all()) {
-        assert.ok(KINDS.includes(r.kind), `${label}: ${r.kind}`);
+        // Every row's kind is one of Phase 7's: this walk never waits, so a follow_up row here is a break (8b).
+        assert.ok(KINDS.includes(r.kind) && r.kind !== 'follow_up', `${label}: ${r.kind}`);
         assert.ok(!['project', 'checkpoint'].includes(r.subject_type), `${label}: ${r.subject_type}`);
         assert.doesNotMatch(r.reason ?? '', /project|checkpoint/, `${label}: ${r.reason}`);
       }

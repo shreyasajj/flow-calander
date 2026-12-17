@@ -40,6 +40,8 @@ test('with a thought unsorted the sentence begins "I cannot be sure" and never s
   assert.equal(a.said, 'I cannot be sure: 2 thoughts are not sorted and the plan is not up to date.');
   const b = loopsOf(facts({ unknowns: [{ type: 'calendar_failed', sources: ['Work', 'Home'] }, { type: 'inbox_open', count: 1 }] }));
   assert.equal(b.said, 'I cannot be sure: 2 calendars did not update and 1 item in the inbox is not sorted.');
+  const alone = loopsOf(facts({ unknowns: [{ type: 'captures_pending', count: 1 }] }));
+  assert.deepEqual([alone.complete, alone.said], [false, 'I cannot be sure: 1 thought is not sorted.']);
   assert.equal(loopsOf(facts({ unknowns: [{ type: 'calendar_failed', sources: ['Work'] }] })).said, 'I cannot be sure: a calendar did not update.');
 });
 
