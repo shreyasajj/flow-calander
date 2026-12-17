@@ -933,3 +933,20 @@ test('migration 14: a checkpoint goes with its project, and keeps its project wh
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM checkpoints').get().n, 0);
   db.close();
 });
+
+// ---------- migration 15: notes found by their session (8a review) ----------
+
+test('migration 15 adds one index on checkpoints (session_id) and changes no row', () => {
+  const db = atEleven();
+  migrate(db, MIGRATIONS.slice(0, 14));
+  db.prepare("INSERT INTO checkpoints (id, project_id, task_id, session_id, text, created_at, updated_at) VALUES ('c', NULL, NULL, 's1', 'Words.', 1, 1)").run();
+  const before = snapshot(db);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 15)).applied, ['checkpoints-session']);
+  const after = snapshot(db);
+  assert.deepEqual(after.rows, before.rows);
+  assert.deepEqual(after.schema.filter((x) => !before.schema.some((y) => y.name === x.name)).map((x) => `${x.type} ${x.name}`), ['index checkpoints_session']);
+  assert.match(db.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM checkpoints WHERE session_id = 's1'").all().map((r) => r.detail).join(' '), /checkpoints_session/);
+  assert.equal(schemaVersion(db), 15);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 15)).applied, [], 'once');
+  db.close();
+});

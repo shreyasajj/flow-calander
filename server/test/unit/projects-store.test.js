@@ -10,7 +10,7 @@ import { replan } from '../../src/scheduler.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { ids } from '../support/plan-corpus.js';
-import { listProjects, limitAnswer, addCheckpoint, changeCheckpoint, removeCheckpoint, listCheckpoints, readResume, ProjectError } from '../../src/projects-store.js';
+import { listProjects, projectView, limitAnswer, addCheckpoint, changeCheckpoint, removeCheckpoint, listCheckpoints, readResume, ProjectError } from '../../src/projects-store.js';
 import { startSession, changeSession } from '../../src/focus-sessions.js';
 
 const MIN = 60 * 1000;
@@ -55,6 +55,13 @@ test('the list\'s computed fields against a recount', () => {
   assert.deepEqual(a.last_checkpoint, { id: 'c2', at: at(0, 7, 45), text: 'Next: two', next: 'Next: two' });
   assert.deepEqual([b.open_tasks, b.left_minutes, b.dated_tasks, b.last_activity_at, b.next_task, b.last_checkpoint], [1, 60, 0, null, { id: 'b1', title: 'b1' }, null]);
   for (const key of ['id', 'name', 'color', 'created_at', 'status', 'status_at', 'note', 'done_when', 'capture_id']) assert.ok(key in a, key);
+  // A session started on one of its tasks is its latest activity; one project read alone is as listed.
+  db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, held_from, until, settled_at, ended_at, created_at)
+    VALUES ('s1', 'b1', 'ended', NULL, ?, ?, ?, ?, ?, ?, ?)`).run(at(0, 7, 50), at(0, 8), at(0, 7, 50), at(0, 8), at(0, 8), at(0, 8), at(0, 7, 50));
+  const again = listProjects(db, at(0, 8));
+  assert.equal(again[1].last_activity_at, at(0, 7, 50));
+  for (const p of again) assert.deepEqual(projectView(db, at(0, 8), p.id), p, `${p.id} read alone (review: unbounded reads)`);
+  assert.equal(projectView(db, at(0, 8), 'nope'), null);
 });
 
 // Read while building (8a Task 4): the planner places hard dates in its first pass, before any undated
