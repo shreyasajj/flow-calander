@@ -14,6 +14,7 @@ import {
 } from '../capture.js';
 import { say } from '../say.js';
 import { memorySaid } from '../memory.js';
+import { isLocalAddress } from '../url.js';
 import { planStatus } from '../plan-store.js';
 import { nudgeStatus } from '../nudge-store.js';
 import { readProfile } from '../profile.js';
@@ -64,7 +65,7 @@ const handle = (fn) => async (req, res) => {
  * Reads env.CAPTURE_TICK_MS, env.CAPTURE_RETRY_BASE_MS and env.CAPTURE_LLM_TIMEOUT_MS (see captureOptions).
  * The planning time zone must already be applied: the first pass runs at once.
  */
-export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan, emit, env, startDay, acting, voice }) {
+export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan, emit, env, startDay, acting, voice, searches = { searches: 0, misses: 0 } }) {
   const { tickMs, retryBaseMs, timeoutMs } = captureOptions(env);
   const ai = { last_ok_at: null, last_latency_ms: null };
 
@@ -262,7 +263,10 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     res.json({
       schema_version: schemaVersion(db),
       captures: { pending: queue.pending, oldest_pending_at: queue.oldest, last_error: failed?.last_error ?? null },
-      ai: { ...ai },
+      // Whether the model's address is on the owner's own network (Phase 9: shown, never refused).
+      ai: { ...ai, address_local: (({ ollamaBase: base }) => (base ? isLocalAddress(base) : null))(aiSettings()) },
+      // Phase 9: how many are remembered, and the searches since start-up that found nothing (never their words).
+      memory: { count: db.prepare('SELECT COUNT(*) AS n FROM memories').get().n, searches: searches.searches, misses: searches.misses },
       // How many events ahead, to the horizon, hold no time because the owner is not going (8a E2).
       plan: { ...planStatus(db), events_not_held: eventsNotHeld(db, Date.now(), getSettings()) },
       profile: (({ version, values }) => ({ version, day_shape: values.day_shape.value }))(readProfile(db)),

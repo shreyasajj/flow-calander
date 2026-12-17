@@ -15,7 +15,8 @@ import { givenAddress } from './attendance.js';
 import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape, blockUid } from './sync.js';
 import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
 import { listEvents, getSeries, repeatInfo, seriesFromEvent, seriesDay, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
-import { trimTrailingSlashes } from './url.js';
+import { trimTrailingSlashes, isLocalAddress } from './url.js';
+import { PROMPTS, NEVER } from './prompt-manifest.js';
 import { normalizeTask, normalizeTravel, insertTask } from './tasks.js';
 import { WaitError } from './waiting.js';
 import { taskFromBody, changeTask, changeTaskBy } from './tasks-store.js';
@@ -139,7 +140,13 @@ installToday(app, { db, deps: planDeps, now: () => Date.now(), take: (query, who
 installFocus(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
 installNudges(app, { db, deps: { ...planDeps, fetch, log: console.warn }, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
 installJournal(app, { db, now: () => Date.now(), deps: planDeps, actorOf: (req) => actorOf(req.principal), autonomy: () => ({ levels: LEVELS, classes: policyOf(db, { getSettings }) }) });
-installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, acting, startDay: (now, options) => startMyDay(db, now, planDeps, options),
+// Searches of what was remembered since start-up, and those that found nothing: counts, never words (GET /api/status).
+const searches = { searches: 0, misses: 0 };
+const searched = (found) => {
+  searches.searches += 1;
+  if (!found) searches.misses += 1;
+};
+installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replanNow, emit: events.emit, env: process.env, acting, searches, startDay: (now, options) => startMyDay(db, now, planDeps, options),
   // The commands of P6 said aloud: each one act of the speaker, linked to the sentence.
   voice: {
     reset: (now, who) => resetMyDay(db, now, planDeps, who),
@@ -162,7 +169,11 @@ installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replan
     // Phase 9: "remember that …", by voice or the capture box.
     memoryAdd: (now, body, who) => addMemory(db, now, body, who, { makeId: uid }),
     // Phase 9: what was remembered, asked for by voice (Decision 9: a say token hears it).
-    memories: (now, query, filters) => findMemories(db, query, filters),
+    memories: (now, query, filters) => {
+      const found = findMemories(db, query, filters);
+      searched(found.count > 0);
+      return found;
+    },
   } });
 
 /** A refused task write: 400, with `code` and `fields` when one field says why (a wait). */
@@ -199,7 +210,7 @@ function respondWithSchedule(res, extra, reason, options = {}, acted = undefined
 // ---------- Projects ----------
 installProjects(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
 installLoops(app, { db, deps: planDeps, now: () => Date.now() });
-installMemories(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal) });
+installMemories(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal), searched });
 
 // ---------- Tasks ----------
 app.get('/api/tasks', (req, res) => {
@@ -530,6 +541,15 @@ app.delete('/api/notifications', (req, res) => {
 });
 
 // ---------- AI (Ollama) ----------
+// Phase 9: what each prompt sends the model, what none ever holds, and whether its address is local.
+app.get('/api/ai/sent', (req, res) => {
+  const base = aiSettings().ollamaBase;
+  res.json({
+    prompts: Object.entries(PROMPTS).map(([id, p]) => ({ id, said: p.said, holds: p.items })),
+    never: NEVER, address_local: base ? isLocalAddress(base) : null,
+  });
+});
+
 app.post('/api/ai/task', async (req, res) => {
   const text = req.body?.text?.trim();
   if (!text) return res.status(400).json({ error: 'Text is required' });

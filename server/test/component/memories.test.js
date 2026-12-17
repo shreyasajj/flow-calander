@@ -136,3 +136,42 @@ describe('"remember that …" on every path', () => {
     assert.deepEqual(back.data.notes, ['Something remembered came back without its project, which was deleted since.']);
   });
 });
+
+describe('what the server says about itself (Task 10)', () => {
+  test('a search that finds nothing is counted, and its words are in no reply, table or log line', async () => {
+    const status = async () => (await server.api('/status')).data.memory;
+    const before = await status();
+    assert.deepEqual(Object.keys(before).sort(), ['count', 'misses', 'searches']);
+    await send('POST', '/memories', { text: 'The meter reader comes in March.' });
+    const word = 'quixotic-marmalade-4417';
+    const missed = await send('GET', `/memories?q=${word}`);
+    assert.equal(missed.data.count, 0);
+    assert.ok(!JSON.stringify(missed.data).includes(word));
+    await send('GET', '/memories?q=meter');
+    const said = await send('POST', '/say', { text: `what do I know about ${word}` });
+    assert.equal(said.data.spoken, 'Nothing remembered matches that.');
+    const after = await status();
+    assert.deepEqual([after.searches - before.searches, after.misses - before.misses, after.count - before.count], [3, 2, 1]);
+    assert.ok(!JSON.stringify(await server.api('/status')).includes(word));
+    assert.ok(!server.logs.join('').includes(word), 'no log line');
+    // The sentence asked is the command row's own text (the owner's words, as any sentence); no other table holds the words.
+    const tables = look("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'captures'").map((t) => t.name);
+    for (const t of tables) assert.ok(!JSON.stringify(look(`SELECT * FROM "${t}"`)).includes(word), t);
+    assert.deepEqual(look('SELECT COUNT(*) AS n FROM captures WHERE text LIKE ?', `%${word}%`), [{ n: 1 }]);
+  });
+
+  test('the status says whether the model\'s address is on the network; what is sent is the manifest', async () => {
+    assert.equal((await server.api('/status')).data.ai.address_local, true, '127.0.0.1');
+    assert.equal((await send('PUT', '/settings', { ollama: { url: 'https://models.example.com', model: 'none' } })).status, 200);
+    assert.equal((await server.api('/status')).data.ai.address_local, false);
+    const sent = await server.api('/ai/sent');
+    assert.equal(sent.status, 200);
+    const { PROMPTS, NEVER } = await import('../../src/prompt-manifest.js');
+    assert.deepEqual(sent.data, {
+      prompts: Object.entries(PROMPTS).map(([id, p]) => ({ id, said: p.said, holds: p.items })),
+      never: NEVER, address_local: false,
+    });
+    assert.equal((await server.api('/ai/sent', { auth: false })).status, 401);
+    assert.equal((await send('PUT', '/settings', { ollama: { url: UNREACHABLE, model: 'none' } })).status, 200);
+  });
+});
