@@ -15,8 +15,9 @@ export const SOURCES = ['said', 'typed', 'inbox', 'share', 'checkpoint'];
 /** How many a search returns unless asked, and at most. */
 export const RECALL_LIMIT = 5;
 export const RECALL_MAX = 20;
-/** The most words of a memory said aloud. */
+/** The most words of a memory said aloud, and the most characters (a text with no spaces; review L1). */
 export const SAID_WORDS = 40;
+export const SAID_CHARS = 280;
 
 /** The leading words a sentence may begin with before its command (intents.js normalizeUtterance drops them too). */
 const LEADING = '(?:(?:hey|ok|okay|flow|please|actually)\\b[\\s,.!]*)*';
@@ -150,10 +151,15 @@ const dayOf = (ts, now) => {
   const d = new Date(ts);
   return `${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === new Date(now).getFullYear() ? '' : ` ${d.getFullYear()}`}`;
 };
-/** A memory's words said back: cut at a word within SAID_WORDS words, an ellipsis when cut. */
+/**
+ * A memory's words said back: its own end stop dropped (the sentence it is quoted in has one; review
+ * L1), cut at a word within SAID_WORDS words and at SAID_CHARS characters, an ellipsis when cut.
+ */
 export function saidText(text) {
-  const words = String(text).trim().split(/\s+/);
-  return words.length > SAID_WORDS ? `${words.slice(0, SAID_WORDS).join(' ')}…` : words.join(' ');
+  const words = String(text).trim().replace(/[.!?…]+$/, '').split(/\s+/);
+  const kept = words.slice(0, SAID_WORDS).join(' ');
+  if (kept.length > SAID_CHARS) return `${kept.slice(0, SAID_CHARS)}…`;
+  return words.length > SAID_WORDS ? `${kept}…` : kept;
 }
 
 export const REMEMBERED = { note: 'Remembered.', decision: 'Remembered as a decision.' };

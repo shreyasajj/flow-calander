@@ -4,7 +4,7 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  memorySaid, stem, recall, queryStems, saidText, foundWords, MEMORY_MAX, MEMORY_WORDS, KINDS, SOURCES, RECALL_LIMIT, RECALL_MAX, SAID_WORDS,
+  memorySaid, stem, recall, queryStems, saidText, foundWords, MEMORY_MAX, MEMORY_WORDS, KINDS, SOURCES, RECALL_LIMIT, RECALL_MAX, SAID_WORDS, SAID_CHARS,
   REMEMBERED, ASK_WORDS, TOO_LONG, NOTHING_MATCHES, NO_SESSION, SUMMARIES,
 } from '../../src/memory.js';
 import { SMALL } from '../../src/naming.js';
@@ -112,7 +112,13 @@ test('recall: at least half the content words, by stem; ordered by words matched
 
 test('what is said: the newest that matches, cut at 40 words, and how many more; nothing; the fixed sentences', () => {
   const row = (text, created_at = Date.UTC(2030, 11, 3)) => ({ text, created_at });
-  assert.equal(foundWords({ rows: [row('The plumber is Ann.')], count: 1 }, NOW), 'You said, on 3 December: ‘The plumber is Ann.’.');
+  // Review L1: the memory's own end stop is dropped before the closing quote, so one stop ends the sentence.
+  assert.equal(foundWords({ rows: [row('The plumber is Ann.')], count: 1 }, NOW), 'You said, on 3 December: ‘The plumber is Ann’.');
+  assert.equal(foundWords({ rows: [row('Is it Ann?! ')], count: 2 }, NOW), 'You said, on 3 December: ‘Is it Ann’, and 1 more in Flow.');
+  assert.equal(foundWords({ rows: [row('Wait for it…')], count: 1 }, NOW), 'You said, on 3 December: ‘Wait for it’.');
+  // A long text with no spaces is cut by its characters too.
+  const unbroken = foundWords({ rows: [row('x'.repeat(2000))], count: 1 }, NOW);
+  assert.equal(unbroken, `You said, on 3 December: ‘${'x'.repeat(SAID_CHARS)}…’.`);
   assert.equal(foundWords({ rows: [row('The plumber is Ann')], count: 4 }, NOW), 'You said, on 3 December: ‘The plumber is Ann’, and 3 more in Flow.');
   assert.equal(foundWords({ rows: [row('x', Date.UTC(2029, 0, 2))], count: 1 }, NOW), 'You said, on 2 January 2029: ‘x’.');
   assert.equal(foundWords({ rows: [], count: 0 }, NOW), NOTHING_MATCHES);

@@ -989,7 +989,7 @@ test('"what do I know about the plumber" says the newest that matches and how ma
   const before = counts(v);
   const found = await v.call('what do I know about the plumber', undefined, { kind: 'token', id: 'tok1', scopes: ['say'] });
   assert.equal(found.status, 200);
-  assert.equal(found.body.spoken, 'You said, on 4 January: ‘Call the plumber before the boiler service.’, and 1 more in Flow.');
+  assert.equal(found.body.spoken, 'You said, on 4 January: ‘Call the plumber before the boiler service’, and 1 more in Flow.');
   assert.deepEqual(found.body.results, [{ type: 'answer', action: 'found', topic: 'memory_find', items: [], data: { count: 2, ids: ['mem1', 'mem0'] } }]);
   assert.deepEqual(counts(v), before);
   assert.equal(dataChanges(v.db), found.changesFrom, 'the revision does not move');
@@ -1000,7 +1000,7 @@ test('"what did I decide about …" reads decisions only; nothing matches: said 
   const v = voiced();
   remembered(v, [['The kitchen tiles are the grey ones.', 'decision', 5], ['The kitchen tiles were quoted at 900.', 'note', 1]]);
   const decided = await v.call('what did I decide about the kitchen tiles');
-  assert.equal(decided.body.spoken, 'You said, on 2 January: ‘The kitchen tiles are the grey ones.’.');
+  assert.equal(decided.body.spoken, 'You said, on 2 January: ‘The kitchen tiles are the grey ones’.');
   assert.deepEqual(decided.body.results[0].data, { count: 1, ids: ['mem0'] });
   const before = counts(v);
   const none = await v.call('do I have anything on the passport renewal');

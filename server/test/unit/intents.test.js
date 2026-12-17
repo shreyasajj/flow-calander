@@ -1640,7 +1640,7 @@ test('9a: what was remembered, asked for: each phrasing; alone it is a thought',
     return query === 'nothing here' ? { memories: [], count: 0 } : { memories: [{ id: 'm2', kind: 'note', text: 'The plumber is Dev, 0412 555 019.', created_at: NOW - 86400000 }], count: 3 };
   };
   const found = runIntent(db, 'memory_find', { now: NOW, text: 'what do I know about the plumber', memories });
-  assert.equal(found.spoken, 'You said, on 7 January: ‘The plumber is Dev, 0412 555 019.’, and 2 more in Flow.');
+  assert.equal(found.spoken, 'You said, on 7 January: ‘The plumber is Dev, 0412 555 019’, and 2 more in Flow.');
   assert.deepEqual(found.results, [{ type: 'answer', action: 'found', topic: 'memory_find', items: [], data: { count: 3, ids: ['m2'] } }]);
   runIntent(db, 'memory_find', { now: NOW, text: 'what did I decide about the plumber', memories });
   const none = runIntent(db, 'memory_find', { now: NOW, text: 'do I have anything on nothing here', memories });
