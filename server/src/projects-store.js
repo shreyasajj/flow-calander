@@ -319,12 +319,19 @@ export function addCheckpoint(db, now, deps, body, who) {
   } else if (body.project_id != null) {
     if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(body.project_id)) throw new ProjectError('not_found', 'No such project');
     projectId = body.project_id;
+  } else if (body.session_id != null) {
+    // The session named is the subject, however long ago it ended and whatever runs now (review M3):
+    // the phone's Note names the session it was typed on.
+    const s = db.prepare('SELECT task_id FROM focus_sessions WHERE id = ?').get(body.session_id);
+    task = s && db.prepare('SELECT id, title, project_id FROM tasks WHERE id = ?').get(s.task_id);
+    if (!task) throw new ProjectError('not_found', 'No such session');
+    projectId = task.project_id;
   } else {
     const found = subjectNow(db, now);
     if (!found) throw new ProjectError('needs_subject', 'Say which project or task this note is for');
     ({ task } = found);
     projectId = task.project_id;
-    sessionId ??= found.session_id;
+    sessionId = found.session_id;
   }
   const row = {
     id: deps.makeId(), project_id: projectId, task_id: task?.id ?? null, session_id: sessionId, capture_id: body.capture_id ?? null,

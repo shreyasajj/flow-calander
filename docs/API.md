@@ -1069,7 +1069,7 @@ A note: `{ id, project_id, task_id, session_id, capture_id, text, next, source, 
 | Route | Request | Reply |
 |---|---|---|
 | `GET /api/checkpoints` | `?project_id=` or `?task_id=` (exactly one), `&limit=` (1–100, default 20) | `{ checkpoints: [...] }`, newest first. Writes nothing |
-| `POST /api/checkpoints` | `{ text, project_id?, task_id?, session_id?, source? }` | `201` the note and `journal`; `400 needs_subject`, `400 invalid_request`; `404` for a subject that does not exist (nothing written) |
+| `POST /api/checkpoints` | `{ text, project_id?, task_id?, session_id?, source? }` | `201` the note and `journal`; `400 needs_subject`, `400 invalid_request`; `404` for a subject that does not exist (nothing written). With neither `project_id` nor `task_id`, a `session_id` names the subject: that session's task and its project, however long ago the session ended and whatever runs now (`404` for an unknown session); with none of the three, the subject is what runs or ended in the last hour |
 | `PATCH /api/checkpoints/:id` | `{ text }` | The note (`next` made again) and `journal` |
 | `DELETE /api/checkpoints/:id` | – | `{ ok: true, journal }` |
 | `GET /api/resume` | `?task_id=` or `?project_id=` (exactly one) | `{ resume: { checkpoint_id, at, text, next, said } \| null }`. Writes nothing |

@@ -102,6 +102,29 @@ test('with nothing named it belongs to the open session\'s task; else to the one
   refused(at(0, 10, 1));
 });
 
+test('a note naming its session is filed on that session\'s task, however long ago it ended, whatever runs now (review M3)', () => {
+  const { db, deps, project, task } = setup();
+  const who = { actor: 'user' };
+  project('p');
+  project('q');
+  task('a', { project_id: 'p' });
+  task('b', { project_id: 'q' });
+  const s1 = startSession(db, at(0, 9), deps, { taskId: 'a' }).session.id;
+  changeSession(db, at(0, 9, 20), deps, 'stop');
+  startSession(db, at(0, 9, 25), deps, { taskId: 'b' });
+  const kept = addCheckpoint(db, at(0, 9, 30), deps, { text: 'Left a at the proxy.', session_id: s1, source: 'phone' }, who).checkpoint;
+  assert.deepEqual([kept.task_id, kept.project_id, kept.session_id], ['a', 'p', s1]);
+  // Hours later, with another session open: still that session's task.
+  const late = addCheckpoint(db, at(0, 15), deps, { text: 'Later words.', session_id: s1 }, who).checkpoint;
+  assert.deepEqual([late.task_id, late.project_id], ['a', 'p']);
+  const lines = db.prepare('SELECT COUNT(*) AS n FROM journal').get().n;
+  assert.throws(() => addCheckpoint(db, at(0, 15), deps, { text: 'Lost?', session_id: 'nope' }, who), (e) => e instanceof ProjectError && e.code === 'not_found');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal').get().n, lines, 'nothing written');
+  // A task named with it wins: the session is kept as given.
+  const both = addCheckpoint(db, at(0, 15), deps, { text: 'On b.', session_id: s1, task_id: 'b' }, who).checkpoint;
+  assert.deepEqual([both.task_id, both.session_id], ['b', s1]);
+});
+
 test('it takes the task\'s project at that moment, and keeps it when the task moves', () => {
   const { db, deps, project, task } = setup();
   const who = { actor: 'user' };

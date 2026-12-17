@@ -463,4 +463,10 @@ export const MUTATIONS = {
     edits: [['src/projects-store.js', "    db.prepare('DELETE FROM checkpoints WHERE project_id = ?').run(id);\n", "    db.prepare('UPDATE checkpoints SET project_id = NULL WHERE project_id = ?').run(id);\n"]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
   },
+  // Review M3: the phone's Note names its session; without the branch the note goes to what runs now.
+  'a note naming its session goes to what runs now': {
+    file: 'projects-store.test.js',
+    edits: [['src/projects-store.js', '  } else if (body.session_id != null) {', '  } else if (false) {']],
+    must: ['a note naming its session is filed on that session\'s task, however long ago it ended, whatever runs now (review M3)'],
+  },
 };
