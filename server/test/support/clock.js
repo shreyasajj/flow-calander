@@ -6,8 +6,11 @@ import path from 'node:path';
 
 const PRELOAD = pathToFileURL(path.resolve(import.meta.dirname, 'pinned-clock.mjs')).href;
 
-/** The environment that starts a server (startServer's env) with its clock at `at`, running on from there. */
+/**
+ * The environment that starts a server (startServer's env) with its clock at `at`, running on from there.
+ * This process's NODE_OPTIONS (a heap cap) are kept, the preload added after them (review L11).
+ */
 export function pinnedClock(at) {
-  return { FLOW_TEST_NOW: String(at), NODE_OPTIONS: `--import=${PRELOAD}` };
+  return { FLOW_TEST_NOW: String(at), NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${PRELOAD}`].filter(Boolean).join(' ') };
 }
 
