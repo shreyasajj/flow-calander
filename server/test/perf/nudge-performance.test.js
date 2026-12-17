@@ -79,6 +79,44 @@ test('a tick with nothing due costs under 1 ms; a full pass on 200 tasks is with
   reportBudget(t, `a full pass, Home Assistant on (Today ${today.lowest.toFixed(1)} ms)`, fullOn, judgeBudget({ ms: fullOn.lowest, budget: (scale) => Math.min(today.lowest * 1.5 + 5 * scale, today.lowest * FULL_OVER_TODAY * REGRESSION), yardstick: [onBefore, onAfter], ratio: true }));
 });
 
+test('a pass with ten follow-ups due: recorded, within the budget of a full pass (Phase 8b)', (t) => {
+  const input = scenario(1, { tasks: 200, events: 60, horizonDays: 30, with: { hard: 0.5 } });
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  writeProfile(db, { values: { day_shape: false } }, { now: 0 });
+  applyHours(db, 'work', SETTINGS.workHours, { now: 0, makeId: ids('w') });
+  applyHours(db, 'personal', SETTINGS.personalHours, { now: 0, makeId: ids('w') });
+  const insertTask = db.prepare(`INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, earliest_start_ts, created_at)
+    VALUES (@id, @title, @priority, @status, @category, @duration_minutes, @min_chunk_minutes, @deadline_ts, @deadline_kind, @earliest_start_ts, @created_at)`);
+  for (const x of input.tasks) insertTask.run({ title: x.id, priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, earliest_start_ts: null, created_at: 1, ...x, deadline_kind: x.deadline_kind ?? 'soft' });
+  const insertEvent = db.prepare('INSERT INTO events (id, title, start_ts, end_ts, all_day, created_at) VALUES (@id, @title, @start_ts, @end_ts, 0, 1)');
+  for (const e of input.events) insertEvent.run({ id: e.id, title: e.title, start_ts: e.start_ts, end_ts: e.end_ts });
+  // Ten undated tasks wait on someone, each with a follow-up due a minute after the pass that arms.
+  const later = input.now + 60 * 1000;
+  const waiting = db.prepare('UPDATE tasks SET waiting_on = ?, waiting_since = ?, follow_up_ts = ? WHERE id = ?');
+  for (const x of input.tasks.filter((y) => y.deadline_ts == null).slice(0, 10)) waiting.run('Sam', input.now - 86400000, later, x.id);
+  const deps = { getSettings: () => SETTINGS, refreshSeries: () => {}, makeId: ids('id'), emit: () => {}, actor: 'user' };
+  replan(db, 'test', input.now, deps);
+  pass(db, input.now, deps);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE kind = 'follow_up' AND status = 'pending'").get().n, 10, 'ten follow-ups wait');
+  // Each pass is rolled back, so that each of the nine says the ten again.
+  const once = () => {
+    db.exec('SAVEPOINT measured');
+    pass(db, later, deps);
+    db.exec('ROLLBACK TO measured; RELEASE measured');
+  };
+  db.exec('SAVEPOINT look');
+  const said = pass(db, later, deps).said.filter((x) => x.kind === 'follow_up');
+  db.exec('ROLLBACK TO look; RELEASE look');
+  assert.deepEqual([said.length, said.filter((x) => !x.quiet).length], [10, 1], 'ten said in one pass, one of them aloud');
+  const before = yardstick();
+  const today = cpuLowest(() => readToday(db, later, deps));
+  const full = cpuLowest(once);
+  const after = yardstick();
+  console.log(`nudges, ten follow-ups due: a pass ${full.lowest.toFixed(1)} ms; Today ${today.lowest.toFixed(1)} ms (lowest of nine)`);
+  reportBudget(t, `a pass with ten follow-ups due (Today ${today.lowest.toFixed(1)} ms)`, full, judgeBudget({ ms: full.lowest, budget: (scale) => Math.min(today.lowest * 1.5 + 5 * scale, today.lowest * FULL_OVER_TODAY * REGRESSION), yardstick: [before, after], ratio: true }));
+});
+
 test('a pass at which a last call is confirmed: recorded; what the confirmation adds is within ten plans\' time (E1)', (t) => {
   // Four fixed dates on Monday 7 January 2030. At 11:15 AM two last calls are near their moment, each
   // confirmed by searching forward (the reading's budget of plans spent on them); at 9 AM none is.

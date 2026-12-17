@@ -493,4 +493,40 @@ describe('the routes', () => {
     assert.equal(stored('list1').cleared_at > 0, true, 'a cleared nudge keeps its key');
     assert.equal(await lineCount(), lines);
   });
+
+  test('a follow-up answered over HTTP by { id, verb }: It\'s here releases its task, Ask in a week moves the time; each reports the first after (Phase 8b)', async () => {
+    const DAY = 24 * 60 * MIN;
+    const made = async (title) => {
+      const task = await newTask(title, { waiting_on: 'Sam', follow_up_ts: now + DAY });
+      assert.equal(task.waiting.on, 'Sam');
+      return task;
+    };
+    const followUp = (id, task) => nudge(id, {
+      key: `follow_up:${task.id}:${task.follow_up_ts}`, kind: 'follow_up', subject_id: task.id, fact: String(task.follow_up_ts), title: 'A follow-up you asked for',
+      body: 'Something you are waiting for: has it come?', detail: 'd', reason: JSON.stringify([{ term: 'waiting', on: 'Sam', since: task.waiting_since }]),
+    });
+    const here = await made('Invoice');
+    followUp('fu1', here);
+    const listed = (await api('/nudges')).data.nudges.find((x) => x.id === 'fu1');
+    assert.deepEqual(listed.actions, [{ verb: 'arrived', title: "It's here" }, { verb: 'later', title: 'Ask in a week' }]);
+    const arrived = await answer({ id: 'fu1', verb: 'arrived' });
+    assert.equal(arrived.status, 200, JSON.stringify(arrived.data));
+    assert.deepEqual([arrived.data.ok, arrived.data.already, arrived.data.said, arrived.data.nudge.answer], [true, false, 'OK. ‘Invoice’ no longer waits.', 'arrived']);
+    assert.equal(arrived.data.journal.summary, '‘Invoice’ no longer waits');
+    assert.ok(arrived.data.schedule, 'the plan in the same reply');
+    const task = (await api('/tasks')).data.find((t) => t.id === here.id);
+    assert.deepEqual([task.waiting_on, task.follow_up_ts, task.waiting, task.not_planned], [null, null, undefined, undefined]);
+    assert.equal((await answer({ id: 'fu1', verb: 'arrived' })).data.already, true);
+
+    const later = await made('Contract');
+    followUp('fu2', later);
+    const moved = await answer({ id: 'fu2', verb: 'later' });
+    assert.equal(moved.status, 200, JSON.stringify(moved.data));
+    assert.match(moved.data.said, /^OK\. I'll ask on \w+ \d+ \w+\.$/);
+    const after = (await api('/tasks')).data.find((t) => t.id === later.id);
+    assert.ok(after.follow_up_ts >= now + 7 * DAY - 2 * 60 * MIN && after.follow_up_ts % MIN === 0, String(after.follow_up_ts));
+    assert.deepEqual((await answer({ id: 'fu2', verb: 'later' })).data.said, moved.data.said);
+    // The verbs no other kind offers, refused on them.
+    assert.equal((await answer({ id: 'list1', verb: 'arrived' })).status, 409);
+  });
 });

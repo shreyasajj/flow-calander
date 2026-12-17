@@ -110,6 +110,7 @@ function* everySentence() {
       at_risk: [0, 1, 2, 12].map((options) => [{ term: 'at_risk', short_minutes: 1 + i * 37, options }, deadline]),
       day_clear: [[], [{ term: 'inbox_open', count: i }]],
       message: [[{ tone: 'info' }]],
+      follow_up: [[{ term: 'waiting', on: 'Sam', since: t - 86400000 }]],
     };
     for (const kind of KINDS) {
       for (const reason of reasons[kind]) {
@@ -192,4 +193,53 @@ test('why, in one sentence, from the reason alone', () => {
   assert.equal(because('at_risk', [{ term: 'at_risk', short_minutes: 1, options: 0 }, FRIDAY]), '‘Report’ no longer fits before Friday 12 PM.');
   assert.equal(because('day_clear', []), 'Nothing owed is left for today.');
   assert.equal(because('message', [{ tone: 'info' }]), 'A message for you.');
+});
+
+// ---------- the follow-up (Phase 8b Task 16) ----------
+
+test('the follow-up: its words, its buttons, why it was said and what is said back', () => {
+  const reason = [{ term: 'waiting', on: 'Sam', since: at(-6, 10) }];
+  assert.deepEqual(say('follow_up', reason, { subject: task('r') }), ['A follow-up you asked for', 'Something you are waiting for: has it come?', '‘Report’ waits on Sam since Tuesday. Has it come?']);
+  assert.equal(say('follow_up', [{ term: 'waiting', on: 'Sam', since: at(-1, 10) }], { subject: task('r') })[2], '‘Report’ waits on Sam since yesterday. Has it come?');
+  assert.equal(say('follow_up', [{ term: 'waiting', on: 'Sam', since: at(0, 9) }], { subject: task('r') })[2], '‘Report’ waits on Sam since today. Has it come?');
+  assert.equal(say('follow_up', [{ term: 'waiting', on: 'Sam', since: at(-20, 9) }], { subject: task('r') })[2], '‘Report’ waits on Sam since Tuesday 18 December. Has it come?');
+  // The one it waits on is cut at 40 characters.
+  assert.equal(say('follow_up', [{ term: 'waiting', on: 'y'.repeat(120), since: at(-1, 10) }], { subject: task('r') })[2], `‘Report’ waits on ${'y'.repeat(39)}… since yesterday. Has it come?`);
+  assert.deepEqual(nudgeWords('follow_up', reason, { now: NOW, titles: TITLES, subject: task('r') }).actions, [{ verb: 'arrived', title: "It's here" }, { verb: 'later', title: 'Ask in a week' }]);
+  assert.equal(becauseWords('follow_up', reason, { now: NOW, titles: TITLES, subject: task('r') }), 'You asked to be told now about ‘Report’, which waits on Sam.');
+  const row = { subject_id: 'r', reason };
+  assert.equal(saidBack('arrived', row, { now: NOW, titles: TITLES }), 'OK. ‘Report’ no longer waits.');
+  // Ask in a week: seven days on, the same minute; a second press says the day of the first.
+  assert.equal(saidBack('later', row, { now: at(2, 9, 30), titles: TITLES }), "OK. I'll ask on Wednesday 16 January.");
+  assert.equal(saidBack('later', { ...row, answered_at: at(2, 9, 30) }, { now: at(3, 9), titles: TITLES }), "OK. I'll ask on Wednesday 16 January.");
+  // Titles off: no task named.
+  assert.equal(saidBack('arrived', row, { now: NOW }), 'OK. This no longer waits.');
+});
+
+test('a follow-up: no word of the list; title and body name nobody; detail under 140 characters with a waiting_on of 120', () => {
+  const ons = ['Sam', 'the bank', 'x'.repeat(120), 'Dr Ann Smith-Jones of the county planning office, third floor'];
+  const titles = ['Report', 'x'.repeat(200), '', NEVER.join(' ')];
+  let n = 0;
+  for (const on of ons) {
+    for (const title of titles) {
+      for (const since of [NOW, at(-1, 9), at(-5, 9), at(-30, 9)]) {
+        const reason = [{ term: 'waiting', on, since }];
+        const w = nudgeWords('follow_up', reason, { now: NOW, titles: { x: title }, subject: task('x') });
+        const said = [w.title, w.body, w.detail, becauseWords('follow_up', reason, { now: NOW, titles: { x: title }, subject: task('x') }),
+          saidBack('arrived', { subject_id: 'x', reason }, { now: NOW, titles: { x: title } }), saidBack('later', { subject_id: 'x', reason }, { now: NOW, titles: { x: title } })];
+        for (const text of said) {
+          assert.ok(!NEVER_RE.test(outside(text)), text);
+          assert.ok(!text.includes('!'), text);
+          assert.ok(text.length <= LIMITS.body, `${text.length}: ${text}`);
+          n += 1;
+        }
+        assert.ok(w.title.length <= LIMITS.title);
+        for (const part of [w.title, w.body]) {
+          assert.ok(!part.includes(on.slice(0, 10)), part);
+          if (title.length >= 3) assert.ok(!part.toLowerCase().includes(title.toLowerCase()), part);
+        }
+      }
+    }
+  }
+  assert.equal(n, 4 * 4 * 4 * 6);
 });

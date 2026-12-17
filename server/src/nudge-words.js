@@ -3,7 +3,7 @@
 // One fact and at most one reason; a time where there is one ("about" for an estimate); no judgement,
 // no count of things not done, no exclamation mark. `title` and `body` name no task, event or project
 // (they are what a locked screen or a speaker may say); `detail` quotes the title. Pure.
-import { ANSWERS } from './nudges.js';
+import { ANSWERS, askAgainAt } from './nudges.js';
 import { sayTime, dayWords, atTime, untilTime } from './words.js';
 
 /** Longest title, body and detail; longest quoted title. */
@@ -12,7 +12,7 @@ export const LIMITS = { title: 40, body: 140, detail: 140, quoted: 40 };
 export const NEVER = ['missed', 'failed', 'overdue', 'late', 'behind', 'again', 'still', 'yet', 'finally', 'only', 'forgot', "don't forget", 'reminder',
   'you should', 'you must', 'you need to', 'you have to', 'hurry', 'urgent', 'wasted', 'lazy', 'great job', 'well done'];
 /** The button of each answer. */
-export const VERB_TITLES = { start: 'Start', not_now: 'Not now', done: 'Done', ack: 'OK', let_slip: 'Let it slip' };
+export const VERB_TITLES = { start: 'Start', not_now: 'Not now', done: 'Done', ack: 'OK', let_slip: 'Let it slip', arrived: "It's here", later: 'Ask in a week' };
 /** Said to an answer on a nudge that was withdrawn or has expired. */
 export const NO_LONGER = 'That one no longer applies.';
 
@@ -40,6 +40,16 @@ const dayOf = (ts, now) => dayWords(ts, now).replace(/^on /, '') || 'today';
 const spare = (reason) => term(reason, 'past_recommended_start')?.margin_minutes > 0;
 const about = (estimated) => (estimated ? 'about ' : '');
 const minutes = (n) => (n === 1 ? '1 minute' : `${n} minutes`);
+/** Who or what a task waits on, cut at LIMITS.quoted characters (an ellipsis when cut). */
+const onWhom = (on) => {
+  const t = String(on ?? '').replace(/\s+/g, ' ').trim();
+  return t.length > LIMITS.quoted ? `${t.slice(0, LIMITS.quoted - 1)}…` : t;
+};
+/** "Wednesday 23 December". */
+const dateOf = (ts) => {
+  const d = new Date(ts);
+  return `${d.toLocaleDateString('en-US', { weekday: 'long' })} ${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'long' })}`;
+};
 /** How short a date is: in minutes up to an hour and a half, else in hours ("about" when not whole). */
 const shortBy = (n) => (n <= 90 ? minutes(n) : `${n % 60 ? 'about ' : ''}${Math.round(n / 60)} hours`);
 
@@ -126,11 +136,17 @@ const TEMPLATES = {
   message() {
     return { title: 'Flow', body: 'A message is in Flow.', detail: 'A message is in Flow.' };
   },
+  // Phase 8b: title and body name nobody (a locked screen may show them).
+  follow_up(reason, { now, name }) {
+    const { on, since } = term(reason, 'waiting');
+    return { title: 'A follow-up you asked for', body: 'Something you are waiting for: has it come?', detail: `${capital(name)} waits on ${onWhom(on)} since ${dayOf(since, now)}. Has it come?` };
+  },
 };
 
 /**
  * What is said back to an answer. silencedUntil: what not_now set (the last call's due_at, or the end
- * of the owner's day: `dayEnd`); titles: { [id]: title }. → string
+ * of the owner's day: `dayEnd`); titles: { [id]: title }. `later` says the day it moved the follow-up
+ * to, from the row's answered_at once answered (a second press), else from now. → string
  */
 export function saidBack(verb, nudge, { now, silencedUntil = null, dayEnd = null, titles = {} }) {
   const name = quote(nudge.subject_id ? titles[nudge.subject_id] : null);
@@ -144,6 +160,8 @@ export function saidBack(verb, nudge, { now, silencedUntil = null, dayEnd = null
   if (verb === 'let_slip') return `OK. Nothing more about ${name} unless its date changes.`;
   if (verb === 'start') return `Started ${name}.`;
   if (verb === 'done') return `${capital(name)} is done.`;
+  if (verb === 'arrived') return `OK. ${capital(name)} no longer waits.`;
+  if (verb === 'later') return `OK. I'll ask on ${dateOf(askAgainAt(nudge.answered_at ?? now))}.`;
   return 'OK.';
 }
 
@@ -177,6 +195,7 @@ export function becauseWords(kind, reason, { now, titles = {}, subject = null })
       return short <= 1 ? `${capital(name)} no longer fits before ${due}.` : `${capital(name)} is ${shortBy(short)} short of ${due}.`;
     }
     case 'day_clear': return 'Nothing owed is left for today.';
+    case 'follow_up': return `You asked to be told now about ${name}, which waits on ${onWhom(term(reason, 'waiting').on)}.`;
     default: return 'A message for you.';
   }
 }

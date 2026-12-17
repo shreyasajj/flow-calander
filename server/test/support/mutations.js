@@ -238,7 +238,7 @@ export const MUTATIONS = {
   },
   'the prediction ignores the budget': {
     file: 'nudge-properties.test.js',
-    edits: [['src/nudges.js', 'const sound = r.level > 0 && !overBudget(log, r, at, dayOf(at));', 'const sound = r.level > 0;']],
+    edits: [['src/nudges.js', 'const sound = r.level > 0 && !quietBy(log, r, at, dayOf(at));', 'const sound = r.level > 0;']],
     must: ['N23 what is predicted is what is said: with nothing changed, each leave, last call and at-risk is delivered at its predicted time, sounding as predicted, and one predicted none is not delivered'],
   },
   // Review of 7b: the phone's alarm is held by the night as the pass holds it.
@@ -389,20 +389,20 @@ export const MUTATIONS = {
   // active) is shown to catch it by itself (review).
   'a date no longer keeps a paused task planned': {
     file: 'project-properties.test.js',
-    edits: [['src/portfolio.js', " || task.deadline_ts != null || held.has(task.id);", " || held.has(task.id);"]],
+    edits: [['src/portfolio.js', "=> held.has(task.id) || task.deadline_ts != null\n", "=> held.has(task.id)\n"]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
     rules: ['PJ3 a date is never hidden'],
     alone: 'PJ3',
   },
   'a paused project is planned': {
     file: 'project-properties.test.js',
-    edits: [['src/portfolio.js', "project.status === 'active' || task.deadline_ts", "project.status !== 'dropped' || task.deadline_ts"]],
+    edits: [['src/portfolio.js', "project.status === 'active'));", "project.status !== 'dropped'));"]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
     rules: ['PJ2 one rule decides'],
   },
   'a session no longer holds its task in the plan': {
     file: 'project-properties.test.js',
-    edits: [['src/portfolio.js', "task.deadline_ts != null || held.has(task.id);", "task.deadline_ts != null;"]],
+    edits: [['src/portfolio.js', "=> held.has(task.id) || task.deadline_ts != null", "=> task.deadline_ts != null"]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
     rules: ['PJ2 one rule decides'],
   },
@@ -498,5 +498,37 @@ export const MUTATIONS = {
         "const misses = (issues) => new Set(issues.filter((i) => ['hard_deadline_miss', 'window_too_small'].includes(i.kind)).map((i) => i.task_id));\n  const before = misses(readPlan(db).issues ?? []);\n  const after = misses(plan.issues);\n  const late = all.tasks.filter((t) => t.deadline_ts != null && ['todo', 'in_progress'].includes(t.status) && !before.has(t.id) && after.has(t.id)).map((t) => ({ task_id: t.id, title: t.title, deadline_ts: t.deadline_ts }));\n  return { added_minutes: Math.round(added / MIN), late, unplaced_minutes"],
     ],
     must: ['in a full fortnight the impact says how much of the new project finds no room, and late is empty'],
+  },
+  // Phase 8b (Task 16): the follow-up. Each is caught by the rule it names.
+  'a follow-up is said twice': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', "key: `follow_up:${w.task_id}:${w.follow_up_ts}`,", "key: `follow_up:${w.task_id}:${now}`,"]],
+    must: ['N33 a follow-up is said once, at its time or after, and only for a wait that holds; no follow-up for a task never given a time'],
+  },
+  'a follow-up is said for a finished task': {
+    file: 'nudge-store.test.js',
+    edits: [['src/nudge-store.js', "WHERE waiting_since IS NOT NULL AND status IN ('todo', 'in_progress') AND waiting_on", 'WHERE waiting_since IS NOT NULL AND waiting_on']],
+    must: ['a follow-up is made from an open task that waits on a person with a time given, and from no other'],
+  },
+  'a follow-up takes another\'s sound': {
+    file: 'nudges.test.js',
+    edits: [['src/nudges.js', "return overBudget(sounding.filter((x) => x.kind !== 'follow_up'), row, now, day);", 'return overBudget(sounding, row, now, day);']],
+    must: ['removing every follow-up from wanted and rows changes no other row\'s status, time, level or quiet (N34\'s twin, 300 cases)'],
+  },
+  'a follow-up takes another\'s sound, in the walk': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', "return overBudget(sounding.filter((x) => x.kind !== 'follow_up'), row, now, day);", 'return overBudget(sounding, row, now, day);']],
+    must: ['N34 a follow-up costs nothing else its sound: without the follow-ups every other row is as it is; at most one sounds a pass and FOLLOW_UP.perDay a day, never where a context holds it'],
+    alone: 'N34',
+  },
+  'a third follow-up sounds': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/nudges.js', '.length >= FOLLOW_UP.perDay', '.length > FOLLOW_UP.perDay']],
+    must: ['N34 a follow-up costs nothing else its sound: without the follow-ups every other row is as it is; at most one sounds a pass and FOLLOW_UP.perDay a day, never where a context holds it'],
+  },
+  'It\'s here answers another wait': {
+    file: 'nudge-store.test.js',
+    edits: [['src/nudge-store.js', "  if (task.waiting_since !== row.reason.find((t) => t.term === 'waiting')?.since) return false;\n", '']],
+    must: ['the wait released and begun again since: "That one no longer applies." and nothing written'],
   },
 };

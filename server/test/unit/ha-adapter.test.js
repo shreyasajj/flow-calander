@@ -21,9 +21,10 @@ const REASONS = {
   start: [{ term: 'past_recommended_start', at: NOW, margin_minutes: 30 }, { term: 'deadline', deadline_ts: NOW + 86400000, deadline_kind: 'hard' }],
   last_call: [{ term: 'latest_start', at: NOW + 15 * 60000 }, { term: 'deadline', deadline_ts: NOW + 86400000, deadline_kind: 'hard' }],
   at_risk: [{ term: 'at_risk', short_minutes: 90, options: 2 }, { term: 'deadline', deadline_ts: NOW + 86400000, deadline_kind: 'hard' }],
+  follow_up: [{ term: 'waiting', on: 'Sam', since: NOW - 3 * 86400000 }],
 };
 const subjectOf = (kind) => (kind === 'leave' ? { type: 'event', id: 'e1' } : { type: 'task', id: 't1' });
-const LEVELS = { leave: 2, up_next: 1, start: 2, last_call: 3, at_risk: 3 };
+const LEVELS = { leave: 2, up_next: 1, start: 2, last_call: 3, at_risk: 3, follow_up: 1 };
 const nudgeOf = (kind) => ({ id: `n-${kind}`, expires_at: NOW + 30 * 60000 + 500, actions: actionsOf(kind), kind, level: LEVELS[kind] });
 const wordsOf = (kind) => nudgeWords(kind, REASONS[kind], { now: NOW, titles: TITLES, subject: subjectOf(kind) });
 

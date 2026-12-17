@@ -137,16 +137,16 @@
    "b94e77a40fa2"
   ],
   "N13 words: no listed word, no exclamation mark, nothing longer than its limit, in what is said or said back": [
-   3651,
-   "c226bb3fca19"
+   4323,
+   "5093b5b0e4d0"
   ],
   "N5 once: a key is made once and said once, and deciding again on the result changes nothing": [
    6342,
    "b94e77a40fa2"
   ],
   "N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle but a leave while silenced, nothing about a date let slip": [
-   5122,
-   "b88fcb602411"
+   5404,
+   "c64fa9bcb120"
   ],
   "N9 levels follow what is at stake, and for one date a start, a last call and an at-risk sound at most once each": [
    6342,
@@ -165,36 +165,44 @@
    "6d043ef73594"
   ],
   "N2 not while it cannot matter: nothing at night but a leave at level 2, nothing gentle (a gentle leave too) in a session, time off or quiet, level 0 never sounds": [
-   3352,
-   "e4d5666bacb8"
+   3653,
+   "2e0473dc8707"
   ],
   "N3 still possible: at delivery its time has not passed and the owner can act on it": [
-   3352,
-   "e4d5666bacb8"
+   3653,
+   "2e0473dc8707"
   ],
   "N8 obsolete means gone: a row no longer wanted is withdrawn or resolved in that pass, and a moved block is announced at its new time": [
-   3468,
-   "0fa66032c4af"
+   3697,
+   "b4725a78b530"
+  ],
+  "N33 a follow-up is said once, at its time or after, and only for a wait that holds; no follow-up for a task never given a time": [
+   4401,
+   "f9b60350ad23"
+  ],
+  "N34 a follow-up costs nothing else its sound: without the follow-ups every other row is as it is; at most one sounds a pass and FOLLOW_UP.perDay a day, never where a context holds it": [
+   4401,
+   "f9b60350ad23"
   ],
   "N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9) or whose now is not firm (review M4), and a day has at most one per event or pin start or date": [
    1820,
    "b2ae38b00e61"
   ],
   "N23 what is predicted is what is said: with nothing changed, each leave, last call and at-risk is delivered at its predicted time, sounding as predicted, and one predicted none is not delivered": [
-   72,
-   "39c375b45e1f"
+   77,
+   "6feff0228680"
   ],
   "N18 a last call said without \"about\" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not; a now at level 3 holds with the rest of the plan let go (review M4)": [
    270,
    "150b0e5aaff2"
   ],
-  "N23 no alarm rings in the night for what the night holds: every predicted time of a row other than a leave at level 2 or more is outside the night": [
-   2735,
-   "d4f947ea60ed"
-  ],
   "N7 a changed fact may speak: what is wanted about a subject let slip at another fact is made": [
-   7,
-   "60a4b42c7897"
+   35,
+   "89d549adddec"
+  ],
+  "N23 no alarm rings in the night for what the night holds: every predicted time of a row other than a leave at level 2 or more is outside the night": [
+   2956,
+   "fdd58855709e"
   ],
   "N3 a last call is said at its time: once due, it waits for nothing but the night": [
    2,
@@ -262,6 +270,48 @@
   ],
   "tally answered done": [
    42
+  ],
+  "tally a follow-up given": [
+   1253
+  ],
+  "tally a follow-up said aloud": [
+   614
+  ],
+  "tally a follow-up said quietly": [
+   247
+  ],
+  "tally a follow-up held by night, then said": [
+   57
+  ],
+  "tally a follow-up withdrawn before it was said": [
+   366
+  ],
+  "tally a follow-up answered arrived": [
+   249
+  ],
+  "tally a follow-up answered later": [
+   205
+  ],
+  "tally a follow-up moved to another time": [
+   214
+  ],
+  "tally a follow-up given inside a session": [
+   77
+  ],
+  "tally a wait cleared": [
+   411
+  ],
+  "tally a follow-up held by session, then said": [
+   44
+  ],
+  "tally a follow-up held by time_off, then said": [
+   45
+  ],
+  "tally a follow-up held by quiet, then said": [
+   27
+  ],
+  "tally a task with a follow-up done": [
+   28
   ]
  },
  "nudges Asia/Kolkata": {
@@ -278,16 +328,16 @@
    "b8f452f5a1c3"
   ],
   "N13 words: no listed word, no exclamation mark, nothing longer than its limit, in what is said or said back": [
-   3648,
-   "142d6de022f5"
+   4319,
+   "ccca64197ed3"
   ],
   "N5 once: a key is made once and said once, and deciding again on the result changes nothing": [
    6336,
    "b8f452f5a1c3"
   ],
   "N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle but a leave while silenced, nothing about a date let slip": [
-   5120,
-   "1cd68e3050dc"
+   5400,
+   "6f7ce2b5763a"
   ],
   "N9 levels follow what is at stake, and for one date a start, a last call and an at-risk sound at most once each": [
    6336,
@@ -306,36 +356,44 @@
    "ced8396efd49"
   ],
   "N2 not while it cannot matter: nothing at night but a leave at level 2, nothing gentle (a gentle leave too) in a session, time off or quiet, level 0 never sounds": [
-   3360,
-   "2637f1fb29b9"
+   3657,
+   "13a697f4ab7b"
   ],
   "N3 still possible: at delivery its time has not passed and the owner can act on it": [
-   3360,
-   "2637f1fb29b9"
+   3657,
+   "13a697f4ab7b"
   ],
   "N8 obsolete means gone: a row no longer wanted is withdrawn or resolved in that pass, and a moved block is announced at its new time": [
-   3473,
-   "a8a653d65cf2"
+   3702,
+   "4119233686f8"
+  ],
+  "N33 a follow-up is said once, at its time or after, and only for a wait that holds; no follow-up for a task never given a time": [
+   4397,
+   "013991e52455"
+  ],
+  "N34 a follow-up costs nothing else its sound: without the follow-ups every other row is as it is; at most one sounds a pass and FOLLOW_UP.perDay a day, never where a context holds it": [
+   4397,
+   "013991e52455"
   ],
   "N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9) or whose now is not firm (review M4), and a day has at most one per event or pin start or date": [
    1821,
    "6c20b54edb75"
   ],
   "N23 what is predicted is what is said: with nothing changed, each leave, last call and at-risk is delivered at its predicted time, sounding as predicted, and one predicted none is not delivered": [
-   72,
-   "39c375b45e1f"
+   77,
+   "6feff0228680"
   ],
   "N18 a last call said without \"about\" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not; a now at level 3 holds with the rest of the plan let go (review M4)": [
    267,
    "f74002c8fd98"
   ],
-  "N23 no alarm rings in the night for what the night holds: every predicted time of a row other than a leave at level 2 or more is outside the night": [
-   2723,
-   "0487b17ec4e5"
-  ],
   "N7 a changed fact may speak: what is wanted about a subject let slip at another fact is made": [
-   7,
-   "60a4b42c7897"
+   33,
+   "469f9a6c8f62"
+  ],
+  "N23 no alarm rings in the night for what the night holds: every predicted time of a row other than a leave at level 2 or more is outside the night": [
+   2948,
+   "e8bb3b464a67"
   ],
   "N3 a last call is said at its time: once due, it waits for nothing but the night": [
    2,
@@ -403,6 +461,48 @@
   ],
   "tally answered done": [
    43
+  ],
+  "tally a follow-up given": [
+   1251
+  ],
+  "tally a follow-up said aloud": [
+   614
+  ],
+  "tally a follow-up said quietly": [
+   246
+  ],
+  "tally a follow-up held by night, then said": [
+   60
+  ],
+  "tally a follow-up withdrawn before it was said": [
+   368
+  ],
+  "tally a follow-up answered arrived": [
+   248
+  ],
+  "tally a follow-up answered later": [
+   206
+  ],
+  "tally a follow-up moved to another time": [
+   213
+  ],
+  "tally a follow-up given inside a session": [
+   77
+  ],
+  "tally a wait cleared": [
+   412
+  ],
+  "tally a follow-up held by session, then said": [
+   44
+  ],
+  "tally a follow-up held by time_off, then said": [
+   46
+  ],
+  "tally a follow-up held by quiet, then said": [
+   27
+  ],
+  "tally a task with a follow-up done": [
+   29
   ]
  },
  "nudges UTC": {
@@ -419,16 +519,16 @@
    "3a56540eeb9f"
   ],
   "N13 words: no listed word, no exclamation mark, nothing longer than its limit, in what is said or said back": [
-   3645,
-   "1071b018f297"
+   4321,
+   "a3b6edd104ef"
   ],
   "N5 once: a key is made once and said once, and deciding again on the result changes nothing": [
    6341,
    "3a56540eeb9f"
   ],
   "N6 a dismissed nudge stays dismissed: no answered key said again, nothing gentle but a leave while silenced, nothing about a date let slip": [
-   5124,
-   "685bd524387c"
+   5408,
+   "18b8e02a840d"
   ],
   "N9 levels follow what is at stake, and for one date a start, a last call and an at-risk sound at most once each": [
    6341,
@@ -447,36 +547,44 @@
    "bb3f1e513dbf"
   ],
   "N2 not while it cannot matter: nothing at night but a leave at level 2, nothing gentle (a gentle leave too) in a session, time off or quiet, level 0 never sounds": [
-   3360,
-   "9914f7703197"
+   3659,
+   "e1d7e68584ee"
   ],
   "N3 still possible: at delivery its time has not passed and the owner can act on it": [
-   3360,
-   "9914f7703197"
+   3659,
+   "e1d7e68584ee"
   ],
   "N8 obsolete means gone: a row no longer wanted is withdrawn or resolved in that pass, and a moved block is announced at its new time": [
-   3467,
-   "cfc2e6433e7a"
+   3698,
+   "33d7308d96df"
+  ],
+  "N33 a follow-up is said once, at its time or after, and only for a wait that holds; no follow-up for a task never given a time": [
+   4402,
+   "839b971e6e09"
+  ],
+  "N34 a follow-up costs nothing else its sound: without the follow-ups every other row is as it is; at most one sounds a pass and FOLLOW_UP.perDay a day, never where a context holds it": [
+   4402,
+   "839b971e6e09"
   ],
   "N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9) or whose now is not firm (review M4), and a day has at most one per event or pin start or date": [
    1817,
    "90da04e4c7aa"
   ],
   "N23 what is predicted is what is said: with nothing changed, each leave, last call and at-risk is delivered at its predicted time, sounding as predicted, and one predicted none is not delivered": [
-   72,
-   "39c375b45e1f"
+   77,
+   "6feff0228680"
   ],
   "N18 a last call said without \"about\" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not; a now at level 3 holds with the rest of the plan let go (review M4)": [
    269,
    "cae1d6916a6f"
   ],
-  "N23 no alarm rings in the night for what the night holds: every predicted time of a row other than a leave at level 2 or more is outside the night": [
-   2724,
-   "320f0d50ec96"
-  ],
   "N7 a changed fact may speak: what is wanted about a subject let slip at another fact is made": [
-   7,
-   "60a4b42c7897"
+   35,
+   "89d549adddec"
+  ],
+  "N23 no alarm rings in the night for what the night holds: every predicted time of a row other than a leave at level 2 or more is outside the night": [
+   2950,
+   "4301af5add43"
   ],
   "N3 a last call is said at its time: once due, it waits for nothing but the night": [
    2,
@@ -544,6 +652,48 @@
   ],
   "tally answered done": [
    43
+  ],
+  "tally a follow-up given": [
+   1253
+  ],
+  "tally a follow-up said aloud": [
+   616
+  ],
+  "tally a follow-up said quietly": [
+   244
+  ],
+  "tally a follow-up held by night, then said": [
+   58
+  ],
+  "tally a follow-up withdrawn before it was said": [
+   367
+  ],
+  "tally a follow-up answered arrived": [
+   248
+  ],
+  "tally a follow-up answered later": [
+   207
+  ],
+  "tally a follow-up moved to another time": [
+   214
+  ],
+  "tally a follow-up given inside a session": [
+   77
+  ],
+  "tally a wait cleared": [
+   412
+  ],
+  "tally a follow-up held by session, then said": [
+   44
+  ],
+  "tally a follow-up held by time_off, then said": [
+   46
+  ],
+  "tally a follow-up held by quiet, then said": [
+   27
+  ],
+  "tally a task with a follow-up done": [
+   28
   ]
  },
  "plan-properties America/New_York": {

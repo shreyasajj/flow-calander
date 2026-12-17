@@ -139,6 +139,41 @@ describe('set up, delivered, answered', () => {
     await ctx.server.api(`/events/${m.event.id}`, { method: 'DELETE' });
   });
 
+  test('a follow-up said through Home Assistant: FLOW_ARRIVED_<id> with a notify token answers it as the page does, with three fields and no title (N35)', async () => {
+    // A follow-up is gentle: the night is moved off the present so that nothing holds it (no time of day matters).
+    const minute = new Date().getUTCHours() * 60 + new Date().getUTCMinutes();
+    const bedtime = minute >= 1080 && minute < 1320 ? 1560 : 1080;
+    assert.equal((await ctx.server.api('/profile', { method: 'PUT', body: { values: { 'sleep.bedtime_minute': bedtime, 'sleep.minutes': 240 } } })).status, 200);
+    const follow = async (title) => {
+      const { data: { task } } = await ctx.server.api('/tasks', { method: 'POST', body: { title, duration_minutes: 30, waiting_on: 'Zebulon Quartermaine', follow_up_ts: Date.now() + 1500 } });
+      const id = await waitFor(() => ctx.read((db) => db.prepare("SELECT id FROM nudges WHERE kind = 'follow_up' AND subject_id = ? AND status = 'sent'").get(task.id)?.id), { what: `the follow-up for ${title}` });
+      await waitFor(() => ctx.ha.shown.has(`flow-${id}`), { what: 'the notification' });
+      return { task, id };
+    };
+    const relayed = await follow('Invoice');
+    const shown = ctx.ha.shown.get(`flow-${relayed.id}`);
+    assert.deepEqual(shown.data.actions, [{ action: `FLOW_ARRIVED_${relayed.id}`, title: "It's here" }, { action: `FLOW_LATER_${relayed.id}`, title: 'Ask in a week' }]);
+    const first = await relay(ctx, notifyToken, { action: `FLOW_ARRIVED_${relayed.id}` });
+    assert.deepEqual(first.data, { ok: true, already: false, said: 'OK. This no longer waits.' });
+    assert.equal((await relay(ctx, notifyToken, { action: `FLOW_ARRIVED_${relayed.id}` })).data.already, true);
+    // The second of the day (the most that sound: FOLLOW_UP.perDay), with titles off: no request body holds the one it waits on.
+    assert.equal((await ctx.server.api('/settings', { method: 'PUT', body: { notify: { homeAssistant: { titles: false } } } })).status, 200);
+    const from = ctx.ha.calls.length;
+    const paged = await follow('Receipt');
+    assert.ok(!JSON.stringify(ctx.ha.calls.slice(from)).includes('Zebulon'), 'titles off: no waiting_on in a request');
+    assert.equal((await ctx.server.api('/settings', { method: 'PUT', body: { notify: { homeAssistant: { titles: true } } } })).status, 200);
+    assert.equal((await ctx.server.api('/nudges/answer', { method: 'POST', body: { id: paged.id, verb: 'arrived' } })).status, 200);
+    const state = (x) => ctx.read((db) => ({
+      nudge: db.prepare('SELECT status, answer FROM nudges WHERE id = ?').get(x.id),
+      task: db.prepare('SELECT status, waiting_on, waiting_since, follow_up_ts FROM tasks WHERE id = ?').get(x.task.id),
+      line: db.prepare("SELECT verb FROM journal WHERE entity_id = ? ORDER BY rowid DESC LIMIT 1").get(x.task.id),
+    }));
+    assert.deepEqual(state(relayed), state(paged));
+    assert.deepEqual(state(relayed).task, { status: 'todo', waiting_on: null, waiting_since: null, follow_up_ts: null });
+    assert.deepEqual(ctx.read((db) => db.prepare('SELECT answered_via FROM nudges WHERE id IN (?, ?) ORDER BY id = ?').all(relayed.id, paged.id, paged.id).map((r) => r.answered_via)), ['home_assistant', 'page']);
+    for (const x of [relayed, paged]) await ctx.server.api(`/tasks/${x.task.id}`, { method: 'DELETE' });
+  });
+
   test('a meeting moved after it was said: the old time to leave is cleared', async () => {
     const m = await meeting(ctx, 'Planning');
     await waitFor(() => ctx.ha.shown.has(m.tag), { what: 'the notification' });

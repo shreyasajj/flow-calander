@@ -3,7 +3,7 @@
 // and the readings of the list. The two tables are bookkeeping, not the owner's data: no journal
 // line for a pass; an answer that changes the owner's data is an ordinary act with its own line.
 // Takes the database as an argument; never imports ./db.js. deps = planInput's deps + { emit }.
-import { wantedNudges, decide, applyDecision, contextOf, answerFields, alarmsOf, workableFacts, ANSWERS, HELD_UNWORKABLE, FINAL, TIME_OFF } from './nudges.js';
+import { wantedNudges, decide, applyDecision, contextOf, answerFields, alarmsOf, workableFacts, askAgainAt, ANSWERS, HELD_UNWORKABLE, FINAL, TIME_OFF } from './nudges.js';
 import { nudgeWords, actionsOf, saidBack, quietWords, becauseWords, quote, NO_LONGER } from './nudge-words.js';
 import { readFacts, dayEndOf } from './today.js';
 import { planInput, sessionsForPlan, actOn } from './scheduler.js';
@@ -19,6 +19,7 @@ import { UndoError, COMPENSATORS } from './undo.js';
 import { startSession, closeFor, planAfter, SessionError } from './focus-sessions.js';
 import { dayWords } from './words.js';
 import { channelStatus, channelOf, routeFor, speakFor, waitingOf, moveWaiting } from './nudge-channels.js';
+import { waitFields, waitSummary, releaseSummary, followUpSummary } from './waiting.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -32,7 +33,7 @@ export const PENDING_MAX = 60;
 export const PRUNE_AFTER_MS = 90 * DAY;
 /** Where an answer may come from. */
 export const VIAS = ['page', 'phone', 'home_assistant', 'voice'];
-export const VERBS = ['start', 'done', 'ack', 'not_now', 'let_slip'];
+export const VERBS = ['start', 'done', 'ack', 'not_now', 'let_slip', 'arrived', 'later'];
 /** The columns of a row, in the order they are written. */
 const COLUMNS = ['id', 'key', 'kind', 'subject_type', 'subject_id', 'fact', 'level', 'estimated', 'due_at', 'expires_at', 'title', 'body', 'detail', 'reason',
   'status', 'why', 'held_until', 'held', 'quiet', 'sent_at', 'answer', 'answered_at', 'answered_via', 'silenced_until', 'read_at', 'cleared_at', 'created_at', 'updated_at'];
@@ -94,13 +95,21 @@ export { waitingOf };
 /** The events the owner is not going to: marked free, or declined (migration 012; Phase 7b E1). */
 const unattendedOf = (db) => new Set(db.prepare(`SELECT id FROM events WHERE ${NOT_GOING_SQL}`).all().map((r) => r.id));
 
-/** What the facts call for at `now`: Today's facts, the session, and wantedNudges of them. → { input, plan, profile, obligations, unknowns, session, wanted } */
+/**
+ * The open tasks that wait on a person with a follow-up time (Phase 8b), read through the index of
+ * migration 016 (a wait in force has waiting_since). → [{ task_id, on, since, follow_up_ts }]
+ */
+const followUpsOf = (db) => db.prepare(`SELECT id AS task_id, waiting_on AS "on", waiting_since AS since, follow_up_ts FROM tasks
+  WHERE waiting_since IS NOT NULL AND status IN ('todo', 'in_progress') AND waiting_on IS NOT NULL AND follow_up_ts IS NOT NULL`).all();
+
+/** What the facts call for at `now`: Today's facts, the session, the follow-ups, and wantedNudges of them. → { input, plan, profile, obligations, unknowns, session, wanted } */
 export function wantedAt(db, now, deps, { onError } = {}) {
   const facts = readFacts(db, now, deps);
   const { session, rested } = sessionsForPlan(db, now);
   const { input, plan, profile, obligations, unknowns } = facts;
   const unattended = unattendedOf(db);
-  return { ...facts, session, wanted: wantedNudges({ input, plan, obligations, unknowns, lead: profile.nudge.lead * MIN, session, resting: rested, unattended, onError }) };
+  const waiting = followUpsOf(db);
+  return { ...facts, session, wanted: wantedNudges({ input, plan, obligations, unknowns, lead: profile.nudge.lead * MIN, session, resting: rested, unattended, waiting, onError }) };
 }
 
 /** The last failure of a pass, or of a plan inside one, kept for GET /api/status: kv nudges_failed = { at, error (its class) }. */
@@ -265,7 +274,12 @@ export function answerNudge(db, now, deps, { id, verb, via = 'page', actor = 'us
     if (gone && !acts) return { ok: true, already: false, said: NO_LONGER, nudge: viewOf(row, titles, now), journal: null };
     let extra = {};
     let journal = null;
-    if (verb === 'start') {
+    if (verb === 'arrived' || verb === 'later') {
+      // Only for the wait the row named (rule 7): else nothing is written.
+      const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(row.subject_id);
+      if (!holdsWait(task, row, verb)) return { ok: true, already: false, said: NO_LONGER, nudge: viewOf(row, titles, now), journal: null };
+      ({ journal, ...extra } = (verb === 'arrived' ? releaseWait : askLater)(db, now, deps, task, { actor, captureId }));
+    } else if (verb === 'start') {
       const r = startSession(db, now, deps, { taskId: row.subject_id, actor, captureId });
       extra = { session: r.session, ended: r.ended, schedule: r.schedule };
       journal = r.journal;
@@ -347,6 +361,39 @@ function markDone(db, now, deps, taskId, { actor, captureId }) {
     () => db.prepare("UPDATE tasks SET status = 'done', completed_at = COALESCE(completed_at, ?), updated_at = ?, version = version + 1 WHERE id = ?").run(now, now, taskId), clock(deps, now));
   const schedule = planAfter(db, 'task.changed', now, deps, after);
   return { task: db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId), schedule, journal };
+}
+
+/**
+ * Whether the wait a follow-up named still holds (Phase 8b rule 7): its task open, waiting on a person
+ * since the `since` of the row's reason; for `later`, with the follow-up time the row was made for.
+ */
+function holdsWait(task, row, verb) {
+  if (!task || !['todo', 'in_progress'].includes(task.status) || task.waiting_on == null) return false;
+  if (task.waiting_since !== row.reason.find((t) => t.term === 'waiting')?.since) return false;
+  return verb !== 'later' || String(task.follow_up_ts) === row.fact;
+}
+
+/** The four columns written as an act on a task, then the plan (as markDone). → { task, schedule, journal } */
+function waitAct(db, now, deps, task, fields, { verb, summary, actor, captureId }) {
+  const { journal, ...after } = actOn(db, { actor, captureId, verb, summary, entity: { type: 'task', id: task.id } },
+    () => db.prepare(`UPDATE tasks SET waiting_on = @waiting_on, waiting_since = @waiting_since, follow_up_ts = @follow_up_ts, after_task_id = @after_task_id,
+      updated_at = @now, version = version + 1 WHERE id = @id`).run({ ...fields, now, id: task.id }), clock(deps, now));
+  const schedule = planAfter(db, 'task.changed', now, deps, after);
+  return { task: db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id), schedule, journal };
+}
+
+/** It's here: the person's wait cleared (task.release; task.wait when it still waits on a task). */
+function releaseWait(db, now, deps, task, { actor, captureId }) {
+  const fields = waitFields(task, { waiting_on: null }, now);
+  const after = fields.after_task_id && db.prepare('SELECT title FROM tasks WHERE id = ?').get(fields.after_task_id)?.title;
+  const summary = after ? waitSummary({ title: task.title, after }) : releaseSummary(task.title);
+  return waitAct(db, now, deps, task, fields, { verb: after ? 'task.wait' : 'task.release', summary, actor, captureId });
+}
+
+/** Ask in a week: the follow-up moved seven days on, the same minute (task.wait); its new key makes a new row. */
+function askLater(db, now, deps, task, { actor, captureId }) {
+  const ts = askAgainAt(now);
+  return waitAct(db, now, deps, task, waitFields(task, { follow_up_ts: ts }, now), { verb: 'task.wait', summary: followUpSummary(task.title, ts), actor, captureId });
 }
 
 /**
@@ -452,7 +499,7 @@ export function pendingNudges(db, now, deps) {
 function alarmFacts(db, now, profile) {
   const silenced = new Map(db.prepare(`SELECT subject_type || ':' || subject_id AS s, MAX(silenced_until) AS until FROM nudges
     WHERE silenced_until > ? AND subject_id IS NOT NULL GROUP BY s`).all(now).map((x) => [x.s, x.until]));
-  const sounding = db.prepare(`SELECT sent_at AS at, level, CASE WHEN subject_type IS NULL THEN NULL ELSE subject_type || ':' || subject_id END AS subject
+  const sounding = db.prepare(`SELECT sent_at AS at, level, CASE WHEN subject_type IS NULL THEN NULL ELSE subject_type || ':' || subject_id END AS subject, kind
     FROM nudges WHERE kind <> 'message' AND sent_at >= ? AND quiet = 0`).all(now - DAY);
   return {
     night: expandBusy(readDayModel(db), { sleep: profile.sleep }, now - DAY, now + PENDING_AHEAD_MS + DAY).filter((x) => x.type === 'sleep'),

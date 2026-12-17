@@ -12,7 +12,7 @@ import { freedomOf, workableAt } from '../../src/freedom.js';
 import { nextAction } from '../../src/next-action.js';
 import { checkSpan, checkExtension, blockReasons } from '../../src/today.js';
 import { runIntent } from '../../src/intents.js';
-import { wantedNudges, HELD_UNWORKABLE } from '../../src/nudges.js';
+import { wantedNudges, decide, applyDecision, passes, HELD_UNWORKABLE, FOLLOW_UP } from '../../src/nudges.js';
 import { planSchedule, localAt as planLocalAt, windowsFromHours } from '../../src/plan.js';
 
 const MIN = 60 * 1000;
@@ -2998,7 +2998,9 @@ function leaveCause(c, w) {
 }
 
 export const NUDGE_RULES = {
-  'N1 the budget: six sounding in an hour, two gentle, eight gentle a day, two a day about one subject, three hours apart, one gentle a pass'(c) {
+  'N1 the budget: six sounding in an hour, two gentle, eight gentle a day, two a day about one subject, three hours apart, one gentle a pass'(c0) {
+    // Over the rows other than follow-ups (Phase 8b: a follow-up has its own budget, N34).
+    const c = { ...c0, delivered: c0.delivered.filter((d) => d.row.kind !== 'follow_up'), log: c0.log.filter((x) => x.kind !== 'follow_up') };
     const now = c.input.now;
     const mine = c.delivered.filter((d) => !d.quiet);
     if (!mine.length) return NOT_JUDGED;
@@ -3062,7 +3064,8 @@ export const NUDGE_RULES = {
       assert.ok(!c.done.has(row.subject_id) && tasks.has(row.subject_id), `${c.label}: ${row.key} about a task done or gone`);
       assert.notEqual(c.session?.task_id, row.subject_id, `${c.label}: ${row.key} about the session's task`);
       const task = tasks.get(row.subject_id);
-      if (task.deadline_ts != null) assert.ok(task.deadline_ts > now, `${c.label}: ${row.key} about a date that has passed`);
+      // A follow-up is about the wait the owner asked about, not the task's date (Phase 8b).
+      if (task.deadline_ts != null && row.kind !== 'follow_up') assert.ok(task.deadline_ts > now, `${c.label}: ${row.key} about a date that has passed`);
       if (row.kind === 'leave') assert.ok(Number(row.fact) > now, `${c.label}: ${row.key} after its block started`);
       // A last call names the moment to start by, which may follow a meeting it is due in: it does not wait for the task to be workable.
       if (['up_next', 'start'].includes(row.kind)) assert.ok(c.doable.has(row.subject_id), `${c.label}: ${row.key} about a task that cannot be done now`);
@@ -3150,7 +3153,8 @@ export const NUDGE_RULES = {
   },
   'N9 levels follow what is at stake, and for one date a start, a last call and an at-risk sound at most once each'(c) {
     const tasks = new Map(c.input.tasks.map((t) => [t.id, t]));
-    for (const r of c.after.filter((x) => x.subject_type === 'task' && x.kind !== 'leave' && ['pending', 'held'].includes(x.status))) {
+    // A follow-up is level 1 whatever the date: the owner asked for it (Phase 8b; N33).
+    for (const r of c.after.filter((x) => x.subject_type === 'task' && x.kind !== 'leave' && x.kind !== 'follow_up' && ['pending', 'held'].includes(x.status))) {
       const t = tasks.get(r.subject_id);
       if (!t) continue;
       if (t.deadline_ts == null) assert.equal(r.level, 0, `${c.label}: ${r.key} above 0 for a task without a date`);
@@ -3176,6 +3180,41 @@ export const NUDGE_RULES = {
       assert.ok(!seen.has(k), `${c.label}: two sounding ${k}`);
       seen.add(k);
     }
+  },
+  'N33 a follow-up is said once, at its time or after, and only for a wait that holds; no follow-up for a task never given a time'(c) {
+    const rows = c.after.filter((r) => r.kind === 'follow_up');
+    if (!rows.length) return NOT_JUDGED;
+    const now = c.input.now;
+    const holds = (r) => c.input.tasks.some((t) => t.id === r.subject_id) && !c.done.has(r.subject_id)
+      && c.waits.some((w) => w.task_id === r.subject_id && w.on != null && String(w.follow_up_ts) === r.fact);
+    for (const r of rows) {
+      assert.ok(c.everWaited.has(r.subject_id), `${c.label}: ${r.key} for a task never given a follow-up time`);
+      assert.equal(r.level, 1, `${c.label}: ${r.key} at level ${r.level}`);
+      // After the pass, a row that may still be said names a wait that holds.
+      if (['pending', 'held', 'sent'].includes(r.status) && now < r.expires_at) assert.ok(holds(r), `${c.label}: ${r.key} is ${r.status} for a wait that no longer holds`);
+    }
+    for (const { row } of c.delivered.filter((d) => d.row.kind === 'follow_up')) {
+      assert.ok(now >= Number(row.fact) && now < row.expires_at, `${c.label}: ${row.key} said at ${now}, outside its time`);
+      assert.ok(holds(row), `${c.label}: ${row.key} said for a wait that no longer holds`);
+      // Once per task and time given, whatever the key: in what sounded, and in what was said before this pass.
+      const same = (x) => x.kind === 'follow_up' && x.fact === row.fact;
+      assert.ok(c.log.filter((x) => same(x) && x.subject === subjectKey(row)).length <= 1, `${c.label}: ${row.key} sounded twice`);
+      assert.ok(!c.before.some((r) => same(r) && r.subject_id === row.subject_id && r.sent_at != null), `${c.label}: ${row.key} said twice`);
+    }
+  },
+  'N34 a follow-up costs nothing else its sound: without the follow-ups every other row is as it is; at most one sounds a pass and FOLLOW_UP.perDay a day, never where a context holds it'(c) {
+    const isUp = (x) => x.kind === 'follow_up';
+    if (!c.wanted.some(isUp) && !c.before.some(isUp)) return NOT_JUDGED;
+    let n = 0;
+    const without = decide(c.wanted.filter((w) => !isUp(w)), c.before.filter((r) => !isUp(r)), c.context, c.input.now, { armed: c.armed, doable: c.doable, day: c.day, makeId: () => `twin${++n}` });
+    const fields = (r) => [r.status, r.due_at, r.level, Boolean(r.quiet), r.sent_at ?? null];
+    const others = (rows) => Object.fromEntries(rows.filter((r) => !isUp(r)).map((r) => [r.key, fields(r)]));
+    assert.deepEqual(others(applyDecision(c.before.filter((r) => !isUp(r)), without, c.input.now)), others(c.after), `${c.label}: the follow-ups changed another row`);
+    const loud = c.delivered.filter((d) => isUp(d.row) && !d.quiet);
+    assert.ok(loud.length <= 1, `${c.label}: ${loud.length} follow-ups sounded in one pass`);
+    for (const { row } of loud) assert.equal(passes(row, c.context), null, `${c.label}: ${row.key} sounded where a context holds it`);
+    const today = c.log.filter((x) => isUp(x) && x.at >= c.day.from && x.at < c.day.to);
+    assert.ok(today.length <= FOLLOW_UP.perDay, `${c.label}: ${today.length} follow-ups sounded in the owner's day`);
   },
   'N22 the phone is not told to ring while the task cannot be worked on: no up-next or start is predicted at a moment its task is not workable'(c) {
     const judged = c.waiting.filter((r) => HELD_UNWORKABLE.has(r.kind) && c.predicted.get(r.id));

@@ -946,3 +946,132 @@ test('an answer for a notify token names no task: Start that stops another says 
   assert.equal(answerNudge(db, T0 + MIN, deps, { id: 'y2', verb: 'start', named: false }).said, 'Started this. Stopped the one before.');
   assert.equal(answerNudge(db, T0 + 2 * MIN, deps, { id: 'y2', verb: 'start', named: false }).said, 'Started this.', 'answered before: still nameless');
 });
+
+// ---------- the follow-up (Phase 8b Task 16) ----------
+
+/** A task that waits on Sam since two days ago, with a follow-up at `ts`; planned again as a write would. */
+function waits(db, deps, id, ts, { since = T0 - 2 * DAY, on = 'Sam' } = {}) {
+  db.prepare('UPDATE tasks SET waiting_on = ?, waiting_since = ?, follow_up_ts = ? WHERE id = ?').run(on, since, ts, id);
+  replan(db, 'test', T0 - H, deps, { inputsChanged: true });
+}
+const blocksOf = (db, id) => db.prepare('SELECT COUNT(*) AS n FROM schedule_blocks WHERE task_id = ?').get(id).n;
+const taskRow = (db, id) => db.prepare('SELECT status, waiting_on, waiting_since, follow_up_ts, after_task_id FROM tasks WHERE id = ?').get(id);
+/** The follow-up said at its time, by two passes (the first arms). → its row */
+function saidFollowUp(db, deps, at = T0 + H) {
+  pass(db, T0, deps);
+  const out = pass(db, at, deps);
+  const row = out.said.find((x) => x.kind === 'follow_up');
+  assert.ok(row, 'the follow-up is said');
+  return row;
+}
+
+test('a follow-up is made from an open task that waits on a person with a time given, and from no other', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }, { id: 'deck', title: 'Deck' }, { id: 'memo', title: 'Memo' }, { id: 'old', title: 'Old' }] });
+  waits(db, deps, 'report', T0 + H);
+  waits(db, deps, 'deck', null);
+  waits(db, deps, 'old', T0 + H);
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'old'").run();
+  pass(db, T0, deps);
+  assert.deepEqual(byKind(db, 'follow_up').map((r) => [r.key, r.subject_id, r.level, r.due_at, r.expires_at, r.status]), [[`follow_up:report:${T0 + H}`, 'report', 1, T0 + H, T0 + H + DAY, 'pending']]);
+  assert.deepEqual(JSON.parse(byKind(db, 'follow_up')[0].reason), [{ term: 'waiting', on: 'Sam', since: T0 - 2 * DAY }]);
+  const out = pass(db, T0 + H, deps);
+  assert.deepEqual(out.said.map((x) => [x.kind, x.title, x.body, x.detail, x.quiet]), [['follow_up', 'A follow-up you asked for', 'Something you are waiting for: has it come?', '‘Report’ waits on Sam since Saturday. Has it come?', false]]);
+  assert.deepEqual(out.said[0].actions, [{ verb: 'arrived', title: "It's here" }, { verb: 'later', title: 'Ask in a week' }]);
+});
+
+test('It\'s here releases the task named by the row, plans it, and one undo makes it wait again', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  waits(db, deps, 'report', T0 + H);
+  assert.equal(blocksOf(db, 'report'), 0, 'waiting: not planned');
+  const row = saidFollowUp(db, deps);
+  const out = answerNudge(db, T0 + H + MIN, deps, { id: row.id, verb: 'arrived', via: 'phone' });
+  assert.deepEqual([out.ok, out.already, out.said, out.nudge.status, out.nudge.answer], [true, false, 'OK. ‘Report’ no longer waits.', 'answered', 'arrived']);
+  assert.deepEqual(taskRow(db, 'report'), { status: 'todo', waiting_on: null, waiting_since: null, follow_up_ts: null, after_task_id: null });
+  assert.deepEqual([db.prepare('SELECT verb, summary FROM journal WHERE id = ?').get(out.journal.id)], [{ verb: 'task.release', summary: '‘Report’ no longer waits' }]);
+  assert.ok(out.schedule.blocks.some((b) => b.task_id === 'report'), 'planned in that reply');
+  assert.ok(blocksOf(db, 'report') > 0);
+  undo(db, out.journal.id, T0 + H + 2 * MIN, deps);
+  assert.deepEqual(taskRow(db, 'report'), { status: 'todo', waiting_on: 'Sam', waiting_since: T0 - 2 * DAY, follow_up_ts: T0 + H, after_task_id: null });
+  assert.equal(blocksOf(db, 'report'), 0, 'waits again: not planned');
+  // The row stays answered, and is not said a second time.
+  assert.equal(pass(db, T0 + H + 3 * MIN, deps).said.length, 0);
+  assert.equal(db.prepare('SELECT status FROM nudges WHERE id = ?').get(row.id).status, 'answered');
+});
+
+test('Ask in a week moves the follow-up seven days and a new row waits for then', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  waits(db, deps, 'report', T0 + H);
+  const row = saidFollowUp(db, deps);
+  const now = T0 + H + 7 * MIN + 30 * 1000;
+  const out = answerNudge(db, now, deps, { id: row.id, verb: 'later' });
+  const next = T0 + H + 7 * MIN + 7 * DAY;
+  assert.deepEqual([out.said, out.nudge.answer], ["OK. I'll ask on Monday 14 January.", 'later']);
+  assert.deepEqual(taskRow(db, 'report'), { status: 'todo', waiting_on: 'Sam', waiting_since: T0 - 2 * DAY, follow_up_ts: next, after_task_id: null });
+  assert.deepEqual(db.prepare('SELECT verb, summary FROM journal WHERE id = ?').get(out.journal.id), { verb: 'task.wait', summary: 'Follow-up for ‘Report’ on Monday 14 January' });
+  assert.equal(blocksOf(db, 'report'), 0, 'still waits');
+  // Beyond the horizon of what is wanted: nothing yet; within it, a new row waits for then.
+  pass(db, now + MIN, deps);
+  assert.deepEqual(byKind(db, 'follow_up').map((r) => r.status), ['answered']);
+  pass(db, next - DAY, deps);
+  assert.deepEqual(byKind(db, 'follow_up').map((r) => [r.key, r.status, r.due_at]), [[`follow_up:report:${T0 + H}`, 'answered', T0 + H], [`follow_up:report:${next}`, 'pending', next]]);
+  // Its undo gives the old time back; the answered row is not said again.
+  undo(db, out.journal.id, next - DAY + MIN, deps);
+  assert.equal(taskRow(db, 'report').follow_up_ts, T0 + H);
+  assert.deepEqual(pass(db, next - DAY + 2 * MIN, deps).said, []);
+});
+
+test('either answered twice reports the first', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  waits(db, deps, 'report', T0 + H);
+  const row = saidFollowUp(db, deps);
+  const first = answerNudge(db, T0 + H + MIN, deps, { id: row.id, verb: 'later' });
+  const lines = db.prepare('SELECT COUNT(*) AS n FROM journal').get().n;
+  const before = taskRow(db, 'report');
+  for (const verb of ['later', 'arrived']) {
+    const again = answerNudge(db, T0 + H + 5 * MIN, deps, { id: row.id, verb });
+    assert.deepEqual([again.already, again.journal, again.said, again.nudge.answer], [true, null, first.said, 'later'], verb);
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal').get().n, lines);
+  assert.deepEqual(taskRow(db, 'report'), before);
+});
+
+test('the wait released and begun again since: "That one no longer applies." and nothing written', () => {
+  for (const [label, change, verb] of [
+    ['begun again', "UPDATE tasks SET waiting_since = waiting_since + 1000 WHERE id = 'report'", 'arrived'],
+    ['released', "UPDATE tasks SET waiting_on = NULL, follow_up_ts = NULL, waiting_since = NULL WHERE id = 'report'", 'arrived'],
+    ['done', "UPDATE tasks SET status = 'done' WHERE id = 'report'", 'arrived'],
+    ['deleted', "DELETE FROM tasks WHERE id = 'report'", 'later'],
+    ['another time', `UPDATE tasks SET follow_up_ts = ${T0 + 3 * DAY} WHERE id = 'report'`, 'later'],
+  ]) {
+    const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+    waits(db, deps, 'report', T0 + H);
+    const row = saidFollowUp(db, deps);
+    db.prepare(change).run();
+    const before = changes(db);
+    const out = answerNudge(db, T0 + H + MIN, deps, { id: row.id, verb });
+    assert.deepEqual([out.said, out.already, out.journal], ['That one no longer applies.', false, null], label);
+    assert.equal(changes(db), before, `${label}: nothing written`);
+  }
+  // Another time given, It's here still holds: the wait it named is the same.
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  waits(db, deps, 'report', T0 + H);
+  const row = saidFollowUp(db, deps);
+  db.prepare(`UPDATE tasks SET follow_up_ts = ${T0 + 3 * DAY} WHERE id = 'report'`).run();
+  assert.equal(answerNudge(db, T0 + H + MIN, deps, { id: row.id, verb: 'arrived' }).said, 'OK. ‘Report’ no longer waits.');
+  // A follow-up does not offer Start or Done; nor does any other row offer the two.
+  assert.throws(() => answerNudge(db, T0, deps, { id: row.id, verb: 'done' }), (e) => e.code === 'not_offered');
+  said(db, { id: 'x9' });
+  assert.throws(() => answerNudge(db, T0, deps, { id: 'x9', verb: 'arrived' }), (e) => e.code === 'not_offered');
+});
+
+test('a follow-up moved in the form: the waiting row for the old time is withdrawn at the next pass and never said', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  waits(db, deps, 'report', T0 + 2 * H);
+  pass(db, T0, deps);
+  db.prepare('UPDATE tasks SET follow_up_ts = ? WHERE id = ?').run(T0 + 3 * H, 'report');
+  bumpRevision(db);
+  pass(db, T0 + MIN, deps);
+  assert.deepEqual(byKind(db, 'follow_up').map((r) => [r.due_at, r.status, r.why]), [[T0 + 2 * H, 'withdrawn', 'gone'], [T0 + 3 * H, 'pending', null]]);
+  assert.deepEqual(pass(db, T0 + 2 * H, deps).said, []);
+  assert.deepEqual(pass(db, T0 + 3 * H, deps).said.map((x) => x.kind), ['follow_up']);
+});

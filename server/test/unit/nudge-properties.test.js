@@ -4,6 +4,9 @@
 // hours, to two days ahead. At each moment a seeded change (half the time none): a context on or off, an answer to a said row, a fact changed, or
 // a restart (the rows through JSON). The plan is made again from the stored blocks, the facts read,
 // wantedNudges → decide → applyDecision, and every rule of NUDGE_RULES judged through the ledger.
+// Phase 8b (Task 16, step 2): follow-ups are seeded as facts only (facts.waiting; the planner's input is
+// left as it was), by a random source of their own, and the moments are chosen from the other rows as
+// before, so every other row meets the same moments and the same changes it met without them.
 // A failure names the scenario, its seed and the step; `scenario(seed, options)` rebuilds it. Runs
 // in UTC here and in America/New_York in nudge-properties-zone.test.js.
 import { test } from 'node:test';
@@ -14,7 +17,7 @@ import { planSchedule } from '../../src/plan.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { doableTasks } from '../../src/next-action.js';
 import { TODAY_CHECKS } from '../../src/today.js';
-import { wantedNudges, decide, applyDecision, contextOf, answerFields, alarmsOf, workableFacts, ANSWERS, HELD_UNWORKABLE, TIME_OFF, TERMS, CONTEXTS } from '../../src/nudges.js';
+import { wantedNudges, decide, applyDecision, contextOf, answerFields, alarmsOf, workableFacts, askAgainAt, ANSWERS, HELD_UNWORKABLE, TIME_OFF, TERMS, CONTEXTS } from '../../src/nudges.js';
 import { nudgeWords, saidBack, NEVER, LIMITS } from '../../src/nudge-words.js';
 
 const MIN = 60 * 1000;
@@ -45,8 +48,10 @@ const localDay = (t) => {
 };
 const subjectKey = (r) => (r.subject_type == null ? null : `${r.subject_type}:${r.subject_id}`);
 
-/** Sounding deliveries per seed and owner's day, by level: the noise figure. */
+/** Sounding deliveries per seed and owner's day, by level: the noise figure, over rows other than follow-ups (as before Phase 8b). */
 const noise = { 0: [], 1: [], 2: [], 3: [], all: [] };
+/** The same over every row, follow-ups included (Task 16, step 2). */
+const noiseAll = { 0: [], 1: [], 2: [], 3: [], all: [] };
 /** The same, of the phone's alarms: what the server predicted at each moment, rung before the next (the app synced at every moment). */
 const phone = { 0: [], 1: [], 2: [], 3: [], all: [] };
 let walked = false;
@@ -92,6 +97,9 @@ function walkOne(i, seed, options) {
   const rnd = seeded(seed * 7907 + (options.day ? 3 : 1));
   const pick = (list) => list[Math.floor(rnd() * list.length)];
   const label0 = `${i} seed ${seed}${options.day ? ' shaped' : ''}${options.tasks ? ' dense' : ''}`;
+  // The follow-ups' own random source: drawing from it changes nothing the walk drew before.
+  const frnd = seeded(seed * 104729 + (options.day ? 7 : 5));
+  const fpick = (list) => list[Math.floor(frnd() * list.length)];
   const night = (base.busy ?? []).filter((x) => x.type === 'sleep');
   let n = 0;
   const makeId = () => `n${++n}`;
@@ -110,7 +118,11 @@ function walkOne(i, seed, options) {
   const changed = new Set();
   const heldBy = new Map();
   const days = new Map();
+  const daysAll = new Map();
   const rings = new Map();
+  // facts.waiting: [{ task_id, on, since, follow_up_ts }], and every task that was ever given a follow-up time (N33).
+  let waits = [];
+  const everWaited = new Set();
   let ahead = [];
   let said = [];
   // Per owner's day: each sounding leave said, and each ring, with its cause (and, for a ring, whether its subject changed at the next moment).
@@ -121,6 +133,12 @@ function walkOne(i, seed, options) {
   // minute before it or a minute after, or a jump of up to six hours; never past two days ahead.
   const end = input.now + 2 * DAY;
   let next = [];
+  // On about one day in three of the walk, one or two follow-ups at seeded times (some fall in the
+  // night, some in a session); a few more are given at the moment a session holds (below).
+  for (let from = localDay(input.now).from; from < end; from = localDay(from).to) {
+    if (frnd() >= 1 / 3) continue;
+    for (let j = 1 + Math.floor(frnd() * 2); j > 0; j--) giveFollowUp(input.now, from + Math.floor(frnd() * 96) * 15 * MIN);
+  }
   for (let k = 0, now = input.now; k < MOMENTS && now <= end; k++, now = nextMoment(now)) {
     const label = `${label0} step ${k}`;
     input = { ...input, now };
@@ -136,12 +154,13 @@ function walkOne(i, seed, options) {
     }
     if (session && session.until <= now) session = null;
     if (k > 0) change(now);
+    if (k > 0) changeFollowUps(now);
     const held = session && session.until > now ? session : null;
     const result = plan({ ...input, previous: blocks, options: false, ...(held ? { session: held } : {}) });
     blocks = result.blocks;
     const obligations = obligationsOf(input, result, { checks: 8, wholePlans: 0, confirm: 0 });
     const whys = new Map();
-    const facts = { input, plan: result, obligations, unknowns: [], lead: LEAD, session: held, resting: {}, onConfirm: (x) => whys.set(x.task_id, x) };
+    const facts = { input, plan: result, obligations, unknowns: [], lead: LEAD, session: held, resting: {}, waiting: waits, onConfirm: (x) => whys.set(x.task_id, x) };
     const wanted = wantedNudges(facts);
     const again = wantedNudges(facts);
     if (i % 4 === 0) {
@@ -172,11 +191,23 @@ function walkOne(i, seed, options) {
     const byId = new Map(rows.map((r) => [r.id, r]));
     const delivered = decision.deliver.map(({ id, quiet }) => ({ row: byId.get(id), quiet }));
     for (const { row, quiet } of delivered) {
+      if (row.kind === 'follow_up') {
+        // A follow-up is tallied on its own, so that every tally of the other kinds reads as before.
+        if (!quiet) {
+          log.push({ at: now, level: row.level, kind: row.kind, subject: subjectKey(row), key: row.key, fact: row.fact });
+          const d = `${day.from}`;
+          daysAll.set(d, [...(daysAll.get(d) ?? []), row.level]);
+        }
+        L.tally(quiet ? 'a follow-up said quietly' : 'a follow-up said aloud');
+        if (heldBy.has(row.id)) L.tally(`a follow-up held by ${heldBy.get(row.id)}, then said`);
+        continue;
+      }
       if (!quiet) {
         log.push({ at: now, level: row.level, kind: row.kind, subject: subjectKey(row), key: row.key, fact: row.fact });
         L.tally(`said aloud: ${row.kind}`);
         const d = `${day.from}`;
         days.set(d, [...(days.get(d) ?? []), row.level]);
+        daysAll.set(d, [...(daysAll.get(d) ?? []), row.level]);
         if (row.kind === 'last_call') {
           lastCalls.said[options.day ? 'on' : 'off'][row.estimated ? 1 : 0]++;
           const w = whys.get(row.subject_id);
@@ -199,33 +230,41 @@ function walkOne(i, seed, options) {
     }
     for (const h of decision.hold) if (CONTEXTS.includes(h.why) || h.why === 'not_workable') heldBy.set(h.id, h.why);
     for (const x of decision.withdraw) {
-      if (heldBy.has(x.id)) L.tally('held, then dropped as no longer true');
       const r = byId.get(x.id);
+      if (r.kind === 'follow_up') {
+        L.tally('a follow-up withdrawn before it was said');
+        continue;
+      }
+      if (heldBy.has(x.id)) L.tally('held, then dropped as no longer true');
       if (r.kind === 'up_next' && wanted.some((w) => w.kind === 'up_next' && w.subject.id === r.subject_id)) L.tally('withdrawn by a moved block');
     }
-    for (const id of decision.expire) if (heldBy.has(id)) L.tally('held, then dropped as no longer true');
+    for (const id of decision.expire) if (heldBy.has(id) && byId.get(id).kind !== 'follow_up') L.tally('held, then dropped as no longer true');
     // What the phone is told (as GET /api/nudges/pending tells it: with the plan's workable facts).
     const waiting = rows.filter((r) => r.status === 'pending' || r.status === 'held');
     const predicted = alarmsOf(waiting, {
       night, events: input.events, quietUntil, session: held, silenced, dayOf: localDay,
-      sounding: log.filter((x) => x.at >= now - DAY).map((x) => ({ at: x.at, level: x.level, subject: x.subject })),
+      sounding: log.filter((x) => x.at >= now - DAY).map((x) => ({ at: x.at, level: x.level, subject: x.subject, kind: x.kind })),
       ...workableFacts(input, result),
     }, now);
     // A frozen walk for a share of the seeds (N23): nothing changes from here, the clock is stepped to each predicted time.
     const frozen = i % FROZEN_EVERY === 0 && k === FROZEN_AT ? freeze(now, predicted) : null;
-    const c = { seed, label, input, plan: result, obligations, wanted, again, before, after: rows, decision, redecided, context, delivered, log, answered, silenced, slipped, done, session: held, doable, day, titles, words, said, waiting, predicted, frozen, night };
+    const c = { seed, label, input, plan: result, obligations, wanted, again, before, after: rows, decision, redecided, context, delivered, log, answered, silenced, slipped, done, session: held, doable, day, titles, words, said, waiting, predicted, frozen, night, waits, everWaited, armed: k > 0 };
     said = [];
     for (const [name, fn] of Object.entries(NUDGE_RULES)) L.check(name, label, () => fn(c, { TERMS, plan, NEVER, LIMITS }));
-    ahead = waiting.flatMap((r) => (predicted.get(r.id)
+    ahead = waiting.filter((r) => r.kind !== 'follow_up').flatMap((r) => (predicted.get(r.id)
       ? [{ ...predicted.get(r.id), level: r.level, kind: r.kind, key: r.key, fact: r.fact, expires_at: r.expires_at, subject_type: r.subject_type, subject_id: r.subject_id, ...(r.kind === 'leave' ? { cause: causeOf(r, held) } : {}) }]
       : []));
     for (const a of ahead) if (a.sound) L.tally('the phone rings a prediction');
-    // What is next: a due_at ahead, or the end of what holds a row.
-    next = rows.flatMap((r) => (r.status === 'pending' && r.due_at > now ? [r.due_at] : r.status === 'held' && r.held_until > now ? [r.held_until] : []));
+    // What is next: a due_at ahead, or the end of what holds a row (a follow-up's own time is not a moment of the walk: it is said at the next).
+    next = rows.filter((r) => r.kind !== 'follow_up').flatMap((r) => (r.status === 'pending' && r.due_at > now ? [r.due_at] : r.status === 'held' && r.held_until > now ? [r.held_until] : []));
   }
   for (const levels of days.values()) {
     noise.all.push(levels.length);
     for (const l of [0, 1, 2, 3]) noise[l].push(levels.filter((x) => x === l).length);
+  }
+  for (const levels of daysAll.values()) {
+    noiseAll.all.push(levels.length);
+    for (const l of [0, 1, 2, 3]) noiseAll[l].push(levels.filter((x) => x === l).length);
   }
   for (const levels of rings.values()) {
     phone.all.push(levels.length);
@@ -264,7 +303,7 @@ function walkOne(i, seed, options) {
     let fid = 0;
     let fRows = rows;
     let fBlocks = blocks;
-    const tracked = rows.filter((r) => (r.status === 'pending' || r.status === 'held') && ['leave', 'last_call', 'at_risk'].includes(r.kind));
+    const tracked = rows.filter((r) => (r.status === 'pending' || r.status === 'held') && ['leave', 'last_call', 'at_risk', 'follow_up'].includes(r.kind));
     // Every predicted time is stepped to (what rings between counts against the hour's budget); only the tracked kinds are judged.
     const times = [...new Set([...predicted.values()].flatMap((p) => (p ? [p.at] : [])))].filter((t) => t > now).sort((a, b) => a - b).slice(0, 12);
     const moved = new Set();
@@ -276,7 +315,7 @@ function walkOne(i, seed, options) {
       const fPlan = planSchedule({ ...fInput, previous: fBlocks, options: false, ...(fHeld ? { session: fHeld } : {}), makeId: () => `f${++fid}` });
       fBlocks = fPlan.blocks;
       const fObl = obligationsOf(fInput, fPlan, { checks: 8, wholePlans: 0, confirm: 0 });
-      const fWanted = wantedNudges({ input: fInput, plan: fPlan, obligations: fObl, unknowns: [], lead: LEAD, session: fHeld, resting: {} });
+      const fWanted = wantedNudges({ input: fInput, plan: fPlan, obligations: fObl, unknowns: [], lead: LEAD, session: fHeld, resting: {}, waiting: waits });
       const dueIds = new Set(fWanted.filter((w) => w.due_at <= t && HELD_UNWORKABLE.has(w.kind)).map((w) => w.subject.id));
       const fDoable = doableTasks(fInput, fPlan, fObl, fInput.tasks.filter((x) => dueIds.has(x.id)));
       const fContext = contextOf({ input: fInput, night, session: fHeld, quietUntil }, t);
@@ -325,7 +364,7 @@ function walkOne(i, seed, options) {
       return;
     }
     if (roll < 0.77) {
-      const said = rows.filter((r) => r.status === 'sent' && ANSWERS[r.kind].length);
+      const said = rows.filter((r) => r.status === 'sent' && ANSWERS[r.kind].length && r.kind !== 'follow_up');
       if (!said.length) return;
       const row = pick(said);
       const verb = pick(ANSWERS[row.kind]);
@@ -345,7 +384,11 @@ function walkOne(i, seed, options) {
       const what = pick(['done', 'date', 'event', 'pin']);
       if (what === 'done') {
         const open = input.tasks;
-        if (open.length) finish(pick(open).id);
+        if (open.length) {
+          const id = pick(open).id;
+          if (waits.some((w) => w.task_id === id)) L.tally('a task with a follow-up done');
+          finish(id);
+        }
       } else if (what === 'date') {
         const dated = input.tasks.filter((t) => t.deadline_ts != null && t.deadline_ts > now);
         if (!dated.length) return;
@@ -368,7 +411,48 @@ function walkOne(i, seed, options) {
     }
     // A restart: what was stored is what is read back.
     rows = JSON.parse(JSON.stringify(rows));
-    if (rows.some((r) => (r.status === 'pending' || r.status === 'held') && r.due_at <= now)) L.tally('restarts with a row due');
+    if (rows.some((r) => r.kind !== 'follow_up' && (r.status === 'pending' || r.status === 'held') && r.due_at <= now)) L.tally('restarts with a row due');
+  }
+
+  /** A follow-up given at `ts` on an open task (facts only), from `now` on; none when no task is open or the time has passed. */
+  function giveFollowUp(now, ts) {
+    const open = input.tasks.filter((t) => t.status !== 'done' && !done.has(t.id));
+    if (!open.length || ts <= now) return;
+    const t = fpick(open);
+    const was = waits.find((w) => w.task_id === t.id);
+    waits = [...waits.filter((w) => w.task_id !== t.id), { task_id: t.id, on: fpick(['Sam', 'the bank', 'Dr Ann Smith-Jones of the county planning office']), since: was?.since ?? now - Math.floor(frnd() * 20) * DAY, follow_up_ts: ts }];
+    everWaited.add(t.id);
+    L.tally(was ? 'a follow-up moved to another time' : 'a follow-up given');
+  }
+
+  /** The follow-ups' own changes at `now` (their own random source): one answered, moved, given in a session, or the wait cleared. */
+  function changeFollowUps(now) {
+    // A task done or gone waits no more (wantedAt reads open tasks only).
+    waits = waits.filter((w) => input.tasks.some((t) => t.id === w.task_id));
+    const roll = frnd();
+    const sent = rows.filter((r) => r.kind === 'follow_up' && r.status === 'sent');
+    if (roll < 0.3 && sent.length) {
+      const row = fpick(sent);
+      const verb = fpick(ANSWERS.follow_up);
+      const fields = answerFields(rows, row, verb, now, { dayEnd: localDay(now).to });
+      rows = rows.map((r) => (r.id === row.id ? { ...r, ...fields } : r));
+      said.push(saidBack(verb, row, { now, titles: Object.fromEntries(input.tasks.map((t) => [t.id, t.title])) }));
+      answered.set(row.key, { verb, at: now });
+      L.tally(`a follow-up answered ${verb}`);
+      const w = waits.find((x) => x.task_id === row.subject_id && String(x.follow_up_ts) === row.fact);
+      if (!w) return;
+      if (verb === 'arrived') waits = waits.filter((x) => x !== w);
+      else waits = waits.map((x) => (x === w ? { ...x, follow_up_ts: askAgainAt(now) } : x));
+    } else if (roll < 0.4 && waits.length) {
+      giveFollowUp(now, now + (1 + Math.floor(frnd() * 16)) * 15 * MIN);
+    } else if (roll < 0.47 && session && session.until > now) {
+      giveFollowUp(now, now + Math.floor((session.until - now) / 2));
+      L.tally('a follow-up given inside a session');
+    } else if (roll < 0.52 && waits.length) {
+      const w = fpick(waits);
+      waits = waits.filter((x) => x !== w);
+      L.tally('a wait cleared');
+    }
   }
 
   function finish(id) {
@@ -403,16 +487,23 @@ const FLOORS = {
   'answered not_now': 25, 'answered let_slip': 40, 'said after its date changed': 50, 'said quietly by the budget': 20, 'restarts with a row due': 250,
 };
 
+/** The follow-ups' floors (Task 16, step 2), about three quarters of what the seeded walk reached. */
+const FOLLOW_UP_FLOORS = {
+  'a follow-up given': 940, 'a follow-up said aloud': 460, 'a follow-up said quietly': 180, 'a follow-up held by night, then said': 43, 'a follow-up withdrawn before it was said': 275,
+  'a follow-up answered arrived': 186, 'a follow-up answered later': 155, 'a follow-up moved to another time': 160, 'a follow-up given inside a session': 57, 'a wait cleared': 309,
+};
+
 test('the corpus is not trivial', () => {
   walk();
-  const short = Object.entries(FLOORS).filter(([name, floor]) => L.count(name) < floor).map(([name, floor]) => `${name}: ${L.count(name)} < ${floor}`);
+  const short = Object.entries({ ...FLOORS, ...FOLLOW_UP_FLOORS }).filter(([name, floor]) => L.count(name) < floor).map(([name, floor]) => `${name}: ${L.count(name)} < ${floor}`);
   assert.deepEqual(short, []);
 });
 
 test('every rule is judged on the cases it was judged on before', () => {
   walk();
   checkRuleCounts('nudges', L, [...Object.keys(FLOORS), 'held by session, then said', 'held by time_off, then said', 'held by quiet, then said', 'held by not_workable, then said',
-    'answered ack', 'answered start', 'answered done']);
+    'answered ack', 'answered start', 'answered done', ...Object.keys(FOLLOW_UP_FLOORS), 'a follow-up held by session, then said', 'a follow-up held by time_off, then said',
+    'a follow-up held by quiet, then said', 'a task with a follow-up done']);
 });
 
 test('the noise figure: sounding deliveries per simulated day, median and worst, by level', (t) => {
@@ -423,6 +514,8 @@ test('the noise figure: sounding deliveries per simulated day, median and worst,
   };
   for (const n of ['said aloud: start', 'said aloud: last_call', 'said aloud: at_risk']) t.diagnostic(`${n}: ${L.count(n)}`);
   t.diagnostic(`noise over ${noise.all.length} days with a sound: all ${stat(noise.all)}; level 1 ${stat(noise[1])}; level 2 ${stat(noise[2])}; level 3 ${stat(noise[3])}`);
+  t.diagnostic(`noise with follow-ups over ${noiseAll.all.length} days with a sound: all ${stat(noiseAll.all)}; level 1 ${stat(noiseAll[1])}; level 2 ${stat(noiseAll[2])}; level 3 ${stat(noiseAll[3])}`);
+  t.diagnostic(`follow-ups: given ${L.count('a follow-up given')}, said aloud ${L.count('a follow-up said aloud')}, said quietly ${L.count('a follow-up said quietly')}, withdrawn unsaid ${L.count('a follow-up withdrawn before it was said')}`);
   t.diagnostic(`the phone's predicted alarms over ${phone.all.length} days with a sound: all ${stat(phone.all)}; level 1 ${stat(phone[1])}; level 2 ${stat(phone[2])}; level 3 ${stat(phone[3])}`);
   for (const [who, map] of Object.entries(causes)) t.diagnostic(`the time to leave ${who}, by cause: ${[...map].sort().map(([k, v]) => `${k} ${v}`).join('; ')}`);
   for (const [who, w] of Object.entries(worst)) t.diagnostic(`the worst day ${who}: ${JSON.stringify(w)}`);

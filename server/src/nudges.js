@@ -15,10 +15,10 @@ const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-/** The terms of a nudge's reason: those of next_action.reason and five of its own. */
-export const TERMS = [...NEXT_TERMS, 'latest_start', 'starts', 'pinned', 'owed_done', 'inbox_open'];
-/** The kinds of nudge (closed). */
-export const KINDS = ['leave', 'up_next', 'start', 'last_call', 'at_risk', 'day_clear', 'message'];
+/** The terms of a nudge's reason: those of next_action.reason and six of its own (`waiting`: Phase 8b). */
+export const TERMS = [...NEXT_TERMS, 'latest_start', 'starts', 'pinned', 'owed_done', 'inbox_open', 'waiting'];
+/** The kinds of nudge (closed). `follow_up`: Phase 8b, the time the owner gave to ask about a wait. */
+export const KINDS = ['leave', 'up_next', 'start', 'last_call', 'at_risk', 'day_clear', 'message', 'follow_up'];
 /** A last call is said this long before the latest start. */
 export const LAST_CALL_MS = 15 * MIN;
 /** A start is said only this long before its last call, or not at all. */
@@ -39,10 +39,25 @@ export const LEAVE_AFTER_MS = 15 * MIN;
 export const TIME_OFF = 'Time off';
 /** Decision 13: sounding deliveries. Below level 2: per hour, per owner's day, per subject per day, the gap between two about one subject; of any level: per hour. */
 export const BUDGET = { gentlePerHour: 2, gentlePerDay: 8, perSubjectPerDay: 2, subjectGapMs: 3 * HOUR, perHour: 6 };
+/**
+ * Decision 23: the follow-up's own budget. It sounds when fewer than `perDay` follow-ups sounded in the
+ * owner's day, none in this pass, and fewer than BUDGET.perHour deliveries of any kind in the last
+ * hour; no other row counts it.
+ */
+export const FOLLOW_UP = { perDay: 2 };
+/** A follow-up stands this long after the time the owner gave, then expires unsaid. */
+export const FOLLOW_UP_STANDS_MS = DAY;
+/** Ask in a week: seven days after `now` on the owner's clock, the same minute. */
+export function askAgainAt(now) {
+  const d = new Date(now);
+  d.setDate(d.getDate() + 7);
+  d.setSeconds(0, 0);
+  return d.getTime();
+}
 /** The answers each kind offers, in order (closed). */
 export const ANSWERS = {
   leave: ['ack'], up_next: ['start', 'not_now', 'done'], start: ['start', 'not_now', 'done'],
-  last_call: ['start', 'let_slip'], at_risk: ['ack', 'let_slip'], day_clear: [], message: [],
+  last_call: ['start', 'let_slip'], at_risk: ['ack', 'let_slip'], day_clear: [], message: [], follow_up: ['arrived', 'later'],
 };
 /** Of the kinds about a task to be worked on (up_next, start, last_call), those held while the task cannot be worked on now. A last call is not: it names the moment to start, which may follow a meeting it is due in. */
 export const HELD_UNWORKABLE = new Set(['up_next', 'start']);
@@ -63,7 +78,8 @@ const factOf = (t) => (t.deadline_ts == null ? null : String(t.deadline_ts));
  * now), resting: { [task_id]: until }, unattended?: Set of event ids the owner is not going to (marked
  * free, or declined: never announced, and not counted as an event the owner is in; Phase 7b E1),
  * onError?: (error) → told when a confirmation fails, onConfirm?: ({ task_id, asked, at, why }) → told
- * of every confirmation of a last call (E1) }
+ * of every confirmation of a last call (E1), waiting?: [{ task_id, on, since, follow_up_ts }] (open
+ * tasks that wait on a person with a follow-up time: Phase 8b; independent of the planner's input) }
  * → [{ key, kind, subject: { type, id } | null, fact, level, estimated, due_at, expires_at, reason: [term…] }]
  * A due_at before now is now. Nothing is wanted about a subject whose own time has passed.
  */
@@ -187,6 +203,15 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
         reason: [{ term: 'at_risk', short_minutes: o.short_minutes, options: issue?.options?.length ?? 0 }, deadlineTerm(task)],
       });
     }
+  }
+
+  // A follow-up: the time the owner gave to ask about a wait; once per time given, standing a day.
+  for (const w of facts.waiting ?? []) {
+    if (w.on == null || w.follow_up_ts == null) continue;
+    add({
+      key: `follow_up:${w.task_id}:${w.follow_up_ts}`, kind: 'follow_up', subject: { type: 'task', id: w.task_id }, fact: String(w.follow_up_ts), level: 1, estimated: false,
+      due_at: w.follow_up_ts, expires_at: w.follow_up_ts + FOLLOW_UP_STANDS_MS, reason: [{ term: 'waiting', on: w.on, since: w.since }],
+    });
   }
   return out.sort((a, b) => a.due_at - b.due_at || byKey(a, b));
 }
@@ -358,13 +383,14 @@ export function decide(wanted, rows, context, now, { armed, doable, day, makeId 
     if (held) hold(r, held.why, held.until);
     else ready.push(r);
   }
-  const rank = (r) => (r.level >= 3 ? 0 : r.level === 2 ? 1 : 2);
+  // A follow-up is judged after every other row of the pass (Phase 8b).
+  const rank = (r) => (r.kind === 'follow_up' ? 3 : r.level >= 3 ? 0 : r.level === 2 ? 1 : 2);
   ready.sort((a, b) => rank(a) - rank(b) || a.due_at - b.due_at || byKey(a, b));
-  const sounding = rows.filter((r) => r.sent_at != null && r.sent_at >= now - DAY && !r.quiet).map((r) => ({ at: r.sent_at, level: r.level, subject: subjectOf(r) }));
+  const sounding = rows.filter((r) => r.sent_at != null && r.sent_at >= now - DAY && !r.quiet).map((r) => ({ at: r.sent_at, level: r.level, subject: subjectOf(r), kind: r.kind }));
   for (const r of ready) {
-    const quiet = r.level === 0 || overBudget(sounding, r, now, day);
+    const quiet = r.level === 0 || quietBy(sounding, r, now, day);
     out.deliver.push({ id: r.id, quiet });
-    if (!quiet) sounding.push({ at: now, level: r.level, subject: subjectOf(r), pass: true });
+    if (!quiet) sounding.push({ at: now, level: r.level, subject: subjectOf(r), kind: r.kind, pass: true });
   }
   return out;
 }
@@ -382,7 +408,7 @@ export function decide(wanted, rows, context, now, { armed, doable, day, makeId 
  * firm thing; this asks workableAt alone, so in that one case an alarm can ring a little early.
  * rows: pending and held rows. facts = { night: [{ start_ts, end_ts }], events (time off among them),
  * quietUntil, session: { until } | null, silenced: Map(subject → until), sounding: [{ at, level,
- * subject }] (said aloud in the last day), dayOf(at) → { from, to } (the owner's day), workable?:
+ * subject, kind }] (said aloud in the last day), dayOf(at) → { from, to } (the owner's day), workable?:
  * (row, at) → boolean, moments?: [ts] ascending }
  * → Map(id → { at, sound } | null)
  */
@@ -416,11 +442,13 @@ export function alarmsOf(rows, facts, now) {
     else timed.push([r, at]);
   }
   const log = sounding.map((x) => ({ ...x }));
-  for (const [r, at] of timed.sort(([a, x], [b, y]) => x - y || byKey(a, b))) {
+  // At one moment a follow-up is judged after the others, as decide judges it last in a pass.
+  const last = (r) => (r.kind === 'follow_up' ? 1 : 0);
+  for (const [r, at] of timed.sort(([a, x], [b, y]) => x - y || last(a) - last(b) || byKey(a, b))) {
     for (const x of log) x.pass = x.at === at && x.predicted;
-    const sound = r.level > 0 && !overBudget(log, r, at, dayOf(at));
+    const sound = r.level > 0 && !quietBy(log, r, at, dayOf(at));
     out.set(r.id, { at, sound });
-    if (sound) log.push({ at, level: r.level, subject: subjectOf(r), predicted: true });
+    if (sound) log.push({ at, level: r.level, subject: subjectOf(r), kind: r.kind, predicted: true });
   }
   return new Map(rows.map((r) => [r.id, out.get(r.id)]));
 }
@@ -444,6 +472,18 @@ export function workableFacts(input, plan) {
     workable: (row, at) => tasks.has(row.subject_id) && workableAt(input, plan, tasks.get(row.subject_id), at),
     moments: [...new Set(moments)].filter((t) => t > input.now).sort((a, b) => a - b),
   };
+}
+
+/**
+ * Whether one more sounding delivery of `row` at `now` breaks its budget: a follow-up's own (Decision
+ * 23: FOLLOW_UP), every other row's Decision 13 over what sounded that was not a follow-up (N34).
+ */
+function quietBy(sounding, row, now, day) {
+  if (row.kind !== 'follow_up') return overBudget(sounding.filter((x) => x.kind !== 'follow_up'), row, now, day);
+  const ups = sounding.filter((x) => x.kind === 'follow_up');
+  return ups.some((x) => x.pass)
+    || ups.filter((x) => x.at >= day.from && x.at < day.to).length >= FOLLOW_UP.perDay
+    || sounding.filter((x) => x.at > now - HOUR).length >= BUDGET.perHour;
 }
 
 /** Whether one more sounding delivery of `row` at `now` breaks the budget (Decision 13). */

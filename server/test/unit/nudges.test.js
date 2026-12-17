@@ -3,11 +3,12 @@ process.env.TZ = 'UTC';
 // (wantedNudges), each kind with a fixture built by hand.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { wantedNudges, decide, applyDecision, passes, contextOf, answerFields, alarmsOf, workableFacts, KINDS, CONTEXTS, TIME_OFF, LAST_CALL_MS, ABOUT_EARLIER_MS } from '../../src/nudges.js';
+import { wantedNudges, decide, applyDecision, passes, contextOf, answerFields, alarmsOf, workableFacts, KINDS, CONTEXTS, TIME_OFF, LAST_CALL_MS, ABOUT_EARLIER_MS, FOLLOW_UP, FOLLOW_UP_STANDS_MS } from '../../src/nudges.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { nudgeWords } from '../../src/nudge-words.js';
 import { planSchedule } from '../../src/plan.js';
 import { TIME_OFF_TITLE } from '../../src/time-off.js';
+import { seeded } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -327,7 +328,7 @@ const step = (wanted, rows, now, { context = NONE, armed = true, doable = new Se
 const statusOf = (rows, key) => rows.find((r) => r.key === key)?.status;
 const EMPTY = { create: [], revive: [], move: [], withdraw: [], resolve: [], expire: [], hold: [], deliver: [] };
 
-test('passes: 7 kinds × 4 levels × the 16 contexts, against the table', () => {
+test('passes: every kind × 4 levels × the 16 contexts, against the table', () => {
   const UNTIL = { night: 420, session: 60, time_off: 120, quiet: 180 };
   // For each set of contexts (n night, s session, t time off, q quiet): what holds a nudge below
   // level 3 that is not a leave, and what holds one at level 3. A leave at level 2 is never held; one
@@ -352,7 +353,8 @@ test('passes: 7 kinds × 4 levels × the 16 contexts, against the table', () => 
       }
     }
   }
-  assert.equal(judged, 16 * 7 * 4);
+  assert.equal(judged, 16 * KINDS.length * 4);
+  assert.equal(KINDS.length, 8);
 });
 
 test('contextOf: a night, a session, time off and quiet that cover now, each with its end', () => {
@@ -636,4 +638,213 @@ test('alarmsOf with the plan: an up-next not workable at its time rings at its b
   const m = workableFacts({ ...inp, tasks: [later] }, p).moments;
   assert.ok(m.includes(at(0, 12, 30)) && m.includes(at(0, 18)) && m.includes(at(0, 15, 10)) && m.every((x) => x > now), m.join());
   assert.deepEqual(alarmsOf([{ ...start, due_at: at(0, 14) }], { ...facts, ...workableFacts({ ...inp, tasks: [later] }, p) }, now).get('s'), { at: at(0, 15, 10), sound: true });
+});
+
+// ---------- the follow-up (Phase 8b Task 16) ----------
+
+/** A wanted follow-up about task `id`, at `ts` (said from `due`, standing a day). */
+const fu = (id, { ts = T, due = ts, since = at(-3, 9), on = 'Sam' } = {}) => ({
+  key: `follow_up:${id}:${ts}`, kind: 'follow_up', subject: { type: 'task', id }, fact: String(ts), level: 1, estimated: false,
+  due_at: due, expires_at: ts + FOLLOW_UP_STANDS_MS, reason: [{ term: 'waiting', on, since }],
+});
+
+test('a follow-up is wanted at its time, for 24 hours, at level 1, once per time given', () => {
+  const since = at(-2, 9);
+  const waiting = [{ task_id: 'r', on: 'Sam', since, follow_up_ts: at(0, 15) }];
+  const wanted = want(input(), plan(), { waiting });
+  assert.deepEqual(wanted, [{
+    key: `follow_up:r:${at(0, 15)}`, kind: 'follow_up', subject: { type: 'task', id: 'r' }, fact: String(at(0, 15)), level: 1, estimated: false,
+    due_at: at(0, 15), expires_at: at(0, 15) + 24 * HOUR, reason: [{ term: 'waiting', on: 'Sam', since }],
+  }]);
+  assert.equal(FOLLOW_UP_STANDS_MS, 24 * HOUR);
+  // Its time passed: due now, until a day after it; a day after: nothing.
+  assert.equal(want(input({ now: at(1, 9) }), plan(), { waiting })[0].due_at, at(1, 9));
+  assert.deepEqual(want(input({ now: at(1, 15) }), plan(), { waiting }), []);
+  // Beyond the horizon: not yet. The same time read again is the same key: said once.
+  assert.deepEqual(want(input(), plan(), { waiting: [{ ...waiting[0], follow_up_ts: at(3, 15) }] }), []);
+  assert.equal(want(input({ now: at(0, 11) }), plan(), { waiting })[0].key, wanted[0].key);
+  // Another time given: another key.
+  assert.notEqual(want(input(), plan(), { waiting: [{ ...waiting[0], follow_up_ts: at(0, 16) }] })[0].key, wanted[0].key);
+  // It names nobody's plan: no planner input is needed for it.
+  assert.deepEqual(kinds(want(input({ tasks: [] }), plan(), { waiting })), ['follow_up']);
+});
+
+test('none for a task that is done, that no longer waits, or with no time given', () => {
+  // facts.waiting holds open tasks only (wantedAt reads them so); an entry without a person or a time asks nothing.
+  const since = at(-2, 9);
+  assert.deepEqual(want(input(), plan(), { waiting: [{ task_id: 'r', on: 'Sam', since, follow_up_ts: null }] }), []);
+  assert.deepEqual(want(input(), plan(), { waiting: [{ task_id: 'r', on: null, since, follow_up_ts: at(0, 15) }] }), []);
+  assert.deepEqual(want(input(), plan(), { waiting: [] }), []);
+  assert.deepEqual(want(input(), plan()), []);
+});
+
+test('held by the night, a session, time off and Quiet, and released at their end', () => {
+  for (const c of CONTEXTS) {
+    const context = { ...NONE, [c]: { until: T + HOUR } };
+    const { rows } = step([fu('a')], [], T, { context });
+    assert.deepEqual([rows[0].status, rows[0].why, rows[0].held_until], ['held', c, T + HOUR], c);
+    assert.deepEqual(step([fu('a', { due: T + HOUR })], rows, T + HOUR).decision.deliver, [{ id: 'n1', quiet: false }], c);
+  }
+  // A Not now on the same task holds it too, until the silence ends.
+  const first = step([w('start', 'a')], [], T);
+  const silenced = first.rows.map((r) => ({ ...r, ...answerFields(first.rows, r, 'not_now', T + MIN, { dayEnd: DAY.to }) }));
+  assert.deepEqual(step([fu('a', { ts: T + HOUR })], silenced, T + HOUR, { makeId: () => 'f' }).decision.hold, [{ id: 'f', why: 'silenced', until: DAY.to }]);
+  // Never past its day: expired, never said.
+  const held = step([fu('a')], [], T, { context: { ...NONE, quiet: { until: T + 2 * DAY.to } } }).rows;
+  assert.deepEqual(step([], held, T + FOLLOW_UP_STANDS_MS).decision.expire, ['n1']);
+});
+
+test('a third follow-up in one day is said quietly; two in one pass: one sounds', () => {
+  assert.equal(FOLLOW_UP.perDay, 2);
+  const both = step([fu('a'), fu('b')], [], T);
+  assert.deepEqual(both.decision.deliver, [{ id: 'n1', quiet: false }, { id: 'n2', quiet: true }]);
+  // Three hours apart, three in a day: the third is quiet, whatever the hour.
+  let rows = [];
+  const quiet = [];
+  for (const [i, id] of ['a', 'b', 'c'].entries()) {
+    const now = T - 9 * HOUR + i * 3 * HOUR;
+    const r = step([fu(id, { ts: now })], rows, now, { makeId: () => id });
+    rows = r.rows;
+    quiet.push(r.decision.deliver[0].quiet);
+  }
+  assert.deepEqual(quiet, [false, false, true]);
+  // The next owner's day: it sounds again.
+  const next = { from: DAY.to, to: DAY.to + 24 * HOUR };
+  const tomorrow = decide([fu('d', { ts: DAY.to + HOUR })], rows, NONE, DAY.to + HOUR, { armed: true, doable: new Set(), day: next, makeId: () => 'd' });
+  assert.deepEqual(tomorrow.deliver, [{ id: 'd', quiet: false }]);
+  // Six sounds of any kind in the last hour: quiet.
+  let loud = [];
+  for (let i = 0; i < 6; i++) loud = step([w('leave', `e${i}`, { level: 2, due: T - 50 * MIN + i * MIN, expires: T + HOUR })], loud, T - 50 * MIN + i * MIN, { makeId: () => `e${i}` }).rows;
+  assert.deepEqual(step([fu('a')], loud, T, { makeId: () => 'f' }).decision.deliver, [{ id: 'f', quiet: true }]);
+});
+
+test('a start due in the same pass sounds exactly as it would with no follow-up', () => {
+  // A follow-up said an hour ago, and one due now: the gentle start is judged as if neither were there.
+  const earlier = step([fu('x', { ts: T - 30 * MIN })], [], T - 30 * MIN, { makeId: () => 'x' }).rows;
+  const withIt = step([w('start', 'a'), fu('b')], earlier, T);
+  const without = step([w('start', 'a')], [], T);
+  assert.deepEqual(withIt.decision.deliver[0], without.decision.deliver[0]);
+  assert.deepEqual(withIt.decision.deliver, [{ id: 'n1', quiet: false }, { id: 'n2', quiet: false }], 'the follow-up after it, by its own budget');
+  // A follow-up first in time is still judged after every other row of the pass.
+  const order = step([fu('b', { ts: T - 5 * MIN, due: T }), w('start', 'a')], [], T);
+  assert.deepEqual(order.decision.deliver.map((d) => order.rows.find((r) => r.id === d.id).kind), ['start', 'follow_up']);
+});
+
+/** A seeded case for the two generators below: rows of every kind but messages, follow-ups among them, contexts and what was said before. */
+function followUpCase(seed) {
+  const rnd = seeded(16000 + seed);
+  const pick = (list) => list[Math.floor(rnd() * list.length)];
+  const between = (from, to) => from + Math.floor(rnd() * ((to - from) / MIN)) * MIN;
+  const start = T - 6 * HOUR;
+  const subjects = ['a', 'b', 'c', 'd'];
+  const others = Array.from({ length: 3 + Math.floor(rnd() * 6) }, (_, i) => {
+    const kind = pick(['up_next', 'start', 'last_call', 'at_risk', 'leave']);
+    const level = kind === 'up_next' ? pick([0, 1]) : kind === 'start' ? 1 : kind === 'last_call' ? pick([2, 3]) : kind === 'at_risk' ? 3 : pick([1, 2]);
+    const due = between(start, start + 12 * HOUR);
+    return { ...w(kind, kind === 'leave' ? `e${i}` : pick(subjects), { level, due, expires: due + between(15 * MIN, 3 * HOUR) }), key: `${kind}:${i}` };
+  });
+  const ups = Array.from({ length: 1 + Math.floor(rnd() * 4) }, (_, i) => ({ ...fu(pick(subjects), { ts: between(start, start + 12 * HOUR) }), key: `follow_up:${i}` }));
+  const interval = (p) => {
+    if (rnd() >= p) return null;
+    const from = between(start - HOUR, start + 12 * HOUR);
+    return { start_ts: from, end_ts: from + between(15 * MIN, 4 * HOUR) };
+  };
+  const night = [interval(0.5)].filter(Boolean);
+  const off = interval(0.3);
+  const session = interval(0.4);
+  const quiet = interval(0.3);
+  const history = Array.from({ length: Math.floor(rnd() * 6) }, (_, i) => {
+    const kind = pick(['start', 'up_next', 'leave', 'follow_up']);
+    const sent = between(start - 20 * HOUR, start);
+    return {
+      id: `h${i}`, key: `${kind}:old${i}`, kind, subject_type: 'task', subject_id: pick(subjects), fact: '1', level: kind === 'leave' ? 2 : 1, estimated: false,
+      due_at: sent, expires_at: sent + MIN, reason: [], status: 'resolved', why: null, held_until: null, quiet: rnd() < 0.3, sent_at: sent, answer: null, silenced_until: null,
+    };
+  });
+  const doable = new Set(subjects.filter(() => rnd() < 0.8));
+  return { start, others, ups, night, off, session, quiet, history, doable };
+}
+/** The context of a case at `now`, as contextOf reads it. */
+const contextAt = (c, now) => contextOf({
+  input: { events: c.off ? [{ id: 'off', title: TIME_OFF, ...c.off }] : [] }, night: c.night,
+  session: c.session && c.session.start_ts <= now ? { until: c.session.end_ts } : null, quietUntil: c.quiet && c.quiet.start_ts <= now ? c.quiet.end_ts : null,
+}, now);
+const dayAt = (t) => ({ from: t - (((t % (24 * HOUR)) + 24 * HOUR) % (24 * HOUR)), to: t - (((t % (24 * HOUR)) + 24 * HOUR) % (24 * HOUR)) + 24 * HOUR });
+/** Passes every quarter hour for twelve hours over what is wanted. → { rows, passes: [decision] } */
+function played(c, wanted, history) {
+  let rows = history;
+  let n = 0;
+  const passes = [];
+  for (let now = c.start; now <= c.start + 12 * HOUR; now += 15 * MIN) {
+    const live = wanted.filter((x) => Math.max(x.due_at, now) < x.expires_at).map((x) => ({ ...x, due_at: Math.max(x.due_at, now) }));
+    const decision = decide(live, rows, contextAt(c, now), now, { armed: true, doable: c.doable, day: dayAt(now), makeId: () => `n${++n}` });
+    rows = applyDecision(rows, decision, now);
+    passes.push({ now, decision, rows });
+  }
+  return { rows, passes };
+}
+
+test('removing every follow-up from wanted and rows changes no other row\'s status, time, level or quiet (N34\'s twin, 300 cases)', () => {
+  const fields = (r) => [r.status, r.due_at, r.level, Boolean(r.quiet), r.sent_at];
+  let judged = 0;
+  let sounded = 0;
+  for (let seed = 1; seed <= 300; seed++) {
+    const c = followUpCase(seed);
+    const all = played(c, [...c.others, ...c.ups], c.history);
+    const none = played(c, c.others, c.history.filter((r) => r.kind !== 'follow_up'));
+    const others = (rows) => Object.fromEntries(rows.filter((r) => r.kind !== 'follow_up').map((r) => [r.key, fields(r)]));
+    assert.deepEqual(others(all.rows), others(none.rows), `seed ${seed}`);
+    for (const [i, p] of all.passes.entries()) {
+      assert.deepEqual(others(p.rows), others(none.passes[i].rows), `seed ${seed} at ${p.now}`);
+      // At most one follow-up sounds in a pass, at most perDay in the owner's day, none while a context holds it.
+      const loud = p.decision.deliver.filter((d) => !d.quiet && p.rows.find((r) => r.id === d.id).kind === 'follow_up');
+      assert.ok(loud.length <= 1, `seed ${seed}`);
+      if (loud.length) assert.equal(passes({ kind: 'follow_up', level: 1 }, contextAt(c, p.now)), null);
+      sounded += loud.length;
+    }
+    const day = dayAt(c.start + 12 * HOUR);
+    const byDay = all.rows.filter((r) => r.kind === 'follow_up' && r.sent_at != null && !r.quiet && r.sent_at >= day.from && r.sent_at < day.to);
+    assert.ok(byDay.length <= FOLLOW_UP.perDay, `seed ${seed}`);
+    judged += 1;
+  }
+  assert.equal(judged, 300);
+  assert.ok(sounded >= 150, `follow-ups sounded in the cases: ${sounded}`);
+});
+
+test('what alarmsOf predicts for a follow-up is what decide does when the passes are played forward (300 cases)', () => {
+  let compared = 0;
+  for (let seed = 1; seed <= 300; seed++) {
+    const c = followUpCase(seed);
+    // Every row waits from the start: made by a first pass with nothing holding and nothing due.
+    const wanted = [...c.others, ...c.ups].map((x) => ({ ...x, due_at: Math.max(x.due_at, c.start + MIN) }));
+    const doable = new Set(['a', 'b', 'c', 'd']);
+    let n = 0;
+    const first = decide(wanted.map((x) => ({ ...x, due_at: Math.max(x.due_at, c.start) })), c.history, NONE, c.start, { armed: true, doable, day: dayAt(c.start), makeId: () => `n${++n}` });
+    let rows = applyDecision(c.history, first, c.start);
+    const sounding = rows.filter((r) => r.sent_at != null && !r.quiet).map((r) => ({ at: r.sent_at, level: r.level, subject: `${r.subject_type}:${r.subject_id}`, kind: r.kind }));
+    const waiting = rows.filter((r) => r.status === 'pending');
+    const facts = {
+      night: c.night, events: c.off ? [{ id: 'off', title: TIME_OFF, ...c.off }] : [], quietUntil: null, session: null, silenced: new Map(), sounding, dayOf: dayAt,
+    };
+    // Contexts that begin later are not known to alarmsOf: the case keeps those it can know (the night, time off).
+    const known = { ...c, session: null, quiet: null };
+    const predicted = alarmsOf(waiting, facts, c.start + MIN);
+    // Played forward: a pass at every moment something can change.
+    const moments = [...new Set([
+      ...wanted.map((x) => x.due_at), ...wanted.map((x) => x.expires_at), ...c.night.map((x) => x.end_ts), ...(c.off ? [c.off.end_ts] : []),
+      ...[...predicted.values()].filter(Boolean).map((x) => x.at),
+    ])].filter((t) => t >= c.start + MIN && t <= c.start + 2 * 24 * HOUR).sort((a, b) => a - b);
+    const actual = new Map();
+    for (const now of moments) {
+      const live = wanted.filter((x) => Math.max(x.due_at, now) < x.expires_at).map((x) => ({ ...x, due_at: Math.max(x.due_at, now) }));
+      const decision = decide(live, rows, contextAt(known, now), now, { armed: true, doable, day: dayAt(now), makeId: () => `n${++n}` });
+      rows = applyDecision(rows, decision, now);
+      for (const d of decision.deliver) actual.set(d.id, { at: now, sound: !d.quiet });
+    }
+    for (const r of waiting.filter((x) => x.kind === 'follow_up')) {
+      assert.deepEqual(actual.get(r.id) ?? null, predicted.get(r.id), `seed ${seed} ${r.key}`);
+      compared += 1;
+    }
+  }
+  assert.ok(compared >= 300, `follow-ups compared: ${compared}`);
 });
