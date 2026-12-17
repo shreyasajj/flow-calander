@@ -934,7 +934,7 @@ function checkpointAnswer(db, text, deps) {
   if (said.why === 'many') return { spoken: manyCalled(said.names.length, 'project'), topic: 'checkpoint', action: 'none', items: [], data: null };
   if (said.why === 'unnamed' || said.why === 'none') {
     const { memory, journal } = deps.memoryAdd(deps.now, { text: said.text, kind: 'note', source: 'checkpoint' });
-    return { spoken: NO_SESSION, topic: 'checkpoint', action: 'created', items: [], data: { journal }, result: { type: 'memory', id: memory.id, action: 'created', kind: memory.kind } };
+    return { spoken: NO_SESSION, topic: 'checkpoint', action: 'created', items: [], data: { journal }, result: { type: 'memory', id: memory.id, action: 'created', kind: memory.kind, data: { journal } } };
   }
   const { text: words } = said;
   const project = deps.target ? { id: deps.target.projectId } : said.project;
@@ -1140,7 +1140,7 @@ const COMMANDS = {
   memory_add: (db, text, deps) => {
     const { kind, text: words } = memorySaid(text);
     const { memory, journal } = deps.memoryAdd(deps.now, { text: words, kind });
-    return { spoken: REMEMBERED[kind], topic: 'memory_add', action: 'created', items: [], data: { journal }, result: { type: 'memory', id: memory.id, action: 'created', kind } };
+    return { spoken: REMEMBERED[kind], topic: 'memory_add', action: 'created', items: [], data: { journal }, result: { type: 'memory', id: memory.id, action: 'created', kind, data: { journal } } };
   },
   // Phase 9: not before a day, under a project, done.
   task_defer: (db, text, deps) => taskAnswer(db, 'task_defer', text, deps),

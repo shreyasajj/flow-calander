@@ -82,9 +82,10 @@ describe('"remember that …" on every path', () => {
       const out = await send('POST', route, body);
       assert.equal(out.status, 200, route);
       assert.equal(counts().m, before + 1, route);
-      replies.push([out.data.spoken, out.data.results[0].type, out.data.results[0].action, out.data.results[0].kind]);
+      replies.push([out.data.spoken, out.data.results[0].type, out.data.results[0].action, out.data.results[0].kind, out.data.results[0].data.journal.summary, out.data.results[0].data.journal.undoable]);
     }
-    assert.deepEqual(replies, Array(3).fill(['Remembered.', 'memory', 'created', 'note']));
+    // The line rides with the memory, so the dialog can offer Undo beside the answer (Task 11).
+    assert.deepEqual(replies, Array(3).fill(['Remembered.', 'memory', 'created', 'note', 'A note remembered', true]));
     const said = look("SELECT text, source FROM memories WHERE text LIKE 'the van%' ORDER BY created_at");
     assert.deepEqual(said, [{ text: 'the van is booked for Saturday.', source: 'said' }, { text: 'the van key is with Ann.', source: 'typed' }, { text: 'the van needs fuel first.', source: 'typed' }]);
     const decided = await send('POST', '/say', { text: 'I decided that we rent the bigger van' });

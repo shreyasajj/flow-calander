@@ -950,7 +950,8 @@ test('a note with no session and no project is remembered, from the words after 
   const v = voiced();
   const kept = await v.call('checkpoint: the hinges are on order');
   assert.equal(kept.body.spoken, 'Remembered. No session was open, so it is not on a project.');
-  assert.deepEqual(kept.body.results, [{ type: 'memory', id: kept.body.results[0].id, action: 'created', kind: 'note' }]);
+  const [line] = v.lines('memory.add');
+  assert.deepEqual(kept.body.results, [{ type: 'memory', id: kept.body.results[0].id, action: 'created', kind: 'note', data: { journal: { id: line.id, summary: 'A note remembered', undoable: true } } }]);
   const row = v.db.prepare('SELECT kind, text, project_id, source, capture_id FROM memories').get();
   assert.deepEqual({ ...row }, { kind: 'note', text: 'the hinges are on order', project_id: null, source: 'checkpoint', capture_id: kept.body.capture.id });
   assert.deepEqual(v.lines('memory.add').map((l) => [l.capture_id, l.summary]), [[kept.body.capture.id, 'A note remembered']]);

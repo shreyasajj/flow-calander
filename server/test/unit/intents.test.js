@@ -1566,7 +1566,8 @@ test('9a: a note said with no session and no project is remembered; a name that 
   const run = (text) => runIntent(db, 'checkpoint', { now: NOW, text, checkpoint, memoryAdd });
   const unnamed = run('checkpoint: got it built today');
   assert.equal(unnamed.spoken, 'Remembered. No session was open, so it is not on a project.');
-  assert.deepEqual(unnamed.results, [{ type: 'memory', id: 'm1', action: 'created', kind: 'note' }]);
+  // The line rides with the memory, so a page can offer Undo beside the answer (Task 11).
+  assert.deepEqual(unnamed.results, [{ type: 'memory', id: 'm1', action: 'created', kind: 'note', data: { journal: { id: 'j1', summary: 'A note remembered', undoable: true } } }]);
   const none = run('Checkpoint for boats: got the hull painted.');
   assert.equal(none.spoken, 'Remembered. No session was open, so it is not on a project.');
   assert.deepEqual(kept, [{ text: 'got it built today', kind: 'note', source: 'checkpoint' }, { text: 'for boats: got the hull painted.', kind: 'note', source: 'checkpoint' }]);
