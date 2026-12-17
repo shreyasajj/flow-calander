@@ -98,20 +98,10 @@ export function nextAction(input, plan, obligations, freedom, energy = {}) {
   const areas = areaLists(windowsOf(input));
   const { doable, untilFor } = doableRule(input, plan, obligations);
 
-  // The tie-breaks: the project worked on now or just now, the planned start, the planner's order.
-  const current = plan.blocks.find((b) => covers(b, now)) ?? null;
-  const nextBlock = plan.blocks.filter((b) => b.start_ts > now).sort((a, b) => a.start_ts - b.start_ts || (a.id < b.id ? -1 : 1))[0] ?? null;
-  const endedBefore = (t) => plan.blocks.filter((b) => b.end_ts <= t && t - b.end_ts <= RECENT_MS).sort((a, b) => b.end_ts - a.end_ts)[0];
-  const projectOf = (b) => (b ? taskById.get(b.task_id)?.project_id ?? null : null);
-  const project = projectOf(current ?? endedBefore(now));
-  // The block just before the one planned now: its project, carried on.
-  const carried = current ? projectOf(endedBefore(current.start_ts)) : null;
-  const plannedStart = (task) => Math.min(Infinity, ...plan.blocks.filter((b) => b.task_id === task.id && b.end_ts > now).map((b) => b.start_ts));
-  const tie = (a, b) => (project ? (b.project_id === project) - (a.project_id === project) : 0)
-    || plannedStart(a) - plannedStart(b) || taskOrder(a, b);
+  const { current, nextBlock, carried, plannedStart, tie } = tiesOf(input, plan);
   // A tired day: light before other, then the ties (with low off, the ties alone).
   const low = energy.low === true;
-  const light = (task) => lightOf(task, leftAt(task, plan, now) / MIN, { small: energy.small });
+  const light = lightRule(input, plan, energy);
   const order = low ? (a, b) => light(b) - light(a) || tie(a, b) : tie;
   const asTask = (task, reason) => ({ kind: 'task', task_id: task.id, title: task.title, until: doable(task).until, minutes: minutesTo(doable(task).until), reason });
   const plannedReason = (task) => (Number.isFinite(plannedStart(task)) ? [{ term: 'planned_next', start_ts: plannedStart(task) }] : [{ term: 'fits_before', at: doable(task).until }]);
@@ -214,6 +204,45 @@ export function nextAction(input, plan, obligations, freedom, energy = {}) {
     return say({ kind: 'idle', title: null, until: ends.length ? Math.min(...ends) : null }, [{ term: 'nothing_fits' }], alternatives);
   }
   return say({ kind: 'free', title: null, until: freedom.until }, [{ term: 'time_is_yours', until: freedom.until }, ...fits], alternatives);
+}
+
+/**
+ * The tie-breaks between tasks (nextAction's): the project worked on now or just now, the planned
+ * start, the planner's order. → { current, nextBlock, carried (the project of the block just before
+ * the one planned now), plannedStart(task), tie(a, b) }
+ */
+function tiesOf(input, plan) {
+  const { now } = input;
+  const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+  const current = plan.blocks.find((b) => covers(b, now)) ?? null;
+  const nextBlock = plan.blocks.filter((b) => b.start_ts > now).sort((a, b) => a.start_ts - b.start_ts || (a.id < b.id ? -1 : 1))[0] ?? null;
+  const endedBefore = (t) => plan.blocks.filter((b) => b.end_ts <= t && t - b.end_ts <= RECENT_MS).sort((a, b) => b.end_ts - a.end_ts)[0];
+  const projectOf = (b) => (b ? taskById.get(b.task_id)?.project_id ?? null : null);
+  const project = projectOf(current ?? endedBefore(now));
+  const carried = current ? projectOf(endedBefore(current.start_ts)) : null;
+  const plannedStart = (task) => Math.min(Infinity, ...plan.blocks.filter((b) => b.task_id === task.id && b.end_ts > now).map((b) => b.start_ts));
+  const tie = (a, b) => (project ? (b.project_id === project) - (a.project_id === project) : 0)
+    || plannedStart(a) - plannedStart(b) || taskOrder(a, b);
+  return { current, nextBlock, carried, plannedStart, tie };
+}
+
+/** Whether a task is light now (energy.js lightOf on what is left of it, the profile's small task). */
+const lightRule = (input, plan, energy) => (task) => lightOf(task, leftAt(task, plan, input.now) / MIN, { small: energy.small });
+
+/**
+ * Phase 10: the light tasks that can be done now (nextAction's own rule, in the area the time now is
+ * for: in fixed work hours, work), in the order of the ties. → [{ id, title, minutes (left) }]
+ */
+export function easyNow(input, plan, obligations, energy = {}) {
+  const { now } = input;
+  const inWork = fixedWork(input).some((w) => covers(w, now));
+  const areas = areaLists(windowsOf(input));
+  const own = (t) => (inWork ? t.category !== 'personal' : areas[t.category === 'personal' ? 'personal' : 'work'].some(([s, e]) => s <= now && now < e));
+  const { doable } = doableRule(input, plan, obligations);
+  const { tie } = tiesOf(input, plan);
+  const light = lightRule(input, plan, energy);
+  return input.tasks.filter((t) => own(t) && light(t) && doable(t)).sort(tie)
+    .map((t) => ({ id: t.id, title: t.title, minutes: Math.ceil(leftAt(t, plan, now) / MIN) }));
 }
 
 /**

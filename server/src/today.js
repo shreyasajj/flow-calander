@@ -11,7 +11,9 @@ import { FREEZE_MINUTES, areaLists, horizonEndOf, mergeIntervals, planSchedule, 
 import { isHard, timeBefore, leftOf, countedFrom } from './plan-issues.js';
 import { obligationsOf, leftAt, windowsOf, minus } from './obligations.js';
 import { freedomOf, boundaries, breakAt, travelBefore, eventTravel } from './freedom.js';
-import { nextAction } from './next-action.js';
+import { nextAction, easyNow } from './next-action.js';
+import { readUpkeep } from './upkeep-store.js';
+import { briefLine } from './upkeep.js';
 import { briefingOf, dayClearWords } from './briefing.js';
 import { uncounted } from './journal.js';
 import { readResume, waitingView } from './projects-store.js';
@@ -140,6 +142,20 @@ export function readToday(db, now, deps) {
     projects: { active: db.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'active'").get().n, limit: profileValues(db).projects.limit },
     zone: deps.getSettings().timeZone ?? null,
   };
+}
+
+/**
+ * Phase 10, "I want something easy": at most two light tasks that can be done now, in the order of
+ * the ties (next-action.js easyNow); `home`: in own time, the line at home when something is due
+ * there (upkeep.js briefLine), else null; `free_until`: with nothing light and the time free, until
+ * when, else null. Reads only. → { tasks: [{ id, title, minutes }], home, free_until }
+ */
+export function readEasy(db, now, deps) {
+  const { input, plan, profile, obligations, energy } = readFacts(db, now, deps);
+  const tasks = easyNow(input, plan, obligations, energy).slice(0, 2);
+  const freedom = freedomOf(input, plan, obligations, { dayEnd: dayEndOf(input, profile) });
+  const home = freedom.context === 'own_time' ? briefLine(readUpkeep(db, now)) : null;
+  return { tasks, home, free_until: !tasks.length && freedom.free ? freedom.until : null };
 }
 
 /** readToday from what `read` gave. */

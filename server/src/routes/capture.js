@@ -1,7 +1,8 @@
 // HTTP routes of the capture inbox (docs/API.md §2) and the loop that retries what the model
 // could not interpret yet, which also forgets answered questions after a week. Captured text is
 // never written to the log.
-import { readToday, readObligations, checkFreedom, explainRecommendation, readBriefing, readDayClear } from '../today.js';
+import { readToday, readObligations, checkFreedom, explainRecommendation, readBriefing, readDayClear, readEasy } from '../today.js';
+import { readEnergy, setEnergy } from '../energy-store.js';
 import { readOpenLoops } from '../loops-store.js';
 import { chatJson } from '../llm.js';
 import { extractionPrompt, EXTRACT_SCHEMA } from '../extract.js';
@@ -201,6 +202,10 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     // Phase 10: chores said done (a time not after the one stored is left), and what needs doing at home.
     upkeepDone: (now, ids, options, who) => markDone(db, now, ids, { ...options, older: 'skip' }, who, { makeId: uid }),
     upkeep: (now) => readUpkeep(db, now),
+    // Phase 10: how the day feels, and something easy.
+    energy: (now) => readEnergy(db, now),
+    setEnergy: (now, level, who) => setEnergy(db, now, level, who, { makeId: uid }),
+    easy: (now) => readEasy(db, now, planDeps),
   };
   /** A sentence answered by say(): its reply, and the revision counted from after its command row. */
   async function answerSaid(req, res) {

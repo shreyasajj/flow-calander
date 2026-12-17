@@ -10,7 +10,7 @@ import { replan } from '../../src/scheduler.js';
 import { setKv } from '../../src/plan-store.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
-import { readToday, readObligations, unknownsOf, checkFreedom, checkSpan, CheckError, explainRecommendation, explainBlock, explainIssue } from '../../src/today.js';
+import { readToday, readObligations, unknownsOf, checkFreedom, checkSpan, CheckError, explainRecommendation, explainBlock, explainIssue, readEasy } from '../../src/today.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { planInput } from '../../src/scheduler.js';
 import { readPlan } from '../../src/plan-store.js';
@@ -652,4 +652,34 @@ test('Phase 10: "I\'m tired" changes the next recommendation; why names easy; th
   assert.equal(JSON.stringify(readPlan(db)), plan, 'nothing replanned');
   // Past the rollover the day is ordinary again, with nothing written.
   assert.equal(readToday(db, at(1, 9, 30), deps).next_action.reason[0].term === 'easy_now', false);
+});
+
+test('Phase 10: something easy: at most two light tasks doable now in the tie order; at home in own time; nothing, and until when it is free', () => {
+  const tasks = [{ id: 'plants', title: 'Water the plants', category: 'personal', duration_minutes: 15, min_chunk_minutes: 15, created_at: 1 },
+    { id: 'invoice', title: 'Pay the invoice', category: 'personal', duration_minutes: 20, min_chunk_minutes: 15, created_at: 2 },
+    { id: 'call', title: 'Call the bank', category: 'personal', duration_minutes: 25, min_chunk_minutes: 15, created_at: 3 },
+    { id: 'guitar', title: 'Guitar', category: 'personal', duration_minutes: 90, created_at: 0 },
+    { id: 'design', title: 'Design', duration_minutes: 20, created_at: 0 }];
+  const { db, deps, changes } = setup({ tasks });
+  replan(db, 'test', at(0, 18), deps);
+  const before = changes();
+  const evening = readEasy(db, at(0, 18, 5), deps);
+  assert.equal(evening.tasks.length, 2, 'at most two');
+  assert.ok(evening.tasks.every((t) => ['plants', 'invoice', 'call'].includes(t.id)), JSON.stringify(evening.tasks));
+  assert.deepEqual(Object.keys(evening.tasks[0]).sort(), ['id', 'minutes', 'title']);
+  assert.deepEqual([evening.home, evening.free_until], [null, null], 'nothing kept up at home: no line');
+  db.prepare("INSERT INTO upkeep_items (id, name, every_days, max_days, minutes, created_at, updated_at) VALUES ('u1', 'Trash', 3, 5, 5, 1, 1)").run();
+  const written = changes();
+  assert.equal(readEasy(db, at(0, 18, 5), deps).home, 'At home: trash, about 5 minutes.');
+  // In work hours a personal task is not offered, nor the line at home; only light work.
+  const work = readEasy(db, at(0, 10), deps);
+  assert.deepEqual([work.tasks.map((t) => t.id), work.home], [['design'], null]);
+  // Nothing light, in own time: nothing, and until when the time is free.
+  const { db: none, deps: d2 } = setup({ tasks: [{ id: 'guitar', title: 'Guitar', category: 'personal', duration_minutes: 90, created_at: 0 }] });
+  replan(none, 'test', at(0, 18), d2);
+  const empty = readEasy(none, at(0, 21, 15), d2);
+  assert.deepEqual(empty.tasks, [], 'ninety minutes of guitar is not light');
+  assert.equal(typeof empty.free_until, 'number', JSON.stringify(empty));
+  assert.equal(changes(), written, 'reading writes nothing');
+  assert.equal(written, before + 1);
 });

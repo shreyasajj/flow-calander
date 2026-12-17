@@ -23,6 +23,7 @@ import { workedWords, whichWords, optionDetails, manyWords as manyCalled, CANCEL
 import { subjectOf } from './said-context.js';
 import { upkeepSaid, upkeepFits, listWords as choreListWords, doneWords as choreDoneWords, alreadyWords, doneBeforeWords, twoFitWords } from './upkeep.js';
 import { profileValues } from './profile.js';
+import { LOW_WORDS, lowAgainWords, NORMAL_WORDS, easyWords } from './energy.js';
 import { dayOf as ownerDay } from './day-windows.js';
 import { memorySaid, foundWords, REMEMBERED, NOT_A_TASK, saysANeed, ASK_WORDS, TOO_LONG, NO_SESSION } from './memory.js';
 
@@ -180,7 +181,13 @@ const PATTERNS = [
     + '|take (?:tonight|the evening) off'
     + `|clear the next (?:hour|${LENGTH})`
     + `|(?:im|i am) taking ${LENGTH} off`
+    // Phase 10: a break of the profile's length (BREAK), or with a session running, its pause.
+    + '|i need a break|(?:im|i am) not ready(?: to start)?(?: yet)?'
     + ')$')],
+  // Phase 10: how the day feels, said; something easy, asked.
+  ['energy_low', /^(?:(?:im|i am|i feel|im feeling|i am feeling)(?: really| so| very| too)? (?:tired|exhausted|worn out|wiped out|low on energy)(?: today)?|i (?:didnt|did not) sleep (?:well|much|enough)(?: last night)?|i slept badly(?: last night)?|i have no energy(?: today)?)$/],
+  ['energy_normal', /^(?:(?:im|i am) feeling (?:productive|better|rested|good)|i feel (?:productive|better|rested|good)|(?:im|i am) (?:productive|rested|full of energy)|(?:im|i am) not tired (?:anymore|any more)|back to normal)$/],
+  ['easy_now', /^(?:i want(?: to do)? something (?:easy|light|small|simple)|(?:give me|whats|what is) something (?:easy|light|small|simple)(?: to do)?|(?:anything|something) easy(?: to do)?|what can i do thats easy)$/],
   // 6b: a focus session. A sentence that could be a thought ("I'm done", "I'm back", "something came
   // up") is a command only while a session is open, and a name only when it names one open task
   // (resolveIntent); "stop focus", "pause the session" always are.
@@ -291,6 +298,8 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
     return found?.task || found?.why === 'many' ? intent : null;
   }
   if (intent === 'project_pause' && ON_HOLD.test(sentence)) return projectRows(db).some((p) => nameFit(plainWords(p.name), sentence.match(ON_HOLD)[1]) === 'whole') ? intent : null;
+  // Phase 10: "I need a break" in a running session pauses it.
+  if (intent === 'time_off' && open?.state === 'running' && sentence === 'i need a break') return 'focus_pause';
   if (intent === 'time_for') return open?.state === 'running' && EXTEND.test(sentence) && !/\boff\b/.test(sentence) ? 'focus_extend' : intent;
   // Phase 9: a reference is always answered (even with nothing to refer to: never a thought); a name
   // only when it fits a task whole; a filing only when a project is named whole.
@@ -342,6 +351,23 @@ function choreAnswer(db, text, deps) {
   if (!done.journal) return { spoken: alreadyWords(...before.map((x) => x.name)), topic: 'upkeep_done', action: 'none', items: [], data };
   const words = [choreDoneWords(written, ownerDay(deps.now, profileValues(db).rollover)), ...(before.length ? [doneBeforeWords(...before.map((x) => x.name))] : [])];
   return { spoken: words.join(' '), topic: 'upkeep_done', action: 'updated', items: [], data };
+}
+
+/**
+ * Phase 10: low said, or normal: written only when it changes the day's level, then the next action
+ * read (with the level as it now is), said after. Its items are the next action's, so "that" is the
+ * task it names, as after "what should I do now".
+ */
+function energyAnswer(level, deps) {
+  const before = deps.energy(deps.now);
+  const change = level === 'low' ? !before.low : before.low;
+  const journal = change ? deps.setEnergy(deps.now, level).journal : null;
+  const next = nextActionAnswer(deps.today(deps.now), deps.now);
+  const lead = level === 'low' ? (change ? LOW_WORDS : lowAgainWords(before.since)) : (change ? NORMAL_WORDS : null);
+  return {
+    spoken: lead ? `${lead} ${next.spoken}` : next.spoken,
+    topic: `energy_${level}`, action: change ? 'updated' : 'none', items: next.items, data: { journal, energy: deps.energy(deps.now), next_action: next.data.next_action },
+  };
 }
 
 /** The intents resolveIntent may turn into an answer to a nudge, or into a thought, by the context. */
@@ -681,10 +707,13 @@ function resetAnswer(db, deps) {
   return { spoken: sentences.join(' '), topic: 'day_reset', action: 'updated', items, data };
 }
 
-function timeOffAnswer(text, deps) {
+/** Phase 10: a break said with no length: the profile's break (recovery.minutes). */
+const BREAK = /^(?:i need a break|(?:im|i am) not ready(?: to start)?(?: yet)?)$/;
+
+function timeOffAnswer(db, text, deps) {
   const { now } = deps;
   const tonight = /\b(?:evening|night|tonight)\b/.test(normalizeUtterance(text));
-  const { minutes, limited } = lengthOf(text);
+  const { minutes, limited } = BREAK.test(normalizeUtterance(text)) ? { minutes: profileValues(db).recovery.minutes, limited: null } : lengthOf(text);
   const none = (spoken, data = null) => ({ spoken, topic: 'time_off', action: 'none', items: [], data });
   let answer;
   try {
@@ -1208,7 +1237,10 @@ const COMMANDS = {
   quiet_on: (db, text, deps) => quietByVoice('quiet_on', /\bquiet for\b/.test(normalizeUtterance(text)) ? lengthOf(text).minutes : null, deps),
   quiet_off: (db, text, deps) => quietByVoice('quiet_off', null, deps),
   day_reset: (db, text, deps) => resetAnswer(db, deps),
-  time_off: (db, text, deps) => timeOffAnswer(text, deps),
+  time_off: (db, text, deps) => timeOffAnswer(db, text, deps),
+  // Phase 10: how the day feels (deps.energy(now), deps.setEnergy(now, level): energy-store.js, bound to the sentence).
+  energy_low: (db, text, deps) => energyAnswer('low', deps),
+  energy_normal: (db, text, deps) => energyAnswer('normal', deps),
   undo: (db, text, deps) => undoAnswer(db, deps),
   // 8a: a note, and a project paused or activated.
   checkpoint: (db, text, deps) => checkpointAnswer(db, text, deps),
@@ -1285,6 +1317,12 @@ const QUESTIONS = {
     return { spoken: answer.said, topic: 'open_loops', items: [], data: { complete: answer.complete, unknowns: answer.unknowns, counts: countsOf(answer) } };
   },
   waiting_list: (text, deps) => waitingAnswer(deps),
+  // Phase 10: something easy, read through deps.easy(now) (today.js readEasy): writes nothing.
+  easy_now: (text, deps) => {
+    const easy = deps.easy(deps.now);
+    const items = easy.tasks.map((t) => taskItem(t.id, t.title, null, null));
+    return { spoken: easyWords(easy.tasks, { home: easy.home, freeUntil: easy.free_until }), topic: 'easy_now', items, data: easy };
+  },
   // Phase 10: what needs doing at home, read through deps.upkeep(now) (upkeep-store.js readUpkeep).
   upkeep_list: (text, deps) => {
     const today = deps.upkeep(deps.now);

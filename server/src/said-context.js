@@ -72,7 +72,7 @@ export function clearPending(db) {
 }
 
 /** Intents whose one named item is "that" (the answer names one task, or acts on one). */
-const NAMES_ONE = new Set(['next_action', 'whats_next', 'resume']);
+const NAMES_ONE = new Set(['next_action', 'whats_next', 'resume', 'energy_low', 'energy_normal', 'easy_now']);
 
 /**
  * The subject an answer sets: the task of the act's line when the command wrote; the one task (or

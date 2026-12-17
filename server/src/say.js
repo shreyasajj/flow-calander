@@ -15,7 +15,7 @@ import { chosen } from './naming.js';
 
 const DEFAULT_WAIT_MS = 5000;
 /** The questions of P5: answered from today.js. */
-const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why', 'brief_morning', 'brief_evening', 'resume', 'projects', 'open_loops', 'waiting_list', 'memory_find', 'worked_on', 'upkeep_list']);
+const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why', 'brief_morning', 'brief_evening', 'resume', 'projects', 'open_loops', 'waiting_list', 'memory_find', 'worked_on', 'upkeep_list', 'easy_now']);
 /** The commands of P6 and the verb of their act (a failure is noted with it), and the replan reason. */
 const ACTS = {
   day_reset: 'day.reset', time_off: 'time.off', undo: 'journal.undo',
@@ -28,8 +28,8 @@ const ACTS = {
   wait_on: 'task.wait', wait_over: 'task.release', nudge_arrived: 'task.release', nudge_later: 'task.wait',
   // Phase 9: not before a day, under a project, done.
   task_defer: 'task.defer', task_file: 'task.file', task_done: 'task.done', memory_add: 'memory.add',
-  // Phase 10: chores said done.
-  upkeep_done: 'upkeep.done',
+  // Phase 10: chores said done; how the day feels.
+  upkeep_done: 'upkeep.done', energy_low: 'energy.set', energy_normal: 'energy.set',
 };
 /**
  * Commands that write: done once per sentence. Not "undo that": said again it takes back the newest
@@ -37,7 +37,7 @@ const ACTS = {
  */
 const ONCE = new Set(['choice', 'day_start', 'day_reset', 'time_off', 'focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend',
   'nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'nudge_start', 'quiet_on', 'quiet_off', 'checkpoint', 'project_pause', 'project_activate',
-  'wait_on', 'wait_over', 'nudge_arrived', 'nudge_later', 'task_defer', 'task_file', 'task_done', 'memory_add', 'upkeep_done']);
+  'wait_on', 'wait_over', 'nudge_arrived', 'nudge_later', 'task_defer', 'task_file', 'task_done', 'memory_add', 'upkeep_done', 'energy_low', 'energy_normal']);
 /** Commands that change something. */
 const WRITES = new Set([...ONCE, 'undo']);
 /** A command that changes something is carried out only when it was said at most this long before it arrived. */
@@ -68,7 +68,8 @@ function commandOf(db, text, source, now) {
  *   wait(now, id, body, who), release(now, id, who) (nudge-store.js waitOn, endWait), loops(now) (loops-store.js readOpenLoops),
  *   changeTask(now, task, body, who, edit) (tasks-store.js changeTask, planned again), memoryAdd(now, body, who) (memory-store.js addMemory),
  *   memories(now, query, filters) (memory-store.js findMemories: read only),
- *   upkeepDone(now, ids, { at }, who) (upkeep-store.js markDone, a time not after the stored one left), upkeep(now) (readUpkeep: read only)
+ *   upkeepDone(now, ids, { at }, who) (upkeep-store.js markDone, a time not after the stored one left), upkeep(now) (readUpkeep: read only),
+ *   energy(now), setEnergy(now, level, who) (energy-store.js), easy(now) (today.js readEasy: read only)
  * @returns {Promise<{ status: number, body: object, changesFrom?: number }>}   never throws for a valid
  *   request. `changesFrom` (a command): the connection's total of changed rows once the command row
  *   was stored; only what was written after it (a day started) is a change clients need to learn of.
@@ -182,6 +183,8 @@ function commandReply(db, request, capture, duplicate, actor, deps, changesFrom,
       memories: deps.memories,
       // Phase 10: a chore done is dated when it was said (upkeep-store.js markDone, readUpkeep).
       capturedAt: request.capturedAt, upkeepDone: (now, ids, options) => deps.upkeepDone(now, ids, options, who), upkeep: deps.upkeep,
+      // Phase 10: how the day feels (energy-store.js), and something easy (today.js readEasy: read only).
+      energy: deps.energy, setEnergy: (now, level) => deps.setEnergy(now, level, who), easy: deps.easy,
     });
     const scheduleChanges = commanded === 'day_start' ? dayChanges(db, results[0].action === 'started' && 'day.started')
       : verb ? dayChanges(db, results[0].action !== 'none' && verb) : undefined;

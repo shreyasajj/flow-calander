@@ -2,7 +2,7 @@ process.env.TZ = 'UTC';
 // Unit: the one next action (next-action.js): one rule, read top to bottom, with its reasons.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextAction, doableNow, doableTasks, TERMS } from '../../src/next-action.js';
+import { nextAction, doableNow, doableTasks, TERMS, easyNow } from '../../src/next-action.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { freedomOf } from '../../src/freedom.js';
 
@@ -322,4 +322,17 @@ test('tired, in own time: free as before, the light ones first among what could 
   assert.deepEqual(r.on.alternatives.map((x) => x.task_id), ['plants', 'guitar']);
   // The profile's small task decides the size: at 10 minutes, a quarter hour is not light.
   assert.deepEqual(ask(input({ tasks: [guitar, plants] }), plan(), { low: true, small: 10 }).alternatives.map((x) => x.task_id), ['guitar', 'plants']);
+});
+
+test('easyNow: the light tasks that can be done now, of the time now, in the tie order, with what is left of each', () => {
+  const plants = task('plants', { title: 'Water the plants', category: 'personal', duration_minutes: 15, min_chunk_minutes: 15, priority: 'high' });
+  const call = task('call', { title: 'Call the bank', category: 'personal', duration_minutes: 25, min_chunk_minutes: 15 });
+  const guitar = task('guitar', { title: 'Guitar', category: 'personal' });
+  const inp = input({ tasks: [call, guitar, plants, mail] });
+  const p = plan();
+  const obligations = obligationsOf(inp, p);
+  assert.deepEqual(easyNow(inp, p, obligations), [{ id: 'plants', title: 'Water the plants', minutes: 15 }, { id: 'call', title: 'Call the bank', minutes: 25 }]);
+  assert.deepEqual(easyNow(inp, p, obligations, { small: 20 }).map((t) => t.id), ['plants']);
+  const work = input({ tasks: [call, mail], now: at(0, 10) });
+  assert.deepEqual(easyNow(work, p, obligationsOf(work, p)).map((t) => t.id), ['mail'], 'in work hours, work');
 });

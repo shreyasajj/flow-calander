@@ -4,7 +4,8 @@ process.env.TZ = 'UTC';
 // hour. Derived, never stored, never asked of the model.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lightOf, LIGHT_KINDS, LIGHT_KIND_MAX, SMALL_DEFAULT } from '../../src/energy.js';
+import { lightOf, LIGHT_KINDS, LIGHT_KIND_MAX, SMALL_DEFAULT, LOW_WORDS, lowAgainWords, NORMAL_WORDS, NOTHING_EASY, easyWords } from '../../src/energy.js';
+import { NEVER } from '../../src/nudge-words.js';
 
 test('the table of light and not', () => {
   assert.deepEqual([LIGHT_KINDS, LIGHT_KIND_MAX, SMALL_DEFAULT], [['admin', 'household', 'errand'], 60, 30]);
@@ -26,4 +27,17 @@ test('the table of light and not', () => {
   assert.equal(lightOf({ context: 'work_computer' }, 20, { small: 15 }), false);
   assert.equal(lightOf({ context: 'work_computer' }, 40, { small: 45 }), true);
   assert.equal(lightOf({ context: 'admin' }, 50, { small: 15 }), true, 'a light kind up to an hour, whatever the small task');
+});
+
+test('the words of a tired day obey the word rules (UP13)', () => {
+  const neverIn = (sentence) => NEVER.filter((w) => new RegExp(`(^|[^a-z’'])${w.replace(/'/g, '[\'’]')}([^a-z]|$)`, 'i').test(sentence.replace(/‘[^’]*’/g, '')));
+  const at = Date.UTC(2030, 0, 8, 9);
+  const sentences = [LOW_WORDS, lowAgainWords(at), NORMAL_WORDS, NOTHING_EASY, easyWords([]), easyWords([], { freeUntil: at }),
+    easyWords([{ title: 'Pay the invoice', minutes: 15 }]), easyWords([{ title: 'A', minutes: 5 }, { title: 'B', minutes: 30 }], { home: 'At home: trash, about 5 minutes.' })];
+  for (const s of sentences) {
+    assert.deepEqual(neverIn(s), [], s);
+    assert.match(s, /^[A-Z‘].*\.$/, s);
+    assert.doesNotMatch(s, /!/, s);
+  }
+  assert.equal(lowAgainWords(at), 'You said so at 9 AM. Nothing was changed.');
 });

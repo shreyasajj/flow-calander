@@ -557,3 +557,93 @@ describe('a name that fits two: asked once, answered from anywhere (Phase 9 Task
     assert.equal(look('SELECT earliest_start_ts FROM tasks WHERE id = ?', task.id)[0].earliest_start_ts, null);
   });
 });
+
+describe('a tired day, said (Phase 10 Task 7)', () => {
+  const look = (sql, ...args) => {
+    const db = new Database(path.join(server.dataDir, 'flow.db'), { readonly: true });
+    try {
+      return db.prepare(sql).all(...args);
+    } finally {
+      db.close();
+    }
+  };
+  const energy = () => look('SELECT * FROM day_energy');
+  const actions = () => look("SELECT verb, summary, actor FROM journal WHERE kind = 'action' ORDER BY rowid");
+  const plans = () => JSON.stringify([look('SELECT id FROM plans ORDER BY rowid'), look('SELECT * FROM schedule_blocks ORDER BY id')]);
+  beforeEach(async () => {
+    if (energy().length) await send('POST', '/day/energy', { level: 'normal' });
+  });
+
+  test('"I\'m tired" is one act, said twice it writes once, and "undo that" ends it; no plan stored', async () => {
+    await send('POST', '/tasks', { title: 'Design the logo', duration_minutes: 180 });
+    const planned = plans();
+    const tired = await sayIt("I'm tired");
+    assert.equal(tired.status, 200);
+    assert.match(tired.data.spoken, /^Taking it easy today\. What has a date stays where it is\. /);
+    assert.deepEqual([tired.data.results[0].topic, tired.data.results[0].action], ['energy_low', 'updated']);
+    assert.equal(energy().length, 1);
+    const count = actions().length;
+    assert.deepEqual(actions().at(-1), { verb: 'energy.set', summary: 'Taking it easy today', actor: 'user' });
+    const again = await sayIt("I'm tired");
+    assert.equal(again.data.spoken, 'I did that a moment ago: taking it easy today. Nothing more was changed.');
+    const other = await sayIt("I didn't sleep well");
+    assert.match(other.data.spoken, /^You said so at .+\. Nothing was changed\. /);
+    assert.equal(actions().length, count);
+    const back = await sayIt('undo that');
+    assert.equal(back.data.results[0].topic, 'undo');
+    assert.deepEqual(energy(), []);
+    assert.equal(plans(), planned);
+  });
+
+  test('"I\'m feeling productive" on an ordinary day writes nothing and says what to do; on a tired one it ends it', async () => {
+    const count = actions().length;
+    const ordinary = await sayIt("I'm feeling productive");
+    assert.deepEqual([ordinary.status, ordinary.data.results[0].action], [200, 'none']);
+    assert.doesNotMatch(ordinary.data.spoken, /Back to the plan/);
+    assert.equal(actions().length, count);
+    await sayIt("I'm exhausted");
+    const back = await sayIt('I feel rested');
+    assert.match(back.data.spoken, /^Back to the plan\. /);
+    assert.deepEqual(energy(), []);
+  });
+
+  test('"I want something easy" stores a command row and nothing else (UP10)', async () => {
+    await send('POST', '/tasks', { title: 'Pay the invoice', duration_minutes: 15, min_chunk_minutes: 15 });
+    const rev = (await server.api('/revision')).data.revision;
+    const before = JSON.stringify([actions(), plans(), energy()]);
+    const asked = await sayIt('I want something easy');
+    assert.equal(asked.status, 200);
+    assert.equal(asked.data.results[0].topic, 'easy_now');
+    assert.match(asked.data.spoken, /^(?:Easy now: ‘Pay the invoice’, 15 minutes\.|Nothing easy is open right now\.)/);
+    assert.equal((await server.api('/revision')).data.revision, rev);
+    assert.equal(JSON.stringify([actions(), plans(), energy()]), before);
+  });
+
+  test('"I need a break" clears the break\'s length and says until when; with a session running it pauses', async () => {
+    const brk = await sayIt('I need a break');
+    assert.equal(brk.status, 200);
+    assert.equal(brk.data.results[0].topic, 'time_off');
+    if (brk.data.results[0].action === 'created') {
+      assert.match(brk.data.spoken, /^The next 45 minutes are yours until /);
+      const ev = brk.data.results[0].data.event;
+      assert.equal(ev.end_ts - ev.start_ts, 45 * MIN);
+      await sayIt('undo that');
+    } else assert.match(brk.data.spoken, /Nothing was changed|I have not changed anything/);
+    const task = (await send('POST', '/tasks', { title: 'Write the chapter', duration_minutes: 120 })).data.task;
+    assert.equal((await send('POST', '/focus/start', { task_id: task.id })).status, 201);
+    const pause = await sayIt('I need a break');
+    assert.equal(pause.data.results[0].topic, 'focus_pause');
+    assert.equal(look("SELECT state FROM focus_sessions WHERE open = 1")[0].state, 'paused');
+    await send('POST', '/focus/abandon');
+  });
+
+  test('after "I\'m tired", "move that to tomorrow" moves the task it named', async () => {
+    const task = (await send('POST', '/tasks', { title: 'Sort the receipts', duration_minutes: 20, min_chunk_minutes: 15 })).data.task;
+    const tired = await sayIt("I'm so tired");
+    const named = tired.data.results[0].items;
+    assert.deepEqual(named.map((x) => x.id), [task.id], 'work hours span the day: the one task is named');
+    const moved = await sayIt('move that to tomorrow');
+    assert.equal(moved.data.results[0].topic, 'task_defer');
+    assert.equal(look("SELECT entity_id FROM journal WHERE verb = 'task.defer' ORDER BY rowid DESC LIMIT 1")[0].entity_id, task.id);
+  });
+});

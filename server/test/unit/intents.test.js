@@ -11,6 +11,7 @@ import { normalizeUtterance, matchIntent, resolveIntent, sayTime, runIntent, len
 import { ProjectError } from '../../src/projects-store.js';
 import { UndoError } from '../../src/undo.js';
 import { readUpkeep, markDone } from '../../src/upkeep-store.js';
+import { readEnergy, setEnergy } from '../../src/energy-store.js';
 
 /** Tuesday 8 January 2030, 13:00 UTC. */
 const NOW = Date.UTC(2030, 0, 8, 13);
@@ -1769,4 +1770,94 @@ test('Phase 10: "what needs doing at home" in each state of the list; it writes 
   assert.equal(ask('what needs doing at home').spoken, 'At home today: kitchen and laundry, about 20 minutes. Past its longest gap: deep clean, about an hour.');
   db.prepare('UPDATE upkeep_items SET last_done_at = ?').run(NOW);
   assert.equal(ask('what needs doing at home').spoken, 'Nothing at home needs doing today.');
+});
+
+// ---------- Phase 10 Task 7: tired, productive, something easy, a break ----------
+
+test('Phase 10: each sentence of R-18-04 is recognised, and its near misses are thoughts', () => {
+  const forms = {
+    energy_low: ["I'm tired", "I'm so tired today", 'I am exhausted', 'I feel worn out', "I'm feeling really wiped out", "I'm low on energy", "I didn't sleep well", 'I did not sleep enough last night',
+      'I slept badly', 'I slept badly last night', 'I have no energy today', 'I feel very tired'],
+    energy_normal: ["I'm feeling productive", 'I am feeling better', 'I feel rested', 'I feel good', "I'm full of energy", "I'm rested", "I'm not tired anymore", 'I am not tired any more', 'back to normal'],
+    easy_now: ['I want something easy', 'I want to do something light', "what's something small to do", 'give me something simple', 'anything easy', 'something easy to do', "what can I do that's easy", 'what is something easy'],
+    time_off: ['I need a break', "I'm not ready", 'I am not ready to start', "I'm not ready yet", "I'm not ready to start yet"],
+  };
+  for (const [intent, sentences] of Object.entries(forms)) for (const s of sentences) assert.equal(matchIntent(s), intent, s);
+  for (const s of ["I'm tired of this project", 'I need a break from the report', "I'm good", "I'm fine", 'The kids are tired', 'I am tired of waiting for the plumber to call back', "I'm not ready for the meeting"]) {
+    assert.equal(matchIntent(s), null, s);
+  }
+  assert.equal(matchIntent("I'm awake"), 'day_start');
+  // With a session running, "I need a break" pauses it; "not ready" is time off still.
+  const { db, task } = setup();
+  const id = task('Report');
+  db.prepare("INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, until, settled_at, created_at) VALUES ('s1', ?, 'running', 1, ?, ?, ?, ?, ?)").run(id, NOW - 60000, NOW + 3600000, NOW + 3600000, NOW, NOW);
+  assert.equal(resolveIntent(db, 'time_off', 'I need a break', NOW), 'focus_pause');
+  assert.equal(resolveIntent(db, 'time_off', "I'm not ready yet", NOW), 'time_off');
+  assert.equal(resolveIntent(db, 'time_off', 'clear the next hour', NOW), 'time_off');
+});
+
+/** A next action for the energy answers: one task, no alternatives. */
+const NEXT = {
+  next_action: { kind: 'task', task_id: 't1', title: 'Report', until: NOW + 3600000, reason: [{ term: 'easy_now' }, { term: 'fits_before', at: NOW + 3600000 }], alternatives: [] },
+  status: 'confirmed', unknowns: [], freedom: {},
+};
+const energyDeps = (db, over = {}) => {
+  let n = 0;
+  const reads = [];
+  return {
+    now: NOW,
+    energy: (now) => readEnergy(db, now),
+    setEnergy: (now, level) => setEnergy(db, now, level, { actor: 'user' }, { makeId: () => `e${++n}` }),
+    today: (now) => {
+      reads.push(readEnergy(db, now).low);
+      return NEXT;
+    },
+    reads,
+    ...over,
+  };
+};
+
+test('Phase 10: "I\'m tired" is said once; "I\'m feeling productive" ends it, or only says what to do', () => {
+  const { db } = setup();
+  const deps = energyDeps(db);
+  const tired = runIntent(db, 'energy_low', { ...deps, text: "I'm tired" });
+  assert.equal(tired.spoken, 'Taking it easy today. What has a date stays where it is. Start ‘Report’ now. It is easy, for a tired day. It fits before 2 PM.');
+  assert.deepEqual([tired.results[0].topic, tired.results[0].action, tired.results[0].items.map((i) => i.id)], ['energy_low', 'updated', ['t1']]);
+  assert.equal(tired.results[0].data.journal.summary, 'Taking it easy today');
+  assert.deepEqual(deps.reads, [true], 'the next action is read after low is set');
+  const again = runIntent(db, 'energy_low', { ...deps, now: NOW + 600000, text: "I didn't sleep well" });
+  assert.equal(again.spoken, 'You said so at 1 PM. Nothing was changed. Start ‘Report’ now. It is easy, for a tired day. It fits before 2 PM.');
+  assert.equal(again.results[0].action, 'none');
+  const back = runIntent(db, 'energy_normal', { ...deps, text: "I'm feeling productive" });
+  assert.match(back.spoken, /^Back to the plan\. Start ‘Report’ now\./);
+  assert.deepEqual([back.results[0].topic, back.results[0].action, back.results[0].data.journal.summary], ['energy_normal', 'updated', 'Back to normal']);
+  const ordinary = runIntent(db, 'energy_normal', { ...deps, text: "I'm feeling productive" });
+  assert.match(ordinary.spoken, /^Start ‘Report’ now\./);
+  assert.deepEqual([ordinary.results[0].action, ordinary.results[0].data.journal], ['none', null]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM journal WHERE kind = 'action'").get().n, 2);
+});
+
+test('Phase 10: "I want something easy": at most two, with their minutes; at home in own time; nothing easy, and until when it is free', () => {
+  const { db } = setup();
+  const ask = (easy) => runIntent(db, 'easy_now', { now: NOW, text: 'I want something easy', easy: () => easy });
+  const two = ask({ tasks: [{ id: 't1', title: 'Pay the invoice', minutes: 15 }, { id: 't2', title: 'Water the plants', minutes: 10 }], home: null, free_until: null });
+  assert.equal(two.spoken, 'Easy now: ‘Pay the invoice’, 15 minutes, or ‘Water the plants’, 10 minutes.');
+  assert.deepEqual([two.results[0].topic, two.results[0].action, two.results[0].items.map((i) => i.id)], ['easy_now', 'found', ['t1', 't2']]);
+  const one = ask({ tasks: [{ id: 't1', title: 'Pay the invoice', minutes: 15 }], home: 'At home: trash and dishes, about 10 minutes.', free_until: null });
+  assert.equal(one.spoken, 'Easy now: ‘Pay the invoice’, 15 minutes. At home: trash and dishes, about 10 minutes.');
+  assert.equal(ask({ tasks: [], home: null, free_until: null }).spoken, 'Nothing easy is open right now.');
+  assert.equal(ask({ tasks: [], home: null, free_until: Date.UTC(2030, 0, 8, 15) }).spoken, 'Nothing easy is open right now. Nothing is due before 3 PM.');
+});
+
+test('Phase 10: "I need a break" and "I\'m not ready" take the break\'s length from the profile', () => {
+  const { db } = setup();
+  const asked = [];
+  const take = (now, query) => {
+    asked.push(query);
+    throw Object.assign(new Error('x'), { fields: { span: 'none' } });
+  };
+  runIntent(db, 'time_off', { now: NOW, text: 'I need a break', take });
+  runIntent(db, 'time_off', { now: NOW, text: "I'm not ready yet", take });
+  runIntent(db, 'time_off', { now: NOW, text: 'clear the next hour', take });
+  assert.deepEqual(asked, [{ minutes: 45 }, { minutes: 45 }, { minutes: 60 }]);
 });
