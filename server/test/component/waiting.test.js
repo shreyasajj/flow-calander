@@ -295,6 +295,18 @@ describe('a wait on a task', () => {
     await cleanup([draft.id, review.id]);
   });
 
+  test('after the awaited task is deleted, a wait on a person is set and cleared on the task after it (its line names no deleted task)', async () => {
+    const { draft, review } = await pair();
+    await send('DELETE', `/tasks/${draft.id}`);
+    const on = await patch(review.id, { waiting_on: 'Sam' });
+    assert.equal(on.status, 200, JSON.stringify(on.data));
+    const line = (id) => read((db) => db.prepare('SELECT verb, summary FROM journal WHERE id = ?').get(id));
+    assert.deepEqual(line(on.data.journal.id), { verb: 'task.wait', summary: '‘Review’ waits on Sam' });
+    const off = await patch(review.id, { waiting_on: null });
+    assert.deepEqual(line(off.data.journal.id), { verb: 'task.release', summary: '‘Review’ no longer waits' });
+    await cleanup([review.id]);
+  });
+
   test('clearing after_task_id plans it in that reply, as task.release', async () => {
     const { draft, review } = await pair();
     const r = await patch(review.id, { after_task_id: null });

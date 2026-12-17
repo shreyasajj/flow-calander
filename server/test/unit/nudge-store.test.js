@@ -1109,3 +1109,18 @@ test('8b: the wait service puts a task after another, refuses a circle, names a 
   const off = waitOn(db, T0 + 4 * MIN, deps, 'a', { waiting_on: null, after_task_id: null });
   assert.deepEqual([verbOf(off.journal), off.journal.summary, off.task.waiting_since, on.task.waiting_since], ['task.release', '‘A’ no longer waits', null, T0]);
 });
+
+test('8b: a task after one since deleted or done: its wait is said without it, and ending the person\'s wait is a release', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }, { id: 'c', title: 'C' }] });
+  const verbOf = (j) => db.prepare('SELECT verb FROM journal WHERE id = ?').get(j.id).verb;
+  waitOn(db, T0, deps, 'a', { after_task_id: 'b' });
+  waitOn(db, T0, deps, 'c', { after_task_id: 'b' });
+  db.prepare("DELETE FROM tasks WHERE id = 'b'").run();
+  const on = waitOn(db, T0 + MIN, deps, 'a', { waiting_on: 'Sam' });
+  assert.deepEqual([verbOf(on.journal), on.journal.summary], ['task.wait', '‘A’ waits on Sam']);
+  const off = waitOn(db, T0 + 2 * MIN, deps, 'a', { waiting_on: null });
+  assert.deepEqual([verbOf(off.journal), off.journal.summary], ['task.release', '‘A’ no longer waits']);
+  db.prepare("INSERT INTO tasks (id, title, status, created_at) VALUES ('d', 'D', 'done', 1)").run();
+  db.prepare("UPDATE tasks SET after_task_id = 'd' WHERE id = 'c'").run();
+  assert.equal(waitOn(db, T0 + 3 * MIN, deps, 'c', { waiting_on: 'Ann' }).journal.summary, '‘C’ waits on Ann');
+});

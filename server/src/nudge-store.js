@@ -385,7 +385,7 @@ function waitAct(db, now, deps, task, fields, { verb, summary, actor, captureId 
 /** It's here: the person's wait cleared (task.release; task.wait when it still waits on a task). */
 function releaseWait(db, now, deps, task, { actor, captureId }) {
   const fields = waitFields(task, { waiting_on: null }, now);
-  const after = fields.after_task_id && db.prepare('SELECT title FROM tasks WHERE id = ?').get(fields.after_task_id)?.title;
+  const after = fields.after_task_id && db.prepare("SELECT title FROM tasks WHERE id = ? AND status IN ('todo', 'in_progress')").get(fields.after_task_id)?.title;
   const summary = after ? waitSummary({ title: task.title, after }) : releaseSummary(task.title);
   return waitAct(db, now, deps, task, fields, { verb: after ? 'task.wait' : 'task.release', summary, actor, captureId });
 }
@@ -402,9 +402,11 @@ export function waitOn(db, now, deps, taskId, body, { actor = 'user', captureId 
     const byId = db.prepare('SELECT * FROM tasks WHERE id = ?');
     const task = byId.get(taskId);
     const fields = waitFields(task, body, now, { get: (id) => byId.get(id) });
-    if (fields.waiting_on === null && fields.after_task_id === null) return waitAct(db, now, deps, task, fields, { verb: 'task.release', summary: releaseSummary(task.title), actor, captureId });
+    // The task it is after, named only while that one is open (a done or deleted one holds nothing).
+    const awaited = fields.after_task_id && byId.get(fields.after_task_id);
+    const after = awaited && ['todo', 'in_progress'].includes(awaited.status) ? awaited.title : null;
+    if (fields.waiting_on === null && after === null) return waitAct(db, now, deps, task, fields, { verb: 'task.release', summary: releaseSummary(task.title), actor, captureId });
     const same = (task.waiting_on ?? null) === fields.waiting_on && (task.after_task_id ?? null) === fields.after_task_id;
-    const after = fields.after_task_id && byId.get(fields.after_task_id).title;
     const summary = !same ? waitSummary({ title: task.title, on: fields.waiting_on, after })
       : fields.follow_up_ts === null ? `No follow-up for ${quoted(task.title)}` : followUpSummary(task.title, fields.follow_up_ts);
     return waitAct(db, now, deps, task, fields, { verb: 'task.wait', summary, actor, captureId });

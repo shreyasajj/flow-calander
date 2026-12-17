@@ -223,12 +223,17 @@ function taskEdit(existing, next) {
   const words = [...new Set(changed.map((k) => FIELD_WORDS[k]))];
   return { verb: 'task.update', summary: `${quoted(next.title)} changed${words.length ? `: ${words.join(', ')}` : ''}` };
 }
-/** A change of the wait alone: "‘Report’ waits on Sam", "Follow-up for ‘Report’ on Friday 18 December", "‘Report’ no longer waits". */
+/** The title of the task `id` names while that one is open (a wait on it is in force), else null. */
+const awaitedTitle = (id) => (id == null ? null : db.prepare("SELECT title FROM tasks WHERE id = ? AND status IN ('todo', 'in_progress')").get(id)?.title ?? null);
+/**
+ * A change of the wait alone: "‘Report’ waits on Sam", "Follow-up for ‘Report’ on Friday 18 December",
+ * "‘Report’ no longer waits" (also when the task it was after is done or deleted: nothing waits after it).
+ */
 function waitEdit(existing, next) {
-  if (next.waiting_on === null && next.after_task_id === null) return { verb: 'task.release', summary: releaseSummary(next.title) };
+  const after = awaitedTitle(next.after_task_id);
+  if (next.waiting_on === null && after === null) return { verb: 'task.release', summary: releaseSummary(next.title) };
   const same = (existing.waiting_on ?? null) === next.waiting_on && (existing.after_task_id ?? null) === next.after_task_id;
   if (same) return { verb: 'task.wait', summary: next.follow_up_ts === null ? `No follow-up for ${quoted(next.title)}` : followUpSummary(next.title, next.follow_up_ts) };
-  const after = next.after_task_id === null ? null : db.prepare('SELECT title FROM tasks WHERE id = ?').get(next.after_task_id).title;
   return { verb: 'task.wait', summary: waitSummary({ title: next.title, on: next.waiting_on, after }) };
 }
 
