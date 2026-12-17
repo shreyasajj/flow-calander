@@ -2,7 +2,7 @@ process.env.TZ = 'UTC';
 // Unit: what a nudge says (src/nudge-words.js), from its kind, its reason and its subject's title.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nudgeWords, saidBack, quietWords, becauseWords, quote, NEVER, LIMITS, NO_LONGER } from '../../src/nudge-words.js';
+import { nudgeWords, saidBack, quietWords, becauseWords, quote, NEVER, LIMITS, NO_LONGER, movedWords } from '../../src/nudge-words.js';
 import { KINDS } from '../../src/nudges.js';
 
 /** Monday 7 January 2030 is day 0; times in UTC. */
@@ -131,6 +131,7 @@ function* everySentence() {
   }
   for (const until of [null, NOW + 60000, at(0, 23, 30), at(2, 9)]) yield { kind: 'quiet', part: 'said', text: quietWords(until, NOW), title: '' };
   yield { kind: 'gone', part: 'said', text: NO_LONGER, title: '' };
+  for (const title of ['Report', '']) yield { kind: 'gone', part: 'said moved', text: movedWords(quote(title)), title };
 }
 
 /** The sentence with every quoted title taken out. */

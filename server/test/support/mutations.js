@@ -648,4 +648,10 @@ export const MUTATIONS = {
     edits: [['src/waiting.js', "  const before = was('waiting_on') !== null || inForce(was('after_task_id'));", "  const before = was('waiting_on') !== null || was('after_task_id') !== null;"]],
     must: ['review M3: a wait on a task that is done or gone is no wait: a person named after it begins a wait now'],
   },
+  'It\'s here on an expired row does nothing': {
+    file: 'nudge-store.test.js',
+    edits: [['src/nudge-store.js', '    if (gone && !acts && !waitVerb) return', '    if (gone && !acts) return']],
+    must: ['review M4: It\'s here pressed after the row expired or was withdrawn is carried out while the wait holds, and undone whole',
+      'review M4: Ask in a week on an expired row is carried out while its time is the one it named; moved since, it says it waits and to open Flow'],
+  },
 };

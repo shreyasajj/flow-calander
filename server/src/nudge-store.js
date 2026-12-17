@@ -4,7 +4,7 @@
 // line for a pass; an answer that changes the owner's data is an ordinary act with its own line.
 // Takes the database as an argument; never imports ./db.js. deps = planInput's deps + { emit }.
 import { wantedNudges, decide, applyDecision, contextOf, answerFields, alarmsOf, workableFacts, askAgainAt, ANSWERS, HELD_UNWORKABLE, FINAL, TIME_OFF } from './nudges.js';
-import { nudgeWords, actionsOf, saidBack, quietWords, becauseWords, quote, NO_LONGER } from './nudge-words.js';
+import { nudgeWords, actionsOf, saidBack, quietWords, becauseWords, quote, movedWords, NO_LONGER } from './nudge-words.js';
 import { readFacts, dayEndOf } from './today.js';
 import { planInput, sessionsForPlan, actOn } from './scheduler.js';
 import { getKv, setKv, deleteKv, revision, readPlan } from './plan-store.js';
@@ -270,14 +270,21 @@ export function answerNudge(db, now, deps, { id, verb, via = 'page', actor = 'us
     if (row.status === 'answered' && !(acts && row.answer !== verb)) {
       return { ok: true, already: true, said: saidBack(row.answer, row, { now, silencedUntil: row.silenced_until, dayEnd, titles: words }), nudge: viewOf(row, titles, now), journal: null };
     }
+    // It's here and Ask in a week name a wait, not a moment: carried out whatever became of the row
+    // (expired, withdrawn, resolved) while that wait holds (review M4); judged below.
+    const waitVerb = verb === 'arrived' || verb === 'later';
     const gone = FINAL.has(row.status) || now >= row.expires_at;
-    if (gone && !acts) return { ok: true, already: false, said: NO_LONGER, nudge: viewOf(row, titles, now), journal: null };
+    if (gone && !acts && !waitVerb) return { ok: true, already: false, said: NO_LONGER, nudge: viewOf(row, titles, now), journal: null };
     let extra = {};
     let journal = null;
-    if (verb === 'arrived' || verb === 'later') {
-      // Only for the wait the row named (rule 7): else nothing is written.
+    if (waitVerb) {
+      // Only for the wait the row named (rule 7): else nothing is written. Ask in a week for a wait that
+      // holds but whose follow-up was moved since says so, and where to change it.
       const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(row.subject_id);
-      if (!holdsWait(task, row, verb)) return { ok: true, already: false, said: NO_LONGER, nudge: viewOf(row, titles, now), journal: null };
+      if (!holdsWait(task, row, verb)) {
+        const said = verb === 'later' && holdsWait(task, row, 'arrived') ? movedWords(quote(words[row.subject_id])) : NO_LONGER;
+        return { ok: true, already: false, said, nudge: viewOf(row, titles, now), journal: null };
+      }
       ({ journal, ...extra } = (verb === 'arrived' ? releaseWait : askLater)(db, now, deps, task, { actor, captureId }));
     } else if (verb === 'start') {
       const r = startSession(db, now, deps, { taskId: row.subject_id, actor, captureId });

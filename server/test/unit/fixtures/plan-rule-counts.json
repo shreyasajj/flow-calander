@@ -4489,8 +4489,8 @@
    "3306ceffbda5"
   ],
   "PJ18 a wait begun on an undated task that is not held leaves no block of it ahead": [
-   106,
-   "d356fc438f33"
+   107,
+   "ad2547aaa980"
   ],
   "N33 a follow-up is said once, at its time or after, and only for a wait that holds": [
    137,
@@ -4505,8 +4505,8 @@
    "766b79168069"
   ],
   "PJ23 no circle is made but by an undo; a task on a circle is planned when the rest of the rule allows": [
-   39,
-   "15c793fa86bd"
+   36,
+   "65c878dc2496"
   ],
   "tally an open task unplaced with a fresh plan": [
    0

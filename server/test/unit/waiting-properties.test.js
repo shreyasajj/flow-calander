@@ -26,7 +26,7 @@ import { startSession, changeSession, closeFor, planAfter, SessionError } from '
 import { changeProject, listProjects, withNotPlanned } from '../../src/projects-store.js';
 import { readOpenLoops } from '../../src/loops-store.js';
 import { WaitError } from '../../src/waiting.js';
-import { NO_LONGER } from '../../src/nudge-words.js';
+import { NO_LONGER, movedWords, quote } from '../../src/nudge-words.js';
 import { seeded, checkRuleCounts } from '../support/plan-corpus.js';
 import { ledger, NOT_JUDGED } from '../support/ledger.js';
 
@@ -627,8 +627,9 @@ function walk(seed) {
   function answerBoth(label, r, verb) {
     const t = row(r.subject_id);
     const named = JSON.parse(r.reason).find((x) => x.term === 'waiting');
-    const holds = t && ['todo', 'in_progress'].includes(t.status) && t.waiting_on != null && t.waiting_since === named?.since
-      && t.waiting_on.toLowerCase() === String(named.on).toLowerCase() && (verb !== 'later' || String(t.follow_up_ts) === r.fact);
+    const same = t && ['todo', 'in_progress'].includes(t.status) && t.waiting_on != null && t.waiting_since === named?.since
+      && t.waiting_on.toLowerCase() === String(named.on).toLowerCase();
+    const holds = same && (verb !== 'later' || String(t.follow_up_ts) === r.fact);
     const twin = new Database(db.serialize());
     twin.pragma('foreign_keys = ON');
     const before = changes(db);
@@ -652,12 +653,16 @@ function walk(seed) {
         assert.equal(page.already, true, `${label}: a second call reports the first`);
         assert.equal(changes(db), before, `${label}: and writes nothing`);
         L.tally(`a follow-up answered twice: ${verb}`);
-      } else if (!holds && !FINAL_ROW.has(r.status)) {
-        assert.equal(page.said, NO_LONGER, `${label}: ${r.id} for a wait that changed`);
-        assert.equal(relayed.said, NO_LONGER, label);
+      } else if (!holds) {
+        // Whatever became of the row (review M4): the wait it named decides. Ask in a week for a wait
+        // that holds with its follow-up moved says it waits; anything else no longer applies.
+        const moved = same && verb === 'later';
+        assert.equal(page.said, moved ? movedWords(quote(t.title)) : NO_LONGER, `${label}: ${r.id} for a wait that changed`);
+        assert.equal(relayed.said, moved ? movedWords('this') : NO_LONGER, label);
+        assert.equal(changes(db), before, `${label}: and writes nothing`);
         L.tally('a follow-up answered after the wait changed');
-      } else if (holds && !FINAL_ROW.has(r.status) && now < r.expires_at) {
-        L.tally(`a follow-up answered: ${verb}`);
+      } else {
+        L.tally(FINAL_ROW.has(r.status) || now >= r.expires_at ? 'a follow-up answered after its row was gone' : `a follow-up answered: ${verb}`);
         if (page.journal) lines.push(page.journal.id);
       }
       const [a, b] = [stripped(twin), stripped(db)];
@@ -675,7 +680,7 @@ const FINAL_ROW = new Set(['answered', 'withdrawn', 'resolved', 'expired', 'base
 const TALLIES = ['a wait on a person begun', 'a follow-up set', 'a wait on a person cleared', 'a wait on a task begun', 'a wait across projects', 'a circle refused', 'a dated task made to wait',
   'the awaited task ended: done', 'the awaited task ended: complete', 'the awaited task ended: delete', 'a task reopened', 'a circle brought back by an undo', 'a session on a waiting task',
   'a follow-up said', 'a follow-up said quietly', 'a follow-up held', 'a follow-up answered: arrived', 'a follow-up answered: later', 'a follow-up answered twice: arrived', 'a follow-up answered twice: later',
-  'a follow-up answered after the wait changed', 'the open loops read complete', 'the open loops read not complete', 'a mark: blocked', 'a mark: no_next', 'a mark: no_time_ahead', 'a mark: untouched',
+  'a follow-up answered after the wait changed', 'a follow-up answered after its row was gone', 'the open loops read complete', 'the open loops read not complete', 'a mark: blocked', 'a mark: no_next', 'a mark: no_time_ahead', 'a mark: untouched',
   'a mark: nearly_done', 'a wait undone', 'a release judged against a fresh plan', 'an undo', 'a restart', 'an open task unplaced with a fresh plan', 'a home: starts_later', 'a home: plan_due', 'a home: date_does_not_fit', 'active projects read', 'active projects with no time ahead'];
 
 test('the walk is not trivial', () => {

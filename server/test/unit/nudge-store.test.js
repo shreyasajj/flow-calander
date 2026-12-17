@@ -1035,6 +1035,48 @@ test('either answered twice reports the first', () => {
   assert.deepEqual(taskRow(db, 'report'), before);
 });
 
+test('review M4: It\'s here pressed after the row expired or was withdrawn is carried out while the wait holds, and undone whole', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  waits(db, deps, 'report', T0 + H);
+  const row = saidFollowUp(db, deps);
+  const late = T0 + H + 25 * H;
+  pass(db, late, deps);
+  assert.equal(db.prepare('SELECT status FROM nudges WHERE id = ?').get(row.id).status, 'expired');
+  const out = answerNudge(db, late + MIN, deps, { id: row.id, verb: 'arrived', via: 'phone' });
+  assert.deepEqual([out.said, out.already, out.nudge.status, out.nudge.answer], ['OK. ‘Report’ no longer waits.', false, 'answered', 'arrived']);
+  assert.equal(taskRow(db, 'report').waiting_on, null);
+  assert.ok(out.schedule.blocks.some((b) => b.task_id === 'report'), 'planned in that reply');
+  undo(db, out.journal.id, late + 2 * MIN, deps);
+  assert.deepEqual(taskRow(db, 'report'), { status: 'todo', waiting_on: 'Sam', waiting_since: T0 - 2 * DAY, follow_up_ts: T0 + H, after_task_id: null });
+  // A row withdrawn because its follow-up moved in the form: It's here still names this wait.
+  const two = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  waits(two.db, two.deps, 'report', T0 + H);
+  const said = saidFollowUp(two.db, two.deps);
+  waitOn(two.db, T0 + H + MIN, two.deps, 'report', { follow_up_ts: T0 + 3 * DAY });
+  pass(two.db, T0 + H + 2 * MIN, two.deps);
+  assert.equal(answerNudge(two.db, T0 + H + 3 * MIN, two.deps, { id: said.id, verb: 'arrived' }).said, 'OK. ‘Report’ no longer waits.');
+});
+
+test('review M4: Ask in a week on an expired row is carried out while its time is the one it named; moved since, it says it waits and to open Flow', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  waits(db, deps, 'report', T0 + H);
+  const row = saidFollowUp(db, deps);
+  const late = T0 + H + 25 * H;
+  pass(db, late, deps);
+  const out = answerNudge(db, late, deps, { id: row.id, verb: 'later' });
+  assert.equal(out.said, "OK. I'll ask on Tuesday 15 January.");
+  assert.equal(taskRow(db, 'report').follow_up_ts, late + 7 * DAY);
+  const two = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  waits(two.db, two.deps, 'report', T0 + H);
+  const said = saidFollowUp(two.db, two.deps);
+  waitOn(two.db, T0 + H + MIN, two.deps, 'report', { follow_up_ts: T0 + 3 * DAY });
+  const before = changes(two.db);
+  const moved = answerNudge(two.db, late, two.deps, { id: said.id, verb: 'later' });
+  assert.deepEqual([moved.said, moved.journal, changes(two.db)], ['‘Report’ waits, and its follow-up was set to another time since. Open Flow to change it.', null, before]);
+  const unnamed = answerNudge(two.db, late, two.deps, { id: said.id, verb: 'later', via: 'home_assistant', named: false });
+  assert.equal(unnamed.said, 'This waits, and its follow-up was set to another time since. Open Flow to change it.');
+});
+
 test('review M3: a follow-up said for Sam does not release a wait changed to Bob', () => {
   const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
   waits(db, deps, 'report', T0 + H);
@@ -1057,7 +1099,6 @@ test('the wait released and begun again since: "That one no longer applies." and
     ['released', "UPDATE tasks SET waiting_on = NULL, follow_up_ts = NULL, waiting_since = NULL WHERE id = 'report'", 'arrived'],
     ['done', "UPDATE tasks SET status = 'done' WHERE id = 'report'", 'arrived'],
     ['deleted', "DELETE FROM tasks WHERE id = 'report'", 'later'],
-    ['another time', `UPDATE tasks SET follow_up_ts = ${T0 + 3 * DAY} WHERE id = 'report'`, 'later'],
   ]) {
     const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
     waits(db, deps, 'report', T0 + H);

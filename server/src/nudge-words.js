@@ -15,6 +15,11 @@ export const NEVER = ['missed', 'failed', 'overdue', 'late', 'behind', 'again', 
 export const VERB_TITLES = { start: 'Start', not_now: 'Not now', done: 'Done', ack: 'OK', let_slip: 'Let it slip', arrived: "It's here", later: 'Ask in a week' };
 /** Said to an answer on a nudge that was withdrawn or has expired. */
 export const NO_LONGER = 'That one no longer applies.';
+/**
+ * Ask in a week on a follow-up whose time was moved since (review M4): the task waits, so it does not
+ * "no longer apply"; it is changed in Flow. Names the task only through `name` (quote: "this" unnamed).
+ */
+export const movedWords = (name) => `${capital(name)} waits, and its follow-up was set to another time since. Open Flow to change it.`;
 
 /** The quoted title of a subject; one no longer in Flow is "a task that was removed" (or an event); none, "this". */
 const nameOf = (subject, titles) => {
