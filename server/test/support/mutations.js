@@ -838,7 +838,7 @@ export const MUTATIONS = {
   },
   'a deleted memory is found': {
     file: 'assistant-properties.test.js',
-    edits: [['src/memory-store.js', "const { rows: memories, count } = recall(rows, String(query ?? ''), { limit });",
+    edits: [['src/memory-store.js', "const { rows: memories, count } = recall(rows, String(query ?? ''), { limit, partial });",
       "const { rows: memories, count } = recall([...rows, ...db.prepare(\"SELECT before FROM journal_changes WHERE tbl = 'memories' AND op = 'delete'\").all().map((r) => JSON.parse(r.before))], String(query ?? ''), { limit });"]],
     must: [WALK],
     rules: ['AS9'],
@@ -879,8 +879,8 @@ export const MUTATIONS = {
   },
   'a search writes its words': {
     file: 'component/memories.test.js',
-    edits: [['src/memory-store.js', "  const { rows: memories, count } = recall(rows, String(query ?? ''), { limit });",
-      "  db.prepare(\"INSERT OR REPLACE INTO kv (key, value) VALUES ('search ' || ?, ?)\").run(String(query ?? ''), String(query ?? ''));\n  const { rows: memories, count } = recall(rows, String(query ?? ''), { limit });"]],
+    edits: [['src/memory-store.js', "  const { rows: memories, count } = recall(rows, String(query ?? ''), { limit, partial });",
+      "  db.prepare(\"INSERT OR REPLACE INTO kv (key, value) VALUES ('search ' || ?, ?)\").run(String(query ?? ''), String(query ?? ''));\n  const { rows: memories, count } = recall(rows, String(query ?? ''), { limit, partial });"]],
     must: ['a search that finds nothing is counted, and its words are in no reply, table or log line'],
   },
   'an older client is asked the limit': {

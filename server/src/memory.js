@@ -113,10 +113,15 @@ export const queryStems = (query) => [...new Set(plainWords(query).split(' ').fi
  * The rows that match `query`: each holds at least half (rounded up) of its content words, by stem.
  * Ordered by words matched, then newest; at most `limit` (5 unless asked, at most 20). A query with no
  * content word matches nothing. → { rows, count } (count: how many matched before the cut)
+ * `partial` (the page, as it is typed; review M6): the query's last content word, when no space ends
+ * the query, is also held by any content word of the text that begins with it.
  */
-export function recall(rows, query, { kind, limit = RECALL_LIMIT } = {}) {
+export function recall(rows, query, { kind, limit = RECALL_LIMIT, partial = false } = {}) {
   const want = queryStems(query);
   if (!want.length) return { rows: [], count: 0 };
+  const said = plainWords(query).split(' ').filter((w) => w && !SMALL.has(w));
+  const typing = partial && !/\s$/.test(query) ? said[said.length - 1] : null;
+  const typed = typing && stemPlain(typing);
   const floor = Math.ceil(want.length / 2);
   const wanted = new Set(want);
   const begins = want.map((s) => s.replace(/e$/, ''));
@@ -128,6 +133,8 @@ export function recall(rows, query, { kind, limit = RECALL_LIMIT } = {}) {
     for (const word of own.split(' ')) {
       const s = stemPlain(word);
       if (wanted.has(s)) held.add(s);
+      // A stem, less a final e, begins the word typed, so the fast path above still holds for it.
+      else if (typing && word.startsWith(typing) && !SMALL.has(word)) held.add(typed);
     }
     return { r, n: held.size };
   }).filter((x) => x.n >= floor)

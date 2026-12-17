@@ -232,7 +232,7 @@ From P4 it also has `profile: { "version": 7, "day_shape": true }`: the operatin
 
 From P7a it also has `nudges` (§4e.3).
 
-From 9a it also has `memory: { "count": 12, "searches": 30, "misses": 4 }` (memories kept; searches since the server started, by `GET /api/memories?q=` or by voice, and how many found nothing; never a query's words) and `ai.address_local`: whether the configured model address is on the owner's network (`true`, `false`, or `null` with none; it gates nothing, §4i).
+From 9a it also has `memory: { "count": 12, "searches": 30, "misses": 4 }` (memories kept; searches said since the server started (by voice: `POST /api/say`, `/api/capture`; the page's `GET /api/memories?q=`, run as the owner types, is not counted), and how many found nothing; never a query's words) and `ai.address_local`: whether the configured model address is on the owner's network (`true`, `false`, or `null` with none; it gates nothing, §4i).
 
 From 8a `plan` also has `events_not_held`: the timed events from now to the horizon that hold no time because the calendar marks them free or the owner declined them (§4e.6), or `0`.
 
@@ -1223,7 +1223,7 @@ No model call is added. Everything below is decided by rule, written as one act 
 
 | Route | Body | Reply |
 |---|---|---|
-| `GET /api/memories?q=&kind=&project_id=&limit=&before=` | – | `{ memories, count }`. Without `q`: newest first, 50 a page (`limit` 1–200; `before`: a `created_at`), `count` all that match the filters. With `q`: recall by words (below), at most 5 (`limit` up to 20), `count` all that matched |
+| `GET /api/memories?q=&kind=&project_id=&limit=&before=` | – | `{ memories, count }`. Without `q`: newest first, 50 a page (`limit` 1–200; `before`: a `created_at`), `count` all that match the filters. With `q`: recall by words (below), at most 5 (`limit` up to 20), `count` all that matched; the last word, when no space ends `q`, also matches any content word it begins (`?q=met` finds "meter"), as the page searches while it is typed. Not counted in `memory.searches` |
 | `POST /api/memories` | `{ text, kind?, project_id?, source?, item_id? }` | `{ memory, journal }`, one act `memory.add`. With `item_id` (an open inbox item of kind idea, note or question) the item is applied in the same act (`entity: { type: "memory" }`) and `text` defaults to its title and detail; one undo gives both back |
 | `PATCH /api/memories/:id` | `{ text?, kind?, project_id? }` | `{ memory, journal }`, one act `memory.change`; the same values write nothing (`journal: null`) |
 | `DELETE /api/memories/:id` | – | `{ ok, journal }`, one act `memory.delete`, undone like any other |

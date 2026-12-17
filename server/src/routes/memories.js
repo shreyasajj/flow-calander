@@ -26,9 +26,9 @@ const queryText = (query, key) => {
 
 /**
  * @param app  Express app (sign-in already required under /api)
- * @param {{ db, now, makeId, actorOf, searched(found) }} deps   searched: counts a search and whether it found anything (Task 10)
+ * @param {{ db, now, makeId, actorOf }} deps
  */
-export function installMemories(app, { db, now, makeId, actorOf, searched = () => {} }) {
+export function installMemories(app, { db, now, makeId, actorOf }) {
   const who = (req) => ({ actor: actorOf(req) });
   const deps = { makeId };
   const run = (fn) => (req, res) => {
@@ -44,9 +44,9 @@ export function installMemories(app, { db, now, makeId, actorOf, searched = () =
     const filters = { kind: queryText(req.query, 'kind'), project_id: queryText(req.query, 'project_id'), limit: queryInt(req.query, 'limit') };
     const q = queryText(req.query, 'q');
     if (q === undefined) return res.json(listMemories(db, { ...filters, limit: filters.limit ?? undefined, before: queryInt(req.query, 'before') }));
-    const found = findMemories(db, q, filters);
-    searched(found.count > 0);
-    return res.json(found);
+    // The page searches as the owner types (review M6): the last word may be half typed, and only a
+    // search said is counted (index.js, the say route's memories), not each letter typed here.
+    return res.json(findMemories(db, q, { ...filters, partial: true }));
   }));
   app.post('/api/memories', run((req, res) => res.json(addMemory(db, now(), req.body ?? {}, who(req), deps))));
   app.patch('/api/memories/:id', run((req, res) => res.json(changeMemory(db, now(), req.params.id, req.body ?? {}, who(req), deps))));

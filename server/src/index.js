@@ -210,7 +210,7 @@ function respondWithSchedule(res, extra, reason, options = {}, acted = undefined
 // ---------- Projects ----------
 installProjects(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
 installLoops(app, { db, deps: planDeps, now: () => Date.now() });
-installMemories(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal), searched });
+installMemories(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal) });
 
 // ---------- Tasks ----------
 app.get('/api/tasks', (req, res) => {

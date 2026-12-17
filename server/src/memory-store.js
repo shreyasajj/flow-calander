@@ -99,12 +99,12 @@ export function listMemories(db, { kind, project_id: project, limit = PAGE, befo
   return { memories, count };
 }
 
-/** The rows that match `query` by words (memory.js recall). Reading writes nothing. → { memories, count } */
-export function findMemories(db, query, { kind, project_id: project, limit } = {}) {
+/** The rows that match `query` by words (memory.js recall; `partial`: the last word as typed). Reading writes nothing. → { memories, count } */
+export function findMemories(db, query, { kind, project_id: project, limit, partial } = {}) {
   if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > RECALL_MAX)) throw invalid('limit');
   const { where, args } = filters(db, { kind, project_id: project });
   const rows = db.prepare(`SELECT ${VIEW} FROM memories${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`).all(...args);
-  const { rows: memories, count } = recall(rows, String(query ?? ''), { limit });
+  const { rows: memories, count } = recall(rows, String(query ?? ''), { limit, partial });
   return { memories, count };
 }
 

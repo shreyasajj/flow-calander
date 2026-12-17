@@ -138,6 +138,21 @@ describe('"remember that …" on every path', () => {
   });
 });
 
+describe('the page searches as it is typed (review M6)', () => {
+  test('the last word, typed but not ended, is the start of a word; a word ended by a space is whole; small words do not count', async () => {
+    await send('POST', '/memories', { text: 'The water meter is behind the hall cupboard.' });
+    const count = async (q) => (await send('GET', `/memories?q=${encodeURIComponent(q)}`)).data.count;
+    assert.equal(await count('met'), 1, 'mid-word');
+    assert.equal(await count('water met'), 1);
+    assert.equal(await count('cupb'), 1);
+    assert.equal(await count('met '), 0, 'a word ended is whole');
+    assert.equal(await count('meters'), 1, 'by stem, as before');
+    assert.equal(await count('th'), 0, 'a small word of the text is not reached by its start');
+    const said = await send('POST', '/say', { text: 'what do I know about the met' });
+    assert.equal(said.data.spoken, 'Nothing remembered matches that.', 'a search said is by whole words');
+  });
+});
+
 describe('what the server says about itself (Task 10)', () => {
   test('a search that finds nothing is counted, and its words are in no reply, table or log line', async () => {
     const status = async () => (await server.api('/status')).data.memory;
@@ -152,7 +167,8 @@ describe('what the server says about itself (Task 10)', () => {
     const said = await send('POST', '/say', { text: `what do I know about ${word}` });
     assert.equal(said.data.spoken, 'Nothing remembered matches that.');
     const after = await status();
-    assert.deepEqual([after.searches - before.searches, after.misses - before.misses, after.count - before.count], [3, 2, 1]);
+    // Review M6: only the search said counts; the page's searches, typed a letter at a time, do not.
+    assert.deepEqual([after.searches - before.searches, after.misses - before.misses, after.count - before.count], [1, 1, 1]);
     assert.ok(!JSON.stringify(await server.api('/status')).includes(word));
     assert.ok(!server.logs.join('').includes(word), 'no log line');
     // The sentence asked is the command row's own text (the owner's words, as any sentence); no other table holds the words.
