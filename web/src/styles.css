@@ -795,3 +795,7 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .memory-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .memory-forget { display: flex; flex-direction: column; gap: 6px; }
 .chat-msg .link-btn { margin-left: 6px; }
+/* What the model is sent (9a), and the line when its address is not on the owner's network. */
+.model-sent { margin-top: 12px; }
+.model-sent .warning { color: var(--warn, #e17055); }
+.model-sent ul { margin: 0; padding-left: 18px; }

@@ -52,7 +52,30 @@ function HoursSection({ title, hint, hours, setDay, overnight = false, refused =
   );
 }
 
-function AiSection({ ollama, setOllama, whisper, setWhisper }) {
+const OUTSIDE = 'This address is not on your network. What you say, your projects\' names and the titles of your events and planned work are sent there.';
+
+/**
+ * What the model is sent (a server from 9a on, GET /ai/sent), in the server's words: one sentence a
+ * prompt and what no prompt holds. `sent` null: not read, or not readable; nothing is shown.
+ */
+function ModelSent({ sent }) {
+  if (!sent) return null;
+  return (
+    <div className="model-sent">
+      <h3>What the model is sent</h3>
+      {sent.address_local === false && <p className="warning">{OUTSIDE}</p>}
+      {sent.prompts.map((p) => <p key={p.id} className="hint">{p.said}</p>)}
+      <p className="hint">It is never sent:</p>
+      <ul className="hint">{sent.never.map((line) => <li key={line}>{line}</li>)}</ul>
+    </div>
+  );
+}
+
+function AiSection({ ollama, setOllama, whisper, setWhisper, canAssistant = false }) {
+  const [sent, setSent] = useState(null);
+  useEffect(() => {
+    if (canAssistant) get('/ai/sent').then(setSent, () => {});
+  }, [canAssistant]);
   const [status, setStatus] = useState('');
   const [whisperStatus, setWhisperStatus] = useState('');
   const [voiceStatus, setVoiceStatus] = useState('');
@@ -89,7 +112,7 @@ function AiSection({ ollama, setOllama, whisper, setWhisper }) {
       <p className="hint">
         Voice/text task creation sends your words to your own Ollama server, which extracts the title,
         description, priority, duration, deadline, project and whether it's work or personal.
-        Nothing leaves your machines. Save settings before testing.
+        {sent?.address_local === false ? '' : ' Nothing leaves your machines.'} Save settings before testing.
       </p>
       <div className="form-grid">
         <label>
@@ -105,6 +128,7 @@ function AiSection({ ollama, setOllama, whisper, setWhisper }) {
         <button type="button" className="btn" onClick={test}>Test connection</button>
         {status && <span className="hint">{status}</span>}
       </div>
+      <ModelSent sent={sent} />
       <h2 style={{ marginTop: 20 }}>Local speech-to-text (Whisper)</h2>
       <p className="hint">
         Optional: point Flow at a self-hosted Whisper server with an OpenAI-compatible
@@ -602,7 +626,7 @@ const withOvernight = (hours) => Object.fromEntries(Object.entries(hours).map(([
   return [key, endsNextDay(rest) ? { ...rest, overnight: true } : rest];
 }));
 
-export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null, canNudges = false }) {
+export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null, canNudges = false, canAssistant = false }) {
   // A server from P4 on (it describes its days): hours may pass midnight, and day shape has a section.
   const p4 = dayInfo !== null;
   const [refused, setRefused] = useState({}); // { workHours: ['mon'], … } named by a refused save
@@ -680,7 +704,7 @@ export default function Settings({ settings, buddies, auth, refresh, notify, day
             days
           </label>
         </section>
-        <AiSection ollama={ollama} setOllama={setOllama} whisper={whisper} setWhisper={setWhisper} />
+        <AiSection ollama={ollama} setOllama={setOllama} whisper={whisper} setWhisper={setWhisper} canAssistant={canAssistant} />
         <SourcesSection notify={notify} refresh={refresh} />
         <PublishSection notify={notify} />
         <IntegrationsSection auth={auth} notify={notify} />

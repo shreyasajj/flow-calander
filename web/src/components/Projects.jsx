@@ -13,13 +13,15 @@ const countWords = (count, limit) => (Number.isInteger(limit) ? `${count} active
  * The question asked when one more project would be active past the limit (409 `over_limit`): the
  * server's sentence, the active projects with their facts, what activating would do, and three ways
  * on — keep it as it is (first, the default; for a new project, kept as an idea), activate it instead
- * of one of the active (the one longest untouched chosen first), or activate it anyway.
+ * of one of the active (the one longest untouched chosen first), or activate it anyway. Also asked
+ * from the task form (9a): there `keepWords` names the idea, there is no "instead" (`onInstead`
+ * absent), and `onNone` saves the task with no project.
  */
-function LimitQuestion({ asking, busy, onKeep, onInstead, onAnyway }) {
+export function LimitQuestion({ asking, busy, onKeep, onInstead, onAnyway, onNone, keepWords }) {
   const words = describeOverLimit(asking.answer);
   const active = asking.answer.active ?? [];
   const [instead, setInstead] = useState(asking.answer.suggest?.pause ?? active[0]?.id ?? '');
-  const keep = asking.project && asking.project.status !== 'idea' ? `Leave it ${STATE_WORDS[asking.project.status] ?? 'as it is'}` : 'Keep as an idea';
+  const keep = keepWords ?? (asking.project && asking.project.status !== 'idea' ? `Leave it ${STATE_WORDS[asking.project.status] ?? 'as it is'}` : 'Keep as an idea');
   return (
     <div className="modal-backdrop">
       <div className="modal limit-question" role="dialog" aria-label="Over the limit">
@@ -32,7 +34,7 @@ function LimitQuestion({ asking, busy, onKeep, onInstead, onAnyway }) {
         {words.impact.map((line) => <p key={line} className="hint">{line}</p>)}
         <div className="modal-actions limit-ways">
           <button type="button" className="btn primary" autoFocus disabled={busy} onClick={onKeep}>{keep}</button>
-          {active.length > 0 && (
+          {onInstead && active.length > 0 && (
             <span className="inline-row">
               <label>Instead of <select value={instead} onChange={(e) => setInstead(e.target.value)}>
                 {active.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -41,6 +43,7 @@ function LimitQuestion({ asking, busy, onKeep, onInstead, onAnyway }) {
             </span>
           )}
           <button type="button" className="link-btn" disabled={busy} onClick={onAnyway}>Activate anyway</button>
+          {onNone && <button type="button" className="link-btn" disabled={busy} onClick={onNone}>No project</button>}
         </div>
       </div>
     </div>

@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TaskModal } from '../../src/components/Modals.jsx';
-import { installFakeServer, fail, offline } from '../fakeServer.js';
+import { installFakeServer, fail, offline, overLimit } from '../fakeServer.js';
 import { fmtDateTime, toLocalInput, fmtWhen } from '../../src/utils.js';
 
 const projects = [{ id: 'p1', name: 'Launch', color: '#000' }];
@@ -945,5 +945,78 @@ describe('<TaskModal> waiting (a server from 8b on, can.waiting)', () => {
       render(<TaskModal planning task={task} taskMap={taskMap} issues={[issue]} projects={states} onClose={vi.fn()} onSaved={vi.fn()} />);
       expect(screen.queryByRole('group', { name: 'Other ways' })).toBeNull();
     });
+  });
+});
+
+describe('<TaskModal> a new project at the limit (a server from 9a on, can.assistant)', () => {
+  const draft = { title: 'Sprint review', project_id: null, new_project: 'Q3 Sprint' };
+  const bodies = (server) => server.calls.filter((c) => c.method === 'POST' && c.path === '/tasks').map((c) => c.body);
+  const open = (routes, over = {}) => {
+    const server = installFakeServer({ routes });
+    const onSaved = vi.fn();
+    render(<TaskModal projects={projects} draft={draft} canAssistant onClose={vi.fn()} onSaved={onSaved} {...over} />);
+    return { server, onSaved };
+  };
+  const atLimitOnce = () => {
+    let asked = false;
+    return () => {
+      if (asked) return { task: { id: 'new' } };
+      asked = true;
+      return overLimit();
+    };
+  };
+  const save = () => userEvent.click(screen.getByRole('button', { name: 'Add & schedule' }));
+
+  it('asks; Keep “Q3 Sprint” as an idea saves the task under it, and the reply says it is not planned', async () => {
+    const { server, onSaved } = open({ 'POST /tasks': atLimitOnce() });
+    await save();
+    const question = await screen.findByRole('dialog', { name: 'Over the limit' });
+    expect(within(question).getByText(/That would be 4 active projects/)).toBeInTheDocument();
+    expect(within(question).queryByRole('button', { name: 'Activate instead' })).toBeNull();
+    await userEvent.click(within(question).getByRole('button', { name: 'Keep “Q3 Sprint” as an idea' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('“Sprint review” is saved under “Q3 Sprint”, an idea for now, so it is not planned.'));
+    expect(bodies(server).map((b) => [b.new_project, b.ask_limit, b.as_idea, b.force])).toEqual([['Q3 Sprint', true, undefined, undefined], ['Q3 Sprint', true, true, undefined]]);
+  });
+
+  it('Activate anyway makes it active', async () => {
+    const { server, onSaved } = open({ 'POST /tasks': atLimitOnce() });
+    await save();
+    await userEvent.click(await screen.findByRole('button', { name: 'Activate anyway' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(undefined));
+    expect(bodies(server)[1]).toMatchObject({ new_project: 'Q3 Sprint', force: true });
+  });
+
+  it('No project saves the task without one', async () => {
+    const { server, onSaved } = open({ 'POST /tasks': atLimitOnce() });
+    await save();
+    await userEvent.click(await screen.findByRole('button', { name: 'No project' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(bodies(server)[1]).not.toHaveProperty('new_project');
+    expect(bodies(server)[1]).toMatchObject({ title: 'Sprint review', project_id: null });
+  });
+
+  it('a way on that fails is said in the form, and the question is gone', async () => {
+    let calls = 0;
+    open({ 'POST /tasks': () => (calls++ ? offline()() : overLimit()) });
+    await save();
+    await userEvent.click(await screen.findByRole('button', { name: 'Activate anyway' }));
+    expect(await screen.findByText('Failed to fetch')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Over the limit' })).toBeNull();
+  });
+
+  it('an existing project, or an older server: no ask_limit, saved as before', async () => {
+    const { server } = open({ 'POST /tasks': { task: { id: 'new' } } });
+    await userEvent.selectOptions(screen.getByLabelText('Project'), 'p1');
+    await save();
+    await waitFor(() => expect(bodies(server)).toHaveLength(1));
+    expect(bodies(server)[0]).not.toHaveProperty('ask_limit');
+    cleanup();
+    const older = installFakeServer({ routes: { 'POST /tasks': { task: { id: 'new' } } } });
+    const onSaved = vi.fn();
+    render(<TaskModal projects={projects} draft={draft} onClose={vi.fn()} onSaved={onSaved} />);
+    await save();
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(bodies(older)[0]).toMatchObject({ new_project: 'Q3 Sprint' });
+    expect(bodies(older)[0]).not.toHaveProperty('ask_limit');
   });
 });

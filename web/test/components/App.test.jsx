@@ -3,7 +3,7 @@ import { render, screen, act, waitFor, within, fireEvent, cleanup } from '@testi
 import userEvent from '@testing-library/user-event';
 import App from '../../src/App.jsx';
 import { setPlatform } from '../../src/platform.js';
-import { installFakeServer, sampleData, fail, offline, dayInfo, todayInfo, projectRow } from '../fakeServer.js';
+import { installFakeServer, sampleData, fail, offline, dayInfo, todayInfo, projectRow, overLimit } from '../fakeServer.js';
 import { daysToLoad, fmtTime } from '../../src/utils.js';
 
 describe('<App>', () => {
@@ -2631,6 +2631,25 @@ describe('<App> the dialog asks the rule first (a server from 9a on, can.assista
     expect(await screen.findByText(/will not be planned before Friday/)).toBeInTheDocument();
     expect(server.calls.find((c) => c.path === '/say').body).toEqual({ text: 'move that to Friday', source: 'app', only: 'command' });
     await waitFor(() => expect(server.calls.filter((c) => c.path === '/tasks')).toHaveLength(2));
+  });
+
+  it('a task the model drafted with a new project asks at the limit from the form; Settings reads what the model is sent', async () => {
+    const NOT_COMMAND = { ok: true, not_command: true, capture: null, results: [], spoken: '' };
+    let asked = false;
+    const server = installFakeServer({ data: withCan(), routes: {
+      'POST /say': NOT_COMMAND,
+      'POST /ai/assist': { type: 'task', draft: { title: 'Sprint review', project_id: null, new_project: 'Q3 Sprint' } },
+      'POST /tasks': () => (asked ? { task: { id: 'new' } } : (asked = true, overLimit())),
+      'GET /ai/sent': { prompts: [{ id: 'sort', said: 'When Flow sorts a thought, the model is sent the thought.', holds: [] }], never: [], address_local: true },
+    } });
+    render(<App />);
+    await typeInDialog('sprint review for the q3 sprint');
+    await userEvent.click(await screen.findByRole('button', { name: 'Add & schedule' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Keep “Q3 Sprint” as an idea' }));
+    expect(await screen.findByText('“Sprint review” is saved under “Q3 Sprint”, an idea for now, so it is not planned.')).toBeInTheDocument();
+    expect(server.calls.filter((c) => c.path === '/tasks' && c.method === 'POST').map((c) => c.body.as_idea)).toEqual([undefined, true]);
+    await userEvent.click(screen.getAllByRole('button', { name: /Settings|Setup/ })[0]);
+    expect(await screen.findByText('When Flow sorts a thought, the model is sent the thought.')).toBeInTheDocument();
   });
 
   it('a server without can.assistant: the dialog goes to the model and never to /say', async () => {

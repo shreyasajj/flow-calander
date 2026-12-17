@@ -837,7 +837,7 @@ export default function App() {
         )}
         {shown === 'settings' && (
           <>
-            <Settings settings={settings} buddies={buddies} auth={auth} refresh={refresh} notify={notify} dayInfo={dayInfo} canNudges={canNudges} />
+            <Settings settings={settings} buddies={buddies} auth={auth} refresh={refresh} notify={notify} dayInfo={dayInfo} canNudges={canNudges} canAssistant={can.assistant === true} />
             {auth.required && <button className="btn" onClick={signOut}>Sign out</button>}
           </>
         )}
@@ -866,6 +866,7 @@ export default function App() {
           relaxed={schedule.relaxed}
           canProjects={canProjects}
           canWaiting={can.waiting === true}
+          canAssistant={can.assistant === true}
           explainBlock={today ? modal.block?.id : undefined}
           onStart={canFocus && !offlineSince && today.session?.task_id !== modal.task?.id ? startFromForm : undefined}
           issues={schedule.issues}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { get, post, patch, del } from '../api.js';
 import { noteIdFor } from '../capture.js';
 import { memoryDay } from './Remembered.jsx';
+import { LimitQuestion } from './Projects.jsx';
 import {
   toLocalInput, fromLocalInput, fmtDuration, fmtDateTime, MIN, describeIssues, durationChoices, mergeEdit,
   PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS, describeRelaxed, describeBlockWhy, describePlaced,
@@ -133,7 +134,7 @@ const OPTION_FIELDS = {
  */
 export function TaskModal({
   task, draft, projects, buddies = [], planning = false, issues, taskMap = {}, onClose, onSaved, onChanged, dayAware = false, guessedContext, relaxed,
-  explainBlock, onStart, canProjects = false, canWaiting = false,
+  explainBlock, onStart, canProjects = false, canWaiting = false, canAssistant = false,
 }) {
   const [version, setVersion] = useState(task?.version); // the version of the task this form holds
   const [base, setBase] = useState(() => task && taskForm(task)); // the task as that version has it
@@ -143,6 +144,8 @@ export function TaskModal({
   const [target, setTarget] = useState('me');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // The limit's question for a new project (9a): { body, answer } while it is asked.
+  const [limitAsked, setLimitAsked] = useState(null);
   // "More" opens by itself for a task that has any of its fields set, and when a wait is asked for or refused.
   const [moreOpen, setMoreOpen] = useState(() => Boolean(form.context || form.travel_before || form.travel_after || (canWaiting && (form.waiting_on || form.after_task_id))));
   const [fieldErrors, setFieldErrors] = useState({}); // a refusal of a wait, at its field
@@ -292,6 +295,8 @@ export function TaskModal({
     }
     if (task && version !== undefined) body.version = version;
     if (form.project_id === NEW_PROJECT) body.new_project = draft.new_project;
+    // A server from 9a on asks before a new project goes past the limit (the question below).
+    if (form.project_id === NEW_PROJECT && canAssistant && !task && target === 'me') body.ask_limit = true;
     try {
       if (task) {
         await patch(`/tasks/${task.id}`, body);
@@ -309,12 +314,26 @@ export function TaskModal({
     } catch (err) {
       setBusy(false);
       if (task && conflictOf(err)) return showLatest(err.current);
+      if (body.ask_limit && err.code === 'over_limit' && err.body) return setLimitAsked({ body, answer: err.body });
       // A wait refused is said at its field, with the fold open; anything else as the server said it.
       const atField = canWaiting && err.status === 400 ? Object.fromEntries(WAIT_FIELDS.filter((k) => err.fields?.[k]).map((k) => [k, waitRefusalWords(k, err.fields[k])])) : {};
       setFieldErrors(atField);
       if (Object.keys(atField).length) setMoreOpen(true);
       if (Object.keys(err.fields ?? {}).some((k) => !atField[k]) || !Object.keys(atField).length) setError(err.message);
     }
+  };
+
+  // One of the limit's three ways on: the task is saved that way, or the form says why not.
+  const answerLimit = async (body, said) => {
+    setBusy(true);
+    try {
+      await post('/tasks', body);
+      onSaved(said);
+    } catch (err) {
+      setBusy(false);
+      setError(err.message);
+    }
+    setLimitAsked(null);
   };
 
   const remove = async () => {
@@ -495,6 +514,20 @@ export function TaskModal({
       </form>
       {/* A server from 8a on: the notes left on this task, read, changed and deleted here. */}
       {canProjects && task && <Notes subject={{ task_id: task.id }} />}
+      {limitAsked && (
+        <LimitQuestion
+          asking={{ name: limitAsked.body.new_project, answer: limitAsked.answer }}
+          busy={busy}
+          keepWords={`Keep ${quoted(limitAsked.body.new_project)} as an idea`}
+          onKeep={() => answerLimit({ ...limitAsked.body, as_idea: true },
+            `${quoted(limitAsked.body.title)} is saved under ${quoted(limitAsked.body.new_project)}, an idea for now, so it is not planned.`)}
+          onAnyway={() => answerLimit({ ...limitAsked.body, force: true })}
+          onNone={() => {
+            const { new_project: _project, ...alone } = limitAsked.body;
+            return answerLimit(alone);
+          }}
+        />
+      )}
     </Modal>
   );
 }

@@ -704,3 +704,53 @@ describe('<Settings> hours past midnight and refused rows (a server from P4 on)'
     expect(headings.indexOf('Day shape')).toBe(headings.indexOf('🏠 Personal hours') + 1);
   });
 });
+
+describe('<Settings> what the model is sent (a server from 9a on, can.assistant)', () => {
+  const SENT = (local) => ({
+    prompts: [
+      { id: 'sort', said: 'When Flow sorts a thought, the model is sent the thought, today\'s date and the names of your projects.', holds: ['The thought being sorted'] },
+      { id: 'draft', said: 'When the dialog drafts a task or an event, the model is sent what you said in it.', holds: ['The sentences of this dialog'], extra: 'a newer field' },
+    ],
+    never: ['What you told Flow to remember', 'Tokens and settings'],
+    address_local: local,
+  });
+  const render9a = (routes, over = {}) => {
+    const data = sampleData();
+    const server = installFakeServer({ data, routes });
+    render(<Settings settings={data.settings} buddies={[]} auth={{ required: false }} refresh={vi.fn()} notify={vi.fn()} canAssistant {...over} />);
+    return server;
+  };
+  const OUTSIDE = 'This address is not on your network. What you say, your projects\' names and the titles of your events and planned work are sent there.';
+
+  it('the list of what is sent is the server\'s, in its words, with what is never sent', async () => {
+    render9a({ 'GET /ai/sent': SENT(true) });
+    const ai = section('AI task capture (Ollama)');
+    expect(await within(ai).findByText('When Flow sorts a thought, the model is sent the thought, today\'s date and the names of your projects.')).toBeInTheDocument();
+    expect(within(ai).getByRole('heading', { name: 'What the model is sent' })).toBeInTheDocument();
+    expect(within(ai).getByText('When the dialog drafts a task or an event, the model is sent what you said in it.')).toBeInTheDocument();
+    expect(within(ai).getByText('What you told Flow to remember')).toBeInTheDocument();
+    expect(within(ai).getByText('Tokens and settings')).toBeInTheDocument();
+    expect(within(ai).getByText(/Nothing leaves your machines/)).toBeInTheDocument();
+  });
+
+  it('an address outside the network shows the line, and no longer says nothing leaves; a local one or none does not', async () => {
+    render9a({ 'GET /ai/sent': SENT(false) });
+    expect(await screen.findByText(OUTSIDE)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing leaves your machines/)).toBeNull();
+    cleanup();
+    render9a({ 'GET /ai/sent': SENT(null) });
+    await screen.findByText(/When Flow sorts a thought/);
+    expect(screen.queryByText(OUTSIDE)).toBeNull();
+  });
+
+  it('a list that cannot be read, or an older server: no such part, nothing said', async () => {
+    const server = render9a({ 'GET /ai/sent': fail(500, 'boom') });
+    await waitFor(() => expect(server.calls.some((c) => c.path === '/ai/sent')).toBe(true));
+    expect(screen.queryByRole('heading', { name: 'What the model is sent' })).toBeNull();
+    cleanup();
+    const older = render9a({ 'GET /ai/sent': SENT(false) }, { canAssistant: false });
+    expect(screen.getByRole('heading', { name: 'AI task capture (Ollama)' })).toBeInTheDocument();
+    expect(older.calls.some((c) => c.path === '/ai/sent')).toBe(false);
+    expect(screen.queryByText(OUTSIDE)).toBeNull();
+  });
+});
