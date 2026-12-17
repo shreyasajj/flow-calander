@@ -521,6 +521,26 @@ describe('a name that fits two: asked once, answered from anywhere (Phase 9 Task
     for (const t of tokens) await send('DELETE', `/tokens/${t.id}`);
   });
 
+  test('review M10: a sentence that is no command, sent with only "command" or as a thought to /capture, ends the question; "1" then starts nothing', async () => {
+    ollama.on('POST /api/chat', { hang: true });
+    for (let i = 0; i < 2; i++) await send('POST', '/tasks', { title: 'Pack the bags', duration_minutes: 30 });
+    const started = () => look("SELECT COUNT(*) AS n FROM journal WHERE verb = 'focus.start' AND kind = 'action'")[0].n;
+    const before = started();
+    assert.equal((await sayIt('start working on pack the bags')).data.follow_up.options.length, 2);
+    const other = await send('POST', '/say', { text: 'buy milk on the way home', source: 'app', only: 'command' });
+    assert.equal(other.data.not_command, true);
+    const one = await send('POST', '/say', { text: '1', source: 'app', wait_ms: 0 });
+    assert.equal(one.status, 201, 'no question lives: "1" is a thought');
+    assert.equal(started(), before);
+    assert.equal((await sayIt('start working on pack the bags')).data.follow_up.options.length, 2);
+    const thought = await send('POST', '/capture', { text: 'pick up the dry cleaning', source: 'app' });
+    assert.equal(thought.status, 201);
+    const again = await send('POST', '/say', { text: '1', source: 'voice', wait_ms: 0 });
+    assert.equal(again.status, 201, 'no question lives after a thought captured');
+    assert.equal(started(), before);
+    for (const id of [one.data.capture.id, thought.data.capture.id, again.data.capture.id]) await send('DELETE', `/captures/${id}`);
+  });
+
   test('after "what should I do now", "move that to tomorrow" sets only the start day of that task; "undo that" gives it back', async () => {
     const task = (await send('POST', '/tasks', { title: 'Write the brief', duration_minutes: 60 })).data.task;
     const next = await sayIt('what should I do now');

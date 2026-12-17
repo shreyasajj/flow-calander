@@ -14,6 +14,7 @@ import {
 } from '../capture.js';
 import { say } from '../say.js';
 import { memorySaid } from '../memory.js';
+import { clearPending } from '../said-context.js';
 import { isLocalAddress } from '../url.js';
 import { planStatus } from '../plan-store.js';
 import { nudgeStatus } from '../nudge-store.js';
@@ -148,6 +149,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     if (memorySaid(request.text, { source: request.source })?.text) return answerSaid(req, res);
     const tokenId = req.principal?.kind === 'token' ? req.principal.id : null;
     const { capture, duplicate } = createCapture(db, { ...request, tokenId }, { makeId: uid, now: Date.now() });
+    // A thought is no answer: a question Flow asked is answered by nothing after it (review M10).
+    clearPending(db);
     if (duplicate) return res.status(200).json(captureReply(db, capture.id, { duplicate: true }));
     // The row is committed: from here the text cannot be lost, whatever the model does.
     await interpret(capture.id, request.waitMs);

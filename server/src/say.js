@@ -10,7 +10,7 @@ import { parseCaptureRequest, createCapture, captureReply, replyEnvelope } from 
 import { matchIntent, resolveIntent, runIntent, thoughtWords, SPOKEN_SOURCES } from './intents.js';
 import { readPlan, planStatus } from './plan-store.js';
 import { actorOf, dataChanges, note } from './journal.js';
-import { remember, subjectOfAnswer, pendingOf, PENDING_MS } from './said-context.js';
+import { remember, subjectOfAnswer, pendingOf, clearPending, PENDING_MS } from './said-context.js';
 import { chosen } from './naming.js';
 
 const DEFAULT_WAIT_MS = 5000;
@@ -77,9 +77,13 @@ export async function say(db, body, headerKey, principal, deps) {
   const pick = asked ? chosen(request.text, asked.options) : null;
   const intent = pick ? 'choice' : commandOf(db, request.text, request.source, deps.now());
   // Phase 9 (Decision 17): the dialog tries the rule first. A sentence that is no command now is
-  // left to the dialog's own path: nothing is stored, nothing is written, the question stays.
+  // left to the dialog's own path: nothing is stored and nothing is written, but a question that lived
+  // is no longer answered by what comes next (review M10: any sentence that is not an answer ends it).
   if (body?.only !== undefined && body.only !== 'command') throw Object.assign(new Error('Invalid only'), { status: 400, fields: { only: 'invalid' } });
-  if (body?.only === 'command' && !intent) return { status: 200, body: { ok: true, not_command: true, capture: null, results: [], spoken: '' } };
+  if (body?.only === 'command' && !intent) {
+    clearPending(db);
+    return { status: 200, body: { ok: true, not_command: true, capture: null, results: [], spoken: '' } };
+  }
   const tokenId = principal?.kind === 'token' ? principal.id : null;
   // A command that writes is an act of whoever said it, linked to the sentence.
   const actor = actorOf(principal);
