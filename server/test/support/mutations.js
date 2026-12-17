@@ -824,6 +824,12 @@ export const MUTATIONS = {
     must: [WALK],
     rules: ['a shared sentence is never a memory'],
   },
+  'a final e is kept, so "notes" is not "note"': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/memory.js', "if (b.endsWith('e') && b.length - 1 >= 3) {", "if (b.endsWith('e') && b.length - 1 >= 30) {"]],
+    must: [WALK],
+    rules: ['AS9'],
+  },
   'one word in five is enough': {
     file: 'assistant-properties.test.js',
     edits: [['src/memory.js', 'const floor = Math.ceil(want.length / 2);', 'const floor = 1;']],

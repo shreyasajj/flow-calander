@@ -45,6 +45,50 @@ test('stem: lower case, apostrophes dropped, one ending off when three letters s
   assert.deepEqual(queryStems('what about the plumbers and the plumber'), ['what', 'plumber']);
 });
 
+test('review M5: a word and its plural or past are one stem when the word ends in e; "not" is not "note"', () => {
+  const same = [['note', 'notes'], ['house', 'houses'], ['price', 'prices'], ['decide', 'decided'], ['decide', 'deciding'], ['move', 'moving'], ['move', 'moved'],
+    ['case', 'cases'], ['rate', 'rated'], ['trouble', 'troubled'], ['stop', 'stopping'], ['stop', 'stopped'], ['wish', 'wishes'], ['class', 'classes'], ['call', 'calling']];
+  for (const [a, b] of same) assert.equal(stem(a), stem(b), `${a} ${b}`);
+  for (const [a, b] of [['not', 'note'], ['hat', 'hate'], ['red', 'reed']]) assert.notEqual(stem(a), stem(b), `${a} ${b}`);
+  assert.deepEqual(recall([{ id: 'n', kind: 'note', text: 'The notes are in the drawer', created_at: 1 }], 'note').rows.map((r) => r.id), ['n']);
+  for (const [text, query] of [['We sold the houses', 'house'], ['Prices went up', 'price'], ['I decided on blue', 'decide'], ['Moving day is Friday', 'move']]) {
+    assert.equal(recall([{ id: 'x', kind: 'note', text, created_at: 1 }], query).count, 1, `${query} in ${text}`);
+  }
+  // What the fast path relies on: the stem, less a final e, begins its word.
+  const words = ['notes', 'moving', 'rated', 'troubled', 'stopping', 'houses', 'decided', 'boxes', 'calling', 'plumbers', 'things', 'Sam’s', 'red', 'is', 'parties', 'agreed'];
+  for (const w of words) assert.ok(w.toLowerCase().replace(/[’']/g, '').startsWith(stem(w).replace(/e$/, '')), w);
+});
+
+test('review M5: the new stemmer and the old one agree on generated words, but where a word ends in e or doubles its last letter', () => {
+  const old = (w) => {
+    for (const end of ['ing', 'ed', 'es', 's']) if (w.endsWith(end) && w.length - end.length >= 3) return w.slice(0, -end.length);
+    return w;
+  };
+  const BASES = ['plumb', 'paint', 'call', 'park', 'mend', 'clean', 'book', 'fix', 'push', 'water', 'pay', 'meter', 'boil', 'shelf', 'rout', 'tile', 'note', 'move', 'stop', 'plan', 'decide', 'price'];
+  const ENDS = ['', 's', 'es', 'ed', 'ing', 'er', 'ers'];
+  let compared = 0;
+  for (let seed = 1; seed <= 300; seed++) {
+    const rnd = seeded(47000 + seed);
+    const pick = (list) => list[Math.floor(rnd() * list.length)];
+    const words = [[pick(BASES), pick(ENDS)], [pick(BASES), pick(ENDS)]];
+    // The intended new matches: a base ending in e, or one whose last letter doubles before "ed" or "ing" (stop, plan).
+    if (words.some(([base, end]) => base.endsWith('e') || (['stop', 'plan'].includes(base) && ['ed', 'ing'].includes(end)))) continue;
+    const [a, b] = words.map(([base, end]) => base + end);
+    compared += 1;
+    assert.equal(stem(a) === stem(b), old(a) === old(b), `seed ${seed}: ${a} ${b}`);
+  }
+  assert.ok(compared > 100, `${compared} compared`);
+});
+
+test('the stems recall reads are kept for a bounded number of words, then begun again, and read the same', () => {
+  const words = Array.from({ length: 20001 }, (_, i) => `zq${i.toString(36)}xs`);
+  const rows = words.map((w, i) => ({ id: `r${i}`, kind: 'note', text: w, created_at: i }));
+  assert.equal(recall(rows, 'zq', { limit: 1 }).count, 0);
+  assert.equal(stem('pfffing'), 'pfffing', 'no vowel before the ending, nothing off');
+  assert.equal(recall([{ id: 'n', kind: 'note', text: 'The notes are in the drawer', created_at: 1 }], 'note').count, 1);
+  assert.equal(recall([{ id: 'n', kind: 'note', text: words[0], created_at: 1 }], words[0].slice(0, -1)).count, 1);
+});
+
 test('recall: at least half the content words, by stem; ordered by words matched then newest; at most the limit; no content word, nothing', () => {
   const rows = [
     { id: 'a', kind: 'note', text: 'The plumber comes on Tuesday', created_at: 1 },

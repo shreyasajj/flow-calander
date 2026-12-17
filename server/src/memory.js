@@ -48,12 +48,63 @@ export function memorySaid(text, { source } = {}) {
   return null;
 }
 
-/** A word as the stemmer reads it: lower case, apostrophes dropped, one ending of four taken off when three letters stay. */
+/**
+ * A word as the stemmer reads it: lower case, apostrophes dropped; then one ending taken off when
+ * three letters stay ("ing" or "ed" from a stem with a vowel, "es" after ss, x, z, ch or sh, else
+ * "s" but not "ss"), an e put back or a doubled letter undone after "ing" and "ed" (moving, move;
+ * stopping, stop), and a final e dropped from a long stem (review M5: "notes" and "note" are one stem,
+ * "not" another). The stem, less a final e, begins its word: recall's fast path reads that.
+ */
 export const stem = (word) => stemPlain(String(word).toLowerCase().replace(/['’`]/g, ''));
-/** The stem of a word already plain (plainWords: lower case, no apostrophe). */
+const VOWELS = 'aeiou';
+/** Whether letter i of w is a vowel: a, e, i, o, u, or y after a consonant. */
+const vowelAt = (w, i) => VOWELS.includes(w[i]) || (w[i] === 'y' && i > 0 && !vowelAt(w, i - 1));
+/** How many times a vowel is followed by a consonant. */
+const measure = (w) => {
+  let m = 0;
+  for (let i = 1; i < w.length; i++) if (!vowelAt(w, i) && vowelAt(w, i - 1)) m += 1;
+  return m;
+};
+/** Consonant, vowel, consonant at the end, the last not w, x or y ("mov", "not"). */
+const shortEnd = (w) => {
+  const n = w.length;
+  return n >= 3 && !vowelAt(w, n - 1) && vowelAt(w, n - 2) && !vowelAt(w, n - 3) && !'wxy'.includes(w[n - 1]);
+};
+const hasVowel = (w) => {
+  for (let i = 0; i < w.length; i++) if (vowelAt(w, i)) return true;
+  return false;
+};
+const STEMS = new Map();
+const STEMS_KEPT = 20000;
+/** The stem of a word already plain, read once and kept (at most STEMS_KEPT words, then begun again). */
 const stemPlain = (w) => {
-  for (const end of ['ing', 'ed', 'es', 's']) if (w.endsWith(end) && w.length - end.length >= 3) return w.slice(0, -end.length);
-  return w;
+  let s = STEMS.get(w);
+  if (s === undefined) {
+    if (STEMS.size >= STEMS_KEPT) STEMS.clear();
+    s = stemOnce(w);
+    STEMS.set(w, s);
+  }
+  return s;
+};
+/** The stem of a word already plain (plainWords: lower case, no apostrophe). */
+const stemOnce = (w) => {
+  // Only a word ending in s, d, g or e can lose anything.
+  if (!'sdge'.includes(w[w.length - 1])) return w;
+  let b = w;
+  const end = ['ing', 'ed'].find((e) => w.endsWith(e) && w.length - e.length >= 3 && hasVowel(w.slice(0, -e.length)));
+  if (end) {
+    b = w.slice(0, -end.length);
+    if (/(?:at|bl|iz)$/.test(b)) b += 'e';
+    else if (/([^aeioulsz])\1$/.test(b)) b = b.slice(0, -1);
+    else if (measure(b) === 1 && shortEnd(b)) b += 'e';
+  } else if (/(?:ss|x|z|ch|sh)es$/.test(w) && w.length - 2 >= 3) b = w.slice(0, -2);
+  else if (w.endsWith('s') && !w.endsWith('ss') && w.length - 1 >= 3) b = w.slice(0, -1);
+  if (b.endsWith('e') && b.length - 1 >= 3) {
+    const less = b.slice(0, -1);
+    const m = measure(less);
+    if (m > 1 || (m === 1 && !shortEnd(less))) b = less;
+  }
+  return b;
 };
 /** The stems of the content words of a query, each once. */
 export const queryStems = (query) => [...new Set(plainWords(query).split(' ').filter((w) => w && !SMALL.has(w)).map(stem))];
@@ -68,10 +119,11 @@ export function recall(rows, query, { kind, limit = RECALL_LIMIT } = {}) {
   if (!want.length) return { rows: [], count: 0 };
   const floor = Math.ceil(want.length / 2);
   const wanted = new Set(want);
+  const begins = want.map((s) => s.replace(/e$/, ''));
   const found = rows.filter((r) => !kind || r.kind === kind).map((r) => {
     const own = plainWords(r.text);
-    // A stem is the start of its word, so a text that holds fewer of them than the floor cannot match.
-    if (want.filter((s) => own.includes(s)).length < floor) return { r, n: 0 };
+    // A stem, less a final e, is the start of its word, so a text that holds fewer of them than the floor cannot match.
+    if (begins.filter((s) => own.includes(s)).length < floor) return { r, n: 0 };
     const held = new Set();
     for (const word of own.split(' ')) {
       const s = stemPlain(word);

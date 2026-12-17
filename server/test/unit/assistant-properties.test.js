@@ -90,10 +90,32 @@ const namedWhole = (title, name) => {
   if (title !== n && !` ${title} `.includes(` ${n} `)) return false;
   return said.join(' ') === own.join(' ') || said.length >= 2;
 };
+/**
+ * The stem as the contract says it (review M5), written again for the judge: one ending off ("ing" or
+ * "ed" with a vowel before it, "es" after ss, x, z, ch or sh, or "s" not after s) when three letters
+ * stay; after "ing"/"ed" an e back on "at", "bl", "iz" and on a short stem of one syllable, or a doubled
+ * consonant (not l, s, z) made single; then a final e off a stem it does not keep short.
+ */
 const ownStem = (w) => {
   const x = w.toLowerCase().replace(/['’`]/g, '');
-  for (const end of ['ing', 'ed', 'es', 's']) if (x.endsWith(end) && x.length - end.length >= 3) return x.slice(0, -end.length);
-  return x;
+  const vowel = (t, i) => /[aeiou]/.test(t[i]) || (t[i] === 'y' && i > 0 && !vowel(t, i - 1));
+  const shape = (t) => [...t].map((_, i) => (vowel(t, i) ? 'v' : 'c')).join('');
+  const syllables = (t) => (shape(t).match(/vc/g) ?? []).length;
+  const short = (t) => /cvc$/.test(shape(t)) && !/[wxy]$/.test(t);
+  let stem = x;
+  const verb = /^(.{3,})(ing|ed)$/.exec(x);
+  if (verb && /v/.test(shape(verb[1]))) {
+    stem = verb[1];
+    if (/(at|bl|iz)$/.test(stem)) stem = `${stem}e`;
+    else if (stem.at(-1) === stem.at(-2) && !/[aeioulsz]/.test(stem.at(-1))) stem = stem.slice(0, -1);
+    else if (syllables(stem) === 1 && short(stem)) stem = `${stem}e`;
+  } else if (/(ss|x|z|ch|sh)es$/.test(x) && x.length >= 5) stem = x.slice(0, -2);
+  else if (/[^s]s$/.test(x) && x.length >= 4) stem = x.slice(0, -1);
+  if (stem.endsWith('e') && stem.length >= 4) {
+    const less = stem.slice(0, -1);
+    if (syllables(less) > 1 || (syllables(less) === 1 && !short(less))) stem = less;
+  }
+  return stem;
 };
 const wordsOf = (text) => String(text).toLowerCase().replace(/['’`]/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
