@@ -850,6 +850,21 @@ test('after a start and a stop, "move that to tomorrow" sets only the start day 
   assert.deepEqual(taskRow(v, 'slides'), { ...before, version: taskRow(v, 'slides').version, updated_at: taskRow(v, 'slides').updated_at });
 });
 
+test('review H2: "not today" after a nudge said about another task defers the nudge\'s task, not the one named before it', async () => {
+  const v = voiced();
+  await v.call('start working on expenses');
+  await v.call('stop focus');
+  const before = taskRow(v, 'expenses');
+  v.clock.now += MIN;
+  v.db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
+    VALUES ('n1', 'up_next:n1', 'up_next', 'task', 'slides', 1, ?, ?, 'T', 'B', 'D', '[]', 'sent', 0, ?, ?, ?)`).run(v.clock.now, v.clock.now + 60 * MIN, v.clock.now, v.clock.now, v.clock.now);
+  v.clock.now += MIN;
+  const moved = await v.call('not today');
+  assert.match(moved.body.spoken, /^‘Slides’ will not be planned before tomorrow/);
+  assert.deepEqual(taskRow(v, 'expenses'), before);
+  assert.notEqual(taskRow(v, 'slides').earliest_start_ts, null);
+});
+
 test('to a day after its date: refused, nothing written (AS7); "not today" is tomorrow; "do that today" clears the start', async () => {
   const v = voiced();
   await v.call('start working on report');

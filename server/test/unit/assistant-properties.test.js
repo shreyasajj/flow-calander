@@ -60,11 +60,11 @@ const NEAR = ['the boat trailer', 'the invoice', 'the garden hose'];
 const ANSWERS = ['the first one', 'the second one', 'the first one', 'number three', '2', '1', 'never mind', 'cancel', 'buy some milk'];
 const WORDS = ['stopcock', 'plumber', 'meter', 'boiler', 'hinges', 'paint', 'gate', 'code', 'shelf', 'wifi', 'router', 'tiles'];
 const OPS = ['task', 'task', 'project', 'project_state', 'say', 'say', 'say', 'say', 'ref', 'ref', 'answer', 'answer', 'near',
-  'remember', 'remember', 'note', 'find', 'find', 'change', 'delete', 'forget', 'seconds', 'minutes', 'quarter', 'session', 'undo', 'undo_that', 'restart', 'replan'];
+  'remember', 'remember', 'note', 'find', 'find', 'change', 'delete', 'forget', 'seconds', 'minutes', 'quarter', 'session', 'undo', 'undo_that', 'restart', 'replan', 'nudge'];
 const TALLIES = ['acted on a name said whole', 'asked about two or three', 'four or more named', 'one-word near misses kept', 'answered by ordinal', 'answered by name',
   'answered by never mind', 'questions left to lapse', 'references that acted', 'references with no subject', 'references after 15 minutes', 'memories added',
   'memories added by a note with nowhere', 'recalls', 'recalls that found nothing', 'deletes', 'forgets', 'undos', 'restarts', 'shared and kept as a thought',
-  'answers to a live question'];
+  'answers to a live question', 'references after a nudge'];
 
 let n = 0;
 const uid = () => `id${++n}`;
@@ -304,7 +304,7 @@ async function walk(seed) {
         if (form === 'task_file' && !p) break;
         const r = await sayIt(label, make(name, p && plainWords(p.name)), { form, name });
         // What is said next is most often about this: an answer to the question, or "that".
-        if (r.body.follow_up && rnd() < 0.7) await step(`${label} then`, 'answer');
+        if (r.body.follow_up && rnd() < 0.9) await step(`${label} then`, 'answer');
         else if (lastAct && rnd() < 0.3) await step(`${label} then`, 'undo');
         else if (rnd() < 0.6) await step(`${label} then`, 'ref');
         break;
@@ -375,7 +375,7 @@ async function walk(seed) {
             assert.doesNotMatch(r.body.spoken, /a moment ago|^OK\./, `${label}: "${text}"`);
             const option = pending.options[at];
             const gone = r.body.results[0]?.data?.gone;
-            assert.ok(acted > 0 || r.body.follow_up || (gone && gone.id === option.id) || r.body.results[0]?.data?.code || r.body.results[0]?.data?.journal === null || r.body.results[0]?.data?.already_running,
+            assert.ok(acted > 0 || r.body.follow_up || (gone && gone.id === option.id) || r.body.results[0]?.data?.code || r.body.results[0]?.data?.many || r.body.results[0]?.data?.journal === null || r.body.results[0]?.data?.already_running,
               `${label}: "${text}" for ${option.title}: ${r.body.spoken}`);
           });
           L.tally('answers to a live question');
@@ -595,6 +595,26 @@ async function walk(seed) {
         L.check('AS5 a second undo is refused', label, () => assert.throws(() => undo(db, act.id, now, { ...planDeps, ...who }), UndoError, label));
         break;
       }
+      case 'nudge': {
+        // A nudge said with sound about one open task (or about nothing), after the newest sentence: a
+        // reference then means its task, or nothing (review H2), whatever was named before it.
+        now += 1000;
+        const t = rnd() < 0.8 ? pick(openTasks()) : null;
+        const id = uid();
+        db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
+          VALUES (?, ?, 'up_next', ?, ?, 1, ?, ?, 'T', 'B', 'D', '[]', 'sent', 0, ?, ?, ?)`).run(id, `up_next:${id}`, t ? 'task' : null, t?.id ?? null, now, now + H, now, now, now);
+        now += 1000;
+        const [form, make] = pick(FORMS.filter(([f]) => f !== 'focus_start' && f !== 'task_file'));
+        const linesBefore = db.prepare('SELECT COALESCE(MAX(rowid), 0) AS n FROM journal').get().n;
+        const r = await sayIt(label, make(pick(REFS)), { form, ref: true });
+        L.check('AS4 after a nudge said, "that" is its task, or nothing', label, () => {
+          const lines = db.prepare("SELECT entity_id FROM journal WHERE kind = 'action' AND rowid > ? AND entity_type = 'task'").all(linesBefore);
+          for (const l of lines) assert.equal(l.entity_id, t?.id, `${label}: "${r.body.spoken}"`);
+          if (!t) assert.deepEqual([lines.length, r.body.results[0]?.data?.code], [0, 'no_subject'], label);
+        });
+        L.tally('references after a nudge');
+        break;
+      }
       case 'undo_that': await sayIt(label, 'undo that', {}); lastAct = null; break;
       case 'restart': {
         db.close();
@@ -621,11 +641,13 @@ test('the walk is not trivial', () => {
   // Floors a little under the measured walk (80 seeds × 80 steps, 2026-12-17, peak 555 MB at the 384 MB
   // heap cap: 120 seeds reached 644 MB). The plan's floors, where this is under them: 80 asked about
   // (measured 79), 60 answered by ordinal (52) and 30 by name (20): more seeds do not fit under 600 MB.
-  // Re-measured after an answer to a second question was no longer taken for the first (review H1):
-  // 53 by ordinal, 20 by name, 95 answers to a live question judged; peak 546 MB.
+  // Re-measured after an answer to a second question was no longer taken for the first (review H1) and
+  // a question is answered nine times in ten (was seven), with a nudge said among the steps (review H2):
+  // 62 by ordinal, 32 by name (the plan's 60 and 30 reached), 113 answers to a live question, 201
+  // references after a nudge; peak 574 MB, 10.5 s.
   const floors = {
-    'acted on a name said whole': 190, 'asked about two or three': 70, 'four or more named': 30, 'one-word near misses kept': 60, 'answered by ordinal': 50,
-    'answered by name': 18, 'answers to a live question': 85, 'answered by never mind': 20, 'questions left to lapse': 30, 'references that acted': 80, 'references with no subject': 40,
+    'acted on a name said whole': 190, 'asked about two or three': 70, 'four or more named': 30, 'one-word near misses kept': 60, 'answered by ordinal': 60,
+    'answered by name': 30, 'answers to a live question': 100, 'references after a nudge': 180, 'answered by never mind': 20, 'questions left to lapse': 30, 'references that acted': 80, 'references with no subject': 40,
     'references after 15 minutes': 30, 'memories added': 150, 'memories added by a note with nowhere': 40, 'recalls': 80, 'recalls that found nothing': 30,
     'deletes': 40, 'forgets': 20, 'undos': 60, 'restarts': 20, 'shared and kept as a thought': 20,
   };

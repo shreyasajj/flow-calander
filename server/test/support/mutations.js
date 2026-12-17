@@ -725,6 +725,14 @@ export const MUTATIONS = {
     rules: ['AS3 an answer to a live question acts'],
     alone: 'AS3 an answer to a live question acts',
   },
+  // Review H2: a nudge said after the newest sentence was not "that".
+  '"that" ignores a nudge said since': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/said-context.js', "  if (one && (!ctx || one.sent_at > ctx.at)) return one.subject_type === 'task' ? openTask(db, one.subject_id) : null;\n", '']],
+    must: [WALK],
+    rules: ['AS4 after a nudge said'],
+    alone: 'AS4 after a nudge said',
+  },
   'a question never lapses': {
     file: 'assistant-properties.test.js',
     edits: [['src/said-context.js', 'return pending && now <= pending.until ? pending : null;', 'return pending ? pending : null;']],

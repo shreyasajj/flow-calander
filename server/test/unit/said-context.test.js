@@ -94,3 +94,31 @@ test('a question lives 2 minutes; it is cleared and the rest kept; every write i
   assert.equal(subjectOf(db, T0), null);
   assert.ok(getKv(db, KEY));
 });
+
+/** A nudge said with sound `ago` before `at`, about a task (or an event). */
+function nudgeSaid(db, { id = 'n1', at, ago = 0, type = 'task', subject = 't2', level = 1, quiet = 0 }) {
+  db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
+    VALUES (?, ?, 'up_next', ?, ?, ?, ?, ?, 'T', 'B', 'D', '[]', 'sent', ?, ?, ?, ?)`).run(id, `up_next:${id}`, type, subject, level, at - ago, at + 60 * MIN, quiet, at - ago, at - ago, at - ago);
+}
+
+test('review H2: a nudge said after the newest sentence is what "that" means; one about no task leaves no subject', () => {
+  const { db } = setup();
+  remember(db, T0, { captureId: 'c1', subject: { type: 'task', id: 't1' } });
+  nudgeSaid(db, { at: T0, ago: 5 * MIN, subject: 't2' });
+  assert.deepEqual(subjectOf(db, T0), { type: 'task', id: 't1', title: 'Report' }, 'a nudge said before the sentence: the sentence decides');
+  nudgeSaid(db, { id: 'n2', at: T0 + 2 * MIN, subject: 't2' });
+  assert.deepEqual(subjectOf(db, T0 + 3 * MIN), { type: 'task', id: 't2', title: 'Slides' }, 'said after it: the nudge decides');
+  nudgeSaid(db, { id: 'n3', at: T0 + 4 * MIN, type: 'event', subject: 'e1' });
+  assert.equal(subjectOf(db, T0 + 5 * MIN), null, 'a nudge about an event: no subject');
+  db.prepare("UPDATE nudges SET status = 'answered' WHERE id = 'n3'").run();
+  assert.deepEqual(subjectOf(db, T0 + 5 * MIN), { type: 'task', id: 't2', title: 'Slides' }, 'an answered nudge is no longer the one');
+  nudgeSaid(db, { id: 'n4', at: T0 + 6 * MIN, type: null, subject: null });
+  assert.equal(subjectOf(db, T0 + 6 * MIN), null, 'a nudge about nothing: no subject');
+  db.prepare('DELETE FROM nudges').run();
+  db.prepare('DELETE FROM kv').run();
+  nudgeSaid(db, { id: 'n5', at: T0, subject: 't1' });
+  assert.deepEqual(subjectOf(db, T0 + MIN), { type: 'task', id: 't1', title: 'Report' }, 'nothing said since: the nudge');
+  nudgeSaid(db, { id: 'n6', at: T0 + 2 * MIN, subject: 't1', quiet: 1 });
+  nudgeSaid(db, { id: 'n7', at: T0 + 3 * MIN, subject: 't2', level: 0 });
+  assert.deepEqual(subjectOf(db, T0 + 4 * MIN), { type: 'task', id: 't1', title: 'Report' }, 'only a nudge said with sound counts');
+});

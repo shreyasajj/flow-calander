@@ -3,6 +3,7 @@
 // uncounted (it moves no revision and is no line of the journal). Takes db and now.
 import { getKv, setKv } from './plan-store.js';
 import { uncounted } from './journal.js';
+import { theOne } from './nudge-voice.js';
 
 export const KEY = 'said_context';
 /** How long the thing last named is "that": the window "undo that" has (intents.js SAID_UNDO_MS). */
@@ -25,11 +26,16 @@ const OPEN = "status IN ('todo', 'in_progress')";
 
 /**
  * The thing "that" means now: { type: 'task', id, title } (an open task), { type: 'event', id } (said
- * only to refuse), or null. The stored subject while now − at ≤ SUBJECT_MS; for a thought, the one
- * task it made once it is sorted.
+ * only to refuse), or null. A nudge said with sound after the newest sentence, while it is the one a
+ * short answer answers: its task, or none. Else the stored subject while now − at ≤ SUBJECT_MS; for a
+ * thought, the one task it made once it is sorted.
  */
 export function subjectOf(db, now) {
   const ctx = readContext(db);
+  // A nudge said with sound after the newest sentence (nudge-voice.js theOne) is what was last named
+  // (review H2): its task, or, when it is about no task, nothing.
+  const one = theOne(db, now);
+  if (one && (!ctx || one.sent_at > ctx.at)) return one.subject_type === 'task' ? openTask(db, one.subject_id) : null;
   if (!ctx || now - ctx.at > SUBJECT_MS || now < ctx.at) return null;
   let subject = ctx.subject;
   if (!subject && ctx.capture_id) {
@@ -38,7 +44,12 @@ export function subjectOf(db, now) {
   }
   if (!subject) return null;
   if (subject.type === 'event') return db.prepare('SELECT 1 FROM events WHERE id = ?').get(subject.id) ? { type: 'event', id: subject.id } : null;
-  const task = db.prepare(`SELECT id, title FROM tasks WHERE id = ? AND ${OPEN}`).get(subject.id);
+  return openTask(db, subject.id);
+}
+
+/** The open task `id` as a subject, or null. */
+function openTask(db, id) {
+  const task = db.prepare(`SELECT id, title FROM tasks WHERE id = ? AND ${OPEN}`).get(id);
   return task ? { type: 'task', id: task.id, title: task.title } : null;
 }
 
