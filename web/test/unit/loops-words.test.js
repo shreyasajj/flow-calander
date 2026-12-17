@@ -59,6 +59,12 @@ describe('the answer to "Am I forgetting anything?"', () => {
     expect(describeLoopItem('closed_projects', { task_id: 't2', title: 'Paint' }, NOW)).toEqual({ text: '“Paint”', task_id: 't2' });
   });
 
+  it('review M2: a task that starts after the planned days is named with its start', () => {
+    expect(loopGroupTitle('starts_later')).toBe('Starting after the planned days');
+    expect(describeLoopItem('starts_later', { task_id: 't3', title: 'Planting', earliest_start_ts: NOW + 30 * DAY }, NOW)).toEqual({ text: '“Planting” · starts Feb 6', task_id: 't3' });
+    expect(describeLoopItem('starts_later', { task_id: 't3', title: 'Planting' }, NOW)).toEqual({ text: '“Planting”', task_id: 't3' });
+  });
+
   it('no word of the list in any of them', () => {
     const lines = [
       describeLoopsDoubt([{ type: 'captures_pending', count: 2 }, { type: 'inbox_open', count: 1 }, { type: 'calendar_failed', sources: ['W'] }, { type: 'plan_stale' }, { type: 'unplaced', count: 1 }]),

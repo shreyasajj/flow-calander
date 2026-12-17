@@ -18,6 +18,7 @@ import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan, planInput, actOn } from '../../src/scheduler.js';
 import { readPlan, getKv, revision } from '../../src/plan-store.js';
+import { horizonEndOf } from '../../src/plan.js';
 import { undo, UndoError } from '../../src/undo.js';
 import { writeProfile } from '../../src/profile.js';
 import { pass, wantedAt, answerNudge, waitOn, endWait } from '../../src/nudge-store.js';
@@ -543,26 +544,36 @@ function walk(seed) {
     // Homes, worked out plainly (PJ20).
     const held = heldOf(db);
     const blocks = ahead(db, now);
-    const noRoom = new Set((readPlan(db).issues ?? []).filter((i) => i.kind === 'no_room_in_horizon').map((i) => i.task_id));
+    const issues = readPlan(db).issues ?? [];
+    const noRoom = new Set(issues.filter((i) => i.kind === 'no_room_in_horizon').map((i) => i.task_id));
+    const issued = new Set(issues.filter((i) => i.kind !== 'no_room_in_horizon').map((i) => i.task_id));
+    const horizonEnd = horizonEndOf(deps.getSettings(), now);
     const homeOf = (t) => {
       if (held.has(t.id) || blocks.has(t.id)) return 'planned';
       if (!ids.has(t.id)) return waits.has(t.id) ? 'waiting' : 'project_not_active';
+      if (t.earliest_start_ts != null && t.earliest_start_ts >= horizonEnd) return 'starts_later';
       if (noRoom.has(t.id)) return 'no_room';
-      return t.done_minutes >= t.duration_minutes ? 'nothing_left' : 'unplaced';
+      if (t.done_minutes >= t.duration_minutes) return 'nothing_left';
+      if (db.prepare('SELECT 1 FROM schedule_blocks WHERE task_id = ? AND end_ts <= ?').get(t.id, now)) return 'plan_due';
+      return t.deadline_ts != null && issued.has(t.id) ? 'date_does_not_fit' : 'unplaced';
     };
-    const homes = { planned: 0, waiting: 0, project_not_active: 0, no_room: 0, nothing_left: 0, unplaced: 0 };
+    const homes = { planned: 0, waiting: 0, project_not_active: 0, starts_later: 0, no_room: 0, nothing_left: 0, plan_due: 0, date_does_not_fit: 0, unplaced: 0 };
     for (const t of open) homes[homeOf(t)] += 1;
     const group = (kind) => loops.groups.find((g) => g.kind === kind);
-    L.check('PJ20 nothing has no home: one home each, the six counts sum to the open tasks, unplaced lists exactly those, and makes the answer not complete', label, () => {
+    L.check('PJ20 nothing has no home: one home each, the counts sum to the open tasks, unplaced lists exactly those, and makes the answer not complete', label, () => {
       assert.deepEqual(loops.homes, homes, label);
       const unplaced = open.filter((t) => homeOf(t) === 'unplaced').map((t) => t.id);
       assert.equal(group('unplaced')?.count ?? 0, unplaced.length, label);
       assert.ok((group('unplaced')?.items ?? []).every((x) => unplaced.includes(x.task_id)), label);
       if (unplaced.length) assert.equal(loops.complete, false, label);
-      if (!stale(db)) L.tally('an open task unplaced with a fresh plan', unplaced.length);
+      if (!stale(db)) {
+        L.tally('an open task unplaced with a fresh plan', unplaced.length);
+        // The causes the walk found for a task in the input with no block and no issue of no room (review M2), each a home now.
+        for (const h of ['starts_later', 'plan_due', 'date_does_not_fit']) L.tally(`a home: ${h}`, homes[h]);
+      }
     });
     L.check('PJ21 never complete with something unknown: unknowns a recount, complete iff none, the sentence begins so iff not complete', label, () => {
-      const want = [...(stale(db) ? [{ type: 'plan_stale' }] : []), ...(homes.unplaced ? [{ type: 'unplaced', count: homes.unplaced }] : [])];
+      const want = [...(stale(db) || homes.plan_due ? [{ type: 'plan_stale' }] : []), ...(homes.unplaced ? [{ type: 'unplaced', count: homes.unplaced }] : [])];
       assert.deepEqual(loops.unknowns, want, label);
       assert.equal(loops.complete, want.length === 0, label);
       assert.equal(loops.said.startsWith('I cannot be sure:'), !loops.complete, `${label}: ${loops.said}`);
@@ -663,7 +674,7 @@ const TALLIES = ['a wait on a person begun', 'a follow-up set', 'a wait on a per
   'the awaited task ended: done', 'the awaited task ended: complete', 'the awaited task ended: delete', 'a task reopened', 'a circle brought back by an undo', 'a session on a waiting task',
   'a follow-up said', 'a follow-up said quietly', 'a follow-up held', 'a follow-up answered: arrived', 'a follow-up answered: later', 'a follow-up answered twice: arrived', 'a follow-up answered twice: later',
   'a follow-up answered after the wait changed', 'the open loops read complete', 'the open loops read not complete', 'a mark: blocked', 'a mark: no_next', 'a mark: no_time_ahead', 'a mark: untouched',
-  'a mark: nearly_done', 'a wait undone', 'a release judged against a fresh plan', 'an undo', 'a restart', 'an open task unplaced with a fresh plan', 'active projects read', 'active projects with no time ahead'];
+  'a mark: nearly_done', 'a wait undone', 'a release judged against a fresh plan', 'an undo', 'a restart', 'an open task unplaced with a fresh plan', 'a home: starts_later', 'a home: plan_due', 'a home: date_does_not_fit', 'active projects read', 'active projects with no time ahead'];
 
 test('the walk is not trivial', () => {
   // Floors a little under the measured default walk (24 seeds, 2026-12-17: 209, 125, 34, 57, 42, 1, 77, 11, 3, 8, 7, 7, 6, 13, 5,
@@ -674,7 +685,7 @@ test('the walk is not trivial', () => {
     'a circle brought back by an undo': 5, 'a session on a waiting task': 4, 'a follow-up said': 10, 'a follow-up said quietly': 4, 'a follow-up held': 6,
     'a follow-up answered: arrived': 4, 'a follow-up answered: later': 4, 'a follow-up answered twice: arrived': 6, 'a follow-up answered twice: later': 2,
     'a follow-up answered after the wait changed': 1, 'the open loops read complete': 450, 'the open loops read not complete': 25, 'a mark: blocked': 95, 'a mark: no_next': 150,
-    'a mark: no_time_ahead': 7, 'a mark: untouched': 200, 'a mark: nearly_done': 170, 'a wait undone': 100, 'a release judged against a fresh plan': 45, 'an undo': 40, 'a restart': 22,
+    'a mark: no_time_ahead': 7, 'a mark: untouched': 200, 'a mark: nearly_done': 170, 'a wait undone': 100, 'a release judged against a fresh plan': 45, 'a home: plan_due': 75, 'an undo': 40, 'a restart': 22,
   };
   for (const [name, floor] of Object.entries(floors)) assert.ok(L.count(name) >= floor, `${name}: ${L.count(name)}`);
 });

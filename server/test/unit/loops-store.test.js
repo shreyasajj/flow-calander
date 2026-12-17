@@ -76,7 +76,7 @@ test('every item names a row that exists and is open at that instant, and each c
   const answer = readOpenLoops(db, now, deps);
   recount(db, answer, now);
   assert.equal(answer.at, now);
-  assert.deepEqual(answer.homes, { planned: 2, waiting: 1, project_not_active: 2, no_room: 1, nothing_left: 0, unplaced: 0 }, JSON.stringify(answer.groups));
+  assert.deepEqual(answer.homes, { planned: 2, waiting: 1, project_not_active: 2, starts_later: 0, no_room: 1, nothing_left: 0, plan_due: 0, date_does_not_fit: 0, unplaced: 0 }, JSON.stringify(answer.groups));
   assert.deepEqual(answer.unknowns, [{ type: 'inbox_open', count: 1 }]);
   assert.deepEqual(answer.groups.map((g) => [g.kind, g.count, g.items.map((x) => x.task_id ?? x.id ?? x.project_id)]),
     [['dates', 1, ['a']], ['no_room', 2, ['big', 'f1']], ['waiting', 1, ['w']], ['closed_projects', 1, ['k']], ['inbox', 2, ['i1', 'i2']], ['projects', 2, ['garden', 'fresh']], ['resting_projects', 1, []]]);

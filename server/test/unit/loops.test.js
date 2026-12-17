@@ -22,7 +22,7 @@ test('each home in its order: planned, waiting, a project not active, no room, n
   assert.deepEqual(homes, ['planned', 'waiting', 'project_not_active', 'no_room']);
   assert.equal(homeOf(task('e', { done_minutes: 60 }), f), 'nothing_left');
   assert.equal(homeOf(task('f'), f), 'unplaced');
-  assert.deepEqual(HOMES, ['planned', 'waiting', 'project_not_active', 'no_room', 'nothing_left', 'unplaced']);
+  assert.deepEqual(HOMES, ['planned', 'waiting', 'project_not_active', 'starts_later', 'no_room', 'nothing_left', 'plan_due', 'date_does_not_fit', 'unplaced']);
 });
 
 test('review M1: no open task is left out of the answer, and nothing is said to be open-free unless every open task is planned', () => {
@@ -36,6 +36,31 @@ test('review M1: no open task is left out of the answer, and nothing is said to 
   assert.ok(!a.said.includes('Nothing I know of is open'), a.said);
   assert.equal(a.said, '1 task has no time left and is not marked done: ‘spent’. 2 open tasks are in finished or dropped projects: ‘d1’. 3 tasks are in paused projects or ideas. More in Flow.');
   assert.equal(loopsOf(facts({ tasks: [task('spent', { done_minutes: 60 })] })).said, '1 task has no time left and is not marked done: ‘spent’.');
+});
+
+test('review M2: a date that cannot fit, a start past the plan\'s days and a plan made before a block ended each have a home of their own', () => {
+  const horizonEnd = NOW + 14 * DAY;
+  const f = { planned: new Set(), notPlanned: new Map(), noRoom: new Map([['later', 60]]), issued: new Map([['due', { kind: 'hard_deadline_miss', shortfall_minutes: 60 }], ['undated', { kind: 'locked_conflict', shortfall_minutes: 0 }]]), ended: new Set(['ran']), horizonEnd };
+  assert.equal(homeOf(task('due', { deadline_ts: NOW - DAY }), f), 'date_does_not_fit');
+  assert.equal(homeOf(task('undated'), f), 'unplaced', 'an issue on an undated task is no date');
+  assert.equal(homeOf(task('later', { earliest_start_ts: horizonEnd }), f), 'starts_later', 'before no room: the plan stops before its start');
+  assert.equal(homeOf(task('soon', { earliest_start_ts: horizonEnd - 1 }), f), 'unplaced');
+  assert.equal(homeOf(task('ran'), f), 'plan_due');
+  assert.equal(homeOf(task('ran', { deadline_ts: NOW - DAY }), { ...f, issued: new Map([['ran', { kind: 'hard_deadline_miss', shortfall_minutes: 60 }]]) }), 'plan_due');
+  const tasks = [task('due', { deadline_ts: NOW - DAY, deadline_kind: 'hard' }), task('later', { earliest_start_ts: horizonEnd + DAY })];
+  const a = loopsOf(facts({ tasks, ...f, ended: new Set() }));
+  assert.deepEqual([a.complete, a.unknowns], [true, []]);
+  assert.deepEqual(a.groups.map((g) => [g.kind, g.count]), [['dates', 1], ['starts_later', 1]]);
+  assert.deepEqual(a.groups[0].items, [{ task_id: 'due', title: 'due', deadline_ts: NOW - DAY, deadline_kind: 'hard', short_minutes: 60, waiting: false }], 'listed among the dates though the obligations missed it');
+  assert.deepEqual(a.groups[1].items, [{ task_id: 'later', title: 'later', earliest_start_ts: horizonEnd + DAY }]);
+  assert.equal(a.said, '1 date does not fit: ‘due’, yesterday. 1 task starts after the days the plan covers: ‘later’.');
+  // One the obligations already list is listed once.
+  const once = loopsOf(facts({ tasks, ...f, ended: new Set(), dates: [{ id: 'due', title: 'due', deadline_ts: NOW - DAY, deadline_kind: 'hard', short_minutes: 45 }] }));
+  assert.deepEqual(once.groups[0].items.map((x) => [x.task_id, x.short_minutes]), [['due', 45]]);
+  // A block that ended before the plan was made again: the plan is not up to date, said first.
+  const due = loopsOf(facts({ tasks: [task('ran')], ...f }));
+  assert.deepEqual([due.complete, due.unknowns, due.homes.plan_due], [false, [{ type: 'plan_stale' }], 1]);
+  assert.equal(loopsOf(facts({ tasks: [task('ran')], ...f, unknowns: [{ type: 'plan_stale' }] })).unknowns.length, 1, 'said once');
 });
 
 test('complete only with no unknown and nothing unplaced; the answer with nothing open', () => {
@@ -71,7 +96,7 @@ test('groups in order, empty ones left out, five items and the true count', () =
   assert.deepEqual(a.groups[3], { kind: 'inbox', count: 7, items: a.groups[3].items });
   assert.deepEqual(a.groups[0].items[0], { task_id: 't1', title: 't1', deadline_ts: NOW + DAY, deadline_kind: 'hard', short_minutes: 30, waiting: false });
   assert.deepEqual(a.groups[2].items, [{ task_id: 't0', title: 't0', short_minutes: 45 }]);
-  assert.equal(GROUPS.length, 9);
+  assert.equal(GROUPS.length, 10);
   assert.match(a.said, /^I cannot be sure: 6 tasks have no place in the plan\. 1 date does not fit: ‘t1’, tomorrow\. 6 tasks have no place in the plan: ‘t7’\. 1 task finds no room: ‘t0’\. More in Flow\.$/);
 });
 
@@ -87,7 +112,7 @@ test('the waiting group puts a dated one first, then a follow-up that passed, th
   assert.deepEqual(g.items.map((x) => [x.task_id, x.flags]), [['dated', ['dated']], ['passed', ['follow_up_passed']], ['c1', ['long', 'circular']], ['c2', ['long', 'circular']], ['old', ['long']]]);
   assert.equal(g.count, 6);
   assert.deepEqual(g.items[2].after, { id: 'c2', title: 'c2' });
-  assert.deepEqual(a.homes, { planned: 3, waiting: 3, project_not_active: 0, no_room: 0, nothing_left: 0, unplaced: 0 });
+  assert.deepEqual(a.homes, { planned: 3, waiting: 3, project_not_active: 0, starts_later: 0, no_room: 0, nothing_left: 0, plan_due: 0, date_does_not_fit: 0, unplaced: 0 });
   assert.equal(a.said, '6 things wait, the first ‘dated’ on the bank. More in Flow.');
 });
 

@@ -7,13 +7,17 @@ import { q } from './briefing.js';
 import { MARKS, WAITING_LONG_DAYS } from './portfolio.js';
 
 const DAY = 24 * 60 * 60 * 1000;
-/** The homes of an open task, in the order the first that holds is taken. */
-export const HOMES = ['planned', 'waiting', 'project_not_active', 'no_room', 'nothing_left', 'unplaced'];
+/**
+ * The homes of an open task, in the order the first that holds is taken. starts_later, plan_due and
+ * date_does_not_fit are the causes the walk of waiting-properties.test.js found for a task in the
+ * planner's input with no block ahead and no issue of no room (review M2); what is left is unplaced.
+ */
+export const HOMES = ['planned', 'waiting', 'project_not_active', 'starts_later', 'no_room', 'nothing_left', 'plan_due', 'date_does_not_fit', 'unplaced'];
 /**
  * The groups of the answer, in their order. Every open task that is not planned is in one of them, or
  * is counted in `resting_projects` (review M1): the answer never says nothing is open while one is.
  */
-export const GROUPS = ['dates', 'unplaced', 'no_room', 'nothing_left', 'waiting', 'closed_projects', 'inbox', 'projects', 'resting_projects'];
+export const GROUPS = ['dates', 'unplaced', 'no_room', 'nothing_left', 'waiting', 'closed_projects', 'starts_later', 'inbox', 'projects', 'resting_projects'];
 /** A project in one of these states is over: its open tasks are listed, each one a loop to close. */
 const CLOSED = new Set(['project_done', 'project_dropped']);
 /** The most items a group lists (its count is the true one). */
@@ -25,19 +29,28 @@ export const SAID_GROUPS = 3;
 
 const leftOf = (t) => Math.max(0, (t.duration_minutes ?? 0) - (t.done_minutes ?? 0));
 
+const NONE = new Map();
+
 /**
  * The home of an open task, the first that holds: planned (a stored block of it ends after now, or its
  * session is open), waiting (a wait in force keeps it out of the planner's input), project_not_active,
- * no_room (an issue of the stored plan names it), nothing_left (no minutes left: it awaits Done), else
- * unplaced. facts = { planned: Set, notPlanned: Map(id → notPlannedOf's answer), noRoom: Map(id → minutes) }
+ * starts_later (its start date is at or past the end of the plan's days), no_room (an issue of the
+ * stored plan names it), nothing_left (no minutes left: it awaits Done), plan_due (a stored block of it
+ * has ended and the plan was not made again since: the next tick makes it), date_does_not_fit (it has
+ * a date, and another issue of the stored plan names it: the planner found it no time), else unplaced.
+ * facts = { planned: Set, notPlanned: Map(id → notPlannedOf's answer), noRoom: Map(id → minutes),
+ * issued: Map(id → { kind, shortfall_minutes }) (issues of other kinds), ended: Set, horizonEnd }
  */
-export function homeOf(task, { planned, notPlanned, noRoom }) {
+export function homeOf(task, { planned, notPlanned, noRoom, issued = NONE, ended = NONE, horizonEnd = Infinity }) {
   if (planned.has(task.id)) return 'planned';
   const why = notPlanned.get(task.id);
   if (why?.reason === 'waiting') return 'waiting';
   if (why) return 'project_not_active';
+  if (task.earliest_start_ts != null && task.earliest_start_ts >= horizonEnd) return 'starts_later';
   if (noRoom.has(task.id)) return 'no_room';
   if (leftOf(task) === 0) return 'nothing_left';
+  if (ended.has(task.id)) return 'plan_due';
+  if (task.deadline_ts != null && issued.has(task.id)) return 'date_does_not_fit';
   return 'unplaced';
 }
 
@@ -63,7 +76,9 @@ export function loopsOf(facts) {
   }
   const byTitle = new Map(tasks.map((t) => [t.id, t]));
   const unplaced = tasks.filter((t) => homeById.get(t.id) === 'unplaced').sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1));
-  const unknowns = [...facts.unknowns, ...(unplaced.length ? [{ type: 'unplaced', count: unplaced.length }] : [])];
+  // A plan made before a block of it ended is not up to date: said so, once.
+  const due = homes.plan_due && !facts.unknowns.some((u) => u.type === 'plan_stale') ? [{ type: 'plan_stale' }] : [];
+  const unknowns = [...facts.unknowns, ...due, ...(unplaced.length ? [{ type: 'unplaced', count: unplaced.length }] : [])];
   const flagsOf = (t, w) => [
     ...(t.deadline_ts != null ? ['dated'] : []), ...(w?.follow_up_ts != null && w.follow_up_ts < now ? ['follow_up_passed'] : []),
     ...(t.waiting_since != null && t.waiting_since <= now - WAITING_LONG_DAYS * DAY ? ['long'] : []), ...(circular.has(t.id) ? ['circular'] : []),
@@ -81,17 +96,26 @@ export function loopsOf(facts) {
   const marked = facts.projects.filter((p) => p.marks.length).map((p) => ({ p, m: firstMark(p) }))
     .sort((a, b) => (a.m.kind === 'nearly_done') - (b.m.kind === 'nearly_done'));
   const groups = [
-    group('dates', facts.dates.map((o) => ({
-      task_id: o.id, title: o.title, deadline_ts: o.deadline_ts, deadline_kind: o.deadline_kind, short_minutes: o.short_minutes, waiting: waits.has(o.id),
-    }))),
+    group('dates', [
+      ...facts.dates.map((o) => ({
+        task_id: o.id, title: o.title, deadline_ts: o.deadline_ts, deadline_kind: o.deadline_kind, short_minutes: o.short_minutes, waiting: waits.has(o.id),
+      })),
+      // A date the planner found no time for, which the obligations do not list as short: listed too.
+      ...tasks.filter((t) => homeById.get(t.id) === 'date_does_not_fit' && !facts.dates.some((o) => o.id === t.id)).map((t) => ({
+        task_id: t.id, title: t.title, deadline_ts: t.deadline_ts, deadline_kind: t.deadline_kind, short_minutes: facts.issued.get(t.id).shortfall_minutes, waiting: waits.has(t.id),
+      })),
+    ].sort((a, b) => a.deadline_ts - b.deadline_ts)),
     group('unplaced', unplaced.map((t) => ({ task_id: t.id, title: t.title, created_at: t.created_at }))),
-    group('no_room', tasks.filter((t) => facts.noRoom.has(t.id)).map((t) => ({ task_id: t.id, title: t.title, short_minutes: facts.noRoom.get(t.id) }))),
+    // A task that starts after the plan's days is not short of room: it is listed as starting later.
+    group('no_room', tasks.filter((t) => facts.noRoom.has(t.id) && homeById.get(t.id) !== 'starts_later').map((t) => ({ task_id: t.id, title: t.title, short_minutes: facts.noRoom.get(t.id) }))),
     group('nothing_left', tasks.filter((t) => homeById.get(t.id) === 'nothing_left').map((t) => ({ task_id: t.id, title: t.title }))),
     group('waiting', waiting),
     group('closed_projects', tasks.filter((t) => homeById.get(t.id) === 'project_not_active' && CLOSED.has(facts.notPlanned.get(t.id).reason)).map((t) => {
       const why = facts.notPlanned.get(t.id);
       return { task_id: t.id, title: t.title, project: { ...why.project, status: why.reason.replace(/^project_/, '') } };
     })),
+    group('starts_later', tasks.filter((t) => homeById.get(t.id) === 'starts_later').sort((a, b) => a.earliest_start_ts - b.earliest_start_ts)
+      .map((t) => ({ task_id: t.id, title: t.title, earliest_start_ts: t.earliest_start_ts }))),
     facts.inbox.count ? { kind: 'inbox', count: facts.inbox.count, items: facts.inbox.items.slice(0, ITEMS_MAX) } : null,
     group('projects', [
       ...(facts.over ? [{ mark: 'over_limit', active: facts.over.active, limit: facts.over.limit }] : []),
@@ -130,6 +154,7 @@ function groupWords(g, now) {
     case 'no_room': return `${count(g.count, 'task finds', 'tasks find')} no room: ${name(x.title)}.`;
     case 'nothing_left': return `${count(g.count, 'task has', 'tasks have')} no time left and ${g.count === 1 ? 'is' : 'are'} not marked done: ${name(x.title)}.`;
     case 'closed_projects': return `${count(g.count, 'open task is in a finished or dropped project', 'open tasks are in finished or dropped projects')}: ${name(x.title)}.`;
+    case 'starts_later': return `${count(g.count, 'task starts', 'tasks start')} after the days the plan covers: ${name(x.title)}.`;
     case 'resting_projects': return `${count(g.count, 'task is', 'tasks are')} in paused projects or ideas.`;
     case 'waiting': {
       const what = [x.on ? `on ${String(x.on).slice(0, 30)}` : '', x.after ? `until ${name(x.after.title)} is done` : ''].filter(Boolean).join(' and ');

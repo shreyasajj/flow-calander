@@ -425,6 +425,7 @@ export function describeLoopsDoubt(unknowns = []) {
 const LOOP_GROUPS = {
   dates: 'Dates that do not fit', unplaced: 'With no place in the plan', no_room: 'No room', waiting: 'Waiting', inbox: 'In the inbox', projects: 'Projects',
   nothing_left: 'No time left, not marked done', closed_projects: 'In finished or dropped projects', resting_projects: 'In paused projects or ideas',
+  starts_later: 'Starting after the planned days',
 };
 const CLOSED_WORDS = { done: 'finished', dropped: 'dropped' };
 /** A group of the answer by its kind; one this page does not know by its own word. */
@@ -456,6 +457,7 @@ const LOOP_ITEMS = {
   },
   inbox: (x) => ({ text: `${x.title ? quoted(x.title) : 'An item'} (${x.kind})` }),
   nothing_left: (x) => ({ text: quoted(x.title), task_id: x.task_id }),
+  starts_later: (x, now) => ({ text: x.earliest_start_ts != null ? `${quoted(x.title)} · starts ${shortDay(x.earliest_start_ts, now)}` : quoted(x.title), task_id: x.task_id }),
   closed_projects: (x) => ({
     text: x.project ? `${quoted(x.title)} · in ${quoted(x.project.name)}, ${CLOSED_WORDS[x.project.status] ?? 'not active'}` : quoted(x.title),
     task_id: x.task_id,

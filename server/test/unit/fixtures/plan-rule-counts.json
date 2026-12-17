@@ -4468,7 +4468,7 @@
    531,
    "002ddddc3a19"
   ],
-  "PJ20 nothing has no home: one home each, the six counts sum to the open tasks, unplaced lists exactly those, and makes the answer not complete": [
+  "PJ20 nothing has no home: one home each, the counts sum to the open tasks, unplaced lists exactly those, and makes the answer not complete": [
    531,
    "002ddddc3a19"
   ],
@@ -4509,7 +4509,7 @@
    "15c793fa86bd"
   ],
   "tally an open task unplaced with a fresh plan": [
-   83
+   0
   ],
   "tally active projects with no time ahead": [
    9

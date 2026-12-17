@@ -633,4 +633,9 @@ export const MUTATIONS = {
     edits: [['src/loops.js', "    group('nothing_left', tasks", "    null && group('nothing_left', tasks"]],
     must: ['review M1: no open task is left out of the answer, and nothing is said to be open-free unless every open task is planned'],
   },
+  'a start past the plan\'s days is unplaced': {
+    file: 'loops.test.js',
+    edits: [['src/loops.js', "  if (task.earliest_start_ts != null && task.earliest_start_ts >= horizonEnd) return 'starts_later';\n", '']],
+    must: ['review M2: a date that cannot fit, a start past the plan\'s days and a plan made before a block ended each have a home of their own'],
+  },
 };

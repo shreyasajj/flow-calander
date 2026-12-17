@@ -124,6 +124,21 @@ describe('am I forgetting anything (R-20-03)', () => {
     await forget(c.id);
   });
 
+  test('a hard date in the past leaves the answer complete, with the task among the dates; a start date 30 days out is no unknown (review M2)', async () => {
+    const now = Date.now();
+    // Personal hours are off here: the planner finds it no time at all, and says so in an issue.
+    const past = (await server.api('/tasks', { method: 'POST', body: { title: 'Tax form', category: 'personal', duration_minutes: 60, deadline_ts: now - 2 * 60 * 60 * 1000, deadline_kind: 'hard' } }));
+    assert.equal(past.status, 200, JSON.stringify(past.data));
+    const later = (await server.api('/tasks', { method: 'POST', body: { title: 'Spring planting', duration_minutes: 60, earliest_start_ts: now + 30 * 24 * 60 * 60 * 1000 } })).data.task;
+    const answer = await loops();
+    assert.equal(answer.complete, true, JSON.stringify([answer.unknowns, answer.homes]));
+    assert.deepEqual([answer.homes.unplaced, answer.homes.date_does_not_fit], [0, 1]);
+    assert.deepEqual(answer.groups.find((g) => g.kind === 'dates')?.items.map((x) => x.task_id), [past.data.task.id]);
+    assert.equal(answer.homes.starts_later, 1, JSON.stringify(answer.homes));
+    assert.deepEqual(answer.groups.find((g) => g.kind === 'starts_later')?.items.map((x) => x.task_id), [later.id]);
+    for (const t of [past.data.task, later]) await server.api(`/tasks/${t.id}`, { method: 'DELETE' });
+  });
+
   test('every token is refused', async () => {
     const { data } = await server.api('/tokens', { method: 'POST', body: { name: 'All', scopes: ['say', 'capture', 'read', 'signals', 'notify'] } });
     const r = await server.api('/open-loops', { auth: false, headers: { Authorization: `Bearer ${data.token}` } });
