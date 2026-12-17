@@ -956,22 +956,22 @@ const FINISHED_SHOWN_MS = 30 * DAY;
 
 /**
  * The Projects tab's groups, in order, none empty: active, paused, ideas, finished lately (done or
- * dropped in the last thirty days), then each state this page does not know under its own word. A
- * row with no state (a server from before 8a) is active, as it is there. → [{ key, title, projects }]
+ * dropped in the last thirty days), then each state this page does not know under its own word, and
+ * last Earlier: done or dropped before that (review M5), so every project stays in reach. A row with
+ * no state (a server from before 8a) is active, as it is there. → [{ key, title, projects }]
  */
 export function projectGroups(projects, now = Date.now()) {
   const groups = new Map(GROUPS.map(([key, title]) => [key, { key, title, projects: [] }]));
   for (const p of projects) {
     const status = p.status ?? 'active';
     let key = status;
-    if (status === 'done' || status === 'dropped') {
-      if (p.status_at == null || now - p.status_at > FINISHED_SHOWN_MS) continue;
-      key = 'finished';
-    }
+    if (status === 'done' || status === 'dropped') key = p.status_at == null || now - p.status_at > FINISHED_SHOWN_MS ? 'earlier' : 'finished';
     if (!groups.has(key)) groups.set(key, { key, title: key.charAt(0).toUpperCase() + key.slice(1), projects: [] });
     groups.get(key).projects.push(p);
   }
-  return [...groups.values()].filter((g) => g.projects.length);
+  const earlier = groups.get('earlier');
+  groups.delete('earlier');
+  return [...groups.values(), ...(earlier ? [earlier] : [])].filter((g) => g.projects.length);
 }
 
 /** The first line of a text, trimmed: what a note shows folded. */

@@ -106,7 +106,8 @@ function ProjectItem({ project: p, now, offline, busy, onEdit, onStart, setState
 /**
  * The Projects tab (a server from 8a on, `can.projects`): Active (with the count against the limit,
  * in plain words), Paused, Ideas and Finished lately, each hidden when empty; a state this page does
- * not know is listed under its own word, with no acts. A new project starts active; past the limit
+ * not know is listed under its own word, with no acts; last, Earlier, folded: what was finished or
+ * dropped more than thirty days ago. A new project starts active; past the limit
  * the server asks (LimitQuestion), and so does Activate. A change of state says what left the plan;
  * the undo line follows, as for any change. `asked` changes when the page asks for a new project
  * (the sidebar's +). Offline every act is disabled.
@@ -179,14 +180,26 @@ export default function Projects({ projects, limit, offline = false, refresh, no
       )}
       {said && <p className="hint" role="status">{said}</p>}
       {groups.length === 0 && <div className="empty">No projects. A new one starts active; an idea can wait here without being planned.</div>}
-      {groups.map((g) => (
-        <section key={g.key} className="project-group" aria-label={g.title}>
-          <div className="section-heading">{g.title}{g.key === 'active' && <> · <span className="project-count">{countWords(g.projects.length, limit)}</span></>}</div>
-          {g.projects.map((p) => (
-            <ProjectItem key={p.id} project={p} now={now} offline={offline} busy={busy} onEdit={onEdit} onStart={onStart} setState={setState} />
-          ))}
-        </section>
-      ))}
+      {groups.map((g) => {
+        const items = g.projects.map((p) => (
+          <ProjectItem key={p.id} project={p} now={now} offline={offline} busy={busy} onEdit={onEdit} onStart={onStart} setState={setState} />
+        ));
+        // Finished or dropped more than thirty days ago: folded, closed, and each still opens (review M5).
+        if (g.key === 'earlier') {
+          return (
+            <details key={g.key} className="project-group project-earlier" aria-label={g.title}>
+              <summary className="section-heading">{g.title} · {g.projects.length}</summary>
+              {items}
+            </details>
+          );
+        }
+        return (
+          <section key={g.key} className="project-group" aria-label={g.title}>
+            <div className="section-heading">{g.title}{g.key === 'active' && <> · <span className="project-count">{countWords(g.projects.length, limit)}</span></>}</div>
+            {items}
+          </section>
+        );
+      })}
       {asking && <LimitQuestion key={asking.project?.id ?? asking.name} asking={asking} busy={busy} {...ways} />}
     </div>
   );

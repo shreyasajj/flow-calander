@@ -57,13 +57,14 @@ describe('the answer at the limit', () => {
 
 describe('the groups of the Projects tab', () => {
   const p = (id, status, over = {}) => ({ id, name: id, status, status_at: null, created_at: 0, ...over });
-  it('active, paused, ideas, finished lately (thirty days, done and dropped), then any state this page does not know', () => {
+  it('active, paused, ideas, finished lately (thirty days, done and dropped), any state this page does not know, then earlier (review M5)', () => {
     const groups = projectGroups([
       p('a', 'active'), p('i', 'idea'), p('d', 'done', { status_at: NOW - 2 * DAY }), p('old', 'done', { status_at: NOW - 31 * DAY }),
       p('x', 'dropped', { status_at: NOW - DAY }), p('w', 'waiting'), p('s', 'paused'), p('a2', 'active'), p('never', 'done'),
     ], NOW);
     expect(groups.map((g) => [g.key, g.title, g.projects.map((x) => x.id)])).toEqual([
       ['active', 'Active', ['a', 'a2']], ['paused', 'Paused', ['s']], ['idea', 'Ideas', ['i']], ['finished', 'Finished lately', ['d', 'x']], ['waiting', 'Waiting', ['w']],
+      ['earlier', 'Earlier', ['old', 'never']],
     ]);
     expect(projectGroups([], NOW)).toEqual([]);
     // A row with no state (a server from before 8a) is active, as it is there.

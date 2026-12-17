@@ -41,7 +41,10 @@ describe('<Projects>', () => {
     expect(row('Novel').getByText('A story about a lighthouse.')).toBeInTheDocument();
     expect(row('Novel').getByRole('button', { name: 'Drop' })).toBeInTheDocument();
     expect(row('Taxes').getByText('Finished')).toBeInTheDocument();
-    expect(screen.queryByText('Old')).toBeNull(); // finished more than thirty days ago
+    // Dropped more than thirty days ago: in the Earlier fold, closed, still in reach (review M5).
+    const earlier = screen.getByText('Earlier · 1').closest('details');
+    expect(earlier).not.toHaveAttribute('open');
+    expect(within(earlier).getByText('Old', { selector: '.project-name' })).toBeInTheDocument();
     // Over the limit: the same plain words, no colour of alarm.
     rerender(<Projects projects={['a', 'b', 'c', 'd'].map((id) => projectRow({ id, name: id }))} limit={3} refresh={vi.fn()} notify={vi.fn()} onEdit={vi.fn()} />);
     const over = screen.getByText('4 active · limit 3');
@@ -52,6 +55,21 @@ describe('<Projects>', () => {
     expect(screen.getByText('1 active')).toBeInTheDocument();
     rerender(<Projects projects={[]} refresh={vi.fn()} notify={vi.fn()} onEdit={vi.fn()} />);
     expect(screen.getByText('No projects. A new one starts active; an idea can wait here without being planned.')).toBeInTheDocument();
+  });
+
+  it('a project finished long ago opens from the Earlier fold, and can be activated again (review M5)', async () => {
+    const now = Date.now();
+    const old = projectRow({ id: 'p5', name: 'Old', status: 'done', status_at: now - 90 * DAY });
+    const { server, onEdit } = setup({
+      projects: [projectRow(), old],
+      routes: { 'PATCH /projects/p5': (req) => ({ ...old, ...req.body, journal: journal('‘Old’ activated') }) },
+    });
+    await userEvent.click(screen.getByText('Earlier · 1'));
+    expect(screen.getByText('Earlier · 1').closest('details')).toHaveAttribute('open');
+    await userEvent.click(row('Old').getByText('Old'));
+    expect(onEdit).toHaveBeenCalledWith(old);
+    await userEvent.click(row('Old').getByRole('button', { name: 'Activate' }));
+    await waitFor(() => expect(sent(server, 'PATCH', '/projects/p5')).toEqual([{ status: 'active' }]));
   });
 
   it('a fourth activation shows the facts and keeps it as an idea by default', async () => {
