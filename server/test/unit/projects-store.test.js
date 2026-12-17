@@ -227,6 +227,31 @@ test('each project row gains waiting_tasks, next_block_at and its marks, read al
   assert.deepEqual(projectView(db, now, 'old').marks.map((m) => m.kind), ['untouched']);
 });
 
+test('review L7: a project task on a circle through tasks of no project is not counted as waiting; a chain that ends at a done task still waits', () => {
+  const { db, project, task } = setup();
+  const now = at(0, 8);
+  project('ring', { status_at: now - H });
+  task('a', { project_id: 'ring' });
+  task('b');
+  task('c');
+  db.prepare("UPDATE tasks SET after_task_id = 'b', waiting_since = 5 WHERE id = 'a'").run();
+  db.prepare("UPDATE tasks SET after_task_id = 'c', waiting_since = 5 WHERE id = 'b'").run();
+  db.prepare("UPDATE tasks SET after_task_id = 'a', waiting_since = 5 WHERE id = 'c'").run();
+  const [ring] = listProjects(db, now);
+  assert.equal(withNotPlanned(db, db.prepare("SELECT * FROM tasks WHERE id = 'a'").get()).waiting.circular, true);
+  assert.equal(ring.waiting_tasks, 0, 'on a circle: planned, not waiting');
+  assert.equal(projectView(db, now, 'ring').waiting_tasks, 0);
+  assert.notEqual(ring.marks[0]?.kind, 'blocked');
+  project('line', { status_at: now - H });
+  task('x', { project_id: 'line' });
+  task('y');
+  task('z', { status: 'done', completed_at: now - H });
+  db.prepare("UPDATE tasks SET after_task_id = 'y', waiting_since = 5 WHERE id = 'x'").run();
+  db.prepare("UPDATE tasks SET after_task_id = 'z', waiting_since = 5 WHERE id = 'y'").run();
+  assert.equal(listProjects(db, now).find((p) => p.id === 'line').waiting_tasks, 1, 'x waits on y; the chain ends at z, done');
+  assert.equal(projectView(db, now, 'line').waiting_tasks, 1);
+});
+
 test('review L6: work that cannot start within the seven days is no "No time planned in the next seven days"', () => {
   const { db, deps, project, task } = setup();
   const now = at(0, 8);

@@ -67,14 +67,29 @@ function listFacts(db, id = null) {
   };
 }
 
-/** The waits in force among projects' open tasks: those that wait, and the open tasks they wait on, each read through its index of 016. */
+/**
+ * The waits in force among projects' open tasks: those that wait, and the open tasks they wait on, each
+ * read through its index of 016; then each chain followed on by primary key, as waitFacts does, up to
+ * CHAIN_MAX, so a circle through tasks of no project is seen as one (review L7).
+ */
 function waitsOf(db, one, args) {
   const waiting = db.prepare(`${WAIT_SELECT} WHERE waiting_since IS NOT NULL AND status IN ('todo', 'in_progress') AND project_id IS NOT NULL${one('project_id')}`).all(...args);
   if (!waiting.length) return new Map();
   const ids = new Set(waiting.map((t) => t.id));
   const awaited = db.prepare(`${WAIT_SELECT} WHERE status IN ('todo', 'in_progress') AND id IN (SELECT after_task_id FROM tasks WHERE after_task_id IS NOT NULL
     AND status IN ('todo', 'in_progress') AND project_id IS NOT NULL${one('project_id')})`).all(...args).filter((t) => !ids.has(t.id));
-  return waitingOf([...waiting, ...awaited]);
+  const read = new Map([...waiting, ...awaited].map((t) => [t.id, t]));
+  const byKey = db.prepare(`${WAIT_SELECT} WHERE id = ?`);
+  for (const t of awaited) {
+    let id = t.after_task_id;
+    for (let steps = 0; id != null && !read.has(id) && steps < CHAIN_MAX; steps++) {
+      const next = byKey.get(id);
+      if (!next || !OPEN_STATUS.has(next.status)) break;
+      read.set(id, next);
+      id = next.after_task_id;
+    }
+  }
+  return waitingOf([...read.values()]);
 }
 
 /**
