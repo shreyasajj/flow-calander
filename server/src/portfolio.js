@@ -296,7 +296,8 @@ const tasksWords = (n) => (n === 1 ? '1 task' : `${n} tasks`);
 /**
  * The marks of a project at `now` (the contract "A project's marks"), pure. view = { status,
  * created_at, last_activity_at, open_tasks, left_minutes, waiting_tasks (open tasks with a wait in
- * force), free_left_minutes (minutes left on open tasks with no date and no wait), next_block_at (the
+ * force), free_left_minutes (minutes left on open tasks with no date and no wait), worked (some of its
+ * work was done: a task completed, minutes done on an open one, or a session on one), next_block_at (the
  * earliest start of a stored block of its tasks ending after now, or null) }; `stale`: whether the
  * stored plan is stale (then nothing is said of time ahead). Only an active project has marks.
  * → [{ kind, said, … }]
@@ -311,7 +312,8 @@ export function marksOf(view, { now, stale }) {
   else if (view.free_left_minutes > 0 && !stale && (view.next_block_at == null || view.next_block_at >= now + AHEAD_DAYS * DAY)) {
     out.push({ kind: 'no_time_ahead', said: 'No time planned in the next seven days.', left_minutes: view.left_minutes });
   } else if (days >= UNTOUCHED_DAYS) out.push({ kind: 'untouched', said: `Not touched for ${Math.floor(days / 7)} weeks.`, days });
-  if (!blocked && view.open_tasks >= 1 && view.open_tasks <= 2 && view.left_minutes <= FINISH_MINUTES) {
+  // Nearly done only once some of it was done (review L5): a new project with one small task is not.
+  if (!blocked && view.worked && view.open_tasks >= 1 && view.open_tasks <= 2 && view.left_minutes <= FINISH_MINUTES) {
     const said = view.left_minutes > 0 ? `Nearly done: ${minutesWords(view.left_minutes)} left in ${tasksWords(view.open_tasks)}.` : `Nearly done: ${tasksWords(view.open_tasks)} left.`;
     out.push({ kind: 'nearly_done', said, open_tasks: view.open_tasks, left_minutes: view.left_minutes });
   }

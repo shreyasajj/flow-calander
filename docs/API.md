@@ -1149,7 +1149,7 @@ Every task returned (`GET /api/tasks`, the `task` of each reply) carries the fou
 | `no_next` | no open task | "No next step." | – |
 | `no_time_ahead` | an open task with no date and no wait has minutes left, no block of the project starts within 7 days, and the plan is not stale | "No time planned in the next seven days." | `left_minutes` |
 | `untouched` | its last activity (else `created_at`) is 21 days or more ago | "Not touched for 3 weeks." (whole weeks) | `days` |
-| `nearly_done` | one or two open tasks, 120 minutes or less left, and not `blocked` | "Nearly done: 45 minutes left in 1 task." | `open_tasks`, `left_minutes` |
+| `nearly_done` | one or two open tasks, 120 minutes or less left, not `blocked`, and some of its work done: a task completed, minutes done on an open task, or a focus session on one of its tasks (8b review L5: a new project with one small task is not nearly done) | "Nearly done: 45 minutes left in 1 task." | `open_tasks`, `left_minutes` |
 
 At most one of the first four, the first that holds in that order; `nearly_done` may stand beside it. The constants (`UNTOUCHED_DAYS` 21, `AHEAD_DAYS` 7, `WAITING_LONG_DAYS` 14, `FINISH_MINUTES` 120) are not settings. **As built:** the waits among the projects' tasks are read through the two indexes of `016` in one more small read than the plan said (the tasks that wait, then the open tasks they wait on), so a wait on a closed task is not counted; and one `kv` read says whether the plan is stale. Nothing about a mark is ever a nudge, a line in the brief or a badge.
 

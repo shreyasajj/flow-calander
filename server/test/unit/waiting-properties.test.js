@@ -592,6 +592,8 @@ function walk(seed) {
     });
     const status = new Map(list.map((p) => [p.id, p]));
     L.check('PJ24 a mark\'s fact equals a recount from the rows and the stored blocks; only an active project has any; at most one of the first four', label, () => {
+      const workedOn = new Set(db.prepare(`SELECT DISTINCT t.project_id AS id FROM tasks t WHERE t.project_id IS NOT NULL AND (t.completed_at IS NOT NULL
+        OR t.done_minutes > 0 OR EXISTS (SELECT 1 FROM focus_sessions f WHERE f.task_id = t.id))`).all().map((r) => r.id));
       for (const p of list) {
         const mine = open.filter((t) => t.project_id === p.id);
         const left = (t) => Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
@@ -606,7 +608,10 @@ function walk(seed) {
           else if (!mine.length) want.push('no_next');
           else if (free > 0 && !stale(db) && (starts == null || starts >= now + 7 * DAY)) want.push('no_time_ahead');
           else if (days >= 21) want.push('untouched');
-          if (!blocked && mine.length >= 1 && mine.length <= 2 && leftAll <= 120) want.push('nearly_done');
+          // Some of it done (review L5): a session on one of its tasks, a task completed, minutes done on an open one.
+          const worked = workedOn.has(p.id);
+          if (!blocked && worked && mine.length >= 1 && mine.length <= 2 && leftAll <= 120) want.push('nearly_done');
+          if (!blocked && !worked && mine.length >= 1 && mine.length <= 2 && leftAll <= 120) L.tally('a small project with nothing done yet');
           L.tally('active projects read');
           if (want.includes('no_time_ahead')) L.tally('active projects with no time ahead');
           for (const m of want) L.tally(`a mark: ${m}`);
@@ -681,18 +686,18 @@ const TALLIES = ['a wait on a person begun', 'a follow-up set', 'a wait on a per
   'the awaited task ended: done', 'the awaited task ended: complete', 'the awaited task ended: delete', 'a task reopened', 'a circle brought back by an undo', 'a session on a waiting task',
   'a follow-up said', 'a follow-up said quietly', 'a follow-up held', 'a follow-up answered: arrived', 'a follow-up answered: later', 'a follow-up answered twice: arrived', 'a follow-up answered twice: later',
   'a follow-up answered after the wait changed', 'a follow-up answered after its row was gone', 'the open loops read complete', 'the open loops read not complete', 'a mark: blocked', 'a mark: no_next', 'a mark: no_time_ahead', 'a mark: untouched',
-  'a mark: nearly_done', 'a wait undone', 'a release judged against a fresh plan', 'an undo', 'a restart', 'an open task unplaced with a fresh plan', 'a home: starts_later', 'a home: plan_due', 'a home: date_does_not_fit', 'active projects read', 'active projects with no time ahead'];
+  'a mark: nearly_done', 'a small project with nothing done yet', 'a wait undone', 'a release judged against a fresh plan', 'an undo', 'a restart', 'an open task unplaced with a fresh plan', 'a home: starts_later', 'a home: plan_due', 'a home: date_does_not_fit', 'active projects read', 'active projects with no time ahead'];
 
 test('the walk is not trivial', () => {
   // Floors a little under the measured default walk (24 seeds, 2026-12-17: 209, 125, 34, 57, 42, 1, 77, 11, 3, 8, 7, 7, 6, 13, 5,
-  // 8, 5, 5, 8, 3, 2, 499, 32, 111, 171, 9, 239, 192, 115, 51, 46, 26); more seeds would pass the 600 MB peak (40 seeds: 688 MB).
+  // 8, 5, 5, 8, 3, 2, 499, 32, 111, 171, 9, 239, 192, 115, 51, 46, 26; review L5: nearly_done 50, 142 small ones with nothing done yet); more seeds would pass the 600 MB peak (40 seeds: 688 MB).
   const floors = {
     'a wait on a person begun': 190, 'a follow-up set': 110, 'a wait on a person cleared': 28, 'a wait on a task begun': 50, 'a wait across projects': 35, 'a circle refused': 1,
     'a dated task made to wait': 65, 'the awaited task ended: done': 9, 'the awaited task ended: complete': 2, 'the awaited task ended: delete': 6, 'a task reopened': 5,
     'a circle brought back by an undo': 5, 'a session on a waiting task': 4, 'a follow-up said': 10, 'a follow-up said quietly': 4, 'a follow-up held': 6,
     'a follow-up answered: arrived': 4, 'a follow-up answered: later': 4, 'a follow-up answered twice: arrived': 6, 'a follow-up answered twice: later': 2,
     'a follow-up answered after the wait changed': 1, 'the open loops read complete': 450, 'the open loops read not complete': 25, 'a mark: blocked': 95, 'a mark: no_next': 150,
-    'a mark: no_time_ahead': 7, 'a mark: untouched': 200, 'a mark: nearly_done': 170, 'a wait undone': 100, 'a release judged against a fresh plan': 45, 'a home: plan_due': 75, 'an undo': 40, 'a restart': 22,
+    'a mark: no_time_ahead': 7, 'a mark: untouched': 200, 'a mark: nearly_done': 40, 'a small project with nothing done yet': 100, 'a wait undone': 100, 'a release judged against a fresh plan': 45, 'a home: plan_due': 75, 'an undo': 40, 'a restart': 22,
   };
   for (const [name, floor] of Object.entries(floors)) assert.ok(L.count(name) >= floor, `${name}: ${L.count(name)}`);
 });

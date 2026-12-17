@@ -89,6 +89,7 @@ function viewOf(p, facts, blocks, { now, stale }) {
   const starts = tasks.map((t) => firstStarts(blocks).get(t.id)).filter((x) => x !== undefined);
   const waits = tasks.filter((t) => facts.waiting.has(t.id));
   const free = tasks.filter((t) => t.deadline_ts == null && !facts.waiting.has(t.id)).reduce((sum, t) => sum + Math.max(0, (t.duration_minutes ?? 0) - (t.done_minutes ?? 0)), 0);
+  const worked = facts.started.get(p.id)?.at != null || facts.completed.get(p.id)?.at != null || tasks.some((t) => t.done_minutes > 0);
   const view = {
     ...p,
     ...workOf(p, tasks),
@@ -98,7 +99,7 @@ function viewOf(p, facts, blocks, { now, stale }) {
     waiting_tasks: waits.length,
     next_block_at: starts.length ? Math.min(...starts) : null,
   };
-  return { ...view, marks: marksOf({ ...view, free_left_minutes: free }, { now, stale }) };
+  return { ...view, marks: marksOf({ ...view, free_left_minutes: free, worked }, { now, stale }) };
 }
 
 /** The earliest start of each task's blocks in `blocks`, made once per list of blocks. */

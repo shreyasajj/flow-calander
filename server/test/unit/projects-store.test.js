@@ -195,6 +195,9 @@ test('each project row gains waiting_tasks, next_block_at and its marks, read al
   project('old', { created_at: 4, status_at: now - 30 * 24 * H });
   project('paused', { created_at: 5, status: 'paused' });
   task('p1', { project_id: 'plain', duration_minutes: 45 });
+  // Some of each was done (review L5: "Nearly done" needs it).
+  task('p0', { project_id: 'plain', status: 'done', completed_at: now - 2 * H });
+  task('b0', { project_id: 'blocked', status: 'done', completed_at: now - 2 * H });
   task('b1', { project_id: 'blocked' });
   task('b2', { project_id: 'blocked' });
   task('x', { title: 'x' });
@@ -222,6 +225,20 @@ test('each project row gains waiting_tasks, next_block_at and its marks, read al
   assert.deepEqual(projectView(db, now, 'old').marks.map((m) => m.kind), ['no_time_ahead']);
   db.prepare("INSERT INTO kv (key, value) VALUES ('plan_dirty', '1')").run();
   assert.deepEqual(projectView(db, now, 'old').marks.map((m) => m.kind), ['untouched']);
+});
+
+test('review L5: "Nearly done" only once some of its work was done: a task completed, minutes done, or a session on it', () => {
+  const { db, deps, project, task } = setup();
+  const now = at(0, 8);
+  for (const id of ['fresh', 'done', 'minutes', 'session']) project(id, { status_at: now - H });
+  for (const id of ['fresh', 'done', 'minutes', 'session']) task(`${id}1`, { project_id: id, duration_minutes: 45 });
+  task('done0', { project_id: 'done', status: 'done', completed_at: now - 2 * H });
+  db.prepare("UPDATE tasks SET done_minutes = 15 WHERE id = 'minutes1'").run();
+  db.prepare("INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, settled_at, created_at) VALUES ('f1', 'session1', 'ended', NULL, ?, ?, ?, ?)").run(now - 3 * H, now - 2 * H, now - 2 * H, now - 3 * H);
+  replan(db, 'test', now, deps, { inputsChanged: true });
+  const kinds = Object.fromEntries(listProjects(db, now).map((p) => [p.id, p.marks.map((m) => m.kind)]));
+  assert.deepEqual(kinds, { fresh: [], done: ['nearly_done'], minutes: ['nearly_done'], session: ['nearly_done'] });
+  for (const id of Object.keys(kinds)) assert.deepEqual(projectView(db, now, id).marks.map((m) => m.kind), kinds[id], `${id} read alone`);
 });
 
 // ---------- checkpoints (8a Task 5) ----------

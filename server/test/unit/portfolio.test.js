@@ -460,7 +460,7 @@ test('PJ6, PJ7, PJ9 and PJ15 hold on 300 generated cases', () => {
 
 /** A project's view as marksOf reads it: active, two hours left over two open tasks, planned tomorrow. */
 const view = (fields = {}) => ({
-  status: 'active', created_at: NOW - 30 * DAY, last_activity_at: NOW - DAY, open_tasks: 3, left_minutes: 300, waiting_tasks: 0, free_left_minutes: 300, next_block_at: NOW + DAY, ...fields,
+  status: 'active', created_at: NOW - 30 * DAY, last_activity_at: NOW - DAY, open_tasks: 3, left_minutes: 300, waiting_tasks: 0, free_left_minutes: 300, next_block_at: NOW + DAY, worked: true, ...fields,
 });
 const marks = (fields, stale = false) => marksOf(view(fields), { now: NOW, stale });
 
@@ -505,6 +505,11 @@ test('nearly done: one or two open tasks and two hours or less; three open tasks
   assert.deepEqual(marks({ open_tasks: 2, left_minutes: 60, waiting_tasks: 2, free_left_minutes: 0 }).map((m) => m.kind), ['blocked']);
 });
 
+test('review L5: nearly done only once some of its work was done', () => {
+  assert.deepEqual(marks({ open_tasks: 1, left_minutes: 45, free_left_minutes: 45, worked: false }), []);
+  assert.deepEqual(marks({ open_tasks: 1, left_minutes: 45, free_left_minutes: 45, worked: true }).map((m) => m.kind), ['nearly_done']);
+});
+
 test('at most one of the first four, in order; nearly done may stand beside it', () => {
   // Untouched and no time ahead together: no time ahead first.
   assert.deepEqual(marks({ last_activity_at: NOW - 40 * DAY, next_block_at: null }).map((m) => m.kind), ['no_time_ahead']);
@@ -530,7 +535,7 @@ test('every mark\'s facts equal a recount, and its words pass the list (PJ24, PJ
     const v = view({
       status: rnd() < 0.8 ? 'active' : STATES[Math.floor(rnd() * STATES.length)], open_tasks: open, waiting_tasks: waiting, left_minutes: left, free_left_minutes: free,
       last_activity_at: rnd() < 0.2 ? null : NOW - Math.floor(rnd() * 40) * DAY, created_at: NOW - Math.floor(rnd() * 60) * DAY,
-      next_block_at: rnd() < 0.3 ? null : NOW + Math.floor(rnd() * 10 * 24) * H,
+      next_block_at: rnd() < 0.3 ? null : NOW + Math.floor(rnd() * 10 * 24) * H, worked: rnd() < 0.7,
     });
     const stale = rnd() < 0.2;
     const got = marksOf(v, { now: NOW, stale });
@@ -542,7 +547,7 @@ test('every mark\'s facts equal a recount, and its words pass the list (PJ24, PJ
       const first = blocked ? 'blocked' : v.open_tasks === 0 ? 'no_next'
         : v.free_left_minutes > 0 && !stale && (v.next_block_at == null || v.next_block_at >= NOW + 7 * DAY) ? 'no_time_ahead' : days >= 21 ? 'untouched' : null;
       if (first) expect.push(first);
-      if (v.open_tasks >= 1 && v.open_tasks <= 2 && v.left_minutes <= 120 && !blocked) expect.push('nearly_done');
+      if (v.open_tasks >= 1 && v.open_tasks <= 2 && v.left_minutes <= 120 && !blocked && v.worked) expect.push('nearly_done');
     }
     assert.deepEqual(got.map((m) => m.kind), expect, `seed ${seed}`);
     for (const m of got) {
