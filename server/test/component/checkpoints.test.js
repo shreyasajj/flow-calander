@@ -150,6 +150,25 @@ describe('checkpoints', () => {
     for (const t of [mine, lone]) await send('DELETE', `/tasks/${t.id}`);
   });
 
+  test('undoing a task\'s creation takes its own notes with it and releases its project\'s, in the same act; nothing is left with no subject (review: orphan note)', async () => {
+    const lone = (await send('POST', '/tasks', { title: 'Lonely', duration_minutes: 30 }));
+    const mine = (await send('POST', '/tasks', { title: 'Shared', project_id: project.id, duration_minutes: 30 }));
+    const gone = (await send('POST', '/checkpoints', { text: 'On the lonely one.', task_id: lone.data.task.id })).data;
+    const kept = (await send('POST', '/checkpoints', { text: 'On the shared one.', task_id: mine.data.task.id })).data;
+    for (const made of [lone, mine]) {
+      const undone = await send('POST', `/journal/${made.data.journal.id}/undo`);
+      assert.equal(undone.status, 200, JSON.stringify(undone.data));
+    }
+    const row = (id) => read((db) => db.prepare('SELECT project_id, task_id FROM checkpoints WHERE id = ?').get(id));
+    assert.equal(row(gone.id), undefined, 'it went with its task');
+    assert.deepEqual({ ...row(kept.id) }, { project_id: project.id, task_id: null }, 'the project keeps it');
+    assert.deepEqual(read((db) => db.prepare('SELECT COUNT(*) AS n FROM checkpoints WHERE project_id IS NULL AND task_id IS NULL').get().n), 0);
+    // Each is still read, changed and deleted (none answers 500).
+    const changed = await send('PATCH', `/checkpoints/${kept.id}`, { text: 'Still on the shared one.' });
+    assert.equal(changed.status, 200, JSON.stringify(changed.data));
+    assert.equal((await send('DELETE', `/checkpoints/${kept.id}`)).status, 200);
+  });
+
   test('the evening review names the project a note was left for today (8a)', async () => {
     const shop = (await send('POST', '/projects', { name: 'Workshop' })).data;
     const named = async () => (await server.api('/briefing?kind=evening')).data.lines.find((l) => l.term === 'notes')?.projects ?? [];

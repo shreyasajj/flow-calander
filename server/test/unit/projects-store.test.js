@@ -125,6 +125,14 @@ test('a note naming its session is filed on that session\'s task, however long a
   assert.deepEqual([both.task_id, both.session_id], ['b', s1]);
 });
 
+test('a note left with no subject (before the review\'s fix) is changed and deleted without a name, never a 500 (review: orphan note)', () => {
+  const { db, deps } = setup();
+  db.prepare("INSERT INTO checkpoints (id, project_id, task_id, text, next, source, created_at, updated_at) VALUES ('o1', NULL, NULL, 'Lost words.', NULL, 'typed', 1, 1)").run();
+  const who = { actor: 'user' };
+  assert.equal(changeCheckpoint(db, at(0, 9), deps, 'o1', { text: 'Found words.' }, who).journal.summary, 'Note changed');
+  assert.equal(removeCheckpoint(db, at(0, 9), deps, 'o1', who).journal.summary, 'Note deleted');
+});
+
 test('it takes the task\'s project at that moment, and keeps it when the task moves', () => {
   const { db, deps, project, task } = setup();
   const who = { actor: 'user' };

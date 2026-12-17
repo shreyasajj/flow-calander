@@ -287,14 +287,8 @@ export const SOURCES = ['typed', 'said', 'phone'];
 /** A stop this recent is the one a note with no subject belongs to. */
 export const RECENT_STOP_MS = 30 * MIN;
 
-/**
- * Inside a task's delete act: its notes, by statement so the journal sees each. One with a project
- * stays the project's (its task_id released); one with none goes with the task.
- */
-export function releaseTaskNotes(db, taskId) {
-  db.prepare('DELETE FROM checkpoints WHERE task_id = ? AND project_id IS NULL').run(taskId);
-  db.prepare('UPDATE checkpoints SET task_id = NULL WHERE task_id = ?').run(taskId);
-}
+// A task's notes released inside the act that removes it (undo.js, so an undone creation does too).
+export { releaseTaskNotes } from './undo.js';
 
 /** A checkpoint row as the routes return it. */
 const checkpointOf = (db, id) => db.prepare('SELECT * FROM checkpoints WHERE id = ?').get(id);
@@ -317,8 +311,12 @@ function subjectNow(db, now) {
   return { task: db.prepare('SELECT id, title, project_id FROM tasks WHERE id = ?').get(s.task_id), session_id: s.id };
 }
 
-const nameFor = (db, row) => (row.project_id ? db.prepare('SELECT name FROM projects WHERE id = ?').get(row.project_id).name
-  : db.prepare('SELECT title FROM tasks WHERE id = ?').get(row.task_id).title);
+/** " for ‘<project or task>’", or '' for a note whose subject is gone (one left before the review's fix). */
+const forName = (db, row) => {
+  const name = row.project_id ? db.prepare('SELECT name FROM projects WHERE id = ?').get(row.project_id)?.name
+    : row.task_id ? db.prepare('SELECT title FROM tasks WHERE id = ?').get(row.task_id)?.title : undefined;
+  return name === undefined ? '' : ` for ${quoted(name)}`;
+};
 
 /** A note's id made by the client, so a request sent again after a lost reply keeps it once (review M9). */
 const CLIENT_ID = /^[A-Za-z0-9_-]{8,64}$/;
@@ -368,7 +366,7 @@ export function addCheckpoint(db, now, deps, body, who) {
     text, next: nextOf(text), source, created_at: now, updated_at: now,
   };
   const { journal } = actOn(db, {
-    ...who, verb: 'checkpoint.add', summary: `Note kept for ${quoted(nameFor(db, row))}`, entity: { type: 'checkpoint', id: row.id },
+    ...who, verb: 'checkpoint.add', summary: `Note kept${forName(db, row)}`, entity: { type: 'checkpoint', id: row.id },
   }, () => db.prepare(`INSERT INTO checkpoints (id, project_id, task_id, session_id, capture_id, text, next, source, created_at, updated_at)
     VALUES (@id, @project_id, @task_id, @session_id, @capture_id, @text, @next, @source, @created_at, @updated_at)`).run(row), { makeId: deps.makeId, now: () => now });
   return { checkpoint: checkpointOf(db, row.id), journal };
@@ -381,7 +379,7 @@ export function changeCheckpoint(db, now, deps, id, body, who) {
   const text = noteText(body?.text);
   if (text === row.text) return { checkpoint: row, journal: null };
   const { journal } = actOn(db, {
-    ...who, verb: 'checkpoint.update', summary: `Note for ${quoted(nameFor(db, row))} changed`, entity: { type: 'checkpoint', id },
+    ...who, verb: 'checkpoint.update', summary: `Note${forName(db, row)} changed`, entity: { type: 'checkpoint', id },
   }, () => db.prepare('UPDATE checkpoints SET text = ?, next = ?, updated_at = ? WHERE id = ?').run(text, nextOf(text), now, id), { makeId: deps.makeId, now: () => now });
   return { checkpoint: checkpointOf(db, id), journal };
 }
@@ -391,7 +389,7 @@ export function removeCheckpoint(db, now, deps, id, who) {
   const row = checkpointOf(db, id);
   if (!row) throw new ProjectError('not_found', 'Not found');
   const { journal } = actOn(db, {
-    ...who, verb: 'checkpoint.delete', summary: `Note for ${quoted(nameFor(db, row))} deleted`, entity: { type: 'checkpoint', id },
+    ...who, verb: 'checkpoint.delete', summary: `Note${forName(db, row)} deleted`, entity: { type: 'checkpoint', id },
   }, () => db.prepare('DELETE FROM checkpoints WHERE id = ?').run(id), { makeId: deps.makeId, now: () => now });
   return { journal };
 }

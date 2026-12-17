@@ -83,6 +83,16 @@ function withoutGoneProject(db, row, notes) {
   return { ...row, project_id: null };
 }
 
+/**
+ * Inside an act that removes a task (its delete, or an undo that takes its creation back): its notes,
+ * by statement so the journal sees each. One with a project stays the project's (its task_id
+ * released); one with none goes with the task, so no note is left with no subject (review).
+ */
+export function releaseTaskNotes(db, taskId) {
+  db.prepare('DELETE FROM checkpoints WHERE task_id = ? AND project_id IS NULL').run(taskId);
+  db.prepare('UPDATE checkpoints SET task_id = NULL WHERE task_id = ?').run(taskId);
+}
+
 /** Apply the images backwards (checked first). → notes */
 function apply(db, images, now) {
   const notes = [];
@@ -95,6 +105,7 @@ function apply(db, images, now) {
       ...(columns.includes('updated_at') ? { updated_at: now } : {}),
     });
     if (image.op === 'insert') {
+      if (image.tbl === 'tasks') releaseTaskNotes(db, image.row_id);
       db.prepare(`DELETE FROM ${image.tbl} WHERE "${key}" = ?`).run(image.row_id);
     } else if (image.op === 'update') {
       const current = db.prepare(`SELECT * FROM ${image.tbl} WHERE "${key}" = ?`).get(image.row_id);
