@@ -82,8 +82,11 @@ export async function say(db, body, headerKey, principal, deps) {
   // visible as pending work.
   // A focus sentence is a command only when it can be carried out as one now (intents.js resolveIntent).
   // Phase 9: while a question Flow asked lives, the sentence is tried as its answer first (naming.js chosen).
+  // Not from a token that may only capture: what it says reaches here only as a chore done or a
+  // memory (routes/capture.js), and is only ever that (review probe, Phase 10).
   const asked = pendingOf(db, deps.now());
-  const pick = asked ? chosen(request.text, asked.options) : null;
+  const answers = principal?.kind !== 'token' || principal.scopes.includes('say');
+  const pick = asked && answers ? chosen(request.text, asked.options) : null;
   const intent = pick ? 'choice' : commandOf(db, request.text, request.source, deps.now());
   // Phase 9 (Decision 17): the dialog tries the rule first. A sentence that is no command now is
   // left to the dialog's own path: nothing is stored and nothing is written, but a question that lived

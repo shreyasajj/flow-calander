@@ -267,6 +267,23 @@ describe('a chore said (Task 4)', () => {
     assert.deepEqual(captures().slice(n).map((c) => c.kind), ['command', 'capture', 'capture', 'capture']);
   });
 
+  test('a capture token\'s chore is only ever a chore: a question the owner was asked is not answered by it', async () => {
+    await only('Kitchen trash');
+    const tasks = [];
+    for (const title of ['Emptied kitchen trash', 'Sorted kitchen trash']) tasks.push((await send('POST', '/tasks', { title, duration_minutes: 30 })).data.task);
+    const { data: token } = await send('POST', '/tokens', { name: 'Phone', scopes: ['capture'] });
+    const bearer = { Authorization: `Bearer ${token.token}` };
+    // The owner is asked which task; the words of the chore are every word of the first one.
+    const asked = await sayIt('I finished kitchen trash');
+    assert.deepEqual(asked.data.follow_up.options.map((o) => o.title), ['Emptied kitchen trash', 'Sorted kitchen trash']);
+    const chore = await captureIt('I emptied the kitchen trash', {}, bearer);
+    assert.equal(chore.status, 200);
+    assert.match(chore.data.spoken, /^Kitchen trash done\. Next due /);
+    assert.deepEqual(look('SELECT status FROM tasks WHERE id IN (?, ?)', tasks[0].id, tasks[1].id).map((t) => t.status), ['todo', 'todo'], 'no task done');
+    assert.deepEqual([lines().at(-1).verb, lines().at(-1).actor], ['upkeep.done', `integration:${token.id}`]);
+    for (const t of tasks) await send('DELETE', `/tasks/${t.id}`);
+  });
+
   test('"what needs doing at home" stores a command row and nothing else (UP10)', async () => {
     await only('Kitchen');
     await quiet();
