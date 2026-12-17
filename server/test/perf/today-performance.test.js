@@ -4,6 +4,7 @@ process.env.TZ = 'UTC';
 // (plan-corpus.js withinBudget: not judged on a machine more than three times slower). Run after the
 // unit files, one file at a time, so nothing else shares the machine (package.json "test").
 import { test } from 'node:test';
+import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
@@ -52,4 +53,22 @@ test('today for 200 tasks over 30 days is composed within 30 ms, the whole list 
   // 8b (Task 14): GET /api/open-loops holds one Today reading and the list of projects; within twice
   // the Today reading measured beside it.
   withinBudget(t, 'the open loops', () => readOpenLoops(db, input.now, deps), () => 2 * today.lowest);
+  // 8b review: the list of projects with waits to read. 40 tasks wait on someone, 40 come after another
+  // task (each after the next one of its project), and 10 of those after a chain of five tasks of no
+  // project, so each chain is followed by key (review L7). Recorded on the quiet machine at 0.51 ms
+  // (2026-12-17); judged as every budget here, scaled by the yardstick.
+  const loose = db.prepare("INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_kind, created_at) VALUES (?, ?, 'medium', 'todo', 'work', 60, 30, 'soft', 1)");
+  const after = db.prepare('UPDATE tasks SET after_task_id = ?, waiting_since = 1 WHERE id = ?');
+  input.tasks.forEach((task, i) => {
+    if (i < 40) db.prepare("UPDATE tasks SET waiting_on = 'Sam', waiting_since = 1 WHERE id = ?").run(task.id);
+    else if (i < 70) after.run(input.tasks[i + 40].id, task.id);
+    else if (i < 80) {
+      for (let k = 0; k < 5; k++) loose.run(`loose${i}-${k}`, `Loose ${i}-${k}`);
+      for (let k = 0; k < 4; k++) after.run(`loose${i}-${k + 1}`, `loose${i}-${k}`);
+      after.run(`loose${i}-0`, task.id);
+    }
+  });
+  const read = listProjects(db, input.now);
+  assert.ok(read.reduce((n, p) => n + p.waiting_tasks, 0) >= 80, 'the waits are read');
+  withinBudget(t, 'the list of projects with waits', () => listProjects(db, input.now), 30, { quiet: 0.55 });
 });
