@@ -262,6 +262,16 @@ describe('<Tasks> a task that waits (a server from 8b on)', () => {
     expect(props.onEdit).not.toHaveBeenCalled();
   });
 
+  it('review L3: It\'s here on a task that also comes after another says, from the reply, what it waits for now', async () => {
+    const [first, ...rest] = sampleData(NOW).tasks;
+    const after = { id: 't9', title: 'Order parts' };
+    const waiting = { ...first, waiting_on: 'Sam', after_task_id: 't9', waiting: waitingOf(NOW, { after }) };
+    const still = waitingOf(NOW, { on: null, since: null, after });
+    const { props } = setup({ tasks: [waiting, ...rest], routes: { 'PATCH /tasks/t1': (req) => ({ task: { ...first, ...req.body, after_task_id: 't9', waiting: still }, journal: null }) } });
+    await userEvent.click(rowOf('Write report').getByRole('button', { name: 'It\'s here' }));
+    expect(props.notify).toHaveBeenCalledWith('“Write report” no longer waits on Sam. After “Order parts”.');
+  });
+
   it('It\'s here refused says so and changes nothing', async () => {
     const [first, ...rest] = sampleData(NOW).tasks;
     const { props } = setup({ tasks: [{ ...first, waiting: waitingOf(NOW) }, ...rest], routes: { 'PATCH /tasks/t1': fail(409, 'Changed elsewhere') } });

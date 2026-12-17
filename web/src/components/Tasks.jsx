@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { patch } from '../api.js';
-import { fmtDuration, fmtDateTime, describeIssues, describeRelaxed, describeNotPlanned, describeWaiting, quoted, PRIORITY_LABELS, PRIORITY_COLORS } from '../utils.js';
+import { fmtDuration, fmtDateTime, describeIssues, describeRelaxed, describeNotPlanned, describeWaiting, arrivedWords, quoted, PRIORITY_LABELS, PRIORITY_COLORS } from '../utils.js';
 
 function TaskRow({ task, project, health, issue, relaxed, nextBlock, onEdit, refresh, notify }) {
   const done = task.status === 'done';
@@ -18,14 +18,16 @@ function TaskRow({ task, project, health, issue, relaxed, nextBlock, onEdit, ref
   // It's here (8b): the thing waited for arrived; the task is planned in the same reply, and the undo line follows.
   const arrived = async (e) => {
     e.stopPropagation();
+    let reply;
     try {
-      await patch(`/tasks/${task.id}`, { waiting_on: null });
+      reply = await patch(`/tasks/${task.id}`, { waiting_on: null });
     } catch (err) {
       notify(`Couldn't update ${quoted(task.title)}: ${err.message}`);
       return;
     }
     refresh();
-    notify(`${quoted(task.title)} no longer waits.`);
+    // What it waits for now is the reply's: it may still come after another task.
+    notify(arrivedWords(task.title, task.waiting.on, reply?.task));
   };
   const wait = done ? null : task.waiting;
   const risk = !done && health?.atRisk;
