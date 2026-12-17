@@ -1915,6 +1915,8 @@ describe('<App> Today (a server from P5 on)', () => {
   });
 
   it('on the calendar, a block past firm_until may still move, and its form says why it is there', async () => {
+    // At a fixed afternoon: late in the evening the sample's block runs past midnight and is drawn twice.
+    vi.useFakeTimers({ now: new Date(2030, 0, 7, 14, 0).getTime(), shouldAdvanceTime: true });
     const data = withToday({ firm_until: Date.now() });
     const server = await renderToday({ data, routes: { 'GET /explain': { type: 'block', reasons: [{ term: 'tentative' }], facts: null, status: 'confirmed', unknowns: [] } } });
     await userEvent.click(sidebar().getByRole('button', { name: /Calendar/ }));
@@ -1926,6 +1928,7 @@ describe('<App> Today (a server from P5 on)', () => {
   });
 
   it('on an older server a block opens its form without asking why', async () => {
+    vi.useFakeTimers({ now: new Date(2030, 0, 7, 14, 0).getTime(), shouldAdvanceTime: true });
     const server = await renderApp();
     await userEvent.click(screen.getByTitle(/^Write report/));
     expect(await screen.findByRole('heading', { level: 2, name: 'Edit task' })).toBeInTheDocument();
