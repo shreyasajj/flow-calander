@@ -7,7 +7,10 @@ import Loops from './Loops.jsx';
 import {
   MIN, fmtWhen, describeAction, describeCurrent, describeFreedom, describeBoundary, describeUnknown, describeCaution,
   describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, describeTaken, timeLeft, setWhenZone, freeCountsDown, describeWaiting, arrivedWords,
+  describeUpkeep, fmtMinutes,
 } from '../utils.js';
+
+const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 
 /** The countdown and the "until" words follow the clock: once a minute, on this device only (no request). */
 function useMinute() {
@@ -97,7 +100,7 @@ const CHECKS = [['The next hour', 'minutes=60', { minutes: 60 }], ['The next two
  * the time becomes an event, "Time off", and what it cost is said; the undo line follows, as for any
  * change. A server without the check loses the fold; once tonight has ended, "Tonight" goes.
  */
-function TakeOff({ now, canTake = false, onChanged }) {
+function TakeOff({ now, canTake = false, onChanged, onTired }) {
   const [asked, setAsked] = useState(null); // { label, body, answer? | taken? | note?, busy? }
   const [missing, setMissing] = useState(false);
   const [tonightOver, setTonightOver] = useState(false);
@@ -141,6 +144,8 @@ function TakeOff({ now, canTake = false, onChanged }) {
   return (
     <details className="today-more">
       <summary>Could I take time off?</summary>
+      {/* From Phase 10 (`can.energy`): a tired day said with one tap, beside taking time off. */}
+      {onTired && <p><button type="button" className="btn" onClick={onTired}>I'm tired today</button></p>}
       <div className="inline-row">
         {CHECKS.filter(([label]) => !(tonightOver && label === 'Tonight')).map(([label, query, body]) => (
           <button key={label} type="button" className="btn" disabled={asked?.busy} onClick={() => ask(label, query, body)}>{label}</button>
@@ -169,6 +174,63 @@ function TakeOff({ now, canTake = false, onChanged }) {
   );
 }
 
+/** One thing kept up at home, as a tick: its name and minutes. Ticked, it is done (POST /upkeep/:id/done). */
+function Tick({ item, disabled, onDone }) {
+  return (
+    <label className="home-tick">
+      <input type="checkbox" checked={false} disabled={disabled} onChange={() => onDone(item.id)} />
+      {`${item.name} · ${fmtMinutes(item.minutes)}`}
+    </label>
+  );
+}
+
+/**
+ * What is due at home today (a server from Phase 10 on, `can.upkeep`), under the next action: one line,
+ * "At home", a tick for each of today's few and their minutes; beside it, plainly, what is past its
+ * longest gap. Nothing due and something done: "At home: done for today."; nothing at all: no line. A
+ * tick shows the server's reading at once, until Today is read again; the undo line offers it back.
+ * Offline the ticks are off and say so.
+ */
+function HomeLine({ upkeep, offline, onChanged }) {
+  const [ticked, setTicked] = useState(null); // { from: the reading ticked on, upkeep: the server's reading after }
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState(null);
+  const shown = ticked && ticked.from === upkeep ? ticked.upkeep : upkeep;
+  const words = describeUpkeep(shown);
+  if (!words) return null;
+  if (words.done) return <p className="today-home">At home: done for today.</p>;
+  const done = async (id) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const reply = await post(`/upkeep/${id}/done`, {});
+      setTicked({ from: upkeep, upkeep: reply.today });
+      onChanged?.();
+    } catch (e) {
+      setNote(e instanceof TypeError ? OFFLINE : `Couldn't mark it done: ${e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const tick = (item) => <Tick key={item.id} item={item} disabled={offline || busy} onDone={done} />;
+  return (
+    <>
+      {words.session.length > 0 && (
+        <div className="today-home" role="group" aria-label="At home">
+          <span className="today-label">At home</span> {words.session.map(tick)} <span className="hint">· {fmtMinutes(words.minutes)}</span>
+        </div>
+      )}
+      {words.past.length > 0 && (
+        <div className="today-home" role="group" aria-label="Past its longest gap">
+          <span className="hint">Past its longest gap:</span> {words.past.map(tick)}
+        </div>
+      )}
+      {offline && <p className="hint">Ticks need a connection.</p>}
+      {note && <p className="hint" role="status">{note}</p>}
+    </>
+  );
+}
+
 /**
  * Today (a server from P5 on, GET /api/today): what covers now, the one thing to do with one sentence
  * of why and at most two alternatives, whether this is free time and until when, the next commitment,
@@ -178,15 +240,17 @@ function TakeOff({ now, canTake = false, onChanged }) {
  * what Flow said (`onNudgeAnswered`) and quiet (`onQuiet`), and from 7b (`canBrief`) the day in brief
  * on asking, and from 8a (`canProjects`) where work was left, under the next action and in the session,
  * with one optional line after a session ends (`focusNote`: asked for, it takes the focus), and from 8b (`canLoops`)
- * "Am I forgetting anything?" beside the brief (`loopsAsked`: Flow was opened to ask it). Offline it shows the last answer and since
+ * "Am I forgetting anything?" beside the brief (`loopsAsked`: Flow was opened to ask it), and from Phase 10 what is due at
+ * home with a tick each (`canUpkeep`) and a tired day said with one tap (`canEnergy`). Offline it shows the last answer and since
  * when, without a countdown and without buttons.
  */
 export default function Today({
   today, offline = false, onOpenTask, onStartDay, starting = false, onReset, resetting = false, resetNote = null, canTake = false, onChanged, children,
   canFocus = false, onFocusChanged, canNudges = false, onNudgeAnswered, onOpenNudges, onQuiet, taskMap, canBrief = false, canProjects = false, focusNote = false,
-  canLoops = false, loopsAsked = 0, onOpenProject,
+  canLoops = false, loopsAsked = 0, onOpenProject, canUpkeep = false, canEnergy = false,
 }) {
   const [startNote, setStartNote] = useState(null);
+  const [energyNote, setEnergyNote] = useState(null);
   const [hereNote, setHereNote] = useState(null);
   const clock = useMinute();
   // Every time is said on the clock the server plans by (`zone`, a newer server; else this device's).
@@ -231,6 +295,17 @@ export default function Today({
       setHereNote(e instanceof TypeError ? 'Flow could not reach the server. Nothing was changed.' : `Couldn't update it: ${e.message}`);
     }
   } : undefined;
+  // A tired day (Phase 10, `can.energy`): said or ended with one tap; Today is read again.
+  const low = canEnergy && today.energy?.low === true;
+  const setEnergy = canEnergy && !offline ? async (level) => {
+    setEnergyNote(null);
+    try {
+      await post('/day/energy', { level });
+      onChanged?.();
+    } catch (e) {
+      setEnergyNote(e instanceof TypeError ? OFFLINE : `Couldn't change it: ${e.message}`);
+    }
+  } : undefined;
   return (
     <section className="today" aria-label="Today">
       <header className="today-header">
@@ -263,6 +338,13 @@ export default function Today({
           canProjects={canProjects} focusNote={focusNote}
         />
       )}
+      {low && (
+        <p className="today-easy">
+          Taking it easy today
+          {setEnergy && <> <button type="button" className="link-btn" onClick={() => setEnergy('normal')}>Back to normal</button></>}
+        </p>
+      )}
+      {energyNote && <p className="hint" role="status">{energyNote}</p>}
       <div className="today-next">
         {(!session || taskNow !== sessionTask) && <Action action={today.next_action} now={now} onOpenTask={onOpenTask} onStart={start} quiet={Boolean(onStartDay)} />}
         {/* From 8a (`canProjects`): where the next action's task was left, folded, under it. */}
@@ -282,6 +364,7 @@ export default function Today({
           </ul>
         )}
       </div>
+      {canUpkeep && <HomeLine upkeep={today.upkeep ?? null} offline={offline} onChanged={onChanged} />}
       {freedom && (
         <div className={`today-free ${freedom.free ? 'free' : 'busy'}`}>
           {freedom.text}{left ? ` · ${left}` : ''}{ends ? ` — ${ends}` : ''}
@@ -309,7 +392,7 @@ export default function Today({
       {/* From 8b, beside the brief: "Am I forgetting anything?", read only when asked. */}
       {canLoops && !offline && <Loops now={now} asked={loopsAsked} seen={today.now} onOpenTask={onOpenTask} onOpenProject={onOpenProject} />}
       <Deadlines today={today} now={now} offline={offline} />
-      {!offline && <TakeOff now={now} canTake={canTake} onChanged={onChanged} />}
+      {!offline && <TakeOff now={now} canTake={canTake} onChanged={onChanged} onTired={setEnergy && !low ? () => setEnergy('low') : undefined} />}
       {children}
     </section>
   );

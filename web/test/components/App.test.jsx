@@ -3,7 +3,7 @@ import { render, screen, act, waitFor, within, fireEvent, cleanup } from '@testi
 import userEvent from '@testing-library/user-event';
 import App from '../../src/App.jsx';
 import { setPlatform } from '../../src/platform.js';
-import { installFakeServer, sampleData, fail, offline, dayInfo, todayInfo, projectRow, overLimit } from '../fakeServer.js';
+import { installFakeServer, sampleData, fail, offline, dayInfo, todayInfo, projectRow, overLimit, upkeepToday } from '../fakeServer.js';
 import { daysToLoad, fmtTime } from '../../src/utils.js';
 
 describe('<App>', () => {
@@ -2734,5 +2734,59 @@ describe('<App> Remembered (a server from 9a on, can.memory)', () => {
     expect(screen.queryByRole('tab', { name: 'Remembered' })).toBeNull();
     expect(server.calls.some((c) => c.path === '/memories')).toBe(false);
     expect(window.location.search).toBe('');
+  });
+});
+
+describe('<App> at home and a tired day on Today (a server from Phase 10 on, can.upkeep, can.energy)', () => {
+  const CAN = { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true, waiting: true, loops: true, assistant: true, memory: true, upkeep: true, energy: true };
+  const withCan = (can = CAN, over = {}) => {
+    const data = sampleData();
+    data.projects = [projectRow({ id: 'p1', name: 'Launch' })];
+    data.today = { ...todayInfo(Date.now()), can, session: null, session_ended: null, projects: { active: 1, limit: 3 }, upkeep: upkeepToday(), energy: { low: false, since: null, until: null }, ...over };
+    return data;
+  };
+
+  it('the line and its ticks; a tick reads Today again, and Undo puts the line back', async () => {
+    const data = withCan();
+    const after = upkeepToday({ session: [{ id: 'u2', name: 'Dishes', minutes: 5 }], session_minutes: 5, done_minutes: 5, done_today: [{ id: 'u1', name: 'Trash', minutes: 5 }] });
+    const server = installFakeServer({ data, routes: {
+      'POST /upkeep/u1/done': () => { data.today = { ...data.today, upkeep: after }; return { item: { id: 'u1' }, today: after, journal: { id: 'j1', summary: '‘Trash’ done', undoable: true } }; },
+      'POST /journal/j1/undo': () => { data.today = { ...data.today, upkeep: upkeepToday() }; return { journal: { id: 'j2' }, undone: [], notes: [], schedule: null }; },
+    } });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Trash · 5 min' }));
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Trash · 5 min' })).toBeNull());
+    await userEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByRole('checkbox', { name: 'Trash · 5 min' })).toBeInTheDocument();
+    expect(server.calls.filter((c) => c.path === '/journal/j1/undo')).toHaveLength(1);
+  });
+
+  it('I\'m tired today, then Back to normal, each read Today again', async () => {
+    const data = withCan();
+    const server = installFakeServer({ data, routes: {
+      'POST /day/energy': (req) => {
+        const energy = req.body.level === 'low' ? { low: true, since: Date.now(), until: Date.now() + 3600e3 } : { low: false, since: null, until: null };
+        data.today = { ...data.today, energy };
+        return { energy, journal: { id: 'j3', summary: req.body.level === 'low' ? 'Taking it easy today' : 'Back to normal', undoable: true } };
+      },
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(screen.getByText('Could I take time off?'));
+    await userEvent.click(screen.getByRole('button', { name: 'I\'m tired today' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Back to normal' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Back to normal' })).toBeNull());
+    expect(server.calls.filter((c) => c.path === '/day/energy').map((c) => c.body)).toEqual([{ level: 'low' }, { level: 'normal' }]);
+  });
+
+  it('an older server (no can.upkeep, no can.energy): no line, no tired button, no request to the new routes', async () => {
+    const server = installFakeServer({ data: withCan({ ...CAN, upkeep: undefined, energy: undefined }, { energy: { low: true, since: Date.now(), until: Date.now() + 3600e3 } }) });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    expect(screen.queryByText(/At home/)).toBeNull();
+    expect(screen.queryByText('Taking it easy today')).toBeNull();
+    await userEvent.click(screen.getByText('Could I take time off?'));
+    expect(screen.queryByRole('button', { name: 'I\'m tired today' })).toBeNull();
+    expect(server.calls.some((c) => c.path.startsWith('/upkeep') || c.path.startsWith('/day/energy'))).toBe(false);
   });
 });

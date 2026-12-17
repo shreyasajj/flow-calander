@@ -5,6 +5,7 @@ import {
   MIN, fmtTime, fmtWhen, setWhenZone, freeCountsDown, fmtMinutes, timeLeft, describeReason, describeWhy, describeAction, describeCurrent, describeUnknown,
   describeBoundary, describeFreedom, describeCaution, describeCommitment, describeOpen, todayOf, todayValidUntil, describeObligation, describeOverload, describeCheck, CHECK_CHANGES_NOTHING, isTentative, describeBlockWhy,
   describeReset, describeTaken, activeMinutes, describeSession, describeSessionEnded, describeRefusal, costsAHardDate,
+  describeUpkeep, homeLine,
 } from '../../src/utils.js';
 
 const H = 60 * MIN;
@@ -16,7 +17,7 @@ const TERMS = {
   at_risk: { short_minutes: 90 }, past_recommended_start: { at: at(0, 13) }, deadline: { deadline_ts: at(4, 12), deadline_kind: 'hard' },
   planned_now: { start_ts: at(0, 13), end_ts: at(0, 15) }, planned_next: { start_ts: at(0, 16) }, in_progress: {}, asap: {},
   continues_project: { project_id: 'p1' }, fits_before: { at: at(0, 16) }, time_is_yours: { until: at(0, 18, 30) }, work_hours: { end_ts: at(0, 17) }, nothing_fits: {},
-  in_session: { until: at(0, 16) }, paused: { since: at(0, 13, 30) },
+  in_session: { until: at(0, 16) }, paused: { since: at(0, 13, 30) }, easy_now: {},
 };
 
 describe('the words of Today', () => {
@@ -406,5 +407,39 @@ describe('the words of a focus session (a server from 6b on)', () => {
   it('the in_session and paused reasons have their words', () => {
     expect(describeReason({ term: 'in_session', until: at(0, 16) }, NOW)).toBe(`You are on it until ${fmtTime(at(0, 16))}.`);
     expect(describeReason({ term: 'paused', since: at(0, 13, 30) }, NOW)).toBe(`It is paused since ${fmtTime(at(0, 13, 30))}.`);
+  });
+});
+
+describe('the words of home and a tired day (a server from Phase 10 on)', () => {
+  const item = (id, name, minutes) => ({ id, name, minutes });
+  const upkeep = (over = {}) => ({
+    budget_minutes: 25, done_minutes: 0, session: [item('u1', 'Trash', 5), item('u2', 'Dishes', 5)], session_minutes: 10, past: [], more_due: 0, done_today: [], ...over,
+  });
+
+  it('easy_now is said as easy, for a tired day', () => {
+    expect(describeReason({ term: 'easy_now' }, NOW)).toBe('It is easy, for a tired day.');
+    expect(describeWhy([{ term: 'easy_now' }, { term: 'planned_next', start_ts: at(0, 16) }], NOW)).toBe(`It is easy, for a tired day; it is the next thing planned, at ${fmtTime(at(0, 16))}.`);
+  });
+
+  it('describeUpkeep: the session and its minutes, past its gap beside it, done for today, or nothing', () => {
+    expect(describeUpkeep(null)).toBeNull();
+    expect(describeUpkeep(undefined)).toBeNull();
+    expect(describeUpkeep(upkeep())).toEqual({ session: [item('u1', 'Trash', 5), item('u2', 'Dishes', 5)], minutes: 10, past: [], done: false });
+    const deep = item('u9', 'Deep clean', 60);
+    expect(describeUpkeep(upkeep({ session: [], session_minutes: 0, past: [deep] }))).toEqual({ session: [], minutes: 0, past: [deep], done: false });
+    expect(describeUpkeep(upkeep({ past: [deep] })).past).toEqual([deep]);
+    // Nothing due and something done today: done for today. Nothing due and nothing done: nothing.
+    expect(describeUpkeep(upkeep({ session: [], session_minutes: 0, done_minutes: 5, done_today: [item('u1', 'Trash', 5)] }))).toEqual({ session: [], minutes: 0, past: [], done: true });
+    expect(describeUpkeep(upkeep({ session: [], session_minutes: 0, more_due: 2 }))).toBeNull();
+    // A newer server's reading with fields this page does not know, or one missing a list, is read as far as it goes.
+    expect(describeUpkeep({ session: [item('u1', 'Trash', 5)], session_minutes: 5, a_newer_field: 1 })).toEqual({ session: [item('u1', 'Trash', 5)], minutes: 5, past: [], done: false });
+  });
+
+  it('homeLine: the line the phone shows, names as said in a sentence; null without a session', () => {
+    expect(homeLine(upkeep())).toBe('At home: trash, dishes · 10 min');
+    expect(homeLine(upkeep({ session: [item('u3', 'TV stand', 15)], session_minutes: 15 }))).toBe('At home: TV stand · 15 min');
+    expect(homeLine(upkeep({ session: [], session_minutes: 0, done_today: [item('u1', 'Trash', 5)] }))).toBeNull();
+    expect(homeLine(null)).toBeNull();
+    for (const line of [homeLine(upkeep())]) expect(line).not.toMatch(/overdue|late|behind|still|only|again|yet|!/i);
   });
 });

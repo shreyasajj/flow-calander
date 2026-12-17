@@ -524,7 +524,33 @@ const REASON_PHRASES = {
   // A focus session (a server from 6b on).
   in_session: (r, now) => `you are on it until ${fmtWhen(r.until, now)}`,
   paused: (r, now) => `it is paused since ${fmtWhen(r.since, now)}`,
+  // A tired day (a server from Phase 10 on): a light task offered first.
+  easy_now: () => 'it is easy, for a tired day',
 };
+
+/**
+ * Today's few at home (`today.upkeep`, a server from Phase 10 on) as the line shows them:
+ * { session: [{ id, name, minutes }], minutes, past: [{ id, name, minutes }], done } — `done`: nothing
+ * is left today and something was done. Null when there is nothing to say: no item kept up, or nothing
+ * due and nothing done. Fields this page does not know are passed over.
+ */
+export function describeUpkeep(upkeep) {
+  if (!upkeep) return null;
+  const session = upkeep.session ?? [];
+  const past = upkeep.past ?? [];
+  if (!session.length && !past.length) return upkeep.done_today?.length ? { session, minutes: 0, past, done: true } : null;
+  return { session, minutes: upkeep.session_minutes, past, done: false };
+}
+
+/** A name inside a sentence: its first letter small unless it starts a capital run ("TV stand"), as the server says it. */
+const inSentence = (name) => (/^[A-Z][a-z]/.test(name) ? `${name.charAt(0).toLowerCase()}${name.slice(1)}` : name);
+
+/** Today's session at home in one line ("At home: trash, dishes · 10 min"), as the phone's glance shows it; null without one. */
+export function homeLine(upkeep) {
+  const session = upkeep?.session ?? [];
+  if (!session.length) return null;
+  return `At home: ${session.map((x) => inSentence(x.name)).join(', ')} · ${fmtMinutes(upkeep.session_minutes)}`;
+}
 
 /** One reason of a recommendation as a sentence, or null for a term this UI does not know. */
 export function describeReason(reason, now = Date.now()) {

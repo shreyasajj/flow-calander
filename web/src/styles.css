@@ -681,6 +681,11 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .today-estimate summary { cursor: pointer; }
 .today-caution { color: #f0b429; }
 .today-commitment, .today-open { color: var(--text-dim); }
+/* Phase 10: what is due at home, a tick each, and a tired day; plain, no colour of alarm. */
+.today-home { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.home-tick { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.home-tick input { width: 20px; height: 20px; margin: 0; }
+.today-easy { color: var(--text-dim); }
 .today-more { border-top: 1px solid var(--border); padding-top: 10px; }
 .today-more summary { cursor: pointer; color: var(--text-dim); }
 .today-more[open] summary { margin-bottom: 8px; }

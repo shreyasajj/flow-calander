@@ -2,7 +2,8 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, act, within, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Today from '../../src/components/Today.jsx';
-import { todayInfo, installFakeServer, fail, waitingOf } from '../fakeServer.js';
+import { todayInfo, installFakeServer, fail, offline as unreachable, waitingOf, upkeepToday } from '../fakeServer.js';
+import UndoBar from '../../src/components/UndoBar.jsx';
 import { MIN, fmtTime, fmtWhen } from '../../src/utils.js';
 
 const H = 60 * MIN;
@@ -630,3 +631,144 @@ describe('<Today> "Am I forgetting anything?" (a server from 8b on, can.loops)',
     expect(screen.queryByRole('button', { name: 'Am I forgetting anything?' })).toBeNull();
   });
 });
+
+describe('<Today> at home, and a tired day (a server from Phase 10 on, can.upkeep, can.energy)', () => {
+  const NORMAL = { low: false, since: null, until: null };
+  const home = (upkeep = upkeepToday(), over = {}) => todayInfo(Date.now(), { upkeep, energy: NORMAL, ...over });
+  const doneReply = (today) => ({ item: { id: 'u1', name: 'Trash' }, today, journal: { id: 'j1', summary: '‘Trash’ done', undoable: true } });
+
+  it('two due: a line under the next action, "At home", a tick each with its minutes, and the total', () => {
+    installFakeServer();
+    render(<Today today={home()} canUpkeep onOpenTask={() => {}} />);
+    const line = screen.getByRole('group', { name: 'At home' });
+    expect(within(line).getAllByRole('checkbox').map((c) => c.closest('label').textContent)).toEqual(['Trash · 5 min', 'Dishes · 5 min']);
+    expect(within(line).getAllByRole('checkbox').every((c) => !c.checked && !c.disabled)).toBe(true);
+    expect(line).toHaveTextContent(/^At home.*· 10 min$/);
+    // Under the next action.
+    const next = screen.getByRole('button', { name: 'Write report' });
+    expect(next.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('a tick removes it at once, the rest of the line stays as it was, and Undo is offered with the act\'s line', async () => {
+    const after = upkeepToday({ session: [{ id: 'u2', name: 'Dishes', minutes: 5 }], session_minutes: 5, done_minutes: 5, done_today: [{ id: 'u1', name: 'Trash', minutes: 5 }] });
+    const server = installFakeServer({ routes: { 'POST /upkeep/u1/done': doneReply(after) } });
+    const onChanged = vi.fn();
+    render(<><Today today={home()} canUpkeep onOpenTask={() => {}} onChanged={onChanged} /><UndoBar onUndone={() => {}} /></>);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Trash · 5 min' }));
+    expect(await screen.findByText(/‘Trash’ done/)).toBeInTheDocument();
+    expect(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: 'Trash · 5 min' })).toBeNull();
+    const line = screen.getByRole('group', { name: 'At home' });
+    expect(within(line).getAllByRole('checkbox').map((c) => c.closest('label').textContent)).toEqual(['Dishes · 5 min']);
+    expect(line).toHaveTextContent(/· 5 min$/);
+    expect(server.calls.filter((c) => c.method === 'POST').map((c) => [c.path, c.body])).toEqual([['/upkeep/u1/done', {}]]);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('the line the server sends next replaces the one a tick showed (an undo, a refresh)', async () => {
+    const after = upkeepToday({ session: [{ id: 'u2', name: 'Dishes', minutes: 5 }], session_minutes: 5, done_minutes: 5, done_today: [{ id: 'u1', name: 'Trash', minutes: 5 }] });
+    installFakeServer({ routes: { 'POST /upkeep/u1/done': doneReply(after) } });
+    const { rerender } = render(<Today today={home()} canUpkeep onOpenTask={() => {}} onChanged={() => {}} />);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Trash · 5 min' }));
+    await waitForGone('Trash · 5 min');
+    rerender(<Today today={home(upkeepToday())} canUpkeep onOpenTask={() => {}} onChanged={() => {}} />);
+    expect(screen.getByRole('checkbox', { name: 'Trash · 5 min' })).toBeInTheDocument();
+  });
+
+  it('a tick that fails says so and changes nothing; out of reach it says nothing was changed', async () => {
+    let reply = fail(409, 'Not found');
+    installFakeServer({ routes: { 'POST /upkeep/u1/done': (req) => reply(req) } });
+    const onChanged = vi.fn();
+    render(<Today today={home()} canUpkeep onOpenTask={() => {}} onChanged={onChanged} />);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Trash · 5 min' }));
+    expect(await screen.findByText("Couldn't mark it done: Not found")).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Trash · 5 min' })).not.toBeChecked();
+    reply = unreachable();
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Trash · 5 min' }));
+    expect(await screen.findByText('Flow could not reach the server. Nothing was changed.')).toBeInTheDocument();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it('past its longest gap is said plainly beside the line, with a tick each and no warning sign', () => {
+    installFakeServer();
+    const deep = { id: 'u9', name: 'Deep clean', minutes: 60 };
+    const { rerender } = render(<Today today={home(upkeepToday({ past: [deep] }))} canUpkeep onOpenTask={() => {}} />);
+    const past = screen.getByRole('group', { name: 'Past its longest gap' });
+    expect(past).toHaveTextContent('Past its longest gap: Deep clean · 1 h');
+    expect(within(past).getByRole('checkbox', { name: 'Deep clean · 1 h' })).toBeInTheDocument();
+    expect(past.textContent).not.toMatch(/⚠|overdue|late|behind/i);
+    // Alone, with nothing in today's session.
+    rerender(<Today today={home(upkeepToday({ session: [], session_minutes: 0, past: [deep] }))} canUpkeep onOpenTask={() => {}} />);
+    expect(screen.queryByRole('group', { name: 'At home' })).toBeNull();
+    expect(screen.getByRole('group', { name: 'Past its longest gap' })).toBeInTheDocument();
+  });
+
+  it('done for today says so; nothing kept up, or nothing due and nothing done: no line', () => {
+    installFakeServer();
+    const { rerender } = render(<Today today={home(upkeepToday({ session: [], session_minutes: 0, done_minutes: 5, done_today: [{ id: 'u1', name: 'Trash', minutes: 5 }] }))} canUpkeep onOpenTask={() => {}} />);
+    expect(screen.getByText('At home: done for today.')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    rerender(<Today today={home(null)} canUpkeep onOpenTask={() => {}} />);
+    expect(screen.queryByText(/At home/)).toBeNull();
+    rerender(<Today today={home(upkeepToday({ session: [], session_minutes: 0, more_due: 1 }))} canUpkeep onOpenTask={() => {}} />);
+    expect(screen.queryByText(/At home/)).toBeNull();
+  });
+
+  it('offline: the ticks are off and say so', () => {
+    installFakeServer();
+    render(<Today today={home(upkeepToday({ past: [{ id: 'u9', name: 'Deep clean', minutes: 60 }] }))} canUpkeep offline onOpenTask={() => {}} />);
+    expect(screen.getAllByRole('checkbox').every((c) => c.disabled)).toBe(true);
+    expect(screen.getByText('Ticks need a connection.')).toBeInTheDocument();
+  });
+
+  it('tired: one button in the fold; while low, a line above the next action with Back to normal', async () => {
+    const server = installFakeServer({ routes: { 'POST /day/energy': (req) => ({ energy: req.body.level === 'low' ? { low: true, since: Date.now(), until: Date.now() + 14 * H } : NORMAL, journal: { id: 'j2', summary: 'Taking it easy today', undoable: true } }) } });
+    const onChanged = vi.fn();
+    const { rerender } = render(<Today today={home()} canEnergy onOpenTask={() => {}} onChanged={onChanged} />);
+    expect(screen.queryByText('Taking it easy today')).toBeNull();
+    await userEvent.click(screen.getByText('Could I take time off?'));
+    await userEvent.click(screen.getByRole('button', { name: 'I\'m tired today' }));
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    rerender(<Today today={home(upkeepToday(), { energy: { low: true, since: Date.now(), until: Date.now() + 14 * H } })} canEnergy onOpenTask={() => {}} onChanged={onChanged} />);
+    const easy = screen.getByText('Taking it easy today');
+    const next = screen.getByRole('button', { name: 'Write report' });
+    expect(easy.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'I\'m tired today' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Back to normal' }));
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
+    expect(server.calls.filter((c) => c.path === '/day/energy').map((c) => c.body)).toEqual([{ level: 'low' }, { level: 'normal' }]);
+  });
+
+  it('a tired day that cannot be said says why; offline there is no Back to normal', async () => {
+    installFakeServer({ routes: { 'POST /day/energy': unreachable() } });
+    const low = { low: true, since: Date.now(), until: Date.now() + 14 * H };
+    const { rerender } = render(<Today today={home(upkeepToday(), { energy: low })} canEnergy onOpenTask={() => {}} onChanged={() => {}} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Back to normal' }));
+    expect(await screen.findByText('Flow could not reach the server. Nothing was changed.')).toBeInTheDocument();
+    rerender(<Today today={home(upkeepToday(), { energy: low })} canEnergy offline onOpenTask={() => {}} />);
+    expect(screen.getByText('Taking it easy today')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Back to normal' })).toBeNull();
+  });
+
+  it('an easy reason is said under the recommendation', () => {
+    installFakeServer();
+    const now = Date.now();
+    const today = home(upkeepToday(), { next_action: { kind: 'task', task_id: 't3', title: 'Pay the invoice', until: now + H, minutes: 15, reason: [{ term: 'easy_now' }, { term: 'fits_before', at: now + H }], alternatives: [] } });
+    render(<Today today={today} canEnergy onOpenTask={() => {}} />);
+    expect(screen.getByText(`It is easy, for a tired day; it fits before ${fmtTime(now + H)}.`)).toBeInTheDocument();
+  });
+
+  it('an older server: no line, no button, no call, whatever the answer holds', async () => {
+    const server = installFakeServer({ routes: { 'GET /freedom/check': { ok: true, verdict: 'yes', span: { from: 0, to: 1, name: null }, moved: [], late: [] } } });
+    render(<Today today={home(upkeepToday(), { energy: { low: true, since: Date.now(), until: Date.now() + H } })} onOpenTask={() => {}} onChanged={() => {}} />);
+    expect(screen.queryByText(/At home/)).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByText('Taking it easy today')).toBeNull();
+    await userEvent.click(screen.getByText('Could I take time off?'));
+    expect(screen.queryByRole('button', { name: 'I\'m tired today' })).toBeNull();
+    expect(server.calls.some((c) => c.path.startsWith('/upkeep') || c.path === '/day/energy')).toBe(false);
+  });
+});
+
+/** Waits until the tick of that name has left the page. */
+const waitForGone = (name) => vi.waitFor(() => expect(screen.queryByRole('checkbox', { name })).toBeNull());

@@ -782,6 +782,8 @@ export default function App() {
             canLoops={canLoops}
             loopsAsked={loopsAsk}
             onOpenProject={(id) => projectMap[id] && setModal({ type: 'project', project: projectMap[id] })}
+            canUpkeep={can.upkeep === true}
+            canEnergy={can.energy === true}
           />
         )}
         {shown === 'calendar' && (

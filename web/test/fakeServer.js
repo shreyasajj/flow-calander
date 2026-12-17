@@ -98,6 +98,18 @@ export function waitingOf(now = Date.now(), over = {}) {
   return { on: 'Sam', after: null, since: now - 24 * H, follow_up_ts: null, planned: false, circular: false, ...over };
 }
 
+/**
+ * Today's few at home (`today.upkeep`, a server from Phase 10 on, as upkeep.js sessionOf reads them):
+ * Trash and Dishes due, 10 of a 25-minute budget, nothing past its longest gap, nothing done today.
+ * `over` changes any field. A server before Phase 10 sends no `upkeep` and no `can.upkeep`.
+ */
+export function upkeepToday(over = {}) {
+  return {
+    budget_minutes: 25, done_minutes: 0, session: [{ id: 'u1', name: 'Trash', minutes: 5 }, { id: 'u2', name: 'Dishes', minutes: 5 }], session_minutes: 10,
+    past: [], more_due: 0, done_today: [], ...over,
+  };
+}
+
 /** The 409 of an activation past the limit (8a), as a Response. `over` changes any field of its body. */
 export function overLimit(now = Date.now(), over = {}) {
   const body = {
