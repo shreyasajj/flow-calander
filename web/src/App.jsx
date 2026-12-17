@@ -262,7 +262,8 @@ export default function App() {
     }
     const onShare = (e) => e.detail && arrive(String(e.detail));
     // Hosts (widget, launcher shortcut, quick-settings tile) open a dialog: { modal: 'voice' | 'task', text? },
-    // or ask to start the day: { modal: 'start-day' }, or to plan the rest of it again: { modal: 'reset-day' }.
+    // or ask to start the day: { modal: 'start-day' }, or to plan the rest of it again: { modal: 'reset-day' },
+    // or for the note field: { modal: 'checkpoint' }.
     const onOpen = (e) => {
       const { modal: kind, text = '', view: asked } = e.detail || {};
       // { view: 'today' } (the app's widget and shortcut): Today, on a server that has it.
@@ -272,6 +273,8 @@ export default function App() {
       else if (kind === 'task') setModal({ type: 'task' });
       else if (kind === 'start-day') setStartAsked(true);
       else if (kind === 'reset-day') setResetAsked(true);
+      // { modal: 'checkpoint' } (8a, the phone's Note with no words): as ?do=checkpoint.
+      else if (kind === 'checkpoint') setNoteAsked(true);
     };
     window.addEventListener('flow:share', onShare);
     window.addEventListener('flow:open', onOpen);

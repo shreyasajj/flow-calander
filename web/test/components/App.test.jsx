@@ -2506,6 +2506,14 @@ describe('<App> projects (a server from 8a on)', () => {
     expect(window.location.search).toBe('');
   });
 
+  it('a host asks for the note field ({ modal: "checkpoint" }, the phone\'s Note with no words): as ?do=checkpoint does', async () => {
+    installFakeServer({ data: withProjects() });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'checkpoint' } })); });
+    expect(await screen.findByRole('tab', { name: 'Projects' })).toHaveAttribute('aria-selected', 'true');
+  });
+
   it('a server without can.projects: no tab, the sidebar as before', async () => {
     const data = sampleData();
     data.today = { ...todayInfo(Date.now()), can: { ...CAN, projects: undefined }, session: null, session_ended: null };
