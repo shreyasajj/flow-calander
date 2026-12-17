@@ -1717,17 +1717,31 @@ test('Phase 10: a chore is said done when every part names one item whole; a tas
     assert.equal(matchIntent(s) === 'task_done' || matchIntent(s) === 'upkeep_done', true, s);
     assert.equal(intent(s), 'upkeep_done', s);
   }
-  // A task named whole wins: "I finished the report" marks the task; with any form, a part that names
-  // an open task leaves the sentence what it was.
+  // A task named whole wins in the task forms: "I finished the report" marks the task. A chore said
+  // in form A or B is recorded whatever tasks exist (review M1).
   assert.equal(intent('I finished the report'), 'task_done');
   assert.equal(intent('the report is done'), 'task_done');
-  assert.equal(intent('I did the report'), null);
+  assert.equal(intent('I did the report'), 'upkeep_done');
+  assert.equal(intent('the report and the kitchen are done'), 'upkeep_done');
   // One part that names nothing makes the whole sentence a thought; so does a paused item, or another day.
   for (const s of ['I cleaned the kitchen and the car', 'I cleaned the car', 'I cleaned the bathroom', 'the bathroom is clean', 'I cleaned the kitchen yesterday',
     'I hate the kitchen', 'the kitchen is a mess', 'I did it', 'I cleaned the kitchen on Monday']) assert.equal(intent(s), null, s);
   // "That's done", "I finished it" and "I changed my mind" are what they were.
   assert.equal(intent('I changed my mind'), 'undo');
   assert.equal(intent('I finished it'), 'task_done');
+});
+
+test('review M1: an open task of a chore\'s name does not stop form A or B; the task form still completes the task', () => {
+  const db = pinned();
+  chores(db, 'Laundry', 'Dishes');
+  for (const title of ['Laundry', 'Dishes']) db.prepare('INSERT INTO tasks (id, title, created_at) VALUES (?, ?, 1)').run(`t-${title}`, title);
+  const intent = (s) => resolveIntent(db, matchIntent(s), s, NOW);
+  assert.equal(intent('I did the laundry'), 'upkeep_done');
+  assert.equal(intent('the dishes are done'), 'upkeep_done');
+  assert.equal(intent('I washed the dishes and did the laundry'), 'upkeep_done');
+  assert.equal(intent('the laundry is done'), 'task_done');
+  assert.equal(said(db, 'I did the laundry', upkeepDeps(db)).spoken, 'Laundry done. Next due on Friday.');
+  assert.equal(db.prepare("SELECT status FROM tasks WHERE id = 't-Laundry'").get().status, 'todo', 'the task is left as it was');
 });
 
 test('Phase 10: a chore said is recorded, dated when it was said, once a day; two fits are asked to be said whole', () => {

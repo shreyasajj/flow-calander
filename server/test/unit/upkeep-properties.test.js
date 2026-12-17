@@ -39,7 +39,7 @@ const STEPS = 80;
 const ROLLOVER = 240;
 const L = ledger();
 const TALLIES = ['done by route', 'done by sentence', 'two items', 'off the list', 'in part', 'names nothing', 'task won', 'dated back', 'second done', 'past readings',
-  'longer than budget', 'rollovers', 'lows said', 'low ended by the rollover', 'low ended by a sentence', 'undos', 'readings', 'short of free time'];
+  'longer than budget', 'rollovers', 'lows said', 'low ended by the rollover', 'low ended by a sentence', 'undos', 'readings', 'short of free time', 'chore over a task'];
 const NAMES = ['Kitchen', 'Kitchen floor', 'Laundry', 'Dishes', 'Bathroom', 'Vacuuming', 'Trash', 'Tidying', 'Deep clean', 'Bedroom', 'Windows', 'Plants', 'Fridge', 'Garden path', 'Appliance care'];
 const VERBS = ['did', 'cleaned', 'cleaned up', 'tidied', 'washed', 'vacuumed', 'mopped', 'swept', 'dusted', 'wiped', 'scrubbed', 'emptied', 'took out', 'sorted', 'cleared', 'watered'];
 const OFF_LIST = ['painted', 'hated', 'looked at', 'thought about', 'bought'];
@@ -185,10 +185,16 @@ async function walk(seed) {
     const tasks = openTasks().map((t) => words(t.title));
     // The test's own reading: each part names the items not paused whose words are its words; a task of those words wins.
     const named = parts.map((p) => rows.filter((x) => !x.paused && words(x.name) === words(p.name)));
-    const taskWon = parts.some((p) => tasks.includes(words(p.name)));
+    // The task forms ("I finished …", "Mark … as done", "… is done"): a task named whole wins. In form
+    // A or B a chore is recorded whatever tasks exist (review M1).
+    const taskForm = /^(?:I finished|Mark) /.test(said) || / is (?:done|finished)$/.test(said);
+    const taskWhole = taskForm && parts.some((p) => tasks.includes(words(p.name)));
+    // Named alone, the task is the sentence's: it is that task's command.
+    const taskWon = taskWhole && parts.length === 1;
     const offList = parts.some((p) => p.off);
-    const expected = !taskWon && !offList && named.every((m) => m.length === 1);
+    const expected = !taskWhole && !offList && named.every((m) => m.length === 1);
     if (taskWon) L.tally('task won');
+    if (!taskForm && parts.some((p) => tasks.includes(words(p.name))) && expected) L.tally('chore over a task');
     if (offList) L.tally('off the list');
     if (named.some((m) => !m.length) && !taskWon) L.tally(parts.some((p) => p.partOf) ? 'in part' : 'names nothing');
     const today = dayOf(now);
@@ -206,7 +212,8 @@ async function walk(seed) {
     L.check('UP9 named whole, by a verb of the list, every part', label, () => {
       if (!expected) {
         assert.deepEqual(changedIds, [], `"${said}" changed ${changedIds}`);
-        if (!taskWon) assert.equal(db.prepare('SELECT kind FROM captures WHERE id = ?').get(reply.body.capture.id).kind, 'capture', `"${said}" is a thought`);
+        // A task won: the sentence is the task's command; else it is a thought.
+        assert.equal(db.prepare('SELECT kind FROM captures WHERE id = ?').get(reply.body.capture.id).kind, taskWon ? 'command' : 'capture', `"${said}"`);
         return;
       }
       assert.deepEqual(changedIds.sort(), fresh.sort(), `"${said}"`);
@@ -286,11 +293,13 @@ async function walk(seed) {
     } else if (r < 0.48 && live.length) {
       // A chore said: whole, two items, in part, of nothing, off the list, dated back.
       const kind = rnd();
-      const form = pick(['A', 'A', 'B', 'C']);
+      const form = pick(['A', 'B', 'C', 'C']);
       const verb = () => pick(VERBS);
       const capturedAt = rnd() < 0.3 ? now - pick([1, 3, 8, 20, 30, 50, 70]) * H : null;
       let parts;
-      if (kind < 0.5) parts = [{ name: words(pick(live).name), verb: verb() }];
+      // Half the time, an item a task is named after, when there is one (a task won, or not: review M1, M2).
+      const tasked = live.filter((x) => openTasks().some((t) => ` ${words(t.title)} `.includes(` ${words(x.name)} `)));
+      if (kind < 0.5) parts = [{ name: words(pick(tasked.length && rnd() < 0.5 ? tasked : live).name), verb: verb() }];
       else if (kind < 0.75 && live.length > 1) {
         const [a, b] = [...live].sort(() => rnd() - 0.5);
         parts = [{ name: words(a.name), verb: verb() }, { name: words(b.name), verb: verb() }];
@@ -408,11 +417,12 @@ test('every rule is judged on the cases it was judged on before', (t) => {
 
 /**
  * Floors, a little under the measured run (in parentheses). 20 seeds keep the file under 500 MB peak
- * (M2: 452 MB); below the plan's asks, by that ceiling: by route 150 asked, two items 40, dated back
+ * (M2: 460 MB); below the plan's asks, by that ceiling: by route 150 asked, two items 40, dated back
  * 40, rollovers 100, lows ended by the rollover 30 and by a sentence 30.
  */
 const FLOORS = {
-  'done by route': 120 /* 136 */, 'done by sentence': 125 /* 145 */, 'two items': 32 /* 38 */, 'off the list': 16 /* 20 */, 'in part': 24 /* 28 */, 'names nothing': 15 /* 18 */,
-  'task won': 65 /* 76 */, 'dated back': 30 /* 35 */, 'second done': 85 /* 99 */, 'past readings': 360 /* 416 */, 'longer than budget': 1100 /* 1233 */, rollovers: 82 /* 95 */,
-  'lows said': 57 /* 67 */, 'low ended by the rollover': 21 /* 25 */, 'low ended by a sentence': 17 /* 20 */, undos: 63 /* 73 */,
+  'done by route': 125 /* 144 */, 'done by sentence': 138 /* 159 */, 'two items': 47 /* 55 */, 'off the list': 18 /* 21 */, 'in part': 24 /* 28 */,
+  'names nothing': 25 /* 29 */, 'task won': 30 /* 35 */, 'dated back': 38 /* 44 */, 'second done': 73 /* 85 */, 'past readings': 391 /* 450 */,
+  'longer than budget': 1085 /* 1248 */, rollovers: 79 /* 91 */, 'lows said': 59 /* 68 */, 'low ended by the rollover': 17 /* 20 */,
+  'low ended by a sentence': 20 /* 24 */, undos: 60 /* 69 */, 'chore over a task': 25 /* 29 */,
 };

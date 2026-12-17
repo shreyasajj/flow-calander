@@ -973,10 +973,18 @@ export const MUTATIONS = {
   'an item of the name wins over a task': {
     file: 'intents.test.js',
     edits: [
-      ['src/intents.js', '  if (!said || said.parts.some((p) => p.name !== null && tasksNamed(db, p.name, true).length)) return null;', '  if (!said) return null;'],
+      ['src/intents.js', "  if (!said || (said.form === 'C' && said.parts.some((p) => tasksNamed(db, p.name, true).length))) return null;", '  if (!said) return null;'],
       ['src/intents.js', '    if (said.ref || tasksNamed(db, said.name, true).length) return intent;', "    if (intent === 'task_done' && !said.ref && choresNamed(db, sentence)) return 'upkeep_done';\n    if (said.ref || tasksNamed(db, said.name, true).length) return intent;"],
     ],
     must: ['Phase 10: a chore is said done when every part names one item whole; a task named whole wins'],
+  },
+  // Review M1: a chore said in form A or B is recorded whatever tasks exist.
+  'a task of a chore\'s name stops form A or B': {
+    file: 'upkeep-properties.test.js',
+    edits: [['src/intents.js', "  if (!said || (said.form === 'C' && said.parts.some(", '  if (!said || (said.parts.some(']],
+    must: [UPKEEP_WALK],
+    rules: ['UP9 named whole, by a verb of the list, every part'],
+    alone: 'UP9',
   },
   'the upkeep form is tried before the pattern table': {
     file: 'intents.test.js',
