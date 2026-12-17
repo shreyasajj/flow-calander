@@ -11,7 +11,7 @@ import { replan } from '../../src/scheduler.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { readToday, readObligations } from '../../src/today.js';
-import { listProjects } from '../../src/projects-store.js';
+import { listProjects, withNotPlanned } from '../../src/projects-store.js';
 import { readOpenLoops } from '../../src/loops-store.js';
 import { scenario, ids, withinBudget } from '../support/plan-corpus.js';
 
@@ -47,6 +47,8 @@ test('today for 200 tasks over 30 days is composed within 30 ms, the whole list 
   // and the marks, recorded on the quiet machine at 0.39–0.40 ms against 8a's 0.35–0.37 (2026-12-17);
   // a doubling of that fails.
   withinBudget(t, 'the list of projects', () => listProjects(db, input.now), 30, { quiet: 0.4 });
+  // 8b: GET /api/tasks with `waiting` and `not_planned` on each row: 0.35 ms on the quiet machine (2026-12-17).
+  withinBudget(t, 'the list of tasks', () => withNotPlanned(db, db.prepare('SELECT * FROM tasks ORDER BY created_at').all()), 30, { quiet: 0.4 });
   // 8b (Task 14): GET /api/open-loops holds one Today reading and the list of projects; within twice
   // the Today reading measured beside it.
   withinBudget(t, 'the open loops', () => readOpenLoops(db, input.now, deps), () => 2 * today.lowest);
