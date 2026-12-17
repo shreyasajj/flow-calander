@@ -671,8 +671,58 @@ describe('<Today> at home, and a tired day (a server from Phase 10 on, can.upkee
     const { rerender } = render(<Today today={home()} canUpkeep onOpenTask={() => {}} onChanged={() => {}} />);
     await userEvent.click(screen.getByRole('checkbox', { name: 'Trash · 5 min' }));
     await waitForGone('Trash · 5 min');
-    rerender(<Today today={home(upkeepToday())} canUpkeep onOpenTask={() => {}} onChanged={() => {}} />);
+    // An undo (the page's count of undos moves) brings it back at once; so does a reading that holds none of the ticks.
+    rerender(<Today today={home(upkeepToday())} canUpkeep onOpenTask={() => {}} onChanged={() => {}} undone={1} />);
     expect(screen.getByRole('checkbox', { name: 'Trash · 5 min' })).toBeInTheDocument();
+  });
+
+  // Review L7 (Phase 11, E2): a second tick before the reading asked for after the first returns.
+  const three = (ids) => upkeepToday({
+    session: [{ id: 'u1', name: 'Trash', minutes: 5 }, { id: 'u2', name: 'Dishes', minutes: 5 }, { id: 'u3', name: 'Plants', minutes: 5 }].filter((x) => ids.includes(x.id)),
+    session_minutes: 5 * ids.length,
+  });
+  const names = () => within(screen.getByRole('group', { name: 'At home' })).getAllByRole('checkbox').map((c) => c.closest('label').textContent);
+  const ticks = () => installFakeServer({ routes: { 'POST /upkeep/u1/done': doneReply(three(['u2', 'u3'])), 'POST /upkeep/u2/done': doneReply(three(['u3'])) } });
+
+  it('two ticks before the first reading returns: the second item does not come back', async () => {
+    ticks();
+    const props = { canUpkeep: true, onOpenTask: () => {}, onChanged: () => {} };
+    const { rerender } = render(<Today today={home(three(['u1', 'u2', 'u3']))} {...props} />);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Trash · 5 min' }));
+    await waitForGone('Trash · 5 min');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Dishes · 5 min' }));
+    await waitForGone('Dishes · 5 min');
+    // The reading asked for after the first tick arrives late: it still holds Dishes, which was ticked after it was read.
+    rerender(<Today today={home(three(['u2', 'u3']))} {...props} />);
+    expect(names()).toEqual(['Plants · 5 min']);
+    // The reading after the second tick: shown as it is.
+    rerender(<Today today={home(three(['u3']))} {...props} />);
+    expect(names()).toEqual(['Plants · 5 min']);
+  });
+
+  it('after Undo the item is back at once', async () => {
+    ticks();
+    const props = { canUpkeep: true, onOpenTask: () => {}, onChanged: () => {} };
+    const { rerender } = render(<Today today={home(three(['u1', 'u2', 'u3']))} {...props} undone={0} />);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Trash · 5 min' }));
+    await waitForGone('Trash · 5 min');
+    // The undo bar took it back and the page read Today again: the reading holds Trash, and it is shown.
+    rerender(<Today today={home(three(['u1', 'u2', 'u3']))} {...props} undone={1} />);
+    expect(names()).toEqual(['Trash · 5 min', 'Dishes · 5 min', 'Plants · 5 min']);
+  });
+
+  it('a reading from another device that brings an item back is shown', async () => {
+    ticks();
+    const props = { canUpkeep: true, onOpenTask: () => {}, onChanged: () => {} };
+    const { rerender } = render(<Today today={home(three(['u1', 'u2', 'u3']))} {...props} />);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Trash · 5 min' }));
+    await waitForGone('Trash · 5 min');
+    // The reading after the tick holds none of this page's ticks: shown, and the page forgets them.
+    rerender(<Today today={home(three(['u2', 'u3']))} {...props} />);
+    expect(names()).toEqual(['Dishes · 5 min', 'Plants · 5 min']);
+    // Then another device takes Trash back: the reading that brings it is shown.
+    rerender(<Today today={home(three(['u1', 'u2', 'u3']))} {...props} />);
+    expect(names()).toEqual(['Trash · 5 min', 'Dishes · 5 min', 'Plants · 5 min']);
   });
 
   it('a tick that fails says so and changes nothing; out of reach it says nothing was changed', async () => {

@@ -794,6 +794,7 @@ export default function App() {
             onOpenProject={(id) => projectMap[id] && setModal({ type: 'project', project: projectMap[id] })}
             canUpkeep={can.upkeep === true}
             canEnergy={can.energy === true}
+            undone={undoCount}
           />
         )}
         {shown === 'calendar' && (

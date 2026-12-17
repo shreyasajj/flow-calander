@@ -185,18 +185,28 @@ function Tick({ item, disabled, onDone }) {
   );
 }
 
+/** The ids of what is due at home in a reading: today's few and what is past its longest gap. */
+const homeIds = (upkeep) => [...(upkeep?.session ?? []), ...(upkeep?.past ?? [])].map((x) => x.id);
+
 /**
  * What is due at home today (a server from Phase 10 on, `can.upkeep`), under the next action: one line,
  * "At home", a tick for each of today's few and their minutes; beside it, plainly, what is past its
  * longest gap (two named, then "and N more"). Nothing due and something done: "At home: done for today."; nothing at all: no line. A
- * tick shows the server's reading at once, until Today is read again; the undo line offers it back.
- * Offline the ticks are off, with no line about it (review L10).
+ * tick shows the server's reading at once. The page remembers what it ticked until it sees a reading
+ * without any of it: a reading that still holds one was read before that tick (two ticks close
+ * together, the first reading answered late), and the newest reply stays shown (Phase 11, E2). An undo
+ * (`undone`, the page's count of undos, moves) forgets them first, so what it gives back is shown at
+ * once; the undo line offers a tick back. Offline the ticks are off, with no line about it (review L10).
  */
-function HomeLine({ upkeep, offline, onChanged }) {
-  const [ticked, setTicked] = useState(null); // { from: the reading ticked on, upkeep: the server's reading after }
+function HomeLine({ upkeep, offline, onChanged, undone }) {
+  // { ids: ticked here since a reading without them was seen, upkeep: the newest reply, undone: the count it was ticked under }
+  const [ticked, setTicked] = useState(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
-  const shown = ticked && ticked.from === upkeep ? ticked.upkeep : upkeep;
+  const older = ticked !== null && ticked.undone === undone && homeIds(upkeep).some((id) => ticked.ids.includes(id));
+  // A reading without any of them, or an undo since: they are forgotten (state set while rendering, React's way to follow a prop).
+  if (ticked !== null && !older) setTicked(null);
+  const shown = older ? ticked.upkeep : upkeep;
   const words = describeUpkeep(shown);
   if (!words) return null;
   if (words.done) return <p className="today-home">At home: done for today.</p>;
@@ -205,7 +215,7 @@ function HomeLine({ upkeep, offline, onChanged }) {
     setNote(null);
     try {
       const reply = await post(`/upkeep/${id}/done`, {});
-      setTicked({ from: upkeep, upkeep: reply.today });
+      setTicked((was) => ({ ids: [...(was?.undone === undone ? was.ids : []), id], upkeep: reply.today, undone }));
       onChanged?.();
     } catch (e) {
       setNote(e instanceof TypeError ? OFFLINE : `Couldn't mark it done: ${e.message}`);
@@ -242,13 +252,13 @@ function HomeLine({ upkeep, offline, onChanged }) {
  * on asking, and from 8a (`canProjects`) where work was left, under the next action and in the session,
  * with one optional line after a session ends (`focusNote`: asked for, it takes the focus), and from 8b (`canLoops`)
  * "Am I forgetting anything?" beside the brief (`loopsAsked`: Flow was opened to ask it), and from Phase 10 what is due at
- * home with a tick each (`canUpkeep`) and a tired day said with one tap, "Something easier" under a task recommended (`canEnergy`). Offline it shows the last answer and since
+ * home with a tick each (`canUpkeep`; `undone`, the page's count of undos, lets a tick taken back show at once) and a tired day said with one tap, "Something easier" under a task recommended (`canEnergy`). Offline it shows the last answer and since
  * when, without a countdown and without buttons.
  */
 export default function Today({
   today, offline = false, onOpenTask, onStartDay, starting = false, onReset, resetting = false, resetNote = null, canTake = false, onChanged, children,
   canFocus = false, onFocusChanged, canNudges = false, onNudgeAnswered, onOpenNudges, onQuiet, taskMap, canBrief = false, canProjects = false, focusNote = false,
-  canLoops = false, loopsAsked = 0, onOpenProject, canUpkeep = false, canEnergy = false,
+  canLoops = false, loopsAsked = 0, onOpenProject, canUpkeep = false, canEnergy = false, undone = 0,
 }) {
   const [startNote, setStartNote] = useState(null);
   const [energyNote, setEnergyNote] = useState(null);
@@ -370,7 +380,7 @@ export default function Today({
           </ul>
         )}
       </div>
-      {canUpkeep && <HomeLine upkeep={today.upkeep ?? null} offline={offline} onChanged={onChanged} />}
+      {canUpkeep && <HomeLine upkeep={today.upkeep ?? null} offline={offline} onChanged={onChanged} undone={undone} />}
       {freedom && (
         <div className={`today-free ${freedom.free ? 'free' : 'busy'}`}>
           {freedom.text}{left ? ` · ${left}` : ''}{ends ? ` — ${ends}` : ''}
