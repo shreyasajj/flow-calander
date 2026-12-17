@@ -588,7 +588,7 @@ export function describeCurrent(current, now = Date.now()) {
 /** Something Flow does not know, in words ("2 things you said are not sorted yet"), or null for a type this UI does not know. */
 export function describeUnknown(u) {
   if (u.type === 'captures_pending') return u.count === 1 ? '1 thing you said is not sorted yet' : `${u.count} things you said are not sorted yet`;
-  if (u.type === 'inbox_open') return u.count === 1 ? '1 item in the inbox is still open' : `${u.count} items in the inbox are still open`;
+  if (u.type === 'inbox_open') return u.count === 1 ? '1 item in the inbox is open' : `${u.count} items in the inbox are open`;
   if (u.type === 'calendar_failed') return `the ${u.sources.join(', ')} calendar${u.sources.length > 1 ? 's' : ''} could not be read`;
   if (u.type === 'plan_stale') return 'the plan could not be brought up to date';
   return null;

@@ -111,7 +111,7 @@ describe('<Today>', () => {
     const { rerender } = render(<Today today={today} onOpenTask={() => {}} />);
     expect(screen.getByText(`⚠ “Tax” is 30 min short for ${fmtTime(now + H)}.`)).toBeInTheDocument();
     expect(screen.getByText('Estimate')).toBeInTheDocument();
-    expect(screen.getByText('Flow is missing something: 2 items in the inbox are still open.')).toBeInTheDocument();
+    expect(screen.getByText('Flow is missing something: 2 items in the inbox are open.')).toBeInTheDocument();
     rerender(<Today today={{ ...today, unknowns: [{ type: 'a_newer_unknown' }] }} onOpenTask={() => {}} />);
     expect(screen.getByText('Flow is missing something it cannot name yet.')).toBeInTheDocument();
   });

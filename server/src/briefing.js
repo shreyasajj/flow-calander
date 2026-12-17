@@ -103,7 +103,7 @@ function eveningLines(f, now) {
   for (const o of f.owedOpen.slice(0, 2)) {
     lines.push(o.planned_at != null
       ? { term: 'planned_next', task_id: o.task_id, title: o.title, at: o.planned_at, said: `${q(o.title)} is planned for ${untilTime(o.planned_at, now)}.` }
-      : { term: 'owed_done', task_id: o.task_id, title: o.title, said: `${q(o.title)} is still open.` });
+      : { term: 'owed_done', task_id: o.task_id, title: o.title, said: `${q(o.title)} is open.` });
   }
   const t = f.tomorrow;
   if (t.first_commitment || t.first_owed) {

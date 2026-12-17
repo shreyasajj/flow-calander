@@ -115,8 +115,8 @@ describe('the words of Today', () => {
   it('each unknown has its words; one this UI does not know has none (the answer is still an estimate)', () => {
     expect(describeUnknown({ type: 'captures_pending', count: 1 })).toBe('1 thing you said is not sorted yet');
     expect(describeUnknown({ type: 'captures_pending', count: 2 })).toBe('2 things you said are not sorted yet');
-    expect(describeUnknown({ type: 'inbox_open', count: 1 })).toBe('1 item in the inbox is still open');
-    expect(describeUnknown({ type: 'inbox_open', count: 3 })).toBe('3 items in the inbox are still open');
+    expect(describeUnknown({ type: 'inbox_open', count: 1 })).toBe('1 item in the inbox is open');
+    expect(describeUnknown({ type: 'inbox_open', count: 3 })).toBe('3 items in the inbox are open');
     expect(describeUnknown({ type: 'calendar_failed', sources: ['Work'] })).toBe('the Work calendar could not be read');
     expect(describeUnknown({ type: 'calendar_failed', sources: ['Work', 'Family'] })).toBe('the Work, Family calendars could not be read');
     expect(describeUnknown({ type: 'plan_stale' })).toBe('the plan could not be brought up to date');

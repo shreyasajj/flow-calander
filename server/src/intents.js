@@ -413,7 +413,7 @@ function planToday(db, now) {
   if (later.length) {
     const named = later.slice(0, NAMED_LATER).map((e) => `${e.title} ${atTime(e.start_ts, now)}`);
     const more = later.length - NAMED_LATER;
-    sentences.push(`Still to come today: ${more > 0 ? `${named.join(', ')} and ${more} more` : list(named)}.`);
+    sentences.push(`Later today: ${more > 0 ? `${named.join(', ')} and ${more} more` : list(named)}.`);
   } else {
     sentences.push(running.length ? 'Nothing after that today.' : 'Nothing else is planned for today.');
   }
@@ -479,7 +479,7 @@ function estimateWords({ status, unknowns }) {
   if (status !== 'estimated') return '';
   const part = (u) => {
     if (u.type === 'captures_pending') return u.count === 1 ? '1 thing you said is not sorted yet' : `${u.count} things you said are not sorted yet`;
-    if (u.type === 'inbox_open') return u.count === 1 ? '1 item in the inbox is still open' : `${u.count} items in the inbox are still open`;
+    if (u.type === 'inbox_open') return u.count === 1 ? '1 item in the inbox is open' : `${u.count} items in the inbox are open`;
     if (u.type === 'calendar_failed') return `the ${list(u.sources)} calendar${u.sources.length > 1 ? 's' : ''} could not be read`;
     return 'the plan could not be brought up to date';
   };

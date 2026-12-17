@@ -112,7 +112,7 @@ test('the plan names what is running and what is left, in order', () => {
   const evening = event('Dinner', at(0, 18), at(0, 19));
   task('Done this morning', at(0, 9), at(0, 10));
   const answer = ask('plan_today');
-  assert.equal(answer.spoken, 'Right now: Team sync, until 2 PM. Still to come today: Write report at 3:30 PM and Dinner at 6 PM.');
+  assert.equal(answer.spoken, 'Right now: Team sync, until 2 PM. Later today: Write report at 3:30 PM and Dinner at 6 PM.');
   assert.deepEqual(answer.results[0].items, [
     { type: 'event', id: running, title: 'Team sync', start_ts: at(0, 12, 30), end_ts: at(0, 14) },
     { type: 'task', id: later, title: 'Write report', start_ts: at(0, 15, 30), end_ts: at(0, 16, 30) },
@@ -129,14 +129,14 @@ test('something running and nothing after is said so', () => {
 test('one thing left is named alone', () => {
   const { task, ask } = setup();
   task('Call the bank', at(0, 14), at(0, 14, 30));
-  assert.equal(ask('plan_today').spoken, 'Still to come today: Call the bank at 2 PM.');
+  assert.equal(ask('plan_today').spoken, 'Later today: Call the bank at 2 PM.');
 });
 
 test('more than three things are counted, not all read out', () => {
   const { task, ask } = setup();
   for (const [i, h] of [14, 15, 16, 17, 18].entries()) task(`Thing ${i + 1}`, at(0, h), at(0, h, 30));
   const answer = ask('plan_today');
-  assert.equal(answer.spoken, 'Still to come today: Thing 1 at 2 PM, Thing 2 at 3 PM, Thing 3 at 4 PM and 2 more.');
+  assert.equal(answer.spoken, 'Later today: Thing 1 at 2 PM, Thing 2 at 3 PM, Thing 3 at 4 PM and 2 more.');
   assert.deepEqual(titles(answer), ['Thing 1', 'Thing 2', 'Thing 3', 'Thing 4', 'Thing 5']);
 });
 
@@ -155,7 +155,7 @@ test('only two all-day events are named', () => {
   event('Office closed', at(0, 0), at(1, 0), 1);
   task('Pack', at(0, 15), at(0, 16));
   const answer = ask('plan_today');
-  assert.equal(answer.spoken, 'Still to come today: Pack at 3 PM. All day: Holiday, Bin day and 1 more.');
+  assert.equal(answer.spoken, 'Later today: Pack at 3 PM. All day: Holiday, Bin day and 1 more.');
   assert.deepEqual(titles(answer), ['Pack', 'Holiday', 'Bin day', 'Office closed']);
   const two = setup();
   two.event('Holiday', at(0, 0), at(1, 0), 1);
@@ -268,7 +268,7 @@ test('a done or deleted task is not mentioned', () => {
   db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(done);
   task('Still to do', at(0, 17), at(0, 18));
   const answer = ask('plan_today');
-  assert.equal(answer.spoken, 'Still to come today: Still to do at 5 PM.');
+  assert.equal(answer.spoken, 'Later today: Still to do at 5 PM.');
 });
 
 test('the stored plan is read as it is', () => {
@@ -276,7 +276,7 @@ test('the stored plan is read as it is', () => {
   task('Write the report', at(0, 15), at(0, 16));
   const changes = () => db.prepare('SELECT total_changes() AS n').get().n;
   const n = changes();
-  assert.equal(ask('plan_today').spoken, 'Still to come today: Write the report at 3 PM.');
+  assert.equal(ask('plan_today').spoken, 'Later today: Write the report at 3 PM.');
   assert.equal(ask('whats_next').spoken, 'Next is Write the report at 3 PM.');
   assert.equal(changes(), n, 'answering wrote nothing');
 });
@@ -286,7 +286,7 @@ test('long titles are shortened', () => {
   task(`A${'b'.repeat(120)}`, at(0, 15), at(0, 16));
   const answer = ask('plan_today');
   assert.equal(titles(answer)[0].length, 80);
-  assert.equal(answer.spoken, `Still to come today: ${titles(answer)[0]} at 3 PM.`);
+  assert.equal(answer.spoken, `Later today: ${titles(answer)[0]} at 3 PM.`);
 });
 
 test('a far-off day is named with its date', () => {
@@ -330,7 +330,7 @@ test('good morning starts the day once and reads the plan', () => {
   const { startDay, calls } = starter();
   const answer = runIntent(db, 'day_start', { now: at(0, 10, 40), startDay });
   assert.deepEqual(calls, [[at(0, 10, 40), { source: 'voice' }]]);
-  assert.equal(answer.spoken, 'Good morning. Your day started at 10:40 AM. Still to come today: Quarterly numbers at 2 PM.');
+  assert.equal(answer.spoken, 'Good morning. Your day started at 10:40 AM. Later today: Quarterly numbers at 2 PM.');
   assert.deepEqual(answer.results, [
     { type: 'day', action: 'started', day: '2030-01-08', started_at: at(0, 10, 40) },
     { type: 'answer', action: 'found', topic: 'plan_today', items: [{ type: 'task', id: 't1', title: 'Quarterly numbers', start_ts: at(0, 14), end_ts: at(0, 15) }] },
@@ -599,8 +599,8 @@ test('an estimate says why, once', () => {
   for (const [spoken] of said) assert.ok((spoken.match(/This is an estimate/g) ?? []).length <= 1, spoken);
   const words = (unknowns) => answer('next_action', 'what now', { now: NOW, today: () => ({ ...today(ACTIONS[5]), status: 'estimated', unknowns }) }).spoken.split('This is an estimate: ')[1];
   assert.equal(words(UNKNOWNS[0]), '1 thing you said is not sorted yet.');
-  assert.equal(words(UNKNOWNS[1]), '2 things you said are not sorted yet and 1 item in the inbox is still open.');
-  assert.equal(words(UNKNOWNS[2]), '3 items in the inbox are still open.');
+  assert.equal(words(UNKNOWNS[1]), '2 things you said are not sorted yet and 1 item in the inbox is open.');
+  assert.equal(words(UNKNOWNS[2]), '3 items in the inbox are open.');
   assert.equal(words(UNKNOWNS[3]), 'the Work calendar could not be read.');
   assert.equal(words(UNKNOWNS[4]), 'the Work and Home calendars could not be read and the plan could not be brought up to date.');
   assert.doesNotMatch(answer('next_action', 'what now', { now: NOW, today: () => today(ACTIONS[5]) }).spoken, /estimate/);

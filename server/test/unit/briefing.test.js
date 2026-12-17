@@ -83,7 +83,7 @@ test('an evening with nothing done: no done line at all, straight to what is owe
     owedOpen: [{ task_id: 't3', title: 'Expenses', planned_at: null }],
     tomorrow: { first_commitment: null, first_owed: { task_id: 't4', title: 'Visa form', deadline_ts: EVENING + 17 * H } },
   }), EVENING);
-  assert.equal(review.spoken, '‘Expenses’ is still open. Next: ‘Visa form’ due tomorrow at 12 PM. Anything on your mind? Say it and I\'ll keep it.');
+  assert.equal(review.spoken, '‘Expenses’ is open. Next: ‘Visa form’ due tomorrow at 12 PM. Anything on your mind? Say it and I\'ll keep it.');
   assert.ok(!review.lines.some((l) => l.term === 'done'));
 });
 
