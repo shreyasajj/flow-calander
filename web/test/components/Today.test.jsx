@@ -720,11 +720,11 @@ describe('<Today> at home, and a tired day (a server from Phase 10 on, can.upkee
     expect(screen.queryByText(/At home/)).toBeNull();
   });
 
-  it('offline: the ticks are off and say so', () => {
+  it('offline: the ticks are off, with no line about it (review L10)', () => {
     installFakeServer();
     render(<Today today={home(upkeepToday({ past: [{ id: 'u9', name: 'Deep clean', minutes: 60 }] }))} canUpkeep offline onOpenTask={() => {}} />);
     expect(screen.getAllByRole('checkbox').every((c) => c.disabled)).toBe(true);
-    expect(screen.getByText('Ticks need a connection.')).toBeInTheDocument();
+    expect(screen.queryByText(/connection/)).toBeNull();
   });
 
   it('tired: one button in the fold; while low, a line above the next action with Back to normal', async () => {

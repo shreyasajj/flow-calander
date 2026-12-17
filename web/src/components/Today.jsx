@@ -229,7 +229,6 @@ function HomeLine({ upkeep, offline, onChanged }) {
           {words.past.length > PAST_NAMED && <span className="hint"> and {words.past.length - PAST_NAMED} more</span>}
         </div>
       )}
-      {offline && <p className="hint">Ticks need a connection.</p>}
       {note && <p className="hint" role="status">{note}</p>}
     </>
   );
