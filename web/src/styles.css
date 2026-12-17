@@ -787,3 +787,11 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .loops-answer { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
 .loops-group ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .loops-group li { overflow-wrap: anywhere; }
+
+/* Remembered (9a): the owner's words, kept to find again. */
+.remembered { display: flex; flex-direction: column; gap: 8px; }
+.memory-list { list-style: none; display: flex; flex-direction: column; gap: 10px; padding: 0; }
+.memory-row { overflow-wrap: anywhere; white-space: pre-wrap; display: flex; flex-direction: column; gap: 4px; }
+.memory-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.memory-forget { display: flex; flex-direction: column; gap: 6px; }
+.chat-msg .link-btn { margin-left: 6px; }

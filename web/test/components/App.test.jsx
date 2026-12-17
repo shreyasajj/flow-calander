@@ -2641,3 +2641,68 @@ describe('<App> the dialog asks the rule first (a server from 9a on, can.assista
     expect(server.calls.some((c) => c.path === '/say')).toBe(false);
   });
 });
+
+describe('<App> Remembered (a server from 9a on, can.memory)', () => {
+  const CAN = { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true, waiting: true, loops: true, assistant: true, memory: true };
+  const withCan = (can = CAN) => {
+    const data = sampleData();
+    data.projects = [projectRow({ id: 'p1', name: 'Launch' })];
+    data.today = { ...todayInfo(Date.now()), can, session: null, session_ended: null, projects: { active: 1, limit: 3 } };
+    return data;
+  };
+  const AT = new Date(2026, 11, 3, 10, 0).getTime();
+  const MEMORIES = { memories: [{ id: 'm1', kind: 'note', text: 'The stopcock is under the sink.', project_id: 'p1', source: 'said', created_at: AT, updated_at: AT }], count: 1 };
+
+  it('?do=remember opens the inbox on Remembered with the field to remember focused', async () => {
+    window.history.replaceState(null, '', '/?do=remember');
+    installFakeServer({ data: withCan(), routes: { 'GET /memories': MEMORIES } });
+    render(<App />);
+    expect(await screen.findByText('The stopcock is under the sink.')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Remembered' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('textbox', { name: 'Remember' })).toHaveFocus();
+    // Filed under a project the page knows: its name.
+    expect(screen.getByText('Launch', { selector: '.memory-project' })).toBeInTheDocument();
+    expect(window.location.search).toBe('');
+  });
+
+  it('a delete taken back by the undo line is read again in the list', async () => {
+    let rows = MEMORIES.memories;
+    const server = installFakeServer({ data: withCan(), routes: {
+      'GET /memories': () => ({ memories: rows, count: rows.length }),
+      'DELETE /memories/m1': () => { const gone = rows; rows = []; return { ok: true, journal: { id: 'j1', summary: 'A remembered note deleted', undoable: true }, gone }; },
+      'POST /journal/j1/undo': () => { rows = MEMORIES.memories; return { journal: { id: 'j2' }, undone: [], notes: [], schedule: null }; },
+    } });
+    render(<App />);
+    await userEvent.click((await screen.findAllByRole('button', { name: /Inbox/ }))[0]);
+    await userEvent.click(screen.getByRole('tab', { name: 'Remembered' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(screen.queryByText('The stopcock is under the sink.')).toBeNull());
+    await userEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('The stopcock is under the sink.')).toBeInTheDocument();
+    expect(server.calls.filter((c) => c.path === '/journal/j1/undo')).toHaveLength(1);
+  });
+
+  it('shared text offers Remember this, and a project\'s form lists what is remembered under it', async () => {
+    window.history.replaceState(null, '', '/?text=the%20tide%20tables');
+    installFakeServer({ data: withCan(), routes: { 'GET /memories': MEMORIES, 'GET /checkpoints': { checkpoints: [] } } });
+    render(<App />);
+    expect(await screen.findByRole('button', { name: 'Remember this' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    await userEvent.click(screen.getAllByRole('button', { name: /Launch/ })[0]);
+    await waitFor(() => expect(document.querySelector('.project-name')).not.toBeNull());
+    await userEvent.click(document.querySelector('.project-name'));
+    expect(await screen.findByRole('heading', { name: 'Remembered' })).toBeInTheDocument();
+  });
+
+  it('an older server: ?do=remember opens Flow as it would; no tab, no Remember this, nothing read', async () => {
+    window.history.replaceState(null, '', '/?do=remember');
+    const server = installFakeServer({ data: withCan({ ...CAN, memory: undefined }), routes: { 'GET /memories': MEMORIES } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    expect(screen.queryByRole('tab')).toBeNull();
+    await userEvent.click(screen.getAllByRole('button', { name: /Inbox/ })[0]);
+    expect(screen.queryByRole('tab', { name: 'Remembered' })).toBeNull();
+    expect(server.calls.some((c) => c.path === '/memories')).toBe(false);
+    expect(window.location.search).toBe('');
+  });
+});

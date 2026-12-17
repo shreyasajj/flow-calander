@@ -644,3 +644,39 @@ function cleanupSynced() {
   render(<EventModal event={{ ...event, source_id: 's1' }} onClose={vi.fn()} onSaved={vi.fn()} />);
   expect(screen.queryByLabelText('Travel before (minutes)')).toBeNull();
 }
+
+describe('<ProjectModal> what is remembered under it (a server from 9a on, can.memory)', () => {
+  const project = { id: 'p1', name: 'Launch', color: '#6c5ce7', status: 'active', note: '', done_when: '' };
+  const AT = new Date(2026, 11, 3, 10, 0).getTime();
+  const memory = { id: 'm1', kind: 'decision', text: 'We launch on a Tuesday.', project_id: 'p1', source: 'typed', created_at: AT, updated_at: AT };
+
+  it('a project\'s notes list what is remembered under it, read for that project alone', async () => {
+    const server = installFakeServer({ routes: { 'GET /checkpoints': { checkpoints: [] }, 'GET /memories': { memories: [memory], count: 1 } } });
+    render(<ProjectModal project={project} canProjects canMemory onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(await screen.findByText('We launch on a Tuesday.')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Remembered' })).toBeInTheDocument();
+    expect(screen.getByText(/Decision/)).toBeInTheDocument();
+    const asked = new URL(server.calls.find((c) => c.path === '/memories').url).searchParams;
+    expect(Object.fromEntries(asked)).toEqual({ project_id: 'p1', limit: '20' });
+  });
+
+  it('nothing remembered under it, or a list that cannot be read: no such part', async () => {
+    const server = installFakeServer({ routes: { 'GET /checkpoints': { checkpoints: [] }, 'GET /memories': { memories: [], count: 0 } } });
+    const { unmount } = render(<ProjectModal project={project} canProjects canMemory onClose={vi.fn()} onSaved={vi.fn()} />);
+    await waitFor(() => expect(server.calls.some((c) => c.path === '/memories')).toBe(true));
+    await screen.findByText(/No notes/);
+    expect(screen.queryByRole('heading', { name: 'Remembered' })).toBeNull();
+    unmount();
+    installFakeServer({ routes: { 'GET /checkpoints': { checkpoints: [] }, 'GET /memories': fail(500, 'boom') } });
+    render(<ProjectModal project={project} canProjects canMemory onClose={vi.fn()} onSaved={vi.fn()} />);
+    await screen.findByText(/No notes/);
+    expect(screen.queryByRole('heading', { name: 'Remembered' })).toBeNull();
+  });
+
+  it('an older server: nothing is read', async () => {
+    const server = installFakeServer({ routes: { 'GET /checkpoints': { checkpoints: [] } } });
+    render(<ProjectModal project={project} canProjects onClose={vi.fn()} onSaved={vi.fn()} />);
+    await screen.findByText(/No notes/);
+    expect(server.calls.some((c) => c.path === '/memories')).toBe(false);
+  });
+});

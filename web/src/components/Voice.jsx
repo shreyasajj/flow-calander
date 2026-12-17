@@ -41,10 +41,12 @@ function pickMime() {
  * text) is first offered to the rule (POST /say with only: "command"); one it carries out or answers
  * joins the thread, with Undo for what it changed and buttons for a question it asks, and
  * `onChanged` is told of every change. Anything else, or a request that fails, goes on as before.
+ * `canMemory` (a server from 9a on, `can.memory`): shared text can be remembered word for word in one
+ * tap (Remember this); out of reach, it is saved for later as a thought, and said so.
  * With the inbox, closing the dialog then saves it, and only Discard throws it away; without the
  * inbox there is nowhere to keep it, so closing ends it as before.
  */
-export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabled, initialText = '', shared = false, held = null, canAssistant = false, onChanged = () => {} }) {
+export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabled, initialText = '', shared = false, held = null, canAssistant = false, canMemory = false, onChanged = () => {} }) {
   const useWhisper = whisperEnabled && canRecord;
   const [nativeSpeech, setNativeSpeech] = useState(false);
   const [listening, setListening] = useState(false);
@@ -299,6 +301,32 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
     return send(said, shown);
   };
 
+  // Remember this (shared text): one tap keeps the words as they are. Out of reach, they are kept as
+  // any shared text is, and the line says they were not remembered.
+  const rememberShared = async () => {
+    askRef.current += 1;
+    setBusy(false);
+    setSaving(true);
+    setError('');
+    stopSpeaking();
+    const words = text.trim();
+    try {
+      await post('/memories', { text: words, source: 'share' });
+      if (held) dropHeld(held);
+      if (speakReplies) speak('Remembered.');
+      onCaptured('Remembered.');
+    } catch (e) {
+      try {
+        if (!notThroughYet(e)) throw e;
+        const result = await captureOrQueue(words, 'share', held ?? undefined);
+        onCaptured(`Not remembered: Flow could not reach the server. ${result.where === 'device' ? KEPT_ON_DEVICE : result.reply.spoken}`);
+      } catch (refused) {
+        setError(refused.message);
+        setSaving(false);
+      }
+    }
+  };
+
   // `said` is what to send; by default what's in the text box (the button is disabled without it).
   // `shown`: what the thread shows the owner said (a button's option), by default `said`.
   const send = async (said = text.trim(), shown = said) => {
@@ -440,6 +468,9 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
         <div className="modal-actions">
           <span className="spacer" />
           <button className="btn" onClick={held && onCaptured ? discard : close}>{held && onCaptured ? 'Discard' : 'Cancel'}</button>
+          {onCaptured && shared && canMemory && (
+            <button className="btn" onClick={rememberShared} disabled={saving || transcribing || !text.trim()}>Remember this</button>
+          )}
           {onCaptured && (
             <button className="btn" onClick={saveForLater} disabled={saving || transcribing || !text.trim()}>Save for later</button>
           )}

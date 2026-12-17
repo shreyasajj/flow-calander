@@ -156,6 +156,10 @@ export default function App() {
   // ?do=loops (the installed web app's "Am I forgetting anything?"): asked once the app is ready; then a count Today's answer reads on.
   const [loopsAsked, setLoopsAsked] = useState(() => new URLSearchParams(window.location.search).get('do') === 'loops');
   const [loopsAsk, setLoopsAsk] = useState(0);
+  // ?do=remember (the installed web app's "Remember…"): asked once the app is ready.
+  const [rememberAsked, setRememberAsked] = useState(() => new URLSearchParams(window.location.search).get('do') === 'remember');
+  // Moved after every undo, so Remembered reads its list again (an undo there is the undo line's).
+  const [undoCount, setUndoCount] = useState(0);
   const [toast, setToast] = useState('');
   const [offlineSince, setOfflineSince] = useState(null); // timestamp of the snapshot being shown
   // The last full load: the server's revision then (null: an older server without one), what waits
@@ -558,6 +562,15 @@ export default function App() {
     setView('today');
     setLoopsAsk((n) => n + 1);
   }, [loopsAsked, authState, settings, canLoops]);
+  // What the owner said to remember (9a, `can.memory`): the inbox's Remembered tab, Remember this on
+  // shared text and on an inbox item, and a project's form lists what is filed under it. Asked to by a
+  // link (?do=remember): the tab with its field focused. An older server: none of it, nothing read.
+  const canMemory = can.memory === true;
+  useEffect(() => {
+    if (!rememberAsked || authState !== 'ready' || !settings) return;
+    setRememberAsked(false);
+    if (canMemory && inbox) setModal({ type: 'inbox', tab: 'remembered', focusAdd: true });
+  }, [rememberAsked, authState, settings, canMemory, inbox]);
   // "Start now" in a task's form: started, the form closes on Today; refused, the form says why (it throws).
   const startFromForm = async (taskId) => {
     focusChanged(await post('/focus/start', { task_id: taskId }));
@@ -615,6 +628,7 @@ export default function App() {
   // A change taken back: the plan the undo made at once, then everything else it put back.
   const undone = (reply) => {
     if (Array.isArray(reply.schedule?.blocks)) setSchedule(reply.schedule);
+    setUndoCount((n) => n + 1);
     refresh().catch(() => {});
   };
 
@@ -886,6 +900,7 @@ export default function App() {
         <ProjectModal
           project={modal.project}
           canProjects={canProjects}
+          canMemory={canMemory}
           focusNote={modal.note === true}
           onClose={() => setModal(null)}
           onSaved={() => { setModal(null); refresh(); }}
@@ -898,6 +913,7 @@ export default function App() {
           shared={modal.shared}
           held={modal.held}
           canAssistant={can.assistant === true}
+          canMemory={canMemory}
           onChanged={() => refresh().catch(() => {})}
           onClose={() => setModal(null)}
           onCaptured={inbox ? (msg) => { setModal(null); syncDevice(); refresh().catch(() => {}); notify(msg); } : undefined}
@@ -934,6 +950,11 @@ export default function App() {
           waiting={waiting}
           onDiscardUnsent={(key) => { discardUnsent(key); syncDevice(); }}
           canProjects={canProjects}
+          canMemory={canMemory}
+          projects={projects}
+          tab={modal.tab}
+          focusAdd={modal.focusAdd === true}
+          changed={undoCount}
           onOpenProject={(id) => projectMap[id] && setModal({ type: 'project', project: projectMap[id] })}
           onReviewEvent={(item) => setModal({
             type: 'event',

@@ -292,3 +292,57 @@ describe('<InboxPanel> an idea kept as a project (a server from 8a on)', () => {
     expect(within(row('Kept')).queryByRole('button', { name: 'Open' })).toBeNull();
   });
 });
+
+describe('<InboxPanel> Remembered (a server from 9a on, can.memory)', () => {
+  const inboxWith = (items) => ({ captures: [{ id: 'c1', text: 'ideas', source: 'app', status: 'processed', attempts: 1, last_error: null, created_at: Date.now(), processed_at: Date.now(), items }], counts: { pending: 0, open_items: items.length } });
+  const MEMORIES = { memories: [{ id: 'm1', kind: 'note', text: 'The stopcock is under the sink.', project_id: null, source: 'said', created_at: 0, updated_at: 0 }], count: 1 };
+  const render9a = (inbox, routes = {}, over = {}) => {
+    const server = installFakeServer({ routes: { 'GET /memories': MEMORIES, ...routes } });
+    const props = { inbox, onClose: vi.fn(), refresh: vi.fn(async () => {}), notify: vi.fn(), onReviewEvent: vi.fn(), canProjects: true, canMemory: true, projects: [], ...over };
+    const utils = render(<InboxPanel {...props} />);
+    return { server, props, ...utils };
+  };
+
+  it('two tabs, Inbox first; Remembered lists what is kept and is read only when opened', async () => {
+    const { server } = render9a(inboxWith([item('i1', 'idea', 'Weather station')]));
+    expect(screen.getByRole('tab', { name: 'Inbox' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('Weather station')).toBeInTheDocument();
+    expect(server.calls.some((c) => c.path === '/memories')).toBe(false);
+    await userEvent.click(screen.getByRole('tab', { name: 'Remembered' }));
+    expect(await screen.findByText('The stopcock is under the sink.')).toBeInTheDocument();
+    expect(screen.queryByText('Weather station')).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: 'Inbox' }));
+    expect(screen.getByText('Weather station')).toBeInTheDocument();
+  });
+
+  it('opened on Remembered (?do=remember): the field to remember has the focus', async () => {
+    render9a(inboxWith([]), {}, { tab: 'remembered', focusAdd: true });
+    expect(screen.getByRole('tab', { name: 'Remembered' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('textbox', { name: 'Remember' })).toHaveFocus();
+  });
+
+  it('an inbox note, idea or question is remembered in one tap; the row says so, with a link that opens it', async () => {
+    const inbox = inboxWith([item('i1', 'note', 'Tiles are grey'), item('i2', 'idea', 'Weather station'), item('i3', 'question', 'Which paint'), item('i4', 'task', 'Call Sam')]);
+    const { server, props, rerender } = render9a(inbox, { 'POST /memories': { memory: { id: 'm9' }, journal: { id: 'j1', summary: 'A note remembered', undoable: true } } });
+    for (const title of ['Tiles are grey', 'Weather station', 'Which paint']) expect(within(row(title)).getByRole('button', { name: 'Remember this' })).toBeInTheDocument();
+    expect(within(row('Call Sam')).queryByRole('button', { name: 'Remember this' })).toBeNull();
+    await userEvent.click(within(row('Tiles are grey')).getByRole('button', { name: 'Remember this' }));
+    expect(sent(server, 'POST', '/memories').map((c) => c.body)).toEqual([{ item_id: 'i1' }]);
+    expect(props.refresh).toHaveBeenCalled();
+    rerender(<InboxPanel {...props} inbox={inboxWith([item('i1', 'note', 'Tiles are grey', { status: 'applied', entity: { type: 'memory', id: 'm9', exists: true } }), item('i2', 'note', 'Gone', { status: 'applied', entity: { type: 'memory', id: 'm8', exists: false } })])} />);
+    expect(within(row('Tiles are grey')).getByText('✓ Remembered')).toBeInTheDocument();
+    expect(within(row('Gone')).getByText('No longer remembered')).toBeInTheDocument();
+    await userEvent.click(within(row('Tiles are grey')).getByRole('button', { name: 'Open' }));
+    expect(await screen.findByText('The stopcock is under the sink.')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Remembered' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('an older server: no tabs and no Remember this; an item another page remembered says it was handled', () => {
+    setup({ inbox: inboxWith([item('i1', 'note', 'Tiles are grey'), item('i2', 'note', 'Kept', { status: 'applied', entity: { type: 'memory', id: 'm9', exists: true } }), item('i3', 'note', 'Odd', { status: 'applied', entity: { type: 'something_newer', id: 'x', exists: true } })]) });
+    expect(screen.queryByRole('tab')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remember this' })).toBeNull();
+    expect(within(row('Kept')).getByText('✓ Remembered')).toBeInTheDocument();
+    expect(within(row('Kept')).queryByRole('button', { name: 'Open' })).toBeNull();
+    expect(within(row('Odd')).getByText('✓ Handled')).toBeInTheDocument();
+  });
+});

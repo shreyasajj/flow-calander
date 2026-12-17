@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { get, post, patch, del } from '../api.js';
 import { noteIdFor } from '../capture.js';
+import { memoryDay } from './Remembered.jsx';
 import {
   toLocalInput, fromLocalInput, fmtDuration, fmtDateTime, MIN, describeIssues, durationChoices, mergeEdit,
   PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS, describeRelaxed, describeBlockWhy, describePlaced,
@@ -917,11 +918,37 @@ function Notes({ subject, focus }) {
 }
 
 /**
+ * What is remembered under a project (a server from 9a on), newest first, to read: changed in
+ * Remembered. Nothing remembered, or a list that cannot be read: no such part.
+ */
+function RememberedUnder({ projectId }) {
+  const [memories, setMemories] = useState([]);
+  useEffect(() => {
+    get(`/memories?project_id=${encodeURIComponent(projectId)}&limit=20`).then((r) => setMemories(r.memories), () => {});
+  }, [projectId]);
+  if (!memories.length) return null;
+  return (
+    <div className="project-notes">
+      <h3>Remembered</h3>
+      <ul>
+        {memories.map((m) => (
+          <li key={m.id}>
+            <span className="hint">{memoryDay(m.created_at)}{m.kind === 'decision' ? ' · Decision' : ''}</span>{' '}
+            <NoteText text={m.text} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
  * A project's form: its name and colour, and against a server from 8a on (`canProjects`) its note,
  * "done when" (optional) and the notes left on it. An older server's form has name and colour only,
- * and sends only those. `focusNote`: opened to leave a note (the Projects tab's Note).
+ * and sends only those. `focusNote`: opened to leave a note (the Projects tab's Note). `canMemory` (a
+ * server from 9a on): what is remembered under it is listed with its notes.
  */
-export function ProjectModal({ project, onClose, onSaved, canProjects = false, focusNote = false }) {
+export function ProjectModal({ project, onClose, onSaved, canProjects = false, focusNote = false, canMemory = false }) {
   const [form, setForm] = useState({
     name: project?.name || '',
     color: project?.color || PROJECT_COLORS[0],
@@ -996,6 +1023,7 @@ export function ProjectModal({ project, onClose, onSaved, canProjects = false, f
         </div>
       </form>
       {canProjects && project && <Notes subject={{ project_id: project.id }} focus={focusNote} />}
+      {canMemory && project && <RememberedUnder projectId={project.id} />}
     </Modal>
   );
 }

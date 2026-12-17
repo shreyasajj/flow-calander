@@ -1011,3 +1011,48 @@ describe('<VoiceModal> the rule first (a server from 9a on, can.assistant)', () 
     expect(screen.queryByText(/Start ‘Write report’ now/)).toBeNull();
   });
 });
+
+describe('<VoiceModal> Remember this, for shared text (a server from 9a on, can.memory)', () => {
+  const sent = (server, path) => server.calls.filter((c) => c.method === 'POST' && c.path === path);
+  const remember = () => userEvent.click(screen.getByRole('button', { name: 'Remember this' }));
+
+  it('shared text is remembered in one tap, as shared, and what was held on the device is let go', async () => {
+    const key = 'held1';
+    localStorage.setItem('flow_capture_queue', JSON.stringify([{ text: 'The tide tables are on page 4', source: 'share', key, queued_at: 1, review: true }]));
+    const server = installFakeServer({ routes: { 'POST /memories': { memory: { id: 'm1' }, journal: { id: 'j1', summary: 'A note remembered', undoable: true } } } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal canMemory shared held={key} initialText="The tide tables are on page 4" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await remember();
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledWith('Remembered.'));
+    expect(sent(server, '/memories')[0].body).toEqual({ text: 'The tide tables are on page 4', source: 'share' });
+    expect(queuedCaptures()).toHaveLength(0);
+  });
+
+  it('offline, it is saved for later as a thought, with a line saying so', async () => {
+    installFakeServer({ routes: { 'POST /memories': offline(), 'POST /capture': offline() } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal canMemory shared initialText="The tide tables are on page 4" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await remember();
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledWith('Not remembered: Flow could not reach the server. Saved on this device. Flow sends it the next time it is open and can reach the server.'));
+    expect(queuedCaptures()[0]).toMatchObject({ text: 'The tide tables are on page 4', source: 'share' });
+  });
+
+  it('a refusal is shown and the dialog stays', async () => {
+    installFakeServer({ routes: { 'POST /memories': fail(400, 'Text is too long') } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal canMemory shared initialText="x" onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await remember();
+    expect(await screen.findByText('Text is too long')).toBeInTheDocument();
+    expect(onCaptured).not.toHaveBeenCalled();
+  });
+
+  it('only for shared text, with an inbox, on a server that has memory', () => {
+    installFakeServer();
+    const { rerender } = render(<VoiceModal canMemory initialText="x" onClose={vi.fn()} onResult={vi.fn()} onCaptured={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Remember this' })).toBeNull();
+    rerender(<VoiceModal shared initialText="x" onClose={vi.fn()} onResult={vi.fn()} onCaptured={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Remember this' })).toBeNull();
+    rerender(<VoiceModal canMemory shared initialText="x" onClose={vi.fn()} onResult={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Remember this' })).toBeNull();
+  });
+});
