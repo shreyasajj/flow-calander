@@ -9,8 +9,18 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, settled, movers, whatMoved } from '../support/server.js';
 import { UNREACHABLE } from '../support/fakes.js';
+import { pinnedClock } from '../support/clock.js';
 import { STARTER } from '../../src/upkeep.js';
 
+const H = 60 * 60 * 1000;
+/**
+ * The server's clock, pinned: Wednesday 9 January 2030, 15:00 UTC (20:30 in Kolkata, 10:00 in New
+ * York), so three hours back is the same owner's day in each zone the suites run in (review H1).
+ */
+const AT = Date.UTC(2030, 0, 9, 15);
+let started;
+/** The server's now, near enough: the pinned moment and the time run since it started. */
+const serverNow = () => AT + (Date.now() - started);
 let server;
 const send = (method, p, body) => server.api(p, { method, body });
 const look = (sql, ...args) => {
@@ -39,7 +49,8 @@ const lines = () => look("SELECT * FROM journal WHERE kind = 'action' ORDER BY r
 const plain = (rows) => rows.map(({ updated_at: _u, ...x }) => x);
 
 before(async () => {
-  server = await startServer({ APP_PASSWORD: 'upkeep-secret' });
+  started = Date.now();
+  server = await startServer({ APP_PASSWORD: 'upkeep-secret', ...pinnedClock(AT) });
   await clearSeed(server);
   assert.equal((await send('PUT', '/settings', { ollama: { url: UNREACHABLE, model: 'none' } })).status, 200);
   // Something planned, so a plan stored would show.
@@ -127,8 +138,8 @@ describe('the routes', () => {
     assert.ok(!done.data.today.session.some((y) => y.id === x.id), 'it leaves today');
     const again = await send('POST', `/upkeep/${x.id}/done`, {});
     assert.deepEqual([again.status, again.data.journal, again.data.already], [200, null, true]);
-    assert.deepEqual((await send('POST', `/upkeep/${x.id}/done`, { at: Date.now() + 3600000 })).data.fields, { at: 'future' });
-    assert.deepEqual((await send('POST', `/upkeep/${x.id}/done`, { at: Date.now() - 3 * 86400000 })).data.fields, { at: 'before' });
+    assert.deepEqual((await send('POST', `/upkeep/${x.id}/done`, { at: serverNow() + 3600000 })).data.fields, { at: 'future' });
+    assert.deepEqual((await send('POST', `/upkeep/${x.id}/done`, { at: serverNow() - 3 * 86400000 })).data.fields, { at: 'before' });
     assert.equal((await send('POST', '/upkeep/nope/done', {})).status, 404);
     assert.equal(lines().length, count + 2);
     const removed = await send('DELETE', `/upkeep/${x.id}`);
@@ -207,7 +218,7 @@ describe('a chore said (Task 4)', () => {
 
   test('UP14: said three hours ago on a phone that was offline, it is dated then; a time not after the stored one writes nothing', async () => {
     await only('Kitchen');
-    const then = Date.now() - 3 * 60 * 60 * 1000;
+    const then = serverNow() - 3 * H;
     const said = await sayIt('I cleaned the kitchen', { captured_at: then });
     assert.equal(said.status, 200);
     assert.equal(said.data.results[0].action, 'updated', 'a record of what happened is never too late');
@@ -217,6 +228,21 @@ describe('a chore said (Task 4)', () => {
     assert.equal(older.data.spoken, 'Kitchen was already done today. Nothing was changed.');
     assert.equal(items()[0].last_done_at, then);
     assert.equal(lines().length, count);
+  });
+
+  test('review H1: replayed from the queue, a chore is answered truly: due today, done since then, done today', async () => {
+    const [dishes, kitchen] = await only('Dishes', 'Kitchen');
+    await send('PATCH', `/upkeep/${dishes.id}`, { every_days: 1 });
+    // Kitchen done yesterday at 10:00 (the server's day; the route takes a time back).
+    assert.equal((await send('POST', `/upkeep/${kitchen.id}/done`, { at: serverNow() - 29 * H })).status, 200);
+    const yesterday = await sayIt('the dishes are done', { captured_at: serverNow() - 24 * H });
+    assert.equal(yesterday.data.spoken, 'Dishes done. Due today.');
+    const count = lines().length;
+    const old = await sayIt('I wiped the kitchen', { captured_at: serverNow() - 3 * 24 * H });
+    assert.equal(old.data.spoken, 'Kitchen was done since then. Nothing was changed.');
+    assert.equal(lines().length, count, 'nothing written');
+    await sayIt('I did the dishes');
+    assert.equal((await sayIt('the dishes are clean')).data.spoken, 'Dishes were already done today. Nothing was changed.');
   });
 
   test('a capture token records a chore through /api/capture and nothing else new; shared text that reads like a chore is a thought', async () => {

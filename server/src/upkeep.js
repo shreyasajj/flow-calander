@@ -188,26 +188,40 @@ export function listWords(today) {
   return parts.length ? parts.join(' ') : NOTHING_DUE;
 }
 
-/** When the item is due next, from `today`: "tomorrow", "on Thursday", "in 12 days". */
+/** When the item is due next, from `today`: "tomorrow", "on Thursday", "in 12 days"; null at or before today. */
 function nextWords(dueDay, today) {
   const days = daysBetween(today, dueDay);
-  if (days <= 1) return 'tomorrow';
+  if (days <= 0) return null;
+  if (days === 1) return 'tomorrow';
   if (days < 7) return `on ${new Date(dayNumber(dueDay) * DAY).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })}`;
   return `in ${days} days`;
 }
 
 /**
- * What is said when chores are recorded: one ("Kitchen done. Next due on Thursday."), several
- * ("Kitchen and laundry done."). `done`: [{ name, due_day }].
+ * Whether a name is said as many ("Dishes", "Windows"): its last word ends in one s (not "glass",
+ * "cactus", "basis"). Then it "was" and "is" become "were" and "are".
+ */
+const many = (name) => /[^su]s$/i.test(name.trim().split(/\s+/).at(-1)) && !/is$/i.test(name.trim());
+const were = (names) => (names.length > 1 || many(names[0]) ? 'were' : 'was');
+
+/**
+ * What is said when chores are recorded: one ("Kitchen done. Next due on Thursday."; done at a time
+ * said earlier and due again by today: "Dishes done. Due today."), several ("Kitchen and laundry
+ * done."). `done`: [{ name, due_day }].
  */
 export function doneWords(done, today) {
-  if (done.length === 1) return `${capital(done[0].name)} done. Next due ${nextWords(done[0].due_day, today)}.`;
-  return `${capital(names(done))} done.`;
+  if (done.length > 1) return `${capital(names(done))} done.`;
+  const next = nextWords(done[0].due_day, today);
+  return `${capital(done[0].name)} done. ${next ? `Next due ${next}` : 'Due today'}.`;
 }
-/** "Kitchen was already done today."; several: "Kitchen and laundry were already done today." */
-export const doneBeforeWords = (...done) => `${capital(list(done.map(lower)))} ${done.length === 1 ? 'was' : 'were'} already done today.`;
+/** Why an item was left as it was: done on today; done at or after the time said; done earlier the day said. */
+const BEFORE = { today: 'already done today', since: 'done since then', that_day: 'already done that day' };
+/** The kinds of BEFORE, in the order they are said. */
+export const BEFORE_KINDS = Object.keys(BEFORE);
+/** "Kitchen was already done today."; "Kitchen and laundry were done since then." (`when`: a key of BEFORE). */
+export const doneBeforeWords = (done, when = 'today') => `${capital(list(done.map(lower)))} ${were(done)} ${BEFORE[when]}.`;
 /** The answer when nothing was left to record: "Kitchen was already done today. Nothing was changed." */
-export const alreadyWords = (...done) => `${doneBeforeWords(...done)} Nothing was changed.`;
+export const alreadyWords = (done, when = 'today') => `${doneBeforeWords(done, when)} Nothing was changed.`;
 export const twoFitWords = (said) => `Two fit ‘${said}’. Say its whole name. Nothing was changed.`;
 
 /**
@@ -227,7 +241,7 @@ export function briefLine(today) {
 export function pastLine(today) {
   if (!today || !today.past.length) return null;
   const shown = today.past.slice(0, BRIEF_NAMED);
-  return `${capital(names(shown))} ${shown.length === 1 ? 'is past its' : 'are past their'} longest gap.`;
+  return `${capital(names(shown))} ${shown.length === 1 && !many(shown[0].name) ? 'is past its' : 'are past their'} longest gap.`;
 }
 /** The evening's line: what was done at home today, never what was not. → a sentence or null */
 export function eveningLine(today) {

@@ -995,7 +995,7 @@ export const MUTATIONS = {
   },
   'a chore said offline is dated now': {
     file: 'upkeep-properties.test.js',
-    edits: [['src/intents.js', '{ at: Math.min(deps.capturedAt ?? deps.now, deps.now) }', '{ at: deps.now }']],
+    edits: [['src/intents.js', '  const at = Math.min(deps.capturedAt ?? deps.now, deps.now);', '  const at = deps.now;']],
     must: [UPKEEP_WALK],
     rules: ['UP14 said offline, dated when said'],
   },

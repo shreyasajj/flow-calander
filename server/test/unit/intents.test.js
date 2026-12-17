@@ -1756,6 +1756,24 @@ test('Phase 10: a chore said is recorded, dated when it was said, once a day; tw
   assert.deepEqual(db2.prepare('SELECT last_done_at FROM upkeep_items ORDER BY id').all().map((r) => r.last_done_at), [NOW - 3 * 3600 * 1000, NOW]);
 });
 
+test('Phase 10 (review H1): a chore replayed from the queue is answered truly', () => {
+  const DAY_MS = 24 * 3600 * 1000;
+  const db = pinned();
+  db.prepare("INSERT INTO upkeep_items (id, name, every_days, max_days, minutes, created_at, updated_at) VALUES ('d', 'Dishes', 1, 2, 5, 1, 1)").run();
+  db.prepare("INSERT INTO upkeep_items (id, name, every_days, max_days, minutes, last_done_at, created_at, updated_at) VALUES ('k', 'Kitchen', 3, 6, 10, ?, 1, 1)").run(at(-1, 10));
+  const deps = upkeepDeps(db);
+  // Dishes, every day, said done yesterday: due today, not tomorrow.
+  assert.equal(said(db, 'the dishes are done', { ...deps, capturedAt: NOW - DAY_MS }).spoken, 'Dishes done. Due today.');
+  // Kitchen, done yesterday at 10: a sentence said three days ago is left, and said to have been done since.
+  const old = said(db, 'I cleaned the kitchen', { ...deps, capturedAt: NOW - 3 * DAY_MS });
+  assert.deepEqual([old.spoken, old.results[0].action], ['Kitchen was done since then. Nothing was changed.', 'none']);
+  // Said later the same day it was done: already done that day.
+  assert.equal(said(db, 'I cleaned the kitchen', { ...deps, capturedAt: at(-1, 12) }).spoken, 'Kitchen was already done that day. Nothing was changed.');
+  // A name said as many: "were".
+  said(db, 'the dishes are done', deps);
+  assert.equal(said(db, 'I did the dishes', deps).spoken, 'Dishes were already done today. Nothing was changed.');
+});
+
 test('Phase 10: "what needs doing at home" in each state of the list; it writes nothing', () => {
   const db = pinned();
   const ask = (s) => said(db, s, upkeepDeps(db));

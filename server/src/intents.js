@@ -21,7 +21,7 @@ import { GROUPS } from './loops.js';
 import { bare, nameFit, plainWords, decide, refersTo } from './naming.js';
 import { workedWords, whichWords, optionDetails, manyWords as manyCalled, CANCELLED, GONE, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, sameStartWords, fileWords, doneWords, deferSummary, fileSummary } from './said-words.js';
 import { subjectOf } from './said-context.js';
-import { upkeepSaid, upkeepFits, listWords as choreListWords, doneWords as choreDoneWords, alreadyWords, doneBeforeWords, twoFitWords } from './upkeep.js';
+import { upkeepSaid, upkeepFits, listWords as choreListWords, doneWords as choreDoneWords, doneBeforeWords, BEFORE_KINDS, twoFitWords } from './upkeep.js';
 import { profileValues } from './profile.js';
 import { LOW_WORDS, lowAgainWords, NORMAL_WORDS, easyWords } from './energy.js';
 import { dayOf as ownerDay } from './day-windows.js';
@@ -344,12 +344,19 @@ function choreAnswer(db, text, deps) {
   const { said, fits } = choresNamed(db, normalizeUtterance(text));
   const two = said.parts.find((p, i) => fits[i].length > 1);
   if (two) return { spoken: twoFitWords(two.name === null ? two.verb : bare(two.name)), topic: 'upkeep_done', action: 'none', items: [] };
-  const done = deps.upkeepDone(deps.now, [...new Set(fits.map((f) => f[0].id))], { at: Math.min(deps.capturedAt ?? deps.now, deps.now) });
+  const at = Math.min(deps.capturedAt ?? deps.now, deps.now);
+  const done = deps.upkeepDone(deps.now, [...new Set(fits.map((f) => f[0].id))], { at });
   const before = done.items.filter((x) => done.skipped.includes(x.id));
   const written = done.items.filter((x) => !done.skipped.includes(x.id));
   const data = { journal: done.journal, done: written.map((x) => x.id), already: before.map((x) => x.id) };
-  if (!done.journal) return { spoken: alreadyWords(...before.map((x) => x.name)), topic: 'upkeep_done', action: 'none', items: [], data };
-  const words = [choreDoneWords(written, ownerDay(deps.now, profileValues(db).rollover)), ...(before.length ? [doneBeforeWords(...before.map((x) => x.name))] : [])];
+  const { rollover } = profileValues(db);
+  const today = ownerDay(deps.now, rollover);
+  // Why each was left: done today; done at or after the time said (on another day); done earlier that day (review H1).
+  const why = (x) => (ownerDay(x.last_done_at, rollover) === today ? 'today' : x.last_done_at >= at ? 'since' : 'that_day');
+  const left = BEFORE_KINDS.map((when) => [when, before.filter((x) => why(x) === when).map((x) => x.name)]).filter(([, names]) => names.length)
+    .map(([when, names]) => doneBeforeWords(names, when));
+  if (!done.journal) return { spoken: `${left.join(' ')} Nothing was changed.`, topic: 'upkeep_done', action: 'none', items: [], data };
+  const words = [choreDoneWords(written, today), ...left];
   return { spoken: words.join(' '), topic: 'upkeep_done', action: 'updated', items: [], data };
 }
 

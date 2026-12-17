@@ -6,7 +6,7 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  stateOf, sessionOf, loadOf, STARTER, validItem, listWords, doneWords, briefLine, pastLine, eveningLine, alreadyWords, twoFitWords,
+  stateOf, sessionOf, loadOf, STARTER, validItem, listWords, doneWords, briefLine, pastLine, eveningLine, alreadyWords, doneBeforeWords, twoFitWords,
   aboutWords, addDays, daysBetween, ordered, withStates, BUDGET_DEFAULT, NOTHING_DUE, NOTHING_SET_UP, DID, upkeepSaid, upkeepFits,
 } from '../../src/upkeep.js';
 import { NEVER } from '../../src/nudge-words.js';
@@ -312,7 +312,7 @@ test('every sentence obeys the word rules; a brief line names at most two (UP13)
     judgeWords(doneWords(done, '2030-01-14'), `seed ${seed} done`);
   }
   assert.ok(briefs >= 100, `${briefs}`);
-  for (const sentence of [alreadyWords('Kitchen'), twoFitWords('kitchen floor'), NOTHING_DUE, NOTHING_SET_UP]) judgeWords(sentence, sentence);
+  for (const sentence of [alreadyWords(['Kitchen']), alreadyWords(['Dishes'], 'since'), alreadyWords(['Kitchen'], 'that_day'), doneWords([{ name: 'Dishes', due_day: '2030-01-14' }], '2030-01-14'), twoFitWords('kitchen floor'), NOTHING_DUE, NOTHING_SET_UP]) judgeWords(sentence, sentence);
 });
 
 test('the sentences, as said', () => {
@@ -342,8 +342,19 @@ test('the sentences, as said', () => {
   assert.equal(doneWords([{ name: 'Kitchen', due_day: '2030-01-17' }], '2030-01-14'), 'Kitchen done. Next due on Thursday.');
   assert.equal(doneWords([{ name: 'Dishes', due_day: '2030-01-15' }], '2030-01-14'), 'Dishes done. Next due tomorrow.');
   assert.equal(doneWords([{ name: 'Deep clean', due_day: '2030-02-13' }], '2030-01-14'), 'Deep clean done. Next due in 30 days.');
+  // Done at a time said earlier (a phone's queue): a due day at or before today is today, never tomorrow (review H1).
+  assert.equal(doneWords([{ name: 'Dishes', due_day: '2030-01-14' }], '2030-01-14'), 'Dishes done. Due today.');
+  assert.equal(doneWords([{ name: 'Kitchen', due_day: '2030-01-12' }], '2030-01-14'), 'Kitchen done. Due today.');
   assert.equal(doneWords([{ name: 'Kitchen' }, { name: 'Laundry' }], '2030-01-14'), 'Kitchen and laundry done.');
-  assert.equal(alreadyWords('Kitchen'), 'Kitchen was already done today. Nothing was changed.');
+  assert.equal(alreadyWords(['Kitchen']), 'Kitchen was already done today. Nothing was changed.');
+  // Left as it was because it was done after the time said, on another day than today (review H1).
+  assert.equal(alreadyWords(['Kitchen'], 'since'), 'Kitchen was done since then. Nothing was changed.');
+  assert.equal(alreadyWords(['Kitchen'], 'that_day'), 'Kitchen was already done that day. Nothing was changed.');
+  assert.equal(doneBeforeWords(['Kitchen', 'Laundry'], 'since'), 'Kitchen and laundry were done since then.');
+  // A name said as many is said with "were", "are" and "their".
+  assert.equal(alreadyWords(['Dishes']), 'Dishes were already done today. Nothing was changed.');
+  assert.equal(pastLine(s([], [dishes])), 'Dishes are past their longest gap.');
+  assert.equal(alreadyWords(['Glass']), 'Glass was already done today. Nothing was changed.');
   assert.equal(twoFitWords('kitchen floor'), 'Two fit ‘kitchen floor’. Say its whole name. Nothing was changed.');
   assert.deepEqual([aboutWords(5), aboutWords(60), aboutWords(90), aboutWords(120), aboutWords(150)],
     ['about 5 minutes', 'about an hour', 'about 1 hour 30 minutes', 'about 2 hours', 'about 2 hours 30 minutes']);
@@ -402,5 +413,5 @@ test('which items each part names: whole only, not paused, an equal name over a 
 });
 
 test('several already done are said together', () => {
-  assert.equal(alreadyWords('Kitchen', 'Laundry'), 'Kitchen and laundry were already done today. Nothing was changed.');
+  assert.equal(alreadyWords(['Kitchen', 'Laundry']), 'Kitchen and laundry were already done today. Nothing was changed.');
 });
