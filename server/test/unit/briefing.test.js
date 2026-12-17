@@ -23,7 +23,7 @@ function facts(over = {}) {
   const today = { next_action: null, obligations: [], overload: null, freedom: { free: true, until: null, caution: [], open_minutes_today: 0 }, ...over.today };
   return {
     day: '2030-01-08', status: 'confirmed', unknowns: [], dayEnd: DAY_END, events: [], workHours: null, done: [], worked_minutes: 0, owedOpen: [],
-    tomorrow: { first_commitment: null, first_owed: null }, attendedEndedToday: false, datedDoneToday: false, ...over, today, freedom: today.freedom,
+    tomorrow: { first_commitment: null, first_owed: null }, attendedEndedToday: false, datedDoneToday: false, noted: [], ...over, today, freedom: today.freedom,
   };
 }
 
@@ -167,4 +167,31 @@ test('review L7: no work hours once work has ended; a long title shortened, neve
   const again = briefingOf('evening', { ...owed, asked: true }, EVENING);
   assert.deepEqual([again.asks, again.spoken], [false, 'The rest of today is yours.']);
   assert.equal(briefingOf('morning', facts(), MORNING).asks, false);
+});
+
+test('8a: the review names up to two projects noted today, after the done line, and none when there were none', () => {
+  const done = [{ id: 't1', title: 'Report', completed_at: EVENING - 3 * H }];
+  const none = briefingOf('evening', facts({ done }), EVENING);
+  assert.ok(!none.lines.some((l) => l.term === 'notes'));
+  const two = briefingOf('evening', facts({ done, noted: ['Docker', 'Garden'] }), EVENING);
+  assert.equal(two.spoken, 'Done today: ‘Report’. Notes left for ‘Docker’ and ‘Garden’. Anything on your mind? Say it and I\'ll keep it.');
+  assert.deepEqual(two.lines.map((l) => l.term), ['done', 'notes']);
+  assert.deepEqual(two.lines[1], { term: 'notes', projects: ['Docker', 'Garden'] });
+  const three = briefingOf('evening', facts({ noted: ['Docker', 'Garden', 'Tax'] }), EVENING);
+  assert.equal(three.spoken, 'Notes left for ‘Docker’ and ‘Garden’ and 1 more. Anything on your mind? Say it and I\'ll keep it.');
+  assert.deepEqual(three.lines[0].projects, ['Docker', 'Garden']);
+});
+
+test('8a: under 60 words with the notes line, which is dropped first when words run out (N13)', () => {
+  const long = (n) => Array.from({ length: 6 }, (_, i) => `Word${n}x${i}`).join(' ');
+  const review = briefingOf('evening', facts({
+    done: [{ id: 't1', title: long(1), completed_at: EVENING - 3 * H }, { id: 't2', title: long(2), completed_at: EVENING - H }, { id: 't3', title: long(3), completed_at: EVENING - H }],
+    worked_minutes: 150,
+    owedOpen: [{ task_id: 't4', title: long(4), planned_at: EVENING + 15 * H }, { task_id: 't5', title: long(5), planned_at: null }],
+    tomorrow: { first_commitment: { id: 'e9', title: long(6), start_ts: EVENING + 14 * H }, first_owed: null },
+    noted: [long(7), long(8)],
+  }), EVENING);
+  assert.ok(words(review.spoken) < MAX_WORDS, review.spoken);
+  assert.ok(!review.lines.some((l) => l.term === 'notes'), 'the notes line gave way');
+  assert.ok(review.lines.some((l) => l.term === 'tomorrow'), 'what comes after it was kept');
 });

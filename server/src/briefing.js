@@ -82,6 +82,9 @@ function morningLines(f, now) {
   return lines;
 }
 
+/** Terms said only when the rest leaves room (8a: the notes of the day). */
+const SPARE = new Set(['notes']);
+
 /** Evening: what was done, what was owed today and where the plan now holds it, tomorrow; nothing more is owed when it is so. */
 function eveningLines(f, now) {
   const lines = [];
@@ -91,6 +94,11 @@ function eveningLines(f, now) {
     const more = f.done.length > 2 ? ` and ${f.done.length - 2} more` : '';
     const worked = f.worked_minutes >= 15 ? ` ${capital(minutesWords(f.worked_minutes))} in focus.` : '';
     lines.push({ term: 'done', count: f.done.length, titles: f.done.slice(0, 2).map((t) => t.title), worked_minutes: f.worked_minutes, said: `Done today: ${named}${more}.${worked}` });
+  }
+  // 8a: the projects a note was left for today, after the done line (the first to give way: SPARE).
+  if (f.noted.length) {
+    const more = f.noted.length > 2 ? ` and ${f.noted.length - 2} more` : '';
+    lines.push({ term: 'notes', projects: f.noted.slice(0, 2), said: `Notes left for ${list(f.noted.slice(0, 2).map(q))}${more}.` });
   }
   for (const o of f.owedOpen.slice(0, 2)) {
     lines.push(o.planned_at != null
@@ -121,7 +129,9 @@ export function briefingOf(kind, facts, now) {
   const reserved = all.filter((l) => l.kept).reduce((n, l) => n + words(l.said), 0);
   const chosen = new Set(all.filter((l) => l.kept));
   let used = reserved + words(close);
-  for (const line of all.filter((l) => !l.kept)) {
+  // A line of SPARE is offered the room last, so it is the first to give way.
+  const offered = all.filter((l) => !l.kept);
+  for (const line of [...offered.filter((l) => !SPARE.has(l.term)), ...offered.filter((l) => SPARE.has(l.term))]) {
     if (used + words(line.said) >= MAX_WORDS) continue;
     chosen.add(line);
     used += words(line.said);

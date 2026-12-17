@@ -592,6 +592,9 @@ export function readBriefingFacts(db, now, deps) {
   const next = { from: span.to, to: daySpan(dayOf(span.to + 1, profile.rollover), profile.rollover).to };
   const first = attended.find((e) => e.start_ts >= next.from && e.start_ts < next.to);
   const owed = db.prepare("SELECT id, title, deadline_ts FROM tasks WHERE status IN ('todo', 'in_progress') AND deadline_ts >= ? AND deadline_ts < ? ORDER BY deadline_ts, id LIMIT 1").get(next.from, next.to);
+  // 8a: the projects a note was left for today, by the first note of each.
+  const noted = db.prepare(`SELECT p.name FROM checkpoints c JOIN projects p ON p.id = c.project_id WHERE c.created_at >= ? AND c.created_at <= ?
+    GROUP BY p.id ORDER BY MIN(c.created_at), p.id`).all(span.from, now).map((p) => p.name);
   return {
     ...facts, today, freedom: today.freedom, day: today.day, dayEnd, events,
     workHours: work.length ? { from: Math.min(...work.map((w) => w.start_ts)), to: Math.max(...work.map((w) => w.end_ts)) } : null,
@@ -599,6 +602,7 @@ export function readBriefingFacts(db, now, deps) {
     tomorrow: { first_commitment: first ? { id: first.id, title: first.title, start_ts: first.start_ts } : null, first_owed: owed ? { task_id: owed.id, title: owed.title, deadline_ts: owed.deadline_ts } : null },
     attendedEndedToday: attended.some((e) => e.end_ts >= span.from && e.end_ts <= now),
     datedDoneToday: done.some((t) => t.deadline_ts != null),
+    noted,
   };
 }
 

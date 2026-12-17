@@ -132,4 +132,13 @@ describe('checkpoints', () => {
     assert.deepEqual(read((db) => db.prepare('PRAGMA foreign_key_check').all()), []);
     for (const t of [mine, lone]) await send('DELETE', `/tasks/${t.id}`);
   });
+
+  test('the evening review names the project a note was left for today (8a)', async () => {
+    const shop = (await send('POST', '/projects', { name: 'Workshop' })).data;
+    const named = async () => (await server.api('/briefing?kind=evening')).data.lines.find((l) => l.term === 'notes')?.projects ?? [];
+    assert.ok(!(await named()).includes('Workshop'));
+    await send('POST', '/checkpoints', { text: 'Wired the bench. Next: the vice.', project_id: shop.id });
+    assert.ok((await named()).includes('Workshop'));
+    await send('DELETE', `/projects/${shop.id}`);
+  });
 });

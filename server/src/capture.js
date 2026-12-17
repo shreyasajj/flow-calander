@@ -8,6 +8,8 @@
 // Functions take the database connection as an argument; this module never imports ./db.js.
 import { normalizeItems, summarize } from './extract.js';
 import { readPlan, planStatus } from './plan-store.js';
+import { sameProjectName, PROJECT_COLORS } from './projects.js';
+import { NOTE_MAX } from './projects-store.js';
 
 export const SOURCES = new Set(['app', 'voice', 'share', 'assist_fallback', 'offline', 'api', 'home_assistant']);
 export const MAX_TEXT = 8000;
@@ -131,7 +133,7 @@ export function createCapture(db, { text, source, idempotencyKey, capturedAt = n
   })();
 }
 
-const ENTITY_TABLES = new Map([['task', 'tasks'], ['event', 'events']]);
+const ENTITY_TABLES = new Map([['task', 'tasks'], ['event', 'events'], ['project', 'projects']]);
 
 function itemView(db, row) {
   const table = ENTITY_TABLES.get(row.entity_type);
@@ -422,6 +424,37 @@ export function applyItem(db, itemId, overrides, deps) {
   }
   deps.replan();
   return { item: getItem(db, itemId), task };
+}
+
+/** The kinds of item that may be kept as a project idea (8a). */
+const PROJECT_KINDS = new Set(['idea', 'note', 'question']);
+const PROJECT_NAME_MAX = 80;
+
+/**
+ * Keep an open item (kinds idea, note, question) as a project in state `idea` (8a): its name the
+ * item's title cut to 80 characters, its note the detail, `capture_id` the thought it came from.
+ * Nothing is planned, so nothing replans. A name already used (sameProjectName) is refused with the
+ * project it names. deps = { makeId, now, act(write) → write's value (the write as one act) }
+ * → { item, project }
+ */
+export function keepAsProject(db, itemId, { makeId, now, act }) {
+  const row = db.prepare('SELECT * FROM capture_items WHERE id = ?').get(itemId);
+  if (!row) throw failure(404, 'Item not found');
+  if (row.status !== 'open') throw Object.assign(failure(409, 'This item was already handled'), { current: itemView(db, row) });
+  if (!PROJECT_KINDS.has(row.kind)) throw failure(400, 'Only an idea, a note or a question is kept as a project');
+  const name = row.title.trim().slice(0, PROJECT_NAME_MAX);
+  const same = db.prepare('SELECT * FROM projects ORDER BY created_at, rowid').all().find((p) => sameProjectName(p.name, name));
+  if (same) throw Object.assign(failure(409, 'A project with that name exists'), { current: same });
+  const project = {
+    id: makeId(), name, color: PROJECT_COLORS[0], created_at: now, status: 'idea', status_at: now, note: row.detail.slice(0, NOTE_MAX), done_when: '', capture_id: row.capture_id,
+  };
+  const kept = act(() => {
+    db.prepare(`INSERT INTO projects (id, name, color, created_at, status, status_at, note, done_when, capture_id)
+      VALUES (@id, @name, @color, @created_at, @status, @status_at, @note, @done_when, @capture_id)`).run(project);
+    db.prepare("UPDATE capture_items SET status = 'applied', entity_type = 'project', entity_id = ? WHERE id = ?").run(project.id, itemId);
+    return db.prepare('SELECT * FROM projects WHERE id = ?').get(project.id);
+  });
+  return { item: getItem(db, itemId), project: kept };
 }
 
 /** Dismiss, reopen, or link an item to an existing task or event. → item */

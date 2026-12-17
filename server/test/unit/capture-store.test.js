@@ -7,7 +7,7 @@ import { MIGRATIONS } from '../../src/migrations/index.js';
 import baseline from '../../src/migrations/001-baseline.js';
 import {
   parseCaptureRequest, createCapture, getCapture, listCaptures, deleteCapture, claimCapture,
-  releaseCapture, dueCaptures, recoverInterrupted, backoffMs, MAX_TEXT, SOURCES, replyEnvelope, pruneCommands, COMMAND_KEEP_MS,
+  releaseCapture, dueCaptures, recoverInterrupted, backoffMs, MAX_TEXT, SOURCES, replyEnvelope, pruneCommands, COMMAND_KEEP_MS, keepAsProject,
 } from '../../src/capture.js';
 
 const T0 = 1_800_000_000_000;
@@ -388,4 +388,28 @@ test('every reply has the same fields', () => {
     schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] }, follow_up: null, warnings: [], approval_required: null,
   });
   assert.deepEqual(replyEnvelope({ spoken: 'x', capture: null, results: [], warnings: ['w'] }).warnings, ['w']);
+});
+
+// ---------- 8a: an idea kept as a project ----------
+
+test('only an idea, a note or a question is kept as a project; its name is the title cut to 80, its note the detail', () => {
+  const { db, capture } = setup();
+  const { capture: c } = capture('ideas');
+  const item = (id, kind, title, detail = '') => db.prepare("INSERT INTO capture_items (id, capture_id, position, kind, title, detail, fields, status, created_at) VALUES (?, ?, 0, ?, ?, ?, '{}', 'open', ?)")
+    .run(id, c.id, kind, title, detail, T0);
+  let n = 0;
+  const deps = { makeId: () => `p${++n}`, now: T0 + 5, act: (write) => db.transaction(write)() };
+  item('t', 'task', 'Call the plumber');
+  item('e', 'event', 'Dentist');
+  for (const id of ['t', 'e']) {
+    assert.throws(() => keepAsProject(db, id, deps), (e) => e.status === 400 && e.message === 'Only an idea, a note or a question is kept as a project');
+  }
+  assert.throws(() => keepAsProject(db, 'none', deps), (e) => e.status === 404);
+  item('long', 'note', `  ${'x'.repeat(100)}  `, 'd'.repeat(2500));
+  const { project, item: kept } = keepAsProject(db, 'long', deps);
+  assert.deepEqual([project.name.length, project.note.length, project.status, project.status_at, project.capture_id], [80, 2000, 'idea', T0 + 5, c.id]);
+  assert.deepEqual([kept.status, kept.entity], ['applied', { type: 'project', id: project.id, exists: true }]);
+  assert.throws(() => keepAsProject(db, 'long', deps), (e) => e.status === 409 && e.current.status === 'applied');
+  item('q', 'question', 'x'.repeat(80).toUpperCase());
+  assert.throws(() => keepAsProject(db, 'q', deps), (e) => e.status === 409 && e.current.id === project.id, 'the same name in another case');
 });

@@ -558,6 +558,38 @@ describe('the inbox', () => {
     assert.equal(missing.status, 404);
     assert.equal(missing.data.code, 'not_found');
   });
+
+  // ---------- 8a: an idea kept as a project ----------
+
+  test('an idea kept as a project is a project in state idea with the thought\'s words, and its undo removes the project and reopens the item', async () => {
+    const { capture: c, idea } = await inbox();
+    const { status, data } = await post(`/capture-items/${idea.id}/apply`, { as: 'project' });
+    assert.equal(status, 200, JSON.stringify(data));
+    assert.deepEqual([data.project.name, data.project.status, data.project.note, data.project.capture_id], ['Learn to solder', 'idea', idea.detail, c.id]);
+    assert.equal(data.item.status, 'applied');
+    assert.deepEqual(data.item.entity, { type: 'project', id: data.project.id, exists: true });
+    assert.equal(data.schedule, undefined, 'nothing is planned: no replan');
+    assert.equal(data.journal.summary, '‘Learn to solder’ kept as a project idea');
+    // Nothing of an idea is planned (PJ2 over HTTP): a task given to it is not in the plan.
+    const { data: made } = await post('/tasks', { title: 'Buy flux', duration_minutes: 30, project_id: data.project.id });
+    assert.ok(!made.schedule.blocks.some((b) => b.task_id === made.task.id));
+    await server.api(`/tasks/${made.task.id}`, { method: 'DELETE' });
+    const undone = await post(`/journal/${data.journal.id}/undo`, {});
+    assert.equal(undone.status, 200, JSON.stringify(undone.data));
+    assert.equal((await server.api('/projects')).data.some((p) => p.id === data.project.id), false);
+    assert.equal((await getCapture(c.id)).items.find((i) => i.id === idea.id).status, 'open');
+  });
+
+  test('a name already used is refused with the project it names; a task item is not kept as a project', async () => {
+    const { idea, question } = await inbox();
+    const { data: existing } = await post('/projects', { name: 'learn to SOLDER' });
+    const taken = await post(`/capture-items/${idea.id}/apply`, { as: 'project' });
+    assert.equal(taken.status, 409);
+    assert.equal(taken.data.current.id, existing.id);
+    assert.equal(taken.data.error, 'A project with that name exists');
+    await server.api(`/projects/${existing.id}`, { method: 'DELETE' });
+    assert.equal((await post(`/capture-items/${question.id}/apply`, { as: 'something' })).status, 400);
+  });
 });
 
 // A server whose background retries wait a minute, so only a retry request processes a capture.

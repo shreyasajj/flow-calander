@@ -9,7 +9,7 @@ import { schemaVersion } from '../migrate.js';
 import { captureOptions } from '../config.js';
 import {
   parseCaptureRequest, createCapture, getCapture, listCaptures, deleteCapture, recoverInterrupted,
-  processCapture, processDue, captureReply, applyItem, updateItem, pruneCommands,
+  processCapture, processDue, captureReply, applyItem, updateItem, pruneCommands, keepAsProject,
 } from '../capture.js';
 import { say } from '../say.js';
 import { planStatus } from '../plan-store.js';
@@ -210,6 +210,20 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
   }));
 
   app.post('/api/capture-items/:id/apply', handle((req, res) => {
+    // 8a: `as: 'project'` keeps an idea, a note or a question as a project idea: one act, no replan.
+    const as = req.body?.as;
+    if (as !== undefined) {
+      if (as !== 'project') throw Object.assign(new Error('Invalid as'), { status: 400, fields: { as: 'invalid' } });
+      let acted;
+      const { item, project } = keepAsProject(db, req.params.id, {
+        makeId: uid, now: Date.now(),
+        act: (write) => {
+          acted = acting(req, res, { verb: 'capture.apply', summary: (p) => `${quoted(p.name)} kept as a project idea`, entity: (p) => ({ type: 'project', id: p.id }) }, write);
+          return acted.value;
+        },
+      });
+      return res.json({ item, project, journal: acted.journal });
+    }
     let schedule;
     let acted;
     const { item, task } = applyItem(db, req.params.id, req.body || {}, {
