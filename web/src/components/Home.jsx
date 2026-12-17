@@ -107,21 +107,19 @@ function ItemForm({ item, onSaved, onCancel }) {
 
 /** The starter list, offered while nothing is kept up: each row ticked, its interval and minutes editable, and one Add these. */
 function Starter({ starter, onAdded }) {
-  const [rows, setRows] = useState(() => starter.map((x) => ({ ...x, on: true, every: String(x.every_days), mins: String(x.minutes) })));
+  const [on, setOn] = useState(() => starter.map(() => true));
   const [errors, setErrors] = useState({ byField: {}, general: '' });
   const [busy, setBusy] = useState(false);
-  const change = (i, key, value) => setRows((all) => all.map((r, j) => (j === i ? { ...r, [key]: value } : r)));
-  const chosen = rows.map((r, i) => [r, i]).filter(([r]) => r.on);
+  const chosen = starter.map((r, i) => [r, i]).filter(([, i]) => on[i]);
   const add = async () => {
     setBusy(true);
     setErrors({ byField: {}, general: '' });
-    // An interval left as the list has it keeps its longest gap; a changed one lets the server set it.
-    const items = chosen.map(([r]) => {
-      const every = Number(r.every);
-      // Its first due day, spread by the server's list (a newer server), kept while it is inside the interval.
-      const dueIn = Number.isInteger(r.due_in_days) && r.due_in_days < every ? { due_in_days: r.due_in_days } : {};
-      return { name: r.name, every_days: every, ...(every === r.every_days ? { max_days: r.max_days } : {}), minutes: Number(r.mins), ...dueIn };
-    });
+    // Each as the list has it (changed after, in its own form), with the first due day the list
+    // spreads (a newer server's list, review M4).
+    const items = chosen.map(([r]) => ({
+      name: r.name, every_days: r.every_days, ...(Number.isInteger(r.max_days) ? { max_days: r.max_days } : {}), minutes: r.minutes,
+      ...(Number.isInteger(r.due_in_days) ? { due_in_days: r.due_in_days } : {}),
+    }));
     try {
       await post('/upkeep', { items });
       onAdded();
@@ -136,16 +134,14 @@ function Starter({ starter, onAdded }) {
   };
   return (
     <div className="home-starter">
-      <p className="hint">Flow keeps the dates and shows on Today the few that are due. Untick what you do not need.</p>
+      <p className="hint">Flow keeps the dates and shows on Today the few that are due. Untick what you do not need; each can be changed after.</p>
       <ul className="home-list">
-        {rows.map((r, i) => (
+        {starter.map((r, i) => (
           <li key={r.name} className="home-row">
-            <label className="home-tick"><input type="checkbox" checked={r.on} onChange={(e) => change(i, 'on', e.target.checked)} />{r.name}</label>
-            <span className="inline-row">
-              every <input type="number" aria-label={`${r.name}: every … days`} min={1} max={365} value={r.every} onChange={(e) => change(i, 'every', e.target.value)} /> days ·
-              <input type="number" aria-label={`${r.name}: minutes`} min={5} max={240} step={5} value={r.mins} onChange={(e) => change(i, 'mins', e.target.value)} /> min
-            </span>
-            {['every_days', 'minutes'].map((f) => errors.byField[`${i}.${f}`] && <span key={f} className="error">{errors.byField[`${i}.${f}`]}</span>)}
+            <label className="home-tick"><input type="checkbox" checked={on[i]} onChange={(e) => setOn((all) => all.map((x, j) => (j === i ? e.target.checked : x)))} />{r.name}</label>
+            <span className="hint">{`${everyWords(r.every_days)} · ${fmtMinutes(r.minutes)}`}</span>
+            {/* Whatever a field of this row was refused for (a name kept meanwhile on another device: review L2). */}
+            {Object.entries(errors.byField).filter(([key]) => key.startsWith(`${i}.`)).map(([key, words]) => <span key={key} className="error">{words}</span>)}
           </li>
         ))}
       </ul>
