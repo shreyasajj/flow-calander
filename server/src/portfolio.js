@@ -112,10 +112,10 @@ export function nextOf(text) {
   return found && found.length <= NEXT_MAX ? found : null;
 }
 
-/** The newest note that applies to a task: its own, or its project's. null when none. */
+/** The newest note that applies to a task: its own, or its project's; of two made at one instant, the later in the list. null when none. */
 export function resumeOf(checkpoints, task) {
   const applies = (c) => c.task_id === task.id || (task.project_id != null && c.project_id === task.project_id);
-  return checkpoints.filter(applies).reduce((best, c) => (!best || c.created_at > best.created_at ? c : best), null);
+  return checkpoints.filter(applies).reduce((best, c) => (!best || c.created_at >= best.created_at ? c : best), null);
 }
 
 /** `text` up to the end of its `n`th word, exactly as written, and whether it was cut there. */

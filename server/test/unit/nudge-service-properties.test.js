@@ -11,13 +11,15 @@ process.env.TZ = process.env.NUDGE_TZ ?? 'UTC';
 // neither loses nor repeats; N24 (7b E7) what waits moves a number: between two readings where neither
 // the revision nor `waiting` moved, GET /api/nudges/pending reads the same but for what the clock ran
 // out (the walk's emit moves the revision, as index.js's listener does). (A channel outside Flow, off
-// or failing, comes with 7b.)
+// or failing, comes with 7b.) Phase 8: a project paused or activated, and PJ11 nothing new speaks: every
+// row is of a kind of KINDS and names no project or note, and a pass after a pause leaves nothing
+// waiting about a task that left the planner's input (a dated task never leaves it: PJ3).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { replan, sessionsForPlan, actOn } from '../../src/scheduler.js';
+import { replan, sessionsForPlan, actOn, planInput } from '../../src/scheduler.js';
 import { bumpRevision, getKv, revision } from '../../src/plan-store.js';
 import { undo } from '../../src/undo.js';
 import { writeProfile, profileValues } from '../../src/profile.js';
@@ -25,7 +27,8 @@ import { readDayModel } from '../../src/day-profiles.js';
 import { expandBusy, dayOf, daySpan } from '../../src/day-windows.js';
 import { startSession, changeSession } from '../../src/focus-sessions.js';
 import { pass, passOwed, answerNudge, setQuiet, wantedAt, pendingNudges, waitingOf, reportAlarms } from '../../src/nudge-store.js';
-import { ANSWERS, TERMS, TIME_OFF } from '../../src/nudges.js';
+import { ANSWERS, TERMS, TIME_OFF, KINDS } from '../../src/nudges.js';
+import { changeProject } from '../../src/projects-store.js';
 import { nudgeWords } from '../../src/nudge-words.js';
 import { seeded, checkRuleCounts } from '../support/plan-corpus.js';
 import { ledger, NOT_JUDGED } from '../support/ledger.js';
@@ -38,7 +41,7 @@ const MONDAY = new Date(2030, 0, 7).getTime();
 const SEEDS = Number(process.env.NUDGE_SEEDS ?? 60);
 const STEPS = 30;
 const OPS = ['clock', 'clock', 'clock', 'clock', 'clock', 'repeat', 'done', 'delete', 'date', 'size', 'event', 'move', 'unevent', 'pin', 'start', 'pause', 'stop',
-  'timeoff', 'quiet', 'unquiet', 'answer', 'answer', 'answer', 'switch', 'reopen', 'undo', 'phone'];
+  'timeoff', 'quiet', 'unquiet', 'answer', 'answer', 'answer', 'switch', 'reopen', 'undo', 'phone', 'project_pause', 'project_activate'];
 const L = ledger();
 
 let n = 0;
@@ -65,6 +68,14 @@ function world(rnd, now) {
     task.run(uid(), `Task ${i}`, rnd() < 0.6 ? 'work' : 'personal', int(1, 10) * 30, dated ? now + int(1, 72) * H : null, dated && rnd() < 0.6 ? 'hard' : 'soft', ['low', 'medium', 'high'][int(0, 2)]);
   }
   for (let i = int(1, 6); i > 0; i--) addEvent(db, rnd, now, `Event ${i}`);
+  // Two projects, both active as after the upgrade; the tasks are shared out by a generator of their
+  // own, so the walk's other choices are as they were.
+  const share = seeded(Math.floor(now / MIN));
+  for (const id of ['p1', 'p2']) db.prepare("INSERT INTO projects (id, name, color, created_at, status) VALUES (?, ?, '#123456', 0, 'active')").run(id, `Project ${id}`);
+  for (const t of db.prepare('SELECT id FROM tasks').all()) {
+    const roll = share();
+    if (roll < 0.7) db.prepare('UPDATE tasks SET project_id = ? WHERE id = ?').run(roll < 0.35 ? 'p1' : 'p2', t.id);
+  }
   probe(db);
   return db;
 }
@@ -118,6 +129,8 @@ function walk(seed) {
     const op = first ? 'clock' : pick(OPS);
     let restarted = false;
     let reported = null;
+    // The open tasks a pause took out of the planner's input (PJ11), or null.
+    let left = null;
     try {
       switch (op) {
         case 'clock': {
@@ -240,6 +253,23 @@ function walk(seed) {
           L.tally('the phone reported');
           break;
         }
+        case 'project_pause': case 'project_activate': {
+          // As PATCH /api/projects/:id: one act, replanned (undone by 'undo'); an activation over the limit is forced.
+          const p = pick(db.prepare('SELECT * FROM projects WHERE status = ?').all(op === 'project_pause' ? 'active' : 'paused'));
+          if (!p) break;
+          const ids = () => new Set(planInput(db, now, deps).tasks.map((t) => t.id));
+          const before = ids();
+          const out = changeProject(db, now, deps, p.id, op === 'project_pause' ? { status: 'paused' } : { status: 'active', force: true }, { actor: 'user' });
+          lastLine = out.journal?.id ?? lastLine;
+          bumpRevision(db);
+          if (op === 'project_pause') {
+            const after = ids();
+            left = [...before].filter((id) => !after.has(id));
+            L.tally('a project paused');
+            if (left.length) L.tally('a pause with a task leaving the input');
+          } else L.tally('a project activated');
+          break;
+        }
         case 'undo': {
           if (!lastLine) break;
           try {
@@ -301,6 +331,19 @@ function walk(seed) {
       const both = db.prepare("SELECT p.nudge_id FROM nudge_deliveries p JOIN nudge_deliveries h ON h.nudge_id = p.nudge_id AND h.channel = 'home_assistant' WHERE p.channel LIKE 'phone:%' AND p.status = 'armed'").all();
       assert.deepEqual(both, [], `${label}: rung by both`);
       if (!reported) return NOT_JUDGED;
+    });
+    L.check('PJ11 nothing new speaks: every row is of a known kind and names no project or note; a pass after a pause leaves nothing waiting about a task that left the input', label, () => {
+      for (const r of after) {
+        assert.ok(KINDS.includes(r.kind), `${label}: ${r.kind}`);
+        assert.ok(!['project', 'checkpoint'].includes(r.subject_type), `${label}: ${r.key} about a ${r.subject_type}`);
+        assert.doesNotMatch(JSON.stringify(r.reason), /project|checkpoint|"p[12]"/, `${label}: ${r.key} reason`);
+      }
+      if (!left?.length) return NOT_JUDGED;
+      assert.ok(owed, `${label}: no pass owed after a pause`);
+      const gone = new Set(left);
+      for (const r of after.filter((x) => (x.status === 'pending' || x.status === 'held') && x.subject_type === 'task')) {
+        assert.ok(!gone.has(r.subject_id), `${label}: ${r.key} waits about ${r.subject_id}, which left the input`);
+      }
     });
     L.check('N24 what waits moves a number: when neither the revision nor waiting moved, what waits reads as it did, but for what the clock ran out', label, () => {
       const numbers = { revision: revision(db), waiting: waitingOf(db) };
@@ -455,8 +498,8 @@ function walk(seed) {
 }
 
 test('the walk is not trivial', (t) => {
-  t.diagnostic(['said aloud: leave', 'said aloud: up_next', 'said aloud: start', 'said aloud: last_call', 'said aloud: at_risk', 'said quietly by the budget', 'answered ack', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due', 'event moved back', 'event move undone', 'a day or more passed', 'let slip undone'].map((x) => `${x}: ${L.count(x)}`).join(', '));
-  for (const name of ['said aloud: leave', 'said aloud: up_next', 'said aloud: at_risk', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due', 'event moved back', 'event move undone', 'a day or more passed']) {
+  t.diagnostic(['said aloud: leave', 'said aloud: up_next', 'said aloud: start', 'said aloud: last_call', 'said aloud: at_risk', 'said quietly by the budget', 'answered ack', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due', 'event moved back', 'event move undone', 'a day or more passed', 'let slip undone', 'a project paused', 'a project activated', 'a pause with a task leaving the input'].map((x) => `${x}: ${L.count(x)}`).join(', '));
+  for (const name of ['said aloud: leave', 'said aloud: up_next', 'said aloud: at_risk', 'answered not_now', 'answered let_slip', 'answered start', 'answered done', 'switched off', 'switched on', 'restarts with a row due', 'event moved back', 'event move undone', 'a day or more passed', 'a project paused', 'a project activated', 'a pause with a task leaving the input']) {
     assert.ok(L.count(name) >= 3, `${name}: ${L.count(name)}`);
   }
 });

@@ -250,6 +250,15 @@ export const SOURCES = ['typed', 'said', 'phone'];
 /** A stop this recent is the one a note with no subject belongs to. */
 export const RECENT_STOP_MS = 30 * MIN;
 
+/**
+ * Inside a task's delete act: its notes, by statement so the journal sees each. One with a project
+ * stays the project's (its task_id released); one with none goes with the task.
+ */
+export function releaseTaskNotes(db, taskId) {
+  db.prepare('DELETE FROM checkpoints WHERE task_id = ? AND project_id IS NULL').run(taskId);
+  db.prepare('UPDATE checkpoints SET task_id = NULL WHERE task_id = ?').run(taskId);
+}
+
 /** A checkpoint row as the routes return it. */
 const checkpointOf = (db, id) => db.prepare('SELECT * FROM checkpoints WHERE id = ?').get(id);
 
@@ -349,9 +358,10 @@ export function readResume(db, now, { taskId, projectId }, options) {
   if (taskId !== undefined) {
     const task = db.prepare('SELECT id, project_id FROM tasks WHERE id = ?').get(taskId);
     if (!task) return null;
-    const own = db.prepare('SELECT * FROM checkpoints WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(task.id);
-    const its = task.project_id ? db.prepare('SELECT * FROM checkpoints WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(task.project_id) : undefined;
-    found = resumeOf([own, its].filter(Boolean), task);
+    // Two indexed rows; of two made at one instant the one stored later (rowid) is the newer.
+    const own = db.prepare('SELECT rowid AS n, * FROM checkpoints WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(task.id);
+    const its = task.project_id ? db.prepare('SELECT rowid AS n, * FROM checkpoints WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(task.project_id) : undefined;
+    found = resumeOf([own, its].filter(Boolean).sort((a, b) => a.n - b.n), task);
   } else {
     found = db.prepare('SELECT * FROM checkpoints WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(projectId) ?? null;
   }

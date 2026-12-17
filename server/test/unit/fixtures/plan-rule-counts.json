@@ -47,16 +47,16 @@
  },
  "nudge-service UTC": {
   "N8 what was said is cleared once it is no longer true, however long ago; then nothing is owed a minute later": [
-   1024,
-   "c06ff6c10c20"
+   905,
+   "e1dc8091ff51"
   ],
   "N3 a last call is said at its time: once due, it waits for nothing but the night": [
-   1024,
-   "c06ff6c10c20"
+   905,
+   "e1dc8091ff51"
   ],
   "N8 a fact that comes back speaks: no key wanted is left withdrawn as gone or off": [
-   1024,
-   "c06ff6c10c20"
+   905,
+   "e1dc8091ff51"
   ],
   "N14 a pass writes only nudges, nudge_deliveries and kv; the first says nothing": [
    1800,
@@ -67,56 +67,60 @@
    "490ebed73412"
   ],
   "N10 stops when resolved: nothing waits about a task closed, deleted or in a session": [
-   1640,
-   "d74c1304ba88"
+   1660,
+   "cb7f55f23295"
   ],
   "N24 what waits moves a number: when neither the revision nor waiting moved, what waits reads as it did, but for what the clock ran out": [
-   523,
-   "c0fcd4930120"
-  ],
-  "N15 a restart neither loses nor repeats: every row due is judged at the first pass after": [
-   67,
-   "c9fa8ca6c407"
-  ],
-  "N1 the budget": [
-   160,
-   "9e42add38e9a"
-  ],
-  "N2 not while it cannot matter": [
-   160,
-   "9e42add38e9a"
-  ],
-  "N3 still possible: at delivery its time has not passed, its task is open and not the session's": [
-   160,
-   "9e42add38e9a"
-  ],
-  "N4 explained: known terms, and the words made again from the stored reason": [
-   160,
-   "9e42add38e9a"
-  ],
-  "N6 a dismissed nudge stays dismissed": [
-   160,
-   "9e42add38e9a"
-  ],
-  "E9 a last call, confirmed or not, is never held by Not now or as not workable, nor by anything but the night": [
-   132,
-   "2ed249119aa2"
-  ],
-  "N8 obsolete means gone: what is said is about something still there": [
-   160,
-   "9e42add38e9a"
-  ],
-  "N9 levels follow what is at stake": [
-   160,
-   "9e42add38e9a"
-  ],
-  "N11 off means off: no row created, held or said and no delivery written while the switch is off": [
-   533,
-   "9426d796a9c6"
+   590,
+   "dec080b33483"
   ],
   "N25 a phone's alarm is armed only for what waits and was not given to Home Assistant, and no Home Assistant row is made beside one": [
-   57,
-   "d10ff45b69ee"
+   63,
+   "ba97b18e9721"
+  ],
+  "PJ11 nothing new speaks: every row is of a known kind and names no project or note; a pass after a pause leaves nothing waiting about a task that left the input": [
+   24,
+   "0bd38699dbea"
+  ],
+  "N15 a restart neither loses nor repeats: every row due is judged at the first pass after": [
+   65,
+   "f1d2bb503480"
+  ],
+  "N1 the budget": [
+   140,
+   "8271eb250687"
+  ],
+  "N2 not while it cannot matter": [
+   140,
+   "8271eb250687"
+  ],
+  "N3 still possible: at delivery its time has not passed, its task is open and not the session's": [
+   140,
+   "8271eb250687"
+  ],
+  "N4 explained: known terms, and the words made again from the stored reason": [
+   140,
+   "8271eb250687"
+  ],
+  "N6 a dismissed nudge stays dismissed": [
+   140,
+   "8271eb250687"
+  ],
+  "E9 a last call, confirmed or not, is never held by Not now or as not workable, nor by anything but the night": [
+   117,
+   "ab243b2cd396"
+  ],
+  "N8 obsolete means gone: what is said is about something still there": [
+   140,
+   "8271eb250687"
+  ],
+  "N9 levels follow what is at stake": [
+   140,
+   "8271eb250687"
+  ],
+  "N11 off means off: no row created, held or said and no delivery written while the switch is off": [
+   669,
+   "06f626def065"
   ]
  },
  "nudges America/New_York": {
@@ -4245,6 +4249,48 @@
   ],
   "tally checks of a stretch no window touches": [
    371
+  ]
+ },
+ "projects UTC": {
+  "PJ9 the resume is the newest that applies, and only that: for every open task, its newest note or its project's": [
+   1200,
+   "5e9279c41823"
+  ],
+  "PJ5 the limit asks, once, and writes nothing when it asks: refused iff active is named, the others reach the limit, and neither force nor instead is given": [
+   434,
+   "dd43f525e9ac"
+  ],
+  "PJ4 a change of state is one act and comes back whole: one line; its undo gives the row and the input back; a second undo is refused": [
+   82,
+   "e623d6320ad9"
+  ],
+  "PJ2 one rule decides what is planned: the input is exactly the open tasks plannable holds for; after a replan no block names a task outside it": [
+   501,
+   "680a0279cc1a"
+  ],
+  "PJ7 a note is the owner's words: the text as sent, trimmed; next null or a sentence of it; the resume less its frame a prefix or a sentence of it": [
+   189,
+   "58873b66b008"
+  ],
+  "PJ3 a date is never hidden: the dated open tasks in the input, the obligations and what the nudges may name are those of a twin with every project active": [
+   1096,
+   "da358f78f0fa"
+  ],
+  "PJ11 nothing new speaks: every row is of a known kind and names no project or note; after a pause what was pending about a task that left the input is no longer pending (a date stays: PJ3)": [
+   39,
+   "f3f35cce7b4d"
+  ],
+  "PJ13 a request naming no state changes no state and is never refused": [
+   32,
+   "bb9d44ea6e58"
+  ],
+  "PJ14 a task's deletion keeps a note that has a project and removes one that has not": [
+   12,
+   "ee22354ccbb8"
+  ],
+  "PJ14 a project's deletion removes its notes in the same line, and its undo gives each back with its id": [
+   4,
+   "2af88f2e85ab"
   ]
  }
 }

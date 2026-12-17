@@ -383,4 +383,59 @@ export const MUTATIONS = {
     edits: [['src/nudge-channels.js', "const probing = st.state === 'no_service' ? now", 'const probing = BLOCKED.has(st.state) ? now']],
     must: ['what Flow says outside Flow (60 seeds × 40 steps)'],
   },
+  // Phase 8a (Task 9): what a project's state does to the plan, the limit, the notes and the resume.
+  // Each is caught by the walk (project-properties.test.js), whose rules are judged inside its test.
+  'a date no longer keeps a paused task planned': {
+    file: 'project-properties.test.js',
+    edits: [['src/portfolio.js', " || task.deadline_ts != null || held.has(task.id);", " || held.has(task.id);"]],
+    must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+  },
+  'a paused project is planned': {
+    file: 'project-properties.test.js',
+    edits: [['src/portfolio.js', "project.status === 'active' || task.deadline_ts", "project.status !== 'dropped' || task.deadline_ts"]],
+    must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+  },
+  'a session no longer holds its task in the plan': {
+    file: 'project-properties.test.js',
+    edits: [['src/portfolio.js', "task.deadline_ts != null || held.has(task.id);", "task.deadline_ts != null;"]],
+    must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+  },
+  'the limit is off by one': {
+    file: 'project-properties.test.js',
+    edits: [['src/portfolio.js', 'over: active.length >= limit,', 'over: active.length > limit,']],
+    must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+  },
+  // The state is written, then the limit asked: a refusal leaves the write behind.
+  'a refused activation writes': {
+    file: 'project-properties.test.js',
+    edits: [['src/projects-store.js', "const { reason, instead } = stateChange && f.status === 'active' ? asked(db, now, deps, project, f) : {};",
+      "const { reason, instead } = stateChange && f.status === 'active' ? (db.prepare('UPDATE projects SET status = ? WHERE id = ?').run(f.status, id), asked(db, now, deps, project, f)) : {};"]],
+    must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+  },
+  // Asked whenever the stored state would be active, so a rename of an active project is asked too.
+  'an older client is checked': {
+    file: 'project-properties.test.js',
+    edits: [['src/projects-store.js', "const { reason, instead } = stateChange && f.status === 'active' ? asked(", "const { reason, instead } = next.status === 'active' ? asked("]],
+    must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+  },
+  'the next step is made up': {
+    file: 'project-properties.test.js',
+    edits: [['src/portfolio.js', 'return found && found.length <= NEXT_MAX ? found : null;', 'return found && found.length <= NEXT_MAX ? found.trim().toLowerCase() : null;']],
+    must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+  },
+  // Caught by the pure part of PJ9: over HTTP readResume hands resumeOf only the task's newest note and
+  // its project's newest, so the walk cannot see this one (it is not caught there).
+  'the resume is another project\'s': {
+    file: 'portfolio.test.js',
+    edits: [['src/portfolio.js', '(task.project_id != null && c.project_id === task.project_id)', 'c.project_id != null']],
+    must: ['the resume is the newest note of the task or of its project, never of another project', 'PJ6, PJ7, PJ9 and PJ15 hold on 300 generated cases'],
+  },
+  // With foreign keys on (db.js) removing the explicit delete alone changes nothing: the cascade fires
+  // the journal's triggers, so each note is still in the line (run, not caught). The break kept here
+  // is the notes outliving their project, detached from it.
+  'a project\'s notes survive it unjournaled': {
+    file: 'project-properties.test.js',
+    edits: [['src/projects-store.js', "    db.prepare('DELETE FROM checkpoints WHERE project_id = ?').run(id);\n", "    db.prepare('UPDATE checkpoints SET project_id = NULL WHERE project_id = ?').run(id);\n"]],
+    must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+  },
 };

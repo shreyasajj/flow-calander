@@ -27,7 +27,7 @@ import { installJournal } from './routes/journal.js';
 import { installFocus } from './routes/focus.js';
 import { installNudges } from './routes/nudges.js';
 import { installProjects } from './routes/projects.js';
-import { addCheckpoint, changeProject } from './projects-store.js';
+import { addCheckpoint, changeProject, releaseTaskNotes } from './projects-store.js';
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
 import { resetMyDay } from './reset.js';
 import { insertEvent, takeTime } from './time-off.js';
@@ -274,10 +274,7 @@ app.delete('/api/tasks/:id', (req, res) => {
   const acted = db.transaction(() => {
     closeFor(db, Date.now(), req.params.id, { deps: planDeps, how: 'deleted', actor: actorOf(req.principal) });
     return acting(req, res, { verb: 'task.delete', summary: () => `${quoted(task.title)} deleted`, entity: { type: 'task', id: req.params.id } }, () => {
-      // Its notes, by statement so the journal sees each (8a): one with a project stays the project's,
-      // one with none goes with the task.
-      db.prepare('DELETE FROM checkpoints WHERE task_id = ? AND project_id IS NULL').run(req.params.id);
-      db.prepare('UPDATE checkpoints SET task_id = NULL WHERE task_id = ?').run(req.params.id);
+      releaseTaskNotes(db, req.params.id);
       db.prepare('DELETE FROM tasks WHERE id = ?').run(req.params.id);
     });
   })();
