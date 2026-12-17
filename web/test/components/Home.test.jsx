@@ -83,7 +83,7 @@ describe('<Home>', () => {
     expect(names).toEqual(['Deep clean', 'Kitchen', 'Trash', 'Dishes', 'Laundry', 'Bedroom', 'Appliance care']);
     const said = screen.getAllByRole('listitem').map((li) => li.querySelector('.home-state').textContent);
     expect(said).toEqual([
-      'past its longest gap · every 30 days · 1 h', 'due 4 days ago · every 3 days · 10 min', 'due today · every 3 days · 5 min', 'done today · every day · 5 min',
+      'past its longest gap · every 30 days · 1 h', 'due · every 3 days · 10 min', 'due today · every 3 days · 5 min', 'done today · every day · 5 min',
       'due in 3 days · every 7 days · 20 min', 'due tomorrow · every 7 days · 10 min', 'paused · every 90 days · 30 min',
     ]);
     // Done where it can be: not on what is done today or paused.

@@ -445,8 +445,9 @@ describe('the words of home and a tired day (a server from Phase 10 on)', () => 
 
   it('describeItem: where a thing kept up stands, in words, with no count of what was not done', () => {
     const at = (state, days_since, every_days = 3) => describeItem({ state, days_since, every_days });
+    // Due since earlier is "due": no count of the days it waited (review L8).
     expect([at('fresh', 0), at('fresh', 2), at('due', 3), at('due', 4), at('due', 7), at('over', 9), at('paused', 1), at('done_today', 0)])
-      .toEqual(['due in 3 days', 'due tomorrow', 'due today', 'due yesterday', 'due 4 days ago', 'past its longest gap', 'paused', 'done today']);
+      .toEqual(['due in 3 days', 'due tomorrow', 'due today', 'due', 'due', 'past its longest gap', 'paused', 'done today']);
     expect(describeItem({ state: 'a_newer_state', days_since: 1, every_days: 3 })).toBeNull();
   });
 });
