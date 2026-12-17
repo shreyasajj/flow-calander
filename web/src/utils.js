@@ -552,6 +552,24 @@ export function homeLine(upkeep) {
   return `At home: ${session.map((x) => inSentence(x.name)).join(', ')} · ${fmtMinutes(upkeep.session_minutes)}`;
 }
 
+/**
+ * Where a thing kept up at home stands (GET /upkeep, an item's `state`, `days_since`, `every_days`),
+ * in a few words: "due in 3 days", "due tomorrow", "due today", "due yesterday", "due 4 days ago",
+ * "past its longest gap", "paused", "done today"; null for a state this page does not know.
+ */
+export function describeItem(item) {
+  const ahead = item.every_days - item.days_since; // days until due, for an item not due yet
+  const since = -ahead; // days since it was due
+  switch (item.state) {
+    case 'fresh': return ahead === 1 ? 'due tomorrow' : `due in ${ahead} days`;
+    case 'due': return since === 0 ? 'due today' : since === 1 ? 'due yesterday' : `due ${since} days ago`;
+    case 'over': return 'past its longest gap';
+    case 'paused': return 'paused';
+    case 'done_today': return 'done today';
+    default: return null;
+  }
+}
+
 /** One reason of a recommendation as a sentence, or null for a term this UI does not know. */
 export function describeReason(reason, now = Date.now()) {
   const phrase = REASON_PHRASES[reason?.term];

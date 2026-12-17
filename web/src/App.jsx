@@ -17,6 +17,7 @@ import { InboxPanel } from './components/Inbox.jsx';
 import Today from './components/Today.jsx';
 import { sessionToNote, noteWordsFor } from './components/Session.jsx';
 import UndoBar from './components/UndoBar.jsx';
+import Home from './components/Home.jsx';
 import { NudgeList } from './components/Nudges.jsx';
 
 /** The inbox as GET /captures returns it, or null when `value` is not one. */
@@ -839,6 +840,7 @@ export default function App() {
                 canDated={can.projects_dated === true}
               />
             ) : null}
+            home={can.upkeep === true ? <Home refresh={refresh} changed={undoCount} /> : null}
           />
         )}
         {shown === 'settings' && (

@@ -234,6 +234,27 @@ describe('<Tasks> with projects (a server from 8a on)', () => {
     expect(onTab).toHaveBeenLastCalledWith('tasks');
   });
 
+  it('a third tab, Home, with can.upkeep; it shows what the page gives it', async () => {
+    const onTab = vi.fn();
+    const { rerender } = render(<Tasks {...base({ projects: <p>the projects</p>, home: <p>the home</p>, tab: 'tasks', onTab })} />);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Tasks', 'Projects', 'Home']);
+    await userEvent.click(screen.getByRole('tab', { name: 'Home' }));
+    expect(onTab).toHaveBeenLastCalledWith('home');
+    rerender(<Tasks {...base({ projects: <p>the projects</p>, home: <p>the home</p>, tab: 'home', onTab })} />);
+    expect(screen.getByText('the home')).toBeInTheDocument();
+    expect(screen.queryByText('Up next · 2')).toBeNull();
+    // Home alone (a server with upkeep and no projects tab): two tabs.
+    rerender(<Tasks {...base({ home: <p>the home</p>, tab: 'projects', onTab })} />);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Tasks', 'Home']);
+    expect(screen.getByText('Up next · 2')).toBeInTheDocument();
+  });
+
+  it('an older server: no Home tab; a page left on Home shows the list', () => {
+    render(<Tasks {...base({ projects: <p>the projects</p>, tab: 'home' })} />);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Tasks', 'Projects']);
+    expect(screen.getByText('Up next · 2')).toBeInTheDocument();
+  });
+
   it('a server without can.projects: no tab, the list as before', () => {
     render(<Tasks {...base({ tab: 'projects' })} />);
     expect(screen.queryByRole('tab')).toBeNull();

@@ -3,7 +3,7 @@ import { render, screen, act, waitFor, within, fireEvent, cleanup } from '@testi
 import userEvent from '@testing-library/user-event';
 import App from '../../src/App.jsx';
 import { setPlatform } from '../../src/platform.js';
-import { installFakeServer, sampleData, fail, offline, dayInfo, todayInfo, projectRow, overLimit, upkeepToday } from '../fakeServer.js';
+import { installFakeServer, sampleData, fail, offline, dayInfo, todayInfo, projectRow, overLimit, upkeepToday, upkeepList, upkeepItem } from '../fakeServer.js';
 import { daysToLoad, fmtTime } from '../../src/utils.js';
 
 describe('<App>', () => {
@@ -2788,5 +2788,38 @@ describe('<App> at home and a tired day on Today (a server from Phase 10 on, can
     await userEvent.click(screen.getByText('Could I take time off?'));
     expect(screen.queryByRole('button', { name: 'I\'m tired today' })).toBeNull();
     expect(server.calls.some((c) => c.path.startsWith('/upkeep') || c.path.startsWith('/day/energy'))).toBe(false);
+  });
+
+  it('Tasks has a Home tab; a change there reads Today again, and an undo reads the list again', async () => {
+    const data = withCan(CAN, { upkeep: null });
+    let items = [upkeepItem()];
+    const server = installFakeServer({ data, routes: {
+      'GET /upkeep': () => upkeepList(items),
+      'DELETE /upkeep/u1': () => { items = []; return { ok: true, journal: { id: 'j5', summary: '‘Kitchen’ removed', undoable: true } }; },
+      'POST /journal/j5/undo': () => { items = [upkeepItem()]; return { journal: { id: 'j6' }, undone: [], notes: [], schedule: null }; },
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    // Nothing about home on Today until an item exists.
+    expect(screen.queryByText(/At home/)).toBeNull();
+    await userEvent.click(screen.getAllByRole('button', { name: /tasks/i })[0]);
+    await userEvent.click(screen.getByRole('tab', { name: 'Home' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Kitchen' }));
+    await userEvent.click(screen.getByRole('button', { name: 'More' }));
+    const todayReads = server.calls.filter((c) => c.path === '/today').length;
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(await screen.findByRole('button', { name: 'Add these' })).toBeInTheDocument();
+    await waitFor(() => expect(server.calls.filter((c) => c.path === '/today').length).toBeGreaterThan(todayReads));
+    await userEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByRole('button', { name: 'Kitchen' })).toBeInTheDocument();
+  });
+
+  it('an older server: no Home tab and nothing read from /upkeep', async () => {
+    const server = installFakeServer({ data: withCan({ ...CAN, upkeep: undefined, energy: undefined }) });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(screen.getAllByRole('button', { name: /tasks/i })[0]);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Tasks', 'Projects']);
+    expect(server.calls.some((c) => c.path.startsWith('/upkeep'))).toBe(false);
   });
 });

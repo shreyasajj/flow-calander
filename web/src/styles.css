@@ -686,6 +686,13 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .home-tick { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .home-tick input { width: 20px; height: 20px; margin: 0; }
 .today-easy { color: var(--text-dim); }
+/* Tasks → Home (Phase 10): the list, the starter list and the form of one thing kept up. */
+.home { display: flex; flex-direction: column; gap: 12px; }
+.home-list { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.home-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.home-row input[type="number"] { width: 4.5em; }
+.home-form { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; }
+.home-field { display: flex; flex-direction: column; gap: 4px; }
 .today-more { border-top: 1px solid var(--border); padding-top: 10px; }
 .today-more summary { cursor: pointer; color: var(--text-dim); }
 .today-more[open] summary { margin-bottom: 8px; }

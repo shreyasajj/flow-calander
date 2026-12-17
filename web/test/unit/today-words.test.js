@@ -5,7 +5,7 @@ import {
   MIN, fmtTime, fmtWhen, setWhenZone, freeCountsDown, fmtMinutes, timeLeft, describeReason, describeWhy, describeAction, describeCurrent, describeUnknown,
   describeBoundary, describeFreedom, describeCaution, describeCommitment, describeOpen, todayOf, todayValidUntil, describeObligation, describeOverload, describeCheck, CHECK_CHANGES_NOTHING, isTentative, describeBlockWhy,
   describeReset, describeTaken, activeMinutes, describeSession, describeSessionEnded, describeRefusal, costsAHardDate,
-  describeUpkeep, homeLine,
+  describeUpkeep, homeLine, describeItem,
 } from '../../src/utils.js';
 
 const H = 60 * MIN;
@@ -441,5 +441,12 @@ describe('the words of home and a tired day (a server from Phase 10 on)', () => 
     expect(homeLine(upkeep({ session: [], session_minutes: 0, done_today: [item('u1', 'Trash', 5)] }))).toBeNull();
     expect(homeLine(null)).toBeNull();
     for (const line of [homeLine(upkeep())]) expect(line).not.toMatch(/overdue|late|behind|still|only|again|yet|!/i);
+  });
+
+  it('describeItem: where a thing kept up stands, in words, with no count of what was not done', () => {
+    const at = (state, days_since, every_days = 3) => describeItem({ state, days_since, every_days });
+    expect([at('fresh', 0), at('fresh', 2), at('due', 3), at('due', 4), at('due', 7), at('over', 9), at('paused', 1), at('done_today', 0)])
+      .toEqual(['due in 3 days', 'due tomorrow', 'due today', 'due yesterday', 'due 4 days ago', 'past its longest gap', 'paused', 'done today']);
+    expect(describeItem({ state: 'a_newer_state', days_since: 1, every_days: 3 })).toBeNull();
   });
 });

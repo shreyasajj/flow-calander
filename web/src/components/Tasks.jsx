@@ -76,11 +76,12 @@ function TaskRow({ task, project, health, issue, relaxed, nextBlock, onEdit, ref
 }
 
 /**
- * The task list. With `projects` (the Projects tab, a server from 8a on) two tabs, Tasks and Projects:
- * `tab` says which is shown and `onTab` hears a choice. Without it, the list alone, as before.
+ * The task list. With `projects` (the Projects tab, a server from 8a on) and `home` (the Home tab, a
+ * server from Phase 10 on, `can.upkeep`) a tab each beside Tasks: `tab` says which is shown and `onTab`
+ * hears a choice; a tab the server cannot give shows the list. Without either, the list alone, as before.
  */
 export default function Tasks({
-  tasks, health, blocks, issues, relaxed, projectMap, refresh, notify, onEdit, onNew, onNewProject, onInbox, inboxCount = 0, inboxNote, projects = null, tab = 'tasks', onTab,
+  tasks, health, blocks, issues, relaxed, projectMap, refresh, notify, onEdit, onNew, onNewProject, onInbox, inboxCount = 0, inboxNote, projects = null, home = null, tab = 'tasks', onTab,
 }) {
   // What the plan relaxed to meet a deadline (a server from P4 on): one quiet line on the task.
   const relaxedByTask = useMemo(() => describeRelaxed(relaxed, Object.fromEntries(tasks.map((t) => [t.id, t]))), [relaxed, tasks]);
@@ -104,6 +105,8 @@ export default function Tasks({
   const done = tasks.filter((t) => t.status === 'done');
   const sortKey = (t) => nextBlockByTask[t.id]?.start_ts ?? t.deadline_ts ?? Infinity;
   const sortedOpen = [...open].sort((a, b) => sortKey(a) - sortKey(b));
+  const tabs = [['tasks', 'Tasks'], ...(projects ? [['projects', 'Projects']] : []), ...(home ? [['home', 'Home']] : [])];
+  const shownTab = tabs.some(([key]) => key === tab) ? tab : 'tasks';
 
   return (
     <div className="tasks-view">
@@ -115,14 +118,14 @@ export default function Tasks({
           <button className="btn primary" onClick={onNew}>+ New task</button>
         </div>
       </header>
-      {projects && (
+      {tabs.length > 1 && (
         <div className="tabs" role="tablist">
-          {[['tasks', 'Tasks'], ['projects', 'Projects']].map(([key, label]) => (
-            <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => onTab(key)}>{label}</button>
+          {tabs.map(([key, label]) => (
+            <button key={key} type="button" role="tab" aria-selected={shownTab === key} className={shownTab === key ? 'active' : ''} onClick={() => onTab(key)}>{label}</button>
           ))}
         </div>
       )}
-      {projects && tab === 'projects' ? projects : (
+      {shownTab === 'projects' ? projects : shownTab === 'home' ? home : (
         <div className="task-list">
           <div className="section-heading">Up next · {open.length}</div>
           {sortedOpen.length === 0 && <div className="empty">Nothing to do. Add a task and Flow will schedule it.</div>}

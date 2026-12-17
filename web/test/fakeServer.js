@@ -110,6 +110,30 @@ export function upkeepToday(over = {}) {
   };
 }
 
+/** The starter list GET /upkeep offers while nothing is kept up (server/src/upkeep.js STARTER). */
+export const UPKEEP_STARTER = [
+  ['Dishes', 1, 2, 5], ['Kitchen', 3, 6, 10], ['Laundry', 7, 10, 20], ['Bedroom', 7, 14, 10], ['Vacuuming', 7, 14, 15],
+  ['Bathroom', 7, 14, 20], ['Trash', 3, 5, 5], ['Tidying', 4, 8, 10], ['Deep clean', 30, 45, 60], ['Appliance care', 90, 120, 30],
+].map(([name, every, max, minutes]) => ({ name, every_days: every, max_days: max, minutes }));
+
+/** One item as GET /upkeep lists it (a server from Phase 10 on): Kitchen, every 3 days, due today. `over` changes any field. */
+export function upkeepItem(over = {}) {
+  return {
+    id: 'u1', name: 'Kitchen', every_days: 3, max_days: 6, minutes: 10, note: '', paused: false, last_done_at: null, state: 'due', days_since: 3, due_day: '2030-01-07', ...over,
+  };
+}
+
+/**
+ * What GET /upkeep answers: `items` (none: the starter list is offered), the budget and the load. `over`
+ * changes any field.
+ */
+export function upkeepList(items = [], over = {}) {
+  return {
+    budget_minutes: 25, load_minutes: items.length ? 4 : 0, items, today: upkeepToday({ session: [], session_minutes: 0 }),
+    ...(items.length ? {} : { starter: UPKEEP_STARTER }), ...over,
+  };
+}
+
 /** The 409 of an activation past the limit (8a), as a Response. `over` changes any field of its body. */
 export function overLimit(now = Date.now(), over = {}) {
   const body = {
