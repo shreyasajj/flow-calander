@@ -1520,3 +1520,36 @@ test('Phase 9: a choice runs the asked intent with the record chosen; one gone o
   assert.equal(runIntent(db, 'choice', { ...deps, pending: { intent: 'wait_over', text: 'the tax return is back', options: options('task', ['w1']) }, pick: { n: 1 } }).spoken, 'That one is no longer open. Nothing was changed.', 'it no longer waits');
   assert.equal(calls.length, n);
 });
+
+// ---------- Phase 9 Task 5: "that", and three changes by voice ----------
+
+const TASK_SAID = {
+  task_defer: ['move that to tomorrow', 'push it to friday', 'postpone the report until next week', 'put off that until in 3 days', 'do that tomorrow', 'do the report on monday',
+    'Not today.', 'move it till in two days', 'Actually, move that to tomorrow'],
+  task_file: ['add that to the flow project', 'put it under docker', 'file the report in garden shed', 'move that into the flow project'],
+  task_done: ['mark that done', 'mark the report as done', 'check it off as done', 'mark that complete', 'I finished the report', "I've finished the report", 'the report is done', 'this is finished'],
+  undo: ['I changed my mind'],
+  resume: ["let's continue where we left off", 'continue where I left off'],
+};
+const TASK_THOUGHTS = ['not today thanks I am busy', 'push it to the limit', 'do that in 400 days', 'i finished', 'mark that'];
+
+test('Phase 9: each phrasing of "that" and the three changes is recognised, and its near misses are not', () => {
+  for (const [intent, list] of Object.entries(TASK_SAID)) for (const s of list) assert.equal(matchIntent(s), intent, s);
+  for (const s of TASK_THOUGHTS) assert.equal(matchIntent(s), null, s);
+  // "That's done" stays the focus form; resolveIntent reads it as the subject done when no session is open.
+  for (const s of ["that's done", 'it is finished', 'i finished it']) assert.equal(matchIntent(s), 'focus_done', s);
+});
+
+test('Phase 9: a reference is always a command; a name only when it fits a task whole; a filing only when a project is named whole', () => {
+  const { db } = portfolio();
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('r', 'Report', 2), ('b', 'Read the book', 3)").run();
+  const r = (s) => resolveIntent(db, matchIntent(s), s, NOW);
+  for (const s of ['move that to tomorrow', 'mark that done', 'not today', "that's done", 'add that to the docker project']) assert.ok(r(s), s);
+  for (const s of ['add that to the list', 'put that in the fridge', 'dinner is done', 'I finished the book', 'move the sofa to tomorrow', 'mark the garden done',
+    'move the sofa to the garage tomorrow', 'move that to the garage at noon tomorrow']) assert.equal(r(s), null, s);
+  assert.equal(r('I finished read the book'), 'task_done');
+  assert.equal(r('file the report under docker'), 'task_file');
+  assert.equal(r('file the report under the garden'), null, 'a part of a project name');
+  const during = portfolio({ session: true });
+  assert.equal(resolveIntent(during.db, 'focus_done', "that's done", NOW), 'focus_done', 'with a session open, the session ends');
+});

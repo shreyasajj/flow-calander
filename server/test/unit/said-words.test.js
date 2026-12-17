@@ -3,7 +3,7 @@
 // mark, under 60 words with three options.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { whichWords, manyWords, CANCELLED, GONE, UNCHANGED, GO_BACK, TITLE_WORDS } from '../../src/said-words.js';
+import { whichWords, manyWords, CANCELLED, GONE, UNCHANGED, GO_BACK, TITLE_WORDS, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, fileWords, doneWords, deferSummary, fileSummary } from '../../src/said-words.js';
 import { NEVER } from '../../src/nudge-words.js';
 import { seeded } from '../support/plan-corpus.js';
 
@@ -32,5 +32,45 @@ test('AS15: over 300 generated option titles, no word of the list outside a titl
       assert.ok(s.split(/\s+/).length < 60, `seed ${seed}: ${s}`);
       assert.ok(!never.test(outside(s)) && !outside(s).includes('!'), `seed ${seed}: ${s}`);
     }
+  }
+});
+
+test('a day said: tomorrow, a weekday is the next such day, next week, in 3 days; today clears; in 400 days is none', () => {
+  process.env.TZ = 'UTC';
+  const MONDAY = Date.UTC(2030, 0, 7, 15);
+  const day = (d) => Date.UTC(2030, 0, d);
+  assert.deepEqual(dayOf('tomorrow', MONDAY), { ts: day(8) });
+  assert.deepEqual(dayOf('friday', MONDAY), { ts: day(11) });
+  assert.deepEqual(dayOf('on monday', MONDAY), { ts: day(14) }, 'never today');
+  assert.deepEqual(dayOf('next week', MONDAY), { ts: day(14) });
+  assert.deepEqual(dayOf('in 3 days', MONDAY), { ts: day(10) });
+  assert.deepEqual(dayOf('in one day', MONDAY), { ts: day(8) });
+  assert.deepEqual(dayOf('in 366 days', MONDAY), { ts: Date.UTC(2031, 0, 8) });
+  assert.deepEqual(dayOf('today', MONDAY), { ts: null });
+  assert.equal(dayOf('in 400 days', MONDAY), null);
+  assert.equal(dayOf('in 0 days', MONDAY), null);
+  assert.ok(new RegExp(`^(?:${DAY_SAID})$`).test('in twelve days'));
+});
+
+test('the words of "that" and the three changes', () => {
+  process.env.TZ = 'UTC';
+  const NOW = Date.UTC(2030, 0, 7, 15);
+  const task = (fields) => ({ title: 'Report', earliest_start_ts: null, ...fields });
+  assert.equal(NO_SUBJECT, 'I do not know what ‘that’ is. Nothing was changed.');
+  assert.equal(EVENT_SUBJECT, 'That is an event. By voice I change tasks, not events. Nothing was changed.');
+  assert.equal(pastDateWords('Report', Date.UTC(2030, 0, 10, 12), NOW), '‘Report’ is due Thursday. I have not moved it past that.');
+  assert.equal(pastDateWords('Report', Date.UTC(2030, 0, 7, 18), NOW), '‘Report’ is due today. I have not moved it past that.');
+  assert.equal(deferWords(task({ earliest_start_ts: Date.UTC(2030, 0, 8) }), NOW, null), '‘Report’ will not be planned before tomorrow. Say ‘undo that’ to go back.');
+  assert.equal(deferWords(task({ earliest_start_ts: Date.UTC(2030, 0, 21) }), NOW, 'hard_deadline_miss'), '‘Report’ will not be planned before Monday 21 January. It does not fit before its date. Say ‘undo that’ to go back.');
+  assert.equal(deferWords(task(), NOW, 'no_room_in_horizon'), '‘Report’ may start any day. No free time is left for it in the plan. Say ‘undo that’ to go back.');
+  assert.equal(deferWords(task(), NOW, 'locked_conflict'), '‘Report’ may start any day. Say ‘undo that’ to go back.');
+  assert.equal(fileWords(task(), 'Flow', ''), '‘Report’ is now in ‘Flow’. Say ‘undo that’ to go back.');
+  assert.equal(doneWords(task()), 'Marked ‘Report’ done. Say ‘undo that’ to go back.');
+  assert.equal(deferSummary('Report', Date.UTC(2030, 0, 18)), '‘Report’ not before Friday 18 January');
+  assert.equal(deferSummary('Report', null), '‘Report’ may start any day');
+  assert.equal(fileSummary('Report', 'Flow'), '‘Report’ filed under ‘Flow’');
+  const never = new RegExp(`\\b(?:${NEVER.join('|')})\\b`, 'i');
+  for (const s of [NO_SUBJECT, EVENT_SUBJECT, pastDateWords('x', NOW, NOW), deferWords(task(), NOW, 'hard_deadline_miss'), fileWords(task(), 'x', ''), doneWords(task())]) {
+    assert.ok(!never.test(s.replace(/‘[^’]*’/g, '‘’')) && !s.includes('!'), s);
   }
 });

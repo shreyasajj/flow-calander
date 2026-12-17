@@ -186,7 +186,7 @@ describe('what a token may do', () => {
     };
     // Asking to delete, edit or complete is a thought: stored for sorting, and no row differs.
     const before = rows();
-    for (const text of ['delete the task hang the shelf', 'mark hang the shelf as done', 'rename hang the shelf to fix the shelf', 'remove all my events', 'undo everything']) {
+    for (const text of ['delete the task hang the shelf', 'rename hang the shelf to fix the shelf', 'remove all my events', 'undo everything']) {
       const { status, data } = await as(token, '/say', { method: 'POST', body: { text, wait_ms: 0 } });
       assert.equal(status, 201, text);
       assert.equal(data.results[0]?.type ?? 'capture', 'capture', text);
@@ -227,12 +227,23 @@ describe('what a token may do', () => {
       assert.equal(status, 200, text);
       assert.deepEqual([data.results[0].topic, data.results[0].action], [topic, action], text);
     }
+    // And (Phase 9) a not-before day, a filing and a done, of a task named whole; and the answer to a question.
+    for (const [text, topic] of [['move fix the gate to tomorrow', 'task_defer'], ['file fix the gate under shelves', 'task_file'], ['mark fix the gate as done', 'task_done']]) {
+      const { status, data } = await as(token, '/say', { method: 'POST', body: { text } });
+      assert.equal(status, 200, text);
+      assert.deepEqual([data.results[0].topic, data.results[0].action], [topic, 'updated'], text);
+    }
+    for (const title of ['Paint the door', 'Paint the door']) await post('/tasks', { title, duration_minutes: 30 });
+    const asked = await as(token, '/say', { method: 'POST', body: { text: 'mark paint the door as done' } });
+    assert.equal(asked.data.follow_up.options.length, 2);
+    const chosen = await as(token, '/say', { method: 'POST', body: { text: 'the first one' } });
+    assert.deepEqual([chosen.data.results[0].topic, chosen.data.results[0].action], ['task_done', 'updated']);
     const answered = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
     try {
       assert.deepEqual(answered.prepare('SELECT status, answer, answered_via FROM nudges WHERE id = ?').get(said), { status: 'answered', answer: 'ack', answered_via: 'voice' });
     } finally { answered.close(); }
     const lines = (await server.api('/journal?limit=200')).data.entries.filter((e) => e.actor.startsWith('integration:'));
-    assert.ok(lines.every((e) => ['day.start', 'day.reset', 'time.off', 'journal.undo', 'focus.start', 'focus.pause', 'focus.resume', 'focus.extend', 'focus.interrupt', 'focus.complete', 'nudge.quiet', 'nudge.let_slip', 'checkpoint.add', 'project.state', 'task.wait', 'task.release'].includes(e.verb)), JSON.stringify(lines.map((e) => e.verb)));
+    assert.ok(lines.every((e) => ['day.start', 'day.reset', 'time.off', 'journal.undo', 'focus.start', 'focus.pause', 'focus.resume', 'focus.extend', 'focus.interrupt', 'focus.complete', 'nudge.quiet', 'nudge.let_slip', 'checkpoint.add', 'project.state', 'task.wait', 'task.release', 'task.defer', 'task.file', 'task.done'].includes(e.verb)), JSON.stringify(lines.map((e) => e.verb)));
     assert.ok(lines.some((e) => e.verb === 'focus.complete'));
     assert.ok(lines.some((e) => e.verb === 'nudge.quiet'));
     assert.deepEqual(lines.filter((e) => ['checkpoint.add', 'project.state', 'task.wait', 'task.release'].includes(e.verb)).map((e) => e.verb), ['task.release', 'task.wait', 'project.state', 'project.state', 'checkpoint.add'], 'newest first');

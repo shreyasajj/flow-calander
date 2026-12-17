@@ -26,6 +26,8 @@ const ACTS = {
   checkpoint: 'checkpoint.add', project_pause: 'project.state', project_activate: 'project.state',
   // 8b: a wait said and ended, and a follow-up answered.
   wait_on: 'task.wait', wait_over: 'task.release', nudge_arrived: 'task.release', nudge_later: 'task.wait',
+  // Phase 9: not before a day, under a project, done.
+  task_defer: 'task.defer', task_file: 'task.file', task_done: 'task.done',
 };
 /**
  * Commands that write: done once per sentence. Not "undo that": said again it takes back the newest
@@ -33,7 +35,7 @@ const ACTS = {
  */
 const ONCE = new Set(['choice', 'day_start', 'day_reset', 'time_off', 'focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend',
   'nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'nudge_start', 'quiet_on', 'quiet_off', 'checkpoint', 'project_pause', 'project_activate',
-  'wait_on', 'wait_over', 'nudge_arrived', 'nudge_later']);
+  'wait_on', 'wait_over', 'nudge_arrived', 'nudge_later', 'task_defer', 'task_file', 'task_done']);
 /** Commands that change something. */
 const WRITES = new Set([...ONCE, 'undo']);
 /** A command that changes something is carried out only when it was said at most this long before it arrived. */
@@ -46,7 +48,8 @@ export const LATE_COMMAND_MS = 2 * 60 * 1000;
  *   obligations(now), check(now, query), explain(now) (today.js, bound to the database),
  *   reset(now, who), take(now, query, who), undo(id, now, who) } (reset.js, time-off.js, undo.js; who = { actor, captureId }),
  *   answerNudge(now, { id, verb }, who), quiet(now, body, who) (nudge-store.js, via voice), dayClear(now) (briefing.js: a sentence or null),
- *   wait(now, id, body, who), release(now, id, who) (nudge-store.js waitOn, endWait), loops(now) (loops-store.js readOpenLoops)
+ *   wait(now, id, body, who), release(now, id, who) (nudge-store.js waitOn, endWait), loops(now) (loops-store.js readOpenLoops),
+ *   changeTask(now, task, body, who, edit) (tasks-store.js changeTask, planned again)
  * @returns {Promise<{ status: number, body: object, changesFrom?: number }>}   never throws for a valid
  *   request. `changesFrom` (a command): the connection's total of changed rows once the command row
  *   was stored; only what was written after it (a day started) is a change clients need to learn of.
@@ -72,14 +75,14 @@ export async function say(db, body, headerKey, principal, deps) {
   // answered as what was stored.
   if (capture.kind === 'command') {
     const changesFrom = dataChanges(db);
-    const { ask, answered, ...reply } = commandReply(db, request, capture, duplicate, actor, deps, changesFrom, { asked, pick });
+    const { ask, keep, answered, ...reply } = commandReply(db, request, capture, duplicate, actor, deps, changesFrom, { asked, pick });
     // After every answer: what "that" now is (said-context.js), written uncounted; a question asked
     // waits PENDING_MS for its answer; an answer keeps the question, answered, so a second answer acts no more.
     const answer = reply.body.results ?? [];
     const line = db.prepare("SELECT entity_type AS type, entity_id AS id FROM journal WHERE capture_id = ? AND kind = 'action' AND undone_at IS NULL ORDER BY ts DESC, rowid DESC LIMIT 1").get(capture.id);
     const topic = answer.find((r) => r.type === 'answer')?.topic ?? null;
     const now = deps.now();
-    const pending = ask ? { intent: topic, text: capture.text, options: ask, until: now + PENDING_MS }
+    const pending = ask ? { intent: topic, text: capture.text, options: ask, until: now + PENDING_MS, ...(keep ? { keep } : {}) }
       : answered ? { ...asked, answered: asked.answered ?? capture.id } : null;
     remember(db, now, { captureId: capture.id, subject: topic ? subjectOfAnswer(topic, answer, line ? { entity: line } : null) : null, pending });
     if (ask) reply.body.follow_up = { question: 'Which one?', expects: 'choice', until: pending.until, options: ask };
@@ -134,7 +137,7 @@ function commandReply(db, request, capture, duplicate, actor, deps, changesFrom,
     return { status: 200, changesFrom, answered: commanded === 'choice', body: replyEnvelope({ spoken, capture: stored, results: [{ type: 'answer', action: 'none', topic: commanded, items: [], data: { journal: line } }] }) };
   }
   try {
-    const { spoken, results, ask } = runIntent(db, commanded, {
+    const { spoken, results, ask, keep } = runIntent(db, commanded, {
       now: deps.now(), text: capture.text, pending: asked, pick,
       startDay: (now, options) => deps.startDay(now, { ...options, ...who }),
       today: deps.today, obligations: deps.obligations, check: deps.check, explain: deps.explain, briefing: deps.briefing,
@@ -143,10 +146,11 @@ function commandReply(db, request, capture, duplicate, actor, deps, changesFrom,
       checkpoint: (now, body) => deps.checkpoint(now, { ...body, capture_id: capture.id }, who), projectState: (now, id, body) => deps.projectState(now, id, body, who),
       answerNudge: (now, answer) => deps.answerNudge(now, answer, who), quiet: (now, body) => deps.quiet(now, body, who), dayClear: deps.dayClear,
       wait: (now, id, body) => deps.wait(now, id, body, who), release: (now, id) => deps.release(now, id, who), loops: deps.loops,
+      changeTask: (now, task, body, edit) => deps.changeTask(now, task, body, who, edit),
     });
     const scheduleChanges = commanded === 'day_start' ? dayChanges(db, results[0].action === 'started' && 'day.started')
       : verb ? dayChanges(db, results[0].action !== 'none' && verb) : undefined;
-    return { status: 200, changesFrom, ask, answered: commanded === 'choice', body: replyEnvelope({ spoken, capture: stored, results, ...(scheduleChanges ? { scheduleChanges } : {}) }) };
+    return { status: 200, changesFrom, ask, keep, answered: commanded === 'choice', body: replyEnvelope({ spoken, capture: stored, results, ...(scheduleChanges ? { scheduleChanges } : {}) }) };
   } catch {
     if (verb) {
       note(db, { actor, verb, summary: `Could not carry out ‘${capture.text}’`, captureId: capture.id }, { makeId: deps.makeId, now: deps.now });

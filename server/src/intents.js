@@ -13,12 +13,14 @@
 import { UndoError, describeBlocked } from './undo.js';
 import { theOne, offers, needsYou, repeatOne, whyOne, noneSaid, answerOne, quietByVoice } from './nudge-voice.js';
 import { sayTime, midnight, dayWords, atTime, untilTime, list, q, minutesWords, capital, reasonWords } from './words.js';
-import { matchProject, listWords, stateWords, keptWords, KEPT_AS_THOUGHT, nothingNotedWords, NO_SUCH_PROJECT, manyWords, resumeView } from './portfolio.js';
-import { readResume, ProjectError, RECENT_STOP_MS } from './projects-store.js';
+import { matchProject, listWords, stateWords, keptWords, KEPT_AS_THOUGHT, nothingNotedWords, NO_SUCH_PROJECT, manyWords, resumeView, notPlannedSaid } from './portfolio.js';
+import { readResume, ProjectError, RECENT_STOP_MS, withNotPlanned } from './projects-store.js';
+import { readPlan } from './plan-store.js';
 import { waitSaid, waitingListWords, NO_OPEN_TASK, TWO_WAYS } from './waiting.js';
 import { GROUPS } from './loops.js';
-import { bare, nameFit, plainWords, decide } from './naming.js';
-import { whichWords, manyWords as manyCalled, CANCELLED, GONE } from './said-words.js';
+import { bare, nameFit, plainWords, decide, refersTo } from './naming.js';
+import { whichWords, manyWords as manyCalled, CANCELLED, GONE, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, fileWords, doneWords, deferSummary, fileSummary } from './said-words.js';
+import { subjectOf } from './said-context.js';
 
 /** "9 AM", "9:30 AM", "12 PM" (words.js): kept here for those that read it from here. */
 export { sayTime };
@@ -30,11 +32,11 @@ const NAMED_LATER = 3;
 const NAMED_ALL_DAY = 2;
 const NEXT_WINDOW_DAYS = 7;
 
-const LEADING = new Set(['hey', 'ok', 'okay', 'flow', 'please']);
+const LEADING = new Set(['hey', 'ok', 'okay', 'flow', 'please', 'actually']);
 
 /**
  * Lower case, apostrophes removed, punctuation to spaces, spaces collapsed, a leading "hey", "ok",
- * "flow" or "please" and a trailing "please" removed.
+ * "flow", "please" or "actually" (Phase 9) and a trailing "please" removed.
  */
 export function normalizeUtterance(text) {
   const words = String(text ?? '').toLowerCase().replace(/['’`]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter(Boolean);
@@ -68,7 +70,7 @@ const CHECKPOINT = /^(?:checkpoint|save my progress|note for next time)(?: (.+))
 const CHECKPOINT_ALONE = /^(?:checkpoint|save my progress)$/;
 const NOTE_WORDS = 3;
 const PROJECT_PATTERNS = [
-  ['resume', /^(?:where was i|where did i leave off)(?: (?:on|with) .+)?$|^catch me up on .+$/, LONG],
+  ['resume', /^(?:where was i|where did i leave off)(?: (?:on|with) .+)?$|^catch me up on .+$|^(?:lets )?continue where (?:we|i) left off$/, LONG],
   ['projects', /^(?:what are my projects|what am i working on|how many projects (?:do i have|are active))$/],
   ['project_pause', /^(?:pause (?:the )?project .+|put .+ on hold)$/, LONG],
   ['project_activate', /^(?:activate|resume) (?:the )?project .+$/, LONG],
@@ -85,6 +87,47 @@ const WAIT_ON = [new RegExp(`^(?:im|i am) waiting (?:on|for) (.+?)${ASK}$`), new
 const WAIT_OVER = /^(?:(.+) (?:is back|is here|came|arrived)|i got (.+?)(?: back)?|i have (.+) back|(?:im|i am) no longer waiting (?:on|for) (.+))$/;
 const NUDGE_LATER = /^(?:ask me )?in a week$/;
 
+/**
+ * Phase 9 Task 5: "that", and three changes by voice, each matched before another day is looked for
+ * (the day said is the change). X is a reference ("that", "it", "this", "that one") or a name; D a
+ * day said (said-words.js dayOf). Whole sentences only; at most TASK_WORDS words.
+ */
+const TASK_WORDS = 20;
+const TASK_FORMS = [
+  ['task_defer', new RegExp(`^(?:move|push|postpone|put off) (.+?) (?:to|until|till) (${DAY_SAID})$`)],
+  // "Do I have time …" is a question, not a day for a task.
+  ['task_defer', new RegExp(`^do (?!(?:i|you|we) )(.+?) (${DAY_SAID})$`)],
+  ['task_defer', /^not (today)$/],
+  ['task_file', /^(?:add|put|file|move) (.+?) (?:to|under|in|into) (?:the )?(.+?)(?: project)?$/],
+  ['task_done', /^(?:mark|check) (.+?) (?:as |off as )?(?:done|finished|complete)$/],
+  ['task_done', /^(?:i|ive|i have) finished (.+)$/],
+  ['task_done', /^(.+) is (?:done|finished)$/],
+];
+/** "That's done", "it's done", "I finished it": a session's end while one is open, else the subject done. */
+const DONE_SAID = /^(?:(?:thats|its|that is|it is) (?:done|finished)|i finished it)$/;
+
+/**
+ * What a sentence of TASK_FORMS says: { intent, ref (a reference word was used), name, day?, project? },
+ * or null. "Not today" is the subject, tomorrow; "that's done" (DONE_SAID) the subject done.
+ */
+function taskSaid(sentence) {
+  if (DONE_SAID.test(sentence)) return { intent: 'task_done', ref: true, name: 'that' };
+  if (sentence.split(' ').length > TASK_WORDS) return null;
+  for (const [intent, pattern] of TASK_FORMS) {
+    const m = sentence.match(pattern);
+    if (!m) continue;
+    if (intent === 'task_defer') {
+      if (m[1] === 'today') return { intent, ref: true, name: 'that', day: 'tomorrow' };
+      return { intent, ref: refersTo(m[1]), name: m[1], day: m[2] };
+    }
+    if (intent === 'task_file') return { intent, ref: refersTo(m[1]), name: m[1], project: m[2] };
+    return { intent, ref: refersTo(m[1]), name: m[1] };
+  }
+  return null;
+}
+/** The open projects a name said names whole. */
+const projectsCalled = (db, name) => projectRows(db).filter((p) => OPEN_STATES.has(p.status) && nameFit(plainWords(p.name), name) === 'whole');
+
 const PATTERNS = [
   ['plan_today', new RegExp('^(?:'
     + '(?:whats|what is) (?:my|the) (?:plan|schedule|agenda)(?:(?: for)? today)?'
@@ -100,7 +143,7 @@ const PATTERNS = [
   ['day_start', /^(?:(?:im|i am) (?:awake|up)(?: now)?|i (?:just )?woke up|good morning|(?:lets )?start (?:my|the) day|(?:im|i am) starting (?:my|the) day)$/],
   // P6: commands that change the plan, each one act. "Reset" alone, "undo" alone, "clear the gutters" are thoughts.
   ['day_reset', /^(?:(?:reset|replan|rebuild|reorganize|reorganise) (?:my|the) day|(?:reorganize|reorganise|replan|redo) the rest of (?:my|the) day|plan the rest of (?:my|the|today) (?:day )?again|plan today again)$/],
-  ['undo', /^(?:undo that|undo (?:the|my) last (?:thing|change|one)|take that back|undo what you (?:just )?did|i didnt mean that)$/],
+  ['undo', /^(?:undo that|undo (?:the|my) last (?:thing|change|one)|take that back|undo what you (?:just )?did|i didnt mean that|i changed my mind)$/],
   ['time_off', new RegExp('^(?:'
     + 'clear (?:my|the) (?:evening|night)'
     + '|(?:im|i am) taking (?:tonight|the evening) off'
@@ -201,6 +244,15 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
   }
   if (intent === 'project_pause' && ON_HOLD.test(sentence)) return projectRows(db).some((p) => nameFit(plainWords(p.name), sentence.match(ON_HOLD)[1]) === 'whole') ? intent : null;
   if (intent === 'time_for') return open?.state === 'running' && EXTEND.test(sentence) && !/\boff\b/.test(sentence) ? 'focus_extend' : intent;
+  // Phase 9: a reference is always answered (even with nothing to refer to: never a thought); a name
+  // only when it fits a task whole; a filing only when a project is named whole.
+  if (intent.startsWith('task_')) {
+    const said = taskSaid(sentence);
+    if (intent === 'task_file' && !projectsCalled(db, said.project).length) return null;
+    return said.ref || tasksNamed(db, said.name, true).length ? intent : null;
+  }
+  // "That's done" with no session open: the subject is marked done.
+  if (intent === 'focus_done' && !open && DONE_SAID.test(sentence)) return 'task_done';
   if (!intent.startsWith('focus_')) return intent;
   if (intent === 'focus_start') {
     const name = nameOf(sentence);
@@ -257,6 +309,9 @@ export function matchIntent(text) {
   if (note) return note[1] && note[1].split(' ').length >= NOTE_WORDS ? 'checkpoint' : null;
   if (NUDGE_LATER.test(sentence)) return 'nudge_later';
   if (words <= WAIT_WORDS && waitWords(sentence)) return 'wait_on';
+  // "That's done" is the focus form's while a session is open (resolveIntent).
+  const task = DONE_SAID.test(sentence) ? null : taskSaid(sentence);
+  if (task && (task.intent !== 'task_defer' || dayOf(task.day, 0) !== null)) return task.intent;
   if (OTHER_DAY.test(sentence)) return null;
   return [...PROJECT_PATTERNS, ...PATTERNS].find(([, pattern, max = MAX_WORDS]) => words <= max && pattern.test(sentence))?.[0] ?? null;
 }
@@ -651,7 +706,7 @@ function choiceAnswer(db, deps) {
   const option = pending.options.find((o) => o.n === pick.n);
   const row = stillFits(db, pending.intent, option);
   if (!row) return none(GONE, { gone: { type: option.type, id: option.id } });
-  const target = option.type === 'task' ? { taskId: row.id } : { projectId: row.id };
+  const target = { ...pending.keep, ...(option.type === 'task' ? { taskId: row.id } : { projectId: row.id }) };
   return runIntent(db, pending.intent, { ...deps, text: pending.text, target });
 }
 
@@ -712,6 +767,58 @@ function focusAnswer(db, intent, text, deps) {
   }[intent]();
   return { spoken, topic: intent, action: 'updated', items, data };
 }
+
+// ---------- Phase 9 Task 5: "that", and three changes by voice ----------
+
+/**
+ * Not before a day, under a project, or done, by voice: the task the sentence names whole, the subject
+ * (a reference), or the option chosen (deps.target). Each sets one thing, through deps.changeTask(now,
+ * task, body) (tasks-store.js changeTask, bound to the sentence; it plans again).
+ */
+function taskAnswer(db, intent, text, deps) {
+  const { now } = deps;
+  const none = (spoken, data = null) => ({ spoken, topic: intent, action: 'none', items: [], data });
+  const said = taskSaid(normalizeUtterance(text));
+  let task;
+  if (deps.target?.taskId) task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(deps.target.taskId);
+  else if (said.ref) {
+    const subject = subjectOf(db, now);
+    if (!subject) return none(NO_SUBJECT, { code: 'no_subject' });
+    if (subject.type === 'event') return none(EVENT_SUBJECT, { code: 'event' });
+    task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(subject.id);
+  } else {
+    const whole = tasksNamed(db, said.name, true);
+    if (whole.length > 1) return askOrMany(intent, whole, 'task');
+    task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(whole[0].id);
+  }
+  const items = [taskItem(task.id, task.title, null, null)];
+  let body;
+  let edit;
+  if (intent === 'task_defer') {
+    const start = dayOf(said.day, now);
+    // A date is not passed (AS7): a start after the day of the task's own date is refused.
+    if (start.ts !== null && task.deadline_ts != null && start.ts > midnight(task.deadline_ts)) return { ...none(pastDateWords(task.title, task.deadline_ts, now), { code: 'past_date', task_id: task.id }), items };
+    body = { earliest_start_ts: start.ts };
+    edit = { verb: 'task.defer', summary: deferSummary(task.title, start.ts) };
+  } else if (intent === 'task_file') {
+    const called = deps.target?.projectId ? [{ id: deps.target.projectId }] : projectsCalled(db, said.project);
+    if (called.length > 1) return { ...askOrMany(intent, called, 'project'), keep: { taskId: task.id } };
+    body = { project_id: called[0].id };
+    edit = { verb: 'task.file', summary: fileSummary(task.title, db.prepare('SELECT name FROM projects WHERE id = ?').get(called[0].id).name) };
+  } else body = { status: 'done' };
+  const out = deps.changeTask(now, task, body, edit);
+  const data = { task_id: task.id, journal: out.journal };
+  if (!out.journal) return { ...none(`${capital(sameWords(intent, task))} ${UNCHANGED}`, data), items };
+  const after = withNotPlanned(db, db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id));
+  // What the plan now says of it: an issue that names it, or that it is not planned.
+  const issue = readPlan(db).issues.find((i) => i.task_id === task.id)?.kind ?? null;
+  const spoken = intent === 'task_defer' ? deferWords(after, now, issue)
+    : intent === 'task_file' ? fileWords(after, db.prepare('SELECT name FROM projects WHERE id = ?').get(after.project_id).name, notPlannedSaid(after.not_planned ? [{ title: after.title, not_planned: after.not_planned }] : []))
+      : doneWords(after);
+  return { spoken, topic: intent, action: 'updated', items, data };
+}
+/** A change that changed nothing (it was so already). */
+const sameWords = (intent, task) => ({ task_defer: `${q(task.title)} already starts so.`, task_file: `${q(task.title)} is already there.`, task_done: `${q(task.title)} is already done.` }[intent]);
 
 // ---------- 8a: projects and notes by voice ----------
 
@@ -1002,6 +1109,10 @@ const COMMANDS = {
   // 8b: a wait said, and ended.
   wait_on: (db, text, deps) => waitAnswer(db, 'wait_on', text, deps),
   wait_over: (db, text, deps) => waitAnswer(db, 'wait_over', text, deps),
+  // Phase 9: not before a day, under a project, done.
+  task_defer: (db, text, deps) => taskAnswer(db, 'task_defer', text, deps),
+  task_file: (db, text, deps) => taskAnswer(db, 'task_file', text, deps),
+  task_done: (db, text, deps) => taskAnswer(db, 'task_done', text, deps),
   ...Object.fromEntries(['focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend']
     .map((intent) => [intent, (db, text, deps) => focusAnswer(db, intent, text, deps)])),
 };
@@ -1067,8 +1178,8 @@ export function runIntent(db, intent, deps) {
   }
   if (intent === 'choice') return choiceAnswer(db, deps);
   if (COMMANDS[intent]) {
-    const { spoken, topic, action, items, data, ask } = COMMANDS[intent](db, deps.text ?? '', deps);
-    return { spoken, results: [{ type: 'answer', action, topic, items, data }], ...(ask ? { ask } : {}) };
+    const { spoken, topic, action, items, data, ask, keep } = COMMANDS[intent](db, deps.text ?? '', deps);
+    return { spoken, results: [{ type: 'answer', action, topic, items, data }], ...(ask ? { ask } : {}), ...(keep ? { keep } : {}) };
   }
   if (QUESTIONS[intent]) {
     const { spoken, topic, items, data } = QUESTIONS[intent](deps.text ?? '', deps);

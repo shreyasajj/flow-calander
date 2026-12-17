@@ -70,7 +70,7 @@ const NAMES_ONE = new Set(['next_action', 'whats_next', 'resume']);
 export function subjectOfAnswer(intent, results, line) {
   if (line?.entity?.type === 'task') return { type: 'task', id: line.entity.id };
   const answer = results?.find((r) => r.type === 'answer');
-  if (!answer || !(NAMES_ONE.has(intent) || intent.startsWith('focus_') || intent.startsWith('wait_'))) return null;
+  if (!answer || !(NAMES_ONE.has(intent) || intent.startsWith('focus_') || intent.startsWith('wait_') || intent.startsWith('task_'))) return null;
   if (intent === 'resume') return answer.data?.task_id ? { type: 'task', id: answer.data.task_id } : null;
   const items = answer.items ?? [];
   return items.length === 1 ? { type: items[0].type, id: items[0].id } : null;

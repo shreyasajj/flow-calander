@@ -18,7 +18,7 @@ import { listEvents, getSeries, repeatInfo, seriesFromEvent, seriesDay, createSe
 import { trimTrailingSlashes } from './url.js';
 import { normalizeTask, normalizeTravel, insertTask } from './tasks.js';
 import { WaitError } from './waiting.js';
-import { taskFromBody, changeTask } from './tasks-store.js';
+import { taskFromBody, changeTask, changeTaskBy } from './tasks-store.js';
 import { installCapture } from './routes/capture.js';
 import { installAuth, installTokens } from './routes/auth.js';
 import { installSchedule } from './routes/schedule.js';
@@ -155,6 +155,8 @@ installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replan
     // 8b: a wait said, and ended, by voice.
     wait: (now, id, body, who) => waitOn(db, now, planDeps, id, body, who),
     release: (now, id, who) => endWait(db, now, planDeps, id, who),
+    // Phase 9: not before a day, under a project, done, by voice: the page's own update.
+    changeTask: (now, task, body, who, edit) => changeTaskBy(db, now, planDeps, task, body, who, edit),
   } });
 
 /** A refused task write: 400, with `code` and `fields` when one field says why (a wait). */

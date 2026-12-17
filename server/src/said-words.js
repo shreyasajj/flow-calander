@@ -26,3 +26,70 @@ export function whichWords(titles) {
 export const manyWords = (n, what = 'task') => (what === 'project' ? `${n} projects are called that. Say its whole name.` : `${n} tasks are called that. Say its whole title.`);
 export const CANCELLED = `OK. ${UNCHANGED}`;
 export const GONE = `That one is no longer open. ${UNCHANGED}`;
+
+// ---------- Task 5: "that", and a day said ----------
+
+const DAY = 24 * 60 * 60 * 1000;
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const NUMBER_WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+/** The days a sentence may say (as normalised words), for a pattern. */
+export const DAY_SAID = `today|tomorrow|next week|in (?:\\d+|${NUMBER_WORDS.join('|')}) days?|(?:on )?(?:${WEEKDAYS.join('|')})`;
+/** The most days "in N days" may say. */
+export const DAYS_MAX = 366;
+
+/** The start of the day `days` on from `now`, on the server's clock (the planning zone). */
+const dayStart = (now, days) => {
+  const d = new Date(now);
+  d.setDate(d.getDate() + days);
+  return d.setHours(0, 0, 0, 0);
+};
+/**
+ * The day a sentence said, from `now`: { ts } the start of that day ("today": { ts: null }, the start
+ * cleared); "tomorrow"; a weekday is the next such day (never today); "next week" seven days on; "in N
+ * days" (1 to 366). Anything else: null.
+ */
+export function dayOf(said, now) {
+  if (said === 'today') return { ts: null };
+  if (said === 'tomorrow') return { ts: dayStart(now, 1) };
+  if (said === 'next week') return { ts: dayStart(now, 7) };
+  const weekday = WEEKDAYS.indexOf(said.replace(/^on /, ''));
+  if (weekday >= 0) return { ts: dayStart(now, ((weekday - new Date(now).getDay() + 7) % 7) || 7) };
+  const n = said.match(/^in (\S+) days?$/)[1];
+  const days = /^\d+$/.test(n) ? Number(n) : NUMBER_WORDS.indexOf(n) + 1;
+  return days >= 1 && days <= DAYS_MAX ? { ts: dayStart(now, days) } : null;
+}
+
+/** "Friday", "tomorrow", "Friday 18 December" (more than a week on). */
+const dayName = (ts, now) => {
+  const days = Math.round((dayStart(ts, 0) - dayStart(now, 0)) / DAY);
+  const d = new Date(ts);
+  const weekday = d.toLocaleDateString('en-US', { weekday: 'long' });
+  if (days === 0) return 'today';
+  if (days === 1) return 'tomorrow';
+  return days < 7 ? weekday : `${weekday} ${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'long' })}`;
+};
+/** The same day in full, for a line: "Friday 18 December". */
+const dateName = (ts) => {
+  const d = new Date(ts);
+  return `${d.toLocaleDateString('en-US', { weekday: 'long' })} ${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'long' })}`;
+};
+
+export const NO_SUBJECT = `I do not know what ‘that’ is. ${UNCHANGED}`;
+export const EVENT_SUBJECT = `That is an event. By voice I change tasks, not events. ${UNCHANGED}`;
+/** A start after the task's own date is refused. */
+export const pastDateWords = (title, due, now) => `${q(title)} is due ${dayName(due, now)}. I have not moved it past that.`;
+/** What the plan says of a task after its change: an issue that names it. */
+const ISSUE_SAID = {
+  hard_deadline_miss: 'It does not fit before its date.', window_too_small: 'It does not fit before its date.',
+  no_room_in_horizon: 'No free time is left for it in the plan.',
+};
+const issueSaid = (kind) => (kind && ISSUE_SAID[kind] ? ` ${ISSUE_SAID[kind]}` : '');
+/** After a start set or cleared. */
+export const deferWords = (task, now, issue) => `${task.earliest_start_ts === null ? `${q(task.title)} may start any day.` : `${q(task.title)} will not be planned before ${dayName(task.earliest_start_ts, now)}.`}${issueSaid(issue)} ${GO_BACK}`;
+/** After a filing: and when its project is not active, that it is not planned. */
+export const fileWords = (task, project, notPlanned) => `${q(task.title)} is now in ${q(project)}.${notPlanned ? ` ${notPlanned}` : ''} ${GO_BACK}`;
+/** After a task marked done. */
+export const doneWords = (task) => `Marked ${q(task.title)} done. ${GO_BACK}`;
+/** The lines of a start set or cleared, and of a filing: none of a task's other words. */
+export const deferSummary = (title, ts) => (ts === null ? `${q(title)} may start any day` : `${q(title)} not before ${dateName(ts)}`);
+export const fileSummary = (title, project) => `${q(title)} filed under ${q(project)}`;

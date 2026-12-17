@@ -22,6 +22,7 @@ import { readContext, subjectOf, remember } from '../../src/said-context.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { changeTaskBy } from '../../src/tasks-store.js';
 
 const T0 = Date.UTC(2030, 0, 8, 13);
 const ENVELOPE = ['ok', 'spoken', 'capture', 'conversation_id', 'results', 'schedule_changes', 'follow_up', 'warnings', 'approval_required'];
@@ -332,6 +333,7 @@ function voiced() {
     undo: (id, now, who) => undo(db, id, now, { ...planDeps, ...who }),
     focus: (now, verb, options, who) => (verb === 'start' ? startSession(db, now, planDeps, { ...options, ...who })
       : verb === 'extend' ? extendSession(db, now, planDeps, { ...options, ...who }) : changeSession(db, now, planDeps, verb, who)),
+    changeTask: (now, task, body, who, edit) => changeTaskBy(db, now, planDeps, task, body, who, edit),
   };
   const call = (text, key, principal = { kind: 'session' }, source = 'voice') => say(db, { text, source }, key, principal, deps);
   const lines = (verb) => db.prepare('SELECT * FROM journal WHERE verb = ? ORDER BY ts, rowid').all(verb);
@@ -790,3 +792,120 @@ test('four that fit: "say its whole title", no question', async () => {
   assert.equal(many.body.follow_up, null);
   assert.equal((await v.call('the first one')).status, 201, 'nothing was asked');
 });
+
+// ---------- "that", and three changes by voice (Phase 9 Task 5) ----------
+
+const taskRow = (v, id) => v.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+/** Every column but those named is as it was (AS6). */
+const onlyChanged = (before, after, allowed) => {
+  const moved = Object.keys(before).filter((k) => before[k] !== after[k]).sort();
+  assert.deepEqual(moved.filter((k) => !allowed.includes(k)), [], `changed: ${moved.join(', ')}`);
+};
+
+test('after a start and a stop, "move that to tomorrow" sets only the start day of that task, as one act; "I changed my mind" takes it back', async () => {
+  const v = voiced();
+  v.db.prepare("UPDATE tasks SET waiting_on = 'Sam', waiting_since = 1, follow_up_ts = ?, priority = 'high' WHERE id = 'slides'").run(MONDAY_15 + 24 * 60 * MIN);
+  await v.call('start working on slides');
+  v.clock.now += 10 * MIN;
+  await v.call('stop focus');
+  const before = taskRow(v, 'slides');
+  const moved = await v.call('move that to tomorrow');
+  assert.equal(moved.status, 200);
+  assert.equal(moved.body.spoken.split('. ')[0], '‘Slides’ will not be planned before tomorrow');
+  assert.match(moved.body.spoken, /Say ‘undo that’ to go back\.$/);
+  const after = taskRow(v, 'slides');
+  assert.equal(after.earliest_start_ts, new Date(MONDAY_15).setUTCHours(24, 0, 0, 0));
+  onlyChanged(before, after, ['earliest_start_ts', 'updated_at', 'version']);
+  const [line] = v.lines('task.defer');
+  assert.deepEqual([line.summary, line.capture_id, line.entity_id], ['‘Slides’ not before Tuesday 8 January', moved.body.capture.id, 'slides']);
+  const back = await v.call('I changed my mind');
+  assert.match(back.body.spoken, /^Took back: ‘Slides’ not before Tuesday 8 January\./);
+  assert.deepEqual(taskRow(v, 'slides'), { ...before, version: taskRow(v, 'slides').version, updated_at: taskRow(v, 'slides').updated_at });
+});
+
+test('to a day after its date: refused, nothing written (AS7); "not today" is tomorrow; "do that today" clears the start', async () => {
+  const v = voiced();
+  await v.call('start working on report');
+  await v.call('stop focus');
+  const before = taskRow(v, 'report');
+  const refused = await v.call('move that to friday');
+  assert.equal(refused.body.spoken, '‘Report’ is due Wednesday. I have not moved it past that.');
+  assert.deepEqual(taskRow(v, 'report'), before);
+  assert.equal(v.lines('task.defer').length, 0);
+  // The day of its date itself is allowed.
+  assert.match((await v.call('push that to wednesday')).body.spoken, /^‘Report’ will not be planned before Wednesday\./);
+  assert.match((await v.call('not today')).body.spoken, /^‘Report’ will not be planned before tomorrow\./);
+  const cleared = await v.call('do that today');
+  assert.match(cleared.body.spoken, /^‘Report’ may start any day\./);
+  assert.equal(taskRow(v, 'report').earliest_start_ts, null);
+  assert.equal(v.lines('task.defer').at(-1).summary, '‘Report’ may start any day');
+});
+
+test('"add that to the flow project" files it; a project not named whole is a thought; a paused project: filed, and said as not planned', async () => {
+  const v = voiced();
+  v.db.prepare("INSERT INTO projects (id, name, created_at, status) VALUES ('flow', 'Flow', 1, 'active'), ('shed', 'Garden shed', 2, 'paused')").run();
+  await v.call('start working on slides');
+  await v.call('stop focus');
+  const before = taskRow(v, 'slides');
+  const filed = await v.call('add that to the flow project');
+  assert.equal(filed.body.spoken, '‘Slides’ is now in ‘Flow’. Say ‘undo that’ to go back.');
+  onlyChanged(before, taskRow(v, 'slides'), ['project_id', 'updated_at', 'version']);
+  assert.equal(v.lines('task.file')[0].summary, '‘Slides’ filed under ‘Flow’');
+  assert.equal((await v.call('put that in the fridge')).status, 201, 'no project called that: a thought');
+  await v.call('start working on slides');
+  await v.call('stop focus');
+  const paused = await v.call('move that to the garden shed project');
+  assert.equal(paused.body.spoken, '‘Slides’ is now in ‘Garden shed’. ‘Garden shed’ is paused: Slides is not planned. Say ‘undo that’ to go back.');
+});
+
+test('"mark that done" closes its session first, as the page does; said again it is done once', async () => {
+  const v = voiced();
+  await v.call('start working on slides');
+  v.clock.now += 12 * MIN;
+  const done = await v.call('mark that done');
+  assert.equal(done.body.spoken, 'Marked ‘Slides’ done. Say ‘undo that’ to go back.');
+  assert.equal(openSession(v), null);
+  assert.equal(taskRow(v, 'slides').status, 'done');
+  assert.ok(taskRow(v, 'slides').done_minutes >= 12);
+  assert.equal(v.lines('task.done').length, 1);
+  assert.match((await v.call('mark that done')).body.spoken, /^I did that a moment ago/);
+});
+
+test('no subject: "I do not know what ‘that’ is", no thought stored; an event: said, nothing changed; "that\'s done" with no session marks the subject', async () => {
+  const v = voiced();
+  const none = await v.call('move that to tomorrow');
+  assert.equal(none.body.spoken, 'I do not know what ‘that’ is. Nothing was changed.');
+  assert.deepEqual(kinds(v), ['command']);
+  v.db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES ('e1', 'Dentist', 1, 2, 1)").run();
+  remember(v.db, v.clock.now, { captureId: 'x', subject: { type: 'event', id: 'e1' } });
+  assert.equal((await v.call('mark that done')).body.spoken, 'That is an event. By voice I change tasks, not events. Nothing was changed.');
+  await v.call('start working on slides');
+  await v.call('stop focus');
+  assert.equal((await v.call("that's done")).body.spoken, 'Marked ‘Slides’ done. Say ‘undo that’ to go back.');
+});
+
+test('a name said whole acts; two that fit are asked about, and the filing then asks for the project', async () => {
+  const v = voiced();
+  v.db.prepare("INSERT INTO projects (id, name, created_at, status) VALUES ('p1', 'Home office', 1, 'active'), ('p2', 'Home office', 2, 'active')").run();
+  assert.match((await v.call('I finished the report')).body.spoken, /^Marked ‘Report’ done\./);
+  v.db.prepare("INSERT INTO tasks (id, title, duration_minutes, created_at) VALUES ('b1', 'Book flights', 30, 5), ('b2', 'Book flights', 30, 6)").run();
+  const asked = await v.call('file book flights under home office');
+  assert.deepEqual(asked.body.follow_up.options.map((o) => o.id), ['b1', 'b2']);
+  const project = await v.call('the second one');
+  assert.deepEqual(project.body.follow_up.options.map((o) => o.id), ['p1', 'p2'], 'then which project');
+  const filed = await v.call('the first one');
+  assert.match(filed.body.spoken, /^‘Book flights’ is now in ‘Home office’\./);
+  assert.equal(taskRow(v, 'b2').project_id, 'p1');
+  assert.equal(taskRow(v, 'b1').project_id, null);
+});
+
+test('"actually give me another hour" is the extension; a reference typed in the dialog works as a spoken one', async () => {
+  const v = voiced();
+  await v.call('start working on slides');
+  const more = await v.call('Actually, give me another hour');
+  assert.equal(more.body.results[0].topic, 'focus_extend');
+  await v.call('stop focus');
+  const typed = await say(v.db, { text: 'move that to next week', source: 'app' }, undefined, { kind: 'session' }, v.deps);
+  assert.match(typed.body.spoken, /^‘Slides’ will not be planned before Monday 14 January\./);
+});
+

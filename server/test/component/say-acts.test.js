@@ -504,4 +504,19 @@ describe('a name that fits two: asked once, answered from anywhere (Phase 9 Task
     await sayIt('stop focus');
     for (const t of tokens) await send('DELETE', `/tokens/${t.id}`);
   });
+
+  test('after "what should I do now", "move that to tomorrow" sets only the start day of that task; "undo that" gives it back', async () => {
+    const task = (await send('POST', '/tasks', { title: 'Write the brief', duration_minutes: 60 })).data.task;
+    const next = await sayIt('what should I do now');
+    assert.deepEqual(next.data.results[0].items.map((i) => i.id), [task.id]);
+    const moved = await sayIt('move that to tomorrow');
+    assert.match(moved.data.spoken, /^‘Write the brief’ will not be planned before tomorrow\..*Say ‘undo that’ to go back\.$/);
+    const after = look('SELECT * FROM tasks WHERE id = ?', task.id)[0];
+    const changed = Object.keys(after).filter((k) => after[k] !== task[k] && !['earliest_start_ts', 'updated_at', 'version'].includes(k));
+    assert.deepEqual(changed, []);
+    assert.ok(after.earliest_start_ts > Date.now());
+    const back = await sayIt('undo that');
+    assert.match(back.data.spoken, /^Took back: ‘Write the brief’ not before /);
+    assert.equal(look('SELECT earliest_start_ts FROM tasks WHERE id = ?', task.id)[0].earliest_start_ts, null);
+  });
 });

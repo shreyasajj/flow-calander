@@ -5,6 +5,7 @@ import { normalizeTask, normalizePlanning, normalizeTravel, normalizeContext } f
 import { waitFields, WaitError, waitSummary, followUpSummary, releaseSummary } from './waiting.js';
 import { quoted } from './journal.js';
 import { closeFor } from './focus-sessions.js';
+import { actOn, replan } from './scheduler.js';
 
 export { WaitError };
 
@@ -64,10 +65,11 @@ function waitEdit(db, existing, next) {
  * while its focus session runs, the session is closed first (a fact with its own line before this
  * act) and the minutes it ran counted; the same task again writes nothing. `act(meta, write)` writes
  * the act (the route's acting, or actOn for a sentence) and returns its { value, journal, link, owe }.
- * deps: the planner's deps (closeFor's). `actor`: whose session close it is.
+ * deps: the planner's deps (closeFor's). `actor`: whose session close it is. `edit` (Phase 9): the
+ * line's { verb, summary } when the caller names the change (else taskEdit's).
  * → { same: task } | { task, acted }. Throws Error or WaitError for a value refused (nothing written).
  */
-export function changeTask(db, now, deps, existing, body, { act, actor }) {
+export function changeTask(db, now, deps, existing, body, { act, actor, edit }) {
   taskFromBody(db, body, existing, now); // a request refused counts nothing
   // One transaction: a refused act leaves the session as it was.
   return db.transaction(() => {
@@ -87,7 +89,7 @@ export function changeTask(db, now, deps, existing, body, { act, actor }) {
     // The same task again (a save of what is stored): nothing is written, no version moves (§4c.1).
     if (Object.keys(t).every((k) => (task[k] ?? null) === (t[k] ?? null)) && completed_at === task.completed_at) return { same: task };
     const written = { completed_at, done_at, updated_at: now, version: task.version + 1 };
-    const acted = act({ ...taskEdit(db, task, t), entity: { type: 'task', id: task.id } }, () => db.prepare(`UPDATE tasks SET title=@title, description=@description, project_id=@project_id,
+    const acted = act({ ...(edit ?? taskEdit(db, task, t)), entity: { type: 'task', id: task.id } }, () => db.prepare(`UPDATE tasks SET title=@title, description=@description, project_id=@project_id,
       priority=@priority, duration_minutes=@duration_minutes, min_chunk_minutes=@min_chunk_minutes,
       deadline_ts=@deadline_ts, status=@status, category=@category, completed_at=@completed_at,
       deadline_kind=@deadline_kind, earliest_start_ts=@earliest_start_ts, commitment=@commitment,
@@ -97,4 +99,20 @@ export function changeTask(db, now, deps, existing, body, { act, actor }) {
       .run({ ...t, ...written, id: task.id }));
     return { task: { ...task, ...t, ...written }, acted };
   })();
+}
+
+/**
+ * changeTask as one act of `who` ({ actor, captureId }: a sentence), planned again at once as the
+ * page's edit is (a replan that fails leaves the plan marked to be made again by the tick).
+ * → { task, journal } (journal null: the same task again, nothing written)
+ */
+export function changeTaskBy(db, now, deps, existing, body, who, edit) {
+  const out = changeTask(db, now, deps, existing, body, { act: (meta, write) => actOn(db, { ...meta, actor: who.actor, captureId: who.captureId }, write, { makeId: deps.makeId, now: () => now }), actor: who.actor, edit });
+  if (out.same) return { task: out.same, journal: null };
+  try {
+    out.acted.link(replan(db, 'task.changed', now, deps, { inputsChanged: true }));
+  } catch {
+    // replan has marked the plan to be made again (kv plan_dirty), as after the page's edit.
+  }
+  return { task: out.task, journal: out.acted.journal };
 }
