@@ -9,7 +9,7 @@ import { actorOf, quoted, prune, dataChanges } from './journal.js';
 import { bumpRevision, readPlan } from './plan-store.js';
 import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
-import { tickNudges, legacyList, markRead, clearList, pruneNudges, answerNudge, setQuiet } from './nudge-store.js';
+import { tickNudges, legacyList, markRead, clearList, pruneNudges, answerNudge, setQuiet, waitOn, endWait } from './nudge-store.js';
 import { trustProxySetting, listenOptions, tickOptions } from './config.js';
 import { givenAddress } from './attendance.js';
 import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape, blockUid } from './sync.js';
@@ -151,6 +151,9 @@ installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replan
     // 8a: a note kept, and a project paused or activated, by voice.
     checkpoint: (now, body, who) => addCheckpoint(db, now, planDeps, body, who),
     projectState: (now, id, body, who) => changeProject(db, now, planDeps, id, body, who),
+    // 8b: a wait said, and ended, by voice.
+    wait: (now, id, body, who) => waitOn(db, now, planDeps, id, body, who),
+    release: (now, id, who) => endWait(db, now, planDeps, id, who),
   } });
 
 /** The rows a new after_task_id is checked against, read by primary key (waiting.js chainRefusal). */

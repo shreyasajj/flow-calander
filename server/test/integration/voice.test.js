@@ -132,3 +132,26 @@ test('a note said while working, then "where was I on docker": its last sentence
     await own.stop();
   }
 });
+
+test('wait, ask, release, in three sentences (8b): the assertions hold at any hour, no block required', async () => {
+  const own = await startServer({ APP_PASSWORD: 'voice-it-waits', OLLAMA_URL: 'http://127.0.0.1:9' });
+  try {
+    const { data: made } = await own.api('/tasks', { method: 'POST', body: { title: 'Contract review', duration_minutes: 60 } });
+    const { data: token } = await own.api('/tokens', { method: 'POST', body: { name: 'Speaker', scopes: ['say'] } });
+    const say = (text) => own.api('/say', { method: 'POST', body: { text, source: 'home_assistant' }, auth: false, headers: { Authorization: `Bearer ${token.token}` } });
+    const wait = await say("I'm waiting on Legal for the contract review, ask me tomorrow");
+    assert.equal(wait.status, 200);
+    assert.match(wait.data.spoken, /^‘Contract review’ waits on Legal\. I'll ask tomorrow\.$/);
+    const asked = await say('what am I waiting on');
+    assert.equal(asked.data.spoken, '1 thing waits: ‘Contract review’ on Legal.');
+    const task = (await own.api('/tasks')).data.find((t) => t.id === made.task.id);
+    assert.deepEqual([task.waiting.on, task.not_planned?.reason], ['Legal', 'waiting']);
+    const back = await say('the contract review is back');
+    assert.equal(back.data.spoken, '‘Contract review’ no longer waits.');
+    const after = (await own.api('/tasks')).data.find((t) => t.id === made.task.id);
+    assert.deepEqual([after.waiting_on, after.waiting ?? null, after.not_planned ?? null], [null, null, null], "waiting is present only with a wait");
+    assert.equal((await say('what am I waiting on')).data.spoken, 'Nothing is waiting.');
+  } finally {
+    await own.stop();
+  }
+});

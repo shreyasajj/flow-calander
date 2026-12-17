@@ -13,7 +13,7 @@ import { actorOf, dataChanges, note } from './journal.js';
 
 const DEFAULT_WAIT_MS = 5000;
 /** The questions of P5: answered from today.js. */
-const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why', 'brief_morning', 'brief_evening', 'resume', 'projects']);
+const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why', 'brief_morning', 'brief_evening', 'resume', 'projects', 'open_loops', 'waiting_list']);
 /** The commands of P6 and the verb of their act (a failure is noted with it), and the replan reason. */
 const ACTS = {
   day_reset: 'day.reset', time_off: 'time.off', undo: 'journal.undo',
@@ -22,13 +22,16 @@ const ACTS = {
   nudge_not_now: 'nudge.not_now', nudge_ack: 'nudge.ack', nudge_let_slip: 'nudge.let_slip', nudge_start: 'focus.start', quiet_on: 'nudge.quiet', quiet_off: 'nudge.quiet',
   // 8a: a note kept, a project paused or activated.
   checkpoint: 'checkpoint.add', project_pause: 'project.state', project_activate: 'project.state',
+  // 8b: a wait said and ended, and a follow-up answered.
+  wait_on: 'task.wait', wait_over: 'task.release', nudge_arrived: 'task.release', nudge_later: 'task.wait',
 };
 /**
  * Commands that write: done once per sentence. Not "undo that": said again it takes back the newest
  * thing said that is not taken back yet, or says that it was (it never takes back twice).
  */
 const ONCE = new Set(['day_start', 'day_reset', 'time_off', 'focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend',
-  'nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'nudge_start', 'quiet_on', 'quiet_off', 'checkpoint', 'project_pause', 'project_activate']);
+  'nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'nudge_start', 'quiet_on', 'quiet_off', 'checkpoint', 'project_pause', 'project_activate',
+  'wait_on', 'wait_over', 'nudge_arrived', 'nudge_later']);
 /** Commands that change something. */
 const WRITES = new Set([...ONCE, 'undo']);
 /** A command that changes something is carried out only when it was said at most this long before it arrived. */
@@ -40,7 +43,8 @@ export const LATE_COMMAND_MS = 2 * 60 * 1000;
  * deps = { makeId, now(), interpret(id, waitMs): Promise<void>, startDay(now, { source, actor, captureId }), today(now),
  *   obligations(now), check(now, query), explain(now) (today.js, bound to the database),
  *   reset(now, who), take(now, query, who), undo(id, now, who) } (reset.js, time-off.js, undo.js; who = { actor, captureId }),
- *   answerNudge(now, { id, verb }, who), quiet(now, body, who) (nudge-store.js, via voice), dayClear(now) (briefing.js: a sentence or null)
+ *   answerNudge(now, { id, verb }, who), quiet(now, body, who) (nudge-store.js, via voice), dayClear(now) (briefing.js: a sentence or null),
+ *   wait(now, id, body, who), release(now, id, who) (nudge-store.js waitOn, endWait), loops(now) (loops-store.js readOpenLoops)
  * @returns {Promise<{ status: number, body: object, changesFrom?: number }>}   never throws for a valid
  *   request. `changesFrom` (a command): the connection's total of changed rows once the command row
  *   was stored; only what was written after it (a day started) is a change clients need to learn of.
@@ -98,6 +102,7 @@ export async function say(db, body, headerKey, principal, deps) {
         focus: (now, verb, options) => deps.focus(now, verb, options, who),
         checkpoint: (now, body) => deps.checkpoint(now, { ...body, capture_id: capture.id }, who), projectState: (now, id, body) => deps.projectState(now, id, body, who),
         answerNudge: (now, answer) => deps.answerNudge(now, answer, who), quiet: (now, body) => deps.quiet(now, body, who), dayClear: deps.dayClear,
+        wait: (now, id, body) => deps.wait(now, id, body, who), release: (now, id) => deps.release(now, id, who), loops: deps.loops,
       });
       const scheduleChanges = commanded === 'day_start' ? dayChanges(db, results[0].action === 'started' && 'day.started')
         : ACTS[commanded] ? dayChanges(db, results[0].action !== 'none' && ACTS[commanded]) : undefined;

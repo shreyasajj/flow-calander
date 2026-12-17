@@ -15,6 +15,8 @@ import { theOne, offers, needsYou, repeatOne, whyOne, noneSaid, answerOne, quiet
 import { sayTime, midnight, dayWords, atTime, untilTime, list, q, minutesWords, capital, reasonWords } from './words.js';
 import { matchProject, listWords, stateWords, keptWords, KEPT_AS_THOUGHT, nothingNotedWords, NO_SUCH_PROJECT, manyWords, resumeView } from './portfolio.js';
 import { readResume, ProjectError, RECENT_STOP_MS } from './projects-store.js';
+import { waitSaid, waitingListWords, NO_OPEN_TASK, manyTasksWords, TWO_WAYS } from './waiting.js';
+import { GROUPS } from './loops.js';
 
 /** "9 AM", "9:30 AM", "12 PM" (words.js): kept here for those that read it from here. */
 export { sayTime };
@@ -69,6 +71,18 @@ const PROJECT_PATTERNS = [
   ['project_pause', /^(?:pause (?:the )?project .+|put .+ on hold)$/, LONG],
   ['project_activate', /^(?:activate|resume) (?:the )?project .+$/, LONG],
 ];
+
+/**
+ * 8b: a wait said, and a follow-up answered "in a week". Matched before another day is looked for:
+ * the day said is when to ask, and nothing else in the sentence may name one.
+ */
+const WAIT_WORDS = 20;
+const ASK = '(?: ask me (tomorrow|in (\\d+|[a-z]+) days|in a week|next week))?';
+const WAIT_ON = [new RegExp(`^(?:im|i am) waiting (?:on|for) (.+?)${ASK}$`), new RegExp(`^(.+) is waiting (?:on|for) (.+?)${ASK}$`)];
+const WAIT_OVER = /^(?:(.+) (?:is back|is here|came|arrived)|i (?:got|have) (.+?)(?: back)?|(?:im|i am) no longer waiting (?:on|for) (.+))$/;
+const NUDGE_LATER = /^(?:ask me )?in a week$/;
+/** A task's name as said: "the report" is the report. */
+const bare = (name) => name.replace(/^(?:the|my) /, '');
 
 const PATTERNS = [
   ['plan_today', new RegExp('^(?:'
@@ -131,6 +145,12 @@ const PATTERNS = [
   // 7b: the day in brief and in review, when asked (never pushed).
   ['brief_morning', /^(?:brief me|(?:give me )?(?:the|my|a) (?:morning )?briefing|morning briefing|what does today look like)$/],
   ['brief_evening', /^(?:how did (?:today|the day|my day) go|evening review|good night|goodnight)$/],
+  // 8b: the open loops and what waits, asked; a follow-up answered in context; a wait ended by name
+  // (a command only when the name is one open task that waits on a person: resolveIntent).
+  ['open_loops', /^(?:am i forgetting (?:anything|something)|what am i forgetting|is anything slipping)$/],
+  ['waiting_list', /^(?:what|who) am i waiting (?:on|for)$/],
+  ['nudge_arrived', /^(?:its here|it came|it arrived|its back)$/],
+  ['wait_over', WAIT_OVER, WAIT_WORDS],
 ];
 /** "Quiet until tomorrow" names another day and is still a command: it ends by itself, with the owner's day. */
 const QUIET_UNTIL = /^(?:be )?quiet until tomorrow(?: morning)?$/;
@@ -162,6 +182,7 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
   // Only "give me another …" and "can (could) I have another …", never with "off" (time off is a
   // question): "is there room for another hour" is answered from the check and writes nothing.
   if (intent === 'checkpoint') return checkpointSaid(db, text, now)?.why ? null : intent;
+  if (intent === 'wait_on' || intent === 'wait_over') return waitTarget(db, intent, sentence)?.task ? intent : null;
   if (intent === 'time_for') return open?.state === 'running' && EXTEND.test(sentence) && !/\boff\b/.test(sentence) ? 'focus_extend' : intent;
   if (!intent.startsWith('focus_')) return intent;
   if (intent === 'focus_start') {
@@ -173,7 +194,9 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
 }
 
 /** The intents resolveIntent may turn into an answer to a nudge, or into a thought, by the context. */
-const NUDGE_CONTEXT = new Set(['why', 'why_alone', 'nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'focus_start', 'quiet_on']);
+const NUDGE_CONTEXT = new Set(['why', 'why_alone', 'nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'focus_start', 'quiet_on', 'nudge_arrived', 'nudge_later']);
+/** The short answers a follow-up does not offer: said to one, told what it does offer (8b). */
+const NOT_FOR_FOLLOW_UP = new Set(['nudge_not_now', 'nudge_ack', 'nudge_let_slip']);
 
 /**
  * In context or not (7b, Task 18). → the intent, another, null (a thought), or undefined (not decided
@@ -200,6 +223,7 @@ function nudgeIntent(db, intent, sentence, text, now, open) {
     return asked ? 'why' : 'nudge_why';
   }
   if (intent === 'why_alone') return 'nudge_why';
+  if (one.kind === 'follow_up' && NOT_FOR_FOLLOW_UP.has(intent)) return intent;
   if (intent === 'nudge_not_now') return offers(one, 'not_now') || one.kind === 'last_call' ? intent : null;
   if (intent === 'nudge_let_slip') return offers(one, 'let_slip') ? intent : null;
   return intent;
@@ -214,6 +238,8 @@ export function matchIntent(text) {
   if (CHECKPOINT_ALONE.test(sentence)) return 'checkpoint_alone';
   const note = sentence.match(CHECKPOINT);
   if (note) return note[1] && note[1].split(' ').length >= NOTE_WORDS ? 'checkpoint' : null;
+  if (NUDGE_LATER.test(sentence)) return 'nudge_later';
+  if (words <= WAIT_WORDS && waitWords(sentence)) return 'wait_on';
   if (OTHER_DAY.test(sentence)) return null;
   return [...PROJECT_PATTERNS, ...PATTERNS].find(([, pattern, max = MAX_WORDS]) => words <= max && pattern.test(sentence))?.[0] ?? null;
 }
@@ -694,7 +720,9 @@ export function checkpointSaid(db, text, now) {
 
 /** What is said when a note said could not be placed and was kept as a thought (PJ8), or null. */
 export function thoughtWords(db, text, now) {
-  const found = matchIntent(text) === 'checkpoint' ? checkpointSaid(db, text, now) : null;
+  const intent = matchIntent(text);
+  if (intent === 'wait_on' || intent === 'wait_over') return waitThought(waitTarget(db, intent, normalizeUtterance(text)));
+  const found = intent === 'checkpoint' ? checkpointSaid(db, text, now) : null;
   if (!found?.why) return null;
   if (found.why === 'unnamed') return KEPT_AS_THOUGHT;
   return `Kept as a thought. ${found.why === 'none' ? NO_SUCH_PROJECT : manyWords(found.names)}`;
@@ -757,9 +785,120 @@ function resumeAnswer(db, now, deps) {
   return answer(resume.said, { resume });
 }
 
+// ---------- 8b: waiting by voice ----------
+
+/** The parts of a wait said: [{ who, name }] for each way the words split, and the day to ask, or null. */
+function waitWords(sentence) {
+  for (const [form, pattern] of WAIT_ON.entries()) {
+    const m = sentence.match(pattern);
+    if (!m) continue;
+    const at = form === 0 ? 2 : 3;
+    const ask = askDays(m[at], m[at + 1]);
+    if (ask === undefined) return null;
+    const splits = form === 0 ? linkSplits(m[1]) : [{ who: m[2], name: m[1] }];
+    if (!splits.length || splits.some((x) => OTHER_DAY.test(x.who) || OTHER_DAY.test(x.name))) return null;
+    return { splits, ask };
+  }
+  return null;
+}
+/** Every way "<who> for|about|on <task>" splits. */
+function linkSplits(rest) {
+  const words = rest.split(' ');
+  const out = [];
+  for (let i = 1; i < words.length - 1; i++) if (['for', 'about', 'on'].includes(words[i])) out.push({ who: words.slice(0, i).join(' '), name: words.slice(i + 1).join(' ') });
+  return out;
+}
+/** Days until the follow-up said: null for none, undefined for a number of days not allowed. */
+function askDays(said, n) {
+  if (said === undefined) return null;
+  if (said === 'tomorrow') return 1;
+  if (said === 'in a week' || said === 'next week') return 7;
+  const days = /^\d+$/.test(n) ? Number(n) : NUMBER_WORDS.indexOf(n) + 1;
+  return days >= 1 && days <= 366 ? days : undefined;
+}
+/** 10 AM of the day `days` on, in the planning zone. */
+function askAt(now, days) {
+  const d = new Date(now);
+  d.setDate(d.getDate() + days);
+  d.setHours(10, 0, 0, 0);
+  return d.getTime();
+}
+/** The person as said in `text`, in its own case ("SAM Smith"), else as heard. */
+function asSaid(text, who) {
+  const words = who.split(' ').map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return String(text).match(new RegExp(words.join("[^\\p{L}\\p{N}]+"), 'iu'))?.[0] ?? who;
+}
+const waitRows = (db) => db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all();
+const calledThat = (rows, name) => rows.filter((t) => {
+  const title = normalizeUtterance(t.title);
+  const n = bare(name);
+  return title === n || ` ${title} `.includes(` ${n} `);
+});
+
+/**
+ * The task a wait said is about (resolveIntent, thoughtWords and the command read it alike).
+ * wait_on: one open task by name, or the one of them that does not wait yet; split two ways that each
+ * name one, none. wait_over: the one open task of that name that waits on a person.
+ * → { task, who?, ask? } | { why: 'none' | 'many' | 'two_ways', n?, title? } | null (nothing to say: a thought like any other)
+ */
+function waitTarget(db, intent, sentence) {
+  const rows = waitRows(db);
+  if (intent === 'wait_over') {
+    const m = sentence.match(WAIT_OVER);
+    const found = calledThat(rows, m[1] ?? m[2] ?? m[3]).filter((t) => t.waiting_on != null);
+    if (found.length === 1) return { task: found[0] };
+    return found.length ? { why: 'many', n: found.length, title: found[0].title } : null;
+  }
+  const said = waitWords(sentence);
+  const picks = [];
+  let many = null;
+  for (const split of said.splits) {
+    const found = calledThat(rows, split.name);
+    const free = found.filter((t) => t.waiting_on == null && t.after_task_id == null);
+    const task = found.length === 1 ? found[0] : free.length === 1 ? free[0] : null;
+    if (task) picks.push({ task, who: split.who, ask: said.ask });
+    else if (found.length) many = { why: 'many', n: found.length, title: found[0].title };
+  }
+  if (picks.length === 1) return picks[0];
+  if (picks.length) return { why: 'two_ways' };
+  return many ?? { why: 'none' };
+}
+/** What is said when a wait said is kept as a thought, or null. */
+function waitThought(found) {
+  if (!found || found.task) return null;
+  if (found.why === 'many') return manyTasksWords(found.n, found.title);
+  return found.why === 'none' ? NO_OPEN_TASK : TWO_WAYS;
+}
+
+/** A wait said: deps.wait(now, id, body) or deps.release(now, id) (nudge-store.js, bound to the sentence). */
+function waitAnswer(db, intent, text, deps) {
+  const { now } = deps;
+  const found = waitTarget(db, intent, normalizeUtterance(text));
+  if (intent === 'wait_over') {
+    const out = deps.release(now, found.task.id);
+    return { spoken: `${out.journal.summary}.`, topic: intent, action: 'updated', items: [], data: { task_id: found.task.id, journal: out.journal } };
+  }
+  const body = { waiting_on: asSaid(text, found.who), ...(found.ask ? { follow_up_ts: askAt(now, found.ask) } : {}) };
+  const out = deps.wait(now, found.task.id, body);
+  const after = out.task.after_task_id ? db.prepare('SELECT title FROM tasks WHERE id = ?').get(out.task.after_task_id)?.title ?? null : null;
+  const spoken = waitSaid({ title: out.task.title, on: out.task.waiting_on, after, follow_up_ts: out.task.follow_up_ts, dated: out.task.deadline_ts != null }, now);
+  return { spoken, topic: intent, action: 'updated', items: [], data: { task_id: found.task.id, journal: out.journal } };
+}
+
+/** The counts of the open loops by group, every group named. */
+const countsOf = (answer) => Object.fromEntries(GROUPS.map((k) => [k, answer.groups.find((g) => g.kind === k)?.count ?? 0]));
+
+/** "What am I waiting on": the waiting group of the open loops (deps.loops), in words. */
+function waitingAnswer(deps) {
+  const group = deps.loops(deps.now).groups.find((g) => g.kind === 'waiting');
+  const items = group?.items ?? [];
+  const spoken = waitingListWords(items.map((x) => ({ title: x.title, on: x.on, after: x.after, circular: x.flags.includes('circular') })), group?.count ?? 0);
+  return { spoken, topic: 'waiting_list', items: [], data: { count: group?.count ?? 0, tasks: items.map((x) => x.task_id) } };
+}
+
 /** The commands of P6, each through its service bound to the sentence: deps.reset(now), deps.take(now, query), deps.undo(id, now). */
 const COMMANDS = {
-  ...Object.fromEntries(['nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'nudge_start'].map((intent) => [intent, (db, text, deps) => answerOne(db, intent, deps)])),
+  ...Object.fromEntries(['nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'nudge_start', 'nudge_arrived', 'nudge_later'].map((intent) => [intent, (db, text, deps) => answerOne(db, intent, deps)])),
   quiet_on: (db, text, deps) => quietByVoice('quiet_on', /\bquiet for\b/.test(normalizeUtterance(text)) ? lengthOf(text).minutes : null, deps),
   quiet_off: (db, text, deps) => quietByVoice('quiet_off', null, deps),
   day_reset: (db, text, deps) => resetAnswer(db, deps),
@@ -769,6 +908,9 @@ const COMMANDS = {
   checkpoint: (db, text, deps) => checkpointAnswer(db, text, deps),
   project_pause: (db, text, deps) => projectStateAnswer(db, 'project_pause', text, deps),
   project_activate: (db, text, deps) => projectStateAnswer(db, 'project_activate', text, deps),
+  // 8b: a wait said, and ended.
+  wait_on: (db, text, deps) => waitAnswer(db, 'wait_on', text, deps),
+  wait_over: (db, text, deps) => waitAnswer(db, 'wait_over', text, deps),
   ...Object.fromEntries(['focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend']
     .map((intent) => [intent, (db, text, deps) => focusAnswer(db, intent, text, deps)])),
 };
@@ -795,6 +937,12 @@ const QUESTIONS = {
   why: (text, deps) => whyAnswer(deps.explain(deps.now), deps.now),
   brief_morning: (text, deps) => briefAnswer('brief_morning', deps.briefing(deps.now, 'morning')),
   brief_evening: (text, deps) => briefAnswer('brief_evening', deps.briefing(deps.now, 'evening')),
+  // 8b: read through deps.loops(now) (loops-store.js readOpenLoops); they write nothing.
+  open_loops: (text, deps) => {
+    const answer = deps.loops(deps.now);
+    return { spoken: answer.said, topic: 'open_loops', items: [], data: { complete: answer.complete, unknowns: answer.unknowns, counts: countsOf(answer) } };
+  },
+  waiting_list: (text, deps) => waitingAnswer(deps),
 };
 
 /** The brief or the review (briefing.js, read through deps.briefing): its spoken form, its lines as data. */

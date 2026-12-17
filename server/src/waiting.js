@@ -199,4 +199,5 @@ export function waitingListWords(items, count = items.length) {
 
 export const NO_OPEN_TASK = 'Kept as a thought: I know no open task called that.';
 export const manyTasksWords = (n, title) => `Kept as a thought: ${n} tasks are called ${q(title)}.`;
+export const TWO_WAYS = 'Kept as a thought: I cannot tell who from what. Say it as ‘the task is waiting on the person’.';
 export const SAY_ARRIVED_OR_LATER = 'Say ‘it\'s here’ or ‘ask me in a week’.';

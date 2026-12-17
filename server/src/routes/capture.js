@@ -2,6 +2,7 @@
 // could not interpret yet, which also forgets answered questions after a week. Captured text is
 // never written to the log.
 import { readToday, readObligations, checkFreedom, explainRecommendation, readBriefing, readDayClear } from '../today.js';
+import { readOpenLoops } from '../loops-store.js';
 import { chatJson } from '../llm.js';
 import { extractionPrompt, EXTRACT_SCHEMA } from '../extract.js';
 import { normalizeTask, normalizeContext, insertTask } from '../tasks.js';
@@ -161,6 +162,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     explain: (now) => explainRecommendation(db, now, planDeps),
     briefing: (now, kind) => readBriefing(db, now, planDeps, kind, { remember: true }),
     dayClear: (now) => readDayClear(db, now, planDeps),
+    loops: (now) => readOpenLoops(db, now, planDeps),
   };
   app.post('/api/say', handle(async (req, res) => {
     let result;

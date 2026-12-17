@@ -358,3 +358,95 @@ describe('projects and notes by voice (8a)', () => {
     assert.equal(paused.data.spoken, '‘Four’ is paused.');
   });
 });
+
+describe('waiting and the open loops by voice (8b)', () => {
+  const read = (fn) => {
+    const db = new Database(path.join(server.dataDir, 'flow.db'), { readonly: true });
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  };
+  const taskRow = (id) => read((db) => db.prepare('SELECT waiting_on, waiting_since, follow_up_ts FROM tasks WHERE id = ?').get(id));
+  /** 10 AM UTC, `days` after the day of `ts` (the suite runs in UTC). */
+  const tenAM = (ts, days) => {
+    const d = new Date(ts);
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + days, 10);
+  };
+
+  test('"I\'m waiting on Sam for the report, ask me in a week": the task waits, the follow-up is at 10 AM seven days on, and "undo that" takes both back', async () => {
+    const t = (await send('POST', '/tasks', { title: 'Report', duration_minutes: 60 })).data.task;
+    const before = Date.now();
+    const { status, data } = await sayIt("I'm waiting on Sam for the report, ask me in a week");
+    const after = Date.now();
+    assert.equal(status, 200);
+    assert.equal(ollama.calls.length, 0, 'the model was not asked');
+    assert.deepEqual([data.results[0].topic, data.results[0].action], ['wait_on', 'updated']);
+    const row = taskRow(t.id);
+    assert.equal(row.waiting_on, 'Sam');
+    assert.ok([tenAM(before, 7), tenAM(after, 7)].includes(row.follow_up_ts), String(row.follow_up_ts));
+    assert.match(data.spoken, /^‘Report’ waits on Sam\. I'll ask on \w+day \d+ \w+\.$/);
+    const line = read((db) => db.prepare("SELECT verb, summary, capture_id FROM journal WHERE kind = 'action' ORDER BY rowid DESC LIMIT 1").get());
+    assert.deepEqual([line.verb, line.summary, line.capture_id], ['task.wait', '‘Report’ waits on Sam', data.capture.id]);
+    assert.ok(!(await server.api('/schedule')).data.blocks.some((b) => b.task_id === t.id), 'it is not planned');
+    const undone = await sayIt('undo that');
+    assert.equal(undone.data.spoken, 'Took back: ‘Report’ waits on Sam.');
+    assert.deepEqual(taskRow(t.id), { waiting_on: null, waiting_since: null, follow_up_ts: null });
+  });
+
+  test('"the report is back" plans it; a near miss is a thought, said why', async () => {
+    const t = (await send('POST', '/tasks', { title: 'Report', duration_minutes: 60 })).data.task;
+    await send('PATCH', `/tasks/${t.id}`, { waiting_on: 'Sam' });
+    const miss = await sayIt("I'm waiting on Ann for the invoice");
+    assert.equal(miss.status, 201);
+    assert.equal(miss.data.spoken, 'Kept as a thought: I know no open task called that.');
+    const { data } = await sayIt('the report is back');
+    assert.deepEqual([data.results[0].topic, data.results[0].action, data.spoken], ['wait_over', 'updated', '‘Report’ no longer waits.']);
+    assert.equal(taskRow(t.id).waiting_on, null);
+    const line = read((db) => db.prepare("SELECT verb FROM journal WHERE kind = 'action' ORDER BY rowid DESC LIMIT 1").get());
+    assert.equal(line.verb, 'task.release');
+    const blocks = (await server.api('/schedule')).data.blocks.filter((b) => b.task_id === t.id);
+    // At any hour of the real clock there is room in the hours set above, but the last minutes of a day may hold none.
+    if (Date.now() % (24 * 60 * MIN) < 23 * 60 * MIN) assert.ok(blocks.length, 'planned again');
+  });
+
+  test('"am I forgetting anything" writes nothing but its command row, and says it cannot be sure while a thought is unsorted', async () => {
+    ollama.on('POST /api/chat', { hang: true });
+    const thought = await server.api('/capture', { method: 'POST', body: { text: 'something to sort later', wait_ms: 0 } });
+    const count = () => read((db) => db.prepare("SELECT (SELECT COUNT(*) FROM captures) AS captures, (SELECT COUNT(*) FROM journal) AS journal, (SELECT COUNT(*) FROM tasks) AS tasks").get());
+    const before = count();
+    const { status, data } = await sayIt('am I forgetting anything');
+    assert.equal(status, 200);
+    assert.match(data.spoken, /^I cannot be sure: \d+ thoughts? (?:is|are) not sorted/, 'a thought of an earlier test may wait for the model too');
+    assert.deepEqual([data.results[0].topic, data.results[0].data.complete], ['open_loops', false]);
+    assert.deepEqual(count(), { ...before, captures: before.captures + 1 }, 'only the command row');
+    const list = await sayIt('what am I waiting on');
+    assert.equal(list.data.spoken, 'Nothing is waiting.');
+    await send('DELETE', `/captures/${thought.data.capture.id}`);
+  });
+
+  test('after a follow-up, "it\'s here" answers that one by its id; a second saying reports the first', async () => {
+    const t = (await send('POST', '/tasks', { title: 'Parcel', duration_minutes: 30 })).data.task;
+    await send('PATCH', `/tasks/${t.id}`, { waiting_on: 'the courier' });
+    const since = taskRow(t.id).waiting_since;
+    const db = new Database(path.join(server.dataDir, 'flow.db'));
+    try {
+      const now = Date.now();
+      db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
+        VALUES ('fu', 'follow_up:x', 'follow_up', 'task', ?, ?, 1, ?, ?, 't', 'b', 'd', ?, 'sent', 0, ?, ?, ?)`)
+        .run(t.id, String(now - MIN), now - MIN, now + 24 * 60 * MIN, JSON.stringify([{ term: 'waiting', on: 'the courier', since, follow_up_ts: now - MIN }]), now - MIN, now - MIN, now - MIN);
+    } finally {
+      db.close();
+    }
+    const nope = await sayIt('got it');
+    assert.deepEqual([nope.data.spoken, nope.data.results[0].action], ['Say ‘it\'s here’ or ‘ask me in a week’.', 'none']);
+    const { data } = await sayIt("it's here");
+    assert.deepEqual([data.results[0].topic, data.results[0].action, data.results[0].data.nudge, data.results[0].data.verb], ['nudge_arrived', 'updated', 'fu', 'arrived']);
+    assert.equal(data.spoken, 'OK. ‘Parcel’ no longer waits.');
+    assert.equal(taskRow(t.id).waiting_on, null);
+    const again = await sayIt("it's here");
+    assert.equal(again.data.results[0].action, 'none');
+    assert.equal(again.data.spoken, 'I did that a moment ago: ‘Parcel’ no longer waits. Nothing more was changed.');
+  });
+});

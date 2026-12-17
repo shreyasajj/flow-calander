@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   waitingOf, circularOf, chainRefusal, waitFields, waitView, WaitError, CHAIN_MAX, WAITING_ON_MAX, FOLLOW_UP_AHEAD_DAYS,
-  waitSummary, followUpSummary, releaseSummary, waitSaid, waitingListWords, releasedSaid, NO_OPEN_TASK, manyTasksWords, SAY_ARRIVED_OR_LATER, NOTHING_WAITING,
+  waitSummary, followUpSummary, releaseSummary, waitSaid, waitingListWords, releasedSaid, NO_OPEN_TASK, manyTasksWords, SAY_ARRIVED_OR_LATER, NOTHING_WAITING, TWO_WAYS,
 } from '../../src/waiting.js';
 import { NEVER } from '../../src/nudge-words.js';
 import { seeded } from '../support/plan-corpus.js';
@@ -157,6 +157,8 @@ test('the sentences of waiting', () => {
   assert.equal(NO_OPEN_TASK, 'Kept as a thought: I know no open task called that.');
   assert.equal(manyTasksWords(2, 'Report'), 'Kept as a thought: 2 tasks are called ‘Report’.');
   assert.equal(SAY_ARRIVED_OR_LATER, 'Say ‘it\'s here’ or ‘ask me in a week’.');
+  assert.equal(TWO_WAYS, 'Kept as a thought: I cannot tell who from what. Say it as ‘the task is waiting on the person’.');
+  for (const s of [NO_OPEN_TASK, NOTHING_WAITING, SAY_ARRIVED_OR_LATER, TWO_WAYS]) assert.ok(!NEVER_RE.test(plain(s)) && !s.includes('!'), s);
 });
 
 // ---------- over a generator ----------

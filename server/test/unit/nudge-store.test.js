@@ -13,7 +13,7 @@ import { writeProfile } from '../../src/profile.js';
 import { SessionError, startSession, changeSession } from '../../src/focus-sessions.js';
 import {
   pass, passOwed, somethingDue, waitingOf, reportAlarms, forgetSilentPhones, answerNudge, setQuiet, listNudges, pendingNudges, coachingOf, explainNudge, markRead, clearList, pruneNudges,
-  addMessage, legacyList, nudgeStatus, NudgeError, PRUNE_AFTER_MS, PENDING_MAX, tickNudges,
+  addMessage, legacyList, nudgeStatus, NudgeError, PRUNE_AFTER_MS, PENDING_MAX, tickNudges, waitOn, endWait,
 } from '../../src/nudge-store.js';
 import { passes, contextOf, wantedNudges } from '../../src/nudges.js';
 import { setChannelToken, saveState, stateOf } from '../../src/nudge-channels.js';
@@ -1074,4 +1074,24 @@ test('a follow-up moved in the form: the waiting row for the old time is withdra
   assert.deepEqual(byKind(db, 'follow_up').map((r) => [r.due_at, r.status, r.why]), [[T0 + 2 * H, 'withdrawn', 'gone'], [T0 + 3 * H, 'pending', null]]);
   assert.deepEqual(pass(db, T0 + 2 * H, deps).said, []);
   assert.deepEqual(pass(db, T0 + 3 * H, deps).said.map((x) => x.kind), ['follow_up']);
+});
+
+test('8b: a wait said by voice is one act with its follow-up, planned after, undone whole; ended, it is one act too', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }, { id: 'draft', title: 'Draft' }] });
+  assert.ok(db.prepare("SELECT 1 FROM schedule_blocks WHERE task_id = 'report'").get(), 'planned before');
+  const out = waitOn(db, T0, deps, 'report', { waiting_on: 'Sam', follow_up_ts: T0 + DAY }, { actor: 'voice', captureId: null });
+  assert.deepEqual([out.task.waiting_on, out.task.waiting_since, out.task.follow_up_ts], ['Sam', T0, T0 + DAY]);
+  const verbOf = (j) => db.prepare('SELECT verb FROM journal WHERE id = ?').get(j.id).verb;
+  assert.deepEqual([verbOf(out.journal), out.journal.summary], ['task.wait', '‘Report’ waits on Sam']);
+  assert.equal(db.prepare("SELECT 1 FROM schedule_blocks WHERE task_id = 'report'").get(), undefined, 'not planned in the same act');
+  undo(db, out.journal.id, T0 + MIN, deps);
+  assert.deepEqual(db.prepare("SELECT waiting_on, waiting_since, follow_up_ts FROM tasks WHERE id = 'report'").get(), { waiting_on: null, waiting_since: null, follow_up_ts: null });
+  // A task that also waits on another: ended, it still waits on that one (task.wait), named in the line.
+  db.prepare("UPDATE tasks SET after_task_id = 'draft', waiting_since = ? WHERE id = 'report'").run(T0);
+  const both = waitOn(db, T0 + 2 * MIN, deps, 'report', { waiting_on: 'Sam' });
+  assert.equal(both.journal.summary, '‘Report’ waits on Sam and until ‘Draft’ is done');
+  const ended = endWait(db, T0 + 3 * MIN, deps, 'report');
+  assert.deepEqual([verbOf(ended.journal), ended.journal.summary, ended.task.waiting_on, ended.task.after_task_id], ['task.wait', '‘Report’ waits until ‘Draft’ is done', null, 'draft']);
+  db.prepare("UPDATE tasks SET after_task_id = NULL, waiting_on = 'Ann' WHERE id = 'report'").run();
+  assert.deepEqual([verbOf(endWait(db, T0 + 4 * MIN, deps, 'report').journal), db.prepare("SELECT waiting_since FROM tasks WHERE id = 'report'").get().waiting_since], ['task.release', null]);
 });

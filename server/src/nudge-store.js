@@ -390,6 +390,24 @@ function releaseWait(db, now, deps, task, { actor, captureId }) {
   return waitAct(db, now, deps, task, fields, { verb: after ? 'task.wait' : 'task.release', summary, actor, captureId });
 }
 
+/**
+ * A wait said by voice (8b Task 23): waiting_on and, when said, the follow-up, one act (task.wait),
+ * then the plan. Throws WaitError for a value refused. → { task, schedule, journal }
+ */
+export function waitOn(db, now, deps, taskId, body, { actor = 'user', captureId } = {}) {
+  return db.transaction(() => {
+    const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
+    const fields = waitFields(task, body, now);
+    const after = fields.after_task_id && db.prepare('SELECT title FROM tasks WHERE id = ?').get(fields.after_task_id)?.title;
+    return waitAct(db, now, deps, task, fields, { verb: 'task.wait', summary: waitSummary({ title: task.title, on: fields.waiting_on, after }), actor, captureId });
+  })();
+}
+
+/** A wait ended by voice: the person's wait cleared, as It's here clears it. → { task, schedule, journal } */
+export function endWait(db, now, deps, taskId, { actor = 'user', captureId } = {}) {
+  return db.transaction(() => releaseWait(db, now, deps, db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId), { actor, captureId }))();
+}
+
 /** Ask in a week: the follow-up moved seven days on, the same minute (task.wait); its new key makes a new row. */
 function askLater(db, now, deps, task, { actor, captureId }) {
   const ts = askAgainAt(now);

@@ -6,6 +6,7 @@
 // Takes the database as an argument; never imports ./db.js.
 import { explainNudge, PRESENT } from './nudge-store.js';
 import { ANSWERS } from './nudges.js';
+import { SAY_ARRIVED_OR_LATER } from './waiting.js';
 
 const MIN = 60 * 1000;
 /** How long after it was said a nudge is "the one" a short sentence answers. */
@@ -64,7 +65,7 @@ export function whyOne(db, now) {
   return answer(because, 'nudge_why', { nudge: nudge.id });
 }
 
-const VERB_OF = { nudge_not_now: 'not_now', nudge_ack: 'ack', nudge_let_slip: 'let_slip', nudge_start: 'start' };
+const VERB_OF = { nudge_not_now: 'not_now', nudge_ack: 'ack', nudge_let_slip: 'let_slip', nudge_start: 'start', nudge_arrived: 'arrived', nudge_later: 'later' };
 
 /**
  * An answer to the one, by voice: deps.answerNudge(now, { id, verb }) (nudge-store answerNudge with
@@ -77,6 +78,8 @@ export function answerOne(db, intent, deps) {
   if (!one) return none(`${NONE_SAID} Nothing was changed.`, intent);
   const verb = VERB_OF[intent];
   if (verb === 'not_now' && one.kind === 'last_call') return none(LAST_MOMENT, intent, { nudge: one.id });
+  // 8b: a follow-up offers two answers, and says which.
+  if (one.kind === 'follow_up' && !offers(one, verb)) return none(SAY_ARRIVED_OR_LATER, intent, { nudge: one.id });
   if (!offers(one, verb)) return none('OK.', intent, { nudge: one.id });
   let out;
   try {

@@ -1213,3 +1213,139 @@ test('8a review: two projects of one name: pausing reaches the active one, activ
   assert.equal(many.spoken, 'There are 2 projects called ‘Kiln’. Rename one in Flow to tell them apart. Nothing was changed.');
   assert.equal(calls.length, 2, 'nothing asked of the service');
 });
+
+// ---------- 8b: waiting and the open loops by voice (Task 23) ----------
+
+const WAIT_SAID = {
+  open_loops: ['am I forgetting anything', 'am i forgetting something', 'What am I forgetting?', 'is anything slipping', 'Hey Flow, am I forgetting anything?'],
+  waiting_list: ['what am I waiting on', 'what am i waiting for', 'who am I waiting on', 'Who am I waiting for?'],
+  wait_on: ["I'm waiting on Sam for the report", 'i am waiting for Sam about the report, ask me tomorrow', 'the report is waiting on Sam', 'the report is waiting for Sam, ask me in 3 days',
+    "I'm waiting on Sam for the report, ask me in a week", 'the report is waiting on sam ask me next week', 'im waiting on sam on the report ask me in two days'],
+  wait_over: ['the report is back', 'the report is here', 'the report came', 'the report arrived', 'I got the report', 'i have the report back', "I'm no longer waiting on the report", 'i am no longer waiting for the report'],
+  nudge_arrived: ["it's here", 'it came', 'It arrived.', "it's back"],
+  nudge_later: ['ask me in a week', 'in a week', 'Ask me in a week.'],
+};
+const WAIT_THOUGHTS = ['i am waiting for the bus', 'what am i waiting', 'am i forgetting', 'the report is waiting', 'im waiting on sam for the report tomorrow', 'ask me in two weeks',
+  'the report is waiting on sam ask me on friday', 'im waiting on sam for the report ask me in 400 days'];
+
+test('8b: each listed phrasing about waiting and the open loops is recognised, and its near misses are not', () => {
+  for (const [intent, list] of Object.entries(WAIT_SAID)) for (const s of list) assert.equal(matchIntent(s), intent, s);
+  for (const s of WAIT_THOUGHTS) assert.equal(matchIntent(s), null, s);
+});
+
+/** Tasks for the waits said: the report, the milk, and (optionally) more. */
+function waits(extra = []) {
+  const env = setup();
+  const { db } = env;
+  const row = (id, title, fields = {}) => db.prepare(`INSERT INTO tasks (id, title, created_at, deadline_ts, waiting_on, waiting_since, follow_up_ts, after_task_id)
+    VALUES (@id, @title, 1, @deadline_ts, @waiting_on, @waiting_since, @follow_up_ts, @after_task_id)`).run({ deadline_ts: null, waiting_on: null, waiting_since: null, follow_up_ts: null, after_task_id: null, id, title, ...fields });
+  for (const [id, title, fields] of [['report', 'Report'], ['milk', 'Buy milk'], ...extra]) row(id, title, fields);
+  const r = (s, now = NOW) => resolveIntent(db, matchIntent(s), s, now);
+  return { ...env, row, r };
+}
+
+test('8b: a wait said is a command only when it names one open task; else a thought, said why', () => {
+  const { db, row, r } = waits();
+  assert.equal(r("I'm waiting on Sam for the report"), 'wait_on');
+  assert.equal(r('the report is waiting for Sam, ask me tomorrow'), 'wait_on');
+  // Near misses: no task of that name; a task that waits on nobody is not "back".
+  for (const s of ["I'm waiting on Sam for the invoice", 'i got milk', 'the report is back', 'i am waiting for the bus']) assert.equal(r(s), null, s);
+  assert.equal(thoughtWords(db, "I'm waiting on Sam for the invoice", NOW), 'Kept as a thought: I know no open task called that.');
+  assert.equal(thoughtWords(db, 'i got milk', NOW), null, 'a thought like any other');
+  // Two called Report: the one that does not wait yet is meant; with neither waiting it is a thought.
+  row('report2', 'Report');
+  assert.equal(r("I'm waiting on Sam for the report"), null);
+  assert.equal(thoughtWords(db, "I'm waiting on Sam for the report", NOW), 'Kept as a thought: 2 tasks are called ‘Report’.');
+  db.prepare("UPDATE tasks SET waiting_on = 'Ann', waiting_since = 1 WHERE id = 'report'").run();
+  assert.equal(r("I'm waiting on Sam for the report"), 'wait_on');
+  // Of two called Report, the one that waits is meant by "the report is back"; with both waiting it is a thought, said why.
+  assert.equal(r('the report is back'), 'wait_over');
+  db.prepare("UPDATE tasks SET waiting_on = 'Bo', waiting_since = 1 WHERE id = 'report2'").run();
+  assert.equal(r('the report is back'), null);
+  assert.equal(thoughtWords(db, 'the report is back', NOW), 'Kept as a thought: 2 tasks are called ‘Report’.');
+  // Waiting on a task alone is not "back": nothing was to arrive from a person.
+  db.prepare("UPDATE tasks SET waiting_on = NULL, after_task_id = 'milk' WHERE id = 'report2'").run();
+  assert.equal(r('the report is back'), 'wait_over');
+  // When who and what can be split two ways that each name a task, it is a thought: "taxes" names the
+  // one of its two that does not wait yet, and "the report on taxes" names one.
+  const two = waits([['taxes', 'Taxes'], ['rot', 'Report on taxes', { waiting_on: 'Bo', waiting_since: 1 }]]);
+  assert.equal(two.r('i am waiting on ann for the report on taxes'), null);
+  assert.equal(thoughtWords(two.db, 'i am waiting on ann for the report on taxes', NOW), 'Kept as a thought: I cannot tell who from what. Say it as ‘the task is waiting on the person’.');
+  assert.equal(two.r('the report on taxes is waiting on ann'), 'wait_on');
+});
+
+test('8b: a wait said goes through the service bound to the sentence, the follow-up at 10 AM of the day said, the name as said', () => {
+  const { db, r } = waits();
+  const calls = [];
+  const deps = {
+    now: NOW,
+    wait: (now, id, body) => {
+      calls.push([id, body]);
+      return { task: { id, title: 'Report', deadline_ts: null, waiting_on: body.waiting_on, follow_up_ts: body.follow_up_ts ?? null, after_task_id: null }, journal: { id: 'j1', summary: '‘Report’ waits on Sam' } };
+    },
+    release: (now, id) => { calls.push([id]); return { task: { id, title: 'Report' }, journal: { id: 'j2', summary: '‘Report’ no longer waits' } }; },
+  };
+  const run = (s) => runIntent(db, r(s), { ...deps, text: s });
+  const said = run("I'm waiting on SAM Smith for the report, ask me in a week");
+  assert.deepEqual(calls[0], ['report', { waiting_on: 'SAM Smith', follow_up_ts: Date.UTC(2030, 0, 15, 10) }]);
+  assert.equal(said.spoken, '‘Report’ waits on SAM Smith. I\'ll ask on Tuesday 15 January.');
+  assert.deepEqual([said.results[0].topic, said.results[0].action, said.results[0].data], ['wait_on', 'updated', { task_id: 'report', journal: { id: 'j1', summary: '‘Report’ waits on Sam' } }]);
+  run('the report is waiting on Sam');
+  assert.deepEqual(calls[1], ['report', { waiting_on: 'Sam' }], 'no follow-up said: none asked for');
+  for (const [s, ts] of [['the report is waiting on Sam, ask me tomorrow', Date.UTC(2030, 0, 9, 10)], ['the report is waiting on Sam, ask me in 3 days', Date.UTC(2030, 0, 11, 10)], ['the report is waiting on Sam, ask me next week', Date.UTC(2030, 0, 15, 10)]]) {
+    run(s);
+    assert.equal(calls.at(-1)[1].follow_up_ts, ts, s);
+  }
+  db.prepare("UPDATE tasks SET waiting_on = 'Sam', waiting_since = 1, deadline_ts = ? WHERE id = 'report'").run(NOW + DAY_MS);
+  const back = run('the report is back');
+  assert.deepEqual(calls.at(-1), ['report']);
+  assert.deepEqual([back.spoken, back.results[0].topic, back.results[0].action], ['‘Report’ no longer waits.', 'wait_over', 'updated']);
+  // A dated task said to wait is said to stay in the plan.
+  deps.wait = (now, id, body) => ({ task: { id, title: 'Report', deadline_ts: NOW + DAY_MS, waiting_on: body.waiting_on, follow_up_ts: null, after_task_id: null }, journal: { id: 'j3', summary: 's' } });
+  assert.equal(run('the report is waiting on Sam').spoken, '‘Report’ waits on Sam. It has a date, so it stays in the plan.');
+});
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+test('8b: "it\'s here" and "ask me in a week" answer the follow-up said; other short answers say what to say; with none said, so', () => {
+  const { db, r } = waits();
+  const calls = [];
+  const deps = { now: NOW, answerNudge: (now, a) => { calls.push(a); return { ok: true, already: false, said: a.verb === 'arrived' ? 'OK. ‘Report’ no longer waits.' : 'OK. I\'ll ask on Tuesday 15 January.', journal: { id: 'j' } }; } };
+  const run = (s) => runIntent(db, r(s), { ...deps, text: s });
+  assert.equal(r("it's here"), 'nudge_arrived');
+  assert.equal(run("it's here").spoken, 'I have not said anything in the last 15 minutes. Nothing was changed.');
+  assert.equal(run('ask me in a week').spoken, 'I have not said anything in the last 15 minutes. Nothing was changed.');
+  saidNudge(db, { id: 'f', kind: 'follow_up', subject: 'report', reason: [{ term: 'waiting', on: 'Sam', since: 1 }] });
+  const here = run('it came');
+  assert.deepEqual([here.spoken, here.results[0].topic, here.results[0].action, here.results[0].data.nudge], ['OK. ‘Report’ no longer waits.', 'nudge_arrived', 'updated', 'f']);
+  assert.equal(run('in a week').spoken, 'OK. I\'ll ask on Tuesday 15 January.');
+  assert.deepEqual(calls, [{ id: 'f', verb: 'arrived' }, { id: 'f', verb: 'later' }]);
+  for (const s of ['got it', 'not now', 'later', 'let it slip']) {
+    assert.equal(r(s), { 'got it': 'nudge_ack', 'let it slip': 'nudge_let_slip' }[s] ?? 'nudge_not_now', s);
+    const a = run(s);
+    assert.deepEqual([a.spoken, a.results[0].action], ['Say ‘it\'s here’ or ‘ask me in a week’.', 'none'], s);
+  }
+  assert.equal(calls.length, 2, 'nothing more answered');
+  // Another kind said: "it's here" answers nothing it does not offer.
+  saidNudge(db, { id: 'up', subject: 'milk', ago: 60 * 1000 });
+  assert.deepEqual([run("it's here").spoken, calls.length], ['OK.', 2]);
+});
+
+test('8b: am I forgetting anything and what am I waiting on: read through the service, said as it says them, nothing written', () => {
+  const { db, r } = waits();
+  const answer = {
+    at: NOW, complete: false, unknowns: [{ type: 'captures_pending', count: 1 }], homes: { planned: 1 }, said: 'I cannot be sure: 1 thought is not sorted.',
+    groups: [{ kind: 'waiting', count: 3, items: [{ task_id: 'a', title: 'Invoice', on: 'Sam', after: null, flags: [] }, { task_id: 'b', title: 'Review', on: null, after: { id: 'c', title: 'Draft' }, flags: ['long'] }, { task_id: 'd', title: 'X', on: 'Y', after: null, flags: [] }] }, { kind: 'inbox', count: 2, items: [] }],
+  };
+  const deps = { now: NOW, loops: () => answer };
+  const changes = db.prepare('SELECT total_changes() AS n').get().n;
+  const run = (s) => runIntent(db, r(s), { ...deps, text: s });
+  const loops = run('am I forgetting anything');
+  assert.equal(loops.spoken, answer.said);
+  assert.deepEqual(loops.results[0], { type: 'answer', action: 'found', topic: 'open_loops', items: [], data: { complete: false, unknowns: answer.unknowns, counts: { dates: 0, unplaced: 0, no_room: 0, waiting: 3, inbox: 2, projects: 0 } } });
+  const list = run('what am I waiting on');
+  assert.equal(list.spoken, '3 things wait: ‘Invoice’ on Sam, ‘Review’ until ‘Draft’ is done, and 1 other.');
+  assert.deepEqual(list.results[0].data, { count: 3, tasks: ['a', 'b', 'd'] });
+  answer.groups = [];
+  assert.equal(run('who am I waiting for').spoken, 'Nothing is waiting.');
+  assert.equal(db.prepare('SELECT total_changes() AS n').get().n, changes);
+});
