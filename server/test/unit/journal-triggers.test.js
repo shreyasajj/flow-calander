@@ -260,3 +260,17 @@ test('every column of upkeep_items and day_energy is in its triggers (Phase 10 T
     }
   }
 });
+
+test('a session started after 19 is journaled with its two new columns; learned has no trigger (Phase 11 Task 1)', () => {
+  const db = fresh();
+  assert.equal(JOURNALED.learned, undefined, 'learned is not journaled');
+  assert.deepEqual(installed(db).filter((t) => t.name.includes('learned')), []);
+  db.prepare("INSERT INTO tasks (id, title, duration_minutes, created_at) VALUES ('t1', 'Paint the shed', 60, 1)").run();
+  open(db);
+  db.prepare("INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, settled_at, estimate_minutes, done_before_minutes, created_at) VALUES ('f1', 't1', 'running', 1, 1, 2, 1, 60, 0, 1)").run();
+  db.prepare("INSERT INTO learned (scope, key, percent, observed, median_x100, updated_at) VALUES ('all', '', 0, 0, 0, 1)").run();
+  close(db);
+  const [image] = changes(db);
+  assert.deepEqual([image.tbl, image.op, image.after.estimate_minutes, image.after.done_before_minutes], ['focus_sessions', 'insert', 60, 0]);
+  assert.equal(changes(db).length, 1, 'no image of learned');
+});

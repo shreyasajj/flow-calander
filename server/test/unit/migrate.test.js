@@ -1044,3 +1044,39 @@ test('migration 18 adds two empty tables and changes no other row', () => {
   assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 18)).applied, [], 'once');
   db.close();
 });
+
+// ---------- migration 19: what is learned (Phase 11 Task 1) ----------
+
+test('migration 19 adds one empty table and two null columns and changes no other row', () => {
+  const db = atEleven();
+  migrate(db, MIGRATIONS.slice(0, 18));
+  db.prepare("INSERT INTO projects (id, name, created_at) VALUES ('p19', 'Shed', 2)").run();
+  db.prepare("INSERT INTO tasks (id, title, status, project_id, duration_minutes, created_at) VALUES ('l1', 'Paint', 'done', 'p19', 60, 3), ('l2', 'Sand', 'todo', NULL, 30, 4)").run();
+  db.prepare("INSERT INTO focus_sessions (id, task_id, state, open, ended_how, started_at, planned_end, until, ended_at, settled_at, counted_minutes, created_at) VALUES ('s19', 'l1', 'ended', NULL, 'done', 10, 20, 20, 20, 10, 90, 10)").run();
+  const before = snapshot(db);
+  assert.ok(before.rows.focus_sessions.length >= 1 && before.rows.tasks.length >= 2);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 19)).applied, ['learning']);
+  const after = snapshot(db);
+  const { learned, focus_sessions: sessions, ...rest } = after.rows;
+  const { focus_sessions: sessionsBefore, ...restBefore } = before.rows;
+  assert.deepEqual(learned, [], 'one empty table');
+  // A checksum of every other table: every row, every column, as it was.
+  assert.deepEqual(rest, restBefore);
+  // Every session as it was, with the two new columns null: no session from before can be an observation.
+  assert.deepEqual(sessions, sessionsBefore.map((s) => ({ ...s, estimate_minutes: null, done_before_minutes: null })));
+  const made = after.schema.filter((x) => !before.schema.some((y) => y.name === x.name)).map((x) => `${x.type} ${x.name}`).sort();
+  assert.deepEqual(made, ['index sqlite_autoindex_learned_1', 'table learned']);
+  assert.deepEqual(columns(db, 'learned'), ['scope', 'key', 'percent', 'observed', 'median_x100', 'previous', 'changed_at', 'since', 'updated_at']);
+  assert.deepEqual(columns(db, 'focus_sessions').slice(-2), ['estimate_minutes', 'done_before_minutes']);
+  assert.deepEqual(db.prepare("SELECT value FROM profile WHERE key LIKE 'learning%'").all(), [], 'no profile row: learning.enabled is a key with a default');
+  // The defaults; (scope, key) is the key.
+  db.prepare("INSERT INTO learned (scope, key, percent, observed, median_x100, updated_at) VALUES ('project', 'p19', 50, 6, 160, 1)").run();
+  assert.deepEqual(db.prepare("SELECT previous, changed_at, since FROM learned WHERE key = 'p19'").get(), { previous: null, changed_at: null, since: 0 });
+  assert.throws(() => db.prepare("INSERT INTO learned (scope, key, percent, observed, median_x100, updated_at) VALUES ('project', 'p19', 0, 0, 0, 2)").run(), /UNIQUE/);
+  // The journal's triggers on focus_sessions hold the two new columns.
+  const insert = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'journal_focus_sessions_insert'").get().sql;
+  assert.ok(insert.includes("'estimate_minutes', ") && insert.includes("'done_before_minutes', "));
+  assert.equal(schemaVersion(db), 19);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 19)).applied, [], 'once');
+  db.close();
+});

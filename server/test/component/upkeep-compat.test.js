@@ -95,6 +95,9 @@ const dump = (dataDir) => readOnly(dataDir, (db) => ({
   version: db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v,
 }));
 
+/** Each row of `rows` cut to the columns its row in `before` had: what a later migration added aside. */
+const asBefore = (rows, before) => Object.fromEntries(Object.entries(before).map(([t, list]) => [t, rows[t].slice(0, list.length).map((r, i) => Object.fromEntries(Object.keys(list[i]).map((k) => [k, r[k]])))]));
+
 for (const dayShape of [false, true]) {
   test(`a database from before plans the same blocks after 018, day shape ${dayShape ? 'on' : 'off'}, and its first pass says and withdraws nothing`, async () => {
     const { dataDir, now, taskIds } = schemaSeventeen(dayShape);
@@ -116,7 +119,11 @@ for (const dayShape of [false, true]) {
       assert.equal(after.version, MIGRATIONS.length);
       const { nudges: _n, ...kept } = before.rows;
       const { nudges: _m, ...still } = after.rows;
-      assert.deepEqual(still, kept, 'no row is changed, and no plan is added');
+      // Phase 11: what 019 added to focus_sessions (estimate_minutes, done_before_minutes) is null on every row from before.
+      assert.deepEqual(asBefore(still, kept), kept, 'no column a row had is changed, and no plan is added');
+      assert.ok(still.focus_sessions.every((s) => s.estimate_minutes === null && s.done_before_minutes === null));
+      const sizes = (rows) => Object.fromEntries(Object.entries(rows).map(([t, list]) => [t, list.length]));
+      assert.deepEqual(sizes(still), sizes(kept), 'no row is added');
       assert.deepEqual(readOnly(dataDir, (d) => ['upkeep_items', 'day_energy'].map((t) => d.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n)), [0, 0], 'both tables are made, empty');
       assert.ok(after.rows.tasks.length === 4);
       // The planner's input holds the same task ids, and the same block ids are at the same times.
