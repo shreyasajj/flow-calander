@@ -309,12 +309,12 @@ export const MUTATIONS = {
   // The review of 7b: one per rule it added or changed.
   'an unconfirmed last call is said at level 3': {
     file: 'nudges.test.js',
-    edits: [['src/nudges.js', "level: confirmed === null ? 2 : 3, estimated: confirmed === null,", 'level: 3, estimated: confirmed === null,']],
+    edits: [['src/nudges.js', 'level: confirmed === null || !firm ? 2 : 3, estimated: confirmed === null,', 'level: !firm ? 2 : 3, estimated: confirmed === null,']],
     must: ['a hard date\'s last call is fifteen minutes before its latest start when confirmed; unconfirmed, at level 2 with about, fifteen earlier still'],
   },
   'an unconfirmed last call is not said earlier': {
     file: 'nudges.test.js',
-    edits: [['src/nudges.js', 'due_at: latest - LAST_CALL_MS - (confirmed === null ? ABOUT_EARLIER_MS : 0), expires_at: latest,', 'due_at: latest - LAST_CALL_MS, expires_at: latest,']],
+    edits: [['src/nudges.js', 'due_at: atOnce ? now : latest - LAST_CALL_MS - (confirmed === null ? ABOUT_EARLIER_MS : 0), expires_at: latest,', 'due_at: atOnce ? now : latest - LAST_CALL_MS, expires_at: latest,']],
     must: ['a hard date\'s last call is fifteen minutes before its latest start when confirmed; unconfirmed, at level 2 with about, fifteen earlier still'],
   },
   'the owner\'s address for a calendar is ignored': {
