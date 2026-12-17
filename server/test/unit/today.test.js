@@ -637,8 +637,8 @@ test('explain an issue: the stored plan\'s own issue for the task, its reasons a
 });
 
 test('Phase 10: "I\'m tired" changes the next recommendation; why names easy; the plan is the plan it was', () => {
-  const { db, deps } = setup({ tasks: [{ id: 'design', title: 'Design', duration_minutes: 240, created_at: 1 }, { id: 'mail', title: 'Answer the mail', duration_minutes: 45, created_at: 2 }] });
-  db.prepare("UPDATE tasks SET context = 'admin' WHERE id = 'mail'").run();
+  const { db, deps } = setup({ tasks: [{ id: 'design', title: 'Design', duration_minutes: 240, created_at: 1 }, { id: 'mail', title: 'Answer the mail', duration_minutes: 30, created_at: 2 }] });
+  // Light by its size alone (energy.js lightOf: at most the small task's 30 minutes left, whatever the kind).
   replan(db, 'test', at(0, 9), deps);
   const plan = JSON.stringify(readPlan(db));
   const before = readToday(db, at(0, 9, 30), deps).next_action;
