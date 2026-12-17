@@ -424,15 +424,18 @@ const travelOf = (form) => ({ travel_before_minutes: minutesOf(form.travel_befor
  * An imported event is read-only: its calendar manages it. On a server from P4 on (`dayAware`) its
  * travel time is Flow's own and can be set here.
  */
-/** Why an imported event is not announced, said where it is shown (review M9), or null. */
-export function notAnnounced(event) {
-  if (event.transparent) return 'Not announced: marked free.';
-  if (event.own_partstat === 'DECLINED') return 'Not announced: declined.';
-  return null;
+/**
+ * Why an imported event is not announced, said where it is shown (review M9), or null. On a server
+ * from 8a on (`plansOver`, E2) such an event holds no time either: that is said too.
+ */
+export function notAnnounced(event, plansOver = false) {
+  const why = event.transparent ? 'marked free' : event.own_partstat === 'DECLINED' ? 'declined' : null;
+  if (!why) return null;
+  return plansOver ? `Not announced, and Flow plans over it: ${why}.` : `Not announced: ${why}.`;
 }
 
-function SyncedEventModal({ event, onClose, onSaved, dayAware = false }) {
-  const quiet = notAnnounced(event);
+function SyncedEventModal({ event, onClose, onSaved, dayAware = false, plansOver = false }) {
+  const quiet = notAnnounced(event, plansOver);
   const [form, setForm] = useState({ travel_before: event.travel_before_minutes || 0, travel_after: event.travel_after_minutes || 0 });
   const [error, setError] = useState('');
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));

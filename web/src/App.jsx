@@ -853,6 +853,7 @@ export default function App() {
           scope={modal.scope}
           planning={planning}
           dayAware={dayInfo !== null}
+          plansOver={canProjects}
           onChanged={() => refresh().catch(() => {})}
           onClose={closeForm}
           onSaved={async (event) => {

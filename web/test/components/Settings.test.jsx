@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, within, waitFor, fireEvent, act } from '@testing-library/react';
+import { render, screen, within, waitFor, fireEvent, act, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Settings from '../../src/components/Settings.jsx';
 import { installFakeServer, sampleData, fail, offline } from '../fakeServer.js';
@@ -117,6 +117,18 @@ describe('<Settings> happy paths', () => {
     await userEvent.type(within(feeds).getByLabelText('Your address in Other'), 'me');
     await userEvent.click(within(feeds).getByRole('button', { name: 'Save address' }));
     expect(await within(feeds).findByText(/must be an email address/)).toBeInTheDocument();
+  });
+
+  it('the calendar section says how many events ahead Flow plans over; an older server says nothing (review: E2 visibility)', async () => {
+    setup({ routes: { 'GET /status': { plan: { events_not_held: 2 } } } });
+    expect(await screen.findByText('2 events ahead are marked free or declined: they are not announced, and Flow plans over them.')).toBeInTheDocument();
+    cleanup();
+    setup({ routes: { 'GET /status': { plan: { events_not_held: 1 } } } });
+    expect(await screen.findByText('1 event ahead is marked free or declined: it is not announced, and Flow plans over it.')).toBeInTheDocument();
+    cleanup();
+    const server = setup({ routes: { 'GET /status': { plan: {} } } }).server;
+    await waitFor(() => expect(server.calls.some((c) => c.path === '/status')).toBe(true));
+    expect(screen.queryByText(/Flow plans over/)).toBeNull();
   });
 
   it('adds a calendar feed, reports the import and lists it', async () => {
@@ -378,7 +390,7 @@ describe('<Settings> more settings', () => {
 
   it('feeds and the feed URL that fail to load leave their sections empty', async () => {
     setup({ routes: { 'GET /sources': offline(), 'GET /feed-info': fail(500, 'Internal error') } });
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4)); // feeds, feed URL, tokens and what Flow does by itself (6a)
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5)); // feeds, feed URL, tokens, what Flow does by itself (6a) and the events it plans over (8a)
     expect(within(section('Calendar feeds')).queryByRole('button', { name: 'Sync' })).toBeNull();
     expect(within(section('Publish your Flow schedule')).queryByRole('button', { name: 'Copy URL' })).toBeNull();
   });

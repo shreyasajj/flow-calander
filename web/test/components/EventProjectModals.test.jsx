@@ -75,6 +75,15 @@ describe('<EventModal> times and colours', () => {
     render(<EventModal event={{ ...event, source_id: 's1', transparent: 0, own_partstat: 'TENTATIVE' }} onClose={vi.fn()} onSaved={vi.fn()} />);
     expect(screen.queryByText(/Not announced/)).toBeNull();
   });
+
+  it('on a server from 8a on it also says Flow plans over it (review: E2 visibility)', () => {
+    installFakeServer();
+    const { unmount } = render(<EventModal plansOver event={{ ...event, source_id: 's1', transparent: 1 }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByText('Not announced, and Flow plans over it: marked free.')).toBeInTheDocument();
+    unmount();
+    render(<EventModal plansOver dayAware event={{ ...event, source_id: 's1', own_partstat: 'DECLINED' }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByText('Not announced, and Flow plans over it: declined.')).toBeInTheDocument();
+  });
 });
 
 describe('<EventModal> unhappy paths', () => {

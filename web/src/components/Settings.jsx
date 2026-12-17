@@ -391,6 +391,9 @@ function SourcesSection({ notify, refresh }) {
 
   const load = () => get('/sources').then(setSources).catch(() => {});
   useEffect(() => { load(); }, []);
+  // How many events ahead hold no time (a server from 8a on, E2): marked free or declined.
+  const [notHeld, setNotHeld] = useState(0);
+  useEffect(() => { get('/status').then((s) => setNotHeld(s.plan?.events_not_held ?? 0), () => {}); }, []);
 
   const add = async (e) => {
     e.preventDefault();
@@ -445,6 +448,13 @@ function SourcesSection({ notify, refresh }) {
         “Integrate calendar” → copy the <b>Secret address in iCal format</b> and paste it here as an ICS feed.
         CalDAV works with Nextcloud, Radicale, Baïkal, Fastmail and others (username/password usually required).
       </p>
+      {notHeld > 0 && (
+        <p className="hint">
+          {notHeld === 1
+            ? '1 event ahead is marked free or declined: it is not announced, and Flow plans over it.'
+            : `${notHeld} events ahead are marked free or declined: they are not announced, and Flow plans over them.`}
+        </p>
+      )}
       {sources.map((s) => (
         <div key={s.id} className="list-row">
           <div className="list-main">
