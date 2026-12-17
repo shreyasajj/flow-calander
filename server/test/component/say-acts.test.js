@@ -656,6 +656,10 @@ describe('a tired day, said (Phase 10 Task 7)', () => {
     assert.equal((await send('POST', '/focus/resume')).status, 200);
     const ready = await sayIt("I'm not ready");
     assert.deepEqual([ready.data.results[0].topic, ready.data.results[0].action, state(), events()], ['focus_pause', 'updated', 'paused', noEvents]);
+    // "I'm not ready yet" while it runs pauses it too, and takes no time off.
+    assert.equal((await send('POST', '/focus/resume')).status, 200);
+    const yet = await sayIt("I'm not ready yet");
+    assert.deepEqual([yet.data.results[0].topic, yet.data.results[0].action, state(), events()], ['focus_pause', 'updated', 'paused', noEvents]);
     assert.equal((await send('POST', '/focus/resume')).status, 200);
     assert.equal((await send('POST', '/focus/pause')).status, 200);
     await pausedSaid('I need a break');
