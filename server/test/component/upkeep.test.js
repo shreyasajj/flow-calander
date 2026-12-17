@@ -7,7 +7,7 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { startServer, clearSeed } from '../support/server.js';
+import { startServer, clearSeed, settled, movers, whatMoved } from '../support/server.js';
 import { UNREACHABLE } from '../support/fakes.js';
 import { STARTER } from '../../src/upkeep.js';
 
@@ -21,6 +21,16 @@ const look = (sql, ...args) => {
     db.close();
   }
 };
+/**
+ * Nothing left that moves the revision by itself: the thoughts of earlier tests that wait for the
+ * model are removed, then the server is let settle (support/server.js settled).
+ */
+async function quiet() {
+  for (const c of (await server.api('/captures?limit=200')).data.captures) {
+    if (c.status !== 'processed') await server.api(`/captures/${c.id}`, { method: 'DELETE' });
+  }
+  await settled(server);
+}
 const revision = async () => (await server.api('/revision')).data.revision;
 const items = () => look('SELECT * FROM upkeep_items ORDER BY rowid');
 /** What a plan stored would change: the plans, the blocks and the newest plan's id. */
@@ -127,10 +137,12 @@ describe('the routes', () => {
 
   test('reading writes nothing (UP10)', async () => {
     await send('POST', '/upkeep', { name: 'Trash', every_days: 3, minutes: 5 });
+    await quiet();
+    const moving = movers(server);
     const rev = await revision();
     const before = JSON.stringify([items(), lines(), plan()]);
     for (let i = 0; i < 3; i++) assert.equal((await send('GET', '/upkeep')).status, 200);
-    assert.equal(await revision(), rev);
+    assert.equal(await revision(), rev, whatMoved(moving, movers(server)));
     assert.equal(JSON.stringify([items(), lines(), plan()]), before);
   });
 
@@ -231,11 +243,13 @@ describe('a chore said (Task 4)', () => {
 
   test('"what needs doing at home" stores a command row and nothing else (UP10)', async () => {
     await only('Kitchen');
+    await quiet();
+    const moving = movers(server);
     const rev = await revision();
     const before = JSON.stringify([items(), lines(), plan()]);
     const asked = await sayIt('what needs doing at home');
     assert.equal(asked.data.spoken, 'At home today: kitchen, about 10 minutes.');
-    assert.equal(await revision(), rev);
+    assert.equal(await revision(), rev, whatMoved(moving, movers(server)));
     assert.equal(JSON.stringify([items(), lines(), plan()]), before);
   });
 });

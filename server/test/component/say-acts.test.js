@@ -4,7 +4,7 @@
 // said. Work hours span the whole day, so the outcome does not depend on when the suite runs.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer, clearSeed, waitFor } from '../support/server.js';
+import { startServer, clearSeed, waitFor, settled, movers, whatMoved } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -24,6 +24,16 @@ const send = (method, p, body) => server.api(p, { method, body });
 // Said aloud (source voice): "undo that" reaches only what was said.
 const sayIt = (text, headers) => server.api('/say', { method: 'POST', body: { text, source: 'voice', wait_ms: 3000 }, headers });
 const ahead = (blocks, now) => blocks.filter((b) => b.end_ts > now).map((b) => [b.id, b.task_id, b.start_ts, b.end_ts]).sort();
+/**
+ * Nothing left that moves the revision by itself: the thoughts of earlier tests that wait for the
+ * model are removed, then the server is let settle (support/server.js settled).
+ */
+async function quiet() {
+  for (const c of (await server.api('/captures?limit=200')).data.captures) {
+    if (c.status !== 'processed') await server.api(`/captures/${c.id}`, { method: 'DELETE' });
+  }
+  await settled(server);
+}
 const quarter = (t) => Math.floor(t / (15 * MIN));
 
 before(async () => {
@@ -609,13 +619,16 @@ describe('a tired day, said (Phase 10 Task 7)', () => {
 
   test('"I want something easy" stores a command row and nothing else (UP10)', async () => {
     await send('POST', '/tasks', { title: 'Pay the invoice', duration_minutes: 15, min_chunk_minutes: 15 });
+    // The capture loop and the tick run beside the test: wait until neither can move the revision.
+    await quiet();
+    const moving = movers(server);
     const rev = (await server.api('/revision')).data.revision;
     const before = JSON.stringify([actions(), plans(), energy()]);
     const asked = await sayIt('I want something easy');
     assert.equal(asked.status, 200);
     assert.equal(asked.data.results[0].topic, 'easy_now');
     assert.match(asked.data.spoken, /^(?:Easy now: ‘Pay the invoice’, 15 minutes\.|Nothing easy is open right now\.)/);
-    assert.equal((await server.api('/revision')).data.revision, rev);
+    assert.equal((await server.api('/revision')).data.revision, rev, whatMoved(moving, movers(server)));
     assert.equal(JSON.stringify([actions(), plans(), energy()]), before);
   });
 
