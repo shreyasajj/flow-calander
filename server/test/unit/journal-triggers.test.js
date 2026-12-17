@@ -246,3 +246,17 @@ test('every column of memories is in its triggers (Phase 9 Task 1)', () => {
     for (const column of columns) assert.ok(sql.includes(`'${column}', `), `memories ${op}: ${column}`);
   }
 });
+
+test('every column of upkeep_items and day_energy is in its triggers (Phase 10 Task 1)', () => {
+  const db = fresh();
+  assert.deepEqual(JOURNALED.upkeep_items, { key: 'id', ops: ['insert', 'update', 'delete'] });
+  assert.deepEqual(JOURNALED.day_energy, { key: 'day', ops: ['insert', 'update', 'delete'] });
+  for (const [table, want] of [['upkeep_items', ['id', 'name', 'every_days', 'max_days', 'minutes', 'note', 'paused', 'last_done_at', 'created_at', 'updated_at']], ['day_energy', ['day', 'level', 'said_at']]]) {
+    const cols = columnsOf(db, table);
+    assert.deepEqual(cols, want);
+    for (const op of ['insert', 'update', 'delete']) {
+      const { sql } = installed(db).find((t) => t.name === `journal_${table}_${op}`);
+      for (const column of cols) assert.ok(sql.includes(`'${column}', `), `${table} ${op}: ${column}`);
+    }
+  }
+});

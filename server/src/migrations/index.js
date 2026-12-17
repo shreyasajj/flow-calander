@@ -17,10 +17,11 @@ import projectsCheckpoints from './014-projects-checkpoints.js';
 import checkpointsSession from './015-checkpoints-session.js';
 import waiting from './016-waiting.js';
 import memories from './017-memories.js';
+import upkeepEnergy from './018-upkeep-energy.js';
 import { migrate } from '../migrate.js';
 import { installJournalTriggers } from '../journal-triggers.js';
 
-export const MIGRATIONS = [baseline, captures, tokensSessions, plans, taskPlanningFields, taskDoneAt, profile, dayWindows, journal, focusSessions, nudges, eventAttendance, ownAddressGiven, projectsCheckpoints, checkpointsSession, waiting, memories];
+export const MIGRATIONS = [baseline, captures, tokensSessions, plans, taskPlanningFields, taskDoneAt, profile, dayWindows, journal, focusSessions, nudges, eventAttendance, ownAddressGiven, projectsCheckpoints, checkpointsSession, waiting, memories, upkeepEnergy];
 
 /**
  * Bring `db` up to the newest migration (migrate.js), then install the journal triggers from the

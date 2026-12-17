@@ -1013,3 +1013,34 @@ test('migration 17 adds one empty table and changes no other row', () => {
   assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 17)).applied, [], 'once');
   db.close();
 });
+
+// ---------- migration 18: upkeep and a tired day (Phase 10 Task 1) ----------
+
+test('migration 18 adds two empty tables and changes no other row', () => {
+  const db = atEleven();
+  migrate(db, MIGRATIONS.slice(0, 17));
+  db.prepare("INSERT INTO projects (id, name, created_at) VALUES ('p18', 'Flow', 2)").run();
+  db.prepare("INSERT INTO tasks (id, title, status, project_id, created_at) VALUES ('u1', 'Report', 'todo', 'p18', 3), ('u2', 'Draft', 'done', NULL, 4)").run();
+  db.prepare("INSERT INTO memories (id, text, created_at, updated_at) VALUES ('m18', 'The stopcock is under the sink', 5, 5)").run();
+  const before = snapshot(db);
+  assert.ok(before.rows.tasks.length >= 2 && before.rows.memories.length === 1);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 18)).applied, ['upkeep-energy']);
+  const after = snapshot(db);
+  const { upkeep_items: upkeep, day_energy: energy, ...rest } = after.rows;
+  assert.deepEqual([upkeep, energy], [[], []], 'two empty tables');
+  // A checksum of every other table: every row, every column, as it was.
+  assert.deepEqual(rest, before.rows);
+  const made = after.schema.filter((x) => !before.schema.some((y) => y.name === x.name)).map((x) => `${x.type} ${x.name}`).sort();
+  assert.deepEqual(made, ['index sqlite_autoindex_day_energy_1', 'index sqlite_autoindex_upkeep_items_1', 'table day_energy', 'table upkeep_items',
+    'trigger journal_day_energy_delete', 'trigger journal_day_energy_insert', 'trigger journal_day_energy_update',
+    'trigger journal_upkeep_items_delete', 'trigger journal_upkeep_items_insert', 'trigger journal_upkeep_items_update']);
+  assert.deepEqual(columns(db, 'upkeep_items'), ['id', 'name', 'every_days', 'max_days', 'minutes', 'note', 'paused', 'last_done_at', 'created_at', 'updated_at']);
+  assert.deepEqual(columns(db, 'day_energy'), ['day', 'level', 'said_at']);
+  assert.deepEqual(db.prepare("SELECT value FROM profile WHERE key LIKE 'upkeep%'").all(), [], 'no profile row: upkeep.minutes is a key with a default');
+  // The defaults.
+  db.prepare("INSERT INTO upkeep_items (id, name, every_days, max_days, minutes, created_at, updated_at) VALUES ('k', 'Kitchen', 3, 6, 10, 1, 1)").run();
+  assert.deepEqual(db.prepare("SELECT note, paused, last_done_at FROM upkeep_items WHERE id = 'k'").get(), { note: '', paused: 0, last_done_at: null });
+  assert.equal(schemaVersion(db), 18);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 18)).applied, [], 'once');
+  db.close();
+});

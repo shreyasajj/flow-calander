@@ -42,6 +42,9 @@ export const JOURNALED = {
   // What the owner said to remember (Phase 9): added, changed and deleted each as an act; a line
   // about one holds none of its words, only its images do (forgetting removes those).
   memories: { key: 'id', ops: ['insert', 'update', 'delete'] },
+  // What is kept up at home and a tired day (Phase 10): each write one act of the owner's, undone by its images.
+  upkeep_items: { key: 'id', ops: ['insert', 'update', 'delete'] },
+  day_energy: { key: 'day', ops: ['insert', 'update', 'delete'] },
 };
 
 /** A table's columns, in order. */
