@@ -646,6 +646,18 @@ export const MUTATIONS = {
     edits: [['src/loops.js', "  if (task.earliest_start_ts != null && task.earliest_start_ts >= horizonEnd) return 'starts_later';\n", '']],
     must: ['review M2: a date that cannot fit, a start past the plan\'s days and a plan made before a block ended each have a home of their own'],
   },
+  // Phase 9 E3: the same edit, caught by the walk that makes such starts (loops-properties.test.js).
+  'a start past the plan\'s days is unplaced, in the loops walk': {
+    file: 'loops-properties.test.js',
+    edits: [['src/loops.js', "  if (task.earliest_start_ts != null && task.earliest_start_ts >= horizonEnd) return 'starts_later';\n", '']],
+    must: ['the open loops\' homes, as a service (12 seeds × 30 steps)'],
+    rules: ['PJ20 nothing has no home'],
+  },
+  'the loops walk loses an op': {
+    file: 'loops-properties.test.js',
+    edits: [['test/unit/loops-properties.test.js', "const OPS = ['task', 'dated', 'later', 'later', ", "const OPS = ['task', 'dated', "]],
+    must: ['the walk is not trivial'],
+  },
   'a follow-up about Sam releases a wait on Bob': {
     file: 'nudge-store.test.js',
     edits: [['src/nudge-store.js', ' || personOf(task.waiting_on) !== personOf(named.on)', '']],

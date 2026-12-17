@@ -1,4 +1,39 @@
 {
+ "loops UTC": {
+  "PJ22 reading the open loops and the projects changes no row and moves no revision": [
+   200,
+   "a4b08b885948"
+  ],
+  "PJ20 nothing has no home: one home each, the counts sum to the open tasks, unplaced lists exactly those, and makes the answer not complete": [
+   200,
+   "a4b08b885948"
+  ],
+  "starts later: the group lists exactly the open tasks whose start is at or past the end of the plan's days and that nothing earlier holds": [
+   200,
+   "a4b08b885948"
+  ],
+  "PJ21 never complete with something unknown: unknowns a recount, complete iff none, the sentence begins so iff not complete": [
+   200,
+   "a4b08b885948"
+  ],
+  "PJ22 what is listed is there: every item open now, each count a recount, at most five items, no empty group": [
+   200,
+   "a4b08b885948"
+  ],
+  "free work that starts after the week is not free this week: no_time_ahead is a recount that leaves it out": [
+   200,
+   "a4b08b885948"
+  ],
+  "tally a reading with a task at home starts_later": [
+   137
+  ],
+  "tally a reading with a task at home date_does_not_fit": [
+   145
+  ],
+  "tally a reading with a project with free work that starts after the week": [
+   228
+  ]
+ },
  "nudge-channel UTC": {
   "N20 decided once: a home_assistant row only for a nudge said with a sound, level 1 or more, not a message; deliver changes no column of nudges": [
    2400,
