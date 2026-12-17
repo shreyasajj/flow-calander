@@ -146,3 +146,28 @@ test('several done are one act and one undo; no write here plans, nor does its u
   assert.throws(() => undo(db, done.journal.id, NOON + 5 * H, { ...planDeps, actor: 'user' }), UndoError, 'a second undo is refused');
   assert.equal(plans(), plansBefore, 'no plan is stored by an upkeep write or its undo');
 });
+
+test('review L1: an undo that would leave two things of one name is refused, plainly, and changes nothing', () => {
+  const { db, deps, planDeps, rows } = setup();
+  const back = (id) => undo(db, id, NOON + H, { ...planDeps, actor: 'user' });
+  const refusal = (fn) => assert.throws(fn, (e) => e instanceof UndoError && e.code === 'moved_on'
+    && e.message === 'Not taken back: ‘Kitchen’ has the name of another thing kept up at home. Nothing was changed.');
+  // Deleted, then a new one of that name, then the delete taken back by its line.
+  const { items: [old] } = addItems(db, NOON, { name: 'Kitchen', every_days: 3, minutes: 10 }, who, deps);
+  const removed = deleteItem(db, NOON, old.id, who, deps);
+  addItems(db, NOON, { name: 'kitchen!', every_days: 2, minutes: 5 }, who, deps);
+  refusal(() => back(removed.journal.id));
+  assert.deepEqual(rows().map((x) => x.name), ['kitchen!']);
+  // Renamed, a new one of the old name, then the rename taken back.
+  const { items: [k] } = addItems(db, NOON, { name: 'Galley', every_days: 3, minutes: 10 }, who, deps);
+  db.prepare('DELETE FROM upkeep_items WHERE name = ?').run('kitchen!');
+  changeItem(db, NOON, k.id, { name: 'Kitchen' }, who, deps);
+  const moved = changeItem(db, NOON, k.id, { name: 'Pantry' }, who, deps);
+  addItems(db, NOON, { name: 'Kitchen', every_days: 3, minutes: 10 }, who, deps);
+  refusal(() => back(moved.journal.id));
+  assert.deepEqual(rows().map((x) => x.name).sort(), ['Kitchen', 'Pantry']);
+  // With no other of the name, both are taken back as before.
+  db.prepare('DELETE FROM upkeep_items WHERE name = ?').run('Kitchen');
+  back(moved.journal.id);
+  assert.deepEqual(rows().map((x) => x.name), ['Kitchen']);
+});

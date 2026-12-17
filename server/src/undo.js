@@ -7,6 +7,7 @@ import { act, quoted, titleOf, IMAGES_KEPT_MS } from './journal.js';
 import { JOURNALED, BOOKKEEPING, columnsOf } from './journal-triggers.js';
 import { changeDays, latestPlanId } from './scheduler.js';
 import { readPlan } from './plan-store.js';
+import { plainWords } from './naming.js';
 
 export class UndoError extends Error {
   /** code: 'not_found' | 'not_undoable' | 'already_undone' | 'too_old' | 'moved_on'; why?; blocked?: [{ table, row_id, title, why, fields? }] */
@@ -76,10 +77,21 @@ function check(db, images) {
     } else if (goneType(db, image)) {
       block('missing');
     }
+    // A name given back that another row holds since (a thing kept up at home made again, or renamed
+    // to it): two of one name would be left (review L1).
+    if (image.before && UNIQUE_NAMES.has(image.tbl) && !same(image.before.name, image.after?.name) && nameTaken(db, image, rowOf)) {
+      blocked.push({ table: image.tbl, row_id: image.row_id, title: image.before.name, why: 'taken' });
+    }
     state.set(`${image.tbl} ${image.row_id}`, image.before);
   }
   return blocked;
 }
+
+/** Tables whose rows are unique by the words of their name (upkeep-store.js). */
+const UNIQUE_NAMES = new Set(['upkeep_items']);
+/** Whether another row of the table holds the name `image` gives back, as the rows are once the act's later images are taken back (`rowOf`). */
+const nameTaken = (db, image, rowOf) => db.prepare(`SELECT id FROM ${image.tbl} WHERE id != ?`).all(image.row_id)
+  .some((r) => rowOf(image.tbl, r.id) && plainWords(rowOf(image.tbl, r.id).name) === plainWords(image.before.name));
 
 /** Whether a task holds project `id`, as the rows are once the act's later images are taken back (`rowOf`). */
 const usedBy = (db, id, rowOf) => db.prepare('SELECT id FROM tasks WHERE project_id = ?').all(id).some((t) => rowOf('tasks', t.id)?.project_id === id);
@@ -160,7 +172,7 @@ export function describeBlocked(blocked) {
   const [first] = blocked;
   if (!first) return 'Something it changed is no longer as it was.';
   const name = first.title ? quoted(first.title) : 'Something it changed';
-  const what = { changed: 'was changed after it', missing: 'is gone', exists: 'is back' }[first.why];
+  const what = { changed: 'was changed after it', missing: 'is gone', exists: 'is back', taken: 'has the name of another thing kept up at home' }[first.why];
   return `${name} ${what}${blocked.length > 1 ? `, and ${blocked.length - 1} more` : ''}.`;
 }
 
