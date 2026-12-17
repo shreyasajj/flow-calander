@@ -887,7 +887,7 @@ test('resolveIntent: a sentence that could be a thought is a command only while 
   assert.equal(resolveIntent(db, 'focus_done', "I'm done"), null);
   assert.equal(resolveIntent(db, 'focus_stop', 'stop focus'), 'focus_stop');
   assert.equal(resolveIntent(db, 'focus_start', 'start working on report'), 'focus_start');
-  assert.equal(resolveIntent(db, 'focus_start', 'start working on slides'), null, 'two tasks hold the name');
+  assert.equal(resolveIntent(db, 'focus_start', 'start working on slides'), 'focus_start', 'one task is called that whole (review M2), another holds it in part');
   assert.equal(resolveIntent(db, 'focus_start', 'start working on the garden'), null);
   assert.equal(resolveIntent(db, 'focus_start', 'start focus'), 'focus_start');
   assert.equal(resolveIntent(db, 'time_for', 'give me another hour'), 'time_for');
@@ -1483,6 +1483,32 @@ test('Phase 9: for each of the seven, two that fit whole are a question, oldest 
   assert.equal(run('activate project flow').spoken, 'More than one project matches: ‘Flow app’ and ‘Flow server’. Nothing was changed.');
   assert.equal(run('start working on flights'), null, 'a part of a title: a thought, as before');
   assert.deepEqual(calls, []);
+});
+
+test('review M2: one whole fit starts, beside part fits; with no whole fit, two part fits are asked about by a command, never in passing', () => {
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  const started = [];
+  const deps = { now: NOW, focus: (now, verb, options) => { started.push(options.taskId); return { session: { task_id: options.taskId, title: 'x', started_at: now, until: now + 3600000 }, ended: null, overlaps: [], consequences: { short: [] } }; } };
+  const run = (text) => {
+    const intent = resolveIntent(db, matchIntent(text), text, NOW);
+    return intent && runIntent(db, intent, { ...deps, text });
+  };
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('r', 'Report', 1), ('rd', 'Report draft', 2)").run();
+  assert.match(run('start working on report').spoken, /^Started /);
+  assert.match(run("I'm working on report").spoken, /^Started /, 'in passing too: the whole title');
+  assert.deepEqual(started, ['r', 'r']);
+  db.prepare("UPDATE tasks SET title = 'Report review' WHERE id = 'r'").run();
+  const asked = run('start working on report');
+  assert.deepEqual(asked.ask.map((o) => o.id), ['r', 'rd']);
+  assert.equal(asked.results[0].data.asked, true);
+  assert.equal(run("I'm working on report"), null, 'said in passing: a thought');
+  assert.equal(run('let me work on report'), null);
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('r3', 'Report notes', 3), ('r4', 'Report figures', 4)").run();
+  assert.equal(run('start working on report'), null, 'four part fits: a thought, as before');
+  db.prepare("DELETE FROM tasks WHERE id IN ('r', 'r3', 'r4')").run();
+  assert.match(run('start working on report').spoken, /^Started /, 'one part fit, by a command: as before');
+  assert.deepEqual(started, ['r', 'r', 'rd']);
 });
 
 test('Phase 9: a choice runs the asked intent with the record chosen; one gone or no longer fitting is refused; never mind changes nothing', () => {

@@ -228,6 +228,20 @@ const nameOf = (sentence) => sentence.match(/^(?:(?:start|begin) (?:working on|w
  * …"): then the name must be the task's whole title (review H1). "Start working on …" asks Flow.
  */
 const saidInPassing = (sentence) => !/^(?:start|begin) /.test(sentence);
+/** The most tasks a start by command asks about when they hold its name only in part (review M2). */
+const PART_ASK = 3;
+/**
+ * The open tasks a start names (naming.js decide reads them): those it names whole, when any (one
+ * starts, two or three are asked about, beside any that hold the name in part: review M2); with none,
+ * a start by command ("start working on …") also takes one to three that hold the name in part; said
+ * in passing, none. → [] when the sentence starts nothing.
+ */
+function startFits(db, name, sentence) {
+  const whole = tasksNamed(db, name, true);
+  if (whole.length || saidInPassing(sentence)) return whole;
+  const part = tasksNamed(db, name);
+  return part.length <= PART_ASK ? part : [];
+}
 /** "Put <x> on hold" is ordinary speech too: the project must be named whole (review H1). */
 const ON_HOLD = /^put (?:the )?(.+) on hold$/;
 
@@ -267,7 +281,7 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
   if (!intent.startsWith('focus_')) return intent;
   if (intent === 'focus_start') {
     const name = nameOf(sentence);
-    return name === null || tasksNamed(db, name, saidInPassing(sentence)).length === 1 || tasksNamed(db, name, true).length > 1 ? intent : null;
+    return name === null || startFits(db, name, sentence).length ? intent : null;
   }
   const named = /\b(?:focus|session)\b/.test(sentence);
   return open || named ? intent : null;
@@ -738,10 +752,10 @@ function focusAnswer(db, intent, text, deps) {
   let out;
   try {
     if (intent === 'focus_start') {
-      const name = nameOf(normalizeUtterance(text));
       const sentence = normalizeUtterance(text);
-      const named = name === null || deps.target ? [] : tasksNamed(db, name, saidInPassing(sentence));
-      if (name !== null && !deps.target && named.length !== 1) return askOrMany(intent, tasksNamed(db, name, true), 'task');
+      const name = nameOf(sentence);
+      const named = name === null || deps.target ? [] : startFits(db, name, sentence);
+      if (named.length > 1) return askOrMany(intent, named, 'task');
       out = deps.focus(now, 'start', deps.target ? { taskId: deps.target.taskId } : name === null ? {} : { taskId: named[0].id });
     } else if (intent === 'focus_extend') out = deps.focus(now, 'extend', { minutes: lengthOf(text).minutes });
     else out = deps.focus(now, FOCUS_VERBS[intent], {});
