@@ -342,7 +342,7 @@ export function timeLeft(at, now = Date.now()) {
   return minutes > 0 ? `${fmtMinutes(minutes)} left` : null;
 }
 
-const quoted = (title) => `“${title}”`;
+export const quoted = (title) => `“${title}”`;
 const capitalise = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** What a reason of a recommendation says, as a phrase (no capital, no stop). */
@@ -897,4 +897,69 @@ export function briefKind(now = Date.now(), zone = whenZone, day = null) {
     .formatToParts(now).map((p) => [p.type, p.value]));
   if (day && `${parts.year}-${parts.month}-${parts.day}` > day) return 'evening';
   return Number(parts.hour) < 17 ? 'morning' : 'evening';
+}
+
+// ---------- Projects (a server from 8a on, `can.projects`, docs/API.md §4g) ----------
+// No sentence counts what was not done, scores a project or hurries: it says what is, and what an act did.
+
+const tasksWord = (n) => (n === 1 ? '1 task' : `${n} tasks`);
+/** How long ago, in days: "today", "yesterday", "12 days ago". */
+const daysAgo = (at, now) => {
+  const days = Math.floor((now - at) / DAY);
+  return days < 1 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
+};
+
+/**
+ * What a change of state took out of the plan (PATCH /projects/:id `left`) in words, or null when it
+ * took nothing: "2 tasks left the plan. “Report” has a date and stays planned."
+ */
+export function describeLeft(left) {
+  if (!left) return null;
+  const parts = [];
+  if (left.unplanned) parts.push(`${tasksWord(left.unplanned)} left the plan.`);
+  const dated = left.dated ?? [];
+  if (dated.length === 1) parts.push(`${quoted(dated[0].title)} has a date and stays planned.`);
+  else if (dated.length > 1) parts.push(`${dated.length} tasks with a date stay planned.`);
+  return parts.length ? parts.join(' ') : null;
+}
+
+/**
+ * The answer of an activation past the limit (409 `over_limit`) in words: { said, rows, impact } —
+ * the server's sentence, each active project with its facts ("1 open task · 45 min left · worked on
+ * today"), and what activating would do to the plan.
+ */
+export function describeOverLimit(answer, now = Date.now()) {
+  const rows = (answer.active ?? []).map((p) => {
+    const work = p.open_tasks ? `${p.open_tasks} open ${p.open_tasks === 1 ? 'task' : 'tasks'} · ${fmtMinutes(p.left_minutes)} left` : 'no open task';
+    const touched = p.last_activity_at == null ? 'no work on it' : `worked on ${daysAgo(p.last_activity_at, now)}`;
+    return { id: p.id, name: p.name, line: `${work} · ${touched}` };
+  });
+  const impact = [];
+  if (answer.impact?.added_minutes) impact.push(`It would add ${fmtMinutes(answer.impact.added_minutes)} of work in the next seven days.`);
+  for (const t of answer.impact?.late ?? []) impact.push(`${quoted(t.title)} would not meet its date, ${fmtWhen(t.deadline_ts, now)}.`);
+  return { said: answer.said ?? answer.error ?? '', rows, impact };
+}
+
+const GROUPS = [['active', 'Active'], ['paused', 'Paused'], ['idea', 'Ideas'], ['finished', 'Finished lately']];
+/** How long a finished or dropped project is listed. */
+const FINISHED_SHOWN_MS = 30 * DAY;
+
+/**
+ * The Projects tab's groups, in order, none empty: active, paused, ideas, finished lately (done or
+ * dropped in the last thirty days), then each state this page does not know under its own word. A
+ * row with no state (a server from before 8a) is active, as it is there. → [{ key, title, projects }]
+ */
+export function projectGroups(projects, now = Date.now()) {
+  const groups = new Map(GROUPS.map(([key, title]) => [key, { key, title, projects: [] }]));
+  for (const p of projects) {
+    const status = p.status ?? 'active';
+    let key = status;
+    if (status === 'done' || status === 'dropped') {
+      if (p.status_at == null || now - p.status_at > FINISHED_SHOWN_MS) continue;
+      key = 'finished';
+    }
+    if (!groups.has(key)) groups.set(key, { key, title: key.charAt(0).toUpperCase() + key.slice(1), projects: [] });
+    groups.get(key).projects.push(p);
+  }
+  return [...groups.values()].filter((g) => g.projects.length);
 }

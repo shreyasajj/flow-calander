@@ -203,3 +203,31 @@ describe('<Tasks> what day shape did (a server from P4 on)', () => {
     expect(screen.queryByText(/shortened|dropped|kept free|night/)).toBeNull();
   });
 });
+
+describe('<Tasks> with projects (a server from 8a on)', () => {
+  const base = (over) => {
+    const data = sampleData();
+    return { tasks: data.tasks, health: {}, blocks: [], projectMap: {}, refresh: vi.fn(), notify: vi.fn(), onEdit: vi.fn(), onNew: vi.fn(), onNewProject: vi.fn(), ...over };
+  };
+
+  it('two tabs, Tasks and Projects; the page says which is shown and hears a choice', async () => {
+    const onTab = vi.fn();
+    const { rerender } = render(<Tasks {...base({ projects: <p>the projects</p>, tab: 'tasks', onTab })} />);
+    expect(screen.getAllByRole('tab').map((t) => [t.textContent, t.getAttribute('aria-selected')])).toEqual([['Tasks', 'true'], ['Projects', 'false']]);
+    expect(screen.queryByText('the projects')).toBeNull();
+    expect(screen.getByText('Up next · 2')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('tab', { name: 'Projects' }));
+    expect(onTab).toHaveBeenLastCalledWith('projects');
+    rerender(<Tasks {...base({ projects: <p>the projects</p>, tab: 'projects', onTab })} />);
+    expect(screen.getByText('the projects')).toBeInTheDocument();
+    expect(screen.queryByText('Up next · 2')).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: 'Tasks' }));
+    expect(onTab).toHaveBeenLastCalledWith('tasks');
+  });
+
+  it('a server without can.projects: no tab, the list as before', () => {
+    render(<Tasks {...base({ tab: 'projects' })} />);
+    expect(screen.queryByRole('tab')).toBeNull();
+    expect(screen.getByText('Up next · 2')).toBeInTheDocument();
+  });
+});

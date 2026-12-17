@@ -78,6 +78,35 @@ export function todayInfo(now = Date.now(), over = {}) {
   };
 }
 
+/**
+ * A project as GET /projects answers it from 8a: the stored fields and the computed ones (an active
+ * project with one open task planned next and no note). `over` changes any field.
+ */
+export function projectRow(over = {}) {
+  return {
+    id: 'p1', name: 'Launch', color: '#6c5ce7', created_at: 0, status: 'active', status_at: null, note: '', done_when: '', capture_id: null,
+    open_tasks: 1, left_minutes: 60, dated_tasks: 0, last_activity_at: null, next_task: { id: 't1', title: 'Write report' }, last_checkpoint: null,
+    ...over,
+  };
+}
+
+/** The 409 of an activation past the limit (8a), as a Response. `over` changes any field of its body. */
+export function overLimit(now = Date.now(), over = {}) {
+  const body = {
+    error: 'That would be 4 active projects. Your limit is 3.', code: 'over_limit', limit: 3, active_count: 3,
+    active: [
+      { id: 'p1', name: 'Launch', open_tasks: 1, left_minutes: 45, last_activity_at: now },
+      { id: 'p2', name: 'Garden', open_tasks: 3, left_minutes: 240, last_activity_at: now - 12 * 24 * H },
+      { id: 'p3', name: 'Taxes', open_tasks: 2, left_minutes: 180, last_activity_at: now - 2 * 24 * H },
+    ],
+    suggest: { finish: 'p1', pause: 'p2' },
+    impact: { added_minutes: 120, late: [] },
+    said: 'That would be 4 active projects; your limit is 3. ‘Launch’ has 45 minutes left. ‘Garden’ was last touched 12 days ago.',
+    ...over,
+  };
+  return new Response(JSON.stringify(body), { status: 409, headers: { 'Content-Type': 'application/json' } });
+}
+
 export function sampleData(now = Date.now()) {
   const tasks = [
     { id: 't1', title: 'Write report', status: 'todo', priority: 'high', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, project_id: 'p1', description: '' },

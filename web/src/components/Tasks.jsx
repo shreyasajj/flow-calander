@@ -57,7 +57,13 @@ function TaskRow({ task, project, health, issue, relaxed, nextBlock, onEdit, ref
   );
 }
 
-export default function Tasks({ tasks, health, blocks, issues, relaxed, projectMap, refresh, notify, onEdit, onNew, onNewProject, onInbox, inboxCount = 0, inboxNote }) {
+/**
+ * The task list. With `projects` (the Projects tab, a server from 8a on) two tabs, Tasks and Projects:
+ * `tab` says which is shown and `onTab` hears a choice. Without it, the list alone, as before.
+ */
+export default function Tasks({
+  tasks, health, blocks, issues, relaxed, projectMap, refresh, notify, onEdit, onNew, onNewProject, onInbox, inboxCount = 0, inboxNote, projects = null, tab = 'tasks', onTab,
+}) {
   // What the plan relaxed to meet a deadline (a server from P4 on): one quiet line on the task.
   const relaxedByTask = useMemo(() => describeRelaxed(relaxed, Object.fromEntries(tasks.map((t) => [t.id, t]))), [relaxed, tasks]);
   // What the plan could not fit (a server from P3 on): the first issue of each task, in words.
@@ -91,41 +97,50 @@ export default function Tasks({ tasks, health, blocks, issues, relaxed, projectM
           <button className="btn primary" onClick={onNew}>+ New task</button>
         </div>
       </header>
-      <div className="task-list">
-        <div className="section-heading">Up next · {open.length}</div>
-        {sortedOpen.length === 0 && <div className="empty">Nothing to do. Add a task and Flow will schedule it.</div>}
-        {sortedOpen.map((t) => (
-          <TaskRow
-            key={t.id}
-            task={t}
-            project={t.project_id ? projectMap[t.project_id] : null}
-            health={health[t.id]}
-            issue={issueByTask[t.id]}
-            relaxed={relaxedByTask[t.id]}
-            nextBlock={nextBlockByTask[t.id]}
-            onEdit={onEdit}
-            refresh={refresh}
-            notify={notify}
-          />
-        ))}
-        {done.length > 0 && (
-          <>
-            <div className="section-heading">Completed · {done.length}</div>
-            {done.map((t) => (
-              <TaskRow
-                key={t.id}
-                task={t}
-                project={t.project_id ? projectMap[t.project_id] : null}
-                health={health[t.id]}
-                nextBlock={null}
-                onEdit={onEdit}
-                refresh={refresh}
-                notify={notify}
-              />
-            ))}
-          </>
-        )}
-      </div>
+      {projects && (
+        <div className="tabs" role="tablist">
+          {[['tasks', 'Tasks'], ['projects', 'Projects']].map(([key, label]) => (
+            <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => onTab(key)}>{label}</button>
+          ))}
+        </div>
+      )}
+      {projects && tab === 'projects' ? projects : (
+        <div className="task-list">
+          <div className="section-heading">Up next · {open.length}</div>
+          {sortedOpen.length === 0 && <div className="empty">Nothing to do. Add a task and Flow will schedule it.</div>}
+          {sortedOpen.map((t) => (
+            <TaskRow
+              key={t.id}
+              task={t}
+              project={t.project_id ? projectMap[t.project_id] : null}
+              health={health[t.id]}
+              issue={issueByTask[t.id]}
+              relaxed={relaxedByTask[t.id]}
+              nextBlock={nextBlockByTask[t.id]}
+              onEdit={onEdit}
+              refresh={refresh}
+              notify={notify}
+            />
+          ))}
+          {done.length > 0 && (
+            <>
+              <div className="section-heading">Completed · {done.length}</div>
+              {done.map((t) => (
+                <TaskRow
+                  key={t.id}
+                  task={t}
+                  project={t.project_id ? projectMap[t.project_id] : null}
+                  health={health[t.id]}
+                  nextBlock={null}
+                  onEdit={onEdit}
+                  refresh={refresh}
+                  notify={notify}
+                />
+              ))}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

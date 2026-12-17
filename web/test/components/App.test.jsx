@@ -3,7 +3,7 @@ import { render, screen, act, waitFor, within, fireEvent, cleanup } from '@testi
 import userEvent from '@testing-library/user-event';
 import App from '../../src/App.jsx';
 import { setPlatform } from '../../src/platform.js';
-import { installFakeServer, sampleData, fail, offline, dayInfo, todayInfo } from '../fakeServer.js';
+import { installFakeServer, sampleData, fail, offline, dayInfo, todayInfo, projectRow } from '../fakeServer.js';
 import { daysToLoad, fmtTime } from '../../src/utils.js';
 
 describe('<App>', () => {
@@ -2398,5 +2398,78 @@ describe('<App> what Flow says (a server from 7a on)', () => {
     expect(calls(server, 'GET', '/nudges')).toHaveLength(0);
     expect(calls(server, 'GET', '/nudges/pending')).toHaveLength(0);
     expect('nudges' in seen[0]).toBe(false);
+  });
+});
+
+describe('<App> projects (a server from 8a on)', () => {
+  const CAN = { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true };
+  const withProjects = (over = {}) => {
+    const data = sampleData();
+    data.projects = [projectRow({ id: 'p1', name: 'Launch' }), projectRow({ id: 'p2', name: 'Garden', status: 'paused', next_task: null })];
+    data.today = { ...todayInfo(Date.now()), can: CAN, session: null, session_ended: null, projects: { active: 1, limit: 3 }, ...over };
+    return data;
+  };
+
+  it('the sidebar\'s heading and rows open the Projects tab, its + a new project there; no new item in the bottom bar', async () => {
+    const older = withProjects();
+    older.today.can = { ...CAN, projects: undefined };
+    installFakeServer({ data: older });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    const before = document.querySelectorAll('.bottom-nav button').length;
+    cleanup();
+    installFakeServer({ data: withProjects() });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    expect(document.querySelectorAll('.bottom-nav button')).toHaveLength(before);
+    await userEvent.click(sidebar().getByRole('button', { name: /Garden/ }));
+    expect(screen.getByRole('tab', { name: 'Projects' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('region', { name: 'Paused' })).toBeInTheDocument();
+    expect(screen.getByText('1 active · limit 3')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('tab', { name: 'Tasks' }));
+    expect(screen.getByText(/^Up next/)).toBeInTheDocument();
+    await userEvent.click(sidebar().getByRole('button', { name: 'Projects' }));
+    expect(screen.getByRole('tab', { name: 'Projects' })).toHaveAttribute('aria-selected', 'true');
+    await userEvent.click(screen.getByRole('tab', { name: 'Tasks' }));
+    await userEvent.click(sidebar().getByTitle('New project'));
+    expect(screen.getByLabelText('Name')).toHaveFocus();
+    expect(dialog('New project')).toBeNull();
+    // The tab's own buttons: + Project opens the same field; a project's name opens its form.
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(screen.getByRole('button', { name: '+ Project' }));
+    expect(screen.getByLabelText('Name')).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Launch', { selector: '.project-name' }));
+    expect(dialog('Edit project')).toBeInTheDocument();
+  });
+
+  it('Start on a project starts a session on its next task and opens Today; a refusal is said', async () => {
+    const data = withProjects();
+    let refuse = true;
+    const server = installFakeServer({ data, routes: { 'POST /focus/start': () => (refuse ? fail(409, 'That task is closed')() : { session: { id: 's1', task_id: 't1', title: 'Write report', state: 'running', active_minutes: 0, until: Date.now() + 3600e3, step_minutes: 30 }, ended: null, schedule: { blocks: [], health: {} }, journal: null, resume: null }) } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(sidebar().getByRole('button', { name: 'Projects' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Start Write report' }));
+    expect(await screen.findByText("Couldn't start it: That task is closed")).toBeInTheDocument();
+    refuse = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Start Write report' }));
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    expect(calls(server, 'POST', '/focus/start').map((c) => c.body)).toEqual([{ task_id: 't1' }, { task_id: 't1' }]);
+  });
+
+  it('a server without can.projects: no tab, the sidebar as before', async () => {
+    const data = sampleData();
+    data.today = { ...todayInfo(Date.now()), can: { ...CAN, projects: undefined }, session: null, session_ended: null };
+    installFakeServer({ data });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(sidebar().getByRole('button', { name: /Launch/ }));
+    expect(dialog('Edit project')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(sidebar().queryByRole('button', { name: 'Projects' })).toBeNull();
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    expect(screen.queryByRole('tab')).toBeNull();
+    await userEvent.click(sidebar().getByTitle('New project'));
+    expect(dialog('New project')).toBeInTheDocument();
   });
 });

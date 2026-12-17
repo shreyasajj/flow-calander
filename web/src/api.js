@@ -53,8 +53,9 @@ export async function api(path, options = {}) {
     throw Object.assign(new Error('Unauthorized'), { status: 401 });
   }
   const data = await res.json().catch(() => ({}));
-  // A 409 conflict carries the row as the server has it now (`current`), so the edit can be shown against it.
-  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status, code: data.code, fields: data.fields, current: data.current });
+  // A 409 conflict carries the row as the server has it now (`current`), so the edit can be shown against it;
+  // a question the server asks (8a, `over_limit`) carries its facts in the whole body (`body`).
+  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status, code: data.code, fields: data.fields, current: data.current, body: data });
   if (options.method && data?.journal?.undoable) journalListener?.(data.journal);
   return data;
 }

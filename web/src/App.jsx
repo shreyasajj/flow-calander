@@ -8,6 +8,7 @@ import {
 } from './capture.js';
 import Calendar from './components/Calendar.jsx';
 import Tasks from './components/Tasks.jsx';
+import Projects from './components/Projects.jsx';
 import Settings from './components/Settings.jsx';
 import VoiceModal from './components/Voice.jsx';
 import { storedRecording } from './recording.js';
@@ -145,6 +146,9 @@ export default function App() {
   const [resetNote, setResetNote] = useState(null); // what the last reset (or session step) did, shown for a minute
   const [settings, setSettings] = useState(null);
   const [modal, setModal] = useState(null);
+  // The tab of Tasks shown (8a, `can.projects`), and a count the sidebar's + moves to ask the Projects tab for a new project.
+  const [tasksTab, setTasksTab] = useState('tasks');
+  const [projectAsk, setProjectAsk] = useState(0);
   const [toast, setToast] = useState('');
   const [offlineSince, setOfflineSince] = useState(null); // timestamp of the snapshot being shown
   // The last full load: the server's revision then (null: an older server without one), what waits
@@ -501,6 +505,23 @@ export default function App() {
     notify(reply.said);
     refresh().catch(() => {});
   }, [notify, refresh]);
+  // Projects with a state and notes (8a, `can.projects`): the Projects tab, its question at the limit,
+  // the notes left when stopping. An older server shows none of it: the sidebar's list opens the form.
+  const canProjects = can.projects === true;
+  const openProjects = (ask = false) => {
+    setView('tasks');
+    setTasksTab('projects');
+    if (ask) setProjectAsk((n) => n + 1);
+  };
+  // Start on a project's next task: started, Today shows the session; refused, the reason passes by.
+  const startFromProjects = async (taskId) => {
+    try {
+      focusChanged(await post('/focus/start', { task_id: taskId }));
+      setView('today');
+    } catch (e) {
+      notify(e instanceof TypeError ? 'Flow could not reach the server. Nothing was changed.' : `Couldn't start it: ${e.message}`);
+    }
+  };
   // "Start now" in a task's form: started, the form closes on Today; refused, the form says why (it throws).
   const startFromForm = async (taskId) => {
     focusChanged(await post('/focus/start', { task_id: taskId }));
@@ -654,11 +675,11 @@ export default function App() {
         </div>
         <div className="sidebar-projects">
           <div className="sidebar-heading">
-            Projects
-            <button className="icon-btn" title="New project" onClick={() => setModal({ type: 'project' })}>+</button>
+            {canProjects ? <button type="button" className="link-btn" onClick={() => openProjects()}>Projects</button> : 'Projects'}
+            <button className="icon-btn" title="New project" onClick={() => (canProjects ? openProjects(true) : setModal({ type: 'project' }))}>+</button>
           </div>
           {projects.map((p) => (
-            <button key={p.id} className="project-row" onClick={() => setModal({ type: 'project', project: p })}>
+            <button key={p.id} className="project-row" onClick={() => (canProjects ? openProjects() : setModal({ type: 'project', project: p }))}>
               <span className="dot" style={{ background: p.color }} /> {p.name}
             </button>
           ))}
@@ -738,10 +759,24 @@ export default function App() {
             notify={notify}
             onEdit={(task) => setModal({ type: 'task', task })}
             onNew={() => setModal({ type: 'task' })}
-            onNewProject={() => setModal({ type: 'project' })}
+            onNewProject={() => (canProjects ? openProjects(true) : setModal({ type: 'project' }))}
             onInbox={inbox ? () => setModal({ type: 'inbox' }) : undefined}
             inboxCount={inboxCount}
             inboxNote={waitingNote}
+            tab={tasksTab}
+            onTab={setTasksTab}
+            projects={canProjects ? (
+              <Projects
+                projects={projects}
+                limit={today.projects?.limit}
+                offline={Boolean(offlineSince)}
+                refresh={refresh}
+                notify={notify}
+                onEdit={(project, opts) => setModal({ type: 'project', project, note: opts?.note === true })}
+                onStart={canFocus ? startFromProjects : undefined}
+                asked={projectAsk}
+              />
+            ) : null}
           />
         )}
         {shown === 'settings' && (
