@@ -1581,6 +1581,27 @@ test('Phase 9: a reference is always a command; a name only when it fits a task 
   assert.equal(resolveIntent(during.db, 'focus_done', "that's done", NOW), 'focus_done', 'with a session open, the session ends');
 });
 
+test('review (flagged 5): a filing whose task title holds "to", "under", "in" or "into" is read where the task and the project are each named whole', () => {
+  const { db } = portfolio();
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('rome', 'Book flights to Rome', 2), ('pot', 'Put soil in pots', 3)").run();
+  const docker = db.prepare("SELECT id FROM projects WHERE name = 'Docker'").get().id;
+  const r = (s) => resolveIntent(db, matchIntent(s), s, NOW);
+  const filed = [];
+  const changeTask = (now, task, body, edit) => { filed.push([task.id, body.project_id, edit.summary]); return { journal: null }; };
+  const run = (s) => runIntent(db, r(s), { now: NOW, text: s, changeTask });
+  assert.equal(r('file book flights to rome under docker'), 'task_file');
+  run('file book flights to rome under docker');
+  run('add put soil in pots to the docker project');
+  assert.deepEqual(filed.map(([id, project]) => [id, project]), [['rome', docker], ['pot', docker]]);
+  assert.equal(r('file book flights to rome under the moon'), null, 'no project named whole: a thought, as before');
+  // Two of the title: asked; the answer files the one chosen under the project the words named.
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('rome2', 'Book flights to Rome', 4)").run();
+  const asked = run('file book flights to rome under docker');
+  assert.deepEqual(asked.ask.map((o) => o.id), ['rome', 'rome2']);
+  runIntent(db, 'choice', { now: NOW, changeTask, pending: { intent: 'task_file', text: 'file book flights to rome under docker', options: asked.ask }, pick: { n: 2 } });
+  assert.deepEqual(filed.at(-1).slice(0, 2), ['rome2', docker]);
+});
+
 test('9a: a note said with no session and no project is remembered; a name that is no project keeps every word; several partly named are not guessed', () => {
   const { db } = portfolio();
   const kept = [];

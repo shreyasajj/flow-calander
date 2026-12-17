@@ -739,6 +739,13 @@ export const MUTATIONS = {
     rules: ['AS4 after a nudge said'],
     alone: 'AS4 after a nudge said',
   },
+  // Review, flagged item 5: a filing is read only at its first "to", "under", "in" or "into".
+  'a filing is read at its first connective': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/intents.js', 'const fileTarget = (db, said) => said.splits.findLast(', 'const fileTarget = (db, said) => said.splits.slice(0, 1).findLast(']],
+    must: [WALK],
+    rules: ['AS2'],
+  },
   'a question never lapses': {
     file: 'assistant-properties.test.js',
     edits: [['src/said-context.js', 'return pending && now <= pending.until ? pending : null;', 'return pending ? pending : null;']],
@@ -789,7 +796,7 @@ export const MUTATIONS = {
   'a filing makes the project': {
     file: 'assistant-properties.test.js',
     edits: [
-      ['src/intents.js', "    if (intent === 'task_file' && !projectsCalled(db, said.project).length) return null;\n", ''],
+      ['src/intents.js', "    if (intent === 'task_file') return fileTarget(db, said) ? intent : null;\n", ''],
       ['src/intents.js', '    const called = deps.target?.projectId ? [{ id: deps.target.projectId }] : projectsCalled(db, said.project);',
         "    const found = projectsCalled(db, said.project);\n    const called = deps.target?.projectId ? [{ id: deps.target.projectId }] : found.length ? found : [findOrCreateProject(db, said.project, { makeId: () => `made-${now}`, now })];"],
       ['src/intents.js', "import { memorySaid, foundWords,", "import { findOrCreateProject } from './projects.js';\nimport { memorySaid, foundWords,"],

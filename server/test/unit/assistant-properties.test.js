@@ -194,8 +194,8 @@ async function walk(seed) {
         for (const l of lines.filter((x) => x.entity_type === 'task')) assert.ok(allowed.has(l.entity_id), `${label}: "${text}" changed ${l.entity_id} (${l.verb}); allowed ${[...allowed]}`);
         if (lines.length && !ref && fits.length === 1) L.tally('acted on a name said whole');
       });
-      // A name holding a word of the form ("file book flights to rome under …") is read at its first "to": not judged here.
-      if (!ref && fits.length >= 2 && !before.session && !before.pending && !(form === 'task_file' && /\b(?:to|under|in|into)\b/.test(name))) {
+      // A name holding a word of the form ("file book flights to rome under …") is read where the task and the project are named whole (review, flagged 5).
+      if (!ref && fits.length >= 2 && !before.session && !before.pending) {
         L.check('AS2 unsure writes nothing: two or three are asked about, oldest first; four or more are not', label, () => {
           assert.equal(rowsOf(db), before.rows, `${label}: "${text}" wrote`);
           assert.equal(revision(db), before.rev, label);

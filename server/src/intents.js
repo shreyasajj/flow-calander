@@ -129,13 +129,31 @@ function taskSaid(sentence) {
       if (m[1] === 'today') return { intent, ref: true, name: 'that', day: 'tomorrow' };
       return { intent, ref: refersTo(m[1]), name: m[1], day: m[2] };
     }
-    if (intent === 'task_file') return { intent, ref: refersTo(m[1]), name: m[1], project: m[2] };
+    if (intent === 'task_file') return { intent, ref: refersTo(m[1]), name: m[1], project: m[2], splits: fileSplits(sentence) };
     return { intent, ref: refersTo(m[1]), name: m[1] };
   }
   return null;
 }
 /** The open projects a name said names whole. */
 const projectsCalled = (db, name) => projectRows(db).filter((p) => OPEN_STATES.has(p.status) && nameFit(plainWords(p.name), name) === 'whole');
+const FILE_INTO = new Set(['to', 'under', 'in', 'into']);
+/** Every way a filing said splits into a task and a project, at each "to", "under", "in" or "into" (a title may hold one). */
+function fileSplits(sentence) {
+  const words = sentence.split(' ');
+  const out = [];
+  for (let i = 2; i < words.length - 1; i++) {
+    if (!FILE_INTO.has(words[i])) continue;
+    const name = words.slice(1, i).join(' ');
+    const project = words.slice(i + 1).join(' ').replace(/^the /, '').replace(/ project$/, '');
+    if (project) out.push({ name, project, ref: refersTo(name) });
+  }
+  return out;
+}
+/**
+ * The way a filing said is read (review, flagged item 5): the last split whose task is the subject or
+ * named whole and whose project is named whole, or null (a thought, as any sentence).
+ */
+const fileTarget = (db, said) => said.splits.findLast((x) => projectsCalled(db, x.project).length && (x.ref || tasksNamed(db, x.name, true).length)) ?? null;
 
 const PATTERNS = [
   ['plan_today', new RegExp('^(?:'
@@ -273,7 +291,7 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
   // only when it fits a task whole; a filing only when a project is named whole.
   if (intent.startsWith('task_')) {
     const said = taskSaid(sentence);
-    if (intent === 'task_file' && !projectsCalled(db, said.project).length) return null;
+    if (intent === 'task_file') return fileTarget(db, said) ? intent : null;
     return said.ref || tasksNamed(db, said.name, true).length ? intent : null;
   }
   // "That's done" with no session open: the subject is marked done.
@@ -809,7 +827,10 @@ function focusAnswer(db, intent, text, deps) {
 function taskAnswer(db, intent, text, deps) {
   const { now } = deps;
   const none = (spoken, data = null) => ({ spoken, topic: intent, action: 'none', items: [], data });
-  const said = taskSaid(normalizeUtterance(text));
+  const read = taskSaid(normalizeUtterance(text));
+  // A filing is read at the split that names a task and a project (fileTarget). An answer to its
+  // second question (the project) carries the task and the project chosen, not the words.
+  const said = intent === 'task_file' && !deps.target?.projectId ? { ...read, ...fileTarget(db, read) } : read;
   let task;
   if (deps.target?.taskId) task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(deps.target.taskId);
   else if (said.ref) {
