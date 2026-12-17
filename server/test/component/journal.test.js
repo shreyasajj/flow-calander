@@ -422,6 +422,8 @@ describe('recent changes and undo over HTTP', () => {
 
   test('delete a task, undo, and it is planned again where it was', async () => {
     const task = await newTask('Tax return', { duration_minutes: 90 });
+    // The plan the creation asked for in the background is made before the delete (review M8).
+    await settled(server);
     const planned = blocksOf((await server.api('/schedule')).data, task.id);
     const { data: deleted } = await send('DELETE', `/tasks/${task.id}`);
     assert.deepEqual(blocksOf(deleted.schedule, task.id), []);
@@ -433,6 +435,39 @@ describe('recent changes and undo over HTTP', () => {
     assert.deepEqual(blocksOf(data.schedule, task.id), planned);
     const back = (await server.api('/tasks')).data.find((t) => t.id === task.id);
     assert.deepEqual({ ...back, version: 0, updated_at: 0 }, { ...task, version: 0, updated_at: 0 });
+  });
+
+  test('a plan made between a delete and its undo: the task is back, and no new time is said when its times are as they were (review M8)', async () => {
+    const task = await newTask('Ledger', { duration_minutes: 90 });
+    await settled(server);
+    const times = (schedule) => schedule.blocks.filter((b) => b.task_id === task.id).map((b) => [b.start_ts, b.end_ts]);
+    const planned = times((await server.api('/schedule')).data);
+    const { data: deleted } = await send('DELETE', `/tasks/${task.id}`);
+    // A plan in between (as the tick or a background plan makes): the plan of before is not the latest.
+    assert.equal((await send('POST', '/schedule/replan', {})).status, 200);
+    await settled(server);
+    const { status, data } = await send('POST', `/journal/${deleted.journal.id}/undo`);
+    assert.equal(status, 200);
+    assert.ok((await server.api('/tasks')).data.some((t) => t.id === task.id), 'the task is back');
+    assert.deepEqual(times(data.schedule), planned, 'planned again at the same times');
+    assert.deepEqual(data.notes.filter((n) => /new times?\.$/.test(n)), [], 'no new time is claimed');
+  });
+
+  test('a meeting put between a delete and its undo over the task\'s time: the task is back, and the note says it has a new time (review M8)', async () => {
+    const task = await newTask('Audit', { duration_minutes: 90 });
+    await settled(server);
+    const times = (schedule) => schedule.blocks.filter((b) => b.task_id === task.id).map((b) => [b.start_ts, b.end_ts]);
+    const planned = times((await server.api('/schedule')).data);
+    const { data: deleted } = await send('DELETE', `/tasks/${task.id}`);
+    // A meeting is put in between over the time the deleted task had: the plan made for it is the latest.
+    const { data: meeting } = await send('POST', '/events', { title: 'Board meeting', start_ts: planned[0][0] - 30 * MIN, end_ts: planned.at(-1)[1] + 30 * MIN });
+    await settled(server);
+    const { status, data } = await send('POST', `/journal/${deleted.journal.id}/undo`);
+    assert.equal(status, 200);
+    assert.ok((await server.api('/tasks')).data.some((t) => t.id === task.id), 'the task is back');
+    assert.notDeepEqual(times(data.schedule), planned, 'it has another time');
+    assert.ok(data.notes.some((n) => /new times?\.$/.test(n)), JSON.stringify(data.notes));
+    await send('DELETE', `/events/${meeting.event.id}`);
   });
 
   test('undo twice: the second is refused and nothing changes', async () => {

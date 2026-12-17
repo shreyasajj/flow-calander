@@ -154,19 +154,22 @@ export function undo(db, id, now, deps) {
   }
 }
 
-/** The blocks of a plan that have not ended by `now`, as comparable keys, by task. */
+/**
+ * The blocks of a plan that have not ended by `now`, as comparable keys, by task: time, piece and pin,
+ * not the id, which a plan made again gives anew (review M8: the same times are not new times).
+ */
 function aheadByTask(blocks, now) {
   const out = new Map();
   for (const b of blocks.filter((x) => x.end_ts > now)) {
     const keys = out.get(b.task_id) ?? [];
-    keys.push(JSON.stringify([b.id, b.start_ts, b.end_ts, b.seq, Number(b.locked)]));
+    keys.push(JSON.stringify([b.start_ts, b.end_ts, b.seq, Number(b.locked)]));
     out.set(b.task_id, keys);
   }
   for (const keys of out.values()) keys.sort();
   return out;
 }
 
-/** How many tasks have blocks ahead that are not as in `before` (id, time, piece and pin). */
+/** How many tasks have blocks ahead that are not as in `before` (time, piece and pin). */
 export function thingsMoved(before, after, now) {
   const was = aheadByTask(before, now);
   const is = aheadByTask(after, now);

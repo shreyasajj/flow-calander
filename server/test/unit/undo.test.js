@@ -550,6 +550,8 @@ test('things with new times count tasks whose blocks ahead differ in time, piece
   assert.equal(thingsMoved(was, was, 6), 0);
   assert.equal(thingsMoved(was, [b('1', 'a', 10, 20), b('2', 'b', 20, 30, 0, 1)], 6), 1, 'a pin differs; an ended block is not compared');
   assert.equal(thingsMoved(was, [b('1', 'a', 10, 20, 1), b('9', 'd', 30, 40)], 6), 3);
+  // A plan made again gives its blocks new ids: the same times are not new times (review M8).
+  assert.equal(thingsMoved(was, [b('7', 'a', 10, 20), b('8', 'b', 20, 30)], 6), 0);
   assert.deepEqual([newTimes(1), newTimes(2)], ['1 thing has a new time.', '2 things have new times.']);
 });
 
