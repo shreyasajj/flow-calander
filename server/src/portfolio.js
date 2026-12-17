@@ -282,8 +282,17 @@ export function matchProject(projects, spoken, fits = () => true) {
 
 // ---------- marks on a project (Phase 8b Task 18) ----------
 
-/** The marks, in the order they are judged: at most one of the first four, then nearly_done beside it. */
-export const MARKS = ['blocked', 'no_next', 'no_time_ahead', 'untouched', 'nearly_done'];
+/**
+ * The marks, in the order they are judged: at most one of the first four, then nearly_done beside it,
+ * then at most one of no_finish and growing (Phase 11; a project nearly done is never growing).
+ */
+export const MARKS = ['blocked', 'no_next', 'no_time_ahead', 'untouched', 'nearly_done', 'no_finish', 'growing'];
+/** Phase 11: the days no_finish and growing look back over, by the clock. */
+export const MARK_DAYS = 14;
+/** Minutes in focus in MARK_DAYS that, with nothing of it done, make no_finish. */
+export const NO_FINISH_MINUTES = 300;
+/** Tasks added in MARK_DAYS that, at least twice as many as done, make growing. */
+export const GROWING_ADDED = 4;
 /** Days without activity that make a project untouched. */
 export const UNTOUCHED_DAYS = 21;
 /** How far ahead an active project's work is looked for in the plan. */
@@ -298,7 +307,8 @@ const tasksWords = (n) => (n === 1 ? '1 task' : `${n} tasks`);
  * created_at, last_activity_at, open_tasks, left_minutes, waiting_tasks (open tasks with a wait in
  * force), free_left_minutes (minutes left on open tasks with no date and no wait), worked (some of its
  * work was done: a task completed, minutes done on an open one, or a session on one), next_block_at (the
- * earliest start of a stored block of its tasks ending after now, or null) }; `stale`: whether the
+ * earliest start of a stored block of its tasks ending after now, or null), and (Phase 11) over the last
+ * MARK_DAYS: focus_minutes_14d (minutes its sessions not abandoned ran), done_14d, added_14d }; `stale`: whether the
  * stored plan is stale (then nothing is said of time ahead). Only an active project has marks.
  * → [{ kind, said, … }]
  */
@@ -316,6 +326,14 @@ export function marksOf(view, { now, stale }) {
   if (!blocked && view.worked && view.open_tasks >= 1 && view.open_tasks <= 2 && view.left_minutes <= FINISH_MINUTES) {
     const said = view.left_minutes > 0 ? `Nearly done: ${minutesWords(view.left_minutes)} left in ${tasksWords(view.open_tasks)}.` : `Nearly done: ${tasksWords(view.open_tasks)} left.`;
     out.push({ kind: 'nearly_done', said, open_tasks: view.open_tasks, left_minutes: view.left_minutes });
+  }
+  // Phase 11: time going in with nothing finished, else a project that grows faster than it is done.
+  const done = view.done_14d ?? 0;
+  const added = view.added_14d ?? 0;
+  if ((view.focus_minutes_14d ?? 0) >= NO_FINISH_MINUTES && done === 0 && view.open_tasks >= 1) {
+    out.push({ kind: 'no_finish', said: 'Time has gone in and nothing was finished in two weeks.', focus_minutes: view.focus_minutes_14d });
+  } else if (!out.some((m) => m.kind === 'nearly_done') && added >= GROWING_ADDED && added >= 2 * done) {
+    out.push({ kind: 'growing', said: `Growing: ${tasksWords(added)} added in two weeks, ${done ? done : 'none'} done.`, added, done });
   }
   return out;
 }

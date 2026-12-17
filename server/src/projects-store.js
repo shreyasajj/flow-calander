@@ -9,7 +9,7 @@ import { profileValues } from './profile.js';
 import { quoted } from './journal.js';
 import { planAfter } from './focus-sessions.js';
 import { PROJECT_COLORS } from './projects.js';
-import { STATES, workOf, nextTaskOf, limitFacts, overLimitWords, nextOf, resumeOf, resumeView, notPlannedOf, plannable, marksOf, AHEAD_DAYS } from './portfolio.js';
+import { STATES, workOf, nextTaskOf, limitFacts, overLimitWords, nextOf, resumeOf, resumeView, notPlannedOf, plannable, marksOf, AHEAD_DAYS, MARK_DAYS } from './portfolio.js';
 import { getKv } from './plan-store.js';
 import { NOTES } from './undo.js';
 import { waitingOf, circularOf, waitView, CHAIN_MAX } from './waiting.js';
@@ -49,7 +49,7 @@ function portfolioOf(db) {
  * wait on, through the two indexes of 016); `id`: one project only (a write's reply).
  * → { projects, open: Map, started: Map, completed: Map, noted: Map, waiting: Map(task id → wait) }
  */
-function listFacts(db, id = null) {
+function listFacts(db, now, id = null) {
   const one = (column) => (id === null ? '' : ` AND ${column} = ?`);
   const args = id === null ? [] : [id];
   const byProject = (rows) => new Map(rows.map((r) => [r.project_id, r]));
@@ -65,7 +65,24 @@ function listFacts(db, id = null) {
     noted: byProject(db.prepare(`SELECT c.project_id, c.id, c.text, c.next, c.created_at FROM checkpoints c WHERE c.project_id IS NOT NULL${one('c.project_id')}
       AND c.rowid = (SELECT d.rowid FROM checkpoints d WHERE d.project_id = c.project_id ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1)`).all(...args)),
     waiting: waitsOf(db, one, args),
+    // Phase 11: over the last MARK_DAYS by the clock given, (now - 14 days, now].
+    recent: recentOf(db, now, one, args),
   };
+}
+
+/**
+ * Per project, over (now − MARK_DAYS days, now]: the minutes its tasks' sessions not abandoned ran,
+ * started in the window; its tasks done in it; its tasks made in it. → Map(project id → { focus, done, added })
+ */
+function recentOf(db, now, one, args) {
+  const from = now - MARK_DAYS * DAY;
+  const out = new Map();
+  const at = (id) => out.get(id) ?? out.set(id, { focus: 0, done: 0, added: 0 }).get(id);
+  for (const r of db.prepare(`SELECT t.project_id, SUM(f.active_ms) AS ms FROM focus_sessions f JOIN tasks t ON t.id = f.task_id
+    WHERE t.project_id IS NOT NULL AND f.ended_how IS NOT 'abandoned' AND f.started_at > ? AND f.started_at <= ?${one('t.project_id')} GROUP BY t.project_id`).all(from, now, ...args)) at(r.project_id).focus = Math.floor(r.ms / MIN);
+  for (const r of db.prepare(`SELECT project_id, SUM(status = 'done' AND completed_at > ? AND completed_at <= ?) AS done, SUM(created_at > ? AND created_at <= ?) AS added FROM tasks
+    WHERE project_id IS NOT NULL${one('project_id')} GROUP BY project_id`).all(from, now, from, now, ...args)) Object.assign(at(r.project_id), { done: r.done, added: r.added });
+  return out;
 }
 
 /**
@@ -116,6 +133,9 @@ function viewOf(p, facts, blocks, { now, stale }) {
     last_checkpoint: last ? { id: last.id, at: last.created_at, text: last.text, next: last.next } : null,
     waiting_tasks: waits.length,
     next_block_at: starts.length ? Math.min(...starts) : null,
+    focus_minutes_14d: facts.recent.get(p.id)?.focus ?? 0,
+    done_14d: facts.recent.get(p.id)?.done ?? 0,
+    added_14d: facts.recent.get(p.id)?.added ?? 0,
   };
   return { ...view, marks: marksOf({ ...view, free_left_minutes: free, worked }, { now, stale }) };
 }
@@ -196,7 +216,7 @@ export function waitingView(db, taskId) {
 
 /** GET /api/projects: every project, oldest first, with what it holds. Writes nothing. */
 export function listProjects(db, now) {
-  const facts = listFacts(db);
+  const facts = listFacts(db, now);
   const blocks = db.prepare('SELECT task_id, start_ts FROM schedule_blocks WHERE end_ts > ?').all(now);
   const stale = staleOf(db);
   return facts.projects.map((p) => viewOf(p, facts, blocks, { now, stale }));
@@ -204,7 +224,7 @@ export function listProjects(db, now) {
 
 /** One project as the routes return it, or null: its own rows only, not the whole list. */
 export function projectView(db, now, id) {
-  const facts = listFacts(db, id);
+  const facts = listFacts(db, now, id);
   const blocks = db.prepare('SELECT b.task_id, b.start_ts FROM schedule_blocks b JOIN tasks t ON t.id = b.task_id WHERE b.end_ts > ? AND t.project_id = ?').all(now, id);
   return facts.projects.length ? viewOf(facts.projects[0], facts, blocks, { now, stale: staleOf(db) }) : null;
 }

@@ -16,6 +16,7 @@ import { startSession, changeSession } from '../../src/focus-sessions.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
+const DAY = 24 * H;
 const MONDAY = Date.UTC(2030, 0, 7);
 const at = (day, hh, mm = 0) => MONDAY + day * 24 * H + hh * H + mm * MIN;
 const weekdays = Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: !['sat', 'sun'].includes(d), start: '09:00', end: '17:00' }]));
@@ -391,4 +392,28 @@ test('the resume is the newest of the task or its project; after a deletion, the
   assert.deepEqual(listCheckpoints(db, { task_id: 'lone', limit: 1 }).map((k) => k.id), [c.id]);
   assert.throws(() => removeCheckpoint(db, at(1, 9), deps, 'gone', who), (e) => e.code === 'not_found');
   assert.throws(() => changeCheckpoint(db, at(1, 9), deps, 'gone', { text: 'x' }, who), (e) => e.code === 'not_found');
+});
+
+test('Phase 11: the three counts are of the last fourteen days by the clock given', () => {
+  const { db, project, task } = setup();
+  project('k', { created_at: 1 });
+  const now = at(14, 12);
+  const edge = now - 14 * 24 * H;
+  // Added: two inside the window (one at its very end), one exactly at its start (outside), one before.
+  task('k1', { project_id: 'k', created_at: now });
+  task('k2', { project_id: 'k', created_at: edge + MIN });
+  task('k3', { project_id: 'k', created_at: edge, status: 'done', completed_at: edge + 2 * MIN });
+  task('k4', { project_id: 'k', created_at: edge - DAY, status: 'done', completed_at: edge - H });
+  // Sessions of its tasks: 120 minutes inside, 60 abandoned inside (not counted), 90 started before the window.
+  const session = db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, ended_how, started_at, planned_end, until, ended_at, settled_at, active_ms, counted_minutes, created_at)
+    VALUES (?, ?, 'ended', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  session.run('f1', 'k1', 'stopped', edge + H, edge + 3 * H, edge + 3 * H, edge + 3 * H, edge + 3 * H, 120 * MIN, 120, edge + H);
+  session.run('f2', 'k2', 'abandoned', edge + 4 * H, edge + 5 * H, edge + 5 * H, edge + 5 * H, edge + 5 * H, 60 * MIN, 60, edge + 4 * H);
+  session.run('f3', 'k3', 'done', edge - 2 * H, edge, edge, edge, edge, 90 * MIN, 90, edge - 2 * H);
+  const view = listProjects(db, now).find((p) => p.id === 'k');
+  assert.deepEqual([view.focus_minutes_14d, view.done_14d, view.added_14d], [120, 1, 2]);
+  assert.deepEqual(projectView(db, now, 'k').focus_minutes_14d, 120, 'one project reads the same');
+  // A day later the window has moved: k2 was made a day and a minute before its start, k3's done too.
+  const later = listProjects(db, now + DAY).find((p) => p.id === 'k');
+  assert.deepEqual([later.focus_minutes_14d, later.done_14d, later.added_14d], [0, 0, 1]);
 });
