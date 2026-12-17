@@ -66,6 +66,13 @@ test('a last call that only now keeps says now (E1)', () => {
   assert.deepEqual(say('last_call', [{ term: 'latest_start', at: at(0, 14, 30), now: true }, FRIDAY], { subject: task('r') }),
     ['The last moment to start', 'Starting now keeps a fixed date. Any later and it does not fit.', 'Starting ‘Report’ now keeps Friday 12 PM. Any later and it does not fit.']);
   assert.equal(becauseWords('last_call', [{ term: 'latest_start', at: at(0, 14, 30), now: true }, FRIDAY], { now: NOW, titles: TITLES, subject: task('r') }), 'Started any later than now, ‘Report’ does not fit before Friday 12 PM.');
+  // Firm (nothing later fits however the rest moves, review M4): the same words.
+  assert.deepEqual(say('last_call', [{ term: 'latest_start', at: at(0, 14, 30), now: true, firm: true }, FRIDAY], { subject: task('r') })[1], 'Starting now keeps a fixed date. Any later and it does not fit.');
+  // Not firm: the surest moment, said as that; never "any later".
+  assert.deepEqual(say('last_call', [{ term: 'latest_start', at: at(0, 14, 30), now: true, firm: false }, FRIDAY], { subject: task('r') }),
+    ['Best started now', 'Start now to be sure of a fixed date.', 'Start ‘Report’ now to be sure of Friday 12 PM.']);
+  assert.equal(becauseWords('last_call', [{ term: 'latest_start', at: at(0, 14, 30), now: true, firm: false }, FRIDAY], { now: NOW, titles: TITLES, subject: task('r') }),
+    'Started now, ‘Report’ is sure to fit before Friday 12 PM; later it depends on how the rest of the plan moves.');
 });
 
 test('an estimate says about', () => {

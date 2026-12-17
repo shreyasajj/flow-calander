@@ -2972,6 +2972,9 @@ const subjectKey = (r) => (r.subject_type == null ? null : `${r.subject_type}:${
  * subject:fact), done (Set of task ids done or deleted), session ({ task_id, until } | null), doable
  * (Set), day ({ from, to }) }
  */
+/** A last call whose moment is now but not the only one (review M4): its reason says `now` and not `firm`. */
+const notFirmNow = (row) => (row.reason ?? []).some((x) => x.term === 'latest_start' && x.now && x.firm === false);
+
 /**
  * Why the time to leave `w` (wanted at this step of the walk) has its level, from the facts alone:
  * → { level: 2 | 1 | null, near: whether it starts inside an event or a quarter hour after one ends, why }.
@@ -3031,12 +3034,12 @@ export const NUDGE_RULES = {
       assert.equal(w.level, cause.level, `${c.label}: ${w.key} at level ${w.level}, ${cause.why}`);
     }
   },
-  'N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9), and a day has at most one per event or pin start or date'(c) {
+  'N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9) or whose now is not firm (review M4), and a day has at most one per event or pin start or date'(c) {
     const loud = c.delivered.filter((d) => !d.quiet && d.row.level === 2);
     if (!loud.length) return NOT_JUDGED;
     for (const { row } of loud) {
       if (row.kind === 'last_call') {
-        assert.ok(row.estimated, `${c.label}: ${row.key} a confirmed last call sounds at level 2`);
+        assert.ok(row.estimated || notFirmNow(row), `${c.label}: ${row.key} a confirmed last call sounds at level 2`);
         continue;
       }
       assert.equal(row.kind, 'leave', `${c.label}: ${row.key} sounds at level 2`);
@@ -3154,9 +3157,10 @@ export const NUDGE_RULES = {
       else if (t.deadline_kind !== 'hard') assert.ok(r.level <= 1, `${c.label}: ${r.key} above 1 for a soft date`);
     }
     for (const r of c.after) {
-      // Level 3 is a fixed date at stake: its confirmed last call or its at-risk; a last call said as "about" is at 2 (review E9).
+      // Level 3 is a fixed date at stake: its confirmed last call or its at-risk; a last call said as
+      // "about" is at 2 (review E9), and so is a now that is only the surest moment (review M4).
       if (r.level === 3) assert.ok(r.kind === 'at_risk' || r.kind === 'last_call', `${c.label}: ${r.key} at level 3`);
-      if (r.kind === 'last_call') assert.equal(r.level, r.estimated ? 2 : 3, `${c.label}: ${r.key} a last call at level ${r.level}, estimated ${r.estimated}`);
+      if (r.kind === 'last_call') assert.equal(r.level, r.estimated || notFirmNow(r) ? 2 : 3, `${c.label}: ${r.key} a last call at level ${r.level}, estimated ${r.estimated}`);
     }
     // A start and a last call about one date are never said within a quarter hour of each other.
     for (const x of c.log.filter((y) => y.kind === 'start' && y.at === c.input.now)) {
@@ -3211,7 +3215,7 @@ export const NUDGE_RULES = {
     const removed = leaves({ ...c.input, events: c.input.events.filter((e) => !unattended.has(e.id)) });
     assert.deepEqual([...marked].sort(), [...removed].sort(), `${c.label}: removing what the owner is not going to changes another leave`);
   },
-  'N18 a last call said without "about" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not'(c, { plan: planFn }) {
+  'N18 a last call said without "about" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not; a now at level 3 holds with the rest of the plan let go (review M4)'(c, { plan: planFn }) {
     const calls = c.wanted.filter((w) => w.kind === 'last_call' && !w.estimated);
     if (!calls.length) return NOT_JUDGED;
     for (const w of calls) {
@@ -3233,6 +3237,19 @@ export const NUDGE_RULES = {
       const later = latest.now ? latest.at : latest.at + GRID_MS;
       assert.ok(minutesFrom(later) < left, `${c.label}: ${w.key}: not startable until ${latest.now ? 'the first step after now' : 'a step after its latest start'}, the date is still met`);
       assert.ok(w.due_at <= (latest.now ? c.input.now : Math.max(c.input.now, latest.at - 15 * MIN)), `${c.label}: ${w.key}: due after its moment`);
+      // Review M4: "any later and it does not fit" (now, level 3) only when, from the first step after
+      // now, the date is not met even with the other tasks' blocks let go (but for pins and what has
+      // begun); a now that is only the surest moment is level 2.
+      if (latest.now) {
+        assert.equal(w.level, latest.firm === true ? 3 : 2, `${c.label}: ${w.key}: a now last call's level does not follow its firmness`);
+        if (latest.firm === true) {
+          const released = minutesBefore(planFn({
+            ...c.input, tasks: c.input.tasks.map((t) => (t.id === task.id ? { ...t, earliest_start_ts: Math.max(t.earliest_start_ts ?? latest.at, latest.at) } : t)),
+            previous: c.plan.blocks.filter((b) => (b.task_id === task.id ? b.start_ts >= latest.at : b.locked || b.start_ts < c.input.now)), options: false,
+          }).blocks.filter((b) => b.task_id === task.id), task.deadline_ts, c.input.now);
+          assert.ok(released < left, `${c.label}: ${w.key}: said that nothing later fits, yet with the rest of the plan let go it fits from the first step after now`);
+        }
+      }
     }
   },
 };

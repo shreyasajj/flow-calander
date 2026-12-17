@@ -458,20 +458,24 @@ export function confirmLatest(input, plan, task, at, budget = { plans: Infinity 
  *   plan needs that time too), the latest start up to CONFIRM_BACK_STEPS earlier, not before now, from
  *   which it does (at most CONFIRM_BACK_PLANS plans more).
  * - `now`, `at` the first grid step after now: no step back meets it, every step from now on was
- *   tried, and the stored plan meets the date with the task startable now (its block running): only
- *   now keeps it.
+ *   tried, and the stored plan meets the date with the task startable now (its block running): now
+ *   keeps it. `firm` (review M4): true when, from that step, it does not meet its date even with the
+ *   other tasks' blocks let go (but for pins and what has begun), so nothing later fits however the
+ *   rest moves (one plan more); false when it would, or when the budget has no plan left to ask.
  * - with `at: null`: `later_also_meets` (it meets from past the forward search's reach), `none_back`
  *   (nothing meets it) or `out_of_plans` (`budget.plans`, shared by the calls of one reading and spent
  *   here, ran out): the walk's guess stands, unconfirmed.
  * Pure but for the budget.
  */
 export function confirmLatestWhy(input, plan, task, at, budget = { plans: Infinity }) {
-  const meets = (from) => {
+  // `released`: the other tasks' blocks are not kept where they are, but for pins and what has begun.
+  const meets = (from, released = false) => {
     if (budget.plans <= 0) throw OUT_OF_PLANS;
     budget.plans -= 1;
     const tasks = input.tasks.map((t) => (t.id === task.id ? { ...t, earliest_start_ts: Math.max(t.earliest_start_ts ?? from, from) } : t));
+    const kept = (b) => (b.task_id === task.id ? b.start_ts >= from : !released || b.locked || b.start_ts < input.now);
     const result = planSchedule({
-      ...input, tasks, previous: plan.blocks.filter((b) => b.task_id !== task.id || b.start_ts >= from), options: false, makeId: () => 'what-if',
+      ...input, tasks, previous: plan.blocks.filter(kept), options: false, makeId: () => 'what-if',
       ...(input.shape ? { previousShape: plan.shape ?? [], previousRelaxed: plan.relaxed ?? [], past: plan.past ?? input.past } : {}),
     });
     return !result.issues.some((i) => i.task_id === task.id && MISSES.has(i.kind));
@@ -507,7 +511,16 @@ export function confirmLatestWhy(input, plan, task, at, budget = { plans: Infini
     // Every grid step from now on fails; now itself was not tried. The stored plan, made with the
     // task startable now, meets it: the first grid step after now is the last call's moment.
     const storedMeets = !(plan.issues ?? []).some((i) => i.task_id === task.id && MISSES.has(i.kind));
-    return reach <= CONFIRM_BACK_STEPS && storedMeets ? { at: ceilGrid(input.now + 1), why: 'now' } : { at: null, why: 'none_back' };
+    if (reach > CONFIRM_BACK_STEPS || !storedMeets) return { at: null, why: 'none_back' };
+    // "Any later and it does not fit" only when it holds however the rest of the plan moves (review M4).
+    const first = ceilGrid(input.now + 1);
+    let firm = false;
+    try {
+      firm = !meets(first, true);
+    } catch (e) {
+      if (e !== OUT_OF_PLANS) throw e;
+    }
+    return { at: first, why: 'now', firm };
   } catch (e) {
     if (e !== OUT_OF_PLANS) throw e;
     return { at: null, why: 'out_of_plans' };

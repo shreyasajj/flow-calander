@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { wantedNudges, decide, applyDecision, passes, contextOf, answerFields, alarmsOf, workableFacts, KINDS, CONTEXTS, TIME_OFF, LAST_CALL_MS, ABOUT_EARLIER_MS } from '../../src/nudges.js';
 import { obligationsOf } from '../../src/obligations.js';
+import { nudgeWords } from '../../src/nudge-words.js';
 import { planSchedule } from '../../src/plan.js';
 import { TIME_OFF_TITLE } from '../../src/time-off.js';
 
@@ -225,13 +226,17 @@ test('a last call confirmed later moves to its own time and keeps its key (E1)',
   assert.deepEqual([moved.create, moved.move.map((m) => [m.id, m.due_at, m.expires_at, m.level])], [[], [['row', at(0, 13, 15), at(0, 13, 30), 3]]]);
 });
 
-test('only now keeps a date: the last call is said at once, at level 3, until the first grid step after now (E1)', () => {
+test('now keeps a date: the last call is said at once, until the first grid step after now (E1); at level 3 only when nothing later fits however the rest moves (review M4)', () => {
   // An hour due 11:30 AM whose block has run since 9 AM; ninety minutes due 12:15 PM after it. At 9:20 AM.
   const tasks = [task('r', { deadline_ts: at(0, 11, 30), deadline_kind: 'hard' }), task('s', { duration_minutes: 90, deadline_ts: at(0, 12, 15), deadline_kind: 'hard' })];
   const inp = input({ tasks, now: at(0, 9, 20) });
   const p = planSchedule({ ...inp, previous: [block('b0', 'r', at(0, 9), at(0, 10)), block('b1', 's', at(0, 10), at(0, 11, 30))], makeId: () => 'x' });
   const call = want(inp, p).find((n) => n.kind === 'last_call' && n.subject.id === 'r');
-  assert.deepEqual([call.level, call.estimated, call.due_at, call.expires_at, call.reason[0]], [3, false, at(0, 9, 20), at(0, 9, 30), { term: 'latest_start', at: at(0, 9, 30), now: true }]);
+  // With 's' let go it would fit from 9:30 AM too: the surest moment, level 2, not "any later".
+  assert.deepEqual([call.level, call.estimated, call.due_at, call.expires_at, call.reason[0]], [2, false, at(0, 9, 20), at(0, 9, 30), { term: 'latest_start', at: at(0, 9, 30), now: true, firm: false }]);
+  const said = nudgeWords('last_call', call.reason, { now: inp.now, titles: { r: 'Report' }, subject: call.subject, estimated: false });
+  assert.deepEqual([said.title, said.body], ['Best started now', 'Start now to be sure of a fixed date.']);
+  assert.match(said.detail, /^Start ‘Report’ now to be sure of .*11:30 AM\.$/);
 });
 
 test('a hard date\'s last call is fifteen minutes before its latest start when confirmed; unconfirmed, at level 2 with about, fifteen earlier still', () => {

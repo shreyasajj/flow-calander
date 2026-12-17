@@ -228,7 +228,7 @@ export const MUTATIONS = {
   'every pin is level 2': {
     file: 'nudge-properties.test.js',
     edits: [['src/nudges.js', 'level: way ? 2 : 1, estimated: false', 'level: 2, estimated: false']],
-    must: ['N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9), and a day has at most one per event or pin start or date'],
+    must: ['N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9) or whose now is not firm (review M4), and a day has at most one per event or pin start or date'],
   },
   // Phase 7b E6: the phone's prediction knows when a task cannot be worked on, and is what the pass says.
   'the prediction ignores whether the task can be worked on': {
@@ -368,7 +368,7 @@ export const MUTATIONS = {
   'the forward search answers a step late': {
     file: 'nudge-properties.test.js',
     edits: [['src/obligations.js', "{ at: at + lo * GRID_MS, why: 'confirmed' }", "{ at: at + (lo + 1) * GRID_MS, why: 'confirmed' }"]],
-    must: ['N18 a last call said without "about" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not'],
+    must: ['N18 a last call said without "about" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not; a now at level 3 holds with the rest of the plan let go (review M4)'],
   },
   // E2: what the owner is not going to is not handed to the planner.
   'a declined meeting holds time': {
@@ -462,6 +462,13 @@ export const MUTATIONS = {
     file: 'project-properties.test.js',
     edits: [['src/projects-store.js', "    db.prepare('DELETE FROM checkpoints WHERE project_id = ?').run(id);\n", "    db.prepare('UPDATE checkpoints SET project_id = NULL WHERE project_id = ?').run(id);\n"]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+  },
+  // Review M4: "any later and it does not fit" asked with the other tasks' blocks kept, not let go:
+  // every now is firm, and said at level 3 when moving the rest would let a later start fit.
+  'a now last call is firm without letting the rest go': {
+    file: 'nudge-properties.test.js',
+    edits: [['src/obligations.js', '      firm = !meets(first, true);', '      firm = !meets(first);']],
+    must: ['N18 a last call said without "about" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not; a now at level 3 holds with the rest of the plan let go (review M4)'],
   },
   // Review M3: the phone's Note names its session; without the branch the note goes to what runs now.
   'a note naming its session goes to what runs now': {

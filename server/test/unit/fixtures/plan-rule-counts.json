@@ -176,15 +176,15 @@
    3468,
    "0fa66032c4af"
   ],
-  "N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9), and a day has at most one per event or pin start or date": [
-   1806,
-   "5dfd0a8e1c7a"
+  "N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9) or whose now is not firm (review M4), and a day has at most one per event or pin start or date": [
+   1820,
+   "b2ae38b00e61"
   ],
   "N23 what is predicted is what is said: with nothing changed, each leave, last call and at-risk is delivered at its predicted time, sounding as predicted, and one predicted none is not delivered": [
    72,
    "39c375b45e1f"
   ],
-  "N18 a last call said without \"about\" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not": [
+  "N18 a last call said without \"about\" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not; a now at level 3 holds with the rest of the plan let go (review M4)": [
    270,
    "150b0e5aaff2"
   ],
@@ -317,15 +317,15 @@
    3473,
    "a8a653d65cf2"
   ],
-  "N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9), and a day has at most one per event or pin start or date": [
-   1810,
-   "d3eb85271245"
+  "N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9) or whose now is not firm (review M4), and a day has at most one per event or pin start or date": [
+   1821,
+   "6c20b54edb75"
   ],
   "N23 what is predicted is what is said: with nothing changed, each leave, last call and at-risk is delivered at its predicted time, sounding as predicted, and one predicted none is not delivered": [
    72,
    "39c375b45e1f"
   ],
-  "N18 a last call said without \"about\" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not": [
+  "N18 a last call said without \"about\" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not; a now at level 3 holds with the rest of the plan let go (review M4)": [
    267,
    "f74002c8fd98"
   ],
@@ -458,15 +458,15 @@
    3467,
    "cfc2e6433e7a"
   ],
-  "N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9), and a day has at most one per event or pin start or date": [
-   1805,
-   "73ffe59a3026"
+  "N21 level 2 is earned: each sounding level-2 delivery is a leave with a way there, after free time or in a session, or a pin with a way there, or a last call the planner has not confirmed (review E9) or whose now is not firm (review M4), and a day has at most one per event or pin start or date": [
+   1817,
+   "90da04e4c7aa"
   ],
   "N23 what is predicted is what is said: with nothing changed, each leave, last call and at-risk is delivered at its predicted time, sounding as predicted, and one predicted none is not delivered": [
    72,
    "39c375b45e1f"
   ],
-  "N18 a last call said without \"about\" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not": [
+  "N18 a last call said without \"about\" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not; a now at level 3 holds with the rest of the plan let go (review M4)": [
    269,
    "cae1d6916a6f"
   ],

@@ -294,8 +294,8 @@ test('confirmLatest: two whole plans say the latest start is true; one the rest 
   assert.equal(confirmLatest(inp, p, r, at(0, 13)), at(0, 13, 15));
   assert.equal(confirmLatest(inp, p, r, at(0, 13, 30)), at(0, 13, 15));
   // Never before now: at 1:20 PM no step from now meets it, and its block running since 12:30 PM
-  // does: only now keeps it (E1). Far later, found by halving.
-  assert.deepEqual(confirmLatestWhy({ ...inp, now: at(0, 13, 20) }, p, r, at(0, 13, 30)), { at: at(0, 13, 30), why: 'now' });
+  // does: only now keeps it (E1), firm: there is nothing else to move (review M4). Far later, found by halving.
+  assert.deepEqual(confirmLatestWhy({ ...inp, now: at(0, 13, 20) }, p, r, at(0, 13, 30)), { at: at(0, 13, 30), why: 'now', firm: true });
   assert.equal(confirmLatest(inp, p, r, at(0, 15, 45)), at(0, 13, 15));
   // A shared budget of plans: spent by each, and when it runs out the latest start stays unconfirmed.
   const budget = { plans: 3 };
@@ -313,6 +313,12 @@ test('confirmLatest: two whole plans say the latest start is true; one the rest 
 const meetsFrom = (inp, p, r, from) => !planSchedule({
   ...inp, tasks: inp.tasks.map((t) => (t.id === r.id ? { ...t, earliest_start_ts: from } : t)),
   previous: p.blocks.filter((b) => b.task_id !== r.id || b.start_ts >= from), options: false, makeId: () => 'x',
+}).issues.some((i) => i.task_id === r.id && ['hard_deadline_miss', 'window_too_small'].includes(i.kind));
+
+/** As meetsFrom, with the blocks of other tasks let go but for pins and what has begun (review M4). */
+const meetsReleased = (inp, p, r, from) => !planSchedule({
+  ...inp, tasks: inp.tasks.map((t) => (t.id === r.id ? { ...t, earliest_start_ts: from } : t)),
+  previous: p.blocks.filter((b) => (b.task_id === r.id ? b.start_ts >= from : b.locked || b.start_ts < inp.now)), options: false, makeId: () => 'x',
 }).issues.some((i) => i.task_id === r.id && ['hard_deadline_miss', 'window_too_small'].includes(i.kind));
 
 test('a date the planner still meets an hour after the quick latest start is confirmed at the later moment, and not a step after it', () => {
@@ -339,8 +345,19 @@ test('forty minutes before a latest start the rest of the plan needs now: confir
   const p = planSchedule({ ...inp, previous: first.blocks, makeId: () => 'x' });
   assert.deepEqual(p.issues, []);
   assert.equal(one(inp, p)('r').latest_start, at(0, 10));
-  assert.deepEqual(confirmLatestWhy(inp, p, r, at(0, 10)), { at: at(0, 9, 30), why: 'now' });
+  // With the other date's block let go it would still fit from 9:30 AM (r 9:30 to 10:30, s after
+  // it): now is the surest, not the only, moment (review M4).
+  const budget = { plans: 100 };
+  assert.deepEqual(confirmLatestWhy(inp, p, r, at(0, 10), budget), { at: at(0, 9, 30), why: 'now', firm: false });
   assert.equal(meetsFrom(inp, p, r, at(0, 9, 30)), false);
+  assert.equal(meetsReleased(inp, p, r, at(0, 9, 30)), true);
+  // The plan that asks it is the last one the budget has: it is not asked, and now is not firm.
+  const spent = 100 - budget.plans;
+  assert.deepEqual(confirmLatestWhy(inp, p, r, at(0, 10), { plans: spent - 1 }), { at: at(0, 9, 30), why: 'now', firm: false });
+  // With the other date pinned where it is, nothing later fits even with the rest let go: firm.
+  const pinned = { ...p, blocks: p.blocks.map((b) => (b.task_id === 's' ? { ...b, locked: true } : b)) };
+  assert.deepEqual(confirmLatestWhy(inp, pinned, r, at(0, 10)), { at: at(0, 9, 30), why: 'now', firm: true });
+  assert.equal(meetsReleased(inp, pinned, r, at(0, 9, 30)), false);
 });
 
 test('two fixed dates near at once share the budget: the sooner is confirmed, the other is said with about when the plans run out', () => {

@@ -148,18 +148,21 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
       const near = o.latest_start - LAST_CALL_MS <= now + CONFIRM_AHEAD_MS;
       const answer = near ? confirmSafely(input, plan, task, o.latest_start, budget, facts) : { at: null };
       const confirmed = answer.at;
-      // Only now keeps it (E1): said at once, until the first grid step after now.
+      // Now keeps it (E1): said at once, until the first grid step after now. Level 3 and "any later
+      // and it does not fit" only when that holds however the rest of the plan moves (`firm`); else
+      // level 2, "start now to be sure" (review M4).
       const atOnce = answer.why === 'now';
+      const firm = !atOnce || answer.firm === true;
       const latest = confirmed ?? o.latest_start;
       if (latest > now) {
         call = {
-          key: key('last_call'), kind: 'last_call', subject, fact: factOf(task), level: confirmed === null ? 2 : 3, estimated: confirmed === null,
+          key: key('last_call'), kind: 'last_call', subject, fact: factOf(task), level: confirmed === null || !firm ? 2 : 3, estimated: confirmed === null,
           // The confirmation is asked from CONFIRM_AHEAD_MS before the confirmed time, a margin before
           // the unconfirmed one, and a pass comes at least every PASS_EVERY_MS: confirmed, it is said
           // at its own time (earlier or later than the quick check's: the row moves, its key stays);
           // confirmed only when the unconfirmed time has come, it moves to its own.
           due_at: atOnce ? now : latest - LAST_CALL_MS - (confirmed === null ? ABOUT_EARLIER_MS : 0), expires_at: latest,
-          reason: [{ term: 'latest_start', at: latest, ...(atOnce ? { now: true } : {}) }, deadlineTerm(task)],
+          reason: [{ term: 'latest_start', at: latest, ...(atOnce ? { now: true, firm } : {}) }, deadlineTerm(task)],
         };
       }
     }
@@ -217,7 +220,7 @@ function confirmSafely(input, plan, task, at, budget, { onError = () => {}, onCo
     onError(e);
     answer = { at: null, why: 'failed' };
   }
-  onConfirm({ task_id: task.id, asked: at, at: answer.at, why: answer.why });
+  onConfirm({ task_id: task.id, asked: at, at: answer.at, why: answer.why, ...(answer.why === 'now' ? { firm: answer.firm } : {}) });
   return answer;
 }
 

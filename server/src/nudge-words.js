@@ -86,8 +86,17 @@ const TEMPLATES = {
     return { title: 'A good time to start', body: 'Something with a date is best started now.', detail: `${capital(name)} is due ${due}.${spare(reason) ? ' Starting now leaves room to spare.' : ''}` };
   },
   last_call(reason, { now, name, deadline, estimated }) {
-    // Only now keeps it (E1): the planner found no later moment.
-    if (term(reason, 'latest_start').now) {
+    // Now keeps it (E1). Firm (none later fits however the rest moves, review M4): "any later and it
+    // does not fit"; else the surest moment, said as that. A row from before `firm` was firm.
+    const latest = term(reason, 'latest_start');
+    if (latest.now && latest.firm === false) {
+      return {
+        title: 'Best started now',
+        body: 'Start now to be sure of a fixed date.',
+        detail: `Start ${name} now to be sure of ${dayAndTime(deadline.deadline_ts, now)}.`,
+      };
+    }
+    if (latest.now) {
       return {
         title: 'The last moment to start',
         body: 'Starting now keeps a fixed date. Any later and it does not fit.',
@@ -158,7 +167,11 @@ export function becauseWords(kind, reason, { now, titles = {}, subject = null })
     }
     case 'up_next': return `${capital(name)} is the next thing planned, at ${sayTime(term(reason, 'planned_next').start_ts)}.`;
     case 'start': return spare(reason) ? `${capital(name)} is due ${due}, and starting now leaves room to spare.` : `${capital(name)} is due ${due}, and now is a good time to start.`;
-    case 'last_call': return term(reason, 'latest_start').now ? `Started any later than now, ${name} does not fit before ${due}.` : `Started after ${sayTime(term(reason, 'latest_start').at)}, ${name} does not fit before ${due}.`;
+    case 'last_call': {
+      const latest = term(reason, 'latest_start');
+      if (latest.now && latest.firm === false) return `Started now, ${name} is sure to fit before ${due}; later it depends on how the rest of the plan moves.`;
+      return latest.now ? `Started any later than now, ${name} does not fit before ${due}.` : `Started after ${sayTime(latest.at)}, ${name} does not fit before ${due}.`;
+    }
     case 'at_risk': {
       const short = term(reason, 'at_risk').short_minutes;
       return short <= 1 ? `${capital(name)} no longer fits before ${due}.` : `${capital(name)} is ${shortBy(short)} short of ${due}.`;

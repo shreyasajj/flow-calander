@@ -76,6 +76,8 @@ const lastCalls = { said: { off: [0, 0], on: [0, 0] }, today: { off: [0, 0], on:
  * was under three grid steps ahead.
  */
 const lastCallWhy = { off: new Map(), on: new Map() };
+/** Last calls said in the walk at level 3 and at level 2, by day shape (review M4). */
+const lastCallLevels = { off: [0, 0], on: [0, 0] };
 const THREE_STEPS = 45 * MIN;
 const countCause = (map, level, cause) => map.set(`level ${level}: ${cause}`, (map.get(`level ${level}: ${cause}`) ?? 0) + 1);
 
@@ -178,7 +180,8 @@ function walkOne(i, seed, options) {
         if (row.kind === 'last_call') {
           lastCalls.said[options.day ? 'on' : 'off'][row.estimated ? 1 : 0]++;
           const w = whys.get(row.subject_id);
-          const why = !w ? 'not asked' : w.why === 'none_back' ? `none_back, ${w.asked - now < THREE_STEPS ? 'under' : 'not under'} three steps` : w.why;
+          const why = !w ? 'not asked' : w.why === 'none_back' ? `none_back, ${w.asked - now < THREE_STEPS ? 'under' : 'not under'} three steps` : w.why === 'now' ? `now, ${w.firm ? 'firm' : 'not firm'}` : w.why;
+          lastCallLevels[options.day ? 'on' : 'off'][row.level === 3 ? 0 : 1]++;
           const map = lastCallWhy[options.day ? 'on' : 'off'];
           map.set(why, (map.get(why) ?? 0) + 1);
         }
@@ -426,6 +429,7 @@ test('the noise figure: sounding deliveries per simulated day, median and worst,
   const share = ([sure, about]) => `${about} of ${sure + about} with "about"${sure + about ? ` (${Math.round((100 * about) / (sure + about))}%)` : ''}`;
   for (const [how, by] of Object.entries(lastCalls)) t.diagnostic(`last calls ${how === 'said' ? 'said in the walk' : 'read as Today reads them'}: day shape off ${share(by.off)}; on ${share(by.on)}`);
   for (const [shape, map] of Object.entries(lastCallWhy)) t.diagnostic(`last calls said in the walk by why, day shape ${shape}: ${[...map].sort().map(([k, v]) => `${k} ${v}`).join('; ')}`);
+  for (const [shape, [three, two]] of Object.entries(lastCallLevels)) t.diagnostic(`last calls said in the walk by level, day shape ${shape}: level 3 ${three}, level 2 ${two}${three + two ? ` (level 3 ${Math.round((100 * three) / (three + two))}%)` : ''}`);
   assert.ok(noise[0].every((x) => x === 0), 'level 0 sounded');
   assert.ok(phone[0].every((x) => x === 0), 'a level 0 alarm sounded');
   assert.ok(phone.all.length > 0, 'the phone rang somewhere');
