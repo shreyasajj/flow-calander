@@ -37,6 +37,18 @@ for (const dayShape of [false, true]) {
       return { second, third, schedule: (await server.api('/schedule')).data };
     }
 
+    /**
+     * Whether a reset that moved nothing was right to: with day shape on, late at night (past
+     * bedtime) nothing is left to plan today; with it off, today ends at the rollover (04:00 by
+     * default, not midnight), so in the hours before it the work left may all lie past today's end,
+     * and a reset plans only today.
+     */
+    async function nothingLeftToday(data, second, before) {
+      if (dayShape) return true;
+      const { data: days } = await server.api(`/day?day=${data.day}`);
+      return before.blocks.filter((b) => b.task_id === second.id).every((b) => b.start_ts >= days.days[0].to);
+    }
+
     test('the rest of today is planned again from now; pins and events stay; it says what moved', async () => {
       const { second, third, schedule } = await gap();
       const pin = schedule.blocks.find((b) => b.task_id === third.id);
@@ -45,8 +57,8 @@ for (const dayShape of [false, true]) {
       const { status, data } = await send('POST', '/day/reset', {});
       assert.equal(status, 200);
       assert.equal(data.ok, true);
-      // Late at night (day shape on: past bedtime; off: the last hour) nothing is left to plan today.
-      if (!data.changed) return assert.ok(dayShape || new Date().getUTCHours() >= 23, 'a gap today is closed');
+      // Late in the owner's day nothing may be left to plan today (see nothingLeftToday).
+      if (!data.changed) return assert.ok(await nothingLeftToday(data, second, before), 'a gap today is closed');
       assert.deepEqual(data.journal.undoable, true);
       assert.match(data.journal.summary, /^Planned the rest of today again from \d{1,2}(:\d\d)? [AP]M$/);
       // Step 3: the pin is where it was; step 8: the work left is planned from now.
@@ -87,10 +99,10 @@ for (const dayShape of [false, true]) {
     });
 
     test('undo after a reset gives back the plan of before; a second reset at once leaves no line', async () => {
-      await gap();
+      const { second } = await gap();
       const before = (await server.api('/schedule')).data;
       const { data } = await send('POST', '/day/reset', {});
-      if (!data.changed) return assert.ok(dayShape || new Date().getUTCHours() >= 23, 'a gap today is closed');
+      if (!data.changed) return assert.ok(await nothingLeftToday(data, second, before), 'a gap today is closed');
       const again = await send('POST', '/day/reset', {});
       assert.deepEqual([again.data.changed, again.data.journal], [false, null]);
       const { status, data: undone } = await send('POST', `/journal/${data.journal.id}/undo`);
