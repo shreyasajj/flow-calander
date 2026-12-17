@@ -76,6 +76,10 @@ export async function say(db, body, headerKey, principal, deps) {
   const asked = pendingOf(db, deps.now());
   const pick = asked ? chosen(request.text, asked.options) : null;
   const intent = pick ? 'choice' : commandOf(db, request.text, request.source, deps.now());
+  // Phase 9 (Decision 17): the dialog tries the rule first. A sentence that is no command now is
+  // left to the dialog's own path: nothing is stored, nothing is written, the question stays.
+  if (body?.only !== undefined && body.only !== 'command') throw Object.assign(new Error('Invalid only'), { status: 400, fields: { only: 'invalid' } });
+  if (body?.only === 'command' && !intent) return { status: 200, body: { ok: true, not_command: true, capture: null, results: [], spoken: '' } };
   const tokenId = principal?.kind === 'token' ? principal.id : null;
   // A command that writes is an act of whoever said it, linked to the sentence.
   const actor = actorOf(principal);

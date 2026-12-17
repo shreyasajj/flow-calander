@@ -1014,3 +1014,27 @@ test('"what is open" is the open-loops answer, character for character', async (
     assert.deepEqual(out.body.results, asked.body.results, s);
   }
 });
+
+// ---------- only: "command" (the dialog tries the rule first; Decision 17) ----------
+
+test('only "command": a sentence that is no command stores nothing at all; a command is answered as ever; any other value is refused', async () => {
+  const v = voiced();
+  const all = () => [...counts(v), v.db.prepare('SELECT COUNT(*) AS n FROM captures').get().n, v.db.prepare("SELECT value FROM kv WHERE key = 'said_context'").get()?.value ?? null];
+  const before = all();
+  const changes = dataChanges(v.db);
+  const thought = await say(v.db, { text: 'buy oat milk on the way home', source: 'app', only: 'command' }, undefined, { kind: 'session' }, v.deps);
+  assert.deepEqual(thought, { status: 200, body: { ok: true, not_command: true, capture: null, results: [], spoken: '' } });
+  assert.deepEqual(all(), before);
+  assert.equal(dataChanges(v.db), changes);
+  const command = await say(v.db, { text: 'what do I know about the gate', source: 'app', only: 'command' }, undefined, { kind: 'session' }, v.deps);
+  assert.equal(command.body.results[0].topic, 'memory_find');
+  assert.deepEqual(kinds(v), ['command']);
+  // A question asked: its answer is a command even with only.
+  twins(v);
+  await v.call('start working on book flights');
+  const answer = await say(v.db, { text: 'the second one', source: 'app', only: 'command' }, undefined, { kind: 'session' }, v.deps);
+  assert.match(answer.body.spoken, /^Started ‘Book flights’/);
+  for (const only of ['commands', true, '', null]) {
+    await assert.rejects(say(v.db, { text: 'buy oat milk', source: 'app', only }, undefined, { kind: 'session' }, v.deps), (e) => e.status === 400 && e.fields.only === 'invalid', String(only));
+  }
+});

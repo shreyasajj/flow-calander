@@ -175,3 +175,24 @@ describe('what the server says about itself (Task 10)', () => {
     assert.equal((await send('PUT', '/settings', { ollama: { url: UNREACHABLE, model: 'none' } })).status, 200);
   });
 });
+
+describe('reading writes nothing (AS12)', () => {
+  test('a search, "what do I know", "what was I working on" and "what is open" store their command row and nothing else; only "command" on a thought stores nothing at all', async () => {
+    const everything = () => look("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('captures', 'kv') ORDER BY name")
+      .map(({ name }) => [name, look(`SELECT * FROM "${name}" ORDER BY rowid`)]);
+    const before = everything();
+    const rev = await revision();
+    const captures = look('SELECT COUNT(*) AS n FROM captures')[0].n;
+    await send('GET', '/memories');
+    await send('GET', '/memories?q=meter');
+    for (const text of ['what do I know about the meter', 'what was I working on today', 'what is open']) assert.equal((await send('POST', '/say', { text })).status, 200, text);
+    assert.equal(look('SELECT COUNT(*) AS n FROM captures')[0].n, captures + 3);
+    const thought = await send('POST', '/say', { text: 'buy oat milk on the way home', only: 'command' });
+    assert.deepEqual(thought.data, { ok: true, not_command: true, capture: null, results: [], spoken: '' });
+    assert.equal(look('SELECT COUNT(*) AS n FROM captures')[0].n, captures + 3, 'nothing stored');
+    assert.deepEqual(everything(), before);
+    assert.equal(await revision(), rev);
+    const odd = await send('POST', '/say', { text: 'buy oat milk', only: 'commands' });
+    assert.deepEqual([odd.status, odd.data.code, odd.data.fields], [400, 'invalid_request', { only: 'invalid' }]);
+  });
+});
