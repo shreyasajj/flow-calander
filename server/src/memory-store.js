@@ -85,13 +85,21 @@ const filters = (db, { kind, project_id: project } = {}) => {
   return { where, args };
 };
 
-/** The newest first, PAGE a page (`before`: created_at of the last one seen). → { memories, count } */
-export function listMemories(db, { kind, project_id: project, limit = PAGE, before } = {}) {
+/**
+ * The newest first, PAGE a page. `before`: created_at of the last one seen; with `before_id`, its id,
+ * so memories kept in one moment are read on from it, not skipped (review L8). → { memories, count }
+ */
+export function listMemories(db, { kind, project_id: project, limit = PAGE, before, before_id: beforeId } = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw invalid('limit');
   if (before !== undefined && !Number.isInteger(before)) throw invalid('before');
+  if (beforeId !== undefined && (typeof beforeId !== 'string' || before === undefined)) throw invalid('before_id');
   const { where, args } = filters(db, { kind, project_id: project });
   const count = db.prepare(`SELECT COUNT(*) AS n FROM memories${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`).get(...args).n;
-  if (before !== undefined) {
+  if (beforeId !== undefined) {
+    // An id no longer there reads by the time alone (its rowid is NULL, so the second half is never true).
+    where.push('(created_at < ? OR (created_at = ? AND rowid < (SELECT rowid FROM memories WHERE id = ?)))');
+    args.push(before, before, beforeId);
+  } else if (before !== undefined) {
     where.push('created_at < ?');
     args.push(before);
   }

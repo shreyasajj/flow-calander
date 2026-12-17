@@ -43,7 +43,7 @@ export function installMemories(app, { db, now, makeId, actorOf }) {
   app.get('/api/memories', run((req, res) => {
     const filters = { kind: queryText(req.query, 'kind'), project_id: queryText(req.query, 'project_id'), limit: queryInt(req.query, 'limit') };
     const q = queryText(req.query, 'q');
-    if (q === undefined) return res.json(listMemories(db, { ...filters, limit: filters.limit ?? undefined, before: queryInt(req.query, 'before') }));
+    if (q === undefined) return res.json(listMemories(db, { ...filters, limit: filters.limit ?? undefined, before: queryInt(req.query, 'before'), before_id: queryText(req.query, 'before_id') }));
     // The page searches as the owner types (review M6): the last word may be half typed, and only a
     // search said is counted (index.js, the say route's memories), not each letter typed here.
     return res.json(findMemories(db, q, { ...filters, partial: true }));

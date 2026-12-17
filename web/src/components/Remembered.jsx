@@ -125,7 +125,7 @@ export default function Remembered({ projects = [], focusAdd = false, changed = 
   const earlier = async () => {
     const last = page.memories.at(-1);
     try {
-      const next = await get(`/memories?before=${last.created_at}`);
+      const next = await get(`/memories?before=${last.created_at}&before_id=${encodeURIComponent(last.id)}`);
       setPage((p) => ({ memories: [...p.memories, ...next.memories], count: next.count }));
     } catch {
       setFailedToLoad(true);

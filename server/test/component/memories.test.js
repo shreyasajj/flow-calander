@@ -138,6 +138,20 @@ describe('"remember that …" on every path', () => {
   });
 });
 
+describe('a page after the last one seen (review L8)', () => {
+  test('before and before_id read on from that memory; before alone as before; before_id alone is refused', async () => {
+    for (const t of ['tie alpha', 'tie bravo', 'tie charlie']) await send('POST', '/memories', { text: t });
+    const first = await send('GET', '/memories?limit=1');
+    const last = first.data.memories[0];
+    const next = await send('GET', `/memories?limit=1&before=${last.created_at}&before_id=${encodeURIComponent(last.id)}`);
+    assert.equal(next.status, 200);
+    assert.notEqual(next.data.memories[0].id, last.id);
+    assert.ok(next.data.memories[0].created_at <= last.created_at);
+    assert.equal((await send('GET', `/memories?before=${last.created_at}`)).status, 200);
+    assert.equal((await send('GET', `/memories?before_id=${encodeURIComponent(last.id)}`)).status, 400);
+  });
+});
+
 describe('the page searches as it is typed (review M6)', () => {
   test('the last word, typed but not ended, is the start of a word; a word ended by a space is whole; small words do not count', async () => {
     await send('POST', '/memories', { text: 'The water meter is behind the hall cupboard.' });

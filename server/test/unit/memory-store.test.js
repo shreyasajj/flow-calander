@@ -72,6 +72,18 @@ test('from an inbox item: the item is applied in the same act, and one undo give
   assert.equal(db.prepare("SELECT status FROM capture_items WHERE id = 'i1'").get().status, 'open');
 });
 
+test('review L8: a page is read after the last one seen by its time and id, so memories kept in one moment are not skipped; a time alone reads as before', () => {
+  const { db, deps, who } = setup();
+  for (let i = 0; i < 5; i++) addMemory(db, NOW, { text: `same moment ${i}` }, who, deps);
+  const first = listMemories(db, { limit: 2 });
+  const last = first.memories.at(-1);
+  const rest = listMemories(db, { limit: 10, before: last.created_at, before_id: last.id });
+  assert.deepEqual([...first.memories, ...rest.memories].map((m) => m.text), [4, 3, 2, 1, 0].map((i) => `same moment ${i}`));
+  assert.equal(listMemories(db, { before: last.created_at }).memories.length, 0, 'the old form: before that time');
+  assert.equal(listMemories(db, { before: last.created_at, before_id: 'gone' }).memories.length, 0, 'an id no longer there: by time alone');
+  refused(() => listMemories(db, { before_id: last.id }), 'invalid');
+});
+
 test('list: newest first, a page at a time; filters; found by words; refused filters', () => {
   const { db, deps, who } = setup();
   for (let i = 0; i < 60; i++) addMemory(db, NOW + i, { text: `note ${i} about the ${i % 2 ? 'plumber' : 'boiler'}`, kind: i % 3 ? 'note' : 'decision', project_id: i < 10 ? 'p' : null }, who, deps);

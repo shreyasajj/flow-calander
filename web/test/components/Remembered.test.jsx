@@ -57,6 +57,8 @@ describe('<Remembered>', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Show earlier' }));
     expect(await screen.findByText('Older words here.')).toBeInTheDocument();
     expect(new URL(server.calls.at(-1).url).searchParams.get('before')).toBe(String(DEC9));
+    // Review L8: and its id, so memories kept in the same moment are not skipped (an older server ignores it).
+    expect(new URL(server.calls.at(-1).url).searchParams.get('before_id')).toBe('m1');
     expect(screen.queryByRole('button', { name: 'Show earlier' })).toBeNull();
   });
 
