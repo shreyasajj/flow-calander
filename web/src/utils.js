@@ -985,3 +985,9 @@ export function noteParts(text) {
   if (at < text.length) parts.push({ text: text.slice(at) });
   return parts;
 }
+
+/** Where work was left (a resume, 8a), in one line: "Last time, Tue 4:00 PM: <next step, else the first line>"; null without one. */
+export function describeResume(resume, now = Date.now()) {
+  if (!resume) return null;
+  return `Last time, ${fmtWhen(resume.at, now)}: ${resume.next ?? firstLine(resume.text)}`;
+}

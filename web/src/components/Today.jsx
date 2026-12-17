@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { get, post } from '../api.js';
-import Session from './Session.jsx';
+import Session, { ResumeLine } from './Session.jsx';
 import { NudgeLine, InTheWay } from './Nudges.jsx';
 import { Brief } from './Reach.jsx';
 import {
@@ -175,12 +175,13 @@ function TakeOff({ now, canTake = false, onChanged }) {
  * of today again" and "Take it" (6a), and from 6b (`canFocus`) Start and the session's buttons, whose
  * replies go to `onFocusChanged` (null: read Today again), and from 7a (`canNudges`) the answers to
  * what Flow said (`onNudgeAnswered`) and quiet (`onQuiet`), and from 7b (`canBrief`) the day in brief
- * on asking. Offline it shows the last answer and since
+ * on asking, and from 8a (`canProjects`) where work was left, under the next action and in the session,
+ * with one optional line after a session ends (`focusNote`: asked for, it takes the focus). Offline it shows the last answer and since
  * when, without a countdown and without buttons.
  */
 export default function Today({
   today, offline = false, onOpenTask, onStartDay, starting = false, onReset, resetting = false, resetNote = null, canTake = false, onChanged, children,
-  canFocus = false, onFocusChanged, canNudges = false, onNudgeAnswered, onOpenNudges, onQuiet, taskMap, canBrief = false,
+  canFocus = false, onFocusChanged, canNudges = false, onNudgeAnswered, onOpenNudges, onQuiet, taskMap, canBrief = false, canProjects = false, focusNote = false,
 }) {
   const [startNote, setStartNote] = useState(null);
   const clock = useMinute();
@@ -241,10 +242,15 @@ export default function Today({
       )}
       {current && <p className="today-now"><span className="today-label">Now</span> {current}</p>}
       {canFocus && (
-        <Session session={session} ended={today.session_ended ?? null} now={now} asOf={today.now} onChanged={onFocusChanged} readOnly={offline} />
+        <Session
+          session={session} ended={today.session_ended ?? null} now={now} asOf={today.now} onChanged={onFocusChanged} readOnly={offline}
+          canProjects={canProjects} focusNote={focusNote}
+        />
       )}
       <div className="today-next">
         {(!session || taskNow !== sessionTask) && <Action action={today.next_action} now={now} onOpenTask={onOpenTask} onStart={start} quiet={Boolean(onStartDay)} />}
+        {/* From 8a (`canProjects`): where the next action's task was left, folded, under it. */}
+        {canProjects && (!session || taskNow !== sessionTask) && <ResumeLine resume={today.next_action?.resume} now={now} />}
         {startNote && <p className="hint">{startNote}</p>}
         {alternatives.length > 0 && (
           <ul className="today-alts">

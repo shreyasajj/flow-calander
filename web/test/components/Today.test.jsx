@@ -3,7 +3,7 @@ import { render, screen, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Today from '../../src/components/Today.jsx';
 import { todayInfo, installFakeServer, fail } from '../fakeServer.js';
-import { MIN, fmtTime } from '../../src/utils.js';
+import { MIN, fmtTime, fmtWhen } from '../../src/utils.js';
 
 const H = 60 * MIN;
 afterEach(() => vi.useRealTimers());
@@ -523,5 +523,38 @@ describe('<Today> the day in brief (7b, can.brief)', () => {
     at(9);
     render(<Today today={todayInfo(Date.now(), { zone: 'UTC' })} onOpenTask={() => {}} />);
     expect(screen.queryByRole('button', { name: /in brief|in review/ })).toBeNull();
+  });
+});
+
+describe('<Today> where work was left (a server from 8a on, can.projects)', () => {
+  const T = new Date(2030, 0, 7, 14, 0).getTime(); // Monday 14:00, local
+  beforeEach(() => vi.useFakeTimers({ now: T, shouldAdvanceTime: true }));
+  const resume = { checkpoint_id: 'c1', at: T - 22 * H, text: 'Checked the proxy.\nThe certificate is fine.', next: null, said: '…' };
+  const withResume = (over = {}) => todayInfo(T, { next_action: { ...todayInfo(T).next_action, resume: { ...resume, ...over } }, session: null, session_ended: null });
+
+  it('the next action shows where it was left and opens to the whole note', async () => {
+    const { rerender } = render(<Today today={withResume()} onOpenTask={() => {}} canProjects />);
+    const line = screen.getByText(`Last time, ${fmtWhen(T - 22 * H, T)}: Checked the proxy.`);
+    const fold = line.closest('details');
+    expect(fold).not.toHaveAttribute('open');
+    expect(line.compareDocumentPosition(screen.getByText(/^It is planned now/)) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    await userEvent.click(line);
+    expect(fold).toHaveAttribute('open');
+    expect(within(fold).getByText(/The certificate is fine\./)).toBeInTheDocument();
+    // With a next step, the step is the line.
+    rerender(<Today today={withResume({ next: 'The certificate is fine' })} onOpenTask={() => {}} canProjects />);
+    expect(screen.getByText(`Last time, ${fmtWhen(T - 22 * H, T)}: The certificate is fine`)).toBeInTheDocument();
+  });
+
+  it('an older server: no line, no field', () => {
+    render(<Today today={withResume()} onOpenTask={() => {}} canFocus onFocusChanged={() => {}} />);
+    expect(screen.queryByText(/^Last time/)).toBeNull();
+    expect(screen.queryByLabelText('Where did you leave it? (optional)')).toBeNull();
+  });
+
+  it('a session that ended lately offers the note field; asked to, it takes the focus', () => {
+    const ended = { id: 's9', task_id: 't1', title: 'Write report', state: 'ended', ended_how: 'lapsed', ended_at: T - 10 * MIN, active_minutes: 50, noted: false };
+    render(<Today today={todayInfo(T, { session: null, session_ended: ended })} onOpenTask={() => {}} canFocus canProjects focusNote onFocusChanged={() => {}} />);
+    expect(screen.getByLabelText('Where did you leave it? (optional)')).toHaveFocus();
   });
 });

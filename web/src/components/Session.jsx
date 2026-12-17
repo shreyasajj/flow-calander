@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { post } from '../api.js';
-import { describeSession, describeSessionEnded, describeRefusal, costsAHardDate, activeMinutes, fmtMinutes } from '../utils.js';
+import { describeSession, describeSessionEnded, describeRefusal, costsAHardDate, activeMinutes, fmtMinutes, describeResume, MIN } from '../utils.js';
 
 const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 const CHANGED = 'That session had already changed.';
@@ -8,6 +8,85 @@ const CHANGED = 'That session had already changed.';
 const STALE = new Set(['not_current', 'no_session', 'invalid_transition']);
 /** The session last dismissed with OK on this device (Today's `session_ended`). */
 const DISMISSED_KEY = 'flow_session_ended_ok';
+/** The session this page last stopped or finished (8a: a note may be left on it), and those whose note field was closed or used. */
+const STOPPED_KEY = 'flow_session_stopped';
+const NOTE_CLOSED_KEY = 'flow_session_note_closed';
+/** How long after a session ends a note is asked for. */
+const NOTE_ASKED_MS = 30 * MIN;
+const NOT_KEPT = 'Flow could not reach the server. The note was not kept; the words are here to send.';
+
+const readJson = (key, fallback) => {
+  try {
+    return JSON.parse(sessionStorage.getItem(key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+};
+const closedNotes = () => readJson(NOTE_CLOSED_KEY, []);
+
+/**
+ * The session a note may be left on now (8a): the one the clock ended (`ended`, Today's
+ * `session_ended`) when no note names it, else the one this page last stopped or finished; either
+ * only within thirty minutes of its end and when its field was not closed on this device. → { id,
+ * task_id, title, ended_at } | null
+ */
+export function sessionToNote(ended, now) {
+  const subject = ended && !ended.noted ? ended : readJson(STOPPED_KEY, null);
+  if (!subject || subject.ended_at == null || now - subject.ended_at >= NOTE_ASKED_MS || closedNotes().includes(subject.id)) return null;
+  return subject;
+}
+const closeNote = (id) => sessionStorage.setItem(NOTE_CLOSED_KEY, JSON.stringify([...closedNotes(), id].slice(-20)));
+
+/** Where the session's task was left (8a, `resume`), folded: one line that opens to the whole note. */
+export function ResumeLine({ resume, now }) {
+  if (!resume) return null;
+  return (
+    <details className="today-resume">
+      <summary>{describeResume(resume, now)}</summary>
+      <p className="today-why">{resume.text}</p>
+    </details>
+  );
+}
+
+/**
+ * One optional line after a session ended (8a): "Where did you leave it? (optional)" with Keep, posted
+ * as a note on that session's task; × closes it for that session on this device. A failed save keeps
+ * the words in the field and says so.
+ */
+function NoteAfter({ subject, focus, onKept }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const box = useRef(null);
+  // Asked for (?do=checkpoint), the field takes the focus, also when it was drawn before the asking.
+  useEffect(() => { if (focus) box.current.focus(); }, [focus]);
+  const keep = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await post('/checkpoints', { text, session_id: subject.id, task_id: subject.task_id, source: 'typed' });
+      closeNote(subject.id);
+      onKept(true);
+    } catch (e) {
+      setError(e instanceof TypeError ? NOT_KEPT : `Couldn't keep the note: ${e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="session-note">
+      <label>
+        Where did you leave it? (optional)
+        <textarea ref={box} value={text} onChange={(e) => setText(e.target.value)} rows={2} />
+      </label>
+      <div className="inline-row">
+        <button type="button" className="btn small" disabled={busy || !text.trim()} onClick={keep}>Keep</button>
+        <button type="button" className="icon-btn" aria-label="Not now" onClick={() => { closeNote(subject.id); onKept(false); }}>×</button>
+      </div>
+      {error && <p className="hint">{error}</p>}
+    </div>
+  );
+}
 
 /**
  * Ask the server for one session step (docs/API.md §4d.2). A reply goes to `onChanged`; a session
@@ -37,12 +116,13 @@ async function ask(path, body, { onChanged, setNote }) {
  * clock ended is said with "I kept working" and OK. A state this UI does not know shows the title
  * and no buttons; so does every session offline (`readOnly`).
  */
-export default function Session({ session, ended, now, asOf, onChanged, readOnly = false }) {
+export default function Session({ session, ended, now, asOf, onChanged, readOnly = false, canProjects = false, focusNote = false }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
   const [refusal, setRefusal] = useState(null); // { reply, for: until } of a refused extension
   const [discarding, setDiscarding] = useState(false); // the second step of Discard is showing
   const [dismissed, setDismissed] = useState(() => localStorage.getItem(DISMISSED_KEY));
+  const [, setNoteDone] = useState(0); // the note field was used or closed: drawn again without it
   const run = async (path, body) => {
     setBusy(true);
     setNote(null);
@@ -54,13 +134,22 @@ export default function Session({ session, ended, now, asOf, onChanged, readOnly
       return reply;
     }
     setRefusal(null);
+    // A session this page stopped or finished: a note may be left on it for thirty minutes (8a).
+    if (reply.ended && !reply.session && ['/focus/stop', '/focus/complete'].includes(path)) {
+      sessionStorage.setItem(STOPPED_KEY, JSON.stringify({ id: reply.ended.id, task_id: reply.ended.task_id, title: reply.ended.title, ended_at: reply.ended.ended_at ?? Date.now() }));
+    }
     onChanged(reply);
     return reply;
   };
 
   if (!session) {
+    if (readOnly) return null;
     const words = describeSessionEnded(ended, now);
-    if (!words || readOnly || dismissed === ended.id) return null;
+    const shown = words && dismissed !== ended.id;
+    // The note field goes with what ended when that is shown (OK hides both).
+    const subject = canProjects && (!ended || shown) ? sessionToNote(ended, now) : null;
+    const field = subject && <NoteAfter key={subject.id} subject={subject} focus={focusNote} onKept={(kept) => { setNoteDone((n) => n + 1); if (kept) onChanged(null); }} />;
+    if (!shown) return field || null;
     const ok = () => {
       localStorage.setItem(DISMISSED_KEY, ended.id);
       setDismissed(ended.id);
@@ -73,6 +162,7 @@ export default function Session({ session, ended, now, asOf, onChanged, readOnly
           <button type="button" className="link-btn" onClick={ok}>OK</button>
         </div>
         {note && <p className="hint">{note}</p>}
+        {field}
       </div>
     );
   }
@@ -87,6 +177,7 @@ export default function Session({ session, ended, now, asOf, onChanged, readOnly
   return (
     <div className={`session ${words.state ?? ''}`} aria-label="Focus session">
       <p className="session-line"><span className="today-label">Now</span> {words.line}</p>
+      {canProjects && <ResumeLine resume={session.resume} now={now} />}
       {words.state && !readOnly && (
         <div className="inline-row session-buttons">
           {words.state === 'paused' && <button type="button" className="btn primary" disabled={busy} onClick={() => run('/focus/resume', id)}>Resume</button>}

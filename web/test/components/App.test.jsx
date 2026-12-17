@@ -2481,6 +2481,31 @@ describe('<App> projects (a server from 8a on)', () => {
     expect(screen.getByLabelText('Note')).toHaveValue('Why: spring.');
   });
 
+  it('?do=checkpoint opens Today with the note field focused when a session ended lately, else the Projects tab', async () => {
+    const ended = { id: 's9', task_id: 't1', title: 'Write report', state: 'ended', ended_how: 'lapsed', ended_at: Date.now() - 5 * MIN, active_minutes: 50, noted: false };
+    window.history.replaceState(null, '', '/?do=checkpoint');
+    installFakeServer({ data: withProjects({ session_ended: ended }) });
+    render(<App />);
+    const field = await screen.findByLabelText('Where did you leave it? (optional)');
+    await waitFor(() => expect(field).toHaveFocus());
+    expect(window.location.search).toBe('');
+    cleanup();
+    window.history.replaceState(null, '', '/?do=checkpoint');
+    installFakeServer({ data: withProjects() });
+    render(<App />);
+    expect(await screen.findByRole('tab', { name: 'Projects' })).toHaveAttribute('aria-selected', 'true');
+    cleanup();
+    // An older server: the link opens Flow as it would open anyway.
+    window.history.replaceState(null, '', '/?do=checkpoint');
+    const older = withProjects();
+    older.today.can = { ...CAN, projects: undefined };
+    installFakeServer({ data: older });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    expect(screen.queryByRole('tab')).toBeNull();
+    expect(window.location.search).toBe('');
+  });
+
   it('a server without can.projects: no tab, the sidebar as before', async () => {
     const data = sampleData();
     data.today = { ...todayInfo(Date.now()), can: { ...CAN, projects: undefined }, session: null, session_ended: null };

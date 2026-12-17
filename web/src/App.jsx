@@ -15,6 +15,7 @@ import { storedRecording } from './recording.js';
 import { TaskModal, EventModal, ProjectModal } from './components/Modals.jsx';
 import { InboxPanel } from './components/Inbox.jsx';
 import Today from './components/Today.jsx';
+import { sessionToNote } from './components/Session.jsx';
 import UndoBar from './components/UndoBar.jsx';
 import { NudgeList } from './components/Nudges.jsx';
 
@@ -149,6 +150,9 @@ export default function App() {
   // The tab of Tasks shown (8a, `can.projects`), and a count the sidebar's + moves to ask the Projects tab for a new project.
   const [tasksTab, setTasksTab] = useState('tasks');
   const [projectAsk, setProjectAsk] = useState(0);
+  // ?do=checkpoint (the installed web app's "Leave a note"): asked once the app is ready; then whether the field takes the focus.
+  const [noteAsked, setNoteAsked] = useState(() => new URLSearchParams(window.location.search).get('do') === 'checkpoint');
+  const [noteFocus, setNoteFocus] = useState(false);
   const [toast, setToast] = useState('');
   const [offlineSince, setOfflineSince] = useState(null); // timestamp of the snapshot being shown
   // The last full load: the server's revision then (null: an older server without one), what waits
@@ -238,6 +242,7 @@ export default function App() {
     else if (shared !== null) setModal({ type: 'voice', initialText: '' });
     // ?view=today (the app's "What now?" shortcut) was read when the view was first chosen.
     if (new URLSearchParams(window.location.search).has('view')) window.history.replaceState(null, '', window.location.pathname);
+    if (new URLSearchParams(window.location.search).has('do')) window.history.replaceState(null, '', window.location.pathname);
     if (new URLSearchParams(window.location.search).get('new') === 'task') {
       window.history.replaceState(null, '', window.location.pathname);
       setModal({ type: 'task' });
@@ -522,6 +527,17 @@ export default function App() {
       notify(e instanceof TypeError ? 'Flow could not reach the server. Nothing was changed.' : `Couldn't start it: ${e.message}`);
     }
   };
+  // Asked to leave a note (?do=checkpoint): Today with the field focused when a session ended lately
+  // and no note names it, else the Projects tab (a note goes on a project's form). An older server: nothing.
+  useEffect(() => {
+    if (!noteAsked || authState !== 'ready' || !settings) return;
+    setNoteAsked(false);
+    if (!canProjects) return;
+    if (sessionToNote(today.session_ended ?? null, Date.now())) {
+      setNoteFocus(true);
+      setView('today');
+    } else openProjects();
+  }, [noteAsked, authState, settings, canProjects, today]);
   // "Start now" in a task's form: started, the form closes on Today; refused, the form says why (it throws).
   const startFromForm = async (taskId) => {
     focusChanged(await post('/focus/start', { task_id: taskId }));
@@ -723,6 +739,8 @@ export default function App() {
             onQuiet={quietChanged}
             taskMap={taskMap}
             canBrief={can.brief === true}
+            canProjects={canProjects}
+            focusNote={noteFocus}
           />
         )}
         {shown === 'calendar' && (

@@ -205,3 +205,102 @@ describe('<Session>', () => {
     expect(screen.getByText('“Write report” ended.')).toBeInTheDocument();
   });
 });
+
+describe('<Session> where it was left (a server from 8a on, can.projects)', () => {
+  const resume = { checkpoint_id: 'c1', at: at(11), text: 'Wrote the intro.\nNext time I need to send it.', next: 'Next time I need to send it', said: '…' };
+  const stopped = session({ state: 'ended', ended_how: 'stopped', ended_at: at(14) });
+  const stopReply = { session: null, ended: stopped, schedule: { blocks: [] }, journal: journal('Stopped “Write report” after 1 h', false) };
+  const field = () => screen.queryByLabelText('Where did you leave it? (optional)');
+
+  it('a running session shows where it was left, folded, opening to the whole note', async () => {
+    show({ session: session({ resume }), canProjects: true });
+    const line = screen.getByText(`Last time, ${fmtTime(at(11))}: Next time I need to send it`);
+    expect(line.closest('details')).not.toHaveAttribute('open');
+    await userEvent.click(line);
+    expect(line.closest('details')).toHaveAttribute('open');
+    expect(screen.getByText(/^Wrote the intro\./)).toBeInTheDocument();
+  });
+
+  it('after Stop the field is offered, Keep posts it with the session\'s id, and it is gone', async () => {
+    const server = installFakeServer({ routes: {
+      'POST /focus/stop': stopReply,
+      'POST /checkpoints': (req) => ({ id: 'c2', ...req.body, journal: journal('Note kept for ‘Launch’') }),
+    } });
+    const { onChanged, rerender } = show({ canProjects: true });
+    await userEvent.click(screen.getByText('More'));
+    await userEvent.click(screen.getByRole('button', { name: 'Stop for now' }));
+    rerender({ session: null, ended: null, now: Date.now() });
+    expect(field()).toBeInTheDocument();
+    await userEvent.type(field(), 'Next time I need to send it.');
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    expect(await screen.findByText(/Note kept for ‘Launch’/)).toBeInTheDocument();
+    expect(field()).toBeNull();
+    expect(server.calls.filter((c) => c.path === '/checkpoints').map((c) => c.body)).toEqual([{ text: 'Next time I need to send it.', session_id: 's1', task_id: 't1', source: 'typed' }]);
+    expect(onChanged).toHaveBeenLastCalledWith(null);
+    rerender({ session: null, ended: null, now: Date.now() });
+    expect(field()).toBeNull();
+  });
+
+  it('after Done, and after a session the clock ended, the field is offered too', async () => {
+    installFakeServer({ routes: { 'POST /focus/complete': { ...stopReply, ended: { ...stopped, ended_how: 'completed' } } } });
+    const { rerender } = show({ canProjects: true });
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+    rerender({ session: null, ended: null, now: Date.now() });
+    expect(field()).toBeInTheDocument();
+    sessionStorage.clear();
+    const lapsed = session({ id: 's2', state: 'ended', ended_how: 'lapsed', ended_at: at(13, 50), noted: false });
+    rerender({ session: null, ended: lapsed, now: Date.now() });
+    expect(screen.getByText(`“Write report” ended at ${fmtTime(at(13, 50))}.`)).toBeInTheDocument();
+    expect(field()).toBeInTheDocument();
+    // OK on what ended hides the field with it.
+    await userEvent.click(screen.getByRole('button', { name: 'OK' }));
+    expect(field()).toBeNull();
+  });
+
+  it('it is not offered once noted, after thirty minutes, or when dismissed', async () => {
+    const { rerender } = show({ canProjects: true, session: null, ended: session({ id: 's2', state: 'ended', ended_how: 'lapsed', ended_at: at(13, 50), noted: true }) });
+    expect(field()).toBeNull();
+    rerender({ session: null, ended: session({ id: 's3', state: 'ended', ended_how: 'lapsed', ended_at: at(13, 29), noted: false }) });
+    expect(field()).toBeNull();
+    rerender({ session: null, ended: session({ id: 's4', state: 'ended', ended_how: 'lapsed', ended_at: at(13, 55), noted: false }) });
+    expect(field()).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    expect(field()).toBeNull();
+    // Dismissed for that session on this device, also after the page is drawn again.
+    rerender({ session: null, ended: session({ id: 's4', state: 'ended', ended_how: 'lapsed', ended_at: at(13, 55), noted: false }) });
+    expect(field()).toBeNull();
+    act(() => { vi.advanceTimersByTime(0); });
+    rerender({ session: null, ended: session({ id: 's5', state: 'ended', ended_how: 'lapsed', ended_at: at(13, 55), noted: false }), readOnly: true });
+    expect(field()).toBeNull();
+    // What this device kept is unreadable: nothing is offered, nothing breaks.
+    sessionStorage.setItem('flow_session_stopped', '{not json');
+    rerender({ session: null, ended: null, readOnly: false });
+    expect(field()).toBeNull();
+  });
+
+  it('a failed save keeps the words in the field and says so', async () => {
+    let reply = fail(400, 'Invalid text');
+    installFakeServer({ routes: { 'POST /checkpoints': (req) => reply(req) } });
+    show({ canProjects: true, session: null, ended: session({ id: 's2', state: 'ended', ended_how: 'lapsed', ended_at: at(13, 50), noted: false }) });
+    await userEvent.type(field(), 'Halfway through.');
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    expect(await screen.findByText("Couldn't keep the note: Invalid text")).toBeInTheDocument();
+    expect(field()).toHaveValue('Halfway through.');
+    reply = offline();
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    expect(await screen.findByText('Flow could not reach the server. The note was not kept; the words are here to send.')).toBeInTheDocument();
+    expect(field()).toHaveValue('Halfway through.');
+  });
+
+  it('an older server: no line, no field; asked to, the field takes the focus', async () => {
+    installFakeServer({ routes: { 'POST /focus/stop': stopReply } });
+    const { rerender } = show({ session: session({ resume }) });
+    expect(screen.queryByText(/^Last time/)).toBeNull();
+    await userEvent.click(screen.getByText('More'));
+    await userEvent.click(screen.getByRole('button', { name: 'Stop for now' }));
+    rerender({ session: null, ended: null, now: Date.now() });
+    expect(field()).toBeNull();
+    rerender({ session: null, ended: null, now: Date.now(), canProjects: true, focusNote: true });
+    expect(field()).toHaveFocus();
+  });
+});

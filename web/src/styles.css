@@ -770,3 +770,7 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .project-notes li { overflow-wrap: anywhere; white-space: pre-wrap; }
 .project-notes textarea, .note-new textarea { width: 100%; }
 .project-finish { display: flex; flex-direction: column; gap: 4px; }
+.today-resume summary { cursor: pointer; overflow-wrap: anywhere; }
+.today-resume p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.session-note { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.session-note textarea { width: 100%; }

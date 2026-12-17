@@ -1,7 +1,7 @@
 // The words of projects and of the notes left on them (a server from 8a on, `can.projects`). Every
 // sentence keeps the word rules of what Flow says: no word of the list, no exclamation mark.
 import { describe, it, expect } from 'vitest';
-import { describeLeft, describeOverLimit, projectGroups, fmtWhen, firstLine, noteParts } from '../../src/utils.js';
+import { describeLeft, describeOverLimit, projectGroups, fmtWhen, firstLine, noteParts, describeResume } from '../../src/utils.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date(2030, 0, 7, 14, 0).getTime(); // Monday 14:00, local
@@ -81,5 +81,16 @@ describe('a note left when stopping', () => {
     ]);
     expect(noteParts('no link')).toEqual([{ text: 'no link' }]);
     expect(noteParts('https://a.test')).toEqual([{ link: 'https://a.test' }]);
+  });
+});
+
+describe('where it was left', () => {
+  it('in one line: the next step, else the first line, with its day and time', () => {
+    const at = new Date(2030, 0, 7, 9, 30).getTime();
+    expect(describeResume({ at, text: 'Did the proxy.\nNext time I need to restart it.', next: 'Next time I need to restart it' }, NOW))
+      .toBe(`Last time, ${fmtWhen(at, NOW)}: Next time I need to restart it`);
+    expect(describeResume({ at: at - DAY, text: 'Did the proxy.\nThen lunch.', next: null }, NOW)).toBe(`Last time, ${fmtWhen(at - DAY, NOW)}: Did the proxy.`);
+    expect(describeResume(null, NOW)).toBeNull();
+    expect(describeResume({ at, text: 'x', next: null }, NOW)).not.toMatch(NEVER);
   });
 });
