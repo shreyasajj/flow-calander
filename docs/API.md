@@ -84,7 +84,7 @@ Every voice-facing endpoint (`/capture`, `/say`, and the action endpoints Home A
 | `conversation_id` | From P9; `null` before |
 | `results` | What was actually written or found. `action` is one of `created`, `updated`, `deleted`, `stored`, `found`, `none` |
 | `schedule_changes` | From P3. For a processed capture that created tasks: `plan_id` is the current plan (as `planId` of `GET /api/schedule`), `moved_minutes` the minutes moved by the replan this capture caused (`0` when the current plan came from something else or is older than the capture), and `issues` those of the current plan (§4.1) that concern the tasks it created, nobody else's. Otherwise (no task created, not yet processed, a command) `{ "plan_id": null, "moved_minutes": 0, "issues": [] }` |
-| `follow_up` | `{ "question": "…", "expects": "text" }` when the server needs an answer to proceed; the client replies on the same endpoint with `conversation_id` |
+| `follow_up` | From 9a: a question Flow asked, `{ "question": "Which one?", "expects": "choice", "until": 1797430120000, "options": [{ "n": 1, "type": "task", "id": "t3", "title": "Report draft" }, …] }` (two or three options, oldest first; §3 point 6g). `spoken` asks the same question. The answer is the next sentence, from any device or token, sent to `/api/say` or `/api/capture` as any sentence is ("the first one", "the second one", "the third one", "number two", "2", the words of one option, or "never mind") before `until` (2 minutes). There is no `conversation_id`: one owner has one thread. Otherwise `null` |
 | `warnings` | Strings such as "The AI model is unavailable; I'll sort this later." |
 | `approval_required` | `{ "id": "…", "summary": "…", "expires_at": … }` when an action needs explicit confirmation; nothing was written for that action |
 
@@ -232,6 +232,8 @@ From P4 it also has `profile: { "version": 7, "day_shape": true }`: the operatin
 
 From P7a it also has `nudges` (§4e.3).
 
+From 9a it also has `memory: { "count": 12, "searches": 30, "misses": 4 }` (memories kept; searches since the server started, by `GET /api/memories?q=` or by voice, and how many found nothing; never a query's words) and `ai.address_local`: whether the configured model address is on the owner's network (`true`, `false`, or `null` with none; it gates nothing, §4i).
+
 From 8a `plan` also has `events_not_held`: the timed events from now to the horizon that hold no time because the calendar marks them free or the owner declined them (§4e.6), or `0`.
 
 Later phases add keys (`plan`, `notifications`, `integrations`). Clients must ignore unknown keys.
@@ -302,7 +304,21 @@ Behaviour:
    - `nudge_arrived` ("it's here", "it came", "it arrived", "it's back") and `nudge_later` ("(ask me) in a week"), in context after a follow-up (point 6d's **the one**): the answers `arrived` and `later` of `POST /api/nudges/answer` by its id, `via: "voice"`; a second saying reports the first. When the one is a follow-up and another answer is said to it ("got it", "not now", "start it"): "Say ‘it's here’ or ‘ask me in a week’." and nothing is changed.
    - A `say` token may say all of these; it reaches none of the routes of §4h (Decision 28: `/api/open-loops` needs a full sign-in, a spoken question is answered through `say`).
 7. Anything else is exactly `POST /api/capture`: `201` with the envelope, or `200` with `capture.duplicate: true` for a repeat.
-8. From P9, questions and change requests that extraction identifies go to the assistant, with `conversation_id` continuity.
+6g. From 9a, one rule for what a sentence does (`server/src/naming.js`, `said-context.js`, `said-words.js`, `memory.js`), the same on every path (`/say`, `/capture`, the dialog, the phone's queue). No model is asked for any of it. The acts are under the rules of point 6b (one act of whoever said it, linked to the sentence; once per sentence; "undo that" reaches them; not carried out when said more than 2 minutes before it arrived, except a memory, which only adds); the reads write nothing but the command row.
+   - **A name, and when Flow asks.** A record is touched from free text only when the sentence names it **whole** (its whole title, or two of its content words in order), or it is **the subject** ("that", "it", "this", "that one": the one task Flow last named or made, for 15 minutes, on any device), or it is **the option chosen** in answer to a question. One whole fit acts. **Two or three** (a start, a pause, an activation, "where was I on", a note for a named project, a wait said, a wait ended): nothing is written and Flow asks once: "Which one: ‘Report draft’ or ‘Report review’? Say ‘the first one’ or ‘the second one’.", with `follow_up` (§1.3). The answer runs the asked act with the chosen record as one act of the answering sentence and its speaker; "never mind" (or "neither", "none", "cancel"): "OK. Nothing was changed."; an option done, deleted or no longer fitting since: "That one is no longer open. Nothing was changed."; the same answer again: "I did that a moment ago: …". Any other sentence clears the question and is handled as itself. **Four or more:** "4 tasks are called that. Say its whole title." (projects: "its whole name"). **None:** exactly what the sentence did before 9a (a thought, or "No project is called that."). A sentence that shares one word with a title stays a thought.
+   - `task_defer` ("move / push / postpone / put off X to / until D", "do X D", "not today"): the task's `earliest_start_ts` set to the start of day D (tomorrow, a weekday: the next such day, next week, in N days for 1–366; today: cleared). "‘Report’ will not be planned before Friday. Say ‘undo that’ to go back." Refused, nothing written, past the day of the task's own date: "‘Report’ is due Thursday. I have not moved it past that." Line "‘Report’ not before Friday 18 December" (`task.defer`).
+   - `task_file` ("add / put / file / move X to / under / in / into (the) P (project)"), only when an open project is named whole (two or three: asked): `project_id` set. A project that is not active is said as not planned. Line "‘Report’ filed under ‘Flow’" (`task.file`). Never a new project.
+   - `task_done` ("mark / check X (as / off as) done / finished / complete", "I('ve) finished X", "X is done", and "that's done", "I finished it" with no session open): marked done through the page's own update (an open session of it is closed first). "Marked ‘Report’ done."
+   - In each, X is a reference word or a name that fits a task whole. A reference with no subject: "I do not know what ‘that’ is. Nothing was changed." (no thought is stored); the subject is an event: "That is an event. By voice I change tasks, not events. Nothing was changed." Each sets exactly one thing: never a wait, a follow-up, a date or a priority. Near misses that stay thoughts: "move the sofa to the garage tomorrow", "add that to the list", "put that in the fridge", "dinner is done", "I finished the book" (no such task), "not today thanks I am busy", "what was I working on last week".
+   - `memory_add` ("remember that …", "remember this …", "keep in mind (that) …", "for the record …": a note; "I decided that …", "I've / I have / we decided that …", "decision: …": a decision; at least three words after, at most 2000 characters): the words after the command, as said (punctuation kept), kept in `memories` (§4i). "Remembered." / "Remembered as a decision."; `results: [{ "type": "memory", "id", "action": "created", "kind", "data": { "journal" } }]` (the line rides on the result so a page can offer Undo). "Remember that" or "remember this" alone: "Say ‘remember that’ and then what to keep." Over 2000 characters: kept as a thought, "That is too long to remember whole, so I kept it as a thought." Not from `source: "share"` (shared text is never a command). "Remember to …", "remind me to …", "I decided to …" are thoughts, sorted as before.
+   - `memory_find` ("what do I know about X", "what did I say about X", "do I have anything on X"; "what did I decide about X" reads decisions only): the newest that matches by words (§4i) and how many more. "You said, on 3 December: ‘The kitchen tiles are the grey ones.’, and 2 more in Flow." / "Nothing remembered matches that."; `data: { count, ids }`. "What do I know" alone is a thought.
+   - A note said with no session open and no project named ("checkpoint: …"), or naming no project: remembered as a note (`source: "checkpoint"`), not sorted by the model: "Remembered. No session was open, so it is not on a project." (was a thought in 8a).
+   - `worked_on` ("what was I working on (today / yesterday)", "what did I work on (today / yesterday)", "what did I do yesterday"): focus minutes by task and the tasks finished that local day. "Yesterday you worked on ‘A’ for 2 hours and ‘B’ for 30 minutes, and finished ‘C’." (at most three named, then "and N more"); "Nothing was recorded for yesterday."; `data: { day, worked: [{ task_id, minutes }], finished: [ids] }`.
+   - `open_loops` gains "what is open", "what's still open", "what is on my plate": the same answer, word for word.
+   - Aliases: `undo` gains "I changed my mind"; `resume` gains "let's continue where we left off", "continue where I left off"; a leading "actually" is dropped as "please" is.
+   - A `say` token may say all of these (it reaches no route of §4i); a `capture` token's "remember that …" is a memory.
+7a. From 9a, `only: "command"` (the dialog's first step): when the sentence is not a command now (after the question that lives is tried), `200 { "ok": true, "not_command": true, "capture": null, "results": [], "spoken": "" }`, and nothing is stored or written; a command is answered as ever. Any other value of `only` is `400` with `fields: { only: "invalid" }`.
+8. There is no assistant turn and no `conversation_id` continuity (9a: one thread, the context of point 6g; `ARCHITECTURE.md` §6).
 
 Commands are left out of `GET /api/captures` (the inbox); `GET /api/captures?kind=command` lists them. Commands are kept for seven days after they were said, then removed by the background loop; thoughts (`kind = 'capture'`) are never removed by it.
 
@@ -330,6 +346,7 @@ Intents available by phase:
 | P6b | Built: the focus sentences of point 6c ("start working on X", "I'm done", "pause focus", "I'm back", "something came up", "stop focus", "give me another hour") | `focus-sessions.js` |
 | P7 | Built (7b): the sentences of point 6d ("anything I should know", "what did you say", "why did you say that", "not now", "got it", "let it slip", "start it", "be quiet", "you can talk again", "brief me", "how did today go") | `nudge-voice.js`, `briefing.js` |
 | P8 | Built (8a): the sentences of point 6e ("checkpoint: …", "save my progress …", "where was I", "what are my projects", "pause project X", "activate project X"). Built (8b): the sentences of point 6f ("am I forgetting anything", "what am I waiting on", "I'm waiting on Sam for the report", "the report is back", "it's here", "ask me in a week"). Not built: "what projects should I finish", "am I taking on too much" (the marks and the limit's line in the answer to "am I forgetting anything" stand in) | `projects-store.js`, `portfolio.js` (8a); `loops.js`, `loops-store.js`, `waiting.js`, `nudge-voice.js` (8b) |
+| P9 | Built (9a): the sentences of point 6g ("move that to tomorrow", "add that to the Flow project", "mark that done", "the second one", "remember that …", "what do I know about …", "what did I do yesterday", "what is open", "I changed my mind") | `naming.js`, `said-context.js`, `tasks-store.js`, `memory-store.js` |
 | P10 | "I cleaned the …", "I'm tired", "I want something easy" | Maintenance log, energy state |
 | P12 | "I'm heading home", "I'm at the office" | Location declaration |
 
@@ -1194,6 +1211,49 @@ Full sign-in only: a `say`, `read` or `notify` token is refused (Decision 28; by
   - *Tasks → Projects* (`components/Projects.jsx`): under an active project with a mark, one quiet line, its marks' `said` and "N waiting".
 - **The app** (`flow_calendar_app`): the page above arrives with the next build; a follow-up in `GET /api/nudges/pending` rings on the reminders channel with **It's here** and **Ask in a week** (A4, `APP.md` §4). With the settings' **Show titles** off (`notify.homeAssistant.titles`), every nudge alarm says the server's `body`, which names nothing, instead of its `detail` (8b review L1). With Flow closed the buttons open Flow (AJ1, AJ2 unbuilt).
 
+## 4i. P9a: one way in, and what Flow remembers (built, firm)
+
+No model call is added. Everything below is decided by rule, written as one act of the journal, and can be taken back (forgetting for good excepted, as said).
+
+### 4i.1 A memory
+
+`{ id, kind, text, project_id, source, created_at, updated_at }` (the sentence or inbox thought it came from is kept, as `capture_id`, but not shown). `kind`: `note` or `decision`. `text`: the owner's words, as given, 1 to 2000 characters once trimmed. `project_id`: the project it is filed under, or `null` (a deleted project releases it; the undo files it again). `source`: `said`, `typed`, `inbox`, `share` or `checkpoint`. A memory is made only by "remember that …" and its like (§3 point 6g), by a tap, or by a note said with nowhere to go. Nothing reads a memory but the owner: not the planner, the next action, a nudge, the brief, nor any prompt (`ARCHITECTURE.md` §6). A journal line about a memory holds none of its words: "A note remembered", "A remembered decision changed", "A remembered note deleted", "Something remembered was forgotten for good".
+
+### 4i.2 Routes (full sign-in; no token reaches them)
+
+| Route | Body | Reply |
+|---|---|---|
+| `GET /api/memories?q=&kind=&project_id=&limit=&before=` | – | `{ memories, count }`. Without `q`: newest first, 50 a page (`limit` 1–200; `before`: a `created_at`), `count` all that match the filters. With `q`: recall by words (below), at most 5 (`limit` up to 20), `count` all that matched |
+| `POST /api/memories` | `{ text, kind?, project_id?, source?, item_id? }` | `{ memory, journal }`, one act `memory.add`. With `item_id` (an open inbox item of kind idea, note or question) the item is applied in the same act (`entity: { type: "memory" }`) and `text` defaults to its title and detail; one undo gives both back |
+| `PATCH /api/memories/:id` | `{ text?, kind?, project_id? }` | `{ memory, journal }`, one act `memory.change`; the same values write nothing (`journal: null`) |
+| `DELETE /api/memories/:id` | – | `{ ok, journal }`, one act `memory.delete`, undone like any other |
+| `DELETE /api/memories/:id?forget=1` | – | `{ ok, journal }`, verb `memory.forget`: in one transaction the row, every image of it in `journal_changes` and the sentence of kind `command` it came from are removed; the lines of those images stay and say `forgotten` (`why_not`). **It cannot be undone.** An inbox thought it came from stays; backups made before still hold it |
+
+Refusals: `400` (`invalid_request` with `fields`), `404`, `409` (an inbox item already handled).
+
+**Recall by words** (`memory.js` `recall`): each word is stemmed (lower case, apostrophes dropped, one trailing "ing", "ed", "es" or "s" removed when three letters or more remain); small words are dropped; a memory is returned only when it holds at least half of the query's content words; ordered by words matched, then newest. "Car" does not find "vehicle". Reading writes nothing.
+
+### 4i.3 Changed: what a sentence does on every path
+
+- `POST /api/say` and `POST /api/capture` (so the capture box and the phone's queue) answer "remember that …" with say's envelope, `200`; a capture of it that waited on a device (`captured_at` an hour old) is still a memory. Shared text (`source: "share"`) is a thought. `POST /api/say` accepts `only: "command"` (§3 point 7a).
+- `POST /api/tasks` with `new_project` that names no open project accepts `ask_limit`, `as_idea` and `force` (booleans; anything else `400`). With `ask_limit: true` and the active projects at the limit, and neither `force` nor `as_idea`: `409` with the limit's answer (`code: "over_limit"`, the same body as §4g.3), and nothing written. `as_idea: true`: the project is made an idea and the task under it is not planned. `force: true`: active, the line's reason holds the override. Without `ask_limit`: exactly as before, active, never refused (an older page or app).
+- An undo (`POST /api/journal/:id/undo`, "undo that") whose images bring a project back to active past the limit is never refused; its `notes` gain "4 projects are active, over the limit of 3."
+
+### 4i.4 What the server says about itself
+
+- `GET /api/today` `can` gains `assistant: true` (the dialog may try the rule first; `follow_up`; `ask_limit`) and `memory: true` (§4i.2).
+- `GET /api/status` gains `memory` and `ai.address_local` (§2).
+- `GET /api/ai/sent` (full sign-in): `{ "prompts": [{ "id": "sort" | "draft", "said", "holds": [...] }], "never": [...], "address_local": true | false | null }`, from `server/src/prompt-manifest.js`. Sorting a thought sends the thought, the date and weekday and the names of projects; the dialog's draft sends the sentences of the dialog, the date, the names of projects, up to 60 events (title cut to 80 characters with control characters removed, day, times, how it repeats, whether it comes from another calendar) and up to 60 planned blocks (task title, times, priority, date). Never: who or what a task waits on, a note, a memory, a description or place, attendees, another thought, recent changes, tokens or settings. A test fails if a prompt holds more.
+
+### 4i.5 How the web UI and the app use these (built)
+
+- **The web** (`web/src`), only with `can.assistant === true` or `can.memory === true`; against an 8b or older server nothing below is shown or asked for, and no request to `/api/say` or `/api/memories` is made.
+  - *The dialog* (`components/Voice.jsx`), with `can.assistant`: a sentence typed or said (never shared text) is first sent to `POST /api/say` with `only: "command"`. A sentence the rule knows joins the thread as Flow's line, read out when replies are spoken; a change shows **Undo** on that line while the dialog is open (`POST /api/journal/:id/undo`, then "Taken back" or the refusal), and the lists are loaded again; a question shows its options as buttons (sending "the first one", "the second one", "the third one"; the title is shown as what was said) and **Never mind**; a question past `until` sends nothing and says "That question is no longer open. Nothing was changed." `not_command`, or a request that fails, goes on to `/api/ai/assist` as before, which is never sent the rule's lines.
+  - *Remembered* (`components/Remembered.jsx`), with `can.memory`: the Inbox has two tabs, **Inbox** and **Remembered**. At its head: "Your own words, kept to find again. They change nothing in the plan." A field and **Remember**; **Find** (asks `?q=` after a pause of 300 ms); the list, newest first, each with its day, **Decision** when it is one and its project; **Edit**, **Delete** (the undo line), and under **More**: **Make it a decision** / **Make it a note**, **File under** (open projects, or No project), **Forget for good…** ("This removes it and its history now. It cannot be undone. A thought in your inbox that it came from stays there; backups made before today still hold it.", then **Forget for good** or **Keep it**). **Show earlier** reads the next page. An open idea, note or question in the inbox has **Remember this** (`item_id`); a remembered item says "✓ Remembered" with **Open**. Text shared into Flow has **Remember this** beside **Save for later** (`source: "share"`); out of reach it is saved on the device as a thought, and the line says "Not remembered: Flow could not reach the server. …". A project's form lists what is remembered under it. `?do=remember` (the installed web app's shortcut **Remember…**, or a host's `{ modal: "remember" }`) opens the tab with its field focused; on an older server it opens the dialog.
+  - *The task form* (`components/Modals.jsx`), with `can.assistant`: a task saved with a new project sends `ask_limit: true`; at the limit the Projects tab's question opens with **Keep “X” as an idea** (the task is saved under it; "“T” is saved under “X”, an idea for now, so it is not planned."), **Activate anyway** and **No project**.
+  - *Settings → AI* (`components/Settings.jsx`), with `can.assistant`: under the model's address, **What the model is sent** (`GET /api/ai/sent`, in the server's words, and what it is never sent); with `address_local: false`, "This address is not on your network. What you say, your projects' names and the titles of your events and planned work are sent there." in place of "Nothing leaves your machines."
+- **The app** (`flow_calendar_app`): the page above arrives with the next build; a native request to open `remember` becomes `/?do=remember` (A1, `APP.md` §4). The launcher shortcut and the tile's answer without opening Flow need Java (AJ8, AJ9; not built).
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
@@ -1234,10 +1294,11 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 
 | Phase | Endpoint | Notes |
 |---|---|---|
-| P9 | `GET /api/conversations`, `GET /api/conversations/:id` | History for continuing on another device |
-| P9 | `POST /api/say` with `conversation_id` | Same endpoint; the envelope's `conversation_id` is returned on every turn |
-| P9 | `POST /api/approvals/:id` | `{ accept: true }` executes the held action; expires after 5 minutes |
-| P9 | `GET/POST/PATCH/DELETE /api/memories`, `GET /api/memories/search?q=` | `PATCH { status: "disabled" }` hides a memory from retrieval; `DELETE` needs an approval id |
+| P9 | `GET /api/conversations`, `GET /api/conversations/:id` | Not built (9a: one owner has one thread; the context is one value in `kv`, §3 point 6g). `conversation_id` stays `null` |
+| P9 | `POST /api/say` with `conversation_id` | Not built: a question asked is answered by the next sentence on any device (§1.3 `follow_up`); `only: "command"` is built (§3 point 7a) |
+| P9 | `POST /api/approvals/:id` | Not built: nothing is deleted by voice or by a model, so there is nothing to approve; forgetting for good needs a second press in the page |
+| P9 | `GET/POST/PATCH/DELETE /api/memories`, `GET /api/memories/search?q=` | Built as §4i.2: search is `GET /api/memories?q=`; no `status` (a memory is present or deleted); `DELETE` is the owner's tap, `?forget=1` the second one |
+| P9 (9b, not built) | A proposed short list of next steps for a project; the dialog's draft on the server | Outlined in the phase plan; fixed after 9a is reviewed |
 | P10 | `GET/POST/PATCH/DELETE /api/maintenance`, `POST /api/maintenance/:id/done` | `done` is idempotent per item per hour |
 | P10 | `POST /api/day/energy` | `{ level: "low"|"normal"|"high", note? }` |
 | P11 | `GET /api/learning`, `PATCH /api/learning/:key` (`{ active: false }`), `POST /api/learning/reset` | Learned values with the observations behind them |
@@ -1253,6 +1314,6 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 
 | Endpoint | Plan |
 |---|---|
-| `POST /api/ai/task` | Unused by the UI. Kept until P9, removed when `/api/say` covers it |
-| `POST /api/ai/assist` | Kept until the P9 assistant replaces the dialog; then it becomes a thin wrapper for one release |
+| `POST /api/ai/task` | Unused by the UI. Kept through 9a; removal is 9b's (B3), after a search of both repositories for a caller |
+| `POST /api/ai/assist` | Kept, unchanged in 9a: the dialog asks the rule first (§3 point 7a) and then this. 9b may make it a wrapper for one release |
 | `GET /api/schedule` replanning as a side effect | Removed in P3; no client depends on the side effect, only on a fresh answer, which the tick and write-time replans provide |

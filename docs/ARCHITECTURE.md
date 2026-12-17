@@ -150,50 +150,29 @@ Server-sent events are deliberately not the first choice: `EventSource` cannot s
 
 ---
 
-## 6. AI: providers, extraction, tools, boundaries
+## 6. AI: one model, one rule, and the boundaries
 
-### 6.1 Provider abstraction
+As built in Phase 9a (`docs/superpowers/plans/2026-12-17-phase-9.md`). The design this section held before (a provider abstraction with tiers and consent per data class, an assistant turn with a tool registry and approval ids) was not built; §12 items 39–44 say why, and §13 records the decisions.
 
-`server/src/llm.js` (seeded in P1 by extracting the existing `chat()` from `server/src/ai.js:64-90`):
+### 6.1 One model, one address
 
-```
-completeJson({ tier, system, messages, schema, timeoutMs }) → object      // structured output
-```
+`server/src/llm.js` (`completeJson`, `chatJson`) talks to one Ollama address (`OLLAMA_URL`, Settings → AI). There is no second provider, no tier and no consent switch (Phase 9 Decision 16). A reply is read to 256 KB and every call has a timeout; a model that is down, slow, malformed or overlong costs the owner nothing: a thought is kept and said as kept, and the dialog keeps the words.
 
-| Concept | Design |
-|---|---|
-| Providers | `ollama` (existing `/api/chat` with `format`), and from P9 `openai-compatible` (`/v1/chat/completions` with a JSON schema response format). The second covers llama.cpp, LM Studio, vLLM and hosted services with one adapter |
-| Tiers | `fast` and `strong`, each mapped in settings to a provider and model. Extraction and routing use `fast`; planning conversations use `strong` when configured, otherwise `fast` |
-| Locality | Each provider entry has `external: true|false`. Data classes (`captures`, `schedule`, `memories`, `activity`) each have a consent flag for external providers, all `false` by default. The context builder drops a class the provider is not allowed to see and says so in the reply's `warnings` |
-| Failure | Timeout on every call; errors are typed (`unreachable`, `bad_output`) so callers can choose retry or fallback |
+What each prompt holds is a table, `server/src/prompt-manifest.js`, that a test holds the prompts to: a prompt that holds more fails it. Sorting a thought sends the thought, the date and weekday and the names of projects; the dialog's draft sends the dialog's sentences, the date, the names of projects, events (title cut to 80 characters and cleaned of control characters) and planned blocks. A memory, a note, a wait, a description, another thought, a token or a setting is never sent. `GET /api/ai/sent` returns the table and Settings shows it; when the address is not on the owner's network (`url.js` `isLocalAddress`, which resolves no name and gates nothing) Settings and `GET /api/status` say so (Decision 15).
 
-### 6.2 Three ways a sentence is handled
+### 6.2 How a sentence is handled
 
-In order; the first that applies wins.
+In order; the first that applies wins. The same on every path: `/api/say`, `/api/capture`, the capture box, the phone's queue, the dialog's first step.
 
-1. **Deterministic intent** (`server/src/intents.js`, from P2). A table of patterns for the closed set of commands in the spec ("I'm awake", "what should I do next", "how long can I keep working", "give me another hour", "reset my day", "what am I forgetting", "what's my plan today"). A match calls the corresponding service function and composes the reply from a template. No model, works when Ollama is down, answers in milliseconds.
-2. **Capture extraction** (from P1). Anything else is, by default, something to remember. One structured-output call turns the text into a list of items (task, event, idea, note, question, and later checkpoint, maintenance update, preference, progress update). Code decides what each item becomes.
-3. **Assistant turn** (from P9). When extraction yields a `question` or a `change` item ("move that to tomorrow"), or the client is in a conversation, the assistant runs with tools.
+1. **The answer to a question Flow asked** (`said-context.js`), while it lives (2 minutes): "the first one", a title, "never mind" (`API.md` §3 point 6g).
+2. **A command, by rule** (`server/src/intents.js`, `naming.js`, `memory.js`). A closed set of patterns; a match calls the service function and composes the reply from a template. No model; answers in well under a millisecond. A record is touched only when the sentence names it whole, or it is the subject ("that": the one task Flow last named or made, for 15 minutes, on any device), or it was chosen in answer to a question. Two or three that fit: Flow asks once and writes nothing. "Remember that …" keeps the words whole as a memory (§6.5).
+3. **A thought.** Anything else is stored, and one structured-output call sorts it into items (task, event, idea, note, question); code decides what each item becomes. The dialog (`POST /api/ai/assist`) is the one other model call: it proposes a draft that the owner reviews in a form.
 
-### 6.3 Tool execution model
+There is no assistant turn. The context is one value in `kv` (`said_context`: the last sentence, its subject, a question waiting), not a conversation with an identifier or a history: one owner has one thread, and a question asked on the speaker is answered on the phone. `conversation_id` stays `null`.
 
-The model never executes anything. It returns a **proposal**: a list of `{tool, args}` validated against a registry.
+### 6.3 What the model may change
 
-| Registry field | Meaning |
-|---|---|
-| `name`, `schema` | Argument shape; unknown or malformed arguments reject the whole call |
-| `effect` | `read` or `write` |
-| `autonomy` | `auto`, `notify` or `confirm` (from the policy in §7) |
-| `run(db, args, ctx)` | The implementation, inside a transaction for writes; returns a result object |
-| `undo` | How the journal reverses it, if it can |
-
-Execution rules:
-
-- The reply's `results` and `spoken` are built from what `run` returned, never from the model's own statement that it did something.
-- Records are addressed by **short refs issued by the server for this turn** (`T3`, `E2`, `P1`), the technique `ai.js` already uses for events. A ref that was not issued in this turn's context does not resolve.
-- At most four tool rounds per turn; at most ten writes per turn.
-- `confirm` tools return `approval_required: true` with a one-time approval id; the write happens only when the client sends that id back. The model cannot produce a valid id.
-- With the `fast` tier the assistant uses the single-shot form (one JSON object choosing one action, as `ASSIST_SCHEMA` does today) and the server gathers context deterministically from the intent. The multi-round tool loop is used only with the `strong` tier. Small local models are unreliable at multi-step tool use; the single-shot form is what works today.
+Nothing existing. There is no tool registry, no tool loop and no approval id (§12 item 40). A model's answer becomes only what it became before Phase 9: inbox items, tasks from clear commitments (when the owner's setting allows), or a draft shown in a form. Every change to an existing record comes from a rule over the owner's own sentence or from a tap, is one act of the journal and can be taken back. Nothing deletes by voice; a memory is forgotten for good only after a second press in the page.
 
 ### 6.4 Prompt-injection boundaries
 
@@ -201,15 +180,19 @@ Wording inside a prompt ("treat the following as data") is not a boundary. The b
 
 | Boundary | Mechanism |
 |---|---|
-| Capability by channel, not by content | A turn whose text came from the share sheet, an imported calendar, a retrieved memory or any `capture` call is **capture-only**: the only possible effects are new inbox items and, if the policy allows, new tasks. No tool that modifies or deletes existing records is offered in that turn |
+| Capability by channel, not by content | Text that came from the share sheet or an imported calendar is never a command: the only possible effects are new inbox items and, if the policy allows, new tasks. A `capture` call of the owner's own words (not `share`) is held to the same, with one stated addition from 9a: "remember that …" adds a memory, a row nothing else reads (Phase 9 Decision 12). A memory is never put in a prompt |
 | No outward tool | There is no tool that fetches a URL, sends a message, or runs code. Model output cannot leave the server except as the reply to the user |
-| Refs, not ids | Existing records can be touched only through refs issued for the turn |
-| Confirmation tokens | Deletions and anything in the "explicit authorisation" list need an approval id the model cannot mint |
+| Refs, not ids | The draft names events only through refs issued for its prompt. No model output touches an existing record by itself (§6.3) |
+| No deletion by voice or by a model | A deletion is a tap in the page (undoable); forgetting a memory for good needs a second press. There is nothing for a model to approve, so there are no approval ids |
 | Clamping | Lengths, counts, enumerations and date ranges are enforced by the validator; an item list is capped at 12 |
 | Untrusted text is marked and trimmed | Imported event titles and shared text are length-capped, stripped of control characters, and placed in a clearly delimited data section. This reduces confusion; it is not relied on |
 | No shell, no code | The server never evaluates model output |
 
-Scenario 25 is tested by importing an event titled with an instruction to delete all tasks and asserting that no tool call is offered, and by feeding a hostile reply from the fake model and asserting that the validator discards it.
+Scenario 25 is tested by importing an event titled with an instruction to delete all tasks and asserting that no tool call is offered, and by feeding a hostile reply from the fake model and asserting that the validator discards it. From 9a, `test/support/fake-model.js` answers over HTTP as Ollama does, and AS17 feeds 30 hostile answers: nothing that existed changes, at most 12 items, every field in range. What a real model does with an instruction in an imported title was not seen (no model was available where 9a was built).
+
+### 6.5 Memory
+
+A memory is the owner's words, whole (`memories`, migration `017`): kind `note` or `decision`, an optional project, where it came from, two times. It is made only when commanded ("remember that …", "I decided that …", a tap on an inbox item or on shared text, or a note said with nowhere to go) and never by Flow: nothing is extracted, summarised, inferred, merged or expired. It is found by words (`memory.js` `recall`: stemmed content words, at least half of those asked, newest first among equals, at most 5) and read by nothing else: not the planner, the next action, a nudge, the brief or any prompt. Its lines in the journal hold none of its words. Searches and misses are counted in `GET /api/status`, never their text, so the trigger for FTS5 or embeddings (P13) can be read from data.
 
 ---
 
@@ -355,10 +338,12 @@ OIDC, PKCE, origin checks and rate limits are kept as they are.
 
 ### 10.2 Privacy
 
-- Local by default: all processing is on the server and the configured local model.
-- Off by default and separately switchable: external model providers (per data class), location, activity signals, audio retention.
+- Local by default: all processing is on the server and the one configured model address (Ollama). An address outside the owner's network is shown as such, with what would be sent there (Settings → AI, `GET /api/status` `ai.address_local`); it is not refused (Phase 9 Decision 15).
+- What a prompt holds is a table a test holds the prompts to (`prompt-manifest.js`, §6.1). A memory, a note, a wait, a description, a token or a setting is never sent.
+- A memory can be deleted (undoable for seven days, like any act) or forgotten for good: the row, its undo images and the sentence that made it are removed at once; the lines stay and say `forgotten`. An inbox thought it came from stays, and backups made before still hold it; both are said beside the button.
+- Off by default and separately switchable: location, activity signals, audio retention. External providers per data class were not built (Phase 9 Decision 16).
 - Not collected at all: keystrokes, screenshots, document contents, credentials. No collector is installed anywhere by Flow; signals arrive only from sources the owner configures.
-- Logs contain ids, counts, durations and error classes; never capture text, memory content or tokens.
+- Logs contain ids, counts, durations and error classes; never capture text, memory content or tokens. A journal line about a memory names no words of it.
 - Retention: per-table retention settings (signals 30 days, journal 1 year, plans last 20, by default), applied by a daily tick job (P14; signals from P12).
 - Export: `GET /api/export` returns a consistent copy of the database and a JSON rendering (P14). Database backups exist from P1.
 
@@ -381,10 +366,10 @@ Each item states the assumption, the problem, and the recommendation. "Spec" and
 |---|---|---|---|
 | 1 | Spec: eighteen components | Several are views of the same computation | Seven modules and two shared pieces (§3) |
 | 2 | Spec: event-driven architecture | Implies a bus, subscriptions, delivery guarantees | In-process dispatcher, state tables as queues, one tick loop, a revision counter (§5) |
-| 3 | Spec: give the assistant tools for everything | Most voice commands in the spec are a closed set; small local models are unreliable at multi-step tool use | Deterministic intents first, structured extraction second, tool loop only with a strong model (§6.2) |
+| 3 | Spec: give the assistant tools for everything | Most voice commands in the spec are a closed set; small local models are unreliable at multi-step tool use | Deterministic intents first, structured extraction second (§6.2). The tool loop was not built in P9 (item 40) |
 | 4 | Spec: six deadline kinds and a "commitments" entity | Six kinds need six behaviours the planner cannot meaningfully distinguish | Two kinds (`hard`, `soft`) plus `earliest_start_ts` plus a `commitment` flag (`self`, `external`). Mapping in `docs/SCHEDULING.md` §4 |
 | 5 | Spec: may need constraint optimisation | Tasks are splittable, and for splittable work on one timeline earliest-deadline-first is optimal for feasibility | Keep greedy; add classification, reporting and stability. A local-search pass is the next step, and only on the measured trigger in `docs/SCHEDULING.md` §10 |
-| 6 | Spec: semantic retrieval with embeddings | Needs an embedding model, a vector index and re-indexing; a personal memory store is small | FTS5 keyword search ranked with recency and explicit links to projects and goals. Embeddings only when logged retrieval misses justify it (P13) |
+| 6 | Spec: semantic retrieval with embeddings | Needs an embedding model, a vector index and re-indexing; a personal memory store is small | A word match in code (item 43). FTS5 and embeddings only when logged retrieval misses or the budget justify them (P13) |
 | 7 | Spec: activity recognition from computer and phone | High effort, privacy cost, and unreliable inference; the scheduler needs only "what am I doing and since when" | Explicit declarations and focus sessions first (P6); two or three Home Assistant sensors next (P12); ActivityWatch only if those prove insufficient. Never on an employer-managed device |
 | 8 | Spec: routing providers and traffic | A person travels between a handful of known places | A manual table of travel minutes between saved locations with a conservative margin; a per-event "travel before/after" field arrives earlier, in P4. A routing provider is an optional adapter later |
 | 9 | Spec: multi-device synchronisation and conflict resolution | Suggests offline edits and merging | Server-authoritative data, row versions with `409` on conflict, offline queue for capture only |
@@ -417,6 +402,12 @@ Each item states the assumption, the problem, and the recommendation. "Spec" and
 | 36 | Spec §20: ten open-loop states stored per item | A stored state must be kept true by every write | **Six homes derived when read** (`planned`, `waiting`, `project_not_active`, `no_room`, `nothing_left`, `unplaced`); every open task has exactly one |
 | 37 | Spec §20: an open-loops tracker as a store | A second store of the same facts | A reading over tasks, the stored plan, the inbox and the projects (`loops.js`), which says first when it cannot be sure |
 | 38 | Spec §8 (R-08-14): on activation, list what a further project delays | As the planner works, undated work never moves a date and kept positions are kept: the list would always be empty | **No list of what is delayed** (Decision 24): the limit's answer says the minutes a project adds and how much of its own work finds no room; `impact.late` stays `[]` for older pages |
+| 39 | Spec §6, roadmap P9: server-side conversations with identifiers and history, continued on another device | A second store of Flow's answers is private text with no reader; it needs retention and a delete. One owner speaks one thread | **One thread** (Phase 9 Decision 2): one value in `kv` holds the last sentence, its subject and a question waiting; any device answers it. `conversation_id` stays `null`; nothing to list, export or delete |
+| 40 | Spec §6 (R-06-06, R-06-07, R-32-20): an assistant with a tool registry, a multi-round loop and approval ids | The commands worth having are a closed set a rule reads in milliseconds; a local model chooses tools unreliably; nothing needs approving when the model writes nothing and nothing deletes by voice | **No tools** (§6.3). A change is a command the rule recognises, validated by the route's own validation; a model's answer is inbox items, tasks from clear commitments or a draft in a form |
+| 41 | `ARCHITECTURE.md` §6.1 (as designed), spec §6 (R-06-10, R-06-12): a provider abstraction with tiers and consent per data class | Three settings screens to keep nothing from leaving, when the one address is the owner's own | **One provider** (Decision 16, overturning §13 Decision 4): Ollama at one address; what each prompt holds is pinned and shown; an address off the owner's network is shown, not refused (Decision 15) |
+| 42 | Spec §7 (R-07-02 to R-07-06, R-07-16): ten kinds of memory, confidence, supersession, states, history, relationships | Every one is a thing the owner would have to check; a wrong memory is worse than none. Everything else on the list already has a home (projects, checkpoints, tasks, the inbox, the profile) | **Memory as words** (Decisions 6, 7): the owner's words whole, made only when commanded, two kinds (`note`, `decision`), present or deleted, an optional project; it changes nothing in the plan and is in no prompt |
+| 43 | Spec §7 (R-07-09 to R-07-11), `MIGRATIONS.md` (as designed): semantic retrieval; FTS5 with thresholds | A virtual table and its triggers are a migration to keep true for nothing measured; thousands of short rows are scanned under the budget (5,000 in 11.7–12.2 ms) | **Recall by words** (Decision 8): stemmed content words, at least half of those asked, at most 5; misses counted, never their text. "Car" does not find "vehicle". FTS5 or embeddings on the miss count or the budget (P13) |
+| 44 | Spec §20 (R-20-02): a pending decision as an open-loop kind | A third home would have to be kept true | **No pending-decision kind** (Decision 14): a decision to take is a question in the inbox or a task, both already counted; a decision taken is a memory |
 
 ---
 
@@ -429,12 +420,14 @@ Everything else has a documented default. These five change what the product fee
 | 1 | **May a spoken capture create tasks without a review step?** | Yes for tasks when the model marks the commitment as clear; ideas and notes stay in the inbox; events ask for one tap. A setting turns it off | Keep reviewing everything (safer, but every thought costs a form) | P1 (ships with the recommended default and the setting) |
 | 2 | **Which channel delivers notifications when the Flow app is closed?** | Home Assistant companion app | Firebase push inside the Flow app (needs a Firebase project; delivery passes through Google), or a self-hosted ntfy server | P7 |
 | 3 | **Authentication changes.** (a) Replace the password-as-token with session tokens, costing one sign-in per device. (b) Keep allowing a server with no authentication, with a visible warning and no integration tokens | (a) yes; (b) keep allowing | (b) refuse to start without authentication unless `FLOW_ALLOW_OPEN=1` | P2 |
-| 4 | **External model providers.** Build the adapter but keep every data class local unless switched on, with memories requiring a separate switch | As stated | Local models only, no adapter | P9 |
+| 4 | **External model providers.** Build the adapter but keep every data class local unless switched on, with memories requiring a separate switch | As stated | Local models only, no adapter | P9 (Phase 9 took the alternative: Ollama only, no adapter, Decision 16; for the owner to confirm or overturn) |
 | 5 | **Personal work during fixed working hours.** Default: never scheduled or suggested there, even when work tasks are finished, unless a window is marked discretionary in the profile | As stated | Allow automatically when no work task is open | P4 (implemented as recommended: a personal task goes only into personal or discretionary windows) |
 
 **Decisions of Phase 8, taken at their defaults** (`docs/superpowers/plans/2026-12-16-phase-8.md`, "Decisions"; each for the owner to confirm or overturn): two halves (8a state and memory, no planner change beyond what a state hands it; 8b open loops, waiting, milestones, detectors); a declined or free event holds no time (E2, Decision 2); the review's closing question only aloud (Decision 3); a last call searches for the true latest start, target at most one in five said with "about" (Decision 4: met with day shape on, 16%, not off, 22%; `SCHEDULING.md` §9c); a refused Home Assistant token is never tried again by itself (Decision 5); five project states (6); only an active project's undated work is planned, anything dated stays planned (7); a limit of 3 over every active project, asked only at an explicit activation or a new project from the new page, `force` allowed and recorded (8); a new project at the limit is offered as an idea first (9); a checkpoint is the owner's words whole, with the next step picked by rule (10), made only when commanded (11), and asked for by a quiet field after a stop for 30 minutes, never a notification (12); a session may run on a paused project's task (13). Decisions 14–17 (no goals table, waiting not a graph, one follow-up nudge, four detectors) are 8b's.
 
 **Decisions of Phase 8b, taken at their defaults** (the same plan, "Phase 8b addendum", section I; each for the owner to confirm or overturn; 14–17 are restated by 19, 20, 23 and 25): milestones are not built (18); no goals and no minutes reserved, an active project the plan gives nothing in seven days says so (19); a task can wait on one other task and is planned once that one is no longer open, derived, with no ordering in the plan (20); a task with a date that waits stays planned, protected and announced, and says that it waits (21); only an act ends a wait, never a clock time (22); the follow-up is gentle, once, at the time given, standing a day, at most two a day with sound and counted against no other nudge, answered **It's here** or **Ask in a week**, and none unless a time was given (23); no list of what a further project delays (24); five marks on the Projects tab and in the answer, never pushed, with fixed constants (25); the question lives as a quiet link on Today, a shortcut and by voice, read only when asked (26); a session on a waiting task does not end the wait (27); a full sign-in reads the answer, a spoken question goes through a `say` token (28); a follow-up said by voice is "tomorrow", "in N days", "in a week" or "next week", at 10 AM that day (29).
+
+**Decisions of Phase 9, taken at their defaults** (`docs/superpowers/plans/2026-12-17-phase-9.md`, "Decisions"; each for the owner to confirm or overturn; 19–21 are 9b's, not built): two halves, 9a rules and memory with no new model behaviour, 9b the model proposes (1); one thread, nothing stored but a pointer (2); Flow asks only when a whole name fits two or three, once, answered within 2 minutes, more than three "say its whole title" (3); "that" is the one task Flow last named or made, for 15 minutes, on any device (4); three changes by voice, tasks only: not before a day, filed under an existing project, marked done; never past the task's own date, never a new project, never an event (5); a memory is the owner's words whole, made only when commanded or tapped, a note or a decision (6); a memory is found again and does nothing else (7); recall by words, half of the words asked, at most 5 (8); a `say` token may add a memory and hear one, a `capture` token may add one, no token reaches `/api/memories` (9); delete is one undoable act, forget for good removes its images and the sentence at once after a second confirmation (10); a note said with nowhere to attach is remembered (11, changing Phase 8's PJ8); "remember that" works wherever the owner's own words arrive, never from shared text without the tap (12); the limit is asked where a project is made by naming it only when the request says `ask_limit`, and an undo past it is never refused but said (13); no pending-decision kind (14); a model address outside the owner's network is shown, not refused (15); Ollama only (16); the dialog tries the rule first, only the new page (17); the app's end-to-end suite refuses more than one worker (18).
 
 ---
 
