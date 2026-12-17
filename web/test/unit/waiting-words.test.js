@@ -16,6 +16,8 @@ describe('a task that waits, in one line', () => {
     expect(describeWaiting(wait({ on: 'Sam', since: NOW - 5 * DAY }), { now: NOW })).toBe('Waits on Sam since Wed');
     expect(describeWaiting(wait({ on: 'Sam', since: NOW - 2 * 60 * MIN }), { now: NOW })).toBe('Waits on Sam since today');
     expect(describeWaiting(wait({ on: 'Sam', since: NOW - 20 * DAY }), { now: NOW })).toBe('Waits on Sam since Dec 18');
+    // Review L9: over a year ago, with its year.
+    expect(describeWaiting(wait({ on: 'Sam', since: NOW - 400 * DAY }), { now: NOW })).toMatch(/^Waits on Sam since \w{3} \d{1,2}, \d{4}$/);
     expect(describeWaiting(wait({ on: 'Sam', follow_up_ts: NOW + 4 * DAY }), { now: NOW })).toBe('Waits on Sam since Wed · I\'ll ask Fri');
     expect(describeWaiting(wait({ on: 'Sam', follow_up_ts: NOW - DAY }), { now: NOW })).toBe('Waits on Sam since Wed · the follow-up was Sun');
     expect(describeWaiting(wait({ on: 'Sam', since: null }), { now: NOW })).toBe('Waits on Sam');

@@ -367,9 +367,10 @@ const capitalise = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 export function shortDay(ts, now = Date.now(), zone = whenZone) {
   if (dayIn(ts, zone) === dayIn(now, zone)) return 'today';
   const tz = zone ? { timeZone: zone } : {};
-  return Math.abs(ts - now) < 6 * DAY
-    ? new Date(ts).toLocaleDateString([], { weekday: 'short', ...tz })
-    : new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric', ...tz });
+  if (Math.abs(ts - now) < 6 * DAY) return new Date(ts).toLocaleDateString([], { weekday: 'short', ...tz });
+  // More than a year away, with its year (review L9).
+  const year = Math.abs(ts - now) > 365 * DAY ? { year: 'numeric' } : {};
+  return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric', ...year, ...tz });
 }
 
 /** The follow-up of a wait: "I'll ask Fri" ahead, "the follow-up was Sun" once it has passed. */

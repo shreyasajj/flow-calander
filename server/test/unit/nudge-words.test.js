@@ -214,6 +214,9 @@ test('the follow-up: its words, its buttons, why it was said and what is said ba
   assert.equal(say('follow_up', [{ term: 'waiting', on: 'Sam', since: at(-1, 10) }], { subject: task('r') })[2], '‘Report’ waits on Sam since yesterday. Has it come?');
   assert.equal(say('follow_up', [{ term: 'waiting', on: 'Sam', since: at(0, 9) }], { subject: task('r') })[2], '‘Report’ waits on Sam since today. Has it come?');
   assert.equal(say('follow_up', [{ term: 'waiting', on: 'Sam', since: at(-20, 9) }], { subject: task('r') })[2], '‘Report’ waits on Sam since Tuesday 18 December. Has it come?');
+  // Review L9: over a year ago, with its year; within the year, without.
+  assert.equal(say('follow_up', [{ term: 'waiting', on: 'Sam', since: at(-400, 9) }], { subject: task('r') })[2], `‘Report’ waits on Sam since ${new Date(at(-400, 9)).toLocaleDateString('en-US', { weekday: 'long' })} ${new Date(at(-400, 9)).getDate()} ${new Date(at(-400, 9)).toLocaleDateString('en-US', { month: 'long' })} ${new Date(at(-400, 9)).getFullYear()}. Has it come?`);
+  assert.doesNotMatch(say('follow_up', [{ term: 'waiting', on: 'Sam', since: at(-360, 9) }], { subject: task('r') })[2], /\b20\d\d\b/);
   // The one it waits on is cut at 40 characters.
   assert.equal(say('follow_up', [{ term: 'waiting', on: 'y'.repeat(120), since: at(-1, 10) }], { subject: task('r') })[2], `‘Report’ waits on ${'y'.repeat(39)}… since yesterday. Has it come?`);
   assert.deepEqual(nudgeWords('follow_up', reason, { now: NOW, titles: TITLES, subject: task('r') }).actions, [{ verb: 'arrived', title: "It's here" }, { verb: 'later', title: 'Ask in a week' }]);
@@ -233,7 +236,7 @@ test('a follow-up: no word of the list; title and body name nobody; detail under
   let n = 0;
   for (const on of ons) {
     for (const title of titles) {
-      for (const since of [NOW, at(-1, 9), at(-5, 9), at(-30, 9)]) {
+      for (const since of [NOW, at(-1, 9), at(-5, 9), at(-30, 9), at(-400, 9)]) {
         const reason = [{ term: 'waiting', on, since }];
         const w = nudgeWords('follow_up', reason, { now: NOW, titles: { x: title }, subject: task('x') });
         const said = [w.title, w.body, w.detail, becauseWords('follow_up', reason, { now: NOW, titles: { x: title }, subject: task('x') }),
@@ -252,5 +255,5 @@ test('a follow-up: no word of the list; title and body name nobody; detail under
       }
     }
   }
-  assert.equal(n, 4 * 4 * 4 * 6);
+  assert.equal(n, 4 * 4 * 5 * 6);
 });

@@ -47,7 +47,11 @@ export const BUDGET = { gentlePerHour: 2, gentlePerDay: 8, perSubjectPerDay: 2, 
 export const FOLLOW_UP = { perDay: 2 };
 /** A follow-up stands this long after the time the owner gave, then expires unsaid. */
 export const FOLLOW_UP_STANDS_MS = DAY;
-/** Ask in a week: seven days after `now` on the owner's clock, the same minute. */
+/**
+ * Ask in a week: seven days after `now`, the same minute, on the server process's local clock. That
+ * clock is the planning zone (settings `timeZone`, put in process.env.TZ by db.js applyTimeZone), not
+ * the zone of the phone or page that answered.
+ */
 export function askAgainAt(now) {
   const d = new Date(now);
   d.setDate(d.getDate() + 7);

@@ -845,7 +845,10 @@ function askDays(said, n) {
   const days = /^\d+$/.test(n) ? Number(n) : NUMBER_WORDS.indexOf(n) + 1;
   return days >= 1 && days <= 366 ? days : undefined;
 }
-/** 10 AM of the day `days` on, in the planning zone. */
+/**
+ * 10 AM of the day `days` on, on the server process's local clock: the planning zone (settings
+ * `timeZone`, put in process.env.TZ by db.js applyTimeZone), not the zone of the device that heard it.
+ */
 function askAt(now, days) {
   const d = new Date(now);
   d.setDate(d.getDate() + days);

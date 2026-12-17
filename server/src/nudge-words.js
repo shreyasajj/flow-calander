@@ -41,6 +41,8 @@ const dayAndTime = (ts, now) => {
 };
 /** "Friday", "tomorrow", "today": the day of a date. */
 const dayOf = (ts, now) => dayWords(ts, now).replace(/^on /, '') || 'today';
+/** The day a wait began: with its year when that was more than a year ago (review L9), "Sunday 3 December 2028". */
+const sinceDay = (ts, now) => (now - ts > 365 * 24 * 60 * 60 * 1000 ? `${dayOf(ts, now)} ${new Date(ts).getFullYear()}` : dayOf(ts, now));
 /** Whether a start leaves room to spare: its margin, when the reason holds one. */
 const spare = (reason) => term(reason, 'past_recommended_start')?.margin_minutes > 0;
 const about = (estimated) => (estimated ? 'about ' : '');
@@ -163,7 +165,7 @@ const TEMPLATES = {
   // Phase 8b: title and body name nobody (a locked screen may show them).
   follow_up(reason, { now, name }) {
     const { on, since } = term(reason, 'waiting');
-    return { title: 'A follow-up you asked for', body: 'Something you are waiting for: has it come?', detail: `${capital(name)} waits on ${onWhom(on)} since ${dayOf(since, now)}. Has it come?` };
+    return { title: 'A follow-up you asked for', body: 'Something you are waiting for: has it come?', detail: `${capital(name)} waits on ${onWhom(on)} since ${sinceDay(since, now)}. Has it come?` };
   },
 };
 
