@@ -10,6 +10,7 @@ import { MIGRATIONS } from '../../src/migrations/index.js';
 import { addMemory, listMemories, findMemories, changeMemory, deleteMemory, forgetMemory, MemoryError, PAGE } from '../../src/memory-store.js';
 import { undo } from '../../src/undo.js';
 import { ids } from '../support/plan-corpus.js';
+import { deleteProject } from '../../src/projects-store.js';
 
 const NOW = Date.UTC(2030, 11, 17, 15);
 const MARK = 'zebra-marker-77';
@@ -134,4 +135,37 @@ test('forget (AS10): the row, its images and the command it came from go; the li
   const kept = addMemory(db, NOW, { text: 'kept words here', capture_id: 'thought' }, who, deps);
   forgetMemory(db, NOW, kept.memory.id, who, deps);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM captures WHERE id = 'thought'").get().n, 1);
+});
+
+test('review M4 (a): forgetting a memory leaves a line about other rows undoable; the project comes back without the memory', () => {
+  const { db, deps, who, holds } = setup();
+  const { memory } = addMemory(db, NOW, { text: `filed words ${MARK}`, project_id: 'p' }, who, deps);
+  db.prepare("INSERT INTO tasks (id, title, project_id, created_at) VALUES ('t', 'Ship it', 'p', 1)").run();
+  const { journal } = deleteProject(db, NOW + 1, deps, 'p', who);
+  forgetMemory(db, NOW + 2, memory.id, who, deps);
+  assert.deepEqual(holds(MARK), []);
+  assert.deepEqual(db.prepare('SELECT undoable, why_not FROM journal WHERE id = ?').get(journal.id), { undoable: 1, why_not: null }, 'the project\'s delete stays undoable');
+  undo(db, journal.id, NOW + 3, { ...deps, ...who });
+  assert.equal(db.prepare("SELECT name FROM projects WHERE id = 'p'").get().name, 'Flow');
+  assert.equal(db.prepare("SELECT project_id FROM tasks WHERE id = 't'").get().project_id, 'p');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memories').get().n, 0, 'without the memory');
+  assert.deepEqual(holds(MARK), []);
+});
+
+test('review M4 (b): forget after a plain delete, or after the add was undone: the words are in no table', () => {
+  const { db, deps, who, holds } = setup();
+  db.prepare(`INSERT INTO captures (id, text, source, status, attempts, bad_outputs, next_attempt_at, created_at, kind) VALUES ('cmd', 'remember that the safe is ${MARK}', 'voice', 'processed', 0, 0, 1, 1, 'command')`).run();
+  const deleted = addMemory(db, NOW, { text: `the safe is ${MARK}`, source: 'said' }, { actor: 'user', captureId: 'cmd' }, deps);
+  deleteMemory(db, NOW + 1, deleted.memory.id, who, deps);
+  forgetMemory(db, NOW + 2, deleted.memory.id, who, deps);
+  assert.deepEqual(holds(MARK), []);
+  assert.deepEqual(db.prepare("SELECT verb, undoable, why_not FROM journal WHERE entity_type = 'memory' ORDER BY rowid").all().map((l) => [l.verb, l.why_not]),
+    [['memory.add', 'forgotten'], ['memory.delete', 'forgotten'], ['memory.forget', 'audit']]);
+  const other = 'quokka-marker-12';
+  const added = addMemory(db, NOW, { text: `the key is ${other}` }, who, deps);
+  undo(db, added.journal.id, NOW + 1, { ...deps, ...who });
+  forgetMemory(db, NOW + 2, added.memory.id, who, deps);
+  assert.deepEqual(holds(other), []);
+  refused(() => forgetMemory(db, NOW, 'never-was', who, deps), 'not_found');
+  refused(() => forgetMemory(db, NOW, added.memory.id, who, deps), 'not_found');
 });

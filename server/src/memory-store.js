@@ -133,21 +133,25 @@ export function deleteMemory(db, now, id, who, deps) {
 }
 
 /**
- * Forget a memory for good, in one transaction: the row, every image of it in journal_changes, the
- * sentence of kind command it came from. The lines of those images stay and say `forgotten` (not
- * undoable); one audit line with no words. An inbox thought it came from is left. Not undoable.
+ * Forget a memory for good, in one transaction: the row (when it is still there: forgetting works after
+ * a delete, or after its add was taken back), every image of it in journal_changes, and the sentence of
+ * kind command it came from. A line about this memory alone (its add, change or delete, or the undo of
+ * one) stays and says `forgotten` (not undoable); a line that also changed other rows (a project's
+ * delete that released it) stays undoable, and its undo gives back the rest without it (review M4).
+ * One audit line with no words. An inbox thought it came from is left. Not undoable.
  * → { journal } (the audit line)
  */
 export function forgetMemory(db, now, id, who, deps) {
   return db.transaction(() => {
     const row = db.prepare('SELECT capture_id FROM memories WHERE id = ?').get(id);
-    if (!row) throw new MemoryError('not_found', 'Not found');
+    const images = db.prepare("SELECT entry_id, before, after FROM journal_changes WHERE tbl = 'memories' AND row_id = ?").all(id);
+    if (!row && !images.length) throw new MemoryError('not_found', 'Not found');
+    const sentences = new Set([row?.capture_id, ...images.flatMap((i) => [JSON.parse(i.before)?.capture_id, JSON.parse(i.after)?.capture_id])].filter(Boolean));
     db.prepare('DELETE FROM memories WHERE id = ?').run(id);
-    const lines = db.prepare("SELECT DISTINCT entry_id AS id FROM journal_changes WHERE tbl = 'memories' AND row_id = ?").all(id).map((r) => r.id);
     db.prepare("DELETE FROM journal_changes WHERE tbl = 'memories' AND row_id = ?").run(id);
-    const forgotten = db.prepare("UPDATE journal SET undoable = 0, why_not = 'forgotten' WHERE id = ?");
-    for (const line of lines) forgotten.run(line);
-    if (row.capture_id) db.prepare("DELETE FROM captures WHERE id = ? AND kind = 'command'").run(row.capture_id);
+    const forgotten = db.prepare("UPDATE journal SET undoable = 0, why_not = 'forgotten' WHERE id = ? AND (verb LIKE 'memory.%' OR NOT EXISTS (SELECT 1 FROM journal_changes WHERE entry_id = ?))");
+    for (const line of new Set(images.map((i) => i.entry_id))) forgotten.run(line, line);
+    for (const captureId of sentences) db.prepare("DELETE FROM captures WHERE id = ? AND kind = 'command'").run(captureId);
     const journal = note(db, { actor: who.actor, kind: 'action', verb: 'memory.forget', summary: SUMMARIES.forget(), entity: { type: 'memory', id } }, clock(deps, now));
     return { journal };
   })();
