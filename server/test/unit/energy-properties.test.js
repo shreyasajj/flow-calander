@@ -21,7 +21,7 @@ const H = 60 * MIN;
 const SEEDS = Number(process.env.ENERGY_SEEDS ?? 300);
 const MOMENTS = 16;
 const L = ledger();
-const TALLIES = ['cases', 'changed', 'gave way', 'owed kept', 'nothing light', 'easy chosen'];
+const TALLIES = ['cases', 'changed', 'gave way', 'owed kept', 'nothing light', 'easy chosen', 'rest kept'];
 /** The test's own rule of light: at most 30 minutes left, or admin, household or an errand with at most an hour. */
 const lightHere = (task, plan, now) => {
   const left = leftAt(task, plan, now) / MIN;
@@ -32,7 +32,11 @@ const OWED_TERMS = new Set(['at_risk', 'past_recommended_start', 'in_session', '
 const core = (a) => ({ kind: a.kind, task_id: a.task_id, until: a.until, reason: a.reason });
 
 function walkOne(seed, day) {
-  const base = scenario(seed, { with: { hard: 0.5, earliest: 0.15, done: 0.15 }, ...(day ? { day } : {}) });
+  const made = scenario(seed, { with: { hard: 0.5, earliest: 0.15, done: 0.15 }, ...(day ? { day } : {}) });
+  // A quarter of the undated tasks are rest, a meal or time with others, so a block of them is planned
+  // now with something light beside it (review M5).
+  const restful = ['rest', 'eating', 'social'];
+  const base = { ...made, tasks: made.tasks.map((t, i) => (t.deadline_ts == null && (i + seed) % 4 === 0 ? { ...t, context: restful[(i + seed) % 3] } : t)) };
   const plan = planSchedule(base);
   for (let m = 0; m < MOMENTS; m++) {
     const input = { ...base, now: base.now + m * H };
@@ -58,6 +62,9 @@ function walkOne(seed, day) {
     const planned = off.reason[0].term === 'planned_now' ? byId.get(off.task_id) : null;
     const dated = planned && planned.deadline_ts != null;
     const owed = planned && isOwed(classOf({ type: 'task', ...planned }));
+    // Rest, a meal or time with others (the class rest) never gives way (review M5).
+    const rest = planned && ['rest', 'eating', 'social'].includes(planned.context);
+    if (rest && lightDoable.length) L.tally('rest kept');
     L.check('EN2 low puts light first', label, () => {
       if (on.reason[0].term === 'easy_now') assert.ok(lightHere(byId.get(on.task_id), plan, now) && doable(byId.get(on.task_id)), `${on.task_id} is light and can be done now`);
       // Among the alternatives that are neither owed nor the planned block, no other precedes a light one.
@@ -66,7 +73,7 @@ function walkOne(seed, day) {
       if (firstOther >= 0) assert.ok(rest.slice(firstOther).every((a) => !lightHere(byId.get(a.task_id), plan, now)), JSON.stringify(rest.map((a) => a.task_id)));
     });
     L.check('EN3 what is owed keeps its place', label, () => {
-      const kept = KEPT_KINDS.has(off.kind) || OWED_TERMS.has(off.reason[0].term) || dated || owed;
+      const kept = KEPT_KINDS.has(off.kind) || OWED_TERMS.has(off.reason[0].term) || dated || owed || rest;
       if (!kept) return NOT_JUDGED;
       L.tally('owed kept');
       assert.deepEqual(core(on), core(off));
@@ -108,9 +115,10 @@ test('every rule is judged on the cases it was judged on before', (t) => {
 });
 
 /**
- * Floors, a little under the measured run (measured: cases 9600, changed 539, gave way 64, owed kept
- * 5977, nothing light 8062, easy chosen 153). The plan asked for 100 where a planned block gave way:
- * the corpus's light tasks are all light by size, so a heavy undated block with something light
- * beside it is rare (64 in 300 seeds); the floor is set from the measurement.
+ * Floors, a little under the measured run (measured: cases 9600, changed 529, gave way 46, owed kept
+ * 6047, nothing light 8062, easy chosen 135, rest kept 37). The plan asked for 100 where a planned
+ * block gave way: the corpus's light tasks are all light by size, so a heavy undated block with
+ * something light beside it is rare, and since review M5 a quarter of the undated tasks are rest, a
+ * meal or time with others, whose blocks never give way; the floor is set from the measurement.
  */
-const FLOORS = { cases: 9600, changed: 480, 'gave way': 55, 'owed kept': 5400, 'nothing light': 7300, 'easy chosen': 135 };
+const FLOORS = { cases: 9600, changed: 460, 'gave way': 40, 'owed kept': 5400, 'nothing light': 7300, 'easy chosen': 118, 'rest kept': 32 };

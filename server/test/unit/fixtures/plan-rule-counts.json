@@ -395,34 +395,37 @@
    "5cd251dc1300"
   ],
   "EN3 what is owed keeps its place": [
-   5977,
-   "67e2de406efc"
+   6047,
+   "98ffc1d09f5d"
   ],
   "EN6 easy is real and is in the plan's input": [
-   153,
-   "2caf91f44723"
+   135,
+   "59d723d863aa"
   ],
   "EN7 the plan is one tap away": [
-   64,
-   "3f548dc7dd9b"
+   46,
+   "4a2c3febf912"
   ],
   "tally cases": [
    9600
   ],
   "tally changed": [
-   539
+   529
   ],
   "tally gave way": [
-   64
+   46
   ],
   "tally owed kept": [
-   5977
+   6047
   ],
   "tally nothing light": [
    8062
   ],
   "tally easy chosen": [
-   153
+   135
+  ],
+  "tally rest kept": [
+   37
   ]
  },
  "loops UTC": {

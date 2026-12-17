@@ -294,6 +294,19 @@ test('tired, a planned block that is light, has a date or is owed stays; with no
   assert.deepEqual(r.on, r.off, 'nothing light: the whole answer as before');
 });
 
+test('review M5: tired, a planned block of rest, a meal or time with others never gives way; exercise does', () => {
+  const memo = task('memo', { title: 'Send the memo', duration_minutes: 15 });
+  for (const context of ['rest', 'eating', 'social']) {
+    const kept = task('kept', { title: `A ${context} block`, context, duration_minutes: 180 });
+    const r = both(input({ tasks: [kept, memo], now: at(0, 10) }), plan({ blocks: [block('k1', 'kept', at(0, 9), at(0, 12))] }));
+    assert.deepEqual([r.off.task_id, terms(r.off)], ['kept', ['planned_now']], context);
+    assert.deepEqual(r.on, r.off, `${context}: the whole answer as with low off`);
+  }
+  const gym = task('gym', { title: 'Gym', context: 'exercise', duration_minutes: 180 });
+  const r = both(input({ tasks: [gym, memo], now: at(0, 10) }), plan({ blocks: [block('g1', 'gym', at(0, 9), at(0, 12))] }));
+  assert.deepEqual([r.on.task_id, r.on.reason[0].term, r.on.alternatives[0].task_id], ['memo', 'easy_now', 'gym']);
+});
+
 test('tired, in a session: unchanged; in fixed work hours a personal light task is never offered', () => {
   const design = task('design', { title: 'Design', duration_minutes: 180 });
   const p = plan({ blocks: [block('d1', 'design', at(0, 9), at(0, 12))] });

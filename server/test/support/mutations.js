@@ -1055,6 +1055,14 @@ export const MUTATIONS = {
     must: [ENERGY_CORPUS],
     rules: ['EN3 what is owed keeps its place'],
   },
+  // Review M5: a block of rest, a meal or time with others never gives way on a tired day.
+  'a block of rest gives way': {
+    file: 'energy-properties.test.js',
+    edits: [['src/next-action.js', " && !plannedOwed && !plannedRest\n", ' && !plannedOwed\n']],
+    must: [ENERGY_CORPUS],
+    rules: ['EN3 what is owed keeps its place'],
+    alone: 'EN3',
+  },
   'the planned task is dropped from the alternatives': {
     file: 'energy-properties.test.js',
     edits: [['src/next-action.js', 'alternatives: [block, ...alternativesTo(easy.id, first)', 'alternatives: [...alternativesTo(easy.id, first)']],

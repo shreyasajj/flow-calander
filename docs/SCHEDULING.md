@@ -461,7 +461,7 @@ The one rule that changes is the next action: `nextAction(input, plan, obligatio
 |---|---|
 | 1 an event, 2 on the way or leaving, 2½ a focus session, 3 a break or the night | Unchanged |
 | 4 something owed that is due, at risk or behind | Unchanged. Its alternatives: the owed ones first as before, then light before other |
-| 5 the block planned now | If its task is light, has a date or is owed: unchanged. Otherwise, if a light task can be done now (the rule's own `doable`, in the same area rule): that task, by the tie order among light ones, reason `[easy_now, fits_before or planned_next]`; the planned block is the first alternative, with the reason it had (`5beede2`: also when its minimum block no longer fits before what comes next) |
+| 5 the block planned now | If its task is light, has a date or is owed, or is rest, a meal or time with others (`classOf` `rest`: contexts rest, eating, social; review M5): unchanged; exercise gives way as other work does. Otherwise, if a light task can be done now (the rule's own `doable`, in the same area rule): that task, by the tie order among light ones, reason `[easy_now, fits_before or planned_next]`; the planned block is the first alternative, with the reason it had (`5beede2`: also when its minimum block no longer fits before what comes next) |
 | 6 fixed work hours, nothing planned now | Light work tasks first, then the tie order; a light one chosen carries `easy_now` first |
 | 7 own time, nothing planned now | Kind and reason unchanged; alternatives light first |
 

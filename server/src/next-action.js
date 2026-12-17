@@ -47,7 +47,7 @@ const fixedWork = (input) => windowsOf(input).filter((w) => w.area === 'work' &&
  * Phase 10, `energy` = { low, small? } (a tired day; small: the profile's small task): with low, a
  * light task (energy.js lightOf, on what is left of it) is put first among what could be started;
  * the block planned now gives way to one (`easy_now`, the block the first alternative) unless it is
- * light itself, has a date or is owed; in fixed work hours with nothing planned, light work comes
+ * light itself, has a date, is owed, or is rest, a meal or time with others (classOf 'rest'); in fixed work hours with nothing planned, light work comes
  * first. Rungs 1 to 4 are unchanged. With low false or absent, the answer is what it was.
  */
 export function nextAction(input, plan, obligations, freedom, energy = {}) {
@@ -164,7 +164,9 @@ export function nextAction(input, plan, obligations, freedom, energy = {}) {
   // followed; what is owed and due is offered beside it.
   // On a tired day a block of something heavy, undated and not owed gives way to something light
   // that can be done now (in the area the alternatives come from); the block is the first alternative.
-  const easy = low && plannedNow && !light(plannedNow) && plannedNow.deadline_ts == null && !plannedOwed
+  // A block of rest, a meal or time with others never gives way (review M5): it is no work to ease.
+  const plannedRest = plannedNow && classOf({ type: 'task', ...plannedNow }) === 'rest';
+  const easy = low && plannedNow && !light(plannedNow) && plannedNow.deadline_ts == null && !plannedOwed && !plannedRest
     ? input.tasks.filter((t) => own(t) && light(t) && doable(t)).sort(tie)[0]
     : undefined;
   if (plannedNow) {
