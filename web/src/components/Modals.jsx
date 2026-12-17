@@ -111,7 +111,7 @@ const OPTION_FIELDS = {
  */
 export function TaskModal({
   task, draft, projects, buddies = [], planning = false, issues, taskMap = {}, onClose, onSaved, onChanged, dayAware = false, guessedContext, relaxed,
-  explainBlock, onStart,
+  explainBlock, onStart, canProjects = false,
 }) {
   const [version, setVersion] = useState(task?.version); // the version of the task this form holds
   const [base, setBase] = useState(() => task && taskForm(task)); // the task as that version has it
@@ -393,6 +393,8 @@ export function TaskModal({
           </button>
         </div>
       </form>
+      {/* A server from 8a on: the notes left on this task, read, changed and deleted here. */}
+      {canProjects && task && <Notes subject={{ task_id: task.id }} />}
     </Modal>
   );
 }
@@ -763,18 +765,20 @@ function NoteRow({ note, onChanged }) {
 }
 
 /**
- * The notes left on a project (a server from 8a on), newest first: one field to leave another, and
- * each note with Edit and Delete. Every change is one act the undo line can take back.
+ * The notes left on a project or a task (a server from 8a on), newest first: one field to leave
+ * another, and each note with Edit and Delete. Every change is one act the undo line can take back.
+ * `subject`: { project_id } or { task_id } (a task's own notes, review: task-only notes).
  */
-function ProjectNotes({ projectId, focus }) {
+function Notes({ subject, focus }) {
+  const [[key, id]] = Object.entries(subject);
   const [notes, setNotes] = useState(null); // null: not read yet
   const [failedToLoad, setFailedToLoad] = useState(false);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const sent = useRef(null); // { text, id } of the last sending (review M9)
-  const load = useCallback(() => get(`/checkpoints?project_id=${encodeURIComponent(projectId)}&limit=20`)
-    .then((r) => setNotes(r.checkpoints), () => setFailedToLoad(true)), [projectId]);
+  const load = useCallback(() => get(`/checkpoints?${key}=${encodeURIComponent(id)}&limit=20`)
+    .then((r) => setNotes(r.checkpoints), () => setFailedToLoad(true)), [key, id]);
   useEffect(() => { load(); }, [load]);
   // One sending at a time, and the same words again after a lost reply carry the same id (review M9).
   const keep = async () => {
@@ -783,7 +787,7 @@ function ProjectNotes({ projectId, focus }) {
     setError('');
     sent.current = noteIdFor(sent.current, text);
     try {
-      await post('/checkpoints', { id: sent.current.id, project_id: projectId, text });
+      await post('/checkpoints', { id: sent.current.id, [key]: id, text });
       setText('');
       load();
     } catch (e) {
@@ -889,7 +893,7 @@ export function ProjectModal({ project, onClose, onSaved, canProjects = false, f
           <button type="submit" className="btn primary">{project ? 'Save' : 'Create'}</button>
         </div>
       </form>
-      {canProjects && project && <ProjectNotes projectId={project.id} focus={focusNote} />}
+      {canProjects && project && <Notes subject={{ project_id: project.id }} focus={focusNote} />}
     </Modal>
   );
 }

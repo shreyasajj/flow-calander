@@ -23,6 +23,33 @@ describe('<TaskModal>', () => {
     expect(onSaved).toHaveBeenCalled();
   });
 
+  it('a task\'s own notes are listed, added, changed and deleted in its form on a server from 8a on; an older one shows none (review: task-only notes)', async () => {
+    const at = Date.now() - 3600e3;
+    let notes = [{ id: 'c1', project_id: null, task_id: 't9', session_id: 's1', capture_id: null, text: 'Left at the parser.', next: null, source: 'phone', created_at: at, updated_at: at }];
+    const server = installFakeServer({ routes: {
+      'GET /checkpoints': () => ({ checkpoints: notes }),
+      'POST /checkpoints': (req) => { notes = [{ ...notes[0], id: 'c2', text: req.body.text }, ...notes]; return { ...notes[0], journal: null }; },
+      'PATCH /checkpoints/c1': (req) => { notes = notes.map((n) => (n.id === 'c1' ? { ...n, text: req.body.text } : n)); return { ...notes.at(-1), journal: null }; },
+      'DELETE /checkpoints/c1': () => { notes = notes.filter((n) => n.id !== 'c1'); return { ok: true, journal: null }; },
+    } });
+    const task = { id: 't9', title: 'Parser', status: 'todo', duration_minutes: 60, priority: 'medium', category: 'work', project_id: null, version: 1 };
+    const { unmount } = render(<TaskModal task={task} projects={projects} canProjects onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(await screen.findByText('Left at the parser.')).toBeInTheDocument();
+    expect(server.calls.find((c) => c.path === '/checkpoints').url).toMatch(/task_id=t9/);
+    await userEvent.type(screen.getByLabelText('Leave a note'), 'Grammar next.');
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    expect(await screen.findByText('Grammar next.')).toBeInTheDocument();
+    expect(server.calls.filter((c) => c.method === 'POST' && c.path === '/checkpoints').map((c) => c.body)).toEqual([{ id: expect.any(String), task_id: 't9', text: 'Grammar next.' }]);
+    const first = within(screen.getByText('Left at the parser.').closest('li'));
+    await userEvent.click(first.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(screen.queryByText('Left at the parser.')).toBeNull());
+    unmount();
+    const older = installFakeServer();
+    render(<TaskModal task={task} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByLabelText('Leave a note')).toBeNull();
+    expect(older.calls.some((c) => c.path === '/checkpoints')).toBe(false);
+  });
+
   it('the project list marks projects that are not active, and a task put in one with no date is said not to be planned (review H2)', async () => {
     installFakeServer({ routes: { 'POST /tasks': { task: { id: 'new' } } } });
     const states = [
