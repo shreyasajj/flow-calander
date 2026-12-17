@@ -950,9 +950,17 @@ export const MUTATIONS = {
     must: [UPKEEP_WALK],
     rules: ['UP1 within the budget'],
   },
+  // Review L5: an item resumed counts from the day it is resumed.
+  'a resumed item counts from its last done': {
+    file: 'upkeep-properties.test.js',
+    edits: [['src/upkeep-store.js', '  const counted = row.paused && !next.paused ? now : row.created_at;', '  const counted = row.created_at;']],
+    must: [UPKEEP_WALK],
+    rules: ['UP17 a resumed item counts from its resumption'],
+    alone: 'UP17',
+  },
   'an item never done counts from the day it was made': {
     file: 'upkeep.test.js',
-    edits: [['src/upkeep.js', '  const base = done ?? addDays(dayOf(item.created_at, rollover), -item.every_days);', '  const base = done ?? dayOf(item.created_at, rollover);']],
+    edits: [['src/upkeep.js', '  const counted = addDays(dayOf(item.created_at, rollover), -item.every_days);', '  const counted = dayOf(item.created_at, rollover);']],
     must: ['an item never done is due the day it is made and past its gap max − every days later'],
   },
   'days are counted as 24-hour spans': {

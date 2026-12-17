@@ -39,7 +39,7 @@ const STEPS = 80;
 const ROLLOVER = 240;
 const L = ledger();
 const TALLIES = ['done by route', 'done by sentence', 'two items', 'off the list', 'in part', 'names nothing', 'task won', 'dated back', 'second done', 'past readings',
-  'longer than budget', 'rollovers', 'lows said', 'low ended by the rollover', 'low ended by a sentence', 'undos', 'readings', 'short of free time', 'chore over a task', 'task in part', 'ticks judged for the past line'];
+  'longer than budget', 'rollovers', 'lows said', 'low ended by the rollover', 'low ended by a sentence', 'undos', 'readings', 'short of free time', 'chore over a task', 'task in part', 'ticks judged for the past line', 'resumes'];
 const NAMES = ['Kitchen', 'Kitchen floor', 'Laundry', 'Dishes', 'Bathroom', 'Vacuuming', 'Trash', 'Tidying', 'Deep clean', 'Bedroom', 'Windows', 'Plants', 'Fridge', 'Garden path', 'Appliance care'];
 const VERBS = ['did', 'cleaned', 'cleaned up', 'tidied', 'washed', 'vacuumed', 'mopped', 'swept', 'dusted', 'wiped', 'scrubbed', 'emptied', 'took out', 'sorted', 'cleared', 'watered'];
 const OFF_LIST = ['painted', 'hated', 'looked at', 'thought about', 'bought'];
@@ -53,7 +53,8 @@ const words = (name) => name.toLowerCase().replace(/['’]/g, '').split(/[^a-z0-
 /** Where an item stands on day `today`, read from its row. */
 function stateHere(x, today) {
   const done = x.last_done_at === null ? null : dayOf(x.last_done_at);
-  const base = done ?? dayOf(x.created_at) - x.every_days;
+  // Counted from created_at (made, resumed or first due): the later of that day less every_days and the day done.
+  const base = Math.max(done ?? -Infinity, dayOf(x.created_at) - x.every_days);
   const since = today - base;
   const state = x.paused ? 'paused' : done === today ? 'done_today' : since < x.every_days ? 'fresh' : since < x.max_days ? 'due' : 'over';
   return { ...x, state, since, due: base + x.every_days };
@@ -292,9 +293,20 @@ async function walk(seed) {
         if (name) written(label, () => addItems(db, now, { name, every_days: every, minutes: pick([5, 10, 15, 20, 30, 45, 60]) }, who, { makeId: uid }), { verbs: ['upkeep.'] });
       }
     } else if (r < 0.15) {
-      const x = pick(rows);
-      const body = pick([{ minutes: pick([5, 10, 15, 30, 60]) }, { every_days: int(1, 14) }, { paused: !x.paused }, { minutes: x.minutes }]);
+      // Half the time an item paused is resumed, when there is one (review L5).
+      const paused = rows.filter((y) => y.paused);
+      const resume = paused.length && rnd() < 0.5;
+      const x = pick(resume ? paused : rows);
+      const body = resume ? { paused: false } : pick([{ minutes: pick([5, 10, 15, 30, 60]) }, { every_days: int(1, 14) }, { paused: !x.paused }, { minutes: x.minutes }]);
       written(label, () => changeItem(db, now, x.id, body, who, { makeId: uid }), { verbs: ['upkeep.'] });
+      if (x.paused && body.paused === false) {
+        L.tally('resumes');
+        // UP17 (review L5): resumed, an item counts from the day it is resumed: due, never at once past its gap.
+        L.check('UP17 a resumed item counts from its resumption', label, () => {
+          const y = stateHere(items().find((r) => r.id === x.id), dayOf(now));
+          assert.ok(y.state === 'due' || y.state === 'fresh' || y.state === 'done_today', `${y.name} is ${y.state}`);
+        });
+      }
     } else if (r < 0.18) {
       written(label, () => deleteItem(db, now, pick(rows).id, who, { makeId: uid }), { verbs: ['upkeep.'] });
     } else if (r < 0.31 && live.length) {
@@ -445,13 +457,13 @@ test('every rule is judged on the cases it was judged on before', (t) => {
 
 /**
  * Floors, a little under the measured run (in parentheses). 20 seeds keep the file under 500 MB peak
- * (M2: 468 MB); below the plan's asks, by that ceiling: by route 150 asked, two items 40, dated back
+ * (M2: 470 MB); below the plan's asks, by that ceiling: by route 150 asked, two items 40, dated back
  * 40, rollovers 100, lows ended by the rollover 30 and by a sentence 30. A task won only in the task
  * forms since review M1, and half the tasks made hold the name in part (review M2): 30 asked, 17 seen.
  */
 const FLOORS = {
-  'done by route': 132 /* 152 */, 'done by sentence': 107 /* 123 */, 'two items': 40 /* 47 */, 'off the list': 15 /* 18 */, 'in part': 22 /* 26 */,
-  'names nothing': 22 /* 26 */, 'task won': 17 /* 20 */, 'dated back': 30 /* 35 */, 'second done': 69 /* 80 */, 'past readings': 312 /* 359 */,
-  'longer than budget': 903 /* 1039 */, rollovers: 71 /* 82 */, 'lows said': 57 /* 66 */, 'low ended by the rollover': 15 /* 18 */, 'low ended by a sentence': 20 /* 24 */,
-  undos: 48 /* 56 */, 'chore over a task': 40 /* 47 */, 'task in part': 39 /* 45 */, 'ticks judged for the past line': 96 /* 111 */,
+  'done by route': 136 /* 157 */, 'done by sentence': 106 /* 122 */, 'two items': 39 /* 45 */, 'off the list': 15 /* 18 */, 'in part': 26 /* 31 */,
+  'names nothing': 20 /* 24 */, 'task won': 15 /* 18 */, 'dated back': 28 /* 33 */, 'second done': 70 /* 81 */, 'past readings': 308 /* 355 */,
+  'longer than budget': 896 /* 1031 */, rollovers: 74 /* 86 */, 'lows said': 57 /* 66 */, 'low ended by the rollover': 15 /* 18 */, 'low ended by a sentence': 20 /* 24 */,
+  undos: 53 /* 61 */, 'chore over a task': 39 /* 45 */, 'task in part': 38 /* 44 */, 'ticks judged for the past line': 98 /* 113 */, 'resumes': 9 /* 11 */,
 };

@@ -171,3 +171,17 @@ test('review L1: an undo that would leave two things of one name is refused, pla
   back(moved.journal.id);
   assert.deepEqual(rows().map((x) => x.name), ['Kitchen']);
 });
+
+test('review L5: resuming an item counts it from now; pausing, or a change of another field, does not', () => {
+  const { db, deps, rows } = setup();
+  const { items: [k] } = addItems(db, NOON, { name: 'Kitchen', every_days: 3, minutes: 10 }, who, deps);
+  markDone(db, NOON, [k.id], {}, who, deps);
+  changeItem(db, NOON + DAY, k.id, { paused: true }, who, deps);
+  changeItem(db, NOON + 2 * DAY, k.id, { minutes: 15 }, who, deps);
+  assert.equal(rows()[0].created_at, NOON);
+  const later = NOON + 40 * DAY;
+  const { item } = changeItem(db, later, k.id, { paused: false }, who, deps);
+  assert.equal(rows()[0].created_at, later);
+  assert.deepEqual([item.state, item.due_day], ['due', '2030-02-16']);
+  assert.equal(rows()[0].last_done_at, NOON, 'the day it was last done is kept');
+});

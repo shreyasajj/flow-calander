@@ -40,12 +40,14 @@ export const daysBetween = (a, b) => dayNumber(b) - dayNumber(a);
 /**
  * Where an item stands on `today` (the owner's day). → { state, days_since, due_day }:
  * 'paused'; 'done_today' (done on today); 'fresh' (days_since < every_days); 'due' (< max_days);
- * 'over' (past its longest gap). The base day is the day it was last done, or for an item never done
- * the day it was made less every_days: it is due the day it is made.
+ * 'over' (past its longest gap). An item is counted from `created_at`: when it was made, resumed
+ * (review L5) or, from the starter list, first due (review M4); it is due that day. The base day is
+ * the later of the day it was last done and that day less every_days.
  */
 export function stateOf(item, today, rollover) {
   const done = item.last_done_at == null ? null : dayOf(item.last_done_at, rollover);
-  const base = done ?? addDays(dayOf(item.created_at, rollover), -item.every_days);
+  const counted = addDays(dayOf(item.created_at, rollover), -item.every_days);
+  const base = done !== null && done > counted ? done : counted;
   const since = daysBetween(base, today);
   const out = { days_since: since, due_day: addDays(base, item.every_days) };
   if (item.paused) return { state: 'paused', ...out };

@@ -133,9 +133,11 @@ export function changeItem(db, now, id, body, who, deps) {
   const next = { ...row, ...value, paused: value.paused === undefined ? row.paused : value.paused ? 1 : 0 };
   const changed = Object.keys(value).filter((k) => next[k] !== row[k]);
   if (!changed.length) return { item: viewOf(db, now, row), journal: null };
+  // Resumed, it is counted from now: a long pause does not leave it at once past its gap (review L5).
+  const counted = row.paused && !next.paused ? now : row.created_at;
   const { journal } = act(db, { actor: who.actor, captureId: who.captureId, verb: 'upkeep.change', summary: `${q(row.name)} changed`, entity: { type: 'upkeep', id } }, () => {
-    db.prepare('UPDATE upkeep_items SET name = @name, every_days = @every_days, max_days = @max_days, minutes = @minutes, note = @note, paused = @paused, updated_at = @at WHERE id = @id')
-      .run({ ...next, at: now });
+    db.prepare('UPDATE upkeep_items SET name = @name, every_days = @every_days, max_days = @max_days, minutes = @minutes, note = @note, paused = @paused, created_at = @counted, updated_at = @at WHERE id = @id')
+      .run({ ...next, counted, at: now });
   }, clock(deps, now));
   return { item: viewOf(db, now, rowOf(db, id)), journal };
 }

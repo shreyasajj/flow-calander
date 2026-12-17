@@ -40,10 +40,18 @@ test('fresh, due, over, done today, paused: the table', () => {
     [done('2030-01-07'), '2030-01-12', 'due', 5, '2030-01-10'],
     [done('2030-01-07'), '2030-01-13', 'over', 6, '2030-01-10'],
     [done('2030-01-07'), '2030-02-13', 'over', 37, '2030-01-10'],
-    [{ ...done('2030-01-01'), paused: 1 }, '2030-02-13', 'paused', 43, '2030-01-04'],
+    [{ ...done('2030-01-01'), paused: 1, created_at: at('2029-12-01') }, '2030-02-13', 'paused', 43, '2030-01-04'],
     [{ ...done('2030-02-13'), paused: 1 }, '2030-02-13', 'paused', 0, '2030-02-16'],
   ];
   for (const [x, today, state, since, due] of table) assert.deepEqual(stateOf(x, today, ROLL), { state, days_since: since, due_day: due }, `${today} ${state}`);
+});
+
+test('review L5: an item resumed counts from the day it is resumed (the store sets created_at then), never at once past its gap', () => {
+  const resumed = item({ last_done_at: at('2030-01-01'), created_at: at('2030-02-13', 15) });
+  assert.deepEqual(stateOf(resumed, '2030-02-13', ROLL), { state: 'due', days_since: 3, due_day: '2030-02-13' });
+  assert.equal(stateOf(resumed, '2030-02-16', ROLL).state, 'over', 'past its gap max − every days later');
+  // Done since it was counted from: the day done, as always.
+  assert.deepEqual(stateOf({ ...resumed, last_done_at: at('2030-02-14') }, '2030-02-15', ROLL), { state: 'fresh', days_since: 1, due_day: '2030-02-17' });
 });
 
 /** Items due on Monday 2030-01-14: their days_since chosen through last_done_at. */
