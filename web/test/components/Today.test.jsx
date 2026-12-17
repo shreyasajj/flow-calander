@@ -181,6 +181,8 @@ describe('<Today> deadlines and taking time off', () => {
   });
 
   it('"Could I take … off?" asks, answers, and says nothing was changed or reserved', async () => {
+    // A fixed afternoon: every time below falls on the same day, so none is written with its weekday.
+    vi.useFakeTimers({ now: new Date(2030, 0, 7, 14, 0).getTime(), shouldAdvanceTime: true });
     const now = Date.now();
     const answer = (query) => ({
       ok: true, verdict: query.span ? 'no' : 'yes', span: { from: now, to: now + (query.span ? 4 : 1) * H, name: query.span ?? null },
