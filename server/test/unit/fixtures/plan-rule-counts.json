@@ -385,6 +385,46 @@
    5
   ]
  },
+ "energy UTC": {
+  "EN1 off is as before": [
+   9600,
+   "5cd251dc1300"
+  ],
+  "EN2 low puts light first": [
+   9600,
+   "5cd251dc1300"
+  ],
+  "EN3 what is owed keeps its place": [
+   5977,
+   "67e2de406efc"
+  ],
+  "EN6 easy is real and is in the plan's input": [
+   153,
+   "2caf91f44723"
+  ],
+  "EN7 the plan is one tap away": [
+   64,
+   "3f548dc7dd9b"
+  ],
+  "tally cases": [
+   9600
+  ],
+  "tally changed": [
+   539
+  ],
+  "tally gave way": [
+   64
+  ],
+  "tally owed kept": [
+   5977
+  ],
+  "tally nothing light": [
+   8062
+  ],
+  "tally easy chosen": [
+   153
+  ]
+ },
  "loops UTC": {
   "PJ22 reading the open loops and the projects changes no row and moves no revision": [
    200,
@@ -4862,6 +4902,114 @@
   "PJ14 a project's deletion removes its notes in the same line, and its undo gives each back with its id": [
    3,
    "39d23d21a938"
+  ]
+ },
+ "upkeep UTC": {
+  "UP6 one act, the owner's, back whole": [
+   1018,
+   "60b35582dc7a"
+  ],
+  "UP8 the plan is untouched": [
+   971,
+   "9fa77effccf4"
+  ],
+  "UP1 within the budget": [
+   1600,
+   "898152b88907"
+  ],
+  "UP2 most due first": [
+   1597,
+   "911f5c45b916"
+  ],
+  "UP3 past the gap is never hidden": [
+   1597,
+   "911f5c45b916"
+  ],
+  "EN5 low ends with the owner's day, by itself": [
+   1768,
+   "4e73b7803853"
+  ],
+  "EN8 only the owner says how the day feels": [
+   1600,
+   "898152b88907"
+  ],
+  "UP9 named whole, by a verb of the list, every part": [
+   282,
+   "e0d24f06a407"
+  ],
+  "UP14 said offline, dated when said": [
+   145,
+   "21198a9e2d93"
+  ],
+  "UP5 the date moves": [
+   145,
+   "21198a9e2d93"
+  ],
+  "UP4 a tick removes and never adds": [
+   339,
+   "45d8aa73b747"
+  ],
+  "UP7 nothing speaks or acts by itself": [
+   159,
+   "08d5a8cf01d6"
+  ],
+  "EN4 low moves nothing": [
+   135,
+   "b3ebc01d839f"
+  ],
+  "tally done by route": [
+   136
+  ],
+  "tally done by sentence": [
+   145
+  ],
+  "tally two items": [
+   38
+  ],
+  "tally off the list": [
+   20
+  ],
+  "tally in part": [
+   28
+  ],
+  "tally names nothing": [
+   18
+  ],
+  "tally task won": [
+   76
+  ],
+  "tally dated back": [
+   35
+  ],
+  "tally second done": [
+   99
+  ],
+  "tally past readings": [
+   416
+  ],
+  "tally longer than budget": [
+   1233
+  ],
+  "tally rollovers": [
+   95
+  ],
+  "tally lows said": [
+   67
+  ],
+  "tally low ended by the rollover": [
+   25
+  ],
+  "tally low ended by a sentence": [
+   20
+  ],
+  "tally undos": [
+   73
+  ],
+  "tally readings": [
+   1600
+  ],
+  "tally short of free time": [
+   287
   ]
  },
  "waiting UTC": {

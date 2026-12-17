@@ -13,6 +13,9 @@
  */
 const WALK = 'the assistant, as a service (seeds 1 to 40 × 80 steps)';
 const WALK_B = 'the assistant, as a service (seeds 41 to 80 × 80 steps)';
+/** The two walks of Phase 10 (Task 9): each judges every rule inside one test. */
+const UPKEEP_WALK = 'what is kept up at home and a tired day, as a service (seeds 1 to 20 × 80 steps)';
+const ENERGY_CORPUS = 'a tired day over the corpus (seeds 1 to 300, both shapes, 16 moments)';
 
 export const MUTATIONS = {
   // Replaces the plan's "a kept block is not cut to what is left" (end = b.end_ts), which no test
@@ -912,5 +915,164 @@ export const MUTATIONS = {
     file: 'say.test.js',
     edits: [['src/intents.js', "  if (intent === 'checkpoint') return checkpointSaid(db, text, now) ? intent : null;", "  if (intent === 'checkpoint') return checkpointSaid(db, text, now) && checkpointSaid(db, text, now).why !== 'unnamed' ? intent : null;"]],
     must: ['a note with no session and no project is remembered, from the words after the command, as one act linked to the sentence; undone, it is gone'],
+  },
+
+  // Phase 10 (Task 9): what is kept up at home and a tired day. The walk of the service and the
+  // corpus judge their rules inside one test each (named in `rules`); the pure rules by their tests.
+  'the session skips an item that does not fit and goes on': {
+    file: 'upkeep.test.js',
+    edits: [['src/upkeep.js', '    if (used + x.minutes > room) break;', '    if (used + x.minutes > room) continue;']],
+    must: ['a tick leaves the rest of the session as it was (UP4, 300 seeds)'],
+  },
+  'the room ignores the minutes done today': {
+    file: 'upkeep-properties.test.js',
+    edits: [['src/upkeep.js', '  const room = Math.max(0, budget - doneMinutes);', '  const room = budget;']],
+    must: [UPKEEP_WALK],
+    rules: ['UP1 within the budget'],
+  },
+  'an item past its gap that does not fit is listed nowhere': {
+    file: 'upkeep-properties.test.js',
+    edits: [['src/upkeep.js', "  const past = owing.filter((x) => x.state === 'over' && !inSession.has(x.id));", "  const past = owing.filter((x) => x.state === 'over' && !inSession.has(x.id) && x.minutes <= room - used);"]],
+    must: [UPKEEP_WALK],
+    rules: ['UP3 past the gap is never hidden'],
+  },
+  'a paused item is a candidate': {
+    file: 'upkeep-properties.test.js',
+    edits: [['src/upkeep.js', "  if (item.paused) return { state: 'paused', ...out };\n", '']],
+    must: [UPKEEP_WALK],
+    rules: ['UP1 within the budget'],
+  },
+  'an item never done counts from the day it was made': {
+    file: 'upkeep.test.js',
+    edits: [['src/upkeep.js', '  const base = done ?? addDays(dayOf(item.created_at, rollover), -item.every_days);', '  const base = done ?? dayOf(item.created_at, rollover);']],
+    must: ['an item never done is due the day it is made and past its gap max − every days later'],
+  },
+  'days are counted as 24-hour spans': {
+    file: 'upkeep.test.js',
+    edits: [['src/upkeep.js', 'export const daysBetween = (a, b) => dayNumber(b) - dayNumber(a);', 'export const daysBetween = (a, b) => Math.floor((new Date(`${b}T00:00`) - new Date(`${a}T00:00`)) / DAY);']],
+    must: ['across a daylight-saving change a day is a day'],
+  },
+  'a part named in part records a chore': {
+    file: 'upkeep-properties.test.js',
+    edits: [['src/upkeep.js', "    const whole = open.filter((x) => nameFit(plainWords(x.name), name) === 'whole');", "    const whole = open.filter((x) => ['whole', 'part'].includes(nameFit(plainWords(x.name), name)));"]],
+    must: [UPKEEP_WALK],
+    rules: ['UP9 named whole, by a verb of the list, every part'],
+  },
+  'any verb is accepted in form A': {
+    file: 'upkeep-properties.test.js',
+    edits: [['src/upkeep.js', '  const verb = VERBS.find((v) => said === v || said.startsWith(`${v} `)) ?? null;', "  const verb = VERBS.find((v) => said === v || said.startsWith(`${v} `)) ?? (first ? said.split(' ')[0] : null);"]],
+    must: [UPKEEP_WALK],
+    rules: ['UP9 named whole, by a verb of the list, every part'],
+  },
+  'a part that names nothing leaves the others recorded': {
+    file: 'upkeep-properties.test.js',
+    edits: [['src/intents.js', '  return fits.every((f) => f.length) ? { said, fits } : null;', '  return fits.some((f) => f.length) ? { said: { ...said, parts: said.parts.filter((p, i) => fits[i].length) }, fits: fits.filter((f) => f.length) } : null;']],
+    must: [UPKEEP_WALK],
+    rules: ['UP9 named whole, by a verb of the list, every part'],
+  },
+  'an item of the name wins over a task': {
+    file: 'intents.test.js',
+    edits: [
+      ['src/intents.js', '  if (!said || said.parts.some((p) => p.name !== null && tasksNamed(db, p.name, true).length)) return null;', '  if (!said) return null;'],
+      ['src/intents.js', '    if (said.ref || tasksNamed(db, said.name, true).length) return intent;', "    if (intent === 'task_done' && !said.ref && choresNamed(db, sentence)) return 'upkeep_done';\n    if (said.ref || tasksNamed(db, said.name, true).length) return intent;"],
+    ],
+    must: ['Phase 10: a chore is said done when every part names one item whole; a task named whole wins'],
+  },
+  'the upkeep form is tried before the pattern table': {
+    file: 'intents.test.js',
+    edits: [['src/intents.js', "  return found ?? (upkeepSaid(sentence) ? 'upkeep_done' : null);", "  return (upkeepSaid(sentence) ? 'upkeep_done' : null) ?? found;"]],
+    must: ['UP12: every existing sentence keeps its intent, with no item and with colliding items'],
+  },
+  'a chore done replans': {
+    file: 'upkeep-properties.test.js',
+    edits: [
+      ['src/upkeep-store.js', "import { act } from './journal.js';", "import { act } from './journal.js';\nimport { replan } from './scheduler.js';"],
+      ['src/upkeep-store.js', '    for (const x of write) done.run(at, now, x.id);\n  }, clock(deps, now));\n',
+        "    for (const x of write) done.run(at, now, x.id);\n  }, clock(deps, now));\n  replan(db, 'upkeep.done', now, { getSettings: () => ({ horizonDays: 5 }), refreshSeries: () => 0, makeId: deps.makeId, emit: () => {} }, { inputsChanged: true });\n"],
+    ],
+    must: [UPKEEP_WALK],
+    rules: ['UP8 the plan is untouched'],
+  },
+  'a chore said offline is dated now': {
+    file: 'upkeep-properties.test.js',
+    edits: [['src/intents.js', '{ at: Math.min(deps.capturedAt ?? deps.now, deps.now) }', '{ at: deps.now }']],
+    must: [UPKEEP_WALK],
+    rules: ['UP14 said offline, dated when said'],
+  },
+  'a second done of the day writes': {
+    file: 'upkeep-properties.test.js',
+    edits: [['src/upkeep-store.js', '    if (x.last_done_at !== null && (at <= x.last_done_at || dayOf(at, rollover) === dayOf(x.last_done_at, rollover))) skipped.push(x.id);', '    if (x.last_done_at !== null && at <= x.last_done_at) skipped.push(x.id);']],
+    must: [UPKEEP_WALK],
+    rules: ['UP6 one act, the owner\'s, back whole'],
+  },
+  'low is any row of day_energy, not today\'s': {
+    file: 'upkeep-properties.test.js',
+    edits: [['src/energy-store.js', "db.prepare('SELECT said_at FROM day_energy WHERE day = ?').get(day);", "db.prepare('SELECT said_at FROM day_energy WHERE day <= ? ORDER BY day DESC').get(day);"]],
+    must: [UPKEEP_WALK],
+    rules: ['EN5 low ends with the owner\'s day, by itself'],
+  },
+  'low is the default': {
+    file: 'energy-properties.test.js',
+    edits: [['src/next-action.js', 'export function nextAction(input, plan, obligations, freedom, energy = {}) {', 'export function nextAction(input, plan, obligations, freedom, energy = { low: true }) {']],
+    must: [ENERGY_CORPUS],
+    rules: ['EN1 off is as before'],
+  },
+  'low is applied before rung 4': {
+    file: 'energy-properties.test.js',
+    edits: [['src/next-action.js', '  if (pressing.length && !plannedHard) {', '  if (pressing.length && !plannedHard && !low) {']],
+    must: [ENERGY_CORPUS],
+    rules: ['EN3 what is owed keeps its place'],
+  },
+  // Every task with a date is owed (obligations.js classOf), so the date's own test is covered by
+  // the owed one: removing it alone changes nothing. Here a dated block gives way, owed or not.
+  'a planned block with a date gives way': {
+    file: 'energy-properties.test.js',
+    edits: [['src/next-action.js', '!light(plannedNow) && plannedNow.deadline_ts == null && !plannedOwed', '!light(plannedNow) && (plannedNow.deadline_ts != null || !plannedOwed)']],
+    must: [ENERGY_CORPUS],
+    rules: ['EN3 what is owed keeps its place'],
+  },
+  'the planned task is dropped from the alternatives': {
+    file: 'energy-properties.test.js',
+    edits: [['src/next-action.js', 'alternatives: [block, ...alternativesTo(easy.id, first)', 'alternatives: [...alternativesTo(easy.id, first)']],
+    must: [ENERGY_CORPUS],
+    rules: ['EN7 the plan is one tap away'],
+  },
+  'everything is light': {
+    file: 'energy-properties.test.js',
+    edits: [['src/energy.js', '  return leftMinutes <= small || (LIGHT_KINDS', '  return true || leftMinutes <= small || (LIGHT_KINDS']],
+    must: [ENERGY_CORPUS],
+    rules: ['EN2 low puts light first', 'EN6 easy is real and is in the plan\'s input'],
+  },
+  // The last two edits only keep the answer whole for a task that cannot be done now (its until, now).
+  'a light task is offered without being doable now': {
+    file: 'energy-properties.test.js',
+    edits: [
+      ['src/next-action.js', "[{ term: 'fits_before', at: doable(task).until }]", "[{ term: 'fits_before', at: doable(task)?.until ?? now }]"],
+      ['src/next-action.js', '    ? input.tasks.filter((t) => own(t) && light(t) && doable(t)).sort(tie)[0]', '    ? input.tasks.filter((t) => own(t) && light(t) && t.status !== \'done\').sort(tie)[0]'],
+      ['src/next-action.js', "const asTask = (task, reason) => ({ kind: 'task', task_id: task.id, title: task.title, until: doable(task).until, minutes: minutesTo(doable(task).until), reason });",
+        "const asTask = (task, reason) => ({ kind: 'task', task_id: task.id, title: task.title, until: doable(task)?.until ?? now, minutes: minutesTo(doable(task)?.until ?? now), reason });"],
+    ],
+    must: [ENERGY_CORPUS],
+    rules: ['EN6 easy is real and is in the plan\'s input'],
+  },
+  'setting low replans': {
+    file: 'upkeep-properties.test.js',
+    edits: [
+      ['src/energy-store.js', "import { act } from './journal.js';", "import { act } from './journal.js';\nimport { replan } from './scheduler.js';"],
+      ['src/energy-store.js', "  }, { makeId: deps.makeId, now: () => now });\n  return { energy: readEnergy(db, now), journal };",
+        "  }, { makeId: deps.makeId, now: () => now });\n  replan(db, 'energy.set', now, { getSettings: () => ({ horizonDays: 5 }), refreshSeries: () => 0, makeId: deps.makeId, emit: () => {} }, { inputsChanged: true });\n  return { energy: readEnergy(db, now), journal };"],
+    ],
+    must: [UPKEEP_WALK],
+    rules: ['EN4 low moves nothing', 'UP8 the plan is untouched'],
+  },
+  '"I need a break" asks for an hour': {
+    file: 'intents.test.js',
+    edits: [['src/intents.js', '{ minutes: profileValues(db).recovery.minutes, limited: null }', '{ minutes: 60, limited: null }']],
+    must: ['Phase 10: "I need a break" and "I\'m not ready" take the break\'s length from the profile'],
+  },
+  'the brief counts chores not done': {
+    file: 'briefing.test.js',
+    edits: [['src/upkeep.js', '  return `At home: ${names(today.done_today)} done.`;', '  return `At home: ${names(today.done_today)} done, ${today.session.length + today.past.length} not yet.`;']],
+    must: ['Phase 10: an evening names what was done at home and never what was not'],
   },
 };
