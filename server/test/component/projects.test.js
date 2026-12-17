@@ -349,3 +349,92 @@ describe('marks (Phase 8b Task 18)', () => {
     await remove([p.id]);
   });
 });
+
+describe('the limit where a project is made by naming it in a task (9a Task 9, AS19)', () => {
+  const projectsNamed = (name) => read((db) => db.prepare('SELECT id, status FROM projects WHERE name = ?').all(name));
+
+  test('with ask_limit at the limit: refused with the limit\'s answer, nothing written; as_idea makes an idea; force makes it active and says so; without ask_limit, as before', async () => {
+    const made = [];
+    try {
+      for (const name of ['Alpha', 'Beta', 'Gamma']) made.push(await project(name));
+      const before = await everything();
+      const refused = await send('POST', '/tasks', { title: 'Sand the boat', duration_minutes: 60, new_project: 'Boat', ask_limit: true });
+      assert.equal(refused.status, 409);
+      assert.equal(refused.data.code, 'over_limit');
+      assert.equal(refused.data.error, 'That would be 4 active projects. Your limit is 3.');
+      assert.deepEqual([refused.data.limit, refused.data.active_count, refused.data.active.map((p) => p.name)], [3, 3, ['Alpha', 'Beta', 'Gamma']]);
+      assert.match(refused.data.said, /^That would be 4 active projects; your limit is 3\./);
+      assert.deepEqual(await everything(), before, 'no row of any table, and no revision, moved');
+
+      const idea = await send('POST', '/tasks', { title: 'Sand the boat', duration_minutes: 60, new_project: 'Boat', ask_limit: true, as_idea: true });
+      assert.equal(idea.status, 200, JSON.stringify(idea.data));
+      assert.deepEqual(projectsNamed('Boat').map((p) => p.status), ['idea']);
+      made.push(projectsNamed('Boat')[0]);
+      assert.equal(idea.data.task.project_id, made[3].id);
+      assert.ok(idea.data.task.not_planned, 'said as not planned, as any task of an idea');
+      assert.equal(idea.data.journal.undoable, true);
+
+      const forced = await send('POST', '/tasks', { title: 'Plan the shed', duration_minutes: 60, new_project: 'Shed', ask_limit: true, force: true });
+      assert.equal(forced.status, 200);
+      const [shed] = projectsNamed('Shed');
+      made.push(shed);
+      assert.equal(shed.status, 'active');
+      const line = read((db) => db.prepare('SELECT reason FROM journal WHERE id = ?').get(forced.data.journal.id));
+      assert.deepEqual(JSON.parse(line.reason), { override: 'over_limit', limit: 3, active_count: 3 });
+
+      const older = await send('POST', '/tasks', { title: 'Fix the kiln', duration_minutes: 60, new_project: 'Kiln' });
+      assert.equal(older.status, 200);
+      const [kiln] = projectsNamed('Kiln');
+      made.push(kiln);
+      assert.equal(kiln.status, 'active', 'an older page: active, never refused (AS14)');
+    } finally {
+      for (const t of (await server.api('/tasks')).data) await send('DELETE', `/tasks/${t.id}`);
+      await remove(made.map((p) => p.id));
+    }
+  });
+
+  test('an existing project named: no question whatever its state; under the limit: active, no question; odd values are refused', async () => {
+    const made = [];
+    try {
+      for (const name of ['Alpha', 'Beta', 'Gamma']) made.push(await project(name));
+      made.push(await project('Kiln', { status: 'idea' }));
+      await send('PATCH', `/projects/${made[3].id}`, { status: 'paused' });
+      assert.equal(projectsNamed('Kiln')[0].status, 'paused');
+      const filed = await send('POST', '/tasks', { title: 'Glaze', duration_minutes: 30, new_project: 'kiln', ask_limit: true });
+      assert.equal(filed.status, 200);
+      assert.equal(filed.data.task.project_id, made[3].id);
+      await send('PATCH', `/projects/${made[2].id}`, { status: 'paused' });
+      const under = await send('POST', '/tasks', { title: 'Pots', duration_minutes: 30, new_project: 'Pottery', ask_limit: true });
+      assert.equal(under.status, 200);
+      made.push(...projectsNamed('Pottery'));
+      assert.deepEqual(projectsNamed('Pottery').map((p) => p.status), ['active']);
+      for (const body of [{ ask_limit: 'yes' }, { as_idea: 1 }, { force: 'true' }]) {
+        const r = await send('POST', '/tasks', { title: 'Odd', duration_minutes: 30, new_project: 'Odd', ...body });
+        assert.equal(r.status, 400, JSON.stringify(body));
+      }
+      assert.deepEqual(projectsNamed('Odd'), []);
+    } finally {
+      for (const t of (await server.api('/tasks')).data) await send('DELETE', `/tasks/${t.id}`);
+      await remove(made.map((p) => p.id));
+    }
+  });
+
+  test('undoing a pause past the limit succeeds and says the count; under it, says nothing', async () => {
+    const made = [];
+    try {
+      for (const name of ['Alpha', 'Beta', 'Gamma']) made.push(await project(name));
+      const paused = await send('PATCH', `/projects/${made[0].id}`, { status: 'paused' });
+      const quiet = await send('POST', `/journal/${paused.data.journal.id}/undo`);
+      assert.equal(quiet.status, 200);
+      assert.deepEqual(quiet.data.notes.filter((n) => /projects are active/.test(n)), []);
+      const again = await send('PATCH', `/projects/${made[0].id}`, { status: 'paused' });
+      made.push(await project('Delta'));
+      const past = await send('POST', `/journal/${again.data.journal.id}/undo`);
+      assert.equal(past.status, 200, JSON.stringify(past.data));
+      assert.ok(past.data.notes.includes('4 projects are active, over the limit of 3.'), JSON.stringify(past.data.notes));
+      assert.equal(read((db) => db.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'active'").get().n), 4);
+    } finally {
+      await remove(made.map((p) => p.id));
+    }
+  });
+});

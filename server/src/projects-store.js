@@ -11,6 +11,7 @@ import { planAfter } from './focus-sessions.js';
 import { PROJECT_COLORS } from './projects.js';
 import { STATES, workOf, nextTaskOf, limitFacts, overLimitWords, nextOf, resumeOf, resumeView, notPlannedOf, plannable, marksOf, AHEAD_DAYS } from './portfolio.js';
 import { getKv } from './plan-store.js';
+import { NOTES } from './undo.js';
 import { waitingOf, circularOf, waitView, CHAIN_MAX } from './waiting.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -415,6 +416,17 @@ export const RECENT_STOP_MS = 30 * MIN;
 
 // A task's notes released inside the act that removes it (undo.js, so an undone creation does too).
 export { releaseTaskNotes } from './undo.js';
+
+/** Phase 9: an undo that brings a project back to active past the limit is never refused; it says so. */
+export const overLimitNote = (n, limit) => `${n} projects are active, over the limit of ${limit}.`;
+NOTES.push((db, entry) => {
+  const back = db.prepare("SELECT before FROM journal_changes WHERE entry_id = ? AND tbl = 'projects' AND before IS NOT NULL").all(entry.id)
+    .some((image) => JSON.parse(image.before).status === 'active');
+  if (!back) return null;
+  const limit = profileValues(db).projects.limit;
+  const n = db.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'active'").get().n;
+  return n > limit ? overLimitNote(n, limit) : null;
+});
 
 /** A checkpoint row as the routes return it. */
 const checkpointOf = (db, id) => db.prepare('SELECT * FROM checkpoints WHERE id = ?').get(id);

@@ -19,6 +19,11 @@ export class UndoError extends Error {
 /** Verbs undone by an act of their own instead of by images (6b registers some). name → (db, entry, now, deps) => value */
 export const COMPENSATORS = new Map();
 /**
+ * What an undo says beside what it gave back, read after it (Phase 9 registers the limit on active
+ * projects): (db, entry, now) → a sentence or null. A note never refuses an undo.
+ */
+export const NOTES = [];
+/**
  * What the planner reads that no image holds and that may change after an act (6b registers the
  * focus session): (db, entry) → true when it changed since `entry`. The plan of before is then
  * not given back as it was: it is made again from the rows.
@@ -260,6 +265,7 @@ function undoNow(db, id, now, deps) {
   if (planOnly && moved && !thingsMoved(justBefore, out.schedule.blocks, now)) {
     throw new UndoError('moved_on', 'Not taken back: the plan as it was before cannot be given back now (time has moved on, or a session or a task resting holds its place). Nothing was changed.', { blocked: [] });
   }
-  const notes = moved ? [...out.notes, newTimes(moved)] : out.notes;
+  const said = NOTES.map((note) => note(db, entry, now)).filter(Boolean);
+  const notes = [...out.notes, ...(moved ? [newTimes(moved)] : []), ...said];
   return { journal: out.journal, undone: { id: entry.id, summary: entry.summary }, notes, schedule: out.schedule };
 }

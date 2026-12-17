@@ -13,14 +13,18 @@ export const CLOSED_STATES = new Set(['done', 'dropped']);
 /** Whether a task may be filed under `p` by its name: it is not finished or dropped. */
 export const openByName = (p) => !CLOSED_STATES.has(p.status);
 
+/** The project named `name` (see sameProjectName) that is not finished or dropped, or undefined. */
+export const openProjectNamed = (db, name) => db.prepare('SELECT * FROM projects ORDER BY created_at').all().find((p) => openByName(p) && sameProjectName(p.name, name));
+
 /**
- * The project named `name` (see sameProjectName) that is not finished or dropped, created when there
- * is none (active, as a project made with a task always was). → the stored row
+ * The project named `name` that is not finished or dropped, created when there is none: active, as a
+ * project made with a task always was, or in `status` (Phase 9: 'idea', asked at the limit). → the stored row
  */
-export function findOrCreateProject(db, name, { makeId, now, pick = Math.random }) {
-  const existing = db.prepare('SELECT * FROM projects ORDER BY created_at').all().find((p) => openByName(p) && sameProjectName(p.name, name));
+export function findOrCreateProject(db, name, { makeId, now, pick = Math.random, status }) {
+  const existing = openProjectNamed(db, name);
   if (existing) return existing;
   const project = { id: makeId(), name, color: PROJECT_COLORS[Math.floor(pick() * PROJECT_COLORS.length)], created_at: now };
-  db.prepare('INSERT INTO projects (id, name, color, created_at) VALUES (@id, @name, @color, @created_at)').run(project);
+  if (status) db.prepare('INSERT INTO projects (id, name, color, created_at, status, status_at) VALUES (@id, @name, @color, @created_at, @status, @created_at)').run({ ...project, status });
+  else db.prepare('INSERT INTO projects (id, name, color, created_at) VALUES (@id, @name, @color, @created_at)').run(project);
   return db.prepare('SELECT * FROM projects WHERE id = ?').get(project.id);
 }

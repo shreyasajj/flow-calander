@@ -67,3 +67,12 @@ test('a finished or dropped project is never attached to by name: a new active o
   assert.equal(findOrCreateProject(db, 'FLOW', deps).id, flow.id, 'the new one is found again');
   assert.equal(count(), 5);
 });
+
+test('9a: a project made with a task may be made an idea; an existing one is found whatever the state asked', () => {
+  const { db, deps, count } = setup();
+  const idea = findOrCreateProject(db, 'Boat', { ...deps, status: 'idea' });
+  assert.deepEqual([idea.status, idea.status_at], ['idea', 1000]);
+  assert.equal(findOrCreateProject(db, 'boat', { ...deps, status: 'idea' }).id, idea.id);
+  assert.equal(findOrCreateProject(db, 'boat', deps).status, 'idea', 'never changed by being named');
+  assert.equal(count(), 1);
+});

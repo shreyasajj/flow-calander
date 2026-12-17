@@ -32,7 +32,7 @@ import { installProjects } from './routes/projects.js';
 import { installLoops } from './routes/loops.js';
 import { installMemories } from './routes/memories.js';
 import { addMemory, findMemories } from './memory-store.js';
-import { addCheckpoint, changeProject, releaseTaskNotes, withNotPlanned } from './projects-store.js';
+import { addCheckpoint, changeProject, releaseTaskNotes, withNotPlanned, limitAnswer } from './projects-store.js';
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
 import { resetMyDay } from './reset.js';
 import { insertEvent, takeTime } from './time-off.js';
@@ -42,7 +42,7 @@ import { safeEqual } from './auth.js';
 import { validateSettings, notifyNotReady } from './settings.js';
 import { deliver, channelToken, addressChanged, originOf } from './nudge-channels.js';
 import { hoursFromWindows, applyHours } from './day-profiles.js';
-import { findOrCreateProject } from './projects.js';
+import { findOrCreateProject, openProjectNamed } from './projects.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -210,12 +210,21 @@ app.post('/api/tasks', (req, res) => {
   // new_project: a project the assistant proposed, created together with the task (or not at all).
   if (body.new_project !== undefined && typeof body.new_project !== 'string') return res.status(400).json({ error: 'Invalid project name' });
   const newProject = body.new_project?.trim().slice(0, 80);
+  // Phase 9: a page that can show the limit's question says ask_limit; as_idea and force are its answers.
+  const odd = ['ask_limit', 'as_idea', 'force'].find((k) => body[k] !== undefined && typeof body[k] !== 'boolean');
+  if (odd) return res.status(400).json({ error: `Invalid ${odd}` });
+  const made = newProject && !body.project_id && !openProjectNamed(db, newProject);
+  const limit = made && body.ask_limit && !body.as_idea ? limitAnswer(db, Date.now(), planDeps, { id: null }) : null;
+  if (limit && !body.force) return res.status(409).json(limit);
   const id = uid();
   try {
-    const acted = acting(req, res, { verb: 'task.create', summary: (t) => `${quoted(t.title)} added`, entity: { type: 'task', id } }, () => {
+    const acted = acting(req, res, {
+      verb: 'task.create', summary: (t) => `${quoted(t.title)} added`, entity: { type: 'task', id },
+      ...(limit ? { reason: { override: 'over_limit', limit: limit.limit, active_count: limit.active_count } } : {}),
+    }, () => {
       const fields = taskFromBody(db, body, {}, Date.now());
       if (newProject && !fields.project_id) {
-        fields.project_id = findOrCreateProject(db, newProject, { makeId: uid, now: Date.now() }).id;
+        fields.project_id = findOrCreateProject(db, newProject, { makeId: uid, now: Date.now(), ...(made && body.as_idea ? { status: 'idea' } : {}) }).id;
       }
       return insertTask(db, fields, { id, now: Date.now() });
     });
