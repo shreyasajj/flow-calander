@@ -5,6 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { planSchedule, horizonEndOf } from './plan.js';
 import { NOT_GOING_SQL } from './attendance.js';
 import { plannable } from './portfolio.js';
+import { waitingOf } from './waiting.js';
 import { readDayModel } from './day-profiles.js';
 import { expandWindows, expandBusy, daysBetween, dayOf, daySpan, profileFor } from './day-windows.js';
 import { startDay } from './day.js';
@@ -90,9 +91,13 @@ export function planInput(db, now, deps, options = {}) {
   // `options.active`: a project planned as if it were active (the limit's what-if, projects-store.js).
   const projects = new Map(db.prepare('SELECT id, status FROM projects').all().map((p) => [p.id, p.id === options.active ? { ...p, status: 'active' } : p]));
   const held = new Set(db.prepare('SELECT task_id FROM focus_sessions WHERE open = 1').all().map((s) => s.task_id));
+  // What waits (Phase 8b, waiting.js): derived from the open tasks read here, never stored as released.
+  // An undated task with a wait in force is not planned; the act that ends the wait plans it.
+  const open = db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all();
+  const waiting = waitingOf(open);
   const input = {
-    tasks: db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all()
-      .filter((t) => plannable(t, projects.get(t.project_id), held))
+    tasks: open
+      .filter((t) => plannable(t, projects.get(t.project_id), held, waiting))
       .map((t) => (rested[t.id] ? { ...t, earliest_start_ts: Math.max(t.earliest_start_ts ?? rested[t.id], rested[t.id]) } : t)),
     events: events.map(({ travel_before_minutes: _b, travel_after_minutes: _a, ...e }) => e),
     settings: { horizonDays },

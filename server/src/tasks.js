@@ -88,12 +88,16 @@ export function insertTask(db, fields, { id, now }) {
   const task = {
     id, ...fields, ...normalizePlanning({}, fields, fields.deadline_ts), ...normalizeTravel({}, fields), ...normalizeContext({}, fields),
     completed_at: null, created_at: now, updated_at: now, version: 1, done_at: null,
+    // What it waits on (Phase 8b, waiting.js waitFields): nothing unless the request named it.
+    waiting_on: fields.waiting_on ?? null, waiting_since: fields.waiting_since ?? null, follow_up_ts: fields.follow_up_ts ?? null, after_task_id: fields.after_task_id ?? null,
   };
   db.prepare(`INSERT INTO tasks (id, title, description, project_id, priority, duration_minutes,
       min_chunk_minutes, deadline_ts, status, category, completed_at, created_at, deadline_kind,
-      earliest_start_ts, commitment, done_minutes, updated_at, version, done_at, travel_before_minutes, travel_after_minutes, context)
+      earliest_start_ts, commitment, done_minutes, updated_at, version, done_at, travel_before_minutes, travel_after_minutes, context,
+      waiting_on, waiting_since, follow_up_ts, after_task_id)
       VALUES (@id, @title, @description, @project_id, @priority, @duration_minutes,
       @min_chunk_minutes, @deadline_ts, @status, @category, @completed_at, @created_at, @deadline_kind,
-      @earliest_start_ts, @commitment, @done_minutes, @updated_at, @version, @done_at, @travel_before_minutes, @travel_after_minutes, @context)`).run(task);
+      @earliest_start_ts, @commitment, @done_minutes, @updated_at, @version, @done_at, @travel_before_minutes, @travel_after_minutes, @context,
+      @waiting_on, @waiting_since, @follow_up_ts, @after_task_id)`).run(task);
   return task;
 }

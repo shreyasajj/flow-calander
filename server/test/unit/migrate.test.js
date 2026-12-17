@@ -950,3 +950,33 @@ test('migration 15 adds one index on checkpoints (session_id) and changes no row
   assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 15)).applied, [], 'once');
   db.close();
 });
+
+// ---------- migration 16: waiting (Phase 8b Task 15) ----------
+
+test('016 adds four columns and two indexes and changes no row', () => {
+  const db = atEleven();
+  migrate(db, MIGRATIONS.slice(0, 15));
+  db.prepare("INSERT INTO tasks (id, title, status, deadline_ts, created_at) VALUES ('w1', 'Report', 'todo', NULL, 3), ('w2', 'Draft', 'done', 99, 4)").run();
+  const before = snapshot(db);
+  assert.ok(before.rows.tasks.length >= 2);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 16)).applied, ['waiting']);
+  const after = snapshot(db);
+  assert.deepEqual(Object.keys(after.rows), Object.keys(before.rows), 'no table made or dropped');
+  for (const table of Object.keys(before.rows)) {
+    const old = before.rows[table].map((r) => Object.keys(r));
+    // A checksum of every table: every row keeps every column it had, with its value.
+    assert.deepEqual(after.rows[table].map((r, i) => Object.fromEntries(old[i].map((k) => [k, r[k]]))), before.rows[table], table);
+    assert.equal(after.rows[table].length, before.rows[table].length, table);
+  }
+  assert.deepEqual(columns(db, 'tasks').slice(-4), ['waiting_on', 'waiting_since', 'follow_up_ts', 'after_task_id']);
+  assert.deepEqual(after.rows.tasks.map((t) => [t.waiting_on, t.waiting_since, t.follow_up_ts, t.after_task_id]), before.rows.tasks.map(() => [null, null, null, null]));
+  const made = after.schema.filter((x) => !before.schema.some((y) => y.name === x.name)).map((x) => `${x.type} ${x.name}`).sort();
+  assert.deepEqual(made, ['index tasks_after', 'index tasks_waiting']);
+  const triggers = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'tasks'").all().map((t) => t.sql);
+  assert.ok(triggers.length === 3 && triggers.every((sql) => ['waiting_on', 'waiting_since', 'follow_up_ts', 'after_task_id'].every((c) => sql.includes(`'${c}'`))), 'the images of tasks hold the new columns');
+  assert.match(db.prepare('EXPLAIN QUERY PLAN SELECT id FROM tasks WHERE waiting_since IS NOT NULL').all().map((r) => r.detail).join(' '), /tasks_waiting/);
+  assert.match(db.prepare("EXPLAIN QUERY PLAN SELECT id FROM tasks WHERE after_task_id = 'x'").all().map((r) => r.detail).join(' '), /tasks_after/);
+  assert.equal(schemaVersion(db), 16);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 16)).applied, [], 'once');
+  db.close();
+});

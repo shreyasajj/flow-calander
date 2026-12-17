@@ -182,6 +182,14 @@ test('no journaled table is written with REPLACE', () => {
   assert.deepEqual(found, []);
 });
 
+test('the four columns of 016 are in the triggers of tasks (Phase 8b Task 15)', () => {
+  const db = fresh();
+  for (const op of ['insert', 'update', 'delete']) {
+    const { sql } = installed(db).find((t) => t.name === `journal_tasks_${op}`);
+    for (const column of ['waiting_on', 'waiting_since', 'follow_up_ts', 'after_task_id']) assert.ok(sql.includes(`'${column}', `), `${op}: ${column}`);
+  }
+});
+
 test('a journaled table a later migration makes: a fresh install and an upgrade from schema 8 both succeed, and its triggers exist', async () => {
   // As 6b did: a later migration makes a table, and JOURNALED names it. Migration 9 runs before the
   // table exists, so it must install what it can; the triggers are installed again after every migration.

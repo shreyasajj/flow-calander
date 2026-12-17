@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  STATES, plannable, activityOf, workOf, limitFacts, nextTaskOf, nextOf, sentencesOf, resumeOf, resumeWords, resumeView, overLimitWords, stateWords, listWords,
+  STATES, plannable, notPlannedOf, activityOf, workOf, limitFacts, nextTaskOf, nextOf, sentencesOf, resumeOf, resumeWords, resumeView, overLimitWords, stateWords, listWords,
   keptWords, KEPT_AS_THOUGHT, nothingNotedWords, NO_SUCH_PROJECT, manyWords, matchProject, FINISH_MINUTES, NEXT_MAX,
 } from '../../src/portfolio.js';
 import { NEVER } from '../../src/nudge-words.js';
@@ -32,6 +32,44 @@ test('what is planned: no project, an active project, a date, or a session holds
   assert.equal(plannable(task('t'), undefined, none), true, 'no project');
   assert.equal(plannable(task('t', { project_id: 'gone' }), undefined, none), true, 'a project no longer there');
   assert.deepEqual(STATES, ['idea', 'active', 'paused', 'done', 'dropped']);
+});
+
+// Phase 8b Task 15: the rule gains `waiting` (default empty): every 8a case reads as before.
+test('with no waiting set plannable answers as it did for every generated case of 8a', () => {
+  const rule8a = (t, p, held) => !t.project_id || !p || p.status === 'active' || t.deadline_ts != null || held.has(t.id);
+  let cases = 0;
+  for (let seed = 1; seed <= 300; seed++) {
+    const c = generated(seed);
+    const held = new Set(c.tasks.filter(() => c.rnd() < 0.2).map((t) => t.id));
+    for (const t of c.tasks) {
+      const p = c.projects.find((x) => x.id === t.project_id);
+      assert.equal(plannable(t, p, held), rule8a(t, p, held), `seed ${seed} ${t.id}`);
+      assert.equal(plannable(t, p, held, new Set()), rule8a(t, p, held), `seed ${seed} ${t.id}`);
+      assert.deepEqual(notPlannedOf(t, p, held, new Map()), notPlannedOf(t, p, held), `seed ${seed} ${t.id}`);
+      cases += 1;
+    }
+  }
+  assert.ok(cases > 1000, String(cases));
+});
+
+test('a waiting task is not planned; with a date it is; with its session open it is', () => {
+  const waiting = new Set(['t']);
+  const none = new Set();
+  const active = project('p');
+  const paused = project('p', { status: 'paused' });
+  assert.equal(plannable(task('t'), undefined, none, waiting), false, 'no project, waiting');
+  assert.equal(plannable(task('t', { project_id: 'p' }), active, none, waiting), false, 'an active project, waiting');
+  assert.equal(plannable(task('t', { deadline_ts: NOW + DAY }), undefined, none, waiting), true, 'a date is never hidden by a wait');
+  assert.equal(plannable(task('t', { project_id: 'p', deadline_ts: NOW + DAY }), paused, none, waiting), true);
+  assert.equal(plannable(task('t'), undefined, new Set(['t']), waiting), true, 'held by its session');
+  assert.equal(plannable(task('u'), undefined, none, waiting), true, 'another task');
+  // Why, on the task: waiting first; with its project also not active, the project beside it.
+  assert.deepEqual(notPlannedOf(task('t'), undefined, none, waiting), { reason: 'waiting' });
+  assert.deepEqual(notPlannedOf(task('t', { project_id: 'p' }), active, none, waiting), { reason: 'waiting' });
+  assert.deepEqual(notPlannedOf(task('t', { project_id: 'p' }), paused, none, waiting), { reason: 'waiting', project: { id: 'p', name: 'p' } });
+  assert.equal(notPlannedOf(task('t', { deadline_ts: NOW }), undefined, none, waiting), null);
+  assert.equal(notPlannedOf(task('t', { status: 'done' }), undefined, none, waiting), null);
+  assert.deepEqual(notPlannedOf(task('u', { project_id: 'p' }), paused, none, waiting), { reason: 'project_paused', project: { id: 'p', name: 'p' } });
 });
 
 // ---------- the list's facts ----------

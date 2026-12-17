@@ -906,3 +906,55 @@ test('activating again plans them again', () => {
     assert.equal(minutes(again.blocks), minutes(first.blocks), id);
   }
 });
+
+// ---------- Phase 8b Task 15: what waits without a date is not planned ----------
+
+const wait = (db, id, fields) => db.prepare(`UPDATE tasks SET waiting_on = @waiting_on, waiting_since = @waiting_since, follow_up_ts = @follow_up_ts, after_task_id = @after_task_id WHERE id = @id`)
+  .run({ waiting_on: null, waiting_since: 1, follow_up_ts: null, after_task_id: null, ...fields, id });
+const blocksOf = (plan, id) => plan.blocks.filter((b) => b.task_id === id);
+
+test('a task waiting on a person has no block after the replan; its dated twin keeps its block, its obligation row and its last call', () => {
+  const seen = {};
+  for (const waits of [false, true]) {
+    const { db, deps } = setup({ tasks: [{ id: 'plain', duration_minutes: 120 }, { id: 'dated', duration_minutes: 90, deadline_ts: at(2, 17) }] });
+    db.prepare("UPDATE tasks SET deadline_kind = 'hard' WHERE id = 'dated'").run();
+    const first = replan(db, 'task.changed', at(2, 9), deps);
+    assert.ok(blocksOf(first, 'plain').length && blocksOf(first, 'dated').length);
+    if (waits) for (const id of ['plain', 'dated']) wait(db, id, { waiting_on: 'Sam', follow_up_ts: at(3, 10) });
+    const after = replan(db, 'task.wait', at(2, 14), deps, { inputsChanged: true });
+    assert.equal(blocksOf(after, 'plain').length > 0, !waits, `waiting ${waits}: the undated one`);
+    assert.deepEqual(after.issues.filter((i) => i.task_id === 'plain'), [], 'not reported as without room: it is not asked for');
+    const { input, obligations, wanted } = wantedAt(db, at(2, 14), deps);
+    assert.ok(input.tasks.some((t) => t.id === 'dated'));
+    const row = obligations.find((o) => o.id === 'dated');
+    const call = wanted.find((w) => w.kind === 'last_call' && w.subject.id === 'dated');
+    seen[waits] = { blocks: blocksOf(after, 'dated').map((b) => [b.start_ts, b.end_ts]), row: { class: row.class, latest_start: row.latest_start, state: row.state }, call: call && { key: call.key, level: call.level, due_at: call.due_at } };
+  }
+  assert.ok(seen.false.call, 'a last call is wanted');
+  assert.deepEqual(seen.true, seen.false, 'the dated task waits and is planned, owed and announced as before');
+});
+
+test('a task after an open task has no block; when that task is marked done the same replan gives it one', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'draft', duration_minutes: 60 }, { id: 'review', duration_minutes: 60 }] });
+  wait(db, 'review', { after_task_id: 'draft' });
+  const first = replan(db, 'task.changed', at(0, 8), deps, { inputsChanged: true });
+  assert.deepEqual(blocksOf(first, 'review'), []);
+  assert.ok(blocksOf(first, 'draft').length);
+  db.prepare("UPDATE tasks SET status = 'done', completed_at = ? WHERE id = 'draft'").run(at(0, 8));
+  const after = replan(db, 'task.changed', at(0, 8), deps, { inputsChanged: true });
+  assert.ok(blocksOf(after, 'review').length, 'released by the act that finished what it waited on');
+  // Open again: it waits again, in that replan.
+  db.prepare("UPDATE tasks SET status = 'todo', completed_at = NULL WHERE id = 'draft'").run();
+  assert.deepEqual(blocksOf(replan(db, 'task.changed', at(0, 8), deps, { inputsChanged: true }), 'review'), []);
+});
+
+test('two tasks after each other are both planned', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'a', duration_minutes: 60 }, { id: 'b', duration_minutes: 60 }, { id: 'c', duration_minutes: 60 }] });
+  wait(db, 'a', { after_task_id: 'b' });
+  wait(db, 'b', { after_task_id: 'a' });
+  wait(db, 'c', { after_task_id: 'a' });
+  const plan = replan(db, 'task.changed', at(0, 8), deps, { inputsChanged: true });
+  assert.ok(blocksOf(plan, 'a').length && blocksOf(plan, 'b').length, 'a circle blocks nothing');
+  assert.deepEqual(blocksOf(plan, 'c'), [], 'a task into the circle waits on an open task');
+  assert.deepEqual(planInput(db, at(0, 8), deps).tasks.map((t) => t.id).sort(), ['a', 'b']);
+});

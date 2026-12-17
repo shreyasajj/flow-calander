@@ -18,23 +18,32 @@ const SPOKEN_NEXT_WORDS = 25;
 const PRIORITY_ORDER = ['asap', 'high', 'medium', 'low'];
 const OPEN = new Set(['todo', 'in_progress']);
 
+const NONE = new Set();
+
 /**
- * Whether a task is handed to the planner: one with no project (or a project no longer there), of an
- * active project, with a date (a date is never hidden, whatever the state), or held by a session
- * (`held`: the task of the open session, running or paused; a task resting after a stop is not held).
+ * Whether a task is handed to the planner: one with a date (a date is never hidden, whatever the
+ * state or the wait), one held by a session (`held`: the task of the open session, running or paused;
+ * a task resting after a stop is not held), or else one with no wait in force (`waiting`, Phase 8b:
+ * ids, from waiting.js waitingOf; empty by default, so every 8a caller reads as before) with no
+ * project (or a project no longer there) or of an active project.
  */
-export const plannable = (task, project, held) => !task.project_id || !project || project.status === 'active' || task.deadline_ts != null || held.has(task.id);
+export const plannable = (task, project, held, waiting = NONE) => held.has(task.id) || task.deadline_ts != null
+  || (!waiting.has(task.id) && (!task.project_id || !project || project.status === 'active'));
 
 const isOpen = (task) => OPEN.has(task.status);
 
 /**
- * Why an open task is not planned (review H2), or null: it has no date, its project is not active,
- * and it is not the open session's (`held`). → { reason: 'project_paused' | 'project_idea' |
- * 'project_done' | 'project_dropped', project: { id, name } } | null
+ * Why an open task is not planned (review H2), or null: it has no date, it is not the open session's
+ * (`held`), and a wait in force (`waiting`, Phase 8b) or its project not being active keeps it out.
+ * A wait is said first; with its project also not active, the project is kept beside it (so an 8a page
+ * prints its true sentence). → { reason: 'waiting', project? } | { reason: 'project_paused' |
+ * 'project_idea' | 'project_done' | 'project_dropped', project: { id, name } } | null
  */
-export function notPlannedOf(task, project, held) {
-  if (!isOpen(task) || !project || plannable(task, project, held)) return null;
-  return { reason: `project_${project.status}`, project: { id: project.id, name: project.name } };
+export function notPlannedOf(task, project, held, waiting = NONE) {
+  if (!isOpen(task) || plannable(task, project, held, waiting)) return null;
+  const named = project && project.status !== 'active' ? { project: { id: project.id, name: project.name } } : {};
+  if (waiting.has(task.id)) return { reason: 'waiting', ...named };
+  return { reason: `project_${project.status}`, ...named };
 }
 const NOT_ACTIVE_SAID = { paused: 'is paused', idea: 'is an idea', done: 'is finished', dropped: 'is dropped' };
 
