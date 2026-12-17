@@ -48,6 +48,8 @@ const localDay = (t) => {
 };
 const subjectKey = (r) => (r.subject_type == null ? null : `${r.subject_type}:${r.subject_id}`);
 
+/** facts.waits from the seeded follow-ups: each task waits on its person (review M5). */
+const inForce = (waits) => new Map(waits.map((w) => [w.task_id, { on: w.on, after: null }]));
 /** Sounding deliveries per seed and owner's day, by level: the noise figure, over rows other than follow-ups (as before Phase 8b). */
 const noise = { 0: [], 1: [], 2: [], 3: [], all: [] };
 /** The same over every row, follow-ups included (Task 16, step 2). */
@@ -160,7 +162,8 @@ function walkOne(i, seed, options) {
     blocks = result.blocks;
     const obligations = obligationsOf(input, result, { checks: 8, wholePlans: 0, confirm: 0 });
     const whys = new Map();
-    const facts = { input, plan: result, obligations, unknowns: [], lead: LEAD, session: held, resting: {}, waiting: waits, onConfirm: (x) => whys.set(x.task_id, x) };
+    // The seeded waits are waits in force too (review M5): their tasks are not up next nor "a good time to start".
+    const facts = { input, plan: result, obligations, unknowns: [], lead: LEAD, session: held, resting: {}, waiting: waits, waits: inForce(waits), onConfirm: (x) => whys.set(x.task_id, x) };
     const wanted = wantedNudges(facts);
     const again = wantedNudges(facts);
     if (i % 4 === 0) {
@@ -315,7 +318,7 @@ function walkOne(i, seed, options) {
       const fPlan = planSchedule({ ...fInput, previous: fBlocks, options: false, ...(fHeld ? { session: fHeld } : {}), makeId: () => `f${++fid}` });
       fBlocks = fPlan.blocks;
       const fObl = obligationsOf(fInput, fPlan, { checks: 8, wholePlans: 0, confirm: 0 });
-      const fWanted = wantedNudges({ input: fInput, plan: fPlan, obligations: fObl, unknowns: [], lead: LEAD, session: fHeld, resting: {}, waiting: waits });
+      const fWanted = wantedNudges({ input: fInput, plan: fPlan, obligations: fObl, unknowns: [], lead: LEAD, session: fHeld, resting: {}, waiting: waits, waits: inForce(waits) });
       const dueIds = new Set(fWanted.filter((w) => w.due_at <= t && HELD_UNWORKABLE.has(w.kind)).map((w) => w.subject.id));
       const fDoable = doableTasks(fInput, fPlan, fObl, fInput.tasks.filter((x) => dueIds.has(x.id)));
       const fContext = contextOf({ input: fInput, night, session: fHeld, quietUntil }, t);

@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
-import { get, post } from '../api.js';
+import { get, patch, post } from '../api.js';
 import Session, { ResumeLine } from './Session.jsx';
 import { NudgeLine, InTheWay } from './Nudges.jsx';
 import { Brief } from './Reach.jsx';
 import Loops from './Loops.jsx';
 import {
   MIN, fmtWhen, describeAction, describeCurrent, describeFreedom, describeBoundary, describeUnknown, describeCaution,
-  describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, describeTaken, timeLeft, setWhenZone, freeCountsDown, describeWaiting,
+  describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, describeTaken, timeLeft, setWhenZone, freeCountsDown, describeWaiting, arrivedWords,
 } from '../utils.js';
 
 /** The countdown and the "until" words follow the clock: once a minute, on this device only (no request). */
@@ -187,6 +187,7 @@ export default function Today({
   canLoops = false, loopsAsked = 0, onOpenProject,
 }) {
   const [startNote, setStartNote] = useState(null);
+  const [hereNote, setHereNote] = useState(null);
   const clock = useMinute();
   // Every time is said on the clock the server plans by (`zone`, a newer server; else this device's).
   setWhenZone(today.zone);
@@ -219,6 +220,17 @@ export default function Today({
   const commitment = describeCommitment(today.next_commitment, now);
   const open = describeOpen(today.freedom);
   const waits = (!session || taskNow !== sessionTask) ? describeWaiting(action?.waiting, { now, deadline: taskMap?.[taskNow]?.deadline_ts }) : null;
+  // It's here (8b): what the recommended task waits on arrived; the reply says what it waits on still, if anything.
+  const here = waits && action.waiting.on && !action.waiting.circular && !offline ? async () => {
+    setHereNote(null);
+    try {
+      const reply = await patch(`/tasks/${taskNow}`, { waiting_on: null });
+      setHereNote(arrivedWords(action.title, action.waiting.on, reply?.task));
+      onChanged?.();
+    } catch (e) {
+      setHereNote(e instanceof TypeError ? 'Flow could not reach the server. Nothing was changed.' : `Couldn't update it: ${e.message}`);
+    }
+  } : undefined;
   return (
     <section className="today" aria-label="Today">
       <header className="today-header">
@@ -256,7 +268,13 @@ export default function Today({
         {/* From 8a (`canProjects`): where the next action's task was left, folded, under it. */}
         {canProjects && (!session || taskNow !== sessionTask) && <ResumeLine resume={today.next_action?.resume} now={now} />}
         {/* From 8b: the recommended task waits (it has a date, or its session is open): said under it. */}
-        {waits && <p className="hint waiting-hint">{waits}</p>}
+        {waits && (
+          <p className="hint waiting-hint">
+            {waits}
+            {here && <> <button type="button" className="btn small" onClick={here}>It's here</button></>}
+          </p>
+        )}
+        {hereNote && <p className="hint" role="status">{hereNote}</p>}
         {startNote && <p className="hint">{startNote}</p>}
         {alternatives.length > 0 && (
           <ul className="today-alts">

@@ -16,7 +16,7 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
 /** The terms of a nudge's reason: those of next_action.reason and six of its own (`waiting`: Phase 8b). */
-export const TERMS = [...NEXT_TERMS, 'latest_start', 'starts', 'pinned', 'owed_done', 'inbox_open', 'waiting'];
+export const TERMS = [...NEXT_TERMS, 'latest_start', 'starts', 'pinned', 'owed_done', 'inbox_open', 'waiting', 'waits'];
 /** The kinds of nudge (closed). `follow_up`: Phase 8b, the time the owner gave to ask about a wait. */
 export const KINDS = ['leave', 'up_next', 'start', 'last_call', 'at_risk', 'day_clear', 'message', 'follow_up'];
 /** A last call is said this long before the latest start. */
@@ -84,7 +84,7 @@ const factOf = (t) => (t.deadline_ts == null ? null : String(t.deadline_ts));
  * A due_at before now is now. Nothing is wanted about a subject whose own time has passed.
  */
 export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
-  const { input, plan, obligations, unknowns = [], lead = 0, resting = {}, unattended = new Set() } = facts;
+  const { input, plan, obligations, unknowns = [], lead = 0, resting = {}, unattended = new Set(), waits = new Map() } = facts;
   const { now } = input;
   const end = now + horizonMs;
   const tasks = new Map(input.tasks.map((t) => [t.id, t]));
@@ -133,7 +133,8 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
   // resting task.
   for (const b of plan.blocks) {
     const task = tasks.get(b.task_id);
-    if (b.locked || b.start_ts + UP_NEXT_LATE_MS <= now || quietAbout(task) || resting[task.id] !== undefined) continue;
+    // A task that waits is not up next: the owner cannot do it yet (review M5).
+    if (b.locked || b.start_ts + UP_NEXT_LATE_MS <= now || quietAbout(task) || resting[task.id] !== undefined || waits.has(task.id)) continue;
     if (held && b.start_ts < held.until) continue;
     if (plan.blocks.some((x) => x.task_id === b.task_id && x.id !== b.id && x.end_ts === b.start_ts)) continue;
     const dated = task.deadline_ts != null;
@@ -154,6 +155,10 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     const subject = { type: 'task', id: task.id };
     const key = (kind) => `${kind}:${task.id}:${task.deadline_ts}`;
     const meets = o.state === 'due_to_start' || o.state === 'protected';
+    // A dated task that waits keeps its last call and its "no longer fits" (its date is at stake), each
+    // saying what it waits on; "a good time to start" is not said while it waits (review M5).
+    const wait = waits.get(task.id);
+    const waitTerm = wait ? [{ term: 'waits', on: wait.on ?? null, after: wait.after ?? null }] : [];
     // The last call of a fixed date: at stake whatever the planner confirms, so always said, never
     // silenced by Not now and never held as not workable; only its loudness follows the confirmation
     // (review E9): confirmed, level 3 a margin before; unconfirmed, level 2 with "about", one margin
@@ -178,13 +183,13 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
           // at its own time (earlier or later than the quick check's: the row moves, its key stays);
           // confirmed only when the unconfirmed time has come, it moves to its own.
           due_at: atOnce ? now : latest - LAST_CALL_MS - (confirmed === null ? ABOUT_EARLIER_MS : 0), expires_at: latest,
-          reason: [{ term: 'latest_start', at: latest, ...(atOnce ? { now: true, firm } : {}) }, deadlineTerm(task)],
+          reason: [{ term: 'latest_start', at: latest, ...(atOnce ? { now: true, firm } : {}) }, deadlineTerm(task), ...waitTerm],
         };
       }
     }
     // Its start: a good time to begin, said only when it comes well before the last call (else the
     // last call says it), and no later than that; "room to spare" only with a margin.
-    if (meets && o.recommended_start !== null && o.remaining_minutes > 0 && !(call && o.recommended_start > call.due_at - START_GAP_MS)) {
+    if (!wait && meets && o.recommended_start !== null && o.remaining_minutes > 0 && !(call && o.recommended_start > call.due_at - START_GAP_MS)) {
       const own = plan.blocks.some((b) => b.task_id === o.id && b.start_ts <= o.recommended_start && o.recommended_start < b.end_ts);
       if (o.state === 'due_to_start' || (o.recommended_start > now && !own)) {
         add({
@@ -200,7 +205,7 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
       add({
         key: key('at_risk'), kind: 'at_risk', subject, fact: factOf(task), level: 3, estimated: false,
         due_at: now, expires_at: o.deadline_ts,
-        reason: [{ term: 'at_risk', short_minutes: o.short_minutes, options: issue?.options?.length ?? 0 }, deadlineTerm(task)],
+        reason: [{ term: 'at_risk', short_minutes: o.short_minutes, options: issue?.options?.length ?? 0 }, deadlineTerm(task), ...waitTerm],
       });
     }
   }

@@ -574,6 +574,34 @@ describe('<Today> the recommended task waits (a server from 8b on)', () => {
     render(<Today today={todayInfo(now)} taskMap={taskMap} onOpenTask={() => {}} />);
     expect(screen.queryByText(/Waits on/)).toBeNull();
   });
+
+  it("review M5: It's here beside the hint ends the wait; the reply says what it waits for now; none offline, for a wait on a task alone or a circle", async () => {
+    const now = Date.now();
+    const onChanged = vi.fn();
+    const next = (waiting) => todayInfo(now, { next_action: { ...todayInfo(now).next_action, waiting } });
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': { task: { id: 't1', title: 'Write report' } } } });
+    const { rerender } = render(<Today today={next(waitingOf(now))} onOpenTask={() => {}} onChanged={onChanged} />);
+    await userEvent.click(screen.getByRole('button', { name: "It's here" }));
+    expect(server.calls.at(-1)).toMatchObject({ method: 'PATCH', path: '/tasks/t1', body: { waiting_on: null } });
+    expect(screen.getByText('“Write report” no longer waits.')).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    installFakeServer({ routes: { 'PATCH /tasks/t1': { task: { id: 't1', waiting: waitingOf(now, { on: null, since: null, after: { id: 't9', title: 'Order parts' } }) } } } });
+    await userEvent.click(screen.getByRole('button', { name: "It's here" }));
+    expect(screen.getByText('“Write report” no longer waits on Sam. After “Order parts”.')).toBeInTheDocument();
+    installFakeServer({ routes: { 'PATCH /tasks/t1': fail(409, 'This task was changed somewhere else') } });
+    await userEvent.click(screen.getByRole('button', { name: "It's here" }));
+    expect(screen.getByText("Couldn't update it: This task was changed somewhere else")).toBeInTheDocument();
+    installFakeServer({ routes: { 'PATCH /tasks/t1': () => { throw new TypeError('Failed to fetch'); } } });
+    await userEvent.click(screen.getByRole('button', { name: "It's here" }));
+    expect(screen.getByText('Flow could not reach the server. Nothing was changed.')).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledTimes(2);
+    rerender(<Today today={next(waitingOf(now))} offline onOpenTask={() => {}} />);
+    expect(screen.queryByRole('button', { name: "It's here" })).toBeNull();
+    rerender(<Today today={next(waitingOf(now, { on: null, after: { id: 't9', title: 'Order parts' } }))} onOpenTask={() => {}} />);
+    expect(screen.queryByRole('button', { name: "It's here" })).toBeNull();
+    rerender(<Today today={next(waitingOf(now, { circular: true, after: { id: 't9', title: 'Order parts' } }))} onOpenTask={() => {}} />);
+    expect(screen.queryByRole('button', { name: "It's here" })).toBeNull();
+  });
 });
 
 describe('<Today> "Am I forgetting anything?" (a server from 8b on, can.loops)', () => {

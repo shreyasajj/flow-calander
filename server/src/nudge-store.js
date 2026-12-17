@@ -19,7 +19,7 @@ import { UndoError, COMPENSATORS } from './undo.js';
 import { startSession, closeFor, planAfter, SessionError } from './focus-sessions.js';
 import { dayWords } from './words.js';
 import { channelStatus, channelOf, routeFor, speakFor, waitingOf, moveWaiting } from './nudge-channels.js';
-import { waitFields, waitSummary, releaseSummary, followUpSummary } from './waiting.js';
+import { waitFields, waitSummary, releaseSummary, followUpSummary, waitingOf as waitsInForce } from './waiting.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -109,7 +109,14 @@ export function wantedAt(db, now, deps, { onError } = {}) {
   const { input, plan, profile, obligations, unknowns } = facts;
   const unattended = unattendedOf(db);
   const waiting = followUpsOf(db);
-  return { ...facts, session, wanted: wantedNudges({ input, plan, obligations, unknowns, lead: profile.nudge.lead * MIN, session, resting: rested, unattended, waiting, onError }) };
+  const waits = waitsOf(db);
+  return { ...facts, session, wanted: wantedNudges({ input, plan, obligations, unknowns, lead: profile.nudge.lead * MIN, session, resting: rested, unattended, waiting, waits, onError }) };
+}
+
+/** The waits in force (waiting.js waitingOf over the open tasks): task id → { on, after: the awaited title | null }. */
+function waitsOf(db) {
+  const open = db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all();
+  return new Map([...waitsInForce(open)].map(([id, w]) => [id, { on: w.on, after: w.after?.title ?? null }]));
 }
 
 /** The last failure of a pass, or of a plan inside one, kept for GET /api/status: kv nudges_failed = { at, error (its class) }. */

@@ -67,7 +67,26 @@ export function nudgeWords(kind, reason, { now, titles = {}, subject = null, est
   const deadline = term(reason, 'deadline');
   const due = deadline ? dayAndTime(deadline.deadline_ts, now) : null;
   const words = TEMPLATES[kind](reason, { now, name, due, deadline, estimated });
-  return { ...words, actions: actionsOf(kind) };
+  const waits = term(reason, 'waits');
+  return { ...words, ...(waits ? { detail: withWaits(words.detail, waits) } : {}), actions: actionsOf(kind) };
+}
+
+/**
+ * A detail with what its task waits on after it (review M5: a dated task that waits is still told
+ * its last call and that its date no longer fits, and is told that it waits): "It waits on Sam." or
+ * "It waits until ‘Draft’ is done.", the name cut to keep the detail within LIMITS.detail; "It waits."
+ * when nothing of it fits.
+ */
+function withWaits(detail, { on = null, after = null }) {
+  const room = LIMITS.detail - detail.length;
+  const fit = (text, wrap) => {
+    const left = room - wrap('').length;
+    if (left < 4) return null;
+    const t = String(text).replace(/\s+/g, ' ').trim();
+    return wrap(t.length > left ? `${t.slice(0, left - 1)}…` : t);
+  };
+  const said = on != null ? fit(on, (x) => ` It waits on ${x}.`) : fit(after, (x) => ` It waits until ‘${x}’ is done.`);
+  return `${detail}${said ?? (room >= 10 ? ' It waits.' : '')}`;
 }
 
 /** The buttons a kind offers: [{ verb, title }]. */

@@ -43,6 +43,15 @@ test('each row of the table of words', () => {
   assert.deepEqual(say('at_risk', [{ term: 'at_risk', short_minutes: 2400, options: 0 }, FRIDAY], { subject: task('r') }).slice(1),
     ['A fixed date is 40 hours short. Open Flow to see what is in the way.', '‘Report’ is 40 hours short of Friday 12 PM. Open Flow to see what is in the way.']);
   assert.equal(say('at_risk', [{ term: 'at_risk', short_minutes: 100, options: 1 }, FRIDAY], { subject: task('r') })[2], '‘Report’ is about 2 hours short of Friday 12 PM. Open Flow for a way to fix it.');
+  // Review M5: a dated task that waits is told so after its last call and its "no longer fits"; the body names nobody.
+  const SAM = { term: 'waits', on: 'Sam', after: null };
+  assert.deepEqual(say('last_call', [{ term: 'latest_start', at: at(0, 15, 40) }, FRIDAY, SAM], { subject: task('r') }),
+    ['The last moment to start', 'Starting by 3:40 PM keeps a fixed date. After that it does not fit.', 'Starting ‘Report’ by 3:40 PM keeps Friday 12 PM. After that it does not fit. It waits on Sam.']);
+  assert.equal(say('at_risk', [{ term: 'at_risk', short_minutes: 30, options: 1 }, FRIDAY, { term: 'waits', on: null, after: 'Draft' }], { subject: task('r') })[2],
+    '‘Report’ is 30 minutes short of Friday 12 PM. Open Flow for a way to fix it. It waits until ‘Draft’ is done.');
+  const crowded = nudgeWords('last_call', [{ term: 'latest_start', at: at(0, 15, 40) }, FRIDAY, { term: 'waits', on: 'Dr Ann Smith-Jones of the county planning office', after: null }], { now: NOW, titles: { r: 'y'.repeat(200) }, subject: task('r'), estimated: true });
+  assert.ok(crowded.detail.length <= LIMITS.detail && / It waits(?: on .*…)?\.$/.test(crowded.detail), crowded.detail);
+  assert.ok(nudgeWords('at_risk', [{ term: 'at_risk', short_minutes: 30, options: 1 }, FRIDAY, SAM], { now: NOW, titles: { r: 'y'.repeat(200) }, subject: task('r') }).detail.length <= LIMITS.detail);
   assert.deepEqual(say('day_clear', []), ['Nothing more is owed today', 'The rest of today is yours.', 'The rest of today is yours.']);
   assert.deepEqual(say('day_clear', [{ term: 'inbox_open', count: 2 }])[2], 'The rest of today is yours. 2 things in the inbox are not sorted.');
   assert.deepEqual(say('day_clear', [{ term: 'inbox_open', count: 1 }])[2], 'The rest of today is yours. One thing in the inbox is not sorted.');
@@ -106,8 +115,9 @@ function* everySentence() {
       leave: [[{ term: 'leave_by', at: t, start_ts: t + 600000 }], [{ term: 'starts', start_ts: t, end_ts: t + 600000 }], [{ term: 'pinned' }, { term: 'starts', start_ts: t + 60000, end_ts: t }], [{ term: 'pinned' }, { term: 'leave_by', at: t, start_ts: t }]],
       up_next: [[{ term: 'planned_next', start_ts: t, end_ts: t + 7200000 }, deadline], [{ term: 'planned_next', start_ts: t, end_ts: t + 60000 }]],
       start: [[{ term: 'past_recommended_start', at: t }, deadline]],
-      last_call: [[{ term: 'latest_start', at: t }, deadline]],
-      at_risk: [0, 1, 2, 12].map((options) => [{ term: 'at_risk', short_minutes: 1 + i * 37, options }, deadline]),
+      last_call: [[{ term: 'latest_start', at: t }, deadline], [{ term: 'latest_start', at: t }, deadline, { term: 'waits', on: 'Sam', after: null }],
+        [{ term: 'latest_start', at: t + 60000 }, deadline, { term: 'waits', on: null, after: title || 'Draft' }]],
+      at_risk: [0, 1, 2, 12].map((options) => [{ term: 'at_risk', short_minutes: 1 + i * 37, options }, deadline, ...(options === 2 ? [{ term: 'waits', on: 'w '.repeat(60), after: null }] : [])]),
       day_clear: [[], [{ term: 'inbox_open', count: i }]],
       message: [[{ tone: 'info' }]],
       follow_up: [[{ term: 'waiting', on: 'Sam', since: t - 86400000 }]],

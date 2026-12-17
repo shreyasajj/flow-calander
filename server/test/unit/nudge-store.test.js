@@ -1077,6 +1077,18 @@ test('review M4: Ask in a week on an expired row is carried out while its time i
   assert.equal(unnamed.said, 'This waits, and its follow-up was set to another time since. Open Flow to change it.');
 });
 
+test('review M5: a dated task that waits on Sam is not up next and has no "good time to start"; its last call says it waits', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report', duration_minutes: 120, deadline_ts: T0 + 6 * H, deadline_kind: 'hard' }] });
+  waitOn(db, T0 - 30 * MIN, deps, 'report', { waiting_on: 'Sam' });
+  for (let t = T0; t <= T0 + 4 * H; t += 15 * MIN) pass(db, t, deps);
+  const kinds = [...new Set(rows(db).filter((r) => r.subject_id === 'report').map((r) => r.kind))];
+  assert.ok(!kinds.includes('up_next') && !kinds.includes('start'), kinds.join());
+  const call = byKind(db, 'last_call')[0];
+  assert.ok(call, 'its last call is said');
+  assert.match(call.detail, / It waits on Sam\.$/);
+  assert.doesNotMatch(call.body, /Sam/, 'the body names nobody');
+});
+
 test('review M3: a follow-up said for Sam does not release a wait changed to Bob', () => {
   const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
   waits(db, deps, 'report', T0 + H);

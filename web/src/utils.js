@@ -393,6 +393,16 @@ export function describeWaiting(w, { now = Date.now(), deadline = null } = {}) {
   return [head, ...tail].join(' · ');
 }
 
+/**
+ * What "It's here" did, from the task in the reply (PATCH, a server from 8b on): it no longer waits, or, when it
+ * comes after another task too, what it waits for now.
+ */
+export function arrivedWords(title, on, task) {
+  const w = task?.waiting;
+  if (!w) return `${quoted(title)} no longer waits.`;
+  return `${quoted(title)} no longer waits on ${on}. ${describeWaiting(w)}.`;
+}
+
 /** Each refusal of a wait the server names at its field (400 `fields`), in words. */
 const WAIT_REFUSALS = {
   waiting_on: { invalid: 'Say who or what, in up to 120 characters.' },

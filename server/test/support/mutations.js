@@ -654,4 +654,10 @@ export const MUTATIONS = {
     must: ['review M4: It\'s here pressed after the row expired or was withdrawn is carried out while the wait holds, and undone whole',
       'review M4: Ask in a week on an expired row is carried out while its time is the one it named; moved since, it says it waits and to open Flow'],
   },
+  'a task that waits is up next': {
+    file: 'nudges.test.js',
+    edits: [['src/nudges.js', " || resting[task.id] !== undefined || waits.has(task.id)) continue;", " || resting[task.id] !== undefined) continue;"],
+      ['src/nudges.js', '    if (!wait && meets && o.recommended_start', '    if (meets && o.recommended_start']],
+    must: ['review M5: a task that waits is not up next and not "a good time to start"; its last call and "no longer fits" say what it waits on'],
+  },
 };

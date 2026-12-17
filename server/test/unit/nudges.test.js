@@ -281,6 +281,31 @@ test('a hard date the plan misses: at_risk and no start, no last call', () => {
   assert.ok(risk[0].reason[0].short_minutes > 0);
 });
 
+test('review M5: a task that waits is not up next and not "a good time to start"; its last call and "no longer fits" say what it waits on', () => {
+  const sam = new Map([['report', { on: 'Sam', after: null }]]);
+  // Up next: held while it waits.
+  const blocks = [block('r1', 'report', at(0, 14), at(0, 15))];
+  const dated = task('report', { deadline_ts: at(4, 12), deadline_kind: 'soft' });
+  assert.deepEqual(kinds(want(input({ tasks: [dated] }), plan({ blocks }))), ['up_next']);
+  assert.deepEqual(want(input({ tasks: [dated] }), plan({ blocks }), { waits: sam }), []);
+  // A good time to start: held; the last call stays, with the wait in its reason.
+  const report = task('report', { duration_minutes: 120, deadline_ts: at(3, 12), deadline_kind: 'hard' });
+  const o = { type: 'task', id: 'report', title: 'report', deadline_ts: at(3, 12), deadline_kind: 'hard', remaining_minutes: 120, margin_minutes: 0,
+    state: 'protected', latest_start: at(3, 10), recommended_start: at(3, 8), short_minutes: 0, planned_start: null, planned_end: null };
+  const of = (waits) => wantedNudges({ input: input({ tasks: [report] }), plan: plan(), obligations: [o], unknowns: [], lead: 5 * MIN, waits }, { horizonMs: 4 * 24 * HOUR });
+  assert.deepEqual(kinds(of(new Map())), ['start', 'last_call']);
+  const [call] = of(sam);
+  assert.equal(call.kind, 'last_call');
+  assert.deepEqual(call.reason.at(-1), { term: 'waits', on: 'Sam', after: null });
+  assert.deepEqual(of(new Map([['report', { on: null, after: 'Draft' }]]))[0].reason.at(-1), { term: 'waits', on: null, after: 'Draft' });
+  // No longer fits: said, with the wait.
+  const big = task('report', { duration_minutes: 600, deadline_ts: at(0, 15), deadline_kind: 'hard' });
+  const { plan: p } = planned(input({ tasks: [big] }));
+  const risk = want(input({ tasks: [big] }), p, { waits: sam }).filter((n) => n.kind !== 'up_next');
+  assert.deepEqual(kinds(risk), ['at_risk']);
+  assert.deepEqual(risk[0].reason.at(-1), { term: 'waits', on: 'Sam', after: null });
+});
+
 test('a date that has passed calls for nothing', () => {
   const late = task('late', { deadline_ts: at(0, 9), deadline_kind: 'hard' });
   const { wanted } = planned(input({ tasks: [late] }));
