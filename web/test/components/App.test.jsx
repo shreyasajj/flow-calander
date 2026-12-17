@@ -1903,6 +1903,8 @@ describe('<App> Today (a server from P5 on)', () => {
   });
 
   it('offline, Today is the saved one, as of when it was read, without a countdown', async () => {
+    // At a fixed afternoon: read late in the evening, three hours on is another day, said with its weekday.
+    vi.useFakeTimers({ now: new Date(2030, 0, 7, 14, 0).getTime(), shouldAdvanceTime: true });
     const read = Date.now() - 20 * MIN;
     const today = todayInfo(read, { freedom: { free: true, context: 'own_time', until: read + 3 * H_, because: { kind: 'sleep' }, caution: [], open_minutes_today: 0, flexible_minutes_today: 0 } });
     localStorage.setItem('flow_snapshot', JSON.stringify({ ...sampleData(), today, saved_at: read }));
