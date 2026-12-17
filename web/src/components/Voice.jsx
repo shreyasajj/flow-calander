@@ -7,6 +7,15 @@ import { storeRecording, storedRecording, forgetRecording } from '../recording.j
 
 export const PLAN_QUESTION = 'What\'s my plan today?';
 const AI_DOWN = 'The AI is unavailable';
+const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
+// The words the rule reads as the answer to a question it asked (server naming.js `chosen`).
+const ORDINALS = ['the first one', 'the second one', 'the third one'];
+const LAPSED = 'That question is no longer open. Nothing was changed.';
+
+/** The journal line of a reply of POST /say that wrote something that can be taken back, or null. */
+const undoableLine = (reply) => (reply.results ?? []).map((r) => r?.data?.journal).find((j) => j?.undoable === true && j.id) ?? null;
+/** Whether a reply of POST /say says it changed anything (an answer that only read says found or none). */
+const wrote = (reply) => (reply.results ?? []).some((r) => r && !['found', 'none'].includes(r.action));
 
 const SR = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
 const canRecord = typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
@@ -28,10 +37,14 @@ function pickMime() {
  * `shared`: the text arrived from another app (share sheet), so what is kept is marked as shared;
  * otherwise it is marked as spoken once the microphone supplied words, else as typed.
  * `held`: the key under which that text is already kept on this device (capture.js holdCapture).
+ * `canAssistant` (a server from 9a on, `can.assistant`): a sentence typed or said here (never shared
+ * text) is first offered to the rule (POST /say with only: "command"); one it carries out or answers
+ * joins the thread, with Undo for what it changed and buttons for a question it asks, and
+ * `onChanged` is told of every change. Anything else, or a request that fails, goes on as before.
  * With the inbox, closing the dialog then saves it, and only Discard throws it away; without the
  * inbox there is nowhere to keep it, so closing ends it as before.
  */
-export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabled, initialText = '', shared = false, held = null }) {
+export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabled, initialText = '', shared = false, held = null, canAssistant = false, onChanged = () => {} }) {
   const useWhisper = whisperEnabled && canRecord;
   const [nativeSpeech, setNativeSpeech] = useState(false);
   const [listening, setListening] = useState(false);
@@ -46,7 +59,10 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
     const stored = storedRecording();
     return stored && { ...stored, kept: true, earlier: true };
   });
-  const [messages, setMessages] = useState([]); // the conversation so far: [{ role, content, kind? }]
+  // The conversation so far: [{ role, content, kind?, rule? }]. A line of the rule's (`rule: true`) is
+  // shown but never sent to the model; Flow's may hold `journal` (Undo) and `undo` (what Undo did).
+  const [messages, setMessages] = useState([]);
+  const [question, setQuestion] = useState(null); // the rule's question still open: follow_up
   const [speakReplies, setSpeakRepliesState] = useState(getSpeakReplies);
   const recRef = useRef(null); // SpeechRecognition instance
   const mediaRef = useRef(null); // { recorder, stream }
@@ -241,13 +257,58 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
     }
   };
 
+  /**
+   * Offer `said` to the rule (a server from 9a on). → true when the rule answered it (the thread has
+   * its line), false when it is no command or the request failed: the caller goes on as before.
+   */
+  const byRule = async (said, shown, ask) => {
+    let reply;
+    try {
+      reply = await post('/say', { text: said, source: origin(), only: 'command' });
+    } catch {
+      return false;
+    }
+    if (ask !== askRef.current || reply.not_command) return ask !== askRef.current;
+    if (speakReplies) speak(reply.spoken);
+    setMessages((m) => [...m, { role: 'user', content: shown, rule: true }, { role: 'assistant', content: reply.spoken, rule: true, journal: undoableLine(reply) }]);
+    setQuestion(reply.follow_up?.expects === 'choice' && Array.isArray(reply.follow_up.options) ? reply.follow_up : null);
+    setText('');
+    finalRef.current = '';
+    setBusy(false);
+    if (wrote(reply)) onChanged();
+    return true;
+  };
+
+  /** Undo on a line of the rule's: the line says what became of it. */
+  const undoLine = async (index) => {
+    const mark = (undo) => setMessages((m) => m.map((line, i) => (i === index ? { ...line, undo } : line)));
+    mark('busy');
+    try {
+      await post(`/journal/${messages[index].journal.id}/undo`);
+      mark('Taken back');
+      onChanged();
+    } catch (e) {
+      mark(e instanceof TypeError ? OFFLINE : e.message);
+    }
+  };
+
+  /** A button of the rule's question: the words it reads (`said`), the option shown as what was said. */
+  const choose = (said, shown) => {
+    setQuestion(null);
+    if (Date.now() > question.until) return setMessages((m) => [...m, { role: 'assistant', content: LAPSED, rule: true }]);
+    return send(said, shown);
+  };
+
   // `said` is what to send; by default what's in the text box (the button is disabled without it).
-  const send = async (said = text.trim()) => {
+  // `shown`: what the thread shows the owner said (a button's option), by default `said`.
+  const send = async (said = text.trim(), shown = said) => {
     setBusy(true);
     setError('');
     stopSpeaking();
-    const conversation = [...messages, { role: 'user', content: said }];
+    setQuestion(null);
+    const conversation = [...messages.filter((m) => !m.rule), { role: 'user', content: said }];
     const ask = ++askRef.current;
+    if (canAssistant && !shared && await byRule(said, shown, ask)) return;
     try {
       const result = await post('/ai/assist', { messages: conversation });
       if (ask !== askRef.current) return; // saved for later meanwhile
@@ -257,7 +318,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
         const reply = result.type === 'answer'
           ? { role: 'assistant', content: result.answer, kind: 'answer' }
           : { role: 'assistant', content: result.question };
-        setMessages([...conversation, reply]);
+        setMessages((m) => [...m, { role: 'user', content: said }, reply]);
         setText('');
         finalRef.current = '';
         setBusy(false);
@@ -310,7 +371,21 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
           </>
         ) : (
           <div className="chat">
-            {messages.map((m, i) => <div key={i} className={`chat-msg ${m.role}`}>{m.content}</div>)}
+            {messages.map((m, i) => (
+              <div key={i} className={`chat-msg ${m.role}`}>
+                {m.content}
+                {m.journal && !m.undo && <> <button type="button" className="link-btn" onClick={() => undoLine(i)}>Undo</button></>}
+                {m.undo && m.undo !== 'busy' && <div className="hint">{m.undo}</div>}
+              </div>
+            ))}
+            {question && (
+              <div className="quick-asks">
+                {question.options.slice(0, ORDINALS.length).map((o, i) => (
+                  <button key={o.id} className="btn small" onClick={() => choose(ORDINALS[i], o.title)} disabled={busy || saving}>{o.title}</button>
+                ))}
+                <button className="btn small" onClick={() => choose('never mind', 'Never mind')} disabled={busy || saving}>Never mind</button>
+              </div>
+            )}
           </div>
         )}
         {micSupported ? (

@@ -827,3 +827,187 @@ describe('<VoiceModal> a recording that could not be written down', () => {
     await waitFor(() => expect(textBox()).toHaveValue('renew the passport'));
   });
 });
+
+describe('<VoiceModal> the rule first (a server from 9a on, can.assistant)', () => {
+  const NOT_COMMAND = { ok: true, not_command: true, capture: null, results: [], spoken: '' };
+  const said = (spoken, results = [], over = {}) => ({
+    ok: true, spoken, capture: { id: 'c9', status: 'processed', duplicate: false }, conversation_id: null, results,
+    schedule_changes: { plan_id: null, moved_minutes: 0, issues: [] }, follow_up: null, warnings: [], approval_required: null, ...over,
+  });
+  const NEXT = said('Start ‘Write report’ now. It is planned until 3 PM.', [{ type: 'answer', action: 'found', topic: 'next_action', items: [{ type: 'task', id: 't1', title: 'Write report' }] }]);
+  const DEFERRED = said('‘Write report’ will not be planned before Friday. Say ‘undo that’ to go back.', [{
+    type: 'answer', action: 'updated', topic: 'task_defer', items: [],
+    data: { task_id: 't1', journal: { id: 'j1', summary: '‘Write report’ not before Friday 18 December', undoable: true } },
+  }]);
+  const sent = (server, path) => server.calls.filter((c) => c.method === 'POST' && c.path === path);
+  const ask = async (words) => {
+    await userEvent.type(screen.getByRole('textbox'), words);
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+  };
+
+  it('a sentence the rule knows is answered without /ai/assist being called, and read out when replies are spoken', async () => {
+    speech.getSpeakReplies.mockReturnValue(true);
+    const server = installFakeServer({ routes: { 'POST /say': NEXT, 'POST /ai/assist': { type: 'answer', answer: 'x' } } });
+    const onChanged = vi.fn();
+    const onResult = vi.fn();
+    render(<VoiceModal canAssistant onChanged={onChanged} onClose={vi.fn()} onResult={onResult} />);
+    await ask('what should I do now');
+    expect(await screen.findByText('Start ‘Write report’ now. It is planned until 3 PM.')).toHaveClass('chat-msg', 'assistant');
+    expect(screen.getByText('what should I do now')).toHaveClass('chat-msg', 'user');
+    expect(sent(server, '/say')[0].body).toEqual({ text: 'what should I do now', source: 'app', only: 'command' });
+    expect(sent(server, '/ai/assist')).toHaveLength(0);
+    expect(speech.speak).toHaveBeenCalledWith('Start ‘Write report’ now. It is planned until 3 PM.');
+    expect(onChanged).not.toHaveBeenCalled(); // a reading changes nothing
+    expect(onResult).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
+  it('one it does not know goes on as before, and the model is never sent what the rule answered', async () => {
+    const replies = [NEXT, NOT_COMMAND];
+    const server = installFakeServer({ routes: { 'POST /say': () => replies.shift(), 'POST /ai/assist': { type: 'task', draft: { title: 'Gym' } } } });
+    const onResult = vi.fn();
+    render(<VoiceModal canAssistant onChanged={vi.fn()} onClose={vi.fn()} onResult={onResult} />);
+    await ask('what should I do now');
+    await screen.findByText(/Start ‘Write report’ now/);
+    await userEvent.type(screen.getByRole('textbox'), 'gym every weekday at 7am');
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }));
+    await waitFor(() => expect(onResult).toHaveBeenCalledWith({ type: 'task', draft: { title: 'Gym' } }));
+    expect(sent(server, '/say')[1].body).toEqual({ text: 'gym every weekday at 7am', source: 'app', only: 'command' });
+    expect(sent(server, '/ai/assist')[0].body.messages).toEqual([{ role: 'user', content: 'gym every weekday at 7am' }]);
+  });
+
+  it('a write shows Undo on its line and the lists are loaded again; Undo takes it back and says so', async () => {
+    const server = installFakeServer({ routes: { 'POST /say': DEFERRED, 'POST /journal/j1/undo': { journal: { id: 'j2' }, undone: [], notes: [], schedule: null } } });
+    const onChanged = vi.fn();
+    render(<VoiceModal canAssistant onChanged={onChanged} onClose={vi.fn()} onResult={vi.fn()} />);
+    await ask('move that to Friday');
+    expect(await screen.findByText(/will not be planned before Friday/)).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('Taken back')).toBeInTheDocument();
+    expect(sent(server, '/journal/j1/undo')).toHaveLength(1);
+    expect(onChanged).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
+  it('an undo the server refuses says why, and offline says nothing was changed', async () => {
+    const replies = [fail(409, 'Not taken back: ‘Write report’ was changed after it. Nothing was changed.'), offline()];
+    installFakeServer({ routes: { 'POST /say': DEFERRED, 'POST /journal/j1/undo': (req) => replies.shift()(req) } });
+    const onChanged = vi.fn();
+    const { unmount } = render(<VoiceModal canAssistant onChanged={onChanged} onClose={vi.fn()} onResult={vi.fn()} />);
+    await ask('move that to Friday');
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('Not taken back: ‘Write report’ was changed after it. Nothing was changed.')).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    unmount();
+    render(<VoiceModal canAssistant onChanged={onChanged} onClose={vi.fn()} onResult={vi.fn()} />);
+    await ask('move that to Friday');
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('Flow could not reach the server. Nothing was changed.')).toBeInTheDocument();
+  });
+
+  it('a memory said is a write too: its line rides on the memory result', async () => {
+    installFakeServer({ routes: { 'POST /say': said('Remembered.', [{ type: 'memory', id: 'm1', action: 'created', kind: 'note', data: { journal: { id: 'j1', summary: 'A note remembered', undoable: true } } }]) } });
+    const onChanged = vi.fn();
+    render(<VoiceModal canAssistant onChanged={onChanged} onClose={vi.fn()} onResult={vi.fn()} />);
+    await ask('remember that the stopcock is under the sink');
+    expect(await screen.findByText('Remembered.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('a question shows its options; a button answers it with the words the rule reads, and the thread shows the title', async () => {
+    const options = [{ n: 1, type: 'task', id: 't3', title: 'Report draft' }, { n: 2, type: 'task', id: 't9', title: 'Report review' }];
+    const question = said('Which one: ‘Report draft’ or ‘Report review’? Say ‘the first one’ or ‘the second one’.',
+      [{ type: 'answer', action: 'none', topic: 'focus_start', items: [], data: { asked: true } }],
+      { follow_up: { question: 'Which one?', expects: 'choice', until: Date.now() + 120000, options, extra: 'a newer field' } });
+    const started = said('Started ‘Report review’.', [{ type: 'answer', action: 'updated', topic: 'focus_start', items: [], data: { journal: { id: 'j5', summary: 'Started ‘Report review’', undoable: true } } }]);
+    const replies = [question, started];
+    const server = installFakeServer({ routes: { 'POST /say': () => replies.shift() } });
+    const onChanged = vi.fn();
+    render(<VoiceModal canAssistant onChanged={onChanged} onClose={vi.fn()} onResult={vi.fn()} />);
+    await ask('start working on report');
+    expect(await screen.findByText(/Which one: ‘Report draft’ or ‘Report review’\?/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Report draft' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Never mind' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Report review' }));
+    expect(await screen.findByText('Started ‘Report review’.')).toBeInTheDocument();
+    expect(sent(server, '/say')[1].body).toEqual({ text: 'the second one', source: 'app', only: 'command' });
+    expect(screen.getByText('Report review')).toHaveClass('chat-msg', 'user');
+    expect(screen.queryByRole('button', { name: 'Report draft' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Never mind' })).toBeNull();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('Never mind answers the question; a third option is "the third one"; a lapsed question sends nothing', async () => {
+    const options = [1, 2, 3].map((n) => ({ n, type: 'task', id: `t${n}`, title: `Report ${n}` }));
+    const question = (until) => said('Which one?', [{ type: 'answer', action: 'none', topic: 'focus_start', items: [], data: { asked: true } }],
+      { follow_up: { question: 'Which one?', expects: 'choice', until, options } });
+    const replies = [question(Date.now() + 120000), said('OK. Nothing was changed.', [{ type: 'answer', action: 'none', topic: 'focus_start', items: [] }]),
+      question(Date.now() + 120000), said('Started ‘Report 3’.'), question(Date.now() - 1)];
+    const server = installFakeServer({ routes: { 'POST /say': () => replies.shift() } });
+    render(<VoiceModal canAssistant onChanged={vi.fn()} onClose={vi.fn()} onResult={vi.fn()} />);
+    await ask('start working on report');
+    await userEvent.click(await screen.findByRole('button', { name: 'Never mind' }));
+    expect(await screen.findByText('OK. Nothing was changed.')).toBeInTheDocument();
+    expect(sent(server, '/say')[1].body.text).toBe('never mind');
+    await userEvent.type(screen.getByRole('textbox'), 'start working on report');
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Report 3' }));
+    expect(await screen.findByText('Started ‘Report 3’.')).toBeInTheDocument();
+    expect(sent(server, '/say')[3].body.text).toBe('the third one');
+    await userEvent.type(screen.getByRole('textbox'), 'start working on report');
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Report 1' }));
+    expect(await screen.findByText('That question is no longer open. Nothing was changed.')).toBeInTheDocument();
+    expect(sent(server, '/say')).toHaveLength(5);
+    expect(screen.queryByRole('button', { name: 'Report 2' })).toBeNull();
+  });
+
+  it('shared text is never sent as a command', async () => {
+    const server = installFakeServer({ routes: { 'POST /say': NEXT, 'POST /ai/assist': { type: 'task', draft: { title: 'Read it' } } } });
+    const onResult = vi.fn();
+    render(<VoiceModal canAssistant shared initialText="what should I do now" onChanged={vi.fn()} onClose={vi.fn()} onResult={onResult} />);
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+    await waitFor(() => expect(onResult).toHaveBeenCalled());
+    expect(sent(server, '/say')).toHaveLength(0);
+  });
+
+  it('an older server: the dialog as before, and no /say', async () => {
+    const server = installFakeServer({ routes: { 'POST /say': () => { throw new Error('an older server has no /say for the dialog'); }, 'POST /ai/assist': { type: 'task', draft: { title: 'Gym' } } } });
+    const onResult = vi.fn();
+    render(<VoiceModal onClose={vi.fn()} onResult={onResult} />);
+    await ask('what should I do now');
+    await waitFor(() => expect(onResult).toHaveBeenCalled());
+    expect(server.calls.some((c) => c.path === '/say')).toBe(false);
+  });
+
+  it('offline: the words are kept as before; a server error goes on to the model', async () => {
+    installFakeServer({ routes: { 'POST /say': offline(), 'POST /ai/assist': offline(), 'POST /capture': offline() } });
+    const onCaptured = vi.fn();
+    const { unmount } = render(<VoiceModal canAssistant onChanged={vi.fn()} onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await ask('move that to tomorrow');
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledWith('Saved on this device. Flow sends it the next time it is open and can reach the server.'));
+    expect(queuedCaptures()[0]).toMatchObject({ text: 'move that to tomorrow', source: 'assist_fallback' });
+    unmount();
+    const server = installFakeServer({ routes: { 'POST /say': fail(500, 'Could not do that'), 'POST /ai/assist': { type: 'task', draft: { title: 'x' } } } });
+    const onResult = vi.fn();
+    render(<VoiceModal canAssistant onChanged={vi.fn()} onClose={vi.fn()} onResult={onResult} />);
+    await ask('what should I do now');
+    await waitFor(() => expect(onResult).toHaveBeenCalled());
+    expect(sent(server, '/ai/assist')).toHaveLength(1);
+  });
+
+  it('"Save for later" while the rule is asked drops its late answer', async () => {
+    let release;
+    installFakeServer({ routes: { 'POST /say': () => new Promise((r) => { release = () => r(NEXT); }), 'POST /capture': said('Saved.') } });
+    const onCaptured = vi.fn();
+    render(<VoiceModal canAssistant onChanged={vi.fn()} onClose={vi.fn()} onResult={vi.fn()} onCaptured={onCaptured} />);
+    await ask('what should I do now');
+    await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledWith('Saved.'));
+    await act(async () => release());
+    expect(screen.queryByText(/Start ‘Write report’ now/)).toBeNull();
+  });
+});

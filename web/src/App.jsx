@@ -897,6 +897,8 @@ export default function App() {
           initialText={modal.initialText}
           shared={modal.shared}
           held={modal.held}
+          canAssistant={can.assistant === true}
+          onChanged={() => refresh().catch(() => {})}
           onClose={() => setModal(null)}
           onCaptured={inbox ? (msg) => { setModal(null); syncDevice(); refresh().catch(() => {}); notify(msg); } : undefined}
           onResult={(r) => setModal(r.type === 'update_event'

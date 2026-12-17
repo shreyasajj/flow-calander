@@ -2606,3 +2606,38 @@ describe('<App> "Am I forgetting anything?" (a server from 8b on, can.loops)', (
     expect(window.location.search).toBe('');
   });
 });
+
+describe('<App> the dialog asks the rule first (a server from 9a on, can.assistant)', () => {
+  const CAN = { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true, waiting: true, loops: true, assistant: true, memory: true };
+  const withCan = (can = CAN) => {
+    const data = sampleData();
+    data.today = { ...todayInfo(Date.now()), can, session: null, session_ended: null, projects: { active: 1, limit: 3 } };
+    return data;
+  };
+  const DEFERRED = {
+    ok: true, spoken: '‘Write report’ will not be planned before Friday. Say ‘undo that’ to go back.', capture: { id: 'c9', status: 'processed', duplicate: false }, follow_up: null,
+    results: [{ type: 'answer', action: 'updated', topic: 'task_defer', items: [], data: { task_id: 't1', journal: { id: 'j1', summary: '‘Write report’ not before Friday', undoable: true } } }],
+  };
+  const typeInDialog = async (words) => {
+    await userEvent.click((await screen.findAllByRole('button', { name: /Voice add/ }))[0]);
+    await userEvent.type(screen.getByPlaceholderText(/type it here/), words);
+    await userEvent.click(screen.getByRole('button', { name: /create with ai/i }));
+  };
+
+  it('a sentence the rule carries out is answered in the dialog, and the lists are loaded again', async () => {
+    const server = installFakeServer({ data: withCan(), routes: { 'POST /say': DEFERRED } });
+    render(<App />);
+    await typeInDialog('move that to Friday');
+    expect(await screen.findByText(/will not be planned before Friday/)).toBeInTheDocument();
+    expect(server.calls.find((c) => c.path === '/say').body).toEqual({ text: 'move that to Friday', source: 'app', only: 'command' });
+    await waitFor(() => expect(server.calls.filter((c) => c.path === '/tasks')).toHaveLength(2));
+  });
+
+  it('a server without can.assistant: the dialog goes to the model and never to /say', async () => {
+    const server = installFakeServer({ data: withCan({ ...CAN, assistant: undefined }), routes: { 'POST /say': DEFERRED, 'POST /ai/assist': { type: 'answer', answer: 'Later.', spoken: 'Later.' } } });
+    render(<App />);
+    await typeInDialog('move that to Friday');
+    expect(await screen.findByText('Later.')).toBeInTheDocument();
+    expect(server.calls.some((c) => c.path === '/say')).toBe(false);
+  });
+});
