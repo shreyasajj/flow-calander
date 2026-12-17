@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   MIN, DAY, startOfWeek, daysToLoad, addDays, fmtTime, fmtDateTime, fmtDuration, toLocalInput, fromLocalInput, describeIssue, durationChoices, mergeEdit,
-  localDay, streaksOf, describeShape, describeDayShape, clockOf, describeRelaxed, describePlaced, describeWhyNot, describeActor, describeLevel,
+  localDay, streaksOf, describeShape, describeDayShape, clockOf, describeRelaxed, describePlaced, describeWhyNot, describeActor, describeLevel, describeLearned, longDay, setWhenZone,
 } from '../../src/utils.js';
 
 describe('utils', () => {
@@ -301,7 +301,7 @@ describe('the words of recent changes', () => {
   });
 
   it('each why-not has its sentence; one this UI does not know has none', () => {
-    const codes = ['repeating', 'calendar', 'is_undo', 'too_large', 'too_old', 'fact'];
+    const codes = ['repeating', 'calendar', 'is_undo', 'too_large', 'too_old', 'fact', 'learned'];
     const said = codes.map(describeWhyNot);
     expect(said.every((s) => typeof s === 'string' && /^[A-Z].*\.$/.test(s))).toBe(true);
     expect(new Set(said).size).toBe(codes.length);
@@ -309,6 +309,8 @@ describe('the words of recent changes', () => {
     expect(describeWhyNot('too_old')).toBe('Older than a week.');
     // A focus session's pause or stop (6b): time worked stays.
     expect(describeWhyNot('fact')).toBe('That is a record of time worked, so it stays.');
+    // What Flow learned (Phase 11) would come back the next morning: it is cleared, not taken back.
+    expect(describeWhyNot('learned')).toBe('Clear it under What Flow does by itself.');
     expect(describeWhyNot('newer_reason')).toBeNull();
     // An audit line is a note, not something refused: no sentence.
     expect(describeWhyNot('audit')).toBeNull();
@@ -350,5 +352,29 @@ describe('describeSessionChange', () => {
     expect(describeSessionChange({ ok: true, verdict: 'yes_but', moved: [{ title: 'Tax' }, { title: 'B' }, { title: 'C' }] }).said).toBe('“Tax” and 2 more moved.');
     expect(describeSessionChange({ ok: true, verdict: 'yes', moved: [] })).toBeNull();
     expect(describeSessionChange({ ok: false, moved: [{ title: 'Tax' }] })).toBeNull();
+  });
+});
+
+describe('what Flow learned about how long work takes, in words (Phase 11)', () => {
+  const value = (over = {}) => ({ scope: 'project', key: 'p1', name: 'Shed repairs', percent: 50, in_force: true, observed: 6, median_x100: 150, previous: 0, changed_at: new Date(2030, 0, 14, 12).getTime(), said: '…', ...over });
+
+  it('a day is said whole, weekday first, on the plan\'s clock', () => {
+    expect(longDay(new Date(2030, 0, 14, 12).getTime())).toBe('Monday 14 January');
+    // 23:30 on Sunday in UTC is Monday morning in Tokyo.
+    expect(longDay(Date.UTC(2030, 0, 13, 23, 30), 'Asia/Tokyo')).toBe('Monday 14 January');
+    setWhenZone('Asia/Tokyo');
+    expect(longDay(Date.UTC(2030, 0, 13, 23, 30))).toBe('Monday 14 January');
+    setWhenZone(undefined);
+  });
+
+  it('one line per value: the group, more time before a date, since when; not used, and why, where it is not', () => {
+    expect(describeLearned(value())).toBe('‘Shed repairs’ · 50% more time before a date · since Monday 14 January');
+    // A kind of activity is not quoted (it is not a name).
+    expect(describeLearned(value({ scope: 'context', key: 'admin', name: 'admin work', percent: 25 }))).toBe('admin work · 25% more time before a date · since Monday 14 January');
+    expect(describeLearned(value({ in_force: false }))).toBe('‘Shed repairs’ · 50% more time before a date · since Monday 14 January · not used: your own margin is higher');
+    expect(describeLearned(value({ in_force: false }), { enabled: false })).toBe('‘Shed repairs’ · 50% more time before a date · since Monday 14 January · not used: switched off');
+    // No date stored: none said.
+    expect(describeLearned(value({ changed_at: null }))).toBe('‘Shed repairs’ · 50% more time before a date');
+    for (const v of [value(), value({ in_force: false })]) expect(describeLearned(v)).not.toMatch(/forgot|overdue|late|behind|still|only|again|yet|!/i);
   });
 });

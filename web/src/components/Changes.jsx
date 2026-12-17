@@ -1,16 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { get, post, put } from '../api.js';
-import { fmtWhen, describeActor, describeWhyNot, describeLevel } from '../utils.js';
+import { fmtWhen, describeActor, describeWhyNot, describeLevel, describeLearned } from '../utils.js';
 
 const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 const PAGE = 50;
-/** The switches of the table this page has a control for: one in the settings (6a), two in the profile (6b, 7a). */
+/** The switches of the table this page has a control for: one in the settings (6a), three in the profile (6b, 7a, Phase 11). */
 const CAPTURE_SWITCH = 'capture.autoCreateTasks';
 /** Each profile switch, with what is said once it is turned on and off. */
 const PROFILE_SWITCHES = {
   'focus.auto_continue': ['A session goes on by itself while nothing is in the way', 'A session now ends at its time'],
   'nudge.enabled': ['Flow speaks up when something needs you', 'Flow stays silent until asked'],
+  'learning.enabled': ['Flow allows more time where work has run over.', 'Flow goes by your own margin before a date.'],
 };
+/** The profile key of what Flow learns about how long work takes (Phase 11): its row lists what is learned. */
+const LEARNING_SWITCH = 'learning.enabled';
+const learns = (c) => c.setting?.where === 'profile' && c.setting.key === LEARNING_SWITCH;
 /** Whether a row of GET /autonomy is a switch this page has. */
 const switchable = (c) => c.changeable && ((c.setting?.where === 'settings' && c.setting.key === CAPTURE_SWITCH) || (c.setting?.where === 'profile' && Object.hasOwn(PROFILE_SWITCHES, c.setting.key)));
 
@@ -87,10 +91,36 @@ function Recent({ buddies, refresh, notify }) {
 const FLOOR = 'Flow never deletes anything, changes your hours or sends data out by itself.';
 
 /**
- * What Flow does by itself (GET /autonomy): the things it does, each in the server's words with the
- * level in words and the switch this page has; then what it never does, in one sentence.
+ * What Flow learned about how long work takes (GET /learning `values`), under its row: one line each,
+ * with **Clear**; with two or more, **Clear all** after them. Nothing learned: nothing shown. There is
+ * nothing to type: the number to set is the owner's own margin, in Day shape.
  */
-function ByItself({ policy, onSwitch, onOpen }) {
+function Learned({ learning, busy, onClear }) {
+  const values = learning?.values ?? [];
+  if (!values.length) return null;
+  const nameOf = (v) => (v.scope === 'project' ? `‘${v.name}’` : v.name);
+  return (
+    <>
+      <ul className="learned-list">
+        {values.map((v) => (
+          <li key={`${v.scope}|${v.key}`} className="learned-line">
+            <span>{describeLearned(v, { enabled: learning.enabled !== false })}</span>
+            {' '}
+            <button type="button" className="link-btn" disabled={busy} aria-label={`Clear ${nameOf(v)}`} onClick={() => onClear({ scope: v.scope, key: v.key })}>Clear</button>
+          </li>
+        ))}
+      </ul>
+      {values.length > 1 && <button type="button" className="link-btn" disabled={busy} onClick={() => onClear({})}>Clear all</button>}
+    </>
+  );
+}
+
+/**
+ * What Flow does by itself (GET /autonomy): the things it does, each in the server's words with the
+ * level in words and the switch this page has; then what it never does, in one sentence. Under the row
+ * of what Flow learns (Phase 11), what it learned.
+ */
+function ByItself({ policy, onSwitch, onOpen, learning, busy, onClear }) {
   const rows = policy.classes.filter((c) => !c.floor && describeLevel(c.level));
   return (
     <details className="changes-fold" onToggle={(e) => e.currentTarget.open && onOpen()}>
@@ -108,6 +138,7 @@ function ByItself({ policy, onSwitch, onOpen }) {
                 </label>
               </>
             )}
+            {learns(c) && <Learned learning={learning} busy={busy} onClear={onClear} />}
           </li>
         ))}
       </ul>
@@ -119,18 +150,44 @@ function ByItself({ policy, onSwitch, onOpen }) {
 /**
  * Settings → Changes (a server from 6a on, docs/API.md §4c): Recent changes, each with Undo or why
  * not, and what Flow does by itself. GET /autonomy is asked once when Settings opens; a server that
- * does not answer it (an older one) shows neither fold.
+ * does not answer it (an older one) shows neither fold. On a server whose table has the row of what
+ * Flow learns (Phase 11; an older one has none, and nothing is read), opening the fold reads GET
+ * /learning, and so do a switch of it, a Clear and an undo (`changed`, the page's count of undos, moves).
  */
-export default function Changes({ buddies = [], refresh, notify }) {
+export default function Changes({ buddies = [], refresh, notify, changed = 0 }) {
   const [policy, setPolicy] = useState(null);
   // The profile's version, read when the fold opens on a server with a profile switch (6b), and sent with the change.
   const [profileVersion, setProfileVersion] = useState(null);
+  const [learning, setLearning] = useState(null); // GET /learning, once the fold was opened
+  const [clearing, setClearing] = useState(false);
   const read = () => get('/autonomy').then(setPolicy, () => {});
   useEffect(() => { read(); }, []);
+  const learningRead = useRef(false); // whether GET /learning was asked for since the page opened
+  const readLearning = () => {
+    learningRead.current = true;
+    return get('/learning').then(setLearning, () => setLearning(null));
+  };
+  // An undo (of a Clear, from the undo line) puts values back: read again what was read before.
+  useEffect(() => {
+    if (learningRead.current) readLearning();
+  }, [changed]);
   if (!policy) return null;
+  const canLearn = policy.classes.some(learns);
   const readProfile = () => {
+    if (canLearn) readLearning();
     if (!policy.classes.some((c) => c.setting?.where === 'profile')) return;
     get('/profile').then((p) => setProfileVersion(p.version), () => {});
+  };
+  const clear = async (group) => {
+    setClearing(true);
+    try {
+      await post('/learning/reset', group);
+      await readLearning();
+    } catch (e) {
+      notify(e instanceof TypeError ? OFFLINE : `Couldn't clear it: ${e.message}`);
+    } finally {
+      setClearing(false);
+    }
   };
   const onSwitch = async (setting, on) => {
     try {
@@ -143,6 +200,7 @@ export default function Changes({ buddies = [], refresh, notify }) {
       return notify(`Couldn't change it: ${e.message}`);
     }
     await read();
+    if (setting.key === LEARNING_SWITCH) readLearning();
     if (setting.where === 'profile') notify(PROFILE_SWITCHES[setting.key][on ? 0 : 1]);
     else notify(on ? 'Flow makes tasks from what you say by itself again' : 'Tasks from what you say now wait in the Inbox');
   };
@@ -150,7 +208,7 @@ export default function Changes({ buddies = [], refresh, notify }) {
     <section className="changes">
       <h2>🕘 Changes</h2>
       <Recent buddies={buddies} refresh={refresh} notify={notify} />
-      <ByItself policy={policy} onSwitch={onSwitch} onOpen={readProfile} />
+      <ByItself policy={policy} onSwitch={onSwitch} onOpen={readProfile} learning={learning} busy={clearing} onClear={clear} />
     </section>
   );
 }

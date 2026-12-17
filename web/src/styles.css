@@ -734,6 +734,8 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .change .hint { margin: 0; display: inline; }
 .change .change-note { display: block; color: #f5d27a; }
 .autonomy-switch { display: block; font-size: 12px; color: var(--text-dim); margin-top: 2px; }
+/* Phase 11: what Flow learned, under its switch; quiet, one line each. */
+.learned-list { list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; color: var(--text-dim); display: flex; flex-direction: column; gap: 2px; }
 /* "Plan the rest of today again": quiet, where "Start my day" is; its answer for a minute below. */
 .today-header .today-reset { font-size: 13px; align-self: center; }
 .today-reset-said { font-size: 14px; }

@@ -634,7 +634,7 @@ const withOvernight = (hours) => Object.fromEntries(Object.entries(hours).map(([
   return [key, endsNextDay(rest) ? { ...rest, overnight: true } : rest];
 }));
 
-export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null, canNudges = false, canAssistant = false }) {
+export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null, canNudges = false, canAssistant = false, changed = 0 }) {
   // A server from P4 on (it describes its days): hours may pass midnight, and day shape has a section.
   const p4 = dayInfo !== null;
   const [refused, setRefused] = useState({}); // { workHours: ['mon'], … } named by a refused save
@@ -720,7 +720,7 @@ export default function Settings({ settings, buddies, auth, refresh, notify, day
         <IntegrationsSection auth={auth} notify={notify} />
         <ReachSection canNudges={canNudges} notify={notify} />
         <BuddiesSection buddies={buddies} refresh={refresh} notify={notify} />
-        <Changes buddies={buddies} refresh={refresh} notify={notify} />
+        <Changes buddies={buddies} refresh={refresh} notify={notify} changed={changed} />
       </div>
     </div>
   );

@@ -901,10 +901,32 @@ const WHY_NOT = {
   too_large: 'Too large to take back.',
   too_old: 'Older than a week.',
   fact: 'That is a record of time worked, so it stays.',
+  // Phase 11: what Flow learned would be worked out again the next morning; it is cleared instead.
+  learned: 'Clear it under What Flow does by itself.',
 };
 
 /** Why a change cannot be taken back (a line's `why_not`), in one sentence, or null. */
 export const describeWhyNot = (code) => WHY_NOT[code] ?? null;
+
+/** A day in words, weekday first ("Monday 14 January"), on `zone`'s clock (by default the server's, setWhenZone). */
+export function longDay(ts, zone = whenZone) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', ...(zone ? { timeZone: zone } : {}) })
+    .formatToParts(ts).map((p) => [p.type, p.value]));
+  return `${parts.weekday} ${parts.day} ${parts.month}`;
+}
+
+/**
+ * One value of what Flow learned (GET /learning `values`, Phase 11) as its line under the switch:
+ * "‘Shed repairs’ · 50% more time before a date · since Monday 14 January"; a kind of activity is not
+ * quoted. A value not in force says so, and why: switched off (`enabled` false), else the owner's own
+ * margin is higher.
+ */
+export function describeLearned(value, { enabled = true } = {}) {
+  const name = value.scope === 'project' ? `‘${value.name}’` : value.name;
+  const since = Number.isFinite(value.changed_at) ? ` · since ${longDay(value.changed_at)}` : '';
+  const unused = value.in_force ? '' : ` · not used: ${enabled ? 'your own margin is higher' : 'switched off'}`;
+  return `${name} · ${value.percent}% more time before a date${since}${unused}`;
+}
 
 /** Who made a change: null for the owner, "Flow" (also any kind this UI does not know), a buddy's name, "Said to Flow" or "Another app" for an integration. */
 export function describeActor(line, buddies = []) {

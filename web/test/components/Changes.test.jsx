@@ -4,7 +4,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Changes from '../../src/components/Changes.jsx';
-import { installFakeServer, fail, offline } from '../fakeServer.js';
+import { installFakeServer, fail, offline, learnedValue, learningReply } from '../fakeServer.js';
+import UndoBar from '../../src/components/UndoBar.jsx';
 import { fmtWhen } from '../../src/utils.js';
 
 const NOW = Date.now();
@@ -249,5 +250,155 @@ describe('<Changes>', () => {
     await userEvent.click(await screen.findByText('Recent changes'));
     await waitFor(() => expect(screen.queryByText('Recent changes')).toBeNull());
     expect(screen.getByText('What Flow does by itself')).toBeInTheDocument();
+  });
+});
+
+describe('<Changes> what Flow learned about how long work takes (Phase 11)', () => {
+  const LEARNING = { class: 'learning.adjust', level: 'auto', does: 'Allows more time before a date where finished work has kept running over its estimates', owner_can: 'Switch it', changeable: true, setting: { where: 'profile', key: 'learning.enabled' }, floor: false };
+  const SHED = learnedValue();
+  const ADMIN = learnedValue({ scope: 'context', key: 'admin', name: 'admin work', percent: 25, median_x100: 128, said: '…' });
+  /** A server from Phase 11 on, keeping what is learned and the switch as the real one does; `values` the start. */
+  function learningServer({ values = [SHED], margin = 25, routes = {} } = {}) {
+    const state = { on: true, version: 1, values: [...values], before: null };
+    const reply = () => learningReply(state.values.map((v) => ({ ...v, in_force: state.on && v.percent > margin })), { enabled: state.on, margin_percent: margin });
+    const server = installFakeServer({
+      routes: {
+        'GET /autonomy': () => ({ ...AUTONOMY, classes: [...AUTONOMY.classes, { ...LEARNING, level: state.on ? 'auto' : 'confirm' }] }),
+        'GET /profile': () => ({ version: state.version, values: {} }),
+        'PUT /profile': (req) => { state.on = req.body.values['learning.enabled']; state.version += 1; return { version: state.version, values: {} }; },
+        'GET /learning': reply,
+        'POST /learning/reset': (req) => {
+          state.before = [...state.values];
+          const { scope, key } = req.body;
+          const gone = scope ? state.values.filter((v) => v.scope === scope && v.key === key) : state.values;
+          state.values = state.values.filter((v) => !gone.includes(v));
+          const summary = scope ? `Cleared what was learned for ${gone[0].scope === 'project' ? `‘${gone[0].name}’` : gone[0].name}.` : 'Cleared everything learned about how long work takes.';
+          return { ok: true, removed: gone.length, journal: { id: 'j9', summary, undoable: true } };
+        },
+        'POST /journal/j9/undo': () => { state.values = state.before; return { ok: true, journal: { id: 'j10', summary: 'Took back', undoable: false }, undone: { id: 'j9' }, notes: [] }; },
+        ...routes,
+      },
+    });
+    return { server, state };
+  }
+  const reads = (server) => server.calls.filter((c) => c.path === '/learning');
+  const learningRow = () => screen.getByText(/^Allows more time before a date/).closest('li');
+  const lines = () => [...learningRow().querySelectorAll('.learned-line')].map((li) => li.firstChild.textContent);
+
+  it('the row in the server\'s words with its switch; switching saves through the profile and says so', async () => {
+    const { server, state } = learningServer();
+    const props = { buddies: [], refresh: vi.fn().mockResolvedValue(), notify: vi.fn() };
+    render(<Changes {...props} />);
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    expect(learningRow()).toHaveTextContent(/^Allows more time before a date where finished work has kept running over its estimates — Does it Let Flow do this by itself/);
+    await waitFor(() => expect(lines()).toHaveLength(1));
+    await userEvent.click(within(learningRow()).getByRole('checkbox', { name: 'Let Flow do this by itself' }));
+    expect(server.calls.find((c) => c.method === 'PUT').body).toEqual({ version: 1, values: { 'learning.enabled': false } });
+    await waitFor(() => expect(props.notify).toHaveBeenCalledWith('Flow goes by your own margin before a date.'));
+    // Switched off, the list is read again and says the value is not used.
+    await waitFor(() => expect(lines()).toEqual(['‘Shed repairs’ · 50% more time before a date · since Monday 14 January · not used: switched off']));
+    expect(state.on).toBe(false);
+    await userEvent.click(within(learningRow()).getByRole('checkbox', { name: 'Let Flow do this by itself' }));
+    await waitFor(() => expect(props.notify).toHaveBeenCalledWith('Flow allows more time where work has run over.'));
+    await waitFor(() => expect(lines()).toEqual(['‘Shed repairs’ · 50% more time before a date · since Monday 14 January']));
+  });
+
+  it('nothing learned: no list under the row, and nothing to type anywhere', async () => {
+    const { server } = learningServer({ values: [] });
+    render(<Changes buddies={[]} refresh={vi.fn()} notify={vi.fn()} />);
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    await waitFor(() => expect(reads(server)).toHaveLength(1));
+    expect(learningRow().querySelector('ul')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Clear/ })).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('spinbutton')).toBeNull();
+  });
+
+  it('two values: a line each with Clear, then Clear all; a value under the stated margin says it is not used', async () => {
+    learningServer({ values: [SHED, ADMIN], margin: 25 });
+    render(<Changes buddies={[]} refresh={vi.fn()} notify={vi.fn()} />);
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    await waitFor(() => expect(lines()).toEqual([
+      '‘Shed repairs’ · 50% more time before a date · since Monday 14 January',
+      'admin work · 25% more time before a date · since Monday 14 January · not used: your own margin is higher',
+    ]));
+    expect(within(learningRow()).getByRole('button', { name: 'Clear ‘Shed repairs’' })).toHaveTextContent(/^Clear$/);
+    expect(within(learningRow()).getByRole('button', { name: 'Clear admin work' })).toHaveTextContent(/^Clear$/);
+    expect(within(learningRow()).getByRole('button', { name: 'Clear all' })).toBeInTheDocument();
+  });
+
+  it('Clear removes the line and offers Undo; Undo brings it back', async () => {
+    const { server } = learningServer({ values: [SHED, ADMIN] });
+    const Page = ({ changed }) => <><Changes buddies={[]} refresh={vi.fn().mockResolvedValue()} notify={vi.fn()} changed={changed} /><UndoBar onUndone={() => rerender(<Page changed={1} />)} /></>;
+    const { rerender } = render(<Page changed={0} />);
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    await userEvent.click(await within(learningRow()).findByRole('button', { name: 'Clear ‘Shed repairs’' }));
+    expect(server.calls.find((c) => c.path === '/learning/reset').body).toEqual({ scope: 'project', key: 'p1' });
+    await waitFor(() => expect(lines()).toEqual(['admin work · 25% more time before a date · since Monday 14 January · not used: your own margin is higher']));
+    // One left: no Clear all.
+    expect(within(learningRow()).queryByRole('button', { name: 'Clear all' })).toBeNull();
+    expect(screen.getByText('Cleared what was learned for ‘Shed repairs’.', { exact: false })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(lines()).toHaveLength(2));
+    expect(reads(server)).toHaveLength(3);
+  });
+
+  it('Clear all clears every value at once, in one act', async () => {
+    const { server } = learningServer({ values: [SHED, ADMIN] });
+    render(<><Changes buddies={[]} refresh={vi.fn()} notify={vi.fn()} /><UndoBar onUndone={() => {}} /></>);
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    await userEvent.click(await within(learningRow()).findByRole('button', { name: 'Clear all' }));
+    expect(server.calls.filter((c) => c.path === '/learning/reset').map((c) => c.body)).toEqual([{}]);
+    await waitFor(() => expect(learningRow().querySelector('ul')).toBeNull());
+    expect(screen.getByText('Cleared everything learned about how long work takes.', { exact: false })).toBeInTheDocument();
+  });
+
+  it('a Clear refused or out of reach says so and the line stays', async () => {
+    const notify = vi.fn();
+    learningServer({ routes: { 'POST /learning/reset': fail(400, 'Invalid request') } });
+    const { unmount } = render(<Changes buddies={[]} refresh={vi.fn()} notify={notify} />);
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    await userEvent.click(await within(learningRow()).findByRole('button', { name: 'Clear ‘Shed repairs’' }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("Couldn't clear it: Invalid request"));
+    expect(lines()).toHaveLength(1);
+    unmount();
+    learningServer({ routes: { 'POST /learning/reset': offline() } });
+    render(<Changes buddies={[]} refresh={vi.fn()} notify={notify} />);
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    await userEvent.click(await within(learningRow()).findByRole('button', { name: 'Clear ‘Shed repairs’' }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('Flow could not reach the server. Nothing was changed.'));
+    expect(lines()).toHaveLength(1);
+  });
+
+  it('a list that cannot be read shows nothing under the row; the next opening reads it again', async () => {
+    let failing = true;
+    const { server } = learningServer({ routes: { 'GET /learning': () => (failing ? new Response('{}', { status: 500 }) : learningReply([SHED])) } });
+    render(<Changes buddies={[]} refresh={vi.fn()} notify={vi.fn()} />);
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    await waitFor(() => expect(reads(server)).toHaveLength(1));
+    expect(learningRow().querySelector('ul')).toBeNull();
+    failing = false;
+    await userEvent.click(screen.getByText('What Flow does by itself'));
+    await userEvent.click(screen.getByText('What Flow does by itself'));
+    await waitFor(() => expect(lines()).toHaveLength(1));
+  });
+
+  it('an older server: no row, and nothing read from /learning', async () => {
+    const server = installFakeServer({ routes: { 'GET /autonomy': AUTONOMY, 'GET /profile': { version: 1, values: {} }, 'GET /learning': learningReply([SHED]) } });
+    render(<Changes buddies={[]} refresh={vi.fn()} notify={vi.fn()} changed={2} />);
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    await waitFor(() => expect(server.calls.filter((c) => c.path === '/profile')).toHaveLength(1));
+    expect(screen.queryByText(/^Allows more time before a date/)).toBeNull();
+    expect(reads(server)).toHaveLength(0);
+  });
+
+  it('a learning line in Recent changes says how to take it back instead of Undo', async () => {
+    const line = entry('j1', { actor: 'system', policy: 'learning.adjust', verb: 'learning.adjust', summary: 'More time before a date for ‘Shed repairs’: its last 6 finished tasks took about 1.5 times their estimates.', undoable: false, why_not: 'learned' });
+    learningServer({ routes: { 'GET /journal': { entries: [line], more: false } } });
+    render(<Changes buddies={[]} refresh={vi.fn()} notify={vi.fn()} />);
+    await userEvent.click(await screen.findByText('Recent changes'));
+    await waitFor(() => expect(rowsOf('Recent changes')).toHaveLength(1));
+    expect(rowsOf('Recent changes')[0]).toHaveTextContent(/Flow More time before a date for ‘Shed repairs’: .* Clear it under What Flow does by itself\.$/);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   });
 });
