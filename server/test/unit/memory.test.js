@@ -30,7 +30,7 @@ test('what a sentence asks to remember: each command, each kind; the words kept 
     ['Actually remember that the key is with Ann', { kind: 'note', text: 'the key is with Ann' }],
   ];
   for (const [said, want] of cases) assert.deepEqual(memorySaid(said), want, said);
-  for (const said of ['remember to call Sam', 'remind me to call Sam', 'I decided to call Sam', 'remember that Sam', 'decision Sam leads it', 'what do I remember', 'remember that two words', '']) {
+  for (const said of ['remember to call Sam', 'remember to call Sam about the boiler on Friday', 'remind me to call Sam', 'I decided to call Sam', 'remember that Sam', 'decision Sam leads it', 'what do I remember', 'remember that two words', '']) {
     assert.equal(memorySaid(said), null, said);
   }
   for (const said of ['remember that', 'Remember this.', 'hey flow remember that']) assert.deepEqual(memorySaid(said), { alone: true }, said);

@@ -1,4 +1,166 @@
 {
+ "assistant UTC": {
+  "AS5 every write is one act, the owner's": [
+   3865,
+   "83e45b53fab6"
+  ],
+  "AS1 one naming rule: an act changed only the record named whole and alone, the subject of a reference, or the option chosen": [
+   2053,
+   "a11e039de46b"
+  ],
+  "AS4 a reference with no subject changes nothing and stores no thought": [
+   643,
+   "0818eba1a52c"
+  ],
+  "a note with nowhere to go is remembered, word for word": [
+   88,
+   "aea684f876e0"
+  ],
+  "AS8 a memory is the owner's words": [
+   343,
+   "6be9b83dc891"
+  ],
+  "AS10 forgotten is gone: no row of memories, journal, journal_changes, kv or a command holds its words; its lines stay and say forgotten": [
+   113,
+   "5b287792f421"
+  ],
+  "AS16 nothing new acts by itself: a plan made writes no context and no memory": [
+   190,
+   "8635f3c0187b"
+  ],
+  "AS4 after 15 minutes there is no subject": [
+   318,
+   "7c855c488708"
+  ],
+  "AS9 recall is relevant, bounded and current": [
+   417,
+   "64c8ccba64c9"
+  ],
+  "AS12 a search by voice writes its command row and nothing else": [
+   417,
+   "64c8ccba64c9"
+  ],
+  "AS1 a name that fits no title whole changes nothing": [
+   242,
+   "dd34d61f4e70"
+  ],
+  "AS1 a filing under no project named whole makes none and moves nothing": [
+   125,
+   "194c239e9f21"
+  ],
+  "a shared sentence is never a memory": [
+   95,
+   "df2fecb1ace7"
+  ],
+  "a note said in a session is the session's": [
+   146,
+   "ad6bb7ca5b29"
+  ],
+  "AS6 nothing is set that was not said": [
+   275,
+   "a20636bdabad"
+  ],
+  "AS4 \"that\" is the one task Flow just named": [
+   315,
+   "b876c2c4cd89"
+  ],
+  "AS5 an undo gives every row back as it was": [
+   91,
+   "4a747121617e"
+  ],
+  "AS5 a second undo is refused": [
+   110,
+   "217e08bd1fdf"
+  ],
+  "AS2 unsure writes nothing: two or three are asked about, oldest first; four or more are not": [
+   172,
+   "43ec63c1b1f9"
+  ],
+  "AS3 after the question lapses an ordinal is no answer": [
+   46,
+   "d3d722ad5abb"
+  ],
+  "AS7 a date is not passed": [
+   32,
+   "8af776d6ac67"
+  ],
+  "AS9 after a change only the new words match": [
+   121,
+   "6ad901f1ba33"
+  ],
+  "AS3 a chosen act happens once: the same answer again writes nothing": [
+   40,
+   "0881488837c5"
+  ],
+  "AS3 never mind writes nothing": [
+   22,
+   "ae33fa584c38"
+  ],
+  "AS3 a sentence that is not an answer clears the question": [
+   8,
+   "17c0343aba88"
+  ],
+  "tally acted on a name said whole": [
+   223
+  ],
+  "tally asked about two or three": [
+   79
+  ],
+  "tally four or more named": [
+   93
+  ],
+  "tally one-word near misses kept": [
+   242
+  ],
+  "tally answered by ordinal": [
+   52
+  ],
+  "tally answered by name": [
+   20
+  ],
+  "tally answered by never mind": [
+   22
+  ],
+  "tally questions left to lapse": [
+   46
+  ],
+  "tally references that acted": [
+   92
+  ],
+  "tally references with no subject": [
+   643
+  ],
+  "tally references after 15 minutes": [
+   94
+  ],
+  "tally memories added": [
+   431
+  ],
+  "tally memories added by a note with nowhere": [
+   88
+  ],
+  "tally recalls": [
+   417
+  ],
+  "tally recalls that found nothing": [
+   256
+  ],
+  "tally deletes": [
+   120
+  ],
+  "tally forgets": [
+   113
+  ],
+  "tally undos": [
+   110
+  ],
+  "tally restarts": [
+   210
+  ],
+  "tally shared and kept as a thought": [
+   95
+  ]
+ },
  "loops UTC": {
   "PJ22 reading the open loops and the projects changes no row and moves no revision": [
    200,

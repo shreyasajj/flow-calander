@@ -22,15 +22,18 @@ const templatesOf = (src) => [...src.matchAll(/\btest\(\s*`((?:[^`\\]|\\.)*)`/g)
   .map((parts) => new RegExp(`^${parts.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+?')}$`));
 const supportText = () => fs.readdirSync(path.join(server, 'test', 'support')).filter((f) => /\.m?js$/.test(f)).map((f) => fromDisk(path.join('test', 'support', f))).join('\n');
 
+/** Where a mutation's file is: test/unit, unless it is named with its folder (component/…). */
+const testPath = (file) => (file.includes('/') ? path.join('test', file) : path.join('test', 'unit', file));
+
 /**
  * What does not fit in `mutations`, read through `read(file)` → text, `tests(file)` → the text of the
  * unit file, `support` the text of the rule lists; one line each.
  */
-function staleOf(mutations, read = fromDisk, exists = (file) => fs.existsSync(path.join(server, 'test', 'unit', file)),
-  tests = (file) => fromDisk(path.join('test', 'unit', file)), support = supportText()) {
+function staleOf(mutations, read = fromDisk, exists = (file) => fs.existsSync(path.join(server, testPath(file))),
+  tests = (file) => fromDisk(testPath(file)), support = supportText()) {
   const stale = [];
   for (const [name, mutation] of Object.entries(mutations)) {
-    if (!exists(mutation.file)) stale.push(`${name}: no test/unit/${mutation.file}`);
+    if (!exists(mutation.file)) stale.push(`${name}: no ${testPath(mutation.file)}`);
     else {
       const src = tests(mutation.file);
       const written = plain(src) + plain(support);

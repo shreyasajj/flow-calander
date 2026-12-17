@@ -58,13 +58,18 @@ try {
   const out = await new Promise((resolve, reject) => {
     let text = '';
     const only = mutation.alone ? { WALK_ONLY_RULE: mutation.alone } : {};
-    child = spawn(process.execPath, [`--max-old-space-size=${cap}`, '--test-reporter=tap', join('test', 'unit', mutation.file)], { cwd: server, env: { ...process.env, ...zone, ...only } });
+    // A file named with its folder (component/…) runs from there, each test held to two minutes: a
+    // mutation that removes a timeout must fail its test, not hang the run.
+    const where = mutation.file.includes('/') ? join('test', mutation.file) : join('test', 'unit', mutation.file);
+    const limit = mutation.file.includes('/') ? ['--test-timeout=120000'] : [];
+    child = spawn(process.execPath, [`--max-old-space-size=${cap}`, '--test-reporter=tap', ...limit, where], { cwd: server, env: { ...process.env, ...zone, ...only } });
     child.stdout.on('data', (d) => { text += d; });
     child.stderr.on('data', () => {});
     child.on('error', reject);
     child.on('close', () => resolve(text));
   });
-  const notOk = new Set([...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1].trim()));
+  // A subtest's failure is indented under its parent (a component file's describe): read at any depth.
+  const notOk = new Set([...out.matchAll(/^\s*not ok \d+ - (.*)$/gm)].map((m) => m[1].trim()));
   const caught = mutation.must.filter((t) => notOk.has(t));
   const missed = mutation.must.filter((t) => !notOk.has(t));
   // A rule is named in a failure as `<name>: <n> of <m> break it` (ledger.js broken).

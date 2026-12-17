@@ -7,6 +7,9 @@
  * name → { file: the property file to run, edits: [[source file, exact text, replacement]], must: [test names] }
  * Each text must occur exactly once in its source.
  */
+/** The walk of Phase 9a (assistant-properties.test.js): its one test, which judges every rule. */
+const WALK = 'the assistant, as a service (80 seeds × 80 steps)';
+
 export const MUTATIONS = {
   // Replaces the plan's "a kept block is not cut to what is left" (end = b.end_ts), which no test
   // catches: in this corpus a kept block never runs past what its task has left (a report during a
@@ -679,5 +682,182 @@ export const MUTATIONS = {
     edits: [['src/nudges.js', " || resting[task.id] !== undefined || waits.has(task.id)) continue;", " || resting[task.id] !== undefined) continue;"],
       ['src/nudges.js', '    if (!wait && meets && o.recommended_start', '    if (meets && o.recommended_start']],
     must: ['review M5: a task that waits is not up next and not "a good time to start"; its last call and "no longer fits" say what it waits on'],
+  },
+  // ---------- Phase 9a (docs/superpowers/plans/2026-12-17-phase-9.md, "Mutations to add") ----------
+  'one word of a title names it': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/naming.js', "said.length >= 2 ? 'whole' : 'part'", "said.length >= 1 ? 'whole' : 'part'"]],
+    must: [WALK],
+    rules: ['AS1'],
+  },
+  'two that fit: the first is taken': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/naming.js', '  if (whole.length) return { ask: sorted };', '  if (whole.length) return { one: sorted[0] };']],
+    must: [WALK],
+    rules: ['AS2'],
+  },
+  'four that fit are asked about': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/naming.js', 'export const ASK_MAX = 3;', 'export const ASK_MAX = 9;']],
+    must: [WALK],
+    rules: ['AS2'],
+  },
+  'a question asked writes': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/intents.js', "    if (whole.length > 1) return askOrMany(intent, whole, 'task');",
+      "    if (whole.length > 1) {\n      deps.changeTask(now, whole[0], { earliest_start_ts: now + 86400000 }, { verb: 'task.defer', summary: 'Moved' });\n      return askOrMany(intent, whole, 'task');\n    }"]],
+    must: [WALK],
+    rules: ['AS2'],
+  },
+  'a question never lapses': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/said-context.js', 'return pending && now <= pending.until ? pending : null;', 'return pending ? pending : null;']],
+    must: [WALK],
+    rules: ['AS3'],
+  },
+  'an answer acts twice': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/say.js', "const ONCE = new Set(['choice', 'day_start',", "const ONCE = new Set(['day_start',"]],
+    must: [WALK],
+    rules: ['AS3'],
+  },
+  'words two options share choose the first': {
+    file: 'naming.test.js',
+    edits: [['src/naming.js', 'return holds.length === 1 ? { n: holds[0].n } : null;', 'return holds.length >= 1 ? { n: holds[0].n } : null;']],
+    must: ['an ordinal, a digit and "number two" choose; the words of one option choose it; words two options share choose none; "never mind" cancels'],
+  },
+  '"that" never lapses': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/said-context.js', 'if (!ctx || now - ctx.at > SUBJECT_MS || now < ctx.at) return null;', 'if (!ctx || now < ctx.at) return null;']],
+    must: [WALK],
+    rules: ['AS4'],
+  },
+  // The walk makes no answer that names several tasks; the unit case does.
+  '"that" is the first of several': {
+    file: 'said-context.test.js',
+    edits: [['src/said-context.js', 'return items.length === 1 ? { type: items[0].type, id: items[0].id } : null;', 'return items.length >= 1 ? { type: items[0].type, id: items[0].id } : null;']],
+    must: ['the subject is the task of the line; of the one item; none for several; an event is kept only to say so'],
+  },
+  'a reference with no subject is a thought': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/intents.js', '    return said.ref || tasksNamed(db, said.name, true).length ? intent : null;', '    return (said.ref && subjectOf(db, now)) || tasksNamed(db, said.name, true).length ? intent : null;']],
+    must: [WALK],
+    rules: ['AS4 a reference with no subject'],
+  },
+  'a defer also clears the wait': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/intents.js', '    body = { earliest_start_ts: start.ts };', '    body = { earliest_start_ts: start.ts, waiting_on: null };']],
+    must: [WALK],
+    rules: ['AS6'],
+  },
+  'a defer passes the date': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/intents.js', 'start.ts > midnight(task.deadline_ts)) return', 'start.ts > Infinity) return']],
+    must: [WALK],
+    rules: ['AS7'],
+  },
+  'a filing makes the project': {
+    file: 'assistant-properties.test.js',
+    edits: [
+      ['src/intents.js', "    if (intent === 'task_file' && !projectsCalled(db, said.project).length) return null;\n", ''],
+      ['src/intents.js', '    const called = deps.target?.projectId ? [{ id: deps.target.projectId }] : projectsCalled(db, said.project);',
+        "    const found = projectsCalled(db, said.project);\n    const called = deps.target?.projectId ? [{ id: deps.target.projectId }] : found.length ? found : [findOrCreateProject(db, said.project, { makeId: () => `made-${now}`, now })];"],
+      ['src/intents.js', "import { memorySaid, foundWords,", "import { findOrCreateProject } from './projects.js';\nimport { memorySaid, foundWords,"],
+    ],
+    must: [WALK],
+    rules: ['AS1 a filing under no project named whole'],
+  },
+  'a memory is tidied': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/memory-store.js', 'id: deps.makeId(), kind: kindOf(kind), text, project_id', 'id: deps.makeId(), kind: kindOf(kind), text: text.charAt(0).toLowerCase() + text.slice(1), project_id']],
+    must: [WALK],
+    rules: ['AS8'],
+  },
+  'remember to is a memory': {
+    file: 'memory.test.js',
+    edits: [['src/memory.js', '[/^(?:remember that|remember this|keep in mind', '[/^(?:remember that|remember to|remember this|keep in mind']],
+    must: ['what a sentence asks to remember: each command, each kind; the words kept as said'],
+  },
+  'shared text is a command': {
+    file: 'assistant-properties.test.js',
+    edits: [
+      ['src/say.js', "return source === 'share' && NOT_SHARED.has(matched) ? null : resolveIntent(db, matched, text, now);", 'return resolveIntent(db, matched, text, now);'],
+      ['src/memory.js', "  if (source === 'share') return null;\n", ''],
+    ],
+    must: [WALK],
+    rules: ['a shared sentence is never a memory'],
+  },
+  'one word in five is enough': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/memory.js', 'const floor = Math.ceil(want.length / 2);', 'const floor = 1;']],
+    must: [WALK],
+    rules: ['AS9'],
+  },
+  'a deleted memory is found': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/memory-store.js', "const { rows: memories, count } = recall(rows, String(query ?? ''), { limit });",
+      "const { rows: memories, count } = recall([...rows, ...db.prepare(\"SELECT before FROM journal_changes WHERE tbl = 'memories' AND op = 'delete'\").all().map((r) => JSON.parse(r.before))], String(query ?? ''), { limit });"]],
+    must: [WALK],
+    rules: ['AS9'],
+  },
+  'forget leaves the images': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/memory-store.js', "    db.prepare(\"DELETE FROM journal_changes WHERE tbl = 'memories' AND row_id = ?\").run(id);\n", '']],
+    must: [WALK],
+    rules: ['AS10'],
+  },
+  'a line quotes a memory': {
+    file: 'memory-store.test.js',
+    edits: [['src/memory-store.js', "verb: 'memory.add', summary: SUMMARIES.add(memory.kind),", "verb: 'memory.add', summary: `${SUMMARIES.add(memory.kind)}: ${memory.text}`,"]],
+    must: ['add: one act whose line holds none of the words; the text trimmed, as given; refusals write nothing'],
+  },
+  'the prompt gains who is waited on': {
+    file: 'component/prompts.test.js',
+    edits: [
+      ['src/ai.js', 't.priority, t.deadline_ts FROM schedule_blocks b', 't.priority, t.deadline_ts, (SELECT group_concat(waiting_on) FROM tasks) AS waits FROM schedule_blocks b'],
+      ['src/ai.js', '${hm(b.end_ts)} ${b.title} (', '${hm(b.end_ts)} ${b.title} ${b.waits ?? \'\'} ('],
+    ],
+    must: ['AS11: a thought sorted and a dialog turn hold only what the manifest allows'],
+  },
+  'an imported title goes whole': {
+    file: 'component/prompts.test.js',
+    edits: [['src/ai.js', '`"${cleanTitle(e.title)}" ${day}', '`"${e.title}" ${day}']],
+    must: ['an imported title with an instruction, 300 characters and a newline arrives as one clean line of 80'],
+  },
+  'a reply is read whole': {
+    file: 'llm.test.js',
+    edits: [['src/llm.js', '    if (size > max) {', '    if (false) {']],
+    must: ['a reply over 256 KB is unreadable, and the read stops'],
+  },
+  'a dialog call has no timeout': {
+    file: 'component/ai-assist.test.js',
+    edits: [['src/ai.js', 'return chatJson({ base, model, system, messages, format, timeoutMs });', 'return chatJson({ base, model, system, messages, format });']],
+    must: ['a model that never answers: 502 after the timeout, and the page\'s fallback keeps the words'],
+  },
+  'a search writes its words': {
+    file: 'component/memories.test.js',
+    edits: [['src/memory-store.js', "  const { rows: memories, count } = recall(rows, String(query ?? ''), { limit });",
+      "  db.prepare(\"INSERT OR REPLACE INTO kv (key, value) VALUES ('search ' || ?, ?)\").run(String(query ?? ''), String(query ?? ''));\n  const { rows: memories, count } = recall(rows, String(query ?? ''), { limit });"]],
+    must: ['a search that finds nothing is counted, and its words are in no reply, table or log line'],
+  },
+  'an older client is asked the limit': {
+    file: 'component/projects.test.js',
+    edits: [['src/index.js', 'const limit = made && body.ask_limit && !body.as_idea ?', 'const limit = made && !body.as_idea ?']],
+    must: ['with ask_limit at the limit: refused with the limit\'s answer, nothing written; as_idea makes an idea; force makes it active and says so; without ask_limit, as before'],
+  },
+  'an undo past the limit is refused': {
+    file: 'component/projects.test.js',
+    edits: [['src/projects-store.js', '  return n > limit ? overLimitNote(n, limit) : null;', "  if (n > limit) throw new Error('over the limit');\n  return null;"]],
+    must: ['undoing a pause past the limit succeeds and says the count; under it, says nothing'],
+  },
+  '"what is open" counts for itself': {
+    file: 'say.test.js',
+    edits: [['src/intents.js', '    const answer = deps.loops(deps.now);\n', "    const answer = /open|plate/.test(normalizeUtterance(text)) ? { ...deps.loops(deps.now), said: 'You have open tasks.' } : deps.loops(deps.now);\n"]],
+    must: ['"what is open" is the open-loops answer, character for character'],
+  },
+  'a note with nowhere goes to the model': {
+    file: 'say.test.js',
+    edits: [['src/intents.js', "  if (intent === 'checkpoint') return checkpointSaid(db, text, now) ? intent : null;", "  if (intent === 'checkpoint') return checkpointSaid(db, text, now) && checkpointSaid(db, text, now).why !== 'unnamed' ? intent : null;"]],
+    must: ['a note with no session and no project is remembered, from the words after the command, as one act linked to the sentence; undone, it is gone'],
   },
 };
