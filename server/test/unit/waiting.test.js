@@ -107,6 +107,16 @@ test('clearing waiting_on clears the follow-up; a follow-up without waiting_on i
   assert.equal(waitFields(task('t'), { waiting_since: 3 }, NOW).waiting_since, null);
 });
 
+test('review M3: a wait on a task that is done or gone is no wait: a person named after it begins a wait now', () => {
+  const tasks = byId([task('done', { status: 'done' }), task('open')]);
+  const stale = (after) => task('t', { after_task_id: after, waiting_since: NOW - 10 * DAY });
+  assert.equal(waitFields(stale('done'), { waiting_on: 'Sam' }, NOW, tasks).waiting_since, NOW, 'the awaited task is done');
+  assert.equal(waitFields(stale('gone'), { waiting_on: 'Sam' }, NOW, tasks).waiting_since, NOW, 'the awaited task was deleted');
+  assert.equal(waitFields(stale('open'), { waiting_on: 'Sam' }, NOW, tasks).waiting_since, NOW - 10 * DAY, 'a wait in force keeps its time');
+  assert.equal(waitFields(stale('done'), { title: 'x' }, NOW, tasks).waiting_since, null, 'nothing in force: no time');
+  assert.equal(waitFields(stale('open'), { title: 'x' }, NOW, tasks).waiting_since, NOW - 10 * DAY);
+});
+
 test('waiting_since is set when the first wait begins and cleared when the last ends', () => {
   const tasks = byId([task('draft')]);
   const one = waitFields(task('t'), { waiting_on: 'Sam' }, NOW, tasks);

@@ -528,7 +528,7 @@ export const MUTATIONS = {
   },
   'It\'s here answers another wait': {
     file: 'nudge-store.test.js',
-    edits: [['src/nudge-store.js', "  if (task.waiting_since !== row.reason.find((t) => t.term === 'waiting')?.since) return false;\n", '']],
+    edits: [['src/nudge-store.js', 'task.waiting_since !== named?.since || ', '']],
     must: ['the wait released and begun again since: "That one no longer applies." and nothing written'],
   },
   // Phase 8b (Task 24): what waits, caught by its walk (waiting-properties.test.js), whose rules are
@@ -637,5 +637,15 @@ export const MUTATIONS = {
     file: 'loops.test.js',
     edits: [['src/loops.js', "  if (task.earliest_start_ts != null && task.earliest_start_ts >= horizonEnd) return 'starts_later';\n", '']],
     must: ['review M2: a date that cannot fit, a start past the plan\'s days and a plan made before a block ended each have a home of their own'],
+  },
+  'a follow-up about Sam releases a wait on Bob': {
+    file: 'nudge-store.test.js',
+    edits: [['src/nudge-store.js', ' || personOf(task.waiting_on) !== personOf(named.on)', '']],
+    must: ['review M3: a follow-up said for Sam does not release a wait changed to Bob'],
+  },
+  'a wait on a finished task keeps its time': {
+    file: 'waiting.test.js',
+    edits: [['src/waiting.js', "  const before = was('waiting_on') !== null || inForce(was('after_task_id'));", "  const before = was('waiting_on') !== null || was('after_task_id') !== null;"]],
+    must: ['review M3: a wait on a task that is done or gone is no wait: a person named after it begins a wait now'],
   },
 };

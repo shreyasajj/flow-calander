@@ -392,11 +392,12 @@ function walk(seed) {
           break;
         }
         case 'changed': {
-          // A follow-up said, its wait changed (cleared, or another time), then answered before any pass.
+          // A follow-up said, its wait changed (cleared, another time, or another person), then answered before any pass.
           const r = pick(db.prepare("SELECT * FROM nudges WHERE kind = 'follow_up' AND status = 'sent'").all());
           const t = r && row(r.subject_id);
           if (!t || !['todo', 'in_progress'].includes(t.status) || t.waiting_on == null) break;
-          const out = waitAct(label, t, rnd() < 0.5 ? { waiting_on: null } : { follow_up_ts: now + DAY });
+          const k = rnd();
+          const out = waitAct(label, t, k < 0.4 ? { waiting_on: null } : k < 0.7 ? { follow_up_ts: now + DAY } : { waiting_on: PEOPLE.find((p) => p !== t.waiting_on) });
           if (out.refused || out.same) break;
           answerBoth(label, db.prepare('SELECT * FROM nudges WHERE id = ?').get(r.id), pick(['arrived', 'later']));
           break;
@@ -625,8 +626,9 @@ function walk(seed) {
    */
   function answerBoth(label, r, verb) {
     const t = row(r.subject_id);
-    const since = JSON.parse(r.reason).find((x) => x.term === 'waiting')?.since;
-    const holds = t && ['todo', 'in_progress'].includes(t.status) && t.waiting_on != null && t.waiting_since === since && (verb !== 'later' || String(t.follow_up_ts) === r.fact);
+    const named = JSON.parse(r.reason).find((x) => x.term === 'waiting');
+    const holds = t && ['todo', 'in_progress'].includes(t.status) && t.waiting_on != null && t.waiting_since === named?.since
+      && t.waiting_on.toLowerCase() === String(named.on).toLowerCase() && (verb !== 'later' || String(t.follow_up_ts) === r.fact);
     const twin = new Database(db.serialize());
     twin.pragma('foreign_keys = ON');
     const before = changes(db);

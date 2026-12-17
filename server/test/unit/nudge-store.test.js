@@ -1035,6 +1035,22 @@ test('either answered twice reports the first', () => {
   assert.deepEqual(taskRow(db, 'report'), before);
 });
 
+test('review M3: a follow-up said for Sam does not release a wait changed to Bob', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', title: 'Report' }] });
+  waits(db, deps, 'report', T0 + H);
+  const row = saidFollowUp(db, deps);
+  waitOn(db, T0 + H + MIN, deps, 'report', { waiting_on: 'Bob' });
+  assert.equal(taskRow(db, 'report').waiting_since, T0 - 2 * DAY, 'the same wait, on another person: its time is kept');
+  const before = changes(db);
+  for (const verb of ['arrived', 'later']) {
+    assert.deepEqual([answerNudge(db, T0 + H + 2 * MIN, deps, { id: row.id, verb }).said, changes(db)], ['That one no longer applies.', before], verb);
+  }
+  assert.equal(taskRow(db, 'report').waiting_on, 'Bob');
+  // Named alike but for the case: the same person.
+  waitOn(db, T0 + H + 3 * MIN, deps, 'report', { waiting_on: 'sam' });
+  assert.equal(answerNudge(db, T0 + H + 4 * MIN, deps, { id: row.id, verb: 'arrived' }).said, 'OK. ‘Report’ no longer waits.');
+});
+
 test('the wait released and begun again since: "That one no longer applies." and nothing written', () => {
   for (const [label, change, verb] of [
     ['begun again', "UPDATE tasks SET waiting_since = waiting_since + 1000 WHERE id = 'report'", 'arrived'],

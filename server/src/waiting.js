@@ -129,8 +129,11 @@ export function waitFields(existing, body, now, tasks = new Map()) {
     if (why) throw new WaitError('after_task_id', why);
     after = body.after_task_id;
   }
-  const before = was('waiting_on') !== null || was('after_task_id') !== null;
-  const waits = waitingOn !== null || after !== null;
+  // A wait on a task is in force only while that task is open: one done or deleted holds nothing, so
+  // a person named after it begins a wait now (review M3: else waiting_since kept its old time).
+  const inForce = (id) => id !== null && OPEN.has(tasks.get(id)?.status);
+  const before = was('waiting_on') !== null || inForce(was('after_task_id'));
+  const waits = waitingOn !== null || inForce(after);
   return { waiting_on: waitingOn, waiting_since: !waits ? null : before ? was('waiting_since') ?? now : now, follow_up_ts: followUp, after_task_id: after };
 }
 

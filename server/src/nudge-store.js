@@ -363,13 +363,18 @@ function markDone(db, now, deps, taskId, { actor, captureId }) {
   return { task: db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId), schedule, journal };
 }
 
+/** A person's name as compared: "Sam" and " sam" are one person. */
+const personOf = (on) => String(on ?? '').trim().toLowerCase();
+
 /**
- * Whether the wait a follow-up named still holds (Phase 8b rule 7): its task open, waiting on a person
- * since the `since` of the row's reason; for `later`, with the follow-up time the row was made for.
+ * Whether the wait a follow-up named still holds (Phase 8b rule 7): its task open, waiting on the person
+ * the row named (review M3: a follow-up about Sam does not release a wait on Bob) since the `since` of
+ * the row's reason; for `later`, with the follow-up time the row was made for.
  */
 function holdsWait(task, row, verb) {
   if (!task || !['todo', 'in_progress'].includes(task.status) || task.waiting_on == null) return false;
-  if (task.waiting_since !== row.reason.find((t) => t.term === 'waiting')?.since) return false;
+  const named = row.reason.find((t) => t.term === 'waiting');
+  if (task.waiting_since !== named?.since || personOf(task.waiting_on) !== personOf(named.on)) return false;
   return verb !== 'later' || String(task.follow_up_ts) === row.fact;
 }
 
@@ -384,7 +389,8 @@ function waitAct(db, now, deps, task, fields, { verb, summary, actor, captureId 
 
 /** It's here: the person's wait cleared (task.release; task.wait when it still waits on a task). */
 function releaseWait(db, now, deps, task, { actor, captureId }) {
-  const fields = waitFields(task, { waiting_on: null }, now);
+  const byId = db.prepare('SELECT * FROM tasks WHERE id = ?');
+  const fields = waitFields(task, { waiting_on: null }, now, { get: (id) => byId.get(id) });
   const after = fields.after_task_id && db.prepare("SELECT title FROM tasks WHERE id = ? AND status IN ('todo', 'in_progress')").get(fields.after_task_id)?.title;
   const summary = after ? waitSummary({ title: task.title, after }) : releaseSummary(task.title);
   return waitAct(db, now, deps, task, fields, { verb: after ? 'task.wait' : 'task.release', summary, actor, captureId });
