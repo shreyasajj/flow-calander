@@ -16,8 +16,10 @@ import { readUpkeep } from './upkeep-store.js';
 import { briefLine } from './upkeep.js';
 import { briefingOf, dayClearWords } from './briefing.js';
 import { uncounted } from './journal.js';
-import { readResume, waitingView } from './projects-store.js';
-import { marginsFor } from './learning-store.js';
+import { readResume, waitingView, listProjects } from './projects-store.js';
+import { marginsFor, readLearned } from './learning-store.js';
+import { weekOf, WEEK_HOURS } from './week.js';
+import { MIN_OBSERVED } from './learning.js';
 import { learnedWords } from './learning.js';
 
 const MIN = 60 * 1000;
@@ -653,6 +655,43 @@ export function readBriefingFacts(db, now, deps) {
     noted,
     // Phase 10: what is due and done at home, for the two lines of the brief.
     upkeep: readUpkeep(db, now),
+    // Phase 11: what Flow learned and set this owner's day, from the stored rows.
+    learned: learnedSince(db, profile, span.from, now).filter((r) => r.percent < (r.previous ?? 0) || r.percent > profile.margin)
+      .map((r) => ({ scope: r.scope, key: r.key, name: r.name, from: Math.max(r.previous ?? 0, profile.margin), to: r.percent })),
+  };
+}
+
+/**
+ * The learned rows changed in (from, now] that a sentence may name, with the switch on: set from
+ * evidence (a Forget leaves none), changed, of a group still named.
+ */
+function learnedSince(db, profile, from, now) {
+  if (!profile.learning.enabled) return [];
+  return readLearned(db).filter((r) => r.changed_at != null && r.changed_at > from && r.changed_at <= now && r.observed >= MIN_OBSERVED && r.name !== null && r.percent !== r.previous);
+}
+
+/**
+ * The facts of the last seven days (week.js), the 168 hours ending at `now`: tasks done in them (with
+ * their project), the minutes run in sessions not abandoned begun in them, the dated tasks whose date
+ * fell in them, projects finished in them, things done at home (items, each once), what was learned
+ * in them and is in force, today's cautioned dates, the overload and the active projects with their
+ * marks. Writes nothing.
+ */
+export function readWeekFacts(db, now, deps) {
+  const facts = readFacts(db, now, deps);
+  const today = todayOf(facts, now);
+  const { profile } = facts;
+  const from = now - WEEK_HOURS * 60 * MIN;
+  const done = db.prepare(`SELECT t.id, t.title, t.project_id, p.name AS project_name, t.completed_at, t.deadline_ts FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
+    WHERE t.status = 'done' AND t.completed_at > ? AND t.completed_at <= ? ORDER BY t.completed_at, t.id`).all(from, now);
+  const focus = db.prepare("SELECT COALESCE(SUM(active_ms), 0) AS ms FROM focus_sessions WHERE ended_how IS NOT 'abandoned' AND started_at > ? AND started_at <= ?").get(from, now).ms;
+  const dated = db.prepare("SELECT id, deadline_ts, CASE WHEN status = 'done' THEN completed_at END AS completed_at FROM tasks WHERE deadline_ts > ? AND deadline_ts <= ?").all(from, now);
+  const finished = db.prepare("SELECT id, name FROM projects WHERE status = 'done' AND status_at > ? AND status_at <= ? ORDER BY status_at, id").all(from, now);
+  const home = db.prepare('SELECT COUNT(*) AS n FROM upkeep_items WHERE last_done_at > ? AND last_done_at <= ?').get(from, now).n;
+  const learned = learnedSince(db, profile, from, now).filter((r) => r.percent > profile.margin);
+  return {
+    from, to: now, status: facts.status, unknowns: facts.unknowns, done, focus_ms: focus, dated, finished, home, learned,
+    caution: today.freedom.caution, overload: today.overload != null, projects: listProjects(db, now),
   };
 }
 
@@ -665,6 +704,8 @@ export function readBriefingFacts(db, now, deps) {
  * → briefingOf's answer
  */
 export function readBriefing(db, now, deps, kind, { remember = false } = {}) {
+  // Phase 11: the last seven days, its own answer (week.js); nothing is remembered of it.
+  if (kind === 'week') return weekOf(readWeekFacts(db, now, deps));
   const facts = readBriefingFacts(db, now, deps);
   // The closing question is said aloud, once a day (POST /api/say, `remember`), and never shown on the
   // page: there the capture box is already the answer to it (8a E3, Decision 3).

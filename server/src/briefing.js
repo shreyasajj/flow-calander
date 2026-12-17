@@ -7,10 +7,11 @@
 import { nudgeWords } from './nudge-words.js';
 import { sayTime, untilTime, atTime, list, minutesWords, capital } from './words.js';
 import { briefLine, pastLine, eveningLine, BRIEF_NAMED } from './upkeep.js';
+import { briefWords } from './learning.js';
 
 /** A brief is said in fewer words than this. */
 export const MAX_WORDS = 60;
-export const KINDS = ['morning', 'evening'];
+export const KINDS = ['morning', 'evening', 'week'];
 const ASK = 'Anything on your mind? Say it and I\'ll keep it.';
 const words = (text) => text.split(/\s+/).filter(Boolean).length;
 /** A title in a brief: at most TITLE_WORDS words and TITLE_CHARS characters, an ellipsis when cut, never left out (review L7). */
@@ -48,7 +49,7 @@ export function dayClearWords(facts, { dayEnd, now }) {
 }
 
 /** "This is an estimate" with what is missing, or null. */
-function estimateLine({ status, unknowns }) {
+export function estimateLine({ status, unknowns }) {
   if (status !== 'estimated') return null;
   return { term: 'estimate', unknowns: unknowns.map((u) => u.type), said: 'This is an estimate: some of what you told Flow is not sorted yet.' };
 }
@@ -86,11 +87,14 @@ function morningLines(f, now) {
   if (home) lines.push({ term: 'upkeep', items: brief(f.upkeep.session), minutes: f.upkeep.session_minutes, past: brief(f.upkeep.past), said: home });
   const past = pastLine(f.upkeep);
   if (past) lines.push({ term: 'upkeep_past', items: brief(f.upkeep.past.slice(0, BRIEF_NAMED)), said: past });
+  // Phase 11: what Flow learned and set this morning, the first named (SPARE, the last to be kept).
+  const learned = f.learned ?? [];
+  if (learned.length) lines.push({ term: 'learned', changes: learned, said: `${briefWords(learned[0])}${learned.length > 1 ? ` And ${learned.length - 1} more.` : ''}` });
   return lines;
 }
 
 /** Terms said only when the rest leaves room (8a: the notes of the day). */
-const SPARE = new Set(['notes', 'upkeep', 'upkeep_past', 'upkeep_done']);
+const SPARE = new Set(['notes', 'upkeep', 'upkeep_past', 'upkeep_done', 'learned']);
 
 /** Evening: what was done, what was owed today and where the plan now holds it, tomorrow; nothing more is owed when it is so. */
 function eveningLines(f, now) {

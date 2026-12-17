@@ -1909,3 +1909,45 @@ test('Phase 10: "I need a break" and "I\'m not ready" take the break\'s length f
   runIntent(db, 'time_off', { now: NOW, text: 'clear the next hour', take });
   assert.deepEqual(asked, [{ minutes: 45 }, { minutes: 45 }, { minutes: 60 }]);
 });
+
+// ---------- Phase 11, Task 8: the last seven days ----------
+
+/**
+ * Pinned before brief_week was added: each sentence's intent, with a task and a project titled
+ * "Weekly review" in place (resolveIntent reads them). A sentence that names them keeps its meaning.
+ */
+const PINNED = [
+  ['weekly review is done', 'task_done'], ['mark weekly review done', 'task_done'], ['start weekly review', null], ['start the weekly review', null],
+  ['how did the week go for Sam', null], ["review the week's invoices", null], ['weekly review with the team on Friday', null], ['I need a weekly review', null],
+  ['add weekly review on friday', null], ['how did today go', 'brief_evening'], ['how did my day go', 'brief_evening'], ['brief me', 'brief_morning'],
+  ['evening review', 'brief_evening'], ['what does today look like', 'brief_morning'], ["what's next", 'whats_next'], ['anything I should know', 'nudges_read'],
+];
+
+test('Phase 11: every pinned sentence keeps its intent, with a task and a project titled "Weekly review"', () => {
+  const { db, task } = setup();
+  task('Weekly review');
+  db.prepare("INSERT INTO projects (id, name, created_at) VALUES ('pw', 'Weekly review', 1)").run();
+  for (const [s, intent] of PINNED) assert.equal(resolveIntent(db, matchIntent(s), s, NOW), intent, s);
+});
+
+const WEEK_FORMS = ['how did this week go', 'how did the week go', 'how did my week go', 'how was my week', 'weekly review', 'the weekly review', 'my weekly review', 'Weekly review?',
+  'review my week', 'review the week', 'review this week', 'the week in review', 'my week in review', 'Hey Flow, how did my week go?'];
+
+test('Phase 11: each form of the week is recognised, a question that writes nothing; whatever is titled "Weekly review"', () => {
+  const { db, task } = setup();
+  for (const s of WEEK_FORMS) assert.equal(matchIntent(s), 'brief_week', s);
+  task('Weekly review');
+  db.prepare("INSERT INTO projects (id, name, created_at) VALUES ('pw', 'Weekly review', 1)").run();
+  for (const s of WEEK_FORMS) assert.equal(resolveIntent(db, matchIntent(s), s, NOW), 'brief_week', `${s}: Decision 19`);
+});
+
+test('Phase 11: the week is read through the service and said as it says it, with its lines and suggestion', () => {
+  const { db } = setup();
+  const asked = [];
+  const suggestion = { term: 'overload', said: 'There is more to do than time to do it in.' };
+  const briefing = (now, kind) => { asked.push([now, kind]); return { kind, status: 'confirmed', lines: [{ term: 'week_home', count: 2, said: 'At home: 2 things done.' }], suggestion, spoken: 'At home: 2 things done. There is more to do than time to do it in.' }; };
+  const week = runIntent(db, 'brief_week', { now: NOW, briefing });
+  assert.equal(week.spoken, 'At home: 2 things done. There is more to do than time to do it in.');
+  assert.deepEqual(week.results[0], { type: 'answer', action: 'found', topic: 'brief_week', items: [], data: { kind: 'week', lines: [{ term: 'week_home', count: 2, said: 'At home: 2 things done.' }], suggestion, status: 'confirmed' } });
+  assert.deepEqual(asked, [[NOW, 'week']]);
+});

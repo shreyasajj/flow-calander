@@ -4,7 +4,7 @@
 // project; the server starts on Tuesday at a pinned instant. Its first tick works the day out and
 // Today's row carries it (the wiring); the route's shapes and refusals; Forget at once, and its undo
 // (LR9); reading writes nothing (LR10); no token reaches the routes and status names nothing (LR12);
-// the switch is the profile's, in the autonomy table.
+// the switch is the profile's, in the autonomy table. Task 8: the last seven days, read and said.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -27,6 +27,9 @@ const SAID = `Flow allows 50% more time here: when this was set on Tuesday 8 Jan
 
 let server;
 let dataDir;
+let started;
+/** The server's now, near enough: the pinned moment and the time run since it started. */
+const serverNow = () => AT + (Date.now() - started);
 const send = (method, p, body) => server.api(p, { method, body });
 const look = (sql, ...args) => {
   const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
@@ -64,6 +67,7 @@ function seed() {
 before(async () => {
   dataDir = seed();
   server = await startServer({ APP_PASSWORD: 'pw', ...pinnedClock(AT) }, { dataDir });
+  started = Date.now();
   await waitFor(() => look("SELECT value FROM kv WHERE key = 'learning_day'")[0]?.value === '2030-01-08', { what: 'the first working-out' });
 });
 after(async () => {
@@ -155,5 +159,50 @@ test('the switch through PUT /api/profile is in the autonomy table, and takes ef
   assert.deepEqual([(await press()).margin_percent, (await server.api('/learning')).data.enabled, (await server.api('/status')).data.learning], [25, false, { enabled: false, in_force: 0 }]);
   assert.equal((await send('PUT', '/profile', { values: { 'learning.enabled': true } })).status, 200);
   assert.equal((await press()).margin_percent, 50);
+  await quiet(server);
+});
+
+// ---------- Task 8: the last seven days ----------
+
+test('GET /api/briefing?kind=week: its shape; read, it writes nothing (LR10); can says week', async () => {
+  await quiet(server);
+  const [rev, count] = [await revision(), look('SELECT COUNT(*) AS n FROM journal')[0].n];
+  const { status, data } = await server.api('/briefing?kind=week');
+  assert.equal(status, 200);
+  assert.deepEqual(Object.keys(data).sort(), ['from', 'kind', 'lines', 'spoken', 'status', 'suggestion', 'to', 'unknowns']);
+  assert.equal(data.kind, 'week');
+  assert.equal(data.to - data.from, 7 * 24 * H);
+  assert.deepEqual(data.lines.find((l) => l.term === 'week_done'), { term: 'week_done', count: 5, project: { name: PROJECT, count: 5 }, said: `In the last seven days: 5 tasks done, 5 of them in ‘${PROJECT}’.` });
+  assert.ok(data.lines.some((l) => l.term === 'week_learned'), JSON.stringify(data.lines));
+  assert.ok(data.spoken.split(/\s+/).length < 60, data.spoken);
+  assert.deepEqual([await revision(), look('SELECT COUNT(*) AS n FROM journal')[0].n], [rev, count]);
+  assert.equal((await server.api('/today')).data.can.week, true);
+});
+
+test('"how did my week go": a say token is answered and stores its command row and nothing else; a read token is refused the briefing', async () => {
+  await quiet(server);
+  const say = (await send('POST', '/tokens', { name: 'Kitchen speaker', scopes: ['say'] })).data.token;
+  const read = (await send('POST', '/tokens', { name: 'Wall panel', scopes: ['read'] })).data.token;
+  const as = (token, p, method = 'GET', body) => server.api(p, { method, body, auth: false, headers: { Authorization: `Bearer ${token}` } });
+  const before = { journal: look('SELECT COUNT(*) AS n FROM journal')[0].n, captures: look('SELECT COUNT(*) AS n FROM captures')[0].n, learned: JSON.stringify(look('SELECT * FROM learned')), plans: plan() };
+  const { status, data } = await as(say, '/say', 'POST', { text: 'how did my week go' });
+  assert.equal(status, 200, JSON.stringify(data));
+  assert.equal(data.results[0].topic, 'brief_week');
+  assert.equal(data.results[0].data.kind, 'week');
+  assert.ok(data.spoken.startsWith('In the last seven days: 5 tasks done'), data.spoken);
+  assert.deepEqual(look("SELECT kind, status FROM captures ORDER BY rowid DESC LIMIT 1"), [{ kind: 'command', status: 'processed' }]);
+  assert.deepEqual({ journal: look('SELECT COUNT(*) AS n FROM journal')[0].n, captures: look('SELECT COUNT(*) AS n FROM captures')[0].n - 1, learned: JSON.stringify(look('SELECT * FROM learned')), plans: plan() }, before);
+  assert.equal((await as(read, '/briefing?kind=week')).status, 403);
+  assert.equal((await as(say, '/briefing?kind=week')).status, 403);
+  await quiet(server);
+});
+
+test('a chore said from a phone\'s queue five days back is in the week; one nine days back is not', async () => {
+  await quiet(server);
+  for (const name of ['Fridge', 'Oven']) assert.equal((await send('POST', '/upkeep', { name, every_days: 30, minutes: 10 })).status, 201);
+  assert.equal((await send('POST', '/say', { text: 'I cleaned the fridge', captured_at: serverNow() - 5 * 24 * H })).data.results[0].action, 'updated');
+  assert.equal((await send('POST', '/say', { text: 'I cleaned the oven', captured_at: serverNow() - 9 * 24 * H })).data.results[0].action, 'updated');
+  const home = (await server.api('/briefing?kind=week')).data.lines.find((l) => l.term === 'week_home');
+  assert.deepEqual(home, { term: 'week_home', count: 1, said: 'At home: one thing done.' });
   await quiet(server);
 });

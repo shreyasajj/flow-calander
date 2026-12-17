@@ -10,7 +10,7 @@ import { replan } from '../../src/scheduler.js';
 import { setKv } from '../../src/plan-store.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
-import { readToday, readObligations, unknownsOf, checkFreedom, checkSpan, CheckError, explainRecommendation, explainBlock, explainIssue, readEasy } from '../../src/today.js';
+import { readToday, readObligations, unknownsOf, checkFreedom, checkSpan, CheckError, explainRecommendation, explainBlock, explainIssue, readEasy, readBriefing } from '../../src/today.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { planInput } from '../../src/scheduler.js';
 import { readPlan } from '../../src/plan-store.js';
@@ -26,6 +26,7 @@ import { learnIfDue } from '../../src/learning-store.js';
 const MIN = 60 * 1000;
 const H = 60 * MIN;
 const MONDAY = Date.UTC(2030, 0, 7);
+const DAY_MS = 24 * H;
 const at = (day, hh, mm = 0) => MONDAY + day * 24 * H + hh * H + mm * MIN;
 const hours = (days, start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: days.includes(d), start, end }]));
 const SETTINGS = { horizonDays: 7, workHours: hours(['mon', 'tue', 'wed', 'thu', 'fri'], '09:00', '17:00'), personalHours: hours(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], '18:00', '22:00') };
@@ -788,4 +789,43 @@ test('tired, with a dated task past its learned start: it keeps its place (Decis
   setEnergy(db, at(0, 14), 'low', { actor: 'user' }, { makeId: ids('e') });
   const n = readToday(db, at(0, 14, 30), deps).next_action;
   assert.deepEqual([n.task_id, n.reason.map((r) => r.term)], ['deck', ['past_recommended_start', 'learned_margin', 'deadline']]);
+});
+
+// ---------- Phase 11, Task 8: the brief's learned line, and the week's facts ----------
+
+test('the morning of a change says it; the day after it is gone; a Forget or the switch off says nothing', () => {
+  const { db, deps } = shed(at(2, 12));
+  replan(db, 'test', at(1, 4), deps);
+  learn(db, 50, at(1, 4, 1));
+  const morning = readBriefing(db, at(1, 8), deps, 'morning');
+  assert.deepEqual(morning.lines.find((l) => l.term === 'learned'), { term: 'learned', changes: [{ scope: 'project', key: 'p1', name: 'Garden shed', from: 25, to: 50 }] });
+  assert.ok(morning.spoken.includes('From today Flow allows more time before a date for ‘Garden shed’.'), morning.spoken);
+  assert.equal(readBriefing(db, at(2, 8), deps, 'morning').lines.some((l) => l.term === 'learned'), false, 'the day after');
+  writeProfile(db, { values: { 'learning.enabled': false } }, { now: at(1, 5) });
+  assert.equal(readBriefing(db, at(1, 8), deps, 'morning').lines.some((l) => l.term === 'learned'), false, 'switched off');
+});
+
+test('the week reads the 168 hours ending now: done, focus, dates, projects, home, learned, and today\'s caution', () => {
+  const { db, deps } = shed(at(9, 12));
+  const now = at(8, 18);
+  const from = now - 7 * 24 * H;
+  const done = db.prepare("INSERT INTO tasks (id, title, status, category, duration_minutes, min_chunk_minutes, project_id, completed_at, deadline_ts, deadline_kind, created_at) VALUES (?, ?, 'done', 'work', 60, 15, ?, ?, ?, 'hard', 1)");
+  done.run('d1', 'Joists', 'p1', now - H, now - 30 * MIN);
+  done.run('d2', 'Rails', 'p1', from + MIN, null);
+  done.run('d3', 'Steps', null, from, null);
+  db.prepare("INSERT INTO focus_sessions (id, task_id, state, ended_how, started_at, planned_end, until, ended_at, settled_at, active_ms, counted_minutes, created_at) VALUES ('f1', 'd1', 'ended', 'done', ?, ?, ?, ?, ?, ?, 90, ?), ('f2', 'd2', 'ended', 'abandoned', ?, ?, ?, ?, ?, ?, 0, ?)")
+    .run(now - 3 * H, now - H, now - H, now - H, now - H, 90 * MIN, now - 3 * H, now - 5 * H, now - 4 * H, now - 4 * H, now - 4 * H, now - 4 * H, 60 * MIN, now - 5 * H);
+  db.prepare("INSERT INTO projects (id, name, created_at, status, status_at) VALUES ('p2', 'Porch', 1, 'done', ?)").run(now - DAY_MS);
+  db.prepare("INSERT INTO upkeep_items (id, name, every_days, max_days, minutes, created_at, updated_at, last_done_at) VALUES ('u1', 'Trash', 3, 5, 5, 1, 1, ?), ('u2', 'Gutters', 30, 60, 30, 1, 1, ?)").run(now - DAY_MS, from - MIN);
+  learn(db, 50, now - 2 * DAY_MS);
+  replan(db, 'test', now - H, deps);
+  const week = readBriefing(db, now, deps, 'week');
+  assert.deepEqual([week.kind, week.from, week.to], ['week', from, now]);
+  assert.deepEqual(week.lines.map((l) => [l.term, l.count ?? l.minutes ?? null]), [['week_done', 2], ['week_focus', 90], ['week_dates', 1], ['week_projects', null], ['week_home', 1], ['week_learned', null]]);
+  assert.equal(week.lines[0].said, 'In the last seven days: 2 tasks done, 2 of them in ‘Garden shed’.');
+  assert.equal(week.lines.at(-1).said, 'Flow now allows more time before a date for ‘Garden shed’.');
+  // Nothing is written by reading it.
+  const count = db.prepare('SELECT total_changes() AS n').get().n;
+  readBriefing(db, now, deps, 'week');
+  assert.equal(db.prepare('SELECT total_changes() AS n').get().n, count);
 });

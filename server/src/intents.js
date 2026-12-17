@@ -159,6 +159,12 @@ function fileSplits(sentence) {
  */
 const fileTarget = (db, said) => said.splits.findLast((x) => projectsCalled(db, x.project).length && (x.ref || tasksNamed(db, x.name, true).length)) ?? null;
 
+/**
+ * Phase 11: the last seven days, when asked; "weekly review" said bare is this, whatever is so titled
+ * (Decision 19). Tried before a sentence naming another day ("this week") is left a thought.
+ */
+const WEEK = /^(?:how did (?:this|the|my) week go|how was my week|(?:(?:the|my) )?weekly review|review (?:my|the|this) week|(?:the|my) week in review)$/;
+
 const PATTERNS = [
   ['plan_today', new RegExp('^(?:'
     + '(?:whats|what is) (?:my|the) (?:plan|schedule|agenda)(?:(?: for)? today)?'
@@ -435,6 +441,7 @@ export function matchIntent(text) {
   // "That's done" is the focus form's while a session is open (resolveIntent).
   const task = DONE_SAID.test(sentence) ? null : taskSaid(sentence);
   if (task && (task.intent !== 'task_defer' || dayOf(task.day, 0) !== null)) return task.intent;
+  if (WEEK.test(sentence)) return 'brief_week';
   if (OTHER_DAY.test(sentence)) return null;
   const found = [...PROJECT_PATTERNS, ...PATTERNS].find(([, pattern, max = MAX_WORDS]) => words <= max && pattern.test(sentence))?.[0];
   // Phase 10: a chore said done is tried last, only where the sentence would be a thought.
@@ -1324,6 +1331,10 @@ const QUESTIONS = {
   why: (text, deps) => whyAnswer(deps.explain(deps.now), deps.now),
   brief_morning: (text, deps) => briefAnswer('brief_morning', deps.briefing(deps.now, 'morning')),
   brief_evening: (text, deps) => briefAnswer('brief_evening', deps.briefing(deps.now, 'evening')),
+  brief_week: (text, deps) => {
+    const week = deps.briefing(deps.now, 'week');
+    return { spoken: week.spoken, topic: 'brief_week', items: [], data: { kind: 'week', lines: week.lines, suggestion: week.suggestion, status: week.status } };
+  },
   // 8b: read through deps.loops(now) (loops-store.js readOpenLoops); they write nothing.
   open_loops: (text, deps) => {
     const answer = deps.loops(deps.now);

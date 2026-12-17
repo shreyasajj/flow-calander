@@ -107,10 +107,11 @@ test('an imported title with an instruction, 300 characters and a newline arrive
   assert.ok(!draft.includes('x'.repeat(100)));
 });
 
-test('LR15: no prompt holds what was learned', async () => {
+test('LR15: no prompt holds what was learned, nor a line of the week', async () => {
+  assert.equal((await server.api('/briefing?kind=week')).status, 200);
   assert.ok((await server.api('/obligations')).data.obligations.some((o) => o.margin_learned?.percent === 175), 'in force');
   assert.ok(model.requests.length >= 2);
   for (const body of model.requests.map((r) => JSON.stringify(r))) {
-    for (const words of ['Flow allows', '175%', '3.8 times', 'More time before a date', 'margin_learned', 'learned_margin']) assert.ok(!body.includes(words), words);
+    for (const words of ['Flow allows', '175%', '3.8 times', 'More time before a date', 'margin_learned', 'learned_margin', 'In the last seven days', 'in focus.', 'week_done']) assert.ok(!body.includes(words), words);
   }
 });

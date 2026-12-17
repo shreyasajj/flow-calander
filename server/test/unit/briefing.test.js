@@ -252,3 +252,32 @@ test('Phase 10: an evening names what was done at home and never what was not', 
   const none = briefingOf('evening', facts({ upkeep: home([chore('u1', 'Trash', 5)], [chore('u4', 'Deep clean', 60)]), asked: true }), EVENING);
   assert.doesNotMatch(none.spoken, /home|trash|deep clean/i);
 });
+
+// ---------- Phase 11: the morning after Flow learned ----------
+
+const rise = { scope: 'project', key: 'p1', name: 'Flow app', from: 0, to: 50 };
+
+test('Phase 11: with nothing learned today, every brief is what it was', () => {
+  const busy = { events: [{ id: 'e1', title: 'Dentist', start_ts: MORNING + 2 * H, end_ts: MORNING + 3 * H, leave_at: MORNING + 90 * MIN }], workHours: { from: MORNING + H, to: MORNING + 9 * H }, done: [{ id: 't1', title: 'Report' }] };
+  for (const kind of ['morning', 'evening']) {
+    for (const f of [facts(), facts(busy)]) assert.deepEqual(briefingOf(kind, { ...f, learned: [] }, MORNING), briefingOf(kind, f, MORNING));
+  }
+  assert.equal(briefingOf('evening', facts({ ...busy, learned: [rise] }), EVENING).lines.some((l) => l.term === 'learned'), false, 'the morning only');
+});
+
+test('Phase 11: the morning after a rise: one line, the last to be kept', () => {
+  const brief = briefingOf('morning', facts({ workHours: { from: MORNING + H, to: MORNING + 9 * H }, learned: [rise] }), MORNING);
+  assert.equal(brief.spoken, 'Work from 9 AM to 5 PM. From today Flow allows more time before a date for ‘Flow app’.');
+  assert.deepEqual(brief.lines.at(-1), { term: 'learned', changes: [rise] });
+  const two = briefingOf('morning', facts({ learned: [{ ...rise, from: 75, to: 50 }, { scope: 'context', key: 'admin', name: 'admin work', from: 0, to: 25 }] }), MORNING);
+  assert.equal(two.spoken, 'From today Flow allows less extra time before a date for ‘Flow app’. And 1 more.');
+  // Long lines before it: it gives way first.
+  const long = 'Quarterly planning with the whole regional sales team';
+  const full = briefingOf('morning', facts({
+    events: [{ id: 'e1', title: long, start_ts: MORNING + H, end_ts: MORNING + 4 * H, leave_at: MORNING + H }], workHours: { from: MORNING + H, to: MORNING + 9 * H },
+    unknowns: [{ type: 'inbox_open', count: 2 }], status: 'estimated', learned: [rise],
+    today: { next_action: { kind: 'task', task_id: 't1', title: 'Board deck for the annual general meeting' }, obligations: [{ task_id: 't2', title: 'Tax return for the household', deadline_ts: MORNING + 8 * H }], freedom: { free: false, until: null, caution: [], open_minutes_today: 200 } },
+  }), MORNING);
+  assert.ok(words(full.spoken) < MAX_WORDS, full.spoken);
+  assert.ok(!full.lines.some((l) => l.term === 'learned'), 'given way');
+});
