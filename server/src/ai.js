@@ -4,6 +4,7 @@ import { listEvents } from './series.js';
 import { dayKey } from './recurrence.js';
 import { chatJson } from './llm.js';
 import { assistOptions } from './config.js';
+import { cleanTitle } from './prompt-manifest.js';
 import { sameProjectName, openByName } from './projects.js';
 
 const SCHEMA = {
@@ -157,7 +158,8 @@ function fmtEvent(e) {
   const notes = [];
   if (e.repeat) notes.push(`repeats ${e.repeat.freq}${e.repeat.days.length ? ` on ${e.repeat.days.join(',')}` : ''}${e.fixed ? ', fixed time' : ''}`);
   if (e.source_id) notes.push('synced from another calendar, read-only');
-  return `"${e.title}" ${day} ${hm(e.start_ts)}–${hm(e.end_ts)}${notes.length ? ` (${notes.join('; ')})` : ''}`;
+  // An imported title is the calendar's words, not the owner's: one clean line, cut (prompt-manifest.js).
+  return `"${cleanTitle(e.title)}" ${day} ${hm(e.start_ts)}–${hm(e.end_ts)}${notes.length ? ` (${notes.join('; ')})` : ''}`;
 }
 
 /** Events the assistant may refer to: the last day and the next 30, at most 60. */
