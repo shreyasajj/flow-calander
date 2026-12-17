@@ -307,7 +307,7 @@ export default function Today({
       {/* From 7b the day in brief (or in review), on asking: an answer, never an alert. */}
       {canBrief && !offline && <Brief now={now} day={today.day ?? null} />}
       {/* From 8b, beside the brief: "Am I forgetting anything?", read only when asked. */}
-      {canLoops && !offline && <Loops now={now} asked={loopsAsked} onOpenTask={onOpenTask} onOpenProject={onOpenProject} />}
+      {canLoops && !offline && <Loops now={now} asked={loopsAsked} seen={today.now} onOpenTask={onOpenTask} onOpenProject={onOpenProject} />}
       <Deadlines today={today} now={now} offline={offline} />
       {!offline && <TakeOff now={now} canTake={canTake} onChanged={onChanged} />}
       {children}

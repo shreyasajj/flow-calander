@@ -2,7 +2,7 @@
 // GET /open-loops when opened, each time, and closes when asked a second time. An answer, never an
 // alert: nothing is read until it is asked for. Every time is built here from a fixed afternoon.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Loops from '../../src/components/Loops.jsx';
 import { installFakeServer, fail, offline } from '../fakeServer.js';
@@ -24,6 +24,8 @@ const answer = (over = {}) => ({
   ...over,
 });
 const reads = (server) => server.calls.filter((c) => c.path === '/open-loops');
+/** Lets a reply on its way land (its JSON read, its state set). */
+const settle = () => act(() => new Promise((resolve) => { setTimeout(resolve, 30); }));
 const link = () => screen.getByRole('button', { name: 'Am I forgetting anything?' });
 
 function show(routes, props = {}) {
@@ -108,6 +110,46 @@ describe('<Loops>', () => {
     expect(resting.getByText('In paused projects or ideas · 3')).toBeInTheDocument();
     expect(resting.queryByRole('list')).toBeNull();
     expect(resting.queryByText(/more/)).toBeNull();
+  });
+
+  it('review L4: a slow first reply does not replace a later one, nor open what was closed', async () => {
+    const releases = [];
+    const { server } = show({ 'GET /open-loops': () => new Promise((resolve) => { releases.push(resolve); }) });
+    await userEvent.click(link()); // opened: read 1
+    await userEvent.click(link()); // closed
+    await userEvent.click(link()); // opened again: read 2
+    expect(reads(server)).toHaveLength(2);
+    releases[1](answer({ said: 'The later answer.' }));
+    expect(await screen.findByText('The later answer.')).toBeInTheDocument();
+    releases[0](answer({ said: 'The first answer.' }));
+    await settle();
+    expect(screen.queryByText('The first answer.')).toBeNull();
+    expect(screen.getByText('The later answer.')).toBeInTheDocument();
+    // Closed while a read is on its way: the reply opens nothing.
+    await userEvent.click(link());
+    await userEvent.click(link());
+    await userEvent.click(link());
+    releases[2](answer({ said: 'Too late.' }));
+    await settle();
+    expect(screen.queryByText('Too late.')).toBeNull();
+    expect(link()).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('review L4: after an item was opened, the next change of the data reads the answer again; with nothing opened, no read', async () => {
+    let said = 'Before.';
+    const { server, onOpenTask, rerender } = show({ 'GET /open-loops': () => answer({ said }) }, { seen: 1 });
+    await userEvent.click(link());
+    await screen.findByText('Before.');
+    rerender(<Loops now={NOW} seen={2} onOpenTask={onOpenTask} onOpenProject={() => {}} />);
+    expect(reads(server)).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: /Report/ }));
+    expect(onOpenTask).toHaveBeenCalledWith('t4');
+    said = 'After.';
+    rerender(<Loops now={NOW} seen={3} onOpenTask={onOpenTask} onOpenProject={() => {}} />);
+    expect(await screen.findByText('After.')).toBeInTheDocument();
+    expect(reads(server)).toHaveLength(2);
+    rerender(<Loops now={NOW} seen={4} onOpenTask={onOpenTask} onOpenProject={() => {}} />);
+    expect(reads(server)).toHaveLength(2);
   });
 
   it('asked from outside (?do=loops) it reads at once', async () => {

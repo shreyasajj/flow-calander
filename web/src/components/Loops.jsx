@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { get } from '../api.js';
 import { describeLoopsDoubt, loopGroupTitle, describeLoopItem, moreWords } from '../utils.js';
 
@@ -29,35 +29,57 @@ function LoopGroup({ group, now, onOpenTask, onOpenProject }) {
  * answer cannot be complete its first line says why; complete, the server's sentence; then each group
  * with its count, an item opening its task's or its project's form. Nothing is read until it is asked
  * for (`asked` changes when Flow is opened to ask it, ?do=loops); a server without the route loses
- * the link.
+ * the link. Once an item was opened from it, the next change of the data (`seen`, Today's `now`) reads it
+ * again, so what was just acted on is not listed as it was.
  */
-export default function Loops({ now = Date.now(), asked = 0, onOpenTask, onOpenProject }) {
+export default function Loops({ now = Date.now(), asked = 0, seen, onOpenTask, onOpenProject }) {
   const [reply, setReply] = useState(null); // null (closed) | { reading } | { note } | { answer }
   const [missing, setMissing] = useState(false);
+  // Each read, and each close, takes a number: a reply lands only while its read is the last (review L4).
+  const last = useRef(0);
+  // An item was opened from the answer: the next change of the data (`seen`) reads it again.
+  const acted = useRef(false);
   const read = async () => {
+    const mine = ++last.current;
     setReply({ reading: true });
     try {
-      setReply({ answer: await get('/open-loops') });
+      const answer = await get('/open-loops');
+      if (mine === last.current) setReply({ answer });
     } catch (e) {
+      if (mine !== last.current) return undefined;
       if (e.status === 404) return setMissing(true);
       setReply({ note: e instanceof TypeError ? 'Flow could not reach the server.' : `Couldn't read it: ${e.message}` });
     }
     return undefined;
   };
+  const close = () => {
+    last.current += 1;
+    acted.current = false;
+    setReply(null);
+  };
   useEffect(() => {
     if (asked) read();
   }, [asked]);
+  useEffect(() => {
+    if (!acted.current) return;
+    acted.current = false;
+    read();
+  }, [seen]);
+  const opened = (open) => (id) => {
+    acted.current = true;
+    open(id);
+  };
   if (missing) return null;
   const answer = reply?.answer;
   return (
     <div className="today-loops">
-      <button type="button" className="link-btn" aria-expanded={Boolean(reply)} onClick={() => (reply ? setReply(null) : read())}>Am I forgetting anything?</button>
+      <button type="button" className="link-btn" aria-expanded={Boolean(reply)} onClick={() => (reply ? close() : read())}>Am I forgetting anything?</button>
       {reply?.reading && <p className="hint">Reading…</p>}
       {reply?.note && <p className="hint">{reply.note}</p>}
       {answer && (
         <div className="loops-answer" role="status">
           {answer.complete ? <p>{answer.said}</p> : <p className="loops-doubt">{describeLoopsDoubt(answer.unknowns)}</p>}
-          {(answer.groups ?? []).map((g) => <LoopGroup key={g.kind} group={g} now={now} onOpenTask={onOpenTask} onOpenProject={onOpenProject} />)}
+          {(answer.groups ?? []).map((g) => <LoopGroup key={g.kind} group={g} now={now} onOpenTask={opened(onOpenTask)} onOpenProject={opened(onOpenProject)} />)}
         </div>
       )}
     </div>
