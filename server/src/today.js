@@ -13,6 +13,7 @@ import { freedomOf, boundaries, breakAt, travelBefore, eventTravel } from './fre
 import { nextAction } from './next-action.js';
 import { briefingOf, dayClearWords } from './briefing.js';
 import { uncounted } from './journal.js';
+import { readResume } from './projects-store.js';
 
 const MIN = 60 * 1000;
 const covers = (x, at) => x.start_ts <= at && at < x.end_ts;
@@ -123,8 +124,17 @@ function overloadOf(input, plan) {
  * deps = { getSettings(), makeId() } (as planInput)
  */
 export function readToday(db, now, deps) {
+  const today = todayOf(readFacts(db, now, deps), now);
   // `zone`: the zone the plan is made in, so a client says every time on its clock (null: unset).
-  return { ...todayOf(readFacts(db, now, deps), now), zone: deps.getSettings().timeZone ?? null };
+  // 8a: the next action carries where its task was left (`resume`, absent when nothing was noted),
+  // and `projects` how many are active against the limit (two reads; the resume is two indexed rows).
+  const resume = today.next_action?.task_id ? readResume(db, now, { taskId: today.next_action.task_id }) : null;
+  return {
+    ...today,
+    next_action: resume ? { ...today.next_action, resume } : today.next_action,
+    projects: { active: db.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'active'").get().n, limit: profileValues(db).projects.limit },
+    zone: deps.getSettings().timeZone ?? null,
+  };
 }
 
 /** readToday from what `read` gave. */

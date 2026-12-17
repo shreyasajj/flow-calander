@@ -28,6 +28,9 @@ test('today for 200 tasks over 30 days is composed within 30 ms, the whole list 
   const insertEvent = db.prepare('INSERT INTO events (id, title, start_ts, end_ts, all_day, created_at) VALUES (@id, @title, @start_ts, @end_ts, 0, 1)');
   for (const t of input.tasks) insertTask.run({ title: t.id, priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, earliest_start_ts: null, created_at: 1, ...t, deadline_kind: t.deadline_kind ?? 'soft' });
   for (const e of input.events) insertEvent.run({ id: e.id, title: e.title, start_ts: e.start_ts, end_ts: e.end_ts });
+  // 8a: Today reads the resume of its next action; 400 notes on the tasks make it a real read.
+  const note = db.prepare("INSERT INTO checkpoints (id, task_id, text, next, created_at, updated_at) VALUES (?, ?, 'Worked on it. Next: more.', 'Next: more', ?, ?)");
+  input.tasks.forEach((t, i) => { for (const k of [0, 1]) note.run(`c${i}-${k}`, t.id, input.now - (i + k) * 60000, input.now - (i + k) * 60000); });
   const deps = { getSettings: () => SETTINGS, refreshSeries: () => {}, makeId: ids('id'), emit: () => {} };
   replan(db, 'test', input.now, deps);
   if (!withinBudget(t, 'Today', () => readToday(db, input.now, deps), 30, { quiet: 18.5 }).judged) return;

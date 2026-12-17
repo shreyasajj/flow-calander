@@ -6,6 +6,7 @@ import { readToday, readObligations, checkFreedom, CheckError, explainRecommenda
 import { KINDS as BRIEFINGS } from '../briefing.js';
 import { coachingOf, explainNudge } from '../nudge-store.js';
 import { currentSession, endedSession } from '../focus-sessions.js';
+import { readResume } from '../projects-store.js';
 
 /**
  * @param app  Express app (sign-in already required under /api)
@@ -17,20 +18,27 @@ import { currentSession, endedSession } from '../focus-sessions.js';
  * take a change back (POST /api/journal/:id/undo), plan the rest of the day again (POST
  * /api/day/reset), take time off (POST /api/freedom/take), keep focus sessions (POST /api/focus/*)
  * and speak up (GET /api/nudges, POST /api/nudges/answer; `coaching` on Today), and say the day in
- * brief and in review when asked (GET /api/briefing, 7b). A server without `can` has none of them.
+ * brief and in review when asked (GET /api/briefing, 7b), and keep projects in states with notes left
+ * when stopping (GET /api/projects, /api/checkpoints, /api/resume, 8a). A server without `can` has none of them.
  */
-export const CAN = Object.freeze({ undo: true, reset: true, take: true, focus: true, nudges: true, brief: true });
+export const CAN = Object.freeze({ undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true });
 
 /**
  * GET /api/today: readToday, with the open session (`session`, or null), a session that lapsed in the
  * last hour with none started since (`session_ended`, or null), and `current.session_id` when what
  * covers now is the session's block. Reading writes nothing: the clock's due work is the tick's.
+ * 8a: `session.resume`, where its task was left (absent when nothing was noted); `session_ended.noted`,
+ * whether a note names that session.
  */
 function todayWithSession(db, now, deps) {
   const today = readToday(db, now, deps);
-  const session = currentSession(db, now);
+  const open = currentSession(db, now);
+  const resume = open ? readResume(db, now, { taskId: open.task_id }) : null;
+  const session = open && resume ? { ...open, resume } : open;
   const current = today.current && session && today.current.kind === 'task' && today.current.id === session.task_id ? { ...today.current, session_id: session.id } : today.current;
-  return { ...today, current, session, session_ended: endedSession(db, now) };
+  const ended = endedSession(db, now);
+  const sessionEnded = ended ? { ...ended, noted: Boolean(db.prepare('SELECT 1 FROM checkpoints WHERE session_id = ?').get(ended.id)) } : null;
+  return { ...today, current, session, session_ended: sessionEnded };
 }
 
 /** GET /api/explain?type=…&id=…: what each type reads, and what it is called when it is not found. */

@@ -61,9 +61,9 @@ describe('today', () => {
     }
   });
 
-  test('Today says what this server can do (6a, 6b, 7a, 7b): take a change back, plan the day again, take time off, focus, speak up, brief', async () => {
+  test('Today says what this server can do (6a, 6b, 7a, 7b, 8a): take a change back, plan the day again, take time off, focus, speak up, brief, projects', async () => {
     const { data } = await get('/today');
-    assert.deepEqual(data.can, { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true });
+    assert.deepEqual(data.can, { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true });
   });
 
   test('today says can.nudges and the nudge that is waiting: none yet', async () => {

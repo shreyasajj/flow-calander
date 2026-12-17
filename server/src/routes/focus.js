@@ -2,6 +2,7 @@
 // sign-in only: no token scope reaches these routes (the spoken door is POST /api/say). Every reply
 // carries `journal` and `schedule`; every route is journaled (no audit line).
 import { startSession, changeSession, extendSession, SessionError } from '../focus-sessions.js';
+import { readResume } from '../projects-store.js';
 
 const STEPS = ['pause', 'resume', 'interrupt', 'stop', 'complete', 'abandon'];
 const STATUS = { no_session: 409, invalid_transition: 409, not_current: 409, task_closed: 409, not_found: 404, nothing_to_start: 400, invalid: 400 };
@@ -36,7 +37,8 @@ export function installFocus(app, { db, deps, now, actorOf }) {
       const out = startSession(db, now(), deps, {
         taskId: optional(body, 'task_id'), minutes: optionalNumber(body, 'minutes'), since: optional(body, 'since'), force: body.force ?? false, actor: actorOf(req),
       });
-      res.status(out.already_running ? 200 : 201).json(out);
+      // 8a: where the started task was left, or null (two indexed reads).
+      res.status(out.already_running ? 200 : 201).json({ ...out, resume: readResume(db, now(), { taskId: out.session.task_id }) });
     } catch (e) {
       refusal(res, e);
     }

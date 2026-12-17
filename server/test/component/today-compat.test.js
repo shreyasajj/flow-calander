@@ -144,6 +144,11 @@ test('Today, the deadlines, a check and an explanation answer on the upgraded da
     assert.equal(status, 200);
     assert.ok(['confirmed', 'estimated'].includes(today.status));
     assert.ok(today.next_action && today.freedom, 'a next action and freedom');
+    // 8a only adds (an older client reads what it read): its projects (none on this database, the
+    // limit at its default) and no resume where nothing was noted.
+    assert.deepEqual(today.projects, { active: 0, limit: 3 });
+    assert.equal('resume' in today.next_action, false);
+    for (const k of ['kind', 'until', 'reason']) assert.ok(k in today.next_action, `next_action ${k}`);
     const { data: obligations } = await server.api('/obligations');
     assert.ok(obligations.obligations.some((o) => o.id === 'w1' && o.deadline_kind === 'hard'));
     assert.equal((await server.api('/freedom/check?minutes=60')).status, 200);

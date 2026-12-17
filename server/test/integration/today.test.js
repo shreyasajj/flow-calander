@@ -47,3 +47,28 @@ test('ask for two hours off, get a yes, and the plan is as it was', async () => 
   assert.equal((await server.api('/revision')).data.revision, rev.revision);
   await server.api(`/tasks/${created.task.id}`, { method: 'DELETE' });
 });
+
+test('stop with a sentence, read today, start again: the sentence comes back (8a, S-16)', async () => {
+  for (const t of (await server.api('/tasks')).data) await server.api(`/tasks/${t.id}`, { method: 'DELETE' });
+  const { data: project } = await server.api('/projects', { method: 'POST', body: { name: 'Homelab' } });
+  const { data: made } = await server.api('/tasks', { method: 'POST', body: { title: 'Reverse proxy', project_id: project.id, duration_minutes: 90, priority: 'asap' } });
+  const id = made.task.id;
+  assert.equal((await server.api('/focus/start', { method: 'POST', body: { task_id: id } })).status, 201);
+  assert.equal((await server.api('/focus/stop', { method: 'POST', body: {} })).status, 200);
+  const sentence = 'Got the containers building. Next time I need to check the reverse proxy configuration.';
+  const { status, data: note } = await server.api('/checkpoints', { method: 'POST', body: { text: sentence } });
+  assert.equal(status, 201);
+  assert.equal(note.task_id, id, 'kept for the session that just stopped');
+  // Right after a stop the task rests, so Today's next action may be something else; whenever it is
+  // this task, it carries the note, and the resume of the task is the note.
+  const { data: today } = await server.api('/today');
+  if (today.next_action.task_id === id) assert.equal(today.next_action.resume.checkpoint_id, note.id);
+  const { data: read } = await server.api(`/resume?task_id=${id}`);
+  assert.equal(read.resume.next, 'Next time I need to check the reverse proxy configuration');
+  const { data: again } = await server.api('/focus/start', { method: 'POST', body: { task_id: id } });
+  assert.equal(again.resume.text, sentence.trim());
+  assert.equal((await server.api('/today')).data.session.resume.checkpoint_id, note.id);
+  await server.api('/focus/abandon', { method: 'POST', body: {} });
+  await server.api(`/tasks/${id}`, { method: 'DELETE' });
+  await server.api(`/projects/${project.id}`, { method: 'DELETE' });
+});

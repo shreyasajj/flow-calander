@@ -4,6 +4,8 @@
 // revision moves; Today shows the session; a token reaches none of it.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import Database from 'better-sqlite3';
 import { startServer, clearSeed } from '../support/server.js';
 
 const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -143,5 +145,64 @@ describe('focus sessions over HTTP', () => {
       const r = await server.api(`/focus/${p}`, { method: 'POST', body: {}, auth: false, headers: { Authorization: `Bearer ${made.data.token}` } });
       assert.equal(r.status, 403, p);
     }
+  });
+
+  // ---------- where work was left (8a Task 6) ----------
+
+  const NOTE = 'Got the containers building. Next time I need to check the reverse proxy configuration.';
+  const NEXT = 'Next time I need to check the reverse proxy configuration';
+
+  test('a note left at a stop is in the reply of the next start on that project\'s other task (S-16)', async () => {
+    await fresh();
+    const project = (await server.api('/projects', { method: 'POST', body: { name: 'Docker', status: 'active', force: true } })).data;
+    const made = [];
+    for (const title of ['Containers', 'Proxy']) made.push((await server.api('/tasks', { method: 'POST', body: { title, project_id: project.id, duration_minutes: 60 } })).data.task);
+    const first = await send('/focus/start', { task_id: made[0].id });
+    assert.equal(first.status, 201);
+    assert.equal(first.data.resume, null, 'nothing was noted yet');
+    assert.equal((await send('/focus/stop')).status, 200);
+    // Nothing named: it belongs to the session that just ended.
+    const note = await send('/checkpoints', { text: NOTE });
+    assert.equal(note.status, 201, JSON.stringify(note.data));
+    assert.deepEqual([note.data.task_id, note.data.project_id, note.data.session_id], [made[0].id, project.id, first.data.session.id]);
+    const second = await send('/focus/start', { task_id: made[1].id });
+    assert.equal(second.status, 201);
+    assert.deepEqual([second.data.resume.checkpoint_id, second.data.resume.text, second.data.resume.next], [note.data.id, NOTE, NEXT]);
+    assert.match(second.data.resume.said, new RegExp(`^Last time, today at \\d{1,2}(:\\d\\d)? [AP]M: ${NEXT}$`));
+    const today = (await server.api('/today')).data;
+    assert.equal(today.session.resume.checkpoint_id, note.data.id, 'the running session carries it');
+    assert.equal(today.can.projects, true);
+    assert.equal(typeof today.projects.active, 'number');
+    assert.equal(today.projects.limit, 3);
+    assert.equal((await send('/focus/abandon')).status, 200);
+    await server.api(`/projects/${project.id}`, { method: 'DELETE' });
+  });
+
+  test('the next action carries the resume of its task; with none, it has no resume', async () => {
+    const task = await fresh('Write the docs', 60);
+    const bare = (await server.api('/today')).data.next_action;
+    assert.equal(bare.task_id, task.id);
+    assert.equal('resume' in bare, false);
+    const note = (await send('/checkpoints', { text: 'Outlined it. Next: the install page.', task_id: task.id })).data;
+    const next = (await server.api('/today')).data.next_action;
+    assert.equal(next.task_id, task.id);
+    assert.deepEqual([next.resume.checkpoint_id, next.resume.next], [note.id, 'Next: the install page']);
+    assert.equal((await server.api('/today')).data.session, null);
+  });
+
+  test('a session that ended by the clock and was noted says so', async () => {
+    const task = await fresh('Taxes', 60);
+    const now = Date.now();
+    const db = new Database(path.join(server.dataDir, 'flow.db'));
+    try {
+      db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, ended_how, started_at, planned_end, held_from, until, ended_at, settled_at, created_at)
+        VALUES ('lapsed', ?, 'ended', NULL, 'lapsed', ?, ?, ?, ?, ?, ?, ?)`).run(task.id, now - 50 * 60 * 1000, now - 20 * 60 * 1000, now - 50 * 60 * 1000, now - 20 * 60 * 1000, now - 20 * 60 * 1000, now - 20 * 60 * 1000, now - 50 * 60 * 1000);
+    } finally {
+      db.close();
+    }
+    const before = (await server.api('/today')).data.session_ended;
+    assert.deepEqual([before.id, before.noted], ['lapsed', false]);
+    assert.equal((await send('/checkpoints', { text: 'Stopped at the receipts.', task_id: task.id, session_id: 'lapsed' })).status, 201);
+    assert.equal((await server.api('/today')).data.session_ended.noted, true);
   });
 });
