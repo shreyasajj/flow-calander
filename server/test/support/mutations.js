@@ -1055,11 +1055,12 @@ export const MUTATIONS = {
     must: [ENERGY_CORPUS],
     rules: ['EN3 what is owed keeps its place'],
   },
-  // Every task with a date is owed (obligations.js classOf), so the date's own test is covered by
-  // the owed one: removing it alone changes nothing. Here a dated block gives way, owed or not.
+  // Every task with a date is owed (obligations.js classOf), so the easy rule tests only the owed
+  // class (the date's own test was removed after the review as covered). Here a dated block gives
+  // way, owed or not.
   'a planned block with a date gives way': {
     file: 'energy-properties.test.js',
-    edits: [['src/next-action.js', '!light(plannedNow) && plannedNow.deadline_ts == null && !plannedOwed', '!light(plannedNow) && (plannedNow.deadline_ts != null || !plannedOwed)']],
+    edits: [['src/next-action.js', '!light(plannedNow) && !plannedOwed', '!light(plannedNow) && (plannedNow.deadline_ts != null || !plannedOwed)']],
     must: [ENERGY_CORPUS],
     rules: ['EN3 what is owed keeps its place'],
   },

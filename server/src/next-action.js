@@ -162,11 +162,12 @@ export function nextAction(input, plan, obligations, freedom, energy = {}) {
 
   // 5. The block planned now, until the end of its session or the next boundary: the plan is
   // followed; what is owed and due is offered beside it.
-  // On a tired day a block of something heavy, undated and not owed gives way to something light
-  // that can be done now (in the area the alternatives come from); the block is the first alternative.
+  // On a tired day a block of something heavy and not owed (every dated task is owed:
+  // obligations.js classOf) gives way to something light that can be done now (in the area the
+  // alternatives come from); the block is the first alternative.
   // A block of rest, a meal or time with others never gives way (review M5): it is no work to ease.
   const plannedRest = plannedNow && classOf({ type: 'task', ...plannedNow }) === 'rest';
-  const easy = low && plannedNow && !light(plannedNow) && plannedNow.deadline_ts == null && !plannedOwed && !plannedRest
+  const easy = low && plannedNow && !light(plannedNow) && !plannedOwed && !plannedRest
     ? input.tasks.filter((t) => own(t) && light(t) && doable(t)).sort(tie)[0]
     : undefined;
   if (plannedNow) {
