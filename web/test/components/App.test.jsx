@@ -2713,11 +2713,22 @@ describe('<App> Remembered (a server from 9a on, can.memory)', () => {
     expect(await screen.findByRole('heading', { name: 'Remembered' })).toBeInTheDocument();
   });
 
-  it('an older server: ?do=remember opens Flow as it would; no tab, no Remember this, nothing read', async () => {
+  it('a request to remember while running (the phone\'s shortcut) opens the tab too', async () => {
+    installFakeServer({ data: withCan(), routes: { 'GET /memories': MEMORIES } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'remember' } })); });
+    expect(await screen.findByText('The stopcock is under the sink.')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Remember' })).toHaveFocus();
+  });
+
+  it('an older server: ?do=remember opens the dialog as voice does; no tab, no Remember this, nothing read', async () => {
     window.history.replaceState(null, '', '/?do=remember');
     const server = installFakeServer({ data: withCan({ ...CAN, memory: undefined }), routes: { 'GET /memories': MEMORIES } });
     render(<App />);
-    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    expect(await screen.findByText('Ask Flow AI')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/type it here/)).toHaveValue('');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('tab')).toBeNull();
     await userEvent.click(screen.getAllByRole('button', { name: /Inbox/ })[0]);
     expect(screen.queryByRole('tab', { name: 'Remembered' })).toBeNull();

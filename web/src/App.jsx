@@ -286,6 +286,8 @@ export default function App() {
         noteWordsFor(sessionId, text, noteId);
         setNoteAsked(true);
       }
+      // { modal: 'remember' } (9a, the phone's "Remember…"): as ?do=remember.
+      else if (kind === 'remember') setRememberAsked(true);
     };
     window.addEventListener('flow:share', onShare);
     window.addEventListener('flow:open', onOpen);
@@ -564,12 +566,14 @@ export default function App() {
   }, [loopsAsked, authState, settings, canLoops]);
   // What the owner said to remember (9a, `can.memory`): the inbox's Remembered tab, Remember this on
   // shared text and on an inbox item, and a project's form lists what is filed under it. Asked to by a
-  // link (?do=remember): the tab with its field focused. An older server: none of it, nothing read.
+  // link (?do=remember) or by the phone: the tab with its field focused. An older server: none of it,
+  // nothing read; the request opens the dialog, as the microphone does.
   const canMemory = can.memory === true;
   useEffect(() => {
     if (!rememberAsked || authState !== 'ready' || !settings) return;
     setRememberAsked(false);
-    if (canMemory && inbox) setModal({ type: 'inbox', tab: 'remembered', focusAdd: true });
+    const asked = canMemory && inbox ? { type: 'inbox', tab: 'remembered', focusAdd: true } : { type: 'voice', initialText: '' };
+    setModal((open) => open ?? asked); // a dialog already open (shared text waiting) is left alone
   }, [rememberAsked, authState, settings, canMemory, inbox]);
   // "Start now" in a task's form: started, the form closes on Today; refused, the form says why (it throws).
   const startFromForm = async (taskId) => {
