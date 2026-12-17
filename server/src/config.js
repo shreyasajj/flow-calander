@@ -48,6 +48,14 @@ export function captureOptions(env) {
   };
 }
 
+/**
+ * The dialog's model call (ai.js): ASSIST_LLM_TIMEOUT_MS (default 60000). Past it the call is given up
+ * and answered as a model that cannot be reached; an unusable value falls back to the default.
+ */
+export function assistOptions(env) {
+  return { timeoutMs: positiveMs(env.ASSIST_LLM_TIMEOUT_MS, 60000) };
+}
+
 /** The server tick: TICK_MS (default 30000; an unusable value falls back). Calendars sync every 15 minutes. */
 export function tickOptions(env) {
   return { tickMs: positiveMs(env.TICK_MS, 30000), syncEveryMs: 15 * 60 * 1000 };

@@ -2,7 +2,8 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startFake } from '../support/fakes.js';
-import { chatJson } from '../../src/llm.js';
+import { startFakeModel } from '../support/fake-model.js';
+import { chatJson, MAX_REPLY_BYTES } from '../../src/llm.js';
 
 let fake;
 before(async () => { fake = await startFake(); });
@@ -61,4 +62,35 @@ test('a call that takes longer than the timeout is abandoned', async () => {
   const started = Date.now();
   await assert.rejects(call({ timeoutMs: 100 }), (e) => e.name === 'TimeoutError');
   assert.ok(Date.now() - started < 1000);
+});
+
+test('a reply over 256 KB is unreadable, and the read stops', async () => {
+  assert.equal(MAX_REPLY_BYTES, 256 * 1024);
+  const model = await startFakeModel();
+  try {
+    model.huge(5 * 1024 * 1024);
+    await assert.rejects(call({ base: model.url }), (e) => e.badOutput === true && /valid JSON/.test(e.message));
+    // The rest was never asked for: what the fake wrote is the cap and what the sockets held, far from 5 MB.
+    assert.ok(model.streamed < 2.5 * 1024 * 1024, `${model.streamed} of 5 MB written`);
+    // An error status with a body of 5 MB is read no further either.
+    model.status(500);
+    await assert.rejects(call({ base: model.url }), (e) => e.upstreamStatus === 500);
+  } finally {
+    await model.close();
+  }
+});
+
+test('a reply of exactly the cap is read', async () => {
+  const shell = (pad) => JSON.stringify({ message: { role: 'assistant', content: JSON.stringify({ a: pad }) } });
+  const pad = 'p'.repeat(MAX_REPLY_BYTES - Buffer.byteLength(shell('')));
+  assert.equal(Buffer.byteLength(shell(pad)), MAX_REPLY_BYTES);
+  fake.on('POST /api/chat', { body: shell(pad) });
+  assert.deepEqual(await call(), { a: pad });
+  fake.on('POST /api/chat', { body: shell(`${pad}q`) });
+  await assert.rejects(call(), (e) => e.badOutput === true);
+});
+
+test('an error body longer than the cap is cut, not read whole', async () => {
+  fake.on('POST /api/chat', { status: 503, body: `busy ${'z'.repeat(MAX_REPLY_BYTES * 2)}` });
+  await assert.rejects(call(), (e) => e.upstreamStatus === 503 && e.message.length < 300);
 });

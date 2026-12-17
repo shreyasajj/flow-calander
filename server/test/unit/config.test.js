@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { trustProxySetting, listenOptions, isValidTimeZone, captureOptions, tickOptions } from '../../src/config.js';
+import { trustProxySetting, listenOptions, isValidTimeZone, captureOptions, tickOptions, assistOptions } from '../../src/config.js';
 
 test('TRUST_PROXY: a hop count, true, or a named range; unset means no proxy', () => {
   assert.equal(trustProxySetting('2'), 2);
@@ -47,4 +47,10 @@ test('the tick interval defaults to 30 seconds and can be set; calendars sync ev
 
 test('a tick interval that is not a positive number falls back', () => {
   for (const bad of ['soon', 'NaN', '0', '-1', 'Infinity', '']) assert.equal(tickOptions({ TICK_MS: bad }).tickMs, 30000, bad);
+});
+
+test('the dialog\'s model call gives up after ASSIST_LLM_TIMEOUT_MS, 60 seconds unless set; an unusable value falls back', () => {
+  assert.deepEqual(assistOptions({}), { timeoutMs: 60000 });
+  assert.deepEqual(assistOptions({ ASSIST_LLM_TIMEOUT_MS: '250' }), { timeoutMs: 250 });
+  for (const bad of ['', 'soon', '0', '-5', 'NaN']) assert.deepEqual(assistOptions({ ASSIST_LLM_TIMEOUT_MS: bad }), { timeoutMs: 60000 }, bad);
 });

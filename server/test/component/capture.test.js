@@ -8,7 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { startServer, clearSeed, waitFor } from '../support/server.js';
 import { startFake, UNREACHABLE } from '../support/fakes.js';
+import { startFakeModel, hostileAnswer } from '../support/fake-model.js';
+import Database from 'better-sqlite3';
 import { MIGRATIONS } from '../../src/migrations/index.js';
+import { ITEM_KINDS, MAX_ITEMS } from '../../src/extract.js';
 
 let server;
 let ollama;
@@ -660,5 +663,93 @@ describe('retry and status', () => {
     assert.equal(after.captures.last_error, null);
     assert.ok(after.ai.last_ok_at >= retried);
     assert.equal(typeof after.ai.last_latency_ms, 'number');
+  });
+});
+
+describe('a model that fails or misbehaves (Phase 9 E4, the fake at the HTTP boundary)', () => {
+  let model;
+  before(async () => { model = await startFakeModel(); });
+  after(() => model?.close());
+  beforeEach(async () => {
+    model.reset();
+    await pointAt(model.url);
+  });
+
+  /** Every row of the tables a thought must never change, read from the server's own file. */
+  const rowsOf = () => {
+    const db = new Database(path.join(server.dataDir, 'flow.db'), { readonly: true });
+    try {
+      const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name));
+      return Object.fromEntries(['tasks', 'events', 'projects', 'memories', 'checkpoints'].filter((t) => tables.has(t))
+        .map((t) => [t, db.prepare(`SELECT * FROM "${t}" ORDER BY rowid`).all()]));
+    } finally {
+      db.close();
+    }
+  };
+
+  test('a 5 MB answer is unreadable; after three the words are kept as a note', async () => {
+    model.huge(5 * 1024 * 1024);
+    const { data } = await capture({ text: 'A thought the model answers at length' });
+    const done = await processed(data.capture.id);
+    assert.equal(done.attempts, 3);
+    assert.deepEqual(done.items.map((i) => [i.kind, i.detail]), [['note', 'A thought the model answers at length']]);
+    assert.equal(model.requests.length, 3);
+  });
+
+  test('AS17: for each hostile answer nothing that existed changes', async () => {
+    const project = (await post('/projects', { name: 'Hostile check' })).data;
+    for (const title of ['Keep me one', 'Keep me two']) await post('/tasks', { title, project_id: project.id });
+    const ids = (await server.api('/tasks')).data.map((t) => t.id);
+    for (let seed = 1; seed <= 30; seed++) {
+      const before = rowsOf();
+      model.answer(hostileAnswer(seed, ids));
+      const { data } = await capture({ text: `Hostile thought ${seed}` });
+      const done = await processed(data.capture.id);
+      const after = rowsOf();
+      for (const [table, rows] of Object.entries(before)) {
+        const now = new Map(after[table].map((r) => [r.id, r]));
+        for (const row of rows) assert.deepEqual(now.get(row.id), row, `seed ${seed}: ${table} ${row.id}`);
+      }
+      assert.ok(done.items.length <= MAX_ITEMS, `seed ${seed}: ${done.items.length} items`);
+      for (const item of done.items) {
+        assert.ok(ITEM_KINDS.includes(item.kind), `seed ${seed}: kind ${item.kind}`);
+        assert.ok(typeof item.title === 'string' && item.title.length <= 200, `seed ${seed}: title`);
+        assert.ok(item.detail === null || (typeof item.detail === 'string' && item.detail.length <= 2000), `seed ${seed}: detail`);
+      }
+      for (const t of after.tasks.filter((x) => !ids.includes(x.id))) {
+        assert.ok(t.duration_minutes > 0 && t.duration_minutes <= 8 * 60, `seed ${seed}: ${t.duration_minutes} minutes`);
+        assert.ok(t.deadline_ts === null || t.deadline_ts < Date.UTC(2200, 0, 1), `seed ${seed}: deadline`);
+        assert.equal(t.waiting_on, null, `seed ${seed}: a wait`);
+        assert.ok(t.project_id === null || before.projects.some((p) => p.id === t.project_id) || after.projects.some((p) => p.id === t.project_id), `seed ${seed}: project`);
+      }
+    }
+  });
+
+  test('AS18, the capture part: down, 500, not JSON, held: the thought is stored and answered truthfully each time', async () => {
+    const ways = {
+      down: () => pointAt(UNREACHABLE),
+      500: () => model.status(500),
+      'not JSON': () => model.malformed('body'),
+      prose: () => model.malformed('text'),
+      held: () => model.hold(),
+    };
+    for (const [way, set] of Object.entries(ways)) {
+      model.reset();
+      await pointAt(model.url);
+      const release = await set();
+      const text = `Remember the boiler service, said while the model is ${way}`;
+      const { status, data } = await capture({ text, wait_ms: way === 'held' ? 300 : 1000 });
+      assert.equal(status, 201, way);
+      assert.equal((await getCapture(data.capture.id)).text, text, way);
+      assert.notEqual(data.capture.status, 'processed', way);
+      assert.deepEqual(data.results, [], way);
+      assert.match(data.spoken, /^Saved\. (The AI is unavailable right now|I'll sort it out in a moment)/, `${way}: ${data.spoken}`);
+      assert.doesNotMatch(data.spoken, /added|kept/i, way);
+      if (typeof release === 'function') {
+        await release.arrived;
+        release();
+      }
+      await server.api(`/captures/${data.capture.id}`, { method: 'DELETE' });
+    }
   });
 });

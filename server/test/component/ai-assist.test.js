@@ -5,6 +5,7 @@ import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
+import { startFakeModel } from '../support/fake-model.js';
 import { toIcsUtc } from '../../src/ics.js';
 
 const H = 60 * 60 * 1000;
@@ -310,5 +311,48 @@ describe('speaking the reply', () => {
     messages[3].kind = undefined;
     delete messages[5].kind;
     assert.equal((await post('/ai/assist', { messages })).status, 422, 'anything else counts as a question');
+  });
+});
+
+describe('a model that fails (Phase 9 E4, against the fake at the HTTP boundary)', () => {
+  test('a model that never answers: 502 after the timeout, and the page\'s fallback keeps the words', async () => {
+    const model = await startFakeModel();
+    const patient = await startServer({ ASSIST_LLM_TIMEOUT_MS: '300' });
+    try {
+      await patient.api('/settings', { method: 'PUT', body: { ollama: { url: model.url, model: 'test-model' } } });
+      const release = model.hold();
+      const started = Date.now();
+      const { status, data } = await patient.api('/ai/assist', { method: 'POST', body: { messages: [{ role: 'user', content: 'book the dentist on friday' }] } });
+      assert.equal(status, 502);
+      assert.match(data.error, /^Could not reach the AI model/);
+      assert.ok(Date.now() - started < 10000);
+      await release.arrived;
+      release();
+      // What the dialog does then (Voice.jsx): the words go to the inbox as they were said.
+      const kept = await patient.api('/capture', { method: 'POST', body: { text: 'book the dentist on friday', source: 'assist_fallback', wait_ms: 0 } });
+      assert.equal(kept.status, 201);
+      assert.equal((await patient.api(`/captures/${kept.data.capture.id}`)).data.text, 'book the dentist on friday');
+    } finally {
+      await patient.stop();
+      await model.close();
+    }
+  });
+
+  test('a reply of 5 MB, a 500, a body that is not JSON: each a 502, and the server reads no more than the cap', async () => {
+    const model = await startFakeModel();
+    try {
+      await server.api('/settings', { method: 'PUT', body: { ollama: { url: model.url, model: 'test-model' } } });
+      for (const fail of [() => model.huge(5 * 1024 * 1024), () => model.status(500), () => model.malformed('body'), () => model.malformed('empty')]) {
+        fail();
+        const { status } = await say('book the dentist');
+        assert.equal(status, 502);
+      }
+      model.huge(5 * 1024 * 1024);
+      await say('book the dentist');
+      assert.ok(model.streamed < 2.5 * 1024 * 1024, `${model.streamed} of 5 MB written`);
+    } finally {
+      await server.api('/settings', { method: 'PUT', body: { ollama: { url: ollama.url, model: 'test-model' } } });
+      await model.close();
+    }
   });
 });

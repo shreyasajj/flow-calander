@@ -3,6 +3,7 @@ import { trimTrailingSlashes } from './url.js';
 import { listEvents } from './series.js';
 import { dayKey } from './recurrence.js';
 import { chatJson } from './llm.js';
+import { assistOptions } from './config.js';
 import { sameProjectName, openByName } from './projects.js';
 
 const SCHEMA = {
@@ -62,10 +63,13 @@ export function localNow(at = Date.now()) {
   };
 }
 
+/** How long the dialog waits for the model (ASSIST_LLM_TIMEOUT_MS); a call past it is answered as an unreachable model. */
+const { timeoutMs } = assistOptions(process.env);
+
 /** One structured-output call to Ollama with the configured server and model. */
 async function chat(system, messages, format) {
   const { ollamaBase: base, ollamaModel: model } = aiSettings();
-  return chatJson({ base, model, system, messages, format });
+  return chatJson({ base, model, system, messages, format, timeoutMs });
 }
 
 /** 'YYYY-MM-DDTHH:MM' local time → epoch ms, or null. */
