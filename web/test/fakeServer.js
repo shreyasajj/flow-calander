@@ -134,6 +134,42 @@ export function upkeepList(items = [], over = {}) {
   };
 }
 
+/**
+ * What GET /briefing?kind=week answers (Phase 11, server/src/week.js): two lines and the suggestion to
+ * pause ‘Garden plan’. `over` changes any field. A server before Phase 11 has no `can.week` and refuses
+ * the kind; the fake answers it only where a test routes GET /briefing.
+ */
+export function weekReply(now = Date.now(), over = {}) {
+  return {
+    kind: 'week', from: now - 168 * H, to: now, status: 'confirmed', unknowns: [],
+    lines: [
+      { term: 'week_done', count: 3, project: { name: 'Shed repairs', count: 2 }, said: 'In the last seven days: 3 tasks done, 2 of them in ‘Shed repairs’.' },
+      { term: 'week_home', count: 2, said: 'At home: 2 things done.' },
+    ],
+    suggestion: { term: 'suggest_pause', project_id: 'p2', said: '‘Garden plan’ has not been touched for 4 weeks. You could pause it.' },
+    spoken: 'In the last seven days: 3 tasks done, 2 of them in ‘Shed repairs’. At home: 2 things done. ‘Garden plan’ has not been touched for 4 weeks. You could pause it.',
+    ...over,
+  };
+}
+
+/**
+ * One value of GET /learning (Phase 11, server/src/learning-store.js readLearning): 50% more time before a
+ * date for ‘Shed repairs’, in force, set on Monday 14 January 2030 at noon (local). `over` changes any field.
+ */
+export function learnedValue(over = {}) {
+  return {
+    scope: 'project', key: 'p1', name: 'Shed repairs', percent: 50, in_force: true, observed: 6, median_x100: 150, previous: 0,
+    changed_at: new Date(2030, 0, 14, 12).getTime(),
+    said: 'Flow allows 50% more time here: when this was set on Monday 14 January, the last 6 finished tasks in ‘Shed repairs’ had taken about 1.5 times their estimates.',
+    ...over,
+  };
+}
+
+/** What GET /learning answers: switched on, the owner's margin 25%, the `values` given. `over` changes any field. */
+export function learningReply(values = [], over = {}) {
+  return { enabled: true, margin_percent: 25, day: '2030-01-14', values, ...over };
+}
+
 /** The 409 of an activation past the limit (8a), as a Response. `over` changes any field of its body. */
 export function overLimit(now = Date.now(), over = {}) {
   const body = {

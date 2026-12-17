@@ -56,7 +56,8 @@ function Action({ action, now, onOpenTask, onStart, quiet = false, small = false
 
 /**
  * The dates owed, behind a fold: the first three from Today, all of them on asking (GET /obligations;
- * a server without it loses the button), and the overload sentence when there is one.
+ * a server without it loses the button), and the overload sentence when there is one. A row whose
+ * start Flow worked out with a learned margin (`margin_learned`, Phase 11) has its one sentence of why under it.
  */
 function Deadlines({ today, now, offline }) {
   const [all, setAll] = useState(null); // GET /obligations, once asked
@@ -79,7 +80,13 @@ function Deadlines({ today, now, offline }) {
       {overload && <p className="today-overload">{overload}</p>}
       {rows.length > 0 && (
         <ul className="today-deadlines">
-          {rows.map(([o, words]) => <li key={o.id} className={`obligation ${o.state}`}>{words}</li>)}
+          {rows.map(([o, words]) => (
+            <li key={o.id} className={`obligation ${o.state}`}>
+              {words}
+              {/* Phase 11: a start made earlier by what Flow learned says why, in the server's words, and nothing more. */}
+              {typeof o.margin_learned?.said === 'string' && o.margin_learned.said && <p className="today-why">{o.margin_learned.said}</p>}
+            </li>
+          ))}
         </ul>
       )}
       {!all && !offline && state !== 'missing' && (
@@ -252,13 +259,14 @@ function HomeLine({ upkeep, offline, onChanged, undone }) {
  * on asking, and from 8a (`canProjects`) where work was left, under the next action and in the session,
  * with one optional line after a session ends (`focusNote`: asked for, it takes the focus), and from 8b (`canLoops`)
  * "Am I forgetting anything?" beside the brief (`loopsAsked`: Flow was opened to ask it), and from Phase 10 what is due at
- * home with a tick each (`canUpkeep`; `undone`, the page's count of undos, lets a tick taken back show at once) and a tired day said with one tap, "Something easier" under a task recommended (`canEnergy`). Offline it shows the last answer and since
+ * home with a tick each (`canUpkeep`; `undone`, the page's count of undos, lets a tick taken back show at once) and a tired day said with one tap, "Something easier" under a task recommended (`canEnergy`), and from
+ * Phase 11 the last seven days at the foot of the opened brief (`canWeek`; `weekAsked`: Flow was opened to ask it). Offline it shows the last answer and since
  * when, without a countdown and without buttons.
  */
 export default function Today({
   today, offline = false, onOpenTask, onStartDay, starting = false, onReset, resetting = false, resetNote = null, canTake = false, onChanged, children,
   canFocus = false, onFocusChanged, canNudges = false, onNudgeAnswered, onOpenNudges, onQuiet, taskMap, canBrief = false, canProjects = false, focusNote = false,
-  canLoops = false, loopsAsked = 0, onOpenProject, canUpkeep = false, canEnergy = false, undone = 0,
+  canLoops = false, loopsAsked = 0, onOpenProject, canUpkeep = false, canEnergy = false, undone = 0, canWeek = false, weekAsked = 0,
 }) {
   const [startNote, setStartNote] = useState(null);
   const [energyNote, setEnergyNote] = useState(null);
@@ -404,7 +412,9 @@ export default function Today({
       {commitment && <p className="today-commitment"><span className="today-label">Next</span> {commitment}</p>}
       {open && <p className="today-open">{open}</p>}
       {/* From 7b the day in brief (or in review), on asking: an answer, never an alert. */}
-      {canBrief && !offline && <Brief now={now} day={today.day ?? null} />}
+      {canBrief && !offline && (
+        <Brief now={now} day={today.day ?? null} canWeek={canWeek} weekAsked={weekAsked} onOpenTask={onOpenTask} onOpenProject={onOpenProject} onChanged={onChanged} />
+      )}
       {/* From 8b, beside the brief: "Am I forgetting anything?", read only when asked. */}
       {canLoops && !offline && <Loops now={now} asked={loopsAsked} seen={today.now} onOpenTask={onOpenTask} onOpenProject={onOpenProject} />}
       <Deadlines today={today} now={now} offline={offline} />

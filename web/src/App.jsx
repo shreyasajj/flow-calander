@@ -157,6 +157,9 @@ export default function App() {
   // ?do=loops (the installed web app's "Am I forgetting anything?"): asked once the app is ready; then a count Today's answer reads on.
   const [loopsAsked, setLoopsAsked] = useState(() => new URLSearchParams(window.location.search).get('do') === 'loops');
   const [loopsAsk, setLoopsAsk] = useState(0);
+  // ?do=week (Phase 11; a link, or the phone): asked once the app is ready; then a count Today's brief reads the week on.
+  const [weekAsked, setWeekAsked] = useState(() => new URLSearchParams(window.location.search).get('do') === 'week');
+  const [weekAsk, setWeekAsk] = useState(0);
   // ?do=remember (the installed web app's "Remember…"): asked once the app is ready.
   const [rememberAsked, setRememberAsked] = useState(() => new URLSearchParams(window.location.search).get('do') === 'remember');
   // Moved after every undo, so Remembered reads its list again (an undo there is the undo line's).
@@ -301,6 +304,8 @@ export default function App() {
       }
       // { modal: 'remember' } (9a, the phone's "Remember…"): as ?do=remember.
       else if (kind === 'remember') setRememberAsked(true);
+      // { modal: 'week' } (Phase 11, the phone): as ?do=week.
+      else if (kind === 'week') setWeekAsked(true);
     };
     window.addEventListener('flow:share', onShare);
     window.addEventListener('flow:open', onOpen);
@@ -574,6 +579,16 @@ export default function App() {
     setView('today');
     setLoopsAsk((n) => n + 1);
   }, [loopsAsked, authState, settings, canLoops]);
+  // The last seven days (Phase 11, `can.week`): asked to by a link (?do=week) or by the phone, Today with
+  // the brief open and the week read. An older server: nothing, nothing read.
+  const canWeek = can.week === true;
+  useEffect(() => {
+    if (!weekAsked || authState !== 'ready' || !settings) return;
+    setWeekAsked(false);
+    if (!canWeek) return;
+    setView('today');
+    setWeekAsk((n) => n + 1);
+  }, [weekAsked, authState, settings, canWeek]);
   // What the owner said to remember (9a, `can.memory`): the inbox's Remembered tab, Remember this on
   // shared text and on an inbox item, and a project's form lists what is filed under it. Asked to by a
   // link (?do=remember) or by the phone: the tab with its field focused. An older server: none of it,
@@ -795,6 +810,8 @@ export default function App() {
             canUpkeep={can.upkeep === true}
             canEnergy={can.energy === true}
             undone={undoCount}
+            canWeek={canWeek}
+            weekAsked={weekAsk}
           />
         )}
         {shown === 'calendar' && (

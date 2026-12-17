@@ -797,6 +797,11 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 /* "Am I forgetting anything?" (8b): an answer on asking, beside the brief; quiet, never an alert. */
 .today-loops { margin-top: 8px; }
 .loops-answer { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+/* Phase 11: the last seven days, at the foot of the opened brief; a learned margin's sentence under its deadline. */
+.today-week-link { margin-top: 8px; }
+.today-week { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.today-week p { margin: 0; }
+.today-deadlines .today-why { margin: 2px 0 0; font-size: 0.9em; }
 .loops-group ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .loops-group li { overflow-wrap: anywhere; }
 

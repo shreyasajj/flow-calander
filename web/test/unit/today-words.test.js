@@ -5,7 +5,7 @@ import {
   MIN, fmtTime, fmtWhen, setWhenZone, freeCountsDown, fmtMinutes, timeLeft, describeReason, describeWhy, describeAction, describeCurrent, describeUnknown,
   describeBoundary, describeFreedom, describeCaution, describeCommitment, describeOpen, todayOf, todayValidUntil, describeObligation, describeOverload, describeCheck, CHECK_CHANGES_NOTHING, isTentative, describeBlockWhy,
   describeReset, describeTaken, activeMinutes, describeSession, describeSessionEnded, describeRefusal, costsAHardDate,
-  describeUpkeep, homeLine, describeItem,
+  describeUpkeep, homeLine, describeItem, describeWeek, NOTHING_THIS_WEEK,
 } from '../../src/utils.js';
 
 const H = 60 * MIN;
@@ -449,5 +449,57 @@ describe('the words of home and a tired day (a server from Phase 10 on)', () => 
     expect([at('fresh', 0), at('fresh', 2), at('due', 3), at('due', 4), at('due', 7), at('over', 9), at('paused', 1), at('done_today', 0)])
       .toEqual(['due in 3 days', 'due tomorrow', 'due today', 'due', 'due', 'past its longest gap', 'paused', 'done today']);
     expect(describeItem({ state: 'a_newer_state', days_since: 1, every_days: 3 })).toBeNull();
+  });
+});
+
+describe('the words of Phase 11: why a start is earlier, and the last seven days', () => {
+  const LEARNED = 'Flow allows 50% more time here: when this was set on Monday 14 December, the last 6 finished tasks in ‘Shed repairs’ had taken about 1.5 times their estimates.';
+  const learned = { term: 'learned_margin', scope: 'project', name: 'Shed repairs', percent: 50, said: LEARNED };
+
+  it('the learned sentence is said whole, in the server\'s words, after the other reasons', () => {
+    expect(describeWhy([learned, { term: 'past_recommended_start', at: at(0, 13) }, { term: 'deadline', deadline_ts: at(4, 12), deadline_kind: 'hard' }], NOW))
+      .toBe(`It should have been started by ${fmtTime(at(0, 13))}; it must be done by Fri ${fmtTime(at(4, 12))}. ${LEARNED}`);
+    expect(describeWhy([learned], NOW)).toBe(LEARNED);
+    expect(describeReason(learned, NOW)).toBe(LEARNED);
+    // Without its sentence there is nothing to say of it.
+    expect(describeWhy([{ ...learned, said: undefined }, { term: 'asap' }], NOW)).toBe('It is marked as soon as possible.');
+    expect(describeReason({ ...learned, said: '' }, NOW)).toBeNull();
+  });
+
+  const week = (over = {}) => ({
+    kind: 'week', from: NOW - 168 * H, to: NOW, status: 'confirmed', unknowns: [],
+    lines: [
+      { term: 'week_done', count: 9, project: { name: 'Shed repairs', count: 4 }, said: 'In the last seven days: 9 tasks done, 4 of them in ‘Shed repairs’.' },
+      { term: 'week_focus', minutes: 660, said: '11 hours in focus.' },
+      { term: 'week_dates', count: 3, said: '3 dates met.' },
+      { term: 'week_projects', projects: [{ id: 'p2', name: 'Tax return' }], said: '‘Tax return’ is finished.' },
+      { term: 'week_home', count: 6, said: 'At home: 6 things done.' },
+      { term: 'week_learned', groups: [{ scope: 'project', key: 'p1', name: 'Shed repairs' }], said: 'Flow now allows more time before a date for ‘Shed repairs’.' },
+      { term: 'estimate', unknowns: ['captures_pending'], said: 'This is an estimate: some of what you told Flow is not sorted yet.' },
+    ],
+    suggestion: { term: 'suggest_pause', project_id: 'p3', said: '‘Garden plan’ has not been touched for 4 weeks. You could pause it.' },
+    spoken: 'In the last seven days: 9 tasks done.',
+    ...over,
+  });
+
+  it('describeWeek: every line the page knows, in the server\'s order and words, then the one suggestion', () => {
+    const words = describeWeek(week());
+    expect(words.lines).toEqual([
+      'In the last seven days: 9 tasks done, 4 of them in ‘Shed repairs’.', '11 hours in focus.', '3 dates met.', '‘Tax return’ is finished.',
+      'At home: 6 things done.', 'Flow now allows more time before a date for ‘Shed repairs’.', 'This is an estimate: some of what you told Flow is not sorted yet.',
+    ]);
+    expect(words.suggestion).toEqual({ term: 'suggest_pause', project_id: 'p3', said: '‘Garden plan’ has not been touched for 4 weeks. You could pause it.' });
+    for (const term of ['suggest_date', 'suggest_finish', 'suggest_time', 'overload']) expect(describeWeek(week({ suggestion: { term, said: 'Said.' } })).suggestion.term).toBe(term);
+  });
+
+  it('describeWeek: a line or a suggestion of a kind this page does not know is left out; nothing at all has its one sentence', () => {
+    const newer = describeWeek(week({ lines: [{ term: 'week_newer', said: 'Something newer.' }, { term: 'week_home', count: 1, said: 'At home: one thing done.' }, { term: 'week_focus' }], suggestion: { term: 'suggest_newer', said: 'Do something newer.' } }));
+    expect(newer).toEqual({ lines: ['At home: one thing done.'], suggestion: null });
+    expect(describeWeek(week({ lines: [], suggestion: null }))).toEqual({ lines: [NOTHING_THIS_WEEK], suggestion: null });
+    expect(describeWeek(week({ lines: undefined, suggestion: undefined }))).toEqual({ lines: [NOTHING_THIS_WEEK], suggestion: null });
+    // A suggestion alone is said alone.
+    expect(describeWeek(week({ lines: [], suggestion: { term: 'overload', said: 'There is more to do than time to do it in.' } })).lines).toEqual([]);
+    expect(NOTHING_THIS_WEEK).toBe('There is nothing to say about the last seven days.');
+    expect(describeWeek(null)).toBeNull();
   });
 });

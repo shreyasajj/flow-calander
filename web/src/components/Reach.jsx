@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { get, post, put, serverOrigin } from '../api.js';
+import { get, patch, post, put, serverOrigin } from '../api.js';
 import {
-  describeReach, describeChannelError, describeChannelTest, describeNotifyRefusal, relayYaml, briefKind,
+  describeReach, describeChannelError, describeChannelTest, describeNotifyRefusal, relayYaml, briefKind, describeWeek,
 } from '../utils.js';
 
 /** How often the fold looks again for the test's button, while it waits for it, and for how long. */
@@ -300,19 +300,60 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
 }
 
 /**
+ * The last seven days (GET /briefing?kind=week, a server from Phase 11 on, `can.week`), at the foot of
+ * the opened brief: its lines as plain sentences, the one suggestion last. A suggestion to pause has
+ * **Pause it** (the project's own act, PATCH /projects/:id; its line goes to the undo line); one about a
+ * date opens the task, one about a project opens the project; more to do than time is said plainly.
+ */
+function Week({ reply, onOpenTask, onOpenProject, onChanged }) {
+  const [paused, setPaused] = useState(null); // null | { busy } | { done } | { note }
+  if (reply.reading) return <p className="hint">Reading…</p>;
+  if (reply.note) return <p className="hint">{reply.note}</p>;
+  const words = describeWeek(reply.answer);
+  const s = words.suggestion;
+  const pause = async () => {
+    setPaused({ busy: true });
+    try {
+      await patch(`/projects/${s.project_id}`, { status: 'paused' });
+      setPaused({ done: true });
+      onChanged?.();
+    } catch (e) {
+      setPaused({ note: e instanceof TypeError ? OFFLINE : `Couldn't pause it: ${e.message}` });
+    }
+  };
+  const opens = s?.term === 'suggest_date' ? () => onOpenTask?.(s.task_id) : ['suggest_finish', 'suggest_time'].includes(s?.term) ? () => onOpenProject?.(s.project_id) : null;
+  return (
+    <section className="today-week" aria-label="The last seven days">
+      {words.lines.map((line) => <p key={line}>{line}</p>)}
+      {s && (
+        <p>
+          {opens ? <button type="button" className="link-btn" onClick={opens}>{s.said}</button> : s.said}
+          {s.term === 'suggest_pause' && !paused?.done && <> <button type="button" className="btn small" disabled={paused?.busy} onClick={pause}>Pause it</button></>}
+        </p>
+      )}
+      {paused?.done && <p className="hint">Paused.</p>}
+      {paused?.note && <p className="hint">{paused.note}</p>}
+    </section>
+  );
+}
+
+/**
  * "Today in brief" before 5 PM by the plan's clock, "The day in review" from then and until the day's
  * rollover (`day`: GET /api/today `day`; a server from 7b on,
  * `can.brief`): a quiet link that reads GET /briefing when opened, each time, and shows the server's
  * words under it; asked again it closes. An answer, never an alert: nothing is read until it is
- * asked for. A server without the route loses the link.
+ * asked for. A server without the route loses the link. From Phase 11 (`canWeek`), at the foot of the
+ * opened brief, a quiet link **The last seven days** reads the week each time it is opened; asked from
+ * outside (`weekAsked` moves: ?do=week, the phone), the brief opens with the week read.
  */
-export function Brief({ now = Date.now(), day = null }) {
+export function Brief({ now = Date.now(), day = null, canWeek = false, weekAsked = 0, onOpenTask, onOpenProject, onChanged }) {
   const kind = briefKind(now, undefined, day);
   const [reply, setReply] = useState(null); // null (closed) | { spoken } | { note } | { reading }
   const [missing, setMissing] = useState(false);
-  if (missing) return null;
-  const ask = async () => {
-    if (reply) return setReply(null);
+  const [week, setWeek] = useState(null); // null (closed) | { reading } | { note } | { answer }
+  // Each read of the week, and each close, takes a number: a reply lands only while its read is the last.
+  const lastWeek = useRef(0);
+  const read = async () => {
     setReply({ reading: true });
     try {
       setReply(await get(`/briefing?kind=${kind}`));
@@ -322,12 +363,44 @@ export function Brief({ now = Date.now(), day = null }) {
     }
     return undefined;
   };
+  const readWeek = async () => {
+    const mine = ++lastWeek.current;
+    setWeek({ reading: true });
+    try {
+      const answer = await get('/briefing?kind=week');
+      if (mine === lastWeek.current) setWeek({ answer });
+    } catch (e) {
+      if (mine === lastWeek.current) setWeek({ note: e instanceof TypeError ? 'Flow could not reach the server.' : `Couldn't read it: ${e.message}` });
+    }
+  };
+  const closeWeek = () => {
+    lastWeek.current += 1;
+    setWeek(null);
+  };
+  useEffect(() => {
+    if (!weekAsked || !canWeek) return;
+    read();
+    readWeek();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read once each time it is asked from outside, not on every new minute or prop
+  }, [weekAsked]);
+  if (missing) return null;
+  const ask = () => {
+    if (!reply) return read();
+    closeWeek();
+    return setReply(null);
+  };
   return (
     <div className="today-brief">
       <button type="button" className="link-btn" aria-expanded={Boolean(reply)} onClick={ask}>{kind === 'morning' ? 'Today in brief' : 'The day in review'}</button>
       {reply?.reading && <p className="hint">Reading…</p>}
       {reply?.note && <p className="hint">{reply.note}</p>}
       {reply?.spoken && <p role="status">{reply.spoken}</p>}
+      {canWeek && reply && (
+        <div className="today-week-link">
+          <button type="button" className="link-btn" aria-expanded={Boolean(week)} onClick={() => (week ? closeWeek() : readWeek())}>The last seven days</button>
+          {week && <Week reply={week} onOpenTask={onOpenTask} onOpenProject={onOpenProject} onChanged={onChanged} />}
+        </div>
+      )}
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, act, within, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Today from '../../src/components/Today.jsx';
-import { todayInfo, installFakeServer, fail, offline as unreachable, waitingOf, upkeepToday } from '../fakeServer.js';
+import { todayInfo, installFakeServer, fail, offline as unreachable, waitingOf, upkeepToday, weekReply } from '../fakeServer.js';
 import UndoBar from '../../src/components/UndoBar.jsx';
 import { MIN, fmtTime, fmtWhen } from '../../src/utils.js';
 
@@ -862,3 +862,165 @@ describe('<Today> at home, and a tired day (a server from Phase 10 on, can.upkee
 
 /** Waits until the tick of that name has left the page. */
 const waitForGone = (name) => vi.waitFor(() => expect(screen.queryByRole('checkbox', { name })).toBeNull());
+
+describe('<Today> why a start is earlier, and the last seven days (Phase 11, can.week)', () => {
+  // The plan's clock is UTC here; Date alone is faked, so the hour is fixed and nothing else waits.
+  beforeEach(() => vi.useFakeTimers({ now: Date.UTC(2030, 0, 7, 9), toFake: ['Date'] }));
+  const LEARNED = 'Flow allows 50% more time here: when this was set on Monday 14 January, the last 6 finished tasks in ‘Shed repairs’ had taken about 1.5 times their estimates.';
+  const learned = { scope: 'project', key: 'p1', name: 'Shed repairs', percent: 50, observed: 6, median_x100: 150, changed_at: Date.UTC(2030, 0, 7, 4), said: LEARNED };
+  const ob = (id, over = {}) => ({ type: 'task', id, title: `Task ${id}`, class: 'commitment', deadline_ts: Date.now() + 26 * H, deadline_kind: 'hard', remaining_minutes: 60, margin_minutes: 30, margin_percent: 50, latest_start: null, recommended_start: null, planned_start: null, planned_end: null, state: 'protected', short_minutes: 0, ...over });
+  const briefRoute = (week = weekReply(Date.now())) => (req) => {
+    const kind = new URL(req.url).searchParams.get('kind');
+    return kind === 'week' ? (typeof week === 'function' ? week() : week) : { kind, lines: [], spoken: 'Work from 9 AM to 5 PM.' };
+  };
+  const kinds = (server) => server.calls.filter((c) => c.path === '/briefing').map((c) => new URL(c.url).searchParams.get('kind'));
+  const today = (over = {}) => todayInfo(Date.now(), { zone: 'UTC', ...over });
+
+  it('a deadline with a learned margin says why under it, in the server\'s words; one without says nothing more', async () => {
+    render(<Today today={today({ obligations: [ob('a', { margin_learned: learned }), ob('b', { margin_percent: 25 })] })} onOpenTask={() => {}} />);
+    await userEvent.click(screen.getByText('Deadlines'));
+    const [a, b] = within(screen.getByText('Deadlines').closest('details')).getAllByRole('listitem');
+    expect(within(a).getByText(LEARNED)).toHaveClass('today-why');
+    expect(within(a).getAllByText(/./)).toHaveLength(2); // the row's words and the sentence: no badge, no number of its own, no control
+    expect(within(a).queryByRole('button')).toBeNull();
+    expect(b.children).toHaveLength(0);
+    expect(b.textContent).toMatch(/^“Task b” — must be done by /);
+  });
+
+  it('the next action\'s why says the learned sentence last', () => {
+    const base = today().next_action;
+    render(<Today today={today({ next_action: { ...base, reason: [{ term: 'learned_margin', scope: 'project', name: 'Shed repairs', percent: 50, said: LEARNED }, ...base.reason] } })} onOpenTask={() => {}} />);
+    expect(screen.getByText(/^It is planned now, until .*; it must be done by .*\. Flow allows 50% more time here: .*estimates\.$/)).toBeInTheDocument();
+  });
+
+  it('the week is a quiet link at the foot of the opened brief, read each time it is opened, shown as sentences with the suggestion last', async () => {
+    const server = installFakeServer({ routes: { 'GET /briefing': briefRoute() } });
+    render(<Today today={today()} onOpenTask={() => {}} canBrief canWeek />);
+    // Closed, Today gains nothing.
+    expect(screen.queryByRole('button', { name: 'The last seven days' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Today in brief' }));
+    const link = await screen.findByRole('button', { name: 'The last seven days' });
+    expect(kinds(server)).toEqual(['morning']);
+    await userEvent.click(link);
+    const answer = await screen.findByRole('region', { name: 'The last seven days' });
+    expect([...answer.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+      'In the last seven days: 3 tasks done, 2 of them in ‘Shed repairs’.', 'At home: 2 things done.',
+      '‘Garden plan’ has not been touched for 4 weeks. You could pause it. Pause it',
+    ]);
+    expect(link).toHaveAttribute('aria-expanded', 'true');
+    await userEvent.click(link);
+    expect(screen.queryByRole('region', { name: 'The last seven days' })).toBeNull();
+    await userEvent.click(link);
+    await screen.findByRole('region', { name: 'The last seven days' });
+    expect(kinds(server)).toEqual(['morning', 'week', 'week']);
+    // Closing the brief closes the week with it.
+    await userEvent.click(screen.getByRole('button', { name: 'Today in brief' }));
+    expect(screen.queryByRole('button', { name: 'The last seven days' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'The last seven days' })).toBeNull();
+  });
+
+  it('Pause it pauses the project through its own act and the undo line offers Undo', async () => {
+    const onChanged = vi.fn();
+    const server = installFakeServer({
+      routes: {
+        'GET /briefing': briefRoute(),
+        'PATCH /projects/p2': { project: { id: 'p2', status: 'paused' }, journal: { id: 'j1', summary: '‘Garden plan’ paused', undoable: true } },
+      },
+    });
+    render(<><Today today={today()} onOpenTask={() => {}} canBrief canWeek onChanged={onChanged} /><UndoBar onUndone={() => {}} /></>);
+    await userEvent.click(screen.getByRole('button', { name: 'Today in brief' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'The last seven days' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Pause it' }));
+    expect(server.calls.find((c) => c.method === 'PATCH').body).toEqual({ status: 'paused' });
+    expect(await screen.findByText('Paused.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Pause it' })).toBeNull();
+    expect(screen.getByText(/‘Garden plan’ paused/).closest('.undo-bar')).toHaveTextContent('‘Garden plan’ paused · Undo');
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it('Pause it refused or out of reach says so and changes nothing', async () => {
+    installFakeServer({ routes: { 'GET /briefing': briefRoute(), 'PATCH /projects/p2': fail(409, 'It changed') } });
+    const { unmount } = render(<Today today={today()} onOpenTask={() => {}} canBrief canWeek />);
+    await userEvent.click(screen.getByRole('button', { name: 'Today in brief' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'The last seven days' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Pause it' }));
+    expect(await screen.findByText("Couldn't pause it: It changed")).toBeInTheDocument();
+    unmount();
+    installFakeServer({ routes: { 'GET /briefing': briefRoute(), 'PATCH /projects/p2': unreachable() } });
+    render(<Today today={today()} onOpenTask={() => {}} canBrief canWeek />);
+    await userEvent.click(screen.getByRole('button', { name: 'Today in brief' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'The last seven days' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Pause it' }));
+    expect(await screen.findByText('Flow could not reach the server. Nothing was changed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pause it' })).toBeEnabled();
+  });
+
+  it('a suggestion about a date opens the task; one about a project opens the project; more to do than time is said plainly', async () => {
+    let suggestion = { term: 'suggest_date', task_id: 't9', said: '‘Quarterly report’ no longer fits before its date. Open it to see what would make room.' };
+    installFakeServer({ routes: { 'GET /briefing': briefRoute(() => weekReply(Date.now(), { suggestion })) } });
+    const onOpenTask = vi.fn();
+    const onOpenProject = vi.fn();
+    render(<Today today={today()} onOpenTask={onOpenTask} onOpenProject={onOpenProject} canBrief canWeek />);
+    await userEvent.click(screen.getByRole('button', { name: 'Today in brief' }));
+    const link = await screen.findByRole('button', { name: 'The last seven days' });
+    const reopen = async () => {
+      await userEvent.click(link);
+      await userEvent.click(link);
+      await screen.findByRole('region', { name: 'The last seven days' });
+    };
+    await userEvent.click(link);
+    await userEvent.click(await screen.findByRole('button', { name: suggestion.said }));
+    expect(onOpenTask).toHaveBeenCalledWith('t9');
+    for (const term of ['suggest_finish', 'suggest_time']) {
+      suggestion = { term, project_id: 'p4', said: `Said of ‘Shed repairs’ (${term}).` };
+      await reopen();
+      await userEvent.click(await screen.findByRole('button', { name: suggestion.said }));
+    }
+    expect(onOpenProject.mock.calls).toEqual([['p4'], ['p4']]);
+    suggestion = { term: 'overload', said: 'There is more to do than time to do it in.' };
+    await reopen();
+    expect(await screen.findByText(suggestion.said)).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'The last seven days' })).queryByRole('button')).toBeNull();
+  });
+
+  it('a week with nothing to say has its one sentence; a failure is said', async () => {
+    let week = weekReply(Date.now(), { lines: [], suggestion: null, spoken: 'There is nothing to say about the last seven days.' });
+    installFakeServer({ routes: { 'GET /briefing': briefRoute(() => (week instanceof Function ? week() : week)) } });
+    render(<Today today={today()} onOpenTask={() => {}} canBrief canWeek />);
+    await userEvent.click(screen.getByRole('button', { name: 'Today in brief' }));
+    const link = await screen.findByRole('button', { name: 'The last seven days' });
+    await userEvent.click(link);
+    expect(await screen.findByText('There is nothing to say about the last seven days.')).toBeInTheDocument();
+    await userEvent.click(link);
+    week = fail(500, 'boom');
+    await userEvent.click(link);
+    expect(await screen.findByText("Couldn't read it: boom")).toBeInTheDocument();
+    await userEvent.click(link);
+    week = () => { throw new TypeError('Failed to fetch'); };
+    await userEvent.click(link);
+    expect(await screen.findByText('Flow could not reach the server.')).toBeInTheDocument();
+  });
+
+  it('asked from outside (weekAsked moves), the brief opens with the week read', async () => {
+    const server = installFakeServer({ routes: { 'GET /briefing': briefRoute() } });
+    const { rerender } = render(<Today today={today()} onOpenTask={() => {}} canBrief canWeek weekAsked={0} />);
+    expect(kinds(server)).toEqual([]);
+    rerender(<Today today={today()} onOpenTask={() => {}} canBrief canWeek weekAsked={1} />);
+    expect(await screen.findByText('At home: 2 things done.')).toBeInTheDocument();
+    expect(await screen.findByText('Work from 9 AM to 5 PM.')).toBeInTheDocument();
+    expect(kinds(server).sort()).toEqual(['morning', 'week']);
+  });
+
+  it('an older server (no can.week): no link and no request for the week, also when asked; offline: no link', async () => {
+    const server = installFakeServer({ routes: { 'GET /briefing': briefRoute() } });
+    const { unmount } = render(<Today today={today({ obligations: [ob('a')] })} onOpenTask={() => {}} canBrief weekAsked={1} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Today in brief' }));
+    expect(await screen.findByText('Work from 9 AM to 5 PM.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'The last seven days' })).toBeNull();
+    expect(kinds(server)).toEqual(['morning']);
+    unmount();
+    render(<Today today={today()} onOpenTask={() => {}} canBrief canWeek offline />);
+    expect(screen.queryByRole('button', { name: 'The last seven days' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Today in brief' })).toBeNull();
+  });
+});

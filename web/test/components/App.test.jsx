@@ -3,7 +3,7 @@ import { render, screen, act, waitFor, within, fireEvent, cleanup } from '@testi
 import userEvent from '@testing-library/user-event';
 import App from '../../src/App.jsx';
 import { setPlatform } from '../../src/platform.js';
-import { installFakeServer, sampleData, fail, offline, dayInfo, todayInfo, projectRow, overLimit, upkeepToday, upkeepList, upkeepItem } from '../fakeServer.js';
+import { installFakeServer, sampleData, fail, offline, dayInfo, todayInfo, projectRow, overLimit, upkeepToday, upkeepList, upkeepItem, weekReply } from '../fakeServer.js';
 import { daysToLoad, fmtTime } from '../../src/utils.js';
 
 describe('<App>', () => {
@@ -2855,5 +2855,54 @@ describe('<App> at home and a tired day on Today (a server from Phase 10 on, can
     await userEvent.click(screen.getAllByRole('button', { name: /tasks/i })[0]);
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Tasks', 'Projects']);
     expect(server.calls.some((c) => c.path.startsWith('/upkeep'))).toBe(false);
+  });
+});
+
+describe('<App> the last seven days (Phase 11, can.week)', () => {
+  const CAN = { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true, waiting: true, loops: true, assistant: true, memory: true, upkeep: true, energy: true, learning: true, week: true };
+  const withCan = (can = CAN) => {
+    const data = sampleData();
+    data.projects = [projectRow({ id: 'p1', name: 'Launch' })];
+    data.today = { ...todayInfo(Date.now()), can, session: null, session_ended: null, projects: { active: 1, limit: 3 } };
+    return data;
+  };
+  const briefing = (req) => (new URL(req.url).searchParams.get('kind') === 'week'
+    ? weekReply(Date.now(), { suggestion: { term: 'suggest_finish', project_id: 'p1', said: 'Time went into ‘Launch’ and nothing in it was finished in two weeks. You could pick one task to finish.' } })
+    : { kind: 'morning', lines: [], spoken: 'Work from 9 AM to 5 PM.' });
+  const weekReads = (server) => server.calls.filter((c) => c.path === '/briefing' && new URL(c.url).searchParams.get('kind') === 'week');
+
+  it('?do=week opens Today with the week read, takes it off the address, and its suggestion opens the project', async () => {
+    window.history.replaceState(null, '', '/?do=week');
+    const server = installFakeServer({ data: withCan(), routes: { 'GET /briefing': briefing } });
+    render(<App />);
+    expect(await screen.findByText('At home: 2 things done.')).toBeInTheDocument();
+    expect(window.location.search).toBe('');
+    expect(weekReads(server)).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: /^Time went into ‘Launch’/ }));
+    expect(dialog('Edit project')).toBeInTheDocument();
+  });
+
+  it('the phone asks for it while Flow is open (flow:open, week): Today with the week read', async () => {
+    const server = installFakeServer({ data: withCan(), routes: { 'GET /briefing': briefing } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'week' } })); });
+    expect(await screen.findByText('At home: 2 things done.')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Today' })).toBeInTheDocument();
+    expect(weekReads(server)).toHaveLength(1);
+  });
+
+  it('an older server (no can.week): ?do=week opens Flow as it would, with no link and nothing read', async () => {
+    window.history.replaceState(null, '', '/?do=week');
+    const server = installFakeServer({ data: withCan({ ...CAN, learning: undefined, week: undefined }), routes: { 'GET /briefing': briefing } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    expect(window.location.search).toBe('');
+    await userEvent.click(screen.getByRole('button', { name: /in brief|in review/ }));
+    expect(await screen.findByText(/Work from 9 AM to 5 PM\.|Done today/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'The last seven days' })).toBeNull();
+    expect(weekReads(server)).toHaveLength(0);
+    expect(server.calls.some((c) => c.path.startsWith('/learning'))).toBe(false);
   });
 });

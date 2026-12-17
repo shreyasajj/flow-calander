@@ -571,18 +571,53 @@ export function describeItem(item) {
   }
 }
 
+/**
+ * Reasons said as a whole sentence of the server's own (`said`), after the phrases: Phase 11's
+ * `learned_margin`, why a start is earlier ("Flow allows 50% more time here: when this was set on …").
+ * Without its sentence there is nothing to say of it.
+ */
+const REASON_SENTENCES = new Set(['learned_margin']);
+const sentenceOf = (r) => (REASON_SENTENCES.has(r?.term) && typeof r.said === 'string' && r.said ? r.said : null);
+
 /** One reason of a recommendation as a sentence, or null for a term this UI does not know. */
 export function describeReason(reason, now = Date.now()) {
+  if (REASON_SENTENCES.has(reason?.term)) return sentenceOf(reason);
   const phrase = REASON_PHRASES[reason?.term];
   return phrase ? `${capitalise(phrase(reason, now))}.` : null;
 }
 
-/** The reasons this UI knows, as one sentence ("It should have been started by 14:00; it must be done by Fri 12:00."), or null. */
+/**
+ * The reasons this UI knows, as one sentence ("It should have been started by 14:00; it must be done by
+ * Fri 12:00."), then the server's own sentences (the learned margin), or null.
+ */
 export function describeWhy(reasons = [], now = Date.now()) {
   // An older server gives `at_risk` no date kind: it is the kind of the date given with it.
   const kind = reasons.find((r) => r.term === 'deadline')?.deadline_kind;
   const phrases = reasons.filter((r) => REASON_PHRASES[r.term]).map((r) => REASON_PHRASES[r.term](r.term === 'at_risk' ? { deadline_kind: kind, ...r } : r, now));
-  return phrases.length ? `${capitalise(phrases.join('; '))}.` : null;
+  const said = [phrases.length ? `${capitalise(phrases.join('; '))}.` : null, ...reasons.map(sentenceOf)].filter(Boolean);
+  return said.length ? said.join(' ') : null;
+}
+
+// ---------- The last seven days (a server from Phase 11 on, `can.week`; GET /briefing?kind=week) ----------
+
+/** The lines of the week this page shows, in the server's order (server/src/week.js WEEK_TERMS, then the estimate). */
+const WEEK_LINES = new Set(['week_done', 'week_focus', 'week_dates', 'week_projects', 'week_home', 'week_learned', 'estimate']);
+/** The one suggestion's kinds (week.js SUGGESTIONS). */
+const WEEK_SUGGESTIONS = new Set(['suggest_date', 'suggest_pause', 'suggest_finish', 'suggest_time', 'overload']);
+/** Said when there is no line and no suggestion, as the server says it. */
+export const NOTHING_THIS_WEEK = 'There is nothing to say about the last seven days.';
+const saidOf = (x, kinds) => kinds.has(x?.term) && typeof x.said === 'string' && x.said !== '';
+
+/**
+ * The last seven days as the page shows them: { lines: [sentence], suggestion: { term, said, task_id?,
+ * project_id? } | null }, each line in the server's words. A line or a suggestion of a kind this page
+ * does not know is left out; with nothing at all, the one sentence. Null without an answer.
+ */
+export function describeWeek(reply) {
+  if (!reply) return null;
+  const lines = (reply.lines ?? []).filter((l) => saidOf(l, WEEK_LINES)).map((l) => l.said);
+  const suggestion = saidOf(reply.suggestion, WEEK_SUGGESTIONS) ? reply.suggestion : null;
+  return { lines: lines.length || suggestion ? lines : [NOTHING_THIS_WEEK], suggestion };
 }
 
 /**
