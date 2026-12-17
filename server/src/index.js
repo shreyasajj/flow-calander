@@ -543,10 +543,11 @@ app.delete('/api/notifications', (req, res) => {
 // ---------- AI (Ollama) ----------
 // Phase 9: what each prompt sends the model, what none ever holds, and whether its address is local.
 app.get('/api/ai/sent', (req, res) => {
-  const base = aiSettings().ollamaBase;
+  const { ollamaBase: base, whisperBase: speech } = aiSettings();
   res.json({
     prompts: Object.entries(PROMPTS).map(([id, p]) => ({ id, said: p.said, holds: p.items })),
-    never: NEVER, address_local: base ? isLocalAddress(base) : null,
+    // speech_local (review M7): the speech-to-text address, judged as the model's is; null with none.
+    never: NEVER, address_local: base ? isLocalAddress(base) : null, speech_local: speech ? isLocalAddress(speech) : null,
   });
 });
 

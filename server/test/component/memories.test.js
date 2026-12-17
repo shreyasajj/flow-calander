@@ -186,8 +186,14 @@ describe('what the server says about itself (Task 10)', () => {
     const { PROMPTS, NEVER } = await import('../../src/prompt-manifest.js');
     assert.deepEqual(sent.data, {
       prompts: Object.entries(PROMPTS).map(([id, p]) => ({ id, said: p.said, holds: p.items })),
-      never: NEVER, address_local: false,
+      never: NEVER, address_local: false, speech_local: null,
     });
+    // Review M7: the speech address is judged too, so no page says nothing leaves when speech does.
+    assert.equal((await send('PUT', '/settings', { whisper: { url: 'https://speech.example.com' } })).status, 200);
+    assert.equal((await server.api('/ai/sent')).data.speech_local, false);
+    assert.equal((await send('PUT', '/settings', { whisper: { url: 'http://192.168.1.20:8000' } })).status, 200);
+    assert.equal((await server.api('/ai/sent')).data.speech_local, true);
+    assert.equal((await send('PUT', '/settings', { whisper: { url: '' } })).status, 200);
     assert.equal((await server.api('/ai/sent', { auth: false })).status, 401);
     assert.equal((await send('PUT', '/settings', { ollama: { url: UNREACHABLE, model: 'none' } })).status, 200);
   });

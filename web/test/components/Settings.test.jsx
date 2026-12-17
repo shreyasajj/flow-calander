@@ -726,7 +726,7 @@ describe('<Settings> what the model is sent (a server from 9a on, can.assistant)
     render9a({ 'GET /ai/sent': SENT(true) });
     const ai = section('AI task capture (Ollama)');
     expect(await within(ai).findByText('When Flow sorts a thought, the model is sent the thought, today\'s date and the names of your projects.')).toBeInTheDocument();
-    expect(within(ai).getByRole('heading', { name: 'What the model is sent' })).toBeInTheDocument();
+    expect(within(ai).getByText('What the model is sent').tagName).toBe('SUMMARY');
     expect(within(ai).getByText('When the dialog drafts a task or an event, the model is sent what you said in it.')).toBeInTheDocument();
     expect(within(ai).getByText('What you told Flow to remember')).toBeInTheDocument();
     expect(within(ai).getByText('Tokens and settings')).toBeInTheDocument();
@@ -743,10 +743,43 @@ describe('<Settings> what the model is sent (a server from 9a on, can.assistant)
     expect(screen.queryByText(OUTSIDE)).toBeNull();
   });
 
+  const SPEECH_OUTSIDE = 'This address is not on your network. What you say is sent there to be written down.';
+
+  it('review M7: a speech address outside the network says so, and no line says nothing leaves; a server without speech_local is read as before', async () => {
+    render9a({ 'GET /ai/sent': { ...SENT(true), speech_local: false } });
+    expect(await screen.findByText(SPEECH_OUTSIDE)).toBeInTheDocument();
+    expect(within(section('Local speech-to-text (Whisper)')).getByText(SPEECH_OUTSIDE)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing leaves your machines/)).toBeNull();
+    cleanup();
+    render9a({ 'GET /ai/sent': SENT(true) });
+    await screen.findByText(/Nothing leaves your machines/);
+    expect(screen.queryByText(SPEECH_OUTSIDE)).toBeNull();
+  });
+
+  it('review M7: saving reads again what is sent, so a new address is judged at once', async () => {
+    let local = true;
+    const server = render9a({ 'GET /ai/sent': () => ({ ...SENT(true), speech_local: local }), 'PUT /settings': () => { local = false; return { settings: {}, schedule: {} }; } });
+    await screen.findByText(/Nothing leaves your machines/);
+    await userEvent.click(screen.getByRole('button', { name: 'Save & replan' }));
+    expect(await screen.findByText(SPEECH_OUTSIDE)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing leaves your machines/)).toBeNull();
+    expect(server.calls.filter((c) => c.path === '/ai/sent')).toHaveLength(2);
+  });
+
+  it('what is sent is folded closed; the line about an address outside the network stays in view', async () => {
+    render9a({ 'GET /ai/sent': SENT(false) });
+    const outside = await screen.findByText(OUTSIDE);
+    expect(outside.closest('details')).toBeNull();
+    const fold = screen.getByText('What the model is sent').closest('details');
+    expect(fold).not.toBeNull();
+    expect(fold.open).toBe(false);
+    expect(within(fold).getByText('Tokens and settings')).toBeInTheDocument();
+  });
+
   it('a list that cannot be read, or an older server: no such part, nothing said', async () => {
     const server = render9a({ 'GET /ai/sent': fail(500, 'boom') });
     await waitFor(() => expect(server.calls.some((c) => c.path === '/ai/sent')).toBe(true));
-    expect(screen.queryByRole('heading', { name: 'What the model is sent' })).toBeNull();
+    expect(screen.queryByText('What the model is sent')).toBeNull();
     cleanup();
     const older = render9a({ 'GET /ai/sent': SENT(false) }, { canAssistant: false });
     expect(screen.getByRole('heading', { name: 'AI task capture (Ollama)' })).toBeInTheDocument();

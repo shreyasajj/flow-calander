@@ -53,29 +53,36 @@ function HoursSection({ title, hint, hours, setDay, overnight = false, refused =
 }
 
 const OUTSIDE = 'This address is not on your network. What you say, your projects\' names and the titles of your events and planned work are sent there.';
+const SPEECH_OUTSIDE = 'This address is not on your network. What you say is sent there to be written down.';
 
 /**
  * What the model is sent (a server from 9a on, GET /ai/sent), in the server's words: one sentence a
- * prompt and what no prompt holds. `sent` null: not read, or not readable; nothing is shown.
+ * prompt and what no prompt holds, folded closed; only the line about an address outside the network
+ * stays in view. `sent` null: not read, or not readable; nothing is shown.
  */
 function ModelSent({ sent }) {
   if (!sent) return null;
   return (
     <div className="model-sent">
-      <h3>What the model is sent</h3>
       {sent.address_local === false && <p className="warning">{OUTSIDE}</p>}
-      {sent.prompts.map((p) => <p key={p.id} className="hint">{p.said}</p>)}
-      <p className="hint">It is never sent:</p>
-      <ul className="hint">{sent.never.map((line) => <li key={line}>{line}</li>)}</ul>
+      <details>
+        <summary>What the model is sent</summary>
+        {sent.prompts.map((p) => <p key={p.id} className="hint">{p.said}</p>)}
+        <p className="hint">It is never sent:</p>
+        <ul className="hint">{sent.never.map((line) => <li key={line}>{line}</li>)}</ul>
+      </details>
     </div>
   );
 }
 
-function AiSection({ ollama, setOllama, whisper, setWhisper, canAssistant = false }) {
+/** `saved` counts the saves: each reads again what is sent, so an address just saved is judged (review M7). */
+function AiSection({ ollama, setOllama, whisper, setWhisper, canAssistant = false, saved = 0 }) {
   const [sent, setSent] = useState(null);
   useEffect(() => {
     if (canAssistant) get('/ai/sent').then(setSent, () => {});
-  }, [canAssistant]);
+  }, [canAssistant, saved]);
+  // A server before review M7 sends no speech_local: only the model's address is judged, as before.
+  const leaves = sent?.address_local === false || sent?.speech_local === false;
   const [status, setStatus] = useState('');
   const [whisperStatus, setWhisperStatus] = useState('');
   const [voiceStatus, setVoiceStatus] = useState('');
@@ -112,7 +119,7 @@ function AiSection({ ollama, setOllama, whisper, setWhisper, canAssistant = fals
       <p className="hint">
         Voice/text task creation sends your words to your own Ollama server, which extracts the title,
         description, priority, duration, deadline, project and whether it's work or personal.
-        {sent?.address_local === false ? '' : ' Nothing leaves your machines.'} Save settings before testing.
+        {leaves ? '' : ' Nothing leaves your machines.'} Save settings before testing.
       </p>
       <div className="form-grid">
         <label>
@@ -136,6 +143,7 @@ function AiSection({ ollama, setOllama, whisper, setWhisper, canAssistant = fals
         When set, the mic records audio and transcribes it on <b>your</b> server instead of the browser's
         built-in speech recognition. Leave the URL empty to keep using the browser.
       </p>
+      {sent?.speech_local === false && <p className="warning">{SPEECH_OUTSIDE}</p>}
       <div className="form-grid">
         <label>
           Whisper URL
@@ -638,6 +646,7 @@ export default function Settings({ settings, buddies, auth, refresh, notify, day
   const [timeZone, setTimeZone] = useState(settings.timeZone || deviceTimeZone());
   const [autoTimeZone, setAutoTimeZone] = useState(settings.autoTimeZone !== false);
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(0);
 
   const setWorkDay = (key, patch) => setWorkHours((wh) => ({ ...wh, [key]: { ...wh[key], ...patch } }));
   const setPersonalDay = (key, patch) => setPersonalHours((wh) => ({ ...wh, [key]: { ...wh[key], ...patch } }));
@@ -651,6 +660,7 @@ export default function Settings({ settings, buddies, auth, refresh, notify, day
     try {
       await put('/settings', { workHours: hours(workHours), personalHours: hours(personalHours), horizonDays: Number(horizonDays), ollama, whisper, timeZone, autoTimeZone });
       await refresh();
+      setSaved((n) => n + 1);
       notify('Settings saved — schedule replanned');
     } catch (e) {
       // A refused hours day is marked where it is (fields such as "workHours.mon.end").
@@ -704,7 +714,7 @@ export default function Settings({ settings, buddies, auth, refresh, notify, day
             days
           </label>
         </section>
-        <AiSection ollama={ollama} setOllama={setOllama} whisper={whisper} setWhisper={setWhisper} canAssistant={canAssistant} />
+        <AiSection ollama={ollama} setOllama={setOllama} whisper={whisper} setWhisper={setWhisper} canAssistant={canAssistant} saved={saved} />
         <SourcesSection notify={notify} refresh={refresh} />
         <PublishSection notify={notify} />
         <IntegrationsSection auth={auth} notify={notify} />
