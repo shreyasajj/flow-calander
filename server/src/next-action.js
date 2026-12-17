@@ -4,6 +4,7 @@
 import { areaLists, mergeIntervals, taskOrder } from './plan.js';
 import { classOf, isOwed, leftAt, windowsOf, minus } from './obligations.js';
 import { boundaries, breakAt, travelBefore, workableAt } from './freedom.js';
+import { lightOf } from './energy.js';
 
 const MIN = 60 * 1000;
 /** A leaving time this close is time to get ready. */
@@ -13,7 +14,7 @@ const RECENT_MS = 15 * MIN;
 
 /** Every reason a recommendation may give, each with the fields its words need. */
 export const TERMS = ['event_now', 'leave_by', 'break_due', 'sleep', 'at_risk', 'past_recommended_start', 'deadline', 'planned_now',
-  'planned_next', 'in_progress', 'asap', 'continues_project', 'fits_before', 'time_is_yours', 'work_hours', 'nothing_fits', 'in_session', 'paused'];
+  'planned_next', 'in_progress', 'asap', 'continues_project', 'fits_before', 'time_is_yours', 'work_hours', 'nothing_fits', 'in_session', 'paused', 'easy_now'];
 
 const covers = (x, at) => x.start_ts <= at && at < x.end_ts;
 const fixedWork = (input) => windowsOf(input).filter((w) => w.area === 'work' && !w.discretionary);
@@ -43,8 +44,13 @@ const fixedWork = (input) => windowsOf(input).filter((w) => w.area === 'work' &&
  * start or planned block of another dated task (a soft one's never ends a hard one).
  * Ties between tasks: the project of the block covering now or just ended, the earlier planned
  * start, the planner's taskOrder (which ends on id).
+ * Phase 10, `energy` = { low, small? } (a tired day; small: the profile's small task): with low, a
+ * light task (energy.js lightOf, on what is left of it) is put first among what could be started;
+ * the block planned now gives way to one (`easy_now`, the block the first alternative) unless it is
+ * light itself, has a date or is owed; in fixed work hours with nothing planned, light work comes
+ * first. Rungs 1 to 4 are unchanged. With low false or absent, the answer is what it was.
  */
-export function nextAction(input, plan, obligations, freedom) {
+export function nextAction(input, plan, obligations, freedom, energy = {}) {
   const { now } = input;
   const taskById = new Map(input.tasks.map((t) => [t.id, t]));
   const minutesTo = (until) => (until === null ? null : Math.max(0, Math.round((until - now) / MIN)));
@@ -78,7 +84,7 @@ export function nextAction(input, plan, obligations, freedom) {
     const task = taskById.get(session.task_id);
     const firm = boundaries(input, plan, obligations, { except: task.id }).find((b) => b.firm && b.kind !== 'obligation' && b.kind !== 'planned');
     const until = Math.min(session.until, firm?.at ?? Infinity);
-    const { alternatives: _a, ...other } = nextAction({ ...input, session: undefined }, plan, obligations, freedom);
+    const { alternatives: _a, ...other } = nextAction({ ...input, session: undefined }, plan, obligations, freedom, energy);
     const reason = session.state === 'paused' ? [{ term: 'paused', since: session.paused_at }] : [{ term: 'in_session', until }];
     return say({ kind: 'task', task_id: task.id, title: task.title, until }, reason, other.task_id === task.id ? [] : [other]);
   }
@@ -103,16 +109,21 @@ export function nextAction(input, plan, obligations, freedom) {
   const plannedStart = (task) => Math.min(Infinity, ...plan.blocks.filter((b) => b.task_id === task.id && b.end_ts > now).map((b) => b.start_ts));
   const tie = (a, b) => (project ? (b.project_id === project) - (a.project_id === project) : 0)
     || plannedStart(a) - plannedStart(b) || taskOrder(a, b);
+  // A tired day: light before other, then the ties (with low off, the ties alone).
+  const low = energy.low === true;
+  const light = (task) => lightOf(task, leftAt(task, plan, now) / MIN, { small: energy.small });
+  const order = low ? (a, b) => light(b) - light(a) || tie(a, b) : tie;
   const asTask = (task, reason) => ({ kind: 'task', task_id: task.id, title: task.title, until: doable(task).until, minutes: minutesTo(doable(task).until), reason });
   const plannedReason = (task) => (Number.isFinite(plannedStart(task)) ? [{ term: 'planned_next', start_ts: plannedStart(task) }] : [{ term: 'fits_before', at: doable(task).until }]);
   const owedReason = (o) => [
     o.state === 'due_to_start' ? { term: 'past_recommended_start', at: o.recommended_start } : { term: 'at_risk', short_minutes: o.short_minutes, deadline_kind: o.deadline_kind },
     { term: 'deadline', deadline_ts: o.deadline_ts, deadline_kind: o.deadline_kind },
   ];
+  /** Whether a task is of the time now: in fixed work hours, work; else a task whose area's time covers now. */
+  const own = (t) => (inWork ? t.category !== 'personal' : areas[t.category === 'personal' ? 'personal' : 'work'].some(([s, e]) => s <= now && now < e));
   /** Up to two alternatives, never `primary`, each a task that can be done now: `first` in order, then the rest by the ties. */
   const alternativesTo = (primary, first) => {
-    const own = (t) => (inWork ? t.category !== 'personal' : areas[t.category === 'personal' ? 'personal' : 'work'].some(([s, e]) => s <= now && now < e));
-    const rest = input.tasks.filter((t) => own(t) && doable(t)).sort(tie).map((t) => [t, plannedReason(t)]);
+    const rest = input.tasks.filter((t) => own(t) && doable(t)).sort(order).map((t) => [t, plannedReason(t)]);
     const seen = new Set([primary]);
     const out = [];
     for (const [task, reason] of [...first, ...rest]) {
@@ -161,6 +172,15 @@ export function nextAction(input, plan, obligations, freedom) {
 
   // 5. The block planned now, until the end of its session or the next boundary: the plan is
   // followed; what is owed and due is offered beside it.
+  // On a tired day a block of something heavy, undated and not owed gives way to something light
+  // that can be done now (in the area the alternatives come from); the block is the first alternative.
+  const easy = low && plannedNow && !light(plannedNow) && plannedNow.deadline_ts == null && !plannedOwed
+    ? input.tasks.filter((t) => own(t) && light(t) && doable(t)).sort(tie)[0]
+    : undefined;
+  if (easy) {
+    const first = [[plannedNow, nowReason(plannedNow)], ...owed.map((o) => [taskById.get(o.id), owedReason(o)])];
+    return { ...asTask(easy, [{ term: 'easy_now' }, ...plannedReason(easy)]), alternatives: alternativesTo(easy.id, first) };
+  }
   if (plannedNow) {
     let end = current.end_ts;
     for (const b of [...plan.blocks].sort((a, c) => a.start_ts - c.start_ts)) if (b.task_id === current.task_id && b.start_ts === end) end = b.end_ts;
@@ -171,8 +191,9 @@ export function nextAction(input, plan, obligations, freedom) {
 
   // 6. Fixed work hours with nothing planned now.
   if (inWork) {
-    const work = input.tasks.filter((t) => t.category !== 'personal' && doable(t)).sort(tie)[0];
-    if (work) return { ...asTask(work, [...plannedReason(work).filter((r) => r.term === 'planned_next'), { term: 'fits_before', at: doable(work).until }]), alternatives: alternativesTo(work.id, []) };
+    const work = input.tasks.filter((t) => t.category !== 'personal' && doable(t)).sort(order)[0];
+    const why = work && [...plannedReason(work).filter((r) => r.term === 'planned_next'), { term: 'fits_before', at: doable(work).until }];
+    if (work) return { ...asTask(work, low && light(work) ? [{ term: 'easy_now' }, why[0]] : why), alternatives: alternativesTo(work.id, []) };
     const end = fixedWork(input).filter((w) => covers(w, now)).reduce((e, w) => Math.max(e, w.end_ts), now);
     // Until the next block of the plan, when one comes first: it is what happens next (a personal
     // one inside fixed work hours is never offered there, S-22).

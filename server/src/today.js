@@ -1,6 +1,7 @@
 // Today, the obligations, and what is not known: read from the planner's input and the stored plan
 // in one go, at one `now`. Takes `db` and `now`; never imports ./db.js; writes nothing and never runs
 // the planner (docs/SCHEDULING.md §9, docs/API.md "Today").
+import { readEnergy } from './energy-store.js';
 import { planInput } from './scheduler.js';
 import { readPlan, getKv, setKv } from './plan-store.js';
 import { NOT_GOING_SQL } from './attendance.js';
@@ -50,7 +51,9 @@ export function readFacts(db, now, deps, checks = TODAY_CHECKS) {
   const profile = profileValues(db);
   const obligations = obligationsOf(input, plan, { marginPercent: profile.margin, ...checks });
   const unknowns = unknownsOf(db);
-  return { input, plan, profile, obligations, unknowns, status: unknowns.length ? 'estimated' : 'confirmed' };
+  // Phase 10: a tired day changes what is recommended, never the plan (next-action.js).
+  const energy = { low: readEnergy(db, now).low, small: profile.smallTask };
+  return { input, plan, profile, obligations, unknowns, energy, status: unknowns.length ? 'estimated' : 'confirmed' };
 }
 
 /**
@@ -140,7 +143,7 @@ export function readToday(db, now, deps) {
 }
 
 /** readToday from what `read` gave. */
-function todayOf({ input, plan, profile, obligations, unknowns, status }, now) {
+function todayOf({ input, plan, profile, obligations, unknowns, energy, status }, now) {
   const freedom = freedomOf(input, plan, obligations, { dayEnd: dayEndOf(input, profile) });
   const event = input.events.filter((e) => e.start_ts > now).sort((a, b) => a.start_ts - b.start_ts || (a.id < b.id ? -1 : 1))[0];
   const transition = boundaries(input, plan, obligations)[0];
@@ -150,7 +153,7 @@ function todayOf({ input, plan, profile, obligations, unknowns, status }, now) {
     status,
     unknowns,
     current: currentOf(input, plan),
-    next_action: nextAction(input, plan, obligations, freedom),
+    next_action: nextAction(input, plan, obligations, freedom, energy),
     freedom,
     next_transition: transition ? { title: null, leave: false, ...transition } : null,
     next_block: nextBlockOf(input, plan),

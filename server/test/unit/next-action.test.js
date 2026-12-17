@@ -23,9 +23,9 @@ const task = (id, fields = {}) => ({
 const block = (id, task_id, start_ts, end_ts, fields = {}) => ({ id, task_id, start_ts, end_ts, locked: 0, ...fields });
 const input = (fields = {}) => ({ tasks: [], events: [], settings: { horizonDays: 7 }, now: at(0, 18, 15), windows: WINDOWS, busy: NIGHTS, shape: { focus: { preferred: 120, min: 60, max: 180 }, recovery: { minutes: 45, min: 15 } }, ...fields });
 const plan = (fields = {}) => ({ blocks: [], issues: [], health: {}, shape: [], ...fields });
-const ask = (inp, p = plan()) => {
+const ask = (inp, p = plan(), ...energy) => {
   const obligations = obligationsOf(inp, p);
-  return nextAction(inp, p, obligations, freedomOf(inp, p, obligations, { dayEnd: at(0, 23) }));
+  return nextAction(inp, p, obligations, freedomOf(inp, p, obligations, { dayEnd: at(0, 23) }), ...energy);
 };
 const terms = (a) => a.reason.map((r) => r.term);
 
@@ -34,7 +34,7 @@ const FIELDS = {
   event_now: ['end_ts'], leave_by: ['at', 'start_ts'], break_due: ['end_ts'], sleep: ['end_ts'], at_risk: ['short_minutes', 'deadline_kind'],
   past_recommended_start: ['at'], deadline: ['deadline_ts', 'deadline_kind'], planned_now: ['start_ts', 'end_ts'], planned_next: ['start_ts'],
   in_progress: [], asap: [], continues_project: ['project_id'], fits_before: ['at'], time_is_yours: ['until'], work_hours: ['end_ts'], nothing_fits: [],
-  in_session: ['until'], paused: ['since'],
+  in_session: ['until'], paused: ['since'], easy_now: [],
 };
 const seen = [];
 const checked = (a) => {
@@ -244,4 +244,82 @@ test('doableTasks reads the rule once for many tasks, as doableNow does one at a
   const gym = task('gym', { category: 'personal' });
   const morning = input({ tasks: [report, gym], now: at(0, 10) });
   assert.deepEqual([...doableTasks(morning, plan(), obligationsOf(morning, plan()), [report, gym])], ['report']);
+});
+
+// ---------- a tired day (Phase 10 Task 6) ----------
+
+const TIRED = { low: true };
+/** Asked with low off (no fifth argument, {} and { low: false }, all equal: EN1) and on. */
+const both = (inp, p = plan()) => {
+  const off = ask(inp, p);
+  assert.deepEqual(ask(inp, p, {}), off);
+  assert.deepEqual(ask(inp, p, { low: false }), off);
+  const on = ask(inp, p, TIRED);
+  for (const a of [off, on]) {
+    for (const r of [...a.reason, ...a.alternatives.flatMap((x) => x.reason)]) assert.ok(TERMS.includes(r.term), r.term);
+    assert.ok(a.reason.length >= 1 && a.reason.length <= 2 && a.alternatives.length <= 2);
+  }
+  return { off, on };
+};
+const same = ({ off, on }) => assert.deepEqual([on.kind, on.task_id, on.until, on.reason], [off.kind, off.task_id, off.until, off.reason]);
+const mail = task('mail', { title: 'Answer the mail', context: 'admin', duration_minutes: 45 });
+
+test('tired, with the report due at five: the report is recommended as before (R-18-03)', () => {
+  const report = task('report', { title: 'Report', duration_minutes: 420, deadline_ts: at(0, 17), deadline_kind: 'hard' });
+  const r = both(input({ tasks: [report, mail], now: at(0, 10) }));
+  assert.deepEqual([r.off.task_id, r.off.reason[0].term], ['report', 'at_risk']);
+  same(r);
+  assert.deepEqual(r.on.alternatives.map((x) => x.task_id), ['mail']);
+});
+
+test('tired, a planned block of undated work gives way to something light, and is the first alternative', () => {
+  const design = task('design', { title: 'Design', duration_minutes: 180 });
+  const build = task('build', { title: 'Build', duration_minutes: 120 });
+  const p = plan({ blocks: [block('d1', 'design', at(0, 9), at(0, 12))] });
+  const r = both(input({ tasks: [design, build, mail], now: at(0, 10) }), p);
+  assert.deepEqual([r.off.task_id, terms(r.off)], ['design', ['planned_now']]);
+  assert.deepEqual([r.on.kind, r.on.task_id, terms(r.on)], ['task', 'mail', ['easy_now', 'fits_before']]);
+  assert.deepEqual([r.on.alternatives[0].task_id, r.on.alternatives[0].reason], ['design', r.off.reason], 'the plan is one tap away, with the reason it had (EN7)');
+  assert.equal(r.on.alternatives[1].task_id, 'build');
+});
+
+test('tired, a planned block that is light, has a date or is owed stays; with nothing light, nothing changes', () => {
+  const design = task('design', { title: 'Design', duration_minutes: 180 });
+  const p = plan({ blocks: [block('m1', 'mail', at(0, 9, 45), at(0, 10, 30))] });
+  same(both(input({ tasks: [design, mail], now: at(0, 10) }), p));
+  const dated = task('design', { title: 'Design', duration_minutes: 180, deadline_ts: at(3, 17), deadline_kind: 'soft' });
+  same(both(input({ tasks: [dated, mail], now: at(0, 10) }), plan({ blocks: [block('d1', 'design', at(0, 9), at(0, 12))] })));
+  const build = task('build', { title: 'Build', duration_minutes: 120 });
+  const r = both(input({ tasks: [design, build], now: at(0, 10) }), plan({ blocks: [block('d1', 'design', at(0, 9), at(0, 12))] }));
+  assert.deepEqual(r.on, r.off, 'nothing light: the whole answer as before');
+});
+
+test('tired, in a session: unchanged; in fixed work hours a personal light task is never offered', () => {
+  const design = task('design', { title: 'Design', duration_minutes: 180 });
+  const p = plan({ blocks: [block('d1', 'design', at(0, 9), at(0, 12))] });
+  same(both(input({ tasks: [design, mail], now: at(0, 10), session: { task_id: 'design', from: at(0, 10), until: at(0, 11), state: 'running', paused_at: null } }), p));
+  const call = task('call', { title: 'Call mum', category: 'personal', duration_minutes: 10 });
+  const r = both(input({ tasks: [design, call], now: at(0, 10) }), p);
+  assert.deepEqual(r.on, r.off);
+  assert.ok(![r.on, ...r.on.alternatives].some((x) => x.task_id === 'call'));
+});
+
+test('tired, in work hours with nothing planned now: light work first, said as easy', () => {
+  const build = task('build', { title: 'Build', duration_minutes: 120, priority: 'high' });
+  const r = both(input({ tasks: [build, mail], now: at(0, 10) }));
+  assert.equal(r.off.task_id, 'build');
+  assert.deepEqual([r.on.task_id, r.on.reason[0].term], ['mail', 'easy_now']);
+  assert.deepEqual(r.on.alternatives.map((x) => x.task_id), ['build']);
+});
+
+test('tired, in own time: free as before, the light ones first among what could be started', () => {
+  const guitar = task('guitar', { title: 'Guitar', category: 'personal', priority: 'high' });
+  const plants = task('plants', { title: 'Water the plants', category: 'personal', duration_minutes: 15, min_chunk_minutes: 15 });
+  const r = both(input({ tasks: [guitar, plants] }));
+  assert.deepEqual(r.off.alternatives.map((x) => x.task_id), ['guitar', 'plants']);
+  same(r);
+  assert.equal(r.on.kind, 'free');
+  assert.deepEqual(r.on.alternatives.map((x) => x.task_id), ['plants', 'guitar']);
+  // The profile's small task decides the size: at 10 minutes, a quarter hour is not light.
+  assert.deepEqual(ask(input({ tasks: [guitar, plants] }), plan(), { low: true, small: 10 }).alternatives.map((x) => x.task_id), ['guitar', 'plants']);
 });

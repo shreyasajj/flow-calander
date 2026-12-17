@@ -18,6 +18,7 @@ import { ids } from '../support/plan-corpus.js';
 import { runIntent } from '../../src/intents.js';
 import { takeTime } from '../../src/time-off.js';
 import { undo } from '../../src/undo.js';
+import { setEnergy } from '../../src/energy-store.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -632,4 +633,23 @@ test('explain an issue: the stored plan\'s own issue for the task, its reasons a
   const summary = JSON.parse(plan.summary);
   db.prepare('UPDATE plans SET summary = ? WHERE id = ?').run(JSON.stringify({ ...summary, issues: [{ kind: 'no_room_in_horizon', task_id: 'small', shortfall_minutes: 60 }] }), plan.id);
   assert.deepEqual(explainIssue(db, at(0, 9, 30), deps, 'small'), { issue: { kind: 'no_room_in_horizon', task_id: 'small', shortfall_minutes: 60 }, reasons: [], options: [] });
+});
+
+test('Phase 10: "I\'m tired" changes the next recommendation; why names easy; the plan is the plan it was', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'design', title: 'Design', duration_minutes: 240, created_at: 1 }, { id: 'mail', title: 'Answer the mail', duration_minutes: 45, created_at: 2 }] });
+  db.prepare("UPDATE tasks SET context = 'admin' WHERE id = 'mail'").run();
+  replan(db, 'test', at(0, 9), deps);
+  const plan = JSON.stringify(readPlan(db));
+  const before = readToday(db, at(0, 9, 30), deps).next_action;
+  assert.deepEqual([before.task_id, before.reason[0].term], ['design', 'planned_now']);
+  setEnergy(db, at(0, 9, 30), 'low', { actor: 'user' }, { makeId: ids('e') });
+  const after = readToday(db, at(0, 9, 30), deps).next_action;
+  assert.deepEqual([after.task_id, after.reason[0].term, after.alternatives[0].task_id], ['mail', 'easy_now', 'design']);
+  const why = explainRecommendation(db, at(0, 9, 30), deps);
+  assert.equal(why.reasons[0].term, 'easy_now');
+  const said = runIntent(db, 'why', { now: at(0, 9, 30), explain: (now) => explainRecommendation(db, now, deps) });
+  assert.match(said.spoken, /^I recommended ‘Answer the mail’\. It is easy, for a tired day\. /);
+  assert.equal(JSON.stringify(readPlan(db)), plan, 'nothing replanned');
+  // Past the rollover the day is ordinary again, with nothing written.
+  assert.equal(readToday(db, at(1, 9, 30), deps).next_action.reason[0].term === 'easy_now', false);
 });

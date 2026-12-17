@@ -69,6 +69,8 @@ export function reasonWords(reason, now) {
     asap: () => 'It is marked as soon as possible.',
     continues_project: () => 'It carries on the same project.',
     fits_before: (r) => `It fits before ${untilTime(r.at, now)}.`,
+    // Phase 10: chosen on a tired day.
+    easy_now: () => 'It is easy, for a tired day.',
   };
   return reason.map((r) => say[r.term]?.(r)).filter(Boolean);
 }
