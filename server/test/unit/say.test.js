@@ -705,3 +705,88 @@ test('the context survives a restart (a second connection reads it)', async () =
   again.close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+// ---------- a name that fits two or three: asked about once (Phase 9 Task 4) ----------
+
+/** Two (or more) open tasks called "Book flights", made in order. */
+function twins(v, n = 2) {
+  for (let i = 1; i <= n; i++) v.db.prepare("INSERT INTO tasks (id, title, duration_minutes, created_at) VALUES (?, 'Book flights', 60, ?)").run(`wr${i}`, 10 + i);
+}
+const counts = (v) => ['tasks', 'projects', 'events', 'memories', 'checkpoints', 'schedule_blocks', 'journal', 'focus_sessions']
+  .map((t) => v.db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(CAST(rowid AS TEXT))), 0) AS s FROM ${t}`).get());
+
+test('two tasks a name fits whole: a question with both, oldest first; nothing written; the sentence is stored as a command', async () => {
+  const v = voiced();
+  twins(v);
+  const before = counts(v);
+  const asked = await v.call('start working on the book flights');
+  assert.equal(asked.status, 200);
+  assert.equal(asked.body.spoken, 'Which one: ‘Book flights’ or ‘Book flights’? Say ‘the first one’ or ‘the second one’.');
+  assert.deepEqual(asked.body.follow_up, {
+    question: 'Which one?', expects: 'choice', until: v.clock.now + 2 * MIN,
+    options: [{ n: 1, type: 'task', id: 'wr1', title: 'Book flights' }, { n: 2, type: 'task', id: 'wr2', title: 'Book flights' }],
+  });
+  assert.deepEqual(asked.body.results, [{ type: 'answer', action: 'none', topic: 'focus_start', items: [], data: { asked: true } }]);
+  assert.deepEqual(counts(v), before);
+  assert.equal(dataChanges(v.db), asked.changesFrom, 'the revision does not move');
+  assert.deepEqual(kinds(v), ['command']);
+  assert.equal(openSession(v), null);
+});
+
+test('the answer "the second one" starts the second, as one act linked to the answering sentence; the same answer twice acts once', async () => {
+  const v = voiced();
+  twins(v);
+  await v.call('start working on the book flights', undefined, { kind: 'token', id: 'tok1', scopes: ['say'] });
+  v.clock.now += 30 * 1000;
+  const answer = await v.call('the second one', undefined, { kind: 'token', id: 'tok2', scopes: ['say'] });
+  assert.match(answer.body.spoken, /^Started ‘Book flights’ until /);
+  assert.equal(answer.body.follow_up, null);
+  assert.equal(openSession(v).task_id, 'wr2');
+  const [line] = v.lines('focus.start');
+  assert.deepEqual([line.capture_id, line.actor], [answer.body.capture.id, 'integration:tok2']);
+  // The same answer again (another sentence, or the same words): it is not done twice.
+  const again = await v.call('number two');
+  assert.match(again.body.spoken, /^I did that a moment ago: started ‘Book flights’/);
+  const same = await v.call('the second one');
+  assert.match(same.body.spoken, /^I did that a moment ago/);
+  assert.equal(v.lines('focus.start').length, 1);
+  assert.deepEqual(subjectOf(v.db, v.clock.now), { type: 'task', id: 'wr2', title: 'Book flights' });
+});
+
+test('"never mind": nothing changed; an unrelated sentence clears the question and is itself a thought', async () => {
+  const v = voiced();
+  twins(v);
+  await v.call('start working on the book flights');
+  const cancelled = await v.call('never mind');
+  assert.equal(cancelled.body.spoken, 'OK. Nothing was changed.');
+  assert.equal(openSession(v), null);
+  await v.call('start working on the book flights');
+  const other = await v.call('buy milk on the way home');
+  assert.equal(other.status, 201, 'a thought');
+  const late = await v.call('the second one');
+  assert.equal(late.status, 201, 'no question lives: an ordinal is a thought, as before');
+  assert.equal(openSession(v), null);
+});
+
+test('an ordinal after 2 minutes is what it was before; an option marked done meanwhile is refused', async () => {
+  const v = voiced();
+  twins(v);
+  await v.call('start working on the book flights');
+  v.clock.now += 2 * MIN + 1;
+  assert.equal((await v.call('the first one')).status, 201);
+  await v.call('start working on the book flights');
+  v.db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'wr1'").run();
+  const gone = await v.call('the first one');
+  assert.equal(gone.body.spoken, 'That one is no longer open. Nothing was changed.');
+  assert.equal(openSession(v), null);
+  assert.equal(v.lines('focus.start').length, 0);
+});
+
+test('four that fit: "say its whole title", no question', async () => {
+  const v = voiced();
+  twins(v, 4);
+  const many = await v.call('start working on the book flights');
+  assert.equal(many.body.spoken, '4 tasks are called that. Say its whole title.');
+  assert.equal(many.body.follow_up, null);
+  assert.equal((await v.call('the first one')).status, 201, 'nothing was asked');
+});

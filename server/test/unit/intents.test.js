@@ -1196,7 +1196,7 @@ test('8a: pause and activate by voice go through the service; the limit\'s refus
   assert.throws(() => runIntent(db, 'project_pause', { now: NOW, text: 'pause project docker', projectState: () => { throw new Error('disk full'); } }), /disk full/);
 });
 
-test('8a review: two projects of one name: pausing reaches the active one, activating the one that is not; two that fit are said and nothing changes', () => {
+test('8a review: two projects of one name: pausing reaches the active one, activating the one that is not; two that fit are asked about and nothing changes', () => {
   const { db } = portfolio();
   db.prepare("INSERT INTO projects (id, name, color, created_at, status) VALUES ('k1', 'Kiln', '#123456', 5, 'done'), ('k2', 'Kiln', '#123456', 6, 'active')").run();
   const calls = [];
@@ -1209,8 +1209,11 @@ test('8a review: two projects of one name: pausing reaches the active one, activ
   say('activate project kiln');
   assert.deepEqual(calls, [['k2', 'paused'], ['k1', 'active']]);
   db.prepare("UPDATE projects SET status = 'active' WHERE id = 'k1'").run();
+  // Phase 9 Task 4: two that fit whole are asked about, oldest first.
   const many = say('pause project kiln');
-  assert.equal(many.spoken, 'There are 2 projects called ‘Kiln’. Rename one in Flow to tell them apart. Nothing was changed.');
+  assert.equal(many.spoken, 'Which one: ‘Kiln’ or ‘Kiln’? Say ‘the first one’ or ‘the second one’.');
+  assert.deepEqual(many.ask, [{ n: 1, type: 'project', id: 'k1', title: 'Kiln' }, { n: 2, type: 'project', id: 'k2', title: 'Kiln' }]);
+  assert.equal(many.results[0].action, 'none');
   assert.equal(calls.length, 2, 'nothing asked of the service');
 });
 
@@ -1252,17 +1255,17 @@ test('8b: a wait said is a command only when it names one open task; else a thou
   for (const s of ["I'm waiting on Sam for the invoice", 'i got milk', 'the report is back', 'i am waiting for the bus']) assert.equal(r(s), null, s);
   assert.equal(thoughtWords(db, "I'm waiting on Sam for the invoice", NOW), 'Kept as a thought: I know no open task called that.');
   assert.equal(thoughtWords(db, 'i got milk', NOW), null, 'a thought like any other');
-  // Two called Report: the one that does not wait yet is meant; with neither waiting it is a thought.
+  // Two called Report: the one that does not wait yet is meant; with neither waiting it is asked about (Phase 9).
   row('report2', 'Report');
-  assert.equal(r("I'm waiting on Sam for the report"), null);
-  assert.equal(thoughtWords(db, "I'm waiting on Sam for the report", NOW), 'Kept as a thought: 2 tasks are called ‘Report’.');
+  assert.equal(r("I'm waiting on Sam for the report"), 'wait_on');
+  assert.equal(thoughtWords(db, "I'm waiting on Sam for the report", NOW), null);
   db.prepare("UPDATE tasks SET waiting_on = 'Ann', waiting_since = 1 WHERE id = 'report'").run();
   assert.equal(r("I'm waiting on Sam for the report"), 'wait_on');
-  // Of two called Report, the one that waits is meant by "the report is back"; with both waiting it is a thought, said why.
+  // Of two called Report, the one that waits is meant by "the report is back"; with both waiting it is asked about.
   assert.equal(r('the report is back'), 'wait_over');
   db.prepare("UPDATE tasks SET waiting_on = 'Bo', waiting_since = 1 WHERE id = 'report2'").run();
-  assert.equal(r('the report is back'), null);
-  assert.equal(thoughtWords(db, 'the report is back', NOW), 'Kept as a thought: 2 tasks are called ‘Report’.');
+  assert.equal(r('the report is back'), 'wait_over');
+  assert.equal(thoughtWords(db, 'the report is back', NOW), null);
   // Waiting on a task alone is not "back": nothing was to arrive from a person.
   db.prepare("UPDATE tasks SET waiting_on = NULL, after_task_id = 'milk' WHERE id = 'report2'").run();
   assert.equal(r('the report is back'), 'wait_over');
@@ -1426,4 +1429,94 @@ test('8b: am I forgetting anything and what am I waiting on: read through the se
   answer.groups = [];
   assert.equal(run('who am I waiting for').spoken, 'Nothing is waiting.');
   assert.equal(db.prepare('SELECT total_changes() AS n').get().n, changes);
+});
+
+// ---------- Phase 9 Task 4: a name that fits two or three whole is asked about ----------
+
+test('Phase 9: for each of the seven, two that fit whole are a question, oldest first, and nothing is asked of a service; four say "its whole title"; one and none as before', () => {
+  const { db } = portfolio();
+  const calls = [];
+  const record = (name) => () => { calls.push(name); throw new Error(`${name} was called`); };
+  const deps = { now: NOW, projectState: record('state'), checkpoint: record('checkpoint'), wait: record('wait'), release: record('release'), focus: record('focus') };
+  const run = (text) => {
+    const intent = resolveIntent(db, matchIntent(text), text, NOW);
+    return intent && runIntent(db, intent, { ...deps, text });
+  };
+  const project = db.prepare("INSERT INTO projects (id, name, color, created_at, status) VALUES (?, ?, '#123456', ?, ?)");
+  project.run('kiln2', 'Pottery kiln', 9, 'active');
+  project.run('kiln1', 'Pottery kiln', 8, 'active');
+  const task = db.prepare("INSERT INTO tasks (id, title, created_at, waiting_on, waiting_since) VALUES (?, ?, ?, ?, ?)");
+  task.run('w2', 'Tax return', 3, 'Ann', 1);
+  task.run('w1', 'Tax return', 2, 'Bo', 1);
+  task.run('f2', 'Book flights', 9, null, null);
+  task.run('f1', 'Book flights', 8, null, null);
+  const asked = (text, intent, ids, type) => {
+    const out = run(text);
+    assert.deepEqual([out.results[0].topic, out.results[0].action, out.results[0].data], [intent, 'none', { asked: true }], text);
+    assert.deepEqual(out.ask.map((o) => [o.n, o.type, o.id]), ids.map((id, i) => [i + 1, type, id]), text);
+    assert.match(out.spoken, /^Which one: .+\? Say ‘the first one’ or ‘the second one’\.$/, text);
+  };
+  asked('pause project pottery kiln', 'project_pause', ['kiln1', 'kiln2'], 'project');
+  asked('put the pottery kiln on hold', 'project_pause', ['kiln1', 'kiln2'], 'project');
+  asked('checkpoint for pottery kiln: glaze the second batch', 'checkpoint', ['kiln1', 'kiln2'], 'project');
+  asked('where was I on pottery kiln', 'resume', ['kiln1', 'kiln2'], 'project');
+  asked("I'm waiting on Sam for the book flights", 'wait_on', ['f1', 'f2'], 'task');
+  asked('the tax return is back', 'wait_over', ['w1', 'w2'], 'task');
+  asked('start working on book flights', 'focus_start', ['f1', 'f2'], 'task');
+  asked("I'm working on book flights", 'focus_start', ['f1', 'f2'], 'task');
+  db.prepare("UPDATE projects SET status = 'paused' WHERE id LIKE 'kiln%'").run();
+  asked('activate project pottery kiln', 'project_activate', ['kiln1', 'kiln2'], 'project');
+  assert.deepEqual(calls, [], 'nothing was asked of a service');
+  // Four: say the whole title; nothing asked.
+  task.run('f3', 'Book flights', 10, null, null);
+  task.run('f4', 'Book flights', 11, null, null);
+  project.run('kiln3', 'Pottery kiln', 10, 'paused');
+  project.run('kiln4', 'Pottery kiln', 11, 'paused');
+  for (const [text, said] of [['start working on book flights', '4 tasks are called that. Say its whole title.'], ['activate project pottery kiln', '4 projects are called that. Say its whole name.']]) {
+    const out = run(text);
+    assert.equal(out.spoken, said, text);
+    assert.equal(out.ask, undefined, text);
+    assert.deepEqual(out.results[0].data, { many: 4 }, text);
+  }
+  // None whole: what it did before (a part of two names is said, never asked).
+  assert.equal(run('activate project flow').spoken, 'More than one project matches: ‘Flow app’ and ‘Flow server’. Nothing was changed.');
+  assert.equal(run('start working on flights'), null, 'a part of a title: a thought, as before');
+  assert.deepEqual(calls, []);
+});
+
+test('Phase 9: a choice runs the asked intent with the record chosen; one gone or no longer fitting is refused; never mind changes nothing', () => {
+  const { db } = portfolio();
+  const calls = [];
+  const deps = {
+    now: NOW,
+    projectState: (now, id, body) => { calls.push(['state', id, body.status]); return { project: { id, name: 'Pottery kiln', status: body.status }, journal: { id: 'j' }, left: { unplanned: 0, dated: [] } }; },
+    wait: (now, id, body) => { calls.push(['wait', id, body.waiting_on]); return { task: { id, title: 'Book flights', waiting_on: body.waiting_on, after_task_id: null, follow_up_ts: null, deadline_ts: null }, journal: { id: 'j' } }; },
+    focus: (now, verb, options) => { calls.push(['focus', verb, options.taskId]); return { session: { task_id: options.taskId, title: 'Book flights', started_at: now, until: now + 3600000 }, consequences: { short: [] }, overlaps: [] }; },
+  };
+  db.prepare("INSERT INTO projects (id, name, color, created_at, status) VALUES ('kiln1', 'Pottery kiln', '#123456', 8, 'active'), ('kiln2', 'Pottery kiln', '#123456', 9, 'active')").run();
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('f1', 'Book flights', 8), ('f2', 'Book flights', 9)").run();
+  const options = (type, ids) => ids.map((id, i) => ({ n: i + 1, type, id, title: 'x' }));
+  const choose = (intent, text, type, pick) => runIntent(db, 'choice', { ...deps, text: 'the second one', pending: { intent, text, options: options(type, type === 'task' ? ['f1', 'f2'] : ['kiln1', 'kiln2']) }, pick });
+  const paused = choose('project_pause', 'pause project pottery kiln', 'project', { n: 2 });
+  assert.equal(paused.results[0].topic, 'project_pause');
+  assert.deepEqual(calls.at(-1), ['state', 'kiln2', 'paused']);
+  const started = choose('focus_start', 'start working on book flights', 'task', { n: 1 });
+  assert.equal(started.results[0].topic, 'focus_start');
+  assert.deepEqual(calls.at(-1), ['focus', 'start', 'f1']);
+  // A wait said: the person said, on the task chosen.
+  const waited = choose('wait_on', "I'm waiting on Sam for the book flights", 'task', { n: 2 });
+  assert.deepEqual([waited.results[0].topic, calls.at(-1)], ['wait_on', ['wait', 'f2', 'Sam']]);
+  const n = calls.length;
+  assert.equal(choose('focus_start', 'start working on book flights', 'task', { cancel: true }).spoken, 'OK. Nothing was changed.');
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'f2'").run();
+  assert.equal(choose('focus_start', 'start working on book flights', 'task', { n: 2 }).spoken, 'That one is no longer open. Nothing was changed.');
+  db.prepare("UPDATE projects SET status = 'paused' WHERE id = 'kiln1'").run();
+  assert.deepEqual(choose('project_pause', 'pause project pottery kiln', 'project', { n: 1 }).results[0].data, { gone: { type: 'project', id: 'kiln1' } });
+  assert.equal(choose('project_activate', 'activate project pottery kiln', 'project', { n: 2 }).spoken, 'That one is no longer open. Nothing was changed.', 'an active one is not activated');
+  db.prepare("DELETE FROM projects WHERE id = 'kiln2'").run();
+  assert.equal(choose('resume', 'where was I on pottery kiln', 'project', { n: 2 }).spoken, 'That one is no longer open. Nothing was changed.');
+  assert.equal(choose('resume', 'where was I on pottery kiln', 'project', { n: 1 }).spoken, 'Nothing was noted for ‘Pottery kiln’.');
+  db.prepare("INSERT INTO tasks (id, title, created_at, waiting_on, waiting_since) VALUES ('w1', 'Tax return', 1, NULL, NULL)").run();
+  assert.equal(runIntent(db, 'choice', { ...deps, pending: { intent: 'wait_over', text: 'the tax return is back', options: options('task', ['w1']) }, pick: { n: 1 } }).spoken, 'That one is no longer open. Nothing was changed.', 'it no longer waits');
+  assert.equal(calls.length, n);
 });

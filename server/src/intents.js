@@ -15,9 +15,10 @@ import { theOne, offers, needsYou, repeatOne, whyOne, noneSaid, answerOne, quiet
 import { sayTime, midnight, dayWords, atTime, untilTime, list, q, minutesWords, capital, reasonWords } from './words.js';
 import { matchProject, listWords, stateWords, keptWords, KEPT_AS_THOUGHT, nothingNotedWords, NO_SUCH_PROJECT, manyWords, resumeView } from './portfolio.js';
 import { readResume, ProjectError, RECENT_STOP_MS } from './projects-store.js';
-import { waitSaid, waitingListWords, NO_OPEN_TASK, manyTasksWords, TWO_WAYS } from './waiting.js';
+import { waitSaid, waitingListWords, NO_OPEN_TASK, TWO_WAYS } from './waiting.js';
 import { GROUPS } from './loops.js';
-import { bare, nameFit, plainWords } from './naming.js';
+import { bare, nameFit, plainWords, decide } from './naming.js';
+import { whichWords, manyWords as manyCalled, CANCELLED, GONE } from './said-words.js';
 
 /** "9 AM", "9:30 AM", "12 PM" (words.js): kept here for those that read it from here. */
 export { sayTime };
@@ -159,7 +160,7 @@ const QUIET_UNTIL = /^(?:be )?quiet until tomorrow(?: morning)?$/;
  * The open tasks whose normalised title is `name`, or holds it as whole words; `whole`: only those
  * the name names whole (nameFit), for a sentence that may be ordinary speech (review H1).
  */
-const tasksNamed = (db, name, whole = false) => db.prepare("SELECT id, title FROM tasks WHERE status IN ('todo', 'in_progress')").all()
+const tasksNamed = (db, name, whole = false) => db.prepare("SELECT id, title, created_at FROM tasks WHERE status IN ('todo', 'in_progress')").all()
   .filter((t) => {
     if (whole) return nameFit(plainWords(t.title), name) === 'whole';
     const title = normalizeUtterance(t.title);
@@ -192,14 +193,18 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
   if (nudged !== undefined) return nudged;
   // Only "give me another …" and "can (could) I have another …", never with "off" (time off is a
   // question): "is there room for another hour" is answered from the check and writes nothing.
-  if (intent === 'checkpoint') return checkpointSaid(db, text, now)?.why ? null : intent;
-  if (intent === 'wait_on' || intent === 'wait_over') return waitTarget(db, intent, sentence)?.task ? intent : null;
+  // Phase 9: a name that fits several whole is a command too: it is asked about (naming.js decide).
+  if (intent === 'checkpoint') return ['unnamed', 'none', 'many'].includes(checkpointSaid(db, text, now)?.why) ? null : intent;
+  if (intent === 'wait_on' || intent === 'wait_over') {
+    const found = waitTarget(db, intent, sentence);
+    return found?.task || found?.why === 'many' ? intent : null;
+  }
   if (intent === 'project_pause' && ON_HOLD.test(sentence)) return projectRows(db).some((p) => nameFit(plainWords(p.name), sentence.match(ON_HOLD)[1]) === 'whole') ? intent : null;
   if (intent === 'time_for') return open?.state === 'running' && EXTEND.test(sentence) && !/\boff\b/.test(sentence) ? 'focus_extend' : intent;
   if (!intent.startsWith('focus_')) return intent;
   if (intent === 'focus_start') {
     const name = nameOf(sentence);
-    return name === null || tasksNamed(db, name, saidInPassing(sentence)).length === 1 ? intent : null;
+    return name === null || tasksNamed(db, name, saidInPassing(sentence)).length === 1 || tasksNamed(db, name, true).length > 1 ? intent : null;
   }
   const named = /\b(?:focus|session)\b/.test(sentence);
   return open || named ? intent : null;
@@ -606,6 +611,50 @@ function undoAnswer(db, deps) {
   return { spoken: [`Took back: ${done.undone.summary}.`, ...done.notes].join(' '), topic: 'undo', action: 'updated', items: [], data };
 }
 
+/**
+ * Phase 9: what is said when a name fits several records whole (naming.js decide): two or three are
+ * asked about (`ask`: the options; nothing is written), four or more are told to say the whole name.
+ * `what`: 'task' or 'project'. Called only with two or more.
+ */
+function askOrMany(intent, records, what) {
+  const out = decide(records);
+  const none = (spoken, data) => ({ spoken, topic: intent, action: 'none', items: [], data });
+  if (out.many) return none(manyCalled(out.many, what), { many: out.many });
+  const label = (r) => r.title ?? r.name;
+  const options = out.ask.map((r, i) => ({ n: i + 1, type: what, id: r.id, title: label(r) }));
+  return { ...none(whichWords(options.map((o) => o.title)), { asked: true }), ask: options };
+}
+
+/**
+ * Whether the option chosen still fits what was asked (it may have changed since the question).
+ * → the row, or null.
+ */
+function stillFits(db, intent, option) {
+  if (option.type === 'task') {
+    const task = db.prepare("SELECT * FROM tasks WHERE id = ? AND status IN ('todo', 'in_progress')").get(option.id);
+    return task && (intent !== 'wait_over' || task.waiting_on != null) ? task : null;
+  }
+  const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(option.id);
+  const fits = intent === 'project_pause' ? FITS.pause : intent === 'project_activate' ? FITS.activate : FITS.open;
+  return project && fits(project) ? project : null;
+}
+
+/**
+ * The answer to a question Flow asked (deps.pending: { intent, text, options }; deps.pick: naming.js
+ * chosen's { n } or { cancel }): the asked intent run with the chosen record, as one act of this
+ * sentence; "never mind" changes nothing; an option gone or no longer fitting changes nothing.
+ */
+function choiceAnswer(db, deps) {
+  const { pending, pick } = deps;
+  const none = (spoken, data) => ({ spoken, results: [{ type: 'answer', action: 'none', topic: pending.intent, items: [], data }] });
+  if (pick.cancel) return none(CANCELLED, { cancelled: true });
+  const option = pending.options.find((o) => o.n === pick.n);
+  const row = stillFits(db, pending.intent, option);
+  if (!row) return none(GONE, { gone: { type: option.type, id: option.id } });
+  const target = option.type === 'task' ? { taskId: row.id } : { projectId: row.id };
+  return runIntent(db, pending.intent, { ...deps, text: pending.text, target });
+}
+
 const NOTHING_RUNNING = 'Nothing is running, so I changed nothing.';
 const ranFor = (minutes) => (minutes >= 60 ? `${Math.floor(minutes / 60)} hour${minutes >= 120 ? 's' : ''}${minutes % 60 ? ` ${minutes % 60} minutes` : ''}` : `${minutes} minutes`);
 const FOCUS_VERBS = { focus_done: 'complete', focus_stop: 'stop', focus_pause: 'pause', focus_interrupt: 'interrupt', focus_resume: 'resume' };
@@ -619,7 +668,9 @@ function focusAnswer(db, intent, text, deps) {
     if (intent === 'focus_start') {
       const name = nameOf(normalizeUtterance(text));
       const sentence = normalizeUtterance(text);
-      out = deps.focus(now, 'start', name === null ? {} : { taskId: tasksNamed(db, name, saidInPassing(sentence))[0].id });
+      const named = name === null || deps.target ? [] : tasksNamed(db, name, saidInPassing(sentence));
+      if (name !== null && !deps.target && named.length !== 1) return askOrMany(intent, tasksNamed(db, name, true), 'task');
+      out = deps.focus(now, 'start', deps.target ? { taskId: deps.target.taskId } : name === null ? {} : { taskId: named[0].id });
     } else if (intent === 'focus_extend') out = deps.focus(now, 'extend', { minutes: lengthOf(text).minutes });
     else out = deps.focus(now, FOCUS_VERBS[intent], {});
   } catch (e) {
@@ -680,7 +731,14 @@ function projectNamed(db, spoken, fits = FITS.open, whole = false) {
   const rows = projectRows(db).filter((p) => !whole || nameFit(plainWords(p.name), plainWords(spoken)) === 'whole');
   const found = matchProject(rows.map((p) => ({ id: p.id, name: plainWords(p.name), status: p.status })), plainWords(spoken), fits);
   if (found.project) return { project: rows.find((p) => p.id === found.project.id) };
-  if (found.many) return { many: found.ids.map((id) => rows.find((p) => p.id === id).name) };
+  if (found.many) {
+    // Phase 9: of several, those the name fits whole decide (naming.js): one is the project, two or
+    // more are asked about; none is said as before.
+    const whole = found.ids.map((id) => rows.find((p) => p.id === id)).filter((p) => nameFit(plainWords(p.name), plainWords(spoken)) === 'whole');
+    if (whole.length === 1) return { project: whole[0] };
+    if (whole.length) return { ask: whole };
+    return { many: found.ids.map((id) => rows.find((p) => p.id === id).name) };
+  }
   return found;
 }
 /** The command of a note said, read from the words as said (the stored text keeps its own punctuation). */
@@ -723,6 +781,7 @@ export function checkpointSaid(db, text, now) {
     // A name that is no project ("checkpoint for tomorrow: …") with a session to note: the session's,
     // every word as said (review).
     if (found.none) return held() ? { text: said[2].trim() } : { why: 'none' };
+    if (found.ask) return { why: 'ask', records: found.ask, text: rest };
     if (found.many) return { why: 'many', names: found.many };
     return { text: rest, project: found.project };
   }
@@ -741,7 +800,10 @@ export function thoughtWords(db, text, now) {
 
 /** A note said: added through deps.checkpoint(now, body) (projects-store.js addCheckpoint, bound to the sentence). */
 function checkpointAnswer(db, text, deps) {
-  const { text: words, project } = checkpointSaid(db, text, deps.now);
+  const said = checkpointSaid(db, text, deps.now);
+  if (said.why === 'ask' && !deps.target) return askOrMany('checkpoint', said.records, 'project');
+  const { text: words } = said;
+  const project = deps.target ? { id: deps.target.projectId } : said.project;
   const { checkpoint, journal } = deps.checkpoint(deps.now, { text: words, source: 'said', ...(project ? { project_id: project.id } : {}) });
   const name = checkpoint.project_id ? db.prepare('SELECT name FROM projects WHERE id = ?').get(checkpoint.project_id).name : db.prepare('SELECT title FROM tasks WHERE id = ?').get(checkpoint.task_id).title;
   return { spoken: keptWords({ name }), topic: 'checkpoint', action: 'created', items: [], data: { checkpoint_id: checkpoint.id, journal } };
@@ -759,8 +821,10 @@ function projectStateAnswer(db, intent, text, deps) {
   const { now } = deps;
   const sentence = normalizeUtterance(text);
   const none = (spoken) => ({ spoken, topic: intent, action: 'none', items: [], data: null });
-  const found = projectNamed(db, nameIn(sentence, intent), intent === 'project_pause' ? FITS.pause : FITS.activate, ON_HOLD.test(sentence));
+  const found = deps.target ? { project: db.prepare('SELECT * FROM projects WHERE id = ?').get(deps.target.projectId) }
+    : projectNamed(db, nameIn(sentence, intent), intent === 'project_pause' ? FITS.pause : FITS.activate, ON_HOLD.test(sentence));
   if (found.none) return none(`${NO_SUCH_PROJECT} ${UNCHANGED}`);
+  if (found.ask) return askOrMany(intent, found.ask, 'project');
   if (found.many) return none(`${manyWords(found.many)} ${UNCHANGED}`);
   const anyway = intent === 'project_activate' && / anyway$/.test(sentence);
   let out;
@@ -779,8 +843,9 @@ function resumeAnswer(db, now, deps) {
   const answer = (spoken, data = null) => ({ spoken, items: [], data });
   const name = nameIn(normalizeUtterance(deps.text ?? ''), 'resume');
   if (name !== null) {
-    const found = projectNamed(db, name);
+    const found = deps.target ? { project: db.prepare('SELECT * FROM projects WHERE id = ?').get(deps.target.projectId) } : projectNamed(db, name);
     if (found.none) return answer(NO_SUCH_PROJECT);
+    if (found.ask) return askOrMany('resume', found.ask, 'project');
     if (found.many) return answer(manyWords(found.many));
     const resume = readResume(db, now, { projectId: found.project.id }, { spoken: true });
     return resume ? answer(resume.said, { resume }) : answer(nothingNotedWords(found.project));
@@ -862,7 +927,7 @@ function waitTarget(db, intent, sentence) {
     const name = m[1] ?? m[2] ?? m[3] ?? m[4];
     const found = calledThat(rows, name).whole.filter((t) => t.waiting_on != null);
     if (found.length === 1) return { task: found[0] };
-    if (found.length) return { why: 'many', n: found.length, title: found[0].title };
+    if (found.length) return { why: 'many', n: found.length, title: found[0].title, tasks: found };
     // "No longer waiting on Sam": the one task that waits on Sam (review H1).
     const on = m[4] === undefined ? [] : rows.filter((t) => t.waiting_on != null && plainWords(t.waiting_on) === bare(name));
     return on.length === 1 ? { task: on[0] } : null;
@@ -877,7 +942,7 @@ function waitTarget(db, intent, sentence) {
     const free = found.filter((t) => t.waiting_on == null && t.after_task_id == null);
     const task = found.length === 1 ? found[0] : free.length === 1 ? free[0] : null;
     if (task) picks.push({ task, who: split.who, ask: said.ask });
-    else if (found.length) many = { why: 'many', n: found.length, title: found[0].title };
+    else if (found.length) many = { why: 'many', n: found.length, title: found[0].title, tasks: found, who: split.who, ask: said.ask };
   }
   if (picks.length === 1) return picks[0];
   if (picks.length) return { why: 'two_ways' };
@@ -886,15 +951,19 @@ function waitTarget(db, intent, sentence) {
 }
 /** What is said when a wait said is kept as a thought, or null. */
 function waitThought(found) {
-  if (!found || found.task) return null;
-  if (found.why === 'many') return manyTasksWords(found.n, found.title);
+  // Phase 9: a name that fits several is asked about (a command), never kept as a thought.
+  if (!found || found.task || found.why === 'many') return null;
   return found.why === 'none' ? NO_OPEN_TASK : TWO_WAYS;
 }
 
 /** A wait said: deps.wait(now, id, body) or deps.release(now, id) (nudge-store.js, bound to the sentence). */
 function waitAnswer(db, intent, text, deps) {
   const { now } = deps;
-  const found = waitTarget(db, intent, normalizeUtterance(text));
+  let found = waitTarget(db, intent, normalizeUtterance(text));
+  if (found.why === 'many') {
+    if (!deps.target) return askOrMany(intent, found.tasks, 'task');
+    found = { ...found, task: { id: deps.target.taskId } };
+  }
   if (intent === 'wait_over') {
     const out = deps.release(now, found.task.id);
     return { spoken: `${out.journal.summary}.`, topic: intent, action: 'updated', items: [], data: { task_id: found.task.id, journal: out.journal } };
@@ -996,15 +1065,16 @@ export function runIntent(db, intent, deps) {
       ],
     };
   }
+  if (intent === 'choice') return choiceAnswer(db, deps);
   if (COMMANDS[intent]) {
-    const { spoken, topic, action, items, data } = COMMANDS[intent](db, deps.text ?? '', deps);
-    return { spoken, results: [{ type: 'answer', action, topic, items, data }] };
+    const { spoken, topic, action, items, data, ask } = COMMANDS[intent](db, deps.text ?? '', deps);
+    return { spoken, results: [{ type: 'answer', action, topic, items, data }], ...(ask ? { ask } : {}) };
   }
   if (QUESTIONS[intent]) {
     const { spoken, topic, items, data } = QUESTIONS[intent](deps.text ?? '', deps);
     return { spoken, results: [{ type: 'answer', action: 'found', topic, items, data }] };
   }
   // "Found", unless nothing was said to answer (nudge-voice.js NONE_SAID: review L6).
-  const { spoken, items, data, action = 'found' } = ANSWERS[intent](db, now, deps);
-  return { spoken, results: [{ type: 'answer', action, topic: intent, items, ...(data ? { data } : {}) }] };
+  const { spoken, items, data, action = 'found', ask } = ANSWERS[intent](db, now, deps);
+  return { spoken, results: [{ type: 'answer', action, topic: intent, items, ...(data ? { data } : {}) }], ...(ask ? { ask } : {}) };
 }

@@ -467,3 +467,41 @@ describe('waiting and the open loops by voice (8b)', () => {
     assert.equal(again.data.spoken, 'I did that a moment ago: ‘Parcel’ no longer waits. Nothing more was changed.');
   });
 });
+
+describe('a name that fits two: asked once, answered from anywhere (Phase 9 Task 4)', () => {
+  const asToken = (token, text) => server.api('/say', { method: 'POST', body: { text, source: 'home_assistant' }, auth: false, headers: { Authorization: `Bearer ${token}` } });
+  const look = (sql, ...args) => {
+    const db = new Database(path.join(server.dataDir, 'flow.db'), { readonly: true });
+    try {
+      return db.prepare(sql).all(...args);
+    } finally {
+      db.close();
+    }
+  };
+
+  test('a question asked through one token is answered through another, and through a full sign-in; the act is the answerer\'s', async () => {
+    const tokens = [];
+    for (const name of ['Kitchen speaker', 'Hall speaker']) tokens.push((await send('POST', '/tokens', { name, scopes: ['say'] })).data);
+    const a = (await send('POST', '/tasks', { title: 'Book flights', duration_minutes: 30 })).data.task;
+    const b = (await send('POST', '/tasks', { title: 'Book flights', duration_minutes: 30 })).data.task;
+    const revision = (await server.api('/revision')).data.revision;
+    const asked = await asToken(tokens[0].token, 'start working on book flights');
+    assert.equal(asked.status, 200);
+    assert.deepEqual(asked.data.follow_up.options.map((o) => o.id), [a.id, b.id]);
+    assert.equal((await server.api('/revision')).data.revision, revision, 'asking moves no revision');
+    const answered = await asToken(tokens[1].token, 'the second one');
+    assert.match(answered.data.spoken, /^Started ‘Book flights’ until /);
+    const [line] = look("SELECT actor, entity_id FROM journal WHERE capture_id = ? AND kind = 'action'", answered.data.capture.id);
+    assert.deepEqual(line, { actor: `integration:${tokens[1].id}`, entity_id: b.id });
+    // Asked again and answered by number, typed in the dialog (a full sign-in).
+    await sayIt('stop focus');
+    const again = await sayIt('start working on book flights');
+    assert.equal(again.data.follow_up.options.length, 2);
+    const typed = await send('POST', '/say', { text: '1', source: 'app' });
+    assert.equal(typed.status, 200);
+    const [own] = look("SELECT actor FROM journal WHERE capture_id = ? AND kind = 'action'", typed.data.capture.id);
+    assert.equal(own.actor, 'user');
+    await sayIt('stop focus');
+    for (const t of tokens) await send('DELETE', `/tokens/${t.id}`);
+  });
+});
