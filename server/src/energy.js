@@ -32,7 +32,7 @@ export const NOTHING_EASY = 'Nothing easy is open right now.';
  */
 export function easyWords(tasks, { home = null, freeUntil = null } = {}) {
   const first = tasks.length
-    ? `Easy now: ${tasks.map((t) => `${q(t.title)}, ${t.minutes} minutes`).join(', or ')}.`
+    ? `Easy now: ${tasks.map((t) => `${q(t.title)}, ${t.minutes} minute${t.minutes === 1 ? '' : 's'}`).join(', or ')}.`
     : `${NOTHING_EASY}${freeUntil ? ` Nothing is due before ${sayTime(freeUntil)}.` : ''}`;
   return home ? `${first} ${home}` : first;
 }

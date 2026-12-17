@@ -40,4 +40,6 @@ test('the words of a tired day obey the word rules (UP13)', () => {
     assert.doesNotMatch(s, /!/, s);
   }
   assert.equal(lowAgainWords(at), 'You said so at 9 AM. Nothing was changed.');
+  // One minute is one minute (review L3).
+  assert.equal(easyWords([{ title: 'Reply to Sam', minutes: 1 }, { title: 'Pay the invoice', minutes: 15 }]), 'Easy now: ‘Reply to Sam’, 1 minute, or ‘Pay the invoice’, 15 minutes.');
 });
