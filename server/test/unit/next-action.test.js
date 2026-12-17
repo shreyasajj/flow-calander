@@ -262,7 +262,7 @@ const both = (inp, p = plan()) => {
   return { off, on };
 };
 const same = ({ off, on }) => assert.deepEqual([on.kind, on.task_id, on.until, on.reason], [off.kind, off.task_id, off.until, off.reason]);
-const mail = task('mail', { title: 'Answer the mail', context: 'admin', duration_minutes: 45 });
+const mail = task('mail', { title: 'Answer the mail', context: 'admin', duration_minutes: 25 });
 
 test('tired, with the report due at five: the report is recommended as before (R-18-03)', () => {
   const report = task('report', { title: 'Report', duration_minutes: 420, deadline_ts: at(0, 17), deadline_kind: 'hard' });

@@ -455,7 +455,7 @@ The planner is not changed by P10: no file of it is edited, no input is added to
 
 **Measured (M3):** in the upkeep walk, the readings where the day's own free time (`freedom.open_minutes_today`) was less than the session's minutes: **287 of 1600, about 18%**. The plan's line was one in ten, so Decision 3 (no time reserved for upkeep) is reopened for the owner. Its alternative, lowering each day's target by the budget, is an edit to `plan.js` with a new shape key, and blocks may move when the budget changes; nothing was changed in P10.
 
-The one rule that changes is the next action: `nextAction(input, plan, obligations, freedom, energy)`, `energy = { low, small }` (pure). With `low` false or absent the answer is what it was, for every input (EN1). With `low` true, where a task is light when `energy.js` `lightOf` says so (at most `small_task.minutes`, 30, left; or kind admin, household or errand with at most 60 left):
+The one rule that changes is the next action: `nextAction(input, plan, obligations, freedom, energy)`, `energy = { low, small }` (pure). With `low` false or absent the answer is what it was, for every input (EN1). With `low` true, where a task is light when `energy.js` `lightOf` says so (at most `small_task.minutes`, 30, left, whatever the kind: one rule since the Phase 10 review):
 
 | Rung | With low |
 |---|---|

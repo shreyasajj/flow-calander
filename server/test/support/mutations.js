@@ -1079,7 +1079,7 @@ export const MUTATIONS = {
   },
   'everything is light': {
     file: 'energy-properties.test.js',
-    edits: [['src/energy.js', '  return leftMinutes <= small || (LIGHT_KINDS', '  return true || leftMinutes <= small || (LIGHT_KINDS']],
+    edits: [['src/energy.js', '  return leftMinutes <= small;', '  return true || leftMinutes <= small;']],
     must: [ENERGY_CORPUS],
     rules: ['EN2 low puts light first', 'EN6 easy is real and is in the plan\'s input'],
   },

@@ -4,7 +4,7 @@ process.env.TZ = 'UTC';
 // then read at MOMENTS moments (now, and each hour after); at each the next action is read with low off
 // (no fifth argument, {} and { low: false }) and on, and EN1, EN2, EN3, EN6 and EN7 are judged through
 // the ledger by the test's own reading of the rule: what is light is recomputed here (the size of what
-// is left, the three light kinds), not taken from energy.js. A failure names the seed, the shape and
+// is left), not taken from energy.js. A failure names the seed, the shape and
 // the moment; `scenario(seed, options)` rebuilds it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,11 +22,8 @@ const SEEDS = Number(process.env.ENERGY_SEEDS ?? 300);
 const MOMENTS = 16;
 const L = ledger();
 const TALLIES = ['cases', 'changed', 'gave way', 'owed kept', 'nothing light', 'easy chosen', 'rest kept'];
-/** The test's own rule of light: at most 30 minutes left, or admin, household or an errand with at most an hour. */
-const lightHere = (task, plan, now) => {
-  const left = leftAt(task, plan, now) / MIN;
-  return left <= 30 || (['admin', 'household', 'errand'].includes(task.context) && left <= 60);
-};
+/** The test's own rule of light: at most 30 minutes left (the default small task), whatever the kind. */
+const lightHere = (task, plan, now) => leftAt(task, plan, now) / MIN <= 30;
 const KEPT_KINDS = new Set(['event', 'prepare', 'rest']);
 const OWED_TERMS = new Set(['at_risk', 'past_recommended_start', 'in_session', 'paused']);
 const core = (a) => ({ kind: a.kind, task_id: a.task_id, until: a.until, reason: a.reason });

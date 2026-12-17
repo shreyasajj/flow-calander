@@ -1,32 +1,23 @@
 process.env.TZ = 'UTC';
-// Unit: what is easy on a tired day (docs/superpowers/plans/2026-12-18-phase-10.md, Task 6): a task is
-// light when what is left of it is short, or when it is admin, household or an errand of at most an
-// hour. Derived, never stored, never asked of the model.
+// Unit: what is easy on a tired day (docs/superpowers/plans/2026-12-18-phase-10.md, Task 6; trimmed
+// after its review): a task is light when what is left of it is at most the profile's small task,
+// whatever its kind. Derived, never stored, never asked of the model.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lightOf, LIGHT_KINDS, LIGHT_KIND_MAX, SMALL_DEFAULT, LOW_WORDS, lowAgainWords, NORMAL_WORDS, NOTHING_EASY, easyWords } from '../../src/energy.js';
+import { lightOf, SMALL_DEFAULT, LOW_WORDS, lowAgainWords, NORMAL_WORDS, NOTHING_EASY, easyWords } from '../../src/energy.js';
 import { NEVER } from '../../src/nudge-words.js';
 
-test('the table of light and not', () => {
-  assert.deepEqual([LIGHT_KINDS, LIGHT_KIND_MAX, SMALL_DEFAULT], [['admin', 'household', 'errand'], 60, 30]);
+test('the table of light and not: one rule, at most the small task left, whatever the kind', () => {
+  assert.equal(SMALL_DEFAULT, 30);
   const rows = [
-    ['work_computer', 30, true, '30 left of any kind'],
-    ['exercise', 30, true, '30 left of any kind'],
-    ['work_computer', 31, false, '31 of work_computer'],
-    ['admin', 60, true, '60 of admin'],
-    ['household', 60, true, '60 of household'],
-    ['errand', 45, true, '45 of an errand'],
-    ['admin', 61, false, '61 of admin'],
-    ['exercise', 45, false, 'exercise of 45'],
-    [undefined, 30, true, 'an unknown kind by size alone'],
-    [undefined, 31, false, 'an unknown kind by size alone'],
-    ['something new', 45, false, 'a kind not known by size alone'],
+    ['work_computer', 30, true], ['exercise', 30, true], ['admin', 30, true], [undefined, 30, true],
+    ['work_computer', 31, false], ['admin', 45, false], ['household', 60, false], ['errand', 45, false], [undefined, 31, false],
   ];
-  for (const [context, left, light, why] of rows) assert.equal(lightOf({ context }, left), light, `${why}: ${context} ${left}`);
-  // The profile's small task sets the size: 15 makes 20 minutes of work not light, 45 makes 40 light.
+  for (const [context, left, light] of rows) assert.equal(lightOf({ context }, left), light, `${context} ${left}`);
+  // The profile's small task sets the size: 15 makes 20 minutes not light, 45 makes 40 light.
   assert.equal(lightOf({ context: 'work_computer' }, 20, { small: 15 }), false);
   assert.equal(lightOf({ context: 'work_computer' }, 40, { small: 45 }), true);
-  assert.equal(lightOf({ context: 'admin' }, 50, { small: 15 }), true, 'a light kind up to an hour, whatever the small task');
+  assert.equal(lightOf({ context: 'admin' }, 50, { small: 15 }), false, 'no kind is light beyond the small task');
 });
 
 test('the words of a tired day obey the word rules (UP13)', () => {
