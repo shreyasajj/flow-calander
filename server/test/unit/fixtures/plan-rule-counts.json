@@ -1,178 +1,181 @@
 {
  "assistant UTC": {
   "AS5 every write is one act, the owner's": [
-   3994,
-   "b7981071d266"
+   4011,
+   "0ce77c17172d"
   ],
   "AS1 one naming rule: an act changed only the record named whole and alone, the subject of a reference, or the option chosen": [
-   2078,
-   "f324ad79ec1b"
+   2089,
+   "69af8b9f9807"
   ],
   "AS4 \"that\" is the one task Flow just named": [
-   619,
-   "dfa07d3cc1d3"
+   620,
+   "d2f217088535"
   ],
   "AS5 an undo gives every row back as it was": [
-   142,
-   "eca767705480"
+   138,
+   "6702ea0ab760"
   ],
   "AS5 a second undo is refused": [
-   169,
-   "3f70c6e93b82"
+   165,
+   "852d0ac946ba"
   ],
   "AS9 recall is relevant, bounded and current": [
-   434,
-   "e405efa3091f"
+   436,
+   "d9c1fda9a669"
   ],
   "AS12 a search by voice writes its command row and nothing else": [
-   434,
-   "e405efa3091f"
+   436,
+   "d9c1fda9a669"
   ],
   "AS16 nothing new acts by itself: a plan made writes no context and no memory": [
    199,
-   "60a4ddd84c15"
+   "c28ddf69689e"
   ],
   "AS4 after 15 minutes there is no subject": [
-   293,
-   "a480806ce523"
+   288,
+   "544546dd3b1d"
   ],
   "AS4 a reference with no subject changes nothing and stores no thought": [
-   513,
-   "6a8342e129c9"
+   517,
+   "699cc83f18fc"
   ],
   "AS6 nothing is set that was not said": [
    546,
-   "1c835b7b839f"
+   "513eda71c912"
   ],
   "AS4 after a nudge said, \"that\" is its task, or nothing": [
-   198,
-   "86c0e6a3970b"
+   203,
+   "7bcacef89f15"
   ],
   "AS1 a name that fits no title whole changes nothing": [
-   210,
-   "f29cc8e0b4fb"
+   207,
+   "9e691be3bf25"
   ],
   "AS1 a filing under no project named whole makes none and moves nothing": [
-   101,
-   "c1b6c116ee1a"
+   99,
+   "384fb4d12a58"
   ],
   "a note said in a session is the session's": [
-   147,
-   "ab8096e4048a"
+   143,
+   "55c1f6b0da3b"
   ],
   "AS3 a sentence that is not an answer clears the question": [
-   21,
-   "e1da86969b23"
+   20,
+   "82d16213f8a0"
   ],
   "AS8 a memory is the owner's words": [
-   329,
-   "3b18f15e4e55"
+   332,
+   "f09da83e89ba"
   ],
   "AS3 never mind writes nothing": [
-   42,
-   "35b6143fe4f7"
-  ],
-  "AS3 after the question lapses an ordinal is no answer": [
-   62,
-   "58d1da317523"
-  ],
-  "AS10 forgotten is gone: no row of memories, journal, journal_changes, kv or a command holds its words; its lines stay and say forgotten": [
-   102,
-   "9ca83845e8de"
-  ],
-  "AS2 unsure writes nothing: two or three are asked about, oldest first; four or more are not": [
-   194,
-   "5d3d1699f3bd"
-  ],
-  "AS3 an answer to a live question acts": [
-   161,
-   "401367ea8e4c"
-  ],
-  "a note with nowhere to go is remembered, word for word": [
-   69,
-   "5c1cdbde3d06"
-  ],
-  "a shared sentence is never a memory": [
-   89,
-   "77889fe680da"
-  ],
-  "AS3 a chosen act happens once: the same answer again writes nothing": [
-   76,
-   "8b056b15bd37"
+   43,
+   "f332f16299de"
   ],
   "AS9 after a change only the new words match": [
-   116,
-   "32c0b199fb3e"
+   117,
+   "70c6ae483a68"
+  ],
+  "AS10 forgotten is gone: no row of memories, journal, journal_changes, kv or a command holds its words; its lines stay and say forgotten": [
+   104,
+   "7230ac23d91f"
+  ],
+  "AS3 after the question lapses an ordinal is no answer": [
+   63,
+   "4844c939882a"
+  ],
+  "a note with nowhere to go is remembered, word for word": [
+   73,
+   "4a530218b9ab"
+  ],
+  "AS2 unsure writes nothing: two or three are asked about, oldest first; four or more are not": [
+   204,
+   "5da3b23800db"
+  ],
+  "AS3 an answer to a live question acts": [
+   159,
+   "3235adbaa450"
+  ],
+  "a shared sentence is never a memory": [
+   93,
+   "a9ae9a6be7bc"
+  ],
+  "AS3 a chosen act happens once: the same answer again writes nothing": [
+   73,
+   "0a3f69af47d9"
   ],
   "AS7 a date is not passed": [
    68,
-   "22ef116d9eca"
+   "b5b99f88f9e0"
   ],
   "tally acted on a name said whole": [
-   351
+   347
   ],
   "tally asked about two or three": [
-   110
+   111
   ],
   "tally four or more named": [
-   84
+   93
   ],
   "tally one-word near misses kept": [
-   210
+   207
   ],
   "tally answered by ordinal": [
-   93
+   91
   ],
   "tally answered by name": [
    35
   ],
   "tally answered by never mind": [
-   42
+   43
   ],
   "tally questions left to lapse": [
-   62
+   63
   ],
   "tally references that acted": [
-   268
-  ],
-  "tally references with no subject": [
-   513
-  ],
-  "tally references after 15 minutes": [
-   67
-  ],
-  "tally memories added": [
-   398
-  ],
-  "tally memories added by a note with nowhere": [
-   69
-  ],
-  "tally recalls": [
-   434
-  ],
-  "tally recalls that found nothing": [
    273
   ],
+  "tally references with no subject": [
+   517
+  ],
+  "tally references after 15 minutes": [
+   64
+  ],
+  "tally memories added": [
+   405
+  ],
+  "tally memories added by a note with nowhere": [
+   73
+  ],
+  "tally recalls": [
+   436
+  ],
+  "tally recalls by a word said otherwise": [
+   44
+  ],
+  "tally recalls that found nothing": [
+   271
+  ],
   "tally deletes": [
-   118
+   124
   ],
   "tally forgets": [
-   102
+   104
   ],
   "tally undos": [
-   169
+   165
   ],
   "tally restarts": [
-   231
+   225
   ],
   "tally shared and kept as a thought": [
-   89
+   93
   ],
   "tally answers to a live question": [
-   161
+   159
   ],
   "tally references after a nudge": [
-   198
+   203
   ]
  },
  "loops UTC": {

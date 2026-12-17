@@ -63,7 +63,7 @@ const OPS = ['task', 'task', 'project', 'project_state', 'say', 'say', 'say', 's
   'remember', 'remember', 'note', 'find', 'find', 'change', 'delete', 'forget', 'seconds', 'minutes', 'quarter', 'session', 'undo', 'undo_that', 'restart', 'replan', 'nudge'];
 const TALLIES = ['acted on a name said whole', 'asked about two or three', 'four or more named', 'one-word near misses kept', 'answered by ordinal', 'answered by name',
   'answered by never mind', 'questions left to lapse', 'references that acted', 'references with no subject', 'references after 15 minutes', 'memories added',
-  'memories added by a note with nowhere', 'recalls', 'recalls that found nothing', 'deletes', 'forgets', 'undos', 'restarts', 'shared and kept as a thought',
+  'memories added by a note with nowhere', 'recalls', 'recalls by a word said otherwise', 'recalls that found nothing', 'deletes', 'forgets', 'undos', 'restarts', 'shared and kept as a thought',
   'answers to a live question', 'references after a nudge'];
 
 let n = 0;
@@ -499,7 +499,8 @@ async function walk(seed) {
       case 'find': {
         const all = memories();
         const own = all.length && rnd() < 0.7 ? wordsOf(pick(all).text).filter((w) => !SMALLWORDS.has(w)).slice(0, 1 + Math.floor(rnd() * 3)) : [`nothing${markerWord()}`];
-        const query = own.join(' ');
+        // A word that ends in e or es is sometimes asked for as said in the past or going on (review M5).
+        const query = own.map((w) => (/[^aeiou]es?$/.test(w) && rnd() < 0.5 ? `${w.replace(/es?$/, '')}${rnd() < 0.5 ? 'ing' : 'ed'}` : w)).join(' ');
         const limit = 1 + Math.floor(rnd() * 6);
         const found = findMemories(db, query, { limit });
         L.check('AS9 recall is relevant, bounded and current', label, () => {
@@ -518,6 +519,7 @@ async function walk(seed) {
           assert.equal(found.count, recount, label);
         });
         L.tally('recalls');
+        if (/(ing|ed)( |$)/.test(query) && found.count) L.tally('recalls by a word said otherwise');
         if (!found.count) L.tally('recalls that found nothing');
         const rows = rowsOf(db);
         const rev = revision(db);
@@ -676,7 +678,7 @@ test('the walk is not trivial', () => {
   const floors = {
     'acted on a name said whole': 190, 'asked about two or three': 70, 'four or more named': 30, 'one-word near misses kept': 60, 'answered by ordinal': 60,
     'answered by name': 30, 'answers to a live question': 100, 'references after a nudge': 180, 'answered by never mind': 20, 'questions left to lapse': 30, 'references that acted': 80, 'references with no subject': 40,
-    'references after 15 minutes': 30, 'memories added': 150, 'memories added by a note with nowhere': 40, 'recalls': 80, 'recalls that found nothing': 30,
+    'references after 15 minutes': 30, 'memories added': 150, 'memories added by a note with nowhere': 40, 'recalls': 80, 'recalls by a word said otherwise': 15, 'recalls that found nothing': 30,
     'deletes': 40, 'forgets': 20, 'undos': 60, 'restarts': 20, 'shared and kept as a thought': 20,
   };
   for (const [name, floor] of Object.entries(floors)) assert.ok(L.count(name) >= floor, `${name}: ${L.count(name)}`);
