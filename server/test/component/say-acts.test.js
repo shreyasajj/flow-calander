@@ -332,7 +332,8 @@ describe('projects and notes by voice (8a)', () => {
     assert.equal(unknown.data.spoken, 'Remembered. No session was open, so it is not on a project.');
     assert.equal(look('SELECT text FROM memories WHERE id = ?', unknown.data.results[0].id)[0].text, 'for boats: got the hull painted');
     // Two projects the name fits whole: asked, nothing written until chosen.
-    const twins = [await project('Boat hull'), await project('Boat hull')];
+    // Oldest first, then by id: two made in one millisecond are ordered by id (naming.js decide).
+    const twins = [await project('Boat hull'), await project('Boat hull')].sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1));
     const asked = await sayIt('checkpoint for boat hull: the second coat is on');
     assert.deepEqual(asked.data.follow_up.options.map((o) => o.id), twins.map((t) => t.id));
     assert.equal(look('SELECT COUNT(*) AS n FROM checkpoints')[0].n, before);
