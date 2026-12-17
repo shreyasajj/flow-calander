@@ -575,3 +575,30 @@ describe('<Today> the recommended task waits (a server from 8b on)', () => {
     expect(screen.queryByText(/Waits on/)).toBeNull();
   });
 });
+
+describe('<Today> "Am I forgetting anything?" (a server from 8b on, can.loops)', () => {
+  it('a quiet link in the fold beside the brief, read only when asked; an item opens its task or project; none without can.loops or offline', async () => {
+    const now = Date.now();
+    const server = installFakeServer({ routes: { 'GET /open-loops': { at: now, complete: true, unknowns: [], homes: {}, said: 'Nothing I know of is open. 3 tasks are planned.', groups: [
+      { kind: 'unplaced', count: 1, items: [{ task_id: 't7', title: 'Tiles' }] }, { kind: 'projects', count: 1, items: [{ project_id: 'p2', name: 'Garden', mark: 'no_next', said: 'No next step.' }] },
+    ] } } });
+    const onOpenTask = vi.fn();
+    const onOpenProject = vi.fn();
+    const { unmount } = render(<Today today={todayInfo(now)} canBrief canLoops onOpenTask={onOpenTask} onOpenProject={onOpenProject} />);
+    const brief = screen.getByRole('button', { name: 'Today in brief' });
+    const loops = screen.getByRole('button', { name: 'Am I forgetting anything?' });
+    expect(brief.compareDocumentPosition(loops) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(server.calls.some((c) => c.path === '/open-loops')).toBe(false);
+    await userEvent.click(loops);
+    await userEvent.click(await screen.findByRole('button', { name: '“Tiles”' }));
+    expect(onOpenTask).toHaveBeenCalledWith('t7');
+    await userEvent.click(screen.getByRole('button', { name: '“Garden”: No next step.' }));
+    expect(onOpenProject).toHaveBeenCalledWith('p2');
+    unmount();
+    const { unmount: gone } = render(<Today today={todayInfo(now)} onOpenTask={() => {}} />);
+    expect(screen.queryByRole('button', { name: 'Am I forgetting anything?' })).toBeNull();
+    gone();
+    render(<Today today={todayInfo(now)} canLoops offline onOpenTask={() => {}} />);
+    expect(screen.queryByRole('button', { name: 'Am I forgetting anything?' })).toBeNull();
+  });
+});

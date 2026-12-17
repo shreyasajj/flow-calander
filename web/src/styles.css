@@ -766,6 +766,8 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .project-head, .project-next { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .project-name { font-weight: 600; overflow-wrap: anywhere; text-align: left; }
 .project-note { margin: 0; overflow-wrap: anywhere; }
+/* What an active project lacks (8b): plain, no colour of alarm. */
+.project-marks { margin: 0; overflow-wrap: anywhere; }
 .project-new label, .limit-ways label { display: flex; align-items: center; gap: 6px; }
 .limit-question { max-width: 520px; }
 .limit-active { padding-left: 18px; margin: 8px 0; }
@@ -779,3 +781,9 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .today-resume p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .session-note { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
 .session-note textarea { width: 100%; }
+
+/* "Am I forgetting anything?" (8b): an answer on asking, beside the brief; quiet, never an alert. */
+.today-loops { margin-top: 8px; }
+.loops-answer { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.loops-group ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.loops-group li { overflow-wrap: anywhere; }

@@ -2572,3 +2572,37 @@ describe('<App> waiting (a server from 8b on, can.waiting)', () => {
     expect(screen.queryByLabelText('Waiting on')).toBeNull();
   });
 });
+
+describe('<App> "Am I forgetting anything?" (a server from 8b on, can.loops)', () => {
+  const CAN = { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true, waiting: true, loops: true };
+  const withLoops = (can = CAN) => {
+    const data = sampleData();
+    data.projects = [projectRow({ id: 'p1', name: 'Launch' })];
+    data.today = { ...todayInfo(Date.now()), can, session: null, session_ended: null, projects: { active: 1, limit: 3 } };
+    return data;
+  };
+  const LOOPS = { at: 0, complete: true, unknowns: [], homes: {}, said: 'Nothing I know of is open. 1 task is planned.', groups: [{ kind: 'unplaced', count: 1, items: [{ task_id: 't2', title: 'Mow the lawn' }] }, { kind: 'projects', count: 1, items: [{ project_id: 'p1', name: 'Launch', mark: 'no_next', said: 'No next step.' }] }] };
+
+  it('?do=loops opens Today with the answer read; an item opens its task\'s form and its project\'s', async () => {
+    window.history.replaceState(null, '', '/?do=loops');
+    const server = installFakeServer({ data: withLoops(), routes: { 'GET /open-loops': LOOPS } });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: '“Mow the lawn”' }));
+    expect(dialog('Edit task')).toBeInTheDocument();
+    expect(window.location.search).toBe('');
+    expect(server.calls.filter((c) => c.path === '/open-loops')).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(screen.getByRole('button', { name: '“Launch”: No next step.' }));
+    expect(dialog('Edit project')).toBeInTheDocument();
+  });
+
+  it('a server without can.loops: ?do=loops opens Flow as it would, and no link, nothing read', async () => {
+    window.history.replaceState(null, '', '/?do=loops');
+    const server = installFakeServer({ data: withLoops({ ...CAN, loops: undefined }), routes: { 'GET /open-loops': LOOPS } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    expect(screen.queryByRole('button', { name: 'Am I forgetting anything?' })).toBeNull();
+    expect(server.calls.some((c) => c.path === '/open-loops')).toBe(false);
+    expect(window.location.search).toBe('');
+  });
+});

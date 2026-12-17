@@ -297,3 +297,25 @@ describe('<Projects>', () => {
     expect(row('Shed').queryAllByRole('button').map((b) => b.textContent)).toEqual(['Shed']);
   });
 });
+
+describe('<Projects> what an active project lacks (a server from 8b on)', () => {
+  it('a mark is one quiet line, nearly done beside it, with what waits; a paused project has none; an 8a row has none', () => {
+    setup({ projects: [
+      projectRow({ id: 'p1', name: 'Launch', waiting_tasks: 2, next_block_at: null, marks: [{ kind: 'nearly_done', said: 'Nearly done: 45 minutes left in 1 task.', open_tasks: 1, left_minutes: 45 }, { kind: 'untouched', said: 'Not touched for 3 weeks.', days: 22 }] }),
+      projectRow({ id: 'p2', name: 'Garden', status: 'paused', waiting_tasks: 1, marks: [{ kind: 'no_next', said: 'No next step.' }] }),
+      projectRow({ id: 'p3', name: 'Boat' }),
+      projectRow({ id: 'p4', name: 'Kiln', waiting_tasks: 1, marks: [] }),
+    ] });
+    const line = row('Launch').getByText('Not touched for 3 weeks. · Nearly done: 45 minutes left in 1 task. · 2 waiting');
+    expect(line).toHaveClass('hint');
+    expect(line).not.toHaveClass('danger');
+    expect(row('Garden').queryByText(/No next step|waiting/)).toBeNull();
+    expect(row('Boat').queryByText(/waiting|touched|next step/i)).toBeNull();
+    expect(row('Kiln').getByText('1 waiting')).toBeInTheDocument();
+  });
+
+  it('a newer server\'s mark this page does not know prints its words and breaks nothing', () => {
+    setup({ projects: [projectRow({ id: 'p1', name: 'Launch', waiting_tasks: 0, marks: [{ kind: 'gathering_dust', said: 'Dusty.' }] })] });
+    expect(row('Launch').getByText('Dusty.')).toBeInTheDocument();
+  });
+});

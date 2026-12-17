@@ -20,6 +20,7 @@
   },
   "shortcuts": [
     { "name": "Voice add", "short_name": "Voice", "url": "/?share=", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
-    { "name": "Leave a note", "short_name": "Note", "url": "/?do=checkpoint", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
+    { "name": "Leave a note", "short_name": "Note", "url": "/?do=checkpoint", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Am I forgetting anything?", "short_name": "Forgetting?", "url": "/?do=loops", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
   ]
 }

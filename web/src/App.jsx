@@ -153,6 +153,9 @@ export default function App() {
   // ?do=checkpoint (the installed web app's "Leave a note"): asked once the app is ready; then whether the field takes the focus.
   const [noteAsked, setNoteAsked] = useState(() => new URLSearchParams(window.location.search).get('do') === 'checkpoint');
   const [noteFocus, setNoteFocus] = useState(false);
+  // ?do=loops (the installed web app's "Am I forgetting anything?"): asked once the app is ready; then a count Today's answer reads on.
+  const [loopsAsked, setLoopsAsked] = useState(() => new URLSearchParams(window.location.search).get('do') === 'loops');
+  const [loopsAsk, setLoopsAsk] = useState(0);
   const [toast, setToast] = useState('');
   const [offlineSince, setOfflineSince] = useState(null); // timestamp of the snapshot being shown
   // The last full load: the server's revision then (null: an older server without one), what waits
@@ -545,6 +548,16 @@ export default function App() {
       setView('today');
     } else openProjects();
   }, [noteAsked, authState, settings, canProjects, today]);
+  // "Am I forgetting anything?" (8b, `can.loops`): asked to by a link (?do=loops), Today with the answer read.
+  // An older server: nothing.
+  const canLoops = can.loops === true;
+  useEffect(() => {
+    if (!loopsAsked || authState !== 'ready' || !settings) return;
+    setLoopsAsked(false);
+    if (!canLoops) return;
+    setView('today');
+    setLoopsAsk((n) => n + 1);
+  }, [loopsAsked, authState, settings, canLoops]);
   // "Start now" in a task's form: started, the form closes on Today; refused, the form says why (it throws).
   const startFromForm = async (taskId) => {
     focusChanged(await post('/focus/start', { task_id: taskId }));
@@ -748,6 +761,9 @@ export default function App() {
             canBrief={can.brief === true}
             canProjects={canProjects}
             focusNote={noteFocus}
+            canLoops={canLoops}
+            loopsAsked={loopsAsk}
+            onOpenProject={(id) => projectMap[id] && setModal({ type: 'project', project: projectMap[id] })}
           />
         )}
         {shown === 'calendar' && (

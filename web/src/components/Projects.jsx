@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { post, patch } from '../api.js';
-import { fmtWhen, quoted, describeLeft, describeOverLimit, projectGroups, firstLine } from '../utils.js';
+import { fmtWhen, quoted, describeLeft, describeOverLimit, projectGroups, firstLine, describeMarks } from '../utils.js';
 
 const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 /** A state as said on a button that leaves it as it is. */
@@ -61,6 +61,7 @@ function ProjectItem({ project: p, now, offline, busy, onEdit, onStart, setState
   const dated = canDated ? p.dated_tasks ?? 0 : 0;
   const closeWith = (way) => { const to = closing; setClosing(null); setState(p, to, way ? { dated: way } : {}); };
   const them = dated === 1 ? 'it' : 'them';
+  const marks = [describeMarks(p.marks), p.waiting_tasks > 0 ? `${p.waiting_tasks} waiting` : null].filter(Boolean).join(' · ');
   return (
     <div className="project-item">
       <div className="project-head">
@@ -77,6 +78,8 @@ function ProjectItem({ project: p, now, offline, busy, onEdit, onStart, setState
             )}
           </div>
           {note && <p className="project-note hint">{fmtWhen(note.at, now)}: {note.next ?? firstLine(note.text)}</p>}
+          {/* From 8b: what it lacks (its first mark, "nearly done" beside it) and how many of its tasks wait, one quiet line. */}
+          {marks && <p className="project-marks hint">{marks}</p>}
           <details className="session-more">
             <summary>More</summary>
             <button type="button" className="link-btn" onClick={() => onEdit(p, { note: true })}>Note</button>

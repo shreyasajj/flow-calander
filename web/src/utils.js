@@ -405,6 +405,75 @@ const WAIT_REFUSALS = {
 /** A refusal at one of the waiting fields in words; a word this page does not know, as the server gave it. */
 export const waitRefusalWords = (field, code) => WAIT_REFUSALS[field]?.[code] ?? `Flow cannot take this: ${code}.`;
 
+// ---------- "Am I forgetting anything?" (GET /open-loops, a server from 8b on) and a project's marks ----------
+
+const many = (n, one, more) => `${n} ${n === 1 ? one : more}`;
+/** Each thing the answer cannot know, in a few words; null for one this page does not know. */
+const LOOP_DOUBTS = {
+  captures_pending: (u) => `${many(u.count, 'thing you said is', 'things you said are')} not sorted`,
+  inbox_open: (u) => `${many(u.count, 'item in the inbox is', 'items in the inbox are')} open`,
+  calendar_failed: (u) => `the ${u.sources.join(', ')} calendar${u.sources.length > 1 ? 's' : ''} could not be read`,
+  plan_stale: () => 'the plan is not up to date',
+  unplaced: (u) => `${many(u.count, 'task has', 'tasks have')} no place in the plan`,
+};
+/** Why the answer is not complete, said first: "Flow cannot be sure: 2 things you said are not sorted; …." */
+export function describeLoopsDoubt(unknowns = []) {
+  const said = unknowns.map((u) => LOOP_DOUBTS[u.type]?.(u)).filter(Boolean);
+  return said.length ? `Flow cannot be sure: ${said.join('; ')}.` : 'Flow cannot be sure.';
+}
+
+const LOOP_GROUPS = {
+  dates: 'Dates that do not fit', unplaced: 'With no place in the plan', no_room: 'No room', waiting: 'Waiting', inbox: 'In the inbox', projects: 'Projects',
+};
+/** A group of the answer by its kind; one this page does not know by its own word. */
+export const loopGroupTitle = (kind) => LOOP_GROUPS[kind] ?? capitalise(String(kind).replace(/_/g, ' '));
+
+/** An item that is not of a kind this page knows: its task or project by name, else "An item". */
+const someItem = (x) => {
+  if (x.task_id) return { text: quoted(x.title ?? 'a task'), task_id: x.task_id };
+  if (x.project_id) return { text: quoted(x.name ?? 'a project'), project_id: x.project_id };
+  return { text: 'An item' };
+};
+const LOOP_ITEMS = {
+  dates: (x, now) => ({
+    text: [`${quoted(x.title)}, due ${shortDay(x.deadline_ts, now)}`, x.short_minutes > 0 ? `${fmtMinutes(x.short_minutes)} short` : null, x.waiting ? 'it waits' : null].filter(Boolean).join(' · '),
+    task_id: x.task_id,
+  }),
+  unplaced: (x) => ({ text: quoted(x.title), task_id: x.task_id }),
+  no_room: (x) => ({ text: x.short_minutes > 0 ? `${quoted(x.title)} · ${fmtMinutes(x.short_minutes)} with no room` : quoted(x.title), task_id: x.task_id }),
+  waiting: (x, now) => {
+    const head = [quoted(x.title), x.on ? `on ${x.on}` : null, x.after ? `after ${quoted(x.after.title)}` : null].filter(Boolean).join(' ');
+    const flags = x.flags ?? [];
+    const text = [
+      x.on && x.since != null ? `${head} since ${shortDay(x.since, now)}` : head,
+      x.follow_up_ts != null && x.follow_up_ts <= now ? `the follow-up was ${shortDay(x.follow_up_ts, now)}` : null,
+      flags.includes('dated') ? 'it has a date and stays planned' : null,
+      flags.includes('circular') ? 'on a circle: planned' : null,
+    ].filter(Boolean).join(' · ');
+    return { text, task_id: x.task_id };
+  },
+  inbox: (x) => ({ text: `${x.title ? quoted(x.title) : 'An item'} (${x.kind})` }),
+  projects: (x) => (x.mark === 'over_limit'
+    ? { text: `${x.active} projects are active; the limit is ${x.limit}.` }
+    : { text: `${quoted(x.name)}: ${x.said}`, project_id: x.project_id }),
+};
+/** One item of a group in words, with the task or project it opens: { text, task_id? , project_id? }. */
+export const describeLoopItem = (kind, item, now = Date.now()) => (LOOP_ITEMS[kind] ?? someItem)(item, now);
+/** "and 3 more" when a group holds more than it lists; null when every one is shown. */
+export const moreWords = (group) => (group.count > group.items.length ? `and ${group.count - group.items.length} more` : null);
+
+/**
+ * What an active project lacks (`marks`, GET /projects of a server from 8b on), as one quiet line:
+ * the first mark's words, and "nearly done" beside it; a kind this page does not know prints its
+ * words. Null when there is none.
+ */
+export function describeMarks(marks = []) {
+  const first = marks.find((m) => m.kind !== 'nearly_done' && m.said);
+  const near = marks.find((m) => m.kind === 'nearly_done' && m.said);
+  const said = [first?.said, near?.said].filter(Boolean);
+  return said.length ? said.join(' · ') : null;
+}
+
 /** What a reason of a recommendation says, as a phrase (no capital, no stop). */
 const REASON_PHRASES = {
   event_now: (r, now) => `you are in it until ${fmtWhen(r.end_ts, now)}`,
