@@ -132,6 +132,23 @@ describe('<VoiceModal>', () => {
     expect(onResult).not.toHaveBeenCalled();
   });
 
+  it('review B2: an answer the server marks as the model\'s is shown as its reading, not checked; the conversation keeps its words alone', async () => {
+    const replies = [
+      { type: 'answer', answer: 'Standup at 9.', from: 'model', spoken: 'The model\'s reading, not checked: Standup at 9.' },
+      { type: 'answer', answer: 'You are free after 3.', spoken: 'You are free after 3.' },
+    ];
+    const server = installFakeServer({ routes: { 'POST /ai/assist': () => replies.shift() } });
+    render(<VoiceModal onClose={vi.fn()} onResult={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: /What's my plan today\?/ }));
+    const line = (await screen.findByText('Standup at 9.')).closest('.chat-msg');
+    expect(line).toHaveTextContent('The model\'s reading, not checked');
+    await userEvent.type(screen.getByPlaceholderText('Your answer…'), 'and when am I free?');
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }));
+    const older = (await screen.findByText('You are free after 3.')).closest('.chat-msg');
+    expect(older).not.toHaveTextContent('reading');
+    expect(server.calls[1].body.messages[1]).toEqual({ role: 'assistant', content: 'Standup at 9.', kind: 'answer' });
+  });
+
   it('with "Speak replies" on, every reply is read out, even when the dialog hands over to the review form', async () => {
     const replies = [
       { type: 'question', question: 'What time?', spoken: 'What time?' },

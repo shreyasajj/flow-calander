@@ -129,7 +129,7 @@ describe('creating', () => {
     assert.deepEqual(data, {
       type: 'task',
       draft: { title: 'Write deck', description: '', priority: 'high', duration_minutes: 120, min_chunk_minutes: 60, deadline_ts: at(3, 17), project_id: project.id, category: 'work' },
-      spoken: 'I\'ll add the task “Write deck”. Check it and save.',
+      spoken: `I'll add the task “Write deck” in “Launch”, due on ${new Date(at(3, 17)).toLocaleDateString('en-US', { weekday: 'long' })} at 5 PM. Check it and save.`,
     });
     assert.match(prompt(), /Existing projects \(also called sprints\): Launch/);
     await del(`/projects/${project.id}`);
@@ -149,7 +149,7 @@ describe('creating', () => {
     assert.deepEqual((await say('lunch with sam tomorrow at noon')).data, {
       type: 'event',
       draft: { title: 'Lunch with Sam', start_ts: at(1, 12), end_ts: at(1, 13) + H / 2, repeat: null, fixed: false },
-      spoken: 'I\'ll add “Lunch with Sam”. Check it and save.',
+      spoken: 'I\'ll add “Lunch with Sam” tomorrow at 12 PM. Check it and save.',
     });
   });
 
@@ -264,11 +264,15 @@ describe('updating events', () => {
 });
 
 describe('speaking the reply', () => {
-  test('the model\'s own words are what gets read out', async () => {
-    answer({ action: 'create_task', title: 'Call mom', spoken: ' I\'ll add calling your mom. ' });
-    assert.equal((await say('call mom')).data.spoken, 'I\'ll add calling your mom.');
-    answer({ action: 'create_event', title: 'Gym', start: local(at(1, 7)), spoken: 'Gym tomorrow at 7.' });
-    assert.equal((await say('gym tomorrow 7')).data.spoken, 'Gym tomorrow at 7.');
+  test('review B2: what is read out is made by the server from the draft, never the model\'s own sentence', async () => {
+    answer({ action: 'create_task', title: 'Call mom', spoken: ' I\'ll add calling your mom, done and saved. ' });
+    assert.equal((await say('call mom')).data.spoken, 'I\'ll add the task “Call mom”. Check it and save.');
+    answer({ action: 'create_task', title: 'Plan offsite', project: 'Offsite 2031', spoken: 'Saved.' });
+    assert.equal((await say('plan the offsite')).data.spoken, 'I\'ll add the task “Plan offsite” in a new project “Offsite 2031”. Check it and save.');
+    answer({ action: 'create_event', title: 'Gym', start: local(at(1, 7)), spoken: 'Gym is booked every day forever.' });
+    assert.equal((await say('gym tomorrow 7')).data.spoken, 'I\'ll add “Gym” tomorrow at 7 AM. Check it and save.');
+    answer({ action: 'create_event', title: 'Standup', start: local(at(1, 9)), repeat: 'daily', spoken: 'x' });
+    assert.equal((await say('standup daily')).data.spoken, 'I\'ll add “Standup” tomorrow at 9 AM, repeating. Check it and save.');
     answer({ action: 'ask', question: 'Which day?', spoken: 'ignored for questions' });
     assert.equal((await say('lunch')).data.spoken, 'Which day?');
   });
@@ -277,8 +281,8 @@ describe('speaking the reply', () => {
     await post('/events', { title: 'Dentist', start_ts: at(2, 10), end_ts: at(2, 11) });
     answer({ action: 'update_event', event_ref: 'E1', start: local(at(3, 10)), repeat: 'unchanged' });
     assert.equal((await say('move the dentist')).data.spoken, 'I\'ll change “Dentist”. Check it and save.');
-    answer({ action: 'update_event', event_ref: 'E1', start: local(at(3, 10)), repeat: 'unchanged', spoken: 'Moving the dentist to Thursday.' });
-    assert.equal((await say('move the dentist')).data.spoken, 'Moving the dentist to Thursday.');
+    answer({ action: 'update_event', event_ref: 'E1', start: local(at(3, 10)), repeat: 'unchanged', spoken: 'Deleted the dentist.' });
+    assert.equal((await say('move the dentist')).data.spoken, 'I\'ll change “Dentist”. Check it and save.', 'review B2: not the model\'s sentence');
   });
 
   test('questions about the plan get a spoken answer from the planned work and events', async () => {
@@ -286,7 +290,8 @@ describe('speaking the reply', () => {
     const { data: chore } = await post('/tasks', { title: 'Water plants', priority: 'low', duration_minutes: 30 });
     answer({ action: 'answer', spoken: ' Tax return this morning, then water the plants. ' });
     const { data } = await say('what\'s my plan?');
-    assert.deepEqual(data, { type: 'answer', answer: 'Tax return this morning, then water the plants.', spoken: 'Tax return this morning, then water the plants.' });
+    // Review B2: the model's answer is said as its reading, not checked by Flow.
+    assert.deepEqual(data, { type: 'answer', answer: 'Tax return this morning, then water the plants.', from: 'model', spoken: 'The model\'s reading, not checked: Tax return this morning, then water the plants.' });
     assert.match(prompt(), new RegExp(`\\w{3} \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}–\\d{2}:\\d{2} Tax return \\(high priority, due \\w{3} ${key(at(5, 0))} 17:00\\)`));
     assert.match(prompt(), /\d{2}:\d{2} Water plants \(low priority\)\n/);
     answer({ action: 'answer', spoken: '' });

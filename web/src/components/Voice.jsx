@@ -11,6 +11,8 @@ const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 // The words the rule reads as the answer to a question it asked (server naming.js `chosen`).
 const ORDINALS = ['the first one', 'the second one', 'the third one'];
 const LAPSED = 'That question is no longer open. Nothing was changed.';
+/** Above an answer the server marks as the model's (review B2): Flow did not check it. */
+const MODEL_READING = 'The model\'s reading, not checked';
 /** An option of the rule's question as a button shows it: its title, and what tells it apart from one of the same title (a server from the 9a review on). */
 const optionLabel = (o) => (o.detail ? `${o.title} (${o.detail})` : o.title);
 
@@ -338,7 +340,8 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
     setError('');
     stopSpeaking();
     setQuestion(null);
-    const conversation = [...messages.filter((m) => !m.rule), { role: 'user', content: said }];
+    // What the model is sent: each line's words and kind, never how the page shows it.
+    const conversation = [...messages.filter((m) => !m.rule).map(({ role, content, kind }) => ({ role, content, ...(kind ? { kind } : {}) })), { role: 'user', content: said }];
     const ask = ++askRef.current;
     if (canAssistant && !shared && await byRule(said, shown, ask)) return;
     if (answer) {
@@ -354,7 +357,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
       if (speakReplies) speak(result.spoken);
       if (result.type === 'question' || result.type === 'answer') {
         const reply = result.type === 'answer'
-          ? { role: 'assistant', content: result.answer, kind: 'answer' }
+          ? { role: 'assistant', content: result.answer, kind: 'answer', ...(result.from === 'model' ? { reading: true } : {}) }
           : { role: 'assistant', content: result.question };
         setMessages((m) => [...m, { role: 'user', content: said }, reply]);
         setText('');
@@ -411,6 +414,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
           <div className="chat">
             {messages.map((m, i) => (
               <div key={i} className={`chat-msg ${m.role}`}>
+                {m.reading && <div className="hint">{MODEL_READING}</div>}
                 {m.content}
                 {m.journal && !m.undo && <> <button type="button" className="link-btn" onClick={() => undoLine(i)}>Undo</button></>}
                 {m.undo && m.undo !== 'busy' && <div className="hint">{m.undo}</div>}

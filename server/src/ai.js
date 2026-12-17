@@ -6,6 +6,7 @@ import { chatJson } from './llm.js';
 import { assistOptions } from './config.js';
 import { cleanTitle } from './prompt-manifest.js';
 import { sameProjectName, openByName } from './projects.js';
+import { atTime } from './words.js';
 
 /** Ollama and Whisper settings; empty values fall back to the server's defaults (OLLAMA_URL etc.). */
 export function aiSettings() {
@@ -77,6 +78,20 @@ function toTaskDraft(parsed, text, projects) {
 }
 
 // ---------- Assistant: create tasks or events, change events, or ask ----------
+
+/** Said before the model's answer about the plan (review B2). */
+export const MODEL_READING = 'The model\'s reading, not checked';
+const NO_READING = 'I couldn\'t work that out from your calendar.';
+/**
+ * What is read out for a draft, made from the draft's own fields, never the model's sentence (review
+ * B2): its title, its project (or the new one it proposes) and its date.
+ */
+const taskSaid = (draft, projects, now) => {
+  const project = draft.project_id ? ` in “${projects.find((p) => p.id === draft.project_id).name}”` : draft.new_project ? ` in a new project “${draft.new_project}”` : '';
+  const due = draft.deadline_ts !== null ? `, due ${atTime(draft.deadline_ts, now)}` : '';
+  return `I'll add the task “${draft.title}”${project}${due}. Check it and save.`;
+};
+const eventSaid = (title, start, repeat, now) => `I'll add “${title}” ${atTime(start, now)}${repeat ? ', repeating' : ''}. Check it and save.`;
 
 /** How many follow-up questions the assistant may ask before it must decide. */
 export const MAX_QUESTIONS = 3;
@@ -210,9 +225,10 @@ export async function assist(messages) {
     return ask(q || 'Could you tell me a bit more?');
   }
 
+  // Review B2: the model's answer is its reading of the plan, said as such; Flow does not check it.
   if (parsed.action === 'answer') {
-    const answer = said || 'I couldn\'t work that out from your calendar.';
-    return { type: 'answer', answer, spoken: answer };
+    if (!said) return { type: 'answer', answer: NO_READING, spoken: NO_READING };
+    return { type: 'answer', answer: said, from: 'model', spoken: `${MODEL_READING}: ${said}` };
   }
 
   if (parsed.action === 'create_event') {
@@ -227,7 +243,7 @@ export async function assist(messages) {
     return {
       type: 'event',
       draft: { title, start_ts, end_ts, repeat: repeatFromModel(parsed), fixed: parsed.fixed_time === true },
-      spoken: said || `I'll add “${title}”. Check it and save.`,
+      spoken: eventSaid(title, start_ts, repeatFromModel(parsed), now),
     };
   }
 
@@ -261,11 +277,11 @@ export async function assist(messages) {
     }
     if (!Object.keys(changes).length) return ask(`What would you like to change about “${event.title}”?`);
     const scope = event.series_id && (parsed.apply_to_series === true || 'repeat' in changes || 'fixed' in changes) ? 'series' : 'this';
-    return { type: 'update_event', event, changes, scope, spoken: said || `I'll change “${event.title}”. Check it and save.` };
+    return { type: 'update_event', event, changes, scope, spoken: `I'll change “${event.title}”. Check it and save.` };
   }
 
   const draft = toTaskDraft(parsed, text, projects);
-  return { type: 'task', draft, spoken: said || `I'll add the task “${draft.title}”. Check it and save.` };
+  return { type: 'task', draft, spoken: taskSaid(draft, projects, now) };
 }
 
 // Forwards audio to any OpenAI-compatible transcription server
