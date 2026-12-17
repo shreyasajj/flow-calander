@@ -633,7 +633,7 @@ export const MUTATIONS = {
   // 8b review: each finding's break, caught by the test that pins its fix.
   'a word of a title names a task': {
     file: 'intents.test.js',
-    edits: [['src/intents.js', "said.length >= 2 ? 'whole' : 'part'", "said.length >= 1 ? 'whole' : 'part'"]],
+    edits: [['src/naming.js', "said.length >= 2 ? 'whole' : 'part'", "said.length >= 1 ? 'whole' : 'part'"]],
     must: ['8b review H1: an ordinary sentence with one word of a title changes nothing; the whole title or two of its words do'],
   },
   'a task with no time left is listed nowhere': {
