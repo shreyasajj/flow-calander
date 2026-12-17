@@ -2,9 +2,9 @@
 // three buttons, what is behind More, a refused extension, and a session changed elsewhere.
 // Dates are local and the clock is fixed, so these pass at any hour and in any zone.
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import Session from '../../src/components/Session.jsx';
+import Session, { noteWordsFor } from '../../src/components/Session.jsx';
 import UndoBar from '../../src/components/UndoBar.jsx';
 import { installFakeServer, fail, offline } from '../fakeServer.js';
 import { MIN, fmtTime } from '../../src/utils.js';
@@ -210,7 +210,7 @@ describe('<Session> where it was left (a server from 8a on, can.projects)', () =
   const resume = { checkpoint_id: 'c1', at: at(11), text: 'Wrote the intro.\nNext time I need to send it.', next: 'Next time I need to send it', said: '…' };
   const stopped = session({ state: 'ended', ended_how: 'stopped', ended_at: at(14) });
   const stopReply = { session: null, ended: stopped, schedule: { blocks: [] }, journal: journal('Stopped “Write report” after 1 h', false) };
-  const field = () => screen.queryByLabelText('Where did you leave it? (optional)');
+  const field = () => screen.queryByLabelText(/^Where did you leave .*\? \(optional\)$/);
 
   it('a running session shows where it was left, folded, opening to the whole note', async () => {
     show({ session: session({ resume }), canProjects: true });
@@ -290,6 +290,90 @@ describe('<Session> where it was left (a server from 8a on, can.projects)', () =
     await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
     expect(await screen.findByText('Flow could not reach the server. The note was not kept; the words are here to send.')).toBeInTheDocument();
     expect(field()).toHaveValue('Halfway through.');
+  });
+
+  it('typed words stay: offline (Keep waits, and says why), past the thirty minutes, after OK, and in a page drawn again (review M2)', async () => {
+    const server = installFakeServer({ routes: { 'POST /checkpoints': (req) => ({ id: 'c2', ...req.body, journal: journal('Note kept') }) } });
+    const lapsed = session({ id: 's2', state: 'ended', ended_how: 'lapsed', ended_at: at(13, 50), noted: false });
+    const { rerender } = show({ canProjects: true, session: null, ended: lapsed });
+    await userEvent.type(field(), 'Halfway through the intro.');
+    rerender({ session: null, ended: lapsed, readOnly: true });
+    expect(field()).toHaveValue('Halfway through the intro.');
+    expect(screen.getByRole('button', { name: 'Keep' })).toBeDisabled();
+    expect(screen.getByText('Offline: Keep comes back with the server. The words stay here.')).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(40 * MIN); });
+    rerender({ session: null, ended: lapsed, readOnly: false, now: Date.now() });
+    expect(field()).toHaveValue('Halfway through the intro.');
+    await userEvent.click(screen.getByRole('button', { name: 'OK' }));
+    expect(field()).toHaveValue('Halfway through the intro.');
+    cleanup();
+    show({ canProjects: true, session: null, ended: null, now: Date.now() });
+    expect(field()).toHaveValue('Halfway through the intro.');
+    expect(field().labels[0]).toHaveTextContent('Where did you leave “Write report”? (optional)');
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    await screen.findByText(/Note kept/);
+    expect(server.calls.filter((c) => c.path === '/checkpoints').map((c) => c.body)).toEqual([{ text: 'Halfway through the intro.', session_id: 's2', task_id: 't1', source: 'typed' }]);
+    // Kept: the words are gone with the field.
+    cleanup();
+    show({ canProjects: true, session: null, ended: null, now: Date.now() });
+    expect(field()).toBeNull();
+  });
+
+  it('words cleared, or the field closed with ×, leave nothing behind', async () => {
+    const lapsed = session({ id: 's2', state: 'ended', ended_how: 'lapsed', ended_at: at(13, 50), noted: false });
+    const { rerender } = show({ canProjects: true, session: null, ended: lapsed });
+    await userEvent.type(field(), 'ab');
+    await userEvent.clear(field());
+    act(() => { vi.advanceTimersByTime(40 * MIN); });
+    rerender({ session: null, ended: lapsed, now: Date.now() });
+    expect(field()).toBeNull();
+    cleanup();
+    const later = session({ id: 's3', state: 'ended', ended_how: 'lapsed', ended_at: Date.now() - MIN, noted: false });
+    show({ canProjects: true, session: null, ended: later });
+    await userEvent.type(field(), 'Maybe.');
+    await userEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    cleanup();
+    show({ canProjects: true, session: null, ended: null });
+    expect(field()).toBeNull();
+  });
+
+  it('what ended is the only subject: the session stopped earlier is not offered in its place, and none is once a session starts (review M7)', async () => {
+    installFakeServer({ routes: { 'POST /focus/stop': stopReply } });
+    const { rerender } = show({ canProjects: true });
+    await userEvent.click(screen.getByText('More'));
+    await userEvent.click(screen.getByRole('button', { name: 'Stop for now' }));
+    // A later session of another task ended and was noted: nothing is offered, not the stopped one.
+    const other = session({ id: 's7', task_id: 't7', title: 'Plan the trip', state: 'ended', ended_how: 'lapsed', ended_at: Date.now() - MIN, noted: true });
+    rerender({ session: null, ended: other, now: Date.now() });
+    expect(field()).toBeNull();
+    rerender({ session: null, ended: { ...other, noted: false }, now: Date.now() });
+    expect(field().labels[0]).toHaveTextContent('Where did you leave “Plan the trip”? (optional)');
+    // A session starts: the one stopped before is no longer offered when it ends.
+    rerender({ session: session({ id: 's8' }), ended: null, now: Date.now() });
+    expect(field()).toBeNull();
+    rerender({ session: null, ended: null, now: Date.now() });
+    expect(field()).toBeNull();
+  });
+
+  it('the phone\'s words that could not be sent wait under the open session, named, and are kept on it (review M3)', async () => {
+    const server = installFakeServer({ routes: { 'POST /checkpoints': (req) => ({ id: 'c2', ...req.body, journal: journal('Note kept') }) } });
+    noteWordsFor('s1', 'Stuck on the parser.');
+    noteWordsFor('s1', 'Try the other grammar.');
+    noteWordsFor(undefined, 'nothing');
+    noteWordsFor('s1', '');
+    show({ canProjects: true, session: session({ state: 'paused', paused_at: at(13, 40) }) });
+    expect(field()).toHaveValue('Stuck on the parser.\nTry the other grammar.');
+    expect(field().labels[0]).toHaveTextContent('Where did you leave “Write report”? (optional)');
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    await screen.findByText(/Note kept/);
+    expect(server.calls.filter((c) => c.path === '/checkpoints').map((c) => c.body)).toEqual([{ text: 'Stuck on the parser.\nTry the other grammar.', session_id: 's1', task_id: 't1', source: 'typed' }]);
+    expect(field()).toBeNull();
+    // Words for another session than the one open wait under it too, as they came.
+    noteWordsFor('s0', 'Left at page 3.');
+    cleanup();
+    show({ canProjects: true, readOnly: true });
+    expect(field()).toHaveValue('Left at page 3.');
+    expect(field().labels[0]).toHaveTextContent('Where did you leave it? (optional)');
   });
 
   it('an older server: no line, no field; asked to, the field takes the focus', async () => {

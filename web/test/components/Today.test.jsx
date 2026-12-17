@@ -549,12 +549,12 @@ describe('<Today> where work was left (a server from 8a on, can.projects)', () =
   it('an older server: no line, no field', () => {
     render(<Today today={withResume()} onOpenTask={() => {}} canFocus onFocusChanged={() => {}} />);
     expect(screen.queryByText(/^Last time/)).toBeNull();
-    expect(screen.queryByLabelText('Where did you leave it? (optional)')).toBeNull();
+    expect(screen.queryByLabelText('Where did you leave “Write report”? (optional)')).toBeNull();
   });
 
   it('a session that ended lately offers the note field; asked to, it takes the focus', () => {
     const ended = { id: 's9', task_id: 't1', title: 'Write report', state: 'ended', ended_how: 'lapsed', ended_at: T - 10 * MIN, active_minutes: 50, noted: false };
     render(<Today today={todayInfo(T, { session: null, session_ended: ended })} onOpenTask={() => {}} canFocus canProjects focusNote onFocusChanged={() => {}} />);
-    expect(screen.getByLabelText('Where did you leave it? (optional)')).toHaveFocus();
+    expect(screen.getByLabelText('Where did you leave “Write report”? (optional)')).toHaveFocus();
   });
 });

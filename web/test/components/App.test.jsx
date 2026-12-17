@@ -2486,12 +2486,24 @@ describe('<App> projects (a server from 8a on)', () => {
     expect(screen.getByLabelText('Note')).toHaveValue('Why: spring.');
   });
 
+  it('the phone\'s note that could not be sent opens Today with the field holding its words, on that session (review M3)', async () => {
+    const server = installFakeServer({ data: withProjects(), routes: { 'POST /checkpoints': (req) => ({ id: 'c2', ...req.body, journal: { id: 'j1', summary: 'Note kept', undoable: true } }) } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'checkpoint', session_id: 's4', text: 'Left at the parser.' } })); });
+    const field = await screen.findByLabelText('Where did you leave it? (optional)');
+    await waitFor(() => expect(field).toHaveFocus());
+    expect(field).toHaveValue('Left at the parser.');
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    await waitFor(() => expect(server.calls.filter((c) => c.path === '/checkpoints' && c.method === 'POST').map((c) => c.body)).toEqual([{ text: 'Left at the parser.', session_id: 's4', source: 'typed' }]));
+  });
+
   it('?do=checkpoint opens Today with the note field focused when a session ended lately, else the Projects tab', async () => {
     const ended = { id: 's9', task_id: 't1', title: 'Write report', state: 'ended', ended_how: 'lapsed', ended_at: Date.now() - 5 * MIN, active_minutes: 50, noted: false };
     window.history.replaceState(null, '', '/?do=checkpoint');
     installFakeServer({ data: withProjects({ session_ended: ended }) });
     render(<App />);
-    const field = await screen.findByLabelText('Where did you leave it? (optional)');
+    const field = await screen.findByLabelText('Where did you leave “Write report”? (optional)');
     await waitFor(() => expect(field).toHaveFocus());
     expect(window.location.search).toBe('');
     cleanup();
