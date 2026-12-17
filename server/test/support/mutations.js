@@ -7,8 +7,12 @@
  * name → { file: the property file to run, edits: [[source file, exact text, replacement]], must: [test names] }
  * Each text must occur exactly once in its source.
  */
-/** The walk of Phase 9a (assistant-properties.test.js): its one test, which judges every rule. */
-const WALK = 'the assistant, as a service (80 seeds × 80 steps)';
+/**
+ * The walk of Phase 9a, in two files since Phase 10 (E1): each file's one test judges every rule.
+ * A mutation names the half whose seeds catch it (seeds 1 to 40, else 41 to 80).
+ */
+const WALK = 'the assistant, as a service (seeds 1 to 40 × 80 steps)';
+const WALK_B = 'the assistant, as a service (seeds 41 to 80 × 80 steps)';
 
 export const MUTATIONS = {
   // Replaces the plan's "a kept block is not cut to what is left" (end = b.end_ts), which no test
@@ -718,9 +722,9 @@ export const MUTATIONS = {
   // Review H1: "the first one" said to a second question within two minutes was taken for the answer
   // to the first one (the same words from the same device: one capture), and nothing acted.
   'an answer to a second question is taken for the first': {
-    file: 'assistant-properties.test.js',
+    file: 'assistant-properties-b.test.js',
     edits: [['src/say.js', 'const fresh = Boolean(pick) && !asked.answered;', 'const fresh = false;']],
-    must: [WALK],
+    must: [WALK_B],
     rules: ['AS3 an answer to a live question acts'],
     alone: 'AS3 an answer to a live question acts',
   },
@@ -747,9 +751,9 @@ export const MUTATIONS = {
     rules: ['AS2 a filing is read where'],
   },
   'a question never lapses': {
-    file: 'assistant-properties.test.js',
+    file: 'assistant-properties-b.test.js',
     edits: [['src/said-context.js', 'return pending && now <= pending.until ? pending : null;', 'return pending ? pending : null;']],
-    must: [WALK],
+    must: [WALK_B],
     rules: ['AS3'],
   },
   'an answer acts twice': {
