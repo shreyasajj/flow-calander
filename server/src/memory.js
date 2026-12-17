@@ -49,13 +49,12 @@ export function memorySaid(text, { source } = {}) {
 }
 
 /** A word as the stemmer reads it: lower case, apostrophes dropped, one ending of four taken off when three letters stay. */
-export function stem(word) {
-  const w = String(word).toLowerCase().replace(/['’`]/g, '');
+export const stem = (word) => stemPlain(String(word).toLowerCase().replace(/['’`]/g, ''));
+/** The stem of a word already plain (plainWords: lower case, no apostrophe). */
+const stemPlain = (w) => {
   for (const end of ['ing', 'ed', 'es', 's']) if (w.endsWith(end) && w.length - end.length >= 3) return w.slice(0, -end.length);
   return w;
-}
-/** The stems of a text's words. */
-const stems = (text) => new Set(plainWords(text).split(' ').filter(Boolean).map(stem));
+};
 /** The stems of the content words of a query, each once. */
 export const queryStems = (query) => [...new Set(plainWords(query).split(' ').filter((w) => w && !SMALL.has(w)).map(stem))];
 
@@ -68,9 +67,17 @@ export function recall(rows, query, { kind, limit = RECALL_LIMIT } = {}) {
   const want = queryStems(query);
   if (!want.length) return { rows: [], count: 0 };
   const floor = Math.ceil(want.length / 2);
+  const wanted = new Set(want);
   const found = rows.filter((r) => !kind || r.kind === kind).map((r) => {
-    const own = stems(r.text);
-    return { r, n: want.filter((s) => own.has(s)).length };
+    const own = plainWords(r.text);
+    // A stem is the start of its word, so a text that holds fewer of them than the floor cannot match.
+    if (want.filter((s) => own.includes(s)).length < floor) return { r, n: 0 };
+    const held = new Set();
+    for (const word of own.split(' ')) {
+      const s = stemPlain(word);
+      if (wanted.has(s)) held.add(s);
+    }
+    return { r, n: held.size };
   }).filter((x) => x.n >= floor)
     .sort((a, b) => b.n - a.n || b.r.created_at - a.r.created_at || (a.r.id < b.r.id ? 1 : -1));
   return { rows: found.slice(0, Math.min(RECALL_MAX, Math.max(1, limit))).map((x) => x.r), count: found.length };
