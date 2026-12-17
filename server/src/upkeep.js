@@ -85,7 +85,8 @@ export function sessionOf(items, today, budget, rollover) {
   const all = withStates(items, today, rollover);
   const doneToday = all.filter((x) => x.state === 'done_today').sort(byName);
   const doneMinutes = doneToday.reduce((sum, x) => sum + x.minutes, 0);
-  const room = Math.max(0, budget - doneMinutes);
+  // An item longer than the budget was never asked of it: its minutes take nothing off the room (review M3).
+  const room = Math.max(0, budget - doneToday.filter((x) => x.minutes <= budget).reduce((sum, x) => sum + x.minutes, 0));
   const owing = all.filter((x) => x.state === 'due' || x.state === 'over').sort(urgency);
   const session = [];
   let used = 0;

@@ -4945,6 +4945,10 @@
    133,
    "961052be800f"
   ],
+  "UP16 a tick never lengthens the past line": [
+   130,
+   "a22d66f61f31"
+  ],
   "UP4 a tick removes and never adds": [
    335,
    "d962a293e4bb"
@@ -4985,7 +4989,7 @@
    79
   ],
   "tally past readings": [
-   442
+   355
   ],
   "tally longer than budget": [
    1231
@@ -5009,13 +5013,16 @@
    1600
   ],
   "tally short of free time": [
-   273
+   392
   ],
   "tally chore over a task": [
    34
   ],
   "tally task in part": [
    40
+  ],
+  "tally ticks judged for the past line": [
+   130
   ]
  },
  "waiting UTC": {

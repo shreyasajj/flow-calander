@@ -926,9 +926,17 @@ export const MUTATIONS = {
   },
   'the room ignores the minutes done today': {
     file: 'upkeep-properties.test.js',
-    edits: [['src/upkeep.js', '  const room = Math.max(0, budget - doneMinutes);', '  const room = budget;']],
+    edits: [['src/upkeep.js', '  const room = Math.max(0, budget - doneToday.filter(', '  const room = budget + 0 * Math.max(0, budget - doneToday.filter(']],
     must: [UPKEEP_WALK],
     rules: ['UP1 within the budget'],
+  },
+  // Review M3: an item longer than the budget was never asked of it, so its minutes leave the room as it was.
+  'an item longer than the budget takes its minutes off the room': {
+    file: 'upkeep-properties.test.js',
+    edits: [['src/upkeep.js', "doneToday.filter((x) => x.minutes <= budget).reduce(", 'doneToday.filter((x) => x.minutes > 0).reduce(']],
+    must: [UPKEEP_WALK],
+    rules: ['UP16 a tick never lengthens the past line'],
+    alone: 'UP16',
   },
   'an item past its gap that does not fit is listed nowhere': {
     file: 'upkeep-properties.test.js',

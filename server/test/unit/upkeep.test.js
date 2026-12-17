@@ -97,7 +97,7 @@ test('minutes done today come off the room', () => {
   // Room 15: Laundry (20) does not fit, and the session stops there.
   assert.deepEqual(ids(s.session), []);
   assert.equal(s.more_due, 2);
-  assert.deepEqual(sessionOf(items, '2030-01-14', 5, ROLL).session, [], 'no room at all');
+  assert.deepEqual(sessionOf(items, '2030-01-14', 10, ROLL).session, [], 'no room at all');
 });
 
 // ---------- generated lists ----------
@@ -146,8 +146,10 @@ test('UP1, UP2, UP3, UP5 over generated lists', () => {
     const s = sessionOf(items, today, budget, ROLL);
     const byId = new Map(items.map((x) => [x.id, x]));
     const doneMinutes = items.filter((x) => ownState(x, today)[0] === 'done_today').reduce((sum, x) => sum + x.minutes, 0);
+    // An item longer than the budget takes nothing off the room (review M3).
+    const counted = items.filter((x) => ownState(x, today)[0] === 'done_today' && x.minutes <= budget).reduce((sum, x) => sum + x.minutes, 0);
     // UP1 within the budget.
-    assert.ok(s.session_minutes <= Math.max(0, budget - doneMinutes), `seed ${seed}`);
+    assert.ok(s.session_minutes <= Math.max(0, budget - counted), `seed ${seed}`);
     assert.equal(s.done_minutes, doneMinutes, `seed ${seed}`);
     for (const x of s.session) {
       const own = byId.get(x.id);
@@ -155,7 +157,7 @@ test('UP1, UP2, UP3, UP5 over generated lists', () => {
       assert.ok(own.minutes <= budget, `seed ${seed}`);
     }
     // UP2 the session equals the test's own prefix over its own order.
-    const room = Math.max(0, budget - doneMinutes);
+    const room = Math.max(0, budget - counted);
     const candidates = items.filter((x) => ['due', 'over'].includes(ownState(x, today)[0]) && x.minutes <= budget).sort(ownOrder(today));
     const want = [];
     let used = 0;
@@ -182,6 +184,7 @@ test('UP1, UP2, UP3, UP5 over generated lists', () => {
 
 test('a tick leaves the rest of the session as it was (UP4, 300 seeds)', () => {
   let removedFromSession = 0;
+  let lengthened = 0;
   for (let seed = 1; seed <= 300; seed++) {
     const rnd = seeded(5000 + seed);
     const items = generated(seed);
@@ -200,8 +203,25 @@ test('a tick leaves the rest of the session as it was (UP4, 300 seeds)', () => {
       assert.deepEqual(ids(after.session), was, `seed ${seed}`);
       removedFromSession += 1;
     }
+    // A tick of an item of the session, or of one longer than the budget, never lengthens "past its
+    // longest gap", and nothing of the session is said as past (review M3). (One outside the session
+    // that fits the budget takes its minutes off the room: what it leaves out may be past.)
+    if (ids(before.session).includes(x.id) || x.minutes > budget) {
+      for (const id of ids(after.past)) assert.ok(ids(before.past).includes(id), `seed ${seed}: ${id} became past`);
+      lengthened += 1;
+    }
   }
   assert.ok(removedFromSession >= 50, `${removedFromSession}`);
+  assert.ok(lengthened >= 60, `${lengthened}`);
+});
+
+test('review M3: ticking an item longer than the budget takes nothing off the room', () => {
+  const session = [dueBy('d', 'Dishes', 1, 2, 5, 3), dueBy('k', 'Kitchen', 3, 6, 10, 7), dueBy('t', 'Trash', 3, 5, 5, 6)];
+  const deep = dueBy('x', 'Deep clean', 30, 45, 60, 50);
+  const before = sessionOf([...session, deep], '2030-01-14', 25, ROLL);
+  assert.deepEqual([ids(before.session), ids(before.past)], [['d', 'k', 't'], ['x']]);
+  const after = sessionOf([...session, { ...deep, last_done_at: at('2030-01-14', 15) }], '2030-01-14', 25, ROLL);
+  assert.deepEqual([ids(after.session), ids(after.past), after.done_minutes], [['d', 'k', 't'], [], 60]);
 });
 
 test('the order is total: the same rows in any order give the same session', () => {

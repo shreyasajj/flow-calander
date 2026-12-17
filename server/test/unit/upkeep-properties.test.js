@@ -39,7 +39,7 @@ const STEPS = 80;
 const ROLLOVER = 240;
 const L = ledger();
 const TALLIES = ['done by route', 'done by sentence', 'two items', 'off the list', 'in part', 'names nothing', 'task won', 'dated back', 'second done', 'past readings',
-  'longer than budget', 'rollovers', 'lows said', 'low ended by the rollover', 'low ended by a sentence', 'undos', 'readings', 'short of free time', 'chore over a task', 'task in part'];
+  'longer than budget', 'rollovers', 'lows said', 'low ended by the rollover', 'low ended by a sentence', 'undos', 'readings', 'short of free time', 'chore over a task', 'task in part', 'ticks judged for the past line'];
 const NAMES = ['Kitchen', 'Kitchen floor', 'Laundry', 'Dishes', 'Bathroom', 'Vacuuming', 'Trash', 'Tidying', 'Deep clean', 'Bedroom', 'Windows', 'Plants', 'Fridge', 'Garden path', 'Appliance care'];
 const VERBS = ['did', 'cleaned', 'cleaned up', 'tidied', 'washed', 'vacuumed', 'mopped', 'swept', 'dusted', 'wiped', 'scrubbed', 'emptied', 'took out', 'sorted', 'cleared', 'watered'];
 const OFF_LIST = ['painted', 'hated', 'looked at', 'thought about', 'bought'];
@@ -62,7 +62,8 @@ function stateHere(x, today) {
 function sessionHere(rows, today, budget) {
   const all = rows.map((x) => stateHere(x, today));
   const doneMinutes = all.filter((x) => x.state === 'done_today').reduce((s, x) => s + x.minutes, 0);
-  const room = Math.max(0, budget - doneMinutes);
+  // An item longer than the budget takes nothing off the room (review M3).
+  const room = Math.max(0, budget - all.filter((x) => x.state === 'done_today' && x.minutes <= budget).reduce((s, x) => s + x.minutes, 0));
   const owing = all.filter((x) => x.state === 'due' || x.state === 'over').sort((a, b) => (a.state === 'over' ? 0 : 1) - (b.state === 'over' ? 0 : 1)
     || b.since * a.every_days - a.since * b.every_days || b.since - a.since || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) || (a.id < b.id ? -1 : 1));
   const session = [];
@@ -144,6 +145,21 @@ async function walk(seed) {
     return undefined;
   }
 
+  /**
+   * UP16 (review M3): a tick of items each of the session, or longer than the budget, never lengthens
+   * "past its longest gap", and no item of the session before is said as past after. (A tick of one
+   * outside the session that fits the budget takes its minutes off the room: not judged here.)
+   */
+  function pastKept(label, xs, before, after) {
+    if (!xs.length || !xs.every((x) => before.session.some((y) => y.id === x.id) || x.minutes > Number(budget()))) return;
+    L.tally('ticks judged for the past line');
+    L.check('UP16 a tick never lengthens the past line', label, () => {
+      const was = new Set(before.past.map((y) => y.id));
+      for (const y of after.past) assert.ok(was.has(y.id), `${y.name} became past`);
+      for (const y of before.session) assert.ok(!after.past.some((z) => z.id === y.id), `${y.name} left the session for the past line`);
+    });
+  }
+
   /** EN5 and EN8 after every step. */
   function energyRules(label, from) {
     L.check('EN5 low ends with the owner\'s day, by itself', label, () => {
@@ -207,6 +223,7 @@ async function walk(seed) {
     const ownBefore = sessionHere(rows, today, Number(budget()));
     const at = capturedAt ?? now;
     const before = { line: lastLine(), plan: plan() };
+    const shownBefore = readUpkeep(db, now);
     const reply = await sayIt(said, capturedAt === null ? {} : { captured_at: capturedAt });
     const after = items();
     const changedIds = after.filter((x, i) => JSON.stringify(x) !== JSON.stringify(rows[i])).map((x) => x.id);
@@ -247,6 +264,7 @@ async function walk(seed) {
         if (dayOf(at) === today) assert.equal(x.state, 'done_today');
       }
     });
+    pastKept(label, changedIds.map((id) => rows.find((y) => y.id === id)), shownBefore, readUpkeep(db, now));
     L.check('UP4 a tick removes and never adds', label, () => {
       const own = sessionHere(after, today, Number(budget()));
       const got = readUpkeep(db, now);
@@ -283,7 +301,9 @@ async function walk(seed) {
       // Done by the route, now.
       const x = pick(live);
       const own = sessionHere(rows, dayOf(now), Number(budget()));
+      const shownBefore = readUpkeep(db, now);
       const result = written(label, () => markDone(db, now, [x.id], {}, who, { makeId: uid }), { verbs: ['upkeep.'] });
+      pastKept(label, [x], shownBefore, readUpkeep(db, now));
       L.tally(result.journal ? 'done by route' : 'second done');
       L.check('UP6 one act, the owner\'s, back whole', `${label} (done again)`, () => {
         // Done already on the owner's day of now (the test's own day): the same value, so no line and no change.
@@ -425,13 +445,14 @@ test('every rule is judged on the cases it was judged on before', (t) => {
 
 /**
  * Floors, a little under the measured run (in parentheses). 20 seeds keep the file under 500 MB peak
- * (M2: 455 MB); below the plan's asks, by that ceiling: by route 150 asked, two items 40, dated back
+ * (M2: 466 MB); below the plan's asks, by that ceiling: by route 150 asked, two items 40, dated back
  * 40, rollovers 100, lows ended by the rollover 30 and by a sentence 30. A task won only in the task
  * forms since review M1, and half the tasks made hold the name in part (review M2): 30 asked, 17 seen.
  */
 const FLOORS = {
   'done by route': 134 /* 155 */, 'done by sentence': 115 /* 133 */, 'two items': 41 /* 48 */, 'off the list': 16 /* 19 */, 'in part': 23 /* 27 */,
-  'names nothing': 24 /* 28 */, 'task won': 14 /* 17 */, 'dated back': 33 /* 38 */, 'second done': 68 /* 79 */, 'past readings': 384 /* 442 */,
+  'names nothing': 24 /* 28 */, 'task won': 14 /* 17 */, 'dated back': 33 /* 38 */, 'second done': 68 /* 79 */, 'past readings': 308 /* 355 */,
   'longer than budget': 1070 /* 1231 */, rollovers: 73 /* 85 */, 'lows said': 57 /* 66 */, 'low ended by the rollover': 16 /* 19 */,
   'low ended by a sentence': 18 /* 21 */, undos: 49 /* 57 */, 'chore over a task': 29 /* 34 */, 'task in part': 34 /* 40 */,
+  'ticks judged for the past line': 113 /* 130 */,
 };
