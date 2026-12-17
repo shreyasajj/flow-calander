@@ -1,0 +1,232 @@
+// What is kept up at home (docs/superpowers/plans/2026-12-18-phase-10.md, Task 2): what is due, and
+// today's few, read from a list with dates. Pure: no clock, no database. Days are the owner's days
+// (day-windows.js dayOf), counted as calendar dates, never as spans of 24 hours, so a day the clocks
+// change is one day like any other. Nothing here is stored: the session is a reading.
+import { dayOf } from './day-windows.js';
+import { contentWords, plainWords } from './naming.js';
+import { list, capital } from './words.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+/** The limits of an item's fields, and of the list. */
+export const LIMITS = { name: 60, note: 200, every: [1, 365], max: 730, minutes: [5, 240], step: 5, items: 60, batch: 20 };
+/** The daily budget's default, as the profile key upkeep.minutes has it. */
+export const BUDGET_DEFAULT = 25;
+/** How many a brief names before "and N more". */
+export const BRIEF_NAMED = 2;
+
+/**
+ * The starter list: name, every N days, at most M days, minutes. Its load (loadOf) is within the
+ * default budget (a test holds it).
+ */
+export const STARTER = [
+  ['Dishes', 1, 2, 5], ['Kitchen', 3, 6, 10], ['Laundry', 7, 10, 20], ['Bedroom', 7, 14, 10], ['Vacuuming', 7, 14, 15],
+  ['Bathroom', 7, 14, 20], ['Trash', 3, 5, 5], ['Tidying', 4, 8, 10], ['Deep clean', 30, 45, 60], ['Appliance care', 90, 120, 30],
+].map(([name, every, max, minutes]) => ({ name, every_days: every, max_days: max, minutes }));
+
+/** A day's name ('YYYY-MM-DD') as a number of days, and back: calendar arithmetic, never milliseconds of a local day. */
+const dayNumber = (day) => {
+  const [y, m, d] = day.split('-').map(Number);
+  return Date.UTC(y, m - 1, d) / DAY;
+};
+const dayName = (n) => new Date(n * DAY).toISOString().slice(0, 10);
+/** The day `n` days after `day`. */
+export const addDays = (day, n) => dayName(dayNumber(day) + n);
+/** The days from `a` to `b`. */
+export const daysBetween = (a, b) => dayNumber(b) - dayNumber(a);
+
+/**
+ * Where an item stands on `today` (the owner's day). → { state, days_since, due_day }:
+ * 'paused'; 'done_today' (done on today); 'fresh' (days_since < every_days); 'due' (< max_days);
+ * 'over' (past its longest gap). The base day is the day it was last done, or for an item never done
+ * the day it was made less every_days: it is due the day it is made.
+ */
+export function stateOf(item, today, rollover) {
+  const done = item.last_done_at == null ? null : dayOf(item.last_done_at, rollover);
+  const base = done ?? addDays(dayOf(item.created_at, rollover), -item.every_days);
+  const since = daysBetween(base, today);
+  const out = { days_since: since, due_day: addDays(base, item.every_days) };
+  if (item.paused) return { state: 'paused', ...out };
+  if (done === today) return { state: 'done_today', ...out };
+  if (since < item.every_days) return { state: 'fresh', ...out };
+  return { state: since < item.max_days ? 'due' : 'over', ...out };
+}
+
+const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+/**
+ * The order of urgency of two items with their states: past the longest gap before due; then the
+ * share of the interval gone (days_since / every_days), compared exactly as fractions; then days_since;
+ * then the name; then the id.
+ */
+export const urgency = (a, b) => (a.state === 'over' ? 0 : 1) - (b.state === 'over' ? 0 : 1)
+  || b.days_since * a.every_days - a.days_since * b.every_days
+  || b.days_since - a.days_since
+  || byName(a, b);
+
+/** Each item with its state on `today`. */
+export const withStates = (items, today, rollover) => items.map((item) => ({ ...item, ...stateOf(item, today, rollover) }));
+
+/** The items in the order the list shows them: due and past their gap by urgency, then the rest by the day due, then paused. */
+export function ordered(items) {
+  const rank = (x) => (x.state === 'paused' ? 2 : x.state === 'due' || x.state === 'over' ? 0 : 1);
+  return [...items].sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? urgency(a, b) : rank(a) === 1 ? daysBetween(b.due_day, a.due_day) || byName(a, b) : byName(a, b)));
+}
+
+const brief = (x) => ({ id: x.id, name: x.name, minutes: x.minutes });
+
+/**
+ * Today's few (Decision 5): the most due first, stopping at the first that does not fit what is left
+ * of the budget; an item longer than the whole budget is never in a session. → { budget_minutes,
+ * done_minutes, session: [{ id, name, minutes }], session_minutes, past: [{ id, name, minutes }] (every
+ * item past its longest gap not in the session), more_due (due items in neither), done_today: [{ id,
+ * name, minutes }] }
+ */
+export function sessionOf(items, today, budget, rollover) {
+  const all = withStates(items, today, rollover);
+  const doneToday = all.filter((x) => x.state === 'done_today').sort(byName);
+  const doneMinutes = doneToday.reduce((sum, x) => sum + x.minutes, 0);
+  const room = Math.max(0, budget - doneMinutes);
+  const owing = all.filter((x) => x.state === 'due' || x.state === 'over').sort(urgency);
+  const session = [];
+  let used = 0;
+  for (const x of owing.filter((c) => c.minutes <= budget)) {
+    if (used + x.minutes > room) break;
+    session.push(x);
+    used += x.minutes;
+  }
+  const inSession = new Set(session.map((x) => x.id));
+  const past = owing.filter((x) => x.state === 'over' && !inSession.has(x.id));
+  return {
+    budget_minutes: budget,
+    done_minutes: doneMinutes,
+    session: session.map(brief),
+    session_minutes: used,
+    past: past.map(brief),
+    more_due: owing.filter((x) => x.state === 'due' && !inSession.has(x.id)).length,
+    done_today: doneToday.map(brief),
+  };
+}
+
+/** The minutes a day the items not paused ask for on average, rounded up to a minute: said beside the budget, never enforced. */
+export function loadOf(items) {
+  const total = items.filter((x) => !x.paused).reduce((sum, x) => sum + x.minutes / x.every_days, 0);
+  // A whole number summed from fractions may come out a hair above itself: that hair is not a minute.
+  return Math.max(0, Math.ceil(total - 1e-9));
+}
+
+// ---------- an item's fields ----------
+
+const integer = (value, min, max, step = 1) => Number.isInteger(value) && value >= min && value <= max && value % step === 0;
+
+/**
+ * An item's fields checked. `partial`: only those given (a change), against `current` for the
+ * rule between every_days and max_days. → { value } with every field given, trimmed and with
+ * max_days defaulted to twice every_days; or { fields: { name: 'invalid' | … } }.
+ */
+export function validItem(body, { partial = false, current = null } = {}) {
+  const fields = {};
+  const value = {};
+  const given = (k) => body?.[k] !== undefined;
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return { fields: { body: 'invalid' } };
+  if (given('name') || !partial) {
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name || name.length > LIMITS.name || !contentWords(plainWords(name)).length) fields.name = 'invalid';
+    else value.name = name;
+  }
+  if (given('every_days') || !partial) {
+    if (!integer(body.every_days, ...LIMITS.every)) fields.every_days = 'invalid';
+    else value.every_days = body.every_days;
+  }
+  if (given('minutes') || !partial) {
+    if (!integer(body.minutes, ...LIMITS.minutes, LIMITS.step)) fields.minutes = 'invalid';
+    else value.minutes = body.minutes;
+  }
+  if (given('note')) {
+    if (typeof body.note !== 'string' || body.note.trim().length > LIMITS.note) fields.note = 'invalid';
+    else value.note = body.note.trim();
+  }
+  if (given('paused')) {
+    if (typeof body.paused !== 'boolean') fields.paused = 'invalid';
+    else value.paused = body.paused;
+  }
+  const every = value.every_days ?? current?.every_days;
+  if (given('max_days')) {
+    if (!integer(body.max_days, 1, LIMITS.max)) fields.max_days = 'invalid';
+    else if (every !== undefined && body.max_days < every) fields.max_days = 'below every_days';
+    else value.max_days = body.max_days;
+  } else if (!partial && every !== undefined) value.max_days = Math.min(LIMITS.max, every * 2);
+  else if (partial && value.every_days !== undefined && current && current.max_days < value.every_days) value.max_days = Math.min(LIMITS.max, value.every_days * 2);
+  return Object.keys(fields).length ? { fields } : { value };
+}
+
+// ---------- the words ----------
+
+/** A name inside a sentence: its first letter small unless the name is a capital run ("TV"). */
+const lower = (name) => (/^[A-Z][a-z]/.test(name) ? `${name.charAt(0).toLowerCase()}${name.slice(1)}` : name);
+/** "about 10 minutes", "about an hour", "about 1 hour 30 minutes". */
+export function aboutWords(minutes) {
+  if (minutes < 60) return `about ${minutes} minutes`;
+  const h = Math.floor(minutes / 60);
+  const hours = h === 1 ? 'an hour' : `${h} hours`;
+  if (minutes % 60 === 0) return `about ${hours}`;
+  return `about ${h} hour${h === 1 ? '' : 's'} ${minutes % 60} minutes`;
+}
+const names = (xs) => list(xs.map((x) => lower(x.name)));
+
+export const NOTHING_SET_UP = 'Nothing is set up to keep up at home. Add it in Flow under Tasks, Home.';
+export const NOTHING_DUE = 'Nothing at home needs doing today.';
+
+/**
+ * The answer to "what needs doing at home": → a sentence. `today` is sessionOf's reading, or null
+ * when no item exists.
+ */
+export function listWords(today) {
+  if (!today) return NOTHING_SET_UP;
+  const parts = [];
+  if (today.session.length) parts.push(`At home today: ${names(today.session)}, ${aboutWords(today.session_minutes)}.`);
+  if (today.past.length) parts.push(`Past its longest gap: ${names(today.past)}, ${aboutWords(today.past.reduce((s, x) => s + x.minutes, 0))}.`);
+  return parts.length ? parts.join(' ') : NOTHING_DUE;
+}
+
+/** When the item is due next, from `today`: "tomorrow", "on Thursday", "in 12 days". */
+function nextWords(dueDay, today) {
+  const days = daysBetween(today, dueDay);
+  if (days <= 1) return 'tomorrow';
+  if (days < 7) return `on ${new Date(dayNumber(dueDay) * DAY).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })}`;
+  return `in ${days} days`;
+}
+
+/**
+ * What is said when chores are recorded: one ("Kitchen done. Next due on Thursday."), several
+ * ("Kitchen and laundry done."). `done`: [{ name, due_day }].
+ */
+export function doneWords(done, today) {
+  if (done.length === 1) return `${capital(done[0].name)} done. Next due ${nextWords(done[0].due_day, today)}.`;
+  return `${capital(names(done))} done.`;
+}
+export const alreadyWords = (name) => `${capital(name)} was already done today. Nothing was changed.`;
+export const twoFitWords = (said) => `Two fit ‘${said}’. Say its whole name. Nothing was changed.`;
+
+/**
+ * The morning brief's line (null when nothing is due): "At home: trash and dishes, about 10 minutes."
+ * (at most two named, then "and N more").
+ */
+export function briefLine(today) {
+  if (!today || !today.session.length) return null;
+  const shown = today.session.slice(0, BRIEF_NAMED);
+  const more = today.session.length - shown.length;
+  return `At home: ${list([...shown.map((x) => lower(x.name)), ...(more ? [`${more} more`] : [])])}, ${aboutWords(today.session_minutes)}.`;
+}
+/**
+ * Said after the brief's line when there is room: "Deep clean is past its longest gap." At most two
+ * are named, and nothing is counted (what was not done is never a number).
+ */
+export function pastLine(today) {
+  if (!today || !today.past.length) return null;
+  const shown = today.past.slice(0, BRIEF_NAMED);
+  return `${capital(names(shown))} ${shown.length === 1 ? 'is past its' : 'are past their'} longest gap.`;
+}
+/** The evening's line: what was done at home today, never what was not. → a sentence or null */
+export function eveningLine(today) {
+  if (!today || !today.done_today.length) return null;
+  return `At home: ${names(today.done_today)} done.`;
+}
