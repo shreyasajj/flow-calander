@@ -35,6 +35,8 @@ const MARK = {
   'other.thought': 'MKOTHERTHOUGHT',
   setting: 'MKSETTINGVOICE',
   token: 'MKTOKENNAME',
+  'upkeep.name': 'MKUPKEEPNAME',
+  'upkeep.note': 'MKUPKEEPNOTE',
 };
 /** The classes a marker stands for, beyond its own key: an imported title is an event's title. */
 const AS = { 'imported.title': 'event.title' };
@@ -57,6 +59,10 @@ before(async () => {
   cal.on('GET /feed.ics', { headers: { 'Content-Type': 'text/calendar' }, body: ics });
   await post('/sources', { name: 'Work', url: `${cal.url}/feed.ics` });
   await post('/tokens', { name: MARK.token, scopes: ['capture'] });
+  // Phase 10 (UP15): what is kept up at home, due today, done once.
+  const chore = (await post('/upkeep', { name: `${MARK['upkeep.name']} shelf`, note: MARK['upkeep.note'], every_days: 1, minutes: 5 })).data.items[0];
+  await post(`/upkeep/${chore.id}/done`, {});
+  await post('/upkeep', { name: 'Hall shelf', every_days: 1, minutes: 5 });
   // Another thought, already kept, whose words must not reach a later prompt.
   model.malformed('text');
   await post('/capture', { text: `${MARK['other.thought']} about the garden`, wait_ms: 0 });

@@ -32,6 +32,7 @@ import { installNudges } from './routes/nudges.js';
 import { installProjects } from './routes/projects.js';
 import { installLoops } from './routes/loops.js';
 import { installMemories } from './routes/memories.js';
+import { installUpkeep } from './routes/upkeep.js';
 import { addMemory, findMemories } from './memory-store.js';
 import { addCheckpoint, changeProject, releaseTaskNotes, withNotPlanned, limitAnswer } from './projects-store.js';
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
@@ -211,6 +212,7 @@ function respondWithSchedule(res, extra, reason, options = {}, acted = undefined
 installProjects(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
 installLoops(app, { db, deps: planDeps, now: () => Date.now() });
 installMemories(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal) });
+installUpkeep(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal) });
 
 // ---------- Tasks ----------
 app.get('/api/tasks', (req, res) => {

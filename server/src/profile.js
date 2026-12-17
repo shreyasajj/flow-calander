@@ -39,10 +39,13 @@ export const PROFILE_KEYS = {
   'nudge.lead_minutes': { default: 5, spec: v.integer({ min: 0, max: 30 }) },
   // Projects (8a): how many may be active before Flow asks first. No Settings row.
   'projects.active_limit': { default: 3, spec: v.integer({ min: 1, max: 20 }) },
+  // What is kept up at home (Phase 10): the minutes a day today's few may take. It takes no planned
+  // time: it is said beside the plan. Changed on Tasks, Home; no Settings row.
+  'upkeep.minutes': { default: 25, spec: v.integer({ min: 5, max: 120, step: 5 }) },
 };
 /** Keys that change nothing about where blocks go: what is said about the plan, not the plan. */
 export const NOT_SHAPING = ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue', 'nudge.enabled', 'nudge.lead_minutes',
-  'projects.active_limit'];
+  'projects.active_limit', 'upkeep.minutes'];
 /** Keys whose change alters where blocks may go: a change to one of them replans from scratch (Task 12). */
 export const SHAPE_KEYS = Object.keys(PROFILE_KEYS).filter((key) => !NOT_SHAPING.includes(key));
 
@@ -77,7 +80,7 @@ export function readProfile(db) {
  * Plain values for code: { day_shape, focus: { preferred, min, max }, recovery: { minutes, min },
  * smallTask, utilisation, sleep: { bedtime, minutes }, rollover, transition: { sameContext, fallback,
  * pairs: { 'from>to': minutes } }, margin (percent), session: { extension, restart (minutes),
- * autoContinue }, nudge: { enabled, lead (minutes) }, projects: { limit } }
+ * autoContinue }, nudge: { enabled, lead (minutes) }, projects: { limit }, upkeep: { minutes } }
  */
 export function profileValues(db) {
   const { values, transitions } = readProfile(db);
@@ -99,6 +102,7 @@ export function profileValues(db) {
     session: { extension: get('focus.extension_minutes'), restart: get('focus.restart_minutes'), autoContinue: get('focus.auto_continue') },
     nudge: { enabled: get('nudge.enabled'), lead: get('nudge.lead_minutes') },
     projects: { limit: get('projects.active_limit') },
+    upkeep: { minutes: get('upkeep.minutes') },
   };
 }
 

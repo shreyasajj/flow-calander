@@ -6,6 +6,7 @@
 import { act, quoted, titleOf, IMAGES_KEPT_MS } from './journal.js';
 import { JOURNALED, BOOKKEEPING, columnsOf } from './journal-triggers.js';
 import { changeDays, latestPlanId } from './scheduler.js';
+import { readPlan } from './plan-store.js';
 
 export class UndoError extends Error {
   /** code: 'not_found' | 'not_undoable' | 'already_undone' | 'too_old' | 'moved_on'; why?; blocked?: [{ table, row_id, title, why, fields? }] */
@@ -29,6 +30,12 @@ export const NOTES = [];
  * not given back as it was: it is made again from the rows.
  */
 export const PLAN_INPUTS = [];
+/**
+ * Journaled tables the planner never reads (Phase 10: what is kept up at home, and a tired day). An
+ * act whose every image is of one of them is taken back by its images alone: nothing is planned,
+ * as nothing was planned when it was done.
+ */
+export const NOT_PLANNED = new Set(['upkeep_items', 'day_energy']);
 
 const compared = (row) => Object.keys(row).filter((k) => !BOOKKEEPING.includes(k));
 const same = (a, b) => (a ?? null) === (b ?? null);
@@ -211,24 +218,31 @@ function undoNow(db, id, now, deps) {
   const blocked = compensator ? [] : check(db, images);
   if (blocked.length) throw new UndoError('moved_on', `Not taken back: ${describeBlocked(blocked)} Nothing was changed.`, { blocked });
   const planBefore = entry.plan_before ? JSON.parse(entry.plan_before) : null;
+  /** The act of taking back: its line, the rows put back, and the line marked undone. */
+  const takeBack = () => act(db, {
+    actor: deps.actor,
+    verb: 'journal.undo',
+    summary: `Took back: ${entry.summary}`,
+    entity: entry.entity_type ? { type: entry.entity_type, id: entry.entity_id } : undefined,
+    captureId: deps.captureId,
+    undoOf: entry.id,
+  }, () => {
+    const notes = compensator ? compensator(db, entry, now, deps) ?? [] : apply(db, images, now);
+    // A window taken away by undo forgets the plan its own removal would give back.
+    for (const image of images.filter((i) => i.tbl === 'day_windows' && i.op === 'insert')) db.prepare('DELETE FROM kv WHERE key = ?').run(`day_window_plan:${image.row_id}`);
+    db.prepare('UPDATE journal SET undone_at = ? WHERE id = ?').run(now, entry.id);
+    return notes;
+  }, { makeId: deps.makeId, now: () => now });
+  if (!compensator && images.length && images.every((i) => NOT_PLANNED.has(i.tbl))) {
+    const { value: notes, journal } = takeBack();
+    return { journal, undone: { id: entry.id, summary: entry.summary }, notes: [...notes, ...NOTES.map((note) => note(db, entry, now)).filter(Boolean)], schedule: readPlan(db) };
+  }
   /** Put the rows back and plan: from `plan` (the plan before, given back) or, without it, as any change. */
   const run = (plan) => {
     let notes = [];
     let journal;
     const { schedule } = changeDays(db, now, deps, () => {
-      ({ journal } = act(db, {
-        actor: deps.actor,
-        verb: 'journal.undo',
-        summary: `Took back: ${entry.summary}`,
-        entity: entry.entity_type ? { type: entry.entity_type, id: entry.entity_id } : undefined,
-        captureId: deps.captureId,
-        undoOf: entry.id,
-      }, () => {
-        notes = compensator ? compensator(db, entry, now, deps) ?? [] : apply(db, images, now);
-        // A window taken away by undo forgets the plan its own removal would give back.
-        for (const image of images.filter((i) => i.tbl === 'day_windows' && i.op === 'insert')) db.prepare('DELETE FROM kv WHERE key = ?').run(`day_window_plan:${image.row_id}`);
-        db.prepare('UPDATE journal SET undone_at = ? WHERE id = ?').run(now, entry.id);
-      }, { makeId: deps.makeId, now: () => now }));
+      ({ value: notes, journal } = takeBack());
     }, { plan, reason: 'journal.undo', release: !plan });
     return { journal, notes, schedule };
   };

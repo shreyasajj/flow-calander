@@ -21,6 +21,8 @@ test('the two prompts and what neither holds, in words Settings can show', () =>
     assert.ok(!NEVER_WORDS.some((x) => new RegExp(`\\b${x}\\b`, 'i').test(w)), w);
   }
   assert.ok(NEVER.some((w) => /waits on/.test(w)) && NEVER.some((w) => /remember/.test(w)) && NEVER.some((w) => /description/.test(w)));
+  // Phase 10: what is kept up at home, and how the day feels.
+  assert.ok(NEVER.some((w) => /keep up at home/.test(w)) && NEVER.some((w) => /day feels/.test(w)));
 });
 
 test('an event title as a prompt holds it: no control character, one line, at most 80 characters', () => {

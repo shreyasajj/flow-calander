@@ -200,6 +200,11 @@ const WRITES = {
   'PATCH /memories/x': { leaves: 'act', verb: 'memory.change', call: async () => send('PATCH', `/memories/${(await send('POST', '/memories', { text: 'Gate code 4411.' })).data.memory.id}`, { text: 'Gate code 4412.' }), before: 1 },
   'DELETE /memories/x': { leaves: 'act', verb: 'memory.delete', call: async () => send('DELETE', `/memories/${(await send('POST', '/memories', { text: 'Bins go out Tuesday.' })).data.memory.id}`), before: 1 },
   'DELETE /memories/x?forget=1': { leaves: 'act', verb: 'memory.forget', call: async () => send('DELETE', `/memories/${(await send('POST', '/memories', { text: 'Wifi is on the router.' })).data.memory.id}?forget=1`), before: 1 },
+  // Phase 10: what is kept up at home, each write one act of the owner's.
+  'POST /upkeep': { leaves: 'act', verb: 'upkeep.add', call: () => send('POST', '/upkeep', { name: 'Fridge', every_days: 7, minutes: 10 }) },
+  'PATCH /upkeep/x': { leaves: 'act', verb: 'upkeep.change', call: async () => send('PATCH', `/upkeep/${(await send('POST', '/upkeep', { name: 'Oven', every_days: 7, minutes: 10 })).data.items[0].id}`, { minutes: 15 }), before: 1 },
+  'DELETE /upkeep/x': { leaves: 'act', verb: 'upkeep.delete', call: async () => send('DELETE', `/upkeep/${(await send('POST', '/upkeep', { name: 'Gutters', every_days: 90, minutes: 30 })).data.items[0].id}`), before: 1 },
+  'POST /upkeep/x/done': { leaves: 'act', verb: 'upkeep.done', call: async () => send('POST', `/upkeep/${(await send('POST', '/upkeep', { name: 'Plants', every_days: 3, minutes: 5 })).data.items[0].id}/done`, {}), before: 1 },
   'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
   'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },
 };

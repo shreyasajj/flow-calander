@@ -98,6 +98,7 @@ test('each key refuses what is outside its range', () => {
     'nudge.enabled': ['yes', 1, 'true'],
     'nudge.lead_minutes': [-1, 31, 2.5, '5'],
     'projects.active_limit': [0, 21, 2.5, '3'],
+    'upkeep.minutes': [0, 125, 7, '25'],
   };
   assert.deepEqual(Object.keys(outside), Object.keys(PROFILE_KEYS), 'every key is tried');
   const db = fresh();
@@ -187,6 +188,7 @@ test('profileValues is what the planner is given', () => {
     session: { extension: 30, restart: 10, autoContinue: true },
     nudge: { enabled: true, lead: 5 },
     projects: { limit: 3 },
+    upkeep: { minutes: 25 },
   });
   assert.equal(Object.keys(values.transition.pairs).length, 11);
   assert.equal(values.transition.pairs['errand>*'], 55);
@@ -200,8 +202,9 @@ test('every key either changes where blocks may go or is listed as not doing so'
   // session say how a session goes, and a session is planned from its own row, not from the profile.
   // The two keys of nudges (Phase 7) say when Flow speaks, never where a block goes.
   // The limit on active projects (8a) says when Flow asks, never where a block goes.
+  // The daily budget at home (Phase 10) is said beside the plan; it takes no planned time.
   assert.deepEqual(NOT_SHAPING, ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue', 'nudge.enabled', 'nudge.lead_minutes',
-    'projects.active_limit']);
+    'projects.active_limit', 'upkeep.minutes']);
 });
 
 test('the limit on active projects: 3 unless stated, from 1 to 20; no row until stated; it moves no block (8a)', () => {
@@ -213,6 +216,17 @@ test('the limit on active projects: 3 unless stated, from 1 to 20; no row until 
   write(db, { values: { 'projects.active_limit': 20 } });
   assert.equal(readProfile(db).values['projects.active_limit'].source, 'stated');
   assert.ok(!SHAPE_KEYS.includes('projects.active_limit'));
+});
+
+test('the daily budget at home: 25 unless stated, from 5 to 120 by 5; no row until stated; it moves no block (Phase 10)', () => {
+  const db = fresh();
+  assert.deepEqual(profileValues(db).upkeep, { minutes: 25 });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM profile WHERE key = 'upkeep.minutes'").get().n, 0);
+  write(db, { values: { 'upkeep.minutes': 5 } });
+  assert.deepEqual(profileValues(db).upkeep, { minutes: 5 });
+  write(db, { values: { 'upkeep.minutes': 120 } });
+  assert.equal(readProfile(db).values['upkeep.minutes'].source, 'stated');
+  assert.ok(!SHAPE_KEYS.includes('upkeep.minutes'));
 });
 
 test('the safety margin is a share of the work left, 25 unless stated, from 0 to 100', () => {

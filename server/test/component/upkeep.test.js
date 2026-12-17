@@ -1,0 +1,161 @@
+// Component: what is kept up at home, over HTTP on a real server (docs/superpowers/plans/2026-12-18-phase-10.md,
+// Task 3): the routes' shapes; the starter list offered only while nothing exists; ten items in one
+// act, one bad item writing none; each write one act of the owner's, taken back whole (UP6); no plan
+// stored by any of it or its undo (UP8); reading writes nothing (UP10); no token reaches a route (UP11);
+// the budget in the profile changes the session and plans nothing.
+import { describe, test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { startServer, clearSeed } from '../support/server.js';
+import { UNREACHABLE } from '../support/fakes.js';
+import { STARTER } from '../../src/upkeep.js';
+
+let server;
+const send = (method, p, body) => server.api(p, { method, body });
+const look = (sql, ...args) => {
+  const db = new Database(path.join(server.dataDir, 'flow.db'), { readonly: true });
+  try {
+    return db.prepare(sql).all(...args);
+  } finally {
+    db.close();
+  }
+};
+const revision = async () => (await server.api('/revision')).data.revision;
+const items = () => look('SELECT * FROM upkeep_items ORDER BY rowid');
+/** What a plan stored would change: the plans, the blocks and the newest plan's id. */
+const plan = () => JSON.stringify([look('SELECT id FROM plans ORDER BY rowid'), look('SELECT * FROM schedule_blocks ORDER BY id')]);
+const lines = () => look("SELECT * FROM journal WHERE kind = 'action' ORDER BY rowid");
+const plain = (rows) => rows.map(({ updated_at: _u, ...x }) => x);
+
+before(async () => {
+  server = await startServer({ APP_PASSWORD: 'upkeep-secret' });
+  await clearSeed(server);
+  assert.equal((await send('PUT', '/settings', { ollama: { url: UNREACHABLE, model: 'none' } })).status, 200);
+  // Something planned, so a plan stored would show.
+  assert.equal((await send('POST', '/tasks', { title: 'Write the report', duration_minutes: 120 })).status, 200);
+});
+after(async () => {
+  await server?.stop();
+});
+
+describe('the routes', () => {
+  test('the starter list is offered only while nothing exists; ten items are one act; one bad item writes none', async () => {
+    const empty = await send('GET', '/upkeep');
+    assert.equal(empty.status, 200);
+    assert.deepEqual(Object.keys(empty.data).sort(), ['budget_minutes', 'items', 'load_minutes', 'starter', 'today']);
+    assert.deepEqual([empty.data.budget_minutes, empty.data.load_minutes, empty.data.items], [25, 0, []]);
+    assert.deepEqual(empty.data.starter, STARTER);
+    assert.deepEqual(Object.keys(empty.data.today).sort(), ['budget_minutes', 'done_minutes', 'done_today', 'more_due', 'past', 'session', 'session_minutes']);
+    const plans = plan();
+    const bad = await send('POST', '/upkeep', { items: [...STARTER.slice(0, 9), { name: 'Appliance care', every_days: 90, max_days: 80, minutes: 30 }] });
+    assert.deepEqual([bad.status, bad.data.code, bad.data.fields], [400, 'invalid', { 'items.9.max_days': 'below every_days' }]);
+    assert.deepEqual(items(), [], 'none written');
+    const lineCount = lines().length;
+    const added = await send('POST', '/upkeep', { items: STARTER });
+    assert.equal(added.status, 201);
+    assert.equal(added.data.items.length, 10);
+    assert.deepEqual(Object.keys(added.data.items[0]).sort(), ['days_since', 'due_day', 'every_days', 'id', 'last_done_at', 'max_days', 'minutes', 'name', 'note', 'paused', 'state']);
+    assert.deepEqual(added.data.journal.summary, '10 things to keep up at home added');
+    assert.equal(lines().length, lineCount + 1, 'one act');
+    const list = (await send('GET', '/upkeep')).data;
+    assert.equal(list.starter, undefined, 'not offered once something exists');
+    assert.deepEqual([list.items.length, list.load_minutes], [10, 25]);
+    // Everything is due the day it is made: the session is the most due that fit 25 minutes.
+    assert.ok(list.today.session_minutes <= 25 && list.today.session.length > 0);
+    assert.equal(plan(), plans, 'no plan stored');
+    // Taken back in one undo, and no plan stored then either.
+    const undone = await send('POST', `/journal/${added.data.journal.id}/undo`);
+    assert.equal(undone.status, 200);
+    assert.deepEqual(items(), []);
+    assert.equal(plan(), plans, 'no plan stored by the undo');
+    assert.equal((await send('POST', `/journal/${added.data.journal.id}/undo`)).status, 409, 'a second undo is refused');
+  });
+
+  test('one item: add, change, done, delete, each one act of the owner\'s, each taken back whole (UP6, UP8)', async () => {
+    const plans = plan();
+    const one = await send('POST', '/upkeep', { name: 'Kitchen', every_days: 3, minutes: 10 });
+    assert.equal(one.status, 201);
+    const [k] = one.data.items;
+    assert.deepEqual([k.name, k.max_days, k.state, k.paused, one.data.journal.summary], ['Kitchen', 6, 'due', false, '‘Kitchen’ added']);
+    assert.deepEqual((await send('POST', '/upkeep', { name: 'kitchen', every_days: 3, minutes: 10 })).data.fields, { name: 'taken' });
+    assert.equal((await send('POST', '/upkeep', { name: 'kitchen', every_days: 3, minutes: 10 })).status, 409);
+    assert.deepEqual((await send('POST', '/upkeep', { name: 'Hall', every_days: 3, minutes: 7 })).data.fields, { minutes: 'invalid' });
+    const writes = [
+      ['PATCH', `/upkeep/${k.id}`, { minutes: 15, note: 'the oven too' }, 'upkeep.change', '‘Kitchen’ changed'],
+      ['POST', `/upkeep/${k.id}/done`, {}, 'upkeep.done', '‘Kitchen’ done'],
+      ['DELETE', `/upkeep/${k.id}`, undefined, 'upkeep.delete', '‘Kitchen’ removed'],
+    ];
+    for (const [method, p, body, verb, summary] of writes) {
+      const before = items();
+      const r = await send(method, p, body);
+      assert.equal(r.status, 200, `${method} ${p}`);
+      const line = lines().at(-1);
+      assert.deepEqual([line.verb, line.actor, line.summary, r.data.journal.id], [verb, 'user', summary, line.id]);
+      assert.equal(plan(), plans, `${verb}: no plan stored`);
+      assert.equal((await send('POST', `/journal/${line.id}/undo`)).status, 200);
+      assert.deepEqual(plain(items()), plain(before), `${verb}: every row as it was`);
+      assert.equal(plan(), plans, `${verb}: no plan stored by its undo`);
+      assert.equal((await send('POST', `/journal/${line.id}/undo`)).status, 409);
+      // Done again, for the next write to act on what it left.
+      await send(method, p, body);
+    }
+    assert.equal((await send('PATCH', `/upkeep/${k.id}`, {})).status, 404);
+  });
+
+  test('the shapes of a change and a done; the same values again leave no line', async () => {
+    const { data: { items: [x] } } = await send('POST', '/upkeep', { name: 'Laundry', every_days: 7, minutes: 20 });
+    const changed = await send('PATCH', `/upkeep/${x.id}`, { paused: true });
+    assert.deepEqual(Object.keys(changed.data).sort(), ['item', 'journal']);
+    const count = lines().length;
+    assert.deepEqual((await send('PATCH', `/upkeep/${x.id}`, { paused: true })).data.journal, null);
+    assert.equal(lines().length, count);
+    await send('PATCH', `/upkeep/${x.id}`, { paused: false });
+    const done = await send('POST', `/upkeep/${x.id}/done`, {});
+    assert.deepEqual(Object.keys(done.data).sort(), ['item', 'journal', 'today']);
+    assert.equal(done.data.item.state, 'done_today');
+    assert.ok(!done.data.today.session.some((y) => y.id === x.id), 'it leaves today');
+    const again = await send('POST', `/upkeep/${x.id}/done`, {});
+    assert.deepEqual([again.status, again.data.journal, again.data.already], [200, null, true]);
+    assert.deepEqual((await send('POST', `/upkeep/${x.id}/done`, { at: Date.now() + 3600000 })).data.fields, { at: 'future' });
+    assert.deepEqual((await send('POST', `/upkeep/${x.id}/done`, { at: Date.now() - 3 * 86400000 })).data.fields, { at: 'before' });
+    assert.equal((await send('POST', '/upkeep/nope/done', {})).status, 404);
+    assert.equal(lines().length, count + 2);
+    const removed = await send('DELETE', `/upkeep/${x.id}`);
+    assert.deepEqual(Object.keys(removed.data).sort(), ['journal', 'ok']);
+  });
+
+  test('reading writes nothing (UP10)', async () => {
+    await send('POST', '/upkeep', { name: 'Trash', every_days: 3, minutes: 5 });
+    const rev = await revision();
+    const before = JSON.stringify([items(), lines(), plan()]);
+    for (let i = 0; i < 3; i++) assert.equal((await send('GET', '/upkeep')).status, 200);
+    assert.equal(await revision(), rev);
+    assert.equal(JSON.stringify([items(), lines(), plan()]), before);
+  });
+
+  test('changing the budget replans nothing and changes the session', async () => {
+    await send('POST', '/upkeep', { name: 'Bathroom', every_days: 7, minutes: 20 });
+    const plans = plan();
+    const wide = (await send('GET', '/upkeep')).data.today;
+    assert.equal((await send('PUT', '/profile', { values: { 'upkeep.minutes': 5 } })).status, 200);
+    const narrow = (await send('GET', '/upkeep')).data;
+    assert.equal(narrow.budget_minutes, 5);
+    assert.ok(narrow.today.session_minutes <= 5 && narrow.today.session_minutes < wide.session_minutes, JSON.stringify([wide, narrow.today]));
+    assert.equal(plan(), plans, 'no plan stored');
+    assert.equal((await send('PUT', '/profile', { values: { 'upkeep.minutes': 7 } })).status, 400);
+    await send('PUT', '/profile', { values: { 'upkeep.minutes': null } });
+  });
+
+  test('no token reaches a route of upkeep (UP11)', async () => {
+    const { data: { items: [x] } } = await send('POST', '/upkeep', { name: 'Windows', every_days: 30, minutes: 30 });
+    for (const scopes of [['say'], ['capture'], ['read'], ['notify'], ['say', 'capture', 'read', 'notify']]) {
+      const { data } = await send('POST', '/tokens', { name: `Token ${scopes.join(' ')}`, scopes });
+      for (const [method, p, body] of [['GET', '/upkeep'], ['POST', '/upkeep', { name: 'Hall', every_days: 3, minutes: 5 }], ['PATCH', `/upkeep/${x.id}`, { minutes: 5 }], ['DELETE', `/upkeep/${x.id}`], ['POST', `/upkeep/${x.id}/done`, {}]]) {
+        const r = await server.api(p, { method, body, auth: false, headers: { Authorization: `Bearer ${data.token}` } });
+        assert.equal(r.status, 403, `${scopes} ${method} ${p}`);
+      }
+    }
+    assert.equal(items().find((y) => y.id === x.id).last_done_at, null);
+  });
+});
