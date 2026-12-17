@@ -8,9 +8,17 @@ export const PROJECT_COLORS = ['#6c5ce7', '#00b894', '#e17055', '#0984e3', '#e84
  */
 export const sameProjectName = (a, b) => a.toLowerCase() === b.toLowerCase();
 
-/** The project named `name` (see sameProjectName), created when there is none (active). → the stored row */
+/** States of a project that is over: a task is never filed under one by its name (review H2). */
+export const CLOSED_STATES = new Set(['done', 'dropped']);
+/** Whether a task may be filed under `p` by its name: it is not finished or dropped. */
+export const openByName = (p) => !CLOSED_STATES.has(p.status);
+
+/**
+ * The project named `name` (see sameProjectName) that is not finished or dropped, created when there
+ * is none (active, as a project made with a task always was). → the stored row
+ */
 export function findOrCreateProject(db, name, { makeId, now, pick = Math.random }) {
-  const existing = db.prepare('SELECT * FROM projects ORDER BY created_at').all().find((p) => sameProjectName(p.name, name));
+  const existing = db.prepare('SELECT * FROM projects ORDER BY created_at').all().find((p) => openByName(p) && sameProjectName(p.name, name));
   if (existing) return existing;
   const project = { id: makeId(), name, color: PROJECT_COLORS[Math.floor(pick() * PROJECT_COLORS.length)], created_at: now };
   db.prepare('INSERT INTO projects (id, name, color, created_at) VALUES (@id, @name, @color, @created_at)').run(project);

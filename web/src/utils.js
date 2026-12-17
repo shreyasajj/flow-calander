@@ -343,6 +343,16 @@ export function timeLeft(at, now = Date.now()) {
 }
 
 export const quoted = (title) => `“${title}”`;
+
+/** A project's state as said after its name (review H2): the words of the five states, else the state itself. */
+const STATE_SAID = { paused: 'paused', idea: 'idea', done: 'finished', dropped: 'dropped' };
+/** "Garden (paused)" for a project that is not active; its name alone when active or of a server with no states. */
+export const projectLabel = (p) => (p.status && p.status !== 'active' ? `${p.name} (${STATE_SAID[p.status] ?? p.status})` : p.name);
+const NOT_ACTIVE_SAID = { paused: 'is paused', idea: 'is an idea', done: 'is finished', dropped: 'is dropped' };
+/** Why a task is not planned (review H2): "“Garden” is paused: not planned." `status` of its project. */
+export const notPlannedWords = (name, status) => `${quoted(name)} ${NOT_ACTIVE_SAID[status] ?? 'is not active'}: not planned.`;
+/** The server's `not_planned` of a task (review H2) in words, or null. */
+export const describeNotPlanned = (np) => (np?.project ? notPlannedWords(np.project.name, String(np.reason).replace(/^project_/, '')) : null);
 const capitalise = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** What a reason of a recommendation says, as a phrase (no capital, no stop). */

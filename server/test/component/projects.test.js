@@ -236,3 +236,56 @@ describe('deleting a project', () => {
     await send('DELETE', `/projects/${other.id}`);
   });
 });
+
+describe('a task in a project that is not active (review H2)', () => {
+  test('the task as returned says why it is not planned, only when it is undated and its project is not active', async () => {
+    const p = await project('Flow');
+    const active = await project('Busy');
+    const made = [];
+    try {
+      assert.equal((await send('PATCH', `/projects/${p.id}`, { status: 'paused' })).status, 200);
+      const plain = await task({ title: 'Idle', project_id: p.id });
+      made.push(plain.id);
+      assert.deepEqual(plain.not_planned, { reason: 'project_paused', project: { id: p.id, name: 'Flow' } });
+      const dated = await task({ title: 'Due', project_id: p.id, deadline_ts: Date.now() + 2 * DAY });
+      made.push(dated.id);
+      assert.equal('not_planned' in dated, false, 'a date is planned whatever the state');
+      const mine = await task({ title: 'Mine', project_id: active.id });
+      made.push(mine.id);
+      assert.equal('not_planned' in mine, false);
+      const list = (await server.api('/tasks')).data;
+      assert.deepEqual(list.find((t) => t.id === plain.id).not_planned, { reason: 'project_paused', project: { id: p.id, name: 'Flow' } });
+      assert.equal(list.filter((t) => 'not_planned' in t).length, 1);
+      // Moved into the paused project by an edit: the reply says it; finished, the reason follows.
+      const moved = await send('PATCH', `/tasks/${mine.id}`, { project_id: p.id });
+      assert.equal(moved.data.task.not_planned.reason, 'project_paused');
+      for (const [status, reason] of [['idea', 'project_idea'], ['done', 'project_done'], ['dropped', 'project_dropped']]) {
+        await send('PATCH', `/projects/${p.id}`, { status });
+        assert.equal((await server.api('/tasks')).data.find((t) => t.id === plain.id).not_planned.reason, reason, status);
+      }
+      // Marked done, nothing is said about planning it.
+      const closed = await send('PATCH', `/tasks/${plain.id}`, { status: 'done' });
+      assert.equal('not_planned' in closed.data.task, false);
+    } finally {
+      for (const id of made) await send('DELETE', `/tasks/${id}`);
+      await remove([p.id, active.id]);
+    }
+  });
+
+  test('a new project named like a finished or dropped one is made, never attached to the old one', async () => {
+    const old = await project('Shed');
+    let made;
+    try {
+      await send('PATCH', `/projects/${old.id}`, { status: 'done' });
+      const reply = await send('POST', '/tasks', { title: 'Paint', new_project: 'shed', duration_minutes: 30 });
+      made = reply.data.task;
+      assert.notEqual(made.project_id, old.id);
+      const fresh = (await server.api('/projects')).data.find((x) => x.id === made.project_id);
+      assert.deepEqual([fresh.name, fresh.status], ['shed', 'active']);
+      assert.equal('not_planned' in made, false);
+    } finally {
+      if (made) await send('DELETE', `/tasks/${made.id}`);
+      for (const p of (await server.api('/projects')).data.filter((x) => x.name.toLowerCase() === 'shed')) await send('DELETE', `/projects/${p.id}`);
+    }
+  });
+});

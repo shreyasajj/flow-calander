@@ -71,6 +71,15 @@ describe('happy paths', () => {
     assert.equal((await server.api('/projects')).data.some((p) => p.name.startsWith('Q3 Sprint')), false, 'nothing is created before the task is saved');
   });
 
+  test('a finished project of that name is not matched: a new one is proposed (review H2)', async () => {
+    const { data: old } = await server.api('/projects', { method: 'POST', body: { name: 'Harvest' } });
+    await server.api(`/projects/${old.id}`, { method: 'PATCH', body: { status: 'done' } });
+    ollama.on('POST /api/chat', chatReply(draft({ project: 'harvest' })));
+    const { data } = await aiTask('for the harvest');
+    assert.equal(data.draft.project_id, null);
+    assert.equal(data.draft.new_project, 'harvest');
+  });
+
   test('JSON wrapped in chatter is still understood', async () => {
     ollama.on('POST /api/chat', chatReply(`Sure! Here is the task:\n${draft({ title: 'Book dentist' })}\nAnything else?`));
     assert.equal((await aiTask('book the dentist')).data.draft.title, 'Book dentist');

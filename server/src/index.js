@@ -27,7 +27,7 @@ import { installJournal } from './routes/journal.js';
 import { installFocus } from './routes/focus.js';
 import { installNudges } from './routes/nudges.js';
 import { installProjects } from './routes/projects.js';
-import { addCheckpoint, changeProject, releaseTaskNotes } from './projects-store.js';
+import { addCheckpoint, changeProject, releaseTaskNotes, withNotPlanned } from './projects-store.js';
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
 import { resetMyDay } from './reset.js';
 import { insertEvent, takeTime } from './time-off.js';
@@ -205,7 +205,7 @@ installProjects(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req)
 
 // ---------- Tasks ----------
 app.get('/api/tasks', (req, res) => {
-  res.json(db.prepare('SELECT * FROM tasks ORDER BY created_at').all());
+  res.json(withNotPlanned(db, db.prepare('SELECT * FROM tasks ORDER BY created_at').all()));
 });
 app.post('/api/tasks', (req, res) => {
   const body = req.body || {};
@@ -221,7 +221,7 @@ app.post('/api/tasks', (req, res) => {
       }
       return insertTask(db, fields, { id, now: Date.now() });
     });
-    respondWithSchedule(res, { task: acted.value }, 'task.changed', {}, acted);
+    respondWithSchedule(res, { task: withNotPlanned(db, acted.value) }, 'task.changed', {}, acted);
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
@@ -260,9 +260,9 @@ app.patch('/api/tasks/:id', (req, res) => {
     })();
     if (out.same) {
       res.locals.journaled = true;
-      return res.json({ task: out.same, schedule: readPlan(db), journal: null });
+      return res.json({ task: withNotPlanned(db, out.same), schedule: readPlan(db), journal: null });
     }
-    respondWithSchedule(res, { task: out.task }, 'task.changed', {}, out.acted);
+    respondWithSchedule(res, { task: withNotPlanned(db, out.task) }, 'task.changed', {}, out.acted);
   } catch (e) {
     res.status(400).json({ error: e.message });
   }

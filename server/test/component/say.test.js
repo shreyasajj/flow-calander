@@ -85,6 +85,16 @@ describe('thoughts', () => {
     assert.ok(data.schedule_changes.issues.every((i) => i.task_id === task.id), 'only its own issues');
   });
 
+  test('a task said for a paused project is said not to be planned (review H2)', async () => {
+    const { data: p } = await server.api('/projects', { method: 'POST', body: { name: 'Attic' } });
+    await server.api(`/projects/${p.id}`, { method: 'PATCH', body: { status: 'paused' } });
+    ollama.on('POST /api/chat', items({ title: 'Sort the boxes', project: 'Attic' }));
+    const { data } = await sayIt({ text: 'sort the boxes for the attic', source: 'voice', wait_ms: 3000 });
+    assert.equal(data.spoken, 'Saved. I added 1 task. ‘Attic’ is paused: Sort the boxes is not planned.');
+    for (const t of await tasksTitled('Sort the boxes')) await server.api(`/tasks/${t.id}`, { method: 'DELETE' });
+    await server.api(`/projects/${p.id}`, { method: 'DELETE' });
+  });
+
   test('a thought spoken through /say becomes a task, as through /capture', async () => {
     ollama.on('POST /api/chat', items({ title: 'Book the dentist' }));
     const { status, data } = await sayIt({ text: 'I need to book the dentist', source: 'home_assistant', wait_ms: 3000 });

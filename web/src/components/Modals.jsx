@@ -3,7 +3,7 @@ import { get, post, patch, del } from '../api.js';
 import {
   toLocalInput, fromLocalInput, fmtDuration, fmtDateTime, MIN, describeIssues, durationChoices, mergeEdit,
   PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS, describeRelaxed, describeBlockWhy, describePlaced,
-  fmtWhen, noteParts,
+  fmtWhen, noteParts, projectLabel, notPlannedWords,
 } from '../utils.js';
 
 function Modal({ title, children, onClose }) {
@@ -123,6 +123,10 @@ export function TaskModal({
   // "More" opens by itself for a task that has any of its fields set.
   const [moreOpen] = useState(() => Boolean(form.context || form.travel_before || form.travel_after));
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  // A task in a project that is not active, with no date, is not planned (review H2): said under the
+  // fields, from the project's state (a server from 8a on; an older one sends no state).
+  const chosen = projects.find((p) => p.id === form.project_id);
+  const notPlanned = chosen?.status && chosen.status !== 'active' && !form.deadline && form.status !== 'done' ? notPlannedWords(chosen.name, chosen.status) : null;
   const issue = useMemo(() => task && describeIssues(issues, { ...taskMap, [task.id]: { ...task, version } })
     .find((d) => d.issue.task_id === task.id), [task, issues, taskMap, version]);
   // What the plan relaxed so that this task meets its deadline (a server from P4 on).
@@ -308,7 +312,7 @@ export function TaskModal({
             <select value={form.project_id} onChange={(e) => set('project_id', e.target.value)}>
               <option value="">No project</option>
               {draft?.new_project && <option value={NEW_PROJECT}>＋ New project: {draft.new_project}</option>}
-              {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {projects.map((p) => <option key={p.id} value={p.id}>{projectLabel(p)}</option>)}
             </select>
           </label>
           <label>
@@ -342,6 +346,7 @@ export function TaskModal({
             </select>
           </label>
         </div>
+        {notPlanned && <p className="hint">{notPlanned}</p>}
         {planning && form.deadline && (
           <label className="checkbox-row">
             <input type="checkbox" checked={form.hard} onChange={(e) => set('hard', e.target.checked)} />

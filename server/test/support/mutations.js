@@ -408,6 +408,12 @@ export const MUTATIONS = {
       "const held = new Set([...db.prepare('SELECT task_id FROM focus_sessions WHERE open = 1').all().map((s) => s.task_id), ...Object.keys(rested)]);"]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
   },
+  // Review H2(c): a task made with a project's name is filed under a finished or dropped one again.
+  'a finished project is found by its name': {
+    file: 'projects.test.js',
+    edits: [['src/projects.js', '.find((p) => openByName(p) && sameProjectName(p.name, name));', '.find((p) => sameProjectName(p.name, name));']],
+    must: ['a finished or dropped project is never attached to by name: a new active one is made (review H2)'],
+  },
   'the limit is off by one': {
     file: 'project-properties.test.js',
     edits: [['src/portfolio.js', 'over: active.length >= limit,', 'over: active.length > limit,']],

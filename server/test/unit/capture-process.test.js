@@ -487,6 +487,24 @@ describe('what the reply says about the plan', () => {
     assert.equal(captureReply(db, c.id).spoken, "Saved. I added 1 task. I couldn't find time for Paint the fence yet.");
   });
 
+  test('a task filed under a project that is not active is said not to be planned (review H2)', async () => {
+    const { db, deps, model, capture, rows } = setup();
+    db.prepare("INSERT INTO projects (id, name, color, created_at, status) VALUES ('p', 'Flow', '#123456', 1, 'paused'), ('d', 'Garden', '#123456', 2, 'done')").run();
+    deps.context = () => ({ local: '2030-01-07T09:00', weekday: 'Monday', projects: [{ id: 'p', name: 'Flow' }, { id: 'd', name: 'Garden' }] });
+    model.answer = { items: [entry({ title: 'Paint the fence', project: 'Flow' })] };
+    const c = capture('paint the fence for flow');
+    await processCapture(db, c.id, deps);
+    const [task] = rows('tasks');
+    assert.equal(task.project_id, 'p');
+    // Not in the planner's input: the plan has no health for it.
+    storeWith(db, { now: T0, taskHealth: {} });
+    assert.equal(captureReply(db, c.id).spoken, 'Saved. I added 1 task. ‘Flow’ is paused: Paint the fence is not planned.');
+    model.answer = { items: [entry({ title: 'Rake', project: 'Garden' }), entry({ title: 'Weed', project: 'Flow' }), entry({ title: 'Due', project: 'Flow', deadline: '2030-01-09T17:00' })] };
+    const two = capture('rake and weed');
+    await processCapture(db, two.id, deps);
+    assert.equal(captureReply(db, two.id).spoken, 'Saved. I added 3 tasks. 2 of them are in projects that are not active and are not planned.', 'a dated one is planned whatever the state');
+  });
+
   test('a capture that created no task reports no schedule change', async () => {
     const { db, deps, model, capture } = setup();
     insertTask(db, normalizeTask({ title: 'Someone else' }), { id: 'other', now: T0 });

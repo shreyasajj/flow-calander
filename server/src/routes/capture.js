@@ -17,6 +17,7 @@ import { nudgeStatus } from '../nudge-store.js';
 import { readProfile } from '../profile.js';
 import { quoted, clockOf } from '../journal.js';
 import { actOn, eventsNotHeld } from '../scheduler.js';
+import { withNotPlanned } from '../projects-store.js';
 
 const CODES = { 400: 'invalid_request', 404: 'not_found', 409: 'conflict' };
 const PATHS = ['/api/capture', '/api/captures', '/api/capture-items', '/api/say'];
@@ -234,7 +235,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
         return acted.value;
       },
     });
-    res.json({ item, task, schedule, journal: acted.journal });
+    res.json({ item, task: withNotPlanned(db, task), schedule, journal: acted.journal });
   }));
 
   app.patch('/api/capture-items/:id', handle((req, res) => {

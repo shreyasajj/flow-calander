@@ -10,7 +10,7 @@ import { profileValues } from './profile.js';
 import { quoted } from './journal.js';
 import { planAfter } from './focus-sessions.js';
 import { PROJECT_COLORS } from './projects.js';
-import { STATES, workOf, activityOf, nextTaskOf, limitFacts, overLimitWords, nextOf, resumeOf, resumeView } from './portfolio.js';
+import { STATES, workOf, activityOf, nextTaskOf, limitFacts, overLimitWords, nextOf, resumeOf, resumeView, notPlannedOf } from './portfolio.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MIN = 60 * 1000;
@@ -54,6 +54,22 @@ function viewOf(p, all, blocks) {
     next_task: nextTaskOf(p, all.tasks, blocks),
     last_checkpoint: last ? { id: last.id, at: last.created_at, text: last.text, next: last.next } : null,
   };
+}
+
+/**
+ * Tasks as the API returns them (review H2): an open, undated task of a project that is not active
+ * (and not the open session's) gains `not_planned` ({ reason, project: { id, name } }); every other
+ * task is returned as stored. Takes one task or a list; reads two small tables.
+ */
+export function withNotPlanned(db, tasks) {
+  const list = Array.isArray(tasks) ? tasks : [tasks];
+  const projects = new Map(db.prepare('SELECT id, name, status FROM projects').all().map((p) => [p.id, p]));
+  const held = new Set(db.prepare('SELECT task_id FROM focus_sessions WHERE open = 1').all().map((s) => s.task_id));
+  const out = list.map((t) => {
+    const why = t.project_id ? notPlannedOf(t, projects.get(t.project_id), held) : null;
+    return why ? { ...t, not_planned: why } : t;
+  });
+  return Array.isArray(tasks) ? out : out[0];
 }
 
 /** GET /api/projects: every project, oldest first, with what it holds. Writes nothing. */

@@ -23,6 +23,33 @@ describe('<TaskModal>', () => {
     expect(onSaved).toHaveBeenCalled();
   });
 
+  it('the project list marks projects that are not active, and a task put in one with no date is said not to be planned (review H2)', async () => {
+    installFakeServer({ routes: { 'POST /tasks': { task: { id: 'new' } } } });
+    const states = [
+      { id: 'p1', name: 'Launch', color: '#000', status: 'active' }, { id: 'p2', name: 'Garden', color: '#000', status: 'paused' },
+      { id: 'p3', name: 'Boat', color: '#000', status: 'idea' }, { id: 'p4', name: 'Shed', color: '#000', status: 'done' },
+      { id: 'p5', name: 'Kiln', color: '#000', status: 'dropped' }, { id: 'p6', name: 'Odd', color: '#000', status: 'someday' },
+    ];
+    render(<TaskModal projects={states} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect([...screen.getByLabelText('Project').options].map((o) => o.textContent))
+      .toEqual(['No project', 'Launch', 'Garden (paused)', 'Boat (idea)', 'Shed (finished)', 'Kiln (dropped)', 'Odd (someday)']);
+    expect(screen.queryByText(/not planned/)).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText('Project'), 'p2');
+    expect(screen.getByText('“Garden” is paused: not planned.')).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText('Project'), 'p6');
+    expect(screen.getByText('“Odd” is not active: not planned.')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Deadline'), { target: { value: '2030-04-30T17:00' } });
+    expect(screen.queryByText(/not planned/)).toBeNull();
+  });
+
+  it('an older server\'s projects have no state: the list and the form are as before (review H2)', async () => {
+    installFakeServer();
+    render(<TaskModal projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.selectOptions(screen.getByLabelText('Project'), 'p1');
+    expect([...screen.getByLabelText('Project').options].map((o) => o.textContent)).toEqual(['No project', 'Launch']);
+    expect(screen.queryByText(/not planned/)).toBeNull();
+  });
+
   it('sends every field the user fills in', async () => {
     const server = installFakeServer({ routes: { 'POST /tasks': { task: { id: 'new' } } } });
     render(<TaskModal projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);

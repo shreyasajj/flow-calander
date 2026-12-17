@@ -9,7 +9,7 @@
 import { normalizeItems, summarize } from './extract.js';
 import { readPlan, planStatus } from './plan-store.js';
 import { sameProjectName, PROJECT_COLORS } from './projects.js';
-import { NOTE_MAX } from './projects-store.js';
+import { NOTE_MAX, withNotPlanned } from './projects-store.js';
 
 export const SOURCES = new Set(['app', 'voice', 'share', 'assist_fallback', 'offline', 'api', 'home_assistant']);
 export const MAX_TEXT = 8000;
@@ -333,16 +333,19 @@ const LATE_KINDS = new Set(['hard_deadline_miss', 'window_too_small']);
  * and the titles of those that will be late or have no time planned, for the spoken reply.
  */
 function planNews(db, capture, taskIds) {
-  if (!taskIds.length) return { scheduleChanges: NO_SCHEDULE_CHANGES, risks: { late: [], unplaced: [] } };
+  if (!taskIds.length) return { scheduleChanges: NO_SCHEDULE_CHANGES, risks: { late: [], unplaced: [], notPlanned: [] } };
   const plan = readPlan(db);
   const status = planStatus(db);
   const mine = new Set(taskIds);
   const issues = plan.issues.filter((i) => mine.has(i.task_id));
   const ownReplan = status.reason === 'capture.processed' && status.generated_at >= capture.processed_at;
-  const risks = { late: [], unplaced: [] };
-  const title = db.prepare('SELECT title FROM tasks WHERE id = ?');
+  const risks = { late: [], unplaced: [], notPlanned: [] };
+  const title = db.prepare('SELECT * FROM tasks WHERE id = ?');
   for (const id of taskIds) {
     const task = title.get(id);
+    // Filed under a project that is not active, with no date: not planned, and said so (review H2).
+    const why = task && withNotPlanned(db, task).not_planned;
+    if (why) risks.notPlanned.push({ title: task.title.slice(0, TITLE_SAID), not_planned: why });
     const health = plan.health[id];
     if (!task || !health) continue;
     const said = task.title.slice(0, TITLE_SAID);

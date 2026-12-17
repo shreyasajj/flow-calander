@@ -1,6 +1,7 @@
 // Splitting captured text into items (task, event, idea, note, question). The model proposes;
 // the code here decides what is kept. Pure: no database, no network.
 import { CONTEXTS } from './profile.js';
+import { notPlannedSaid } from './portfolio.js';
 
 export const ITEM_KINDS = ['task', 'event', 'idea', 'note', 'question'];
 export const MAX_ITEMS = 12;
@@ -159,7 +160,7 @@ const joinAnd = (parts) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')}
  * What to say, from what was actually written. `items` are the items kept in the inbox (not
  * turned into tasks), each with its `kind`; `createdTasks` is the number of task rows written.
  */
-export function summarize({ status, items, createdTasks, modelDown, risks = { late: [], unplaced: [] } }) {
+export function summarize({ status, items, createdTasks, modelDown, risks = { late: [], unplaced: [], notPlanned: [] } }) {
   if (status === 'deleted') return 'Saved, then deleted from your inbox.';
   if (status !== 'processed') {
     return modelDown
@@ -177,8 +178,15 @@ export function summarize({ status, items, createdTasks, modelDown, risks = { la
   return `Saved. I kept ${plural(items.length, word)} in your inbox.`;
 }
 
-/** One sentence about created tasks that will be late or have no time planned ('' when none). */
-function riskSentence({ late, unplaced }) {
+/**
+ * One sentence about created tasks that will be late or have no time planned, and one about those
+ * filed under a project that is not active (review H2) ('' when none).
+ */
+function riskSentence({ late, unplaced, notPlanned = [] }) {
+  const filed = notPlannedSaid(notPlanned);
+  return `${timeSentence({ late, unplaced })}${filed ? ` ${filed}` : ''}`;
+}
+function timeSentence({ late, unplaced }) {
   if (late.length === 1) return ` ${late[0]} doesn't fit before its deadline.`;
   if (late.length) return ` ${late.length} of them don't fit before their deadlines.`;
   if (unplaced.length === 1) return ` I couldn't find time for ${unplaced[0]} yet.`;

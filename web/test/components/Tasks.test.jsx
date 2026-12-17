@@ -34,6 +34,15 @@ describe('<Tasks>', () => {
     expect(titles).toEqual(['Write report', 'Mow the lawn', 'Old chore']);
   });
 
+  it('a task the server says is not planned says why; one without the field says nothing (review H2)', () => {
+    const data = sampleData();
+    const [first, ...rest] = data.tasks;
+    setup({ tasks: [{ ...first, not_planned: { reason: 'project_paused', project: { id: 'p1', name: 'Launch' } } }, ...rest] });
+    const row = screen.getByText('Write report').closest('.task-row');
+    expect(within(row).getByText('“Launch” is paused: not planned.')).toBeInTheDocument();
+    expect(within(screen.getByText('Mow the lawn').closest('.task-row')).queryByText(/not planned/)).toBeNull();
+  });
+
   it('warns about tasks that do not fit', () => {
     setup();
     const row = screen.getByText('Mow the lawn').closest('.task-row');

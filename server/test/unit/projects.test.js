@@ -55,3 +55,15 @@ test('the oldest of several matching projects is used', () => {
   db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('old', 'Launch', '#123456', 2)").run();
   assert.equal(findOrCreateProject(db, 'LAUNCH', deps).id, 'old');
 });
+
+test('a finished or dropped project is never attached to by name: a new active one is made (review H2)', () => {
+  const { db, deps, count } = setup();
+  db.prepare("INSERT INTO projects (id, name, color, created_at, status) VALUES ('old', 'Flow', '#123456', 1, 'done'), ('gone', 'Garden', '#123456', 2, 'dropped'), ('rest', 'Paint', '#123456', 3, 'paused')").run();
+  const flow = findOrCreateProject(db, 'flow', deps);
+  assert.notEqual(flow.id, 'old');
+  assert.equal(flow.status, 'active');
+  assert.equal(findOrCreateProject(db, 'Garden', deps).status, 'active', 'a dropped one too');
+  assert.equal(findOrCreateProject(db, 'paint', deps).id, 'rest', 'a paused one is still the project of that name');
+  assert.equal(findOrCreateProject(db, 'FLOW', deps).id, flow.id, 'the new one is found again');
+  assert.equal(count(), 5);
+});

@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { patch } from '../api.js';
-import { fmtDuration, fmtDateTime, describeIssues, describeRelaxed, PRIORITY_LABELS, PRIORITY_COLORS } from '../utils.js';
+import { fmtDuration, fmtDateTime, describeIssues, describeRelaxed, describeNotPlanned, PRIORITY_LABELS, PRIORITY_COLORS } from '../utils.js';
 
 function TaskRow({ task, project, health, issue, relaxed, nextBlock, onEdit, refresh, notify }) {
   const done = task.status === 'done';
@@ -44,6 +44,7 @@ function TaskRow({ task, project, health, issue, relaxed, nextBlock, onEdit, ref
             </span>
           )}
           {!done && relaxed && <span className="hint relaxed-note">{relaxed.join('. ')}</span>}
+          {!done && task.not_planned && <span className="hint">{describeNotPlanned(task.not_planned)}</span>}
           {risk && !issue && (
             <span className="danger">
               ⚠ {health.unscheduledMinutes > 0

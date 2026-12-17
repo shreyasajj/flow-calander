@@ -26,6 +26,30 @@ const OPEN = new Set(['todo', 'in_progress']);
 export const plannable = (task, project, held) => !task.project_id || !project || project.status === 'active' || task.deadline_ts != null || held.has(task.id);
 
 const isOpen = (task) => OPEN.has(task.status);
+
+/**
+ * Why an open task is not planned (review H2), or null: it has no date, its project is not active,
+ * and it is not the open session's (`held`). → { reason: 'project_paused' | 'project_idea' |
+ * 'project_done' | 'project_dropped', project: { id, name } } | null
+ */
+export function notPlannedOf(task, project, held) {
+  if (!isOpen(task) || !project || plannable(task, project, held)) return null;
+  return { reason: `project_${project.status}`, project: { id: project.id, name: project.name } };
+}
+const NOT_ACTIVE_SAID = { paused: 'is paused', idea: 'is an idea', done: 'is finished', dropped: 'is dropped' };
+
+/**
+ * The capture reply's sentence about tasks it filed under a project that is not active: "‘Flow’ is
+ * paused: Paint the fence is not planned." or "2 of them are in projects that are not active and are
+ * not planned." ('' when none). items: [{ title, not_planned }]
+ */
+export function notPlannedSaid(items) {
+  if (!items.length) return '';
+  if (items.length > 1) return `${items.length} of them are in projects that are not active and are not planned.`;
+  const [{ title, not_planned: np }] = items;
+  const status = np.reason.replace(/^project_/, '');
+  return `${q(np.project.name)} ${NOT_ACTIVE_SAID[status] ?? 'is not active'}: ${title} is not planned.`;
+}
 const tasksOf = (project, tasks) => tasks.filter((t) => t.project_id === project.id);
 
 /**
