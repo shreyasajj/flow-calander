@@ -93,7 +93,9 @@ export function loopsOf(facts) {
   }).sort((a, b) => rank(a) - rank(b) || (a.since ?? Infinity) - (b.since ?? Infinity) || (a.task_id < b.task_id ? -1 : 1));
   const firstMark = (p) => MARKS.slice(0, 4).map((k) => p.marks.find((m) => m.kind === k)).find(Boolean) ?? p.marks.find((m) => m.kind === 'nearly_done');
   const resting = tasks.filter((t) => homeById.get(t.id) === 'project_not_active' && !CLOSED.has(facts.notPlanned.get(t.id).reason)).length;
-  const marked = facts.projects.filter((p) => p.marks.length).map((p) => ({ p, m: firstMark(p) }))
+  // Phase 11's marks (no_finish, growing) are said on the project and in the week, not here: a project
+  // with only those is no loose end, as before them.
+  const marked = facts.projects.map((p) => ({ p, m: firstMark(p) })).filter(({ m }) => m)
     .sort((a, b) => (a.m.kind === 'nearly_done') - (b.m.kind === 'nearly_done'));
   const groups = [
     group('dates', [

@@ -613,13 +613,23 @@ function walk(seed) {
           // Some of it done (review L5): a session on one of its tasks, a task completed, minutes done on an open one.
           const worked = workedOn.has(p.id);
           if (!blocked && worked && mine.length >= 1 && mine.length <= 2 && leftAll <= 120) want.push('nearly_done');
+          // Phase 11, from the rows of the last fourteen days: time in focus with nothing finished, else
+          // a project that grows (never beside nearly done).
+          const from = now - 14 * DAY;
+          const focus = Math.floor(db.prepare(`SELECT COALESCE(SUM(f.active_ms), 0) AS ms FROM focus_sessions f JOIN tasks t ON t.id = f.task_id
+            WHERE t.project_id = ? AND f.ended_how IS NOT 'abandoned' AND f.started_at > ? AND f.started_at <= ?`).get(p.id, from, now).ms / MIN);
+          const rows = db.prepare('SELECT status, completed_at, created_at FROM tasks WHERE project_id = ?').all(p.id);
+          const doneRecently = rows.filter((t) => t.status === 'done' && t.completed_at > from && t.completed_at <= now).length;
+          const added = rows.filter((t) => t.created_at > from && t.created_at <= now).length;
+          if (focus >= 300 && doneRecently === 0 && mine.length >= 1) want.push('no_finish');
+          else if (!want.includes('nearly_done') && added >= 4 && added >= 2 * doneRecently) want.push('growing');
           if (!blocked && !worked && mine.length >= 1 && mine.length <= 2 && leftAll <= 120) L.tally('a small project with nothing done yet');
           L.tally('active projects read');
           if (want.includes('no_time_ahead')) L.tally('active projects with no time ahead');
           for (const m of want) L.tally(`a mark: ${m}`);
         }
         assert.deepEqual(p.marks.map((m) => m.kind), want, `${label}: ${p.id} ${p.status}`);
-        assert.ok(p.marks.filter((m) => m.kind !== 'nearly_done').length <= 1, label);
+        assert.ok(p.marks.filter((m) => ['blocked', 'no_next', 'no_time_ahead', 'untouched'].includes(m.kind)).length <= 1, label);
         assert.equal(status.get(p.id).waiting_tasks, mine.filter((t) => waits.has(t.id)).length, `${label}: ${p.id} waiting_tasks`);
       }
     });

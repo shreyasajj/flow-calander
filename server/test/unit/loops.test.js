@@ -127,6 +127,16 @@ test('over the limit is the first project line; marks follow, the first four bef
   assert.equal(loopsOf(facts({ projects: [p('garden', [{ kind: 'no_next', said: 'No next step.' }])] })).said, '‘garden’: no next step.');
 });
 
+test('Phase 11: a project marked only for time with nothing finished, or for growing, is not a loose end here, as before those marks', () => {
+  const p = (id, marks) => ({ id, name: id, marks });
+  const a = loopsOf(facts({
+    projects: [p('kiln', [{ kind: 'no_finish', said: 'Time has gone in and nothing was finished in two weeks.', focus_minutes: 320 }]),
+      p('seeds', [{ kind: 'growing', said: 'Growing: 6 tasks added in two weeks, none done.', added: 6, done: 0 }]),
+      p('garden', [{ kind: 'no_next', said: 'No next step.' }, { kind: 'growing', said: 'Growing: 5 tasks added in two weeks, 2 done.', added: 5, done: 2 }])],
+  }));
+  assert.deepEqual(a.groups.find((g) => g.kind === 'projects').items, [{ project_id: 'garden', name: 'garden', mark: 'no_next', said: 'No next step.' }]);
+});
+
 test('under 60 words whatever is given; no word of the list; begins "I cannot be sure" iff not complete (PJ15, PJ21) — 300 generated cases', () => {
   const never = new RegExp(`\\b(?:${NEVER.join('|')})\\b`, 'i');
   const outside = (text) => text.replace(/‘[^’]*’/g, '‘’');
