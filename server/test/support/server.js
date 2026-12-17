@@ -169,6 +169,27 @@ export async function settled(server, { timeout = 15000 } = {}) {
 }
 
 /**
+ * After a test: drop every capture not yet sorted, waiting or being sorted (written beside the
+ * server; one deleted while the model thinks writes nothing, capture.js), until none is left, then
+ * wait for the start-up pass (settled). A thought left queued by one test (a retry backing off, a
+ * capture sent with wait_ms 0) is otherwise sorted while a later test counts the journal or the
+ * model's calls, and its `capture.sort` line lands in that count.
+ */
+export async function quiet(server) {
+  // Again until none is left: one the loop picked up between the purge and the reading.
+  await waitFor(async () => {
+    const db = new Database(path.join(server.dataDir, 'flow.db'));
+    try {
+      db.prepare("DELETE FROM captures WHERE status != 'processed'").run();
+    } finally {
+      db.close();
+    }
+    return (await server.api('/status')).data.captures.pending === 0;
+  }, { timeout: 15000, interval: 50, what: 'no capture left to sort' });
+  await settled(server);
+}
+
+/**
  * What can move the revision, read beside the server: kv, the journal, the plans, the captures and
  * the nudges. Taken with the first reading of the revision, so a test that finds it moved can name
  * what moved it (a call that must move nothing; the tick and the capture loop run beside it).

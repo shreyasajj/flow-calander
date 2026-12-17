@@ -2,9 +2,9 @@
 // clock) with a fake Ollama: "reset my day", "clear my evening" and "undo that" are carried out
 // without the model, each as one act linked to the sentence, and "undo that" reaches only what was
 // said. Work hours span the whole day, so the outcome does not depend on when the suite runs.
-import { describe, test, before, after, beforeEach } from 'node:test';
+import { describe, test, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer, clearSeed, waitFor, settled, movers, whatMoved } from '../support/server.js';
+import { startServer, clearSeed, waitFor, quiet, movers, whatMoved } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -24,16 +24,6 @@ const send = (method, p, body) => server.api(p, { method, body });
 // Said aloud (source voice): "undo that" reaches only what was said.
 const sayIt = (text, headers) => server.api('/say', { method: 'POST', body: { text, source: 'voice', wait_ms: 3000 }, headers });
 const ahead = (blocks, now) => blocks.filter((b) => b.end_ts > now).map((b) => [b.id, b.task_id, b.start_ts, b.end_ts]).sort();
-/**
- * Nothing left that moves the revision by itself: the thoughts of earlier tests that wait for the
- * model are removed, then the server is let settle (support/server.js settled).
- */
-async function quiet() {
-  for (const c of (await server.api('/captures?limit=200')).data.captures) {
-    if (c.status !== 'processed') await server.api(`/captures/${c.id}`, { method: 'DELETE' });
-  }
-  await settled(server);
-}
 const quarter = (t) => Math.floor(t / (15 * MIN));
 
 before(async () => {
@@ -46,6 +36,9 @@ after(async () => {
   await server?.stop();
   await ollama?.stop();
 });
+// Nothing a test leaves queued is sorted during the next one: its line would land in that test's
+// count, and its model call in that test's calls.
+afterEach(() => quiet(server));
 beforeEach(async () => {
   ollama.reset();
   for (const t of (await server.api('/tasks')).data) await send('DELETE', `/tasks/${t.id}`);
@@ -356,7 +349,7 @@ describe('projects and notes by voice (8a)', () => {
   test('"where was I" writes nothing but its command row', async () => {
     const p = await project('Garden', { status: 'active', force: true });
     await send('POST', '/checkpoints', { text: 'Dug the beds. Next: plant the bulbs.', project_id: p.id });
-    const counts = () => look("SELECT (SELECT COUNT(*) FROM journal) AS j, (SELECT COUNT(*) FROM checkpoints) AS c, (SELECT COUNT(*) FROM captures) AS k, (SELECT value FROM kv WHERE key = 'revision') AS r")[0];
+    const counts = () => look("SELECT (SELECT COUNT(*) FROM journal WHERE verb != 'capture.sort') AS j, (SELECT COUNT(*) FROM checkpoints) AS c, (SELECT COUNT(*) FROM captures) AS k, (SELECT value FROM kv WHERE key = 'revision') AS r")[0];
     const before = counts();
     const said = await sayIt('where was I on garden');
     assert.equal(said.status, 200);
@@ -456,7 +449,7 @@ describe('waiting and the open loops by voice (8b)', () => {
   test('"am I forgetting anything" writes nothing but its command row, and says it cannot be sure while a thought is unsorted', async () => {
     ollama.on('POST /api/chat', { hang: true });
     const thought = await server.api('/capture', { method: 'POST', body: { text: 'something to sort later', wait_ms: 0 } });
-    const count = () => read((db) => db.prepare("SELECT (SELECT COUNT(*) FROM captures) AS captures, (SELECT COUNT(*) FROM journal) AS journal, (SELECT COUNT(*) FROM tasks) AS tasks").get());
+    const count = () => read((db) => db.prepare("SELECT (SELECT COUNT(*) FROM captures) AS captures, (SELECT COUNT(*) FROM journal WHERE verb != 'capture.sort') AS journal, (SELECT COUNT(*) FROM tasks) AS tasks").get());
     const before = count();
     const { status, data } = await sayIt('am I forgetting anything');
     assert.equal(status, 200);
@@ -620,7 +613,7 @@ describe('a tired day, said (Phase 10 Task 7)', () => {
   test('"I want something easy" stores a command row and nothing else (UP10)', async () => {
     await send('POST', '/tasks', { title: 'Pay the invoice', duration_minutes: 15, min_chunk_minutes: 15 });
     // The capture loop and the tick run beside the test: wait until neither can move the revision.
-    await quiet();
+    await quiet(server);
     const moving = movers(server);
     const rev = (await server.api('/revision')).data.revision;
     const before = JSON.stringify([actions(), plans(), energy()]);

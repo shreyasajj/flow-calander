@@ -2,13 +2,13 @@
 // line with what it changed and answers with it; any other write that changed rows leaves one audit
 // line that names no value; the writes journal.js leaves out (sign-in, the model, the words said,
 // read marks) leave none. The route table here must name every write the server registers.
-import { describe, test, before, after } from 'node:test';
+import { describe, test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { startServer, clearSeed, waitFor, settled, movers as moversOf, whatMoved } from '../support/server.js';
+import { startServer, clearSeed, waitFor, settled, quiet, movers as moversOf, whatMoved } from '../support/server.js';
 import { startFake, UNREACHABLE } from '../support/fakes.js';
 import { registeredRoutes } from '../support/routes.js';
 import { JOURNALED } from '../../src/journal-triggers.js';
@@ -28,6 +28,8 @@ before(async () => {
   await clearSeed(server);
   await server.api('/settings', { method: 'PUT', body: { ollama: { url: ollama.url, model: 'test-model' } } });
 });
+// Nothing a test leaves queued is sorted during the next one (its line would land in that test's count).
+afterEach(() => quiet(server));
 after(async () => {
   await server?.stop();
   await ollama?.stop();
@@ -390,12 +392,15 @@ describe('what a line says', () => {
     const start = count();
     const { data } = await send('POST', '/schedule/replan', { fresh: true });
     assert.ok(data.schedule.blocks.find((b) => b.task_id === second.id).start_ts < before.start_ts, 'the gap is closed');
-    const [line] = lines().slice(start);
-    assert.deepEqual([line.verb, line.undoable, line.plan_id, data.journal.id], ['plan.fresh', 1, data.schedule.planId, line.id]);
+    // Counted by verb: a thought sorted beside the test adds its own line (capture.sort), not a plan's.
+    const plans = () => lines().slice(start).filter((l) => l.verb.startsWith('plan.'));
+    const extra = () => lines().slice(start).map((l) => l.verb).join(', ');
+    const [line] = plans();
+    assert.deepEqual([line.verb, line.undoable, line.plan_id, data.journal.id], ['plan.fresh', 1, data.schedule.planId, line.id], `lines since: ${extra()}`);
     assert.equal(JSON.parse(read((db) => db.prepare('SELECT plan_before FROM journal WHERE id = ?').get(line.id).plan_before)).blocks.find((b) => b.task_id === second.id).start_ts, before.start_ts);
     const again = await send('POST', '/schedule/replan', { fresh: true });
     assert.equal(again.data.journal, null, 'nothing moved the second time');
-    assert.equal(count(), start + 1);
+    assert.equal(plans().length, 1, `lines since: ${extra()}`);
   });
 
   test('a buddy adding a task is an act of the buddy', async () => {
