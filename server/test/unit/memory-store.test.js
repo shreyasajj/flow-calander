@@ -43,11 +43,31 @@ test('add: one act whose line holds none of the words; the text trimmed, as give
   refused(() => addMemory(db, NOW, { text: 'ok', source: 'model' }, who, deps), 'invalid');
   refused(() => addMemory(db, NOW, { text: 7 }, who, deps), 'invalid');
   refused(() => addMemory(db, NOW, undefined, who, deps), 'invalid');
-  assert.equal(addMemory(db, NOW, { text: 'x'.repeat(2000), project_id: null, source: 'said', capture_id: 'c1' }, who, deps).memory.text.length, 2000);
+  assert.equal(addMemory(db, NOW, { text: 'x'.repeat(2000), project_id: null, source: 'said' }, { ...who, captureId: 'c1' }, deps).memory.text.length, 2000);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal').get().n, lines + 1);
   const undone = undo(db, journal.id, NOW + 1000, { ...deps, ...who });
   assert.equal(undone.undone.id, journal.id);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memories WHERE text LIKE ?').get(`%${MARK}%`).n, 0);
+});
+
+test('review L4: a capture_id given must be a thought with an item in the inbox; forget removes only the sentences that made or changed it', () => {
+  const { db, deps, who } = setup();
+  const capture = db.prepare("INSERT INTO captures (id, text, source, status, attempts, bad_outputs, next_attempt_at, created_at, kind) VALUES (?, ?, 'voice', 'processed', 0, 0, 1, 1, ?)");
+  capture.run('thought', 'the plumber is Ann', 'capture');
+  db.prepare("INSERT INTO capture_items (id, capture_id, position, kind, title, detail, fields, status, created_at) VALUES ('i1', 'thought', 0, 'note', 'The plumber is Ann', '', '{}', 'open', 1)").run();
+  capture.run('bare', 'a thought with no item', 'capture');
+  capture.run('other', 'pause the garden project', 'command');
+  for (const bad of [5, { id: 'thought' }, 'nope', 'bare', 'other']) refused(() => addMemory(db, NOW, { text: 'The plumber is Ann', capture_id: bad }, who, deps), 'invalid');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memories').get().n, 0);
+  const { memory } = addMemory(db, NOW, { text: 'The plumber is Ann', capture_id: 'thought' }, who, deps);
+  assert.equal(db.prepare('SELECT capture_id FROM memories WHERE id = ?').get(memory.id).capture_id, 'thought');
+  // A row written before the check, naming a command that did not make it: forgetting leaves that command.
+  const { memory: old } = addMemory(db, NOW, { text: 'Old words' }, who, deps);
+  db.prepare("UPDATE memories SET capture_id = 'other' WHERE id = ?").run(old.id);
+  forgetMemory(db, NOW + 1, old.id, who, deps);
+  assert.ok(db.prepare("SELECT 1 FROM captures WHERE id = 'other'").get(), 'an unrelated command stays');
+  forgetMemory(db, NOW + 2, memory.id, who, deps);
+  assert.ok(db.prepare("SELECT 1 FROM captures WHERE id = 'thought'").get(), 'a thought of the inbox stays');
 });
 
 test('from an inbox item: the item is applied in the same act, and one undo gives both back', () => {
@@ -144,6 +164,7 @@ test('forget (AS10): the row, its images and the command it came from go; the li
   assert.throws(() => undo(db, db.prepare("SELECT id FROM journal WHERE verb = 'memory.add'").get().id, NOW + 3, { ...deps, ...who }));
   refused(() => forgetMemory(db, NOW, said.memory.id, who, deps), 'not_found');
   // From an inbox thought: the thought is left.
+  db.prepare("INSERT INTO capture_items (id, capture_id, position, kind, title, detail, fields, status, created_at) VALUES ('ti', 'thought', 0, 'note', 'The alarm', '', '{}', 'open', 1)").run();
   const kept = addMemory(db, NOW, { text: 'kept words here', capture_id: 'thought' }, who, deps);
   forgetMemory(db, NOW, kept.memory.id, who, deps);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM captures WHERE id = 'thought'").get().n, 1);

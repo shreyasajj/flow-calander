@@ -50,7 +50,11 @@ function projectOf(db, value) {
  * who = { actor, captureId }. → { memory, journal }
  */
 export function addMemory(db, now, body, who, deps) {
-  const { kind = 'note', project_id: project = null, source = 'typed', capture_id: captureId = who.captureId ?? null, item_id: itemId } = body ?? {};
+  const { kind = 'note', project_id: project = null, source = 'typed', capture_id: given, item_id: itemId } = body ?? {};
+  // A capture named in the body is a thought of the owner's inbox (one with an item), never a command
+  // or anything else (review L4); the sentence said is the caller's own (who.captureId).
+  if (given !== undefined && (typeof given !== 'string' || !db.prepare("SELECT 1 FROM captures c WHERE c.id = ? AND c.kind != 'command' AND EXISTS (SELECT 1 FROM capture_items i WHERE i.capture_id = c.id)").get(given))) throw invalid('capture_id');
+  const captureId = given ?? who.captureId ?? null;
   let item = null;
   if (itemId !== undefined) {
     item = typeof itemId === 'string' ? db.prepare('SELECT * FROM capture_items WHERE id = ?').get(itemId) : undefined;
@@ -159,7 +163,8 @@ export function forgetMemory(db, now, id, who, deps) {
     db.prepare("DELETE FROM journal_changes WHERE tbl = 'memories' AND row_id = ?").run(id);
     const forgotten = db.prepare("UPDATE journal SET undoable = 0, why_not = 'forgotten' WHERE id = ? AND (verb LIKE 'memory.%' OR NOT EXISTS (SELECT 1 FROM journal_changes WHERE entry_id = ?))");
     for (const line of new Set(images.map((i) => i.entry_id))) forgotten.run(line, line);
-    for (const captureId of sentences) db.prepare("DELETE FROM captures WHERE id = ? AND kind = 'command'").run(captureId);
+    // Only a sentence that made or changed this memory (a line about it names it): never another command (review L4).
+    for (const captureId of sentences) db.prepare("DELETE FROM captures WHERE id = ? AND kind = 'command' AND id IN (SELECT capture_id FROM journal WHERE entity_type = 'memory' AND entity_id = ?)").run(captureId, id);
     const journal = note(db, { actor: who.actor, kind: 'action', verb: 'memory.forget', summary: SUMMARIES.forget(), entity: { type: 'memory', id } }, clock(deps, now));
     return { journal };
   })();

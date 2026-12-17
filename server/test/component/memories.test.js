@@ -138,6 +138,17 @@ describe('"remember that …" on every path', () => {
   });
 });
 
+describe('a capture named when remembering (review L4)', () => {
+  test('one that is not a string, or not a thought of the inbox, is refused with 400 and writes nothing', async () => {
+    const before = look('SELECT COUNT(*) AS n FROM memories')[0].n;
+    for (const bad of [5, 'nope']) {
+      const r = await send('POST', '/memories', { text: 'Some words to keep', capture_id: bad });
+      assert.deepEqual([r.status, r.data.code, r.data.fields], [400, 'invalid', { capture_id: 'invalid' }]);
+    }
+    assert.equal(look('SELECT COUNT(*) AS n FROM memories')[0].n, before);
+  });
+});
+
 describe('a page after the last one seen (review L8)', () => {
   test('before and before_id read on from that memory; before alone as before; before_id alone is refused', async () => {
     for (const t of ['tie alpha', 'tie bravo', 'tie charlie']) await send('POST', '/memories', { text: t });
