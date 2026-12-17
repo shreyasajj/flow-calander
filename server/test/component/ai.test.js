@@ -14,7 +14,8 @@ const draft = (fields = {}) => JSON.stringify({
   title: 'Finish pricing deck', description: '', priority: 'high', duration_minutes: 120,
   deadline: null, project: null, category: 'work', ...fields,
 });
-const aiTask = (text) => server.api('/ai/task', { method: 'POST', body: { text } });
+// The task draft is the dialog's (/ai/assist): a model reply with no other action is a task (review B3).
+const aiTask = (text) => server.api('/ai/assist', { method: 'POST', body: { messages: [{ role: 'user', content: text ?? '' }] } });
 const transcribe = (body, type = 'audio/webm') => fetch(`${server.url}/api/ai/transcribe`, { method: 'POST', headers: { 'Content-Type': type }, body })
   .then(async (r) => ({ status: r.status, data: await r.json() }));
 const setUrls = (o, w) => server.api('/settings', { method: 'PUT', body: { ollama: { url: o, model: 'test-model' }, whisper: { url: w, model: 'small' } } });
@@ -34,6 +35,13 @@ beforeEach(async () => {
 });
 
 describe('happy paths', () => {
+  test('review B3: the old task route answers a plain refusal and never reaches the model', async () => {
+    const r = await server.api('/ai/task', { method: 'POST', body: { text: 'call mum' } });
+    assert.deepEqual([r.status, r.data.code], [410, 'gone']);
+    assert.match(r.data.error, /^This version of Flow no longer drafts a task this way/);
+    assert.equal(ollama.calls.length, 0);
+  });
+
   test('text becomes a task draft; the model gets the schema, the text and today\'s date', async () => {
     ollama.on('POST /api/chat', chatReply(draft()));
     const { status, data } = await aiTask('finish the pricing deck, two hours, high priority');
@@ -45,7 +53,7 @@ describe('happy paths', () => {
     const req = ollama.calls[0].json;
     assert.equal(req.model, 'test-model');
     assert.equal(req.stream, false);
-    assert.deepEqual(req.format.required, ['title', 'description', 'priority', 'duration_minutes', 'deadline', 'project', 'category']);
+    for (const field of ['title', 'description', 'priority', 'duration_minutes', 'deadline', 'project', 'category']) assert.ok(req.format.required.includes(field), field);
     assert.equal(req.messages[1].content, 'finish the pricing deck, two hours, high priority');
     assert.match(req.messages[0].content, new RegExp(`Current local date and time: ${new Date().toISOString().slice(0, 10)}`));
   });
@@ -278,7 +286,7 @@ describe('happy paths: formats and defaults', () => {
       await own.api('/settings', { method: 'PUT', body: { ollama: { url: '', model: '' }, whisper: { url: whisper.url, model: '' } } });
       ollama.on('POST /api/chat', chatReply(draft()));
       whisper.on('POST /v1/audio/transcriptions', { json: { text: 'hi' } });
-      assert.equal((await own.api('/ai/task', { method: 'POST', body: { text: 'x' } })).status, 200);
+      assert.equal((await own.api('/ai/assist', { method: 'POST', body: { messages: [{ role: 'user', content: 'x' }] } })).status, 200);
       assert.equal(ollama.calls[0].json.model, 'env-model');
       await fetch(`${own.url}/api/ai/transcribe`, { method: 'POST', headers: { 'Content-Type': 'audio/webm' }, body: new Uint8Array(100) });
       assert.match(whisper.calls[0].text, /name="model"\r\n\r\nenv-whisper/);

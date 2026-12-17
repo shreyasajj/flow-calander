@@ -25,11 +25,15 @@ test('Ollama connection test lists the model', { timeout: 30000 }, async (t) => 
 
 test('natural language becomes a valid task draft', { timeout: 180000 }, async (t) => {
   if (!server) return t.skip('OLLAMA_URL not set');
-  const { status, data } = await server.api('/ai/task', {
+  // Through the dialog's route: /api/ai/task is gone (review B3).
+  const { status, data } = await server.api('/ai/assist', {
     method: 'POST',
-    body: { text: 'I need to finish the pricing deck for the launch by Friday, about two hours, it is high priority' },
+    body: { messages: [{ role: 'user', content: 'Add a task: I need to finish the pricing deck for the launch by Friday, about two hours, it is high priority' }] },
   });
   assert.equal(status, 200, JSON.stringify(data));
+  // A model may ask first; when it drafts, the draft is the shape the UI relies on.
+  if (data.type === 'question') return t.skip(`the model asked: ${data.question}`);
+  assert.equal(data.type, 'task', JSON.stringify(data));
   const d = data.draft;
   // A small model's wording varies; the contract is the shape the UI relies on.
   assert.equal(typeof d.title, 'string');

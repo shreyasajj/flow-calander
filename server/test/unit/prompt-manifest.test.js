@@ -67,3 +67,39 @@ test('every file that sends anything is on the list', () => {
   walk(src);
   assert.deepEqual(files.sort(), Object.keys(SENDS).sort());
 });
+
+/**
+ * Every call of the model in src (`chat(` in ai.js, `chatJson(` anywhere but its definition), each with
+ * the prompt of the manifest it sends (review B3). A call the manifest lacks fails here.
+ */
+const MODEL_CALLS = [
+  { file: 'ai.js', within: 'assist', prompt: 'draft' },
+  { file: path.join('routes', 'capture.js'), within: 'chatJson', prompt: 'sort' },
+];
+
+test('every call of the model sends a prompt of the manifest, and every prompt is sent somewhere', () => {
+  const calls = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith('.js')) {
+        const lines = fs.readFileSync(p, 'utf8').split('\n');
+        lines.forEach((line, i) => {
+          const call = /(?<![\w.])(?:await\s+)?(chat|chatJson)\(/.exec(line);
+          if (!call || /^\s*(?:export\s+)?(?:async\s+)?function\b/.test(line) || /^\s*\/\/|^\s*\*/.test(line)) return;
+          // The function the call is made in: the nearest "function name(" above it.
+          const above = lines.slice(0, i + 1).reverse().map((l) => /function\s+(\w+)\s*\(/.exec(l)).find(Boolean);
+          const file = path.relative(src, p);
+          // ai.js's own chat() wraps chatJson; its callers are what is counted there.
+          if (file === 'ai.js' && call[1] === 'chatJson' && above?.[1] === 'chat') return;
+          calls.push({ file, within: file === 'ai.js' ? above?.[1] : call[1] });
+        });
+      }
+    }
+  };
+  walk(src);
+  assert.deepEqual(calls.map((c) => `${c.file} ${c.within}`).sort(), MODEL_CALLS.map((c) => `${c.file} ${c.within}`).sort());
+  for (const c of MODEL_CALLS) assert.ok(PROMPTS[c.prompt], c.prompt);
+  assert.deepEqual([...new Set(MODEL_CALLS.map((c) => c.prompt))].sort(), Object.keys(PROMPTS).sort());
+});

@@ -13,7 +13,7 @@ import { tickNudges, legacyList, markRead, clearList, pruneNudges, answerNudge, 
 import { trustProxySetting, listenOptions, tickOptions } from './config.js';
 import { givenAddress } from './attendance.js';
 import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape, blockUid } from './sync.js';
-import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
+import { assist, testOllama, transcribeAudio, synthesizeSpeech, testWhisper, aiSettings, localNow } from './ai.js';
 import { listEvents, getSeries, repeatInfo, seriesFromEvent, seriesDay, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
 import { trimTrailingSlashes, isLocalAddress } from './url.js';
 import { PROMPTS, NEVER } from './prompt-manifest.js';
@@ -551,16 +551,9 @@ app.get('/api/ai/sent', (req, res) => {
   });
 });
 
-app.post('/api/ai/task', async (req, res) => {
-  const text = req.body?.text?.trim();
-  if (!text) return res.status(400).json({ error: 'Text is required' });
-  try {
-    const draft = await parseTaskFromText(text);
-    res.json({ draft });
-  } catch (e) {
-    res.status(502).json({ error: `Could not reach the AI model: ${e.message}` });
-  }
-});
+// Review B3: no page calls this since 2026-12-03, but an app build from before then may. It answers a
+// plain refusal (the old page shows the error's words) and sends nothing to the model.
+app.post('/api/ai/task', (req, res) => res.status(410).json({ error: 'This version of Flow no longer drafts a task this way. Use the dialog, or update the app.', code: 'gone' }));
 // Conversational capture: { messages: [{ role: 'user' | 'assistant', content }] }, ending
 // with the user. Answers with a question, a task or event draft, or changes to an event.
 app.post('/api/ai/assist', async (req, res) => {

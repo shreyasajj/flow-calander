@@ -7,40 +7,6 @@ import { assistOptions } from './config.js';
 import { cleanTitle } from './prompt-manifest.js';
 import { sameProjectName, openByName } from './projects.js';
 
-const SCHEMA = {
-  type: 'object',
-  properties: {
-    title: { type: 'string', description: 'Short imperative task name' },
-    description: { type: 'string', description: 'Extra details from the request, empty string if none' },
-    priority: { type: 'string', enum: ['asap', 'high', 'medium', 'low'] },
-    duration_minutes: { type: 'integer', description: 'Estimated working time in minutes' },
-    deadline: {
-      type: ['string', 'null'],
-      description: "Deadline as local time 'YYYY-MM-DDTHH:MM', or null if none was mentioned",
-    },
-    project: { type: ['string', 'null'], description: 'Project/sprint name this belongs to, or null' },
-    category: { type: 'string', enum: ['work', 'personal'], description: 'Life area this task belongs to' },
-  },
-  required: ['title', 'description', 'priority', 'duration_minutes', 'deadline', 'project', 'category'],
-};
-
-function systemPrompt(projects) {
-  const { local, weekday } = localNow();
-  return `You turn a spoken or typed request into a structured task for a scheduling calendar.
-Current local date and time: ${local} (${weekday}).
-Existing projects (also called sprints): ${projects.length ? projects.map((p) => p.name).join(', ') : '(none)'}.
-
-Rules:
-- title: short and imperative (e.g. "Write quarterly report").
-- description: any extra context worth keeping; empty string if none.
-- priority: "asap" only if clearly urgent; otherwise infer high/medium/low; default "medium".
-- duration_minutes: estimate realistically if not stated (simple errand 15-30, focused work 60-120). Round to a multiple of 15, minimum 15.
-- deadline: resolve relative phrases ("by Friday", "tomorrow evening", "end of month") against the current date above. Use 17:00 when only a day is given. null if no deadline is implied.
-- project: match one of the existing projects case-insensitively if the request refers to it; if the user names a new project/sprint, return that new name; otherwise null.
-- category: "personal" for home, family, errands, chores, health, hobbies and social life (these get scheduled into evenings/weekends); "work" for job and professional tasks (scheduled into work hours). Default "work" only when clearly job-related, otherwise judge from context.
-Respond with JSON only.`;
-}
-
 /** Ollama and Whisper settings; empty values fall back to the server's defaults (OLLAMA_URL etc.). */
 export function aiSettings() {
   const s = getSettings();
@@ -108,12 +74,6 @@ function toTaskDraft(parsed, text, projects) {
     category: parsed.category === 'personal' ? 'personal' : 'work',
   };
   return new_project ? { ...draft, new_project } : draft;
-}
-
-export async function parseTaskFromText(text) {
-  const projects = db.prepare('SELECT * FROM projects ORDER BY created_at').all();
-  const parsed = await chat(systemPrompt(projects), [{ role: 'user', content: text }], SCHEMA);
-  return toTaskDraft(parsed, text, projects);
 }
 
 // ---------- Assistant: create tasks or events, change events, or ask ----------
