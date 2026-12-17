@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { post } from '../api.js';
+import { noteIdFor } from '../capture.js';
 import { describeSession, describeSessionEnded, describeRefusal, costsAHardDate, activeMinutes, fmtMinutes, describeResume, quoted, MIN } from '../utils.js';
 
 const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
@@ -32,9 +33,9 @@ const drafts = () => readJson(DRAFTS_KEY, {});
  * Keep the words of a note field for its session on this device (review M2): typed words outlive
  * going offline, the thirty minutes and OK. Empty words remove the draft.
  */
-export function keepDraft(subject, text) {
+export function keepDraft(subject, text, sent) {
   const all = drafts();
-  if (text.trim()) all[subject.id] = { subject: all[subject.id]?.subject ?? subject, text, at: Date.now() };
+  if (text.trim()) all[subject.id] = { ...all[subject.id], subject: all[subject.id]?.subject ?? subject, text, at: Date.now(), ...(sent ? { sent } : {}) };
   else delete all[subject.id];
   sessionStorage.setItem(DRAFTS_KEY, JSON.stringify(all));
 }
@@ -57,9 +58,14 @@ export function sessionToNote(ended, now) {
   return subject;
 }
 
-/** Words for a session's note (the phone's Note that could not be sent): kept as its draft (review M3). */
-export function noteWordsFor(sessionId, text) {
-  if (sessionId && text) keepDraft({ id: sessionId }, `${draftOf(sessionId)}${draftOf(sessionId) ? '\n' : ''}${text}`);
+/**
+ * Words for a session's note (the phone's Note that could not be sent): kept as its draft (review M3),
+ * with the id the phone sent them with (review M9), so Keep on the same words cannot keep them twice.
+ */
+export function noteWordsFor(sessionId, text, noteId) {
+  if (!sessionId || !text) return;
+  const before = draftOf(sessionId);
+  keepDraft({ id: sessionId }, before ? `${before}\n${text}` : text, !before && noteId ? { text, id: noteId } : undefined);
 }
 const closeNote = (id) => sessionStorage.setItem(NOTE_CLOSED_KEY, JSON.stringify([...closedNotes(), id].slice(-20)));
 
@@ -91,7 +97,10 @@ function NoteAfter({ subject, focus, onKept, offline = false }) {
     setBusy(true);
     setError(null);
     try {
-      await post('/checkpoints', { text, session_id: subject.id, task_id: subject.task_id, source: 'typed' });
+      // Sent again after a lost reply, the same words go with the same id, kept in the draft (review M9).
+      const sent = noteIdFor(drafts()[subject.id]?.sent, text);
+      keepDraft(subject, text, sent);
+      await post('/checkpoints', { id: sent.id, text, session_id: subject.id, task_id: subject.task_id, source: 'typed' });
       keepDraft(subject, '');
       closeNote(subject.id);
       onKept(true);

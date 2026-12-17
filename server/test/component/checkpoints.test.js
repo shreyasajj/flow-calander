@@ -101,6 +101,23 @@ describe('checkpoints', () => {
     assert.deepEqual(await everything(), before);
   });
 
+  test('a note sent again with its id after a lost reply is kept once; another text under that id is refused (review M9)', async () => {
+    const before = read((db) => db.prepare('SELECT COUNT(*) AS n FROM checkpoints').get().n);
+    const body = { id: 'note-7f3a9c21', text: 'Halfway through the proxy.', task_id: task.id };
+    const first = await send('POST', '/checkpoints', body);
+    assert.equal(first.status, 201, JSON.stringify(first.data));
+    assert.equal(first.data.id, 'note-7f3a9c21');
+    const again = await send('POST', '/checkpoints', { ...body, text: '  Halfway through the proxy. ' });
+    assert.equal(again.status, 200, JSON.stringify(again.data));
+    assert.deepEqual([again.data.id, again.data.journal, again.data.repeated], ['note-7f3a9c21', null, true]);
+    const other = await send('POST', '/checkpoints', { ...body, text: 'Something else.' });
+    assert.deepEqual([other.status, other.data.code], [409, 'id_taken']);
+    const bad = await send('POST', '/checkpoints', { ...body, id: 'x' });
+    assert.deepEqual([bad.status, bad.data.code, bad.data.fields], [400, 'invalid_request', { id: 'invalid' }]);
+    assert.equal(read((db) => db.prepare('SELECT COUNT(*) AS n FROM checkpoints').get().n), before + 1);
+    await send('DELETE', `/checkpoints/${first.data.id}`);
+  });
+
   test('reading writes nothing (PJ10)', async () => {
     const kept = (await send('POST', '/checkpoints', { text: 'Next step: the docs.', project_id: project.id })).data;
     const before = await everything();

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { EventModal, ProjectModal } from '../../src/components/Modals.jsx';
 import UndoBar from '../../src/components/UndoBar.jsx';
@@ -205,7 +205,7 @@ describe('<ProjectModal> with notes (a server from 8a on)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
     await waitFor(() => expect(list()).toEqual(['Next time I need to send it.', 'Wrote the intro.', 'Picked a theme.']));
     expect(field).toHaveValue('');
-    expect(sentTo(server, 'POST', '/checkpoints')).toEqual([{ project_id: 'p1', text: 'Next time I need to send it.' }]);
+    expect(sentTo(server, 'POST', '/checkpoints')).toEqual([{ id: expect.stringMatching(/^[0-9a-f]{32}$/), project_id: 'p1', text: 'Next time I need to send it.' }]);
     expect(screen.getByText(/Note kept for ‘Launch’/)).toBeInTheDocument();
     const second = within(document.querySelectorAll('.project-notes li')[1]);
     await userEvent.click(second.getByRole('button', { name: 'Edit' }));
@@ -242,6 +242,27 @@ describe('<ProjectModal> with notes (a server from 8a on)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
     expect(await screen.findByText("Couldn't keep the note: Invalid text")).toBeInTheDocument();
     expect(screen.getByLabelText('Leave a note')).toHaveValue('x');
+  });
+
+  it('Keep sends once while a sending is on its way; sent again after a failure, the same words carry the same id (review M9)', async () => {
+    let release;
+    let reply = () => new Promise((resolve) => { release = () => resolve(new Response('', { status: 502 })); });
+    const server = installFakeServer({ routes: { 'GET /checkpoints': { checkpoints: [] }, 'POST /checkpoints': (req) => reply(req) } });
+    render(<ProjectModal project={project} canProjects onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.type(screen.getByLabelText('Leave a note'), 'Halfway.');
+    const keep = screen.getByRole('button', { name: 'Keep' });
+    await userEvent.click(keep);
+    expect(keep).toBeDisabled();
+    await userEvent.click(keep);
+    expect(sentTo(server, 'POST', '/checkpoints')).toHaveLength(1);
+    act(() => release());
+    await waitFor(() => expect(keep).toBeEnabled());
+    reply = (req) => ({ ...note('c9', req.body.text, NOW), journal: null, repeated: true });
+    await userEvent.click(keep);
+    await waitFor(() => expect(screen.getByLabelText('Leave a note')).toHaveValue(''));
+    const ids = server.calls.filter((c) => c.method === 'POST' && c.path === '/checkpoints').map((c) => c.body.id);
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(ids[0]);
   });
 
   it('notes that cannot be read say so; a note that cannot be changed or deleted says why', async () => {

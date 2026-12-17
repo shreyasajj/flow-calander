@@ -299,13 +299,22 @@ function subjectNow(db, now) {
 const nameFor = (db, row) => (row.project_id ? db.prepare('SELECT name FROM projects WHERE id = ?').get(row.project_id).name
   : db.prepare('SELECT title FROM tasks WHERE id = ?').get(row.task_id).title);
 
+/** A note's id made by the client, so a request sent again after a lost reply keeps it once (review M9). */
+const CLIENT_ID = /^[A-Za-z0-9_-]{8,64}$/;
+
 /**
  * POST /api/checkpoints: the owner's words, kept whole, with the sentence that is the next step. One
- * act; no replan. → { checkpoint, journal }; throws ProjectError (invalid_request, needs_subject, not_found)
+ * act; no replan. A client's `id` already kept with the same words is that note again, with nothing
+ * written (`repeated: true`). → { checkpoint, journal, repeated? }; throws ProjectError (invalid_request,
+ * needs_subject, not_found, id_taken)
  */
 export function addCheckpoint(db, now, deps, body, who) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw invalid('body');
   const text = noteText(body.text);
+  if (body.id != null && (typeof body.id !== 'string' || !CLIENT_ID.test(body.id))) throw invalid('id');
+  const kept = body.id != null ? checkpointOf(db, body.id) : null;
+  if (kept && kept.text === text) return { checkpoint: kept, journal: null, repeated: true };
+  if (kept) throw new ProjectError('id_taken', 'Another note has this id');
   for (const key of ['project_id', 'task_id', 'session_id', 'capture_id']) if (body[key] != null && typeof body[key] !== 'string') throw invalid(key);
   const source = body.source ?? 'typed';
   if (!SOURCES.includes(source)) throw invalid('source');
@@ -334,7 +343,7 @@ export function addCheckpoint(db, now, deps, body, who) {
     sessionId = found.session_id;
   }
   const row = {
-    id: deps.makeId(), project_id: projectId, task_id: task?.id ?? null, session_id: sessionId, capture_id: body.capture_id ?? null,
+    id: body.id ?? deps.makeId(), project_id: projectId, task_id: task?.id ?? null, session_id: sessionId, capture_id: body.capture_id ?? null,
     text, next: nextOf(text), source, created_at: now, updated_at: now,
   };
   const { journal } = actOn(db, {

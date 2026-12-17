@@ -2,7 +2,7 @@
 // three buttons, what is behind More, a refused extension, and a session changed elsewhere.
 // Dates are local and the clock is fixed, so these pass at any hour and in any zone.
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, act, cleanup } from '@testing-library/react';
+import { render, screen, act, cleanup, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Session, { noteWordsFor } from '../../src/components/Session.jsx';
 import UndoBar from '../../src/components/UndoBar.jsx';
@@ -15,6 +15,7 @@ const session = (over = {}) => ({
   id: 's1', task_id: 't1', title: 'Write report', state: 'running', pause_kind: null, ended_how: null, started_at: at(13), planned_end: at(16),
   until: at(16), paused_at: null, ended_at: null, active_minutes: 60, extended_minutes: 0, continued_minutes: 0, planned: true, step_minutes: 30, held: true, rest_until: null, ...over,
 });
+const NOT_KEPT_WORDS = 'Flow could not reach the server. The note was not kept; the words are here to send.';
 const journal = (summary, undoable = true) => ({ id: `j-${summary}`, summary, undoable });
 const conflict = (code) => () => new Response(JSON.stringify({ error: 'changed', code }), { status: 409, headers: { 'Content-Type': 'application/json' } });
 
@@ -235,7 +236,7 @@ describe('<Session> where it was left (a server from 8a on, can.projects)', () =
     await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
     expect(await screen.findByText(/Note kept for ‘Launch’/)).toBeInTheDocument();
     expect(field()).toBeNull();
-    expect(server.calls.filter((c) => c.path === '/checkpoints').map((c) => c.body)).toEqual([{ text: 'Next time I need to send it.', session_id: 's1', task_id: 't1', source: 'typed' }]);
+    expect(server.calls.filter((c) => c.path === '/checkpoints').map((c) => c.body)).toEqual([{ id: expect.stringMatching(/^[0-9a-f]{32}$/), text: 'Next time I need to send it.', session_id: 's1', task_id: 't1', source: 'typed' }]);
     expect(onChanged).toHaveBeenLastCalledWith(null);
     rerender({ session: null, ended: null, now: Date.now() });
     expect(field()).toBeNull();
@@ -312,7 +313,7 @@ describe('<Session> where it was left (a server from 8a on, can.projects)', () =
     expect(field().labels[0]).toHaveTextContent('Where did you leave “Write report”? (optional)');
     await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
     await screen.findByText(/Note kept/);
-    expect(server.calls.filter((c) => c.path === '/checkpoints').map((c) => c.body)).toEqual([{ text: 'Halfway through the intro.', session_id: 's2', task_id: 't1', source: 'typed' }]);
+    expect(server.calls.filter((c) => c.path === '/checkpoints').map((c) => c.body)).toEqual([{ id: expect.stringMatching(/^[0-9a-f]{32}$/), text: 'Halfway through the intro.', session_id: 's2', task_id: 't1', source: 'typed' }]);
     // Kept: the words are gone with the field.
     cleanup();
     show({ canProjects: true, session: null, ended: null, now: Date.now() });
@@ -366,7 +367,7 @@ describe('<Session> where it was left (a server from 8a on, can.projects)', () =
     expect(field().labels[0]).toHaveTextContent('Where did you leave “Write report”? (optional)');
     await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
     await screen.findByText(/Note kept/);
-    expect(server.calls.filter((c) => c.path === '/checkpoints').map((c) => c.body)).toEqual([{ text: 'Stuck on the parser.\nTry the other grammar.', session_id: 's1', task_id: 't1', source: 'typed' }]);
+    expect(server.calls.filter((c) => c.path === '/checkpoints').map((c) => c.body)).toEqual([{ id: expect.stringMatching(/^[0-9a-f]{32}$/), text: 'Stuck on the parser.\nTry the other grammar.', session_id: 's1', task_id: 't1', source: 'typed' }]);
     expect(field()).toBeNull();
     // Words for another session than the one open wait under it too, as they came.
     noteWordsFor('s0', 'Left at page 3.');
@@ -374,6 +375,29 @@ describe('<Session> where it was left (a server from 8a on, can.projects)', () =
     show({ canProjects: true, readOnly: true });
     expect(field()).toHaveValue('Left at page 3.');
     expect(field().labels[0]).toHaveTextContent('Where did you leave it? (optional)');
+  });
+
+  it('a reply lost on the way: Keep again sends the same id, also from a page drawn again; other words, another id (review M9)', async () => {
+    let reply = offline();
+    const server = installFakeServer({ routes: { 'POST /checkpoints': (req) => reply(req) } });
+    const lapsed = session({ id: 's2', state: 'ended', ended_how: 'lapsed', ended_at: at(13, 50), noted: false });
+    show({ canProjects: true, session: null, ended: lapsed });
+    await userEvent.type(field(), 'Halfway.');
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    await screen.findByText(NOT_KEPT_WORDS);
+    cleanup();
+    show({ canProjects: true, session: null, ended: lapsed });
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    await userEvent.type(field(), ' Then lunch.');
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    const ids = server.calls.filter((c) => c.path === '/checkpoints').map((c) => c.body.id);
+    expect(ids).toHaveLength(3);
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[0]);
+    reply = (req) => ({ id: req.body.id, ...req.body, journal: null, repeated: true });
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    await waitFor(() => expect(field()).toBeNull());
+    expect(server.calls.filter((c) => c.path === '/checkpoints').at(-1).body.id).toBe(ids[2]);
   });
 
   it('an older server: no line, no field; asked to, the field takes the focus', async () => {

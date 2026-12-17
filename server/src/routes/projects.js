@@ -6,7 +6,7 @@ import {
   addCheckpoint, changeCheckpoint, removeCheckpoint, listCheckpoints, readResume,
 } from '../projects-store.js';
 
-const STATUS = { invalid_request: 400, needs_subject: 400, not_found: 404, over_limit: 409 };
+const STATUS = { invalid_request: 400, needs_subject: 400, not_found: 404, over_limit: 409, id_taken: 409 };
 
 /** A refused request as its status and body. */
 function refusal(res, e) {
@@ -57,8 +57,8 @@ export function installProjects(app, { db, deps, now, actorOf }) {
     res.json({ checkpoints: listCheckpoints(db, { project_id: projectId, task_id: taskId, limit }) });
   }));
   app.post('/api/checkpoints', run((req, res) => {
-    const { checkpoint, journal } = addCheckpoint(db, now(), deps, req.body, who(req));
-    res.status(201).json({ ...checkpoint, journal });
+    const { checkpoint, journal, repeated } = addCheckpoint(db, now(), deps, req.body, who(req));
+    res.status(repeated ? 200 : 201).json({ ...checkpoint, journal, ...(repeated ? { repeated } : {}) });
   }));
   app.patch('/api/checkpoints/:id', run((req, res) => {
     const { checkpoint, journal } = changeCheckpoint(db, now(), deps, req.params.id, req.body, who(req));

@@ -2490,12 +2490,12 @@ describe('<App> projects (a server from 8a on)', () => {
     const server = installFakeServer({ data: withProjects(), routes: { 'POST /checkpoints': (req) => ({ id: 'c2', ...req.body, journal: { id: 'j1', summary: 'Note kept', undoable: true } }) } });
     render(<App />);
     await screen.findByRole('heading', { level: 1, name: 'Today' });
-    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'checkpoint', session_id: 's4', text: 'Left at the parser.' } })); });
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'checkpoint', session_id: 's4', text: 'Left at the parser.', note_id: 'phone-note-0001' } })); });
     const field = await screen.findByLabelText('Where did you leave it? (optional)');
     await waitFor(() => expect(field).toHaveFocus());
     expect(field).toHaveValue('Left at the parser.');
     await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
-    await waitFor(() => expect(server.calls.filter((c) => c.path === '/checkpoints' && c.method === 'POST').map((c) => c.body)).toEqual([{ text: 'Left at the parser.', session_id: 's4', source: 'typed' }]));
+    await waitFor(() => expect(server.calls.filter((c) => c.path === '/checkpoints' && c.method === 'POST').map((c) => c.body)).toEqual([{ id: 'phone-note-0001', text: 'Left at the parser.', session_id: 's4', source: 'typed' }]));
   });
 
   it('?do=checkpoint opens Today with the note field focused when a session ended lately, else the Projects tab', async () => {

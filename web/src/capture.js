@@ -14,6 +14,12 @@ export function newKey() {
 }
 
 /**
+ * The id a note is sent with (review M9): the same while its words are, so a note sent again after a
+ * lost reply is kept once; new words, a new id. `last`: { text, id } of the last sending, or null.
+ */
+export const noteIdFor = (last, text) => (last?.text === text ? last : { text, id: newKey() });
+
+/**
  * Send text to the capture endpoint. `capturedAt` (epoch ms) is when the words were said, for a
  * capture that waited on this device.
  * @returns {Promise<{ where: 'server', reply: object }>}  reply = the envelope

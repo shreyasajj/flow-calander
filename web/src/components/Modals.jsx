@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { get, post, patch, del } from '../api.js';
+import { noteIdFor } from '../capture.js';
 import {
   toLocalInput, fromLocalInput, fmtDuration, fmtDateTime, MIN, describeIssues, durationChoices, mergeEdit,
   PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS, describeRelaxed, describeBlockWhy, describePlaced,
@@ -770,17 +771,25 @@ function ProjectNotes({ projectId, focus }) {
   const [failedToLoad, setFailedToLoad] = useState(false);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const sent = useRef(null); // { text, id } of the last sending (review M9)
   const load = useCallback(() => get(`/checkpoints?project_id=${encodeURIComponent(projectId)}&limit=20`)
     .then((r) => setNotes(r.checkpoints), () => setFailedToLoad(true)), [projectId]);
   useEffect(() => { load(); }, [load]);
+  // One sending at a time, and the same words again after a lost reply carry the same id (review M9).
   const keep = async () => {
+    if (busy) return;
+    setBusy(true);
     setError('');
+    sent.current = noteIdFor(sent.current, text);
     try {
-      await post('/checkpoints', { project_id: projectId, text });
+      await post('/checkpoints', { id: sent.current.id, project_id: projectId, text });
       setText('');
       load();
     } catch (e) {
       setError(failed(e, 'keep the note'));
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -791,7 +800,7 @@ function ProjectNotes({ projectId, focus }) {
         <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} autoFocus={focus} />
       </label>
       <div className="inline-row">
-        <button type="button" className="btn small" disabled={!text.trim()} onClick={keep}>Keep</button>
+        <button type="button" className="btn small" disabled={busy || !text.trim()} onClick={keep}>Keep</button>
       </div>
       {error && <div className="error">{error}</div>}
       {failedToLoad && <p className="hint">Couldn't load the notes</p>}
