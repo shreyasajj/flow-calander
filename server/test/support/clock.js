@@ -1,0 +1,13 @@
+// A fixed clock for a server process a test starts on a data directory it built with a stored plan
+// (the tests of an upgrade). Built and started at the real time, such a test depends on the hour and
+// the weekday it is run at; pinned, it answers the same whenever it is run.
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+
+const PRELOAD = pathToFileURL(path.resolve(import.meta.dirname, 'pinned-clock.mjs')).href;
+
+/** The environment that starts a server (startServer's env) with its clock at `at`, running on from there. */
+export function pinnedClock(at) {
+  return { FLOW_TEST_NOW: String(at), NODE_OPTIONS: `--import=${PRELOAD}` };
+}
+

@@ -17,9 +17,16 @@ import { computePlan, planInput } from '../../src/scheduler.js';
 import { storePlan } from '../../src/plan-store.js';
 import { writeProfile } from '../../src/profile.js';
 import { ids } from '../support/plan-corpus.js';
+import { pinnedClock } from '../support/clock.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
+/**
+ * The instant every data directory here is built at, and the server's clock starts from
+ * (support/clock.js): a Wednesday morning. Built at the real time, what the planner placed and what
+ * the first pass said depended on the hour and the weekday the test ran at.
+ */
+const NOW = Date.UTC(2026, 11, 16, 10, 30);
 const BEFORE = 13;
 
 /** Run `fn` with the server's planning zone (UTC). */
@@ -34,7 +41,7 @@ function inUtc(fn) {
   }
 }
 
-/** A data directory at schema 13 with its plan made three hours ahead, armed for nudges an hour ago. */
+/** A data directory at schema 13 with no task to start for three hours and its plan made now, armed for nudges an hour ago. */
 function schemaThirteen(dayShape) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-projects-compat-'));
   const db = new Database(path.join(dataDir, 'flow.db'));
@@ -43,9 +50,9 @@ function schemaThirteen(dayShape) {
   db.prepare("INSERT INTO settings (key, value) VALUES ('app', ?)").run(JSON.stringify({ horizonDays: 5 }));
   db.prepare("INSERT INTO settings (key, value) VALUES ('seeded', '1')").run();
   writeProfile(db, { values: { day_shape: dayShape } }, { now: 0 });
-  const now = Date.now();
+  const now = NOW;
   db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p1', 'Home', '#123456', 1), ('p2', 'Flow', '#654321', 2)").run();
-  const insert = db.prepare('INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, project_id, created_at) VALUES (?, ?, ?, ?, 30, ?, ?, ?, 1)');
+  const insert = db.prepare(`INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, project_id, earliest_start_ts, created_at) VALUES (?, ?, ?, ?, 30, ?, ?, ?, ${now + 3 * H}, 1)`);
   insert.run('w1', 'Report', 'work', 300, now + 2 * 24 * H, 'hard', 'p1');
   insert.run('w2', 'Slides', 'work', 600, null, 'soft', null);
   insert.run('w3', 'Proxy', 'work', 240, null, 'soft', 'p2');
@@ -55,14 +62,14 @@ function schemaThirteen(dayShape) {
     .run(now - 3 * H, now - 2 * H, now - 2 * H, now - 2 * H, now - 3 * H, now - 3 * H);
   db.prepare("INSERT INTO kv (key, value) VALUES ('nudges_armed_at', ?)").run(String(now - H));
   const deps = { getSettings: () => ({ horizonDays: 5 }), makeId: ids('old-') };
-  // The plan of 7b's planner: today's, on an upgraded copy in memory of the same rows (every project
+  // The plan of 7b's planner: at NOW, on an upgraded copy in memory of the same rows (every project
   // there active), stored in the old database.
   const image = db.serialize();
   image[18] = 1; // the file is in WAL mode; the copy in memory reads it as a rollback journal file
   image[19] = 1;
   const upgraded = new Database(image);
   migrate(upgraded, MIGRATIONS);
-  const plan = inUtc(() => computePlan(upgraded, now + 3 * H, deps));
+  const plan = inUtc(() => computePlan(upgraded, now, deps));
   storePlan(db, plan, { reason: 'task.created', now, durationMs: 1, makeId: ids('plan-') });
   db.prepare('UPDATE schedule_blocks SET locked = 1 WHERE id = (SELECT id FROM schedule_blocks ORDER BY start_ts LIMIT 1)').run();
   const taskIds = inUtc(() => planInput(upgraded, now + 3 * H, deps).tasks.map((t) => t.id).sort());
@@ -93,7 +100,7 @@ for (const dayShape of [false, true]) {
     try {
       const before = dump(dataDir);
       assert.equal(before.version, BEFORE);
-      const server = await startServer({}, { dataDir });
+      const server = await startServer(pinnedClock(now), { dataDir });
       let blocks;
       try {
         blocks = (await server.api('/schedule')).data.blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked }));

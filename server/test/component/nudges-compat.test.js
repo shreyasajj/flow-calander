@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, waitFor } from '../support/server.js';
+import { pinnedClock } from '../support/clock.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { computePlan } from '../../src/scheduler.js';
@@ -22,10 +23,17 @@ import { ids } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
+/**
+ * The instant every data directory here is built at, and the server's clock starts from
+ * (support/clock.js): a Wednesday morning. Built at the real time, what the planner placed and what
+ * the first pass said depended on the hour and the weekday the test ran at.
+ */
+const NOW = Date.UTC(2026, 11, 16, 10, 30);
 
 /**
  * A data directory at schema 10 with rows in every table an act can touch, three messages and its stored
- * plan, made as if at `planAhead` ms from now (0: now; later: its first block starts no sooner).
+ * plan, made at NOW. With `planAhead`, no task may start sooner than that many ms from NOW (its earliest
+ * start), so the plan begins no sooner and start-up's replan at NOW finds the same plan.
  */
 function schemaTen(dayShape, { planAhead = 0 } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-nudges-compat-'));
@@ -35,12 +43,13 @@ function schemaTen(dayShape, { planAhead = 0 } = {}) {
   db.prepare("INSERT INTO settings (key, value) VALUES ('app', ?)").run(JSON.stringify({ horizonDays: 5 }));
   db.prepare("INSERT INTO settings (key, value) VALUES ('seeded', '1')").run();
   writeProfile(db, { values: { day_shape: dayShape } }, { now: 0 });
-  const now = Date.now();
+  const now = NOW;
   db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p1', 'Home', '#123456', 1)").run();
-  const insert = db.prepare('INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, project_id, created_at) VALUES (?, ?, ?, ?, 30, ?, ?, ?, 1)');
-  insert.run('w1', 'Report', 'work', 300, now + 2 * 24 * H, 'hard', 'p1');
-  insert.run('w2', 'Slides', 'work', 600, null, 'soft', null);
-  insert.run('p2', 'Garden', 'personal', 180, null, 'soft', 'p1');
+  const insert = db.prepare('INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, project_id, earliest_start_ts, created_at) VALUES (?, ?, ?, ?, 30, ?, ?, ?, ?, 1)');
+  const from = planAhead ? now + planAhead : null;
+  insert.run('w1', 'Report', 'work', 300, now + 2 * 24 * H, 'hard', 'p1', from);
+  insert.run('w2', 'Slides', 'work', 600, null, 'soft', null, from);
+  insert.run('p2', 'Garden', 'personal', 180, null, 'soft', 'p1', from);
   db.prepare('INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES (?, ?, ?, ?, 1)').run('e1', 'Dentist', now + 26 * H, now + 27 * H);
   db.prepare("INSERT INTO focus_sessions (id, task_id, state, open, ended_how, started_at, planned_end, until, ended_at, settled_at, created_at) VALUES ('f1', 'w2', 'ended', NULL, 'stopped', ?, ?, ?, ?, ?, ?)")
     .run(now - 3 * H, now - 2 * H, now - 2 * H, now - 2 * H, now - 3 * H, now - 3 * H);
@@ -59,7 +68,7 @@ function schemaTen(dayShape, { planAhead = 0 } = {}) {
   const upgraded = new Database(image);
   migrate(upgraded, MIGRATIONS);
   try {
-    storePlan(db, computePlan(upgraded, now + planAhead, deps), { reason: 'task.created', now, durationMs: 1, makeId: ids('plan-') });
+    storePlan(db, computePlan(upgraded, now, deps), { reason: 'task.created', now, durationMs: 1, makeId: ids('plan-') });
   } finally {
     if (own === undefined) delete process.env.TZ;
     else process.env.TZ = own;
@@ -103,7 +112,7 @@ for (const dayShape of [false, true]) {
     try {
       const before = dump(dataDir);
       assert.equal(before.version, 10);
-      const server = await startServer({}, { dataDir });
+      const server = await startServer(pinnedClock(NOW), { dataDir });
       let blocks;
       let said;
       try {
@@ -133,7 +142,7 @@ test('the messages that were in the list are in it after, in the same order, rea
   const dataDir = schemaTen(false);
   try {
     const old = dump(dataDir).rows.notifications;
-    const server = await startServer({}, { dataDir });
+    const server = await startServer(pinnedClock(NOW), { dataDir });
     try {
       const { status, data } = await server.api('/notifications');
       assert.equal(status, 200);
@@ -149,14 +158,14 @@ test('the messages that were in the list are in it after, in the same order, rea
 
 for (const dayShape of [false, true]) {
   test(`a database from before plans the same blocks after 012, and says and withdraws nothing by the upgrade (day shape ${dayShape ? 'on' : 'off'})`, async () => {
-    // The stored plan starts three hours ahead, whatever the time of day: nothing of it comes due while the
-    // test runs, so the upgrade can be held to saying nothing at all.
+    // No task starts for three hours, so neither does the stored plan: nothing of it comes due while the
+    // test runs, and the upgrade can be held to saying nothing at all.
     const dataDir = schemaTen(dayShape, { planAhead: 3 * H });
     try {
       // Schema 11, armed, with a leave waiting for the dentist and one said for an earlier meeting.
       const db = new Database(path.join(dataDir, 'flow.db'));
       migrate(db, MIGRATIONS.slice(0, 11));
-      const now = Date.now();
+      const now = NOW;
       db.prepare("INSERT INTO kv (key, value) VALUES ('nudges_armed_at', ?)").run(String(now - H));
       const e1 = db.prepare("SELECT start_ts FROM events WHERE id = 'e1'").get().start_ts;
       const nudge = db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, sent_at, created_at, updated_at)
@@ -165,7 +174,7 @@ for (const dayShape of [false, true]) {
       db.close();
       const before = dump(dataDir);
       assert.equal(before.version, 11);
-      const server = await startServer({}, { dataDir });
+      const server = await startServer(pinnedClock(NOW), { dataDir });
       let blocks;
       try {
         blocks = (await server.api('/schedule')).data.blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked }));
@@ -192,7 +201,7 @@ for (const dayShape of [false, true]) {
 
 for (const dayShape of [false, true]) {
   test(`a database with a declined event keeps every block where it was at the first replan after this version (8a E2, day shape ${dayShape ? 'on' : 'off'})`, async () => {
-    // Schema 13 (7b), its dentist declined at the last sync and its plan made around it three hours ahead.
+    // Schema 13 (7b), its dentist declined at the last sync and its plan made around it, no task starting for three hours.
     const dataDir = schemaTen(dayShape, { planAhead: 3 * H });
     try {
       const db = new Database(path.join(dataDir, 'flow.db'));
@@ -200,7 +209,7 @@ for (const dayShape of [false, true]) {
       db.prepare("UPDATE events SET own_partstat = 'DECLINED' WHERE id = 'e1'").run();
       db.close();
       const stored = readOnly(dataDir, (d) => d.prepare('SELECT id, start_ts, end_ts, locked FROM schedule_blocks ORDER BY start_ts').all());
-      const server = await startServer({}, { dataDir });
+      const server = await startServer(pinnedClock(NOW), { dataDir });
       try {
         const blocks = (await server.api('/schedule')).data.blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked }));
         assert.deepEqual(blocks.sort((a, b) => a.start_ts - b.start_ts), stored, 'the start-up replan moves no block');
