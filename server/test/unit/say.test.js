@@ -452,6 +452,16 @@ test('"clear my evening" with a hard date in it is refused by voice; force is ne
   assert.equal(v.lines('time.off').length, 0);
 });
 
+test('review L2: a memory that cannot be kept is noted without its words', async () => {
+  const v = voiced();
+  v.deps.memoryAdd = () => { throw new Error('disk'); };
+  const { status } = await v.call('remember that the safe code is quokka-8812');
+  assert.equal(status, 500);
+  const lines = v.db.prepare('SELECT kind, verb, summary FROM journal').all();
+  assert.deepEqual(lines, [{ kind: 'failure', verb: 'memory.add', summary: 'Could not remember something said' }]);
+  assert.ok(!JSON.stringify(lines).includes('quokka'));
+});
+
 test('a command that cannot be carried out is said, noted with its verb, and nothing else is written', async () => {
   const v = voiced();
   const plan = v.blocks();

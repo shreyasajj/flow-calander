@@ -178,7 +178,9 @@ function commandReply(db, request, capture, duplicate, actor, deps, changesFrom,
     return { status: 200, changesFrom, ask, keep, answered: commanded === 'choice', body: replyEnvelope({ spoken, capture: stored, results, ...(scheduleChanges ? { scheduleChanges } : {}) }) };
   } catch {
     if (verb) {
-      note(db, { actor, verb, summary: `Could not carry out ‘${capture.text}’`, captureId: capture.id }, { makeId: deps.makeId, now: deps.now });
+      // A line about a memory holds none of its words (AS10), not even a failed one (review L2).
+      const summary = verb.startsWith('memory.') ? 'Could not remember something said' : `Could not carry out ‘${capture.text}’`;
+      note(db, { actor, verb, summary, captureId: capture.id }, { makeId: deps.makeId, now: deps.now });
       return failed(stored, "I couldn't do that just now. Nothing was changed.", 'Could not do that');
     }
     const [spoken, error] = commanded === 'day_start' ? ["I couldn't start your day just now.", 'Could not start the day']
