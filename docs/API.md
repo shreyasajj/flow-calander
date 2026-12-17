@@ -294,6 +294,13 @@ Behaviour:
    - `projects` ("what are my projects", "what am I working on", "how many projects …"): "3 active: ‘A’, ‘B’ and ‘C’. 2 paused. 4 ideas." (counts plural-aware).
    - `project_pause` ("pause (the) project X", "put X on hold"), `project_activate` ("activate project X", "resume (the) project X"; "… anyway" activates past the limit, as `force`): `PATCH /api/projects/:id { status }` (§4g.2). At the limit the refusal is the limit's `said` and "Say ‘activate project X anyway’, or pause one first." Of projects sharing a name, the one whose state fits is meant (pausing: an active one; activating: one that is not; a note or "where was I": one not finished or dropped); with several fitting, nothing changes and it says so ("There are 2 projects called ‘Kiln’. Rename one in Flow to tell them apart. Nothing was changed."; review).
    - A `say` token may say all of these; it reaches none of the routes of §4g.
+6f. From 8b, waiting and the open loops (§4h) by voice (`server/src/intents.js`, the phrasings in `WAIT_ON`, `WAIT_OVER`, `NUDGE_LATER` and the table of patterns). The acts are under the rules of point 6b (one act of whoever said it, linked to the sentence; once per sentence; "undo that" reaches them; not carried out when said more than 2 minutes before it arrived); the reads write nothing but the command row. A wait said may hold up to 20 words; the day to ask is the only day it may name.
+   - `open_loops` ("am I forgetting anything / something", "what am I forgetting", "is anything slipping"): `GET /api/open-loops` as it reads now; `spoken` is its `said`; `data: { complete, unknowns, counts }` (`counts`: every group by kind, `0` when absent).
+   - `waiting_list` ("what / who am I waiting on / for"): the waiting group of the same answer. "Nothing is waiting." / "3 things wait: ‘Invoice’ on Sam, ‘Review’ until ‘Draft’ is done, and 1 other."; `data: { count, tasks: [id…] }`.
+   - `wait_on` ("I'm waiting on Sam for the report", "the report is waiting on Sam", each optionally ending "ask me tomorrow / in N days / in a week / next week"): `waiting_on` set as said on the one open task of that name (of several, the one that waits on nothing), and the follow-up at 10 AM of the day said; one act (`task.wait`). "‘Report’ waits on Sam." / "‘Report’ waits on Sam. I'll ask on Friday." / "‘Report’ waits on Sam. It has a date, so it stays in the plan." A sentence that names no open task, several, or splits two ways that each name one, is a thought, said why: "Kept as a thought: I know no open task called that.", "Kept as a thought: 2 tasks are called ‘Report’.", "Kept as a thought: I cannot tell who from what. Say it as ‘the task is waiting on the person’." (`TWO_WAYS`, added by the builder for "waiting on Sam for the report" read two ways).
+   - `wait_over` ("the report is back / is here / came / arrived", "I got / have the report (back)", "I'm no longer waiting on / for the report"): the one open task of that name that waits on a person is released (`task.release`): "‘Report’ no longer waits."
+   - `nudge_arrived` ("it's here", "it came", "it arrived", "it's back") and `nudge_later` ("(ask me) in a week"), in context after a follow-up (point 6d's **the one**): the answers `arrived` and `later` of `POST /api/nudges/answer` by its id, `via: "voice"`; a second saying reports the first. When the one is a follow-up and another answer is said to it ("got it", "not now", "start it"): "Say ‘it's here’ or ‘ask me in a week’." and nothing is changed.
+   - A `say` token may say all of these; it reaches none of the routes of §4h (Decision 28: `/api/open-loops` needs a full sign-in, a spoken question is answered through `say`).
 7. Anything else is exactly `POST /api/capture`: `201` with the envelope, or `200` with `capture.duplicate: true` for a repeat.
 8. From P9, questions and change requests that extraction identifies go to the assistant, with `conversation_id` continuity.
 
@@ -322,7 +329,7 @@ Intents available by phase:
 | P6a | Built: "reset my day", "clear my evening" (and the other `time_off` phrasings), "undo that": the three commands of point 6b | `reset.js`, `time-off.js`, `undo.js` |
 | P6b | Built: the focus sentences of point 6c ("start working on X", "I'm done", "pause focus", "I'm back", "something came up", "stop focus", "give me another hour") | `focus-sessions.js` |
 | P7 | Built (7b): the sentences of point 6d ("anything I should know", "what did you say", "why did you say that", "not now", "got it", "let it slip", "start it", "be quiet", "you can talk again", "brief me", "how did today go") | `nudge-voice.js`, `briefing.js` |
-| P8 | Built (8a): the sentences of point 6e ("checkpoint: …", "save my progress …", "where was I", "what are my projects", "pause project X", "activate project X"). Not built (8b): "what am I forgetting", "what projects should I finish", "am I taking on too much" | `projects-store.js`, `portfolio.js` (8a); open loops (8b) |
+| P8 | Built (8a): the sentences of point 6e ("checkpoint: …", "save my progress …", "where was I", "what are my projects", "pause project X", "activate project X"). Built (8b): the sentences of point 6f ("am I forgetting anything", "what am I waiting on", "I'm waiting on Sam for the report", "the report is back", "it's here", "ask me in a week"). Not built: "what projects should I finish", "am I taking on too much" (the marks and the limit's line in the answer to "am I forgetting anything" stand in) | `projects-store.js`, `portfolio.js` (8a); `loops.js`, `loops-store.js`, `waiting.js`, `nudge-voice.js` (8b) |
 | P10 | "I cleaned the …", "I'm tired", "I want something easy" | Maintenance log, energy state |
 | P12 | "I'm heading home", "I'm at the office" | Location declaration |
 
@@ -882,6 +889,7 @@ Everything here is additive. A **nudge** is one thing Flow says because of one f
 - `title` and `body` hold no title of a task, an event or a project (a speaker or a locked screen may say them); `detail` holds the titles and is what Flow shows. Every sentence is built by the server from `reason` and nothing else. `subject.title` is read at the moment of the reply; `subject` is `null` for a message. A nudge whose task or event has been removed is not returned by any read (the list and its `unread`, the old list, `pending`, Today's `coaching`, and "anything I should know" by voice), from the moment of the removal: before the next pass settles it, and after.
 - `reason`: the terms of `next_action.reason` (§4b.1) plus `latest_start` (`at`), `at_risk` (`short_minutes`, `options`), `starts` (`start_ts`, `end_ts`), `leave_by` (`at`, `start_ts`), `planned_next` (`start_ts`, `end_ts`), `pinned`; a message's `reason` is `[]`. A client never needs them to show a nudge.
 - `actions`: what may still be answered now, in order; empty once it is answered, withdrawn, resolved, expired or past `expires_at`. Offered per kind: `leave` → `ack`; `up_next`, `start` → `start`, `not_now`, `done`; `last_call` → `start`, `let_slip`; `at_risk` → `ack`, `let_slip`; `message` → none.
+- **Added in 8b (§4h.3):** kind `follow_up` (level 1, `subject` a task, `reason: [{ "term": "waiting", "on", "since" }]`), offered `arrived` ("It's here") and `later` ("Ask in a week"); as a Home Assistant action `FLOW_ARRIVED_<id>`, `FLOW_LATER_<id>`. A client that does not know the kind shows it as any nudge, with the server's `actions`; an older app rings it without buttons.
 
 ### 4e.2 Routes
 
@@ -1059,7 +1067,7 @@ Stored: `id, name, color, created_at, status, status_at, note, done_when, captur
 
 - **Nothing is written:** no row, no journal line, the revision does not move.
 - `suggest.finish`: the active project with an open task and the least `left_minutes`, when 120 or less, else `null`. `suggest.pause`: the one touched longest ago (never touched counts as oldest; ties by `created_at`), never the one named by `finish`.
-- `impact`: `null` when the project has no open undated task. Otherwise one planner run with the project's tasks made plannable (`planInput` `options.active`): `added_minutes` is the project's minutes placed in the next seven days. **`late` is always `[]` as built:** the planner places hard dates in its first pass, before any undated work (`plan.js` `passOrder`), so making a project's undated tasks plannable cannot make late a date the stored plan meets. The key is kept so a later planner can fill it.
+- `impact`: `null` when the project has no open undated task. Otherwise one planner run with the project's tasks made plannable (`planInput` `options.active`): `added_minutes` is the project's minutes placed in the next seven days. **`late` is always `[]` as built:** the planner places hard dates in its first pass, before any undated work (`plan.js` `passOrder`), so making a project's undated tasks plannable cannot make late a date the stored plan meets. The key is kept so a later planner can fill it. **Changed in 8b (F1, Decision 24):** the promise of a list of what is delayed is dropped and said so; `late` stays `[]` for older pages and is never filled. `impact` gains `unplaced_minutes` (of the project's own open undated work, the minutes the same what-if plan finds no room for before its horizon: its `no_room_in_horizon` issues) and `horizon_days` (that horizon, for the sentence): `{ "added_minutes": 360, "late": [], "unplaced_minutes": 180, "horizon_days": 14 }`. When `unplaced_minutes` is above 0, `said` (not `error`) gains "About 3 hours of it would find no room in the next 14 days." No sentence says what is delayed (`server/test/unit/projects-store.test.js`, `in a full fortnight the impact says how much of the new project finds no room, and late is empty`).
 - `force: true`: carried out; the line's `reason` holds `{ override: "over_limit", limit, active_count }`. `instead: "<id>"`: that project becomes `paused` and this one `active` in one act; `400` when it names no active project, or this one.
 
 ### 4g.4 Checkpoints (notes on where work was left)
@@ -1096,6 +1104,96 @@ A note: `{ id, project_id, task_id, session_id, capture_id, text, next, source, 
 
 ---
 
+## 4h. P8b: waiting, the follow-up, marks and open loops (built, firm)
+
+Built by `docs/superpowers/plans/2026-12-16-phase-8.md` ("Phase 8b addendum", Tasks F1, 14–16, 18, 20–24) in `server/src/waiting.js` (pure: what waits, chains, the view, the words), `server/src/loops.js` (pure: homes, groups, the sentence), `server/src/loops-store.js` and `server/src/routes/loops.js` (the reading), `server/src/portfolio.js` (`plannable`, `notPlannedOf`, `marksOf`), `server/src/nudges.js`, `server/src/nudge-store.js` and `server/src/nudge-words.js` (the follow-up), `server/src/intents.js` and `server/src/nudge-voice.js` (by voice, §3 point 6f). Migration `016-waiting` (`MIGRATIONS.md` §6). Everything is additive: a request that names none of the new fields changes none of them, and an older client reads what it read.
+
+### 4h.1 What waits
+
+A task **waits on a person or a thing** while `waiting_on` holds text, and **on a task** while `after_task_id` names a task that is open (`todo`, `in_progress`). Either is a wait in force. Nothing stored says whether a wait on a task holds: `waitingOf(openTasks)` derives it from the open tasks alone, with no clock, so marking the awaited task done (by any of its paths), deleting it, or an undo releases the task after it in that act, and the replan of that act plans it. **No time ends a wait** (Decision 22): the follow-up time only speaks.
+
+A task on a circle (a chain of open tasks that leads back to it, which only an undo can bring back) waits on no task: it is planned when the rest of the rule allows and is marked `circular` where it is shown.
+
+**What is handed to the planner** (`plannable`, `SCHEDULING.md` §4): a task with a date, or the open session's task, is planned whatever waits; any other task is planned only when no wait is in force and it has no project or an active one. So a waiting task **with a date stays planned, protected and announced** (Decision 21), and says that it waits.
+
+Four columns on `tasks`, accepted on `POST /api/tasks` and `PATCH /api/tasks/:id`, each optional:
+
+| Field | Accepted | Refused (`400`, `code: "invalid_request"`, `fields.<name>`) |
+|---|---|---|
+| `waiting_on` | `null`, or text of 1–120 characters once trimmed | `invalid` |
+| `follow_up_ts` | `null`, or a whole number later than now and at most 366 days ahead, only while `waiting_on` holds text after this request | `invalid`; `needs_waiting_on` |
+| `after_task_id` | `null`, or the id of another open task whose chain does not lead back (followed at most 50 steps) | `invalid` (no such task, or itself), `closed`, `circular`, `too_long` |
+| `waiting_since` | never read from a body: the server sets it when the first wait begins and clears it when the last ends | – |
+
+The refusal is `{ "error": "Invalid after_task_id", "code": "invalid_request", "fields": { "after_task_id": "circular" } }` and writes nothing. Clearing `waiting_on` clears `follow_up_ts` in the same statement. A change of these fields alone is one act `task.wait` ("‘Report’ waits on Sam", "‘Review’ waits until ‘Draft’ is done", "Follow-up for ‘Report’ on Friday 18 December") or `task.release` ("‘Report’ no longer waits"); mixed with other fields it is the `task.update` it was, with "waiting" among its words. Each replans inside the act and is undone whole. The same values sent again write nothing.
+
+Every task returned (`GET /api/tasks`, the `task` of each reply) carries the four columns and:
+
+```json
+{ "waiting": { "on": "Sam", "after": null, "since": 1797430000000, "follow_up_ts": 1797900000000, "planned": false, "circular": false },
+  "not_planned": { "reason": "waiting" } }
+```
+
+- `waiting`: present while a wait is in force, or on a circle (`circular: true`, `after` named, `planned: true`). `after`: `{ id, title }` of the awaited open task, else `null`. `planned`: the task is in the planner's input all the same (a date, or its session is open).
+- `not_planned.reason` gains `waiting` (a wait in force keeps the task out). With a project that is not active as well, `project: { id, name }` is kept beside it, so an 8a page prints its own true sentence. Never present on a task in the input.
+- `GET /api/today` gains `can.waiting: true`, `can.loops: true`, and `next_action.waiting` (the same object) when the recommended task waits.
+- One task is read with its chain by key (at most 51 rows); a list reads the open tasks once.
+
+### 4h.2 A project's marks
+
+`GET /api/projects` stays an array; each row (and a project in a write's reply) gains `waiting_tasks` (open tasks with a wait in force), `next_block_at` (the earliest start of a stored block of its tasks ahead, or `null`) and `marks: [{ kind, said, … }]`. Only an `active` project has marks (`portfolio.js` `marksOf`, pure):
+
+| `kind` | Holds when | `said` | Beside it |
+|---|---|---|---|
+| `blocked` | it has open tasks and each has a wait in force | "Everything in it waits." | `waiting_tasks` |
+| `no_next` | no open task | "No next step." | – |
+| `no_time_ahead` | an open task with no date and no wait has minutes left, no block of the project starts within 7 days, and the plan is not stale | "No time planned in the next seven days." | `left_minutes` |
+| `untouched` | its last activity (else `created_at`) is 21 days or more ago | "Not touched for 3 weeks." (whole weeks) | `days` |
+| `nearly_done` | one or two open tasks, 120 minutes or less left, and not `blocked` | "Nearly done: 45 minutes left in 1 task." | `open_tasks`, `left_minutes` |
+
+At most one of the first four, the first that holds in that order; `nearly_done` may stand beside it. The constants (`UNTOUCHED_DAYS` 21, `AHEAD_DAYS` 7, `WAITING_LONG_DAYS` 14, `FINISH_MINUTES` 120) are not settings. **As built:** the waits among the projects' tasks are read through the two indexes of `016` in one more small read than the plan said (the tasks that wait, then the open tasks they wait on), so a wait on a closed task is not counted; and one `kv` read says whether the plan is stale. Nothing about a mark is ever a nudge, a line in the brief or a badge.
+
+### 4h.3 The follow-up
+
+Kind `follow_up` (§4e.1), for an open task with `waiting_on` and `follow_up_ts`: level 1, due at `follow_up_ts`, standing 24 hours, key `follow_up:<task id>:<follow_up_ts>`, so it is said once per time the owner gave; a follow-up exists only when the owner gave a time or pressed **Ask in a week**. It is held by the night, a session, time off, Quiet and a **Not now** on the same task, as every gentle nudge is.
+
+- **Its own budget** (`FOLLOW_UP.perDay` 2): it sounds when fewer than two follow-ups sounded in the owner's day, none in this pass, and fewer than `BUDGET.perHour` deliveries of any kind in the last hour; otherwise it is put in the list quietly. It is judged last in a pass, and no other nudge's budget counts it, so every other kind is said exactly as before. The phone's prediction (`alarmsOf`, `alarm` of `GET /api/nudges/pending`) applies the same rule.
+- **Words** (`nudge-words.js`; `title` and `body` name nobody): title "A follow-up you asked for"; body "Something you are waiting for: has it come?"; detail "‘Report’ waits on Sam since Tuesday. Has it come?"; why "You asked to be told now about ‘Report’, which waits on Sam."
+- **Answers** (`POST /api/nudges/answer`, `{ id, verb }` or `{ action: "FLOW_ARRIVED_<id>" | "FLOW_LATER_<id>" }`): `arrived` clears `waiting_on` and `follow_up_ts` (`task.release`), "OK. ‘Report’ no longer waits."; `later` moves `follow_up_ts` seven days on at the same minute (`task.wait`, a new key, so a new nudge), "OK. I'll ask on Wednesday 23 December.". Each is one act by whoever answered, replans, and is undone whole (the answered row stays answered and is not said again). Both are carried out only while the task is open and its `waiting_since` is the `since` of the nudge's reason (for `later`, also its `follow_up_ts` the nudge's fact); otherwise "That one no longer applies." and nothing is written. A second press reports the first (`already`). For a `notify` token the reply is the usual three fields, its `said` naming no task.
+
+### 4h.4 "Am I forgetting anything?" (`GET /api/open-loops`)
+
+Full sign-in only: a `say`, `read` or `notify` token is refused (Decision 28; by voice through `POST /api/say`, §3 point 6f). Writes nothing and moves no revision.
+
+```json
+{ "at": 1797430000000, "complete": false,
+  "unknowns": [ { "type": "captures_pending", "count": 2 } ],
+  "groups": [
+    { "kind": "dates", "count": 1, "items": [ { "task_id": "t4", "title": "Report", "deadline_ts": 0, "deadline_kind": "hard", "short_minutes": 45, "waiting": false } ] },
+    { "kind": "waiting", "count": 3, "items": [ { "task_id": "t7", "title": "Invoice", "on": "Sam", "after": null, "since": 0, "follow_up_ts": null, "deadline_ts": null, "flags": ["long"] } ] },
+    { "kind": "projects", "count": 2, "items": [ { "mark": "over_limit", "active": 4, "limit": 3 }, { "project_id": "p2", "name": "Garden", "mark": "no_next", "said": "No next step." } ] } ],
+  "homes": { "planned": 14, "waiting": 3, "project_not_active": 6, "no_room": 2, "nothing_left": 0, "unplaced": 0 },
+  "said": "I cannot be sure: 2 thoughts are not sorted. 1 date does not fit: ‘Report’, Friday. 3 things wait, the first ‘Invoice’ on Sam. More in Flow." }
+```
+
+- `unknowns`: those of Today (`today.js` `unknownsOf`: `captures_pending`, `inbox_open` (open inbox items of kind task or event), `calendar_failed` with `sources`, `plan_stale`), plus `{ "type": "unplaced", "count" }` when an open task has no home. `complete` is `true` only with no unknown.
+- **`homes`:** every open task has exactly one, the first that holds: `planned` (a stored block of it ends after now, or its session is open), `waiting` (a wait keeps it out of the input), `project_not_active`, `no_room` (an issue of the stored plan names it), `nothing_left` (no minutes left: it awaits **Done**), else `unplaced`. The six counts sum to the open tasks. No stored state per item: six homes derived when read, not the spec's ten states (R-20-03).
+- **`groups`**, in this order, each left out when empty, each with its true `count` and at most 5 `items`: `dates` (obligations whose date does not fit, `behind` or `at_risk`, soonest first; `waiting` when that task waits); `unplaced` (oldest first, with `created_at`); `no_room` (with `short_minutes`); `waiting` (open tasks with a wait in force or on a circle; `flags` from `dated`, `follow_up_passed`, `long` (14 days or more), `circular`; dated first, then a passed follow-up, then the longest); `inbox` (open inbox items of every kind, oldest first, `{ id, kind, title, created_at }`: only task and event items are also an unknown); `projects` (`{ mark: "over_limit", active, limit }` first when more projects are active than the limit, then each active project with a mark, its first mark, the first four kinds before `nearly_done`).
+- **`said`** (`loopsWords`): with unknowns, "I cannot be sure:" and each in a few words, first; then the first item of at most three groups with their counts; "More in Flow." when anything was left out; at most 55 words (`WORDS_MAX`; the plan said under 60). With nothing unknown and no group: "Nothing I know of is open. 14 tasks are planned." Never "everything", "all covered", or a word of Phase 7's list.
+- **Bounded:** one `readFacts` (the cost of one Today reading), the open tasks, `listProjects`, the open session, and the inbox counted with its 5 oldest.
+- **Known gap:** a circle whose middle member is a task outside any project may not be found when a project's marks count what waits (the marks read only the projects' own tasks and the tasks they wait on); the task is still planned and listed by `GET /api/open-loops`, which reads every open task.
+
+### 4h.5 How the web UI and the app use these (built)
+
+- **The web** (`web/src`), only with `can.waiting === true` or `can.loops === true`; against an 8a or older server nothing below is shown or asked for, and a server that sends more is read as far as the page knows.
+  - *The task form* (`components/Modals.jsx`): under **More**, "Waiting on" (up to 120 characters), "Ask me on" (shown once "Waiting on" holds text) and "After" (the open tasks but this one, the same project's first); a refusal's `fields` are said under the field, in words (`utils.js` `waitRefusalWords`). An issue's options gain a group "Other ways": **Mark as waiting** (opens the field) and, for a task of an active project, **Pause “X”**.
+  - *A task's row* (`components/Tasks.jsx`) and *Today's next action*: one line from `waiting` ("Waits on Sam since Wed · I'll ask Fri", "After “Draft”", "Waits on Sam · planned, it is due Fri", "the follow-up was Sun") and the `not_planned` words ("Not planned while it waits."); **It's here** on a row that waits on a person (`PATCH { waiting_on: null }`, "“Report” no longer waits.").
+  - *Today* (`components/Loops.jsx`): a quiet link "Am I forgetting anything?" under the brief, read each time it is opened (closed by a second press), the doubt first ("Flow cannot be sure: 2 things you said are not sorted.") or the server's `said`, then each group with its count, its items opening the task or the project, and "and N more". The installed web app's shortcut "Am I forgetting anything?" (`/?do=loops`) opens Today with it read. No count, badge or notification anywhere.
+  - *Tasks → Projects* (`components/Projects.jsx`): under an active project with a mark, one quiet line, its marks' `said` and "N waiting".
+- **The app** (`flow_calendar_app`): the page above arrives with the next build; a follow-up in `GET /api/nudges/pending` rings on the reminders channel with **It's here** and **Ask in a week** (A4, `APP.md` §4). With Flow closed the buttons open Flow (AJ1, AJ2 unbuilt).
+
+---
+
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
 
 All return the envelope when called by voice surfaces; the UI reads the structured part.
@@ -1120,11 +1218,13 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 | P7 | `POST /api/notifications/ack-action` | Built as `POST /api/nudges/answer` with `{ action: "FLOW_START_<id>" }` (§4e.2) | – |
 | P7 | `GET /api/briefing?kind=morning|evening` | Not built in 7a (planned for 7b; still provisional) | Envelope with `spoken` and a structured summary |
 | P8 | Goals: `/api/goals` | Not built (Decision 14: no goals table; a project's note says why) | – |
-| P8 | Milestones: `/api/projects/:id/milestones` | Not built in 8a (8b: a short list as a field of the project) | – |
+| P8 | Milestones: `/api/projects/:id/milestones` | Not built (8b Decision 18: the next task, the last note and "done when" stand in; "nearly done" is a mark, §4h.2) | – |
 | P8 | Checkpoints: `/api/projects/:id/checkpoints` | Built as `GET/POST /api/checkpoints`, `PATCH/DELETE /api/checkpoints/:id` (§4g.4): the subject in the query or the body | – |
 | P8 | `POST /api/projects/:id/activate` `{ replace_id?, override? }` | Built as `PATCH /api/projects/:id { status: "active", instead?, force? }` (§4g.2, §4g.3): `409 over_limit` with the facts, and nothing written | – |
 | P8 | `GET /api/projects/:id/resume` | Built as `GET /api/resume?task_id=\|project_id=` → `{ resume }` (§4g.4) | – |
-| P8 | `GET /api/open-loops` | Not built in 8a (8b) | `{ commitments: [], at_risk: [], unscheduled: [], waiting: [], decisions: [], unprocessed: [], complete: bool, unknowns: [] }` |
+| P8 | `GET /api/open-loops` | Built as §4h.4: `{ at, complete, unknowns, groups, homes, said }`; the lists named here are `groups` by `kind` (`dates`, `unplaced`, `no_room`, `waiting`, `inbox`, `projects`), each with its count and at most five items; there is no list of decisions: a question kept in the inbox is listed under `inbox` | – |
+| P8 | Waiting and delegated items | Built as four fields of a task (§4h.1) and the follow-up nudge (§4h.3); no table, no ordering in the planner | – |
+| P8 | Project detectors | Built as `marks` on each row of `GET /api/projects` (§4h.2): four of six; no nudge | – |
 
 ---
 
