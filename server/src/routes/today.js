@@ -20,9 +20,10 @@ import { readResume } from '../projects-store.js';
  * and speak up (GET /api/nudges, POST /api/nudges/answer; `coaching` on Today), and say the day in
  * brief and in review when asked (GET /api/briefing, 7b), and keep projects in states with notes left
  * when stopping (GET /api/projects, /api/checkpoints, /api/resume, 8a), and ask what becomes of a
- * project's dated tasks when it is finished or dropped (`projects_dated`, PATCH /api/projects/:id `dated`). A server without `can` has none of them.
+ * project's dated tasks when it is finished or dropped (`projects_dated`, PATCH /api/projects/:id `dated`), and keep what a task
+ * waits on (`waiting`, Phase 8b: the four fields of a task, `waiting` and `not_planned.reason: 'waiting'`). A server without `can` has none of them.
  */
-export const CAN = Object.freeze({ undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true, projects_dated: true });
+export const CAN = Object.freeze({ undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true, projects_dated: true, waiting: true });
 
 /**
  * GET /api/today: readToday, with the open session (`session`, or null), a session that lapsed in the

@@ -9,7 +9,8 @@ import { profileValues } from './profile.js';
 import { quoted } from './journal.js';
 import { planAfter } from './focus-sessions.js';
 import { PROJECT_COLORS } from './projects.js';
-import { STATES, workOf, nextTaskOf, limitFacts, overLimitWords, nextOf, resumeOf, resumeView, notPlannedOf } from './portfolio.js';
+import { STATES, workOf, nextTaskOf, limitFacts, overLimitWords, nextOf, resumeOf, resumeView, notPlannedOf, plannable } from './portfolio.js';
+import { waitingOf, circularOf, waitView, CHAIN_MAX } from './waiting.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MIN = 60 * 1000;
@@ -76,20 +77,63 @@ function viewOf(p, facts, blocks) {
   };
 }
 
+const OPEN_STATUS = new Set(['todo', 'in_progress']);
+const WAIT_SELECT = 'SELECT id, title, status, waiting_on, waiting_since, follow_up_ts, after_task_id FROM tasks';
+
 /**
- * Tasks as the API returns them (review H2): an open, undated task of a project that is not active
- * (and not the open session's) gains `not_planned` ({ reason, project: { id, name } }); every other
- * task is returned as stored. Takes one task or a list; reads two small tables.
+ * What the waits of `list` rest on, read as little as it needs (Phase 8b): for a list, the open tasks
+ * in one read; for one task, its chain of after_task_id by primary key (at most CHAIN_MAX + 1 reads).
+ * → the open tasks waitingOf and circularOf are asked about
+ */
+function waitFacts(db, list, many) {
+  if (many) return db.prepare(`${WAIT_SELECT} WHERE status IN ('todo', 'in_progress')`).all();
+  const [task] = list;
+  if (!OPEN_STATUS.has(task.status)) return [];
+  const byKey = db.prepare(`${WAIT_SELECT} WHERE id = ?`);
+  const chain = [task];
+  const seen = new Set([task.id]);
+  for (let id = task.after_task_id; id != null && !seen.has(id) && chain.length <= CHAIN_MAX;) {
+    const next = byKey.get(id);
+    if (!next || !OPEN_STATUS.has(next.status)) break;
+    chain.push(next);
+    seen.add(id);
+    id = next.after_task_id;
+  }
+  return chain;
+}
+
+/**
+ * Tasks as the API returns them (review H2; Phase 8b): an open task the planner is not given gains
+ * `not_planned` ({ reason: 'waiting', project? } when a wait in force keeps it out, else { reason:
+ * 'project_…', project: { id, name } }); an open task with a wait in force, or on a circle, gains
+ * `waiting` (waiting.js waitView, with `planned`: whether it is in the planner's input all the same).
+ * Every other task is returned as stored. Takes one task or a list; reads two small tables and the
+ * waits (waitFacts).
  */
 export function withNotPlanned(db, tasks) {
-  const list = Array.isArray(tasks) ? tasks : [tasks];
+  const many = Array.isArray(tasks);
+  const list = many ? tasks : [tasks];
   const projects = new Map(db.prepare('SELECT id, name, status FROM projects').all().map((p) => [p.id, p]));
   const held = new Set(db.prepare('SELECT task_id FROM focus_sessions WHERE open = 1').all().map((s) => s.task_id));
+  const open = waitFacts(db, list, many);
+  const waiting = waitingOf(open);
+  const circle = circularOf(open);
+  const byId = new Map(open.map((t) => [t.id, t]));
   const out = list.map((t) => {
-    const why = t.project_id ? notPlannedOf(t, projects.get(t.project_id), held) : null;
-    return why ? { ...t, not_planned: why } : t;
+    const project = t.project_id ? projects.get(t.project_id) : undefined;
+    const why = notPlannedOf(t, project, held, waiting);
+    const onCircle = circle.has(t.id);
+    const after = onCircle ? byId.get(t.after_task_id) : null;
+    const wait = OPEN_STATUS.has(t.status) ? waitView(t, waiting.get(t.id), { planned: plannable(t, project, held, waiting), circular: onCircle, after: after && { id: after.id, title: after.title } }) : null;
+    return why || wait ? { ...t, ...(wait ? { waiting: wait } : {}), ...(why ? { not_planned: why } : {}) } : t;
   });
-  return Array.isArray(tasks) ? out : out[0];
+  return many ? out : out[0];
+}
+
+/** A task's `waiting` as Today's next action carries it, or null (one task: its chain by key). */
+export function waitingView(db, taskId) {
+  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
+  return task ? withNotPlanned(db, task).waiting ?? null : null;
 }
 
 /** GET /api/projects: every project, oldest first, with what it holds. Writes nothing. */

@@ -11,7 +11,7 @@ import { planSchedule } from '../../src/plan.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { ids } from '../support/plan-corpus.js';
-import { listProjects, projectView, limitAnswer, addCheckpoint, changeCheckpoint, removeCheckpoint, listCheckpoints, readResume, ProjectError } from '../../src/projects-store.js';
+import { listProjects, projectView, limitAnswer, withNotPlanned, waitingView, addCheckpoint, changeCheckpoint, removeCheckpoint, listCheckpoints, readResume, ProjectError } from '../../src/projects-store.js';
 import { startSession, changeSession } from '../../src/focus-sessions.js';
 
 const MIN = 60 * 1000;
@@ -127,6 +127,61 @@ test('with room for all of it, unplaced_minutes is 0 and the sentence is not sai
   const answer = limitAnswer(db, at(0, 9), deps, { id: 'small' });
   assert.deepEqual(answer.impact, { added_minutes: 90, late: [], unplaced_minutes: 0, horizon_days: 7 });
   assert.doesNotMatch(answer.said, /no room/);
+});
+
+// ---------- Phase 8b Task 15b: why, on the task ----------
+
+test('a task says why it is not planned and what it waits on: one task read by its chain, a list in one read, the same answer', () => {
+  const { db, project, task } = setup();
+  project('p', { status: 'paused' });
+  task('draft');
+  task('review');
+  task('report');
+  task('dated', { deadline_ts: at(2, 17), deadline_kind: 'hard' });
+  task('fence', { project_id: 'p' });
+  task('a');
+  task('b');
+  task('done', { status: 'done', completed_at: 1 });
+  const wait = (id, fields) => db.prepare('UPDATE tasks SET waiting_on = @waiting_on, waiting_since = 5, follow_up_ts = @follow_up_ts, after_task_id = @after_task_id WHERE id = @id')
+    .run({ waiting_on: null, follow_up_ts: null, after_task_id: null, ...fields, id });
+  wait('review', { after_task_id: 'draft' });
+  wait('report', { waiting_on: 'Sam', follow_up_ts: at(1, 10) });
+  wait('dated', { waiting_on: 'the bank' });
+  wait('fence', { waiting_on: 'the builder' });
+  wait('a', { after_task_id: 'b' });
+  wait('b', { after_task_id: 'a' });
+  wait('done', { waiting_on: 'Ann' });
+  const all = db.prepare('SELECT * FROM tasks ORDER BY id').all();
+  const listed = Object.fromEntries(withNotPlanned(db, all).map((t) => [t.id, t]));
+  assert.deepEqual(listed.review.waiting, { on: null, after: { id: 'draft', title: 'draft' }, since: 5, follow_up_ts: null, planned: false, circular: false });
+  assert.deepEqual(listed.review.not_planned, { reason: 'waiting' });
+  assert.deepEqual(listed.report.waiting, { on: 'Sam', after: null, since: 5, follow_up_ts: at(1, 10), planned: false, circular: false });
+  assert.deepEqual([listed.dated.waiting.planned, listed.dated.not_planned], [true, undefined], 'a date is never hidden by a wait');
+  assert.deepEqual(listed.fence.not_planned, { reason: 'waiting', project: { id: 'p', name: 'p' } });
+  for (const [id, other] of [['a', 'b'], ['b', 'a']]) assert.deepEqual(listed[id].waiting, { on: null, after: { id: other, title: other }, since: 5, follow_up_ts: null, planned: true, circular: true });
+  assert.deepEqual([listed.done.waiting, listed.done.not_planned], [undefined, undefined], 'a done task waits on nothing');
+  assert.deepEqual([listed.draft.waiting, listed.draft.not_planned], [undefined, undefined]);
+  // One task alone reads as the list does.
+  for (const t of all) assert.deepEqual(withNotPlanned(db, t), listed[t.id], t.id);
+  assert.deepEqual(waitingView(db, 'report'), listed.report.waiting);
+  assert.equal(waitingView(db, 'draft'), null);
+  assert.equal(waitingView(db, 'gone'), null);
+  // The awaited task done: the one after it waits on nothing, derived, nothing written.
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'draft'").run();
+  const review = db.prepare("SELECT * FROM tasks WHERE id = 'review'").get();
+  assert.deepEqual([withNotPlanned(db, review).waiting, withNotPlanned(db, review).not_planned, review.after_task_id], [undefined, undefined, 'draft']);
+});
+
+test('one task is read by its chain, at most CHAIN_MAX + 1 rows by key', () => {
+  const { db, task } = setup();
+  for (let i = 0; i < 60; i++) task(`k${i}`);
+  for (let i = 0; i < 59; i++) db.prepare('UPDATE tasks SET after_task_id = ?, waiting_since = 5 WHERE id = ?').run(`k${i + 1}`, `k${i}`);
+  const first = db.prepare("SELECT * FROM tasks WHERE id = 'k0'").get();
+  assert.deepEqual(withNotPlanned(db, first).waiting.after, { id: 'k1', title: 'k1' });
+  // A chain past the bound (only undo can make one) is followed no further: one read still ends.
+  db.prepare("UPDATE tasks SET after_task_id = 'k0' WHERE id = 'k59'").run();
+  assert.deepEqual(withNotPlanned(db, first).waiting.after, { id: 'k1', title: 'k1' });
+  assert.equal(withNotPlanned(db, db.prepare('SELECT * FROM tasks').all()).find((t) => t.id === 'k0').waiting.circular, true, 'the list sees the whole circle');
 });
 
 // ---------- checkpoints (8a Task 5) ----------

@@ -61,9 +61,20 @@ describe('today', () => {
     }
   });
 
-  test('Today says what this server can do (6a, 6b, 7a, 7b, 8a): take a change back, plan the day again, take time off, focus, speak up, brief, projects', async () => {
+  test('Today says what this server can do (6a, 6b, 7a, 7b, 8a, 8b): take a change back, plan the day again, take time off, focus, speak up, brief, projects, waiting', async () => {
     const { data } = await get('/today');
-    assert.deepEqual(data.can, { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true, projects_dated: true });
+    assert.deepEqual(data.can, { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true, projects_dated: true, waiting: true });
+  });
+
+  test('the next action says when its task waits (8b): a dated task that waits is recommended and says so', async () => {
+    const { data: created } = await post('/tasks', { title: 'Tax return', duration_minutes: 60, deadline_ts: Date.now() + 26 * 60 * 60 * 1000, deadline_kind: 'hard', priority: 'asap' });
+    assert.equal((await get('/today')).data.next_action.waiting, undefined, 'nothing waits: no key');
+    const waited = await server.api(`/tasks/${created.task.id}`, { method: 'PATCH', body: { waiting_on: 'the accountant' } });
+    assert.equal(waited.status, 200);
+    const next = (await get('/today')).data.next_action;
+    assert.equal(next.task_id, created.task.id);
+    assert.deepEqual(next.waiting, { on: 'the accountant', after: null, since: waited.data.task.waiting_since, follow_up_ts: null, planned: true, circular: false });
+    await del(`/tasks/${created.task.id}`);
   });
 
   test('today says can.nudges and the nudge that is waiting: none yet', async () => {

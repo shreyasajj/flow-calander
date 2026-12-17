@@ -17,6 +17,7 @@ import { parseTaskFromText, assist, testOllama, transcribeAudio, synthesizeSpeec
 import { listEvents, getSeries, repeatInfo, seriesFromEvent, seriesDay, createSeries, updateSeries, deleteSeries, detachOccurrence, regenerateSeries, refreshSeries } from './series.js';
 import { trimTrailingSlashes } from './url.js';
 import { normalizeTask, normalizePlanning, normalizeTravel, normalizeContext, insertTask } from './tasks.js';
+import { waitFields, WaitError, waitSummary, followUpSummary, releaseSummary } from './waiting.js';
 import { installCapture } from './routes/capture.js';
 import { installAuth, installTokens } from './routes/auth.js';
 import { installSchedule } from './routes/schedule.js';
@@ -151,11 +152,22 @@ installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replan
     projectState: (now, id, body, who) => changeProject(db, now, planDeps, id, body, who),
   } });
 
-/** Every task field a client may set: normalizeTask's, the planning fields, travel and the kind of activity, validated. */
+/** The rows a new after_task_id is checked against, read by primary key (waiting.js chainRefusal). */
+const taskByKey = { get: (id) => db.prepare('SELECT id, status, after_task_id FROM tasks WHERE id = ?').get(id) };
+/**
+ * Every task field a client may set: normalizeTask's, the planning fields, travel, the kind of
+ * activity and what it waits on (Phase 8b: waiting.js waitFields; a body naming none of the four
+ * changes none of them), validated. Throws Error, or WaitError with `fields`.
+ */
 function taskFromBody(body, existing = {}) {
   const t = normalizeTask(body, existing);
-  return { ...t, ...normalizePlanning(body, existing, t.deadline_ts), ...normalizeTravel(body, existing), ...normalizeContext(body, existing) };
+  return {
+    ...t, ...normalizePlanning(body, existing, t.deadline_ts), ...normalizeTravel(body, existing), ...normalizeContext(body, existing),
+    ...waitFields(existing, body, Date.now(), taskByKey),
+  };
 }
+/** A refused task write: 400, with `code` and `fields` when one field says why (a wait). */
+const refusedTask = (res, e) => res.status(400).json({ error: e.message, ...(e instanceof WaitError ? { code: e.code, fields: e.fields } : {}) });
 
 /**
  * Whether an edit was made from an older copy of `row`: the request names a `version` and it is
@@ -191,13 +203,29 @@ const FIELD_WORDS = {
   min_chunk_minutes: 'smallest piece', deadline_ts: 'deadline', deadline_kind: 'deadline', earliest_start_ts: 'start date',
   category: 'category', commitment: 'commitment', done_minutes: 'time done', travel_before_minutes: 'travel',
   travel_after_minutes: 'travel', context: 'kind of activity', status: 'status',
+  waiting_on: 'waiting', follow_up_ts: 'waiting', after_task_id: 'waiting',
 };
-/** What a task edit was, as a verb and a summary: marked done, open again, or the fields changed in words. */
+const WAIT_FIELDS = new Set(['waiting_on', 'follow_up_ts', 'after_task_id']);
+/**
+ * What a task edit was, as a verb and a summary: marked done, open again; a change of what it waits on
+ * alone (Phase 8b): task.release when nothing waits after it, else task.wait; or the fields changed in
+ * words ("waiting" among them when a wait rode along).
+ */
 function taskEdit(existing, next) {
   if (next.status === 'done' && existing.status !== 'done') return { verb: 'task.done', summary: `${quoted(next.title)} marked done` };
   if (existing.status === 'done' && next.status !== 'done') return { verb: 'task.reopen', summary: `${quoted(next.title)} open again` };
-  const words = [...new Set(Object.keys(FIELD_WORDS).filter((k) => k in next && (existing[k] ?? null) !== (next[k] ?? null)).map((k) => FIELD_WORDS[k]))];
+  const changed = Object.keys(FIELD_WORDS).filter((k) => k in next && (existing[k] ?? null) !== (next[k] ?? null));
+  if (changed.length && changed.every((k) => WAIT_FIELDS.has(k))) return waitEdit(existing, next);
+  const words = [...new Set(changed.map((k) => FIELD_WORDS[k]))];
   return { verb: 'task.update', summary: `${quoted(next.title)} changed${words.length ? `: ${words.join(', ')}` : ''}` };
+}
+/** A change of the wait alone: "‘Report’ waits on Sam", "Follow-up for ‘Report’ on Friday 18 December", "‘Report’ no longer waits". */
+function waitEdit(existing, next) {
+  if (next.waiting_on === null && next.after_task_id === null) return { verb: 'task.release', summary: releaseSummary(next.title) };
+  const same = (existing.waiting_on ?? null) === next.waiting_on && (existing.after_task_id ?? null) === next.after_task_id;
+  if (same) return { verb: 'task.wait', summary: next.follow_up_ts === null ? `No follow-up for ${quoted(next.title)}` : followUpSummary(next.title, next.follow_up_ts) };
+  const after = next.after_task_id === null ? null : db.prepare('SELECT title FROM tasks WHERE id = ?').get(next.after_task_id).title;
+  return { verb: 'task.wait', summary: waitSummary({ title: next.title, on: next.waiting_on, after }) };
 }
 
 // ---------- Projects ----------
@@ -223,7 +251,7 @@ app.post('/api/tasks', (req, res) => {
     });
     respondWithSchedule(res, { task: withNotPlanned(db, acted.value) }, 'task.changed', {}, acted);
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    refusedTask(res, e);
   }
 });
 app.patch('/api/tasks/:id', (req, res) => {
@@ -254,7 +282,8 @@ app.patch('/api/tasks/:id', (req, res) => {
         deadline_ts=@deadline_ts, status=@status, category=@category, completed_at=@completed_at,
         deadline_kind=@deadline_kind, earliest_start_ts=@earliest_start_ts, commitment=@commitment,
         done_minutes=@done_minutes, done_at=@done_at, travel_before_minutes=@travel_before_minutes,
-        travel_after_minutes=@travel_after_minutes, context=@context, updated_at=@updated_at, version=@version WHERE id=@id`)
+        travel_after_minutes=@travel_after_minutes, context=@context, waiting_on=@waiting_on, waiting_since=@waiting_since,
+        follow_up_ts=@follow_up_ts, after_task_id=@after_task_id, updated_at=@updated_at, version=@version WHERE id=@id`)
         .run({ ...t, ...written, id: existing.id }));
       return { task: { ...existing, ...t, ...written }, acted };
     })();
@@ -264,7 +293,7 @@ app.patch('/api/tasks/:id', (req, res) => {
     }
     respondWithSchedule(res, { task: withNotPlanned(db, out.task) }, 'task.changed', {}, out.acted);
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    refusedTask(res, e);
   }
 });
 app.delete('/api/tasks/:id', (req, res) => {

@@ -101,6 +101,13 @@ const WRITES = {
   'DELETE /checkpoints/x': { leaves: 'act', verb: 'checkpoint.delete', call: async () => send('DELETE', `/checkpoints/${(await send('POST', '/checkpoints', { text: 'One.', project_id: (await send('POST', '/projects', { name: 'Hedge' })).data.id })).data.id}`), before: 2 },
   'POST /tasks': { leaves: 'act', verb: 'task.create', call: () => send('POST', '/tasks', { title: 'Write report', duration_minutes: 60 }) },
   'PATCH /tasks/x': { leaves: 'act', verb: 'task.update', call: async () => send('PATCH', `/tasks/${(await newTask()).id}`, { title: 'Report, final' }), before: 1 },
+  // Phase 8b: a request that changes only the wait is its own verb.
+  'PATCH /tasks/x { waiting_on }': { leaves: 'act', verb: 'task.wait', call: async () => send('PATCH', `/tasks/${(await newTask()).id}`, { waiting_on: 'Sam' }), before: 1 },
+  'PATCH /tasks/x { waiting_on: null }': { leaves: 'act', verb: 'task.release', call: async () => {
+    const task = await newTask();
+    await send('PATCH', `/tasks/${task.id}`, { waiting_on: 'Sam' });
+    return send('PATCH', `/tasks/${task.id}`, { waiting_on: null });
+  }, before: 2 },
   'DELETE /tasks/x': { leaves: 'act', verb: 'task.delete', call: async () => send('DELETE', `/tasks/${(await newTask()).id}`), before: 1 },
   'POST /events': { leaves: 'act', verb: 'event.create', call: () => send('POST', '/events', { title: 'Dentist', start_ts: Date.now() + DAY, end_ts: Date.now() + DAY + 60 * MIN }) },
   'PATCH /events/x': { leaves: 'act', verb: 'event.update', call: async () => send('PATCH', `/events/${(await send('POST', '/events', { title: 'Lunch', start_ts: Date.now() + DAY, end_ts: Date.now() + DAY + 60 * MIN })).data.event.id}`, { title: 'Long lunch' }), before: 1 },

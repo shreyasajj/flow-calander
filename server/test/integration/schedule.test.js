@@ -87,3 +87,22 @@ test('a deadline the hours cannot hold: take the offer to work longer that day, 
     await own.stop();
   }
 });
+
+// Phase 8b Task 15b: at the real time, so it asserts what holds at any hour (in the owner's sleep there
+// may be no block today: the whole horizon is read, and a block or an issue naming the task will do).
+test('wait, read, release over HTTP', async () => {
+  const { data } = await server.api('/tasks', { method: 'POST', body: { title: 'Insurance claim', duration_minutes: 30 } });
+  const id = data.task.id;
+  const waited = await server.api(`/tasks/${id}`, { method: 'PATCH', body: { waiting_on: 'the insurer' } });
+  assert.equal(waited.status, 200);
+  assert.deepEqual(waited.data.task.not_planned, { reason: 'waiting' });
+  assert.equal(waited.data.schedule.blocks.some((b) => b.task_id === id), false, 'no block while it waits');
+  const listed = (await server.api('/tasks')).data.find((t) => t.id === id);
+  assert.deepEqual([listed.not_planned, listed.waiting.on], [{ reason: 'waiting' }, 'the insurer']);
+  const released = await server.api(`/tasks/${id}`, { method: 'PATCH', body: { waiting_on: null } });
+  assert.equal(released.status, 200);
+  assert.equal(released.data.task.not_planned, undefined);
+  const { blocks, issues } = released.data.schedule;
+  assert.ok(blocks.some((b) => b.task_id === id) || issues.some((i) => i.task_id === id), 'planned again, or named by an issue');
+  await server.api(`/tasks/${id}`, { method: 'DELETE' });
+});

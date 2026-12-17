@@ -159,3 +159,17 @@ test('Today, the deadlines, a check and an explanation answer on the upgraded da
     assert.equal(read(dataDir, 'SELECT COUNT(*) AS n FROM plans')[0].n, plans);
   });
 });
+
+// Phase 8b Task 15b: an older client reads what it read; `can` only gains keys, and a task row only gains fields.
+test('an older client reads what it read; can gains waiting', async () => {
+  await withPhase4(async (server) => {
+    const { data } = await server.api('/today');
+    for (const key of ['undo', 'reset', 'take', 'focus', 'nudges', 'brief', 'projects', 'projects_dated']) assert.equal(data.can[key], true, key);
+    assert.equal(data.can.waiting, true);
+    const tasks = (await server.api('/tasks')).data;
+    for (const t of tasks) {
+      for (const k of ['id', 'title', 'status', 'priority', 'duration_minutes', 'deadline_ts', 'project_id', 'version']) assert.ok(k in t, k);
+      assert.deepEqual([t.waiting_on, t.waiting_since, t.follow_up_ts, t.after_task_id, t.waiting, t.not_planned], [null, null, null, null, undefined, undefined]);
+    }
+  });
+});
