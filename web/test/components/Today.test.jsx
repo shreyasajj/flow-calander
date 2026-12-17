@@ -7,6 +7,9 @@ import { MIN, fmtTime } from '../../src/utils.js';
 
 const H = 60 * MIN;
 afterEach(() => vi.useRealTimers());
+// Every case of this file but those with their own clock runs at a fixed afternoon (Monday 14:00, local):
+// a time a few hours from now then never falls on another day, where it is written with its weekday.
+beforeEach(() => vi.useFakeTimers({ now: new Date(2030, 0, 7, 14, 0).getTime(), shouldAdvanceTime: true }));
 
 describe('<Today>', () => {
   it('answers what now and why, in plain words, with at most two alternatives and one primary action', async () => {
