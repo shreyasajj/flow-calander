@@ -23,7 +23,8 @@ export const SAID_CHARS = 280;
 const LEADING = '(?:(?:hey|ok|okay|flow|please|actually)\\b[\\s,.!]*)*';
 /** The command, its kind. "Decision:" only with its colon as typed. */
 const COMMANDS = [
-  [/^(?:remember that|remember this|keep in mind(?: that)?|for the record)\b/i, 'note'],
+  // "For the record" before a stop or the start of a clause, not inside a name: "the record player" (review L9).
+  [/^(?:remember that|remember this|keep in mind(?: that)?|for the record(?=\s*[,:;—–-]|\s+(?:that|the|a|an|my|our|your|his|her|their|this|these|those|it|its|we|i|i['’]m|there|he|she|they|you)\b))\b/i, 'note'],
   [/^(?:i decided that|i['’]?ve decided that|i have decided that|we decided that)\b/i, 'decision'],
   [/^decision\s*:/i, 'decision'],
 ];
@@ -32,7 +33,8 @@ const ALONE = /^(?:remember that|remember this)$/;
 /**
  * What a sentence asks to remember, read from the words as said (the text keeps its punctuation).
  * → { kind, text } | { alone: true } ("remember that" with nothing after) | { tooLong: true, kind } |
- * null (not a memory: no command, fewer than three words after it, or shared from elsewhere).
+ * null (not a memory: no command, fewer than three words after it (two do when one is a number of three
+ * digits or more), or shared from elsewhere).
  */
 export function memorySaid(text, { source } = {}) {
   if (source === 'share') return null;
@@ -42,8 +44,10 @@ export function memorySaid(text, { source } = {}) {
   for (const [command, kind] of COMMANDS) {
     const m = rest.match(command);
     if (!m) continue;
-    const words = rest.slice(m[0].length).replace(/^[\s:,.;-]+/, '').trim();
-    if (plainWords(words).split(' ').filter(Boolean).length < MEMORY_WORDS) return null;
+    const words = rest.slice(m[0].length).replace(/^[\s:,.;—–-]+/, '').trim();
+    // Two words do when one is a number of three digits or more: "remember that code 4512" (review L9).
+    const n = plainWords(words).split(' ').filter(Boolean).length;
+    if (n < MEMORY_WORDS && !(n === MEMORY_WORDS - 1 && /\d{3,}/.test(words))) return null;
     return words.length > MEMORY_MAX ? { tooLong: true, kind } : { kind, text: words };
   }
   return null;

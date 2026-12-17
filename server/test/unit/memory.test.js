@@ -29,7 +29,12 @@ test('what a sentence asks to remember: each command, each kind; the words kept 
     ['Hey Flow, remember that the key is with Ann', { kind: 'note', text: 'the key is with Ann' }],
     ['Actually remember that the key is with Ann', { kind: 'note', text: 'the key is with Ann' }],
   ];
+  // Review L9: two words are enough when one holds a number; "for the record" is a command before a stop
+  // or the start of a clause, not inside a name ("the record player").
+  cases.push(['Remember that code 4512', { kind: 'note', text: 'code 4512' }], ['for the record: gate 4471', { kind: 'note', text: 'gate 4471' }],
+    ['for the record the plumber is Ann', { kind: 'note', text: 'the plumber is Ann' }], ['For the record — we paid it', { kind: 'note', text: 'we paid it' }]);
   for (const [said, want] of cases) assert.deepEqual(memorySaid(said), want, said);
+  for (const said of ['for the record player I need a needle', 'for the record shop on Main Street', 'remember that one 4']) assert.equal(memorySaid(said), null, said);
   for (const said of ['remember to call Sam', 'remember to call Sam about the boiler on Friday', 'remind me to call Sam', 'I decided to call Sam', 'remember that Sam', 'decision Sam leads it', 'what do I remember', 'remember that two words', '']) {
     assert.equal(memorySaid(said), null, said);
   }
