@@ -510,6 +510,14 @@ export const MUTATIONS = {
     edits: [['src/nudge-store.js', "WHERE waiting_since IS NOT NULL AND status IN ('todo', 'in_progress') AND waiting_on", 'WHERE waiting_since IS NOT NULL AND waiting_on']],
     must: ['a follow-up is made from an open task that waits on a person with a time given, and from no other'],
   },
+  // Review L10: the same break, caught by the walk over the store (its N33; the nudge walk is pure: it is
+  // given the waits, and never reads the rows this edit changes).
+  'a follow-up is said for a finished task, in the walk': {
+    file: 'waiting-properties.test.js',
+    edits: [['src/nudge-store.js', "WHERE waiting_since IS NOT NULL AND status IN ('todo', 'in_progress') AND waiting_on", 'WHERE waiting_since IS NOT NULL AND waiting_on']],
+    must: ['what waits, as a service (24 seeds × 40 steps)'],
+    rules: ['N33 a follow-up is said once, at its time or after, and only for a wait that holds'],
+  },
   'a follow-up takes another\'s sound': {
     file: 'nudges.test.js',
     edits: [['src/nudges.js', "return overBudget(sounding.filter((x) => x.kind !== 'follow_up'), row, now, day);", 'return overBudget(sounding, row, now, day);']],
