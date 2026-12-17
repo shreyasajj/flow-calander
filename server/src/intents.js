@@ -916,7 +916,8 @@ function waitAnswer(db, intent, text, deps) {
   }
   const body = { waiting_on: asSaid(text, found.who), ...(found.ask ? { follow_up_ts: askAt(now, found.ask) } : {}) };
   const out = deps.wait(now, found.task.id, body);
-  const after = out.task.after_task_id ? db.prepare('SELECT title FROM tasks WHERE id = ?').get(out.task.after_task_id)?.title ?? null : null;
+  // The task it comes after is said only while it is open: one done or dropped is waited for no more (review L2).
+  const after = out.task.after_task_id ? db.prepare("SELECT title FROM tasks WHERE id = ? AND status IN ('todo', 'in_progress')").get(out.task.after_task_id)?.title ?? null : null;
   const spoken = waitSaid({ title: out.task.title, on: out.task.waiting_on, after, follow_up_ts: out.task.follow_up_ts, dated: out.task.deadline_ts != null }, now);
   return { spoken, topic: intent, action: 'updated', items: [], data: { task_id: found.task.id, journal: out.journal } };
 }

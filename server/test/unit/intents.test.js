@@ -1371,6 +1371,19 @@ test('8b: a wait said goes through the service bound to the sentence, the follow
 });
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+test('review L2: a wait said on a task that comes after one already done says no task it waits for; an open one, it does', () => {
+  const { db, r } = waits();
+  db.prepare("UPDATE tasks SET after_task_id = 'milk' WHERE id = 'report'").run();
+  const deps = { now: NOW, wait: (now, id, body) => ({ task: { id, title: 'Report', deadline_ts: null, waiting_on: body.waiting_on, follow_up_ts: null, after_task_id: 'milk' }, journal: { id: 'j1', summary: 's' } }) };
+  const run = (s) => runIntent(db, r(s), { ...deps, text: s });
+  const open = run('the report is waiting on Sam').spoken;
+  assert.match(open, /Buy milk/, 'an open task it comes after is said');
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = 'milk'").run();
+  const done = run('the report is waiting on Sam').spoken;
+  assert.equal(done, '‘Report’ waits on Sam.');
+  assert.doesNotMatch(done, /Buy milk/);
+});
+
 test('8b: "it\'s here" and "ask me in a week" answer the follow-up said; other short answers say what to say; with none said, so', () => {
   const { db, r } = waits();
   const calls = [];
