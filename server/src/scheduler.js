@@ -84,10 +84,12 @@ export function planInput(db, now, deps, options = {}) {
   // (in the input only: the stored task is untouched).
   const { session, rested } = sessionsForPlan(db, now);
   // Only an active project's undated work is planned (8a, portfolio.js plannable): a task with a date
-  // is planned whatever its project's state, and so is one a session holds (open, or resting after one).
+  // is planned whatever its project's state, and so is the task of the open session. A task resting
+  // after a session of a project that is not active is not: nothing would plan it again when the rest
+  // runs out, so a block placed after the rest would stand for work the owner put down.
   // `options.active`: a project planned as if it were active (the limit's what-if, projects-store.js).
   const projects = new Map(db.prepare('SELECT id, status FROM projects').all().map((p) => [p.id, p.id === options.active ? { ...p, status: 'active' } : p]));
-  const held = new Set([...db.prepare('SELECT task_id FROM focus_sessions WHERE open = 1').all().map((s) => s.task_id), ...Object.keys(rested)]);
+  const held = new Set(db.prepare('SELECT task_id FROM focus_sessions WHERE open = 1').all().map((s) => s.task_id));
   const input = {
     tasks: db.prepare("SELECT * FROM tasks WHERE status IN ('todo', 'in_progress')").all()
       .filter((t) => plannable(t, projects.get(t.project_id), held))

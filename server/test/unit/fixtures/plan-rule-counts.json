@@ -4257,40 +4257,40 @@
    "5e9279c41823"
   ],
   "PJ5 the limit asks, once, and writes nothing when it asks: refused iff active is named, the others reach the limit, and neither force nor instead is given": [
-   434,
-   "dd43f525e9ac"
+   447,
+   "4798f26d4c11"
   ],
   "PJ4 a change of state is one act and comes back whole: one line; its undo gives the row and the input back; a second undo is refused": [
-   82,
-   "e623d6320ad9"
+   84,
+   "986d9aff6109"
   ],
   "PJ2 one rule decides what is planned: the input is exactly the open tasks plannable holds for; after a replan no block names a task outside it": [
-   501,
-   "680a0279cc1a"
+   497,
+   "e81905d8949c"
   ],
   "PJ7 a note is the owner's words: the text as sent, trimmed; next null or a sentence of it; the resume less its frame a prefix or a sentence of it": [
-   189,
-   "58873b66b008"
+   187,
+   "4c5d43c69d6b"
   ],
   "PJ3 a date is never hidden: the dated open tasks in the input, the obligations and what the nudges may name are those of a twin with every project active": [
    1096,
-   "da358f78f0fa"
+   "f89ba2cbeb3b"
   ],
   "PJ11 nothing new speaks: every row is of a known kind and names no project or note; after a pause what was pending about a task that left the input is no longer pending (a date stays: PJ3)": [
-   39,
-   "f3f35cce7b4d"
+   38,
+   "4da739401e22"
   ],
   "PJ13 a request naming no state changes no state and is never refused": [
-   32,
-   "bb9d44ea6e58"
+   31,
+   "04c878a0326a"
   ],
   "PJ14 a task's deletion keeps a note that has a project and removes one that has not": [
-   12,
-   "ee22354ccbb8"
+   9,
+   "d8e7f70a06bf"
   ],
   "PJ14 a project's deletion removes its notes in the same line, and its undo gives each back with its id": [
-   4,
-   "2af88f2e85ab"
+   3,
+   "39d23d21a938"
   ]
  }
 }

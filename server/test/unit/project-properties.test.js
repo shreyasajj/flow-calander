@@ -74,13 +74,16 @@ function insertTask(db, rnd, now, { dated, project }) {
   return id;
 }
 
-/** The open tasks the rule says are planned, recomputed from the rows alone. */
-function expectedIds(db, now) {
+/**
+ * The open tasks the rule says are planned, recomputed from the rows alone. Held: the task of a
+ * session that has not ended (its row has no end), read here from the facts and not by the
+ * product's own query; a task resting after a stop is not held.
+ */
+function expectedIds(db) {
   const status = new Map(db.prepare('SELECT id, status FROM projects').all().map((p) => [p.id, p.status]));
-  const open = db.prepare('SELECT task_id FROM focus_sessions WHERE open = 1').all().map((s) => s.task_id);
-  const resting = db.prepare(`SELECT f.task_id FROM focus_sessions f WHERE f.rest_until > ?
-    AND NOT EXISTS (SELECT 1 FROM focus_sessions g WHERE g.task_id = f.task_id AND (g.started_at > f.started_at OR (g.open = 1 AND g.id <> f.id)))`).all(now).map((s) => s.task_id);
-  const held = new Set([...open, ...resting]);
+  const unended = db.prepare('SELECT task_id, ended_at, state FROM focus_sessions').all().filter((s) => s.ended_at === null && s.state !== 'ended');
+  assert.ok(unended.length <= 1, 'at most one session has not ended');
+  const held = new Set(unended.map((s) => s.task_id));
   return db.prepare("SELECT id, project_id, deadline_ts FROM tasks WHERE status IN ('todo', 'in_progress')").all()
     .filter((t) => t.project_id === null || !status.has(t.project_id) || status.get(t.project_id) === 'active' || t.deadline_ts !== null || held.has(t.id))
     .map((t) => t.id).sort();
@@ -267,10 +270,19 @@ function walk(seed) {
           break;
         }
         case 'start': {
-          const t = pick(openTasks());
+          // Often work put down: an undated task of a project that is not active (review H1).
+          const putDown = openTasks().filter((x) => x.deadline_ts === null && projects().some((p) => p.id === x.project_id && p.status !== 'active'));
+          const t = pick(putDown.length && rnd() < 0.75 ? putDown : openTasks());
           if (!t) break;
           try {
             startSession(db, now, deps, { taskId: t.id });
+            // Mostly it is stopped ten minutes in, and the clock is left past its rest: the
+            // case where a rest planted blocks no replan would take back.
+            if (putDown.includes(t) && rnd() < 0.75) {
+              now += 10 * MIN;
+              changeSession(db, now, deps, 'stop');
+              L.tally('a stop on a task of a project not active');
+            }
           } catch (e) {
             if (!(e instanceof SessionError)) throw e;
             break;
@@ -367,10 +379,16 @@ function walk(seed) {
 
     const ids = inputIds(db, now, deps);
     L.check('PJ2 one rule decides what is planned: the input is exactly the open tasks plannable holds for; after a replan no block names a task outside it', label, () => {
-      assert.deepEqual(ids, expectedIds(db, now), `${label} after ${op}`);
+      assert.deepEqual(ids, expectedIds(db), `${label} after ${op}`);
       if (!replanned) return NOT_JUDGED;
       const outside = readPlan(db).blocks.filter((b) => b.end_ts > now && !ids.includes(b.task_id));
       assert.deepEqual(outside.map((b) => b.task_id), [], `${label}: blocks of tasks not planned`);
+      // The stored rows too, not only the plan as read: no block of an undated task of a project that is
+      // not active, other than the open session's, whatever its rest says.
+      const stray = db.prepare(`SELECT b.task_id FROM schedule_blocks b JOIN tasks t ON t.id = b.task_id JOIN projects p ON p.id = t.project_id
+        WHERE b.end_ts > ? AND p.status <> 'active' AND t.deadline_ts IS NULL AND t.status IN ('todo', 'in_progress')`).all(now).map((b) => b.task_id)
+        .filter((id) => !expectedIds(db).includes(id));
+      assert.deepEqual(stray, [], `${label}: stored blocks of work put down`);
     });
     L.check('PJ3 a date is never hidden: the dated open tasks in the input, the obligations and what the nudges may name are those of a twin with every project active', label, () => {
       if (projects().every((p) => p.status === 'active')) return NOT_JUDGED;
@@ -450,11 +468,12 @@ function walk(seed) {
 }
 
 test('the walk is not trivial', () => {
-  // Floors a little under the measured default walk (30 seeds: 65, 107, 50, 15, 26, 189, 125, 21, 82, 24):
+  // Floors a little under the measured default walk (30 seeds: 65, 102, 55, 23, 26, 187, 121, 21, 84, 24, 14):
   // more seeds to reach the plan's figures would pass the 600 MB peak this walk is held to.
   const floors = {
     'a pause with a task leaving the input': 50, 'a dated task stayed': 80, 'an activation refused': 45, 'an activation forced over the limit': 12,
     'an activation instead of another': 18, 'a note kept': 150, 'a note with a next step': 95, 'a resume changed after a deletion': 16, 'a state undone': 55, 'a restart': 18,
+    'a stop on a task of a project not active': 10,
   };
   for (const [name, floor] of Object.entries(floors)) assert.ok(L.count(name) >= floor, `${name}: ${L.count(name)}`);
 });

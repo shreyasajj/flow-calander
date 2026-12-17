@@ -15,6 +15,8 @@ import { scenario, ids } from '../support/plan-corpus.js';
 import { applyHours, setOverride, setWeekdays, updateDayProfile, readDayModel } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { wantedAt } from '../../src/nudge-store.js';
+import { startSession, changeSession } from '../../src/focus-sessions.js';
+import { readToday } from '../../src/today.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -860,7 +862,7 @@ test('an idea\'s task is never planned', () => {
   }
 });
 
-test('a session started on a paused project\'s task: that task is in the input while the session is open and while it rests, and not after', () => {
+test('a session started on a paused project\'s task: that task is in the input while the session is open, and not while it rests after a stop', () => {
   const { db, state, inputIds } = portfolio();
   state('paused');
   const session = db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, held_from, until, settled_at, created_at)
@@ -870,8 +872,26 @@ test('a session started on a paused project\'s task: that task is in the input w
   db.prepare("UPDATE focus_sessions SET state = 'paused', paused_at = ? WHERE id = 'f'").run(at(0, 9, 40));
   assert.deepEqual(inputIds(at(0, 9, 45)), ['dated', 'free', 'u1'], 'paused');
   db.prepare("UPDATE focus_sessions SET state = 'ended', open = NULL, ended_how = 'stopped', ended_at = ?, rest_until = ? WHERE id = 'f'").run(at(0, 9, 50), at(0, 11));
-  assert.deepEqual(inputIds(at(0, 10)), ['dated', 'free', 'u1'], 'resting');
+  assert.deepEqual(inputIds(at(0, 10)), ['dated', 'free'], 'resting');
   assert.deepEqual(inputIds(at(0, 11)), ['dated', 'free'], 'after its rest');
+});
+
+test('a stopped session on a paused project\'s task plants no block for after its rest, and Today names it nowhere once the rest ends', () => {
+  // The review's H1: only the open session holds a paused project's task in the plan. Once it is
+  // stopped the task rests, and a task that rests is not planned for when the rest ends: nothing would
+  // plan it again then (no replan is owed when a rest runs out).
+  const { db, deps, state } = portfolio();
+  state('paused');
+  replan(db, 'project.state', at(0, 8), deps, { inputsChanged: true });
+  const { session } = startSession(db, at(0, 9), deps, { taskId: 'u1', minutes: 45 });
+  assert.ok(session, 'a session can start on a paused project\'s task');
+  changeSession(db, at(0, 9, 10), deps, 'stop', { sessionId: session.id });
+  const { rest_until: restUntil } = db.prepare('SELECT rest_until FROM focus_sessions WHERE id = ?').get(session.id);
+  assert.ok(restUntil > at(0, 9, 10), 'the stopped task rests');
+  assert.deepEqual(db.prepare('SELECT id, start_ts FROM schedule_blocks WHERE task_id = ? AND start_ts >= ?').all('u1', restUntil), [], 'no block for after the rest');
+  assert.deepEqual(db.prepare('SELECT id FROM schedule_blocks WHERE task_id = ?').all('u1'), [], 'and none at all once the session ended');
+  const today = readToday(db, restUntil + 1, deps);
+  assert.equal(JSON.stringify(today).includes('"u1"'), false, 'Today names the task nowhere');
 });
 
 test('activating again plans them again', () => {

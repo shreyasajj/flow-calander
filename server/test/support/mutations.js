@@ -400,6 +400,14 @@ export const MUTATIONS = {
     edits: [['src/portfolio.js', "task.deadline_ts != null || held.has(task.id);", "task.deadline_ts != null;"]],
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
   },
+  // Review H1: a task resting after a stop is held again, so a paused project's task stopped early is
+  // planned from the end of its rest, and nothing plans it again when that rest runs out.
+  'a resting task of a paused project is planned': {
+    file: 'project-properties.test.js',
+    edits: [['src/scheduler.js', "const held = new Set(db.prepare('SELECT task_id FROM focus_sessions WHERE open = 1').all().map((s) => s.task_id));",
+      "const held = new Set([...db.prepare('SELECT task_id FROM focus_sessions WHERE open = 1').all().map((s) => s.task_id), ...Object.keys(rested)]);"]],
+    must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
+  },
   'the limit is off by one': {
     file: 'project-properties.test.js',
     edits: [['src/portfolio.js', 'over: active.length >= limit,', 'over: active.length > limit,']],

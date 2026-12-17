@@ -21,7 +21,7 @@ const OPEN = new Set(['todo', 'in_progress']);
 /**
  * Whether a task is handed to the planner: one with no project (or a project no longer there), of an
  * active project, with a date (a date is never hidden, whatever the state), or held by a session
- * (`held`: the task of an open session and every task resting after one).
+ * (`held`: the task of the open session, running or paused; a task resting after a stop is not held).
  */
 export const plannable = (task, project, held) => !task.project_id || !project || project.status === 'active' || task.deadline_ts != null || held.has(task.id);
 
