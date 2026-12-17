@@ -249,3 +249,44 @@ describe('<InboxPanel> captures still on this device', () => {
     expect(screen.queryByRole('heading', { name: /Waiting on this device/ })).toBeNull();
   });
 });
+
+describe('<InboxPanel> an idea kept as a project (a server from 8a on)', () => {
+  const inboxWith = (items) => ({ captures: [{ id: 'c1', text: 'ideas', source: 'app', status: 'processed', attempts: 1, last_error: null, created_at: Date.now(), processed_at: Date.now(), items }], counts: { pending: 0, open_items: items.length } });
+  const render8a = (inbox, routes = {}) => {
+    const server = installFakeServer({ routes });
+    const props = { inbox, onClose: vi.fn(), refresh: vi.fn(async () => {}), notify: vi.fn(), onReviewEvent: vi.fn(), canProjects: true, onOpenProject: vi.fn() };
+    const utils = render(<InboxPanel {...props} />);
+    return { server, props, ...utils };
+  };
+
+  it('an idea is kept as a project and the row says so, with a way to open it', async () => {
+    const inbox = inboxWith([item('i1', 'idea', 'Weather station'), item('i2', 'note', 'Tiles'), item('i3', 'question', 'Which paint'), item('i4', 'task', 'Call Sam')]);
+    const { server, props, rerender } = render8a(inbox, { 'POST /capture-items/i1/apply': { item: {}, project: { id: 'p9' }, journal: { id: 'j1', summary: '‘Weather station’ kept as a project idea', undoable: true } } });
+    expect(within(row('Weather station')).getByRole('button', { name: 'Keep as project idea' })).toBeInTheDocument();
+    expect(within(row('Tiles')).getByRole('button', { name: 'Keep as project idea' })).toBeInTheDocument();
+    expect(within(row('Which paint')).getByRole('button', { name: 'Keep as project idea' })).toBeInTheDocument();
+    expect(within(row('Call Sam')).queryByRole('button', { name: 'Keep as project idea' })).toBeNull();
+    await userEvent.click(within(row('Weather station')).getByRole('button', { name: 'Keep as project idea' }));
+    expect(sent(server, 'POST', '/capture-items/i1/apply').map((c) => c.body)).toEqual([{ as: 'project' }]);
+    expect(props.refresh).toHaveBeenCalled();
+    rerender(<InboxPanel {...props} inbox={inboxWith([item('i1', 'idea', 'Weather station', { status: 'applied', entity: { type: 'project', id: 'p9', exists: true } }), item('i2', 'idea', 'Gone', { status: 'applied', entity: { type: 'project', id: 'p8', exists: false } })])} />);
+    expect(within(row('Weather station')).getByText('✓ Kept as a project idea')).toBeInTheDocument();
+    await userEvent.click(within(row('Weather station')).getByRole('button', { name: 'Open' }));
+    expect(props.onOpenProject).toHaveBeenCalledWith('p9');
+    expect(within(row('Gone')).getByText('Project was deleted')).toBeInTheDocument();
+  });
+
+  it('a name already used names the project there is', async () => {
+    const conflict = () => new Response(JSON.stringify({ error: 'A project with that name exists', current: { id: 'p1', name: 'Weather Station' } }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+    const { props } = render8a(inboxWith([item('i1', 'idea', 'weather station')]), { 'POST /capture-items/i1/apply': conflict });
+    await userEvent.click(screen.getByRole('button', { name: 'Keep as project idea' }));
+    await waitFor(() => expect(props.notify).toHaveBeenCalledWith('There is a project called “Weather Station” already. Nothing was changed.'));
+  });
+
+  it('an older server, or an older page: no such button, and an item kept as a project by another page is said plainly', () => {
+    setup({ inbox: inboxWith([item('i1', 'idea', 'Weather station'), item('i2', 'idea', 'Kept', { status: 'applied', entity: { type: 'project', id: 'p9', exists: true } })]) });
+    expect(screen.queryByRole('button', { name: 'Keep as project idea' })).toBeNull();
+    expect(within(row('Kept')).getByText('✓ Kept as a project idea')).toBeInTheDocument();
+    expect(within(row('Kept')).queryByRole('button', { name: 'Open' })).toBeNull();
+  });
+});

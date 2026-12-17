@@ -765,3 +765,8 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .limit-question { max-width: 520px; }
 .limit-active { padding-left: 18px; margin: 8px 0; }
 .limit-ways { flex-wrap: wrap; gap: 8px; }
+.project-notes { margin-top: 16px; display: flex; flex-direction: column; gap: 6px; }
+.project-notes ul { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.project-notes li { overflow-wrap: anywhere; white-space: pre-wrap; }
+.project-notes textarea, .note-new textarea { width: 100%; }
+.project-finish { display: flex; flex-direction: column; gap: 4px; }

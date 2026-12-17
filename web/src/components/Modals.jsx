@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { get, post, patch, del } from '../api.js';
 import {
   toLocalInput, fromLocalInput, fmtDuration, fmtDateTime, MIN, describeIssues, durationChoices, mergeEdit,
   PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS, describeRelaxed, describeBlockWhy, describePlaced,
+  fmtWhen, noteParts,
 } from '../utils.js';
 
 function Modal({ title, children, onClose }) {
@@ -703,10 +704,108 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
   );
 }
 
-export function ProjectModal({ project, onClose, onSaved }) {
+const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
+const failed = (e, what) => (e instanceof TypeError ? OFFLINE : `Couldn't ${what}: ${e.message}`);
+
+/** A note's words, with its http and https addresses drawn as links that open apart from Flow. */
+function NoteText({ text }) {
+  return (
+    <span className="note-text">
+      {noteParts(text).map((part, i) => (part.link
+        ? <a key={i} href={part.link} target="_blank" rel="noreferrer noopener">{part.link}</a>
+        : <span key={i}>{part.text}</span>))}
+    </span>
+  );
+}
+
+/** One note of the list: its day and words, Edit (in place) and Delete. */
+function NoteRow({ note, onChanged }) {
+  const [editing, setEditing] = useState(null); // the words being changed, or null
+  const [error, setError] = useState('');
+  const act = async (request, what) => {
+    setError('');
+    try {
+      await request();
+      setEditing(null);
+      onChanged();
+    } catch (e) {
+      setError(failed(e, what));
+    }
+  };
+  return (
+    <li>
+      <span className="hint">{fmtWhen(note.created_at)}</span>{' '}
+      {editing === null ? <NoteText text={note.text} /> : (
+        <textarea aria-label="Change the note" value={editing} onChange={(e) => setEditing(e.target.value)} rows={3} />
+      )}
+      <span className="inline-row">
+        {editing === null ? (
+          <>
+            <button type="button" className="link-btn" onClick={() => setEditing(note.text)}>Edit</button>
+            <button type="button" className="link-btn danger" onClick={() => act(() => del(`/checkpoints/${note.id}`), 'delete the note')}>Delete</button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="btn small" onClick={() => act(() => patch(`/checkpoints/${note.id}`, { text: editing }), 'change the note')}>Save note</button>
+            <button type="button" className="link-btn" onClick={() => { setEditing(null); setError(''); }}>Cancel</button>
+          </>
+        )}
+      </span>
+      {error && <div className="error">{error}</div>}
+    </li>
+  );
+}
+
+/**
+ * The notes left on a project (a server from 8a on), newest first: one field to leave another, and
+ * each note with Edit and Delete. Every change is one act the undo line can take back.
+ */
+function ProjectNotes({ projectId, focus }) {
+  const [notes, setNotes] = useState(null); // null: not read yet
+  const [failedToLoad, setFailedToLoad] = useState(false);
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  const load = useCallback(() => get(`/checkpoints?project_id=${encodeURIComponent(projectId)}&limit=20`)
+    .then((r) => setNotes(r.checkpoints), () => setFailedToLoad(true)), [projectId]);
+  useEffect(() => { load(); }, [load]);
+  const keep = async () => {
+    setError('');
+    try {
+      await post('/checkpoints', { project_id: projectId, text });
+      setText('');
+      load();
+    } catch (e) {
+      setError(failed(e, 'keep the note'));
+    }
+  };
+  return (
+    <div className="project-notes">
+      <h3>Notes</h3>
+      <label className="note-new">
+        Leave a note
+        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} autoFocus={focus} />
+      </label>
+      <div className="inline-row">
+        <button type="button" className="btn small" disabled={!text.trim()} onClick={keep}>Keep</button>
+      </div>
+      {error && <div className="error">{error}</div>}
+      {failedToLoad && <p className="hint">Couldn't load the notes</p>}
+      {notes?.length === 0 && <p className="hint">No notes. A note left when stopping is kept here word for word.</p>}
+      {notes?.length > 0 && <ul>{notes.map((n) => <NoteRow key={`${n.id}:${n.text}`} note={n} onChanged={load} />)}</ul>}
+    </div>
+  );
+}
+
+/**
+ * A project's form: its name and colour, and against a server from 8a on (`canProjects`) its note,
+ * "done when" (optional) and the notes left on it. An older server's form has name and colour only,
+ * and sends only those. `focusNote`: opened to leave a note (the Projects tab's Note).
+ */
+export function ProjectModal({ project, onClose, onSaved, canProjects = false, focusNote = false }) {
   const [form, setForm] = useState({
     name: project?.name || '',
     color: project?.color || PROJECT_COLORS[0],
+    ...(canProjects ? { note: project?.note ?? '', done_when: project?.done_when ?? '' } : {}),
   });
   const [error, setError] = useState('');
 
@@ -739,7 +838,7 @@ export function ProjectModal({ project, onClose, onSaved }) {
           placeholder="Project name"
           value={form.name}
           onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-          autoFocus
+          autoFocus={!focusNote}
           required
         />
         <label className="color-row">
@@ -756,6 +855,18 @@ export function ProjectModal({ project, onClose, onSaved }) {
             ))}
           </div>
         </label>
+        {canProjects && (
+          <>
+            <label>
+              Note
+              <textarea value={form.note} onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))} rows={2} />
+            </label>
+            <label>
+              Done when (optional)
+              <input value={form.done_when} onChange={(e) => setForm((f) => ({ ...f, done_when: e.target.value }))} />
+            </label>
+          </>
+        )}
         {error && <div className="error">{error}</div>}
         <div className="modal-actions">
           {project && <button type="button" className="btn danger" onClick={remove}>Delete</button>}
@@ -764,6 +875,7 @@ export function ProjectModal({ project, onClose, onSaved }) {
           <button type="submit" className="btn primary">{project ? 'Save' : 'Create'}</button>
         </div>
       </form>
+      {canProjects && project && <ProjectNotes projectId={project.id} focus={focusNote} />}
     </Modal>
   );
 }

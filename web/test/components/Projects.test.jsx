@@ -173,8 +173,26 @@ describe('<Projects>', () => {
     await userEvent.click(row('Launch').getByRole('button', { name: 'Drop' }));
     await waitFor(() => expect(notify).toHaveBeenCalledWith("Couldn't change “Launch”: Invalid status"));
     await userEvent.click(row('Launch').getByRole('button', { name: 'Finish' }));
+    await userEvent.click(row('Launch').getByRole('button', { name: 'Finish it' }));
     expect(await screen.findByText('1 task left the plan.')).toBeInTheDocument();
     expect(sent(server, 'PATCH', '/projects/p1')).toEqual([{ status: 'dropped' }, { status: 'done' }]);
+  });
+
+  it('finishing with tasks open says how many stay open, and "done when" when it was said; with neither it finishes at once', async () => {
+    const { server } = setup({
+      projects: [projectRow({ open_tasks: 3, done_when: 'The site is live' }), projectRow({ id: 'p2', name: 'Shed', open_tasks: 0, next_task: null })],
+      routes: { 'PATCH /projects/p1': () => ({ ...projectRow({ status: 'done' }), journal: journal('‘Launch’ finished') }), 'PATCH /projects/p2': () => ({ ...projectRow({ id: 'p2', status: 'done' }), journal: journal('‘Shed’ finished') }) },
+    });
+    await userEvent.click(row('Launch').getByText('More'));
+    await userEvent.click(row('Launch').getByRole('button', { name: 'Finish' }));
+    expect(row('Launch').getByText('Done when: The site is live')).toBeInTheDocument();
+    expect(row('Launch').getByText('3 tasks stay open. They leave the plan unless they have a date.')).toBeInTheDocument();
+    await userEvent.click(row('Launch').getByRole('button', { name: 'Cancel' }));
+    expect(row('Launch').queryByText(/Done when/)).toBeNull();
+    expect(sent(server, 'PATCH', '/projects/p1')).toEqual([]);
+    await userEvent.click(row('Shed').getByText('More'));
+    await userEvent.click(row('Shed').getByRole('button', { name: 'Finish' }));
+    await waitFor(() => expect(sent(server, 'PATCH', '/projects/p2')).toEqual([{ status: 'done' }]));
   });
 
   it('Start starts a session on the next task; without sessions or offline there is none', async () => {

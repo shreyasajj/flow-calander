@@ -8,19 +8,29 @@ const FIELD_WORDS = {
   project_id: 'project', start_ts: 'start time', end_ts: 'end time', context: 'kind of activity',
 };
 const PREVIEW = 140;
+/** The kinds of item that may be kept as a project idea (a server from 8a on). */
+const PROJECT_KINDS = new Set(['idea', 'note', 'question']);
 
 /** The fields the AI filled in by itself, in plain words. An empty field was not guessed. */
 function guessed(fields) {
   return (fields.inferred || []).filter((name) => FIELD_WORDS[name] && fields[name] != null).map((name) => FIELD_WORDS[name]);
 }
 
-function Outcome({ item }) {
-  const { type, exists } = item.entity || {};
+function Outcome({ item, onOpenProject }) {
+  const { type, exists, id } = item.entity || {};
+  // Kept as a project idea (8a): Open shows the project, where the page can (`onOpenProject`).
+  if (type === 'project') {
+    if (!exists) return <span className="inbox-done">Project was deleted</span>;
+    return <span className="inbox-done">✓ Kept as a project idea{onOpenProject && <> <button className="link-btn" onClick={() => onOpenProject(id)}>Open</button></>}</span>;
+  }
   if (type === 'event') return <span className="inbox-done">{exists ? '✓ Added to the calendar' : 'Event was deleted'}</span>;
   return <span className="inbox-done">{exists ? '✓ Added to tasks' : 'Task was deleted'}</span>;
 }
 
-function Item({ item, act, onReviewEvent }) {
+/** A name already used (409 with the project as it is): said with that project's name. */
+const KEEP_REFUSED = (e) => (e.status === 409 && e.current?.name ? `There is a project called “${e.current.name}” already. Nothing was changed.` : e.message);
+
+function Item({ item, act, onReviewEvent, canProjects, onOpenProject }) {
   const guesses = guessed(item.fields || {});
   return (
     <div className={`inbox-item ${item.status}`}>
@@ -30,12 +40,15 @@ function Item({ item, act, onReviewEvent }) {
         {guesses.length > 0 && <div className="inbox-guessed">guessed: {guesses.join(', ')}</div>}
       </div>
       <div className="inbox-actions">
-        {item.status === 'applied' && <Outcome item={item} />}
+        {item.status === 'applied' && <Outcome item={item} onOpenProject={canProjects ? onOpenProject : undefined} />}
         {item.status === 'open' && item.kind === 'event' && (
           <button className="btn small" onClick={() => onReviewEvent(item)}>Review</button>
         )}
         {item.status === 'open' && item.kind !== 'event' && (
           <button className="btn small" onClick={() => act(() => post(`/capture-items/${item.id}/apply`, {}))}>Make it a task</button>
+        )}
+        {item.status === 'open' && canProjects && PROJECT_KINDS.has(item.kind) && (
+          <button className="btn small" onClick={() => act(() => post(`/capture-items/${item.id}/apply`, { as: 'project' }), KEEP_REFUSED)}>Keep as project idea</button>
         )}
         {item.status === 'open' && (
           <button className="btn small" onClick={() => act(() => patch(`/capture-items/${item.id}`, { status: 'dismissed' }))}>Dismiss</button>
@@ -48,7 +61,7 @@ function Item({ item, act, onReviewEvent }) {
   );
 }
 
-function Capture({ capture, act, onReviewEvent }) {
+function Capture({ capture, act, onReviewEvent, canProjects, onOpenProject }) {
   const waiting = capture.status !== 'processed';
   const text = capture.text.length > PREVIEW ? `${capture.text.slice(0, PREVIEW)}…` : capture.text;
   return (
@@ -61,7 +74,7 @@ function Capture({ capture, act, onReviewEvent }) {
           {capture.last_error && <div className="inbox-error">{capture.last_error}</div>}
         </div>
       )}
-      {capture.items.map((item) => <Item key={item.id} item={item} act={act} onReviewEvent={onReviewEvent} />)}
+      {capture.items.map((item) => <Item key={item.id} item={item} act={act} onReviewEvent={onReviewEvent} canProjects={canProjects} onOpenProject={onOpenProject} />)}
       <div className="inbox-actions">
         {waiting && <button className="btn small" onClick={() => act(() => post(`/captures/${capture.id}/retry`, {}))}>Try now</button>}
         <button className="btn small" onClick={() => act(() => del(`/captures/${capture.id}`))}>Delete</button>
@@ -100,15 +113,16 @@ function Waiting({ entry }) {
 /**
  * Everything said or typed into Flow, and what became of it. `unsent`: captures kept on this
  * device that the server refused (see capture.js), discarded through `onDiscardUnsent(key)`.
- * `waiting`: captures on this device that have not been sent yet.
+ * `waiting`: captures on this device that have not been sent yet. `canProjects` (a server from 8a on):
+ * an idea, a note or a question can be kept as a project idea, and one kept opens through `onOpenProject(id)`.
  */
-export function InboxPanel({ inbox, onClose, refresh, notify, onReviewEvent, unsent = [], onDiscardUnsent, waiting = [] }) {
-  const act = async (request) => {
+export function InboxPanel({ inbox, onClose, refresh, notify, onReviewEvent, unsent = [], onDiscardUnsent, waiting = [], canProjects = false, onOpenProject }) {
+  const act = async (request, said = (error) => error.message) => {
     try {
       await request();
       await refresh();
     } catch (error) {
-      notify(error.message);
+      notify(said(error));
     }
   };
   return (
@@ -133,7 +147,7 @@ export function InboxPanel({ inbox, onClose, refresh, notify, onReviewEvent, uns
           </>
         )}
         {inbox.captures.length === 0 && unsent.length === 0 && waiting.length === 0 && <div className="empty">Nothing here. Say or type anything and Flow will keep it.</div>}
-        {inbox.captures.map((c) => <Capture key={c.id} capture={c} act={act} onReviewEvent={onReviewEvent} />)}
+        {inbox.captures.map((c) => <Capture key={c.id} capture={c} act={act} onReviewEvent={onReviewEvent} canProjects={canProjects} onOpenProject={onOpenProject} />)}
       </div>
     </div>
   );

@@ -1,7 +1,7 @@
 // The words of projects and of the notes left on them (a server from 8a on, `can.projects`). Every
 // sentence keeps the word rules of what Flow says: no word of the list, no exclamation mark.
 import { describe, it, expect } from 'vitest';
-import { describeLeft, describeOverLimit, projectGroups, fmtWhen } from '../../src/utils.js';
+import { describeLeft, describeOverLimit, projectGroups, fmtWhen, firstLine, noteParts } from '../../src/utils.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date(2030, 0, 7, 14, 0).getTime(); // Monday 14:00, local
@@ -68,5 +68,18 @@ describe('the groups of the Projects tab', () => {
     expect(projectGroups([], NOW)).toEqual([]);
     // A row with no state (a server from before 8a) is active, as it is there.
     expect(projectGroups([{ id: 'o', name: 'Old' }], NOW).map((g) => g.key)).toEqual(['active']);
+  });
+});
+
+describe('a note left when stopping', () => {
+  it('its first line, and its links drawn only for http and https', () => {
+    expect(firstLine('  Checked the proxy.\nNext time I need to restart it.')).toBe('Checked the proxy.');
+    expect(firstLine('')).toBe('');
+    expect(firstLine(undefined)).toBe('');
+    expect(noteParts('See https://example.com/a?b=1, and http://x.test. Not javascript:alert(1) or ftp://y.')).toEqual([
+      { text: 'See ' }, { link: 'https://example.com/a?b=1' }, { text: ', and ' }, { link: 'http://x.test' }, { text: '. Not javascript:alert(1) or ftp://y.' },
+    ]);
+    expect(noteParts('no link')).toEqual([{ text: 'no link' }]);
+    expect(noteParts('https://a.test')).toEqual([{ link: 'https://a.test' }]);
   });
 });

@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { EventModal, ProjectModal } from '../../src/components/Modals.jsx';
+import UndoBar from '../../src/components/UndoBar.jsx';
 import { installFakeServer, fail } from '../fakeServer.js';
 import { fmtDateTime } from '../../src/utils.js';
 
@@ -143,6 +144,126 @@ describe('<ProjectModal>', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect(await screen.findByText('Database is locked')).toBeInTheDocument();
     expect(onSaved).not.toHaveBeenCalled();
+  });
+});
+
+describe('<ProjectModal> with notes (a server from 8a on)', () => {
+  const NOW = Date.now();
+  const note = (id, text, at, next = null) => ({ id, project_id: 'p1', task_id: null, session_id: null, capture_id: null, text, next, source: 'typed', created_at: at, updated_at: at });
+  const project = { id: 'p1', name: 'Launch', color: '#6c5ce7', status: 'active', note: 'Why: the shop opens in May.', done_when: 'The site is live' };
+  const journal = (summary) => ({ id: 'j1', summary, undoable: true });
+  const sentTo = (server, method, path) => server.calls.filter((c) => c.method === method && c.path === path).map((c) => c.body);
+
+  it('the form saves a note and done-when, and an older server\'s form has neither', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /projects/p1': { ...project, journal: null }, 'GET /checkpoints': { checkpoints: [] } } });
+    const onSaved = vi.fn();
+    const { unmount } = render(<ProjectModal project={project} canProjects onClose={vi.fn()} onSaved={onSaved} />);
+    expect(screen.getByLabelText('Note')).toHaveValue('Why: the shop opens in May.');
+    expect(screen.getByLabelText('Done when (optional)')).toHaveValue('The site is live');
+    await userEvent.clear(screen.getByLabelText('Note'));
+    await userEvent.type(screen.getByLabelText('Note'), 'For the spring.');
+    await userEvent.clear(screen.getByLabelText('Done when (optional)'));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(sentTo(server, 'PATCH', '/projects/p1')).toEqual([{ name: 'Launch', color: '#6c5ce7', note: 'For the spring.', done_when: '' }]);
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(await screen.findByText('No notes. A note left when stopping is kept here word for word.')).toBeInTheDocument();
+    unmount();
+    // An older server: no note, no done-when, no notes; the request names only name and colour.
+    const older = installFakeServer({ routes: { 'PATCH /projects/p1': {}, 'POST /projects': { id: 'p2' } } });
+    const { unmount: gone } = render(<ProjectModal project={{ id: 'p1', name: 'Old', color: '#000' }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByLabelText('Note')).toBeNull();
+    expect(screen.queryByText(/No notes/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(sentTo(older, 'PATCH', '/projects/p1')).toEqual([{ name: 'Old', color: '#000' }]);
+    expect(older.calls.some((c) => c.path === '/checkpoints')).toBe(false);
+    gone();
+    // A new project made from the form against a newer server carries its note, and has no list yet.
+    render(<ProjectModal canProjects onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.type(screen.getByPlaceholderText('Project name'), 'Boat');
+    await userEvent.type(screen.getByLabelText('Note'), 'A small one');
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(sentTo(older, 'POST', '/projects')).toEqual([{ name: 'Boat', color: '#6c5ce7', note: 'A small one', done_when: '' }]);
+    expect(screen.queryByText(/No notes/)).toBeNull();
+  });
+
+  it('a note is added, edited, deleted, each with undo; newest first', async () => {
+    let notes = [note('c2', 'Wrote the intro.', NOW - 60e3), note('c1', 'Picked a theme.', NOW - 3600e3)];
+    const server = installFakeServer({ routes: {
+      'GET /checkpoints': () => ({ checkpoints: notes }),
+      'POST /checkpoints': (req) => { notes = [note('c3', req.body.text, NOW), ...notes]; return { ...notes[0], journal: journal('Note kept for ‘Launch’') }; },
+      'PATCH /checkpoints/c2': (req) => { notes = notes.map((n) => (n.id === 'c2' ? { ...n, text: req.body.text } : n)); return { ...notes[1], journal: journal('Note for ‘Launch’ changed') }; },
+      'DELETE /checkpoints/c1': () => { notes = notes.filter((n) => n.id !== 'c1'); return { ok: true, journal: journal('Note for ‘Launch’ deleted') }; },
+      'POST /journal/j1/undo': { ok: true },
+    } });
+    render(<><ProjectModal project={project} canProjects focusNote onClose={vi.fn()} onSaved={vi.fn()} /><UndoBar onUndone={() => {}} /></>);
+    const list = () => [...document.querySelectorAll('.project-notes li .note-text')].map((n) => n.textContent);
+    await waitFor(() => expect(list()).toEqual(['Wrote the intro.', 'Picked a theme.']));
+    expect(server.calls.find((c) => c.path === '/checkpoints').url).toMatch(/project_id=p1/);
+    const field = screen.getByLabelText('Leave a note');
+    expect(field).toHaveFocus();
+    await userEvent.type(field, 'Next time I need to send it.');
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    await waitFor(() => expect(list()).toEqual(['Next time I need to send it.', 'Wrote the intro.', 'Picked a theme.']));
+    expect(field).toHaveValue('');
+    expect(sentTo(server, 'POST', '/checkpoints')).toEqual([{ project_id: 'p1', text: 'Next time I need to send it.' }]);
+    expect(screen.getByText(/Note kept for ‘Launch’/)).toBeInTheDocument();
+    const second = within(document.querySelectorAll('.project-notes li')[1]);
+    await userEvent.click(second.getByRole('button', { name: 'Edit' }));
+    await userEvent.clear(second.getByLabelText('Change the note'));
+    await userEvent.type(second.getByLabelText('Change the note'), 'Wrote the intro and the outline.');
+    await userEvent.click(second.getByRole('button', { name: 'Save note' }));
+    await waitFor(() => expect(list()[1]).toBe('Wrote the intro and the outline.'));
+    expect(sentTo(server, 'PATCH', '/checkpoints/c2')).toEqual([{ text: 'Wrote the intro and the outline.' }]);
+    // Edit, then think better of it: nothing is sent.
+    await userEvent.click(within(document.querySelectorAll('.project-notes li')[1]).getByRole('button', { name: 'Edit' }));
+    await userEvent.click(within(document.querySelectorAll('.project-notes li')[1]).getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(within(document.querySelectorAll('.project-notes li')[2]).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(list()).toEqual(['Next time I need to send it.', 'Wrote the intro and the outline.']));
+    expect(sentTo(server, 'PATCH', '/checkpoints/c2')).toHaveLength(1);
+    const bar = within(document.querySelector('.undo-bar'));
+    expect(bar.getByText(/Note for ‘Launch’ deleted/)).toBeInTheDocument();
+    await userEvent.click(bar.getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('Taken back')).toBeInTheDocument();
+  });
+
+  it('a link in a note is a link and a javascript: address is text; a failure is said and the words stay', async () => {
+    installFakeServer({ routes: {
+      'GET /checkpoints': { checkpoints: [note('c1', 'Read https://example.com/guide. Not javascript:alert(1).', NOW)] },
+      'POST /checkpoints': fail(400, 'Invalid text'),
+    } });
+    render(<ProjectModal project={project} canProjects onClose={vi.fn()} onSaved={vi.fn()} />);
+    const link = await screen.findByRole('link', { name: 'https://example.com/guide' });
+    expect(link).toHaveAttribute('href', 'https://example.com/guide');
+    expect(link).toHaveAttribute('rel', 'noreferrer noopener');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+    expect(screen.getByText(/javascript:alert\(1\)/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Leave a note'), 'x');
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    expect(await screen.findByText("Couldn't keep the note: Invalid text")).toBeInTheDocument();
+    expect(screen.getByLabelText('Leave a note')).toHaveValue('x');
+  });
+
+  it('notes that cannot be read say so; a note that cannot be changed or deleted says why', async () => {
+    let readable = false;
+    installFakeServer({ routes: {
+      'GET /checkpoints': () => (readable ? { checkpoints: [note('c1', 'One.', NOW)] } : fail(500, 'Database is locked')()),
+      'PATCH /checkpoints/c1': fail(404, 'Not found'),
+      'DELETE /checkpoints/c1': () => { throw new TypeError('Failed to fetch'); },
+    } });
+    const { unmount } = render(<ProjectModal project={project} canProjects onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(await screen.findByText("Couldn't load the notes")).toBeInTheDocument();
+    unmount();
+    readable = true;
+    render(<ProjectModal project={project} canProjects onClose={vi.fn()} onSaved={vi.fn()} />);
+    await screen.findByText('One.');
+    const li = within(document.querySelector('.project-notes li'));
+    await userEvent.click(li.getByRole('button', { name: 'Edit' }));
+    await userEvent.click(li.getByRole('button', { name: 'Save note' }));
+    expect(await screen.findByText("Couldn't change the note: Not found")).toBeInTheDocument();
+    await userEvent.click(li.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(li.getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByText('Flow could not reach the server. Nothing was changed.')).toBeInTheDocument();
   });
 });
 

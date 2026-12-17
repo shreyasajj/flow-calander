@@ -963,3 +963,25 @@ export function projectGroups(projects, now = Date.now()) {
   }
   return [...groups.values()].filter((g) => g.projects.length);
 }
+
+/** The first line of a text, trimmed: what a note shows folded. */
+export const firstLine = (text) => String(text ?? '').trim().split(/\r?\n/)[0].trim();
+
+/** An address in a note: http or https only, up to a space; punctuation that ends a sentence is not part of it. */
+const NOTE_LINK = /https?:\/\/[^\s<>"]+/g;
+/**
+ * A note as text and links, to draw: [{ text } | { link }]. Only http and https become links; any
+ * other address (javascript:, ftp:) stays text.
+ */
+export function noteParts(text) {
+  const parts = [];
+  let at = 0;
+  for (const m of String(text).matchAll(NOTE_LINK)) {
+    const link = m[0].replace(/[.,;:!?)\]]+$/, '');
+    if (m.index > at) parts.push({ text: text.slice(at, m.index) });
+    parts.push({ link });
+    at = m.index + link.length;
+  }
+  if (at < text.length) parts.push({ text: text.slice(at) });
+  return parts;
+}

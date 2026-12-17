@@ -840,6 +840,8 @@ export default function App() {
       {modal?.type === 'project' && (
         <ProjectModal
           project={modal.project}
+          canProjects={canProjects}
+          focusNote={modal.note === true}
           onClose={() => setModal(null)}
           onSaved={() => { setModal(null); refresh(); }}
         />
@@ -884,6 +886,8 @@ export default function App() {
           unsent={unsent}
           waiting={waiting}
           onDiscardUnsent={(key) => { discardUnsent(key); syncDevice(); }}
+          canProjects={canProjects}
+          onOpenProject={(id) => projectMap[id] && setModal({ type: 'project', project: projectMap[id] })}
           onReviewEvent={(item) => setModal({
             type: 'event',
             draft: { title: item.title, start_ts: item.fields.start_ts ?? undefined, end_ts: item.fields.end_ts ?? undefined },

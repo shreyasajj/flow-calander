@@ -2457,6 +2457,30 @@ describe('<App> projects (a server from 8a on)', () => {
     expect(calls(server, 'POST', '/focus/start').map((c) => c.body)).toEqual([{ task_id: 't1' }, { task_id: 't1' }]);
   });
 
+  it('Note on a project opens its form at the note field; an idea kept from the inbox opens there too', async () => {
+    const data = withProjects();
+    data.projects[0] = { ...data.projects[0], note: 'Why: spring.', done_when: 'Live' };
+    data.inbox = {
+      captures: [{ id: 'c1', text: 'a boat', source: 'app', status: 'processed', attempts: 1, last_error: null, created_at: Date.now(), processed_at: Date.now(),
+        items: [{ id: 'i1', position: 0, kind: 'idea', title: 'Launch', detail: '', fields: { inferred: [] }, status: 'applied', entity: { type: 'project', id: 'p1', exists: true } }] }],
+      counts: { pending: 0, open_items: 0 },
+    };
+    installFakeServer({ data, routes: { 'GET /checkpoints': { checkpoints: [] } } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(sidebar().getByRole('button', { name: 'Projects' }));
+    await userEvent.click(within(screen.getByText('Launch', { selector: '.project-name' }).closest('.project-item')).getByText('More'));
+    await userEvent.click(screen.getByRole('button', { name: 'Note' }));
+    expect(dialog('Edit project')).toBeInTheDocument();
+    expect(screen.getByLabelText('Leave a note')).toHaveFocus();
+    expect(screen.getByLabelText('Done when (optional)')).toHaveValue('Live');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(sidebar().getByRole('button', { name: /Inbox/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Open' }));
+    expect(dialog('Edit project')).toBeInTheDocument();
+    expect(screen.getByLabelText('Note')).toHaveValue('Why: spring.');
+  });
+
   it('a server without can.projects: no tab, the sidebar as before', async () => {
     const data = sampleData();
     data.today = { ...todayInfo(Date.now()), can: { ...CAN, projects: undefined }, session: null, session_ended: null };

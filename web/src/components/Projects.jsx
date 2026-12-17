@@ -1,13 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { post, patch } from '../api.js';
-import { fmtWhen, quoted, describeLeft, describeOverLimit, projectGroups } from '../utils.js';
+import { fmtWhen, quoted, describeLeft, describeOverLimit, projectGroups, firstLine } from '../utils.js';
 
 const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 /** A state as said on a button that leaves it as it is. */
 const STATE_WORDS = { paused: 'paused', done: 'finished', dropped: 'dropped' };
-
-/** The first line of a text, trimmed. */
-const lineOne = (text) => String(text ?? '').trim().split(/\r?\n/)[0].trim();
 
 /** "No projects." or "2 active · limit 3": plain words, also over the limit. */
 const countWords = (count, limit) => (Number.isInteger(limit) ? `${count} active · limit ${limit}` : `${count} active`);
@@ -52,6 +49,7 @@ function LimitQuestion({ asking, busy, onKeep, onInstead, onAnyway }) {
 
 /** One project's row: its name (opens it), what its state shows, and the acts its state offers. */
 function ProjectItem({ project: p, now, offline, busy, onEdit, onStart, setState }) {
+  const [finishing, setFinishing] = useState(false); // Finish asked once more: what "done when" says and what stays open
   const status = p.status ?? 'active';
   const note = p.last_checkpoint;
   const off = offline || busy;
@@ -70,21 +68,31 @@ function ProjectItem({ project: p, now, offline, busy, onEdit, onStart, setState
               <button type="button" className="btn small" onClick={() => onStart(p.next_task.id)} aria-label={`Start ${p.next_task.title}`}>Start</button>
             )}
           </div>
-          {note && <p className="project-note hint">{fmtWhen(note.at, now)}: {note.next ?? lineOne(note.text)}</p>}
+          {note && <p className="project-note hint">{fmtWhen(note.at, now)}: {note.next ?? firstLine(note.text)}</p>}
           <details className="session-more">
             <summary>More</summary>
             <button type="button" className="link-btn" onClick={() => onEdit(p, { note: true })}>Note</button>
             <button type="button" className="link-btn" disabled={off} onClick={() => setState(p, 'paused')}>Pause</button>
-            <button type="button" className="link-btn" disabled={off} onClick={() => setState(p, 'done')}>Finish</button>
+            <button type="button" className="link-btn" disabled={off} onClick={() => (p.done_when || p.open_tasks ? setFinishing(true) : setState(p, 'done'))}>Finish</button>
             <button type="button" className="link-btn" disabled={off} onClick={() => setState(p, 'dropped')}>Drop</button>
             <button type="button" className="link-btn" onClick={() => onEdit(p)}>Edit</button>
           </details>
+          {finishing && (
+            <div className="project-finish" role="group" aria-label="Finish">
+              {p.done_when && <p>Done when: {p.done_when}</p>}
+              {p.open_tasks > 0 && <p className="hint">{p.open_tasks === 1 ? '1 task stays open. It leaves the plan unless it has a date.' : `${p.open_tasks} tasks stay open. They leave the plan unless they have a date.`}</p>}
+              <div className="inline-row">
+                <button type="button" className="btn small" disabled={off} onClick={() => { setFinishing(false); setState(p, 'done'); }}>Finish it</button>
+                <button type="button" className="link-btn" onClick={() => setFinishing(false)}>Cancel</button>
+              </div>
+            </div>
+          )}
         </>
       )}
       {status === 'paused' && p.dated_tasks > 0 && (
         <p className="hint">{p.dated_tasks === 1 ? '1 task with a date stays planned' : `${p.dated_tasks} tasks with a date stay planned`}</p>
       )}
-      {status === 'idea' && p.note && <p className="hint">{lineOne(p.note)}</p>}
+      {status === 'idea' && p.note && <p className="hint">{firstLine(p.note)}</p>}
       {['paused', 'idea', 'done', 'dropped'].includes(status) && (
         <div className="inline-row">
           <button type="button" className="btn small" disabled={off} onClick={() => setState(p, 'active')}>Activate</button>
