@@ -321,11 +321,11 @@ describe('<InboxPanel> Remembered (a server from 9a on, can.memory)', () => {
     expect(screen.getByRole('textbox', { name: 'Remember' })).toHaveFocus();
   });
 
-  it('an inbox note, idea or question is remembered in one tap; the row says so, with a link that opens it', async () => {
+  it('an inbox note is remembered in one tap (not an idea, a question or a task); the row says so, with a link that opens it', async () => {
     const inbox = inboxWith([item('i1', 'note', 'Tiles are grey'), item('i2', 'idea', 'Weather station'), item('i3', 'question', 'Which paint'), item('i4', 'task', 'Call Sam')]);
     const { server, props, rerender } = render9a(inbox, { 'POST /memories': { memory: { id: 'm9' }, journal: { id: 'j1', summary: 'A note remembered', undoable: true } } });
-    for (const title of ['Tiles are grey', 'Weather station', 'Which paint']) expect(within(row(title)).getByRole('button', { name: 'Remember this' })).toBeInTheDocument();
-    expect(within(row('Call Sam')).queryByRole('button', { name: 'Remember this' })).toBeNull();
+    expect(within(row('Tiles are grey')).getByRole('button', { name: 'Remember this' })).toBeInTheDocument();
+    for (const title of ['Weather station', 'Which paint', 'Call Sam']) expect(within(row(title)).queryByRole('button', { name: 'Remember this' })).toBeNull();
     await userEvent.click(within(row('Tiles are grey')).getByRole('button', { name: 'Remember this' }));
     expect(sent(server, 'POST', '/memories').map((c) => c.body)).toEqual([{ item_id: 'i1' }]);
     expect(props.refresh).toHaveBeenCalled();

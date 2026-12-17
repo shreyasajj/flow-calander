@@ -12,8 +12,11 @@ const FIELD_WORDS = {
 const PREVIEW = 140;
 /** The kinds of item that may be kept as a project idea (a server from 8a on). */
 const PROJECT_KINDS = new Set(['idea', 'note', 'question']);
-/** The kinds of item that may be remembered word for word (a server from 9a on): the same three. */
-const MEMORY_KINDS = PROJECT_KINDS;
+/**
+ * The kinds of item offered to remember word for word (a server from 9a on): a note only, so an idea
+ * or a question keeps one clear way on (review: fewer things to look at). The server still takes all three.
+ */
+const MEMORY_KINDS = new Set(['note']);
 
 /** The fields the AI filled in by itself, in plain words. An empty field was not guessed. */
 function guessed(fields) {
