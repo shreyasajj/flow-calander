@@ -73,6 +73,20 @@ test('five finished tasks that took 1.6 times: nothing today; at the next day\'s
   assert.equal(lines(db).length, 1);
 });
 
+test('work finished after the rollover, before the day\'s first tick, waits for the next day (rule 7)', () => {
+  const { db, deps } = setup();
+  for (let i = 0; i < 4; i++) finish(db, deps, taskOf(db, `a${i}`), MONDAY + i * 100 * MIN, 96);
+  // The fifth is marked done at 04:00:30 on Tuesday, half a minute into the owner's day, before its first tick.
+  const morning = nextMorning(MONDAY);
+  finish(db, deps, taskOf(db, 'a4'), morning - 30 * 1000 - 96 * MIN, 96);
+  assert.equal(db.prepare("SELECT completed_at FROM tasks WHERE id = 'a4'").get().completed_at, morning - 30 * 1000);
+  learnIfDue(db, morning, deps);
+  assert.deepEqual(learned(db), [], 'four finished before the day are no evidence');
+  const next = nextMorning(morning);
+  learnIfDue(db, next, deps);
+  assert.deepEqual(learned(db), [{ scope: 'project', key: 'p1', percent: 50, observed: 5, median_x100: 160, previous: 0, changed_at: next }]);
+});
+
 test('a second tick that day reads only', () => {
   const { db, deps } = setup();
   five(db, deps);
@@ -124,6 +138,17 @@ test('a task ticked done with no session, one reported by hand, one abandoned, o
   assert.deepEqual(observations.map((o) => o.task_id).sort(), ['c0', 'c1', 'c2', 'c3']);
   learnIfDue(db, nextMorning(MONDAY), deps);
   assert.deepEqual(learned(db), [], 'four are no evidence');
+  // An abandoned session is no session of the task, also when nothing was counted in it: abandoned at
+  // once, the estimate raised to 90, then done in a second session of 96 minutes, the task counts with
+  // the estimate of the session it was done in.
+  const again = taskOf(db, 'again');
+  const later = nextMorning(MONDAY) + 4 * H;
+  startSession(db, later, deps, { taskId: again, minutes: 60, force: true });
+  changeSession(db, later + 30 * 1000, deps, 'abandon');
+  db.prepare("UPDATE tasks SET duration_minutes = 90 WHERE id = 'again'").run();
+  finish(db, deps, again, later + H, 96);
+  const counted = readObservations(db, { before: nextMorning(later) }).observations.find((o) => o.task_id === 'again');
+  assert.deepEqual([counted.estimate, counted.minutes, counted.ratio_x100], [90, 96, 107]);
 });
 
 test('paused and interrupted time is not in the minutes (LR16)', () => {
@@ -206,7 +231,9 @@ test('no plan is stored and no block moves (LR3)', () => {
   five(db, deps);
   replan(db, 'test', MONDAY + 20 * H, deps, { inputsChanged: true });
   const [count, stored] = [plans(db), blocks(db)];
-  learnIfDue(db, nextMorning(MONDAY), deps);
+  // The day's first tick at noon (the server started late): the plan's first block of the morning
+  // has ended unworked, so a working-out that planned again would store another plan.
+  learnIfDue(db, nextMorning(MONDAY) + 8 * H, deps);
   assert.equal(learned(db)[0].percent, 50);
   assert.deepEqual([plans(db), blocks(db)], [count, stored]);
 });

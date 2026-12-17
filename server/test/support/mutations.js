@@ -16,6 +16,9 @@ const WALK_B = 'the assistant, as a service (seeds 41 to 80 × 80 steps)';
 /** The two walks of Phase 10 (Task 9): each judges every rule inside one test. */
 const UPKEEP_WALK = 'what is kept up at home and a tired day, as a service (seeds 1 to 20 × 80 steps)';
 const ENERGY_CORPUS = 'a tired day over the corpus (seeds 1 to 300, both shapes, 16 moments)';
+/** The walk and the corpus file of Phase 11 (Task 9): each judges every rule inside one test. */
+const LEARNING_WALK = 'what is learned, as a service (seeds 1 to 10 × 80 steps)';
+const LEARNING_ROOM = 'what a learned margin moves, over the plan corpus (seeds 1 to 300, both shapes)';
 
 export const MUTATIONS = {
   // Replaces the plan's "a kept block is not cut to what is left" (end = b.end_ts), which no test
@@ -1115,5 +1118,160 @@ export const MUTATIONS = {
     file: 'briefing.test.js',
     edits: [['src/upkeep.js', '  return `At home: ${names(today.done_today)} done.`;', '  return `At home: ${names(today.done_today)} done, ${today.session.length + today.past.length} not yet.`;']],
     must: ['Phase 10: an evening names what was done at home and never what was not'],
+  },
+  // ---------- Phase 11 (docs/superpowers/plans/2026-12-18-phase-11.md, "Mutations to add") ----------
+  'the mean in place of the median': {
+    file: 'learning.test.js',
+    edits: [['src/learning.js', 'const median = values.length % 2 ? values[mid] : Math.round((values[mid - 1] + values[mid]) / 2);',
+      'const median = mid >= 0 ? Math.round(values.reduce((a, b) => a + b, 0) / values.length) : 0;']],
+    must: ['LR6: one extreme is nothing (300 seeds)'],
+  },
+  'four observations are evidence': {
+    file: 'learning.test.js',
+    edits: [['src/learning.js', 'export const MIN_OBSERVED = 5;', 'export const MIN_OBSERVED = 4;']],
+    must: ['four finished tasks are no evidence; five are'],
+  },
+  'all history, not the newest twelve': {
+    file: 'learning.test.js',
+    edits: [['src/learning.js', '(a.task_id < b.task_id ? 1 : a.task_id > b.task_id ? -1 : 0)).slice(0, WINDOW);', '(a.task_id < b.task_id ? 1 : a.task_id > b.task_id ? -1 : 0));']],
+    must: ['the newest twelve decide'],
+  },
+  'the step is rounded up': {
+    file: 'learning.test.js',
+    edits: [['src/learning.js', 'Math.max(0, Math.floor((median - 100) / STEP) * STEP)', 'Math.max(0, Math.ceil((median - 100) / STEP) * STEP)']],
+    must: ['the table of medians and steps', 'LR7: no swing (300 seeds)'],
+  },
+  'a fall follows the step at once (no dead band)': {
+    file: 'learning-simulation-edges.test.js',
+    edits: [['src/learning.js', '  if (evidence.median_x100 - 100 <= current - STEP) return evidence.step;\n  return current;', '  return evidence.step;']],
+    must: ['S4: 1.5 times, at a step\'s edge: few changes, never two in a day, 25 or 50 after the first'],
+  },
+  'the percent is not capped': {
+    file: 'learning.test.js',
+    edits: [['src/learning.js', 'Math.min(MAX_PERCENT, Math.max(0, Math.floor((median - 100) / STEP) * STEP))', 'Math.max(0, Math.floor((median - 100) / STEP) * STEP)']],
+    must: ['LR8: every percent is a step between 0 and 200, from evidence of at most twelve and at least five (300 seeds)'],
+  },
+  'the estimate is the task\'s now, not the first session\'s': {
+    file: 'learning-simulation-owner.test.js',
+    edits: [['src/learning.js', 'ratio_x100: Math.round((100 * minutes) / first.estimate_minutes), minutes, estimate: first.estimate_minutes,',
+      'ratio_x100: Math.round((100 * minutes) / task.duration_minutes), minutes, estimate: task.duration_minutes,']],
+    must: ['S9: 1.6 times, with the estimate raised after each first session: as S2 (LR17)'],
+  },
+  // The minutes stay the counted ones for rule 3 (else no task would be an observation at all): the
+  // ratio is made from the time between each session's start and end.
+  'wall-clock time between start and end in place of minutes run': {
+    file: 'learning-simulation-pauses.test.js',
+    edits: [['src/learning.js', 'ratio_x100: Math.round((100 * minutes) / first.estimate_minutes),',
+      'ratio_x100: Math.round((100 * kept.reduce((sum, s) => sum + (s.ended_at - s.started_at) / 60000, 0)) / first.estimate_minutes),']],
+    must: ['S8: as estimated in running time, with pauses and interruptions that double the time on the clock: as S1'],
+  },
+  'a task with time reported by hand is an observation': {
+    file: 'learning-properties.test.js',
+    edits: [
+      ['src/learning.js', ' || first.done_before_minutes !== 0) return null;', ') return null;'],
+      ['src/learning.js', '  if (whole && (task.done_minutes ?? 0) !== minutes) return null;\n', ''],
+    ],
+    must: [LEARNING_WALK],
+    rules: ['LR16 idle and paused time teach nothing'],
+  },
+  'a session that lapsed after going on by itself counts': {
+    file: 'learning-properties.test.js',
+    edits: [['src/learning.js', "  if (sessions.some((s) => s.ended_how === 'lapsed' && (s.continued_minutes ?? 0) > 0)) return null;\n", '']],
+    must: [LEARNING_WALK],
+    rules: ['LR16 idle and paused time teach nothing'],
+  },
+  'an abandoned session\'s minutes count': {
+    file: 'learning-store.test.js',
+    edits: [['src/learning.js', "const kept = sessions.filter((s) => s.ended_how !== 'abandoned').sort(byStart);", 'const kept = [...sessions].sort(byStart);']],
+    must: ['a task ticked done with no session, one reported by hand, one abandoned, one that lapsed after going on by itself: none counts'],
+  },
+  // The walk's first tick of a day comes before most of that day's work; work finished in the half
+  // minute between the rollover and the tick is the store test's (the walk's LR5 rules judge it too,
+  // but its groups seldom have their figures written on such a morning).
+  'tasks finished today are read': {
+    file: 'learning-store.test.js',
+    edits: [['src/learning-store.js', 'readObservations(db, { before: daySpan(day, rollover).from })', 'readObservations(db, { before: now + 1 })']],
+    must: ['work finished after the rollover, before the day\'s first tick, waits for the next day (rule 7)'],
+  },
+  'the working-out runs on every tick': {
+    file: 'learning-properties.test.js',
+    edits: [['src/learning-store.js', "  if (getKv(db, 'learning_day') === day) return null;\n", '']],
+    must: [LEARNING_WALK],
+    rules: ['LR4 once a day, at its first tick'],
+  },
+  'the learned margin replaces the stated one (no max)': {
+    file: 'learning-room.test.js',
+    edits: [['src/learning.js', '  if (!row || row.percent <= margin) return { percent: margin, learned: null };', '  if (!row) return { percent: margin, learned: null };']],
+    must: [LEARNING_ROOM],
+    rules: ['LR2 never less than stated'],
+  },
+  'the learned margin is added to the walk of the latest start': {
+    file: 'learning-room.test.js',
+    edits: [['src/obligations.js', '  const exactNeed = (t) => left.get(t.id);', '  const exactNeed = (t) => left.get(t.id) + (marginFor ? margin.get(t.id) : 0);']],
+    must: [LEARNING_ROOM],
+    rules: ['LR3 the last call is the same'],
+  },
+  // In the walk the tick plans first at the same instant, so a replan in the working-out stores nothing
+  // new: the store test's plan is older than the tick.
+  'the working-out replans': {
+    file: 'learning-store.test.js',
+    edits: [
+      ['src/learning-store.js', "import { levelOf } from './autonomy.js';", "import { levelOf } from './autonomy.js';\nimport { replan } from './scheduler.js';"],
+      ['src/learning-store.js', "  if (changes.length) deps.emit?.('learning.changed');", "  if (changes.length) deps.emit?.('learning.changed');\n  replan(db, 'learning.adjust', now, deps, { inputsChanged: true });"],
+    ],
+    must: ['no plan is stored and no block moves (LR3)'],
+  },
+  'the kind\'s row is used although the project has five that hold': {
+    file: 'learning.test.js',
+    edits: [['src/learning.js', "const row = (task.project_id ? find('project', task.project_id) : undefined) ?? (task.context ? find('context', task.context) : undefined);",
+      "const row = (task.context ? find('context', task.context) : undefined) ?? (task.project_id ? find('project', task.project_id) : undefined);"]],
+    must: ['a project with five that hold is not padded by its kind; one with none takes its kind\'s'],
+  },
+  'switched off, the rows are still used': {
+    file: 'learning-simulation-owner.test.js',
+    edits: [['src/learning.js', '  if (!enabled) return { percent: margin, learned: null };\n', '']],
+    must: ['S7: switched off in week three and on in week five'],
+  },
+  'Forget deletes the row and keeps no since': {
+    file: 'learning-simulation-edges.test.js',
+    edits: [['src/learning-store.js', '      upsert(db, { scope, key, percent: 0, observed: 0, median_x100: 0, previous: row?.previous ?? null, changed_at: row?.changed_at ?? null, since: now, updated_at: now });',
+      "      if (row) db.prepare('DELETE FROM learned WHERE scope = ? AND key = ?').run(scope, key);"]],
+    must: ['S6: Forget in week four: the stated margin from that instant, 0 through four more, 50 the morning after the fifth'],
+  },
+  // A pure sentence cannot count tasks: the recount is the sentence saying the window it would count
+  // over (twelve) in place of the count stored with the row.
+  'the learned sentence recounts from the tasks now': {
+    file: 'learning.test.js',
+    edits: [['src/learning.js', 'when this was set on ${dayName(row.changed_at)}, the last ${row.observed} finished tasks', 'when this was set on ${dayName(row.changed_at)}, the last ${WINDOW} finished tasks']],
+    must: ['LR14: every sentence keeps the word rules, and a learned sentence\'s figures are the row\'s, on the day it was set (300 seeds)'],
+  },
+  // The window and the chores are read in readWeekFacts (today.js): the test that reads them through
+  // the database is today.test.js's; week.test.js's generated weeks are given their facts.
+  'the week\'s window is the last seven owner\'s days': {
+    file: 'today.test.js',
+    edits: [['src/today.js', '  const from = now - WEEK_HOURS * 60 * MIN;', '  const from = Math.floor((now - 4 * 60 * MIN) / (24 * 60 * MIN)) * 24 * 60 * MIN + 4 * 60 * MIN - 6 * 24 * 60 * MIN;']],
+    must: ['the week reads the 168 hours ending now: done, focus, dates, projects, home, learned, and today\'s caution'],
+  },
+  'the week counts dates not met': {
+    file: 'week.test.js',
+    edits: [['src/week.js', 'const met = f.dated.filter((t) => t.completed_at != null && t.completed_at <= t.deadline_ts).length;', 'const met = f.dated.length;']],
+    must: ['WK1, WK2, WK4 and LR14 over 300 generated weeks', 'dates met: done at or before the date; a date not met is never counted'],
+  },
+  'two suggestions are said': {
+    file: 'week.test.js',
+    edits: [['src/week.js', "  const spoken = [...said, ...(suggestion ? [suggestion.said] : [])].join(' ') || EMPTY_WEEK;",
+      "  const second = suggestion ? suggestionOf({ ...f, caution: [], overload: f.overload && suggestion.term !== 'overload' }) : null;\n  const spoken = [...said, ...(suggestion ? [suggestion.said] : []), ...(second && second.term !== suggestion.term ? [second.said] : [])].join(' ') || EMPTY_WEEK;"]],
+    must: ['each suggestion, and the first that applies is the one'],
+  },
+  'the week counts each time a chore was done, from the journal': {
+    file: 'today.test.js',
+    edits: [['src/today.js', "const home = db.prepare('SELECT COUNT(*) AS n FROM upkeep_items WHERE last_done_at > ? AND last_done_at <= ?').get(from, now).n;",
+      "const home = db.prepare(\"SELECT COUNT(*) AS n FROM journal WHERE verb = 'upkeep.done' AND ts > ? AND ts <= ?\").get(from, now).n;"]],
+    must: ['the week reads the 168 hours ending now: done, focus, dates, projects, home, learned, and today\'s caution'],
+  },
+  '"growing" is said of a project nearly done': {
+    file: 'portfolio.test.js',
+    edits: [['src/portfolio.js', "  } else if (!out.some((m) => m.kind === 'nearly_done') && added >= GROWING_ADDED", '  } else if (added >= GROWING_ADDED']],
+    must: ['nearly done is never growing; either new mark stands beside one of the first four'],
   },
 };

@@ -173,6 +173,9 @@ function medians(rnd, days) {
   });
 }
 
+/** The evidence of twelve observations at median `m`, as the working-out makes it (evidenceOf, its step with it). */
+const twelveAt = (m) => evidenceOf(Array.from({ length: 12 }, (_, k) => ({ task_id: `o${k}`, ratio_x100: m, completed_at: k })));
+
 test('LR7: no swing (300 seeds)', () => {
   let changes = 0;
   let falls = 0;
@@ -189,7 +192,7 @@ test('LR7: no swing (300 seeds)', () => {
         down += Math.max(0, days[i - 1] - m);
         up += Math.max(0, m - days[i - 1]);
       }
-      const evidence = { observed: 12, median_x100: m, step: Math.min(MAX_PERCENT, Math.max(0, Math.floor((m - 100) / STEP) * STEP)) };
+      const evidence = twelveAt(m);
       const next = nextPercent(current, evidence);
       if (next < current) {
         // No fall while the evidence is less than a full step lower; and the median fell at least a step since the last change.
@@ -221,7 +224,7 @@ test('LR7: a median held within 24 points changes the percent at most twice and 
     let n = 0;
     for (let d = 0; d < 60; d++) {
       const m = lo + Math.floor(rnd() * 25);
-      const next = nextPercent(current, { observed: 12, median_x100: m, step: Math.min(MAX_PERCENT, Math.max(0, Math.floor((m - 100) / STEP) * STEP)) });
+      const next = nextPercent(current, twelveAt(m));
       assert.ok(next >= current, `seed ${seed}`);
       if (next !== current) n += 1;
       current = next;
