@@ -1744,6 +1744,17 @@ test('review M1: an open task of a chore\'s name does not stop form A or B; the 
   assert.equal(db.prepare("SELECT status FROM tasks WHERE id = 't-Laundry'").get().status, 'todo', 'the task is left as it was');
 });
 
+test('review M2: in the task forms, an open task that holds the name in part keeps the sentence a thought', () => {
+  const db = pinned();
+  chores(db, 'Kitchen', 'Laundry');
+  db.prepare("INSERT INTO tasks (id, title, created_at) VALUES ('t-paint', 'Paint the kitchen', 1)").run();
+  const intent = (s) => resolveIntent(db, matchIntent(s), s, NOW);
+  for (const s of ['I finished the kitchen', 'the kitchen is done', 'mark the kitchen as done', 'I finished the laundry and the kitchen']) assert.equal(intent(s), null, s);
+  // Forms A and B are not the task forms: recorded.
+  for (const s of ['I cleaned the kitchen', 'the kitchen is clean']) assert.equal(intent(s), 'upkeep_done', s);
+  assert.equal(intent('I finished the laundry'), 'upkeep_done');
+});
+
 test('Phase 10: a chore said is recorded, dated when it was said, once a day; two fits are asked to be said whole', () => {
   const db = pinned();
   chores(db, 'Kitchen', 'Laundry', 'Kitchen floor big', 'Kitchen floor small');

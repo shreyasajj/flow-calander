@@ -973,7 +973,7 @@ export const MUTATIONS = {
   'an item of the name wins over a task': {
     file: 'intents.test.js',
     edits: [
-      ['src/intents.js', "  if (!said || (said.form === 'C' && said.parts.some((p) => tasksNamed(db, p.name, true).length))) return null;", '  if (!said) return null;'],
+      ['src/intents.js', "  if (!said || (said.form === 'C' && said.parts.some((p) => tasksNamed(db, bare(p.name)).length))) return null;", '  if (!said) return null;'],
       ['src/intents.js', '    if (said.ref || tasksNamed(db, said.name, true).length) return intent;', "    if (intent === 'task_done' && !said.ref && choresNamed(db, sentence)) return 'upkeep_done';\n    if (said.ref || tasksNamed(db, said.name, true).length) return intent;"],
     ],
     must: ['Phase 10: a chore is said done when every part names one item whole; a task named whole wins'],
@@ -982,6 +982,14 @@ export const MUTATIONS = {
   'a task of a chore\'s name stops form A or B': {
     file: 'upkeep-properties.test.js',
     edits: [['src/intents.js', "  if (!said || (said.form === 'C' && said.parts.some(", '  if (!said || (said.parts.some(']],
+    must: [UPKEEP_WALK],
+    rules: ['UP9 named whole, by a verb of the list, every part'],
+    alone: 'UP9',
+  },
+  // Review M2: in the task forms, a task that holds the name in part keeps the sentence a thought.
+  'a task holding the name in part does not stop the task forms': {
+    file: 'upkeep-properties.test.js',
+    edits: [['src/intents.js', "said.parts.some((p) => tasksNamed(db, bare(p.name)).length)", 'said.parts.some((p) => tasksNamed(db, p.name, true).length)']],
     must: [UPKEEP_WALK],
     rules: ['UP9 named whole, by a verb of the list, every part'],
     alone: 'UP9',

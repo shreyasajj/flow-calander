@@ -326,12 +326,13 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
 /**
  * A chore said (upkeep.js upkeepSaid), read against the items kept: { said, fits } when every part
  * names at least one item not paused (two or more: the answer asks for the whole name); in the task
- * forms (C), only when no part names an open task whole (a task of the name wins); else null: the
- * sentence is what it was before. A chore said in form A or B is one whatever tasks exist (review M1).
+ * forms (C), only when no open task holds a part's name, whole or in part ("I finished the kitchen"
+ * beside "Paint the kitchen" may be the task: review M2); else null: the sentence is what it was
+ * before. A chore said in form A or B is one whatever tasks exist (review M1).
  */
 function choresNamed(db, sentence) {
   const said = upkeepSaid(sentence);
-  if (!said || (said.form === 'C' && said.parts.some((p) => tasksNamed(db, p.name, true).length))) return null;
+  if (!said || (said.form === 'C' && said.parts.some((p) => tasksNamed(db, bare(p.name)).length))) return null;
   const fits = upkeepFits(db.prepare('SELECT id, name, paused FROM upkeep_items ORDER BY created_at, rowid').all(), said);
   return fits.every((f) => f.length) ? { said, fits } : null;
 }

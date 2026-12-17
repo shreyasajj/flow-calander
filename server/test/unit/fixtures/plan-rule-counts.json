@@ -4906,113 +4906,116 @@
  },
  "upkeep UTC": {
   "UP6 one act, the owner's, back whole": [
-   1046,
-   "0c76a775d35e"
+   1033,
+   "6af01b6d614f"
   ],
   "UP8 the plan is untouched": [
-   999,
-   "60bedb7fa618"
+   976,
+   "78517367c617"
   ],
   "UP1 within the budget": [
    1600,
    "898152b88907"
   ],
   "UP2 most due first": [
-   1594,
-   "766b02066dd7"
+   1593,
+   "8f8609502761"
   ],
   "UP3 past the gap is never hidden": [
-   1594,
-   "766b02066dd7"
+   1593,
+   "8f8609502761"
   ],
   "EN5 low ends with the owner's day, by itself": [
-   1758,
-   "e09aeb2cf4f0"
+   1754,
+   "143e7613a71f"
   ],
   "EN8 only the owner says how the day feels": [
    1600,
    "898152b88907"
   ],
   "UP9 named whole, by a verb of the list, every part": [
-   284,
-   "7b67f53e544a"
+   264,
+   "7864359ba240"
   ],
   "UP14 said offline, dated when said": [
-   159,
-   "1fcdccf13f68"
+   133,
+   "961052be800f"
   ],
   "UP5 the date moves": [
-   159,
-   "1fcdccf13f68"
+   133,
+   "961052be800f"
   ],
   "UP4 a tick removes and never adds": [
-   351,
-   "1284907860e3"
+   335,
+   "d962a293e4bb"
   ],
   "UP7 nothing speaks or acts by itself": [
-   155,
-   "c7120bb606d3"
+   158,
+   "4acc2c93d80c"
   ],
   "EN4 low moves nothing": [
-   143,
-   "0750becb47e2"
+   135,
+   "d28ec9aa1812"
   ],
   "tally done by route": [
-   144
+   155
   ],
   "tally done by sentence": [
-   159
+   133
   ],
   "tally two items": [
-   55
+   48
   ],
   "tally off the list": [
-   21
+   19
   ],
   "tally in part": [
-   28
+   27
   ],
   "tally names nothing": [
-   29
+   28
   ],
   "tally task won": [
-   35
+   17
   ],
   "tally dated back": [
-   44
+   38
   ],
   "tally second done": [
-   85
+   79
   ],
   "tally past readings": [
-   450
+   442
   ],
   "tally longer than budget": [
-   1248
+   1231
   ],
   "tally rollovers": [
-   91
+   85
   ],
   "tally lows said": [
-   68
+   66
   ],
   "tally low ended by the rollover": [
-   20
+   19
   ],
   "tally low ended by a sentence": [
-   24
+   21
   ],
   "tally undos": [
-   69
+   57
   ],
   "tally readings": [
    1600
   ],
   "tally short of free time": [
-   244
+   273
   ],
   "tally chore over a task": [
-   29
+   34
+  ],
+  "tally task in part": [
+   40
   ]
  },
  "waiting UTC": {

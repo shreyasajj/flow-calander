@@ -39,7 +39,7 @@ const STEPS = 80;
 const ROLLOVER = 240;
 const L = ledger();
 const TALLIES = ['done by route', 'done by sentence', 'two items', 'off the list', 'in part', 'names nothing', 'task won', 'dated back', 'second done', 'past readings',
-  'longer than budget', 'rollovers', 'lows said', 'low ended by the rollover', 'low ended by a sentence', 'undos', 'readings', 'short of free time', 'chore over a task'];
+  'longer than budget', 'rollovers', 'lows said', 'low ended by the rollover', 'low ended by a sentence', 'undos', 'readings', 'short of free time', 'chore over a task', 'task in part'];
 const NAMES = ['Kitchen', 'Kitchen floor', 'Laundry', 'Dishes', 'Bathroom', 'Vacuuming', 'Trash', 'Tidying', 'Deep clean', 'Bedroom', 'Windows', 'Plants', 'Fridge', 'Garden path', 'Appliance care'];
 const VERBS = ['did', 'cleaned', 'cleaned up', 'tidied', 'washed', 'vacuumed', 'mopped', 'swept', 'dusted', 'wiped', 'scrubbed', 'emptied', 'took out', 'sorted', 'cleared', 'watered'];
 const OFF_LIST = ['painted', 'hated', 'looked at', 'thought about', 'bought'];
@@ -183,18 +183,24 @@ async function walk(seed) {
     const said = form === 'C' && sentence.startsWith('Mark') ? `${sentence} as done` : sentence;
     const rows = items();
     const tasks = openTasks().map((t) => words(t.title));
-    // The test's own reading: each part names the items not paused whose words are its words; a task of those words wins.
+    // The test's own reading: each part names the items not paused whose words are its words.
     const named = parts.map((p) => rows.filter((x) => !x.paused && words(x.name) === words(p.name)));
-    // The task forms ("I finished …", "Mark … as done", "… is done"): a task named whole wins. In form
-    // A or B a chore is recorded whatever tasks exist (review M1).
+    // A task's title holds a name in part when the name's words are a run of its words; whole when they
+    // are all of them, or two or more of them in a run (naming.js, as the contract states it).
+    const run = (t, w) => ` ${t} `.includes(` ${w} `);
+    const wholeIn = (w) => tasks.some((t) => t === w || (w.includes(' ') && run(t, w)));
+    const inPart = (w) => tasks.some((t) => run(t, w));
+    // The task forms ("I finished …", "Mark … as done", "… is done"): a task named whole by the one name
+    // said wins; a task that holds a name said in part keeps the sentence a thought (review M2). In form A
+    // or B a chore is recorded whatever tasks exist (review M1).
     const taskForm = /^(?:I finished|Mark) /.test(said) || / is (?:done|finished)$/.test(said);
-    const taskWhole = taskForm && parts.some((p) => tasks.includes(words(p.name)));
-    // Named alone, the task is the sentence's: it is that task's command.
-    const taskWon = taskWhole && parts.length === 1;
+    const taskWon = taskForm && parts.length === 1 && wholeIn(words(parts[0].name));
+    const taskInPart = taskForm && !taskWon && parts.some((p) => inPart(words(p.name)));
     const offList = parts.some((p) => p.off);
-    const expected = !taskWhole && !offList && named.every((m) => m.length === 1);
+    const expected = !taskWon && !taskInPart && !offList && named.every((m) => m.length === 1);
     if (taskWon) L.tally('task won');
-    if (!taskForm && parts.some((p) => tasks.includes(words(p.name))) && expected) L.tally('chore over a task');
+    if (taskInPart && !offList && named.every((m) => m.length === 1)) L.tally('task in part');
+    if (!taskForm && parts.some((p) => inPart(words(p.name))) && expected) L.tally('chore over a task');
     if (offList) L.tally('off the list');
     if (named.some((m) => !m.length) && !taskWon) L.tally(parts.some((p) => p.partOf) ? 'in part' : 'names nothing');
     const today = dayOf(now);
@@ -310,8 +316,10 @@ async function walk(seed) {
       else parts = [{ name: words(pick(live).name), verb: pick(OFF_LIST), off: true }];
       await chore(label, parts, { form: parts.some((p) => p.off) ? 'A' : form, capturedAt });
     } else if (r < 0.52 && live.length) {
-      // A task made with an item's name: from now on, the task wins.
-      insertTask(pick(live).name);
+      // A task made with an item's name, or holding it in part ("Paint the kitchen"): from now on the task
+      // forms are the task's (review M2).
+      const x = pick(live);
+      insertTask(rnd() < 0.5 ? x.name : `Paint the ${words(x.name)}`);
     } else if (r < 0.62) {
       // The clock moves by hours, or across the rollover.
       const before = { items: items(), energy: energyRows() };
@@ -417,12 +425,13 @@ test('every rule is judged on the cases it was judged on before', (t) => {
 
 /**
  * Floors, a little under the measured run (in parentheses). 20 seeds keep the file under 500 MB peak
- * (M2: 460 MB); below the plan's asks, by that ceiling: by route 150 asked, two items 40, dated back
- * 40, rollovers 100, lows ended by the rollover 30 and by a sentence 30.
+ * (M2: 455 MB); below the plan's asks, by that ceiling: by route 150 asked, two items 40, dated back
+ * 40, rollovers 100, lows ended by the rollover 30 and by a sentence 30. A task won only in the task
+ * forms since review M1, and half the tasks made hold the name in part (review M2): 30 asked, 17 seen.
  */
 const FLOORS = {
-  'done by route': 125 /* 144 */, 'done by sentence': 138 /* 159 */, 'two items': 47 /* 55 */, 'off the list': 18 /* 21 */, 'in part': 24 /* 28 */,
-  'names nothing': 25 /* 29 */, 'task won': 30 /* 35 */, 'dated back': 38 /* 44 */, 'second done': 73 /* 85 */, 'past readings': 391 /* 450 */,
-  'longer than budget': 1085 /* 1248 */, rollovers: 79 /* 91 */, 'lows said': 59 /* 68 */, 'low ended by the rollover': 17 /* 20 */,
-  'low ended by a sentence': 20 /* 24 */, undos: 60 /* 69 */, 'chore over a task': 25 /* 29 */,
+  'done by route': 134 /* 155 */, 'done by sentence': 115 /* 133 */, 'two items': 41 /* 48 */, 'off the list': 16 /* 19 */, 'in part': 23 /* 27 */,
+  'names nothing': 24 /* 28 */, 'task won': 14 /* 17 */, 'dated back': 33 /* 38 */, 'second done': 68 /* 79 */, 'past readings': 384 /* 442 */,
+  'longer than budget': 1070 /* 1231 */, rollovers: 73 /* 85 */, 'lows said': 57 /* 66 */, 'low ended by the rollover': 16 /* 19 */,
+  'low ended by a sentence': 18 /* 21 */, undos: 49 /* 57 */, 'chore over a task': 29 /* 34 */, 'task in part': 34 /* 40 */,
 };
