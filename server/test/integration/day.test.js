@@ -87,7 +87,10 @@ test('fall behind, reset, read today, undo', async () => {
   assert.equal(status, 200);
   if (!data.changed) return; // the last quarter hour of a day: nothing is left to plan today
   const today = (await server.api('/today')).data;
-  assert.equal(today.next_action.task_id ?? today.current?.id, second.id);
+  // In the owner's sleep (the default night, run in UTC) Today says rest until it ends; the reset
+  // still moved the second task, which is the first thing after it.
+  if (today.next_action.kind === 'rest') assert.deepEqual([today.freedom.context, data.moved[0].task_id], ['sleep', second.id]);
+  else assert.equal(today.next_action.task_id ?? today.current?.id, second.id);
   const { data: undone } = await post(`/journal/${data.journal.id}/undo`);
   const ahead = (blocks) => blocks.filter((b) => b.end_ts > Date.now()).map((b) => [b.id, b.start_ts, b.end_ts]);
   assert.deepEqual(ahead(undone.schedule.blocks), ahead(before.blocks));
