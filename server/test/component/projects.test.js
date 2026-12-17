@@ -433,6 +433,11 @@ describe('the limit where a project is made by naming it in a task (9a Task 9, A
       assert.equal(past.status, 200, JSON.stringify(past.data));
       assert.ok(past.data.notes.includes('4 projects are active, over the limit of 3.'), JSON.stringify(past.data.notes));
       assert.equal(read((db) => db.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'active'").get().n), 4);
+      // Review L3: over the limit, an undo that made no project active (a rename taken back) says nothing of it.
+      const renamed = await send('PATCH', `/projects/${made[1].id}`, { name: 'Beta two' });
+      const back = await send('POST', `/journal/${renamed.data.journal.id}/undo`);
+      assert.equal(back.status, 200, JSON.stringify(back.data));
+      assert.deepEqual((back.data.notes ?? []).filter((n) => /projects are active/.test(n)), []);
     } finally {
       await remove(made.map((p) => p.id));
     }

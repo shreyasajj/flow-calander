@@ -420,8 +420,9 @@ export { releaseTaskNotes } from './undo.js';
 /** Phase 9: an undo that brings a project back to active past the limit is never refused; it says so. */
 export const overLimitNote = (n, limit) => `${n} projects are active, over the limit of ${limit}.`;
 NOTES.push((db, entry) => {
-  const back = db.prepare("SELECT before FROM journal_changes WHERE entry_id = ? AND tbl = 'projects' AND before IS NOT NULL").all(entry.id)
-    .some((image) => JSON.parse(image.before).status === 'active');
+  // Only an undo that made a project active: one that was not (or was gone) and is again (review L3).
+  const back = db.prepare("SELECT before, after FROM journal_changes WHERE entry_id = ? AND tbl = 'projects' AND before IS NOT NULL").all(entry.id)
+    .some((image) => JSON.parse(image.before).status === 'active' && JSON.parse(image.after ?? 'null')?.status !== 'active');
   if (!back) return null;
   const limit = profileValues(db).projects.limit;
   const n = db.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'active'").get().n;
