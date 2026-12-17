@@ -81,7 +81,19 @@ test('a last call that only now keeps says now (E1)', () => {
   assert.deepEqual(say('last_call', [{ term: 'latest_start', at: at(0, 14, 30), now: true, firm: false }, FRIDAY], { subject: task('r') }),
     ['Best started now', 'Start now to be sure of a fixed date.', 'Start ‘Report’ now to be sure of Friday 12 PM.']);
   assert.equal(becauseWords('last_call', [{ term: 'latest_start', at: at(0, 14, 30), now: true, firm: false }, FRIDAY], { now: NOW, titles: TITLES, subject: task('r') }),
-    'Started now, ‘Report’ is sure to fit before Friday 12 PM; later it depends on how the rest of the plan moves.');
+    'Started now, ‘Report’ is sure to fit before Friday 12 PM.');
+});
+
+test('a last call said now and not firm: under 140 characters with a 40-character title and a date next year, in every part', () => {
+  const reason = [{ term: 'latest_start', at: at(0, 14, 30), now: true, firm: false }, { ...FRIDAY, deadline_ts: at(400, 12) }];
+  const fields = { now: NOW, titles: { r: 'T'.repeat(40) }, subject: task('r') };
+  for (const estimated of [false, true]) {
+    const w = nudgeWords('last_call', reason, { ...fields, estimated });
+    for (const part of ['title', 'body', 'detail']) assert.ok(w[part].length <= LIMITS.detail, `${part}: ${w[part]}`);
+  }
+  const because = becauseWords('last_call', reason, fields);
+  assert.ok(because.length <= LIMITS.detail, `${because.length}: ${because}`);
+  assert.ok(!/any later/i.test(because), because);
 });
 
 test('an estimate says about', () => {
@@ -116,7 +128,9 @@ function* everySentence() {
       up_next: [[{ term: 'planned_next', start_ts: t, end_ts: t + 7200000 }, deadline], [{ term: 'planned_next', start_ts: t, end_ts: t + 60000 }]],
       start: [[{ term: 'past_recommended_start', at: t }, deadline]],
       last_call: [[{ term: 'latest_start', at: t }, deadline], [{ term: 'latest_start', at: t }, deadline, { term: 'waits', on: 'Sam', after: null }],
-        [{ term: 'latest_start', at: t + 60000 }, deadline, { term: 'waits', on: null, after: title || 'Draft' }]],
+        [{ term: 'latest_start', at: t + 60000 }, deadline, { term: 'waits', on: null, after: title || 'Draft' }],
+        // Said now and not firm, with a date in another year (the case the generator left out).
+        [{ term: 'latest_start', at: t, now: true, firm: false }, deadline], [{ term: 'latest_start', at: t, now: true, firm: false }, { ...deadline, deadline_ts: at(400, 12) }]],
       at_risk: [0, 1, 2, 12].map((options) => [{ term: 'at_risk', short_minutes: 1 + i * 37, options }, deadline, ...(options === 2 ? [{ term: 'waits', on: 'w '.repeat(60), after: null }] : [])]),
       day_clear: [[], [{ term: 'inbox_open', count: i }]],
       message: [[{ tone: 'info' }]],

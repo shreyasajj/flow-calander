@@ -213,7 +213,7 @@ export function becauseWords(kind, reason, { now, titles = {}, subject = null })
     case 'start': return spare(reason) ? `${capital(name)} is due ${due}, and starting now leaves room to spare.` : `${capital(name)} is due ${due}, and now is a good time to start.`;
     case 'last_call': {
       const latest = term(reason, 'latest_start');
-      if (latest.now && latest.firm === false) return `Started now, ${name} is sure to fit before ${due}; later it depends on how the rest of the plan moves.`;
+      if (latest.now && latest.firm === false) return `Started now, ${name} is sure to fit before ${due}.`;
       return latest.now ? `Started any later than now, ${name} does not fit before ${due}.` : `Started after ${sayTime(latest.at)}, ${name} does not fit before ${due}.`;
     }
     case 'at_risk': {
