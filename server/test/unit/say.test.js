@@ -1038,3 +1038,15 @@ test('only "command": a sentence that is no command stores nothing at all; a com
     await assert.rejects(say(v.db, { text: 'buy oat milk', source: 'app', only }, undefined, { kind: 'session' }, v.deps), (e) => e.status === 400 && e.fields.only === 'invalid', String(only));
   }
 });
+
+test('a task not planned for a reason of its own (it starts after the plan\'s days, or it waits) is filed and said so, never "nothing was changed" after the write', async () => {
+  const v = voiced();
+  v.db.prepare("INSERT INTO projects (id, name, created_at, status) VALUES ('p1', 'Garage', 1, 'active')").run();
+  v.db.prepare("INSERT INTO tasks (id, title, duration_minutes, earliest_start_ts, created_at) VALUES ('late', 'Sort the bolts', 60, ?, 5)").run(MONDAY_15 + 30 * 24 * 60 * MIN);
+  v.db.prepare("INSERT INTO tasks (id, title, duration_minutes, waiting_on, waiting_since, created_at) VALUES ('wait', 'Hang the rack', 60, 'Sam', ?, 6)").run(MONDAY_15);
+  for (const [title, id] of [['sort the bolts', 'late'], ['hang the rack', 'wait']]) {
+    const filed = await v.call(`file ${title} under garage`);
+    assert.match(filed.body.spoken, /is now in ‘Garage’\. Say ‘undo that’ to go back\.$/, title);
+    assert.equal(taskRow(v, id).project_id, 'p1');
+  }
+});

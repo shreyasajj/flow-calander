@@ -830,7 +830,9 @@ function taskAnswer(db, intent, text, deps) {
   // What the plan now says of it: an issue that names it, or that it is not planned.
   const issue = readPlan(db).issues.find((i) => i.task_id === task.id)?.kind ?? null;
   const spoken = intent === 'task_defer' ? deferWords(after, now, issue)
-    : intent === 'task_file' ? fileWords(after, db.prepare('SELECT name FROM projects WHERE id = ?').get(after.project_id).name, notPlannedSaid(after.not_planned ? [{ title: after.title, not_planned: after.not_planned }] : []))
+    // Only a project that is not active is said here; a task not planned for a reason of its own (it
+    // starts after the plan's days, it waits) is said as filed, as it is.
+    : intent === 'task_file' ? fileWords(after, db.prepare('SELECT name FROM projects WHERE id = ?').get(after.project_id).name, notPlannedSaid(after.not_planned?.project ? [{ title: after.title, not_planned: after.not_planned }] : []))
       : doneWords(after);
   return { spoken, topic: intent, action: 'updated', items, data };
 }
