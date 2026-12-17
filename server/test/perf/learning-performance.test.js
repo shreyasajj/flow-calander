@@ -1,0 +1,170 @@
+process.env.TZ = 'UTC';
+// Performance of Phase 11 (docs/superpowers/plans/2026-12-18-phase-11.md, Task 9, M6), by the CPU
+// clock (the lowest of nine after one to warm up), judged against a yardstick read before and after
+// (plan-corpus.js: not judged while the machine's speed changes or is past three times the quiet one).
+// Each budget is 1.5 times the measurement, rounded up to two digits, within the plan's ceilings:
+// obligationsOf with marginFor within 5% of without; the day's working-out over 2,000 finished tasks
+// with 6,000 sessions in 40 projects under 50 ms; a tick's working-out on a day already worked out at
+// most 0.05 ms; the week over 500 tasks done in it and 40 projects under 5 ms; what 20 learned rows add
+// to Today at most 0.2 ms. Run one file at a time (package.json "test:perf").
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { replan } from '../../src/scheduler.js';
+import { applyHours } from '../../src/day-profiles.js';
+import { writeProfile, profileValues } from '../../src/profile.js';
+import { readToday, readFacts, readWeekFacts } from '../../src/today.js';
+import { learnIfDue, marginsFor } from '../../src/learning-store.js';
+import { weekOf } from '../../src/week.js';
+import { setKv } from '../../src/plan-store.js';
+import { planSchedule } from '../../src/plan.js';
+import { obligationsOf } from '../../src/obligations.js';
+import { percentFor, learnedWords } from '../../src/learning.js';
+import { scenario, ids, seeded, cpuLowest, threadCpu, yardstick, judgeBudget, reportBudget, withinBudget } from '../support/plan-corpus.js';
+
+const MIN = 60 * 1000;
+const DAY = 24 * 60 * MIN;
+const hours = (days, start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: days.includes(d), start, end }]));
+const SETTINGS = { horizonDays: 30, workHours: hours(['mon', 'tue', 'wed', 'thu', 'fri'], '09:00', '17:00'), personalHours: hours(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], '18:00', '22:00') };
+const PLAN_DEPS = { getSettings: () => SETTINGS, refreshSeries: () => 0, makeId: ids('b'), emit: () => {} };
+const PROJECTS = 40;
+
+/**
+ * M6, the highest of six runs' lowest readings on 2026-12-17 at the quiet yardstick (1.8 to 2.1 ms), and
+ * the budgets set at 1.5 times them, rounded up to two digits, under the plan's ceilings.
+ */
+const BUDGET = {
+  // obligationsOf with marginFor against without: 0.990 to 1.003 times over six runs. The highest
+  // reading plus three times the spread between runs (0.013): 1.05, the ceiling.
+  margins: 1.05,
+  day: 10, // the day's working-out over 2,000 tasks: 6.61 ms; ceiling 50
+  again: 0.03, // a tick on a day already worked out: 0.02 ms; ceiling 0.05
+  week: 0.06, // the week's lines from its facts: 0.04 ms; ceiling 5. The whole reading (with Today's facts) 17 to 20 ms
+  // what 20 learned rows add to Today, their sentences with them: 0.09 ms; ceiling 0.2. Measured at
+  // 1.90 ms before the learned sentence stopped making two date formatters per dated task.
+  today: 0.14,
+};
+
+/** The lowest of `runs` readings of each of `fns`, taken in turn after one of each to warm up. → [ms…] */
+function inTurn(fns, runs = 15) {
+  for (const fn of fns) fn();
+  const lowest = fns.map(() => Infinity);
+  for (let i = 0; i < runs; i++) {
+    fns.forEach((fn, k) => {
+      const started = threadCpu();
+      fn();
+      lowest[k] = Math.min(lowest[k], threadCpu() - started);
+    });
+  }
+  return lowest;
+}
+
+/** 2,000 tasks finished in 40 projects over the last 80 days (500 of them in the last seven), three sessions each, and 200 open over 30 days. */
+function historyOf() {
+  const input = scenario(1, { tasks: 200, events: 60, horizonDays: 30, with: { hard: 0.5 } });
+  const { now } = input;
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  writeProfile(db, { values: { day_shape: false } }, { now: 0 });
+  applyHours(db, 'work', SETTINGS.workHours, { now: 0, makeId: ids('w') });
+  applyHours(db, 'personal', SETTINGS.personalHours, { now: 0, makeId: ids('w') });
+  const insertProject = db.prepare('INSERT INTO projects (id, name, created_at) VALUES (?, ?, 1)');
+  for (let p = 0; p < PROJECTS; p++) insertProject.run(`p${p}`, `Project ${p}`);
+  const insertTask = db.prepare(`INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, earliest_start_ts, project_id, context, done_minutes, completed_at, created_at)
+    VALUES (@id, @title, @priority, @status, @category, @duration_minutes, @min_chunk_minutes, @deadline_ts, @deadline_kind, @earliest_start_ts, @project_id, @context, @done_minutes, @completed_at, @created_at)`);
+  const insertSession = db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, ended_how, started_at, planned_end, until, ended_at, active_ms, settled_at, counted_minutes, created_at, estimate_minutes, done_before_minutes)
+    VALUES (?, ?, 'ended', NULL, 'done', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const r = seeded(21);
+  db.transaction(() => {
+    for (const task of input.tasks) {
+      insertTask.run({ title: task.id, priority: 'medium', status: 'todo', category: 'work', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, earliest_start_ts: null, created_at: 1,
+        ...task, deadline_kind: task.deadline_kind ?? 'soft', project_id: `p${Math.floor(r() * PROJECTS)}`, context: null, done_minutes: 0, completed_at: null });
+    }
+    for (let i = 0; i < 2000; i++) {
+      const estimate = 30 + 15 * Math.floor(r() * 8);
+      const parts = [0, 1, 2].map(() => Math.max(5, Math.round((estimate * (0.8 + r())) / 3)));
+      const done = i < 500 ? now - Math.floor(r() * 7 * DAY) : now - 7 * DAY - Math.floor(r() * 73 * DAY);
+      insertTask.run({ id: `f${i}`, title: `Finished ${i}`, priority: 'medium', status: 'done', category: 'work', duration_minutes: estimate, min_chunk_minutes: 30, deadline_ts: r() < 0.3 ? done + DAY : null,
+        deadline_kind: 'hard', earliest_start_ts: null, project_id: `p${i % PROJECTS}`, context: ['admin', 'errand', null][i % 3], done_minutes: parts[0] + parts[1] + parts[2], completed_at: done, created_at: done - 3 * DAY });
+      let at = done - 2 * DAY;
+      parts.forEach((minutes, k) => {
+        insertSession.run(`s${i}-${k}`, `f${i}`, at, at + minutes * MIN, at + minutes * MIN, at + minutes * MIN, minutes * MIN, at + minutes * MIN, minutes, at, estimate, k === 0 ? 0 : parts.slice(0, k).reduce((a, b) => a + b, 0));
+        at += DAY / 2;
+      });
+    }
+  })();
+  replan(db, 'test', now, PLAN_DEPS);
+  return { db, input };
+}
+
+test('obligationsOf with a learned margin is within 5% of without, 200 tasks over 30 days', (t) => {
+  const input = scenario(1, { tasks: 200, events: 60, horizonDays: 30, with: { hard: 0.5 } });
+  const r = seeded(31);
+  const tasks = input.tasks.map((task) => ({ ...task, project_id: `p${Math.floor(r() * 5)}` }));
+  const withProjects = { ...input, tasks };
+  const plan = planSchedule(withProjects);
+  const rows = Array.from({ length: 5 }, (_, p) => ({ scope: 'project', key: `p${p}`, percent: 25 * (p + 1), observed: 12 }));
+  const marginFor = (task) => percentFor(task, rows, { enabled: true, margin: 25 }).percent;
+  // The plan of this case already starts its dated tasks early, so the larger margins move no start;
+  // each is still worked out with its own.
+  assert.notDeepEqual(obligationsOf(withProjects, plan, { marginFor }).map((o) => o.margin_minutes), obligationsOf(withProjects, plan).map((o) => o.margin_minutes), 'the learned margins are used');
+  const before = yardstick();
+  const [off, on] = inTurn([() => obligationsOf(withProjects, plan), () => obligationsOf(withProjects, plan, { marginFor })]);
+  const after = yardstick();
+  reportBudget(t, `obligationsOf with marginFor (without: ${off.toFixed(2)} ms, ${(on / off).toFixed(3)} times)`, { lowest: on, median: on },
+    judgeBudget({ ms: on, budget: () => off * BUDGET.margins, yardstick: [before, after], ratio: true }));
+});
+
+test('the day\'s working-out over 2,000 finished tasks with 6,000 sessions in 40 projects, and a tick on a day already worked out', (t) => {
+  const { db, input } = historyOf();
+  let day = 0;
+  // Each reading a day later, so each is a day's first working-out over all of them.
+  const once = () => learnIfDue(db, input.now + ++day * DAY, PLAN_DEPS);
+  assert.ok(once().changes.length > 0, 'the first working-out learns something');
+  withinBudget(t, 'the day\'s working-out', once, BUDGET.day);
+  const at = input.now + ++day * DAY;
+  learnIfDue(db, at, PLAN_DEPS);
+  assert.equal(learnIfDue(db, at, PLAN_DEPS), null);
+  withinBudget(t, 'a tick on a day already worked out', () => learnIfDue(db, at, PLAN_DEPS), BUDGET.again, { runs: 99 });
+});
+
+test('the week over 500 tasks done in it and 40 projects is within its budget', (t) => {
+  const { db, input } = historyOf();
+  const facts = readWeekFacts(db, input.now, PLAN_DEPS);
+  assert.equal(facts.done.length, 500);
+  const week = weekOf(facts);
+  assert.equal(week.lines[0].count, 500);
+  // The facts are read with Today (readFacts), whose own budget is Today's: what the week adds is its
+  // lines from the facts, judged by itself; the whole reading is said beside it.
+  const whole = cpuLowest(() => weekOf(readWeekFacts(db, input.now, PLAN_DEPS)));
+  withinBudget(t, `the week's lines from its facts (the whole reading ${whole.lowest.toFixed(2)} ms)`, () => weekOf(facts), BUDGET.week);
+});
+
+test('Today with 20 learned rows is within its budget of Today with none', (t) => {
+  const none = historyOf();
+  const learned = historyOf();
+  const now = none.input.now;
+  const insert = learned.db.prepare(`INSERT INTO learned (scope, key, percent, observed, median_x100, previous, changed_at, since, updated_at) VALUES ('project', ?, ?, 12, ?, 0, ?, 0, ?)`);
+  for (let p = 0; p < 20; p++) insert.run(`p${p}`, 50 + 25 * (p % 6), 160 + 25 * (p % 6), now - DAY, now - DAY);
+  setKv(learned.db, 'learning_day', '2000-01-01');
+  assert.ok(readFacts(learned.db, now, PLAN_DEPS).obligations.some((o) => o.margin_learned), 'a learned margin is in force');
+  // Two whole readings of Today differ by more than the budget from one run to the next: what the rows
+  // add is their read, each task's margin and, for each dated task a row decides, its sentence
+  // (marginsFor, of() and learnedWords, as readFacts does), judged by itself; the two whole readings,
+  // taken in turn, are said beside it.
+  const before = yardstick();
+  const [without, withRows] = inTurn([() => readToday(none.db, now, PLAN_DEPS), () => readToday(learned.db, now, PLAN_DEPS)]);
+  const open = learned.db.prepare("SELECT * FROM tasks WHERE status != 'done'").all();
+  const added = cpuLowest(() => {
+    const margins = marginsFor(learned.db, profileValues(learned.db));
+    for (const task of open) {
+      const { learned: row } = margins.of(task);
+      if (row && task.deadline_ts != null) learnedWords(row);
+    }
+  });
+  const after = yardstick();
+  reportBudget(t, `what 20 learned rows add to Today (Today ${without.toFixed(2)} ms with none, ${withRows.toFixed(2)} with them)`, added,
+    judgeBudget({ ms: added.lowest, budget: (scale) => BUDGET.today * scale, yardstick: [before, after] }));
+});

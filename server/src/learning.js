@@ -132,10 +132,12 @@ export function resetWords(group) {
   return group ? `Cleared what was learned for ${groupName(group)}.` : 'Cleared everything learned about how long work takes.';
 }
 
-/** "Monday 14 December", in the planning zone. */
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** "Monday 14 December", in the planning zone (the process's: no date formatter is made per row, Today reads one per dated task). */
 export const dayName = (ts) => {
   const d = new Date(ts);
-  return `${d.toLocaleDateString('en-US', { weekday: 'long' })} ${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'long' })}`;
+  return `${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
 };
 
 /**
