@@ -363,7 +363,7 @@ export function describeNotPlanned(np) {
 }
 const capitalise = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** A day said short, on the plan's clock: "today", "Tue" within six days, "Dec 18" beyond. */
+/** A day said short, on the plan's clock: "today", "Tue" within six days, "Dec 18" beyond, "Dec 18, 2028" more than a year away. */
 export function shortDay(ts, now = Date.now(), zone = whenZone) {
   if (dayIn(ts, zone) === dayIn(now, zone)) return 'today';
   const tz = zone ? { timeZone: zone } : {};
