@@ -1,8 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Tasks from '../../src/components/Tasks.jsx';
-import { installFakeServer, sampleData, fail } from '../fakeServer.js';
+import { installFakeServer, sampleData, fail, waitingOf } from '../fakeServer.js';
 
 function setup({ routes = {}, tasks, issues, relaxed } = {}) {
   const data = sampleData();
@@ -238,5 +238,63 @@ describe('<Tasks> with projects (a server from 8a on)', () => {
     render(<Tasks {...base({ tab: 'projects' })} />);
     expect(screen.queryByRole('tab')).toBeNull();
     expect(screen.getByText('Up next · 2')).toBeInTheDocument();
+  });
+});
+
+describe('<Tasks> a task that waits (a server from 8b on)', () => {
+  // Every time is built here from a fixed afternoon (Monday 14:00, local).
+  const NOW = new Date(2030, 0, 7, 14, 0).getTime();
+  beforeEach(() => vi.useFakeTimers({ now: NOW, shouldAdvanceTime: true }));
+  afterEach(() => vi.useRealTimers());
+  const DAY = 24 * 60 * 60 * 1000;
+  const rowOf = (title) => within(screen.getByText(title).closest('.task-row'));
+
+  it('a waiting row says why, and It\'s here clears the wait, says so and reads again; the undo line follows the reply', async () => {
+    const [first, ...rest] = sampleData(NOW).tasks;
+    const waiting = { ...first, waiting_on: 'Sam', waiting_since: NOW - 2 * DAY, waiting: waitingOf(NOW, { since: NOW - 2 * DAY, follow_up_ts: NOW + 4 * DAY }), not_planned: { reason: 'waiting' } };
+    const { server, props } = setup({ tasks: [waiting, ...rest], routes: { 'PATCH /tasks/t1': (req) => ({ task: { ...first, ...req.body }, journal: { id: 'j1', summary: '“Write report” no longer waits', undoable: true } }) } });
+    expect(rowOf('Write report').getByText('Waits on Sam since Sat · I\'ll ask Fri')).toBeInTheDocument();
+    expect(rowOf('Write report').getByText('Not planned while it waits.')).toBeInTheDocument();
+    await userEvent.click(rowOf('Write report').getByRole('button', { name: 'It\'s here' }));
+    expect(server.calls.filter((c) => c.method === 'PATCH').map((c) => [c.path, c.body])).toEqual([['/tasks/t1', { waiting_on: null }]]);
+    expect(props.notify).toHaveBeenCalledWith('“Write report” no longer waits.');
+    expect(props.refresh).toHaveBeenCalled();
+    expect(props.onEdit).not.toHaveBeenCalled();
+  });
+
+  it('It\'s here refused says so and changes nothing', async () => {
+    const [first, ...rest] = sampleData(NOW).tasks;
+    const { props } = setup({ tasks: [{ ...first, waiting: waitingOf(NOW) }, ...rest], routes: { 'PATCH /tasks/t1': fail(409, 'Changed elsewhere') } });
+    await userEvent.click(rowOf('Write report').getByRole('button', { name: 'It\'s here' }));
+    expect(props.notify).toHaveBeenCalledWith('Couldn\'t update “Write report”: Changed elsewhere');
+    expect(props.refresh).not.toHaveBeenCalled();
+  });
+
+  it('a dated waiting row says it stays planned; one after a task has no It\'s here; a circle says it is planned', () => {
+    const [first, second, third] = sampleData(NOW).tasks;
+    setup({ tasks: [
+      { ...first, deadline_ts: NOW + 4 * DAY, waiting: waitingOf(NOW, { planned: true }) },
+      { ...second, deadline_ts: null, waiting: waitingOf(NOW, { on: null, after: { id: 't9', title: 'Draft' } }), not_planned: { reason: 'waiting' } },
+      { ...third, status: 'todo', title: 'Old chore', waiting: waitingOf(NOW, { on: null, after: { id: 't1', title: 'Write report' }, circular: true, planned: true }) },
+    ] });
+    expect(rowOf('Write report').getByText('Waits on Sam · planned, it is due Fri')).toBeInTheDocument();
+    expect(rowOf('Write report').queryByText(/not planned/i)).toBeNull();
+    expect(rowOf('Mow the lawn').getByText('After “Draft”')).toBeInTheDocument();
+    expect(rowOf('Mow the lawn').queryByRole('button', { name: 'It\'s here' })).toBeNull();
+    expect(rowOf('Old chore').getByText('After “Write report”, which is after this: planned')).toBeInTheDocument();
+    expect(rowOf('Old chore').queryByRole('button', { name: 'It\'s here' })).toBeNull();
+  });
+
+  it('an 8a server\'s not_planned is drawn as before; a newer server\'s unknown reason draws nothing and breaks nothing; a done task says nothing of a wait', () => {
+    const [first, second, third] = sampleData(NOW).tasks;
+    setup({ tasks: [
+      { ...first, not_planned: { reason: 'project_paused', project: { id: 'p1', name: 'Launch' } } },
+      { ...second, not_planned: { reason: 'tide_out', project: { id: 'p1', name: 'Launch' } } },
+      { ...third, waiting: waitingOf(NOW), not_planned: { reason: 'waiting' } },
+    ] });
+    expect(rowOf('Write report').getByText('“Launch” is paused: not planned.')).toBeInTheDocument();
+    expect(rowOf('Mow the lawn').queryByText(/planned|Launch/)).toBeNull();
+    expect(rowOf('Old chore').queryByText(/Waits|planned/)).toBeNull();
+    expect(rowOf('Old chore').queryByRole('button', { name: 'It\'s here' })).toBeNull();
   });
 });

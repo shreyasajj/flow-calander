@@ -4,7 +4,7 @@ import { noteIdFor } from '../capture.js';
 import {
   toLocalInput, fromLocalInput, fmtDuration, fmtDateTime, MIN, describeIssues, durationChoices, mergeEdit,
   PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS, describeRelaxed, describeBlockWhy, describePlaced,
-  fmtWhen, noteParts, projectLabel, notPlannedWords,
+  fmtWhen, noteParts, projectLabel, notPlannedWords, quoted, waitRefusalWords, describeLeft,
 } from '../utils.js';
 
 function Modal({ title, children, onClose }) {
@@ -91,7 +91,28 @@ const taskForm = (src, draft) => ({
   context: src?.context || '',
   travel_before: src?.travel_before_minutes || 0,
   travel_after: src?.travel_after_minutes || 0,
+  // A server from 8b on: who or what it waits on, when to ask, and the task it comes after.
+  waiting_on: src?.waiting_on || '',
+  follow_up: toLocalInput(src?.follow_up_ts),
+  after_task_id: src?.after_task_id || '',
 });
+
+/** The fields of a wait a refusal can name (400 `fields`). */
+const WAIT_FIELDS = ['waiting_on', 'follow_up_ts', 'after_task_id'];
+const OPEN = new Set(['todo', 'in_progress']);
+
+/**
+ * The tasks a task can come after: the open ones but itself, those of its project first, each by
+ * title; and the one it is after now when that is not open (done since, or not held here), so that
+ * saving the form keeps it as it is. → [[id, label]]
+ */
+function afterChoices(taskMap, self, projectId, current) {
+  const open = Object.values(taskMap).filter((t) => t.id !== self && OPEN.has(t.status))
+    .sort((a, b) => (b.project_id === projectId && projectId ? 1 : 0) - (a.project_id === projectId && projectId ? 1 : 0) || a.title.localeCompare(b.title));
+  const choices = open.map((t) => [t.id, t.title]);
+  if (current && !open.some((t) => t.id === current)) choices.push([current, taskMap[current]?.title ?? 'Another task']);
+  return choices;
+}
 
 /** The form fields an option changes, from the task the server answered with. */
 const OPTION_FIELDS = {
@@ -111,7 +132,7 @@ const OPTION_FIELDS = {
  */
 export function TaskModal({
   task, draft, projects, buddies = [], planning = false, issues, taskMap = {}, onClose, onSaved, onChanged, dayAware = false, guessedContext, relaxed,
-  explainBlock, onStart, canProjects = false,
+  explainBlock, onStart, canProjects = false, canWaiting = false,
 }) {
   const [version, setVersion] = useState(task?.version); // the version of the task this form holds
   const [base, setBase] = useState(() => task && taskForm(task)); // the task as that version has it
@@ -121,8 +142,14 @@ export function TaskModal({
   const [target, setTarget] = useState('me');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  // "More" opens by itself for a task that has any of its fields set.
-  const [moreOpen] = useState(() => Boolean(form.context || form.travel_before || form.travel_after));
+  // "More" opens by itself for a task that has any of its fields set, and when a wait is asked for or refused.
+  const [moreOpen, setMoreOpen] = useState(() => Boolean(form.context || form.travel_before || form.travel_after || (canWaiting && (form.waiting_on || form.after_task_id))));
+  const [fieldErrors, setFieldErrors] = useState({}); // a refusal of a wait, at its field
+  const waitingRef = useRef(null);
+  const [waitAsked, setWaitAsked] = useState(0); // "Mark as waiting": the field takes the focus
+  useEffect(() => {
+    if (waitAsked) waitingRef.current?.focus();
+  }, [waitAsked]);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   // A task in a project that is not active, with no date, is not planned (review H2): said under the
   // fields, from the project's state (a server from 8a on; an older one sends no state).
@@ -170,6 +197,11 @@ export function TaskModal({
       travel_before: ['Time to get started or get there', (v) => `${minutesOf(v)} min`],
       travel_after: ['Time to get back', (v) => `${minutesOf(v)} min`],
     }),
+    ...(canWaiting && {
+      waiting_on: ['Waiting on', (v) => v || 'nobody'],
+      follow_up: ['Ask me on', (v) => (v ? fmtDateTime(fromLocalInput(v)) : 'none')],
+      after_task_id: ['After', (v) => (v ? quoted(taskMap[v]?.title ?? 'another task') : 'none')],
+    }),
   };
 
   // Another device saved this task since the form opened: show the latest, keep what was typed.
@@ -206,9 +238,30 @@ export function TaskModal({
     onChanged?.();
   };
 
+  // Beside an issue (8b): mark it as waiting (the fold opens on the field), or pause its project.
+  const pausable = canProjects && task?.project_id ? projects.find((p) => p.id === task.project_id && p.status === 'active') : null;
+  const markWaiting = () => {
+    setMoreOpen(true);
+    setWaitAsked((n) => n + 1);
+  };
+  const pauseProject = async () => {
+    setError('');
+    setApplied('');
+    setBusy(true);
+    try {
+      const reply = await patch(`/projects/${pausable.id}`, { status: 'paused' });
+      setApplied(describeLeft(reply.left) ?? `${quoted(pausable.name)} is paused.`);
+    } catch (err) {
+      setError(failed(err, `pause ${quoted(pausable.name)}`));
+    }
+    setBusy(false);
+    onChanged?.();
+  };
+
   const save = async (e) => {
     e.preventDefault();
     setError('');
+    setFieldErrors({});
     setClash(null);
     setBusy(true);
     const body = {
@@ -229,6 +282,13 @@ export function TaskModal({
       body.travel_before_minutes = minutesOf(form.travel_before);
       body.travel_after_minutes = minutesOf(form.travel_after);
     }
+    // A server from 8b on: the wait as the form holds it (a value sent as stored changes nothing there).
+    if (canWaiting) {
+      const on = form.waiting_on.trim();
+      body.waiting_on = on || null;
+      body.follow_up_ts = on && form.follow_up ? fromLocalInput(form.follow_up) : null;
+      body.after_task_id = form.after_task_id || null;
+    }
     if (task && version !== undefined) body.version = version;
     if (form.project_id === NEW_PROJECT) body.new_project = draft.new_project;
     try {
@@ -248,7 +308,11 @@ export function TaskModal({
     } catch (err) {
       setBusy(false);
       if (task && conflictOf(err)) return showLatest(err.current);
-      setError(err.message);
+      // A wait refused is said at its field, with the fold open; anything else as the server said it.
+      const atField = canWaiting && err.status === 400 ? Object.fromEntries(WAIT_FIELDS.filter((k) => err.fields?.[k]).map((k) => [k, waitRefusalWords(k, err.fields[k])])) : {};
+      setFieldErrors(atField);
+      if (Object.keys(atField).length) setMoreOpen(true);
+      if (Object.keys(err.fields ?? {}).some((k) => !atField[k]) || !Object.keys(atField).length) setError(err.message);
     }
   };
 
@@ -276,6 +340,14 @@ export function TaskModal({
                 {issue.options.map((o) => (
                   <button key={o.label} type="button" className="btn small" disabled={busy} onClick={() => takeOption(o)}>{o.label}</button>
                 ))}
+              </div>
+            )}
+            {/* Not options of the plan: plain acts, labelled apart (8b). */}
+            {(canWaiting || pausable) && (
+              <div className="fit-other inline-row" role="group" aria-label="Other ways">
+                <span className="hint">Or:</span>
+                {canWaiting && <button type="button" className="link-btn" onClick={markWaiting}>Mark as waiting</button>}
+                {pausable && <button type="button" className="link-btn" disabled={busy} onClick={pauseProject}>Pause {quoted(pausable.name)}</button>}
               </div>
             )}
           </section>
@@ -354,20 +426,47 @@ export function TaskModal({
             <span>Must be done by then — Flow plans it first and tells you if it can't make it</span>
           </label>
         )}
-        {dayAware && (
-          <details className="more" open={moreOpen}>
+        {(dayAware || canWaiting) && (
+          <details className="more" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
             <summary>More</summary>
-            <div className="form-grid">
-              <label>
-                <span>Kind of activity {guessedContext && form.context === guessedContext && <span className="hint">(guessed)</span>}</span>
-                <select aria-label="Kind of activity" value={form.context} onChange={(e) => set('context', e.target.value)}>
-                  <option value="">Not set</option>
-                  {Object.entries(CONTEXT_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-                </select>
-              </label>
-              <MinutesField label="Time to get started or get there (minutes)" value={form.travel_before} onChange={(v) => set('travel_before', v)} />
-              <MinutesField label="Time to get back (minutes)" value={form.travel_after} onChange={(v) => set('travel_after', v)} />
-            </div>
+            {dayAware && (
+              <div className="form-grid">
+                <label>
+                  <span>Kind of activity {guessedContext && form.context === guessedContext && <span className="hint">(guessed)</span>}</span>
+                  <select aria-label="Kind of activity" value={form.context} onChange={(e) => set('context', e.target.value)}>
+                    <option value="">Not set</option>
+                    {Object.entries(CONTEXT_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                </label>
+                <MinutesField label="Time to get started or get there (minutes)" value={form.travel_before} onChange={(v) => set('travel_before', v)} />
+                <MinutesField label="Time to get back (minutes)" value={form.travel_after} onChange={(v) => set('travel_after', v)} />
+              </div>
+            )}
+            {/* A server from 8b on: a task waiting on someone, or on another task, asks for no time until it is here. */}
+            {canWaiting && (
+              <div className="form-grid waiting-fields">
+                <label>
+                  Waiting on
+                  <input ref={waitingRef} aria-label="Waiting on" value={form.waiting_on} maxLength={120} placeholder="Who or what" onChange={(e) => set('waiting_on', e.target.value)} />
+                  {fieldErrors.waiting_on && <span className="error">{fieldErrors.waiting_on}</span>}
+                </label>
+                {form.waiting_on.trim() && (
+                  <label>
+                    Ask me on
+                    <input type="datetime-local" aria-label="Ask me on" value={form.follow_up} onChange={(e) => set('follow_up', e.target.value)} />
+                    {fieldErrors.follow_up_ts && <span className="error">{fieldErrors.follow_up_ts}</span>}
+                  </label>
+                )}
+                <label>
+                  After
+                  <select aria-label="After" value={form.after_task_id} onChange={(e) => set('after_task_id', e.target.value)}>
+                    <option value="">–</option>
+                    {afterChoices(taskMap, task?.id, task?.project_id ?? form.project_id, form.after_task_id).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+                  </select>
+                  {fieldErrors.after_task_id && <span className="error">{fieldErrors.after_task_id}</span>}
+                </label>
+              </div>
+            )}
           </details>
         )}
         {!task && buddies.length > 0 && (

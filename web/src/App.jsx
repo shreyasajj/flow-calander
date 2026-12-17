@@ -835,6 +835,7 @@ export default function App() {
           guessedContext={modal.task && guessedContext[modal.task.id]}
           relaxed={schedule.relaxed}
           canProjects={canProjects}
+          canWaiting={can.waiting === true}
           explainBlock={today ? modal.block?.id : undefined}
           onStart={canFocus && !offlineSince && today.session?.task_id !== modal.task?.id ? startFromForm : undefined}
           issues={schedule.issues}

@@ -2547,3 +2547,28 @@ describe('<App> projects (a server from 8a on)', () => {
     expect(dialog('New project')).toBeInTheDocument();
   });
 });
+
+describe('<App> waiting (a server from 8b on, can.waiting)', () => {
+  const CAN = { undo: true, reset: true, take: true, focus: true, nudges: true, brief: true, projects: true, projects_dated: true };
+  const open = async (can) => {
+    const data = sampleData();
+    data.projects = [projectRow({ id: 'p1', name: 'Launch' })];
+    data.today = { ...todayInfo(Date.now()), can, session: null, session_ended: null, projects: { active: 1, limit: 3 } };
+    installFakeServer({ data });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(sidebar().getByRole('button', { name: /Tasks/ }));
+    await userEvent.click(screen.getByText('Write report'));
+  };
+
+  it('the task form has the three fields only on a server that says it can', async () => {
+    await open({ ...CAN, waiting: true });
+    await userEvent.click(screen.getByText('More'));
+    expect(screen.getByLabelText('Waiting on')).toBeInTheDocument();
+    expect([...screen.getByLabelText('After').options].map((o) => o.textContent)).toEqual(['–', 'Mow the lawn']);
+    cleanup();
+    await open(CAN);
+    await userEvent.click(screen.getByText('More'));
+    expect(screen.queryByLabelText('Waiting on')).toBeNull();
+  });
+});

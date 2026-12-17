@@ -90,6 +90,14 @@ export function projectRow(over = {}) {
   };
 }
 
+/**
+ * A task's `waiting` as every route of a server from 8b on returns it (a wait on a person since a day
+ * ago, not planned). `over` changes any field.
+ */
+export function waitingOf(now = Date.now(), over = {}) {
+  return { on: 'Sam', after: null, since: now - 24 * H, follow_up_ts: null, planned: false, circular: false, ...over };
+}
+
 /** The 409 of an activation past the limit (8a), as a Response. `over` changes any field of its body. */
 export function overLimit(now = Date.now(), over = {}) {
   const body = {

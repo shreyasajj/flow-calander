@@ -5,7 +5,7 @@ import { NudgeLine, InTheWay } from './Nudges.jsx';
 import { Brief } from './Reach.jsx';
 import {
   MIN, fmtWhen, describeAction, describeCurrent, describeFreedom, describeBoundary, describeUnknown, describeCaution,
-  describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, describeTaken, timeLeft, setWhenZone, freeCountsDown,
+  describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, describeTaken, timeLeft, setWhenZone, freeCountsDown, describeWaiting,
 } from '../utils.js';
 
 /** The countdown and the "until" words follow the clock: once a minute, on this device only (no request). */
@@ -215,6 +215,7 @@ export default function Today({
   const unknowns = (today.unknowns ?? []).map(describeUnknown).filter(Boolean);
   const commitment = describeCommitment(today.next_commitment, now);
   const open = describeOpen(today.freedom);
+  const waits = (!session || taskNow !== sessionTask) ? describeWaiting(action?.waiting, { now, deadline: taskMap?.[taskNow]?.deadline_ts }) : null;
   return (
     <section className="today" aria-label="Today">
       <header className="today-header">
@@ -251,6 +252,8 @@ export default function Today({
         {(!session || taskNow !== sessionTask) && <Action action={today.next_action} now={now} onOpenTask={onOpenTask} onStart={start} quiet={Boolean(onStartDay)} />}
         {/* From 8a (`canProjects`): where the next action's task was left, folded, under it. */}
         {canProjects && (!session || taskNow !== sessionTask) && <ResumeLine resume={today.next_action?.resume} now={now} />}
+        {/* From 8b: the recommended task waits (it has a date, or its session is open): said under it. */}
+        {waits && <p className="hint waiting-hint">{waits}</p>}
         {startNote && <p className="hint">{startNote}</p>}
         {alternatives.length > 0 && (
           <ul className="today-alts">

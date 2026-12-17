@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { patch } from '../api.js';
-import { fmtDuration, fmtDateTime, describeIssues, describeRelaxed, describeNotPlanned, PRIORITY_LABELS, PRIORITY_COLORS } from '../utils.js';
+import { fmtDuration, fmtDateTime, describeIssues, describeRelaxed, describeNotPlanned, describeWaiting, quoted, PRIORITY_LABELS, PRIORITY_COLORS } from '../utils.js';
 
 function TaskRow({ task, project, health, issue, relaxed, nextBlock, onEdit, refresh, notify }) {
   const done = task.status === 'done';
@@ -15,6 +15,19 @@ function TaskRow({ task, project, health, issue, relaxed, nextBlock, onEdit, ref
     refresh();
     notify(done ? 'Task reopened' : 'Task completed 🎉');
   };
+  // It's here (8b): the thing waited for arrived; the task is planned in the same reply, and the undo line follows.
+  const arrived = async (e) => {
+    e.stopPropagation();
+    try {
+      await patch(`/tasks/${task.id}`, { waiting_on: null });
+    } catch (err) {
+      notify(`Couldn't update ${quoted(task.title)}: ${err.message}`);
+      return;
+    }
+    refresh();
+    notify(`${quoted(task.title)} no longer waits.`);
+  };
+  const wait = done ? null : task.waiting;
   const risk = !done && health?.atRisk;
   return (
     <div className={`task-row ${done ? 'done' : ''}`} onClick={() => onEdit(task)}>
@@ -44,7 +57,9 @@ function TaskRow({ task, project, health, issue, relaxed, nextBlock, onEdit, ref
             </span>
           )}
           {!done && relaxed && <span className="hint relaxed-note">{relaxed.join('. ')}</span>}
+          {wait && <span className="hint waiting-hint">{describeWaiting(wait, { deadline: task.deadline_ts })}</span>}
           {!done && task.not_planned && <span className="hint">{describeNotPlanned(task.not_planned)}</span>}
+          {wait?.on && !wait.circular && <button type="button" className="btn small" onClick={arrived}>It's here</button>}
           {risk && !issue && (
             <span className="danger">
               ⚠ {health.unscheduledMinutes > 0

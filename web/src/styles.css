@@ -603,6 +603,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .fit-headline { color: var(--danger); font-size: 14px; }
 .fit-reasons { margin: 0; padding-left: 18px; font-size: 13px; color: var(--text-dim); }
 .fit-options { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Beside an issue (8b): plain acts that are not options of the plan, set apart. */
+.fit-other { margin-top: 8px; gap: 10px; align-items: center; }
+/* A task that waits (8b): its line on a row and under the next action, and the fields of More. */
+.waiting-hint { font-style: italic; }
+.waiting-fields .error { display: block; margin-top: 4px; }
 /* On a phone every choice is a full-width button that is easy to tap. */
 @media (max-width: 760px) {
   .fit-options { flex-direction: column; }

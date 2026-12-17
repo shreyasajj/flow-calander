@@ -351,9 +351,59 @@ export const projectLabel = (p) => (p.status && p.status !== 'active' ? `${p.nam
 const NOT_ACTIVE_SAID = { paused: 'is paused', idea: 'is an idea', done: 'is finished', dropped: 'is dropped' };
 /** Why a task is not planned (review H2): "“Garden” is paused: not planned." `status` of its project. */
 export const notPlannedWords = (name, status) => `${quoted(name)} ${NOT_ACTIVE_SAID[status] ?? 'is not active'}: not planned.`;
-/** The server's `not_planned` of a task (review H2) in words, or null. */
-export const describeNotPlanned = (np) => (np?.project ? notPlannedWords(np.project.name, String(np.reason).replace(/^project_/, '')) : null);
+/**
+ * The server's `not_planned` of a task (review H2) in words, or null: its project's state (8a), or
+ * that it waits (8b), with the project beside it when that is not active either. A reason this page
+ * does not know (a newer server) draws nothing.
+ */
+export function describeNotPlanned(np) {
+  if (np?.reason === 'waiting') return np.project ? `Not planned while it waits, and ${quoted(np.project.name)} is not active.` : 'Not planned while it waits.';
+  if (!np?.project || !String(np.reason).startsWith('project_')) return null;
+  return notPlannedWords(np.project.name, np.reason.slice('project_'.length));
+}
 const capitalise = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** A day said short, on the plan's clock: "today", "Tue" within six days, "Dec 18" beyond. */
+export function shortDay(ts, now = Date.now(), zone = whenZone) {
+  if (dayIn(ts, zone) === dayIn(now, zone)) return 'today';
+  const tz = zone ? { timeZone: zone } : {};
+  return Math.abs(ts - now) < 6 * DAY
+    ? new Date(ts).toLocaleDateString([], { weekday: 'short', ...tz })
+    : new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric', ...tz });
+}
+
+/** The follow-up of a wait: "I'll ask Fri" ahead, "the follow-up was Sun" once it has passed. */
+const followUpWords = (ts, now) => (ts > now ? `I'll ask ${shortDay(ts, now)}` : `the follow-up was ${shortDay(ts, now)}`);
+
+/**
+ * A task's wait (`waiting`, a server from 8b on) in one line, or null: "Waits on Sam since Tue",
+ * "… · I'll ask Fri", "After “Draft”", "Waits on Sam · planned, it is due Fri" (a date is never hidden
+ * by a wait), "After “Draft”, which is after this: planned" (a circle blocks nothing). `deadline`:
+ * the task's date, when it has one.
+ */
+export function describeWaiting(w, { now = Date.now(), deadline = null } = {}) {
+  if (!w) return null;
+  const after = w.after ? `after ${quoted(w.after.title)}` : null;
+  if (w.circular) return `${capitalise(after ?? 'after another task')}, which is after this: planned`;
+  const since = !w.planned && w.on && w.since != null ? ` since ${shortDay(w.since, now)}` : '';
+  const head = w.on ? `Waits on ${w.on}${since}${after ? `, ${after}` : ''}` : capitalise(after);
+  const tail = [];
+  if (w.on && w.follow_up_ts != null) tail.push(followUpWords(w.follow_up_ts, now));
+  if (w.planned) tail.push(deadline != null ? `planned, it is due ${shortDay(deadline, now)}` : 'planned while its session is open');
+  return [head, ...tail].join(' · ');
+}
+
+/** Each refusal of a wait the server names at its field (400 `fields`), in words. */
+const WAIT_REFUSALS = {
+  waiting_on: { invalid: 'Say who or what, in up to 120 characters.' },
+  follow_up_ts: { invalid: 'Pick a time after now and within a year.', needs_waiting_on: 'Say who or what it waits on first.' },
+  after_task_id: {
+    circular: 'That task comes after this one: they would wait on each other (circular).', too_long: 'That chain of tasks is longer than 50.',
+    closed: 'That task is done.', invalid: 'That task is not there.',
+  },
+};
+/** A refusal at one of the waiting fields in words; a word this page does not know, as the server gave it. */
+export const waitRefusalWords = (field, code) => WAIT_REFUSALS[field]?.[code] ?? `Flow cannot take this: ${code}.`;
 
 /** What a reason of a recommendation says, as a phrase (no capital, no stop). */
 const REASON_PHRASES = {

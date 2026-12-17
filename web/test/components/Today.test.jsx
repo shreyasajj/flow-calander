@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, act, within } from '@testing-library/react';
+import { render, screen, act, within, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Today from '../../src/components/Today.jsx';
-import { todayInfo, installFakeServer, fail } from '../fakeServer.js';
+import { todayInfo, installFakeServer, fail, waitingOf } from '../fakeServer.js';
 import { MIN, fmtTime, fmtWhen } from '../../src/utils.js';
 
 const H = 60 * MIN;
@@ -556,5 +556,22 @@ describe('<Today> where work was left (a server from 8a on, can.projects)', () =
     const ended = { id: 's9', task_id: 't1', title: 'Write report', state: 'ended', ended_how: 'lapsed', ended_at: T - 10 * MIN, active_minutes: 50, noted: false };
     render(<Today today={todayInfo(T, { session: null, session_ended: ended })} onOpenTask={() => {}} canFocus canProjects focusNote onFocusChanged={() => {}} />);
     expect(screen.getByLabelText('Where did you leave “Write report”? (optional)')).toHaveFocus();
+  });
+});
+
+describe('<Today> the recommended task waits (a server from 8b on)', () => {
+  it('says so under the next action, with its date when it has one; an older server says nothing', () => {
+    const now = Date.now();
+    const DAY = 24 * H;
+    const waiting = waitingOf(now, { since: now - 2 * DAY, planned: true });
+    const taskMap = { t1: { id: 't1', title: 'Write report', deadline_ts: now + 4 * DAY } };
+    const { unmount } = render(<Today today={todayInfo(now, { next_action: { ...todayInfo(now).next_action, waiting } })} taskMap={taskMap} onOpenTask={() => {}} />);
+    expect(screen.getByText('Waits on Sam · planned, it is due Fri')).toBeInTheDocument();
+    unmount();
+    render(<Today today={todayInfo(now, { next_action: { ...todayInfo(now).next_action, waiting } })} onOpenTask={() => {}} />);
+    expect(screen.getByText('Waits on Sam · planned while its session is open')).toBeInTheDocument();
+    cleanup();
+    render(<Today today={todayInfo(now)} taskMap={taskMap} onOpenTask={() => {}} />);
+    expect(screen.queryByText(/Waits on/)).toBeNull();
   });
 });

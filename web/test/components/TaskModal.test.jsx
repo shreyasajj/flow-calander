@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TaskModal } from '../../src/components/Modals.jsx';
@@ -763,5 +763,187 @@ describe('<TaskModal> Start now (a server with focus sessions, 6b)', () => {
     expect(screen.queryByRole('button', { name: 'Start now' })).toBeNull();
     rerender(<TaskModal projects={projects} onClose={vi.fn()} onSaved={vi.fn()} onStart={vi.fn()} />);
     expect(screen.queryByRole('button', { name: 'Start now' })).toBeNull();
+  });
+});
+
+describe('<TaskModal> waiting (a server from 8b on, can.waiting)', () => {
+  // Every time is built here from a fixed afternoon (Monday 14:00, local).
+  const NOW = new Date(2030, 0, 7, 14, 0).getTime();
+  beforeEach(() => vi.useFakeTimers({ now: NOW, shouldAdvanceTime: true }));
+  afterEach(() => vi.useRealTimers());
+  const task = {
+    id: 't1', title: 'Report', description: '', project_id: 'p1', priority: 'medium', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null,
+    status: 'todo', category: 'work', version: 2, context: null, travel_before_minutes: 0, travel_after_minutes: 0,
+    waiting_on: null, waiting_since: null, follow_up_ts: null, after_task_id: null,
+  };
+  const taskMap = {
+    t1: task,
+    t2: { id: 't2', title: 'Draft', status: 'todo', project_id: null },
+    t3: { id: 't3', title: 'Budget', status: 'in_progress', project_id: 'p1' },
+    t4: { id: 't4', title: 'Archive', status: 'done', project_id: 'p1' },
+  };
+  const refused = (fields) => () => new Response(JSON.stringify({ error: 'Not saved', code: 'invalid', fields }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+  const patches = (server, path = '/tasks/t1') => server.calls.filter((c) => c.method === 'PATCH' && c.path === path).map((c) => c.body);
+  const more = () => screen.getByText('More').closest('details');
+
+  it('the three fields are saved, and a server without can.waiting shows none', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': (req) => ({ task: { ...task, ...req.body } }) } });
+    const onSaved = vi.fn();
+    const { unmount } = render(<TaskModal dayAware canWaiting task={task} taskMap={taskMap} projects={projects} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.click(screen.getByText('More'));
+    // "After": the open tasks but this one, those of its project first, "–" for none; a done task is not offered.
+    expect([...within(more()).getByLabelText('After').options].map((o) => o.textContent)).toEqual(['–', 'Budget', 'Draft']);
+    await userEvent.type(within(more()).getByLabelText('Waiting on'), 'Sam');
+    const ask = new Date(2030, 0, 11, 10, 0).getTime();
+    fireEvent.change(within(more()).getByLabelText('Ask me on'), { target: { value: toLocalInput(ask) } });
+    await userEvent.selectOptions(within(more()).getByLabelText('After'), 't2');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)).toEqual([expect.objectContaining({ waiting_on: 'Sam', follow_up_ts: ask, after_task_id: 't2', version: 2 })]);
+    expect(onSaved).toHaveBeenCalled();
+    unmount();
+    const older = installFakeServer({ routes: { 'PATCH /tasks/t1': (req) => ({ task: { ...task, ...req.body } }) } });
+    render(<TaskModal dayAware task={task} taskMap={taskMap} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByText('More'));
+    expect(screen.queryByLabelText('Waiting on')).toBeNull();
+    expect(screen.queryByLabelText('After')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const [body] = patches(older);
+    for (const key of ['waiting_on', 'follow_up_ts', 'after_task_id', 'waiting_since']) expect(body).not.toHaveProperty(key);
+  });
+
+  it('a waiting task opens with More open and its fields as they are; cleared, it is sent as no longer waiting', async () => {
+    const ask = new Date(2030, 0, 11, 10, 0).getTime();
+    const waiting = { ...task, waiting_on: 'Sam', waiting_since: NOW - 86400e3, follow_up_ts: ask, after_task_id: 't4' };
+    const server = installFakeServer({ routes: { 'PATCH /tasks/t1': (req) => ({ task: { ...waiting, ...req.body } }) } });
+    render(<TaskModal canWaiting task={waiting} taskMap={taskMap} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(more()).toHaveAttribute('open');
+    expect(screen.queryByLabelText('Kind of activity')).toBeNull();
+    expect(screen.getByLabelText('Waiting on')).toHaveValue('Sam');
+    expect(screen.getByLabelText('Ask me on')).toHaveValue(toLocalInput(ask));
+    // The task it is after was done since: it stays chosen as it is, so saving changes nothing about it.
+    expect(screen.getByLabelText('After')).toHaveValue('t4');
+    expect([...screen.getByLabelText('After').options].map((o) => o.textContent)).toEqual(['–', 'Budget', 'Draft', 'Archive']);
+    await userEvent.clear(screen.getByLabelText('Waiting on'));
+    expect(screen.queryByLabelText('Ask me on')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(patches(server)).toEqual([expect.objectContaining({ waiting_on: null, follow_up_ts: null, after_task_id: 't4' })]);
+  });
+
+  it('an awaited task this page does not hold is kept, named as another task', () => {
+    installFakeServer();
+    render(<TaskModal canWaiting task={{ ...task, after_task_id: 'gone' }} taskMap={taskMap} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByLabelText('After')).toHaveValue('gone');
+    expect([...screen.getByLabelText('After').options].map((o) => o.textContent)).toContain('Another task');
+  });
+
+  it('"Ask me on" appears only with a name, and a time in the past is said at the field', async () => {
+    const server = installFakeServer({ routes: { 'POST /tasks': refused({ follow_up_ts: 'invalid' }) } });
+    const onSaved = vi.fn();
+    render(<TaskModal canWaiting taskMap={taskMap} projects={projects} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.type(screen.getByPlaceholderText('Task name'), 'Invoice');
+    await userEvent.click(screen.getByText('More'));
+    expect(screen.queryByLabelText('Ask me on')).toBeNull();
+    await userEvent.type(screen.getByLabelText('Waiting on'), '   ');
+    expect(screen.queryByLabelText('Ask me on')).toBeNull();
+    await userEvent.type(screen.getByLabelText('Waiting on'), 'Sam');
+    const past = new Date(2030, 0, 6, 10, 0).getTime();
+    fireEvent.change(screen.getByLabelText('Ask me on'), { target: { value: toLocalInput(past) } });
+    await userEvent.click(screen.getByRole('button', { name: 'Add & schedule' }));
+    expect(server.calls.find((c) => c.method === 'POST').body).toMatchObject({ waiting_on: 'Sam', follow_up_ts: past, after_task_id: null });
+    const said = await screen.findByText('Pick a time after now and within a year.');
+    expect(said.closest('label')).toBe(screen.getByLabelText('Ask me on').closest('label'));
+    expect(screen.queryByText('Not saved')).toBeNull();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('a circle is refused at the field with the server\'s word, and the fold opens to show it', async () => {
+    installFakeServer({ routes: { 'PATCH /tasks/t1': refused({ after_task_id: 'circular', title: 'invalid' }) } });
+    render(<TaskModal canWaiting task={{ ...task, after_task_id: 't2' }} taskMap={taskMap} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByText('More'));
+    expect(more()).not.toHaveAttribute('open');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const said = await screen.findByText('That task comes after this one: they would wait on each other (circular).');
+    expect(more()).toHaveAttribute('open');
+    expect(said.closest('label')).toBe(screen.getByLabelText('After').closest('label'));
+    // A field this form does not show is said as the server's error.
+    expect(screen.getByText('Not saved')).toBeInTheDocument();
+  });
+
+  it('the name of who or what is refused at its field', async () => {
+    installFakeServer({ routes: { 'PATCH /tasks/t1': refused({ waiting_on: 'invalid' }) } });
+    render(<TaskModal canWaiting task={task} taskMap={taskMap} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByText('More'));
+    await userEvent.type(screen.getByLabelText('Waiting on'), 'S'.repeat(5));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const said = await screen.findByText('Say who or what, in up to 120 characters.');
+    expect(said.closest('label')).toBe(screen.getByLabelText('Waiting on').closest('label'));
+  });
+
+  it('a change of the wait made on another device is named like any field', async () => {
+    const ask = new Date(2030, 0, 11, 10, 0).getTime();
+    const current = { ...task, version: 3, waiting_on: 'Kim', follow_up_ts: ask, after_task_id: 't3' };
+    installFakeServer({ routes: { 'PATCH /tasks/t1': () => new Response(JSON.stringify({ error: 'Changed', current }), { status: 409, headers: { 'Content-Type': 'application/json' } }) } });
+    render(<TaskModal canWaiting task={task} taskMap={taskMap} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} onChanged={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const notice = within(await screen.findByRole('alert'));
+    expect(notice.getByText('Waiting on: Kim')).toBeInTheDocument();
+    expect(notice.getByText(`Ask me on: ${fmtDateTime(ask)}`)).toBeInTheDocument();
+    expect(notice.getByText('After: “Budget”')).toBeInTheDocument();
+    expect(screen.getByLabelText('Waiting on')).toHaveValue('Kim');
+  });
+
+  it('a wait cleared on another device is named as none', async () => {
+    const was = { ...task, waiting_on: 'Sam', follow_up_ts: new Date(2030, 0, 11, 10, 0).getTime(), after_task_id: 'gone' };
+    const current = { ...was, version: 3, waiting_on: null, follow_up_ts: null, after_task_id: null };
+    installFakeServer({ routes: { 'PATCH /tasks/t1': () => new Response(JSON.stringify({ error: 'Changed', current }), { status: 409, headers: { 'Content-Type': 'application/json' } }) } });
+    render(<TaskModal canWaiting task={was} taskMap={taskMap} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} onChanged={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const notice = within(await screen.findByRole('alert'));
+    expect(notice.getByText('Waiting on: nobody')).toBeInTheDocument();
+    expect(notice.getByText('Ask me on: none')).toBeInTheDocument();
+    expect(notice.getByText('After: none')).toBeInTheDocument();
+  });
+
+  describe('beside an issue', () => {
+    const issue = { kind: 'no_room_in_horizon', task_id: 't1', shortfall_minutes: 60, window: {}, because: [], options: [] };
+    const states = [{ id: 'p1', name: 'Launch', color: '#000', status: 'active' }, { id: 'p2', name: 'Garden', color: '#000', status: 'paused' }];
+
+    it('Mark as waiting opens More with the field focused; Pause “Launch” pauses its project and says what left the plan', async () => {
+      const server = installFakeServer({ routes: { 'PATCH /projects/p1': () => ({ project: { ...states[0], status: 'paused' }, left: { unplanned: 2, dated: [] }, journal: null }) } });
+      const onChanged = vi.fn();
+      render(<TaskModal planning canWaiting canProjects task={task} taskMap={taskMap} issues={[issue]} projects={states} onClose={vi.fn()} onSaved={vi.fn()} onChanged={onChanged} />);
+      const other = within(screen.getByRole('group', { name: 'Other ways' }));
+      expect(other.getAllByRole('button').map((b) => b.textContent)).toEqual(['Mark as waiting', 'Pause “Launch”']);
+      expect(more()).not.toHaveAttribute('open');
+      await userEvent.click(other.getByRole('button', { name: 'Mark as waiting' }));
+      expect(more()).toHaveAttribute('open');
+      expect(screen.getByLabelText('Waiting on')).toHaveFocus();
+      await userEvent.click(other.getByRole('button', { name: 'Pause “Launch”' }));
+      expect(patches(server, '/projects/p1')).toEqual([{ status: 'paused' }]);
+      expect(await screen.findByText('✓ 2 tasks left the plan.')).toBeInTheDocument();
+      expect(onChanged).toHaveBeenCalled();
+    });
+
+    it('a pause that leaves nothing says it is paused; a refused one says why', async () => {
+      let answer = () => ({ project: { ...states[0], status: 'paused' }, journal: null });
+      installFakeServer({ routes: { 'PATCH /projects/p1': () => answer() } });
+      render(<TaskModal planning canProjects task={task} taskMap={taskMap} issues={[issue]} projects={states} onClose={vi.fn()} onSaved={vi.fn()} onChanged={vi.fn()} />);
+      const other = within(screen.getByRole('group', { name: 'Other ways' }));
+      expect(other.queryByRole('button', { name: 'Mark as waiting' })).toBeNull();
+      await userEvent.click(other.getByRole('button', { name: 'Pause “Launch”' }));
+      expect(await screen.findByText('✓ “Launch” is paused.')).toBeInTheDocument();
+      answer = () => { throw new TypeError('Failed to fetch'); };
+      await userEvent.click(other.getByRole('button', { name: 'Pause “Launch”' }));
+      expect(await screen.findByText('Flow could not reach the server. Nothing was changed.')).toBeInTheDocument();
+    });
+
+    it('a task in a project that is not active, or in none, has no Pause; an older server has neither', () => {
+      installFakeServer();
+      const { unmount } = render(<TaskModal planning canWaiting canProjects task={{ ...task, project_id: 'p2' }} taskMap={taskMap} issues={[issue]} projects={states} onClose={vi.fn()} onSaved={vi.fn()} />);
+      expect(within(screen.getByRole('group', { name: 'Other ways' })).getAllByRole('button').map((b) => b.textContent)).toEqual(['Mark as waiting']);
+      unmount();
+      render(<TaskModal planning task={task} taskMap={taskMap} issues={[issue]} projects={states} onClose={vi.fn()} onSaved={vi.fn()} />);
+      expect(screen.queryByRole('group', { name: 'Other ways' })).toBeNull();
+    });
   });
 });

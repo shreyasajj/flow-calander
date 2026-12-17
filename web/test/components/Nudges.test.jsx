@@ -171,6 +171,21 @@ describe('<NudgeList>', () => {
     expect(onAnswered).toHaveBeenCalledWith(reply);
   });
 
+  it('a follow-up (8b) shows the server\'s two buttons, It\'s here first, and answers with the nudge\'s id', async () => {
+    const follow = nudge('f1', {
+      kind: 'follow_up', level: 1, title: 'A follow-up you asked for', body: 'Something you are waiting for: has it come?',
+      detail: '‘Report’ waits on Sam since Tuesday. Has it come?', actions: [{ verb: 'arrived', title: 'It\'s here' }, { verb: 'later', title: 'Ask in a week' }],
+    });
+    said = [follow];
+    const reply = { ok: true, already: false, said: 'OK. ‘Report’ no longer waits.', nudge: answered(follow, 'arrived'), journal: { id: 'j2', summary: '‘Report’ no longer waits', undoable: true } };
+    const { server, onAnswered } = list({ 'POST /nudges/answer': reply });
+    await screen.findByText('‘Report’ waits on Sam since Tuesday. Has it come?');
+    expect(within(rows()[0]).getAllByRole('button').map((b) => b.textContent)).toEqual(['It\'s here', 'Ask in a week']);
+    await userEvent.click(within(rows()[0]).getByRole('button', { name: 'Ask in a week' }));
+    expect(posted(server, '/nudges/answer')).toEqual([{ id: 'f1', verb: 'later', via: 'page' }]);
+    expect(onAnswered).toHaveBeenCalledWith(reply);
+  });
+
   it('Quiet until tonight posts quiet and says until when; end posts off', async () => {
     const until = NOW + 5 * 60 * MIN;
     let state = until;
