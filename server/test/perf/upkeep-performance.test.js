@@ -5,7 +5,7 @@ process.env.TZ = 'UTC';
 // Each budget is 1.5 times the measurement, rounded up to two digits, within the plan's ceilings:
 // Today with 40 items at most 0.3 ms over Today with none; sessionOf on 60 items under 1 ms; "I
 // cleaned the kitchen and did the laundry" with 40 items under 3 ms over "what's my plan today";
-// nextAction with low within 10% of without. Run one file at a time (package.json "test:perf").
+// nextAction with low within 8% of without (ceiling 10%). Run one file at a time (package.json "test:perf").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
@@ -39,9 +39,11 @@ const BUDGET = {
   today: 0.15, // what 40 items add to Today (readUpkeep): 0.10 ms; ceiling 0.3. Today itself read 12.9 ms with none, 12.9 to 13.1 with them
   session: 0.14, // sessionOf on 60 items: 0.09 ms; ceiling 1
   sentence: 2.3, // the two chores said over "what's my plan today": 1.53 ms; ceiling 3
-  // nextAction with low against without: 1.02 to 1.05 times (1.07 once, read one after the other):
-  // 1.5 times the overhead (1.08) is inside that spread, so the ceiling is the budget.
-  low: 1.1,
+  // nextAction with low against without, after light is read once per task (review flagged 8): 0.98
+  // to 1.02 times over thirteen runs on 2026-12-17 (1.00 to 1.02 before it on this case, which sorts
+  // few light tasks). The highest reading plus three times the spread between runs (0.02): 1.08,
+  // under the ceiling of 1.1.
+  low: 1.08,
 };
 
 /**

@@ -229,8 +229,17 @@ function tiesOf(input, plan) {
   return { current, nextBlock, carried, plannedStart, tie };
 }
 
-/** Whether a task is light now (energy.js lightOf on what is left of it, the profile's small task). */
-const lightRule = (input, plan, energy) => (task) => lightOf(task, leftAt(task, plan, input.now) / MIN, { small: energy.small });
+/**
+ * Whether a task is light now (energy.js lightOf on what is left of it, the profile's small task).
+ * Read once per task and call (review flagged 8): a sort asks it in every comparison.
+ */
+const lightRule = (input, plan, energy) => {
+  const seen = new Map();
+  return (task) => {
+    if (!seen.has(task.id)) seen.set(task.id, lightOf(task, leftAt(task, plan, input.now) / MIN, { small: energy.small }));
+    return seen.get(task.id);
+  };
+};
 
 /**
  * Phase 10: the light tasks that can be done now (nextAction's own rule, in the area the time now is
