@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { normalizeUtterance, matchIntent, resolveIntent, sayTime, runIntent, lengthOf, SAID_UNDO_MS } from '../../src/intents.js';
+import { normalizeUtterance, matchIntent, resolveIntent, sayTime, runIntent, lengthOf, SAID_UNDO_MS, checkpointSaid, thoughtWords } from '../../src/intents.js';
+import { ProjectError } from '../../src/projects-store.js';
 import { UndoError } from '../../src/undo.js';
 
 /** Tuesday 8 January 2030, 13:00 UTC. */
@@ -1039,4 +1040,152 @@ test('7b: the brief and the review are read through the service and said as it s
   assert.deepEqual(morning.results[0], { type: 'answer', action: 'found', topic: 'brief_morning', items: [], data: { kind: 'morning', lines: [{ term: 'free' }], status: 'confirmed' } });
   assert.equal(runIntent(db, 'brief_evening', { now: NOW, briefing }).spoken, 'The evening brief.');
   assert.deepEqual(asked, ['morning', 'evening']);
+});
+
+// ---------- 8a: projects and notes by voice ----------
+
+const PROJECT_SAID = {
+  checkpoint: ['checkpoint: got the containers building', 'Checkpoint, got the containers building.', 'checkpoint got the containers building',
+    'checkpoint for docker: got the containers building', 'save my progress: the proxy is half done', 'save my progress on docker, the proxy is half done',
+    'note for next time: check the reverse proxy configuration', 'Flow, checkpoint: back up the database tomorrow morning',
+    'checkpoint: Next time I need to check the reverse proxy configuration. Then I need to write it down, every word of it, so nothing is lost.'],
+  checkpoint_alone: ['checkpoint', 'Checkpoint.', 'save my progress'],
+  resume: ['where was I', 'Where was I?', 'where was I on docker', 'where was I with the garden shed', 'where did I leave off', 'where did I leave off on docker', 'catch me up on docker'],
+  projects: ['what are my projects', 'what am I working on', 'how many projects do I have', 'how many projects are active'],
+  project_pause: ['pause project docker', 'pause the project garden shed', 'put docker on hold', 'Put the garden shed on hold.'],
+  project_activate: ['activate project docker', 'activate the project garden shed', 'resume project docker', 'activate project docker anyway'],
+};
+/** Near misses: each stays a thought. */
+const PROJECT_THOUGHTS = [
+  'checkpoint two words', 'checkpoint the build', 'note for next time', 'the checkpoint at the border was slow', 'save my progress bar',
+  'where was I born', 'where was I when the lights went out last time', 'catch me up', 'what are my projects for next week',
+  'pause project', 'put it on hold for a week', 'activate the alarm', 'resume project', 'what am I working on tomorrow',
+];
+
+test('8a: each listed phrasing about projects and notes is recognised', () => {
+  for (const [intent, list] of Object.entries(PROJECT_SAID)) for (const s of list) assert.equal(matchIntent(s), intent, s);
+});
+
+/** A database with two projects, a task on one, and (optionally) a session open on it. */
+function portfolio({ session = false } = {}) {
+  const env = setup();
+  const { db } = env;
+  db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('docker', 'Docker', '#123456', 1), ('shed', 'Garden shed', '#123456', 2), ('flowapp', 'Flow app', '#123456', 3), ('flowsrv', 'Flow server', '#123456', 4)").run();
+  db.prepare("INSERT INTO tasks (id, title, project_id, created_at) VALUES ('proxy', 'Reverse proxy', 'docker', 1)").run();
+  if (session) {
+    db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, held_from, until, settled_at, created_at)
+      VALUES ('s1', 'proxy', 'running', 1, ?, ?, ?, ?, ?, ?)`).run(NOW - 30 * 60000, NOW + 30 * 60000, NOW - 30 * 60000, NOW + 30 * 60000, NOW - 30 * 60000, NOW - 30 * 60000);
+  }
+  return env;
+}
+
+test('8a: a near miss about projects and notes is a thought; a checkpoint that cannot be placed is a thought too', () => {
+  const { db } = portfolio({ session: true });
+  for (const s of PROJECT_THOUGHTS) assert.equal(resolveIntent(db, matchIntent(s), s, NOW), null, s);
+  const lone = portfolio();
+  for (const s of ['checkpoint: got the containers building', 'checkpoint for boats: got the containers building', 'checkpoint for flow: got the containers building']) {
+    assert.equal(resolveIntent(lone.db, matchIntent(s), s, NOW), null, s);
+  }
+  for (const s of ['checkpoint for docker: got the containers building', 'checkpoint for docker got the containers building', 'checkpoint for flow app: three more words']) {
+    assert.equal(resolveIntent(lone.db, matchIntent(s), s, NOW), 'checkpoint', s);
+  }
+  assert.equal(resolveIntent(db, 'checkpoint', 'checkpoint: got the containers building', NOW), 'checkpoint', 'during a session');
+});
+
+test('8a: where a spoken note goes, and the words kept', () => {
+  const { db } = portfolio();
+  const cases = [
+    ['checkpoint for docker: got the containers building', { project: 'docker', text: 'got the containers building' }],
+    ['Checkpoint for Docker got the containers building.', { project: 'docker', text: 'got the containers building.' }],
+    ['save my progress on garden shed, the roof is on', { project: 'shed', text: 'the roof is on' }],
+    ['checkpoint for flow: got it built today', { why: 'many', names: ['Flow app', 'Flow server'] }],
+    ['checkpoint for boats: got it built today', { why: 'none' }],
+    ['checkpoint: got it built today', { why: 'unnamed' }],
+    ['note for next time: Check the proxy. Then the docs!', { why: 'unnamed' }],
+  ];
+  for (const [s, want] of cases) {
+    const got = checkpointSaid(db, s, NOW);
+    if (want.project) assert.deepEqual([got.project?.id, got.text], [want.project, want.text], s);
+    else assert.deepEqual([got.why, got.names ?? undefined], [want.why, want.names], s);
+  }
+  const during = portfolio({ session: true });
+  assert.deepEqual(checkpointSaid(during.db, 'note for next time: Check the proxy. Then the docs!', NOW), { text: 'Check the proxy. Then the docs!' });
+});
+
+test('8a: a checkpoint said is added through the service and said back; refused shapes say why', () => {
+  const { db } = portfolio({ session: true });
+  const added = [];
+  const checkpoint = (now, body) => {
+    added.push(body);
+    return { checkpoint: { id: 'k1', project_id: 'docker', task_id: 'proxy' }, journal: { id: 'j1', summary: 'Note kept for ‘Docker’', undoable: true } };
+  };
+  const out = runIntent(db, 'checkpoint', { now: NOW, text: 'checkpoint: got the containers building', checkpoint });
+  assert.equal(out.spoken, 'Kept for ‘Docker’.');
+  assert.deepEqual(added, [{ text: 'got the containers building', source: 'said' }]);
+  assert.deepEqual([out.results[0].action, out.results[0].topic, out.results[0].data.checkpoint_id], ['created', 'checkpoint', 'k1']);
+  const named = runIntent(db, 'checkpoint', { now: NOW, text: 'checkpoint for garden shed: the roof is on', checkpoint });
+  assert.deepEqual(added.at(-1), { text: 'the roof is on', source: 'said', project_id: 'shed' });
+  assert.equal(named.spoken, 'Kept for ‘Docker’.', 'said from the row kept');
+  const free = runIntent(db, 'checkpoint', { now: NOW, text: 'checkpoint: on a task of no project', checkpoint: () => ({ checkpoint: { id: 'k2', project_id: null, task_id: 'proxy' }, journal: null }) });
+  assert.equal(free.spoken, 'Kept for ‘Reverse proxy’.');
+  assert.equal(runIntent(db, 'checkpoint_alone', { now: NOW, text: 'checkpoint' }).spoken, 'Say ‘checkpoint’ and then what to remember.');
+  assert.equal(runIntent(db, 'checkpoint_alone', { now: NOW, text: 'checkpoint' }).results[0].action, 'none');
+  const idle = portfolio().db;
+  assert.equal(thoughtWords(idle, 'checkpoint: got it built today', NOW), 'Kept as a thought: no session was running and no project was named.');
+  assert.equal(thoughtWords(idle, 'checkpoint for boats: got it built today', NOW), 'Kept as a thought. I know no project called that.');
+  assert.equal(thoughtWords(idle, 'checkpoint for flow: got it built today', NOW), 'Kept as a thought. More than one project matches: ‘Flow app’ and ‘Flow server’.');
+  assert.equal(thoughtWords(db, 'what about the boats', NOW), null);
+  assert.equal(thoughtWords(db, 'checkpoint for boats: done it', NOW), null, 'too short to be a note: a thought as any other');
+  assert.equal(checkpointSaid(db, 'checkpoint for docker: done it', NOW), null);
+});
+
+test('8a: where was I, my projects: read and said, nothing written', () => {
+  const { db } = portfolio({ session: true });
+  const note = (id, fields) => db.prepare(`INSERT INTO checkpoints (id, project_id, task_id, text, next, created_at, updated_at) VALUES (@id, @project_id, @task_id, @text, @next, @at, @at)`)
+    .run({ project_id: null, task_id: null, next: null, ...fields, id });
+  const ask = (text) => runIntent(db, matchIntent(text), { now: NOW, text });
+  assert.equal(ask('where was I').spoken, 'Nothing was noted for ‘Reverse proxy’.');
+  note('k1', { project_id: 'docker', task_id: 'proxy', text: 'Got the containers building. Next time I need to check the reverse proxy configuration.', next: 'Next time I need to check the reverse proxy configuration', at: NOW - 60 * 60000 });
+  assert.equal(ask('where was I').spoken, 'Last time, today at 12 PM: Next time I need to check the reverse proxy configuration');
+  assert.equal(ask('where was I on docker').spoken, 'Last time, today at 12 PM: Next time I need to check the reverse proxy configuration');
+  assert.equal(ask('catch me up on garden shed').spoken, 'Nothing was noted for ‘Garden shed’.');
+  assert.equal(ask('where was I on boats').spoken, 'I know no project called that.');
+  assert.equal(ask('where did I leave off with flow').spoken, 'More than one project matches: ‘Flow app’ and ‘Flow server’.');
+  const long = Array.from({ length: 40 }, (_, i) => `w${i}`).join(' ');
+  note('k2', { project_id: 'shed', text: `next ${long}`, next: `next ${long}`, at: NOW - 30 * 60000 });
+  assert.equal(ask('where was I on garden shed').spoken.split(' ').length, 6 + 25, 'a spoken next step is cut at 25 words');
+  assert.match(ask('where was I on garden shed').spoken, /…$/);
+  assert.equal(ask('where was I on garden shed').results[0].topic, 'resume');
+  const none = portfolio();
+  assert.equal(runIntent(none.db, 'resume', { now: NOW, text: 'where was I' }).spoken, 'Nothing was noted.');
+  none.db.prepare("INSERT INTO checkpoints (id, project_id, text, created_at, updated_at) VALUES ('n1', 'shed', 'Roof on.', ?, ?)").run(NOW - 60000, NOW - 60000);
+  assert.equal(runIntent(none.db, 'resume', { now: NOW, text: 'where was I' }).spoken, 'Last time, today at 12:59 PM, you said: Roof on.', 'with no session: the newest of all');
+  db.prepare("UPDATE projects SET status = 'paused' WHERE id = 'shed'").run();
+  db.prepare("UPDATE projects SET status = 'idea' WHERE id = 'flowsrv'").run();
+  assert.equal(ask('what are my projects').spoken, '2 active: ‘Docker’ and ‘Flow app’. 1 paused. 1 idea.');
+  assert.equal(ask('what are my projects').results[0].action, 'found');
+});
+
+test('8a: pause and activate by voice go through the service; the limit\'s refusal is said with what to say next', () => {
+  const { db } = portfolio();
+  const calls = [];
+  const projectState = (now, id, body) => {
+    calls.push([id, body]);
+    if (body.status === 'active' && !body.force) {
+      throw Object.assign(new ProjectError('over_limit', 'That would be 4 active projects. Your limit is 3.'), { answer: { said: 'That would be 4 active projects; your limit is 3. ‘Docker’ has 45 minutes left.' } });
+    }
+    return { project: { id, name: id === 'docker' ? 'Docker' : 'Garden shed', status: body.status }, journal: { id: 'j' }, left: { unplanned: 2, dated: [] } };
+  };
+  const say = (text) => runIntent(db, matchIntent(text), { now: NOW, text, projectState });
+  assert.equal(say('pause project docker').spoken, '‘Docker’ is paused. 2 tasks left the plan.');
+  assert.equal(say('put the garden shed on hold').spoken, '‘Garden shed’ is paused. 2 tasks left the plan.');
+  const refused = say('activate project docker');
+  assert.equal(refused.spoken, 'That would be 4 active projects; your limit is 3. ‘Docker’ has 45 minutes left. Say ‘activate project Docker anyway’, or pause one first.');
+  assert.equal(refused.results[0].action, 'none');
+  assert.equal(say('activate project docker anyway').spoken, '‘Docker’ is active. 2 tasks left the plan.');
+  assert.deepEqual(calls, [['docker', { status: 'paused' }], ['shed', { status: 'paused' }], ['docker', { status: 'active', force: false }], ['docker', { status: 'active', force: true }]]);
+  assert.equal(say('pause project boats').spoken, 'I know no project called that. Nothing was changed.');
+  assert.equal(say('activate project flow').spoken, 'More than one project matches: ‘Flow app’ and ‘Flow server’. Nothing was changed.');
+  assert.equal(runIntent(db, 'project_pause', { now: NOW, text: 'pause project docker', projectState: () => ({ project: { id: 'docker', name: 'Docker', status: 'paused' }, journal: null }) }).results[0].action, 'none', 'already paused');
+  assert.throws(() => runIntent(db, 'project_pause', { now: NOW, text: 'pause project docker', projectState: () => { throw new Error('disk full'); } }), /disk full/);
 });

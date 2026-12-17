@@ -27,6 +27,7 @@ import { installJournal } from './routes/journal.js';
 import { installFocus } from './routes/focus.js';
 import { installNudges } from './routes/nudges.js';
 import { installProjects } from './routes/projects.js';
+import { addCheckpoint, changeProject } from './projects-store.js';
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
 import { resetMyDay } from './reset.js';
 import { insertEvent, takeTime } from './time-off.js';
@@ -145,6 +146,9 @@ installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replan
     // 7b: an answer to the nudge just said, and quiet, by voice.
     answerNudge: (now, answer, who) => answerNudge(db, now, planDeps, { ...answer, via: 'voice', ...who }),
     quiet: (now, body, who) => setQuiet(db, now, planDeps, body, who),
+    // 8a: a note kept, and a project paused or activated, by voice.
+    checkpoint: (now, body, who) => addCheckpoint(db, now, planDeps, body, who),
+    projectState: (now, id, body, who) => changeProject(db, now, planDeps, id, body, who),
   } });
 
 /** Every task field a client may set: normalizeTask's, the planning fields, travel and the kind of activity, validated. */

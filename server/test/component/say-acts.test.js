@@ -277,3 +277,84 @@ describe('nudges by voice (7b)', () => {
     assert.ok(lines.length >= 2);
   });
 });
+
+describe('projects and notes by voice (8a)', () => {
+  const look = (sql, ...args) => {
+    const db = new Database(path.join(server.dataDir, 'flow.db'), { readonly: true });
+    try {
+      return db.prepare(sql).all(...args);
+    } finally {
+      db.close();
+    }
+  };
+  const projects = [];
+  const project = async (name, body = {}) => {
+    const made = (await send('POST', '/projects', { name, ...body })).data;
+    projects.push(made.id);
+    return made;
+  };
+  after(async () => {
+    for (const id of projects) await send('DELETE', `/projects/${id}`);
+  });
+
+  test('a checkpoint said during a session is kept for its project, word for word, and undone by "undo that"', async () => {
+    const p = await project('Docker');
+    const task = (await send('POST', '/tasks', { title: 'Reverse proxy', project_id: p.id, duration_minutes: 60 })).data.task;
+    assert.equal((await send('POST', '/focus/start', { task_id: task.id })).status, 201);
+    const said = await sayIt('Checkpoint: got the containers building. Next time I need to check the reverse proxy configuration.');
+    assert.equal(said.status, 200);
+    assert.equal(ollama.calls.length, 0, 'the model was not asked');
+    assert.equal(said.data.spoken, 'Kept for ‘Docker’.');
+    const [row] = look('SELECT * FROM checkpoints WHERE id = ?', said.data.results[0].data.checkpoint_id);
+    assert.deepEqual([row.text, row.next, row.project_id, row.task_id, row.source, row.capture_id],
+      ['got the containers building. Next time I need to check the reverse proxy configuration.', 'Next time I need to check the reverse proxy configuration', p.id, task.id, 'said', said.data.capture.id]);
+    const back = await sayIt('undo that');
+    assert.equal(back.data.results[0].topic, 'undo');
+    assert.equal(back.data.spoken, 'Took back: Note kept for ‘Docker’.');
+    assert.deepEqual(look('SELECT id FROM checkpoints WHERE id = ?', row.id), []);
+    await send('POST', '/focus/abandon');
+  });
+
+  test('a checkpoint that cannot be placed is kept as a thought, and nothing else changes (PJ8)', async () => {
+    ollama.on('POST /api/chat', items({ kind: 'note', title: 'Got the containers building' }));
+    const before = look('SELECT COUNT(*) AS n FROM checkpoints')[0].n;
+    const said = await sayIt('checkpoint: got the containers building');
+    assert.equal(said.status, 201);
+    assert.equal(said.data.spoken, 'Kept as a thought: no session was running and no project was named.');
+    const [capture] = look('SELECT kind, text FROM captures WHERE id = ?', said.data.capture.id);
+    assert.deepEqual({ ...capture }, { kind: 'capture', text: 'checkpoint: got the containers building' });
+    assert.equal(look('SELECT COUNT(*) AS n FROM checkpoints')[0].n, before);
+    const unknown = await sayIt('checkpoint for boats: got the hull painted');
+    assert.equal(unknown.data.spoken, 'Kept as a thought. I know no project called that.');
+  });
+
+  test('"where was I" writes nothing but its command row', async () => {
+    const p = await project('Garden', { status: 'active', force: true });
+    await send('POST', '/checkpoints', { text: 'Dug the beds. Next: plant the bulbs.', project_id: p.id });
+    const counts = () => look("SELECT (SELECT COUNT(*) FROM journal) AS j, (SELECT COUNT(*) FROM checkpoints) AS c, (SELECT COUNT(*) FROM captures) AS k, (SELECT value FROM kv WHERE key = 'revision') AS r")[0];
+    const before = counts();
+    const said = await sayIt('where was I on garden');
+    assert.equal(said.status, 200);
+    assert.match(said.data.spoken, /^Last time, today at .+: Next: plant the bulbs$/);
+    assert.equal(said.data.results[0].topic, 'resume');
+    assert.deepEqual(counts(), { ...before, k: before.k + 1 });
+    const listed = await sayIt('what are my projects');
+    assert.match(listed.data.spoken, /‘Garden’/);
+  });
+
+  test('the fourth by voice is refused with the facts, and "anyway" activates it', async () => {
+    for (const p of look("SELECT id FROM projects WHERE status = 'active'")) await send('PATCH', `/projects/${p.id}`, { status: 'paused' });
+    for (const name of ['One', 'Two', 'Three']) await project(name);
+    const extra = await project('Four', { status: 'idea' });
+    const refused = await sayIt('activate project four');
+    assert.equal(refused.status, 200);
+    assert.match(refused.data.spoken, /^That would be 4 active projects; your limit is 3\. .*Say ‘activate project Four anyway’, or pause one first\.$/);
+    assert.equal(look('SELECT status FROM projects WHERE id = ?', extra.id)[0].status, 'idea', 'nothing written');
+    const forced = await sayIt('activate project four anyway');
+    assert.equal(forced.data.spoken, '‘Four’ is active.');
+    const [line] = look("SELECT verb, reason FROM journal WHERE capture_id = ? AND kind = 'action'", forced.data.capture.id);
+    assert.deepEqual([line.verb, JSON.parse(line.reason).override], ['project.state', 'over_limit']);
+    const paused = await sayIt('pause project four');
+    assert.equal(paused.data.spoken, '‘Four’ is paused.');
+  });
+});

@@ -13,6 +13,8 @@
 import { UndoError, describeBlocked } from './undo.js';
 import { theOne, offers, needsYou, repeatOne, whyOne, noneSaid, answerOne, quietByVoice } from './nudge-voice.js';
 import { sayTime, midnight, dayWords, atTime, untilTime, list, q, minutesWords, capital, reasonWords } from './words.js';
+import { matchProject, listWords, stateWords, keptWords, KEPT_AS_THOUGHT, nothingNotedWords, NO_SUCH_PROJECT, manyWords, resumeView } from './portfolio.js';
+import { readResume, ProjectError, RECENT_STOP_MS } from './projects-store.js';
 
 /** "9 AM", "9:30 AM", "12 PM" (words.js): kept here for those that read it from here. */
 export { sayTime };
@@ -52,6 +54,21 @@ const LONG = 12;
  */
 /** Another day or a recurrence: "tomorrow", "on Friday", "next week", "every morning". */
 const OTHER_DAY = /\b(?:tomorrow|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekends?|weekdays?|week|month|year|every|each|daily|weekly|monthly|mornings|evenings|nights)\b/;
+
+/**
+ * 8a: projects and notes. A note said ("checkpoint …", "save my progress …", "note for next time …")
+ * is matched before another day is looked for (a note may name one) and has no length limit; at
+ * least three words follow the command, and "checkpoint" or "save my progress" alone asks for them.
+ */
+const CHECKPOINT = /^(?:checkpoint|save my progress|note for next time)(?: (.+))?$/;
+const CHECKPOINT_ALONE = /^(?:checkpoint|save my progress)$/;
+const NOTE_WORDS = 3;
+const PROJECT_PATTERNS = [
+  ['resume', /^(?:where was i|where did i leave off)(?: (?:on|with) .+)?$|^catch me up on .+$/, LONG],
+  ['projects', /^(?:what are my projects|what am i working on|how many projects (?:do i have|are active))$/],
+  ['project_pause', /^(?:pause (?:the )?project .+|put .+ on hold)$/, LONG],
+  ['project_activate', /^(?:activate|resume) (?:the )?project .+$/, LONG],
+];
 
 const PATTERNS = [
   ['plan_today', new RegExp('^(?:'
@@ -144,6 +161,7 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
   if (nudged !== undefined) return nudged;
   // Only "give me another …" and "can (could) I have another …", never with "off" (time off is a
   // question): "is there room for another hour" is answered from the check and writes nothing.
+  if (intent === 'checkpoint') return checkpointSaid(db, text, now)?.why ? null : intent;
   if (intent === 'time_for') return open?.state === 'running' && EXTEND.test(sentence) && !/\boff\b/.test(sentence) ? 'focus_extend' : intent;
   if (!intent.startsWith('focus_')) return intent;
   if (intent === 'focus_start') {
@@ -193,8 +211,11 @@ export function matchIntent(text) {
   if (!sentence) return null;
   const words = sentence.split(' ').length;
   if (QUIET_UNTIL.test(sentence)) return 'quiet_on';
+  if (CHECKPOINT_ALONE.test(sentence)) return 'checkpoint_alone';
+  const note = sentence.match(CHECKPOINT);
+  if (note) return note[1] && note[1].split(' ').length >= NOTE_WORDS ? 'checkpoint' : null;
   if (OTHER_DAY.test(sentence)) return null;
-  return PATTERNS.find(([, pattern, max = MAX_WORDS]) => words <= max && pattern.test(sentence))?.[0] ?? null;
+  return [...PROJECT_PATTERNS, ...PATTERNS].find(([, pattern, max = MAX_WORDS]) => words <= max && pattern.test(sentence))?.[0] ?? null;
 }
 
 /** The shortest and longest stretch a sentence may ask about, in minutes. */
@@ -602,6 +623,128 @@ function focusAnswer(db, intent, text, deps) {
   return { spoken, topic: intent, action: 'updated', items, data };
 }
 
+// ---------- 8a: projects and notes by voice ----------
+
+/** A name as words: lower case, apostrophes removed, punctuation to spaces (no leading word dropped: a project may be called "Flow"). */
+const plainWords = (text) => String(text).toLowerCase().replace(/['’`]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const projectRows = (db) => db.prepare('SELECT * FROM projects ORDER BY created_at, rowid').all();
+/** The project a name said means (portfolio.js matchProject over the names as words). → { project } | { none } | { many: [names] } */
+function projectNamed(db, spoken) {
+  const rows = projectRows(db);
+  const found = matchProject(rows.map((p) => ({ id: p.id, name: plainWords(p.name) })), plainWords(spoken));
+  if (found.project) return { project: rows.find((p) => p.id === found.project.id) };
+  if (found.many) return { many: rows.filter((p) => found.many.includes(plainWords(p.name))).map((p) => p.name) };
+  return found;
+}
+/** The command of a note said, read from the words as said (the stored text keeps its own punctuation). */
+const NOTE_SAID = /^\s*(?:(?:hey|ok|okay|flow|please)\b[\s,.!]*)*(checkpoint|save my progress|note for next time)\b[\s:,.]*(.*)$/is;
+const NAME_WORD = { checkpoint: 'for', 'save my progress': 'on' };
+
+/**
+ * Where a note said goes, and its words. With a name ("checkpoint for docker: …"): the project it
+ * names, the name ending at ":" or "," or, with neither, the longest project name the words begin
+ * with. With none: the open session's task, or the one stopped within thirty minutes (the service
+ * decides which). → { text, project? } | { why: 'unnamed' | 'none' | 'many', names? } | null (not a
+ * note: no command, or fewer than three words). Reads only.
+ */
+export function checkpointSaid(db, text, now) {
+  const said = String(text ?? '').match(NOTE_SAID);
+  if (!said) return null;
+  const command = said[1].toLowerCase().replace(/\s+/g, ' ');
+  let rest = said[2].trim();
+  let named = null;
+  const word = NAME_WORD[command];
+  const withName = word && rest.match(new RegExp(`^${word}\\s+(.*)$`, 'is'));
+  if (withName) {
+    const after = withName[1];
+    const cut = after.match(/^([^:,]+?)\s*[:,]\s*(.*)$/s);
+    if (cut) [, named, rest] = cut;
+    else {
+      const tokens = after.split(/\s+/);
+      const names = new Set(projectRows(db).map((p) => plainWords(p.name)));
+      let longest = 0;
+      for (let i = 1; i <= tokens.length; i++) if (names.has(plainWords(tokens.slice(0, i).join(' ')))) longest = i;
+      named = tokens.slice(0, Math.max(longest, 1)).join(' ');
+      rest = tokens.slice(Math.max(longest, 1)).join(' ');
+    }
+  }
+  if (plainWords(rest).split(' ').filter(Boolean).length < NOTE_WORDS) return null;
+  if (named !== null) {
+    const found = projectNamed(db, named);
+    if (found.none) return { why: 'none' };
+    if (found.many) return { why: 'many', names: found.many };
+    return { text: rest, project: found.project };
+  }
+  const held = db.prepare('SELECT 1 FROM focus_sessions WHERE open = 1').get()
+    ?? db.prepare('SELECT 1 FROM focus_sessions WHERE open IS NULL AND ended_at IS NOT NULL AND ended_at >= ? AND ended_at <= ?').get(now - RECENT_STOP_MS, now);
+  return held ? { text: rest } : { why: 'unnamed' };
+}
+
+/** What is said when a note said could not be placed and was kept as a thought (PJ8), or null. */
+export function thoughtWords(db, text, now) {
+  const found = matchIntent(text) === 'checkpoint' ? checkpointSaid(db, text, now) : null;
+  if (!found?.why) return null;
+  if (found.why === 'unnamed') return KEPT_AS_THOUGHT;
+  return `Kept as a thought. ${found.why === 'none' ? NO_SUCH_PROJECT : manyWords(found.names)}`;
+}
+
+/** A note said: added through deps.checkpoint(now, body) (projects-store.js addCheckpoint, bound to the sentence). */
+function checkpointAnswer(db, text, deps) {
+  const { text: words, project } = checkpointSaid(db, text, deps.now);
+  const { checkpoint, journal } = deps.checkpoint(deps.now, { text: words, source: 'said', ...(project ? { project_id: project.id } : {}) });
+  const name = checkpoint.project_id ? db.prepare('SELECT name FROM projects WHERE id = ?').get(checkpoint.project_id).name : db.prepare('SELECT title FROM tasks WHERE id = ?').get(checkpoint.task_id).title;
+  return { spoken: keptWords({ name }), topic: 'checkpoint', action: 'created', items: [], data: { checkpoint_id: checkpoint.id, journal } };
+}
+
+/** The name in a sentence about one project, as said. */
+const nameIn = (sentence, intent) => ({
+  resume: () => sentence.match(/^(?:where was i|where did i leave off) (?:on|with) (.+)$|^catch me up on (.+)$/)?.slice(1).find(Boolean) ?? null,
+  project_pause: () => sentence.match(/^(?:pause (?:the )?project (.+)|put (?:the )?(.+) on hold)$/).slice(1).find(Boolean),
+  project_activate: () => sentence.match(/^(?:activate|resume) (?:the )?project (.+?)(?: anyway)?$/)[1],
+}[intent]());
+
+/** Pause or activate a project by voice: deps.projectState(now, id, body) (projects-store.js changeProject, bound to the sentence). */
+function projectStateAnswer(db, intent, text, deps) {
+  const { now } = deps;
+  const sentence = normalizeUtterance(text);
+  const none = (spoken) => ({ spoken, topic: intent, action: 'none', items: [], data: null });
+  const found = projectNamed(db, nameIn(sentence, intent));
+  if (found.none) return none(`${NO_SUCH_PROJECT} ${UNCHANGED}`);
+  if (found.many) return none(`${manyWords(found.many)} ${UNCHANGED}`);
+  const anyway = intent === 'project_activate' && / anyway$/.test(sentence);
+  let out;
+  try {
+    out = deps.projectState(now, found.project.id, intent === 'project_pause' ? { status: 'paused' } : { status: 'active', force: anyway });
+  } catch (e) {
+    if (!(e instanceof ProjectError) || e.code !== 'over_limit') throw e;
+    return none(`${e.answer.said} Say ‘activate project ${found.project.name} anyway’, or pause one first.`);
+  }
+  const { schedule: _s, ...data } = out;
+  return { spoken: stateWords(out.project, out.left, now), topic: intent, action: out.journal ? 'updated' : 'none', items: [], data };
+}
+
+/** "Where was I" (on a project): the resume, spoken. With no name, the open session's task, else the newest note of all. */
+function resumeAnswer(db, now, deps) {
+  const answer = (spoken, data = null) => ({ spoken, items: [], data });
+  const name = nameIn(normalizeUtterance(deps.text ?? ''), 'resume');
+  if (name !== null) {
+    const found = projectNamed(db, name);
+    if (found.none) return answer(NO_SUCH_PROJECT);
+    if (found.many) return answer(manyWords(found.many));
+    const resume = readResume(db, now, { projectId: found.project.id }, { spoken: true });
+    return resume ? answer(resume.said, { resume }) : answer(nothingNotedWords(found.project));
+  }
+  const open = db.prepare('SELECT f.task_id, t.title FROM focus_sessions f JOIN tasks t ON t.id = f.task_id WHERE f.open = 1').get();
+  if (open) {
+    const resume = readResume(db, now, { taskId: open.task_id }, { spoken: true });
+    return resume ? answer(resume.said, { resume }) : answer(nothingNotedWords({ name: open.title }));
+  }
+  const newest = db.prepare('SELECT * FROM checkpoints ORDER BY created_at DESC, rowid DESC LIMIT 1').get();
+  if (!newest) return answer('Nothing was noted.');
+  const resume = resumeView(newest, now, { spoken: true });
+  return answer(resume.said, { resume });
+}
+
 /** The commands of P6, each through its service bound to the sentence: deps.reset(now), deps.take(now, query), deps.undo(id, now). */
 const COMMANDS = {
   ...Object.fromEntries(['nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'nudge_start'].map((intent) => [intent, (db, text, deps) => answerOne(db, intent, deps)])),
@@ -610,6 +753,10 @@ const COMMANDS = {
   day_reset: (db, text, deps) => resetAnswer(db, deps),
   time_off: (db, text, deps) => timeOffAnswer(text, deps),
   undo: (db, text, deps) => undoAnswer(db, deps),
+  // 8a: a note, and a project paused or activated.
+  checkpoint: (db, text, deps) => checkpointAnswer(db, text, deps),
+  project_pause: (db, text, deps) => projectStateAnswer(db, 'project_pause', text, deps),
+  project_activate: (db, text, deps) => projectStateAnswer(db, 'project_activate', text, deps),
   ...Object.fromEntries(['focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend']
     .map((intent) => [intent, (db, text, deps) => focusAnswer(db, intent, text, deps)])),
 };
@@ -620,6 +767,10 @@ const ANSWERS = {
   nudge_repeat: (db, now) => repeatOne(db, now),
   nudge_why: (db, now) => whyOne(db, now),
   nudge_none: () => noneSaid(),
+  // 8a: read only.
+  checkpoint_alone: () => ({ spoken: 'Say ‘checkpoint’ and then what to remember.', items: [], action: 'none' }),
+  resume: resumeAnswer,
+  projects: (db) => ({ spoken: listWords(projectRows(db)), items: [] }),
 };
 
 /** The P5 questions: deps.today(now), deps.obligations(now), deps.check(now, query), deps.explain(now). */

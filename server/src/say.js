@@ -7,26 +7,28 @@
 // What is said back names only what was read or written in this request.
 // Takes the database as an argument; never imports ./db.js.
 import { parseCaptureRequest, createCapture, captureReply, replyEnvelope } from './capture.js';
-import { matchIntent, resolveIntent, runIntent } from './intents.js';
+import { matchIntent, resolveIntent, runIntent, thoughtWords } from './intents.js';
 import { readPlan, planStatus } from './plan-store.js';
 import { actorOf, dataChanges, note } from './journal.js';
 
 const DEFAULT_WAIT_MS = 5000;
 /** The questions of P5: answered from today.js. */
-const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why', 'brief_morning', 'brief_evening']);
+const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why', 'brief_morning', 'brief_evening', 'resume', 'projects']);
 /** The commands of P6 and the verb of their act (a failure is noted with it), and the replan reason. */
 const ACTS = {
   day_reset: 'day.reset', time_off: 'time.off', undo: 'journal.undo',
   focus_start: 'focus.start', focus_done: 'focus.complete', focus_stop: 'focus.stop', focus_pause: 'focus.pause', focus_interrupt: 'focus.interrupt', focus_resume: 'focus.resume', focus_extend: 'focus.extend',
   // 7b: an answer to the nudge just said, and quiet.
   nudge_not_now: 'nudge.not_now', nudge_ack: 'nudge.ack', nudge_let_slip: 'nudge.let_slip', nudge_start: 'focus.start', quiet_on: 'nudge.quiet', quiet_off: 'nudge.quiet',
+  // 8a: a note kept, a project paused or activated.
+  checkpoint: 'checkpoint.add', project_pause: 'project.state', project_activate: 'project.state',
 };
 /**
  * Commands that write: done once per sentence. Not "undo that": said again it takes back the newest
  * thing said that is not taken back yet, or says that it was (it never takes back twice).
  */
 const ONCE = new Set(['day_start', 'day_reset', 'time_off', 'focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend',
-  'nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'nudge_start', 'quiet_on', 'quiet_off']);
+  'nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'nudge_start', 'quiet_on', 'quiet_off', 'checkpoint', 'project_pause', 'project_activate']);
 /** Commands that change something. */
 const WRITES = new Set([...ONCE, 'undo']);
 /** A command that changes something is carried out only when it was said at most this long before it arrived. */
@@ -94,6 +96,7 @@ export async function say(db, body, headerKey, principal, deps) {
         today: deps.today, obligations: deps.obligations, check: deps.check, explain: deps.explain, briefing: deps.briefing,
         reset: (now) => deps.reset(now, who), take: (now, query) => deps.take(now, query, who), undo: (id, now) => deps.undo(id, now, who),
         focus: (now, verb, options) => deps.focus(now, verb, options, who),
+        checkpoint: (now, body) => deps.checkpoint(now, { ...body, capture_id: capture.id }, who), projectState: (now, id, body) => deps.projectState(now, id, body, who),
         answerNudge: (now, answer) => deps.answerNudge(now, answer, who), quiet: (now, body) => deps.quiet(now, body, who), dayClear: deps.dayClear,
       });
       const scheduleChanges = commanded === 'day_start' ? dayChanges(db, results[0].action === 'started' && 'day.started')
@@ -109,9 +112,12 @@ export async function say(db, body, headerKey, principal, deps) {
       return failed(stored, spoken, error);
     }
   }
-  if (duplicate) return { status: 200, body: captureReply(db, capture.id, { duplicate: true }) };
+  // 8a: a note said that could not be placed is kept as a thought, and said so (PJ8).
+  const kept = thoughtWords(db, capture.text, deps.now());
+  const reply = (body) => (kept ? { ...body, spoken: kept } : body);
+  if (duplicate) return { status: 200, body: reply(captureReply(db, capture.id, { duplicate: true })) };
   await deps.interpret(capture.id, request.waitMs);
-  return { status: 201, body: captureReply(db, capture.id) };
+  return { status: 201, body: reply(captureReply(db, capture.id)) };
 }
 
 const failed = (stored, spoken, error) => ({ status: 500, body: { ...replyEnvelope({ spoken, capture: stored, results: [] }), ok: false, error, code: 'internal' } });

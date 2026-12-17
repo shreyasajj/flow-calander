@@ -212,20 +212,29 @@ describe('what a token may do', () => {
       assert.equal(status, 200, text);
       assert.equal(data.results[0].topic, topic, text);
     }
+    // And (8a) a note kept, a project paused, a project activated (which the limit may refuse).
+    const shelf = (await post('/projects', { name: 'Shelves', status: 'idea' })).data;
+    for (const [text, topic] of [['checkpoint for shelves: the brackets are up', 'checkpoint'], ['activate project shelves anyway', 'project_activate'], ['pause project shelves', 'project_pause']]) {
+      const { status, data } = await as(token, '/say', { method: 'POST', body: { text } });
+      assert.equal(status, 200, text);
+      assert.deepEqual([data.results[0].topic, data.results[0].action], [topic, topic === 'checkpoint' ? 'created' : 'updated'], text);
+    }
     const answered = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
     try {
       assert.deepEqual(answered.prepare('SELECT status, answer, answered_via FROM nudges WHERE id = ?').get(said), { status: 'answered', answer: 'ack', answered_via: 'voice' });
     } finally { answered.close(); }
     const lines = (await server.api('/journal?limit=200')).data.entries.filter((e) => e.actor.startsWith('integration:'));
-    assert.ok(lines.every((e) => ['day.start', 'day.reset', 'time.off', 'journal.undo', 'focus.start', 'focus.pause', 'focus.resume', 'focus.extend', 'focus.interrupt', 'focus.complete', 'nudge.quiet', 'nudge.let_slip'].includes(e.verb)), JSON.stringify(lines.map((e) => e.verb)));
+    assert.ok(lines.every((e) => ['day.start', 'day.reset', 'time.off', 'journal.undo', 'focus.start', 'focus.pause', 'focus.resume', 'focus.extend', 'focus.interrupt', 'focus.complete', 'nudge.quiet', 'nudge.let_slip', 'checkpoint.add', 'project.state'].includes(e.verb)), JSON.stringify(lines.map((e) => e.verb)));
     assert.ok(lines.some((e) => e.verb === 'focus.complete'));
     assert.ok(lines.some((e) => e.verb === 'nudge.quiet'));
+    assert.deepEqual(lines.filter((e) => ['checkpoint.add', 'project.state'].includes(e.verb)).map((e) => e.verb), ['project.state', 'project.state', 'checkpoint.add'], 'newest first');
     // Its routes stay closed to it.
     for (const [method, p] of [['POST', '/day/reset'], ['POST', '/freedom/take'], ['POST', '/journal/x/undo'], ['GET', '/journal'], ['GET', '/autonomy'], ['POST', '/focus/start'], ['POST', '/focus/extend'],
       ['POST', '/nudges/quiet'], ['POST', '/nudges/answer'], ['GET', '/nudges'], ['GET', '/nudges/pending'], ['GET', '/nudges/channel']]) {
       assert.equal((await as(token, p, { method, body: method === 'POST' ? {} : undefined })).status, 403, `${method} ${p}`);
     }
     await server.api(`/tasks/${task.id}`, { method: 'DELETE' });
+    await server.api(`/projects/${shelf.id}`, { method: 'DELETE' });
   });
 
   test('the table of protected routes covers every route the server registers', () => {

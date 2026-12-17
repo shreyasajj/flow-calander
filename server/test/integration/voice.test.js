@@ -113,3 +113,22 @@ test('reset by voice, hear what moved, undo by voice', async () => {
     await own.stop();
   }
 });
+
+test('a note said while working, then "where was I on docker": its last sentence comes back (8a, the specification\'s example)', async () => {
+  const own = await startServer({ APP_PASSWORD: 'voice-it-notes', OLLAMA_URL: 'http://127.0.0.1:9' });
+  try {
+    const { data: project } = await own.api('/projects', { method: 'POST', body: { name: 'Docker' } });
+    const { data: made } = await own.api('/tasks', { method: 'POST', body: { title: 'Containers', project_id: project.id, duration_minutes: 60 } });
+    const { data: token } = await own.api('/tokens', { method: 'POST', body: { name: 'Speaker', scopes: ['say'] } });
+    const say = (text) => own.api('/say', { method: 'POST', body: { text, source: 'home_assistant' }, auth: false, headers: { Authorization: `Bearer ${token.token}` } });
+    assert.equal((await own.api('/focus/start', { method: 'POST', body: { task_id: made.task.id } })).status, 201);
+    const kept = await say('Checkpoint: got the containers building. Next time I need to check the reverse proxy configuration.');
+    assert.deepEqual([kept.status, kept.data.spoken], [200, 'Kept for ‘Docker’.']);
+    assert.equal((await say('stop focus')).status, 200);
+    const back = await say('where was I on docker');
+    assert.equal(back.status, 200);
+    assert.match(back.data.spoken, /^Last time, today at \d{1,2}(:\d\d)? [AP]M: Next time I need to check the reverse proxy configuration$/);
+  } finally {
+    await own.stop();
+  }
+});

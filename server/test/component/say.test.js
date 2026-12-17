@@ -455,3 +455,25 @@ describe('the day starts (P4 Task 14)', () => {
     assert.equal(modelAsked('start my day'), false);
   });
 });
+
+describe('a note said (8a)', () => {
+  test('a checkpoint sentence is stored before it is read: the words are in captures first, and the note names that row', async () => {
+    const { data: project } = await server.api('/projects', { method: 'POST', body: { name: 'Homelab', status: 'idea' } });
+    const text = 'checkpoint for homelab: the backup job runs, next step is the restore test';
+    const { status, data } = await sayIt({ text, source: 'voice' });
+    assert.equal(status, 200, JSON.stringify(data));
+    assert.equal(data.spoken, 'Kept for ‘Homelab’.');
+    const [capture, note] = readDb((db) => [
+      db.prepare('SELECT rowid, id, kind, text, created_at FROM captures WHERE id = ?').get(data.capture.id),
+      db.prepare('SELECT * FROM checkpoints WHERE capture_id = ?').get(data.capture.id),
+    ]);
+    assert.deepEqual([capture.kind, capture.text], ['command', text]);
+    assert.ok(capture.created_at <= note.created_at, 'the sentence was kept first');
+    assert.deepEqual([note.text, note.next, note.project_id, note.source], ['the backup job runs, next step is the restore test', 'the backup job runs, next step is the restore test', project.id, 'said']);
+    // Said again (a retry of the same words): done once.
+    const again = await sayIt({ text, source: 'voice' });
+    assert.match(again.data.spoken, /^I did that a moment ago: note kept for ‘Homelab’\. Nothing more was changed\.$/);
+    assert.equal(readDb((db) => db.prepare('SELECT COUNT(*) AS n FROM checkpoints WHERE project_id = ?').get(project.id).n), 1);
+    await server.api(`/projects/${project.id}`, { method: 'DELETE' });
+  });
+});
