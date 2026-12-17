@@ -852,8 +852,9 @@ function taskAnswer(db, intent, text, deps) {
   let edit;
   if (intent === 'task_defer') {
     const start = dayOf(said.day, now);
-    // A date is not passed (AS7): a start after the day of the task's own date is refused.
-    if (start.ts !== null && task.deadline_ts != null && start.ts > midnight(task.deadline_ts)) return { ...none(pastDateWords(task.title, task.deadline_ts, now), { code: 'past_date', task_id: task.id }), items };
+    // A date is not passed (AS7): a start after the day of the task's own date is refused, while that
+    // date is still to come. A task whose date has passed may be put off (review M8, Decision 4).
+    if (start.ts !== null && task.deadline_ts != null && task.deadline_ts > now && start.ts > midnight(task.deadline_ts)) return { ...none(pastDateWords(task.title, task.deadline_ts, now), { code: 'past_date', task_id: task.id }), items };
     body = { earliest_start_ts: start.ts };
     edit = { verb: 'task.defer', summary: deferSummary(task.title, start.ts) };
   } else if (intent === 'task_file') {

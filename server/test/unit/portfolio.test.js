@@ -272,7 +272,7 @@ test('the resume in words: the next step, or the first thirty words; spoken, a n
   assert.equal(resumeWords(checkpoint('c', { created_at: at, next: step }), NOW, { spoken: true }), `Last time, yesterday at 5 PM: next ${words.slice(0, 24).join(' ')}…`);
   assert.equal(resumeWords(checkpoint('c', { created_at: at, next: step }), NOW), `Last time, yesterday at 5 PM: ${step}`, 'shown whole');
   assert.equal(resumeWords(checkpoint('c', { created_at: at, next: 'next one' }), NOW, { spoken: true }), 'Last time, yesterday at 5 PM: next one');
-  assert.match(resumeWords(checkpoint('c', { created_at: NOW - 3 * DAY, next: 'next one' }), NOW), /^Last time, on Friday at 10 AM: next one$/);
+  assert.match(resumeWords(checkpoint('c', { created_at: NOW - 3 * DAY, next: 'next one' }), NOW), /^Last time, on Friday 4 January at 10 AM: next one$/);
   assert.deepEqual(resumeView(checkpoint('c', { created_at: at, text: 'Next: x', next: 'Next: x' }), NOW),
     { checkpoint_id: 'c', at, text: 'Next: x', next: 'Next: x', said: 'Last time, yesterday at 5 PM: Next: x' });
 });

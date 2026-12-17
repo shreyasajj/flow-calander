@@ -63,7 +63,7 @@ const OPS = ['task', 'task', 'project', 'project_state', 'say', 'say', 'say', 's
   'remember', 'remember', 'note', 'find', 'find', 'change', 'delete', 'forget', 'seconds', 'minutes', 'quarter', 'session', 'undo', 'undo_that', 'restart', 'replan', 'nudge'];
 const TALLIES = ['acted on a name said whole', 'asked about two or three', 'four or more named', 'one-word near misses kept', 'answered by ordinal', 'answered by name',
   'answered by never mind', 'questions left to lapse', 'references that acted', 'references with no subject', 'references after 15 minutes', 'memories added',
-  'memories added by a note with nowhere', 'recalls', 'recalls by a word said otherwise', 'recalls that found nothing', 'deletes', 'forgets', 'undos', 'restarts', 'shared and kept as a thought',
+  'memories added by a note with nowhere', 'recalls', 'recalls by a word said otherwise', 'overdue tasks put off', 'recalls that found nothing', 'deletes', 'forgets', 'undos', 'restarts', 'shared and kept as a thought',
   'answers to a live question', 'references after a nudge'];
 
 let n = 0;
@@ -183,7 +183,7 @@ async function walk(seed) {
     // Some wait on someone: a change by voice never touches the wait (AS6).
     const waits = rnd() < 0.2;
     db.prepare(`INSERT INTO tasks (id, title, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, priority, waiting_on, waiting_since, created_at, updated_at, version)
-      VALUES (?, ?, ?, 30, ?, ?, 'medium', ?, ?, ?, ?, 1)`).run(uid(), title, (1 + Math.floor(rnd() * 4)) * 30, dated ? now + (1 + Math.floor(rnd() * 4)) * DAY : null, dated ? 'hard' : 'soft',
+      VALUES (?, ?, ?, 30, ?, ?, 'medium', ?, ?, ?, ?, 1)`).run(uid(), title, (1 + Math.floor(rnd() * 4)) * 30, dated ? now + (Math.floor(rnd() * 6) - 1) * DAY : null, dated ? 'hard' : 'soft',
       waits ? 'Sam' : null, waits ? now : null, now, now);
   }
   const markerWord = () => `zq${seed}x${++marker}`;
@@ -249,12 +249,20 @@ async function walk(seed) {
           const changed = Object.keys(is).filter((k) => JSON.stringify(is[k]) !== JSON.stringify(was[k]));
           for (const k of changed) assert.ok([...own, 'updated_at', 'version'].includes(k), `${label}: ${l.verb} changed ${k}`);
         });
-        if (l.verb === 'task.defer' && was.deadline_ts != null) {
+        // A date still to come is not passed; a task whose date has passed may be put off (review M8).
+        if (l.verb === 'task.defer' && was.deadline_ts != null && was.deadline_ts <= now) L.tally('overdue tasks put off');
+        if (l.verb === 'task.defer' && was.deadline_ts != null && was.deadline_ts > now) {
           L.check('AS7 a date is not passed', label, () => {
             const day = (ts) => new Date(ts).setUTCHours(0, 0, 0, 0);
             assert.ok(day(is.earliest_start_ts) <= day(was.deadline_ts), `${label}: moved past its date`);
           });
         }
+      }
+      if (reply.body.results?.[0]?.data?.code === 'past_date') {
+        L.check('AS7 a task whose date has passed may be put off', label, () => {
+          const t = db.prepare('SELECT deadline_ts FROM tasks WHERE id = ?').get(reply.body.results[0].data.task_id);
+          assert.ok(t.deadline_ts > now, `${label}: "${text}" refused, its date passed`);
+        });
       }
       const acted = lines.find((l) => l.entity_type === 'task' && ['task.defer', 'task.file', 'task.done', 'focus.start'].includes(l.verb));
       if (acted) {
@@ -678,7 +686,7 @@ test('the walk is not trivial', () => {
   const floors = {
     'acted on a name said whole': 190, 'asked about two or three': 70, 'four or more named': 30, 'one-word near misses kept': 60, 'answered by ordinal': 60,
     'answered by name': 30, 'answers to a live question': 100, 'references after a nudge': 180, 'answered by never mind': 20, 'questions left to lapse': 30, 'references that acted': 80, 'references with no subject': 40,
-    'references after 15 minutes': 30, 'memories added': 150, 'memories added by a note with nowhere': 40, 'recalls': 80, 'recalls by a word said otherwise': 15, 'recalls that found nothing': 30,
+    'references after 15 minutes': 30, 'memories added': 150, 'memories added by a note with nowhere': 40, 'recalls': 80, 'recalls by a word said otherwise': 15, 'overdue tasks put off': 20, 'recalls that found nothing': 30,
     'deletes': 40, 'forgets': 20, 'undos': 60, 'restarts': 20, 'shared and kept as a thought': 20,
   };
   for (const [name, floor] of Object.entries(floors)) assert.ok(L.count(name) >= floor, `${name}: ${L.count(name)}`);

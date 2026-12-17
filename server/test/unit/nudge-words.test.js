@@ -224,7 +224,7 @@ test('why, in one sentence, from the reason alone', () => {
 
 test('the follow-up: its words, its buttons, why it was said and what is said back', () => {
   const reason = [{ term: 'waiting', on: 'Sam', since: at(-6, 10) }];
-  assert.deepEqual(say('follow_up', reason, { subject: task('r') }), ['A follow-up you asked for', 'Something you are waiting for: has it come?', '‘Report’ waits on Sam since Tuesday. Has it come?']);
+  assert.deepEqual(say('follow_up', reason, { subject: task('r') }), ['A follow-up you asked for', 'Something you are waiting for: has it come?', '‘Report’ waits on Sam since Tuesday 1 January. Has it come?']);
   assert.equal(say('follow_up', [{ term: 'waiting', on: 'Sam', since: at(-1, 10) }], { subject: task('r') })[2], '‘Report’ waits on Sam since yesterday. Has it come?');
   assert.equal(say('follow_up', [{ term: 'waiting', on: 'Sam', since: at(0, 9) }], { subject: task('r') })[2], '‘Report’ waits on Sam since today. Has it come?');
   assert.equal(say('follow_up', [{ term: 'waiting', on: 'Sam', since: at(-20, 9) }], { subject: task('r') })[2], '‘Report’ waits on Sam since Tuesday 18 December. Has it come?');

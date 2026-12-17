@@ -36,7 +36,8 @@ export function dayWords(ts, now) {
   if (days === -1) return 'yesterday';
   const d = new Date(ts);
   const weekday = d.toLocaleDateString('en-US', { weekday: 'long' });
-  if (Math.abs(days) < NEXT_WINDOW_DAYS) return `on ${weekday}`;
+  // A day passed is said with its date (review M8): a bare weekday reads as the one to come.
+  if (days > 0 && days < NEXT_WINDOW_DAYS) return `on ${weekday}`;
   return `on ${weekday} ${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'long' })}`;
 }
 /** "at 9 AM", "tomorrow at 9 AM", "on Friday at 9 AM". */

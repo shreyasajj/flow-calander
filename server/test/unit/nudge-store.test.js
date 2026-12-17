@@ -975,7 +975,7 @@ test('a follow-up is made from an open task that waits on a person with a time g
   assert.deepEqual(byKind(db, 'follow_up').map((r) => [r.key, r.subject_id, r.level, r.due_at, r.expires_at, r.status]), [[`follow_up:report:${T0 + H}`, 'report', 1, T0 + H, T0 + H + DAY, 'pending']]);
   assert.deepEqual(JSON.parse(byKind(db, 'follow_up')[0].reason), [{ term: 'waiting', on: 'Sam', since: T0 - 2 * DAY }]);
   const out = pass(db, T0 + H, deps);
-  assert.deepEqual(out.said.map((x) => [x.kind, x.title, x.body, x.detail, x.quiet]), [['follow_up', 'A follow-up you asked for', 'Something you are waiting for: has it come?', '‘Report’ waits on Sam since Saturday. Has it come?', false]]);
+  assert.deepEqual(out.said.map((x) => [x.kind, x.title, x.body, x.detail, x.quiet]), [['follow_up', 'A follow-up you asked for', 'Something you are waiting for: has it come?', '‘Report’ waits on Sam since Saturday 5 January. Has it come?', false]]);
   assert.deepEqual(out.said[0].actions, [{ verb: 'arrived', title: "It's here" }, { verb: 'later', title: 'Ask in a week' }]);
 });
 

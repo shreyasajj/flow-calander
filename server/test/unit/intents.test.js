@@ -476,6 +476,9 @@ test('what has passed its date is said on its own, without the word "overdue"', 
   assert.deepEqual(a.results[0].items.map((i) => i.id), ['t2', 't3']);
   assert.deepEqual(a.results[0].data.obligations.map((o) => o.id), ['t2', 't3']);
   assert.doesNotMatch(a.spoken, /overdue/);
+  // Review M8: a date passed is said with its date, never a bare weekday (which reads as the one to come).
+  const lately = { ...passed, obligations: [ob('t4', 'Rent', 'behind', { deadline_ts: at(-3, 9), latest_start: null, recommended_start: null, short_minutes: 15 })] };
+  assert.match(answer('obligations', 'what is overdue', { now: NOW, obligations: () => lately }).spoken, /^‘Rent’ was due on \w+day \d+ \w+ at 9 AM: it is 15 minutes behind\.$/);
   assert.equal(answer('obligations', 'what is past due', { now: NOW, obligations: () => OBLIGATIONS[1] }).spoken, 'Nothing is past its date.');
   assert.equal(answer('obligations', 'what are my deadlines', { now: NOW, obligations: () => passed }).results[0].items.length, 3, 'the whole list otherwise');
 });

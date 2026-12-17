@@ -830,6 +830,12 @@ export const MUTATIONS = {
     must: [WALK],
     rules: ['AS9'],
   },
+  'a task whose date has passed is never put off': {
+    file: 'assistant-properties.test.js',
+    edits: [['src/intents.js', 'task.deadline_ts != null && task.deadline_ts > now && start.ts > midnight(task.deadline_ts)', 'task.deadline_ts != null && start.ts > midnight(task.deadline_ts)']],
+    must: [WALK],
+    rules: ['AS7 a task whose date has passed may be put off'],
+  },
   'one word in five is enough': {
     file: 'assistant-properties.test.js',
     edits: [['src/memory.js', 'const floor = Math.ceil(want.length / 2);', 'const floor = 1;']],

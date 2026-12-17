@@ -888,6 +888,25 @@ test('to a day after its date: refused, nothing written (AS7); "not today" is to
   assert.equal(v.lines('task.defer').at(-1).summary, '‘Report’ may start any day');
 });
 
+test('review M8: a task whose date has passed may be put off; Flow says when it was due, by its date', async () => {
+  const v = voiced();
+  const due = Date.UTC(2030, 0, 4, 12);
+  v.db.prepare('UPDATE tasks SET deadline_ts = ? WHERE id = ?').run(due, 'report');
+  const before = taskRow(v, 'report');
+  const moved = await v.call('move report to friday');
+  assert.equal(moved.status, 200);
+  assert.match(moved.body.spoken, /^‘Report’ will not be planned before Friday\. It was due Friday 4 January\./);
+  assert.equal(taskRow(v, 'report').earliest_start_ts, new Date(MONDAY_15).setUTCHours(24 * 4, 0, 0, 0));
+  onlyChanged(before, taskRow(v, 'report'), ['earliest_start_ts', 'updated_at', 'version']);
+  assert.equal(v.lines('task.defer').length, 1);
+  // Its date earlier today, passed: put off too.
+  v.db.prepare('UPDATE tasks SET deadline_ts = ? WHERE id = ?').run(MONDAY_15 - 60 * MIN, 'report');
+  assert.match((await v.call('move report to next week')).body.spoken, /^‘Report’ will not be planned before Monday 14 January\. It was due today\./);
+  // A date still to come is not passed: refused as before.
+  v.db.prepare('UPDATE tasks SET deadline_ts = ? WHERE id = ?').run(MONDAY_15 + 60 * MIN, 'report');
+  assert.equal((await v.call('move report to tomorrow')).body.spoken, '‘Report’ is due today. I have not moved it past that.');
+});
+
 test('"add that to the flow project" files it; a project not named whole is a thought; a paused project: filed, and said as not planned', async () => {
   const v = voiced();
   v.db.prepare("INSERT INTO projects (id, name, created_at, status) VALUES ('flow', 'Flow', 1, 'active'), ('shed', 'Garden shed', 2, 'paused')").run();

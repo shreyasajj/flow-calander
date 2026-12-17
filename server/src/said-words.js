@@ -113,8 +113,17 @@ const ISSUE_SAID = {
   no_room_in_horizon: 'No free time is left for it in the plan.',
 };
 const issueSaid = (kind) => (kind && ISSUE_SAID[kind] ? ` ${ISSUE_SAID[kind]}` : '');
-/** After a start set or cleared. */
-export const deferWords = (task, now, issue) => `${task.earliest_start_ts === null ? `${q(task.title)} may start any day.` : `${q(task.title)} will not be planned before ${dayName(task.earliest_start_ts, now)}.`}${issueSaid(issue)} ${GO_BACK}`;
+/** When a date passed was, by its date: "today", "yesterday", "Friday 4 January" (review M8). */
+const passedName = (ts, now) => {
+  const days = Math.round((dayStart(ts, 0) - dayStart(now, 0)) / DAY);
+  return days === 0 ? 'today' : days === -1 ? 'yesterday' : dateName(ts);
+};
+/** After a start set or cleared; a task whose date has passed says when it was due (review M8). */
+export const deferWords = (task, now, issue) => {
+  const start = task.earliest_start_ts === null ? `${q(task.title)} may start any day.` : `${q(task.title)} will not be planned before ${dayName(task.earliest_start_ts, now)}.`;
+  const passed = task.deadline_ts != null && task.deadline_ts <= now ? ` It was due ${passedName(task.deadline_ts, now)}.` : '';
+  return `${start}${passed}${issueSaid(issue)} ${GO_BACK}`;
+};
 /** After a filing: and when its project is not active, that it is not planned. */
 export const fileWords = (task, project, notPlanned) => `${q(task.title)} is now in ${q(project)}.${notPlanned ? ` ${notPlanned}` : ''} ${GO_BACK}`;
 /** After a task marked done. */
