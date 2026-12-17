@@ -1212,8 +1212,8 @@ test('8a review: two projects of one name: pausing reaches the active one, activ
   db.prepare("UPDATE projects SET status = 'active' WHERE id = 'k1'").run();
   // Phase 9 Task 4: two that fit whole are asked about, oldest first.
   const many = say('pause project kiln');
-  assert.equal(many.spoken, 'Which one: ‘Kiln’ or ‘Kiln’? Say ‘the first one’ or ‘the second one’.');
-  assert.deepEqual(many.ask, [{ n: 1, type: 'project', id: 'k1', title: 'Kiln' }, { n: 2, type: 'project', id: 'k2', title: 'Kiln' }]);
+  assert.equal(many.spoken, 'Which one: ‘Kiln’ (made first) or ‘Kiln’ (made second)? Say ‘the first one’ or ‘the second one’.', 'review M3: told apart');
+  assert.deepEqual(many.ask, [{ n: 1, type: 'project', id: 'k1', title: 'Kiln', detail: 'made first' }, { n: 2, type: 'project', id: 'k2', title: 'Kiln', detail: 'made second' }]);
   assert.equal(many.results[0].action, 'none');
   assert.equal(calls.length, 2, 'nothing asked of the service');
 });

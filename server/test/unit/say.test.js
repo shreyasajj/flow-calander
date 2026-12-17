@@ -728,16 +728,21 @@ test('two tasks a name fits whole: a question with both, oldest first; nothing w
   const before = counts(v);
   const asked = await v.call('start working on the book flights');
   assert.equal(asked.status, 200);
-  assert.equal(asked.body.spoken, 'Which one: ‘Book flights’ or ‘Book flights’? Say ‘the first one’ or ‘the second one’.');
+  // Review M3: one title twice is told apart, in what is said and in what a page shows.
+  assert.equal(asked.body.spoken, 'Which one: ‘Book flights’ (made first) or ‘Book flights’ (made second)? Say ‘the first one’ or ‘the second one’.');
   assert.deepEqual(asked.body.follow_up, {
     question: 'Which one?', expects: 'choice', until: v.clock.now + 2 * MIN,
-    options: [{ n: 1, type: 'task', id: 'wr1', title: 'Book flights' }, { n: 2, type: 'task', id: 'wr2', title: 'Book flights' }],
+    options: [{ n: 1, type: 'task', id: 'wr1', title: 'Book flights', detail: 'made first' }, { n: 2, type: 'task', id: 'wr2', title: 'Book flights', detail: 'made second' }],
   });
   assert.deepEqual(asked.body.results, [{ type: 'answer', action: 'none', topic: 'focus_start', items: [], data: { asked: true } }]);
   assert.deepEqual(counts(v), before);
   assert.equal(dataChanges(v.db), asked.changesFrom, 'the revision does not move');
   assert.deepEqual(kinds(v), ['command']);
   assert.equal(openSession(v), null);
+  v.db.prepare("UPDATE tasks SET deadline_ts = ? WHERE id = 'wr2'").run(Date.UTC(2030, 0, 10, 12));
+  const dated = await v.call('start working on the book flights', undefined, undefined, 'app');
+  assert.deepEqual(dated.body.follow_up.options.map((o) => o.detail), ['with no date', 'due Thursday 10 January']);
+  assert.match(dated.body.spoken, /^Which one: ‘Book flights’ \(with no date\) or ‘Book flights’ \(due Thursday 10 January\)\?/);
 });
 
 test('the answer "the second one" starts the second, as one act linked to the answering sentence; the same answer twice acts once', async () => {

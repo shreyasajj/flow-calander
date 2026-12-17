@@ -710,8 +710,8 @@ export const MUTATIONS = {
   },
   'a question asked writes': {
     file: 'assistant-properties.test.js',
-    edits: [['src/intents.js', "    if (whole.length > 1) return askOrMany(intent, whole, 'task');",
-      "    if (whole.length > 1) {\n      deps.changeTask(now, whole[0], { earliest_start_ts: now + 86400000 }, { verb: 'task.defer', summary: 'Moved' });\n      return askOrMany(intent, whole, 'task');\n    }"]],
+    edits: [['src/intents.js', "    if (whole.length > 1) return askOrMany(db, intent, whole, 'task');",
+      "    if (whole.length > 1) {\n      deps.changeTask(now, whole[0], { earliest_start_ts: now + 86400000 }, { verb: 'task.defer', summary: 'Moved' });\n      return askOrMany(db, intent, whole, 'task');\n    }"]],
     must: [WALK],
     rules: ['AS2'],
   },

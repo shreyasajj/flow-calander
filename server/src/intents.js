@@ -19,7 +19,7 @@ import { readPlan } from './plan-store.js';
 import { waitSaid, waitingListWords, NO_OPEN_TASK, TWO_WAYS } from './waiting.js';
 import { GROUPS } from './loops.js';
 import { bare, nameFit, plainWords, decide, refersTo } from './naming.js';
-import { workedWords, whichWords, manyWords as manyCalled, CANCELLED, GONE, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, fileWords, doneWords, deferSummary, fileSummary } from './said-words.js';
+import { workedWords, whichWords, optionDetails, manyWords as manyCalled, CANCELLED, GONE, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, fileWords, doneWords, deferSummary, fileSummary } from './said-words.js';
 import { subjectOf } from './said-context.js';
 import { memorySaid, foundWords, REMEMBERED, ASK_WORDS, TOO_LONG, NO_SESSION } from './memory.js';
 
@@ -720,13 +720,17 @@ function undoAnswer(db, deps) {
  * asked about (`ask`: the options; nothing is written), four or more are told to say the whole name.
  * `what`: 'task' or 'project'. Called only with two or more.
  */
-function askOrMany(intent, records, what) {
+function askOrMany(db, intent, records, what) {
   const out = decide(records);
   const none = (spoken, data) => ({ spoken, topic: intent, action: 'none', items: [], data });
   if (out.many) return none(manyCalled(out.many, what), { many: out.many });
-  const label = (r) => r.title ?? r.name;
-  const options = out.ask.map((r, i) => ({ n: i + 1, type: what, id: r.id, title: label(r) }));
-  return { ...none(whichWords(options.map((o) => o.title)), { asked: true }), ask: options };
+  // Options of one title are told apart by a detail, said and sent (review M3; an older client ignores it).
+  const rows = out.ask.map((r) => (what === 'task'
+    ? db.prepare('SELECT t.title, p.name AS project, t.deadline_ts AS due, t.created_at AS added FROM tasks t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?').get(r.id)
+    : db.prepare('SELECT name AS title, status, created_at AS added FROM projects WHERE id = ?').get(r.id)));
+  const details = optionDetails(rows);
+  const options = out.ask.map((r, i) => ({ n: i + 1, type: what, id: r.id, title: rows[i].title, ...(details[i] ? { detail: details[i] } : {}) }));
+  return { ...none(whichWords(options), { asked: true }), ask: options };
 }
 
 /**
@@ -773,7 +777,7 @@ function focusAnswer(db, intent, text, deps) {
       const sentence = normalizeUtterance(text);
       const name = nameOf(sentence);
       const named = name === null || deps.target ? [] : startFits(db, name, sentence);
-      if (named.length > 1) return askOrMany(intent, named, 'task');
+      if (named.length > 1) return askOrMany(db, intent, named, 'task');
       out = deps.focus(now, 'start', deps.target ? { taskId: deps.target.taskId } : name === null ? {} : { taskId: named[0].id });
     } else if (intent === 'focus_extend') out = deps.focus(now, 'extend', { minutes: lengthOf(text).minutes });
     else out = deps.focus(now, FOCUS_VERBS[intent], {});
@@ -840,7 +844,7 @@ function taskAnswer(db, intent, text, deps) {
     task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(subject.id);
   } else {
     const whole = tasksNamed(db, said.name, true);
-    if (whole.length > 1) return askOrMany(intent, whole, 'task');
+    if (whole.length > 1) return askOrMany(db, intent, whole, 'task');
     task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(whole[0].id);
   }
   const items = [taskItem(task.id, task.title, null, null)];
@@ -854,7 +858,7 @@ function taskAnswer(db, intent, text, deps) {
     edit = { verb: 'task.defer', summary: deferSummary(task.title, start.ts) };
   } else if (intent === 'task_file') {
     const called = deps.target?.projectId ? [{ id: deps.target.projectId }] : projectsCalled(db, said.project);
-    if (called.length > 1) return { ...askOrMany(intent, called, 'project'), keep: { taskId: task.id } };
+    if (called.length > 1) return { ...askOrMany(db, intent, called, 'project'), keep: { taskId: task.id } };
     body = { project_id: called[0].id };
     edit = { verb: 'task.file', summary: fileSummary(task.title, db.prepare('SELECT name FROM projects WHERE id = ?').get(called[0].id).name) };
   } else body = { status: 'done' };
@@ -964,7 +968,7 @@ export function thoughtWords(db, text) {
 /** A note said: added through deps.checkpoint(now, body) (projects-store.js addCheckpoint, bound to the sentence). */
 function checkpointAnswer(db, text, deps) {
   const said = checkpointSaid(db, text, deps.now);
-  if (said.why === 'ask' && !deps.target) return askOrMany('checkpoint', said.records, 'project');
+  if (said.why === 'ask' && !deps.target) return askOrMany(db, 'checkpoint', said.records, 'project');
   // Phase 9: a name no project fits whole is not guessed; a note with nowhere to go is remembered (Decision 11).
   if (said.why === 'many') return { spoken: manyCalled(said.names.length, 'project'), topic: 'checkpoint', action: 'none', items: [], data: null };
   if (said.why === 'unnamed' || said.why === 'none') {
@@ -993,7 +997,7 @@ function projectStateAnswer(db, intent, text, deps) {
   const found = deps.target ? { project: db.prepare('SELECT * FROM projects WHERE id = ?').get(deps.target.projectId) }
     : projectNamed(db, nameIn(sentence, intent), intent === 'project_pause' ? FITS.pause : FITS.activate, ON_HOLD.test(sentence));
   if (found.none) return none(`${NO_SUCH_PROJECT} ${UNCHANGED}`);
-  if (found.ask) return askOrMany(intent, found.ask, 'project');
+  if (found.ask) return askOrMany(db, intent, found.ask, 'project');
   if (found.many) return none(`${manyWords(found.many)} ${UNCHANGED}`);
   const anyway = intent === 'project_activate' && / anyway$/.test(sentence);
   let out;
@@ -1014,7 +1018,7 @@ function resumeAnswer(db, now, deps) {
   if (name !== null) {
     const found = deps.target ? { project: db.prepare('SELECT * FROM projects WHERE id = ?').get(deps.target.projectId) } : projectNamed(db, name);
     if (found.none) return answer(NO_SUCH_PROJECT);
-    if (found.ask) return askOrMany('resume', found.ask, 'project');
+    if (found.ask) return askOrMany(db, 'resume', found.ask, 'project');
     if (found.many) return answer(manyWords(found.many));
     const resume = readResume(db, now, { projectId: found.project.id }, { spoken: true });
     return resume ? answer(resume.said, { resume }) : answer(nothingNotedWords(found.project));
@@ -1130,7 +1134,7 @@ function waitAnswer(db, intent, text, deps) {
   const { now } = deps;
   let found = waitTarget(db, intent, normalizeUtterance(text));
   if (found.why === 'many') {
-    if (!deps.target) return askOrMany(intent, found.tasks, 'task');
+    if (!deps.target) return askOrMany(db, intent, found.tasks, 'task');
     found = { ...found, task: { id: deps.target.taskId } };
   }
   if (intent === 'wait_over') {

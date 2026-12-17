@@ -940,6 +940,22 @@ describe('<VoiceModal> the rule first (a server from 9a on, can.assistant)', () 
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
+  it('review M3: options of one title show what tells them apart; an older server\'s options without it show the title', async () => {
+    const options = [{ n: 1, type: 'task', id: 't1', title: 'Book flights', detail: 'in ‘Garden’' }, { n: 2, type: 'task', id: 't2', title: 'Book flights', detail: 'with no project' }];
+    const question = said('Which one: ‘Book flights’ (in ‘Garden’) or ‘Book flights’ (with no project)? Say ‘the first one’ or ‘the second one’.',
+      [{ type: 'answer', action: 'none', topic: 'focus_start', items: [], data: { asked: true } }],
+      { follow_up: { question: 'Which one?', expects: 'choice', until: Date.now() + 120000, options } });
+    const replies = [question, said('Started ‘Book flights’.')];
+    const server = installFakeServer({ routes: { 'POST /say': () => replies.shift() } });
+    render(<VoiceModal canAssistant onChanged={vi.fn()} onClose={vi.fn()} onResult={vi.fn()} />);
+    await ask('start working on book flights');
+    expect(await screen.findByRole('button', { name: 'Book flights (in ‘Garden’)' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Book flights (with no project)' }));
+    expect(await screen.findByText('Started ‘Book flights’.')).toBeInTheDocument();
+    expect(sent(server, '/say')[1].body.text).toBe('the second one');
+    expect(screen.getByText('Book flights (with no project)')).toHaveClass('chat-msg', 'user');
+  });
+
   it('Never mind answers the question; a third option is "the third one"; a lapsed question sends nothing', async () => {
     const options = [1, 2, 3].map((n) => ({ n, type: 'task', id: `t${n}`, title: `Report ${n}` }));
     const question = (until) => said('Which one?', [{ type: 'answer', action: 'none', topic: 'focus_start', items: [], data: { asked: true } }],

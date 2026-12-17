@@ -17,11 +17,40 @@ const titleSaid = (title) => {
   return q(words.length > TITLE_WORDS ? `${words.slice(0, TITLE_WORDS).join(' ')}…` : words.join(' '));
 };
 
-/** The question for two or three records: their titles, and how to answer. */
-export function whichWords(titles) {
-  const answers = titles.map((_, i) => `‘the ${ORDINALS[i]} one’`);
-  return `Which one: ${orList(titles.map(titleSaid))}? Say ${orList(answers)}.`;
+/**
+ * The question for two or three records: their titles (each a title, or { title, detail }: a detail
+ * tells apart records of one title, optionDetails), and how to answer.
+ */
+export function whichWords(options) {
+  const answers = options.map((_, i) => `‘the ${ORDINALS[i]} one’`);
+  const said = options.map((o) => (typeof o === 'string' ? titleSaid(o) : `${titleSaid(o.title)}${o.detail ? ` (${o.detail})` : ''}`));
+  return `Which one: ${orList(said)}? Say ${orList(answers)}.`;
 }
+
+/**
+ * What tells apart options of one title (review M3), each a detail or null (a title no other option
+ * has). Options: a task { title, project (its name or null), due (ts or null), added (ts) }, or a
+ * project { title, status, added }. The first of these that differs for every option of a title:
+ * the project, the date, the day added (a project: its state, the day added); else the order made.
+ */
+export function optionDetails(options) {
+  const same = (a, b) => plainTitle(a.title) === plainTitle(b.title);
+  const MADE = ['made first', 'made second', 'made third'];
+  const ways = [
+    (o) => (o.status === undefined ? (o.project === null ? 'with no project' : `in ${titleSaid(o.project)}`) : null),
+    (o) => (o.status === undefined ? (o.due === null ? 'with no date' : `due ${dateName(o.due)}`) : null),
+    (o) => (o.status === undefined ? null : STATE_SAID[o.status] ?? o.status),
+    (o) => `added ${dateName(o.added)}`,
+  ];
+  return options.map((o) => {
+    const group = options.filter((x) => same(x, o));
+    if (group.length === 1) return null;
+    const way = ways.find((w) => w(o) !== null && new Set(group.map(w)).size === group.length);
+    return way ? way(o) : MADE[group.indexOf(o)];
+  });
+}
+const plainTitle = (title) => String(title ?? '').toLowerCase().replace(/['’`]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const STATE_SAID = { active: 'active', paused: 'paused', idea: 'an idea' };
 /** Four or more fit. */
 export const manyWords = (n, what = 'task') => (what === 'project' ? `${n} projects are called that. Say its whole name.` : `${n} tasks are called that. Say its whole title.`);
 export const CANCELLED = `OK. ${UNCHANGED}`;

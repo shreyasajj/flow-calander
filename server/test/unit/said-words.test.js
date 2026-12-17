@@ -3,9 +3,24 @@
 // mark, under 60 words with three options.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { whichWords, manyWords, CANCELLED, GONE, UNCHANGED, GO_BACK, TITLE_WORDS, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, fileWords, doneWords, deferSummary, fileSummary, workedWords, WORKED_NAMED } from '../../src/said-words.js';
+import { whichWords, optionDetails, manyWords, CANCELLED, GONE, UNCHANGED, GO_BACK, TITLE_WORDS, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, fileWords, doneWords, deferSummary, fileSummary, workedWords, WORKED_NAMED } from '../../src/said-words.js';
 import { NEVER } from '../../src/nudge-words.js';
 import { seeded } from '../support/plan-corpus.js';
+
+test('review M3: options of one title are told apart by a detail: the project, then the date, then the day added, then the order made', () => {
+  const D = Date.UTC(2030, 0, 7, 12);
+  const DAY = 24 * 60 * 60 * 1000;
+  const task = (title, more = {}) => ({ title, project: null, due: null, added: D, ...more });
+  assert.deepEqual(optionDetails([task('A'), task('B')]), [null, null], 'titles that differ need none');
+  assert.deepEqual(optionDetails([task('Book flights', { project: 'Garden' }), task('Book flights')]), ['in ‘Garden’', 'with no project']);
+  assert.deepEqual(optionDetails([task('Book flights', { due: D + DAY }), task('Book flights', { due: D + 3 * DAY })]), ['due Tuesday 8 January', 'due Thursday 10 January']);
+  assert.deepEqual(optionDetails([task('Book flights'), task('Book flights', { added: D + DAY })]), ['added Monday 7 January', 'added Tuesday 8 January']);
+  assert.deepEqual(optionDetails([task('Book flights'), task('book flights'), task('Other')]), ['made first', 'made second', null], 'the same as words');
+  assert.deepEqual(optionDetails([{ title: 'Kitchen', status: 'active', added: D }, { title: 'Kitchen', status: 'paused', added: D }]), ['active', 'paused']);
+  assert.deepEqual(optionDetails([{ title: 'Kitchen', status: 'idea', added: D }, { title: 'Kitchen', status: 'idea', added: D }]), ['made first', 'made second']);
+  assert.equal(whichWords([{ title: 'Book flights', detail: 'in ‘Garden’' }, { title: 'Book flights', detail: 'with no project' }]),
+    'Which one: ‘Book flights’ (in ‘Garden’) or ‘Book flights’ (with no project)? Say ‘the first one’ or ‘the second one’.');
+});
 
 test('the question names each, in order, and says how to answer', () => {
   assert.equal(whichWords(['Report draft', 'Report review']), 'Which one: ‘Report draft’ or ‘Report review’? Say ‘the first one’ or ‘the second one’.');
@@ -27,7 +42,11 @@ test('AS15: over 300 generated option titles, no word of the list outside a titl
   for (let seed = 1; seed <= 300; seed++) {
     const rnd = seeded(9100 + seed);
     const n = 2 + Math.floor(rnd() * 2);
-    const said = whichWords(Array.from({ length: n }, () => titles[Math.floor(rnd() * titles.length)]));
+    // Review M3: the same title twice is told apart, by a project of any name among them.
+    const pick = () => titles[Math.floor(rnd() * titles.length)];
+    const options = Array.from({ length: n }, () => ({ title: rnd() < 0.5 ? 'Report' : pick(), project: rnd() < 0.5 ? pick() : null, due: null, added: 0 }));
+    const details = optionDetails(options);
+    const said = whichWords(options.map((o, i) => ({ title: o.title, detail: details[i] })));
     for (const s of [said, manyWords(4 + Math.floor(rnd() * 50)), manyWords(4, 'project'), CANCELLED, GONE]) {
       assert.ok(s.split(/\s+/).length < 60, `seed ${seed}: ${s}`);
       assert.ok(!never.test(outside(s)) && !outside(s).includes('!'), `seed ${seed}: ${s}`);

@@ -11,6 +11,8 @@ const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 // The words the rule reads as the answer to a question it asked (server naming.js `chosen`).
 const ORDINALS = ['the first one', 'the second one', 'the third one'];
 const LAPSED = 'That question is no longer open. Nothing was changed.';
+/** An option of the rule's question as a button shows it: its title, and what tells it apart from one of the same title (a server from the 9a review on). */
+const optionLabel = (o) => (o.detail ? `${o.title} (${o.detail})` : o.title);
 
 /** The journal line of a reply of POST /say that wrote something that can be taken back, or null. */
 const undoableLine = (reply) => (reply.results ?? []).map((r) => r?.data?.journal).find((j) => j?.undoable === true && j.id) ?? null;
@@ -409,7 +411,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
             {question && (
               <div className="quick-asks">
                 {question.options.slice(0, ORDINALS.length).map((o, i) => (
-                  <button key={o.id} className="btn small" onClick={() => choose(ORDINALS[i], o.title)} disabled={busy || saving}>{o.title}</button>
+                  <button key={o.id} className="btn small" onClick={() => choose(ORDINALS[i], optionLabel(o))} disabled={busy || saving}>{optionLabel(o)}</button>
                 ))}
                 <button className="btn small" onClick={() => choose('never mind', 'Never mind')} disabled={busy || saving}>Never mind</button>
               </div>
