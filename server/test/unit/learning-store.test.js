@@ -1,0 +1,236 @@
+process.env.TZ = 'UTC'; // These examples are written on the UTC clock.
+// Unit: the day's working-out of what is learned (docs/superpowers/plans/2026-12-18-phase-11.md, Task 3)
+// on an in-memory database, with the real session calls and the test's own clock. Finished work
+// teaches only from the next owner's day; one line of Flow's own says what changed and why; nothing is
+// planned or moved; the switch stops it.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { replan } from '../../src/scheduler.js';
+import { writeProfile } from '../../src/profile.js';
+import { undo, UndoError } from '../../src/undo.js';
+import { installGuard } from '../../src/autonomy.js';
+import { GUARDS } from '../../src/journal.js';
+import { startSession, changeSession, advanceSessions } from '../../src/focus-sessions.js';
+import { learnIfDue, readLearned, readObservations, marginsFor } from '../../src/learning-store.js';
+import { profileValues } from '../../src/profile.js';
+
+const MIN = 60 * 1000;
+const H = 60 * MIN;
+const DAY = 24 * H;
+/** Monday 7 December 2026, 09:00 UTC; the owner's day starts at 04:00. */
+const MONDAY = Date.UTC(2026, 11, 7, 9);
+const nextMorning = (t) => Date.UTC(new Date(t).getUTCFullYear(), new Date(t).getUTCMonth(), new Date(t).getUTCDate() + 1, 4, 1);
+
+let n = 0;
+const uid = () => `id${String(++n).padStart(5, '0')}`;
+function setup() {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  migrate(db, MIGRATIONS);
+  writeProfile(db, { values: { day_shape: false } }, { now: 0 });
+  const deps = { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId: uid, emit: () => {}, actor: 'user' };
+  db.prepare("INSERT INTO projects (id, name, created_at) VALUES ('p1', 'Flow app', 1), ('p2', 'Shed', 2)").run();
+  replan(db, 'test', MONDAY - H, deps, { inputsChanged: true });
+  return { db, deps };
+}
+/** A task of the project (and kind) given: an hour, made at `at`. */
+function taskOf(db, id, { project = 'p1', context = null, minutes = 60, deadline = null } = {}) {
+  db.prepare(`INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, project_id, context, deadline_ts, deadline_kind, created_at, updated_at, version)
+    VALUES (?, ?, 'work', ?, 15, ?, ?, ?, 'soft', 1, 1, 1)`).run(id, `Task ${id}`, minutes, project, context, deadline);
+  return id;
+}
+/** Start a task at `at`, run it `ran` minutes, then mark it done. */
+function finish(db, deps, id, at, ran) {
+  startSession(db, at, deps, { taskId: id, minutes: Math.ceil((ran + 15) / 15) * 15, force: true });
+  changeSession(db, at + ran * MIN, deps, 'complete');
+}
+/** Five tasks of `project` (each 60 minutes) finished on Monday, each run `ran` minutes. */
+function five(db, deps, { project = 'p1', context = null, ran = 96, prefix = 'a', day = MONDAY } = {}) {
+  for (let i = 0; i < 5; i++) finish(db, deps, taskOf(db, `${prefix}${i}`, { project, context }), day + i * 100 * MIN, ran);
+}
+const learned = (db) => db.prepare('SELECT scope, key, percent, observed, median_x100, previous, changed_at FROM learned ORDER BY scope, key').all();
+const lines = (db) => db.prepare("SELECT * FROM journal WHERE verb LIKE 'learning.%' ORDER BY rowid").all();
+const plans = (db) => db.prepare('SELECT COUNT(*) AS n FROM plans').get().n;
+const blocks = (db) => db.prepare('SELECT id, task_id, start_ts, end_ts, locked FROM schedule_blocks ORDER BY id').all();
+
+test('five finished tasks that took 1.6 times: nothing today; at the next day\'s first tick, 50, one line of the system\'s with the evidence', () => {
+  const { db, deps } = setup();
+  five(db, deps);
+  const evening = MONDAY + 12 * H;
+  learnIfDue(db, evening, deps);
+  assert.deepEqual(learned(db), [], 'nothing finished today teaches anything today');
+  assert.equal(db.prepare("SELECT value FROM kv WHERE key = 'learning_day'").get().value, '2026-12-07');
+  const morning = nextMorning(MONDAY);
+  learnIfDue(db, morning, deps);
+  assert.deepEqual(learned(db), [{ scope: 'project', key: 'p1', percent: 50, observed: 5, median_x100: 160, previous: 0, changed_at: morning }]);
+  const [line] = lines(db);
+  assert.deepEqual([line.actor, line.policy, line.verb, line.kind, line.undoable, line.why_not, line.entity_type, line.entity_id], ['system', 'learning.adjust', 'learning.adjust', 'action', 0, 'learned', 'project', 'p1']);
+  assert.equal(line.summary, 'More time before a date for ‘Flow app’: its last 5 finished tasks took about 1.6 times their estimates.');
+  assert.deepEqual(JSON.parse(line.reason), { day: '2026-12-08', changes: [{ scope: 'project', key: 'p1', name: 'Flow app', from: 0, to: 50, observed: 5, median_x100: 160 }] });
+  assert.equal(lines(db).length, 1);
+});
+
+test('a second tick that day reads only', () => {
+  const { db, deps } = setup();
+  five(db, deps);
+  const morning = nextMorning(MONDAY);
+  learnIfDue(db, morning, deps);
+  const before = db.prepare('SELECT total_changes() AS n').get().n;
+  // More finished work later that day, then another tick: nothing is written.
+  finish(db, deps, taskOf(db, 'late'), morning + 6 * H, 200);
+  const settled = db.prepare('SELECT total_changes() AS n').get().n;
+  assert.ok(settled > before);
+  learnIfDue(db, morning + 10 * H, deps);
+  assert.equal(db.prepare('SELECT total_changes() AS n').get().n, settled, 'the second tick only read');
+  assert.equal(lines(db).length, 1);
+});
+
+test('the sixth, an extreme, changes nothing the next morning', () => {
+  const { db, deps } = setup();
+  five(db, deps);
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  finish(db, deps, taskOf(db, 'huge'), MONDAY + DAY + 2 * H, 600);
+  learnIfDue(db, nextMorning(MONDAY + DAY), deps);
+  assert.deepEqual(learned(db).map((r) => [r.percent, r.observed]), [[50, 5]], 'a row whose percent does not change is not written: its figures stay those of the day it was set');
+  assert.equal(lines(db).length, 1);
+});
+
+test('a task ticked done with no session, one reported by hand, one abandoned, one that lapsed after going on by itself: none counts', () => {
+  const { db, deps } = setup();
+  // Four that count, and four that do not.
+  for (let i = 0; i < 4; i++) finish(db, deps, taskOf(db, `c${i}`), MONDAY + i * 100 * MIN, 96);
+  const done = (id, at) => db.prepare("UPDATE tasks SET status = 'done', completed_at = ?, version = version + 1 WHERE id = ?").run(at, id);
+  done(taskOf(db, 'ticked'), MONDAY + 7 * H);
+  const hand = taskOf(db, 'hand');
+  finish(db, deps, hand, MONDAY + 8 * H, 96);
+  db.prepare("UPDATE tasks SET done_minutes = done_minutes + 20 WHERE id = 'hand'").run();
+  const dropped = taskOf(db, 'dropped');
+  startSession(db, MONDAY + 10 * H, deps, { taskId: dropped, minutes: 120, force: true });
+  changeSession(db, MONDAY + 10 * H + 96 * MIN, deps, 'abandon');
+  done(dropped, MONDAY + 12 * H);
+  // Started for 30 minutes; it goes on by itself, then lapses with going on switched off; Done after.
+  const left = taskOf(db, 'left');
+  const at = MONDAY + 13 * H;
+  startSession(db, at, deps, { taskId: left, minutes: 30, force: true });
+  assert.equal(advanceSessions(db, at + 30 * MIN, deps), 'continued');
+  writeProfile(db, { values: { 'focus.auto_continue': false } }, { now: at });
+  assert.equal(advanceSessions(db, at + 60 * MIN, deps), 'lapsed');
+  changeSession(db, at + 65 * MIN, deps, 'complete');
+  assert.equal(db.prepare("SELECT status FROM tasks WHERE id = 'left'").get().status, 'done');
+  const { observations } = readObservations(db, { before: nextMorning(MONDAY) });
+  assert.deepEqual(observations.map((o) => o.task_id).sort(), ['c0', 'c1', 'c2', 'c3']);
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  assert.deepEqual(learned(db), [], 'four are no evidence');
+});
+
+test('paused and interrupted time is not in the minutes (LR16)', () => {
+  const { db, deps } = setup();
+  for (let i = 0; i < 5; i++) {
+    const id = taskOf(db, `w${i}`);
+    const at = MONDAY + i * 2 * H;
+    startSession(db, at, deps, { taskId: id, minutes: 120, force: true });
+    changeSession(db, at + 30 * MIN, deps, 'pause');
+    changeSession(db, at + 40 * MIN, deps, 'resume');
+    changeSession(db, at + 50 * MIN, deps, 'interrupt');
+    changeSession(db, at + 70 * MIN, deps, 'resume');
+    changeSession(db, at + 100 * MIN, deps, 'complete');
+  }
+  const { observations } = readObservations(db, { before: nextMorning(MONDAY) });
+  // 100 minutes of wall clock: 10 paused, 20 interrupted (and a restart buffer of 10 after it), 60 run at most.
+  assert.equal(observations.length, 5);
+  for (const o of observations) assert.ok(o.minutes <= 60 && o.minutes >= 50, `${o.minutes}`);
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  assert.deepEqual(learned(db).map((r) => r.percent), [0], 'it held: its row, no margin');
+});
+
+test('reopened or deleted, it no longer counts', () => {
+  const { db, deps } = setup();
+  five(db, deps);
+  const before = nextMorning(MONDAY);
+  assert.equal(readObservations(db, { before }).observations.length, 5);
+  db.prepare("UPDATE tasks SET status = 'todo', completed_at = NULL WHERE id = 'a0'").run();
+  db.prepare("DELETE FROM tasks WHERE id = 'a1'").run();
+  assert.deepEqual(readObservations(db, { before }).observations.map((o) => o.task_id).sort(), ['a2', 'a3', 'a4']);
+  learnIfDue(db, before, deps);
+  assert.deepEqual(learned(db), []);
+});
+
+test('the switch off: nothing is written but the day; on again, the next morning', () => {
+  const { db, deps } = setup();
+  installGuard(db, deps);
+  try {
+    five(db, deps);
+    writeProfile(db, { values: { 'learning.enabled': false } }, { now: MONDAY });
+    assert.equal(profileValues(db).learning.enabled, false);
+    const morning = nextMorning(MONDAY);
+    learnIfDue(db, morning, deps);
+    assert.deepEqual([learned(db), lines(db)], [[], []]);
+    assert.equal(db.prepare("SELECT value FROM kv WHERE key = 'learning_day'").get().value, '2026-12-08');
+    writeProfile(db, { values: { 'learning.enabled': true } }, { now: morning + H });
+    learnIfDue(db, morning + 2 * H, deps);
+    assert.deepEqual(learned(db), [], 'on again: from the next morning');
+    learnIfDue(db, nextMorning(morning), deps);
+    assert.equal(learned(db)[0].percent, 50);
+  } finally {
+    GUARDS.length = 0;
+  }
+});
+
+test('several groups in one night are one line', () => {
+  const { db, deps } = setup();
+  five(db, deps, { project: 'p1', ran: 96, prefix: 'a' });
+  five(db, deps, { project: 'p2', context: 'admin', ran: 80, prefix: 'b', day: MONDAY + 9 * H });
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  assert.deepEqual(learned(db).map((r) => [r.scope, r.key, r.percent]), [['context', 'admin', 25], ['project', 'p1', 50], ['project', 'p2', 25]]);
+  const [line, ...more] = lines(db);
+  assert.equal(more.length, 0);
+  assert.equal(line.entity_type, null, 'two projects changed: no one entity');
+  assert.equal(line.summary, 'More time before a date for ‘Flow app’: its last 5 finished tasks took about 1.6 times their estimates. And 2 more.');
+  assert.deepEqual(JSON.parse(line.reason).changes.map((c) => c.key), ['p1', 'p2', 'admin']);
+});
+
+test('a group whose estimates hold gets its row and no line', () => {
+  const { db, deps } = setup();
+  five(db, deps, { ran: 62 });
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  assert.deepEqual(learned(db), [{ scope: 'project', key: 'p1', percent: 0, observed: 5, median_x100: 103, previous: null, changed_at: null }]);
+  assert.deepEqual(lines(db), []);
+});
+
+test('no plan is stored and no block moves (LR3)', () => {
+  const { db, deps } = setup();
+  taskOf(db, 'dated', { deadline: MONDAY + 3 * DAY, minutes: 240 });
+  five(db, deps);
+  replan(db, 'test', MONDAY + 20 * H, deps, { inputsChanged: true });
+  const [count, stored] = [plans(db), blocks(db)];
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  assert.equal(learned(db)[0].percent, 50);
+  assert.deepEqual([plans(db), blocks(db)], [count, stored]);
+});
+
+test('the line is not offered for undo, and says why', () => {
+  const { db, deps } = setup();
+  five(db, deps);
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  const [line] = lines(db);
+  assert.deepEqual([line.undoable, line.why_not], [0, 'learned']);
+  assert.throws(() => undo(db, line.id, nextMorning(MONDAY) + H, { ...deps, actor: 'user' }), (e) => e instanceof UndoError && e.code === 'not_undoable' && e.why === 'learned');
+});
+
+test('the margin in force: the stated one, or the larger learned one; the switch off, the stated one', () => {
+  const { db, deps } = setup();
+  five(db, deps);
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  const p1 = { project_id: 'p1', context: null };
+  assert.equal(marginsFor(db, profileValues(db)).marginFor(p1), 50);
+  assert.equal(marginsFor(db, profileValues(db)).of(p1).learned.name, 'Flow app');
+  assert.equal(marginsFor(db, profileValues(db)).marginFor({ project_id: 'p2', context: null }), 25);
+  writeProfile(db, { values: { 'obligation.margin_percent': 75 } }, { now: MONDAY });
+  assert.deepEqual(marginsFor(db, profileValues(db)).of(p1), { percent: 75, learned: null });
+  writeProfile(db, { values: { 'obligation.margin_percent': 25, 'learning.enabled': false } }, { now: MONDAY });
+  assert.equal(marginsFor(db, profileValues(db)).marginFor(p1), 25);
+  assert.deepEqual(readLearned(db).map((r) => [r.key, r.name]), [['p1', 'Flow app']]);
+});

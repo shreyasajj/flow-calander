@@ -99,6 +99,7 @@ test('each key refuses what is outside its range', () => {
     'nudge.lead_minutes': [-1, 31, 2.5, '5'],
     'projects.active_limit': [0, 21, 2.5, '3'],
     'upkeep.minutes': [0, 125, 7, '25'],
+    'learning.enabled': ['yes', 1, 'true'],
   };
   assert.deepEqual(Object.keys(outside), Object.keys(PROFILE_KEYS), 'every key is tried');
   const db = fresh();
@@ -189,6 +190,7 @@ test('profileValues is what the planner is given', () => {
     nudge: { enabled: true, lead: 5 },
     projects: { limit: 3 },
     upkeep: { minutes: 25 },
+    learning: { enabled: true },
   });
   assert.equal(Object.keys(values.transition.pairs).length, 11);
   assert.equal(values.transition.pairs['errand>*'], 55);
@@ -203,8 +205,9 @@ test('every key either changes where blocks may go or is listed as not doing so'
   // The two keys of nudges (Phase 7) say when Flow speaks, never where a block goes.
   // The limit on active projects (8a) says when Flow asks, never where a block goes.
   // The daily budget at home (Phase 10) is said beside the plan; it takes no planned time.
+  // Whether a margin is learned (Phase 11) moves recommended starts only, never a block.
   assert.deepEqual(NOT_SHAPING, ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue', 'nudge.enabled', 'nudge.lead_minutes',
-    'projects.active_limit', 'upkeep.minutes']);
+    'projects.active_limit', 'upkeep.minutes', 'learning.enabled']);
 });
 
 test('the limit on active projects: 3 unless stated, from 1 to 20; no row until stated; it moves no block (8a)', () => {
@@ -227,6 +230,16 @@ test('the daily budget at home: 25 unless stated, from 5 to 120 by 5; no row unt
   write(db, { values: { 'upkeep.minutes': 120 } });
   assert.equal(readProfile(db).values['upkeep.minutes'].source, 'stated');
   assert.ok(!SHAPE_KEYS.includes('upkeep.minutes'));
+});
+
+test('more time where work runs over: on unless stated; no row until stated; it moves no block (Phase 11)', () => {
+  const db = fresh();
+  assert.deepEqual(profileValues(db).learning, { enabled: true });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM profile WHERE key = 'learning.enabled'").get().n, 0);
+  write(db, { values: { 'learning.enabled': false } });
+  assert.deepEqual(profileValues(db).learning, { enabled: false });
+  assert.equal(readProfile(db).values['learning.enabled'].source, 'stated');
+  assert.ok(!SHAPE_KEYS.includes('learning.enabled'));
 });
 
 test('the safety margin is a share of the work left, 25 unless stated, from 0 to 100', () => {

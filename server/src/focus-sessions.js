@@ -355,13 +355,16 @@ export function startSession(db, now, deps, { taskId, minutes, since, force = fa
     const row = {
       id: deps.makeId(), task_id: id, state: 'running', open: 1, started_at: from, planned_end: until, held_from: from, until,
       active_ms: 0, settled_at: Math.max(from, task.done_at ?? -Infinity), planned: planned ? 1 : 0, continues_id: continues, created_at: now,
+      // Phase 11: what the session knew when it began (read above, in this transaction): the task's
+      // estimate and the minutes already on it. Never written again (learning.js reads the first).
+      estimate_minutes: task.duration_minutes, done_before_minutes: task.done_minutes ?? 0,
     };
     const { journal, ...after } = actOn(db, {
       ...who({ actor, captureId }), verb: 'focus.start', entity: { type: 'task', id },
       summary: `Started ${quoted(task.title)} until ${clockOf(until)}`, reason: { session_id: row.id, until, short: [] },
     }, () => {
-      db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, held_from, until, active_ms, settled_at, planned, continues_id, created_at)
-        VALUES (@id, @task_id, @state, @open, @started_at, @planned_end, @held_from, @until, @active_ms, @settled_at, @planned, @continues_id, @created_at)`).run(row);
+      db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, held_from, until, active_ms, settled_at, planned, continues_id, created_at, estimate_minutes, done_before_minutes)
+        VALUES (@id, @task_id, @state, @open, @started_at, @planned_end, @held_from, @until, @active_ms, @settled_at, @planned, @continues_id, @created_at, @estimate_minutes, @done_before_minutes)`).run(row);
       // A switch: the stopped task's rest judged again beside the new session, which holds its time from now.
       if (ended && want) {
         const rest = fairRest(db, now, deps, ended.task_id, want, { holding: { task_id: id, from, until, state: 'running' } });

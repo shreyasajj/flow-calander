@@ -118,6 +118,8 @@ for (const dayShape of [false, true]) {
       try {
         blocks = (await server.api('/schedule')).data.blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked }));
         await waitFor(() => readOnly(dataDir, (d) => d.prepare("SELECT value FROM kv WHERE key = 'nudges_at'").get()), { what: 'a pass after the upgrade' });
+        // The first working-out ran at the first tick: five tasks finished in sessions from before 019 teach nothing.
+        assert.equal(readOnly(dataDir, (d) => d.prepare("SELECT value FROM kv WHERE key = 'learning_day'").get()?.value), '2026-12-16');
       } finally {
         await server.stop();
       }

@@ -32,6 +32,7 @@ export const NEVER = [
   'What you told Flow to remember',
   'What you keep up at home and when it was done',
   'How you said the day feels',
+  'What Flow learned about how long work takes',
   'The description or place of a task or an event',
   'Attendees and addresses',
   'Any other thought you said',

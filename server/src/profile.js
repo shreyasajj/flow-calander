@@ -1,6 +1,7 @@
 // The operating profile: the numbers that shape a day (sessions, breaks, the share of personal time
 // planned, sleep, the day's rollover, transition gaps), each with a default from the spec, a range
-// and where its value came from: `default` (no row), `migrated`, `stated` (P11 adds `learned`).
+// and where its value came from: `default` (no row), `migrated`, `stated`. What P11 learns is not a
+// profile value: it is its own row (learning-store.js), and a stated value always wins when higher.
 // Takes `db` and `now` as arguments; never imports db.js.
 import { check, v } from './validate.js';
 import { SEEDED_TRANSITIONS } from './migrations/007-profile.js';
@@ -42,10 +43,13 @@ export const PROFILE_KEYS = {
   // What is kept up at home (Phase 10): the minutes a day today's few may take. It takes no planned
   // time: it is said beside the plan. Changed on Tasks, Home; no Settings row.
   'upkeep.minutes': { default: 25, spec: v.integer({ min: 5, max: 120, step: 5 }) },
+  // Phase 11: whether Flow allows more time before a date where finished work has kept running over
+  // (the autonomy class learning.adjust). It moves recommended starts, never a block. No Settings row.
+  'learning.enabled': { default: true, spec: v.boolean },
 };
 /** Keys that change nothing about where blocks go: what is said about the plan, not the plan. */
 export const NOT_SHAPING = ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue', 'nudge.enabled', 'nudge.lead_minutes',
-  'projects.active_limit', 'upkeep.minutes'];
+  'projects.active_limit', 'upkeep.minutes', 'learning.enabled'];
 /** Keys whose change alters where blocks may go: a change to one of them replans from scratch (Task 12). */
 export const SHAPE_KEYS = Object.keys(PROFILE_KEYS).filter((key) => !NOT_SHAPING.includes(key));
 
@@ -80,7 +84,7 @@ export function readProfile(db) {
  * Plain values for code: { day_shape, focus: { preferred, min, max }, recovery: { minutes, min },
  * smallTask, utilisation, sleep: { bedtime, minutes }, rollover, transition: { sameContext, fallback,
  * pairs: { 'from>to': minutes } }, margin (percent), session: { extension, restart (minutes),
- * autoContinue }, nudge: { enabled, lead (minutes) }, projects: { limit }, upkeep: { minutes } }
+ * autoContinue }, nudge: { enabled, lead (minutes) }, projects: { limit }, upkeep: { minutes }, learning: { enabled } }
  */
 export function profileValues(db) {
   const { values, transitions } = readProfile(db);
@@ -103,6 +107,7 @@ export function profileValues(db) {
     nudge: { enabled: get('nudge.enabled'), lead: get('nudge.lead_minutes') },
     projects: { limit: get('projects.active_limit') },
     upkeep: { minutes: get('upkeep.minutes') },
+    learning: { enabled: get('learning.enabled') },
   };
 }
 

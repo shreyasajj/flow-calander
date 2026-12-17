@@ -51,6 +51,22 @@ const two = () => setup({ tasks: [{ id: 'report', duration_minutes: 120 }, { id:
 
 // ---------- starting ----------
 
+test('a start stores the task\'s estimate and what was already done; a later change of the estimate leaves it (Phase 11 Task 3)', () => {
+  const { db, deps } = setup({ tasks: [{ id: 'report', duration_minutes: 120, done_minutes: 30 }, { id: 'review', duration_minutes: 90 }] });
+  startSession(db, T0, deps, { taskId: 'report', minutes: 60 });
+  db.prepare("UPDATE tasks SET duration_minutes = 240 WHERE id = 'report'").run();
+  const [first] = sessions(db);
+  assert.deepEqual([first.estimate_minutes, first.done_before_minutes], [120, 30]);
+  // A switch: the next session remembers its own task as it was then.
+  startSession(db, T0 + 40 * MIN, deps, { taskId: 'review', minutes: 30 });
+  const second = sessions(db).find((s) => s.task_id === 'review');
+  assert.deepEqual([second.estimate_minutes, second.done_before_minutes], [90, 0]);
+  assert.deepEqual([sessions(db).find((s) => s.id === first.id).estimate_minutes], [120], 'left as it was');
+  // The journal's image of the start holds both.
+  const image = JSON.parse(db.prepare("SELECT after FROM journal_changes WHERE tbl = 'focus_sessions' AND row_id = ?").get(second.id).after);
+  assert.deepEqual([image.estimate_minutes, image.done_before_minutes], [90, 0]);
+});
+
 test('start on the planned block: no block moves and the session ends where the block does', () => {
   const { db, deps } = two();
   const before = allBlocks(db);

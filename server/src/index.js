@@ -37,6 +37,7 @@ import { addMemory, findMemories } from './memory-store.js';
 import { addCheckpoint, changeProject, releaseTaskNotes, withNotPlanned, limitAnswer } from './projects-store.js';
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
 import { resetMyDay } from './reset.js';
+import { learnIfDue } from './learning-store.js';
 import { insertEvent, takeTime } from './time-off.js';
 import { undo } from './undo.js';
 import { installGuard, policyOf, LEVELS } from './autonomy.js';
@@ -116,7 +117,7 @@ applyTimeZone(getSettings().timeZone);
 // Background changes (a replan, a calendar sync, a capture sorted after its reply) move the
 // revision; HTTP writes move it through the counter installSchedule adds.
 const events = createDispatcher();
-for (const type of ['plan.changed', 'events.changed', 'calendar.synced', 'capture.processed', 'focus.changed', 'nudges.changed']) events.on(type, () => bumpRevision(db));
+for (const type of ['plan.changed', 'events.changed', 'calendar.synced', 'capture.processed', 'focus.changed', 'nudges.changed', 'learning.changed']) events.on(type, () => bumpRevision(db));
 // Every replan goes through here, naming why it ran (stored with the plan).
 const planDeps = { getSettings, refreshSeries, makeId: uid, emit: events.emit };
 const replanNow = (reason, options) => replan(db, reason, Date.now(), planDeps, options);
@@ -816,6 +817,9 @@ startTick([
   // A session at its until goes on or ends, and a long pause gives its time back, before the plan follows the clock.
   { name: 'focus', run: (now) => { db.transaction(() => advanceSessions(db, now, planDeps))(); } },
   { name: 'plan', run: (now) => { replanIfDue(db, now, planDeps); } },
+  // Phase 11: what is learned, worked out once per owner's day at its first tick (from work finished
+  // before that day), before the nudges read the starts it moves. A day already worked out: one kv read.
+  { name: 'learning', run: (now) => { learnIfDue(db, now, planDeps); } },
   { name: 'journal', run: every(24 * 60 * 60 * 1000, (now) => { prune(db, now); pruneNudges(db, now); }) },
   // Last: what the plan calls for saying, once the plan follows the clock. Nothing owed: two kv reads and one query.
   {

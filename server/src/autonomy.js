@@ -39,6 +39,8 @@ const POLICY = [
     owner_can: 'Not switchable: the record must follow the clock', floor: false },
   { class: 'nudge.send', does: 'Speaks up when something needs you: when to leave, when owed work begins, when a fixed date is at stake', level: (s, p) => (p.nudge.enabled ? 'auto' : 'confirm'),
     owner_can: 'Switch it', setting: { where: 'profile', key: 'nudge.enabled' }, floor: false },
+  { class: 'learning.adjust', does: 'Allows more time before a date where finished work has kept running over its estimates', level: (s, p) => (p.learning.enabled ? 'auto' : 'confirm'),
+    owner_can: 'Switch it', setting: { where: 'profile', key: 'learning.enabled' }, floor: false },
 ];
 
 const row = (cls) => POLICY.find((p) => p.class === cls);
