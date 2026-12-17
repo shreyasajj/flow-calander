@@ -12,7 +12,7 @@ import {
 } from '../../src/capture.js';
 import { act } from '../../src/journal.js';
 import { undo } from '../../src/undo.js';
-import { sortedSummary } from '../../src/routes/capture.js';
+import { sortedSummary, captureLog } from '../../src/routes/capture.js';
 
 const T0 = 1_800_000_000_000;
 const ENVELOPE_KEYS = ['ok', 'spoken', 'capture', 'conversation_id', 'results', 'schedule_changes', 'follow_up', 'warnings', 'approval_required'];
@@ -98,6 +98,51 @@ test('a model that cannot be reached leaves the capture queued with the reason',
   assert.equal(r.bad_outputs, 0);
   assert.equal(rows('capture_items').length, 0);
   assert.deepEqual(calls.failures, [[c.id, 'TypeError']], 'the failure is reported by kind only');
+});
+
+test('a failure hands on its stored reason', async () => {
+  const { db, deps, model, clock, capture, row } = setup();
+  const reasons = [];
+  deps.onFailure = (id, e, reason) => reasons.push([id, e.name, reason, row(id).last_error]);
+  model.answer = new TypeError('fetch failed');
+  const a = capture('Buy milk');
+  await processCapture(db, a.id, deps);
+  model.answer = Object.assign(new Error('upstream 500'), { upstreamStatus: 500 });
+  clock.now = row(a.id).next_attempt_at;
+  await processCapture(db, a.id, deps);
+  model.answer = {};
+  const b = capture('call the plumber');
+  await processCapture(db, b.id, deps);
+  assert.deepEqual(reasons, [
+    [a.id, 'TypeError', 'model unreachable', 'model unreachable'],
+    [a.id, 'Error', 'model failed', 'model failed'],
+    [b.id, 'Error', 'model answer unreadable', 'model answer unreadable'],
+  ]);
+});
+
+test('the log says a model out of service once per outage, by its reason, and anything else each time', () => {
+  const lines = [];
+  const log = captureLog((line) => lines.push(line));
+  log.answered();
+  log.failed('c1', 'model unreachable');
+  log.failed('c2', 'model unreachable');
+  log.failed('c1', 'model timed out');
+  log.failed('c3', 'could not save');
+  log.failed('c3', 'could not save');
+  log.failed('c4', 'model answer unreadable');
+  log.failed('c2', 'model timed out');
+  log.answered();
+  log.answered();
+  log.failed('c5', 'model failed');
+  assert.deepEqual(lines, [
+    'captures wait: model unreachable; they are kept and tried later',
+    'captures wait: model timed out; they are kept and tried later',
+    'capture c3 not sorted: could not save',
+    'capture c3 not sorted: could not save',
+    'capture c4 not sorted: model answer unreadable',
+    'captures: the model answers',
+    'captures wait: model failed; they are kept and tried later',
+  ]);
 });
 
 test('unusable output is retried twice, then the text is kept as a note', async () => {

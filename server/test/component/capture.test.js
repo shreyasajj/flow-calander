@@ -329,11 +329,55 @@ describe('when things go wrong', () => {
     assert.equal(body.code, 'invalid_request');
     assert.ok(!JSON.stringify(body).includes('zebra-quartz-9981'));
     const logs = server.logs.join('');
-    assert.match(logs, /capture \S+ failed: Error/, 'failures are logged by kind');
+    assert.match(logs, /captures wait: model failed; they are kept and tried later/, 'a model out of service is logged by its reason');
     assert.ok(!logs.includes('zebra-quartz-9981'));
     // Nor is it repeated as the reason the capture is waiting.
     assert.equal((await getCapture(data.capture.id)).last_error, 'model failed');
     assert.ok(!JSON.stringify((await server.api('/status')).data).includes('zebra-quartz-9981'));
+  });
+
+  test('with no model, three thoughts print one line, and it names the reason, not TypeError', async () => {
+    const own = await startServer(CAPTURE_ENV);
+    try {
+      await clearSeed(own);
+      await pointAt(UNREACHABLE, own);
+      const ids = [];
+      for (const text of ['first quiet thought', 'second quiet thought', 'third quiet thought']) ids.push((await own.api('/capture', { method: 'POST', body: { text } })).data.capture.id);
+      // Each is tried, and tried again, while nothing listens.
+      await waitFor(async () => {
+        const all = await Promise.all(ids.map(async (id) => (await own.api(`/captures/${id}`)).data.attempts));
+        return all.every((n) => n >= 2) ? true : null;
+      }, { what: 'every capture tried twice' });
+      const logs = own.logs.join('');
+      assert.deepEqual(logs.match(/^.*captur.*$/gm).filter((l) => !/running on/.test(l)), ['captures wait: model unreachable; they are kept and tried later']);
+      assert.doesNotMatch(logs, /TypeError|failed:/);
+      for (const id of ids) assert.equal((await own.api(`/captures/${id}`)).data.last_error, 'model unreachable');
+
+      // When the model answers after that, one line says so.
+      ollama.on('POST /api/chat', items({ title: 'A quiet thought' }));
+      await pointAt(ollama.url, own);
+      for (const id of ids) await processed(id, own);
+      const after = own.logs.join('').match(/^.*captur.*$/gm);
+      assert.deepEqual(after, ['captures wait: model unreachable; they are kept and tried later', 'captures: the model answers']);
+    } finally {
+      await own.stop();
+    }
+  });
+
+  test('an answer that cannot be read is logged each time, by its reason and the capture\'s id only', async () => {
+    const own = await startServer(CAPTURE_ENV);
+    try {
+      await clearSeed(own);
+      await pointAt(ollama.url, own);
+      ollama.on('POST /api/chat', raw({ nothing: 'zebra-quartz-4410' }));
+      const { data } = await own.api('/capture', { method: 'POST', body: { text: 'zebra-quartz-4410 a thought' } });
+      await processed(data.capture.id, own);
+      const lines = own.logs.join('').match(/^.*captur.*$/gm);
+      assert.deepEqual(lines, [`capture ${data.capture.id} not sorted: model answer unreadable`, `capture ${data.capture.id} not sorted: model answer unreadable`]);
+      assert.ok(!own.logs.join('').includes('zebra-quartz-4410'));
+    } finally {
+      await own.stop();
+    }
   });
 
   test('a capture deleted while the request waits is answered, not an error', async () => {

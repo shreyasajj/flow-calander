@@ -389,13 +389,14 @@ describe('refusals', () => {
 });
 
 test('the server log never contains what was said', async () => {
-  // A thought the model fails on is logged (by kind only), as is a request that cannot be read.
+  // A model that fails is logged by its reason, once per outage (Phase 10 E2), as is a request that cannot be read.
   ollama.reset();
   // The model's error quotes the sentence, as some do.
   ollama.on('POST /api/chat', (req) => ({ status: 500, body: `model failed while reading: ${req.json.messages[1].content}` }));
   const failing = await sayIt({ text: 'a thought the model fails on, said in private', wait_ms: 3000 });
-  await waitFor(() => server.logs.join('').includes(`capture ${failing.data.capture.id} failed:`), { what: 'the model failure to be logged' });
+  await waitFor(() => readDb((db) => db.prepare('SELECT last_error FROM captures WHERE id = ?').get(failing.data.capture.id)).last_error === 'model failed', { what: 'the model failure to be stored' });
   const logs = server.logs.join('');
+  assert.match(logs, /captures wait: model failed; they are kept and tried later/);
   assert.match(logs, /capture request failed: SyntaxError/);
   assert.ok(said.length >= 10);
   for (const sentence of said) assert.ok(!logs.includes(sentence), `"${sentence.slice(0, 30)}" reached the log`);

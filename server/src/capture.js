@@ -42,7 +42,7 @@ export const FAILURES = {
   save: 'could not save',
 };
 /** The reasons that mean the model itself is out of service. */
-const MODEL_DOWN = new Set([FAILURES.unreachable, FAILURES.timeout, FAILURES.failed]);
+export const MODEL_DOWN = new Set([FAILURES.unreachable, FAILURES.timeout, FAILURES.failed]);
 
 /** The reason for an error thrown while asking the model. */
 function modelFailure(e) {
@@ -240,7 +240,7 @@ export function recoverInterrupted(db, now) {
  * Interpret one capture. Safe to call concurrently and repeatedly: only the caller that claims the
  * capture works on it, and items, created tasks and the processed status are written in one
  * transaction after the model has answered.
- * deps = { extract(text, ctx), context(capture), settings(), createTask(fields), replan(id), onFailure?(id, error),
+ * deps = { extract(text, ctx), context(capture), settings(), createTask(fields), replan(id), onFailure?(id, error, reason),
  *          onChange?(), makeId(), now(), retryBaseMs, act?(capture, write) → write's value }
  * act, when given, runs the write as one act of Flow's own (routes/capture.js: `capture.sort`):
  * items are stored open and then marked applied, so the act's images hold the tasks made and the
@@ -253,7 +253,7 @@ export async function processCapture(db, id, deps) {
   const capture = db.prepare('SELECT * FROM captures WHERE id = ?').get(id);
   const retry = (e, reason) => {
     releaseCapture(db, id, { error: reason, badOutput: reason === FAILURES.unreadable, retryBaseMs: deps.retryBaseMs, now: deps.now() });
-    deps.onFailure?.(id, e);
+    deps.onFailure?.(id, e, reason);
     deps.onChange?.();
     return { outcome: 'retry', createdTasks: 0 };
   };

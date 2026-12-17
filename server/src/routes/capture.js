@@ -10,7 +10,7 @@ import { schemaVersion } from '../migrate.js';
 import { captureOptions } from '../config.js';
 import {
   parseCaptureRequest, createCapture, getCapture, listCaptures, deleteCapture, recoverInterrupted,
-  processCapture, processDue, captureReply, applyItem, updateItem, pruneCommands, keepAsProject,
+  processCapture, processDue, captureReply, applyItem, updateItem, pruneCommands, keepAsProject, MODEL_DOWN,
 } from '../capture.js';
 import { say } from '../say.js';
 import { memorySaid } from '../memory.js';
@@ -27,6 +27,28 @@ const CODES = { 400: 'invalid_request', 404: 'not_found', 409: 'conflict' };
 const PATHS = ['/api/capture', '/api/captures', '/api/capture-items', '/api/say'];
 const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const notFound = () => Object.assign(new Error('Capture not found'), { status: 404 });
+
+/**
+ * What the log says of captures the model did not sort, through `warn(line)`: a model out of service
+ * once per outage, by its reason (a different reason once more), and once when it answers again;
+ * any other reason (an answer that cannot be read, a capture that could not be saved) each time, by
+ * the capture's id. Never the error's name or message, never the words.
+ * → { failed(id, reason), answered() }
+ */
+export function captureLog(warn) {
+  let down = null;
+  return {
+    failed(id, reason) {
+      if (!MODEL_DOWN.has(reason)) return warn(`capture ${id} not sorted: ${reason}`);
+      if (reason !== down) warn(`captures wait: ${reason}; they are kept and tried later`);
+      down = reason;
+    },
+    answered() {
+      if (down) warn('captures: the model answers');
+      down = null;
+    },
+  };
+}
 
 /** The line of a capture sorted into tasks: "3 tasks from what you said at 14:05: ‘A’, ‘B’, ‘C’". */
 export function sortedSummary(db, capture) {
@@ -69,6 +91,7 @@ const handle = (fn) => async (req, res) => {
 export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan, emit, env, startDay, acting, voice, searches = { searches: 0, misses: 0 } }) {
   const { tickMs, retryBaseMs, timeoutMs } = captureOptions(env);
   const ai = { last_ok_at: null, last_latency_ms: null };
+  const log = captureLog((line) => console.warn(line));
 
   /** capture id → link(schedule) of its line, until its replan has run. */
   const sorted = new Map();
@@ -83,6 +106,7 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       });
       ai.last_ok_at = Date.now();
       ai.last_latency_ms = ai.last_ok_at - started;
+      log.answered();
       return parsed;
     },
     // "Tomorrow" means the day after the words were said, in the planning time zone.
@@ -96,8 +120,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       const schedule = replan('capture.processed');
       link?.(schedule);
     },
-    // The kind of error only: messages can quote the model's answer, which can quote the text.
-    onFailure: (id, e) => console.warn('capture', id, 'failed:', e.name),
+    // The stored reason only: messages can quote the model's answer, which can quote the text.
+    onFailure: (id, e, reason) => log.failed(id, reason),
     // The inbox changed after (or without) an HTTP reply: clients learn it from the revision.
     onChange: () => emit('capture.processed'),
     makeId: uid,
