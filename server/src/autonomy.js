@@ -17,9 +17,9 @@ export class AutonomyError extends Error {
 }
 
 /**
- * The table: class → { does, level(settings, profile) → level, owner_can (in words), setting? (the switch,
- * read where it is: never copied), floor }. `floor`: confirm whatever is stored; Flow has no code
- * that does it by itself, so there is nothing to lower.
+ * The table: class → { does, level(settings, profile) → level (none on a floor row), owner_can (in words),
+ * setting? (the switch, read where it is: never copied), floor }. `floor`: confirm whatever is stored;
+ * Flow has no code that does it by itself, so there is nothing to lower.
  */
 const NOTHING = 'Nothing to lower: Flow has no code that does this by itself';
 const POLICY = [
@@ -28,11 +28,11 @@ const POLICY = [
   { class: 'capture.create_task', does: 'Makes a task from a clear commitment in something said', level: (s) => (s.capture?.autoCreateTasks === false ? 'confirm' : 'auto'),
     owner_can: 'Switch it', setting: { where: 'settings', key: 'capture.autoCreateTasks' }, floor: false },
   { class: 'buddy.create_task', does: 'Adds a task a buddy proposed', level: () => 'notify', owner_can: 'Remove the buddy', floor: false },
-  { class: 'record.delete', does: 'Deletes a task, an event or a project', level: () => 'confirm', owner_can: NOTHING, floor: true },
-  { class: 'commitment.change', does: 'Moves or cancels a fixed event', level: () => 'confirm', owner_can: NOTHING, floor: true },
-  { class: 'availability.change', does: 'Changes working hours', level: () => 'confirm', owner_can: NOTHING, floor: true },
-  { class: 'monitoring.enable', does: 'Turns on a sensor', level: () => 'confirm', owner_can: NOTHING, floor: true },
-  { class: 'external.share', does: 'Sends data out', level: () => 'confirm', owner_can: NOTHING, floor: true },
+  { class: 'record.delete', does: 'Deletes a task, an event or a project', owner_can: NOTHING, floor: true },
+  { class: 'commitment.change', does: 'Moves or cancels a fixed event', owner_can: NOTHING, floor: true },
+  { class: 'availability.change', does: 'Changes working hours', owner_can: NOTHING, floor: true },
+  { class: 'monitoring.enable', does: 'Turns on a sensor', owner_can: NOTHING, floor: true },
+  { class: 'external.share', does: 'Sends data out', owner_can: NOTHING, floor: true },
   { class: 'session.continue', does: 'Lets a running session go on, 30 minutes at a time, while nothing is in the way', level: (s, p) => (p.session.autoContinue ? 'auto' : 'confirm'),
     owner_can: 'Switch it', setting: { where: 'profile', key: 'focus.auto_continue' }, floor: false },
   { class: 'session.close', does: 'Ends a session\'s record when its time is up, and frees a pause\'s time after 15 minutes', level: () => 'auto',
