@@ -781,7 +781,7 @@ export const MUTATIONS = {
   },
   'a reference with no subject is a thought': {
     file: 'assistant-properties.test.js',
-    edits: [['src/intents.js', '    return said.ref || tasksNamed(db, said.name, true).length ? intent : null;', '    return (said.ref && subjectOf(db, now)) || tasksNamed(db, said.name, true).length ? intent : null;']],
+    edits: [['src/intents.js', '    if (said.ref || tasksNamed(db, said.name, true).length) return intent;', '    if ((said.ref && subjectOf(db, now)) || tasksNamed(db, said.name, true).length) return intent;']],
     must: [WALK],
     rules: ['AS4 a reference with no subject'],
   },

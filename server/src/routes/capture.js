@@ -13,6 +13,8 @@ import {
   processCapture, processDue, captureReply, applyItem, updateItem, pruneCommands, keepAsProject, MODEL_DOWN,
 } from '../capture.js';
 import { say } from '../say.js';
+import { matchIntent, resolveIntent } from '../intents.js';
+import { readUpkeep, markDone } from '../upkeep-store.js';
 import { memorySaid } from '../memory.js';
 import { clearPending } from '../said-context.js';
 import { isLocalAddress } from '../url.js';
@@ -171,6 +173,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     }
     // Phase 9: "remember that …" is the owner's command on every path; say() keeps it, with say's reply.
     if (memorySaid(request.text, { source: request.source })?.text) return answerSaid(req, res);
+    // Phase 10: so is a chore said done (never from shared text).
+    if (request.source !== 'share' && resolveIntent(db, matchIntent(request.text), request.text, Date.now()) === 'upkeep_done') return answerSaid(req, res);
     const tokenId = req.principal?.kind === 'token' ? req.principal.id : null;
     const { capture, duplicate } = createCapture(db, { ...request, tokenId }, { makeId: uid, now: Date.now() });
     // A thought is no answer: a question Flow asked is answered by nothing after it (review M10).
@@ -194,6 +198,9 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     briefing: (now, kind) => readBriefing(db, now, planDeps, kind, { remember: true }),
     dayClear: (now) => readDayClear(db, now, planDeps),
     loops: (now) => readOpenLoops(db, now, planDeps),
+    // Phase 10: chores said done (a time not after the one stored is left), and what needs doing at home.
+    upkeepDone: (now, ids, options, who) => markDone(db, now, ids, { ...options, older: 'skip' }, who, { makeId: uid }),
+    upkeep: (now) => readUpkeep(db, now),
   };
   /** A sentence answered by say(): its reply, and the revision counted from after its command row. */
   async function answerSaid(req, res) {

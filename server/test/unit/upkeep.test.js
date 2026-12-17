@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   stateOf, sessionOf, loadOf, STARTER, validItem, listWords, doneWords, briefLine, pastLine, eveningLine, alreadyWords, twoFitWords,
-  aboutWords, addDays, daysBetween, ordered, withStates, BUDGET_DEFAULT, NOTHING_DUE, NOTHING_SET_UP,
+  aboutWords, addDays, daysBetween, ordered, withStates, BUDGET_DEFAULT, NOTHING_DUE, NOTHING_SET_UP, DID, upkeepSaid, upkeepFits,
 } from '../../src/upkeep.js';
 import { NEVER } from '../../src/nudge-words.js';
 import { seeded } from '../support/plan-corpus.js';
@@ -348,4 +348,59 @@ test('the sentences, as said', () => {
   assert.deepEqual([aboutWords(5), aboutWords(60), aboutWords(90), aboutWords(120), aboutWords(150)],
     ['about 5 minutes', 'about an hour', 'about 1 hour 30 minutes', 'about 2 hours', 'about 2 hours 30 minutes']);
   assert.equal(listWords(s([{ id: 'v', name: 'TV stand', minutes: 5 }])), 'At home today: TV stand, about 5 minutes.', 'a capital run keeps its capitals');
+});
+
+// ---------- a chore said (Task 4) ----------
+
+test('the verbs a chore is said done by are a closed list', () => {
+  assert.deepEqual(DID, ['did', 'done', 'cleaned', 'cleaned up', 'tidied', 'tidied up', 'washed', 'vacuumed', 'hoovered', 'mopped', 'swept', 'dusted', 'wiped', 'scrubbed',
+    'emptied', 'took out', 'put away', 'changed', 'sorted', 'cleared', 'organised', 'organized', 'folded', 'watered', 'descaled']);
+  for (const verb of DID) assert.deepEqual(upkeepSaid(`i ${verb} the kitchen`), { form: 'A', parts: [{ verb, name: 'the kitchen' }] }, verb);
+});
+
+test('the forms and their parts', () => {
+  const A = (...parts) => ({ form: 'A', parts: parts.map(([verb, name]) => ({ verb, name })) });
+  assert.deepEqual(upkeepSaid('i cleaned the kitchen'), A(['cleaned', 'the kitchen']));
+  assert.deepEqual(upkeepSaid('ive just cleaned up the kitchen today'), A(['cleaned up', 'the kitchen']));
+  assert.deepEqual(upkeepSaid('i have already done the dishes this morning'), A(['done', 'the dishes']));
+  assert.deepEqual(upkeepSaid('i did the dishes and the laundry'), A(['did', 'the dishes'], [null, 'the laundry']));
+  assert.deepEqual(upkeepSaid('i cleaned the kitchen and i took out the trash earlier'), A(['cleaned', 'the kitchen'], ['took out', 'the trash']));
+  assert.deepEqual(upkeepSaid('i vacuumed just now'), A(['vacuumed', null]));
+  assert.deepEqual(upkeepSaid('i did the dishes and vacuumed'), A(['did', 'the dishes'], ['vacuumed', null]));
+  assert.deepEqual(upkeepSaid('the kitchen is clean'), { form: 'B', parts: [{ verb: null, name: 'the kitchen' }] });
+  assert.deepEqual(upkeepSaid('the dishes and the laundry are done'), { form: 'B', parts: [{ verb: null, name: 'the dishes' }, { verb: null, name: 'the laundry' }] });
+  assert.deepEqual(upkeepSaid('the bin is empty'), { form: 'B', parts: [{ verb: null, name: 'the bin' }] });
+  for (const s of ['mark the kitchen as done', 'i finished the kitchen', 'the kitchen is done', 'check the kitchen off as done']) {
+    assert.deepEqual(upkeepSaid(s), { form: 'C', parts: [{ verb: null, name: 'the kitchen' }] }, s);
+  }
+});
+
+test('near misses say no chore', () => {
+  for (const s of ['i hate the kitchen', 'the kitchen is a mess', 'i', 'i have', 'and the kitchen is clean and', '',
+    `i cleaned ${'the very big kitchen '.repeat(5)}`]) assert.equal(upkeepSaid(s), null, s);
+  // Read as words they may say one; which item they name is read from the rows (upkeepFits).
+  assert.deepEqual(upkeepSaid('i cleaned the car'), { form: 'A', parts: [{ verb: 'cleaned', name: 'the car' }] });
+  assert.deepEqual(upkeepSaid('i did it'), { form: 'A', parts: [{ verb: 'did', name: 'it' }] });
+});
+
+test('which items each part names: whole only, not paused, an equal name over a longer one, a verb alone by its stem', () => {
+  const rows = [['k', 'Kitchen'], ['kf', 'Kitchen floor'], ['kw', 'Kitchen windows'], ['v', 'Vacuuming'], ['w', 'Washing'], ['w2', 'The car', 1], ['l', 'Laundry'], ['t', 'Tidy up']]
+    .map(([id, name, paused = 0]) => item({ id, name, paused }));
+  const ids = (sentence) => upkeepFits(rows, upkeepSaid(sentence)).map((fit) => fit.map((x) => x.id));
+  assert.deepEqual(ids('i cleaned the kitchen'), [['k']], 'the name equal to the words said wins');
+  assert.deepEqual(ids('i cleaned the kitchen floor and the laundry'), [['kf'], ['l']]);
+  assert.deepEqual(ids('i cleaned the floor'), [[]], 'a part of a name names nothing');
+  assert.deepEqual(ids('i vacuumed'), [['v']]);
+  assert.deepEqual(ids('i washed'), [['w']]);
+  assert.deepEqual(ids('i tidied'), [[]], 'tidied and tidy are two stems (M6): left a thought');
+  assert.deepEqual(ids('i washed the car'), [[]], 'a paused item is not named');
+  const two = [item({ id: 'a', name: 'Kitchen floor' }), item({ id: 'b', name: 'Floor kitchen' }), item({ id: 'c', name: 'Kitchen floor tiles' })];
+  assert.deepEqual(upkeepFits(two, upkeepSaid('i mopped kitchen floor')).map((f) => f.map((x) => x.id)), [['a']]);
+  assert.deepEqual(upkeepFits(two, upkeepSaid('i mopped the floor tiles')).map((f) => f.map((x) => x.id)), [['c']]);
+  const fits = [item({ id: 'a', name: 'Kitchen floor big' }), item({ id: 'b', name: 'Kitchen floor small' })];
+  assert.deepEqual(upkeepFits(fits, upkeepSaid('i mopped the kitchen floor')).map((f) => f.map((x) => x.id)), [['a', 'b']]);
+});
+
+test('several already done are said together', () => {
+  assert.equal(alreadyWords('Kitchen', 'Laundry'), 'Kitchen and laundry were already done today. Nothing was changed.');
 });

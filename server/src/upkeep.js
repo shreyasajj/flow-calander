@@ -3,7 +3,8 @@
 // (day-windows.js dayOf), counted as calendar dates, never as spans of 24 hours, so a day the clocks
 // change is one day like any other. Nothing here is stored: the session is a reading.
 import { dayOf } from './day-windows.js';
-import { contentWords, plainWords } from './naming.js';
+import { contentWords, plainWords, nameFit, bare } from './naming.js';
+import { stem } from './memory.js';
 import { list, capital } from './words.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -203,7 +204,10 @@ export function doneWords(done, today) {
   if (done.length === 1) return `${capital(done[0].name)} done. Next due ${nextWords(done[0].due_day, today)}.`;
   return `${capital(names(done))} done.`;
 }
-export const alreadyWords = (name) => `${capital(name)} was already done today. Nothing was changed.`;
+/** "Kitchen was already done today."; several: "Kitchen and laundry were already done today." */
+export const doneBeforeWords = (...done) => `${capital(list(done.map(lower)))} ${done.length === 1 ? 'was' : 'were'} already done today.`;
+/** The answer when nothing was left to record: "Kitchen was already done today. Nothing was changed." */
+export const alreadyWords = (...done) => `${doneBeforeWords(...done)} Nothing was changed.`;
 export const twoFitWords = (said) => `Two fit ‘${said}’. Say its whole name. Nothing was changed.`;
 
 /**
@@ -229,4 +233,73 @@ export function pastLine(today) {
 export function eveningLine(today) {
   if (!today || !today.done_today.length) return null;
   return `At home: ${names(today.done_today)} done.`;
+}
+
+// ---------- a chore said (Task 4) ----------
+
+/** The verbs a chore is said done by: closed (a test pins it). */
+export const DID = ['did', 'done', 'cleaned', 'cleaned up', 'tidied', 'tidied up', 'washed', 'vacuumed', 'hoovered', 'mopped', 'swept', 'dusted', 'wiped', 'scrubbed',
+  'emptied', 'took out', 'put away', 'changed', 'sorted', 'cleared', 'organised', 'organized', 'folded', 'watered', 'descaled'];
+/** Longest first: "cleaned up the kitchen" is "cleaned up", not "cleaned" and "up the kitchen". */
+const VERBS = [...DID].sort((a, b) => b.length - a.length);
+/** The most words a chore said may have. */
+export const SAID_WORDS = 20;
+const WHEN = / (?:today|just now|this morning|earlier)$/;
+const FORM_A = /^(?:i have|ive|i)(?: already| just)? (.+)$/;
+const FORM_B = /^(.+) (?:is|are) (?:done|finished|clean|tidy|empty)$/;
+const FORM_C = [/^(?:mark|check) (.+?) (?:as |off as )?(?:done|finished|complete)$/, /^(?:i|ive|i have) finished (.+)$/, /^(.+) is (?:done|finished)$/];
+
+/** A part of form A: its verb (one of DID; the first part must have one) and the name after it (null: the verb alone). */
+function partOf(words, first) {
+  const said = first ? words : words.replace(/^i /, '');
+  const verb = VERBS.find((v) => said === v || said.startsWith(`${v} `)) ?? null;
+  if (first && !verb) return null;
+  const name = verb ? said.slice(verb.length).trim() || null : said;
+  return name || verb ? { verb, name } : null;
+}
+/** Names said one after another with "and", none empty. */
+const namesOf = (said) => {
+  const parts = said.split(' and ').map((name) => ({ verb: null, name }));
+  return parts.every((p) => p.name) ? parts : null;
+};
+const formOf = (form, parts) => (parts ? { form, parts } : null);
+
+/**
+ * What a sentence (normalised: intents.js normalizeUtterance) could say was done at home, from its
+ * words alone: { form, parts: [{ verb, name }] } or null. A: "I (have) (already, just) <verb> <name>
+ * (and (I) (<verb>) <name>)… (today, just now, this morning, earlier)", where a part may be a verb
+ * alone; B: "<name> (and <name>)… is (are) done, finished, clean, tidy or empty"; C: the task forms of
+ * being done ("mark <x> as done", "I finished <x>", "<x> is done"). Which item a part names is read
+ * from the rows (upkeepFits).
+ */
+export function upkeepSaid(sentence) {
+  if (!sentence || sentence.split(' ').length > SAID_WORDS) return null;
+  const c = FORM_C.map((form) => sentence.match(form)).find(Boolean);
+  if (c) return formOf('C', namesOf(c[1]));
+  const b = sentence.match(FORM_B);
+  if (b) return formOf('B', namesOf(b[1]));
+  const a = sentence.match(FORM_A);
+  if (!a) return null;
+  const parts = a[1].replace(WHEN, '').split(' and ').map((words, i) => partOf(words, i === 0));
+  return formOf('A', parts.every(Boolean) ? parts : null);
+}
+
+const wordsOf = (name) => contentWords(plainWords(name));
+/**
+ * The items each part of a chore said names, of `items` not paused: → [[item…] per part]. A name
+ * names the items it fits whole (naming.js nameFit, on plainWords); one whose words are the words
+ * said wins over longer ones. A verb alone names the items whose name is one word of the verb's stem
+ * ("I vacuumed": Vacuuming). Pure.
+ */
+export function upkeepFits(items, said) {
+  const open = items.filter((x) => !x.paused);
+  return said.parts.map(({ verb, name }) => {
+    if (name === null) {
+      const root = stem(verb.split(' ')[0]);
+      return open.filter((x) => wordsOf(x.name).length === 1 && stem(wordsOf(x.name)[0]) === root);
+    }
+    const whole = open.filter((x) => nameFit(plainWords(x.name), name) === 'whole');
+    const same = whole.filter((x) => wordsOf(x.name).join(' ') === contentWords(bare(name)).join(' '));
+    return same.length ? same : whole;
+  });
 }

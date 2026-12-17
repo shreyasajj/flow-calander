@@ -21,6 +21,9 @@ import { GROUPS } from './loops.js';
 import { bare, nameFit, plainWords, decide, refersTo } from './naming.js';
 import { workedWords, whichWords, optionDetails, manyWords as manyCalled, CANCELLED, GONE, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, sameStartWords, fileWords, doneWords, deferSummary, fileSummary } from './said-words.js';
 import { subjectOf } from './said-context.js';
+import { upkeepSaid, upkeepFits, listWords as choreListWords, doneWords as choreDoneWords, alreadyWords, doneBeforeWords, twoFitWords } from './upkeep.js';
+import { profileValues } from './profile.js';
+import { dayOf as ownerDay } from './day-windows.js';
 import { memorySaid, foundWords, REMEMBERED, NOT_A_TASK, saysANeed, ASK_WORDS, TOO_LONG, NO_SESSION } from './memory.js';
 
 /** "9 AM", "9:30 AM", "12 PM" (words.js): kept here for those that read it from here. */
@@ -223,6 +226,8 @@ const PATTERNS = [
   ['waiting_list', /^(?:what|who) am i waiting (?:on|for)$/],
   ['nudge_arrived', /^(?:its here|it came|it arrived|its back)$/],
   ['wait_over', WAIT_OVER, WAIT_WORDS],
+  // Phase 10: what needs doing at home, asked (read only).
+  ['upkeep_list', /^(?:what needs doing (?:at home|around the house)|what should i clean(?: today)?|what chores (?:are due|do i have)(?: today)?|(?:whats|what is) due at home|what needs cleaning)$/],
 ];
 /** "Quiet until tomorrow" names another day and is still a command: it ends by itself, with the owner's day. */
 const QUIET_UNTIL = /^(?:be )?quiet until tomorrow(?: morning)?$/;
@@ -289,10 +294,14 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
   if (intent === 'time_for') return open?.state === 'running' && EXTEND.test(sentence) && !/\boff\b/.test(sentence) ? 'focus_extend' : intent;
   // Phase 9: a reference is always answered (even with nothing to refer to: never a thought); a name
   // only when it fits a task whole; a filing only when a project is named whole.
+  // Phase 10: a chore said is one only when every part names an item whole (choresNamed).
+  if (intent === 'upkeep_done') return choresNamed(db, sentence) ? intent : null;
   if (intent.startsWith('task_')) {
     const said = taskSaid(sentence);
     if (intent === 'task_file') return fileTarget(db, said) ? intent : null;
-    return said.ref || tasksNamed(db, said.name, true).length ? intent : null;
+    if (said.ref || tasksNamed(db, said.name, true).length) return intent;
+    // "I finished the kitchen" with no open task of that name: a chore, when it names one.
+    return intent === 'task_done' && choresNamed(db, sentence) ? 'upkeep_done' : null;
   }
   // "That's done" with no session open: the subject is marked done.
   if (intent === 'focus_done' && !open && DONE_SAID.test(sentence)) return 'task_done';
@@ -303,6 +312,36 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
   }
   const named = /\b(?:focus|session)\b/.test(sentence);
   return open || named ? intent : null;
+}
+
+/**
+ * A chore said (upkeep.js upkeepSaid), read against the items kept: { said, fits } when every part
+ * names at least one item not paused (two or more: the answer asks for the whole name), and no part
+ * names an open task whole (a task of the name wins); else null: the sentence is what it was before.
+ */
+function choresNamed(db, sentence) {
+  const said = upkeepSaid(sentence);
+  if (!said || said.parts.some((p) => p.name !== null && tasksNamed(db, p.name, true).length)) return null;
+  const fits = upkeepFits(db.prepare('SELECT id, name, paused FROM upkeep_items ORDER BY created_at, rowid').all(), said);
+  return fits.every((f) => f.length) ? { said, fits } : null;
+}
+
+/**
+ * Phase 10: chores said done, through deps.upkeepDone(now, ids, { at }) (upkeep-store.js markDone,
+ * bound to the sentence; a time not after the stored one is left). Dated when said (deps.capturedAt,
+ * never later than now). Names no task, so it sets no "that".
+ */
+function choreAnswer(db, text, deps) {
+  const { said, fits } = choresNamed(db, normalizeUtterance(text));
+  const two = said.parts.find((p, i) => fits[i].length > 1);
+  if (two) return { spoken: twoFitWords(two.name === null ? two.verb : bare(two.name)), topic: 'upkeep_done', action: 'none', items: [] };
+  const done = deps.upkeepDone(deps.now, [...new Set(fits.map((f) => f[0].id))], { at: Math.min(deps.capturedAt ?? deps.now, deps.now) });
+  const before = done.items.filter((x) => done.skipped.includes(x.id));
+  const written = done.items.filter((x) => !done.skipped.includes(x.id));
+  const data = { journal: done.journal, done: written.map((x) => x.id), already: before.map((x) => x.id) };
+  if (!done.journal) return { spoken: alreadyWords(...before.map((x) => x.name)), topic: 'upkeep_done', action: 'none', items: [], data };
+  const words = [choreDoneWords(written, ownerDay(deps.now, profileValues(db).rollover)), ...(before.length ? [doneBeforeWords(...before.map((x) => x.name))] : [])];
+  return { spoken: words.join(' '), topic: 'upkeep_done', action: 'updated', items: [], data };
 }
 
 /** The intents resolveIntent may turn into an answer to a nudge, or into a thought, by the context. */
@@ -362,7 +401,9 @@ export function matchIntent(text) {
   const task = DONE_SAID.test(sentence) ? null : taskSaid(sentence);
   if (task && (task.intent !== 'task_defer' || dayOf(task.day, 0) !== null)) return task.intent;
   if (OTHER_DAY.test(sentence)) return null;
-  return [...PROJECT_PATTERNS, ...PATTERNS].find(([, pattern, max = MAX_WORDS]) => words <= max && pattern.test(sentence))?.[0] ?? null;
+  const found = [...PROJECT_PATTERNS, ...PATTERNS].find(([, pattern, max = MAX_WORDS]) => words <= max && pattern.test(sentence))?.[0];
+  // Phase 10: a chore said done is tried last, only where the sentence would be a thought.
+  return found ?? (upkeepSaid(sentence) ? 'upkeep_done' : null);
 }
 
 /** The shortest and longest stretch a sentence may ask about, in minutes. */
@@ -1186,6 +1227,8 @@ const COMMANDS = {
   task_defer: (db, text, deps) => taskAnswer(db, 'task_defer', text, deps),
   task_file: (db, text, deps) => taskAnswer(db, 'task_file', text, deps),
   task_done: (db, text, deps) => taskAnswer(db, 'task_done', text, deps),
+  // Phase 10: chores said done.
+  upkeep_done: (db, text, deps) => choreAnswer(db, text, deps),
   ...Object.fromEntries(['focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend']
     .map((intent) => [intent, (db, text, deps) => focusAnswer(db, intent, text, deps)])),
 };
@@ -1242,6 +1285,11 @@ const QUESTIONS = {
     return { spoken: answer.said, topic: 'open_loops', items: [], data: { complete: answer.complete, unknowns: answer.unknowns, counts: countsOf(answer) } };
   },
   waiting_list: (text, deps) => waitingAnswer(deps),
+  // Phase 10: what needs doing at home, read through deps.upkeep(now) (upkeep-store.js readUpkeep).
+  upkeep_list: (text, deps) => {
+    const today = deps.upkeep(deps.now);
+    return { spoken: choreListWords(today), topic: 'upkeep_list', items: [], data: today && { session: today.session.map((x) => x.id), past: today.past.map((x) => x.id) } };
+  },
   // Phase 9: what was remembered, read through deps.memories(now, query, filters) (memory-store.js findMemories); it writes nothing.
   memory_find: (text, deps) => {
     const sentence = normalizeUtterance(text);

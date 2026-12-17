@@ -2,6 +2,7 @@ process.env.TZ = 'UTC'; // These examples are written on the UTC clock; the *-zo
 // Unit: the two spoken commands answered without a model — recognising them, and answering from
 // the database. Runs in UTC (set on the first line).
 import { test } from 'node:test';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
@@ -9,6 +10,7 @@ import { MIGRATIONS } from '../../src/migrations/index.js';
 import { normalizeUtterance, matchIntent, resolveIntent, sayTime, runIntent, lengthOf, SAID_UNDO_MS, checkpointSaid, thoughtWords } from '../../src/intents.js';
 import { ProjectError } from '../../src/projects-store.js';
 import { UndoError } from '../../src/undo.js';
+import { readUpkeep, markDone } from '../../src/upkeep-store.js';
 
 /** Tuesday 8 January 2030, 13:00 UTC. */
 const NOW = Date.UTC(2030, 0, 8, 13);
@@ -1657,4 +1659,114 @@ test('9a: what was worked on, today or yesterday; "what is open" is the open-loo
     ['what was I working on last week', null], ['what did I do on Monday', null], ['what did I work on', null],
     ['what is open', 'open_loops'], ["what's still open", 'open_loops'], ['what is on my plate', 'open_loops'], ['what is open on Friday', null],
   ]) assert.equal(matchIntent(s), intent, s);
+});
+
+// ---------- Phase 10: a chore said, and what needs doing at home ----------
+
+/** Each sentence of the existing tests, with its intent matched and resolved before Phase 10 (fixtures/said-before.json). */
+const SAID_BEFORE = JSON.parse(fs.readFileSync(new URL('./fixtures/said-before.json', import.meta.url), 'utf8'));
+/** The database said-before.json was recorded on: three open tasks and a project. */
+function pinned(names = []) {
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  for (const [id, title] of [['t1', 'Report'], ['t2', 'Water the plants'], ['t3', 'Pay the invoice']]) db.prepare('INSERT INTO tasks (id, title, created_at) VALUES (?, ?, 1)').run(id, title);
+  db.prepare("INSERT INTO projects (id, name, created_at, status) VALUES ('p1', 'Docker', 1, 'active')").run();
+  names.forEach((name, i) => db.prepare('INSERT INTO upkeep_items (id, name, every_days, max_days, minutes, created_at, updated_at) VALUES (?, ?, 1, 2, 5, 1, 1)').run(`u${i}`, name));
+  return db;
+}
+const chores = (db, ...names) => names.map((name, i) => db.prepare('INSERT INTO upkeep_items (id, name, every_days, max_days, minutes, created_at, updated_at, paused) VALUES (?, ?, 3, 6, 10, 1, 1, ?)')
+  .run(`u${i + 1}`, name.replace(/^-/, ''), name.startsWith('-') ? 1 : 0));
+
+test('UP12: every existing sentence keeps its intent, with no item and with colliding items', () => {
+  assert.ok(Object.keys(SAID_BEFORE).length > 1000);
+  for (const names of [[], ['Mind', 'It all', 'Focus', 'Report', 'Water the plants', 'Pay the invoice', 'Docker']]) {
+    const db = pinned(names);
+    for (const [sentence, [matched, resolved]] of Object.entries(SAID_BEFORE)) {
+      const now = matchIntent(sentence);
+      // A sentence that matched nothing may now match a chore said; it resolves only where an item is named.
+      if (matched !== null) assert.equal(now, matched, sentence);
+      assert.equal(resolveIntent(db, now, sentence, NOW), resolved, `${sentence} (${names.length} items)`);
+    }
+  }
+});
+
+/** The upkeep services as say.js binds them, on `db`, for runIntent. */
+const upkeepDeps = (db, over = {}) => {
+  let n = 0;
+  const calls = [];
+  return {
+    calls,
+    now: NOW,
+    upkeep: (now) => readUpkeep(db, now),
+    upkeepDone: (now, ids, options) => {
+      calls.push([now, ids, options]);
+      return markDone(db, now, ids, { ...options, older: 'skip' }, { actor: 'user' }, { makeId: () => `j${++n}` });
+    },
+    ...over,
+  };
+};
+const said = (db, text, deps) => runIntent(db, resolveIntent(db, matchIntent(text), text, NOW), { ...deps, text });
+
+test('Phase 10: a chore is said done when every part names one item whole; a task named whole wins', () => {
+  const db = pinned();
+  chores(db, 'Kitchen', 'Laundry', 'Report', '-Bathroom', 'Vacuuming');
+  const intent = (s) => resolveIntent(db, matchIntent(s), s, NOW);
+  for (const s of ['I cleaned the kitchen', 'I did the dishes and the laundry'.replace('the dishes', 'the kitchen'), 'The kitchen is clean', 'The kitchen and the laundry are done',
+    'I finished the kitchen', 'mark the laundry as done', 'the kitchen is done', 'I vacuumed', 'I have just vacuumed and cleaned the kitchen']) {
+    assert.equal(matchIntent(s) === 'task_done' || matchIntent(s) === 'upkeep_done', true, s);
+    assert.equal(intent(s), 'upkeep_done', s);
+  }
+  // A task named whole wins: "I finished the report" marks the task; with any form, a part that names
+  // an open task leaves the sentence what it was.
+  assert.equal(intent('I finished the report'), 'task_done');
+  assert.equal(intent('the report is done'), 'task_done');
+  assert.equal(intent('I did the report'), null);
+  // One part that names nothing makes the whole sentence a thought; so does a paused item, or another day.
+  for (const s of ['I cleaned the kitchen and the car', 'I cleaned the car', 'I cleaned the bathroom', 'the bathroom is clean', 'I cleaned the kitchen yesterday',
+    'I hate the kitchen', 'the kitchen is a mess', 'I did it', 'I cleaned the kitchen on Monday']) assert.equal(intent(s), null, s);
+  // "That's done", "I finished it" and "I changed my mind" are what they were.
+  assert.equal(intent('I changed my mind'), 'undo');
+  assert.equal(intent('I finished it'), 'task_done');
+});
+
+test('Phase 10: a chore said is recorded, dated when it was said, once a day; two fits are asked to be said whole', () => {
+  const db = pinned();
+  chores(db, 'Kitchen', 'Laundry', 'Kitchen floor big', 'Kitchen floor small');
+  const deps = upkeepDeps(db);
+  const one = said(db, 'I cleaned the kitchen', deps);
+  assert.equal(one.spoken, 'Kitchen done. Next due on Friday.');
+  assert.deepEqual([one.results[0].topic, one.results[0].action, one.results[0].items], ['upkeep_done', 'updated', []]);
+  assert.equal(one.results[0].data.journal.summary, '‘Kitchen’ done');
+  assert.deepEqual(one.results[0].data.done, ['u1']);
+  assert.equal(db.prepare("SELECT last_done_at FROM upkeep_items WHERE id = 'u1'").get().last_done_at, NOW);
+  const again = said(db, 'the kitchen is clean', deps);
+  assert.deepEqual([again.spoken, again.results[0].action], ['Kitchen was already done today. Nothing was changed.', 'none']);
+  const both = said(db, 'I cleaned the kitchen and did the laundry', deps);
+  assert.equal(both.spoken, 'Laundry done. Next due on Friday. Kitchen was already done today.');
+  const two = said(db, 'I mopped the kitchen floor', deps);
+  assert.deepEqual([two.spoken, two.results[0].action], ['Two fit ‘kitchen floor’. Say its whole name. Nothing was changed.', 'none']);
+  assert.equal(deps.calls.length, 3, 'nothing asked of the service for two fits');
+  // Said on a device three hours ago: dated then; a time in the future is now.
+  const db2 = pinned();
+  chores(db2, 'Kitchen', 'Laundry');
+  const deps2 = upkeepDeps(db2);
+  said(db2, 'I cleaned the kitchen', { ...deps2, capturedAt: NOW - 3 * 3600 * 1000 });
+  said(db2, 'I did the laundry', { ...deps2, capturedAt: NOW + 5000 });
+  assert.deepEqual(db2.prepare('SELECT last_done_at FROM upkeep_items ORDER BY id').all().map((r) => r.last_done_at), [NOW - 3 * 3600 * 1000, NOW]);
+});
+
+test('Phase 10: "what needs doing at home" in each state of the list; it writes nothing', () => {
+  const db = pinned();
+  const ask = (s) => said(db, s, upkeepDeps(db));
+  for (const s of ['what needs doing at home', 'what needs doing around the house', 'what should i clean', 'what should I clean today', 'what chores are due', 'what chores do I have today',
+    "what's due at home", 'what is due at home', 'what needs cleaning']) assert.equal(matchIntent(s), 'upkeep_list', s);
+  assert.equal(ask('what needs doing at home').spoken, 'Nothing is set up to keep up at home. Add it in Flow under Tasks, Home.');
+  chores(db, 'Kitchen', 'Laundry');
+  const due = ask('what needs doing at home');
+  assert.equal(due.spoken, 'At home today: kitchen and laundry, about 20 minutes.');
+  assert.deepEqual([due.results[0].topic, due.results[0].action, due.results[0].items], ['upkeep_list', 'found', []]);
+  db.prepare('INSERT INTO upkeep_items (id, name, every_days, max_days, minutes, created_at, updated_at) VALUES (?, ?, 30, 45, 60, 1, 1)').run('u9', 'Deep clean');
+  assert.equal(ask('what needs doing at home').spoken, 'At home today: kitchen and laundry, about 20 minutes. Past its longest gap: deep clean, about an hour.');
+  db.prepare('UPDATE upkeep_items SET last_done_at = ?').run(NOW);
+  assert.equal(ask('what needs doing at home').spoken, 'Nothing at home needs doing today.');
 });

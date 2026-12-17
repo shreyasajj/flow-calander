@@ -15,7 +15,7 @@ import { chosen } from './naming.js';
 
 const DEFAULT_WAIT_MS = 5000;
 /** The questions of P5: answered from today.js. */
-const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why', 'brief_morning', 'brief_evening', 'resume', 'projects', 'open_loops', 'waiting_list', 'memory_find', 'worked_on']);
+const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why', 'brief_morning', 'brief_evening', 'resume', 'projects', 'open_loops', 'waiting_list', 'memory_find', 'worked_on', 'upkeep_list']);
 /** The commands of P6 and the verb of their act (a failure is noted with it), and the replan reason. */
 const ACTS = {
   day_reset: 'day.reset', time_off: 'time.off', undo: 'journal.undo',
@@ -28,6 +28,8 @@ const ACTS = {
   wait_on: 'task.wait', wait_over: 'task.release', nudge_arrived: 'task.release', nudge_later: 'task.wait',
   // Phase 9: not before a day, under a project, done.
   task_defer: 'task.defer', task_file: 'task.file', task_done: 'task.done', memory_add: 'memory.add',
+  // Phase 10: chores said done.
+  upkeep_done: 'upkeep.done',
 };
 /**
  * Commands that write: done once per sentence. Not "undo that": said again it takes back the newest
@@ -35,19 +37,24 @@ const ACTS = {
  */
 const ONCE = new Set(['choice', 'day_start', 'day_reset', 'time_off', 'focus_start', 'focus_done', 'focus_stop', 'focus_pause', 'focus_interrupt', 'focus_resume', 'focus_extend',
   'nudge_not_now', 'nudge_ack', 'nudge_let_slip', 'nudge_start', 'quiet_on', 'quiet_off', 'checkpoint', 'project_pause', 'project_activate',
-  'wait_on', 'wait_over', 'nudge_arrived', 'nudge_later', 'task_defer', 'task_file', 'task_done', 'memory_add']);
+  'wait_on', 'wait_over', 'nudge_arrived', 'nudge_later', 'task_defer', 'task_file', 'task_done', 'memory_add', 'upkeep_done']);
 /** Commands that change something. */
 const WRITES = new Set([...ONCE, 'undo']);
 /** A command that changes something is carried out only when it was said at most this long before it arrived. */
 export const LATE_COMMAND_MS = 2 * 60 * 1000;
-/** The commands that only add (Phase 9: a memory): never too late to act on. */
-const ONLY_ADDS = new Set(['memory_add']);
+/**
+ * The commands that only add (Phase 9: a memory) or record what happened (Phase 10: a chore done,
+ * dated when it was said): never too late to act on.
+ */
+const ONLY_ADDS = new Set(['memory_add', 'upkeep_done']);
 /** What is remembered by voice is never taken from shared text (a quote is not the owner's command). */
 const NOT_SHARED = new Set(['memory_add', 'memory_alone']);
 
 /** The command a sentence is now, from its source (resolveIntent), or null: a thought. */
 function commandOf(db, text, source, now) {
   const matched = matchIntent(text);
+  // Phase 10: nor is a chore done, whether matched as one or as a task done that names no task.
+  if (source === 'share' && resolveIntent(db, matched, text, now) === 'upkeep_done') return null;
   return source === 'share' && NOT_SHARED.has(matched) ? null : resolveIntent(db, matched, text, now);
 }
 
@@ -60,7 +67,8 @@ function commandOf(db, text, source, now) {
  *   answerNudge(now, { id, verb }, who), quiet(now, body, who) (nudge-store.js, via voice), dayClear(now) (briefing.js: a sentence or null),
  *   wait(now, id, body, who), release(now, id, who) (nudge-store.js waitOn, endWait), loops(now) (loops-store.js readOpenLoops),
  *   changeTask(now, task, body, who, edit) (tasks-store.js changeTask, planned again), memoryAdd(now, body, who) (memory-store.js addMemory),
- *   memories(now, query, filters) (memory-store.js findMemories: read only)
+ *   memories(now, query, filters) (memory-store.js findMemories: read only),
+ *   upkeepDone(now, ids, { at }, who) (upkeep-store.js markDone, a time not after the stored one left), upkeep(now) (readUpkeep: read only)
  * @returns {Promise<{ status: number, body: object, changesFrom?: number }>}   never throws for a valid
  *   request. `changesFrom` (a command): the connection's total of changed rows once the command row
  *   was stored; only what was written after it (a day started) is a change clients need to learn of.
@@ -172,6 +180,8 @@ function commandReply(db, request, capture, duplicate, actor, deps, changesFrom,
       changeTask: (now, task, body, edit) => deps.changeTask(now, task, body, who, edit),
       memoryAdd: (now, body) => deps.memoryAdd(now, { source: SPOKEN_SOURCES.includes(capture.source) ? 'said' : 'typed', ...body }, who),
       memories: deps.memories,
+      // Phase 10: a chore done is dated when it was said (upkeep-store.js markDone, readUpkeep).
+      capturedAt: request.capturedAt, upkeepDone: (now, ids, options) => deps.upkeepDone(now, ids, options, who), upkeep: deps.upkeep,
     });
     const scheduleChanges = commanded === 'day_start' ? dayChanges(db, results[0].action === 'started' && 'day.started')
       : verb ? dayChanges(db, results[0].action !== 'none' && verb) : undefined;

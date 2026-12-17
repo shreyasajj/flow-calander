@@ -159,3 +159,83 @@ describe('the routes', () => {
     assert.equal(items().find((y) => y.id === x.id).last_done_at, null);
   });
 });
+
+describe('a chore said (Task 4)', () => {
+  const sayIt = (text, extra = {}, headers) => server.api('/say', { method: 'POST', body: { text, source: 'voice', wait_ms: 0, ...extra }, headers, auth: !headers });
+  const captureIt = (text, extra = {}, headers) => server.api('/capture', { method: 'POST', body: { text, source: 'voice', wait_ms: 0, ...extra }, headers, auth: !headers });
+  /** Only these items, each due. */
+  const only = async (...names) => {
+    for (const x of items()) await send('DELETE', `/upkeep/${x.id}`);
+    return (await send('POST', '/upkeep', { items: names.map((name) => ({ name, every_days: 3, minutes: 10 })) })).data.items;
+  };
+  const captures = () => look('SELECT id, kind, status, text FROM captures ORDER BY rowid');
+
+  test('two chores said are one act, and "undo that" takes both back; said again, it is answered from its line', async () => {
+    await only('Kitchen', 'Laundry', 'Bathroom');
+    const plans = plan();
+    const before = items();
+    const said = await sayIt('I cleaned the kitchen and did the laundry');
+    assert.equal(said.status, 200);
+    assert.equal(said.data.spoken, 'Kitchen and laundry done.');
+    assert.deepEqual([said.data.results[0].topic, said.data.results[0].action], ['upkeep_done', 'updated']);
+    assert.deepEqual(items().filter((x) => x.last_done_at !== null).map((x) => x.name), ['Kitchen', 'Laundry']);
+    const line = lines().at(-1);
+    assert.deepEqual([line.verb, line.summary, line.actor, line.entity_type], ['upkeep.done', '‘Kitchen’ and ‘Laundry’ done', 'user', null]);
+    assert.ok(line.capture_id);
+    const count = lines().length;
+    const again = await sayIt('I cleaned the kitchen and did the laundry');
+    assert.equal(again.data.spoken, 'I did that a moment ago: ‘Kitchen’ and ‘Laundry’ done. Nothing more was changed.');
+    assert.equal(lines().length, count);
+    const undone = await sayIt('undo that');
+    assert.equal(undone.status, 200);
+    assert.match(undone.data.spoken, /Kitchen/);
+    assert.deepEqual(plain(items()), plain(before));
+    assert.equal(plan(), plans, 'no plan stored by the chore or its undo (UP8)');
+  });
+
+  test('UP14: said three hours ago on a phone that was offline, it is dated then; a time not after the stored one writes nothing', async () => {
+    await only('Kitchen');
+    const then = Date.now() - 3 * 60 * 60 * 1000;
+    const said = await sayIt('I cleaned the kitchen', { captured_at: then });
+    assert.equal(said.status, 200);
+    assert.equal(said.data.results[0].action, 'updated', 'a record of what happened is never too late');
+    assert.equal(items()[0].last_done_at, then);
+    const count = lines().length;
+    const older = await sayIt('the kitchen is clean', { captured_at: then - 60 * 1000 });
+    assert.equal(older.data.spoken, 'Kitchen was already done today. Nothing was changed.');
+    assert.equal(items()[0].last_done_at, then);
+    assert.equal(lines().length, count);
+  });
+
+  test('a capture token records a chore through /api/capture and nothing else new; shared text that reads like a chore is a thought', async () => {
+    await only('Kitchen', 'Trash');
+    const { data: token } = await send('POST', '/tokens', { name: 'Phone', scopes: ['capture'] });
+    const bearer = { Authorization: `Bearer ${token.token}` };
+    const n = captures().length;
+    const chore = await captureIt('I took out the trash', {}, bearer);
+    assert.equal(chore.status, 200);
+    assert.match(chore.data.spoken, /^Trash done\. Next due (?:tomorrow|on [A-Z][a-z]+day|in \d+ days)\.$/);
+    assert.equal(lines().at(-1).actor, `integration:${token.id}`);
+    assert.notEqual(items().find((x) => x.name === 'Trash').last_done_at, null);
+    // Anything else said to /api/capture is kept as before: a question is a thought there.
+    const asked = await captureIt('what needs doing at home', {}, bearer);
+    assert.equal(asked.status, 201);
+    // Shared text is never the owner's command, on either path.
+    const shared = await captureIt('I cleaned the kitchen', { source: 'share' });
+    assert.equal(shared.status, 201);
+    const sharedSaid = await sayIt('The kitchen is clean', { source: 'share' });
+    assert.equal(sharedSaid.status, 201);
+    assert.equal(items().find((x) => x.name === 'Kitchen').last_done_at, null);
+    assert.deepEqual(captures().slice(n).map((c) => c.kind), ['command', 'capture', 'capture', 'capture']);
+  });
+
+  test('"what needs doing at home" stores a command row and nothing else (UP10)', async () => {
+    await only('Kitchen');
+    const rev = await revision();
+    const before = JSON.stringify([items(), lines(), plan()]);
+    const asked = await sayIt('what needs doing at home');
+    assert.equal(asked.data.spoken, 'At home today: kitchen, about 10 minutes.');
+    assert.equal(await revision(), rev);
+    assert.equal(JSON.stringify([items(), lines(), plan()]), before);
+  });
+});
