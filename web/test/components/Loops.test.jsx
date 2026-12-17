@@ -94,6 +94,22 @@ describe('<Loops>', () => {
     expect(within(screen.getByRole('region', { name: 'Side quests' })).getByRole('button', { name: '“Kite”' })).toBeInTheDocument();
   });
 
+  it('review M1: tasks with no time left, in finished projects, and the count in paused ones are shown; a count alone has no list', async () => {
+    const { onOpenTask } = show({ 'GET /open-loops': answer({ groups: [
+      { kind: 'nothing_left', count: 1, items: [{ task_id: 't1', title: 'Tiles' }] },
+      { kind: 'closed_projects', count: 1, items: [{ task_id: 't2', title: 'Paint', project: { id: 'p', name: 'Kitchen', status: 'done' } }] },
+      { kind: 'resting_projects', count: 3, items: [] },
+    ], said: '1 task has no time left and is not marked done: ‘Tiles’. More in Flow.' }) });
+    await userEvent.click(link());
+    await userEvent.click(within(await screen.findByRole('region', { name: 'No time left, not marked done' })).getByRole('button', { name: '“Tiles”' }));
+    expect(onOpenTask).toHaveBeenCalledWith('t1');
+    expect(within(screen.getByRole('region', { name: 'In finished or dropped projects' })).getByRole('button', { name: '“Paint” · in “Kitchen”, finished' })).toBeInTheDocument();
+    const resting = within(screen.getByRole('region', { name: 'In paused projects or ideas' }));
+    expect(resting.getByText('In paused projects or ideas · 3')).toBeInTheDocument();
+    expect(resting.queryByRole('list')).toBeNull();
+    expect(resting.queryByText(/more/)).toBeNull();
+  });
+
   it('asked from outside (?do=loops) it reads at once', async () => {
     const { server } = show({ 'GET /open-loops': answer() }, { asked: 1 });
     expect(await screen.findByText(/^1 date does not fit/)).toBeInTheDocument();

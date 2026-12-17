@@ -1406,7 +1406,7 @@ test('8b: am I forgetting anything and what am I waiting on: read through the se
   const run = (s) => runIntent(db, r(s), { ...deps, text: s });
   const loops = run('am I forgetting anything');
   assert.equal(loops.spoken, answer.said);
-  assert.deepEqual(loops.results[0], { type: 'answer', action: 'found', topic: 'open_loops', items: [], data: { complete: false, unknowns: answer.unknowns, counts: { dates: 0, unplaced: 0, no_room: 0, waiting: 3, inbox: 2, projects: 0 } } });
+  assert.deepEqual(loops.results[0], { type: 'answer', action: 'found', topic: 'open_loops', items: [], data: { complete: false, unknowns: answer.unknowns, counts: { dates: 0, unplaced: 0, no_room: 0, nothing_left: 0, waiting: 3, closed_projects: 0, inbox: 2, projects: 0, resting_projects: 0 } } });
   const list = run('what am I waiting on');
   assert.equal(list.spoken, '3 things wait: ‘Invoice’ on Sam, ‘Review’ until ‘Draft’ is done, and 1 other.');
   assert.deepEqual(list.results[0].data, { count: 3, tasks: ['a', 'b', 'd'] });

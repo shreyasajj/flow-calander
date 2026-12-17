@@ -424,7 +424,9 @@ export function describeLoopsDoubt(unknowns = []) {
 
 const LOOP_GROUPS = {
   dates: 'Dates that do not fit', unplaced: 'With no place in the plan', no_room: 'No room', waiting: 'Waiting', inbox: 'In the inbox', projects: 'Projects',
+  nothing_left: 'No time left, not marked done', closed_projects: 'In finished or dropped projects', resting_projects: 'In paused projects or ideas',
 };
+const CLOSED_WORDS = { done: 'finished', dropped: 'dropped' };
 /** A group of the answer by its kind; one this page does not know by its own word. */
 export const loopGroupTitle = (kind) => LOOP_GROUPS[kind] ?? capitalise(String(kind).replace(/_/g, ' '));
 
@@ -453,14 +455,22 @@ const LOOP_ITEMS = {
     return { text, task_id: x.task_id };
   },
   inbox: (x) => ({ text: `${x.title ? quoted(x.title) : 'An item'} (${x.kind})` }),
+  nothing_left: (x) => ({ text: quoted(x.title), task_id: x.task_id }),
+  closed_projects: (x) => ({
+    text: x.project ? `${quoted(x.title)} · in ${quoted(x.project.name)}, ${CLOSED_WORDS[x.project.status] ?? 'not active'}` : quoted(x.title),
+    task_id: x.task_id,
+  }),
   projects: (x) => (x.mark === 'over_limit'
     ? { text: `${x.active} projects are active; the limit is ${x.limit}.` }
     : { text: `${quoted(x.name)}: ${x.said}`, project_id: x.project_id }),
 };
 /** One item of a group in words, with the task or project it opens: { text, task_id? , project_id? }. */
 export const describeLoopItem = (kind, item, now = Date.now()) => (LOOP_ITEMS[kind] ?? someItem)(item, now);
-/** "and 3 more" when a group holds more than it lists; null when every one is shown. */
-export const moreWords = (group) => (group.count > group.items.length ? `and ${group.count - group.items.length} more` : null);
+/**
+ * "and 3 more" when a group holds more than it lists; null when every one is shown, or when the group
+ * is a count alone (no item listed: its heading says how many).
+ */
+export const moreWords = (group) => (group.items.length && group.count > group.items.length ? `and ${group.count - group.items.length} more` : null);
 
 /**
  * What an active project lacks (`marks`, GET /projects of a server from 8b on), as one quiet line:

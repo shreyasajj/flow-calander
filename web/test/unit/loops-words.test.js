@@ -44,9 +44,19 @@ describe('the answer to "Am I forgetting anything?"', () => {
     expect(describeLoopItem('side_quests', {}, NOW)).toEqual({ text: 'An item' });
   });
 
-  it('says how many more there are, and nothing when every one is shown', () => {
+  it('says how many more there are, and nothing when every one is shown or the group is a count alone', () => {
     expect(moreWords({ count: 8, items: [1, 2, 3, 4, 5] })).toBe('and 3 more');
     expect(moreWords({ count: 5, items: [1, 2, 3, 4, 5] })).toBeNull();
+    expect(moreWords({ count: 3, items: [] })).toBeNull();
+  });
+
+  it('review M1: a task with no time left, one in a finished or dropped project, and the count of those in paused projects are named', () => {
+    expect(['nothing_left', 'closed_projects', 'resting_projects'].map(loopGroupTitle)).toEqual(['No time left, not marked done', 'In finished or dropped projects', 'In paused projects or ideas']);
+    expect(describeLoopItem('nothing_left', { task_id: 't1', title: 'Tiles' }, NOW)).toEqual({ text: '“Tiles”', task_id: 't1' });
+    expect(describeLoopItem('closed_projects', { task_id: 't2', title: 'Paint', project: { id: 'p', name: 'Kitchen', status: 'done' } }, NOW)).toEqual({ text: '“Paint” · in “Kitchen”, finished', task_id: 't2' });
+    expect(describeLoopItem('closed_projects', { task_id: 't2', title: 'Paint', project: { id: 'p', name: 'Kitchen', status: 'dropped' } }, NOW).text).toBe('“Paint” · in “Kitchen”, dropped');
+    expect(describeLoopItem('closed_projects', { task_id: 't2', title: 'Paint', project: { id: 'p', name: 'Kitchen', status: 'archived' } }, NOW).text).toBe('“Paint” · in “Kitchen”, not active');
+    expect(describeLoopItem('closed_projects', { task_id: 't2', title: 'Paint' }, NOW)).toEqual({ text: '“Paint”', task_id: 't2' });
   });
 
   it('no word of the list in any of them', () => {

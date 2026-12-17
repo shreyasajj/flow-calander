@@ -62,8 +62,10 @@ test('every item names a row that exists and is open at that instant, and each c
   project('garden', { name: 'Garden', created_at: at(-21, 9) });
   project('paused', { status: 'paused' });
   project('fresh', { created_at: at(0, 8) });
+  project('fin', { name: 'Kitchen', status: 'done' });
   task('a', { project_id: 'garden', deadline_ts: at(0, 11), deadline_kind: 'hard', duration_minutes: 240 });
   task('b', { project_id: 'paused' });
+  task('k', { project_id: 'fin' });
   task('w', { waiting_on: 'Sam', waiting_since: at(0, 7), follow_up_ts: at(0, 8) });
   task('x', { status: 'done' });
   task('big', { duration_minutes: 60 * 60 });
@@ -74,12 +76,13 @@ test('every item names a row that exists and is open at that instant, and each c
   const answer = readOpenLoops(db, now, deps);
   recount(db, answer, now);
   assert.equal(answer.at, now);
-  assert.deepEqual(answer.homes, { planned: 2, waiting: 1, project_not_active: 1, no_room: 1, nothing_left: 0, unplaced: 0 }, JSON.stringify(answer.groups));
+  assert.deepEqual(answer.homes, { planned: 2, waiting: 1, project_not_active: 2, no_room: 1, nothing_left: 0, unplaced: 0 }, JSON.stringify(answer.groups));
   assert.deepEqual(answer.unknowns, [{ type: 'inbox_open', count: 1 }]);
   assert.deepEqual(answer.groups.map((g) => [g.kind, g.count, g.items.map((x) => x.task_id ?? x.id ?? x.project_id)]),
-    [['dates', 1, ['a']], ['no_room', 2, ['big', 'f1']], ['waiting', 1, ['w']], ['inbox', 2, ['i1', 'i2']], ['projects', 2, ['garden', 'fresh']]]);
+    [['dates', 1, ['a']], ['no_room', 2, ['big', 'f1']], ['waiting', 1, ['w']], ['closed_projects', 1, ['k']], ['inbox', 2, ['i1', 'i2']], ['projects', 2, ['garden', 'fresh']], ['resting_projects', 1, []]]);
+  assert.deepEqual(answer.groups[3].items[0].project, { id: 'fin', name: 'Kitchen', status: 'done' });
   assert.deepEqual(answer.groups[2].items[0].flags, ['follow_up_passed']);
-  assert.equal(answer.groups[4].items[0].said, 'Not touched for 3 weeks.');
+  assert.equal(answer.groups[5].items[0].said, 'Not touched for 3 weeks.');
   // Over the limit is said; a stale plan is an unknown.
   writeProfile(db, { values: { 'projects.active_limit': 1 } }, { now: 0 });
   db.prepare("INSERT INTO kv (key, value) VALUES ('plan_dirty', '1') ON CONFLICT (key) DO UPDATE SET value = '1'").run();

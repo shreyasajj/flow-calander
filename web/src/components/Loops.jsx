@@ -9,13 +9,15 @@ function LoopGroup({ group, now, onOpenTask, onOpenProject }) {
   return (
     <section className="loops-group" aria-label={title}>
       <div className="section-heading">{title} · {group.count}</div>
-      <ul>
-        {group.items.map((item, i) => {
-          const { text, task_id: taskId, project_id: projectId } = describeLoopItem(group.kind, item, now);
-          const open = taskId ? () => onOpenTask(taskId) : projectId ? () => onOpenProject(projectId) : null;
-          return <li key={i}>{open ? <button type="button" className="link-btn" onClick={open}>{text}</button> : text}</li>;
-        })}
-      </ul>
+      {group.items.length > 0 && (
+        <ul>
+          {group.items.map((item, i) => {
+            const { text, task_id: taskId, project_id: projectId } = describeLoopItem(group.kind, item, now);
+            const open = taskId ? () => onOpenTask(taskId) : projectId ? () => onOpenProject(projectId) : null;
+            return <li key={i}>{open ? <button type="button" className="link-btn" onClick={open}>{text}</button> : text}</li>;
+          })}
+        </ul>
+      )}
       {more && <p className="hint">{more}</p>}
     </section>
   );

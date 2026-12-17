@@ -628,4 +628,9 @@ export const MUTATIONS = {
     edits: [['src/intents.js', "said.length >= 2 ? 'whole' : 'part'", "said.length >= 1 ? 'whole' : 'part'"]],
     must: ['8b review H1: an ordinary sentence with one word of a title changes nothing; the whole title or two of its words do'],
   },
+  'a task with no time left is listed nowhere': {
+    file: 'loops.test.js',
+    edits: [['src/loops.js', "    group('nothing_left', tasks", "    null && group('nothing_left', tasks"]],
+    must: ['review M1: no open task is left out of the answer, and nothing is said to be open-free unless every open task is planned'],
+  },
 };

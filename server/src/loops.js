@@ -9,8 +9,13 @@ import { MARKS, WAITING_LONG_DAYS } from './portfolio.js';
 const DAY = 24 * 60 * 60 * 1000;
 /** The homes of an open task, in the order the first that holds is taken. */
 export const HOMES = ['planned', 'waiting', 'project_not_active', 'no_room', 'nothing_left', 'unplaced'];
-/** The groups of the answer, in their order. */
-export const GROUPS = ['dates', 'unplaced', 'no_room', 'waiting', 'inbox', 'projects'];
+/**
+ * The groups of the answer, in their order. Every open task that is not planned is in one of them, or
+ * is counted in `resting_projects` (review M1): the answer never says nothing is open while one is.
+ */
+export const GROUPS = ['dates', 'unplaced', 'no_room', 'nothing_left', 'waiting', 'closed_projects', 'inbox', 'projects', 'resting_projects'];
+/** A project in one of these states is over: its open tasks are listed, each one a loop to close. */
+const CLOSED = new Set(['project_done', 'project_dropped']);
 /** The most items a group lists (its count is the true one). */
 export const ITEMS_MAX = 5;
 /** The most words of the answer said; it stays under 60. */
@@ -72,6 +77,7 @@ export function loopsOf(facts) {
     };
   }).sort((a, b) => rank(a) - rank(b) || (a.since ?? Infinity) - (b.since ?? Infinity) || (a.task_id < b.task_id ? -1 : 1));
   const firstMark = (p) => MARKS.slice(0, 4).map((k) => p.marks.find((m) => m.kind === k)).find(Boolean) ?? p.marks.find((m) => m.kind === 'nearly_done');
+  const resting = tasks.filter((t) => homeById.get(t.id) === 'project_not_active' && !CLOSED.has(facts.notPlanned.get(t.id).reason)).length;
   const marked = facts.projects.filter((p) => p.marks.length).map((p) => ({ p, m: firstMark(p) }))
     .sort((a, b) => (a.m.kind === 'nearly_done') - (b.m.kind === 'nearly_done'));
   const groups = [
@@ -80,12 +86,19 @@ export function loopsOf(facts) {
     }))),
     group('unplaced', unplaced.map((t) => ({ task_id: t.id, title: t.title, created_at: t.created_at }))),
     group('no_room', tasks.filter((t) => facts.noRoom.has(t.id)).map((t) => ({ task_id: t.id, title: t.title, short_minutes: facts.noRoom.get(t.id) }))),
+    group('nothing_left', tasks.filter((t) => homeById.get(t.id) === 'nothing_left').map((t) => ({ task_id: t.id, title: t.title }))),
     group('waiting', waiting),
+    group('closed_projects', tasks.filter((t) => homeById.get(t.id) === 'project_not_active' && CLOSED.has(facts.notPlanned.get(t.id).reason)).map((t) => {
+      const why = facts.notPlanned.get(t.id);
+      return { task_id: t.id, title: t.title, project: { ...why.project, status: why.reason.replace(/^project_/, '') } };
+    })),
     facts.inbox.count ? { kind: 'inbox', count: facts.inbox.count, items: facts.inbox.items.slice(0, ITEMS_MAX) } : null,
     group('projects', [
       ...(facts.over ? [{ mark: 'over_limit', active: facts.over.active, limit: facts.over.limit }] : []),
       ...marked.map(({ p, m }) => ({ project_id: p.id, name: p.name, mark: m.kind, said: m.said })),
     ]),
+    // Paused projects and ideas hold their tasks on purpose: one count, no list.
+    resting ? { kind: 'resting_projects', count: resting, items: [] } : null,
   ].filter(Boolean);
   const answer = { at: now, complete: unknowns.length === 0, unknowns, groups, homes };
   return { ...answer, said: loopsWords(answer, now) };
@@ -115,6 +128,9 @@ function groupWords(g, now) {
     case 'dates': return `${count(g.count, 'date does', 'dates do')} not fit: ${name(x.title)}, ${dayOf(x.deadline_ts, now)}.`;
     case 'unplaced': return `${count(g.count, 'task has', 'tasks have')} no place in the plan: ${name(x.title)}.`;
     case 'no_room': return `${count(g.count, 'task finds', 'tasks find')} no room: ${name(x.title)}.`;
+    case 'nothing_left': return `${count(g.count, 'task has', 'tasks have')} no time left and ${g.count === 1 ? 'is' : 'are'} not marked done: ${name(x.title)}.`;
+    case 'closed_projects': return `${count(g.count, 'open task is in a finished or dropped project', 'open tasks are in finished or dropped projects')}: ${name(x.title)}.`;
+    case 'resting_projects': return `${count(g.count, 'task is', 'tasks are')} in paused projects or ideas.`;
     case 'waiting': {
       const what = [x.on ? `on ${String(x.on).slice(0, 30)}` : '', x.after ? `until ${name(x.after.title)} is done` : ''].filter(Boolean).join(' and ');
       return `${count(g.count, 'thing waits', 'things wait')}, the first ${name(x.title)}${what ? ` ${what}` : ''}.`;
@@ -129,13 +145,14 @@ const words = (s) => s.split(/\s+/).filter(Boolean).length;
 /**
  * The answer in words, under 60: with unknowns, first "I cannot be sure:" and each in a few words;
  * then the first item of at most three groups, in order, with their counts; "More in Flow." when
- * anything was left out. With nothing unknown and no group: "Nothing I know of is open. N tasks are
- * planned."
+ * anything was left out. With nothing unknown, no group and every open task planned: "Nothing I know
+ * of is open. N tasks are planned." (review M1: never while an open task is not planned).
  */
 export function loopsWords({ unknowns, groups, homes }, now) {
   const parts = [];
+  const open = Object.values(homes).reduce((a, b) => a + b, 0);
   if (unknowns.length) parts.push(`I cannot be sure: ${list(unknowns.map(unknownWords))}.`);
-  else if (!groups.length) return `Nothing I know of is open. ${count(homes.planned, 'task is', 'tasks are')} planned.`;
+  else if (!groups.length && homes.planned === open) return `Nothing I know of is open. ${count(homes.planned, 'task is', 'tasks are')} planned.`;
   let said = 0;
   let left = false;
   for (const g of groups) {

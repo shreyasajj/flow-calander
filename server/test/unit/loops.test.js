@@ -25,6 +25,19 @@ test('each home in its order: planned, waiting, a project not active, no room, n
   assert.deepEqual(HOMES, ['planned', 'waiting', 'project_not_active', 'no_room', 'nothing_left', 'unplaced']);
 });
 
+test('review M1: no open task is left out of the answer, and nothing is said to be open-free unless every open task is planned', () => {
+  const project = (id, status) => ({ reason: `project_${status}`, project: { id, name: id.toUpperCase() } });
+  const tasks = [task('a'), task('spent', { done_minutes: 60 }), task('d1'), task('d2'), task('p1'), task('i1'), task('i2')];
+  const notPlanned = new Map([['d1', project('fin', 'done')], ['d2', project('gone', 'dropped')], ['p1', project('rest', 'paused')], ['i1', project('idea', 'idea')], ['i2', project('idea', 'idea')]]);
+  const a = loopsOf(facts({ tasks, planned: new Set(['a']), notPlanned }));
+  assert.deepEqual([a.complete, a.homes.nothing_left, a.homes.project_not_active], [true, 1, 5]);
+  assert.deepEqual(a.groups.map((g) => [g.kind, g.count, g.items.map((x) => x.task_id)]), [['nothing_left', 1, ['spent']], ['closed_projects', 2, ['d1', 'd2']], ['resting_projects', 3, []]]);
+  assert.deepEqual(a.groups[1].items[0], { task_id: 'd1', title: 'd1', project: { id: 'fin', name: 'FIN', status: 'done' } });
+  assert.ok(!a.said.includes('Nothing I know of is open'), a.said);
+  assert.equal(a.said, '1 task has no time left and is not marked done: ‘spent’. 2 open tasks are in finished or dropped projects: ‘d1’. 3 tasks are in paused projects or ideas. More in Flow.');
+  assert.equal(loopsOf(facts({ tasks: [task('spent', { done_minutes: 60 })] })).said, '1 task has no time left and is not marked done: ‘spent’.');
+});
+
 test('complete only with no unknown and nothing unplaced; the answer with nothing open', () => {
   const planned = loopsOf(facts({ tasks: [task('a'), task('b')], planned: new Set(['a', 'b']) }));
   assert.deepEqual([planned.complete, planned.unknowns, planned.groups, planned.homes.planned], [true, [], [], 2]);
@@ -58,7 +71,7 @@ test('groups in order, empty ones left out, five items and the true count', () =
   assert.deepEqual(a.groups[3], { kind: 'inbox', count: 7, items: a.groups[3].items });
   assert.deepEqual(a.groups[0].items[0], { task_id: 't1', title: 't1', deadline_ts: NOW + DAY, deadline_kind: 'hard', short_minutes: 30, waiting: false });
   assert.deepEqual(a.groups[2].items, [{ task_id: 't0', title: 't0', short_minutes: 45 }]);
-  assert.equal(GROUPS.length, 6);
+  assert.equal(GROUPS.length, 9);
   assert.match(a.said, /^I cannot be sure: 6 tasks have no place in the plan\. 1 date does not fit: ‘t1’, tomorrow\. 6 tasks have no place in the plan: ‘t7’\. 1 task finds no room: ‘t0’\. More in Flow\.$/);
 });
 
@@ -104,7 +117,10 @@ test('under 60 words whatever is given; no word of the list; begins "I cannot be
     const f = facts({
       tasks, waits,
       planned: new Set(tasks.filter(() => rnd() < 0.4).map((t) => t.id)),
-      notPlanned: new Map(tasks.filter((t) => waits.has(t.id) && rnd() < 0.7).map((t) => [t.id, { reason: 'waiting' }])),
+      notPlanned: new Map(tasks.flatMap((t) => {
+        if (waits.has(t.id)) return rnd() < 0.7 ? [[t.id, { reason: 'waiting' }]] : [];
+        return rnd() < 0.2 ? [[t.id, { reason: pick(['project_done', 'project_dropped', 'project_paused', 'project_idea']), project: { id: 'p', name: pick(titles) } }]] : [];
+      })),
       noRoom: new Map(tasks.filter(() => rnd() < 0.15).map((t) => [t.id, 30])),
       unknowns: [
         ...(rnd() < 0.3 ? [{ type: 'captures_pending', count: 1 + Math.floor(rnd() * 3) }] : []), ...(rnd() < 0.2 ? [{ type: 'inbox_open', count: 2 }] : []),
