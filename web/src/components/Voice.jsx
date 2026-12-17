@@ -11,6 +11,16 @@ const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 // The words the rule reads as the answer to a question it asked (server naming.js `chosen`).
 const ORDINALS = ['the first one', 'the second one', 'the third one'];
 const LAPSED = 'That question is no longer open. Nothing was changed.';
+/**
+ * A reply as the thread shows it: where an Undo button or the options' buttons are shown, the sentence
+ * that tells a listener to say the same is left out (fewer things to read). Spoken, it is kept.
+ */
+const shownWords = (spoken, undo, asking) => {
+  let words = spoken;
+  if (undo) words = words.replace(/\s*Say ‘undo that’[^.]*\./, '');
+  if (asking) words = words.replace(/\s*Say ‘the first one’[^.]*\./, '');
+  return words;
+};
 /** Above an answer the server marks as the model's (review B2): Flow did not check it. */
 const MODEL_READING = 'The model\'s reading, not checked';
 /** An option of the rule's question as a button shows it: its title, and what tells it apart from one of the same title (a server from the 9a review on). */
@@ -276,8 +286,10 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
     }
     if (ask !== askRef.current || reply.not_command) return ask !== askRef.current;
     if (speakReplies) speak(reply.spoken);
-    setMessages((m) => [...m, { role: 'user', content: shown, rule: true }, { role: 'assistant', content: reply.spoken, rule: true, journal: undoableLine(reply) }]);
-    setQuestion(reply.follow_up?.expects === 'choice' && Array.isArray(reply.follow_up.options) ? reply.follow_up : null);
+    const journal = undoableLine(reply);
+    const asking = reply.follow_up?.expects === 'choice' && Array.isArray(reply.follow_up.options) ? reply.follow_up : null;
+    setMessages((m) => [...m, { role: 'user', content: shown, rule: true }, { role: 'assistant', content: shownWords(reply.spoken, journal, asking), rule: true, journal }]);
+    setQuestion(asking);
     setText('');
     finalRef.current = '';
     setBusy(false);

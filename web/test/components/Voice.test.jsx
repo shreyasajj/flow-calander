@@ -934,6 +934,30 @@ describe('<VoiceModal> the rule first (a server from 9a on, can.assistant)', () 
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
+  it('fewer things to read: a line with Undo, or a question with its buttons, is shown without the words that say the same; spoken, they are kept', async () => {
+    speech.getSpeakReplies.mockReturnValue(true);
+    const options = [{ n: 1, type: 'task', id: 't3', title: 'Report draft' }, { n: 2, type: 'task', id: 't9', title: 'Report review' }];
+    const question = said('Which one: ‘Report draft’ or ‘Report review’? Say ‘the first one’ or ‘the second one’.',
+      [{ type: 'answer', action: 'none', topic: 'focus_start', items: [], data: { asked: true } }],
+      { follow_up: { question: 'Which one?', expects: 'choice', until: Date.now() + 120000, options } });
+    const lapsedQuestion = said('Which one: ‘A’ or ‘B’? Say ‘the first one’ or ‘the second one’.', [{ type: 'answer', action: 'none', topic: 'focus_start', items: [] }]);
+    const replies = [DEFERRED, question, lapsedQuestion];
+    installFakeServer({ routes: { 'POST /say': () => replies.shift() } });
+    render(<VoiceModal canAssistant onChanged={vi.fn()} onClose={vi.fn()} onResult={vi.fn()} />);
+    await ask('move report to friday');
+    const deferred = (await screen.findByText(/will not be planned before Friday/)).closest('.chat-msg');
+    expect(deferred).toHaveTextContent(/^‘Write report’ will not be planned before Friday\.\s*Undo$/);
+    expect(speech.speak).toHaveBeenCalledWith('‘Write report’ will not be planned before Friday. Say ‘undo that’ to go back.');
+    await userEvent.type(screen.getByRole('textbox'), 'start working on report');
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }));
+    expect(await screen.findByText('Which one: ‘Report draft’ or ‘Report review’?')).toHaveClass('chat-msg', 'assistant');
+    expect(speech.speak).toHaveBeenLastCalledWith('Which one: ‘Report draft’ or ‘Report review’? Say ‘the first one’ or ‘the second one’.');
+    // Without buttons (no follow_up the page can read) the words stay.
+    await userEvent.type(screen.getByRole('textbox'), 'start working on a');
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }));
+    expect(await screen.findByText('Which one: ‘A’ or ‘B’? Say ‘the first one’ or ‘the second one’.')).toBeInTheDocument();
+  });
+
   it('a question shows its options; a button answers it with the words the rule reads, and the thread shows the title', async () => {
     const options = [{ n: 1, type: 'task', id: 't3', title: 'Report draft' }, { n: 2, type: 'task', id: 't9', title: 'Report review' }];
     const question = said('Which one: ‘Report draft’ or ‘Report review’? Say ‘the first one’ or ‘the second one’.',
