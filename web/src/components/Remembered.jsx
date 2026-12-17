@@ -7,11 +7,13 @@ const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 const failed = (e, what) => (e instanceof TypeError ? OFFLINE : `Couldn't ${what}: ${e.message}`);
 /** A project that is finished or dropped is not offered to file under. */
 const CLOSED = new Set(['done', 'dropped']);
+/** The most one search returns (the server's RECALL_MAX); more than that are counted (review M1). */
+const SEARCH_LIMIT = 20;
 
 /** The day a memory was kept: the date with its year, the same whatever the clock says. */
 export const memoryDay = (ts) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 
-/** One memory: its words, its day, Decision when it is one, its project; Edit, Delete, and More. */
+/** One memory: its words, its day, Decision when it is one, its project; Edit, Delete, and More (its project, Forget). */
 function MemoryRow({ memory, projects, onChanged }) {
   const [editing, setEditing] = useState(null); // the words being changed, or null
   const [more, setMore] = useState(false);
@@ -57,9 +59,6 @@ function MemoryRow({ memory, projects, onChanged }) {
       </span>
       {more && editing === null && (
         <div className="memory-more">
-          <button type="button" className="btn small" onClick={() => change({ kind: decision ? 'note' : 'decision' })}>
-            {decision ? 'Make it a note' : 'Make it a decision'}
-          </button>
           <label>
             File under
             <select value={memory.project_id ?? ''} onChange={(e) => change({ project_id: e.target.value || null })}>
@@ -86,8 +85,8 @@ function MemoryRow({ memory, projects, onChanged }) {
 /**
  * Remembered (a server from 9a on, `can.memory`): what the owner told Flow to keep, word for word,
  * newest first. One field to remember more, one to find (the server's word match), and each memory
- * with Edit, Delete (the undo line offers it back) and under More: decision or note, the project it
- * is filed under, and Forget for good (a second press; not undoable). `projects`: the page's list.
+ * with Edit, Delete (the undo line offers it back) and under More: the project it is filed under, and
+ * Forget for good (a second press; not undoable). `projects`: the page's list.
  * `focusAdd`: opened to remember something (?do=remember). `changed`: moved by the page after an
  * undo, so the list is read again.
  */
@@ -115,8 +114,8 @@ export default function Remembered({ projects = [], focusAdd = false, changed = 
       return undefined;
     }
     const id = setTimeout(() => {
-      get(`/memories?q=${encodeURIComponent(words)}`).then(
-        (r) => { if (mine === asked.current) { setFound(r.memories); setSearchError(''); } },
+      get(`/memories?q=${encodeURIComponent(words)}&limit=${SEARCH_LIMIT}`).then(
+        (r) => { if (mine === asked.current) { setFound(r); setSearchError(''); } },
         (e) => { if (mine === asked.current) setSearchError(failed(e, 'search')); },
       );
     }, SEARCH_PAUSE_MS);
@@ -147,7 +146,8 @@ export default function Remembered({ projects = [], focusAdd = false, changed = 
     }
   };
 
-  const shown = found ?? page?.memories ?? [];
+  const shown = found?.memories ?? page?.memories ?? [];
+  const beyond = found ? (found.count ?? found.memories.length) - found.memories.length : 0;
   const changedHere = () => setTick((n) => n + 1);
   return (
     <div className="remembered">
@@ -160,9 +160,10 @@ export default function Remembered({ projects = [], focusAdd = false, changed = 
       <input type="search" aria-label="Find" placeholder="Find…" value={query} onChange={(e) => setQuery(e.target.value)} />
       {searchError && <div className="error">{searchError}</div>}
       {failedToLoad && <p className="hint">Couldn't load what is remembered.</p>}
-      {found?.length === 0 && <p className="hint">Nothing remembered matches that.</p>}
+      {found?.memories.length === 0 && <p className="hint">Nothing remembered matches that.</p>}
       {found === null && page?.memories.length === 0 && <p className="hint">Nothing remembered yet. Say or type “remember that …”, or write it here.</p>}
       {shown.length > 0 && <ul className="memory-list">{shown.map((m) => <MemoryRow key={`${m.id}:${m.updated_at}`} memory={m} projects={projects} onChanged={changedHere} />)}</ul>}
+      {beyond > 0 && <p className="hint">{beyond} more match. Add a word to find them.</p>}
       {found === null && page && page.memories.length < page.count && (
         <button type="button" className="btn small" onClick={earlier}>Show earlier</button>
       )}

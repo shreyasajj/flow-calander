@@ -36,7 +36,9 @@ describe('<Remembered>', () => {
   });
 
   it('a day is the date with its year, whatever the clock says', () => {
-    expect(memoryDay(DEC3)).toBe(new Date(DEC3).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }));
+    // Review L11: judged against the words themselves, in the two English orders a machine may use.
+    expect(['Dec 3, 2026', '3 Dec 2026']).toContain(memoryDay(DEC3));
+    expect(['Dec 9, 2026', '9 Dec 2026']).toContain(memoryDay(DEC9));
   });
 
   it('nothing remembered yet says how to remember something', async () => {
@@ -81,6 +83,24 @@ describe('<Remembered>', () => {
     expect(await screen.findByText('Nothing remembered matches that.')).toBeInTheDocument();
     await userEvent.clear(screen.getByRole('searchbox', { name: 'Find' }));
     expect(await screen.findByText('We rent the bigger van.')).toBeInTheDocument();
+  });
+
+  it('review M1: a search asks for as many as the server gives; all it found are listed; more than that are counted', async () => {
+    const many = (n) => Array.from({ length: n }, (_, i) => memory({ id: `f${i}`, text: `Van note ${i}.`, created_at: DEC9 - i, updated_at: DEC9 - i }));
+    const { server } = setup({ routes: { 'GET /memories': (req) => {
+      const q = new URL(req.url).searchParams.get('q');
+      if (q === null) return { memories: LIST, count: 2 };
+      return q === 'van' ? { memories: many(8), count: 8 } : { memories: many(20), count: 23 };
+    } } });
+    await screen.findByText('We rent the bigger van.');
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Find' }), 'van');
+    expect(await screen.findByText('Van note 7.')).toBeInTheDocument();
+    expect(screen.getAllByRole('listitem')).toHaveLength(8);
+    expect(screen.queryByText(/more match/)).toBeNull();
+    expect(new URL(server.calls.find((c) => new URL(c.url).searchParams.has('q')).url).searchParams.get('limit')).toBe('20');
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Find' }), ' note');
+    expect(await screen.findByText('3 more match. Add a word to find them.')).toBeInTheDocument();
+    expect(screen.getAllByRole('listitem')).toHaveLength(20);
   });
 
   it('a search that fails says so', async () => {
@@ -138,21 +158,19 @@ describe('<Remembered>', () => {
     expect(await screen.findByText('Couldn\'t change it: Text is too long')).toBeInTheDocument();
   });
 
-  it('under More: a note made a decision and back, and filed under an open project or none', async () => {
+  it('under More: filed under an open project or none; a decision stays marked, with no button to change its kind', async () => {
     const { server } = setup({ routes: { 'PATCH /memories/m1': { memory: memory(), journal: null }, 'PATCH /memories/m2': { memory: memory(), journal: null } } });
     await screen.findByText('We rent the bigger van.');
-    await userEvent.click(within(row('The stopcock is under the sink.')).getByRole('button', { name: 'More' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Make it a decision' }));
     await userEvent.click(within(row('We rent the bigger van.')).getByRole('button', { name: 'More' }));
-    await userEvent.click(within(row('We rent the bigger van.')).getByRole('button', { name: 'Make it a note' }));
+    expect(screen.queryByRole('button', { name: /Make it a/ })).toBeNull();
     const fileUnder = within(row('We rent the bigger van.')).getByRole('combobox', { name: 'File under' });
     // Open projects only: a finished one is not offered.
     expect(within(fileUnder).getAllByRole('option').map((o) => o.textContent)).toEqual(['No project', 'Launch', 'Garden']);
     expect(fileUnder).toHaveValue('p1');
     await userEvent.selectOptions(fileUnder, 'p2');
     await userEvent.selectOptions(fileUnder, '');
-    expect(sent(server, 'PATCH', '/memories/m1').map((c) => c.body)).toEqual([{ kind: 'decision' }]);
-    expect(sent(server, 'PATCH', '/memories/m2').map((c) => c.body)).toEqual([{ kind: 'note' }, { project_id: 'p2' }, { project_id: null }]);
+    expect(sent(server, 'PATCH', '/memories/m1')).toEqual([]);
+    expect(sent(server, 'PATCH', '/memories/m2').map((c) => c.body)).toEqual([{ project_id: 'p2' }, { project_id: null }]);
   });
 
   it('Delete is one tap and the undo line offers it back; reading again after an undo elsewhere', async () => {
