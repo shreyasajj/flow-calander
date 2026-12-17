@@ -190,7 +190,7 @@ function Tick({ item, disabled, onDone }) {
  * "At home", a tick for each of today's few and their minutes; beside it, plainly, what is past its
  * longest gap (two named, then "and N more"). Nothing due and something done: "At home: done for today."; nothing at all: no line. A
  * tick shows the server's reading at once, until Today is read again; the undo line offers it back.
- * Offline the ticks are off and say so.
+ * Offline the ticks are off, with no line about it (review L10).
  */
 function HomeLine({ upkeep, offline, onChanged }) {
   const [ticked, setTicked] = useState(null); // { from: the reading ticked on, upkeep: the server's reading after }
