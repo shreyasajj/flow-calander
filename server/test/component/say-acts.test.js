@@ -647,6 +647,25 @@ describe('a tired day, said (Phase 10 Task 7)', () => {
     const pause = await sayIt('I need a break');
     assert.equal(pause.data.results[0].topic, 'focus_pause');
     assert.equal(look("SELECT state FROM focus_sessions WHERE open = 1")[0].state, 'paused');
+    // Review L4: paused, either sentence says so, writes nothing and takes no time off; running, "I'm
+    // not ready" pauses it as "I need a break" does.
+    const events = () => look('SELECT COUNT(*) AS n FROM events')[0].n;
+    const state = () => look('SELECT state FROM focus_sessions WHERE open = 1')[0].state;
+    const noEvents = events();
+    const pausedSaid = async (text) => {
+      const count = actions().length;
+      const again = await sayIt(text);
+      assert.deepEqual([again.data.results[0].topic, again.data.results[0].action], ['focus_pause', 'none'], text);
+      assert.match(again.data.spoken, /^‘Write the chapter’ is paused since .+\. Nothing was changed\.$/, text);
+      assert.deepEqual([actions().length, events(), state()], [count, noEvents, 'paused'], text);
+    };
+    await pausedSaid("I'm not ready yet");
+    assert.equal((await send('POST', '/focus/resume')).status, 200);
+    const ready = await sayIt("I'm not ready");
+    assert.deepEqual([ready.data.results[0].topic, ready.data.results[0].action, state(), events()], ['focus_pause', 'updated', 'paused', noEvents]);
+    assert.equal((await send('POST', '/focus/resume')).status, 200);
+    assert.equal((await send('POST', '/focus/pause')).status, 200);
+    await pausedSaid('I need a break');
     await send('POST', '/focus/abandon');
   });
 

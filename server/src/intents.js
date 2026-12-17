@@ -298,8 +298,8 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
     return found?.task || found?.why === 'many' ? intent : null;
   }
   if (intent === 'project_pause' && ON_HOLD.test(sentence)) return projectRows(db).some((p) => nameFit(plainWords(p.name), sentence.match(ON_HOLD)[1]) === 'whole') ? intent : null;
-  // Phase 10: "I need a break" in a running session pauses it.
-  if (intent === 'time_off' && open?.state === 'running' && sentence === 'i need a break') return 'focus_pause';
+  // Phase 10: "I need a break" and "I'm not ready" in a session pause it; paused, they say so (review L4).
+  if (intent === 'time_off' && open && BREAK.test(sentence)) return 'focus_pause';
   if (intent === 'time_for') return open?.state === 'running' && EXTEND.test(sentence) && !/\boff\b/.test(sentence) ? 'focus_extend' : intent;
   // Phase 9: a reference is always answered (even with nothing to refer to: never a thought); a name
   // only when it fits a task whole; a filing only when a project is named whole.
@@ -850,6 +850,10 @@ const FOCUS_VERBS = { focus_done: 'complete', focus_stop: 'stop', focus_pause: '
 function focusAnswer(db, intent, text, deps) {
   const { now } = deps;
   const none = (spoken, data = null) => ({ spoken, topic: intent, action: 'none', items: [], data });
+  // A break said while the session is paused: it is paused, nothing more (review L4).
+  const paused = intent === 'focus_pause' && BREAK.test(normalizeUtterance(text))
+    ? db.prepare("SELECT f.paused_at, t.title FROM focus_sessions f JOIN tasks t ON t.id = f.task_id WHERE f.open = 1 AND f.state = 'paused'").get() : null;
+  if (paused) return none(`${q(paused.title)} is paused since ${sayTime(paused.paused_at)}. ${UNCHANGED}`);
   let out;
   try {
     if (intent === 'focus_start') {

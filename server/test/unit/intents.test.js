@@ -1830,13 +1830,18 @@ test('Phase 10: each sentence of R-18-04 is recognised, and its near misses are 
     assert.equal(matchIntent(s), null, s);
   }
   assert.equal(matchIntent("I'm awake"), 'day_start');
-  // With a session running, "I need a break" pauses it; "not ready" is time off still.
+  // With a session running or paused, "I need a break" and "not ready" are the session's (review L4).
   const { db, task } = setup();
   const id = task('Report');
   db.prepare("INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, until, settled_at, created_at) VALUES ('s1', ?, 'running', 1, ?, ?, ?, ?, ?)").run(id, NOW - 60000, NOW + 3600000, NOW + 3600000, NOW, NOW);
   assert.equal(resolveIntent(db, 'time_off', 'I need a break', NOW), 'focus_pause');
-  assert.equal(resolveIntent(db, 'time_off', "I'm not ready yet", NOW), 'time_off');
+  assert.equal(resolveIntent(db, 'time_off', "I'm not ready yet", NOW), 'focus_pause');
   assert.equal(resolveIntent(db, 'time_off', 'clear the next hour', NOW), 'time_off');
+  db.prepare("UPDATE focus_sessions SET state = 'paused', paused_at = ?").run(NOW - 30000);
+  assert.equal(resolveIntent(db, 'time_off', 'I need a break', NOW), 'focus_pause');
+  assert.equal(runIntent(db, 'focus_pause', { now: NOW, text: "I'm not ready", focus: () => assert.fail('nothing is asked of the session') }).spoken, '‘Report’ is paused since 12:59 PM. Nothing was changed.');
+  db.prepare('UPDATE focus_sessions SET open = 0').run();
+  assert.equal(resolveIntent(db, 'time_off', 'I need a break', NOW), 'time_off');
 });
 
 /** A next action for the energy answers: one task, no alternatives. */
