@@ -51,7 +51,7 @@ const sha256 = (value) => createHash('sha256').update(value).digest('hex');
  * (health, sign-in, federation, the feed) and the allow-list itself.
  */
 const PROTECTED = [
-  ['GET', '/projects'], ['POST', '/projects'], ['PATCH', '/projects/x'], ['DELETE', '/projects/x'],
+  ['GET', '/projects'], ['POST', '/projects'], ['PATCH', '/projects/x'], ['DELETE', '/projects/x'], ['GET', '/open-loops'],
   // Checkpoints and the resume (8a): a say token adds a checkpoint only through POST /say.
   ['GET', '/checkpoints'], ['POST', '/checkpoints'], ['PATCH', '/checkpoints/x'], ['DELETE', '/checkpoints/x'], ['GET', '/resume'],
   ['GET', '/tasks'], ['POST', '/tasks'], ['PATCH', '/tasks/x'], ['DELETE', '/tasks/x'],

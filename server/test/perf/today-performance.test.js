@@ -12,12 +12,13 @@ import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { readToday, readObligations } from '../../src/today.js';
 import { listProjects } from '../../src/projects-store.js';
+import { readOpenLoops } from '../../src/loops-store.js';
 import { scenario, ids, withinBudget } from '../support/plan-corpus.js';
 
 const hours = (days, start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: days.includes(d), start, end }]));
 const SETTINGS = { horizonDays: 30, workHours: hours(['mon', 'tue', 'wed', 'thu', 'fri'], '09:00', '17:00'), personalHours: hours(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], '18:00', '22:00') };
 
-test('today for 200 tasks over 30 days is composed within 30 ms, the whole list of obligations within 150, the 40 projects within Today\'s 30', (t) => {
+test('today for 200 tasks over 30 days is composed within 30 ms, the whole list of obligations within 150, the 40 projects within Today\'s 30, the open loops within twice Today', (t) => {
   const input = scenario(1, { tasks: 200, events: 60, horizonDays: 30, with: { hard: 0.5 } });
   const db = new Database(':memory:');
   migrate(db, MIGRATIONS);
@@ -38,11 +39,15 @@ test('today for 200 tasks over 30 days is composed within 30 ms, the whole list 
   input.tasks.forEach((t, i) => { for (const k of [0, 1]) note.run(`c${i}-${k}`, t.id, `p${i % 40}`, input.now - (i + k) * 60000, input.now - (i + k) * 60000); });
   const deps = { getSettings: () => SETTINGS, refreshSeries: () => {}, makeId: ids('id'), emit: () => {} };
   replan(db, 'test', input.now, deps);
-  if (!withinBudget(t, 'Today', () => readToday(db, input.now, deps), 30, { quiet: 18.5 }).judged) return;
+  const today = withinBudget(t, 'Today', () => readToday(db, input.now, deps), 30, { quiet: 18.5 });
+  if (!today.judged) return;
   // The whole list checks more of its starts with the planner (obligations.js), and still within 150 ms.
   withinBudget(t, 'the list of obligations', () => readObligations(db, input.now, deps), 150, { runs: 5, quiet: 37 });
   // 8a: GET /api/projects reads within Today's budget. 8b (Task 18): with waiting_tasks, next_block_at
   // and the marks, recorded on the quiet machine at 0.39–0.40 ms against 8a's 0.35–0.37 (2026-12-17);
   // a doubling of that fails.
   withinBudget(t, 'the list of projects', () => listProjects(db, input.now), 30, { quiet: 0.4 });
+  // 8b (Task 14): GET /api/open-loops holds one Today reading and the list of projects; within twice
+  // the Today reading measured beside it.
+  withinBudget(t, 'the open loops', () => readOpenLoops(db, input.now, deps), () => 2 * today.lowest);
 });

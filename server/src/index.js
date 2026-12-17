@@ -28,6 +28,7 @@ import { installJournal } from './routes/journal.js';
 import { installFocus } from './routes/focus.js';
 import { installNudges } from './routes/nudges.js';
 import { installProjects } from './routes/projects.js';
+import { installLoops } from './routes/loops.js';
 import { addCheckpoint, changeProject, releaseTaskNotes, withNotPlanned } from './projects-store.js';
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
 import { resetMyDay } from './reset.js';
@@ -230,6 +231,7 @@ function waitEdit(existing, next) {
 
 // ---------- Projects ----------
 installProjects(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
+installLoops(app, { db, deps: planDeps, now: () => Date.now() });
 
 // ---------- Tasks ----------
 app.get('/api/tasks', (req, res) => {
