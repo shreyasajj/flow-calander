@@ -118,7 +118,9 @@ function Starter({ starter, onAdded }) {
     // An interval left as the list has it keeps its longest gap; a changed one lets the server set it.
     const items = chosen.map(([r]) => {
       const every = Number(r.every);
-      return { name: r.name, every_days: every, ...(every === r.every_days ? { max_days: r.max_days } : {}), minutes: Number(r.mins) };
+      // Its first due day, spread by the server's list (a newer server), kept while it is inside the interval.
+      const dueIn = Number.isInteger(r.due_in_days) && r.due_in_days < every ? { due_in_days: r.due_in_days } : {};
+      return { name: r.name, every_days: every, ...(every === r.every_days ? { max_days: r.max_days } : {}), minutes: Number(r.mins), ...dueIn };
     });
     try {
       await post('/upkeep', { items });

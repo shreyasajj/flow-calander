@@ -445,14 +445,13 @@ test('every rule is judged on the cases it was judged on before', (t) => {
 
 /**
  * Floors, a little under the measured run (in parentheses). 20 seeds keep the file under 500 MB peak
- * (M2: 466 MB); below the plan's asks, by that ceiling: by route 150 asked, two items 40, dated back
+ * (M2: 468 MB); below the plan's asks, by that ceiling: by route 150 asked, two items 40, dated back
  * 40, rollovers 100, lows ended by the rollover 30 and by a sentence 30. A task won only in the task
  * forms since review M1, and half the tasks made hold the name in part (review M2): 30 asked, 17 seen.
  */
 const FLOORS = {
-  'done by route': 134 /* 155 */, 'done by sentence': 115 /* 133 */, 'two items': 41 /* 48 */, 'off the list': 16 /* 19 */, 'in part': 23 /* 27 */,
-  'names nothing': 24 /* 28 */, 'task won': 14 /* 17 */, 'dated back': 33 /* 38 */, 'second done': 68 /* 79 */, 'past readings': 308 /* 355 */,
-  'longer than budget': 1070 /* 1231 */, rollovers: 73 /* 85 */, 'lows said': 57 /* 66 */, 'low ended by the rollover': 16 /* 19 */,
-  'low ended by a sentence': 18 /* 21 */, undos: 49 /* 57 */, 'chore over a task': 29 /* 34 */, 'task in part': 34 /* 40 */,
-  'ticks judged for the past line': 113 /* 130 */,
+  'done by route': 132 /* 152 */, 'done by sentence': 107 /* 123 */, 'two items': 40 /* 47 */, 'off the list': 15 /* 18 */, 'in part': 22 /* 26 */,
+  'names nothing': 22 /* 26 */, 'task won': 17 /* 20 */, 'dated back': 30 /* 35 */, 'second done': 69 /* 80 */, 'past readings': 312 /* 359 */,
+  'longer than budget': 903 /* 1039 */, rollovers: 71 /* 82 */, 'lows said': 57 /* 66 */, 'low ended by the rollover': 15 /* 18 */, 'low ended by a sentence': 20 /* 24 */,
+  undos: 48 /* 56 */, 'chore over a task': 40 /* 47 */, 'task in part': 39 /* 45 */, 'ticks judged for the past line': 96 /* 111 */,
 };

@@ -266,10 +266,31 @@ test('across a daylight-saving change a day is a day', () => {
 test('the starter list\'s load is within the default budget', () => {
   assert.equal(STARTER.length, 10);
   assert.ok(loadOf(STARTER) <= BUDGET_DEFAULT, `${loadOf(STARTER)}`);
-  assert.equal(loadOf(STARTER), 25);
+  assert.equal(loadOf(STARTER), 24);
   for (const x of STARTER) assert.ok(!validItem({ ...x, max_days: x.max_days }).fields, x.name);
+  // Every starter item fits the default budget, so none is past its gap for want of room (review M4).
+  assert.ok(STARTER.every((x) => x.minutes <= BUDGET_DEFAULT), JSON.stringify(STARTER.filter((x) => x.minutes > BUDGET_DEFAULT)));
+  // Spread over the first days, each before its interval runs out: day one is not all of them.
+  assert.ok(STARTER.every((x) => Number.isInteger(x.due_in_days) && x.due_in_days >= 0 && x.due_in_days < x.every_days), 'due_in_days');
+  assert.ok(STARTER.filter((x) => x.due_in_days === 0).length <= 3);
   assert.equal(loadOf([{ minutes: 10, every_days: 3 }, { minutes: 5, every_days: 3 }, { minutes: 60, every_days: 1, paused: 1 }]), 5, 'a whole number is not rounded up; paused counts nothing');
   assert.equal(loadOf([]), 0);
+});
+
+test('review M4: sixty days of the starter list, the session done each day, never leave anything past its gap', () => {
+  const made = Date.UTC(2030, 0, 14, 9);
+  // As the store adds them: an item first due in N days is counted from the start of that owner's day.
+  let items = STARTER.map((x, i) => ({ id: `s${i}`, note: '', paused: 0, last_done_at: null, ...x,
+    created_at: x.due_in_days ? Date.parse(`${addDays('2030-01-14', x.due_in_days)}T04:00:00Z`) : made }));
+  const first = sessionOf(items, '2030-01-14', BUDGET_DEFAULT, ROLL);
+  assert.equal(listWords(first), 'At home today: trash and dishes, about 10 minutes.');
+  for (let d = 0; d < 60; d++) {
+    const today = addDays('2030-01-14', d);
+    const s = sessionOf(items, today, BUDGET_DEFAULT, ROLL);
+    assert.deepEqual(s.past, [], `${today}: ${listWords(s)}`);
+    const done = new Set(ids(s.session));
+    items = items.map((x) => (done.has(x.id) ? { ...x, last_done_at: Date.parse(`${today}T18:00:00Z`) } : x));
+  }
 });
 
 test('an item\'s fields: the limits, the default of at most, and a change judged against the row', () => {
@@ -342,8 +363,10 @@ test('the sentences, as said', () => {
   const laundry = { id: 'l', name: 'Laundry', minutes: 20 };
   const deep = { id: 'x', name: 'Deep clean', minutes: 60 };
   assert.equal(listWords(s([trash, dishes])), 'At home today: trash and dishes, about 10 minutes.');
-  assert.equal(listWords(s([trash], [deep])), 'At home today: trash, about 5 minutes. Past its longest gap: deep clean, about an hour.');
-  assert.equal(listWords(s([], [deep])), 'Past its longest gap: deep clean, about an hour.');
+  assert.equal(listWords(s([trash], [deep])), 'At home today: trash, about 5 minutes. Past its longest gap: deep clean.');
+  assert.equal(listWords(s([], [deep])), 'Past its longest gap: deep clean.');
+  // At most two named, and no minutes for what is past (review M4).
+  assert.equal(listWords(s([], [deep, laundry, trash, dishes])), 'Past its longest gap: deep clean, laundry and 2 more.');
   assert.equal(listWords(s([])), NOTHING_DUE);
   assert.equal(NOTHING_DUE, 'Nothing at home needs doing today.');
   assert.equal(listWords(null), 'Nothing is set up to keep up at home. Add it in Flow under Tasks, Home.');

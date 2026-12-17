@@ -4,10 +4,10 @@
 // stored (upkeep.js). Takes db, now and deps; never imports ./db.js.
 import { act } from './journal.js';
 import { profileValues } from './profile.js';
-import { dayOf } from './day-windows.js';
+import { dayOf, daySpan } from './day-windows.js';
 import { plainWords } from './naming.js';
 import { q, list } from './words.js';
-import { sessionOf, loadOf, ordered, withStates, validItem, STARTER, LIMITS } from './upkeep.js';
+import { sessionOf, loadOf, ordered, withStates, validItem, addDays, STARTER, LIMITS } from './upkeep.js';
 
 export class UpkeepError extends Error {
   /** code: 'invalid' | 'not_found' | 'taken' | 'full' | 'before' | 'future'; status; fields? */
@@ -100,12 +100,14 @@ export function addItems(db, now, body, who, deps) {
   });
   if (Object.keys(fields).length) throw new UpkeepError('taken', 'An item of that name is already kept', { fields });
   if (existing.length + values.length > LIMITS.items) throw new UpkeepError('full', `At most ${LIMITS.items} things are kept up at home`, { fields: { items: 'full' } });
-  const made = values.map((v) => ({ note: '', paused: false, ...v, id: deps.makeId() }));
+  const { today, rollover } = settingsOf(db, now);
+  // An item first due in N days is counted from the start of that owner's day, as if made then (review M4).
+  const made = values.map(({ due_in_days: dueIn, ...v }) => ({ note: '', paused: false, ...v, id: deps.makeId(), counted: dueIn ? daySpan(addDays(today, dueIn), rollover).from : now }));
   const summary = made.length === 1 ? `${q(made[0].name)} added` : `${made.length} things to keep up at home added`;
   const { journal } = act(db, { actor: who.actor, captureId: who.captureId, verb: 'upkeep.add', summary, entity: made.length === 1 ? { type: 'upkeep', id: made[0].id } : undefined }, () => {
     const insert = db.prepare(`INSERT INTO upkeep_items (${COLUMNS}) VALUES (@id, @name, @every_days, @max_days, @minutes, @note, @paused, NULL, @created_at, @updated_at)`);
     // One moment for all, kept in the order given by rowid.
-    for (const x of made) insert.run({ ...x, paused: x.paused ? 1 : 0, created_at: now, updated_at: now });
+    for (const { counted, ...x } of made) insert.run({ ...x, paused: x.paused ? 1 : 0, created_at: counted, updated_at: now });
   }, clock(deps, now));
   return { items: made.map((x) => viewOf(db, now, rowOf(db, x.id))), journal };
 }

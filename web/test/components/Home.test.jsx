@@ -26,7 +26,7 @@ describe('<Home>', () => {
     const rows = await screen.findAllByRole('checkbox');
     expect(rows).toHaveLength(10);
     expect(rows.every((c) => c.checked)).toBe(true);
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Deep clean' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Plants' }));
     await userEvent.click(screen.getByRole('checkbox', { name: 'Appliance care' }));
     const every = screen.getByRole('spinbutton', { name: 'Kitchen: every … days' });
     await userEvent.clear(every);
@@ -37,10 +37,11 @@ describe('<Home>', () => {
     const posts = server.calls.filter((c) => c.method === 'POST');
     expect(posts).toHaveLength(1);
     const sent = posts[0].body.items;
-    expect(sent.map((x) => x.name)).toEqual(['Dishes', 'Kitchen', 'Laundry', 'Bedroom', 'Vacuuming', 'Bathroom', 'Trash', 'Tidying']);
-    // A changed interval lets the server set its longest gap; an unchanged one keeps the list's.
-    expect(sent[1]).toEqual({ name: 'Kitchen', every_days: 4, minutes: 10 });
-    expect(sent[2]).toEqual({ name: 'Laundry', every_days: 7, max_days: 10, minutes: 30 });
+    expect(sent.map((x) => x.name)).toEqual(['Dishes', 'Trash', 'Kitchen', 'Tidying', 'Laundry', 'Vacuuming', 'Bathroom', 'Bedroom']);
+    // A changed interval lets the server set its longest gap; an unchanged one keeps the list's. The
+    // first due day the list spreads goes with each (review M4).
+    expect(sent[2]).toEqual({ name: 'Kitchen', every_days: 4, minutes: 10, due_in_days: 1 });
+    expect(sent[4]).toEqual({ name: 'Laundry', every_days: 7, max_days: 10, minutes: 30, due_in_days: 4 });
     expect(await screen.findByText(/8 things to keep up at home added/)).toBeInTheDocument();
     expect(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' })).toBeInTheDocument();
     expect(await screen.findAllByRole('button', { name: 'Done' })).toHaveLength(8);
@@ -50,7 +51,7 @@ describe('<Home>', () => {
   it('a starter row refused is said at its row; nothing ticked adds nothing', async () => {
     installFakeServer({ routes: {
       'GET /upkeep': upkeepList(),
-      'POST /upkeep': refused(400, 'invalid', { 'items.1.every_days': 'invalid' }, 'The items were not added'),
+      'POST /upkeep': refused(400, 'invalid', { 'items.4.every_days': 'invalid' }, 'The items were not added'),
     } });
     render(<Home refresh={() => {}} />);
     await screen.findAllByRole('checkbox');
@@ -58,9 +59,9 @@ describe('<Home>', () => {
     await userEvent.clear(screen.getByRole('spinbutton', { name: 'Laundry: every … days' }));
     await userEvent.type(screen.getByRole('spinbutton', { name: 'Laundry: every … days' }), '999');
     await userEvent.click(screen.getByRole('button', { name: 'Add these' }));
-    // Index 1 of what was sent (Dishes was left out) is Laundry.
+    // Index 4 of what was sent (Dishes was left out) is Laundry.
     expect(within(screen.getByRole('checkbox', { name: 'Laundry' }).closest('li')).getByText('1 to 365 days.')).toBeInTheDocument();
-    for (const name of ['Kitchen', 'Laundry', 'Bedroom', 'Vacuuming', 'Bathroom', 'Trash', 'Tidying', 'Deep clean', 'Appliance care']) {
+    for (const name of ['Trash', 'Kitchen', 'Plants', 'Tidying', 'Laundry', 'Vacuuming', 'Bathroom', 'Bedroom', 'Appliance care']) {
       await userEvent.click(screen.getByRole('checkbox', { name }));
     }
     expect(screen.getByRole('button', { name: 'Add these' })).toBeDisabled();

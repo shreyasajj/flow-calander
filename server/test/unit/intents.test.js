@@ -1810,7 +1810,7 @@ test('Phase 10: "what needs doing at home" in each state of the list; it writes 
   assert.equal(due.spoken, 'At home today: kitchen and laundry, about 20 minutes.');
   assert.deepEqual([due.results[0].topic, due.results[0].action, due.results[0].items], ['upkeep_list', 'found', []]);
   db.prepare('INSERT INTO upkeep_items (id, name, every_days, max_days, minutes, created_at, updated_at) VALUES (?, ?, 30, 45, 60, 1, 1)').run('u9', 'Deep clean');
-  assert.equal(ask('what needs doing at home').spoken, 'At home today: kitchen and laundry, about 20 minutes. Past its longest gap: deep clean, about an hour.');
+  assert.equal(ask('what needs doing at home').spoken, 'At home today: kitchen and laundry, about 20 minutes. Past its longest gap: deep clean.');
   db.prepare('UPDATE upkeep_items SET last_done_at = ?').run(NOW);
   assert.equal(ask('what needs doing at home').spoken, 'Nothing at home needs doing today.');
 });

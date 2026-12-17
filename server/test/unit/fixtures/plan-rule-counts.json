@@ -4906,12 +4906,12 @@
  },
  "upkeep UTC": {
   "UP6 one act, the owner's, back whole": [
-   1033,
-   "6af01b6d614f"
+   1025,
+   "c98a9ae251b3"
   ],
   "UP8 the plan is untouched": [
-   976,
-   "78517367c617"
+   971,
+   "c8c65f411237"
   ],
   "UP1 within the budget": [
    1600,
@@ -4926,103 +4926,103 @@
    "8f8609502761"
   ],
   "EN5 low ends with the owner's day, by itself": [
-   1754,
-   "143e7613a71f"
+   1753,
+   "7da9eed4e1b8"
   ],
   "EN8 only the owner says how the day feels": [
    1600,
    "898152b88907"
   ],
   "UP9 named whole, by a verb of the list, every part": [
-   264,
-   "7864359ba240"
+   258,
+   "b58d69c993fd"
   ],
   "UP14 said offline, dated when said": [
-   133,
-   "961052be800f"
+   123,
+   "691793f5f6f6"
   ],
   "UP5 the date moves": [
-   133,
-   "961052be800f"
+   123,
+   "691793f5f6f6"
   ],
   "UP16 a tick never lengthens the past line": [
-   130,
-   "a22d66f61f31"
+   111,
+   "ccb91c41a9c7"
   ],
   "UP4 a tick removes and never adds": [
-   335,
-   "d962a293e4bb"
+   325,
+   "c6ce3e031e63"
   ],
   "UP7 nothing speaks or acts by itself": [
-   158,
-   "4acc2c93d80c"
+   160,
+   "f6d15be90cf1"
   ],
   "EN4 low moves nothing": [
-   135,
-   "d28ec9aa1812"
+   139,
+   "586a79536b06"
   ],
   "tally done by route": [
-   155
+   152
   ],
   "tally done by sentence": [
-   133
+   123
   ],
   "tally two items": [
-   48
+   47
   ],
   "tally off the list": [
-   19
+   18
   ],
   "tally in part": [
-   27
+   26
   ],
   "tally names nothing": [
-   28
+   26
   ],
   "tally task won": [
-   17
+   20
   ],
   "tally dated back": [
-   38
+   35
   ],
   "tally second done": [
-   79
+   80
   ],
   "tally past readings": [
-   355
+   359
   ],
   "tally longer than budget": [
-   1231
+   1039
   ],
   "tally rollovers": [
-   85
+   82
   ],
   "tally lows said": [
    66
   ],
   "tally low ended by the rollover": [
-   19
+   18
   ],
   "tally low ended by a sentence": [
-   21
+   24
   ],
   "tally undos": [
-   57
+   56
   ],
   "tally readings": [
    1600
   ],
   "tally short of free time": [
-   392
+   393
   ],
   "tally chore over a task": [
-   34
+   47
   ],
   "tally task in part": [
-   40
+   45
   ],
   "tally ticks judged for the past line": [
-   130
+   111
   ]
  },
  "waiting UTC": {

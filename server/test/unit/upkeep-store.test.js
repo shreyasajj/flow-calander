@@ -64,11 +64,17 @@ test('ten items are one act; one bad item writes none; two items of one name as 
     [400, 'invalid', { 'items.3.name': 'invalid', 'items.3.every_days': 'invalid' }]);
   assert.deepEqual(refused(() => addItems(db, NOON, { items: [STARTER[0], { ...STARTER[1], name: 'dishes!' }] }, who, deps)), [409, 'taken', { 'items.1.name': 'taken' }]);
   assert.deepEqual(refused(() => addItems(db, NOON, { items: [] }, who, deps)), [400, 'invalid', { items: 'invalid' }]);
+  // First due in 0 to every_days − 1 days, a whole number.
+  for (const due of [-1, 3, 1.5, '1']) assert.deepEqual(refused(() => addItems(db, NOON, { name: 'Hall', every_days: 3, minutes: 5, due_in_days: due }, who, deps)), [400, 'invalid', { due_in_days: 'invalid' }], String(due));
   assert.deepEqual(refused(() => addItems(db, NOON, { items: 'x' }, who, deps)), [400, 'invalid', { items: 'invalid' }]);
   assert.deepEqual(refused(() => addItems(db, NOON, { items: Array.from({ length: 21 }, (_, i) => ({ name: `Thing ${i}`, every_days: 1, minutes: 5 })) }, who, deps)), [400, 'invalid', { items: 'invalid' }]);
   assert.deepEqual([rows().length, lines().length], [0, 0], 'none written');
   const { items, journal } = addItems(db, NOON, { items: STARTER }, who, deps);
   assert.equal(items.length, 10);
+  // Spread over the first days (review M4): day one asks for trash and dishes only.
+  assert.deepEqual(items.filter((x) => x.state === 'due').map((x) => x.name).sort(), ['Dishes', 'Trash']);
+  assert.deepEqual(items.map((x) => [x.name, x.state, x.due_day]).find(([n]) => n === 'Laundry'), ['Laundry', 'fresh', '2030-01-11']);
+  assert.deepEqual(readUpkeep(db, NOON).session.map((x) => x.name), ['Trash', 'Dishes']);
   assert.equal(journal.summary, '10 things to keep up at home added');
   assert.deepEqual(lines().map((l) => [l.verb, l.entity_type]), [['upkeep.add', null]]);
   assert.deepEqual(refused(() => addItems(db, NOON, { name: 'Dishes', every_days: 1, minutes: 5 }, who, deps)), [409, 'taken', { name: 'taken' }]);
@@ -131,7 +137,7 @@ test('several done are one act and one undo; no write here plans, nor does its u
   const before = JSON.stringify(rows());
   const plansBefore = plans();
   const done = markDone(db, NOON, items.map((x) => x.id), {}, who, { ...deps, ...planDeps });
-  assert.deepEqual([done.journal.summary, done.today.budget_minutes], ['‘Dishes’, ‘Kitchen’ and ‘Laundry’ done', 30]);
+  assert.deepEqual([done.journal.summary, done.today.budget_minutes], ['‘Dishes’, ‘Trash’ and ‘Kitchen’ done', 30]);
   assert.deepEqual(lines().filter((l) => l.verb === 'upkeep.done').map((l) => l.entity_type), [null]);
   // Taken back hours later, when a plan made then would differ: no plan is stored.
   undo(db, done.journal.id, NOON + 5 * H, { ...planDeps, actor: 'user' });

@@ -701,6 +701,12 @@ describe('<Today> at home, and a tired day (a server from Phase 10 on, can.upkee
     rerender(<Today today={home(upkeepToday({ session: [], session_minutes: 0, past: [deep] }))} canUpkeep onOpenTask={() => {}} />);
     expect(screen.queryByRole('group', { name: 'At home' })).toBeNull();
     expect(screen.getByRole('group', { name: 'Past its longest gap' })).toBeInTheDocument();
+    // At most two named, then how many more (review M4).
+    const more = ['Windows', 'Garage', 'Attic'].map((name, i) => ({ id: `p${i}`, name, minutes: 20 }));
+    rerender(<Today today={home(upkeepToday({ past: [deep, ...more] }))} canUpkeep onOpenTask={() => {}} />);
+    const four = screen.getByRole('group', { name: 'Past its longest gap' });
+    expect(within(four).getAllByRole('checkbox')).toHaveLength(2);
+    expect(four).toHaveTextContent('Past its longest gap: Deep clean · 1 hWindows · 20 min and 2 more');
   });
 
   it('done for today says so; nothing kept up, or nothing due and nothing done: no line', () => {

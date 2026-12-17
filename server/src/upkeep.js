@@ -16,13 +16,15 @@ export const BUDGET_DEFAULT = 25;
 export const BRIEF_NAMED = 2;
 
 /**
- * The starter list: name, every N days, at most M days, minutes. Its load (loadOf) is within the
- * default budget (a test holds it).
+ * The starter list: name, every N days, at most M days, minutes, and in how many days it is first due.
+ * Its load (loadOf) is within the default budget, every item fits that budget (none is past its gap
+ * for want of room), and the first due days are spread, so day one is trash and dishes, not ten things
+ * at once (review M4; tests hold all three, and sixty days of it with the session done each day).
  */
 export const STARTER = [
-  ['Dishes', 1, 2, 5], ['Kitchen', 3, 6, 10], ['Laundry', 7, 10, 20], ['Bedroom', 7, 14, 10], ['Vacuuming', 7, 14, 15],
-  ['Bathroom', 7, 14, 20], ['Trash', 3, 5, 5], ['Tidying', 4, 8, 10], ['Deep clean', 30, 45, 60], ['Appliance care', 90, 120, 30],
-].map(([name, every, max, minutes]) => ({ name, every_days: every, max_days: max, minutes }));
+  ['Dishes', 1, 2, 5, 0], ['Trash', 3, 5, 5, 0], ['Kitchen', 3, 6, 10, 1], ['Plants', 3, 6, 5, 2], ['Tidying', 4, 8, 10, 3],
+  ['Laundry', 7, 10, 20, 4], ['Vacuuming', 7, 14, 15, 5], ['Bathroom', 7, 14, 20, 6], ['Bedroom', 7, 14, 10, 2], ['Appliance care', 90, 120, 20, 30],
+].map(([name, every, max, minutes, dueIn]) => ({ name, every_days: every, max_days: max, minutes, due_in_days: dueIn }));
 
 /** A day's name ('YYYY-MM-DD') as a number of days, and back: calendar arithmetic, never milliseconds of a local day. */
 const dayNumber = (day) => {
@@ -150,6 +152,12 @@ export function validItem(body, { partial = false, current = null } = {}) {
     if (typeof body.paused !== 'boolean') fields.paused = 'invalid';
     else value.paused = body.paused;
   }
+  // When it is first due, in days from today (an item added; the starter list spreads its first days):
+  // 0 to every_days − 1. Not a column: the store counts the item from that day (review M4).
+  if (!partial && given('due_in_days')) {
+    if (!integer(body.due_in_days, 0, (value.every_days ?? 1) - 1)) fields.due_in_days = 'invalid';
+    else if (body.due_in_days) value.due_in_days = body.due_in_days;
+  }
   const every = value.every_days ?? current?.every_days;
   if (given('max_days')) {
     if (!integer(body.max_days, 1, LIMITS.max)) fields.max_days = 'invalid';
@@ -185,7 +193,12 @@ export function listWords(today) {
   if (!today) return NOTHING_SET_UP;
   const parts = [];
   if (today.session.length) parts.push(`At home today: ${names(today.session)}, ${aboutWords(today.session_minutes)}.`);
-  if (today.past.length) parts.push(`Past its longest gap: ${names(today.past)}, ${aboutWords(today.past.reduce((s, x) => s + x.minutes, 0))}.`);
+  // At most two named, then how many more; no minutes for what is past (review M4).
+  if (today.past.length) {
+    const shown = today.past.slice(0, BRIEF_NAMED);
+    const more = today.past.length - shown.length;
+    parts.push(`Past its longest gap: ${list([...shown.map((x) => lower(x.name)), ...(more ? [`${more} more`] : [])])}.`);
+  }
   return parts.length ? parts.join(' ') : NOTHING_DUE;
 }
 

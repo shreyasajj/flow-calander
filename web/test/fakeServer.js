@@ -112,9 +112,9 @@ export function upkeepToday(over = {}) {
 
 /** The starter list GET /upkeep offers while nothing is kept up (server/src/upkeep.js STARTER). */
 export const UPKEEP_STARTER = [
-  ['Dishes', 1, 2, 5], ['Kitchen', 3, 6, 10], ['Laundry', 7, 10, 20], ['Bedroom', 7, 14, 10], ['Vacuuming', 7, 14, 15],
-  ['Bathroom', 7, 14, 20], ['Trash', 3, 5, 5], ['Tidying', 4, 8, 10], ['Deep clean', 30, 45, 60], ['Appliance care', 90, 120, 30],
-].map(([name, every, max, minutes]) => ({ name, every_days: every, max_days: max, minutes }));
+  ['Dishes', 1, 2, 5, 0], ['Trash', 3, 5, 5, 0], ['Kitchen', 3, 6, 10, 1], ['Plants', 3, 6, 5, 2], ['Tidying', 4, 8, 10, 3],
+  ['Laundry', 7, 10, 20, 4], ['Vacuuming', 7, 14, 15, 5], ['Bathroom', 7, 14, 20, 6], ['Bedroom', 7, 14, 10, 2], ['Appliance care', 90, 120, 20, 30],
+].map(([name, every, max, minutes, dueIn]) => ({ name, every_days: every, max_days: max, minutes, due_in_days: dueIn }));
 
 /** One item as GET /upkeep lists it (a server from Phase 10 on): Kitchen, every 3 days, due today. `over` changes any field. */
 export function upkeepItem(over = {}) {

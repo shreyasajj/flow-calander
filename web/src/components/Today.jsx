@@ -174,6 +174,9 @@ function TakeOff({ now, canTake = false, onChanged, onTired }) {
   );
 }
 
+/** How many items past their longest gap are named on Today; the rest are counted (review M4). */
+const PAST_NAMED = 2;
+
 /** One thing kept up at home, as a tick: its name and minutes. Ticked, it is done (POST /upkeep/:id/done). */
 function Tick({ item, disabled, onDone }) {
   return (
@@ -187,7 +190,7 @@ function Tick({ item, disabled, onDone }) {
 /**
  * What is due at home today (a server from Phase 10 on, `can.upkeep`), under the next action: one line,
  * "At home", a tick for each of today's few and their minutes; beside it, plainly, what is past its
- * longest gap. Nothing due and something done: "At home: done for today."; nothing at all: no line. A
+ * longest gap (two named, then "and N more"). Nothing due and something done: "At home: done for today."; nothing at all: no line. A
  * tick shows the server's reading at once, until Today is read again; the undo line offers it back.
  * Offline the ticks are off and say so.
  */
@@ -222,7 +225,8 @@ function HomeLine({ upkeep, offline, onChanged }) {
       )}
       {words.past.length > 0 && (
         <div className="today-home" role="group" aria-label="Past its longest gap">
-          <span className="hint">Past its longest gap:</span> {words.past.map(tick)}
+          <span className="hint">Past its longest gap:</span> {words.past.slice(0, PAST_NAMED).map(tick)}
+          {words.past.length > PAST_NAMED && <span className="hint"> and {words.past.length - PAST_NAMED} more</span>}
         </div>
       )}
       {offline && <p className="hint">Ticks need a connection.</p>}

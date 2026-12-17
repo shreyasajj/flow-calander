@@ -81,7 +81,7 @@ describe('the routes', () => {
     assert.equal(lines().length, lineCount + 1, 'one act');
     const list = (await send('GET', '/upkeep')).data;
     assert.equal(list.starter, undefined, 'not offered once something exists');
-    assert.deepEqual([list.items.length, list.load_minutes], [10, 25]);
+    assert.deepEqual([list.items.length, list.load_minutes], [10, 24]);
     // Everything is due the day it is made: the session is the most due that fit 25 minutes.
     assert.ok(list.today.session_minutes <= 25 && list.today.session.length > 0);
     assert.equal(plan(), plans, 'no plan stored');
