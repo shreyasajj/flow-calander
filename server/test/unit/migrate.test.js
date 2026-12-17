@@ -980,3 +980,36 @@ test('016 adds four columns and two indexes and changes no row', () => {
   assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 16)).applied, [], 'once');
   db.close();
 });
+
+// ---------- migration 17: memories (Phase 9 Task 1) ----------
+
+test('migration 17 adds one empty table and changes no other row', () => {
+  const db = atEleven();
+  migrate(db, MIGRATIONS.slice(0, 16));
+  db.prepare("INSERT INTO projects (id, name, created_at) VALUES ('p17', 'Flow', 2)").run();
+  db.prepare("INSERT INTO tasks (id, title, status, project_id, created_at) VALUES ('w1', 'Report', 'todo', 'p17', 3), ('w2', 'Draft', 'done', NULL, 4)").run();
+  db.prepare("UPDATE tasks SET waiting_on = 'Sam', waiting_since = 5 WHERE id = 'w1'").run();
+  const before = snapshot(db);
+  assert.ok(before.rows.tasks.length >= 2 && before.rows.projects.length >= 1);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 17)).applied, ['memories']);
+  const after = snapshot(db);
+  const { memories, ...rest } = after.rows;
+  assert.deepEqual(memories, [], 'one empty table');
+  // A checksum of every other table: every row, every column, as it was.
+  assert.deepEqual(rest, before.rows);
+  const made = after.schema.filter((x) => !before.schema.some((y) => y.name === x.name)).map((x) => `${x.type} ${x.name}`).sort();
+  assert.deepEqual(made, ['index memories_created', 'index memories_project', 'index sqlite_autoindex_memories_1', 'table memories',
+    'trigger journal_memories_delete', 'trigger journal_memories_insert', 'trigger journal_memories_update']);
+  assert.deepEqual(columns(db, 'memories'), ['id', 'kind', 'text', 'project_id', 'capture_id', 'source', 'created_at', 'updated_at']);
+  assert.deepEqual(db.prepare("SELECT value FROM profile WHERE key LIKE 'memor%'").all(), [], 'no profile key');
+  // The defaults, and the project a memory is filed under is let go when the project goes.
+  db.prepare("INSERT INTO memories (id, text, project_id, created_at, updated_at) VALUES ('m', 'The stopcock is under the sink', (SELECT id FROM projects LIMIT 1), 1, 1)").run();
+  assert.deepEqual(db.prepare("SELECT kind, source FROM memories WHERE id = 'm'").get(), { kind: 'note', source: 'typed' });
+  db.pragma('foreign_keys = ON');
+  db.prepare('DELETE FROM projects WHERE id = (SELECT project_id FROM memories WHERE id = ?)').run('m');
+  assert.equal(db.prepare("SELECT project_id FROM memories WHERE id = 'm'").get().project_id, null);
+  assert.match(db.prepare('EXPLAIN QUERY PLAN SELECT id FROM memories ORDER BY created_at').all().map((r) => r.detail).join(' '), /memories_created/);
+  assert.equal(schemaVersion(db), 17);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 17)).applied, [], 'once');
+  db.close();
+});

@@ -235,3 +235,14 @@ test('a session row: its start and its delete leave an image; an update of it re
   assert.deepEqual(changes(db).map((c) => [c.tbl, c.row_id, c.op]), [['focus_sessions', 'f1', 'insert'], ['focus_sessions', 'f1', 'delete'], ['tasks', 't1', 'delete']]);
   assert.equal(changes(db)[1].before.state, 'ended');
 });
+
+test('every column of memories is in its triggers (Phase 9 Task 1)', () => {
+  const db = fresh();
+  assert.deepEqual(JOURNALED.memories, { key: 'id', ops: ['insert', 'update', 'delete'] });
+  const columns = columnsOf(db, 'memories');
+  assert.deepEqual(columns, ['id', 'kind', 'text', 'project_id', 'capture_id', 'source', 'created_at', 'updated_at']);
+  for (const op of ['insert', 'update', 'delete']) {
+    const { sql } = installed(db).find((t) => t.name === `journal_memories_${op}`);
+    for (const column of columns) assert.ok(sql.includes(`'${column}', `), `memories ${op}: ${column}`);
+  }
+});

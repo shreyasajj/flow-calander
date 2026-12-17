@@ -39,6 +39,9 @@ export const JOURNALED = {
   // What the owner says when stopping (8a): each added, changed or removed in an act of its own, or
   // with the project or task it goes with.
   checkpoints: { key: 'id', ops: ['insert', 'update', 'delete'] },
+  // What the owner said to remember (Phase 9): added, changed and deleted each as an act; a line
+  // about one holds none of its words, only its images do (forgetting removes those).
+  memories: { key: 'id', ops: ['insert', 'update', 'delete'] },
 };
 
 /** A table's columns, in order. */
