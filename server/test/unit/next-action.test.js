@@ -336,3 +336,13 @@ test('easyNow: the light tasks that can be done now, of the time now, in the tie
   const work = input({ tasks: [call, mail], now: at(0, 10) });
   assert.deepEqual(easyNow(work, p, obligationsOf(work, p)).map((t) => t.id), ['mail'], 'in work hours, work');
 });
+
+test('tired: a planned block that gave way is the first alternative even when its minimum block no longer fits before what comes next (EN7, found by the energy corpus)', () => {
+  const design = task('design', { title: 'Design', duration_minutes: 180, min_chunk_minutes: 120 });
+  const meeting = { id: 'm', title: 'Meeting', start_ts: at(0, 11, 30), end_ts: at(0, 12, 30) };
+  const p = plan({ blocks: [block('d1', 'design', at(0, 9), at(0, 11, 30))] });
+  const r = both(input({ tasks: [design, mail], events: [meeting], now: at(0, 10, 30) }), p);
+  assert.deepEqual([r.off.task_id, terms(r.off)], ['design', ['planned_now']]);
+  assert.deepEqual([r.on.task_id, r.on.reason[0].term], ['mail', 'easy_now']);
+  assert.deepEqual([r.on.alternatives[0]?.task_id, r.on.alternatives[0]?.reason, r.on.alternatives[0]?.until], ['design', r.off.reason, r.off.until]);
+});

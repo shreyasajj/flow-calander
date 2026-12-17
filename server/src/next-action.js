@@ -167,16 +167,16 @@ export function nextAction(input, plan, obligations, freedom, energy = {}) {
   const easy = low && plannedNow && !light(plannedNow) && plannedNow.deadline_ts == null && !plannedOwed
     ? input.tasks.filter((t) => own(t) && light(t) && doable(t)).sort(tie)[0]
     : undefined;
-  if (easy) {
-    const first = [[plannedNow, nowReason(plannedNow)], ...owed.map((o) => [taskById.get(o.id), owedReason(o)])];
-    return { ...asTask(easy, [{ term: 'easy_now' }, ...plannedReason(easy)]), alternatives: alternativesTo(easy.id, first) };
-  }
   if (plannedNow) {
     let end = current.end_ts;
     for (const b of [...plan.blocks].sort((a, c) => a.start_ts - c.start_ts)) if (b.task_id === current.task_id && b.start_ts === end) end = b.end_ts;
     const until = Math.min(end, untilFor(plannedNow) ?? end);
     const first = owed.map((o) => [taskById.get(o.id), owedReason(o)]);
-    return { kind: 'task', task_id: plannedNow.id, title: plannedNow.title, until, minutes: minutesTo(until), reason: nowReason(plannedNow), alternatives: alternativesTo(plannedNow.id, first) };
+    const block = { kind: 'task', task_id: plannedNow.id, title: plannedNow.title, until, minutes: minutesTo(until), reason: nowReason(plannedNow) };
+    // The block, as it would have been said, is the first alternative, whether or not its minimum
+    // block still fits before what comes next (it is running: rung 5 holds it all the same).
+    if (easy) return { ...asTask(easy, [{ term: 'easy_now' }, ...plannedReason(easy)]), alternatives: [block, ...alternativesTo(easy.id, first).filter((a) => a.task_id !== plannedNow.id)].slice(0, 2) };
+    return { ...block, alternatives: alternativesTo(plannedNow.id, first) };
   }
 
   // 6. Fixed work hours with nothing planned now.
