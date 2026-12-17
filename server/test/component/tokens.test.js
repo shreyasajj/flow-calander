@@ -235,6 +235,12 @@ describe('what a token may do', () => {
       assert.equal(status, 200, text);
       assert.deepEqual([data.results[0].topic, data.results[0].action], [topic, 'updated'], text);
     }
+    // And (9a, Decision 9) something remembered, and heard again.
+    for (const [text, topic, action] of [['remember that the stopcock is under the sink', undefined, 'created'], ['what do I know about the stopcock', 'memory_find', 'found']]) {
+      const { status, data } = await as(token, '/say', { method: 'POST', body: { text } });
+      assert.equal(status, 200, text);
+      assert.deepEqual([data.results[0].topic, data.results[0].action], [topic, action], text);
+    }
     for (const title of ['Paint the door', 'Paint the door']) await post('/tasks', { title, duration_minutes: 30 });
     const asked = await as(token, '/say', { method: 'POST', body: { text: 'mark paint the door as done' } });
     assert.equal(asked.data.follow_up.options.length, 2);
@@ -245,7 +251,7 @@ describe('what a token may do', () => {
       assert.deepEqual(answered.prepare('SELECT status, answer, answered_via FROM nudges WHERE id = ?').get(said), { status: 'answered', answer: 'ack', answered_via: 'voice' });
     } finally { answered.close(); }
     const lines = (await server.api('/journal?limit=200')).data.entries.filter((e) => e.actor.startsWith('integration:'));
-    assert.ok(lines.every((e) => ['day.start', 'day.reset', 'time.off', 'journal.undo', 'focus.start', 'focus.pause', 'focus.resume', 'focus.extend', 'focus.interrupt', 'focus.complete', 'nudge.quiet', 'nudge.let_slip', 'checkpoint.add', 'project.state', 'task.wait', 'task.release', 'task.defer', 'task.file', 'task.done'].includes(e.verb)), JSON.stringify(lines.map((e) => e.verb)));
+    assert.ok(lines.every((e) => ['day.start', 'day.reset', 'time.off', 'journal.undo', 'focus.start', 'focus.pause', 'focus.resume', 'focus.extend', 'focus.interrupt', 'focus.complete', 'nudge.quiet', 'nudge.let_slip', 'checkpoint.add', 'project.state', 'task.wait', 'task.release', 'task.defer', 'task.file', 'task.done', 'memory.add'].includes(e.verb)), JSON.stringify(lines.map((e) => e.verb)));
     assert.ok(lines.some((e) => e.verb === 'focus.complete'));
     assert.ok(lines.some((e) => e.verb === 'nudge.quiet'));
     assert.deepEqual(lines.filter((e) => ['checkpoint.add', 'project.state', 'task.wait', 'task.release'].includes(e.verb)).map((e) => e.verb), ['task.release', 'task.wait', 'project.state', 'project.state', 'checkpoint.add'], 'newest first');

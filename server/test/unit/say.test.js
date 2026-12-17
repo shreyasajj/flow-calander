@@ -22,6 +22,7 @@ import { readContext, subjectOf, remember } from '../../src/said-context.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { addMemory, findMemories } from '../../src/memory-store.js';
 import { changeTaskBy } from '../../src/tasks-store.js';
 
 const T0 = Date.UTC(2030, 0, 8, 13);
@@ -334,6 +335,8 @@ function voiced() {
     focus: (now, verb, options, who) => (verb === 'start' ? startSession(db, now, planDeps, { ...options, ...who })
       : verb === 'extend' ? extendSession(db, now, planDeps, { ...options, ...who }) : changeSession(db, now, planDeps, verb, who)),
     changeTask: (now, task, body, who, edit) => changeTaskBy(db, now, planDeps, task, body, who, edit),
+    memoryAdd: (now, body, who) => addMemory(db, now, body, who, { makeId }),
+    memories: (now, query, filters) => findMemories(db, query, filters),
   };
   const call = (text, key, principal = { kind: 'session' }, source = 'voice') => say(db, { text, source }, key, principal, deps);
   const lines = (verb) => db.prepare('SELECT * FROM journal WHERE verb = ? ORDER BY ts, rowid').all(verb);
@@ -909,3 +912,49 @@ test('"actually give me another hour" is the extension; a reference typed in the
   assert.match(typed.body.spoken, /^‘Slides’ will not be planned before Monday 14 January\./);
 });
 
+
+// ---------- what was remembered, asked for; a note with nowhere to go (Phase 9 Task 7) ----------
+
+/** What was remembered before: written as the page writes it, a day apart. */
+function remembered(v, rows) {
+  rows.forEach(([text, kind, daysAgo], i) => addMemory(v.db, v.clock.now - daysAgo * 24 * 60 * MIN, { text, kind }, { actor: 'user' }, { makeId: () => `mem${i}` }));
+}
+
+test('"what do I know about the plumber" says the newest that matches and how many more; it writes its command row and nothing else', async () => {
+  const v = voiced();
+  remembered(v, [['The plumber is Dev, he comes on Fridays.', 'note', 9], ['Call the plumber before the boiler service.', 'note', 3], ['The gate code is 4411.', 'note', 2]]);
+  const before = counts(v);
+  const found = await v.call('what do I know about the plumber', undefined, { kind: 'token', id: 'tok1', scopes: ['say'] });
+  assert.equal(found.status, 200);
+  assert.equal(found.body.spoken, 'You said, on 4 January: ‘Call the plumber before the boiler service.’, and 1 more in Flow.');
+  assert.deepEqual(found.body.results, [{ type: 'answer', action: 'found', topic: 'memory_find', items: [], data: { count: 2, ids: ['mem1', 'mem0'] } }]);
+  assert.deepEqual(counts(v), before);
+  assert.equal(dataChanges(v.db), found.changesFrom, 'the revision does not move');
+  assert.deepEqual(kinds(v), ['command']);
+});
+
+test('"what did I decide about …" reads decisions only; nothing matches: said so, nothing written', async () => {
+  const v = voiced();
+  remembered(v, [['The kitchen tiles are the grey ones.', 'decision', 5], ['The kitchen tiles were quoted at 900.', 'note', 1]]);
+  const decided = await v.call('what did I decide about the kitchen tiles');
+  assert.equal(decided.body.spoken, 'You said, on 2 January: ‘The kitchen tiles are the grey ones.’.');
+  assert.deepEqual(decided.body.results[0].data, { count: 1, ids: ['mem0'] });
+  const before = counts(v);
+  const none = await v.call('do I have anything on the passport renewal');
+  assert.equal(none.body.spoken, 'Nothing remembered matches that.');
+  assert.deepEqual(none.body.results[0].data, { count: 0, ids: [] });
+  assert.deepEqual(counts(v), before);
+});
+
+test('a note with no session and no project is remembered, from the words after the command, as one act linked to the sentence; undone, it is gone', async () => {
+  const v = voiced();
+  const kept = await v.call('checkpoint: the hinges are on order');
+  assert.equal(kept.body.spoken, 'Remembered. No session was open, so it is not on a project.');
+  assert.deepEqual(kept.body.results, [{ type: 'memory', id: kept.body.results[0].id, action: 'created', kind: 'note' }]);
+  const row = v.db.prepare('SELECT kind, text, project_id, source, capture_id FROM memories').get();
+  assert.deepEqual({ ...row }, { kind: 'note', text: 'the hinges are on order', project_id: null, source: 'checkpoint', capture_id: kept.body.capture.id });
+  assert.deepEqual(v.lines('memory.add').map((l) => [l.capture_id, l.summary]), [[kept.body.capture.id, 'A note remembered']]);
+  assert.deepEqual(kinds(v), ['command']);
+  await v.call('undo that');
+  assert.equal(v.db.prepare('SELECT COUNT(*) AS n FROM memories').get().n, 0);
+});

@@ -15,7 +15,7 @@ import { chosen } from './naming.js';
 
 const DEFAULT_WAIT_MS = 5000;
 /** The questions of P5: answered from today.js. */
-const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why', 'brief_morning', 'brief_evening', 'resume', 'projects', 'open_loops', 'waiting_list']);
+const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why', 'brief_morning', 'brief_evening', 'resume', 'projects', 'open_loops', 'waiting_list', 'memory_find']);
 /** The commands of P6 and the verb of their act (a failure is noted with it), and the replan reason. */
 const ACTS = {
   day_reset: 'day.reset', time_off: 'time.off', undo: 'journal.undo',
@@ -59,7 +59,8 @@ function commandOf(db, text, source, now) {
  *   reset(now, who), take(now, query, who), undo(id, now, who) } (reset.js, time-off.js, undo.js; who = { actor, captureId }),
  *   answerNudge(now, { id, verb }, who), quiet(now, body, who) (nudge-store.js, via voice), dayClear(now) (briefing.js: a sentence or null),
  *   wait(now, id, body, who), release(now, id, who) (nudge-store.js waitOn, endWait), loops(now) (loops-store.js readOpenLoops),
- *   changeTask(now, task, body, who, edit) (tasks-store.js changeTask, planned again), memoryAdd(now, body, who) (memory-store.js addMemory)
+ *   changeTask(now, task, body, who, edit) (tasks-store.js changeTask, planned again), memoryAdd(now, body, who) (memory-store.js addMemory),
+ *   memories(now, query, filters) (memory-store.js findMemories: read only)
  * @returns {Promise<{ status: number, body: object, changesFrom?: number }>}   never throws for a valid
  *   request. `changesFrom` (a command): the connection's total of changed rows once the command row
  *   was stored; only what was written after it (a day started) is a change clients need to learn of.
@@ -100,8 +101,8 @@ export async function say(db, body, headerKey, principal, deps) {
   }
   // A thought: its subject is read, when asked, from the one task it made (said-context.js subjectOf).
   remember(db, deps.now(), { captureId: capture.id });
-  // 8a: a note said that could not be placed is kept as a thought, and said so (PJ8).
-  const kept = thoughtWords(db, capture.text, deps.now());
+  // A wait that names no task, a memory too long to keep whole: kept as a thought, and said so.
+  const kept = thoughtWords(db, capture.text);
   const reply = (body) => (kept ? { ...body, spoken: kept } : body);
   if (duplicate) return { status: 200, body: reply(captureReply(db, capture.id, { duplicate: true })) };
   await deps.interpret(capture.id, request.waitMs);
@@ -157,7 +158,8 @@ function commandReply(db, request, capture, duplicate, actor, deps, changesFrom,
       answerNudge: (now, answer) => deps.answerNudge(now, answer, who), quiet: (now, body) => deps.quiet(now, body, who), dayClear: deps.dayClear,
       wait: (now, id, body) => deps.wait(now, id, body, who), release: (now, id) => deps.release(now, id, who), loops: deps.loops,
       changeTask: (now, task, body, edit) => deps.changeTask(now, task, body, who, edit),
-      memoryAdd: (now, body) => deps.memoryAdd(now, { ...body, source: SPOKEN_SOURCES.includes(capture.source) ? 'said' : 'typed' }, who),
+      memoryAdd: (now, body) => deps.memoryAdd(now, { source: SPOKEN_SOURCES.includes(capture.source) ? 'said' : 'typed', ...body }, who),
+      memories: deps.memories,
     });
     const scheduleChanges = commanded === 'day_start' ? dayChanges(db, results[0].action === 'started' && 'day.started')
       : verb ? dayChanges(db, results[0].action !== 'none' && verb) : undefined;

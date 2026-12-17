@@ -1079,13 +1079,15 @@ function portfolio({ session = false } = {}) {
   return env;
 }
 
-test('8a: a near miss about projects and notes is a thought; a checkpoint that cannot be placed is a thought too', () => {
+test('8a: a near miss about projects and notes is a thought; 9a: a checkpoint that cannot be placed is a command (remembered, or asked about)', () => {
   const { db } = portfolio({ session: true });
   for (const s of PROJECT_THOUGHTS) assert.equal(resolveIntent(db, matchIntent(s), s, NOW), null, s);
   const lone = portfolio();
   for (const s of ['checkpoint: got the containers building', 'checkpoint for boats: got the containers building', 'checkpoint for flow: got the containers building']) {
-    assert.equal(resolveIntent(lone.db, matchIntent(s), s, NOW), null, s);
+    assert.equal(resolveIntent(lone.db, matchIntent(s), s, NOW), 'checkpoint', s);
   }
+  // Too few words after the name: no note at all, so a thought as any other (it was a failed command before).
+  assert.equal(resolveIntent(lone.db, matchIntent('checkpoint for docker: done it'), 'checkpoint for docker: done it', NOW), null);
   for (const s of ['checkpoint for docker: got the containers building', 'checkpoint for docker got the containers building', 'checkpoint for flow app: three more words']) {
     assert.equal(resolveIntent(lone.db, matchIntent(s), s, NOW), 'checkpoint', s);
   }
@@ -1137,9 +1139,8 @@ test('8a: a checkpoint said is added through the service and said back; refused 
   assert.equal(runIntent(db, 'checkpoint_alone', { now: NOW, text: 'checkpoint' }).spoken, 'Say ‘checkpoint’ and then what to remember.');
   assert.equal(runIntent(db, 'checkpoint_alone', { now: NOW, text: 'checkpoint' }).results[0].action, 'none');
   const idle = portfolio().db;
-  assert.equal(thoughtWords(idle, 'checkpoint: got it built today', NOW), 'Kept as a thought: no session was running and no project was named.');
-  assert.equal(thoughtWords(idle, 'checkpoint for boats: got it built today', NOW), 'Kept as a thought. I know no project called that.');
-  assert.equal(thoughtWords(idle, 'checkpoint for flow: got it built today', NOW), 'Kept as a thought. More than one project matches: ‘Flow app’ and ‘Flow server’.');
+  // 9a (Decision 11): a note with nowhere to go is no thought any more.
+  for (const s of ['checkpoint: got it built today', 'checkpoint for boats: got it built today', 'checkpoint for flow: got it built today']) assert.equal(thoughtWords(idle, s, NOW), null, s);
   assert.equal(thoughtWords(db, 'what about the boats', NOW), null);
   assert.equal(thoughtWords(db, 'checkpoint for boats: done it', NOW), null, 'too short to be a note: a thought as any other');
   assert.equal(checkpointSaid(db, 'checkpoint for docker: done it', NOW), null);
@@ -1552,4 +1553,48 @@ test('Phase 9: a reference is always a command; a name only when it fits a task 
   assert.equal(r('file the report under the garden'), null, 'a part of a project name');
   const during = portfolio({ session: true });
   assert.equal(resolveIntent(during.db, 'focus_done', "that's done", NOW), 'focus_done', 'with a session open, the session ends');
+});
+
+test('9a: a note said with no session and no project is remembered; a name that is no project keeps every word; several partly named are not guessed', () => {
+  const { db } = portfolio();
+  const kept = [];
+  const memoryAdd = (now, body) => {
+    kept.push(body);
+    return { memory: { id: `m${kept.length}`, kind: body.kind }, journal: { id: 'j1', summary: 'A note remembered', undoable: true } };
+  };
+  const checkpoint = () => assert.fail('no checkpoint is added');
+  const run = (text) => runIntent(db, 'checkpoint', { now: NOW, text, checkpoint, memoryAdd });
+  const unnamed = run('checkpoint: got it built today');
+  assert.equal(unnamed.spoken, 'Remembered. No session was open, so it is not on a project.');
+  assert.deepEqual(unnamed.results, [{ type: 'memory', id: 'm1', action: 'created', kind: 'note' }]);
+  const none = run('Checkpoint for boats: got the hull painted.');
+  assert.equal(none.spoken, 'Remembered. No session was open, so it is not on a project.');
+  assert.deepEqual(kept, [{ text: 'got it built today', kind: 'note', source: 'checkpoint' }, { text: 'for boats: got the hull painted.', kind: 'note', source: 'checkpoint' }]);
+  const many = run('checkpoint for flow: got it built today');
+  assert.equal(many.spoken, '2 projects are called that. Say its whole name.');
+  assert.deepEqual([many.results[0].action, many.results[0].topic], ['none', 'checkpoint']);
+  assert.equal(kept.length, 2, 'nothing written for a name that fits none whole');
+});
+
+test('9a: what was remembered, asked for: each phrasing; alone it is a thought', () => {
+  for (const [s, intent] of [
+    ['what do I know about the plumber', 'memory_find'], ['What did I say about the gate code?', 'memory_find'], ['do I have anything on the boiler', 'memory_find'],
+    ['what did I decide about the kitchen tiles', 'memory_find'], ['hey flow, what do I know about Tuesday', 'memory_find'],
+    ['what do I know', null], ['what did I decide', null], ['what did I say', null],
+  ]) assert.equal(matchIntent(s), intent, s);
+  const { db } = portfolio();
+  const asked = [];
+  const memories = (now, query, filters) => {
+    asked.push([query, filters]);
+    return query === 'nothing here' ? { memories: [], count: 0 } : { memories: [{ id: 'm2', kind: 'note', text: 'The plumber is Dev, 0412 555 019.', created_at: NOW - 86400000 }], count: 3 };
+  };
+  const found = runIntent(db, 'memory_find', { now: NOW, text: 'what do I know about the plumber', memories });
+  assert.equal(found.spoken, 'You said, on 7 January: ‘The plumber is Dev, 0412 555 019.’, and 2 more in Flow.');
+  assert.deepEqual(found.results, [{ type: 'answer', action: 'found', topic: 'memory_find', items: [], data: { count: 3, ids: ['m2'] } }]);
+  runIntent(db, 'memory_find', { now: NOW, text: 'what did I decide about the plumber', memories });
+  const none = runIntent(db, 'memory_find', { now: NOW, text: 'do I have anything on nothing here', memories });
+  assert.equal(none.spoken, 'Nothing remembered matches that.');
+  assert.deepEqual(none.results[0].data, { count: 0, ids: [] });
+  assert.deepEqual(asked, [['the plumber', {}], ['the plumber', { kind: 'decision' }], ['nothing here', {}]]);
+  assert.equal(resolveIntent(db, 'memory_find', 'what do I know about the plumber', NOW), 'memory_find');
 });

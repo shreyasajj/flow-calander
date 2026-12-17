@@ -31,7 +31,7 @@ import { installNudges } from './routes/nudges.js';
 import { installProjects } from './routes/projects.js';
 import { installLoops } from './routes/loops.js';
 import { installMemories } from './routes/memories.js';
-import { addMemory } from './memory-store.js';
+import { addMemory, findMemories } from './memory-store.js';
 import { addCheckpoint, changeProject, releaseTaskNotes, withNotPlanned } from './projects-store.js';
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
 import { resetMyDay } from './reset.js';
@@ -161,6 +161,8 @@ installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan: replan
     changeTask: (now, task, body, who, edit) => changeTaskBy(db, now, planDeps, task, body, who, edit),
     // Phase 9: "remember that …", by voice or the capture box.
     memoryAdd: (now, body, who) => addMemory(db, now, body, who, { makeId: uid }),
+    // Phase 9: what was remembered, asked for by voice (Decision 9: a say token hears it).
+    memories: (now, query, filters) => findMemories(db, query, filters),
   } });
 
 /** A refused task write: 400, with `code` and `fields` when one field says why (a wait). */

@@ -315,17 +315,31 @@ describe('projects and notes by voice (8a)', () => {
     await send('POST', '/focus/abandon');
   });
 
-  test('a checkpoint that cannot be placed is kept as a thought, and nothing else changes (PJ8)', async () => {
+  test('9a (Decision 11, was PJ8): a note with no session and no project is remembered, not sorted by the model; a name two projects fit whole is asked about', async () => {
     ollama.on('POST /api/chat', items({ kind: 'note', title: 'Got the containers building' }));
     const before = look('SELECT COUNT(*) AS n FROM checkpoints')[0].n;
     const said = await sayIt('checkpoint: got the containers building');
-    assert.equal(said.status, 201);
-    assert.equal(said.data.spoken, 'Kept as a thought: no session was running and no project was named.');
+    assert.equal(said.status, 200);
+    assert.equal(said.data.spoken, 'Remembered. No session was open, so it is not on a project.');
+    assert.equal(ollama.calls.length, 0, 'the model receives nothing');
     const [capture] = look('SELECT kind, text FROM captures WHERE id = ?', said.data.capture.id);
-    assert.deepEqual({ ...capture }, { kind: 'capture', text: 'checkpoint: got the containers building' });
+    assert.deepEqual({ ...capture }, { kind: 'command', text: 'checkpoint: got the containers building' });
+    assert.deepEqual({ ...look('SELECT text, source, project_id FROM memories WHERE id = ?', said.data.results[0].id)[0] },
+      { text: 'got the containers building', source: 'checkpoint', project_id: null });
     assert.equal(look('SELECT COUNT(*) AS n FROM checkpoints')[0].n, before);
+    // A name that is no project: every word after the command is kept.
     const unknown = await sayIt('checkpoint for boats: got the hull painted');
-    assert.equal(unknown.data.spoken, 'Kept as a thought. I know no project called that.');
+    assert.equal(unknown.data.spoken, 'Remembered. No session was open, so it is not on a project.');
+    assert.equal(look('SELECT text FROM memories WHERE id = ?', unknown.data.results[0].id)[0].text, 'for boats: got the hull painted');
+    // Two projects the name fits whole: asked, nothing written until chosen.
+    const twins = [await project('Boat hull'), await project('Boat hull')];
+    const asked = await sayIt('checkpoint for boat hull: the second coat is on');
+    assert.deepEqual(asked.data.follow_up.options.map((o) => o.id), twins.map((t) => t.id));
+    assert.equal(look('SELECT COUNT(*) AS n FROM checkpoints')[0].n, before);
+    const chosen = await sayIt('the second one');
+    assert.equal(chosen.data.spoken, 'Kept for ‘Boat hull’.');
+    assert.equal(look('SELECT project_id FROM checkpoints WHERE id = ?', chosen.data.results[0].data.checkpoint_id)[0].project_id, twins[1].id);
+    assert.equal(ollama.calls.length, 0);
   });
 
   test('"where was I" writes nothing but its command row', async () => {
@@ -484,11 +498,13 @@ describe('a name that fits two: asked once, answered from anywhere (Phase 9 Task
     for (const name of ['Kitchen speaker', 'Hall speaker']) tokens.push((await send('POST', '/tokens', { name, scopes: ['say'] })).data);
     const a = (await send('POST', '/tasks', { title: 'Book flights', duration_minutes: 30 })).data.task;
     const b = (await send('POST', '/tasks', { title: 'Book flights', duration_minutes: 30 })).data.task;
-    const revision = (await server.api('/revision')).data.revision;
     const asked = await asToken(tokens[0].token, 'start working on book flights');
     assert.equal(asked.status, 200);
     assert.deepEqual(asked.data.follow_up.options.map((o) => o.id), [a.id, b.id]);
-    assert.equal((await server.api('/revision')).data.revision, revision, 'asking moves no revision');
+    // Asking writes nothing but its command row (the revision itself is pinned in say.test.js: the
+    // server's 30-second tick may replan here when the clock crosses a quarter, which is no write of this).
+    assert.deepEqual(look('SELECT COUNT(*) AS n FROM journal WHERE capture_id = ?', asked.data.capture.id), [{ n: 0 }], 'asking writes no line');
+    assert.deepEqual(look('SELECT COUNT(*) AS n FROM focus_sessions WHERE open = 1'), [{ n: 0 }], 'and starts nothing');
     const answered = await asToken(tokens[1].token, 'the second one');
     assert.match(answered.data.spoken, /^Started ‘Book flights’ until /);
     const [line] = look("SELECT actor, entity_id FROM journal WHERE capture_id = ? AND kind = 'action'", answered.data.capture.id);

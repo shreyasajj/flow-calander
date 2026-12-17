@@ -13,7 +13,7 @@
 import { UndoError, describeBlocked } from './undo.js';
 import { theOne, offers, needsYou, repeatOne, whyOne, noneSaid, answerOne, quietByVoice } from './nudge-voice.js';
 import { sayTime, midnight, dayWords, atTime, untilTime, list, q, minutesWords, capital, reasonWords } from './words.js';
-import { matchProject, listWords, stateWords, keptWords, KEPT_AS_THOUGHT, nothingNotedWords, NO_SUCH_PROJECT, manyWords, resumeView, notPlannedSaid } from './portfolio.js';
+import { matchProject, listWords, stateWords, keptWords, nothingNotedWords, NO_SUCH_PROJECT, manyWords, resumeView, notPlannedSaid } from './portfolio.js';
 import { readResume, ProjectError, RECENT_STOP_MS, withNotPlanned } from './projects-store.js';
 import { readPlan } from './plan-store.js';
 import { waitSaid, waitingListWords, NO_OPEN_TASK, TWO_WAYS } from './waiting.js';
@@ -21,7 +21,7 @@ import { GROUPS } from './loops.js';
 import { bare, nameFit, plainWords, decide, refersTo } from './naming.js';
 import { whichWords, manyWords as manyCalled, CANCELLED, GONE, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, fileWords, doneWords, deferSummary, fileSummary } from './said-words.js';
 import { subjectOf } from './said-context.js';
-import { memorySaid, REMEMBERED, ASK_WORDS, TOO_LONG } from './memory.js';
+import { memorySaid, foundWords, REMEMBERED, ASK_WORDS, TOO_LONG, NO_SESSION } from './memory.js';
 
 /** "9 AM", "9:30 AM", "12 PM" (words.js): kept here for those that read it from here. */
 export { sayTime };
@@ -70,6 +70,12 @@ const OTHER_DAY = /\b(?:tomorrow|yesterday|monday|tuesday|wednesday|thursday|fri
 const CHECKPOINT = /^(?:checkpoint|save my progress|note for next time)(?: (.+))?$/;
 const CHECKPOINT_ALONE = /^(?:checkpoint|save my progress)$/;
 const NOTE_WORDS = 3;
+/**
+ * Phase 9: what was remembered, asked for (memory.js recall): any kind, or decisions only. → the
+ * words to look for, read from the whole sentence.
+ */
+const FIND = /^(?:what do i know about|what did i say about|do i have anything on) (.+)$/;
+const FIND_DECIDED = /^what did i decide about (.+)$/;
 const PROJECT_PATTERNS = [
   ['resume', /^(?:where was i|where did i leave off)(?: (?:on|with) .+)?$|^catch me up on .+$|^(?:lets )?continue where (?:we|i) left off$/, LONG],
   ['projects', /^(?:what are my projects|what am i working on|how many projects (?:do i have|are active))$/],
@@ -237,8 +243,9 @@ export function resolveIntent(db, intent, text, now = Date.now()) {
   if (nudged !== undefined) return nudged;
   // Only "give me another …" and "can (could) I have another …", never with "off" (time off is a
   // question): "is there room for another hour" is answered from the check and writes nothing.
-  // Phase 9: a name that fits several whole is a command too: it is asked about (naming.js decide).
-  if (intent === 'checkpoint') return ['unnamed', 'none', 'many'].includes(checkpointSaid(db, text, now)?.why) ? null : intent;
+  // Phase 9: a note said is a command wherever it goes: to a project, to a session, asked about, or
+  // remembered (Decision 11). Too few words after a name: no note, a thought.
+  if (intent === 'checkpoint') return checkpointSaid(db, text, now) ? intent : null;
   if (intent === 'wait_on' || intent === 'wait_over') {
     const found = waitTarget(db, intent, sentence);
     return found?.task || found?.why === 'many' ? intent : null;
@@ -312,6 +319,7 @@ export function matchIntent(text) {
   const memory = memorySaid(text);
   if (memory?.alone) return 'memory_alone';
   if (memory?.text) return 'memory_add';
+  if (words <= LONG && (FIND.test(sentence) || FIND_DECIDED.test(sentence))) return 'memory_find';
   if (NUDGE_LATER.test(sentence)) return 'nudge_later';
   if (words <= WAIT_WORDS && waitWords(sentence)) return 'wait_on';
   // "That's done" is the focus form's while a session is open (resolveIntent).
@@ -861,7 +869,8 @@ const NAME_WORD = { checkpoint: 'for', 'save my progress': 'on' };
  * Where a note said goes, and its words. With a name ("checkpoint for docker: …"): the project it
  * names, the name ending at ":" or "," or, with neither, the longest project name the words begin
  * with. With none, or a name that is no project: the open session's task, or the one stopped within
- * thirty minutes (the service decides which), the words as said. → { text, project? } | { why: 'unnamed' | 'none' | 'many', names? } | null (not a
+ * thirty minutes (the service decides which), the words as said. → { text, project? } | { why: 'unnamed' | 'none', text } |
+ * { why: 'ask', records, text } | { why: 'many', names } | null (not a
  * note: no command, or fewer than three words). Reads only.
  */
 export function checkpointSaid(db, text, now) {
@@ -892,29 +901,35 @@ export function checkpointSaid(db, text, now) {
     const found = projectNamed(db, named);
     // A name that is no project ("checkpoint for tomorrow: …") with a session to note: the session's,
     // every word as said (review).
-    if (found.none) return held() ? { text: said[2].trim() } : { why: 'none' };
+    if (found.none) return held() ? { text: said[2].trim() } : { why: 'none', text: said[2].trim() };
     if (found.ask) return { why: 'ask', records: found.ask, text: rest };
     if (found.many) return { why: 'many', names: found.many };
     return { text: rest, project: found.project };
   }
-  return held() ? { text: rest } : { why: 'unnamed' };
+  return held() ? { text: rest } : { why: 'unnamed', text: rest };
 }
 
-/** What is said when a note said could not be placed and was kept as a thought (PJ8), or null. */
-export function thoughtWords(db, text, now) {
+/**
+ * What is said when a sentence that looked like a command was kept as a thought (a wait with no task,
+ * a memory too long to keep whole), or null. Phase 9: a note said is never a thought (Decision 11).
+ */
+export function thoughtWords(db, text) {
   if (memorySaid(text)?.tooLong) return TOO_LONG;
   const intent = matchIntent(text);
   if (intent === 'wait_on' || intent === 'wait_over') return waitThought(waitTarget(db, intent, normalizeUtterance(text)));
-  const found = intent === 'checkpoint' ? checkpointSaid(db, text, now) : null;
-  if (!found?.why) return null;
-  if (found.why === 'unnamed') return KEPT_AS_THOUGHT;
-  return `Kept as a thought. ${found.why === 'none' ? NO_SUCH_PROJECT : manyWords(found.names)}`;
+  return null;
 }
 
 /** A note said: added through deps.checkpoint(now, body) (projects-store.js addCheckpoint, bound to the sentence). */
 function checkpointAnswer(db, text, deps) {
   const said = checkpointSaid(db, text, deps.now);
   if (said.why === 'ask' && !deps.target) return askOrMany('checkpoint', said.records, 'project');
+  // Phase 9: a name no project fits whole is not guessed; a note with nowhere to go is remembered (Decision 11).
+  if (said.why === 'many') return { spoken: manyCalled(said.names.length, 'project'), topic: 'checkpoint', action: 'none', items: [], data: null };
+  if (said.why === 'unnamed' || said.why === 'none') {
+    const { memory, journal } = deps.memoryAdd(deps.now, { text: said.text, kind: 'note', source: 'checkpoint' });
+    return { spoken: NO_SESSION, topic: 'checkpoint', action: 'created', items: [], data: { journal }, result: { type: 'memory', id: memory.id, action: 'created', kind: memory.kind } };
+  }
   const { text: words } = said;
   const project = deps.target ? { id: deps.target.projectId } : said.project;
   const { checkpoint, journal } = deps.checkpoint(deps.now, { text: words, source: 'said', ...(project ? { project_id: project.id } : {}) });
@@ -1158,6 +1173,13 @@ const QUESTIONS = {
     return { spoken: answer.said, topic: 'open_loops', items: [], data: { complete: answer.complete, unknowns: answer.unknowns, counts: countsOf(answer) } };
   },
   waiting_list: (text, deps) => waitingAnswer(deps),
+  // Phase 9: what was remembered, read through deps.memories(now, query, filters) (memory-store.js findMemories); it writes nothing.
+  memory_find: (text, deps) => {
+    const sentence = normalizeUtterance(text);
+    const decided = sentence.match(FIND_DECIDED);
+    const { memories, count } = deps.memories(deps.now, (decided ?? sentence.match(FIND))[1], decided ? { kind: 'decision' } : {});
+    return { spoken: foundWords({ rows: memories, count }, deps.now), topic: 'memory_find', items: [], data: { count, ids: memories.map((m) => m.id) } };
+  },
 };
 
 /** The brief or the review (briefing.js, read through deps.briefing): its spoken form, its lines as data. */
