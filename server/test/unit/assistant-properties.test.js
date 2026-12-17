@@ -64,7 +64,7 @@ const OPS = ['task', 'task', 'project', 'project_state', 'say', 'say', 'say', 's
 const TALLIES = ['acted on a name said whole', 'asked about two or three', 'four or more named', 'one-word near misses kept', 'answered by ordinal', 'answered by name',
   'answered by never mind', 'questions left to lapse', 'references that acted', 'references with no subject', 'references after 15 minutes', 'memories added',
   'memories added by a note with nowhere', 'recalls', 'recalls by a word said otherwise', 'overdue tasks put off', 'recalls that found nothing', 'deletes', 'forgets', 'undos', 'restarts', 'shared and kept as a thought',
-  'answers to a live question', 'references after a nudge'];
+  'answers to a live question', 'references after a nudge', 'filings of a title holding a connective'];
 
 let n = 0;
 const uid = () => `id${++n}`;
@@ -217,6 +217,12 @@ async function walk(seed) {
         if (lines.length && !ref && fits.length === 1) L.tally('acted on a name said whole');
       });
       // A name holding a word of the form ("file book flights to rome under …") is read where the task and the project are named whole (review, flagged 5).
+      if (form === 'task_file' && !ref && fits.length === 1 && !before.pending && /\b(?:to|under|in|into)\b/.test(name)) {
+        L.check('AS2 a filing is read where the task and the project are named whole', label, () => {
+          assert.equal(db.prepare('SELECT kind FROM captures WHERE id = ?').get(capture.id).kind, 'command', `${label}: "${text}"`);
+          L.tally('filings of a title holding a connective');
+        });
+      }
       if (!ref && fits.length >= 2 && !before.session && !before.pending) {
         L.check('AS2 unsure writes nothing: two or three are asked about, oldest first; four or more are not', label, () => {
           assert.equal(rowsOf(db), before.rows, `${label}: "${text}" wrote`);
@@ -687,7 +693,7 @@ test('the walk is not trivial', () => {
     'acted on a name said whole': 190, 'asked about two or three': 70, 'four or more named': 30, 'one-word near misses kept': 60, 'answered by ordinal': 60,
     'answered by name': 30, 'answers to a live question': 100, 'references after a nudge': 180, 'answered by never mind': 20, 'questions left to lapse': 30, 'references that acted': 80, 'references with no subject': 40,
     'references after 15 minutes': 30, 'memories added': 150, 'memories added by a note with nowhere': 40, 'recalls': 80, 'recalls by a word said otherwise': 15, 'overdue tasks put off': 20, 'recalls that found nothing': 30,
-    'deletes': 40, 'forgets': 20, 'undos': 60, 'restarts': 20, 'shared and kept as a thought': 20,
+    'deletes': 40, 'forgets': 20, 'undos': 60, 'restarts': 20, 'shared and kept as a thought': 20, 'filings of a title holding a connective': 12,
   };
   for (const [name, floor] of Object.entries(floors)) assert.ok(L.count(name) >= floor, `${name}: ${L.count(name)}`);
 });

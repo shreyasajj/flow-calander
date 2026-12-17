@@ -744,7 +744,7 @@ export const MUTATIONS = {
     file: 'assistant-properties.test.js',
     edits: [['src/intents.js', 'const fileTarget = (db, said) => said.splits.findLast(', 'const fileTarget = (db, said) => said.splits.slice(0, 1).findLast(']],
     must: [WALK],
-    rules: ['AS2'],
+    rules: ['AS2 a filing is read where'],
   },
   'a question never lapses': {
     file: 'assistant-properties.test.js',

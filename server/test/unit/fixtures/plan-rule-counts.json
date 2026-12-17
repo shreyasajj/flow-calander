@@ -88,6 +88,10 @@
    59,
    "03fe6628252c"
   ],
+  "AS2 a filing is read where the task and the project are named whole": [
+   16,
+   "a6dfd42ab05c"
+  ],
   "a note with nowhere to go is remembered, word for word": [
    72,
    "6d6ecc76950c"
@@ -183,6 +187,9 @@
   ],
   "tally references after a nudge": [
    195
+  ],
+  "tally filings of a title holding a connective": [
+   16
   ]
  },
  "loops UTC": {
