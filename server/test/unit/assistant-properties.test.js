@@ -75,14 +75,20 @@ const rowsOf = (db, tables = TABLES) => JSON.stringify(tables.map((t) => db.prep
 const SMALLWORDS = new Set(['the', 'a', 'an', 'my', 'our', 'your', 'his', 'her', 'their', 'its', 'this', 'that', 'some', 'to', 'for', 'with', 'of', 'on', 'in', 'at', 'by', 'and', 'or', 'from', 'about', 'up', 'me', 'i', 'it']);
 /**
  * The walk's own reading of "named whole" (the rule of naming.js, written again so that a change to
- * the rule cannot change the judge): the title itself, or at least two of its content words, in
- * order, as whole words of the title. Both as words (plainWords); a leading "the" or "my" is dropped.
+ * the rule cannot change the judge): the title itself; or at least two of its content words, in
+ * order, as whole words of the title; or (a decision taken by default after the 9a review) the content
+ * words said, at least two or all of the title's, standing next to each other among the title's
+ * content words ("paint fence" names "Paint the fence"). Both as words (plainWords); a leading "the"
+ * or "my" is dropped.
  */
 const namedWhole = (title, name) => {
   const n = name.replace(/^(?:the|my) /, '');
-  if (title !== n && !` ${title} `.includes(` ${n} `)) return false;
   const content = (w) => w.split(' ').filter((x) => x && !SMALLWORDS.has(x));
-  return content(n).join(' ') === content(title).join(' ') || content(n).length >= 2;
+  const [said, own] = [content(n), content(title)];
+  const adjacent = own.some((_, i) => said.every((w, k) => own[i + k] === w));
+  if ((said.length >= 2 || (said.length > 0 && said.length === own.length)) && adjacent) return true;
+  if (title !== n && !` ${title} `.includes(` ${n} `)) return false;
+  return said.join(' ') === own.join(' ') || said.length >= 2;
 };
 const ownStem = (w) => {
   const x = w.toLowerCase().replace(/['’`]/g, '');

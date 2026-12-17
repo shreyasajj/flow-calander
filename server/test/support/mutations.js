@@ -690,6 +690,12 @@ export const MUTATIONS = {
     must: [WALK],
     rules: ['AS1'],
   },
+  // A decision taken by default after the 9a review: content words name a title only as a run, in order.
+  'content words in any order name it': {
+    file: 'naming.test.js',
+    edits: [['src/naming.js', "const runOf = (own, said) => ` ${own.join(' ')} `.includes(` ${said.join(' ')} `);", 'const runOf = (own, said) => said.every((w) => own.includes(w));']],
+    must: ['Decision (by default): the content words said, two or more or all of the title\'s, name a title when they are a run of its content words'],
+  },
   'two that fit: the first is taken': {
     file: 'assistant-properties.test.js',
     edits: [['src/naming.js', '  if (whole.length) return { ask: sorted };', '  if (whole.length) return { one: sorted[0] };']],

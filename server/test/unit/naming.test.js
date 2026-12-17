@@ -24,6 +24,34 @@ test('two content words in order name it; in another order, or one, do not', () 
   assert.ok(SMALL.has('the') && !SMALL.has('report'));
 });
 
+test('Decision (by default): the content words said, two or more or all of the title\'s, name a title when they are a run of its content words', () => {
+  assert.equal(nameFit('paint the fence', 'paint fence'), 'whole');
+  assert.equal(nameFit('paint the fence', 'paint my fence'), 'whole', 'small words said are not read');
+  assert.equal(nameFit('call sam about the quarterly report', 'quarterly report'), 'whole');
+  assert.equal(nameFit('call sam about the quarterly report', 'sam quarterly'), 'whole', 'adjacent once the small words are left out');
+  assert.equal(nameFit('call sam about the quarterly report', 'call quarterly'), null, 'not adjacent');
+  assert.equal(nameFit('paint the fence', 'fence paint'), null, 'not in order');
+  assert.equal(nameFit('the report', 'a report'), 'whole', 'all of the title\'s content words');
+  assert.equal(nameFit('paint the fence', 'fence'), 'part', 'one of two: in part, as before');
+  assert.equal(nameFit('paint the fence', 'the garden fence'), null);
+  assert.equal(nameFit('paint the fence', 'the'), 'part', 'no content word: in part at most, as before');
+  // The walk's judge and this rule agree on generated names (both written from the rule's words).
+  const WORDS = ['paint', 'the', 'fence', 'my', 'report', 'to', 'sam', 'call'];
+  const judge = (title, name) => {
+    const own = contentWords(title);
+    const said = contentWords(bare(name));
+    const at = said.length ? own.findIndex((_, i) => said.every((w, k) => own[i + k] === w)) : -1;
+    return at >= 0 && (said.length >= 2 || said.length === own.length);
+  };
+  for (let seed = 1; seed <= 300; seed++) {
+    const rnd = seeded(7000 + seed);
+    const words = (n) => Array.from({ length: n }, () => WORDS[Math.floor(rnd() * WORDS.length)]).join(' ');
+    const title = words(1 + Math.floor(rnd() * 5));
+    const name = words(1 + Math.floor(rnd() * 4));
+    if (judge(title, name)) assert.equal(nameFit(title, name), 'whole', `${seed}: ${name} in ${title}`);
+  }
+});
+
 test('one fit acts, two and three ask oldest first, four are many, none says whether a part fitted', () => {
   assert.equal(ASK_MAX, 3);
   const a = row('t2', 'A', 5);

@@ -7,17 +7,22 @@ export const bare = (name) => name.replace(/^(?:the|my) /, '');
 export const SMALL = new Set(['the', 'a', 'an', 'my', 'our', 'your', 'his', 'her', 'their', 'its', 'this', 'that', 'some', 'to', 'for', 'with', 'of', 'on', 'in', 'at', 'by', 'and', 'or', 'from', 'about', 'up', 'me', 'i', 'it']);
 export const contentWords = (words) => words.split(' ').filter((w) => w && !SMALL.has(w));
 /**
- * How a name said names a title (both as words): 'whole' when it is the title, or holds at least two
- * of the title's content words in order; 'part' when the title only holds it as whole words ("the
- * dog" in "Walk the dog"); else null. Only 'whole' may cause a write from an ordinary sentence (review
- * H1: "the dog is waiting for a walk" names no task).
+ * How a name said names a title (both as words): 'whole' when it is the title, or when its content
+ * words, at least two or all of the title's, are a run of the title's content words in order ("paint
+ * fence" names "Paint the fence": a decision taken by default after the 9a review); 'part' when the
+ * title only holds it as whole words ("the dog" in "Walk the dog"); else null. Only 'whole' may cause
+ * a write from an ordinary sentence (review H1: "the dog is waiting for a walk" names no task).
  */
 export function nameFit(title, name) {
   const n = bare(name);
-  if (title !== n && !` ${title} `.includes(` ${n} `)) return null;
   const said = contentWords(n);
-  return said.join(' ') === contentWords(title).join(' ') || said.length >= 2 ? 'whole' : 'part';
+  const own = contentWords(title);
+  if ((said.length >= 2 || (said.length && said.length === own.length)) && runOf(own, said)) return 'whole';
+  if (title !== n && !` ${title} `.includes(` ${n} `)) return null;
+  return said.join(' ') === own.join(' ') || said.length >= 2 ? 'whole' : 'part';
 }
+/** Whether `said` is a run of `own`: the same words, next to each other, in order. */
+const runOf = (own, said) => ` ${own.join(' ')} `.includes(` ${said.join(' ')} `);
 /** A name as words: lower case, apostrophes removed, punctuation to spaces (no leading word dropped: a project may be called "Flow"). */
 export const plainWords = (text) => String(text).toLowerCase().replace(/['’`]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
