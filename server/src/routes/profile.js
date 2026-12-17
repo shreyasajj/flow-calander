@@ -1,8 +1,10 @@
-// The operating profile over HTTP: read it, change it. A change replans (reason `profile.changed`);
+// The operating profile over HTTP: read it, change it. A change replans (reason `profile.changed`),
+// except one only of keys that shape nothing (NOT_SHAPING: no plan is made or stored, review M6);
 // one that changes where blocks may go (a key of SHAPE_KEYS, or a transition) replans from scratch,
 // pins and a block in progress kept, so positions made under the old rules do not hold the old
 // shape in place. Full sign-in only: no token scope reaches these routes.
 import { readProfile, writeProfile, ProfileError, SHAPE_KEYS } from '../profile.js';
+import { readPlan } from '../plan-store.js';
 
 const invalid = (res, fields) => res.status(400).json({ error: `Invalid ${Object.keys(fields)[0] || 'request'}`, code: 'invalid_request', fields });
 
@@ -35,7 +37,11 @@ export function installProfile(app, { db, replan, now }) {
     // already had ("Not now" on the offer) keeps every block where it is.
     const after = readProfile(db);
     const pairs = (p) => JSON.stringify(p.transitions.map(({ from, to, minutes }) => [from, to, minutes]));
-    const fresh = SHAPE_KEYS.some((key) => before.values[key].value !== after.values[key].value) || pairs(before) !== pairs(after);
+    const changed = Object.keys(after.values).filter((key) => before.values[key].value !== after.values[key].value);
+    const fresh = changed.some((key) => SHAPE_KEYS.includes(key)) || pairs(before) !== pairs(after);
+    // Only keys that shape nothing changed (the budget at home, nudges, …): no plan is made or stored
+    // (review M6); the reply carries the schedule as it is.
+    if (changed.length && !fresh) return res.json({ ...after, schedule: readPlan(db) });
     const schedule = replan('profile.changed', { fresh });
     res.json({ ...after, schedule });
   });
