@@ -108,6 +108,22 @@ test('minutes done today come off the room', () => {
   assert.deepEqual(sessionOf(items, '2030-01-14', 10, ROLL).session, [], 'no room at all');
 });
 
+test('a chore done outside today\'s few counts toward today\'s budget: the few that still fit stay, in order, and none is added (Phase 11, Decision 21)', () => {
+  // Today's few on a budget of 25: Bathroom (over, 20), then Trash (5). Laundry and Dishes are due and wait.
+  const few = [dueBy('e', 'Bathroom', 7, 14, 20, 15), dueBy('a', 'Trash', 3, 5, 5, 4)];
+  const outside = [dueBy('c', 'Laundry', 7, 10, 20, 8), dueBy('b', 'Dishes', 1, 2, 5, 1)];
+  const before = sessionOf([...few, ...outside], '2030-01-14', 25, ROLL);
+  assert.deepEqual(ids(before.session), ['e', 'a']);
+  // Dishes is done today though it was not one of the few: its 5 minutes come off the room (the budget is a ceiling).
+  const ticked = [...few, outside[0], { ...outside[1], last_done_at: at('2030-01-14', 18) }];
+  const after = sessionOf(ticked, '2030-01-14', 25, ROLL);
+  assert.equal(after.done_minutes, 5);
+  // Room 20: Bathroom still fits and stays first; Trash no longer fits and leaves the line. Nothing is added.
+  assert.deepEqual(ids(after.session), ['e']);
+  assert.deepEqual(ids(after.session), ids(before.session).slice(0, after.session.length), 'the few that stay are a prefix, in order (UP4: a subset of before)');
+  assert.ok(ids(after.session).every((id) => ids(before.session).includes(id)));
+});
+
 // ---------- generated lists ----------
 
 const NAMES = ['Dishes', 'Kitchen', 'Laundry', 'Bedroom', 'Vacuuming', 'Bathroom', 'Trash', 'Tidying', 'Deep clean', 'Appliance care', 'Plants', 'Windows'];
