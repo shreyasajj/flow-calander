@@ -1,7 +1,7 @@
 // Every sentence of Phase 9's question and references (docs/superpowers/plans/2026-12-17-phase-9.md,
 // Tasks 4, 5, 8): which one, the answers to it, "that", a day said, what was worked on. Pure but for
 // the local-day arithmetic on the server's clock (the planning zone), as intents.js askAt does.
-import { q } from './words.js';
+import { q, list, minutesWords, capital } from './words.js';
 
 export const UNCHANGED = 'Nothing was changed.';
 export const GO_BACK = 'Say ‘undo that’ to go back.';
@@ -93,3 +93,20 @@ export const doneWords = (task) => `Marked ${q(task.title)} done. ${GO_BACK}`;
 /** The lines of a start set or cleared, and of a filing: none of a task's other words. */
 export const deferSummary = (title, ts) => (ts === null ? `${q(title)} may start any day` : `${q(title)} not before ${dateName(ts)}`);
 export const fileSummary = (title, project) => `${q(title)} filed under ${q(project)}`;
+
+// ---------- Task 8: what was worked on ----------
+
+/** The most tasks named in each part of what was worked on. */
+export const WORKED_NAMED = 3;
+/** Names, at most three, then how many more. */
+const named = (parts) => list(parts.length > WORKED_NAMED ? [...parts.slice(0, WORKED_NAMED), `${parts.length - WORKED_NAMED} more`] : parts);
+/**
+ * What was worked on that day: tasks by minutes in focus (most first), then those finished.
+ * day: 'today' | 'yesterday'; worked: [{ title, minutes }]; finished: [title]
+ */
+export function workedWords({ day, worked, finished }) {
+  if (!worked.length && !finished.length) return `Nothing was recorded for ${day}.`;
+  const done = finished.length ? `finished ${named(finished.map(q))}` : '';
+  if (!worked.length) return `${capital(day)} you ${done}.`;
+  return `${capital(day)} you worked on ${named(worked.map((w) => `${q(w.title)} for ${minutesWords(w.minutes)}`))}${done ? `, and ${done}` : ''}.`;
+}

@@ -3,7 +3,7 @@
 // mark, under 60 words with three options.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { whichWords, manyWords, CANCELLED, GONE, UNCHANGED, GO_BACK, TITLE_WORDS, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, fileWords, doneWords, deferSummary, fileSummary } from '../../src/said-words.js';
+import { whichWords, manyWords, CANCELLED, GONE, UNCHANGED, GO_BACK, TITLE_WORDS, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, fileWords, doneWords, deferSummary, fileSummary, workedWords, WORKED_NAMED } from '../../src/said-words.js';
 import { NEVER } from '../../src/nudge-words.js';
 import { seeded } from '../support/plan-corpus.js';
 
@@ -72,5 +72,24 @@ test('the words of "that" and the three changes', () => {
   const never = new RegExp(`\\b(?:${NEVER.join('|')})\\b`, 'i');
   for (const s of [NO_SUBJECT, EVENT_SUBJECT, pastDateWords('x', NOW, NOW), deferWords(task(), NOW, 'hard_deadline_miss'), fileWords(task(), 'x', ''), doneWords(task())]) {
     assert.ok(!never.test(s.replace(/‘[^’]*’/g, '‘’')) && !s.includes('!'), s);
+  }
+});
+
+test('what was worked on: each shape; at most three named in each part; no word of the list, no exclamation mark, under 60 words', () => {
+  const w = (title, minutes) => ({ title, minutes });
+  assert.equal(workedWords({ day: 'yesterday', worked: [], finished: [] }), 'Nothing was recorded for yesterday.');
+  assert.equal(workedWords({ day: 'today', worked: [w('A', 60)], finished: [] }), 'Today you worked on ‘A’ for an hour.');
+  assert.equal(workedWords({ day: 'today', worked: [], finished: ['C', 'D'] }), 'Today you finished ‘C’ and ‘D’.');
+  assert.equal(workedWords({ day: 'yesterday', worked: [w('A', 120), w('B', 30)], finished: ['C'] }), 'Yesterday you worked on ‘A’ for 2 hours and ‘B’ for 30 minutes, and finished ‘C’.');
+  assert.equal(workedWords({ day: 'today', worked: [], finished: ['A', 'B', 'C', 'D', 'E'] }), 'Today you finished ‘A’, ‘B’, ‘C’ and 2 more.');
+  assert.equal(WORKED_NAMED, 3);
+  const never = new RegExp(`\\b(?:${NEVER.join('|')})\\b`, 'i');
+  const rnd = seeded(91);
+  for (let i = 0; i < 200; i++) {
+    const many = (n) => Array.from({ length: n }, (_, k) => `Task ${k} ${'word '.repeat(Math.floor(rnd() * 3))}`.trim());
+    const said = workedWords({ day: rnd() < 0.5 ? 'today' : 'yesterday', worked: many(Math.floor(rnd() * 6)).map((t) => w(t, 15 * (1 + Math.floor(rnd() * 12)))), finished: many(Math.floor(rnd() * 6)) });
+    assert.doesNotMatch(said, never, said);
+    assert.doesNotMatch(said, /!/, said);
+    assert.ok(said.split(/\s+/).length < 60, said);
   }
 });

@@ -15,7 +15,7 @@ import { chosen } from './naming.js';
 
 const DEFAULT_WAIT_MS = 5000;
 /** The questions of P5: answered from today.js. */
-const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why', 'brief_morning', 'brief_evening', 'resume', 'projects', 'open_loops', 'waiting_list', 'memory_find']);
+const QUESTIONS = new Set(['next_action', 'freedom', 'time_for', 'evening_off', 'obligations', 'why', 'brief_morning', 'brief_evening', 'resume', 'projects', 'open_loops', 'waiting_list', 'memory_find', 'worked_on']);
 /** The commands of P6 and the verb of their act (a failure is noted with it), and the replan reason. */
 const ACTS = {
   day_reset: 'day.reset', time_off: 'time.off', undo: 'journal.undo',

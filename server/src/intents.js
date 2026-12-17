@@ -19,7 +19,7 @@ import { readPlan } from './plan-store.js';
 import { waitSaid, waitingListWords, NO_OPEN_TASK, TWO_WAYS } from './waiting.js';
 import { GROUPS } from './loops.js';
 import { bare, nameFit, plainWords, decide, refersTo } from './naming.js';
-import { whichWords, manyWords as manyCalled, CANCELLED, GONE, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, fileWords, doneWords, deferSummary, fileSummary } from './said-words.js';
+import { workedWords, whichWords, manyWords as manyCalled, CANCELLED, GONE, dayOf, DAY_SAID, NO_SUBJECT, EVENT_SUBJECT, pastDateWords, deferWords, fileWords, doneWords, deferSummary, fileSummary } from './said-words.js';
 import { subjectOf } from './said-context.js';
 import { memorySaid, foundWords, REMEMBERED, ASK_WORDS, TOO_LONG, NO_SESSION } from './memory.js';
 
@@ -76,6 +76,8 @@ const NOTE_WORDS = 3;
  */
 const FIND = /^(?:what do i know about|what did i say about|do i have anything on) (.+)$/;
 const FIND_DECIDED = /^what did i decide about (.+)$/;
+/** Phase 9: what was worked on, today or yesterday (matched before another day is a thought). */
+const WORKED_ON = /^(?:(?:what was i working on|what did i work on) (today|yesterday)|what did i do (yesterday))$/;
 const PROJECT_PATTERNS = [
   ['resume', /^(?:where was i|where did i leave off)(?: (?:on|with) .+)?$|^catch me up on .+$|^(?:lets )?continue where (?:we|i) left off$/, LONG],
   ['projects', /^(?:what are my projects|what am i working on|how many projects (?:do i have|are active))$/],
@@ -198,7 +200,8 @@ const PATTERNS = [
   ['brief_evening', /^(?:how did (?:today|the day|my day) go|evening review|good night|goodnight)$/],
   // 8b: the open loops and what waits, asked; a follow-up answered in context; a wait ended by name
   // (a command only when the name is one open task that waits on a person: resolveIntent).
-  ['open_loops', /^(?:am i forgetting (?:anything|something)|what am i forgetting|is anything slipping)$/],
+  // Phase 9: "what is open" and "what is on my plate" ask the same.
+  ['open_loops', /^(?:am i forgetting (?:anything|something)|what am i forgetting|is anything slipping|(?:what is|whats) (?:still )?open|(?:what is|whats) on my plate)$/],
   ['waiting_list', /^(?:what|who) am i waiting (?:on|for)$/],
   ['nudge_arrived', /^(?:its here|it came|it arrived|its back)$/],
   ['wait_over', WAIT_OVER, WAIT_WORDS],
@@ -320,6 +323,7 @@ export function matchIntent(text) {
   if (memory?.alone) return 'memory_alone';
   if (memory?.text) return 'memory_add';
   if (words <= LONG && (FIND.test(sentence) || FIND_DECIDED.test(sentence))) return 'memory_find';
+  if (WORKED_ON.test(sentence)) return 'worked_on';
   if (NUDGE_LATER.test(sentence)) return 'nudge_later';
   if (words <= WAIT_WORDS && waitWords(sentence)) return 'wait_on';
   // "That's done" is the focus form's while a session is open (resolveIntent).
@@ -1144,7 +1148,30 @@ const COMMANDS = {
     .map((intent) => [intent, (db, text, deps) => focusAnswer(db, intent, text, deps)])),
 };
 
+/**
+ * Phase 9: what was worked on that local day (the server's clock): active minutes in focus by task,
+ * of sessions started that day (one running now counted to now), and the tasks finished that day. Reads only.
+ */
+function workedOn(db, now, text) {
+  const [, today, yesterday] = normalizeUtterance(text).match(WORKED_ON);
+  const day = today ?? yesterday;
+  const from = midnight(day === 'today' ? now : midnight(now) - 1);
+  const to = day === 'today' ? now + 1 : midnight(now);
+  const minutes = new Map();
+  for (const s of db.prepare('SELECT task_id, state, active_ms, settled_at, until FROM focus_sessions WHERE started_at >= ? AND started_at < ? ORDER BY started_at, rowid').all(from, to)) {
+    const active = s.state === 'running' ? s.active_ms + Math.max(0, Math.min(now, s.until ?? now) - s.settled_at) : s.active_ms;
+    minutes.set(s.task_id, (minutes.get(s.task_id) ?? 0) + active);
+  }
+  const title = (id) => db.prepare('SELECT title FROM tasks WHERE id = ?').get(id).title;
+  const worked = [...minutes].map(([taskId, ms]) => ({ task_id: taskId, minutes: Math.floor(ms / 60000) })).filter((w) => w.minutes > 0)
+    .sort((a, b) => b.minutes - a.minutes);
+  const finished = db.prepare("SELECT id, title FROM tasks WHERE status = 'done' AND completed_at >= ? AND completed_at < ? ORDER BY completed_at, rowid").all(from, to);
+  const spoken = workedWords({ day, worked: worked.map((w) => ({ title: title(w.task_id), minutes: w.minutes })), finished: finished.map((t) => t.title) });
+  return { spoken, items: [], data: { day, worked, finished: finished.map((t) => t.id) } };
+}
+
 const ANSWERS = {
+  worked_on: (db, now, deps) => workedOn(db, now, deps.text ?? ''),
   plan_today: planToday, whats_next: whatsNext,
   nudges_read: (db, now, deps) => needsYou(db, now, { dayClear: deps.dayClear }),
   nudge_repeat: (db, now) => repeatOne(db, now),

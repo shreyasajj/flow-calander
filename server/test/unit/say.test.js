@@ -958,3 +958,59 @@ test('a note with no session and no project is remembered, from the words after 
   await v.call('undo that');
   assert.equal(v.db.prepare('SELECT COUNT(*) AS n FROM memories').get().n, 0);
 });
+
+// ---------- what was worked on (Phase 9 Task 8) ----------
+
+/** A session of `minutes` on `task`, ended, started `startAt`. */
+function worked(v, id, task, startAt, minutes) {
+  v.db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, ended_how, started_at, planned_end, ended_at, active_ms, settled_at, created_at)
+    VALUES (?, ?, 'ended', NULL, 'stopped', ?, ?, ?, ?, ?, ?)`).run(id, task, startAt, startAt + minutes * MIN, startAt + minutes * MIN, minutes * MIN, startAt + minutes * MIN, startAt);
+}
+const DAY_MS = 24 * 60 * MIN;
+
+test('yesterday\'s sessions and finished tasks are named, by minutes worked; at most three, then how many more; it writes its command row and nothing else', async () => {
+  const v = voiced();
+  const insert = v.db.prepare('INSERT INTO tasks (id, title, status, completed_at, created_at) VALUES (?, ?, ?, ?, 1)');
+  for (const [id, title] of [['a', 'Garden plan'], ['b', 'Tax forms'], ['c', 'Bike repair'], ['d', 'Email'], ['e', 'Filing']]) insert.run(id, title, 'todo', null);
+  insert.run('f', 'Call the bank', 'done', MONDAY_15 - DAY_MS);
+  insert.run('g', 'Old thing', 'done', MONDAY_15 - 3 * DAY_MS);
+  const sunday = MONDAY_15 - DAY_MS - 2 * 60 * MIN;
+  worked(v, 's1', 'b', sunday, 30);
+  worked(v, 's2', 'a', sunday + 40 * MIN, 90);
+  worked(v, 's3', 'a', sunday + 140 * MIN, 30);
+  worked(v, 's4', 'c', sunday + 10 * MIN, 20);
+  worked(v, 's5', 'd', sunday + 5 * MIN, 10);
+  worked(v, 's6', 'e', MONDAY_15 - 3 * DAY_MS, 50);
+  const before = counts(v);
+  const said = await v.call('what did I do yesterday');
+  assert.equal(said.status, 200);
+  assert.equal(said.body.spoken, 'Yesterday you worked on ‘Garden plan’ for 2 hours, ‘Tax forms’ for 30 minutes, ‘Bike repair’ for 20 minutes and 1 more, and finished ‘Call the bank’.');
+  assert.deepEqual(said.body.results, [{ type: 'answer', action: 'found', topic: 'worked_on', items: [], data: {
+    day: 'yesterday', worked: [{ task_id: 'a', minutes: 120 }, { task_id: 'b', minutes: 30 }, { task_id: 'c', minutes: 20 }, { task_id: 'd', minutes: 10 }], finished: ['f'],
+  } }]);
+  assert.deepEqual(counts(v), before);
+  assert.equal(dataChanges(v.db), said.changesFrom, 'the revision does not move');
+});
+
+test('today: a session running now counts to now; a day with nothing says so', async () => {
+  const v = voiced();
+  assert.equal((await v.call('what did I work on yesterday')).body.spoken, 'Nothing was recorded for yesterday.');
+  v.db.prepare('INSERT INTO tasks (id, title, created_at) VALUES (?, ?, 1)').run('a', 'Garden plan');
+  v.db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, started_at, planned_end, until, active_ms, settled_at, created_at)
+    VALUES ('run', 'a', 'running', 1, ?, ?, ?, ?, ?, ?)`).run(MONDAY_15 - 45 * MIN, MONDAY_15 + 15 * MIN, MONDAY_15 + 15 * MIN, 15 * MIN, MONDAY_15 - 30 * MIN, MONDAY_15 - 45 * MIN);
+  assert.equal((await v.call('what was I working on today')).body.spoken, 'Today you worked on ‘Garden plan’ for 45 minutes.');
+  v.db.prepare("UPDATE tasks SET status = 'done', completed_at = ? WHERE id = 'report'").run(MONDAY_15 - 60 * MIN);
+  v.db.prepare('DELETE FROM focus_sessions').run();
+  assert.equal((await v.call('what did I work on today')).body.spoken, 'Today you finished ‘Report’.');
+});
+
+test('"what is open" is the open-loops answer, character for character', async () => {
+  const v = voiced();
+  v.deps.loops = () => ({ said: 'Two things wait on others.', complete: true, unknowns: [], groups: [{ kind: 'waiting', count: 2 }] });
+  const asked = await v.call('am I forgetting anything');
+  for (const s of ['what is open', "what's still open", 'what is on my plate']) {
+    const out = await v.call(s);
+    assert.equal(out.body.spoken, asked.body.spoken, s);
+    assert.deepEqual(out.body.results, asked.body.results, s);
+  }
+});

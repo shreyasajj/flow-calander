@@ -1598,3 +1598,12 @@ test('9a: what was remembered, asked for: each phrasing; alone it is a thought',
   assert.deepEqual(asked, [['the plumber', {}], ['the plumber', { kind: 'decision' }], ['nothing here', {}]]);
   assert.equal(resolveIntent(db, 'memory_find', 'what do I know about the plumber', NOW), 'memory_find');
 });
+
+test('9a: what was worked on, today or yesterday; "what is open" is the open-loops question; other days are thoughts', () => {
+  for (const [s, intent] of [
+    ['what was I working on yesterday', 'worked_on'], ['What was I working on today?', 'worked_on'], ['what did I work on yesterday', 'worked_on'],
+    ['what did I work on today', 'worked_on'], ['what did I do yesterday', 'worked_on'],
+    ['what was I working on last week', null], ['what did I do on Monday', null], ['what did I work on', null],
+    ['what is open', 'open_loops'], ["what's still open", 'open_loops'], ['what is on my plate', 'open_loops'], ['what is open on Friday', null],
+  ]) assert.equal(matchIntent(s), intent, s);
+});
