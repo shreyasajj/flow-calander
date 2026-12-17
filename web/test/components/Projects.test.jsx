@@ -314,6 +314,18 @@ describe('<Projects> what an active project lacks (a server from 8b on)', () => 
     expect(row('Kiln').getByText('1 waiting')).toBeInTheDocument();
   });
 
+  it('Phase 11\'s two marks are said in the server\'s words, with the view\'s new counts, and a later kind or one without words breaks nothing', () => {
+    const counts = { focus_minutes_14d: 320, done_14d: 0, added_14d: 6 };
+    setup({ projects: [
+      projectRow({ id: 'p1', name: 'Launch', waiting_tasks: 0, ...counts, marks: [{ kind: 'no_finish', said: 'Time has gone in and nothing was finished in two weeks.', focus_minutes: 320 }] }),
+      projectRow({ id: 'p2', name: 'Shed', waiting_tasks: 0, ...counts, done_14d: 2, marks: [{ kind: 'growing', said: 'Growing: 6 tasks added in two weeks, 2 done.', added: 6, done: 2 }, { kind: 'nearly_done', said: 'Nearly done: 45 minutes left in 1 task.' }] }),
+      projectRow({ id: 'p3', name: 'Boat', waiting_tasks: 1, marks: [{ kind: 'a_later_kind', facts: { n: 1 } }, { kind: 'another_later_kind', said: 'Something later.' }] }),
+    ] });
+    expect(row('Launch').getByText('Time has gone in and nothing was finished in two weeks.')).toHaveClass('hint');
+    expect(row('Shed').getByText('Growing: 6 tasks added in two weeks, 2 done. · Nearly done: 45 minutes left in 1 task.')).toBeInTheDocument();
+    expect(row('Boat').getByText('Something later. · 1 waiting')).toBeInTheDocument();
+  });
+
   it('a newer server\'s mark this page does not know prints its words and breaks nothing', () => {
     setup({ projects: [projectRow({ id: 'p1', name: 'Launch', waiting_tasks: 0, marks: [{ kind: 'gathering_dust', said: 'Dusty.' }] })] });
     expect(row('Launch').getByText('Dusty.')).toBeInTheDocument();

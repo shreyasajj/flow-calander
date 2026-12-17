@@ -2893,6 +2893,18 @@ describe('<App> the last seven days (Phase 11, can.week)', () => {
     expect(weekReads(server)).toHaveLength(1);
   });
 
+  it('offline, ?do=week opens Today as it was last read and asks for nothing', async () => {
+    window.history.replaceState(null, '', '/?do=week');
+    localStorage.setItem('flow_snapshot', JSON.stringify({ ...withCan(), saved_at: Date.now() - 5 * 60 * 1000 }));
+    const server = installFakeServer({ routes: { 'GET /auth': () => { throw new TypeError('Failed to fetch'); }, 'GET /briefing': briefing } });
+    render(<App />);
+    expect(await screen.findByText(/Offline — showing your plan from 5m ago/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Today' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'The last seven days' })).toBeNull();
+    expect(server.calls.some((c) => c.path === '/briefing')).toBe(false);
+    expect(window.location.search).toBe('');
+  });
+
   it('an older server (no can.week): ?do=week opens Flow as it would, with no link and nothing read', async () => {
     window.history.replaceState(null, '', '/?do=week');
     const server = installFakeServer({ data: withCan({ ...CAN, learning: undefined, week: undefined }), routes: { 'GET /briefing': briefing } });
