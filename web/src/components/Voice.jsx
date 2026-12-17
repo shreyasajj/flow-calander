@@ -300,7 +300,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
   const choose = (said, shown) => {
     setQuestion(null);
     if (Date.now() > question.until) return setMessages((m) => [...m, { role: 'assistant', content: LAPSED, rule: true }]);
-    return send(said, shown);
+    return send(said, shown, true);
   };
 
   // Remember this (shared text): one tap keeps the words as they are. Out of reach, they are kept as
@@ -331,7 +331,9 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
 
   // `said` is what to send; by default what's in the text box (the button is disabled without it).
   // `shown`: what the thread shows the owner said (a button's option), by default `said`.
-  const send = async (said = text.trim(), shown = said) => {
+  // `answer`: a button of the rule's question; when the rule does not take it (refused, or no longer an
+  // answer), the question is closed and nothing else is sent: no model, no capture (review M9).
+  const send = async (said = text.trim(), shown = said, answer = false) => {
     setBusy(true);
     setError('');
     stopSpeaking();
@@ -339,6 +341,12 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
     const conversation = [...messages.filter((m) => !m.rule), { role: 'user', content: said }];
     const ask = ++askRef.current;
     if (canAssistant && !shared && await byRule(said, shown, ask)) return;
+    if (answer) {
+      if (ask !== askRef.current) return;
+      setMessages((m) => [...m, { role: 'user', content: shown, rule: true }, { role: 'assistant', content: LAPSED, rule: true }]);
+      setBusy(false);
+      return;
+    }
     try {
       const result = await post('/ai/assist', { messages: conversation });
       if (ask !== askRef.current) return; // saved for later meanwhile

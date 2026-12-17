@@ -956,6 +956,25 @@ describe('<VoiceModal> the rule first (a server from 9a on, can.assistant)', () 
     expect(screen.getByText('Book flights (with no project)')).toHaveClass('chat-msg', 'user');
   });
 
+  it('review M9: a button whose answer is refused, or not read as an answer, says the question is closed and sends nothing else', async () => {
+    const options = [1, 2].map((n) => ({ n, type: 'task', id: `t${n}`, title: `Report ${n}` }));
+    const question = () => said('Which one?', [{ type: 'answer', action: 'none', topic: 'focus_start', items: [], data: { asked: true } }],
+      { follow_up: { question: 'Which one?', expects: 'choice', until: Date.now() + 120000, options } });
+    const replies = [question(), { not_command: true }, question(), fail(500, 'boom')()];
+    const server = installFakeServer({ routes: { 'POST /say': () => replies.shift() } });
+    render(<VoiceModal canAssistant onChanged={vi.fn()} onClose={vi.fn()} onResult={vi.fn()} onCaptured={vi.fn()} />);
+    await ask('start working on report');
+    await userEvent.click(await screen.findByRole('button', { name: 'Report 2' }));
+    expect(await screen.findByText('That question is no longer open. Nothing was changed.')).toBeInTheDocument();
+    await userEvent.type(screen.getByRole('textbox'), 'start working on report');
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Report 1' }));
+    await waitFor(() => expect(screen.getAllByText('That question is no longer open. Nothing was changed.')).toHaveLength(2));
+    expect(sent(server, '/say')).toHaveLength(4);
+    expect(sent(server, '/ai/assist')).toHaveLength(0);
+    expect(sent(server, '/capture')).toHaveLength(0);
+  });
+
   it('Never mind answers the question; a third option is "the third one"; a lapsed question sends nothing', async () => {
     const options = [1, 2, 3].map((n) => ({ n, type: 'task', id: `t${n}`, title: `Report ${n}` }));
     const question = (until) => said('Which one?', [{ type: 'answer', action: 'none', topic: 'focus_start', items: [], data: { asked: true } }],
