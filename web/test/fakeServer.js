@@ -170,6 +170,27 @@ export function learningReply(values = [], over = {}) {
   return { enabled: true, margin_percent: 25, day: '2030-01-14', values, ...over };
 }
 
+/**
+ * An event's `way` as every event of a server from Phase 12a carries it (server/src/places.js shownWay):
+ * none, known. `over` changes any field. An older server sends no `way`.
+ */
+export function wayOf(over = {}) {
+  return { before_minutes: 0, after_minutes: 0, from: null, label: null, known: true, ...over };
+}
+
+/** A made-up place, for every fixture of Phase 12a. */
+export const DENTAL = 'Greenway Dental, 4 Mill Lane, Anytown';
+
+/** One remembered way as GET /places lists it (Phase 12a): 40 there, 30 back, two events ahead. `over` changes any field. */
+export function placeRow(over = {}) {
+  return { key: DENTAL.toLowerCase(), label: DENTAL, before_minutes: 40, after_minutes: 30, updated_at: 0, events_ahead: 2, ...over };
+}
+
+/** What GET /places answers: places kept, the rows given. `over` changes any field. A server before 12a answers 404. */
+export function placesReply(places = [], over = {}) {
+  return { enabled: true, places, ...over };
+}
+
 /** The 409 of an activation past the limit (8a), as a Response. `over` changes any field of its body. */
 export function overLimit(now = Date.now(), over = {}) {
   const body = {

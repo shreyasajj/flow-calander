@@ -818,3 +818,6 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .model-sent { margin-top: 12px; }
 .model-sent .warning { color: var(--warn, #e17055); }
 .model-sent ul { margin: 0; padding-left: 18px; }
+
+/* Phase 12a: where an event is, as its calendar or its owner wrote it (the event's form). */
+.event-where { margin: 0 0 8px; overflow-wrap: anywhere; }

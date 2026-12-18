@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { get, post, patch, del } from '../api.js';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { get, post, patch, put, del } from '../api.js';
 import { noteIdFor } from '../capture.js';
 import { memoryDay } from './Remembered.jsx';
 import { LimitQuestion } from './Projects.jsx';
@@ -66,12 +66,12 @@ const STATUS_LABELS = { todo: 'To do', in_progress: 'In progress', done: 'Done' 
 /** Minutes typed in a field (5-minute steps), as a whole number. */
 const minutesOf = (value) => Number(value) || 0;
 
-/** A minutes field of a "More" fold. */
-function MinutesField({ label, value, onChange }) {
+/** A minutes field of a "More" fold; `placeholder`: the number an empty field stands for. */
+function MinutesField({ label, value, onChange, placeholder }) {
   return (
     <label>
       {label}
-      <input type="number" min={0} max={240} step={5} value={value} onChange={(e) => onChange(e.target.value)} />
+      <input type="number" min={0} max={240} step={5} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
     </label>
   );
 }
@@ -541,17 +541,97 @@ export function EventModal({ event, onClose, ...rest }) {
   return <LocalEventModal event={event} onClose={onClose} {...rest} />;
 }
 
-/** Travel before and after an event, in a "More" fold (a server from P4 on). */
-function TravelFields({ form, set }) {
+/**
+ * Travel before and after an event, in a "More" fold (a server from P4 on). On a server that remembers
+ * places (12a, `places`): an event that goes by its place's way shows those numbers as the fields'
+ * placeholders, with one line saying so; `onNone` offers **None needed**, `onRemembered` **Use the
+ * remembered way** (the event has its own, and its place has one).
+ */
+function TravelFields({ form, set, places = false, way, onNone, onRemembered }) {
+  const remembered = places && way?.from === 'place';
   return (
-    <div className="form-grid">
-      <MinutesField label="Travel before (minutes)" value={form.travel_before} onChange={(v) => set('travel_before', v)} />
-      <MinutesField label="Travel after (minutes)" value={form.travel_after} onChange={(v) => set('travel_after', v)} />
-    </div>
+    <>
+      <div className="form-grid">
+        <MinutesField label="Travel before (minutes)" value={form.travel_before} placeholder={remembered ? String(way.before_minutes) : undefined} onChange={(v) => set('travel_before', v)} />
+        <MinutesField label="Travel after (minutes)" value={form.travel_after} placeholder={remembered ? String(way.after_minutes) : undefined} onChange={(v) => set('travel_after', v)} />
+      </div>
+      {remembered && <p className="hint">{`As last time for ‘${way.label}’. Type a number to use another for this event.`}</p>}
+      {(onNone || onRemembered) && (
+        <div className="inline-row">
+          {onNone && <button type="button" className="link-btn" onClick={onNone}>None needed</button>}
+          {onRemembered && <button type="button" className="link-btn" onClick={onRemembered}>Use the remembered way</button>}
+        </div>
+      )}
+    </>
   );
 }
 
 const travelOf = (form) => ({ travel_before_minutes: minutesOf(form.travel_before), travel_after_minutes: minutesOf(form.travel_after) });
+
+/**
+ * The travel fields of a form, from an event: on a server that remembers places (12a) an event going by
+ * its place's way starts empty (the remembered numbers are the placeholders), else its own numbers.
+ */
+const travelFormOf = (src, places) => (places && src.way?.from === 'place'
+  ? { travel_before: '', travel_after: '' }
+  : { travel_before: src.travel_before_minutes || 0, travel_after: src.travel_after_minutes || 0 });
+
+/**
+ * What a form sends of an event's travel to a server that remembers places (12a): nothing unless the
+ * owner changed a number or said None needed (`form.stated`); then both, stated, an empty field
+ * standing for the remembered number. An older page sent both on every save; this one says only what was meant.
+ */
+function statedOf(form, base, way) {
+  const same = (k) => String(form[k]) === String(base[k]);
+  if (!form.stated && same('travel_before') && same('travel_after')) return {};
+  const fallback = way?.from === 'place' ? way : { before_minutes: 0, after_minutes: 0 };
+  const minutes = (value, otherwise) => (value === '' ? otherwise : minutesOf(value));
+  return {
+    travel_before_minutes: minutes(form.travel_before, fallback.before_minutes),
+    travel_after_minutes: minutes(form.travel_after, fallback.after_minutes),
+    travel_set: true,
+  };
+}
+
+/** None needed: both numbers 0, stated. */
+const noneNeeded = (f) => ({ ...f, travel_before: 0, travel_after: 0, stated: true });
+
+/**
+ * After a save that taught a place, or whose number differs from its place's (12a): the server's
+ * sentence, or its offer to use the event's numbers for every event there (PUT /places; the undo line
+ * offers it back). Done, or the offer taken, closes the form with the event saved.
+ */
+function PlaceNotice({ title, place, event, onDone }) {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const useForEvery = async () => {
+    setError('');
+    setBusy(true);
+    try {
+      await put('/places', { key: place.key, before_minutes: event.travel_before_minutes, after_minutes: event.travel_after_minutes });
+      onDone();
+    } catch (e) {
+      setBusy(false);
+      setError(failed(e, 'change it'));
+    }
+  };
+  return (
+    <Modal title={title} onClose={onDone}>
+      <div className="form">
+        {place.said && <p className="hint ok">{place.said}</p>}
+        {place.offer && <p><button type="button" className="link-btn" disabled={busy} onClick={useForEvery}>{place.offer}</button></p>}
+        {error && <div className="error">{error}</div>}
+        <div className="modal-actions">
+          <span className="spacer" />
+          <button type="button" className="btn primary" onClick={onDone}>Done</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** A save's reply that has something to say about the event's place (12a), or null. */
+const placeSaid = (res) => (res?.place?.said || res?.place?.offer ? { place: res.place, event: res.event } : null);
 
 /**
  * An imported event is read-only: its calendar manages it. On a server from P4 on (`dayAware`) its
@@ -567,28 +647,48 @@ export function notAnnounced(event, plansOver = false) {
   return plansOver ? `Not announced, and Flow plans over it: ${why}.` : `Not announced: ${why}.`;
 }
 
-function SyncedEventModal({ event, onClose, onSaved, dayAware = false, plansOver = false }) {
+function SyncedEventModal({ event, onClose, onSaved, onChanged, dayAware = false, plansOver = false, canPlaces = false }) {
   const quiet = notAnnounced(event, plansOver);
-  const [form, setForm] = useState({ travel_before: event.travel_before_minutes || 0, travel_after: event.travel_after_minutes || 0 });
+  // A server that remembers places (12a): where it is, the remembered way, and only what was changed sent.
+  const places = canPlaces && dayAware;
+  const [base] = useState(() => travelFormOf(event, places));
+  const [form, setForm] = useState(base);
   const [error, setError] = useState('');
+  const [said, setSaid] = useState(null); // what the save said of the event's place
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
-  const save = async (e) => {
-    e.preventDefault();
+  const send = async (body) => {
     setError('');
     try {
-      const res = await patch(`/events/${event.id}`, { ...travelOf(form), ...(event.version !== undefined && { version: event.version }) });
-      onSaved(res.event);
+      const res = await patch(`/events/${event.id}`, { ...body, ...(event.version !== undefined && { version: event.version }) });
+      const about = places && placeSaid(res);
+      if (!about) return onSaved(res.event);
+      setSaid(about);
+      onChanged?.();
     } catch (err) {
       setError(err.message);
     }
   };
+  const save = (e) => {
+    e.preventDefault();
+    if (!places) return send(travelOf(form));
+    const body = statedOf(form, base, event.way);
+    // Nothing changed: an imported event takes no other field, so nothing is sent.
+    return Object.keys(body).length ? send(body) : onClose();
+  };
+  if (said) return <PlaceNotice title={event.title} {...said} onDone={() => onSaved(said.event)} />;
   if (dayAware) {
+    const ownWay = places && event.way?.label && event.way.from !== 'place';
     return (
       <Modal title={event.title} onClose={onClose}>
         <form className="form" onSubmit={save}>
           <p className="hint">⇅ Imported from a synced calendar — edit it in the source calendar and it will update here on the next sync.</p>
           {quiet && <p className="hint">{quiet}</p>}
-          <TravelFields form={form} set={set} />
+          {places && event.location && <p className="event-where">{event.location}</p>}
+          <TravelFields
+            form={form} set={set} places={places} way={event.way}
+            onNone={places && event.location ? () => setForm(noneNeeded) : undefined}
+            onRemembered={ownWay ? () => send({ travel_set: false }) : undefined}
+          />
           <p className="hint">Flow keeps this for this event even when the calendar it comes from updates it</p>
           {error && <div className="error">{error}</div>}
           <div className="modal-actions">
@@ -625,7 +725,7 @@ const REPEAT_UNITS = { daily: ['day', 'days'], weekly: ['week', 'weeks'], monthl
 const FREQ_LABELS = { none: "Doesn't repeat", daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' };
 
 /** The event form's fields, from an event (an occurrence carries its series' rule). */
-const eventForm = (src, defaultStart) => ({
+const eventForm = (src, defaultStart, places = false) => ({
   title: src.title || '',
   start: toLocalInput(src.start_ts ?? defaultStart),
   end: toLocalInput(src.end_ts ?? defaultStart + 60 * MIN),
@@ -636,8 +736,10 @@ const eventForm = (src, defaultStart) => ({
   until: src.repeat?.until || '',
   fixed: Boolean(src.fixed),
   keepZone: Boolean(src.keep_zone),
-  travel_before: src.travel_before_minutes || 0,
-  travel_after: src.travel_after_minutes || 0,
+  ...travelFormOf(src, places),
+  // A server from 12a on: where it is (a one-off event), and whether None needed was said.
+  where: src.location || '',
+  stated: false,
 });
 
 /** How each event field is named when another device changed it. */
@@ -654,22 +756,36 @@ const EVENT_FIELDS = {
   keepZone: ['Stays in its original time zone', (v) => (v ? 'yes' : 'no')],
   travel_before: ['Travel before', (v) => `${minutesOf(v)} min`],
   travel_after: ['Travel after', (v) => `${minutesOf(v)} min`],
+  where: ['Where', (v) => v || 'nowhere given'],
 };
 
-function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScope, planning = false, dayAware = false, onClose, onSaved, onChanged }) {
+function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScope, planning = false, dayAware = false, canPlaces = false, onClose, onSaved, onChanged }) {
   const defaultStart = defaults?.start_ts || Date.now() + 60 * MIN;
-  const [form, setForm] = useState(() => eventForm({ ...event, ...draft, ...changes }, defaultStart));
+  // A server that remembers places (12a): Where, the remembered way, and only what was changed sent.
+  const places = canPlaces && dayAware;
+  const [form, setForm] = useState(() => eventForm({ ...event, ...draft, ...changes }, defaultStart, places));
   // The event as the version this form holds has it (what an AI change proposes counts as typed).
-  const [held, setHeld] = useState(() => ({ version: event?.version, base: event && eventForm(event, defaultStart) }));
+  const [held, setHeld] = useState(() => ({ version: event?.version, base: event && eventForm(event, defaultStart, places) }));
   const [clash, setClash] = useState(null); // what another device changed, after a 409
   const inSeries = Boolean(event?.series_id);
   const [scope, setScope] = useState(suggestedScope || 'this');
   const [error, setError] = useState('');
-  const [moreOpen] = useState(() => Boolean(form.travel_before || form.travel_after));
+  const [said, setSaid] = useState(null); // what the save said of the event's place
+  const [moreOpen] = useState(() => Boolean(form.travel_before || form.travel_after || (places && form.where)));
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const toggleDay = (d) => set('days', form.days.includes(d) ? form.days.filter((x) => x !== d) : [...form.days, d]);
   // Only this occurrence → it becomes a one-off, so the repeat settings don't apply.
   const showRepeat = !inSeries || scope === 'series';
+  // Where: a one-off event only (a repeat keeps no location, 12a Decision 8), with the places known as suggestions.
+  const showWhere = places && !inSeries && form.freq === 'none';
+  const whereList = useId();
+  const [known, setKnown] = useState([]);
+  useEffect(() => {
+    if (!places || inSeries) return undefined;
+    let live = true;
+    get('/places').then((r) => live && setKnown(r.places.map((p) => p.label)), () => {});
+    return () => { live = false; };
+  }, [places, inSeries]);
 
   const save = async (e) => {
     e.preventDefault();
@@ -690,16 +806,22 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
       if (planning && form.freq !== 'none') body.keep_zone = form.fixed && form.keepZone;
     }
     if (inSeries) body.scope = scope;
-    // A server from P4 on: travel time, following the scope like every other field.
-    if (dayAware) Object.assign(body, travelOf(form));
+    // A server from P4 on: travel time, following the scope like every other field. From 12a only
+    // when the owner changed it, and where it is only when that changed.
+    const from = held.base ?? eventForm({}, defaultStart, places);
+    if (dayAware) Object.assign(body, places ? statedOf(form, from, event?.way) : travelOf(form));
+    if (showWhere && form.where !== from.where) body.location = form.where.trim() || null;
     if (event && held.version !== undefined) body.version = held.version;
     try {
       const res = event ? await patch(`/events/${event.id}`, body) : await post('/events', body);
-      onSaved(res.event);
+      const about = places && placeSaid(res);
+      if (!about) return onSaved(res.event);
+      setSaid(about);
+      onChanged?.();
     } catch (err) {
       if (!(event && err.status === 409 && err.current)) return setError(err.message);
       // Another device saved this event since the form opened: show the latest, keep what was typed.
-      const merged = mergeConflict(held.base, form, eventForm(err.current, defaultStart));
+      const merged = mergeConflict(held.base, form, eventForm(err.current, defaultStart, places));
       setForm(merged.form);
       setHeld({ version: err.current.version, base: merged.base });
       setClash(merged.clash);
@@ -718,6 +840,7 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
   };
 
   const heading = changes ? 'Review AI change' : draft ? 'Review AI event' : event ? 'Edit event' : 'New event';
+  if (said) return <PlaceNotice title={form.title} {...said} onDone={() => onSaved(said.event)} />;
   return (
     <Modal title={heading} onClose={onClose}>
       <form onSubmit={save} className="form">
@@ -818,7 +941,17 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
         {dayAware && (
           <details className="more" open={moreOpen}>
             <summary>More</summary>
-            <TravelFields form={form} set={set} />
+            {showWhere && (
+              <label>
+                Where
+                <input aria-label="Where" value={form.where} maxLength={200} placeholder="Optional" list={whereList} onChange={(e) => set('where', e.target.value)} />
+                <datalist id={whereList}>{known.map((label) => <option key={label} value={label} />)}</datalist>
+              </label>
+            )}
+            <TravelFields
+              form={form} set={set} places={places} way={event?.way}
+              onNone={showWhere && form.where.trim() ? () => setForm(noneNeeded) : undefined}
+            />
           </details>
         )}
         <label className="color-row">

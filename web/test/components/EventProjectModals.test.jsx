@@ -3,7 +3,7 @@ import { render, screen, fireEvent, within, waitFor, act } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { EventModal, ProjectModal } from '../../src/components/Modals.jsx';
 import UndoBar from '../../src/components/UndoBar.jsx';
-import { installFakeServer, fail } from '../fakeServer.js';
+import { installFakeServer, fail, wayOf, placeRow, placesReply, DENTAL } from '../fakeServer.js';
 import { fmtDateTime } from '../../src/utils.js';
 
 const at = (day, hour) => new Date(2030, 0, day, hour).getTime();
@@ -636,6 +636,222 @@ describe('<EventModal> travel time (a server from P4 on)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(patches(server)[0]).not.toHaveProperty('travel_before_minutes');
     cleanupSynced();
+  });
+});
+
+describe('<EventModal> where it is, and the way remembered for it (a server from 12a on, can.places)', () => {
+  const sent = (server, method = 'PATCH') => server.calls.filter((c) => c.method === method && c.path.startsWith('/events')).map((c) => c.body);
+  const remembered = wayOf({ before_minutes: 40, after_minutes: 30, from: 'place', label: DENTAL });
+  const synced = { ...event, source_id: 's1', version: 4, travel_before_minutes: 0, travel_after_minutes: 0, travel_set: 0, location: DENTAL, way: remembered };
+  const LINE = `As last time for ‘${DENTAL}’. Type a number to use another for this event.`;
+
+  it('an imported event shows where it is; a remembered way is shown as the placeholders, with its line', () => {
+    installFakeServer();
+    render(<EventModal dayAware canPlaces event={synced} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByText(DENTAL)).toBeInTheDocument();
+    expect(screen.getByText(LINE)).toBeInTheDocument();
+    expect(screen.getByLabelText('Travel before (minutes)')).toHaveValue(null);
+    expect(screen.getByLabelText('Travel before (minutes)')).toHaveAttribute('placeholder', '40');
+    expect(screen.getByLabelText('Travel after (minutes)')).toHaveAttribute('placeholder', '30');
+    expect(screen.queryByRole('button', { name: 'Use the remembered way' })).toBeNull();
+  });
+
+  it('a form saved untouched sends no travel field: an imported event sends nothing at all', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': { event: synced } } });
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    render(<EventModal dayAware canPlaces event={synced} onClose={onClose} onSaved={onSaved} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(sent(server)).toEqual([]);
+    expect(onClose).toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('a number typed is sent with the other, stated; an empty field keeps the remembered number', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': { event: synced } } });
+    const onSaved = vi.fn();
+    render(<EventModal dayAware canPlaces event={synced} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.type(screen.getByLabelText('Travel before (minutes)'), '45');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(sent(server)).toEqual([{ travel_before_minutes: 45, travel_after_minutes: 30, travel_set: true, version: 4 }]);
+    expect(onSaved).toHaveBeenCalledWith(synced);
+  });
+
+  it('None needed states 0 and 0', async () => {
+    const unknown = { ...synced, way: wayOf({ known: false }) };
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': { event: unknown } } });
+    render(<EventModal dayAware canPlaces event={unknown} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByText(LINE)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'None needed' }));
+    expect(screen.getByLabelText('Travel before (minutes)')).toHaveValue(0);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(sent(server)).toEqual([{ travel_before_minutes: 0, travel_after_minutes: 0, travel_set: true, version: 4 }]);
+  });
+
+  it('an event with its own way offers the remembered one, which gives it back to its place', async () => {
+    const own = { ...synced, travel_before_minutes: 60, travel_after_minutes: 30, travel_set: 1, way: wayOf({ before_minutes: 60, after_minutes: 30, from: 'own', label: DENTAL }) };
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': { event: synced } } });
+    const onSaved = vi.fn();
+    render(<EventModal dayAware canPlaces event={own} onClose={vi.fn()} onSaved={onSaved} />);
+    expect(screen.getByLabelText('Travel before (minutes)')).toHaveValue(60);
+    expect(screen.queryByText(LINE)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Use the remembered way' }));
+    expect(sent(server)).toEqual([{ travel_set: false, version: 4 }]);
+    expect(onSaved).toHaveBeenCalledWith(synced);
+  });
+
+  it('a save that taught the place says the server\'s sentence, and Done closes the form with the event', async () => {
+    const unknown = { ...synced, way: wayOf({ known: false }) };
+    const said = `Flow will allow 40 minutes to get to ‘${DENTAL}’ from now on. One other event now has it.`;
+    const saved = { ...unknown, travel_before_minutes: 40, travel_set: 1 };
+    installFakeServer({ routes: { 'PATCH /events/e1': { event: saved, place: { key: 'k', label: DENTAL, before_minutes: 40, after_minutes: 0, learned: true, also: 1, said } } } });
+    const onSaved = vi.fn();
+    const onChanged = vi.fn();
+    render(<EventModal dayAware canPlaces event={unknown} onClose={vi.fn()} onSaved={onSaved} onChanged={onChanged} />);
+    await userEvent.type(screen.getByLabelText('Travel before (minutes)'), '40');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(onSaved).toHaveBeenCalledWith(saved);
+  });
+
+  it('a different number stays the event\'s; the offer puts it on the place, and the undo line can take it back', async () => {
+    const offer = `Use 45 minutes for every event at ‘${DENTAL}’`;
+    const saved = { ...synced, travel_before_minutes: 45, travel_after_minutes: 30, travel_set: 1 };
+    const server = installFakeServer({
+      routes: {
+        'PATCH /events/e1': { event: saved, place: { key: 'k1', label: DENTAL, before_minutes: 40, after_minutes: 30, learned: false, differs: true, offer } },
+        'PUT /places': { place: placeRow({ before_minutes: 45 }), changed_events: 2, journal: { id: 'j1', summary: 'A remembered way there changed', undoable: true } },
+      },
+    });
+    const onSaved = vi.fn();
+    render(<><EventModal dayAware canPlaces event={synced} onClose={vi.fn()} onSaved={onSaved} /><UndoBar onUndone={vi.fn()} /></>);
+    await userEvent.type(screen.getByLabelText('Travel before (minutes)'), '45');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await userEvent.click(await screen.findByRole('button', { name: offer }));
+    expect(server.calls.find((c) => c.method === 'PUT').body).toEqual({ key: 'k1', before_minutes: 45, after_minutes: 30 });
+    expect(onSaved).toHaveBeenCalledWith(saved);
+    expect(screen.getByRole('status')).toHaveTextContent('A remembered way there changed · Undo');
+  });
+
+  it('the offer refused says why and the form stays', async () => {
+    const offer = `Use 45 minutes for every event at ‘${DENTAL}’`;
+    installFakeServer({
+      routes: {
+        'PATCH /events/e1': { event: synced, place: { key: 'k1', label: DENTAL, before_minutes: 40, after_minutes: 30, learned: false, differs: true, offer } },
+        'PUT /places': fail(404, 'Not found'),
+      },
+    });
+    const onSaved = vi.fn();
+    render(<EventModal dayAware canPlaces event={synced} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.type(screen.getByLabelText('Travel before (minutes)'), '45');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await userEvent.click(await screen.findByRole('button', { name: offer }));
+    expect(await screen.findByText("Couldn't change it: Not found")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    expect(onSaved).toHaveBeenCalledWith(synced);
+  });
+
+  it('an event made in Flow has Where under More, with the known places as suggestions; it is sent with the travel stated', async () => {
+    const said = `Flow will allow 40 minutes to get to ‘${DENTAL}’ from now on.`;
+    const server = installFakeServer({
+      routes: {
+        'GET /places': placesReply([placeRow(), placeRow({ key: 'harbour offices, room 2', label: 'Harbour Offices, Room 2' })]),
+        'POST /events': { event: { id: 'e9' }, place: { learned: true, said }, journal: { id: 'j2', summary: '“Dentist” added', undoable: true } },
+      },
+    });
+    render(<><EventModal dayAware canPlaces defaults={{ start_ts: at(9, 14) }} onClose={vi.fn()} onSaved={vi.fn()} /><UndoBar onUndone={vi.fn()} /></>);
+    await userEvent.type(screen.getByPlaceholderText(/Event name/), 'Dentist');
+    await userEvent.click(screen.getByText('More'));
+    const where = screen.getByLabelText('Where');
+    await waitFor(() => expect([...document.getElementById(where.getAttribute('list')).querySelectorAll('option')].map((o) => o.value)).toEqual([DENTAL, 'Harbour Offices, Room 2']));
+    await userEvent.type(where, DENTAL);
+    await userEvent.type(screen.getByLabelText('Travel before (minutes)'), '40');
+    await userEvent.click(screen.getByRole('button', { name: 'Add event' }));
+    expect(sent(server, 'POST')[0]).toMatchObject({ title: 'Dentist', location: DENTAL, travel_before_minutes: 40, travel_after_minutes: 0, travel_set: true });
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('“Dentist” added · Undo');
+  });
+
+  it('Where is not shown for a repeat, and an edit saved untouched sends neither where nor travel', async () => {
+    const server = installFakeServer({ routes: { 'GET /places': fail(500, 'down'), 'PATCH /events/e1': { event } } });
+    const own = { ...event, version: 2, travel_before_minutes: 0, travel_after_minutes: 0, travel_set: 0, location: DENTAL, way: wayOf({ known: false }) };
+    render(<EventModal dayAware canPlaces event={own} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByText('More').closest('details')).toHaveAttribute('open');
+    expect(screen.getByLabelText('Where')).toHaveValue(DENTAL);
+    await userEvent.selectOptions(screen.getByLabelText('Repeat'), 'weekly');
+    expect(screen.queryByLabelText('Where')).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText('Repeat'), 'none');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const body = sent(server)[0];
+    expect(body).not.toHaveProperty('location');
+    expect(body).not.toHaveProperty('travel_before_minutes');
+    expect(body).not.toHaveProperty('travel_set');
+  });
+
+  it('None needed on an event made in Flow states 0 and 0; Done after the sentence closes with the event', async () => {
+    const said = `Flow will allow 0 minutes to get to ‘${DENTAL}’ from now on.`;
+    const saved = { ...event, location: DENTAL, travel_set: 1 };
+    const server = installFakeServer({ routes: { 'GET /places': placesReply(), 'PATCH /events/e1': { event: saved, place: { learned: true, said } } } });
+    const onSaved = vi.fn();
+    render(<EventModal dayAware canPlaces event={{ ...event, location: DENTAL, way: wayOf({ known: false }) }} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.click(screen.getByRole('button', { name: 'None needed' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(sent(server)[0]).toMatchObject({ travel_before_minutes: 0, travel_after_minutes: 0, travel_set: true });
+    await userEvent.click(await screen.findByRole('button', { name: 'Done' }));
+    expect(onSaved).toHaveBeenCalledWith(saved);
+  });
+
+  it('where it is, changed on another device, is named and merged', async () => {
+    const current = { ...event, version: 3, location: 'Harbour Offices, Room 2', way: wayOf({ known: false }) };
+    installFakeServer({ routes: { 'GET /places': placesReply(), 'PATCH /events/e1': () => new Response(JSON.stringify({ error: 'changed', code: 'conflict', current }), { status: 409 }) } });
+    render(<EventModal dayAware canPlaces event={{ ...event, version: 2, location: DENTAL, way: wayOf({ known: false }) }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.clear(screen.getByLabelText('Where'));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect([...alert.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Where: Harbour Offices, Room 2 (yours is kept)']);
+    await userEvent.click(screen.getByRole('button', { name: 'Use theirs instead' }));
+    expect(screen.getByLabelText('Where')).toHaveValue('Harbour Offices, Room 2');
+  });
+
+  it('where it is, cleared on another device, is said as none', async () => {
+    const current = { ...event, version: 3, location: null, way: wayOf() };
+    installFakeServer({ routes: { 'GET /places': placesReply(), 'PATCH /events/e1': () => new Response(JSON.stringify({ error: 'changed', code: 'conflict', current }), { status: 409 }) } });
+    render(<EventModal dayAware canPlaces event={{ ...event, version: 2, location: DENTAL, way: wayOf({ known: false }) }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect([...alert.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Where: nowhere given']);
+  });
+
+  it('Where emptied is sent as none', async () => {
+    const server = installFakeServer({ routes: { 'GET /places': placesReply(), 'PATCH /events/e1': { event } } });
+    render(<EventModal dayAware canPlaces event={{ ...event, location: DENTAL, way: wayOf() }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.clear(screen.getByLabelText('Where'));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(sent(server)[0]).toMatchObject({ location: null });
+  });
+
+  it('an occurrence of a repeat has no Where', () => {
+    installFakeServer();
+    render(<EventModal dayAware canPlaces event={{ ...event, series_id: 's1', repeat: { freq: 'daily', interval: 1, days: [], until: null } }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByLabelText('Where')).toBeNull();
+  });
+
+  it('an older server: the two fields as before, sent as before, and nothing about places is read', async () => {
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': { event: synced } } });
+    render(<EventModal dayAware event={synced} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByText(DENTAL)).toBeNull();
+    expect(screen.queryByText(LINE)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'None needed' })).toBeNull();
+    expect(screen.getByLabelText('Travel before (minutes)')).toHaveValue(0);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(sent(server)).toEqual([{ travel_before_minutes: 0, travel_after_minutes: 0, version: 4 }]);
+    render(<EventModal dayAware defaults={{ start_ts: at(9, 14) }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await userEvent.click(screen.getAllByText('More').at(-1));
+    expect(screen.queryByLabelText('Where')).toBeNull();
+    expect(server.calls.some((c) => c.path === '/places')).toBe(false);
   });
 });
 

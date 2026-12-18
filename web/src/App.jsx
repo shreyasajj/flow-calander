@@ -925,6 +925,7 @@ export default function App() {
           planning={planning}
           dayAware={dayInfo !== null}
           plansOver={canProjects}
+          canPlaces={can.places === true}
           onChanged={() => refresh().catch(() => {})}
           onClose={closeForm}
           onSaved={async (event) => {
