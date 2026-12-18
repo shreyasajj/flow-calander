@@ -314,7 +314,7 @@ describe('<Changes> what Flow learned about how long work takes (Phase 11)', () 
     expect(screen.queryByRole('spinbutton')).toBeNull();
   });
 
-  it('two values: a line each with Clear, then Clear all; a value at the stated margin from an older server is not shown', async () => {
+  it('two values: a line each with Clear, and no Clear all; a value at the stated margin from an older server is not shown', async () => {
     learningServer({ values: [SHED, ADMIN, { ...ADMIN, key: 'errand', name: 'errands', percent: 25 }], margin: 25 });
     render(<Changes buddies={[]} refresh={vi.fn()} notify={vi.fn()} />);
     await userEvent.click(await screen.findByText('What Flow does by itself'));
@@ -324,7 +324,8 @@ describe('<Changes> what Flow learned about how long work takes (Phase 11)', () 
     ]));
     expect(within(learningRow()).getByRole('button', { name: 'Clear ‘Shed repairs’' })).toHaveTextContent(/^Clear$/);
     expect(within(learningRow()).getByRole('button', { name: 'Clear admin work' })).toHaveTextContent(/^Clear$/);
-    expect(within(learningRow()).getByRole('button', { name: 'Clear all' })).toBeInTheDocument();
+    // Trimmed after the review: no Clear all (POST /learning/reset {} stays in the API).
+    expect(within(learningRow()).queryByRole('button', { name: 'Clear all' })).toBeNull();
   });
 
   it('Clear removes the line and offers Undo; Undo brings it back', async () => {
@@ -341,16 +342,6 @@ describe('<Changes> what Flow learned about how long work takes (Phase 11)', () 
     await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(lines()).toHaveLength(2));
     expect(reads(server)).toHaveLength(3);
-  });
-
-  it('Clear all clears every value at once, in one act', async () => {
-    const { server } = learningServer({ values: [SHED, ADMIN] });
-    render(<><Changes buddies={[]} refresh={vi.fn()} notify={vi.fn()} /><UndoBar onUndone={() => {}} /></>);
-    await userEvent.click(await screen.findByText('What Flow does by itself'));
-    await userEvent.click(await within(learningRow()).findByRole('button', { name: 'Clear all' }));
-    expect(server.calls.filter((c) => c.path === '/learning/reset').map((c) => c.body)).toEqual([{}]);
-    await waitFor(() => expect(learningRow().querySelector('ul')).toBeNull());
-    expect(screen.getByText('Cleared everything learned about how long work takes.', { exact: false })).toBeInTheDocument();
   });
 
   it('a Clear refused or out of reach says so and the line stays', async () => {

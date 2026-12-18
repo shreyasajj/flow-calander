@@ -92,7 +92,7 @@ const FLOOR = 'Flow never deletes anything, changes your hours or sends data out
 
 /**
  * What Flow learned about how long work takes (GET /learning `values`), under its row: one line each,
- * with **Clear**; with two or more, **Clear all** after them. Nothing learned: nothing shown. There is
+ * with **Clear** (no Clear all: trimmed after the review). Nothing learned: nothing shown. There is
  * nothing to type: the number to set is the owner's own margin, in Day shape.
  */
 function Learned({ learning, busy, onClear }) {
@@ -102,18 +102,15 @@ function Learned({ learning, busy, onClear }) {
   if (!values.length) return null;
   const nameOf = (v) => (v.scope === 'project' ? `‘${v.name}’` : v.name);
   return (
-    <>
-      <ul className="learned-list">
-        {values.map((v) => (
-          <li key={`${v.scope}|${v.key}`} className="learned-line">
-            <span>{describeLearned(v, { enabled })}</span>
-            {' '}
-            <button type="button" className="link-btn" disabled={busy} aria-label={`Clear ${nameOf(v)}`} onClick={() => onClear({ scope: v.scope, key: v.key })}>Clear</button>
-          </li>
-        ))}
-      </ul>
-      {values.length > 1 && <button type="button" className="link-btn" disabled={busy} onClick={() => onClear({})}>Clear all</button>}
-    </>
+    <ul className="learned-list">
+      {values.map((v) => (
+        <li key={`${v.scope}|${v.key}`} className="learned-line">
+          <span>{describeLearned(v, { enabled })}</span>
+          {' '}
+          <button type="button" className="link-btn" disabled={busy} aria-label={`Clear ${nameOf(v)}`} onClick={() => onClear({ scope: v.scope, key: v.key })}>Clear</button>
+        </li>
+      ))}
+    </ul>
   );
 }
 
