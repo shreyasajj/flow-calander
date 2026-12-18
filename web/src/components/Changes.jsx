@@ -96,7 +96,9 @@ const FLOOR = 'Flow never deletes anything, changes your hours or sends data out
  * nothing to type: the number to set is the owner's own margin, in Day shape.
  */
 function Learned({ learning, busy, onClear }) {
-  const values = learning?.values ?? [];
+  const enabled = learning?.enabled !== false;
+  // A value not in force while learning is on (from a server before review M2) is not shown.
+  const values = (learning?.values ?? []).filter((v) => describeLearned(v, { enabled }));
   if (!values.length) return null;
   const nameOf = (v) => (v.scope === 'project' ? `‘${v.name}’` : v.name);
   return (
@@ -104,7 +106,7 @@ function Learned({ learning, busy, onClear }) {
       <ul className="learned-list">
         {values.map((v) => (
           <li key={`${v.scope}|${v.key}`} className="learned-line">
-            <span>{describeLearned(v, { enabled: learning.enabled !== false })}</span>
+            <span>{describeLearned(v, { enabled })}</span>
             {' '}
             <button type="button" className="link-btn" disabled={busy} aria-label={`Clear ${nameOf(v)}`} onClick={() => onClear({ scope: v.scope, key: v.key })}>Clear</button>
           </li>

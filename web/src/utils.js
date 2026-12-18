@@ -918,14 +918,14 @@ export function longDay(ts, zone = whenZone) {
 /**
  * One value of what Flow learned (GET /learning `values`, Phase 11) as its line under the switch:
  * "‘Shed repairs’ · 50% more time before a date · since Monday 14 January"; a kind of activity is not
- * quoted. A value not in force says so, and why: switched off (`enabled` false), else the owner's own
- * margin is higher.
+ * quoted. Switched off (`enabled` false), a value says it is not used. Switched on, a value not in force
+ * (the owner's own margin is as high: a server before review M2 lists it) is not shown: null.
  */
 export function describeLearned(value, { enabled = true } = {}) {
+  if (enabled && !value.in_force) return null;
   const name = value.scope === 'project' ? `‘${value.name}’` : value.name;
   const since = Number.isFinite(value.changed_at) ? ` · since ${longDay(value.changed_at)}` : '';
-  const unused = value.in_force ? '' : ` · not used: ${enabled ? 'your own margin is higher' : 'switched off'}`;
-  return `${name} · ${value.percent}% more time before a date${since}${unused}`;
+  return `${name} · ${value.percent}% more time before a date${since}${value.in_force ? '' : ' · not used: switched off'}`;
 }
 
 /** Who made a change: null for the owner, "Flow" (also any kind this UI does not know), a buddy's name, "Said to Flow" or "Another app" for an integration. */

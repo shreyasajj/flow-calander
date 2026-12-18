@@ -309,7 +309,9 @@ test('GET /api/learning\'s answer: what is in force, a project\'s by name and th
   assert.equal(read.values[0].said, 'Flow allows 50% more time here: when this was set on Tuesday 8 December, the last 5 finished tasks in ‘Flow app’ had taken about 1.6 times their estimates.');
   assert.deepEqual(Object.keys(read.values[0]).sort(), ['changed_at', 'in_force', 'key', 'median_x100', 'name', 'observed', 'percent', 'previous', 'said', 'scope']);
   writeProfile(db, { values: { 'obligation.margin_percent': 75 } }, { now: MONDAY });
-  assert.deepEqual(readLearning(db).values.map((v) => v.in_force), [false, true, false], 'at or below the stated margin: not in force');
+  // Review M2: switched on, a value at or below the stated margin is left out (it is not in force);
+  // switched off, every value is listed, none in force.
+  assert.deepEqual(readLearning(db).values.map((v) => [v.key, v.in_force]), [['p2', true]], 'at or below the stated margin: not listed');
   writeProfile(db, { values: { 'learning.enabled': false } }, { now: MONDAY });
   assert.deepEqual(readLearning(db).values.map((v) => v.in_force), [false, false, false]);
   db.prepare("DELETE FROM tasks WHERE project_id = 'p2'").run();

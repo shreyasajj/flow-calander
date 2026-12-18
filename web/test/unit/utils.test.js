@@ -367,14 +367,15 @@ describe('what Flow learned about how long work takes, in words (Phase 11)', () 
     setWhenZone(undefined);
   });
 
-  it('one line per value: the group, more time before a date, since when; not used, and why, where it is not', () => {
+  it('one line per value: the group, more time before a date, since when; switched off, not used; not in force while on, nothing', () => {
     expect(describeLearned(value())).toBe('‘Shed repairs’ · 50% more time before a date · since Monday 14 January');
     // A kind of activity is not quoted (it is not a name).
     expect(describeLearned(value({ scope: 'context', key: 'admin', name: 'admin work', percent: 25 }))).toBe('admin work · 25% more time before a date · since Monday 14 January');
-    expect(describeLearned(value({ in_force: false }))).toBe('‘Shed repairs’ · 50% more time before a date · since Monday 14 January · not used: your own margin is higher');
+    // Review M2: switched on, a value not in force (an older server lists it) is not shown.
+    expect(describeLearned(value({ in_force: false }))).toBeNull();
     expect(describeLearned(value({ in_force: false }), { enabled: false })).toBe('‘Shed repairs’ · 50% more time before a date · since Monday 14 January · not used: switched off');
     // No date stored: none said.
     expect(describeLearned(value({ changed_at: null }))).toBe('‘Shed repairs’ · 50% more time before a date');
-    for (const v of [value(), value({ in_force: false })]) expect(describeLearned(v)).not.toMatch(/forgot|overdue|late|behind|still|only|again|yet|!/i);
+    for (const [v, enabled] of [[value(), true], [value({ in_force: false }), false]]) expect(describeLearned(v, { enabled })).not.toMatch(/forgot|overdue|late|behind|still|only|again|yet|!/i);
   });
 });

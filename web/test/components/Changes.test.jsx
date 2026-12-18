@@ -256,7 +256,7 @@ describe('<Changes>', () => {
 describe('<Changes> what Flow learned about how long work takes (Phase 11)', () => {
   const LEARNING = { class: 'learning.adjust', level: 'auto', does: 'Allows more time before a date where finished work has kept running over its estimates', owner_can: 'Switch it', changeable: true, setting: { where: 'profile', key: 'learning.enabled' }, floor: false };
   const SHED = learnedValue();
-  const ADMIN = learnedValue({ scope: 'context', key: 'admin', name: 'admin work', percent: 25, median_x100: 128, said: '…' });
+  const ADMIN = learnedValue({ scope: 'context', key: 'admin', name: 'admin work', percent: 75, median_x100: 182, said: '…' });
   /** A server from Phase 11 on, keeping what is learned and the switch as the real one does; `values` the start. */
   function learningServer({ values = [SHED], margin = 25, routes = {} } = {}) {
     const state = { on: true, version: 1, values: [...values], before: null };
@@ -314,13 +314,13 @@ describe('<Changes> what Flow learned about how long work takes (Phase 11)', () 
     expect(screen.queryByRole('spinbutton')).toBeNull();
   });
 
-  it('two values: a line each with Clear, then Clear all; a value under the stated margin says it is not used', async () => {
-    learningServer({ values: [SHED, ADMIN], margin: 25 });
+  it('two values: a line each with Clear, then Clear all; a value at the stated margin from an older server is not shown', async () => {
+    learningServer({ values: [SHED, ADMIN, { ...ADMIN, key: 'errand', name: 'errands', percent: 25 }], margin: 25 });
     render(<Changes buddies={[]} refresh={vi.fn()} notify={vi.fn()} />);
     await userEvent.click(await screen.findByText('What Flow does by itself'));
     await waitFor(() => expect(lines()).toEqual([
       '‘Shed repairs’ · 50% more time before a date · since Monday 14 January',
-      'admin work · 25% more time before a date · since Monday 14 January · not used: your own margin is higher',
+      'admin work · 75% more time before a date · since Monday 14 January',
     ]));
     expect(within(learningRow()).getByRole('button', { name: 'Clear ‘Shed repairs’' })).toHaveTextContent(/^Clear$/);
     expect(within(learningRow()).getByRole('button', { name: 'Clear admin work' })).toHaveTextContent(/^Clear$/);
@@ -334,7 +334,7 @@ describe('<Changes> what Flow learned about how long work takes (Phase 11)', () 
     await userEvent.click(await screen.findByText('What Flow does by itself'));
     await userEvent.click(await within(learningRow()).findByRole('button', { name: 'Clear ‘Shed repairs’' }));
     expect(server.calls.find((c) => c.path === '/learning/reset').body).toEqual({ scope: 'project', key: 'p1' });
-    await waitFor(() => expect(lines()).toEqual(['admin work · 25% more time before a date · since Monday 14 January · not used: your own margin is higher']));
+    await waitFor(() => expect(lines()).toEqual(['admin work · 75% more time before a date · since Monday 14 January']));
     // One left: no Clear all.
     expect(within(learningRow()).queryByRole('button', { name: 'Clear all' })).toBeNull();
     expect(screen.getByText('Cleared what was learned for ‘Shed repairs’.', { exact: false })).toBeInTheDocument();

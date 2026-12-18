@@ -141,12 +141,13 @@ export function marginsFor(db, profile) {
 /**
  * What is in force, as GET /api/learning answers: the switch, the stated margin, the day last worked
  * out, and each row with evidence and a margin above 0 (a project's by name, then kinds; a project
- * gone is left out), with whether it is in force now and its sentence.
+ * gone is left out), with whether it is in force now and its sentence. Switched on, a row at or below
+ * the stated margin is left out: it is not used (review M2); switched off, every row is listed.
  * → { enabled, margin_percent, day, values: [{ scope, key, name, percent, in_force, observed, median_x100, previous, changed_at, said }] }
  */
 export function readLearning(db) {
   const { margin, learning: { enabled } } = profileValues(db);
-  const values = readLearned(db).filter((r) => r.scope !== 'all' && r.name !== null && r.observed >= MIN_OBSERVED && r.percent > 0)
+  const values = readLearned(db).filter((r) => r.scope !== 'all' && r.name !== null && r.observed >= MIN_OBSERVED && r.percent > 0 && (!enabled || r.percent > margin))
     .sort(changeOrder)
     .map((r) => ({ scope: r.scope, key: r.key, name: r.name, percent: r.percent, in_force: enabled && r.percent > margin, observed: r.observed,
       median_x100: r.median_x100, previous: r.previous, changed_at: r.changed_at, said: learnedWords(r) }));
