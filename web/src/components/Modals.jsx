@@ -544,8 +544,8 @@ export function EventModal({ event, onClose, ...rest }) {
 /**
  * Travel before and after an event, in a "More" fold (a server from P4 on). On a server that remembers
  * places (12a, `places`): an event that goes by its place's way shows those numbers as the fields'
- * placeholders, with one line saying so; `onNone` offers **None needed**, `onRemembered` **Use the
- * remembered way** (the event has its own, and its place has one).
+ * placeholders, with one line saying so; `onNone` offers **None needed** (only where the way is not
+ * known), `onRemembered` **Use the remembered way** (the event has its own, and its place has one).
  */
 function TravelFields({ form, set, places = false, way, onNone, onRemembered }) {
   const remembered = places && way?.from === 'place';
@@ -693,7 +693,7 @@ function SyncedEventModal({ event, onClose, onSaved, onChanged, dayAware = false
           {places && event.location && <p className="event-where">{event.location}</p>}
           <TravelFields
             form={form} set={set} places={places} way={event.way}
-            onNone={places && event.location ? () => setForm(noneNeeded) : undefined}
+            onNone={places && event.way?.known === false ? () => setForm(noneNeeded) : undefined}
             onRemembered={ownWay ? () => send({ travel_set: false }) : undefined}
           />
           <p className="hint">Flow keeps this for this event even when the calendar it comes from updates it</p>
@@ -836,6 +836,18 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
     }
   };
 
+  // An event with its own way at a place that has one (12a): give it back to its place, at once.
+  const ownWay = places && event?.way?.label && event.way.from !== 'place';
+  const giveBack = async () => {
+    setError('');
+    try {
+      const res = await patch(`/events/${event.id}`, { travel_set: false, ...(held.version !== undefined && { version: held.version }) });
+      onSaved(res.event);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   const remove = async (all) => {
     setError('');
     try {
@@ -957,7 +969,8 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
             )}
             <TravelFields
               form={form} set={set} places={places} way={event?.way}
-              onNone={showWhere && form.where.trim() ? () => setForm(noneNeeded) : undefined}
+              onNone={places && event?.way?.known === false ? () => setForm(noneNeeded) : undefined}
+              onRemembered={ownWay ? giveBack : undefined}
             />
           </details>
         )}

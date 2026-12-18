@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, within, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor, act, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { EventModal, ProjectModal } from '../../src/components/Modals.jsx';
 import UndoBar from '../../src/components/UndoBar.jsx';
@@ -687,6 +687,36 @@ describe('<EventModal> where it is, and the way remembered for it (a server from
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(sent(server)).toEqual([]);
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('None needed is offered only where the way is not known', () => {
+    installFakeServer({ routes: { 'GET /places': placesReply() } });
+    render(<EventModal dayAware canPlaces event={synced} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'None needed' })).toBeNull();
+    cleanup();
+    render(<EventModal dayAware canPlaces event={{ ...event, location: DENTAL, travel_before_minutes: 20, travel_set: 1, way: wayOf({ before_minutes: 20, from: 'own' }) }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'None needed' })).toBeNull();
+  });
+
+  it('an event made in Flow with its own way offers the remembered one, which gives it back to its place', async () => {
+    const own = { ...event, version: 2, location: DENTAL, travel_before_minutes: 60, travel_after_minutes: 30, travel_set: 1, way: wayOf({ before_minutes: 60, after_minutes: 30, from: 'own', label: DENTAL }) };
+    const back = { ...own, travel_before_minutes: 0, travel_after_minutes: 0, travel_set: 0, way: remembered };
+    const server = installFakeServer({ routes: { 'GET /places': placesReply(), 'PATCH /events/e1': { event: back } } });
+    const onSaved = vi.fn();
+    render(<EventModal dayAware canPlaces event={own} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Use the remembered way' }));
+    expect(sent(server)).toEqual([{ travel_set: false, version: 2 }]);
+    expect(onSaved).toHaveBeenCalledWith(back);
+  });
+
+  it('Use the remembered way refused on Flow\'s own event says why and the form stays', async () => {
+    const own = { ...event, location: DENTAL, travel_before_minutes: 60, travel_set: 1, way: wayOf({ before_minutes: 60, from: 'own', label: DENTAL }) };
+    installFakeServer({ routes: { 'GET /places': placesReply(), 'PATCH /events/e1': fail(500, 'down') } });
+    const onSaved = vi.fn();
+    render(<EventModal dayAware canPlaces event={own} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Use the remembered way' }));
+    expect(await screen.findByText('down')).toBeInTheDocument();
+    expect(onSaved).not.toHaveBeenCalled();
   });
 
   it('None needed states 0 and 0', async () => {
