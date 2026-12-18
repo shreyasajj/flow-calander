@@ -77,6 +77,24 @@ describe('giving an event its travel teaches the place (the table of Teaching)',
     await quiet(server);
   });
 
+  test('a teaching from an imported event taken back by Only this event: the event keeps its number, the others have no way', async () => {
+    const a = imported('Dentist', AT + 26 * H, DENTAL);
+    const b = imported('Dentist', AT + 50 * H, DENTAL);
+    const { data } = await patch(a, { travel_before_minutes: 40, travel_after_minutes: 30 });
+    assert.equal(data.place.learned, true);
+    assert.equal((await server.api('/events')).data.find((e) => e.id === b).way.from, 'place');
+    const cleared = await server.api('/places/clear', { method: 'POST', body: { key: data.place.key } });
+    assert.deepEqual([cleared.status, cleared.data.removed], [200, 1]);
+    // The Changes page says why the line cannot be taken back by its why_not (the web's WHY_NOT.cleared).
+    const lines = (await server.api('/journal')).data;
+    assert.equal(lines.entries.find((l) => l.id === cleared.data.journal.id).why_not, 'cleared');
+    const events = (await server.api('/events')).data;
+    assert.deepEqual(travelOf(row(a)), [40, 30, 1]);
+    assert.deepEqual([events.find((e) => e.id === a).way.before_minutes, events.find((e) => e.id === a).way.from], [40, 'own']);
+    assert.deepEqual([events.find((e) => e.id === b).way.before_minutes, events.find((e) => e.id === b).way.known], [0, false]);
+    await quiet(server);
+  });
+
   test('a second, different statement stays the event\'s and says differs; the same numbers do not', async () => {
     const a = imported('Dentist', AT + 26 * H, DENTAL);
     const b = imported('Dentist', AT + 50 * H, DENTAL);

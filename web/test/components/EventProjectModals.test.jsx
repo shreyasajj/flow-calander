@@ -717,6 +717,40 @@ describe('<EventModal> where it is, and the way remembered for it (a server from
     expect(onSaved).toHaveBeenCalledWith(saved);
   });
 
+  it('after an imported event taught a place, the notice offers Only this event, which clears the place and keeps the event\'s number', async () => {
+    const unknown = { ...synced, way: wayOf({ known: false }) };
+    const said = `Flow will allow 40 minutes to get to ‘${DENTAL}’ from now on. One other event now has it.`;
+    const saved = { ...unknown, travel_before_minutes: 40, travel_set: 1 };
+    const server = installFakeServer({
+      routes: {
+        'PATCH /events/e1': { event: saved, place: { key: 'k', label: DENTAL, before_minutes: 40, after_minutes: 0, learned: true, also: 1, said } },
+        'POST /places/clear': { ok: true, removed: 1, journal: { id: 'j3', summary: 'Cleared a remembered way there', undoable: false } },
+      },
+    });
+    const onSaved = vi.fn();
+    render(<EventModal dayAware canPlaces event={unknown} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.type(screen.getByLabelText('Travel before (minutes)'), '40');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Only this event' }));
+    expect(server.calls.filter((c) => c.path === '/places/clear').map((c) => [c.method, c.body])).toEqual([['POST', { key: 'k' }]]);
+    expect(sent(server)).toHaveLength(1);
+    expect(onSaved).toHaveBeenCalledWith(saved);
+  });
+
+  it('Only this event refused says why and the notice stays', async () => {
+    const unknown = { ...synced, way: wayOf({ known: false }) };
+    const said = `Flow will allow 40 minutes to get to ‘${DENTAL}’ from now on.`;
+    installFakeServer({ routes: { 'PATCH /events/e1': { event: unknown, place: { key: 'k', label: DENTAL, before_minutes: 40, after_minutes: 0, learned: true, also: 0, said } }, 'POST /places/clear': fail(500, 'down') } });
+    const onSaved = vi.fn();
+    render(<EventModal dayAware canPlaces event={unknown} onClose={vi.fn()} onSaved={onSaved} />);
+    await userEvent.type(screen.getByLabelText('Travel before (minutes)'), '40');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Only this event' }));
+    expect(await screen.findByText("Couldn't clear it: down")).toBeInTheDocument();
+    expect(screen.getByText(said)).toBeInTheDocument();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
   it('a different number stays the event\'s; the offer puts it on the place, and the undo line can take it back', async () => {
     const offer = `Use 45 minutes for every event at ‘${DENTAL}’`;
     const saved = { ...synced, travel_before_minutes: 45, travel_after_minutes: 30, travel_set: 1 };
@@ -730,7 +764,9 @@ describe('<EventModal> where it is, and the way remembered for it (a server from
     render(<><EventModal dayAware canPlaces event={synced} onClose={vi.fn()} onSaved={onSaved} /><UndoBar onUndone={vi.fn()} /></>);
     await userEvent.type(screen.getByLabelText('Travel before (minutes)'), '45');
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await userEvent.click(await screen.findByRole('button', { name: offer }));
+    expect(await screen.findByRole('button', { name: offer })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Only this event' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: offer }));
     expect(server.calls.find((c) => c.method === 'PUT').body).toEqual({ key: 'k1', before_minutes: 45, after_minutes: 30 });
     expect(onSaved).toHaveBeenCalledWith(saved);
     expect(screen.getByRole('status')).toHaveTextContent('A remembered way there changed · Undo');

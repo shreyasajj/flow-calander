@@ -905,13 +905,17 @@ export function describePlaced(placed, now = Date.now()) {
 
 const WHY_NOT = {
   repeating: 'Repeating events cannot be taken back here.',
-  calendar: 'It happened on a calendar Flow only reads.',
+  // The travel of an event a calendar owns (an imported event's travel, 12a). Not "it happened on a
+  // calendar": the owner gave it here. A place it taught is cleared under Settings, Ways there.
+  calendar: 'The event belongs to its calendar, so its travel cannot be taken back here. A way there it taught can be cleared under Settings, Ways there.',
   is_undo: 'This was an undo.',
   too_large: 'Too large to take back.',
   too_old: 'Older than a week.',
   fact: 'That is a record of time worked, so it stays.',
   // Phase 11: what Flow learned would be worked out again the next morning; it is cleared instead.
   learned: 'Clear it under What Flow does by itself.',
+  // Phase 12a: a remembered way cleared (and every line whose only images were of it).
+  cleared: 'Cleared for good, so it cannot be taken back.',
 };
 
 /** Why a change cannot be taken back (a line's `why_not`), in one sentence, or null. */

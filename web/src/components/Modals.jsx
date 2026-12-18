@@ -599,27 +599,32 @@ const noneNeeded = (f) => ({ ...f, travel_before: 0, travel_after: 0, stated: tr
 /**
  * After a save that taught a place, or whose number differs from its place's (12a): the server's
  * sentence, or its offer to use the event's numbers for every event there (PUT /places; the undo line
- * offers it back). Done, or the offer taken, closes the form with the event saved.
+ * offers it back). A save that taught offers **Only this event**: the place is cleared (POST
+ * /places/clear, for good) and the event keeps its own number, which is how an imported event's
+ * teaching is taken back. Done, or either link taken, closes the form with the event saved.
  */
 function PlaceNotice({ title, place, event, onDone }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const useForEvery = async () => {
+  const act = (what, request) => async () => {
     setError('');
     setBusy(true);
     try {
-      await put('/places', { key: place.key, before_minutes: event.travel_before_minutes, after_minutes: event.travel_after_minutes });
+      await request();
       onDone();
     } catch (e) {
       setBusy(false);
-      setError(failed(e, 'change it'));
+      setError(failed(e, what));
     }
   };
+  const useForEvery = act('change it', () => put('/places', { key: place.key, before_minutes: event.travel_before_minutes, after_minutes: event.travel_after_minutes }));
+  const onlyThis = act('clear it', () => post('/places/clear', { key: place.key }));
   return (
     <Modal title={title} onClose={onDone}>
       <div className="form">
         {place.said && <p className="hint ok">{place.said}</p>}
         {place.offer && <p><button type="button" className="link-btn" disabled={busy} onClick={useForEvery}>{place.offer}</button></p>}
+        {place.learned && <p><button type="button" className="link-btn" disabled={busy} onClick={onlyThis}>Only this event</button></p>}
         {error && <div className="error">{error}</div>}
         <div className="modal-actions">
           <span className="spacer" />

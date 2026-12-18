@@ -301,7 +301,7 @@ describe('the words of recent changes', () => {
   });
 
   it('each why-not has its sentence; one this UI does not know has none', () => {
-    const codes = ['repeating', 'calendar', 'is_undo', 'too_large', 'too_old', 'fact', 'learned'];
+    const codes = ['repeating', 'calendar', 'is_undo', 'too_large', 'too_old', 'fact', 'learned', 'cleared'];
     const said = codes.map(describeWhyNot);
     expect(said.every((s) => typeof s === 'string' && /^[A-Z].*\.$/.test(s))).toBe(true);
     expect(new Set(said).size).toBe(codes.length);
@@ -311,6 +311,9 @@ describe('the words of recent changes', () => {
     expect(describeWhyNot('fact')).toBe('That is a record of time worked, so it stays.');
     // What Flow learned (Phase 11) would come back the next morning: it is cleared, not taken back.
     expect(describeWhyNot('learned')).toBe('Clear it under What Flow does by itself.');
+    // A remembered way cleared (Phase 12a): for good. An imported event's travel: the owner gave it here.
+    expect(describeWhyNot('cleared')).toBe('Cleared for good, so it cannot be taken back.');
+    expect(describeWhyNot('calendar')).toBe('The event belongs to its calendar, so its travel cannot be taken back here. A way there it taught can be cleared under Settings, Ways there.');
     expect(describeWhyNot('newer_reason')).toBeNull();
     // An audit line is a note, not something refused: no sentence.
     expect(describeWhyNot('audit')).toBeNull();
