@@ -8,7 +8,7 @@ import { platform } from '../platform.js';
 import {
   MIN, fmtWhen, describeAction, describeCurrent, describeFreedom, describeBoundary, describeUnknown, describeCaution,
   describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, describeTaken, timeLeft, setWhenZone, freeCountsDown, describeWaiting, arrivedWords,
-  describeUpkeep, fmtMinutes, navigateHref,
+  describeUpkeep, fmtMinutes, navigateHref, describeSignalsStart,
 } from '../utils.js';
 
 const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
@@ -255,6 +255,36 @@ function HomeLine({ upkeep, offline, onChanged, undone }) {
 }
 
 /**
+ * The quiet line of a day two devices started (a server from 12b on): "Day started at 7:42 AM, from two
+ * signals", in the place the start button had, with **Undo** while the server says the start can be
+ * taken back (`start.undo`, the journal line). Undo posts that line's undo and `onUndone` reads the day
+ * again, so the button comes back. No badge, no banner, no sound. Offline: the line alone.
+ */
+function SignalsStart({ start, now, offline, onUndone }) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState(null);
+  const undo = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      await post(`/journal/${encodeURIComponent(start.undo)}/undo`);
+      onUndone?.();
+    } catch (e) {
+      setNote(e instanceof TypeError ? OFFLINE : `Couldn't take it back: ${e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <p className="today-started" role="status">
+      <span>{describeSignalsStart(start.at, now)}</span>
+      {start.undo && !offline && <> · <button type="button" className="link-btn" onClick={undo} disabled={busy}>Undo</button></>}
+      {note && <span className="hint"> {note}</span>}
+    </p>
+  );
+}
+
+/**
  * Today (a server from P5 on, GET /api/today): what covers now, the one thing to do with one sentence
  * of why and at most two alternatives, whether this is free time and until when, the next commitment,
  * and the open time left today. Nothing on it changes the plan except "Start my day", "Plan the rest
@@ -267,14 +297,15 @@ function HomeLine({ upkeep, offline, onChanged, undone }) {
  * home with a tick each (`canUpkeep`; `undone`, the page's count of undos, lets a tick taken back show at once) and a tired day said with one tap, "Something easier" under a task recommended (`canEnergy`), and from
  * Phase 11 the last seven days at the foot of the opened brief (`canWeek`; `weekAsked`: Flow was opened to ask it), and from Phase 12a (`canPlaces`)
  * the next commitment's way "as last time", **Add the way there** while its place has no number (`onOpenEvent` opens its
- * travel), and **Navigate** where the host can hand a place to a maps app (`platform.navigate`). Offline it shows the last answer and since
- * when, without a countdown and without buttons.
+ * travel), and **Navigate** where the host can hand a place to a maps app (`platform.navigate`), and from Phase 12b (`signalStart`, given
+ * only on a server with `can.signals` on a day two devices started) one quiet line with Undo (`onStartUndone` reads the day again).
+ * Offline it shows the last answer and since when, without a countdown and without buttons.
  */
 export default function Today({
   today, offline = false, onOpenTask, onStartDay, starting = false, onReset, resetting = false, resetNote = null, canTake = false, onChanged, children,
   canFocus = false, onFocusChanged, canNudges = false, onNudgeAnswered, onOpenNudges, onQuiet, taskMap, canBrief = false, canProjects = false, focusNote = false,
   canLoops = false, loopsAsked = 0, onLoopsRead, onOpenProject, canUpkeep = false, canEnergy = false, undone = 0, canWeek = false, weekAsked = 0, onWeekRead,
-  canPlaces = false, onOpenEvent,
+  canPlaces = false, onOpenEvent, signalStart = null, onStartUndone,
 }) {
   const [startNote, setStartNote] = useState(null);
   const [energyNote, setEnergyNote] = useState(null);
@@ -346,6 +377,8 @@ export default function Today({
         {/* One slot, two names: a day that can be started offers that; once started (or with day shape
             off) a quiet link plans the rest of today again (a server from 6a on). */}
         {onStartDay && <button className="btn primary" onClick={onStartDay} disabled={starting}>{starting ? 'Starting…' : 'Start my day'}</button>}
+        {/* 12b: a day two devices started says so, quietly, where the button was. */}
+        {!onStartDay && signalStart && <SignalsStart start={signalStart} now={now} offline={offline} onUndone={onStartUndone} />}
         {!onStartDay && onReset && !resetNote && (
           <button type="button" className="link-btn today-reset" onClick={onReset} disabled={resetting}>{resetting ? 'Planning again…' : 'Plan the rest of today again'}</button>
         )}

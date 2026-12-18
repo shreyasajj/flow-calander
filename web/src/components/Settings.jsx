@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { speak } from '../speech.js';
 import { get, post, put, patch, del, serverOrigin } from '../api.js';
 import { deviceTimeZone, allTimeZones } from '../timezone.js';
-import { timeAgo } from '../utils.js';
+import { timeAgo, describeReading } from '../utils.js';
 import { platform } from '../platform.js';
 import DayShape from './DayShape.jsx';
 import Changes from './Changes.jsx';
@@ -290,7 +290,61 @@ const OPEN_SERVER = 'This server has no sign-in, so anyone who can reach it can 
 // The scopes docs/HOME_ASSISTANT.md §3 names. The API accepts any subset for those who script it.
 const VOICE_SCOPES = ['say', 'read', 'signals', 'notify'];
 
-function IntegrationsSection({ auth, notify }) {
+const KNOWS = 'What Flow knows right now';
+const KNOWS_EXPLAINED = 'Two of bed, phone and computer within 20 minutes start your day. Away keeps the speaker quiet.';
+const CLEAR_SIGNALS = 'This removes what Flow was told by your sensors. They can tell it when they next change.';
+
+/**
+ * Settings → Home Assistant → What Flow knows right now (a server from 12b on, `can.signals`): each
+ * reading read from GET /signals, one line in the server's sentence with where it came from and why Flow
+ * goes by nothing when it does; **That's wrong** on a line Flow believes (POST /signals/doubt); one
+ * **Clear** for every reading (asks once; POST /signals/clear); and one sentence of what they do. No
+ * field, no switch, no Add. With no reading, or a list that cannot be read: nothing.
+ */
+function SignalsKnown() {
+  const [readings, setReadings] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState(null);
+  const read = () => get('/signals').then(
+    (r) => setReadings((Array.isArray(r?.readings) ? r.readings : []).filter((x) => describeReading(x))),
+    () => setReadings([]),
+  );
+  useEffect(() => { read(); }, []);
+  if (!readings.length) return null;
+  const act = async (request) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      await request();
+    } catch (e) {
+      setNote(e instanceof TypeError ? UNREACHED : `Couldn't change it: ${e.message}`);
+    }
+    await read();
+    setBusy(false);
+  };
+  const clear = () => (window.confirm(CLEAR_SIGNALS) ? act(() => post('/signals/clear', {})) : undefined);
+  const now = Date.now();
+  return (
+    <div className="signals-known" role="group" aria-labelledby="signals-known">
+      <h3 id="signals-known">{KNOWS}</h3>
+      <ul className="signals-list">
+        {readings.map((r) => (
+          <li key={r.key}>
+            <span>{describeReading(r, now)}</span>
+            {r.doubted !== true && (
+              <> <button type="button" className="link-btn" disabled={busy} aria-label={`That's wrong: ${r.said}`} onClick={() => act(() => post('/signals/doubt', { key: r.key }))}>That's wrong</button></>
+            )}
+          </li>
+        ))}
+      </ul>
+      <p className="hint">{KNOWS_EXPLAINED}</p>
+      <button type="button" className="btn small" disabled={busy} onClick={clear}>Clear</button>
+      {note && <p className="hint" role="status">{note}</p>}
+    </div>
+  );
+}
+
+function IntegrationsSection({ auth, notify, canSignals = false }) {
   const [tokens, setTokens] = useState(null); // null: still loading
   const [state, setState] = useState('loading'); // loading | ready | missing (older server) | failed
   const [name, setName] = useState('Home Assistant');
@@ -371,6 +425,7 @@ function IntegrationsSection({ auth, notify }) {
           </form>
         </>
       )}
+      {canSignals && <SignalsKnown />}
     </section>
   );
 }
@@ -733,7 +788,7 @@ const withOvernight = (hours) => Object.fromEntries(Object.entries(hours).map(([
   return [key, endsNextDay(rest) ? { ...rest, overnight: true } : rest];
 }));
 
-export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null, canNudges = false, canAssistant = false, canPlaces = false, changed = 0 }) {
+export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null, canNudges = false, canAssistant = false, canPlaces = false, canSignals = false, changed = 0 }) {
   // A server from P4 on (it describes its days): hours may pass midnight, and day shape has a section.
   const p4 = dayInfo !== null;
   const [refused, setRefused] = useState({}); // { workHours: ['mon'], … } named by a refused save
@@ -817,7 +872,7 @@ export default function Settings({ settings, buddies, auth, refresh, notify, day
         <AiSection ollama={ollama} setOllama={setOllama} whisper={whisper} setWhisper={setWhisper} canAssistant={canAssistant} saved={saved} />
         <SourcesSection notify={notify} refresh={refresh} />
         <PublishSection notify={notify} />
-        <IntegrationsSection auth={auth} notify={notify} />
+        <IntegrationsSection auth={auth} notify={notify} canSignals={canSignals} />
         <ReachSection canNudges={canNudges} notify={notify} />
         <BuddiesSection buddies={buddies} refresh={refresh} notify={notify} />
         <Changes buddies={buddies} refresh={refresh} notify={notify} changed={changed} />

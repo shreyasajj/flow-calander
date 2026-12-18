@@ -4,13 +4,14 @@ import { fmtWhen, describeActor, describeWhyNot, describeLevel, describeLearned 
 
 const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 const PAGE = 50;
-/** The switches of the table this page has a control for: one in the settings (6a), three in the profile (6b, 7a, Phase 11). */
+/** The switches of the table this page has a control for: one in the settings (6a), four in the profile (6b, 7a, Phase 11, 12b). */
 const CAPTURE_SWITCH = 'capture.autoCreateTasks';
 /** Each profile switch, with what is said once it is turned on and off. */
 const PROFILE_SWITCHES = {
   'focus.auto_continue': ['A session goes on by itself while nothing is in the way', 'A session now ends at its time'],
   'nudge.enabled': ['Flow speaks up when something needs you', 'Flow stays silent until asked'],
   'learning.enabled': ['Flow allows more time where work has run over.', 'Flow goes by your own margin before a date.'],
+  'signals.start_day': ['Flow starts your day when two of your devices say you are up', 'Flow leaves starting your day to you'],
 };
 /** The profile key of what Flow learns about how long work takes (Phase 11): its row lists what is learned. */
 const LEARNING_SWITCH = 'learning.enabled';

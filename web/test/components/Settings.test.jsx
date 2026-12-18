@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, within, waitFor, fireEvent, act, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Settings from '../../src/components/Settings.jsx';
-import { installFakeServer, sampleData, fail, offline, placeRow, placesReply, DENTAL } from '../fakeServer.js';
+import { installFakeServer, sampleData, fail, offline, placeRow, placesReply, DENTAL, readingRow, signalsReply } from '../fakeServer.js';
 import UndoBar from '../../src/components/UndoBar.jsx';
 
 function setup({ routes = {}, buddies = [], auth = { required: true, authenticated: true }, dayInfo, settings } = {}) {
@@ -981,5 +981,135 @@ describe('<Settings> Ways there (a server from 12a on, can.places)', () => {
     await act(() => server.idle());
     expect(screen.queryByRole('heading', { name: 'Ways there' })).toBeNull();
     expect(server.calls.some((c) => c.path.startsWith('/places'))).toBe(false);
+  });
+});
+
+describe('<Settings> what Flow knows right now (a server from 12b on, can.signals)', () => {
+  const KNOWS = 'What Flow knows right now';
+  const EXPLAIN = 'Two of bed, phone and computer within 20 minutes start your day. Away keeps the speaker quiet.';
+  const CLEAR_ASK = 'This removes what Flow was told by your sensors. They can tell it when they next change.';
+  const H = 60 * 60 * 1000;
+  const block = () => screen.getByRole('group', { name: KNOWS });
+  const sent = (server, method, path) => server.calls.filter((c) => c.method === method && c.path === path).map((c) => c.body);
+  const reads = (server) => server.calls.filter((c) => c.method === 'GET' && c.path === '/signals').length;
+  /** Settings on a server with signals: GET /signals answers `reply()` each time it is read. */
+  const withSignals = (reply, routes = {}, more = {}) => {
+    const data = sampleData();
+    const server = installFakeServer({ data, routes: { ...tokenRoutes(), 'GET /signals': () => reply(), ...routes } });
+    const props = { settings: data.settings, buddies: [], auth: { required: true, authenticated: true }, refresh: vi.fn().mockResolvedValue(), notify: vi.fn(), canSignals: true, ...more };
+    render(<Settings {...props} />);
+    return { server, props };
+  };
+
+  it('with a reading: the block inside Home Assistant, one line each with That\'s wrong, the sentence and one Clear; no field, switch or Add', async () => {
+    const now = Date.now();
+    withSignals(() => signalsReply([
+      readingRow(now),
+      readingRow(now, { key: 'computer.active', value: 'on', said: 'Computer in use since 7:46 AM', from: 'Desk computer' }),
+    ]));
+    const known = await waitFor(block);
+    expect(section(INTEGRATIONS)).toContainElement(known);
+    expect(within(known).getByRole('heading', { name: KNOWS })).toBeInTheDocument();
+    const lines = within(known).getAllByRole('listitem');
+    expect(lines.map((li) => li.firstChild.textContent)).toEqual([
+      'Out of bed since 7:40 AM · from ‘Kitchen display’',
+      'Computer in use since 7:46 AM · from ‘Desk computer’',
+    ]);
+    expect(within(lines[0]).getByRole('button', { name: "That's wrong: Out of bed since 7:40 AM" })).toHaveTextContent("That's wrong");
+    expect(within(known).getByText(EXPLAIN)).toBeInTheDocument();
+    expect(within(known).getAllByRole('button', { name: 'Clear' })).toHaveLength(1);
+    expect(within(known).queryByRole('textbox')).toBeNull();
+    expect(within(known).queryByRole('checkbox')).toBeNull();
+    expect(within(known).queryByRole('button', { name: /Add/ })).toBeNull();
+  });
+
+  it('a stale and a doubted line say why Flow goes by nothing; a doubted line has no That\'s wrong', async () => {
+    const now = Date.now();
+    withSignals(() => signalsReply([
+      readingRow(now, { key: 'presence.home', value: 'away', said: 'Away since 8:05 AM', observed_at: now - 13 * H, expires_at: now - H, fresh: false }),
+      readingRow(now, { doubted: true, fresh: false }),
+    ]));
+    const lines = within(await waitFor(block)).getAllByRole('listitem');
+    expect(lines[0]).toHaveTextContent('Away since 8:05 AM · from ‘Kitchen display’ · not heard for 13 hours, so Flow goes by nothing');
+    expect(lines[1]).toHaveTextContent('Out of bed since 7:40 AM · from ‘Kitchen display’ · you said this is wrong; Flow goes by nothing until it changes');
+    expect(within(lines[0]).getByRole('button', { name: /That's wrong/ })).toBeInTheDocument();
+    expect(within(lines[1]).queryByRole('button', { name: /That's wrong/ })).toBeNull();
+  });
+
+  it('That\'s wrong sends the key, and the list is read again', async () => {
+    let doubted = false;
+    const { server } = withSignals(() => signalsReply([readingRow(Date.now(), { doubted, fresh: !doubted })]), {
+      'POST /signals/doubt': () => { doubted = true; return { ok: true, reading: readingRow(Date.now(), { doubted: true, fresh: false }) }; },
+    });
+    await userEvent.click(await within(await waitFor(block)).findByRole('button', { name: /That's wrong/ }));
+    await waitFor(() => expect(sent(server, 'POST', '/signals/doubt')).toEqual([{ key: 'bed.occupied' }]));
+    expect(await within(block()).findByText(/you said this is wrong/)).toBeInTheDocument();
+    expect(within(block()).queryByRole('button', { name: /That's wrong/ })).toBeNull();
+    expect(reads(server)).toBe(2);
+  });
+
+  it('That\'s wrong refused, or with no connection, says so and keeps the list', async () => {
+    withSignals(() => signalsReply([readingRow()]), { 'POST /signals/doubt': fail(404, 'Flow has no reading of that key') });
+    await userEvent.click(await within(await waitFor(block)).findByRole('button', { name: /That's wrong/ }));
+    expect(await within(block()).findByRole('status')).toHaveTextContent("Couldn't change it: Flow has no reading of that key");
+    cleanup();
+    withSignals(() => signalsReply([readingRow()]), { 'POST /signals/doubt': offline() });
+    await userEvent.click(await within(await waitFor(block)).findByRole('button', { name: /That's wrong/ }));
+    expect(await within(block()).findByRole('status')).toHaveTextContent('Flow could not reach the server. Nothing was changed.');
+    expect(within(block()).getAllByRole('listitem')).toHaveLength(1);
+  });
+
+  it('Clear asks once; declined, nothing is sent; accepted, every reading goes and so does the block', async () => {
+    let list = [readingRow(), readingRow(Date.now(), { key: 'computer.active', value: 'on', said: 'Computer in use since 7:46 AM' })];
+    const { server } = withSignals(() => signalsReply(list), { 'POST /signals/clear': () => { const removed = list.length; list = []; return { ok: true, removed }; } });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    await userEvent.click(await within(await waitFor(block)).findByRole('button', { name: 'Clear' }));
+    expect(confirm).toHaveBeenCalledWith(CLEAR_ASK);
+    expect(sent(server, 'POST', '/signals/clear')).toEqual([]);
+    await userEvent.click(within(block()).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: KNOWS })).toBeNull());
+    expect(sent(server, 'POST', '/signals/clear')).toEqual([{}]);
+    expect(screen.getByRole('heading', { name: INTEGRATIONS })).toBeInTheDocument();
+    confirm.mockRestore();
+  });
+
+  it('Clear refused says so', async () => {
+    withSignals(() => signalsReply([readingRow()]), { 'POST /signals/clear': fail(500, 'Something went wrong') });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await userEvent.click(await within(await waitFor(block)).findByRole('button', { name: 'Clear' }));
+    expect(await within(block()).findByRole('status')).toHaveTextContent("Couldn't change it: Something went wrong");
+    confirm.mockRestore();
+  });
+
+  it('no reading: nothing is shown, and nothing but the one read is asked', async () => {
+    const { server } = withSignals(() => signalsReply([]));
+    await screen.findByRole('heading', { name: INTEGRATIONS });
+    await waitFor(() => expect(reads(server)).toBe(1));
+    await act(() => server.idle());
+    expect(screen.queryByRole('group', { name: KNOWS })).toBeNull();
+    expect(screen.queryByText(EXPLAIN)).toBeNull();
+    expect(server.calls.filter((c) => c.path.startsWith('/signals')).map((c) => `${c.method} ${c.path}`)).toEqual(['GET /signals']);
+  });
+
+  it('a list that cannot be read, or a newer reading this page cannot say: no line for it', async () => {
+    const { server } = withSignals(() => fail(500, 'down')());
+    await waitFor(() => expect(reads(server)).toBe(1));
+    await act(() => server.idle());
+    expect(screen.queryByRole('group', { name: KNOWS })).toBeNull();
+    cleanup();
+    withSignals(() => ({ readings: [readingRow(), { key: 'kettle.on', value: 'on', fresh: true, extra: 1 }], more: true }));
+    expect(within(await waitFor(block)).getAllByRole('listitem')).toHaveLength(1);
+    cleanup();
+    withSignals(() => ({}));
+    await act(async () => {});
+    expect(screen.queryByRole('group', { name: KNOWS })).toBeNull();
+  });
+
+  it('an older server: no list and no request to /api/signals', async () => {
+    const { server } = setup({ routes: tokenRoutes() });
+    await screen.findByRole('heading', { name: INTEGRATIONS });
+    await act(() => server.idle());
+    expect(screen.queryByRole('group', { name: KNOWS })).toBeNull();
+    expect(server.calls.some((c) => c.path.startsWith('/signals'))).toBe(false);
   });
 });

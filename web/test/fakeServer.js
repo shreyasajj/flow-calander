@@ -191,6 +191,23 @@ export function placesReply(places = [], over = {}) {
   return { enabled: true, places, ...over };
 }
 
+/**
+ * One reading as GET /signals lists it (Phase 12b, server/src/signals-read.js readingOf): out of bed
+ * since an hour ago, heard then, believed, from ‘Kitchen display’. `over` changes any field. A server
+ * before 12b answers 404 for /signals.
+ */
+export function readingRow(now = Date.now(), over = {}) {
+  return {
+    key: 'bed.occupied', value: 'off', since: now - H, observed_at: now - H, expires_at: now + 11 * H, fresh: true, doubted: false,
+    from: 'Kitchen display', said: 'Out of bed since 7:40 AM', ...over,
+  };
+}
+
+/** What GET /signals answers: the readings given, in the order given. */
+export function signalsReply(readings = []) {
+  return { readings };
+}
+
 /** The 409 of an activation past the limit (8a), as a Response. `over` changes any field of its body. */
 export function overLimit(now = Date.now(), over = {}) {
   const body = {

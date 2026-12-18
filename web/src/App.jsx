@@ -456,6 +456,10 @@ export default function App() {
   // yet, and the server reachable.
   const todayEntry = dayInfo?.days.find((d) => d.day === dayInfo.today);
   const canStart = Boolean(dayInfo?.shape.on && todayEntry && !todayEntry.started_at && !offlineSince);
+  // A day two devices started (12b) is the owner's to take over: the app's launch to start the day (the
+  // widget, the shortcut) replaces that start with the owner's. The visible button stays hidden once any start exists.
+  const sensorStarted = Boolean(todayEntry?.started_at && todayEntry.start_source === 'signals');
+  const canLaunchStart = canStart || Boolean(dayInfo?.shape.on && sensorStarted && !offlineSince);
   /** The reply of a change to one day ({ day, schedule }): the plan and that day as the server has them now. */
   const dayChanged = useCallback(({ day, schedule: plan }) => {
     setSchedule(plan);
@@ -490,9 +494,9 @@ export default function App() {
   useEffect(() => {
     if (!startAsked || authState !== 'ready' || !settings) return;
     setStartAsked(false);
-    if (canStart) startDay();
+    if (canLaunchStart) startDay();
     if (new URLSearchParams(window.location.search).get('action') === 'start-day') window.history.replaceState(null, '', window.location.pathname);
-  }, [startAsked, authState, settings, canStart, startDay]);
+  }, [startAsked, authState, settings, canLaunchStart, startDay]);
 
   // Plan the rest of today again (POST /day/reset, 6a): the answer replaces the link for a minute, and
   // the undo line follows as for any change.
@@ -817,6 +821,8 @@ export default function App() {
             weekAsked={weekAsk}
             onWeekRead={() => setWeekAsk(0)}
             canPlaces={can.places === true}
+            signalStart={can.signals === true && sensorStarted ? { at: todayEntry.started_at, undo: typeof todayEntry.start_undo === 'string' ? todayEntry.start_undo : null } : null}
+            onStartUndone={() => refresh().catch(() => {})}
             onOpenEvent={(id) => {
               const event = events.find((e) => e.id === id);
               if (event) setModal({ type: 'event', event });
@@ -881,7 +887,7 @@ export default function App() {
         )}
         {shown === 'settings' && (
           <>
-            <Settings settings={settings} buddies={buddies} auth={auth} refresh={refresh} notify={notify} dayInfo={dayInfo} canNudges={canNudges} canAssistant={can.assistant === true} canPlaces={can.places === true} changed={undoCount} />
+            <Settings settings={settings} buddies={buddies} auth={auth} refresh={refresh} notify={notify} dayInfo={dayInfo} canNudges={canNudges} canAssistant={can.assistant === true} canPlaces={can.places === true} canSignals={can.signals === true} changed={undoCount} />
             {auth.required && <button className="btn" onClick={signOut}>Sign out</button>}
           </>
         )}

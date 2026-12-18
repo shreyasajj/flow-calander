@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest';
 import {
   MIN, DAY, startOfWeek, daysToLoad, addDays, fmtTime, fmtDateTime, fmtDuration, toLocalInput, fromLocalInput, describeIssue, durationChoices, mergeEdit,
   localDay, streaksOf, describeShape, describeDayShape, clockOf, describeRelaxed, describePlaced, describeWhyNot, describeActor, describeLevel, describeLearned, longDay, setWhenZone,
+  describeReading, describeSignalsStart,
 } from '../../src/utils.js';
 
 describe('utils', () => {
@@ -380,5 +381,48 @@ describe('what Flow learned about how long work takes, in words (Phase 11)', () 
     // No date stored: none said.
     expect(describeLearned(value({ changed_at: null }))).toBe('‘Shed repairs’ · 50% more time before a date');
     for (const [v, enabled] of [[value(), true], [value({ in_force: false }), false]]) expect(describeLearned(v, { enabled })).not.toMatch(/forgot|overdue|late|behind|still|only|again|yet|!/i);
+  });
+});
+
+describe('what Flow knows from sensors (a server from 12b on)', () => {
+  /** The words Flow never says (server/src/nudge-words.js NEVER). */
+  const NEVER = /\b(missed|failed|overdue|late|behind|again|still|yet|finally|only|forgot|don't forget|reminder|you should|you must|you need to|you have to|hurry|urgent|wasted|lazy|great job|well done)\b|!/i;
+  const now = new Date(2030, 0, 7, 8, 0).getTime();
+  const H = 60 * MIN;
+  const reading = (over = {}) => ({
+    key: 'bed.occupied', value: 'off', since: now - H, observed_at: now - H, expires_at: now + 11 * H, fresh: true, doubted: false,
+    from: 'Kitchen display', said: 'Out of bed since 7:00 AM', ...over,
+  });
+
+  it('a reading believed: the server\'s sentence and where it came from', () => {
+    expect(describeReading(reading(), now)).toBe('Out of bed since 7:00 AM · from ‘Kitchen display’');
+    // Sent by the signed-in page itself: said plainly, not as a name.
+    expect(describeReading(reading({ from: 'this page' }), now)).toBe('Out of bed since 7:00 AM · from this page');
+    // A server that names no sender: the sentence alone.
+    expect(describeReading(reading({ from: undefined }), now)).toBe('Out of bed since 7:00 AM');
+  });
+
+  it('a stale and a doubted reading say why Flow goes by nothing', () => {
+    const stale = reading({ observed_at: now - 13 * H, expires_at: now - H, fresh: false });
+    expect(describeReading(stale, now)).toBe('Out of bed since 7:00 AM · from ‘Kitchen display’ · not heard for 13 hours, so Flow goes by nothing');
+    expect(describeReading(reading({ observed_at: now - 90 * MIN, fresh: false }), now)).toMatch(/not heard for 1 hour, so/);
+    // No time to count from: said without one.
+    expect(describeReading(reading({ observed_at: null, fresh: false }), now)).toMatch(/· not heard lately, so Flow goes by nothing$/);
+    // Doubted is said over stale: the owner's word is why.
+    expect(describeReading(reading({ doubted: true, fresh: false }), now))
+      .toBe('Out of bed since 7:00 AM · from ‘Kitchen display’ · you said this is wrong; Flow goes by nothing until it changes');
+    for (const r of [reading(), stale, reading({ doubted: true, fresh: false })]) expect(describeReading(r, now)).not.toMatch(NEVER);
+  });
+
+  it('a reading with no sentence is not shown (a newer server\'s row this page cannot say)', () => {
+    expect(describeReading(reading({ said: undefined }), now)).toBeNull();
+    expect(describeReading(null, now)).toBeNull();
+  });
+
+  it('the quiet line of a day two devices started', () => {
+    setWhenZone(undefined);
+    const at = new Date(2030, 0, 7, 7, 42).getTime();
+    expect(describeSignalsStart(at, now)).toBe(`Day started at ${fmtTime(at)}, from two signals`);
+    expect(describeSignalsStart(at, now)).not.toMatch(NEVER);
   });
 });

@@ -1,9 +1,9 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, act, waitFor, within, fireEvent, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from '../../src/App.jsx';
 import { setPlatform } from '../../src/platform.js';
-import { installFakeServer, sampleData, fail, offline, dayInfo, todayInfo, projectRow, overLimit, upkeepToday, upkeepList, upkeepItem, weekReply } from '../fakeServer.js';
+import { installFakeServer, sampleData, fail, offline, dayInfo, todayInfo, projectRow, overLimit, upkeepToday, upkeepList, upkeepItem, weekReply, readingRow, signalsReply } from '../fakeServer.js';
 import { daysToLoad, fmtTime } from '../../src/utils.js';
 
 describe('<App>', () => {
@@ -3034,5 +3034,81 @@ describe('<App> Settings → Ways there (Phase 12a, can.places)', () => {
     expect(screen.queryByRole('heading', { name: 'Ways there' })).toBeNull();
     expect(older.calls.some((c) => c.path === '/places')).toBe(false);
     expect(server.calls.some((c) => c.path === '/places')).toBe(true);
+  });
+});
+
+describe('<App> a day two signals started (Phase 12b, can.signals)', () => {
+  // A fixed morning (Monday 09:00, local): the start two hours before is the same date, after the rollover.
+  beforeEach(() => vi.useFakeTimers({ now: new Date(2030, 0, 7, 9, 0).getTime(), shouldAdvanceTime: true }));
+  const SIGNALS_CAN = { undo: true, reset: true, places: true, signals: true };
+  /** A server from 12b on whose today was started two hours ago by two devices; `undo` the journal id while it can be undone. */
+  const sensorStarted = ({ can = SIGNALS_CAN, undo = 'j7' } = {}) => {
+    const data = sampleData();
+    const at = Date.now() - 2 * 60 * MIN;
+    data.today = { ...todayInfo(Date.now()), can };
+    data.day = dayInfo(Date.now(), { shape: { on: true }, days: (d, i) => (i === 0 ? { ...d, started_at: at, start_source: 'signals', ...(undo ? { start_undo: undo } : {}) } : d) });
+    return { data, at };
+  };
+  const line = (at) => screen.findByText(`Day started at ${fmtTime(at)}, from two signals`);
+  /** The day as the server has it once its start is undone: not started, no undo. */
+  const notStarted = (data) => { data.day = dayInfo(Date.now(), { shape: { on: true } }); };
+
+  it('Today says so once, with Undo and no button; Undo takes the start back and the button is back', async () => {
+    const { data, at } = sensorStarted();
+    const server = installFakeServer({ data, routes: { 'POST /journal/j7/undo': () => { notStarted(data); return { ok: true }; } } });
+    render(<App />);
+    const said = (await line(at)).closest('[role="status"]');
+    expect(screen.getAllByText(/from two signals/)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
+    await userEvent.click(within(said).getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByRole('button', { name: 'Start my day' })).toBeInTheDocument();
+    expect(screen.queryByText(/from two signals/)).toBeNull();
+    expect(calls(server, 'POST', '/journal/j7/undo')).toHaveLength(1);
+    expect(calls(server, 'POST', '/day/start')).toHaveLength(0);
+  });
+
+  it('launched to start the day on a sensor-started day, the day is started as the owner\'s and the line goes', async () => {
+    window.history.replaceState(null, '', '/?action=start-day');
+    setPlatform({ launch: 'start-day' });
+    const { data } = sensorStarted();
+    const server = installFakeServer({ data, routes: { 'POST /day/start': () => {
+      const day = { ...data.day.days[0], started_at: Date.now(), start_source: 'button' };
+      delete day.start_undo;
+      data.day = { ...data.day, days: [day, ...data.day.days.slice(1)] };
+      return { ok: true, already_started: false, replaced: true, day, schedule: data.schedule };
+    } } });
+    render(<App />);
+    expect(await screen.findByText('Good morning — today is planned from now')).toBeInTheDocument();
+    expect(calls(server, 'POST', '/day/start').map((c) => c.body)).toEqual([{ source: 'button' }]);
+    await waitFor(() => expect(screen.queryByText(/from two signals/)).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
+    expect(window.location.search).toBe('');
+    // Asked again once the owner's start is in: nothing.
+    act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'start-day' } })); });
+    await act(() => server.idle());
+    expect(calls(server, 'POST', '/day/start')).toHaveLength(1);
+  });
+
+  it('Settings reads what Flow knows on a server that has signals', async () => {
+    const { data } = sensorStarted();
+    installFakeServer({ data, routes: { 'GET /signals': signalsReply([readingRow()]), 'GET /tokens': [] } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(sidebar().getByRole('button', { name: /Settings/ }));
+    expect(await screen.findByRole('group', { name: 'What Flow knows right now' })).toBeInTheDocument();
+  });
+
+  it('an older server: no list, no line, and no request to /api/signals', async () => {
+    // A 12a server never says `signals`; even a day it calls so is not shown by this part.
+    const { data } = sensorStarted({ can: { undo: true, reset: true, places: true } });
+    const server = installFakeServer({ data, routes: { 'GET /tokens': [] } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    expect(screen.queryByText(/from two signals/)).toBeNull();
+    await userEvent.click(sidebar().getByRole('button', { name: /Settings/ }));
+    await screen.findByRole('heading', { name: 'Home Assistant and other voice devices' });
+    await act(() => server.idle());
+    expect(screen.queryByRole('group', { name: 'What Flow knows right now' })).toBeNull();
+    expect(server.calls.some((c) => c.path.startsWith('/signals'))).toBe(false);
   });
 });

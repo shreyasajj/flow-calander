@@ -1258,3 +1258,30 @@ export function describeResume(resume, now = Date.now()) {
   if (!resume) return null;
   return `Last time, ${fmtWhen(resume.at, now)}: ${resume.next ?? firstLine(resume.text)}`;
 }
+
+// ---------- Signals (a server from 12b on, `can.signals`, docs/API.md §4m) ----------
+// A reading is said in the server's own sentence (`said`); the page adds only where it came from and,
+// when Flow does not believe it, why. Nothing here counts, scores or hurries.
+
+/**
+ * One reading of GET /signals as its line: "Out of bed since 7:40 AM · from ‘Kitchen display’", then,
+ * said wrong by the owner, "· you said this is wrong; Flow goes by nothing until it changes", or not
+ * believed any more, "· not heard for 13 hours, so Flow goes by nothing". A row with no sentence (a
+ * newer server's this page cannot say) → null.
+ */
+export function describeReading(r, now = Date.now()) {
+  if (typeof r?.said !== 'string' || !r.said) return null;
+  let from = '';
+  if (r.from === 'this page') from = ' · from this page';
+  else if (typeof r.from === 'string' && r.from) from = ` · from ‘${r.from}’`;
+  let why = '';
+  if (r.doubted === true) why = ' · you said this is wrong; Flow goes by nothing until it changes';
+  else if (r.fresh === false) {
+    const hours = Number.isFinite(r.observed_at) ? Math.max(1, Math.floor((now - r.observed_at) / (60 * MIN))) : null;
+    why = ` · not heard ${hours === null ? 'lately' : `for ${hours} hour${hours === 1 ? '' : 's'}`}, so Flow goes by nothing`;
+  }
+  return `${r.said}${from}${why}`;
+}
+
+/** The quiet line on Today of a day two devices started: "Day started at 7:42 AM, from two signals". */
+export const describeSignalsStart = (at, now = Date.now()) => `Day started at ${fmtWhen(at, now)}, from two signals`;

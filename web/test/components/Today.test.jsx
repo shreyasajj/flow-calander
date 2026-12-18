@@ -1098,3 +1098,50 @@ describe('<Today> the way there (a server from 12a on, can.places)', () => {
     expect(screen.queryByRole('link', { name: 'Navigate' })).toBeNull();
   });
 });
+
+describe('<Today> a day two signals started (a server from 12b on, can.signals)', () => {
+  const at = () => Date.now() - 2 * H;
+  const LINE = () => `Day started at ${fmtWhen(at(), Date.now())}, from two signals`;
+  const status = () => screen.getByText(LINE()).closest('[role="status"]');
+
+  it('one quiet line where the button was, with Undo; no button, no badge', async () => {
+    const server = installFakeServer({ routes: { 'POST /journal/j7/undo': { ok: true } } });
+    const onStartUndone = vi.fn();
+    render(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} onReset={() => {}} signalStart={{ at: at(), undo: 'j7' }} onStartUndone={onStartUndone} />);
+    expect(screen.getByRole('heading', { name: 'Today' }).closest('header')).toContainElement(status());
+    expect(status()).toHaveClass('today-started');
+    expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
+    const undo = within(status()).getByRole('button', { name: 'Undo' });
+    expect(undo).toHaveClass('link-btn');
+    await userEvent.click(undo);
+    expect(server.calls.filter((c) => c.method === 'POST').map((c) => c.path)).toEqual(['/journal/j7/undo']);
+    expect(onStartUndone).toHaveBeenCalledOnce();
+  });
+
+  it('once it can no longer be undone, or offline: the line without Undo', () => {
+    const { rerender } = render(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} signalStart={{ at: at(), undo: null }} />);
+    expect(status()).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    rerender(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} offline signalStart={{ at: at(), undo: 'j7' }} />);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
+  it('an Undo refused, or with no connection, says so on the line', async () => {
+    installFakeServer({ routes: { 'POST /journal/j7/undo': fail(409, 'This can no longer be taken back') } });
+    const onStartUndone = vi.fn();
+    render(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} signalStart={{ at: at(), undo: 'j7' }} onStartUndone={onStartUndone} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText("Couldn't take it back: This can no longer be taken back")).toBeInTheDocument();
+    cleanup();
+    installFakeServer({ routes: { 'POST /journal/j7/undo': unreachable() } });
+    render(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} signalStart={{ at: at(), undo: 'j7' }} onStartUndone={onStartUndone} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('Flow could not reach the server. Nothing was changed.')).toBeInTheDocument();
+    expect(onStartUndone).not.toHaveBeenCalled();
+  });
+
+  it('no sensor start: no line', () => {
+    render(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} onStartDay={() => {}} />);
+    expect(screen.queryByText(/from two signals/)).toBeNull();
+  });
+});

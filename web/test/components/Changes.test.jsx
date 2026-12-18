@@ -223,6 +223,26 @@ describe('<Changes>', () => {
     expect(server.calls.filter((c) => c.method === 'PUT').at(-1).body).toEqual({ version: 4, values: { 'nudge.enabled': true } });
   });
 
+  it('starting the day from two devices can be switched where it is listed (12b), and says so', async () => {
+    let on = true;
+    const row12b = { class: 'day.start_signals', level: 'auto', does: 'Starts the day when two of your devices say you are up', owner_can: 'Switch it', changeable: true, setting: { where: 'profile', key: 'signals.start_day' }, floor: false };
+    const { server, props } = setup({
+      'GET /autonomy': () => ({ ...AUTONOMY, classes: [...AUTONOMY.classes, { ...row12b, level: on ? 'auto' : 'confirm' }] }),
+      'GET /profile': { version: 5, values: {} },
+      'PUT /profile': (req) => { on = req.body.values['signals.start_day']; return { version: 6, values: {} }; },
+    });
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    await waitFor(() => expect(server.calls.filter((c) => c.path === '/profile')).toHaveLength(1));
+    const row = () => rowsOf('What Flow does by itself')[4];
+    expect(row()).toHaveTextContent(/^Starts the day when two of your devices say you are up — Does it Let Flow do this by itself$/);
+    await userEvent.click(within(row()).getByRole('checkbox'));
+    expect(server.calls.find((c) => c.method === 'PUT').body).toEqual({ version: 5, values: { 'signals.start_day': false } });
+    await waitFor(() => expect(within(row()).getByRole('checkbox')).not.toBeChecked());
+    expect(props.notify).toHaveBeenCalledWith('Flow leaves starting your day to you');
+    await userEvent.click(within(row()).getByRole('checkbox'));
+    await waitFor(() => expect(props.notify).toHaveBeenCalledWith('Flow starts your day when two of your devices say you are up'));
+  });
+
   it('a 6a server lists no session rows and reads no profile; a profile that cannot be read is not sent a version', async () => {
     const server = installFakeServer({ routes: { 'GET /autonomy': { ...AUTONOMY, classes: AUTONOMY.classes.filter((c) => !c.class.startsWith('session.')) } } });
     render(<Changes buddies={[]} refresh={vi.fn()} notify={vi.fn()} />);

@@ -738,6 +738,8 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .learned-list { list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; color: var(--text-dim); display: flex; flex-direction: column; gap: 2px; }
 /* "Plan the rest of today again": quiet, where "Start my day" is; its answer for a minute below. */
 .today-header .today-reset { font-size: 13px; align-self: center; }
+/* 12b: a day two devices started, said quietly where the start button was. */
+.today-header .today-started { margin: 0; font-size: 13px; color: var(--text-dim); align-self: center; }
 .today-reset-said { font-size: 14px; }
 .today-reset-said p { margin: 4px 0; }
 .today-check .btn, .today-check .link-btn { margin-top: 6px; }
@@ -827,3 +829,8 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .way-row { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .way-label { flex: 1 1 12rem; overflow-wrap: anywhere; }
 .way-row input[type="number"] { width: 4.5rem; }
+/* 12b: what Flow knows right now, under the Home Assistant tokens. */
+.signals-known { margin-top: 12px; }
+.signals-known h3 { font-size: 15px; margin: 0 0 6px; }
+.signals-list { list-style: none; padding: 0; margin: 0 0 8px; }
+.signals-list li { padding: 4px 0; border-bottom: 1px solid var(--border); }
