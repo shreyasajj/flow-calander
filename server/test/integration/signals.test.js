@@ -1,6 +1,8 @@
-// Integration: the rest_command that docs/HOME_ASSISTANT.md §6 tells the owner to paste, rendered by
-// this test from the document's own YAML block, sent as a `signals` token to a real server: accepted
-// for each key and value. The document and the route cannot drift apart. The test is the sender (Home
+// Integration: the rest_command and the automations that docs/HOME_ASSISTANT.md §6 tells the owner to
+// paste, rendered by this test from the document's own YAML blocks (the automation's `observed_at`
+// template with a state trigger's time, then the payload with the data the automation passes), sent as
+// a `signals` token to a real server: accepted for each key and value, each dated by its own change.
+// The document and the route cannot drift apart. The test is the sender (Home
 // Assistant is not run); the template is evaluated with Jinja's rules for what it uses (a filter binds
 // tighter than `*`, as in Home Assistant).
 import { test, before, after } from 'node:test';
@@ -19,6 +21,15 @@ export function restCommandOf(markdown) {
   const block = [...section.matchAll(/```yaml\n([\s\S]*?)```/g)].map((m) => m[1]).find((b) => /rest_command:/.test(b) && /flow_signal:/.test(b));
   assert.ok(block, 'HOME_ASSISTANT.md §6 has a yaml block with rest_command flow_signal');
   return block;
+}
+
+/** The `observed_at` template every automation of §6 passes, one and the same for each. → its text */
+export function observedAtOf(markdown) {
+  const section = markdown.slice(markdown.indexOf('\n## 6.'), markdown.indexOf('\n## 7.'));
+  const found = [...section.matchAll(/^\s*observed_at:\s*(".*")\s*$/gm)].map((m) => JSON.parse(m[1]));
+  assert.ok(found.length > 0, 'HOME_ASSISTANT.md §6 has automations that pass observed_at');
+  assert.equal(new Set(found).size, 1, 'every automation of §6 dates its reading the same way');
+  return found[0];
 }
 
 /** A field of the block: `name: value` on one line, or a quoted value over several, or a block scalar. */
@@ -150,6 +161,7 @@ test('the body the documented rest_command renders, sent as that token, is accep
   assert.equal(fieldOf(yaml, 'method'), 'post');
   assert.equal(fieldOf(yaml, 'content_type'), 'application/json');
   const template = fieldOf(yaml, 'payload');
+  const dating = observedAtOf(fs.readFileSync(DOC, 'utf8'));
   // A change a minute ago, with Home Assistant's own sub-second time, as a state trigger gives it.
   let at = Date.now() - 60 * 1000;
   const sent = [];
@@ -157,10 +169,12 @@ test('the body the documented rest_command renders, sent as that token, is accep
     for (const value of KEYS[key].values) {
       at += 1234.567;
       const last = new Date(Math.floor(at)).toISOString().replace('Z', '+00:00');
-      const body = renderTemplate(template, { key, value, trigger: { to_state: { state: value, last_changed: last } } });
-      // The payload holds no time: Flow dates it on arrival, and a key's second value in the same
-      // millisecond as its first is not newer (ignored, as a replay is). The two are sent apart.
-      await new Promise((resolve) => setTimeout(resolve, 2));
+      // The automation's data: the change's own time in whole milliseconds (Jinja's precedence: the
+      // parentheses make it `(seconds * 1000) | int`), as Home Assistant renders it before the call.
+      const observed = Number(renderTemplate(dating, { trigger: { to_state: { state: value, last_changed: last } } }));
+      assert.ok(Number.isSafeInteger(observed) && Math.abs(observed - Math.floor(at)) <= 1, `${key} ${value}: observed_at ${observed} is the change's time in ms`);
+      const body = renderTemplate(template, { key, value, observed_at: observed });
+      assert.equal(JSON.parse(body).signals[0].observed_at, observed);
       const r = await server.api('/signals', { method: 'POST', body: JSON.parse(body), auth: false, headers: { Authorization: `Bearer ${token}` } });
       assert.equal(r.status, 200, `${key} ${value}: ${body} → ${JSON.stringify(r.data)}`);
       assert.deepEqual(r.data, { ok: true, accepted: 1, ignored: 0 }, `${key} ${value}: ${body}`);

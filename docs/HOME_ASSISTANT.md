@@ -9,7 +9,7 @@ Each Home Assistant behaviour this design relies on is marked:
 - **[documented]** read in the Home Assistant documentation on 2026-12-09, and nothing more: not seen on the owner's Home Assistant, and not exercised by any Flow test (it is Home Assistant's side of the wiring, which Flow's tests cannot run; they run against a fake that behaves as the documentation says).
 - **[assumed]** believed true, and not even read in the documentation as stated here; to be confirmed on the owner's Home Assistant version before relying on it.
 
-Nothing in this file has been seen on the owner's Home Assistant. Until the owner's checks (§2.4, and `scripts/ha-check.mjs` in §5.5) are run and recorded, every row below is at most documented.
+Nothing in this file has been seen on the owner's Home Assistant. Until the owner's checks (§2.4, `scripts/ha-check.mjs` in §5.5 and §6.5) are run and recorded, every row below is at most documented.
 
 ## 1. What is used, and nothing else
 
@@ -294,13 +294,29 @@ Nothing in this table is verified. Reading Home Assistant's documentation is not
 | 14 | `assist_satellite.announce { entity_id, message }` speaks on a voice satellite; `tts.speak { entity_id: <tts>, media_player_entity_id, message }` on a media player | `speakRequest` | The speaker is not offered for that kind of entity | With `HA_SPEAKER`: "Flow check." once. **Owner:** heard it, once |
 | 15 | A sentence trigger passes "flow be quiet" and "flow not now" on as text (§2.4, itself unchecked) | – (`POST /api/say`) | Shorter sentences are added to the trigger | The voice steps |
 
-## 6. Sensors in (P12b: not built, outlined)
+## 6. Sensors in (P12b)
 
-**Nothing of this section exists yet.** Phase 12 was split (`docs/superpowers/plans/2026-12-19-phase-12.md`, Decision 1): 12a, the way there remembered for a place, is built and reads no sensor; 12b, signals, is an outline to be finished by an addendum after 12a's review. Until then `POST /api/signals` does not exist, no token has a `signals` scope, and an automation like the one below gets a 404. The contract below is the plan's, provisional (`API.md` §6).
+**Built on Flow's side; nothing of it has been seen on a real Home Assistant.** Every sentence below about what Home Assistant does is **assumed, to be checked on the owner's instance**; the owner's checklist is at the end of this section. Flow's side is `API.md` §4m.
 
 **What Phase 12a changes for Home Assistant: nothing it is sent holds a location.** An event's location is never in a nudge's title, body or detail, so it never reaches Home Assistant's notification service, a relay, a speaker or a lock screen (`places-privacy.test.js`; `API.md` §4l.6). A time to leave from a remembered way rings as "Leave by" for a typed one did, with the event's title only while **Show titles in notifications** is on. **Navigate** is a link on Flow's own Today page, never a notification button (Decision 12).
 
-**12b as outlined.** Home Assistant pushes; Flow never polls. A token with the scope `signals` (and nothing else) posts current readings:
+**Flow installs nothing** and collects nothing: Home Assistant pushes, Flow never polls, and the Flow app reports nothing (Home Assistant's companion app is the phone's sensor). Never wire a sensor of an employer-managed device (a work laptop's activity, a work phone): Flow has no way to tell, and it is not Flow's to know (R-16-08).
+
+### 6.1 What each key lets Flow do
+
+| Key | Values | What Flow does with it |
+|---|---|---|
+| `presence.home` | `home`, `away` | While freshly `away`, the speaker (§5.4) stays quiet; the phone still gets the nudge. Never evidence that you are up |
+| `bed.occupied` | `on`, `off` | A change to `off` is evidence from the bed |
+| `phone.charging` | `on`, `off` | A change to `off` is evidence from the phone |
+| `phone.active` | `on`, `off` | A change to `on` is evidence from the phone (the same device: the phone alone never starts the day) |
+| `computer.active` | `on`, `off` | A change to `on` is evidence from the computer |
+
+The day is started when two **different** devices give evidence within 20 minutes of each other, within the last 20 minutes, inside the waking hours (90 minutes before your night ends, by your profile, to 6 hours after), with day shape on, on a day not already started and not started once by readings. Today then shows "Day started at 7:42 AM, from two signals" with **Undo**; nothing sounds. "Good morning", the widget or the shortcut on that day replaces the sensor's start with yours. A reading is believed for 12 hours after it was last heard; then it is unknown, and unknown behaves exactly as no sensor. Nothing is shared by default: wire only what you choose.
+
+### 6.2 The token and the command
+
+The token made in Settings → "Home Assistant and other voice devices" already holds the scope `signals` (§3), which reaches `POST /api/signals` and nothing else of what this section needs; a separate token with only `signals` works as well. `configuration.yaml`:
 
 ```yaml
 rest_command:
@@ -308,24 +324,122 @@ rest_command:
     url: "http://flow.lan:3000/api/signals"
     method: post
     content_type: "application/json"
-    headers: { authorization: !secret flow_signals_token }
-    payload: '{{ {"signals": [{"key": key, "value": value}]} | tojson }}'
+    headers:
+      authorization: !secret flow_token
+    payload: '{{ {"signals": [{"key": key, "value": value, "observed_at": observed_at | int}]} | tojson }}'
 ```
 
-| Key | Values | Default expiry | Counts as "awake" |
-|---|---|---|---|
-| `presence.home` | `home`, `away` | 6 h | no |
-| `bed.occupied` | `on`, `off` | 2 h | a change to `off` |
-| `phone.charging` | `on`, `off` | 2 h | a change to `off` |
-| `phone.active` | `on`, `off` | 2 h | a change to `on` |
-| `computer.active` | `on`, `off` | 2 h | a change to `on` |
-| `motion.home` | `on`, `off` | 2 h | a change to `on` |
+`key`, `value` and `observed_at` are the data each automation below passes (assumed, to be checked on the owner's instance: a `rest_command` template sees the call's data as variables, and not the automation's `trigger`). Flow answers `200 { "ok": true, "accepted": 1, "ignored": 0 }` and nothing else, whether or not a day started.
 
-- One automation per signal the owner chooses to share, on state change and refreshed hourly. Nothing is shared by default. An unknown key or value refuses the whole request.
-- Flow keeps one current reading per key with an expiry and no history; a reading is deleted a day after it expires. A reading that is not fresh is unknown, and unknown behaves exactly as no sensor.
-- What a reading may do, and nothing else: two different "awake" changes within 20 minutes start the owner's day (the owner's own "good morning" outranks it); coming home after at least 30 minutes away plans again from now only the blocks of today that were to begin while the owner was out; the speaker is quiet while a fresh reading says nobody is home (the phone still gets the nudge). A reading never creates a nudge, completes anything, or changes an event, a pin, a date or a way.
-- "I'm home" and "I'm heading out" (Flow's dialog or Home Assistant's voice) are the owner's word and outrank a sensor until it next changes.
-- The Flow app collects nothing: the Home Assistant companion app is the sensor.
+### 6.3 One automation per sensor
+
+One automation per key you wire, on a state change only, never on Home Assistant's own restart states (`not_from` and `not_to` `unavailable` and `unknown`). The entity ids are made up; use your own. `observed_at` is when the state changed, in milliseconds: the parentheses matter, because in Jinja a filter binds tighter than `*` (`as_timestamp(x) * 1000 | int` would multiply by `1000 | int` and send seconds with a fraction, which Flow refuses).
+
+```yaml
+automation:
+  - alias: "Flow: bed"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.bedroom_bed_occupied
+        not_from: ["unavailable", "unknown"]
+        not_to: ["unavailable", "unknown"]
+    actions:
+      - action: rest_command.flow_signal
+        data:
+          key: "bed.occupied"
+          value: "{{ trigger.to_state.state }}"
+          observed_at: "{{ (as_timestamp(trigger.to_state.last_changed) * 1000) | int }}"
+  - alias: "Flow: phone charging"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.example_phone_is_charging
+        not_from: ["unavailable", "unknown"]
+        not_to: ["unavailable", "unknown"]
+    actions:
+      - action: rest_command.flow_signal
+        data:
+          key: "phone.charging"
+          value: "{{ trigger.to_state.state }}"
+          observed_at: "{{ (as_timestamp(trigger.to_state.last_changed) * 1000) | int }}"
+  - alias: "Flow: phone in use"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.example_phone_interactive
+        not_from: ["unavailable", "unknown"]
+        not_to: ["unavailable", "unknown"]
+    actions:
+      - action: rest_command.flow_signal
+        data:
+          key: "phone.active"
+          value: "{{ trigger.to_state.state }}"
+          observed_at: "{{ (as_timestamp(trigger.to_state.last_changed) * 1000) | int }}"
+  - alias: "Flow: computer in use"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.desk_computer_active
+        not_from: ["unavailable", "unknown"]
+        not_to: ["unavailable", "unknown"]
+    actions:
+      - action: rest_command.flow_signal
+        data:
+          key: "computer.active"
+          value: "{{ trigger.to_state.state }}"
+          observed_at: "{{ (as_timestamp(trigger.to_state.last_changed) * 1000) | int }}"
+  - alias: "Flow: home or away"
+    triggers:
+      - trigger: state
+        entity_id: person.example_owner
+        not_from: ["unavailable", "unknown"]
+        not_to: ["unavailable", "unknown"]
+    actions:
+      - action: rest_command.flow_signal
+        data:
+          key: "presence.home"
+          value: "{{ 'home' if trigger.to_state.state == 'home' else 'away' }}"
+          observed_at: "{{ (as_timestamp(trigger.to_state.last_changed) * 1000) | int }}"
+```
+
+Each of these is assumed, to be checked on the owner's instance: that the companion app gives a phone an `on`/`off` charging sensor and an `on`/`off` "interactive" (screen in use) sensor; that a bed or computer sensor of your own is `on`/`off`; that a person's state is `home` or something else (`not_home`, or a zone's name), which the presence automation turns into `away`; that `not_from`/`not_to` keep a restart's `unavailable` out; and that `last_changed` is when the state really changed. Screen time and app usage are not read (R-16-09). Presence is Home Assistant's own zone: Flow receives no coordinate.
+
+**Optional, presence only:** a reading is believed 12 hours. If you are often away longer than that without a change, an hourly automation that sends the current `presence.home` (a refresh) keeps it believed; nothing else needs a refresh, and none is required.
+
+### 6.4 When it goes wrong
+
+| What happens | What Flow does |
+|---|---|
+| Home Assistant is down, never wired, or the token is revoked | Nothing: the button and "good morning" as always |
+| A reading not heard for 12 hours | Unknown: the speaker speaks; an old change is not evidence |
+| One device, or the phone's two keys together, at any hour | No start |
+| Two devices before the waking hours (03:00) or after them (15:00) | No start |
+| Home Assistant restarts and sends every state again, a retry, or out of order | The same value is a refresh, never evidence; an older `observed_at` is ignored |
+| Home Assistant restarts after a night down and its states carry the restart's time (assumed, to be checked on the owner's instance: `last_changed` is not kept across a restart) | Two keys can read as changed "now": the day starts at the restart, if that is inside the waking hours. Today's line says when; **Undo** or "good morning" corrects it |
+| A time in seconds, not milliseconds | `400`, `"milliseconds expected"`; part four of `ha-check.mjs` (below) shows it before any automation runs |
+| A wrong "away" while you are home | The speaker stays quiet for up to 12 hours; the phone still rings. **That's wrong** in Settings ends it |
+| A start too early (the phone and the laptop at 5:50, then back to sleep) | Nothing had begun, so no block moved; the line says 5:50. "Good morning" later replaces it, or **Undo** |
+
+What Flow knows is in Settings → "Home Assistant and other voice devices" → **What Flow knows right now**, once a reading has arrived: each reading, how old, from which token; **That's wrong**; **Clear**. Turning off "Starts the day when two of your devices say you are up" (Settings → Changes → What Flow does by itself) stops starts and keeps the readings.
+
+### 6.5 Checking Flow's side first
+
+`ha-check.mjs` part four sends, as the `signals` token, every key and value with `dry: true` (checked and counted, never stored), one time in seconds to see it refused, and one read of `/api/status` to see it out of reach (`403`). It stores nothing and says so.
+
+```sh
+FLOW_URL=http://flow.lan:3000 FLOW_SIGNALS_TOKEN=flow_… node server/scripts/ha-check.mjs
+```
+
+Owner steps, outstanding (none done; every item is unchecked and not verified):
+
+- [ ] Part four with a `signals` token: every key accepted with `dry`, a time in seconds refused, the token refused on `/api/status`.
+- [ ] One automation per sensor fires once per change, and not when Home Assistant restarts.
+- [ ] `observed_at` arrives in milliseconds (Settings → What Flow knows right now shows the right time).
+- [ ] Two mornings with the day started by itself: was the time right, to within twenty minutes?
+- [ ] One morning with only the phone picked up: nothing started.
+- [ ] One morning with Home Assistant stopped: the button and "good morning" as before.
+- [ ] One restart of Home Assistant in the morning: did a start appear at the restart's time?
+- [ ] **Undo** on Today's line on the phone; then the widget's tap.
+- [ ] **That's wrong** on a wrong reading; **Clear**.
+- [ ] Out of the house with the speaker on: a time to leave reaches the phone and the speaker is silent; in Home Assistant's history no call from Flow holds a sensor's name or value.
+- [ ] A week of use: on how many mornings was the day started by itself, and how many were wrong?
 
 ## 7. What lives where
 
@@ -336,7 +450,7 @@ rest_command:
 | Tasks, plan, memory | Nothing | Everything |
 | Device control | Everything | Nothing |
 | Notification transport | Yes | Decides content, timing, escalation, withdrawal |
-| Sensor collection | Yes (12b, not built) | Would store the few current readings it is sent (12b); stores none today |
+| Sensor collection | Yes (12b) | Stores the few current readings it is sent, one per key, no history (12b) |
 
 ## 8. Later options, and when they would be justified
 

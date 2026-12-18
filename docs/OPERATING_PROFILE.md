@@ -62,6 +62,7 @@ From P11 one more key, with no Settings row of its own: the switch is under Sett
 |---|---|---|---|
 | `learning.enabled` | on | boolean | Whether Flow works out, once a day, a larger margin before a date from finished work that ran over its estimates (class `learning.adjust`), and uses it. Off: every margin is `obligation.margin_percent` again; what was learned is kept, not used, and nothing more is worked out. On again uses it the next morning (`API.md` §4k.2) |
 | `places.enabled` | on | boolean | Whether Flow keeps where events are (an event's `LOCATION` from its calendar, or **Where** on an event made in Flow) and remembers a way there per place (Phase 12a, `API.md` §4l). Shapes no window, but a change replans, because the ways it gives or takes are the planner's input. Off always clears: turned off by `PUT /api/profile` or by the page's switch (`POST /api/places/clear { all: true, locations: true }`), nothing more is stored and every stored location and remembered way is cleared for real, in the same request. On again: the next sync stores locations |
+| `signals.start_day` | on | boolean | Whether two of the owner's devices that agree start the day (Phase 12b, class `day.start_signals`, `API.md` §4m.3): two different devices of bed, phone and computer changed to "up" within 20 minutes, inside the waking hours (90 minutes before the night ends to 6 hours after), on a day not started, with day shape on. Does nothing until a `signals` token posts readings. Shapes nothing; a change plans nothing. Off stops starts and **keeps the readings** (they still quiet the speaker); it does not clear as `places.enabled` does |
 
 Rules that hold across keys: `focus.min_minutes` ≤ `focus.preferred_minutes` ≤ `focus.max_minutes`, and `recovery.min_minutes` ≤ `recovery.minutes`. A save that would break them is refused and names the fields.
 
@@ -110,13 +111,14 @@ Personal work is never placed in work time, even when work is done early (§3 "d
 "Start my day" (the calendar button, `POST /api/day/start`) or "good morning" / "I'm awake" by voice (`/api/say`) records when the day began, once per day.
 
 - **It does:** with day shape on, plan today again from now, so work planned while the owner slept is placed in what is left of the day (pins stay); later days keep their blocks.
-- **It does not:** move fixed work hours or the night (a late start makes the day shorter), guess a start from any signal, or run when the app is merely opened. With day shape off it only records the time.
+- **It does not:** move fixed work hours or the night (a late start makes the day shorter), or run when the app is merely opened. With day shape off it only records the time.
+- **From two devices (12b).** With `signals.start_day` and day shape on, the same start is made by the system when two different devices say the owner is up (`API.md` §4m.3), with `start_source` `signals` and the line "Day started at 7:42 AM, from two signals". The owner's own start on that day ("Start my day" on the widget or shortcut, "good morning") replaces its time and source and plans as a first start; an undo of it brings the button back and no reading starts that day again. The waking hours are read from this section's night: the night that begins on the date before the owner's day ends that morning.
 
 ## 6. Deferred
 
 | What | Phase |
 |---|---|
-| A start of the day from sensors (phone activity, computer login, presence) | 12b, not built: two agreeing fresh signals, no confidence threshold (Phase 12 plan, Decision 19) |
+| A start of the day from sensors (phone activity, computer login, presence) | Built in 12b (§5, `signals.start_day`): two different devices, no confidence threshold; presence is not waking evidence |
 | Values learned from what really happened beyond the margin before a date: session length, transitions, a corrected estimate, the start of the day (P11 learns only the margin, `ARCHITECTURE.md` §12 items 55–64) | Not planned yet |
 | Energy states ("I'm tired", "something easy") | P10 |
 | A weekly floor for goals without deadlines | P8 |

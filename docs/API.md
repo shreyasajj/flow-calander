@@ -28,8 +28,9 @@ What each scope reaches (exact method and path; anything else, including routes 
 | `GET` | `/api/schedule` | `read` |
 | `GET` | `/api/status` | `read` |
 | `POST` | `/api/nudges/answer`, body `{ "action": "…" }` only (7b, §4f.3) | `notify` |
+| `POST` | `/api/signals` (12b, §4m) | `signals` |
 
-`signals` is accepted and grants nothing yet (12a, built, adds nothing to any scope; 12b, not built, will let it reach `POST /api/signals` alone), so a Home Assistant token created now does not have to be replaced later. `notify` (7b) reaches only the relayed form of `POST /api/nudges/answer`: a body with `action` and nothing else, for a nudge Flow gave to Home Assistant; every other route is `403` for it, and any other body on that route is `400` (§4f.3). A `say` or `read` token is `403` on `POST /api/nudges/answer`. An integration token never has access to settings, tokens, memories, or deletion of anything.
+`signals` (12b, built) reaches `POST /api/signals` and nothing else: not `/api/say`, `/api/capture`, `/api/status`, `/api/schedule`, `/api/nudges/answer`, any `GET`, or the other three `/api/signals*` routes, which are for a full sign-in only (§4m.5). No other scope reaches any `/api/signals*` route. A token made before 12b with `signals` among its scopes needs no change. `notify` (7b) reaches only the relayed form of `POST /api/nudges/answer`: a body with `action` and nothing else, for a nudge Flow gave to Home Assistant; every other route is `403` for it, and any other body on that route is `400` (§4f.3). A `say` or `read` token is `403` on `POST /api/nudges/answer`. An integration token never has access to settings, tokens, memories, or deletion of anything.
 
 `/api/health`, `/api/auth` and below, `/api/federation` and below, and `/api/feed/…` authenticate themselves or are public.
 
@@ -358,7 +359,7 @@ Intents available by phase:
 | P9 | Built (9a): the sentences of point 6g ("move that to tomorrow", "add that to the Flow project", "mark that done", "the second one", "remember that …", "what do I know about …", "what did I do yesterday", "what is open", "I changed my mind") | `naming.js`, `said-context.js`, `tasks-store.js`, `memory-store.js` |
 | P10 | Built: the sentences of point 6h ("I cleaned the kitchen", "the dishes are done", "what needs doing at home", "I'm tired", "I'm feeling productive", "I want something easy", "I need a break", "I'm not ready to start yet"). No maintenance log and no energy scale (§4j) | `upkeep.js`, `upkeep-store.js`, `energy.js`, `energy-store.js`, `next-action.js` |
 | P11 | Built: the sentences of point 6i ("how did my week go", "weekly review", "review my week"). Nothing about learning by voice but "why" | `week.js`, `today.js` `readWeekFacts`, `briefing.js` |
-| P12 | "I'm heading home", "I'm at the office" | Location declaration |
+| P12 | Not built (12b, `ARCHITECTURE.md` §12 item 80): no sentence declares where the owner is. "I'm home", "I'm heading out", "I'm at the office" stay what they were (thoughts, or a task's or chore's name), and none writes a reading (`intents.test.js`, the pin of 12b). "Good morning" (`day_start`) on a day two devices started replaces their start and answers as a first start (§4m.3) | – |
 
 ### Tokens
 
@@ -575,7 +576,7 @@ Field messages: `required`, `invalid`, `too long`, `out of range`, `off step`, `
 
 `extra_windows` (P5): the date's extra hours as they were added; `windows` already hold them. A client before P5 ignores the field and still sees the hours in `windows`.
 
-`from`/`to` are the day's edges; `windows` and `busy` are clipped to them. `override` is true when the date has its own day type. `shape.on` is the profile's `day_shape`; `offer` is true while it is off because an existing database was migrated and the owner has not answered. `sleep` is the night that begins on that date (`sleep.bedtime_minute` for `sleep.minutes`) and `null` while day shape is off; while it is on, sleep is also in `busy`. `started_at`/`start_source` say when and how the day was started (`button`, `voice` or `widget`; §4a.7), `null` until it is. Reading writes nothing.
+`from`/`to` are the day's edges; `windows` and `busy` are clipped to them. `override` is true when the date has its own day type. `shape.on` is the profile's `day_shape`; `offer` is true while it is off because an existing database was migrated and the owner has not answered. `sleep` is the night that begins on that date (`sleep.bedtime_minute` for `sleep.minutes`) and `null` while day shape is off; while it is on, sleep is also in `busy`. `started_at`/`start_source` say when and how the day was started (`button`, `voice` or `widget`; §4a.7; from 12b also `signals`, two devices that agreed, with `start_undo` while that start can be taken back, §4m.3), `null` until it is. Reading writes nothing.
 
 ### 4a.5 New: travel before and after events and tasks; the plan lists what is not work
 
@@ -1417,7 +1418,7 @@ No token reaches `/api/learning`, `/api/learning/reset` or `/api/briefing`.
 
 ## 4l. P12a: where an event is, and the way remembered for it (built, firm)
 
-A place is an event's own location text, as its calendar or its owner wrote it; nothing is named, merged, geocoded or categorised, and no coordinate exists anywhere. A way is the owner's number: the event's own typed travel when it gave one, else the number remembered for its place, else none. Nothing is invented: a place with no remembered way gets no minutes. No model call, nudge kind, sentence of the dialog, token scope or outside service is added; no location text is in any prompt (`prompt-manifest.js` `NEVER`: "The description or place of a task or an event"). 12b (signals) is not built: §6 keeps its contract as provisional. Plan: `docs/superpowers/plans/2026-12-19-phase-12.md`.
+A place is an event's own location text, as its calendar or its owner wrote it; nothing is named, merged, geocoded or categorised, and no coordinate exists anywhere. A way is the owner's number: the event's own typed travel when it gave one, else the number remembered for its place, else none. Nothing is invented: a place with no remembered way gets no minutes. No model call, nudge kind, sentence of the dialog, token scope or outside service is added; no location text is in any prompt (`prompt-manifest.js` `NEVER`: "The description or place of a task or an event"). 12b (signals) is built as §4m. Plan: `docs/superpowers/plans/2026-12-19-phase-12.md`.
 
 ### 4l.1 Where an event is, and its way
 
@@ -1480,6 +1481,79 @@ No location text is in any nudge's title, body or detail (so not Home Assistant,
   - *Settings → Ways there* (`components/Settings.jsx`): "Flow remembers how long it takes to get to a place the first time you say. None so far.", or one line per place with its label, two minute fields saved once when focus leaves the line (`PUT /api/places`; an emptied field changes nothing) and **Clear**, after which a status line says "Cleared. 2 events ahead no longer have a way there." (from the reply's `changed_events`; "Cleared." when a server does not say); with two or more, **Clear all**, which asks first ("This removes all 3 remembered ways. It cannot be undone."). A clear is not undoable (an owner decision, `ROADMAP.md`). One checkbox, "Keep where my events are": off asks once ("This removes every stored location and remembered way. It cannot be undone.") and posts `POST /api/places/clear { all: true, locations: true }`; on puts `places.enabled` back. There is no **Add**. Read again after an undo.
 - **The app** (`flow_calendar_app`): the page above arrives with the next build; the shell sets `platform.navigate` (A1). Whether its WebView hands a `geo:` link to Android's app chooser was not seen (no device, no JDK); AJ12 (Java, not built) is the fix if it does not (`APP.md` §8). The phone's alarms follow the server's waiting list, so a time to leave from a remembered way rings with no change in the app.
 
+## 4m. P12b: signals (built, firm)
+
+Home Assistant pushes a few current readings; Flow never polls. A reading is one row per key from a closed list of five, believed for 12 hours after it was last heard, and read by exactly two things: the day is started when two different devices say the owner is up (day shape on), and the speaker stays quiet while a fresh reading says nobody is home. No history, no classification, no model call, no nudge kind, no new sentence; no reading, key or presence is in any prompt (`prompt-manifest.js` `NEVER`: "Where you are and what sensors said"). Plan: `docs/superpowers/plans/2026-12-20-phase-12b.md`.
+
+### 4m.1 Keys (closed; anything else refuses the whole request)
+
+| Key | Values | Says the owner is up | Device |
+|---|---|---|---|
+| `presence.home` | `home`, `away` | never (being home is not being up) | – |
+| `bed.occupied` | `on`, `off` | a change to `off` | bed |
+| `phone.charging` | `on`, `off` | a change to `off` | phone |
+| `phone.active` | `on`, `off` | a change to `on` | phone |
+| `computer.active` | `on`, `off` | a change to `on` | computer |
+
+The phone's two keys are one device. Constants (`signals.js`): a reading is believed 12 hours after it was last heard (`SIGNAL_TTL_MS`, every key; there is no `ttl_seconds`); a row is deleted by the hourly job once it is 24 hours past that (`KEPT_AFTER_MS`); two changes agree within 20 minutes (`AGREE_MS`); a sender's clock may run 2 minutes ahead (`AHEAD_MS`); the waking hours run from 90 minutes before the profile's night ends to 6 hours after (`WAKE_BEFORE_MS`, `WAKE_AFTER_MS`); at most 20 entries a request.
+
+### 4m.2 Routes
+
+| Route | Who | Request | Answer |
+|---|---|---|---|
+| `POST /api/signals` | scope `signals`; a full sign-in | `{ signals: [{ key, value, observed_at? }], dry? }`: 1 to 20 entries; `observed_at` whole milliseconds since 1970 (default: when it arrives) | `200 { ok: true, accepted, ignored }` (with `dry: true` echoed when sent) and nothing else: no reading, no day, no plan. `400 { error, code: "invalid_request", fields }` naming every mistake: an unknown field (`unknown`); a key not in the list (`signals.<i>.key: "unknown"`); a value not the key's (`signals.<i>.value: "invalid"`); a key twice (`duplicate`); an `observed_at` that is not a whole number (`invalid`) or is below 10¹² (`"milliseconds expected"`: a time in seconds); none or more than 20 (`signals: "out of range"`). A refused request stores nothing. `dry: true` checks and counts as it would and stores and judges nothing |
+| `GET /api/signals` | full sign-in only | – | `{ readings: [{ key, value, since, observed_at, expires_at, fresh, doubted, from, said }] }` in the key order above; `from` is the token's name, "this page" for a full sign-in, or "a token no longer kept"; `said` is the server's sentence ("Out of bed since 7:40 AM"; on another date "since Tue 6:40 PM"). Empty list when none |
+| `POST /api/signals/doubt` | full sign-in only | `{ key }` | `{ ok: true, reading }` with `doubted: true`: the reading is not believed until its value next changes (a refresh keeps the doubt). `404 not_found` for a key with no row; `400 invalid_request` for a key not in the list. No journal line |
+| `POST /api/signals/clear` | full sign-in only | `{}` | `{ ok: true, removed }`: every row deleted, then the write-ahead log emptied (`wal_checkpoint(TRUNCATE)`; `secure_delete` overwrites freed pages) |
+
+None of the four leaves a journal line: a reading is not the owner's data and keeps no image.
+
+**Storing one accepted entry** (`signals.js` `store`; a request's entries are applied in key order, so any order of a batch gives the same rows):
+
+| The entry | What happens | Counted |
+|---|---|---|
+| `observed_at` more than 2 minutes after now | Nothing | `ignored` |
+| A row exists and `observed_at` is not after its `observed_at` | Nothing (a replay, or out of order) | `ignored` |
+| No row | Insert: `since = observed_at`, not a change, not doubted (a first reading) | `accepted` |
+| The same value | A refresh: `observed_at`, `expires_at`, the sender; `since`, whether it was a change, and a doubt are kept | `accepted` |
+| The other value | A change: the value, `since = observed_at`, a change, the doubt lifted | `accepted` |
+
+**Fresh** means not past `expires_at` and not doubted.
+
+### 4m.3 The day started from two devices (`day.start_signals`)
+
+Judged after the entries of a request that is not `dry` are stored, and at no other moment (never on a tick, a read, a refresh, a replay or a first reading). The day is started when all hold: `signals.start_day` (profile, default `true`) and day shape are on; two readings of different devices each changed to their "up" value, fresh, not doubted, within 20 minutes of each other and within the last 20 minutes (or up to 2 minutes ahead); their moment (the later change, or now when that is ahead) inside the waking hours of its owner-day; that day not started, and not started once by readings (kv `signals_start_day`, which is not journaled, so an undone sensor start stays undone that day). Then, in one transaction, the owner's own start (`startMyDay`) with `source: "signals"`, as the system, under the class `day.start_signals`, the reason naming the two keys and no value. The journal line: "Day started at 7:42 AM, from two signals", undoable as any start. No sound, no nudge, no notification. The token's reply is the same two counts whether or not a day started.
+
+- **The owner outranks it.** `POST /api/day/start` (button, widget, shortcut) or "good morning" on a day two devices started replaces their start (time and source) and answers `{ …, already_started: false, replaced: true }`, planned as a first start. A day the owner started is never touched by a reading. `POST /api/day/start` refuses `source: "signals"` (`400`, `fields.source: "invalid"`).
+- `GET /api/day`: a day whose `start_source` is `signals` gains `start_undo: "<journal id>"` while that start's line can still be taken back; absent otherwise.
+- `GET /api/autonomy` gains `{ class: "day.start_signals", does: "Starts the day when two of your devices say you are up", owner_can: "Switch it", setting: { where: "profile", key: "signals.start_day" } }`, `auto` while on, `confirm` while off. Turning it off stops starts and keeps the readings (they still quiet the speaker); no plan is made.
+
+### 4m.4 The speaker, status, `can`
+
+- The speaker of §5.4 of `HOME_ASSISTANT.md` is not asked while `presence.home` is freshly `away`. The nudge still goes to Home Assistant for the phone with its level and words unchanged. A stale or doubted reading, `home`, or none: spoken as before.
+- `GET /api/status` gains `signals: { fresh, stale }` (two counts; no key, no value). A `read` token sees these two.
+- `GET /api/today` `can` gains `signals: true`.
+
+### 4m.5 What tokens reach
+
+| Scope | Reaches in 12b |
+|---|---|
+| Full sign-in | Everything |
+| `signals` | `POST /api/signals` and nothing else |
+| `say`, `capture`, `notify` | Nothing new; none reaches any `/api/signals*` route |
+| `read` | `GET /api/status`: `signals.fresh`, `signals.stale` |
+
+A reading's value appears only in the `signals` table and in `GET /api/signals` (and the Settings list that reads it). Key names, never a value, appear in the journal reason of a day two devices started. Nothing else holds either: no log line, journal summary, nudge, brief, spoken answer, published feed, buddy payload, prompt or reply to a token (component `signals.test.js`, SG8).
+
+### 4m.6 How the web UI and the app use these (built)
+
+- **The web** (`web/src`), only with `can.signals === true`; against an older server nothing below is shown and no request is made to `/api/signals` (W `Settings.test.jsx`, `Today.test.jsx`, `App.test.jsx`; A `signals.spec.js` "Against the 12a server").
+  - *Settings → Home Assistant and other voice devices* (`components/Settings.jsx`): with at least one reading, **What Flow knows right now**: one line per reading, the server's `said` and "· from ‘Kitchen display’" ("· from this page" for the page's own), and when Flow goes by nothing "· not heard for 13 hours, so Flow goes by nothing" or, doubted, "· you said this is wrong; Flow goes by nothing until it changes"; **That's wrong** on a line not doubted (`POST /api/signals/doubt`); under the list "Two of bed, phone and computer within 20 minutes start your day. Away keeps the speaker quiet." and one **Clear**, which asks first ("This removes what Flow was told by your sensors. They can tell it when they next change.") and posts `POST /api/signals/clear`. No field, no switch, no **Add**. With no reading: nothing, and nothing but the one read.
+  - *Today* (`components/Today.jsx`): on a day whose `start_source` is `signals`, where the start button was, one quiet status line "Day started at 7:42 AM, from two signals" with **Undo** while `start_undo` is present (`POST /api/journal/:id/undo`, then the day is read again and the button is back).
+  - *The launch link and the widget* (`platform.launch` `start-day`, `App.jsx`): also start a day two devices started (the owner's start replaces theirs). The visible button stays hidden once any start exists.
+  - *Changes → What Flow does by itself* (`components/Changes.jsx`): the row above with its switch, which says "Flow starts your day when two of your devices say you are up" on and "Flow leaves starting your day to you" off.
+- **The app** (`flow_calendar_app`): the page above arrives with the next build; nothing native changes. The app sends no reading: Home Assistant's companion app is the sensor (`APP.md` §4).
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
@@ -1530,7 +1604,7 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 | P11 | `GET /api/learning`, `POST /api/learning/reset` | Built as §4k.3. `PATCH /api/learning/:key` is not built: one switch (`learning.enabled`) and Clear, no switch per value and no editable number (`ARCHITECTURE.md` §12 item 59) |
 | P11 | `GET /api/review?kind=weekly` | Built as `GET /api/briefing?kind=week` (§4k.6): the last 168 hours, read when asked, never pushed or stored |
 | P12 | `GET/POST/PATCH/DELETE /api/locations`, `PUT /api/travel-estimates` | Built differently as §4l (12a): no locations list and no travel table; a place is an event's own location text, and `GET/PUT /api/places`, `POST /api/places/clear` hold one remembered way per place (`ARCHITECTURE.md` §12 items 65–67) |
-| P12 (12b, not built, provisional) | `POST /api/signals` | `{ signals: [{ key, value, observed_at?, ttl_seconds? }], dry? }` from a `signals` token, at most 20, keys from a closed list of six (`presence.home`, `bed.occupied`, `phone.charging`, `phone.active`, `computer.active`, `motion.home`); one current reading per key with an expiry, no history; `{ ok, accepted, ignored }` and nothing else. With `GET /api/signals`, `POST /api/signals/doubt`, `POST /api/signals/clear` (full sign-in). The Phase 12 plan's 12b outline; fixed by an addendum after 12a is reviewed |
+| P12 (12b) | `POST /api/signals`, `GET /api/signals`, `POST /api/signals/doubt`, `POST /api/signals/clear` | Built as §4m: five keys (no `motion.home`, `ARCHITECTURE.md` §12 item 81), one expiry of 12 hours for every key and no `ttl_seconds` (item 83) |
 | P12 | `GET /api/activity`, `PATCH /api/activity/:id` | Not built (item 72): no activity log or classification; 12b's list of what Flow believes, each line with **That's wrong**, stands in |
 | P14 | `GET /api/export` | Database copy plus JSON |
 
