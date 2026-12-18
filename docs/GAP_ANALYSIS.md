@@ -24,9 +24,9 @@ How to read this document:
 | 4 | Modular design, event-driven updates | A modular set of 12 small files | Replan-on-write is a form of event handling | Dispatcher, server clock tick independent of calendar sources, validated contracts | P1, P3 |
 | 5 | Universal capture | Voice and text into one task or one event draft | Follow-up questions capped at three | Durable inbox, multi-item, idempotency, ideas vs commitments, explicit vs inferred | P1 |
 | 6 | Conversational assistant | Multi-turn dialog held by the client; plan questions answered | Reference to events by `E1…` refs | Server-side conversations, tools, task edits, provider abstraction | P2, P9 |
-| 7 | Memory | – | – | Everything | P9, P13 |
+| 7 | Memory | – | – | Everything | P9, P13 (P13: semantic retrieval parked with what reopens it, `ROADMAP.md` P13 "Parked, and what reopens each") |
 | 8 | Goals, projects, portfolio | Projects with name and colour | – | Hierarchy, status, milestones, WIP limit, coaching | P8 |
-| 9 | Deterministic scheduling | Greedy deterministic planner; LLM never writes the calendar | Deadlines produce a warning flag; priority ordering | Hard vs soft, infeasibility reasons, stability, deadline kinds, scoring | P3, P4 |
+| 9 | Deterministic scheduling | Greedy deterministic planner; LLM never writes the calendar | Deadlines produce a warning flag; priority ordering | Hard vs soft, infeasibility reasons, stability, deadline kinds, scoring | P3, P4 (P13: false infeasibility and churn read on the corpus and held as ceilings; advanced optimisation parked with what reopens it, `ROADMAP.md` P13 "Parked, and what reopens each") |
 | 10 | Dynamic waking day | – | – | Everything | P4, P12 |
 | 11 | Obligation guardian | Work tasks only in work hours | – | Day profiles, latest feasible start | P4, P5 |
 | 12 | Freedom Mode | – | "When am I free" answered by the model from a text dump | Everything deterministic | P5, P6 |

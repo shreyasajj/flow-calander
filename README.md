@@ -184,6 +184,12 @@ Your tasks and settings live in the `flow-data` volume and survive updates. The 
 - **Not verified:** nothing of this has been tried with a real Home Assistant, phone or sensor, or on your database.
 - **An app or a page from before this update keeps working** with the new server: it shows none of this. A new app against an older server shows none of it either, and asks for nothing it cannot answer.
 
+**What you will notice after the update that brings Phase 13.** It does not change the database (no new schema, no backup is written). No block moves and nothing new is said.
+
+- **The last call:** the last call does not ring earlier than before. A fixed-date task can still be given up by the plan before you hear a last call; in the stress corpus that happened in 153 of 281 give-ups. A change that rang it earlier was measured and not built ([docs/ROADMAP.md](docs/ROADMAP.md), P13).
+- **What would make Flow build the parked items** (better search, a smarter planner, learned session lengths and the rest) is listed in [docs/ROADMAP.md](docs/ROADMAP.md), "Parked, and what reopens each". After about four weeks of use, read it from your own data: stop the server (or copy the database with sqlite3's `.backup`), copy `flow.db` out of the data volume, and run `node server/scripts/triggers.mjs /path/to/the-copy.db`. It opens the copy read-only, prints numbers only (no title, name or note), writes nothing and sends nothing; it refuses a database that is in use. **Not verified:** it has been tried only on test files of made-up rows, never on a real database.
+- **For anyone running the tests:** a time zone other than UTC has two scripts of its own (`ZONE=America/New_York npm run test:zone`, then `test:zone:component`), as under Tests.
+
 **Automatic backup before a database upgrade.** When a new version needs to change the database, Flow first writes a copy to `backups/flow-pre-v<N>-<time>.db` in the data volume (`<N>` is the first new schema version, `<time>` milliseconds since 1970). The five newest copies are kept, also when an upgrade fails, so a server that fails on every start does not fill the disk. A start without a schema change writes no backup. If an upgrade step fails, Flow does not start, the error names the step and the backup, and the database is left as it was before that step.
 
 **Going back to an older version:**
