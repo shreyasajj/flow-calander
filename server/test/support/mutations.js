@@ -495,6 +495,17 @@ export const MUTATIONS = {
     must: ['projects as a portfolio, as a service (30 seeds × 40 steps)'],
     rules: ['PJ14 a project'],
   },
+  // Phase 13 L7: N18's first clause, judged at the planner's grain (planCoversLeft), still bites: a
+  // last call formed for a date the stored plan already misses fails it by that clause's own message.
+  'a last call is said for a date the plan already misses': {
+    file: 'nudge-properties.test.js',
+    edits: [
+      ['src/nudges.js', "const meets = o.state === 'due_to_start' || o.state === 'protected';", "const meets = o.state === 'due_to_start' || o.state === 'protected' || o.state === 'at_risk';"],
+      ['src/obligations.js', 'const storedMeets = !(plan.issues ?? []).some((i) => i.task_id === task.id && MISSES.has(i.kind));', 'const storedMeets = true;'],
+    ],
+    must: ['N18 a last call said without "about" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not; a now at level 3 holds with the rest of the plan let go (review M4)'],
+    messages: ['the plan from now does not meet the date'],
+  },
   // Review M4: "any later and it does not fit" asked with the other tasks' blocks kept, not let go:
   // every now is firm, and said at level 3 when moving the rest would let a later start fit.
   'a now last call is firm without letting the rest go': {

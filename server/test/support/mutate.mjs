@@ -75,14 +75,18 @@ try {
   // A rule is named in a failure as `<name>: <n> of <m> break it` (ledger.js broken).
   const named = (rule) => out.split('\n').some((l) => l.includes(rule) && / of \d+ break it/.test(l));
   const rulesMissed = (mutation.rules ?? []).filter((r) => !named(r));
+  // With `messages`, each must be the text of a failure (an assertion's own message), so a mutation is
+  // caught by the clause it is meant for and not by a neighbour of it (Phase 13, L7).
+  const messagesMissed = (mutation.messages ?? []).filter((m) => !out.includes(m));
   console.log(`mutation: ${name}${mutation.alone ? ` (only ${mutation.alone} kept)` : ''}`);
   for (const t of caught) console.log(`  caught by: ${t}`);
   for (const t of missed) console.log(`  NOT caught by: ${t}`);
   for (const r of mutation.rules ?? []) console.log(`  ${rulesMissed.includes(r) ? 'rule NOT named' : 'rule named'}: ${r}`);
+  for (const m of mutation.messages ?? []) console.log(`  ${messagesMissed.includes(m) ? 'message NOT seen' : 'message seen'}: ${m}`);
   if (process.env.MUTATE_SHOW_RULES) for (const l of out.split('\n').filter((x) => / of \d+ break it/.test(x))) console.log(`  ${l.trim().slice(0, 200)}`);
   const others = [...notOk].filter((t) => !mutation.must.includes(t));
   if (others.length) console.log(`  also not ok: ${others.length} (${others.slice(0, 4).join(' | ')}${others.length > 4 ? ' | …' : ''})`);
-  code = missed.length || rulesMissed.length ? 1 : 0;
+  code = missed.length || rulesMissed.length || messagesMissed.length ? 1 : 0;
 } catch (e) {
   console.error(e.message);
   code = 2;

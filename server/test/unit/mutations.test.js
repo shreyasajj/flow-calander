@@ -40,6 +40,7 @@ function staleOf(mutations, read = fromDisk, exists = (file) => fs.existsSync(pa
       const built = templatesOf(src);
       for (const title of mutation.must ?? []) if (!written.includes(title) && !built.some((re) => re.test(title))) stale.push(`${name}: no test ${JSON.stringify(title)} in ${mutation.file}`);
       for (const rule of mutation.rules ?? []) if (!written.includes(rule)) stale.push(`${name}: no rule ${JSON.stringify(rule)} in ${mutation.file} or test/support`);
+      for (const text of mutation.messages ?? []) if (!written.includes(text)) stale.push(`${name}: no message ${JSON.stringify(text)} in ${mutation.file} or test/support`);
     }
     const texts = new Map();
     for (const [file, from, to] of mutation.edits) {

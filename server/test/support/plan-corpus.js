@@ -602,6 +602,12 @@ export const horizonOf = (input) => Math.floor((input.now + input.settings.horiz
 /** Whether a task's hard deadline is judged in this plan: one after the horizon is not yet. */
 const judgedHard = (input, t) => t.deadline_kind === 'hard' && t.deadline_ts != null && t.deadline_ts <= horizonOf(input);
 const left = (t) => Math.max(0, t.duration_minutes - (t.done_minutes ?? 0));
+/**
+ * Whether the stored plan meets `task`'s date as the planner counts it: its blocks not yet over,
+ * before the date, counted from where work was last counted (a block in progress from its start or
+ * the last report), against the whole work left. Exact: no rounding on either side.
+ */
+export const planCoversLeft = (task, blocks, now) => minutesBefore(blocks.filter((b) => b.task_id === task.id && b.end_ts > now), task.deadline_ts, countsFrom(task, now)) >= left(task);
 const fmt = (ts) => new Date(ts).toString().slice(0, 24);
 const describe = (b) => `${b.task_id} ${fmt(b.start_ts)}–${fmt(b.end_ts)}`;
 
@@ -3276,9 +3282,9 @@ export const NUDGE_RULES = {
     for (const w of calls) {
       const task = c.input.tasks.find((t) => t.id === w.subject.id);
       const latest = w.reason.find((x) => x.term === 'latest_start');
-      const o = c.obligations.find((x) => x.id === task.id);
-      const meets = (blocks) => minutesBefore(blocks.filter((b) => b.task_id === task.id), task.deadline_ts, c.input.now) >= o.remaining_minutes;
-      assert.ok(meets(c.plan.blocks), `${c.label}: ${w.key}: the plan from now does not meet the date`);
+      // The plan from now meets the date as the planner counts it (Phase 13 L1): a block in progress
+      // from its start or the last report, against the whole work left, exact to the millisecond.
+      assert.ok(planCoversLeft(task, c.plan.blocks, c.input.now), `${c.label}: ${w.key}: the plan from now does not meet the date`);
       // Not started before `from`: its own blocks before then are let go, and so is what a block of it
       // running now did (as obligationsOf's checks judge a start that is not now).
       const minutesFrom = (from) => minutesBefore(planFn({
