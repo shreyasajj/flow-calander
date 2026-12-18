@@ -30,7 +30,7 @@ export const KEEPS = [
   { what: 'Plans', tables: ['plans', 'schedule_blocks', 'pushed_blocks'], kept: 'The last 20; the blocks of the plan in force', by: ['PLANS_KEPT'] },
   { what: 'Sensor readings', tables: ['signals'], kept: '12 hours believed, a week kept', by: ['SIGNAL_TTL_MS', 'KEPT_AFTER_MS'] },
   { what: 'Sign-ins and Flow\'s own bookkeeping', tables: ['sessions', 'kv'], kept: 'Until they end', by: ['sessions.expires'] },
-  { what: 'Copies before an upgrade', tables: [], kept: '5', by: ['migrate.js keep'] },
+  { what: 'Daily copies; copies before an upgrade', tables: [], kept: '7; 5', by: ['DAILY_KEPT', 'migrate.js keep'] },
 ];
 
 /**

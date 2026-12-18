@@ -260,7 +260,7 @@ describe('set up, delivered, answered', () => {
     // What a backup is called and where it goes hold no secret; the copy itself holds the token, as the database does.
     const backups = path.join(ctx.dataDir, 'backups');
     const names = fs.existsSync(backups) ? fs.readdirSync(backups) : [];
-    assert.ok(names.every((n) => /^flow-pre-v\d+-\d+\.db$/.test(n)), names.join());
+    assert.ok(names.every((n) => /^flow-pre-v\d+-\d+\.db$/.test(n) || /^flow-daily-\d{4}-\d{2}-\d{2}\.db$/.test(n)), names.join());
     assert.equal(ctx.read((db) => db.prepare("SELECT value FROM settings WHERE key = 'nudge_channel_token'").get().value), HA_TOKEN, 'stored in clear, as the calendar passwords are');
   });
 

@@ -29,6 +29,7 @@ import { withNotPlanned } from '../projects-store.js';
 import { learningStatus } from '../learning-store.js';
 import { placesStatus } from '../places-store.js';
 import { signalsStatus } from '../signals-read.js';
+import { backupStatus } from '../backup.js';
 
 const CODES = { 400: 'invalid_request', 404: 'not_found', 409: 'conflict' };
 const PATHS = ['/api/capture', '/api/captures', '/api/capture-items', '/api/say'];
@@ -336,6 +337,11 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       places: placesStatus(db),
       // Phase 12b: how many readings are believed and how many are not; never a key or a value.
       signals: signalsStatus(db, Date.now()),
+      // Phase 14: the database's size and its daily copy: numbers and a boolean, never a path or a name.
+      database: {
+        bytes: db.pragma('page_count', { simple: true }) * db.pragma('page_size', { simple: true }),
+        backup: (({ last_at, ok, kept }) => ({ last_at, ok, kept }))(backupStatus(db)),
+      },
     });
   });
 

@@ -12,12 +12,13 @@ import * as nudgeStore from '../../src/nudge-store.js';
 import * as planStore from '../../src/plan-store.js';
 import * as signals from '../../src/signals.js';
 import * as capture from '../../src/capture.js';
+import * as backup from '../../src/backup.js';
 import { WINDOW_DAYS } from '../../src/triggers.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const NEVER = 'never by a clock';
 /** Where each bound KEEPS names is exported. */
-const MODULES = { ...journal, ...nudgeStore, ...planStore, ...signals, ...capture, FLOOR_DAYS };
+const MODULES = { ...journal, ...nudgeStore, ...planStore, ...signals, ...capture, ...backup, FLOOR_DAYS };
 /** Bounds that are not constants: a column, and migrate.js's own argument. */
 const NOT_CONSTANTS = new Set([NEVER, 'sessions.expires', 'migrate.js keep']);
 const README = fs.readFileSync(path.resolve(import.meta.dirname, '../../../README.md'), 'utf8');

@@ -43,6 +43,7 @@ import { closeFor, advanceSessions, startSession, changeSession, extendSession }
 import { resetMyDay } from './reset.js';
 import { learnIfDue } from './learning-store.js';
 import { keepWithinBounds } from './retention.js';
+import { backupIfDue } from './backup.js';
 import { profileValues } from './profile.js';
 import { dayOf } from './day-windows.js';
 import { refuseCrossSite } from './cross-site.js';
@@ -858,11 +859,17 @@ try {
 // The tick: calendars sync every 15 minutes (and at once), and the plan follows the clock with no
 // client connected. A pass with nothing due only reads.
 const { tickMs, syncEveryMs } = tickOptions(process.env);
-/** The day's job: once per owner's day. A day already done, or one before it (review L1): one kv read. */
-function dailyIfDue(now) {
+/**
+ * The day's job: once per owner's day, the day's copy (backup.js), then what is kept is kept within
+ * its bounds (retention.js). If the copy could not be written the deletes still run: they remove only
+ * Flow's by-products past their bounds, as before any daily copy existed, and a full disk must not
+ * also stop the journal from shrinking. A day already done, or one before it (review L1): one kv read.
+ */
+async function dailyIfDue(now) {
   const day = dayOf(now, profileValues(db).rollover);
   const done = getKv(db, 'daily_day');
   if (done != null && day <= done) return;
+  await backupIfDue(db, now, { dir: path.join(path.dirname(db.name), 'backups'), day, tell: (sentence) => notify(sentence, 'warning') });
   keepWithinBounds(db, now);
   uncounted(db, () => setKv(db, 'daily_day', day));
 }
@@ -879,9 +886,9 @@ startTick([
   // Phase 11: what is learned, worked out once per owner's day at its first tick (from work finished
   // before that day), before the nudges read the starts it moves. A day already worked out: one kv read.
   { name: 'learning', run: (now) => { learnIfDue(db, now, planDeps); } },
-  // Once per owner's day, at its first tick (a kv key, read as the learning job reads its day): what
-  // is kept is kept within its bounds (retention.js).
-  { name: 'daily', run: (now) => { dailyIfDue(now); } },
+  // Once per owner's day, at its first tick (a kv key, read as the learning job reads its day): the
+  // day's copy, then what is kept is kept within its bounds.
+  { name: 'daily', run: (now) => dailyIfDue(now) },
   // Phase 12b: readings a week past their expiry are deleted. It judges nothing and plans nothing.
   { name: 'signals', run: every(60 * 60 * 1000, (now) => { pruneSignals(db, now); }) },
   // Last: what the plan calls for saying, once the plan follows the clock. Nothing owed: two kv reads and one query.

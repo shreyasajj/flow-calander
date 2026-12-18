@@ -1758,4 +1758,21 @@ export const MUTATIONS = {
     must: ['the day\'s deletes over the corpus (seeds 1 to 200): the floor, the readings, the owner\'s rows, undo, a second run, and the copy'],
     messages: ['RT1: ', 'RT2: '],
   },
+  'P14 B-1 a copy is kept without being checked': {
+    file: 'backup.test.js',
+    edits: [['src/backup.js', '      if (!checkCopy(part, { maxBytes }).ok) {', '      if (false) {']],
+    must: ['a copy that does not check is removed and the seven before it stay'],
+  },
+  'P14 B-2 the oldest copies are removed before the new one is checked': {
+    file: 'backup-properties.test.js',
+    edits: [['src/backup.js', '      await copy(db, part);', '      for (const old of dailyCopies(dir).slice(DAILY_KEPT - 1)) fs.rmSync(path.join(dir, old.name));\n      await copy(db, part);']],
+    must: ['the day\'s copy over 30 seeds × 40 days: the copy is the database, a good copy is never lost to a bad one, seven at most, one message per run without a copy'],
+    messages: ['BK2: '],
+  },
+  'P14 B-3 the removal also takes flow-pre files': {
+    file: 'backup-properties.test.js',
+    edits: [['src/backup.js', '        for (const old of dailyCopies(dir).slice(DAILY_KEPT)) fs.rmSync(path.join(dir, old.name));', '        for (const old of dailyCopies(dir).slice(DAILY_KEPT)) fs.rmSync(path.join(dir, old.name));\n        for (const f of fs.readdirSync(dir).filter((n) => n.startsWith(\'flow-pre-\'))) fs.rmSync(path.join(dir, f));']],
+    must: ['the day\'s copy over 30 seeds × 40 days: the copy is the database, a good copy is never lost to a bad one, seven at most, one message per run without a copy'],
+    messages: ['BK3: '],
+  },
 };

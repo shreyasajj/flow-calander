@@ -163,9 +163,11 @@ test('a database from before migrations is adopted with its data', async () => {
     assert.deepEqual(db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map((r) => r.version),
       MIGRATIONS.map((m) => m.version));
     db.close();
-    const backups = fs.readdirSync(path.join(dataDir, 'backups'));
+    // The copies before an upgrade; the day's copy (B1) is written beside them by the first tick.
+    const backups = fs.readdirSync(path.join(dataDir, 'backups')).filter((f) => f.startsWith('flow-pre-'));
     assert.equal(backups.length, 1);
     assert.match(backups[0], /^flow-pre-v1-\d+\.db$/);
+    await waitFor(() => fs.readdirSync(path.join(dataDir, 'backups')).some((f) => /^flow-daily-\d{4}-\d{2}-\d{2}\.db$/.test(f)), { what: 'the day\'s copy' });
     const copy = new Database(path.join(dataDir, 'backups', backups[0]), { readonly: true });
     assert.equal(copy.prepare("SELECT title FROM tasks WHERE id = 't-old'").get().title, 'Written by the old version');
     copy.close();
@@ -191,7 +193,8 @@ test('the server refuses a database from a newer version', async () => {
 
 test('a restart with nothing to migrate makes no backup', async () => {
   const dataDir = tempDir();
-  const backups = () => (fs.existsSync(path.join(dataDir, 'backups')) ? fs.readdirSync(path.join(dataDir, 'backups')).length : 0);
+  // The copies before an upgrade only: the day's copy (B1) is not one.
+  const backups = () => (fs.existsSync(path.join(dataDir, 'backups')) ? fs.readdirSync(path.join(dataDir, 'backups')).filter((f) => f.startsWith('flow-pre-')).length : 0);
   let server = await startServer({}, { dataDir });
   try {
     await server.stop();
@@ -290,4 +293,45 @@ test('the day\'s job runs once on the first tick and not again that day; on the 
   assert.deepEqual([line('monday-again'), line('tuesday')], [null, null], 'run once on the next day');
   await s.stop();
   fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('a start writes the day\'s copy on its first tick; a second start the same day writes none; the status says when (B1)', async () => {
+  const dataDir = tempDir();
+  const dir = path.join(dataDir, 'backups');
+  const daily = () => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.startsWith('flow-daily-')).sort() : []);
+  let s = await startServer({ ...pinnedClock(MONDAY_9), TICK_MS: String(60 * 60 * 1000) }, { dataDir });
+  try {
+    await waitFor(() => daily().length === 1, { what: 'the day\'s copy' });
+    assert.deepEqual(daily(), ['flow-daily-2030-03-04.db']);
+    assert.equal(fs.statSync(path.join(dir, daily()[0])).mode & 0o777, 0o600, 'readable by its owner only');
+    const status = await waitFor(async () => {
+      const { data } = await s.api('/status');
+      return data.database.backup.last_at !== null && data.database;
+    }, { what: 'the status' });
+    assert.equal(status.backup.ok, true);
+    assert.equal(status.backup.kept, 1);
+    assert.ok(status.backup.last_at >= MONDAY_9 && status.backup.last_at < MONDAY_9 + 60 * 60 * 1000);
+    assert.ok(Number.isInteger(status.bytes) && status.bytes > 0);
+    assert.deepEqual(Object.keys(status.backup).sort(), ['kept', 'last_at', 'ok'], 'no path, no name');
+    await s.stop();
+    const before = fs.statSync(path.join(dir, daily()[0])).mtimeMs;
+    // The start-up tick's mark taken away, so its return says the second start's first tick has run.
+    const db = new Database(path.join(dataDir, 'flow.db'));
+    db.prepare("DELETE FROM kv WHERE key = 'nudges_armed_at'").run();
+    db.close();
+    s = await startServer({ ...pinnedClock(MONDAY_9 + 2 * 60 * 60 * 1000), TICK_MS: String(60 * 60 * 1000) }, { dataDir });
+    await waitFor(() => {
+      const look = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+      try {
+        return Boolean(look.prepare("SELECT 1 FROM kv WHERE key = 'nudges_armed_at'").get());
+      } finally {
+        look.close();
+      }
+    }, { what: 'the second start\'s first tick' });
+    assert.deepEqual(daily(), ['flow-daily-2030-03-04.db'], 'none more the same day');
+    assert.equal(fs.statSync(path.join(dir, daily()[0])).mtimeMs, before, 'the copy is not written again');
+  } finally {
+    await s.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });

@@ -222,7 +222,7 @@ past its bound is deleted. There is no setting for any of this.
 | Plans | The last 20; the blocks of the plan in force | `PLANS_KEPT` |
 | Sensor readings | 12 hours believed, a week kept | `SIGNAL_TTL_MS`, `KEPT_AFTER_MS` |
 | Sign-ins and Flow's own bookkeeping | Until they end | `sessions.expires` |
-| Copies before an upgrade | 5 | `migrate.js` `keep` |
+| Daily copies; copies before an upgrade | 7; 5 | `DAILY_KEPT`; `migrate.js` `keep` |
 
 ### Configuration
 

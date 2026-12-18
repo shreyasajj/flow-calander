@@ -225,7 +225,8 @@ describe('restarting and upgrading', () => {
       assert.deepEqual(data.blocks, [{ id: 'old-block', task_id: 'old-task', start_ts: start, end_ts: start + H, seq: 0, kind: 'task', locked: 0, status: 'planned' }]);
       assert.ok(data.planId, 'the start-up replan stored a plan');
       assert.equal((await server.api('/status')).data.plan.reason, 'startup');
-      assert.equal(fs.readdirSync(path.join(dataDir, 'backups')).length, 1, 'a backup was written first');
+      // The copy before the upgrade; the day's copy (B1) is written beside it by the first tick.
+      assert.equal(fs.readdirSync(path.join(dataDir, 'backups')).filter((f) => f.startsWith('flow-pre-')).length, 1, 'a backup was written first');
     } finally {
       await server.stop();
       fs.rmSync(dataDir, { recursive: true, force: true });
