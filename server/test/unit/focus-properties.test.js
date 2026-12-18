@@ -147,7 +147,7 @@ function wentOn(db, now, s, before, planBefore, at, prior) {
   }
 }
 
-test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã— ${STEPS} steps)`, () => {
+test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã— ${STEPS} steps)`, async () => {
   const seen = Object.fromEntries([...OPS, 'continued', 'refused', 'granted', 'undone', 'undo refused', 'short named', 'rested', 'focus.continue', 'focus.lapse', 'focus.release', 'plan-only undone', 'kept working', 'start undone at once', 'start on a pin', 'day started in a session', 'unjudged', 'switched from a hard date', 'owed linked'].map((k) => [k, 0]));
   for (let seed = 1; seed <= SEEDS; seed++) {
     const rnd = seeded(9100 + seed * 13);
@@ -465,6 +465,8 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
     }
     for (const { verb, k } of all(db, "SELECT verb, COUNT(*) AS k FROM journal WHERE verb IN ('focus.continue', 'focus.lapse', 'focus.release') GROUP BY verb")) seen[verb] = (seen[verb] ?? 0) + k;
     db.close();
+    // better-sqlite3 releases a closed database's statements and buffers only from the event loop.
+    await new Promise(setImmediate);
   }
   if (process.env.FOCUS_SEEN) console.log(JSON.stringify(seen));
   // The sequences are not trivial.
@@ -475,7 +477,7 @@ test(`focus sessions keep their promises over random sequences (${SEEDS} seeds Ã
   for (const k of ['start undone at once', 'start on a pin']) assert.ok(seen[k] >= SEEDS / 4, `${k}: ${seen[k]}`);
 });
 
-test(`going on by itself costs nothing (F12, ${SEEDS} seeds, lighter weeks; half of them started on the planned block)`, () => {
+test(`going on by itself costs nothing (F12, ${SEEDS} seeds, lighter weeks; half of them started on the planned block)`, async () => {
   let continued = 0;
   let ended = 0;
   let seedsOn = 0;
@@ -508,6 +510,7 @@ test(`going on by itself costs nothing (F12, ${SEEDS} seeds, lighter weeks; half
     if (wentOnce) seedsOn += 1;
     if (wentOnce && planned) plannedOn += 1;
     db.close();
+    await new Promise(setImmediate);
   }
   assert.ok(continued >= SEEDS / 2, `${continued} went on`);
   assert.ok(ended >= SEEDS / 4, `${ended} ended`);
