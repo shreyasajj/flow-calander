@@ -628,13 +628,95 @@ function BuddiesSection({ buddies, refresh, notify }) {
   );
 }
 
+// ---------- Ways there (Phase 12a, `can.places`) ----------
+
+const NO_WAYS = 'Flow remembers how long it takes to get to a place the first time you say. None so far.';
+const SWITCH_OFF = 'This removes every stored location and remembered way. It cannot be undone.';
+const UNREACHED = 'Flow could not reach the server. Nothing was changed.';
+
+/** One remembered way: its label, two numbers changed on leaving their field, and Clear. */
+function WayRow({ place, busy, onSet, onClear }) {
+  const [before, setBefore] = useState(String(place.before_minutes));
+  const [after, setAfter] = useState(String(place.after_minutes));
+  const leave = () => {
+    if (Number(before) === place.before_minutes && Number(after) === place.after_minutes) return;
+    onSet(place, Number(before), Number(after));
+  };
+  const field = (label, value, setValue) => (
+    <input type="number" min={0} max={240} step={5} aria-label={label} value={value} disabled={busy} onChange={(e) => setValue(e.target.value)} onBlur={leave} />
+  );
+  return (
+    <li className="way-row">
+      <span className="way-label">{place.label}</span>
+      <span className="inline-row">
+        {field(`Minutes to get to ‘${place.label}’`, before, setBefore)} there,
+        {field(`Minutes to get back from ‘${place.label}’`, after, setAfter)} back
+        <button type="button" className="link-btn danger" disabled={busy} onClick={() => onClear({ key: place.key })}>Clear</button>
+      </span>
+    </li>
+  );
+}
+
+/**
+ * Settings → Ways there (a server from 12a on): what Flow remembers of how long it takes to get to each
+ * place, read from GET /places, each changed in place (PUT /places: one act, undoable through the undo
+ * line) or cleared for real (POST /places/clear), and one switch, "Keep where my events are": off asks
+ * once, then clears every stored location and remembered way (`all` and `locations`); on again, the
+ * next sync keeps them (PUT /profile). There is no Add: a way is remembered the first time it is given.
+ * Read again after an undo (`changed`). A list that cannot be read: no section.
+ */
+function WaysThere({ refresh, changed }) {
+  const [list, setList] = useState(null); // GET /places
+  const [reads, setReads] = useState(0); // moves on each reading, so the rows start again from it
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState(null);
+  const read = () => get('/places').then((r) => { setList(r); setReads((n) => n + 1); }, () => setList(null));
+  useEffect(() => { read(); }, [changed]);
+  if (!list) return null;
+  const act = async (request) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      await request();
+      refresh?.().catch(() => {});
+    } catch (e) {
+      setNote(e instanceof TypeError ? UNREACHED : `Couldn't change it: ${e.message}`);
+    }
+    await read();
+    setBusy(false);
+  };
+  const set = (place, before, after) => act(() => put('/places', { key: place.key, before_minutes: before, after_minutes: after }));
+  const clear = (body) => act(() => post('/places/clear', body));
+  const keep = (on) => {
+    if (on) return act(() => put('/profile', { values: { 'places.enabled': true } }));
+    if (!window.confirm(SWITCH_OFF)) return undefined;
+    return clear({ all: true, locations: true });
+  };
+  return (
+    <section>
+      <h2>Ways there</h2>
+      {list.places.length === 0 ? <p className="hint">{NO_WAYS}</p> : (
+        <ul className="ways-list">
+          {list.places.map((p) => <WayRow key={`${p.key}:${reads}`} place={p} busy={busy} onSet={set} onClear={clear} />)}
+        </ul>
+      )}
+      {list.places.length > 1 && <button type="button" className="btn small" disabled={busy} onClick={() => clear({ all: true })}>Clear all</button>}
+      <label className="checkbox-row">
+        <input type="checkbox" checked={list.enabled} disabled={busy} onChange={(e) => keep(e.target.checked)} />
+        <span>Keep where my events are</span>
+      </label>
+      {note && <p className="hint" role="status">{note}</p>}
+    </section>
+  );
+}
+
 /** Hours as a server from P4 on takes them: a day that ends at or before its start is `overnight`. */
 const withOvernight = (hours) => Object.fromEntries(Object.entries(hours).map(([key, day]) => {
   const { overnight: _overnight, ...rest } = day;
   return [key, endsNextDay(rest) ? { ...rest, overnight: true } : rest];
 }));
 
-export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null, canNudges = false, canAssistant = false, changed = 0 }) {
+export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null, canNudges = false, canAssistant = false, canPlaces = false, changed = 0 }) {
   // A server from P4 on (it describes its days): hours may pass midnight, and day shape has a section.
   const p4 = dayInfo !== null;
   const [refused, setRefused] = useState({}); // { workHours: ['mon'], … } named by a refused save
@@ -700,6 +782,7 @@ export default function Settings({ settings, buddies, auth, refresh, notify, day
           refused={refused.personalHours}
         />
         {p4 && <DayShape refresh={refresh} notify={notify} />}
+        {canPlaces && <WaysThere refresh={refresh} changed={changed} />}
         <TimeZoneSection
           timeZone={timeZone}
           setTimeZone={setTimeZone}

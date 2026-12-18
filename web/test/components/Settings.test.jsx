@@ -2,7 +2,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, within, waitFor, fireEvent, act, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Settings from '../../src/components/Settings.jsx';
-import { installFakeServer, sampleData, fail, offline } from '../fakeServer.js';
+import { installFakeServer, sampleData, fail, offline, placeRow, placesReply, DENTAL } from '../fakeServer.js';
+import UndoBar from '../../src/components/UndoBar.jsx';
 
 function setup({ routes = {}, buddies = [], auth = { required: true, authenticated: true }, dayInfo, settings } = {}) {
   const data = sampleData();
@@ -785,5 +786,137 @@ describe('<Settings> what the model is sent (a server from 9a on, can.assistant)
     expect(screen.getByRole('heading', { name: 'AI task capture (Ollama)' })).toBeInTheDocument();
     expect(older.calls.some((c) => c.path === '/ai/sent')).toBe(false);
     expect(screen.queryByText(OUTSIDE)).toBeNull();
+  });
+});
+
+describe('<Settings> Ways there (a server from 12a on, can.places)', () => {
+  const HARBOUR = placeRow({ key: 'harbour offices, room 2', label: 'Harbour Offices, Room 2', before_minutes: 15, after_minutes: 15, events_ahead: 1 });
+  const ways = () => section('Ways there');
+  const sent = (server, method, path) => server.calls.filter((c) => c.method === method && c.path === path).map((c) => c.body);
+  /** Settings on a server that remembers places: GET /places answers `reply()` each time it is read. */
+  const withPlaces = (reply, routes = {}, more = {}) => {
+    const data = sampleData();
+    const server = installFakeServer({ data, routes: { 'GET /places': () => reply(), ...routes } });
+    const props = { settings: data.settings, buddies: [], auth: { required: true, authenticated: true }, refresh: vi.fn().mockResolvedValue(), notify: vi.fn(), canPlaces: true, ...more };
+    const view = render(<><Settings {...props} /><UndoBar onUndone={vi.fn()} /></>);
+    return { server, props, view };
+  };
+  const reads = (server) => server.calls.filter((c) => c.method === 'GET' && c.path === '/places').length;
+
+  it('none remembered: one sentence and the switch, on; no Clear all', async () => {
+    withPlaces(() => placesReply());
+    expect(await within(await waitFor(ways)).findByText('Flow remembers how long it takes to get to a place the first time you say. None so far.')).toBeInTheDocument();
+    expect(within(ways()).getByLabelText('Keep where my events are')).toBeChecked();
+    expect(within(ways()).queryByRole('button', { name: /Clear/ })).toBeNull();
+    expect(within(ways()).queryByRole('button', { name: /Add/ })).toBeNull();
+  });
+
+  it('each way: its label and two numbers, changed on leaving the field through PUT /places, with Undo; the same numbers send nothing', async () => {
+    const { server, props } = withPlaces(() => placesReply([placeRow()]), {
+      'PUT /places': { place: placeRow({ before_minutes: 45 }), changed_events: 2, schedule: { blocks: [] }, journal: { id: 'j1', summary: 'A remembered way there changed', undoable: true } },
+    });
+    const there = await within(await waitFor(ways)).findByLabelText(`Minutes to get to ‘${DENTAL}’`);
+    expect(within(ways()).getByText(DENTAL)).toBeInTheDocument();
+    expect(there).toHaveValue(40);
+    expect(within(ways()).getByLabelText(`Minutes to get back from ‘${DENTAL}’`)).toHaveValue(30);
+    // Only one way: no Clear all.
+    expect(within(ways()).getAllByRole('button', { name: /Clear/ }).map((b) => b.textContent)).toEqual(['Clear']);
+    fireEvent.blur(there);
+    expect(sent(server, 'PUT', '/places')).toEqual([]);
+    await userEvent.clear(there);
+    await userEvent.type(there, '45');
+    fireEvent.blur(there);
+    await waitFor(() => expect(sent(server, 'PUT', '/places')).toEqual([{ key: DENTAL.toLowerCase(), before_minutes: 45, after_minutes: 30 }]));
+    expect(await screen.findByRole('status')).toHaveTextContent('A remembered way there changed · Undo');
+    expect(props.refresh).toHaveBeenCalled();
+  });
+
+  it('a change refused says why, and the list is read again', async () => {
+    const { server } = withPlaces(() => placesReply([placeRow()]), { 'PUT /places': fail(400, 'The way was not changed') });
+    const there = await within(await waitFor(ways)).findByLabelText(`Minutes to get to ‘${DENTAL}’`);
+    await userEvent.clear(there);
+    await userEvent.type(there, '300');
+    fireEvent.blur(there);
+    expect(await within(ways()).findByText("Couldn't change it: The way was not changed")).toBeInTheDocument();
+    await waitFor(() => expect(within(ways()).getByLabelText(`Minutes to get to ‘${DENTAL}’`)).toHaveValue(40));
+    expect(reads(server)).toBe(2);
+  });
+
+  it('Clear removes one way; with two or more, Clear all removes every one', async () => {
+    let list = [placeRow(), HARBOUR];
+    const { server } = withPlaces(() => placesReply(list), {
+      'POST /places/clear': (req) => {
+        list = req.body.all ? [] : list.filter((p) => p.key !== req.body.key);
+        return { ok: true, removed: 1, schedule: { blocks: [] }, journal: { id: 'j2', summary: 'Cleared a remembered way there', undoable: false } };
+      },
+    });
+    await within(await waitFor(ways)).findByText(DENTAL);
+    const rows = within(ways()).getAllByRole('listitem');
+    await userEvent.click(within(rows[0]).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(within(ways()).queryByText(DENTAL)).toBeNull());
+    list = [placeRow(), HARBOUR];
+    cleanup();
+    const again = withPlaces(() => placesReply(list), { 'POST /places/clear': (req) => { list = []; return { ok: true, removed: 2, body: req.body }; } });
+    await userEvent.click(await within(await waitFor(ways)).findByRole('button', { name: 'Clear all' }));
+    expect(await within(ways()).findByText(/None so far/)).toBeInTheDocument();
+    expect(sent(server, 'POST', '/places/clear')).toEqual([{ key: DENTAL.toLowerCase() }]);
+    expect(sent(again.server, 'POST', '/places/clear')).toEqual([{ all: true }]);
+  });
+
+  it('the switch off asks once, then clears every location and way for real; declined, nothing is sent', async () => {
+    let enabled = true;
+    const { server, props } = withPlaces(() => placesReply(enabled ? [placeRow()] : [], { enabled }), {
+      'POST /places/clear': () => { enabled = false; return { ok: true, removed: 1 }; },
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const box = await within(await waitFor(ways)).findByLabelText('Keep where my events are');
+    await within(ways()).findByText(DENTAL);
+    await userEvent.click(box);
+    expect(confirm).toHaveBeenCalledWith('This removes every stored location and remembered way. It cannot be undone.');
+    expect(sent(server, 'POST', '/places/clear')).toEqual([]);
+    expect(box).toBeChecked();
+    await userEvent.click(box);
+    await waitFor(() => expect(sent(server, 'POST', '/places/clear')).toEqual([{ all: true, locations: true }]));
+    await waitFor(() => expect(within(ways()).getByLabelText('Keep where my events are')).not.toBeChecked());
+    expect(within(ways()).queryByText(DENTAL)).toBeNull();
+    expect(props.refresh).toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
+  it('switched on again, where events are is kept from the next sync on (PUT /profile)', async () => {
+    let enabled = false;
+    const { server } = withPlaces(() => placesReply([], { enabled }), { 'PUT /profile': () => { enabled = true; return { values: {} }; } });
+    const box = await within(await waitFor(ways)).findByLabelText('Keep where my events are');
+    await waitFor(() => expect(box).not.toBeChecked());
+    await userEvent.click(box);
+    await waitFor(() => expect(sent(server, 'PUT', '/profile')).toEqual([{ values: { 'places.enabled': true } }]));
+    await waitFor(() => expect(within(ways()).getByLabelText('Keep where my events are')).toBeChecked());
+  });
+
+  it('a switch or a clear that cannot reach the server says so', async () => {
+    withPlaces(() => placesReply([placeRow()]), { 'POST /places/clear': offline() });
+    await userEvent.click(await within(await waitFor(ways)).findByRole('button', { name: 'Clear' }));
+    expect(await within(ways()).findByText('Flow could not reach the server. Nothing was changed.')).toBeInTheDocument();
+  });
+
+  it('an undo made elsewhere reads the list again', async () => {
+    const { server, props, view } = withPlaces(() => placesReply());
+    await within(await waitFor(ways)).findByText(/None so far/);
+    view.rerender(<><Settings {...props} changed={1} /><UndoBar onUndone={vi.fn()} /></>);
+    await waitFor(() => expect(reads(server)).toBe(2));
+  });
+
+  it('a list that cannot be read: no section', async () => {
+    const { server } = withPlaces(() => fail(500, 'down')());
+    await waitFor(() => expect(reads(server)).toBe(1));
+    await act(() => server.idle());
+    expect(screen.queryByRole('heading', { name: 'Ways there' })).toBeNull();
+  });
+
+  it('an older server: no section and nothing read', async () => {
+    const { server } = setup();
+    await act(() => server.idle());
+    expect(screen.queryByRole('heading', { name: 'Ways there' })).toBeNull();
+    expect(server.calls.some((c) => c.path.startsWith('/places'))).toBe(false);
   });
 });

@@ -821,3 +821,9 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 
 /* Phase 12a: where an event is, as its calendar or its owner wrote it (the event's form). */
 .event-where { margin: 0 0 8px; overflow-wrap: anywhere; }
+
+/* Phase 12a: Settings → Ways there, one line per remembered place. */
+.ways-list { list-style: none; padding: 0; margin: 0 0 8px; }
+.way-row { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.way-label { flex: 1 1 12rem; overflow-wrap: anywhere; }
+.way-row input[type="number"] { width: 4.5rem; }

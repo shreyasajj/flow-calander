@@ -3013,3 +3013,26 @@ describe('<App> the way there (Phase 12a, can.places)', () => {
     expect(screen.queryByRole('button', { name: 'Add the way there' })).toBeNull();
   });
 });
+
+describe('<App> Settings → Ways there (Phase 12a, can.places)', () => {
+  it('a server that remembers places has the section; an older one has none and is not asked', async () => {
+    const data = sampleData();
+    data.today = { ...todayInfo(Date.now()), can: { undo: true, places: true } };
+    const server = installFakeServer({ data, routes: { 'GET /places': { enabled: true, places: [] } } });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(sidebar().getByRole('button', { name: /Settings/ }));
+    expect(await screen.findByRole('heading', { name: 'Ways there' })).toBeInTheDocument();
+    cleanup();
+    data.today = { ...todayInfo(Date.now()), can: { undo: true } };
+    const older = installFakeServer({ data });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await userEvent.click(sidebar().getByRole('button', { name: /Settings/ }));
+    await screen.findByRole('heading', { name: 'Settings' });
+    await act(() => older.idle());
+    expect(screen.queryByRole('heading', { name: 'Ways there' })).toBeNull();
+    expect(older.calls.some((c) => c.path === '/places')).toBe(false);
+    expect(server.calls.some((c) => c.path === '/places')).toBe(true);
+  });
+});
