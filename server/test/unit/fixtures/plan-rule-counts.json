@@ -5254,6 +5254,53 @@
    371
   ]
  },
+ "plan-triggers UTC": {
+  "FI1 the witness is a schedule": [
+   250,
+   "77c2b14219a6"
+  ],
+  "FI2 false infeasibility does not grow": [
+   1,
+   "030f99ae87ce"
+  ],
+  "CH1 churn from an unrelated change does not grow": [
+   1,
+   "030f99ae87ce"
+  ],
+  "tally cases": [
+   600
+  ],
+  "tally plans with a hard miss": [
+   361
+  ],
+  "tally plans with none": [
+   239
+  ],
+  "tally witnesses": [
+   250
+  ],
+  "tally false infeasibility": [
+   25
+  ],
+  "tally no claim: a hard task with its own way": [
+   81
+  ],
+  "tally planner meets, the witness does not": [
+   0
+  ],
+  "tally the added hour planned": [
+   415
+  ],
+  "tally the added task moved something": [
+   0
+  ],
+  "tally the added task moved nothing": [
+   600
+  ],
+  "tally churned": [
+   0
+  ]
+ },
  "projects UTC": {
   "PJ9 the resume is the newest that applies, and only that: for every open task, its newest note or its project's": [
    1200,

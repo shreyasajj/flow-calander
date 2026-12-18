@@ -506,6 +506,14 @@ export const MUTATIONS = {
     must: ['N18 a last call said without "about" is true: the plan from now meets the date, and with the task not startable before a step after its latest start it does not; a now at level 3 holds with the rest of the plan let go (review M4)'],
     messages: ['the plan from now does not meet the date'],
   },
+  // Phase 13 T1: the test's own witness is the only thing in plan-triggers-room.test.js that could lie.
+  'the witness ignores a task\'s earliest start': {
+    file: 'plan-triggers-room.test.js',
+    edits: [['test/unit/plan-triggers-room.test.js', 'workableOf(input, plan, t, Math.max(input.now, t.earliest_start_ts ?? input.now), t.deadline_ts)', 'workableOf(input, plan, t, input.now, t.deadline_ts)']],
+    must: ['two planner triggers, over the plan corpus (seeds 1 to 300, both shapes)'],
+    rules: ['FI1 the witness is a schedule'],
+    alone: 'FI1',
+  },
   // Review M4: "any later and it does not fit" asked with the other tasks' blocks kept, not let go:
   // every now is firm, and said at level 3 when moving the rest would let a later start fit.
   'a now last call is firm without letting the rest go': {
