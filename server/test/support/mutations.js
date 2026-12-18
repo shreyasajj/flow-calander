@@ -1176,7 +1176,13 @@ export const MUTATIONS = {
   },
   'a session that lapsed after going on by itself counts': {
     file: 'learning-properties.test.js',
-    edits: [['src/learning.js', "  if (sessions.some((s) => s.ended_how === 'lapsed' && (s.continued_minutes ?? 0) > 0)) return null;\n", '']],
+    edits: [['src/learning.js', "  if (sessions.some((s) => s.ended_how === 'lapsed')) return null;\n", '']],
+    must: [LEARNING_WALK],
+    rules: ['LR16 idle and paused time teach nothing'],
+  },
+  'a session that lapsed at its first end counts': {
+    file: 'learning-properties.test.js',
+    edits: [['src/learning.js', "  if (sessions.some((s) => s.ended_how === 'lapsed')) return null;", "  if (sessions.some((s) => s.ended_how === 'lapsed' && (s.continued_minutes ?? 0) > 0)) return null;"]],
     must: [LEARNING_WALK],
     rules: ['LR16 idle and paused time teach nothing'],
   },

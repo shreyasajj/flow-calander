@@ -106,8 +106,8 @@ function walk(seed) {
   /** The sessions an observation is made of, by the walk: not abandoned. */
   const kept = (t) => t.sessions.filter((s) => !s.abandoned);
   const ledgerMs = (t) => kept(t).reduce((sum, s) => sum + s.ms, 0);
-  /** Whether the walk would let `t` teach: done, a session kept, no time by hand, no lapse after going on. */
-  const teaches = (t) => t.doneAt != null && kept(t).length > 0 && !t.manual && !t.sessions.some((s) => s.lapsed && s.continued);
+  /** Whether the walk would let `t` teach: done, a session kept, no time by hand, no session that lapsed (review L2). */
+  const teaches = (t) => t.doneAt != null && kept(t).length > 0 && !t.manual && !t.sessions.some((s) => s.lapsed);
 
   /**
    * The tick's jobs in their order. LR3 and LR4 around the working-out, LR5 for each rise, LR11 after

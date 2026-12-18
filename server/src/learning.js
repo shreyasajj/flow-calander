@@ -46,8 +46,9 @@ export function observationOf(task, sessions, { before, since = 0, whole = true 
   const minutes = kept.reduce((sum, s) => sum + (s.counted_minutes ?? 0), 0);
   if (whole && (task.done_minutes ?? 0) !== minutes) return null;
   if (minutes < LEAST_MINUTES) return null;
-  // A session that went on by itself and was never ended by the owner: the owner probably left (Decision 8).
-  if (sessions.some((s) => s.ended_how === 'lapsed' && (s.continued_minutes ?? 0) > 0)) return null;
+  // A session never ended by the owner, at its first end or after going on by itself: the owner
+  // probably left, and how long the work took is not known (Decision 8; review L2).
+  if (sessions.some((s) => s.ended_how === 'lapsed')) return null;
   return { task_id: task.id, ratio_x100: Math.round((100 * minutes) / first.estimate_minutes), minutes, estimate: first.estimate_minutes, completed_at: c };
 }
 

@@ -52,9 +52,9 @@ test('rule 4: fewer than five minutes run teach nothing', () => {
   assert.equal(observationOf(task({ done_minutes: 5 }), [session({ counted_minutes: 5 })], ok).ratio_x100, 8);
 });
 
-test('rule 5: a session that went on by itself and lapsed, never ended by the owner, teaches nothing', () => {
+test('rule 5: a session that lapsed, never ended by the owner, teaches nothing, whether or not it went on by itself', () => {
   assert.equal(observationOf(task(), [session({ ended_how: 'lapsed', continued_minutes: 30 })], ok), null);
-  assert.equal(observationOf(task(), [session({ ended_how: 'lapsed', continued_minutes: 0 })], ok).ratio_x100, 150, 'lapsed at its own until: counted');
+  assert.equal(observationOf(task(), [session({ ended_how: 'lapsed', continued_minutes: 0 })], ok), null, 'lapsed at its own first end: not counted either (review L2)');
 });
 
 test('rule 6: a task finished at or before a Forget teaches nothing', () => {
