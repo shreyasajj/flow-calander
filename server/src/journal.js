@@ -274,6 +274,7 @@ export const NOT_AUDITED = [
   ['POST', /^\/nudges\/channel\/devices$/, 'a read of Home Assistant\'s services'],
   ['DELETE', /^\/nudges$/, 'read marks'],
   ['POST', /^\/journal\/[^/]+\/undo$/, 'an undo journals itself'],
+  ['POST', /^\/signals$/, 'a reading is not the owner\'s data and keeps no image; a day it starts is an act of its own'],
 ];
 
 /** Words for a write recorded only as an audit line: [method, path pattern, summary]. They name no value. */

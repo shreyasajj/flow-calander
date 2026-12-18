@@ -35,6 +35,8 @@ import { installMemories } from './routes/memories.js';
 import { installUpkeep } from './routes/upkeep.js';
 import { installLearning } from './routes/learning.js';
 import { installPlaces } from './routes/places.js';
+import { installSignals } from './routes/signals.js';
+import { pruneSignals } from './signals-store.js';
 import { addMemory, findMemories } from './memory-store.js';
 import { addCheckpoint, changeProject, releaseTaskNotes, withNotPlanned, limitAnswer } from './projects-store.js';
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
@@ -222,6 +224,7 @@ installMemories(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) =>
 installUpkeep(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal) });
 installLearning(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal) });
 installPlaces(app, { db, now: () => Date.now(), planDeps, actorOf: (req) => actorOf(req.principal) });
+installSignals(app, { db, now: () => Date.now(), deps: planDeps });
 
 // ---------- Tasks ----------
 app.get('/api/tasks', (req, res) => {
@@ -856,6 +859,8 @@ startTick([
   // before that day), before the nudges read the starts it moves. A day already worked out: one kv read.
   { name: 'learning', run: (now) => { learnIfDue(db, now, planDeps); } },
   { name: 'journal', run: every(24 * 60 * 60 * 1000, (now) => { prune(db, now); pruneNudges(db, now); }) },
+  // Phase 12b: readings a day past their expiry are deleted. It judges nothing and plans nothing.
+  { name: 'signals', run: every(60 * 60 * 1000, (now) => { pruneSignals(db, now); }) },
   // Last: what the plan calls for saying, once the plan follows the clock. Nothing owed: two kv reads and one query.
   {
     name: 'nudges',

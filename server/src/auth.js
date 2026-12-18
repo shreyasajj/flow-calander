@@ -32,6 +32,8 @@ const ALLOWED = new Map([
   // A button pressed on the phone, relayed by Home Assistant: the `{ action }` form only, for a nudge
   // sent through it (routes/nudges.js). It reads nothing.
   ['POST /nudges/answer', ['notify']],
+  // Phase 12b: current readings from Home Assistant. It reads nothing and its reply holds two counts.
+  ['POST /signals', ['signals']],
 ]);
 
 /** May a token with `scopes` call `method` on `path` (the path below /api)? Default: no. */

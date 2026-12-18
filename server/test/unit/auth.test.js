@@ -73,6 +73,16 @@ test('a token reaches only the listed routes', () => {
     assert.equal(tokenMayCall([], method, path), false);
   }
   assert.equal(tokenMayCall(undefined, 'POST', '/say'), false);
+  // Phase 12b: signals reaches one route, and nothing else reaches it or its neighbours.
+  assert.equal(tokenMayCall(['signals'], 'POST', '/signals'), true);
+  for (const [method, path] of [['GET', '/signals'], ['POST', '/signals/doubt'], ['POST', '/signals/clear'], ['POST', '/signals/'], ['POST', '/Signals'], ['PUT', '/signals'], ['GET', '/status'], ['POST', '/nudges/answer']]) {
+    assert.equal(tokenMayCall(['signals'], method, path), false, `${method} ${path}`);
+  }
+  for (const scopes of [['say'], ['capture'], ['read'], ['notify'], ['say', 'capture', 'read', 'notify']]) {
+    for (const [method, path] of [['POST', '/signals'], ['GET', '/signals'], ['POST', '/signals/doubt'], ['POST', '/signals/clear']]) {
+      assert.equal(tokenMayCall(scopes, method, path), false, `${scopes} ${method} ${path}`);
+    }
+  }
 });
 
 test('only sign-in, health, federation and the feed skip the guard', () => {

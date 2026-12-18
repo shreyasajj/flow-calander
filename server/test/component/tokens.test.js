@@ -88,6 +88,8 @@ const PROTECTED = [
   ['POST', '/nudges/alarms'], ['GET', '/nudges/channel'], ['PUT', '/nudges/channel-token'], ['POST', '/nudges/test'], ['POST', '/nudges/channel/devices'],
 ];
 const SAY_ALLOWED = ['POST /say', 'POST /capture'];
+// Phase 12b: the one route a signals token reaches; a full sign-in reaches the rest of /api/signals (in PROTECTED once built).
+const SIGNALS_ALLOWED = ['POST /signals'];
 /** The one route a notify token reaches (7b, D23): a button relayed by Home Assistant. */
 const NOTIFY_ALLOWED = ['POST /nudges/answer'];
 
@@ -275,7 +277,7 @@ describe('what a token may do', () => {
     const routes = expressRoutes();
     const listed = PROTECTED.map(([m, p]) => `${m} ${p}`);
     const registered = registeredRoutes(routes);
-    const missing = registered.filter((r) => !listed.includes(r) && !SAY_ALLOWED.includes(r) && !NOTIFY_ALLOWED.includes(r));
+    const missing = registered.filter((r) => !listed.includes(r) && !SAY_ALLOWED.includes(r) && !NOTIFY_ALLOWED.includes(r) && !SIGNALS_ALLOWED.includes(r));
     assert.deepEqual(missing, [], 'add new routes to PROTECTED (or to the allow-list on purpose)');
     assert.deepEqual(listed.filter((r) => !registered.includes(r)), [], 'every listed route exists');
     // The walk sees the whole app: public routes, the routes OIDC adds, and the page fallback.
@@ -509,7 +511,7 @@ describe('a notify token (7b)', () => {
 
 describe('the answer route, against every scope set (review probe 9)', () => {
   /** What each route needs, written out here rather than read from auth.js, so a change there must change this too. */
-  const NEEDS = { 'POST /say': ['say'], 'POST /capture': ['capture', 'say'], 'GET /schedule': ['read'], 'GET /status': ['read'], 'POST /nudges/answer': ['notify'] };
+  const NEEDS = { 'POST /say': ['say'], 'POST /capture': ['capture', 'say'], 'GET /schedule': ['read'], 'GET /status': ['read'], 'POST /nudges/answer': ['notify'], 'POST /signals': ['signals'] };
   const SCOPES = ['say', 'capture', 'read', 'signals', 'notify'];
   const SETS = Array.from({ length: (1 << SCOPES.length) - 1 }, (_, i) => SCOPES.filter((__, b) => (i + 1) & (1 << b)));
 
