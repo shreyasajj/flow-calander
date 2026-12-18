@@ -1587,6 +1587,13 @@ export const MUTATIONS = {
     rules: ['SG3c never louder'],
     alone: 'SG3c',
   },
+  'S19 the speaker ignores away': {
+    file: 'signals-properties.test.js',
+    edits: [['src/nudge-store.js', '  const speakerContext = () => (speakerCtx ??= { ...context, away: awayNow(db, now) });', '  const speakerContext = () => (speakerCtx ??= { ...context, away: false });']],
+    must: [SIGNALS_WALK],
+    rules: ['SG3c never louder'],
+    alone: 'SG3c',
+  },
   'S16 the start is judged on the tick too': {
     file: 'signals-properties.test.js',
     edits: [['src/signals-store.js', 'export function pruneSignals(db, now) {\n',

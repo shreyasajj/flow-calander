@@ -8,6 +8,12 @@ process.env.TZ = 'UTC';
 // last start; That's wrong; Clear; the switch off and on; day shape off and on; a task added and a
 // block pinned; the clock moved by minutes, hours or to the next morning with the tick's jobs; Today,
 // the day, the list and status read. Events at places with remembered ways, so leaves are said.
+// Targeted steps (review of 12b), so that the rarer cases are met often enough without more seeds:
+// after a sensor start, half the time the owner starts the day at the next step, else a quarter of
+// the time the start is undone and two devices agree again that morning; two devices each changing to
+// "up" at 03:00, 05:29, 13:01 or 15:00 (outside the waking hours); the phone alone, both keys,
+// inside them; one device inside them; two devices inside them; presence away posted in the quarter
+// hour before a leave is due, so the next pass says it while the ledger says away.
 //
 // Beside each world run its twins, built from the same seed. T0 is fed no reading at all; the owner
 // does what the world's owner does, and where the walk's own ledger says two devices agreed, T0 is
@@ -56,7 +62,8 @@ const L = ledger();
 const TALLIES = ['sensor starts', 'owner starts on a sensor-started day', 'undos of a sensor start', 'pairs refused after an undo', 'single-device evidence',
   'phone-only pairs', 'pairs outside the waking hours', 'refreshes', 'replays or out of order', 'doubts', 'doubts lifted by a change', 'clears',
   'passes with a leave said while away', 'of which with the speaker on', 'refused requests', 'dry requests', 'requests sent twice', 'T1 compared',
-  'undos refused', 'switches', 'shape switches', 'leave rows', 'T1 closed with no pass', 'forbidden pairs lifted before the hourly job'];
+  'undos refused', 'switches', 'shape switches', 'leave rows', 'T1 closed with no pass', 'forbidden pairs lifted before the hourly job',
+  'passes the speaker was quiet while away'];
 
 // ---------- The walk's own reading of the keys, the store and the waking hours ----------
 /** Each key: its two values, the value that says "up", its device. Presence is never evidence. */
@@ -160,6 +167,9 @@ const ID = /\b(id|t1-)\d{7}\b/g;
 const plain = (x) => JSON.stringify(x).replace(ID, 'ID');
 const blocksOf = (db) => db.prepare('SELECT task_id, start_ts, end_ts, kind, locked, status FROM schedule_blocks ORDER BY start_ts, task_id').all();
 const nudgesOf = (db) => db.prepare('SELECT key, kind, subject_id, fact, level, due_at, expires_at, status, quiet, title, body, detail, sent_at FROM nudges ORDER BY key').all();
+/** The keys of the speaker's deliveries made after delivery row `after` (a rowid), and the last rowid. */
+const speakerSince = (db, after) => db.prepare("SELECT n.key FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id WHERE d.channel = 'speaker' AND d.rowid > ? ORDER BY n.key").all(after).map((r) => r.key);
+const lastDelivery = (db) => db.prepare('SELECT COALESCE(MAX(rowid), 0) AS n FROM nudge_deliveries').get().n;
 const deliveriesOf = (db, where = '') => db.prepare(`SELECT n.key, d.channel, d.status, d.attempts, d.sent_at FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id ${where} ORDER BY n.key, d.channel`).all();
 const journalOf = (db) => db.prepare('SELECT ts, actor, verb, policy, summary, reason, undoable, undone_at FROM journal ORDER BY ts, rowid').all();
 const dayRows = (db) => db.prepare('SELECT day, started_at, start_source FROM day_state ORDER BY day').all();
@@ -196,6 +206,8 @@ async function walk(seed) {
   let lastBody = null;
   let added = 0;
   let lift = false;
+  /** Steps the walk takes next, before any drawn one (after a sensor start: the owner's, or an undo and a new pair). */
+  const queued = [];
   const rowOf = (day) => days.get(day)?.at(-1) ?? null;
   const fresh = (r, t) => t < r.observed + BELIEVED && !r.doubted;
   /** The ledger's evidence at t: [{ key, device, since }] */
@@ -260,8 +272,17 @@ async function walk(seed) {
     for (let t = Math.ceil((now + 1) / TICK) * TICK; t <= until; t += TICK) {
       if (t % H === 0) for (const [k, r] of [...rows]) if (r.observed + BELIEVED <= t - KEPT) rows.delete(k);
       const leaveBefore = world.db.prepare("SELECT COUNT(*) AS n FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id WHERE n.kind = 'leave' AND d.channel = 'in_app'").get().n;
+      const lastOf = [lastDelivery(world.db), lastDelivery(t0.db)];
       await world.tick(t);
       await t0.tick(t);
+      // SG3c at each pass: while the ledger says away, the world speaks nothing (T0, fed no reading,
+      // speaks what it speaks); otherwise the world speaks exactly what T0 speaks.
+      const spoke = [speakerSince(world.db, lastOf[0]), speakerSince(t0.db, lastOf[1])];
+      if (away(t) && spoke[1].length) L.tally('passes the speaker was quiet while away');
+      L.check('SG3c never louder', `${label} pass ${new Date(t).toISOString()}`, () => {
+        if (away(t)) assert.deepEqual(spoke[0], [], 'spoken while away');
+        else assert.deepEqual(spoke[0], spoke[1], 'the speaker is T0\'s');
+      });
       const leaveSaid = world.db.prepare("SELECT COUNT(*) AS n FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id WHERE n.kind = 'leave' AND d.channel = 'in_app'").get().n > leaveBefore;
       if (leaveSaid && away(t)) {
         L.tally('passes with a leave said while away');
@@ -449,6 +470,11 @@ async function walk(seed) {
     }
     if (seen.start) {
       L.tally('sensor starts');
+      // Half the time the owner starts the day too, at the next step (the owner outranks a sensor); else,
+      // half the time, the start is undone and two devices agree again that morning (once a day).
+      const then = rnd();
+      if (then < 0.5) queued.push('owner');
+      else if (then < 0.75) queued.push('undo', 'morning');
       days.set(seen.start.day, [...(days.get(seen.start.day) ?? []), { source: 'signals', at: seen.start.at }]);
       once.add(seen.start.day);
       started.set(seen.start.day, seen.start.at);
@@ -528,6 +554,14 @@ async function walk(seed) {
     if (!stack.length) days.delete(day);
   }
 
+  /** The clock into the waking hours of today, or of the next day when they are (nearly) over. */
+  async function waking(label) {
+    const { from, to } = wakingOf(dayOf(now));
+    if (now >= from && now <= to - 30 * MIN) return;
+    const next = now < from ? from : wakingOf(dayOf(now + DAY)).from;
+    await runTo(next + Math.floor(rnd() * 20) * 15 * MIN, label);
+  }
+
   const ops = {
     readings: request,
     owner,
@@ -585,6 +619,51 @@ async function walk(seed) {
         link(replan(h.db, 'block.locked', now, h.deps));
       }
     },
+    /** Two devices up at an hour outside the waking hours (03:00, 05:29, 13:01, 15:00), each a change. */
+    async hours(label) {
+      const date = Date.parse(`${dayOf(now)}T00:00:00Z`);
+      const at = [3 * H, 5 * H + 29 * MIN, 13 * H + MIN, 15 * H].flatMap((x) => [date + x, date + DAY + x]).filter((x) => x > now + 3 * MIN).sort((a, b) => a - b)[0];
+      await runTo(at - 3 * MIN, label);
+      const two = [pick(DEVICE_KEYS)];
+      two.push(pick(DEVICE_KEYS.filter((k) => KEYS[k].device !== KEYS[two[0]].device)));
+      await request(`${label} hours night`, { kind: 'night', signals: two.map((k) => entry(k, night(k))) });
+      await runTo(at, label);
+      await request(`${label} hours`, { kind: 'pair', signals: [entry(two[0], KEYS[two[0]].up, at - MIN), entry(two[1], KEYS[two[1]].up, at)] });
+    },
+    /** The phone alone, both its keys, inside the waking hours (the clock moved into them when outside). */
+    async phone(label) {
+      await waking(label);
+      await request(`${label} phone night`, { kind: 'night', signals: ['phone.charging', 'phone.active'].map((k) => entry(k, night(k))) });
+      await runTo(now + MIN, label);
+      await request(`${label} phone`, { kind: 'single', signals: [entry('phone.charging', 'off', now - 30 * 1000), entry('phone.active', 'on', now)] });
+    },
+    /** One device up inside the waking hours, a change (the clock moved into them when outside). */
+    async one(label) {
+      await waking(label);
+      const key = pick(DEVICE_KEYS);
+      await request(`${label} one night`, { kind: 'night', signals: [entry(key, night(key))] });
+      await runTo(now + MIN, label);
+      await request(`${label} one`, { kind: 'single', signals: [entry(key, KEYS[key].up, now)] });
+    },
+    /** Two devices up a minute apart inside the waking hours, each a change (the clock moved into them when outside). */
+    async morning(label) {
+      await waking(label);
+      const two = [pick(DEVICE_KEYS)];
+      two.push(pick(DEVICE_KEYS.filter((k) => KEYS[k].device !== KEYS[two[0]].device)));
+      await request(`${label} morning night`, { kind: 'night', signals: two.map((k) => entry(k, night(k))) });
+      await runTo(now + MIN, label);
+      await request(`${label} morning`, { kind: 'pair', signals: [entry(two[0], KEYS[two[0]].up, now - 30 * 1000), entry(two[1], KEYS[two[1]].up, now)] });
+    },
+    /** Away posted just before a leave is due: the next tick's pass says it while the ledger says away. */
+    async leave(label) {
+      const next = world.db.prepare("SELECT due_at FROM nudges WHERE kind = 'leave' AND status = 'pending' AND due_at > ? ORDER BY due_at LIMIT 1").get(now + 2 * MIN);
+      if (!next) return;
+      const tick = Math.ceil(next.due_at / TICK) * TICK;
+      await runTo(tick - TICK, label);
+      now = Math.max(now, tick - 5 * MIN);
+      await request(`${label} away`, { kind: 'presence', signals: [entry('presence.home', 'away')] });
+      await runTo(tick, label);
+    },
     /** What forbade a start is lifted (the switch or day shape on, the owner's start undone) and the tick's jobs run to the next hour, within the evidence's twenty minutes: no request, so no start. */
     async lift(label) {
       L.tally('forbidden pairs lifted before the hourly job');
@@ -616,7 +695,8 @@ async function walk(seed) {
   for (let step = 0; step < STEPS; step++) {
     const label = `seed ${seed} step ${step}`;
     const r = rnd();
-    const op = lift ? 'lift' : r < 0.48 ? 'readings' : r < 0.55 ? 'owner' : r < 0.6 ? 'undo' : r < 0.65 ? 'doubt' : r < 0.67 ? 'clear' : r < 0.685 ? 'switch' : r < 0.7 ? 'shape' : r < 0.73 ? 'task' : 'clock';
+    const op = lift ? 'lift' : queued.length ? queued.shift() : r < 0.38 ? 'readings' : r < 0.415 ? 'morning' : r < 0.48 ? 'owner' : r < 0.53 ? 'undo' : r < 0.58 ? 'doubt' : r < 0.605 ? 'clear' : r < 0.62 ? 'switch' : r < 0.633 ? 'shape' : r < 0.66 ? 'task'
+      : r < 0.675 ? 'hours' : r < 0.695 ? 'phone' : r < 0.74 ? 'leave' : r < 0.765 ? 'one' : 'clock';
     lift = false;
     try {
       await ops[op](label);
@@ -652,27 +732,28 @@ test(`signals, as a service (seeds 1 to ${SEEDS} × ${STEPS} steps)`, async () =
  * Floors, from the measured run of 24 seeds (in parentheses), and the plan's ask where it is lowered.
  * The walk starts at 24 seeds, not the plan's 12: at 12 it made 35 sensor starts. Its peak stays near
  * 350 MB at any number of seeds (each seed's databases are closed), and each seed costs about four
- * seconds: 24 take 94 s alone. A start needs a morning with the night's values heard, and 80 steps hold
+ * seconds: 24 take 95 s alone (351 MB). A start needs a morning with the night's values heard, and 80 steps hold
  * about ten mornings, so the asks that count mornings are lowered rather than the steps raised.
  */
 const FLOORS = {
-  'sensor starts': 70, // (81; asked 120)
-  'owner starts on a sensor-started day': 8, // (10; asked 60)
-  'undos of a sensor start': 30, // (34; asked 40)
-  'pairs refused after an undo': 20, // (25; asked 40)
-  'single-device evidence': 130, // (146; asked 150)
-  'phone-only pairs': 28, // (33; asked 100)
-  'pairs outside the waking hours': 20, // (23; asked 80)
-  refreshes: 200, // (1098)
-  'replays or out of order': 100, // (583)
-  doubts: 60, // (95)
-  'doubts lifted by a change': 40, // (56)
-  clears: 30, // (40)
-  'passes with a leave said while away': 16, // (19; asked 60)
-  'of which with the speaker on': 11, // (13; asked 40)
-  'refused requests': 50, // (80)
-  'T1 compared': 140, // (162)
-  'forbidden pairs lifted before the hourly job': 40, // (46; not asked: the case S16 needs)
+  'sensor starts': 70, // (86; asked 120)
+  'owner starts on a sensor-started day': 40, // (41; asked 60; 10 before the targeted step)
+  'undos of a sensor start': 30, // (49; asked 40)
+  'pairs refused after an undo': 20, // (83; asked 40)
+  'single-device evidence': 130, // (147; asked 150)
+  'phone-only pairs': 60, // (64; asked 100; 33 before the targeted step)
+  'pairs outside the waking hours': 60, // (76; asked 80; 23 before the targeted step)
+  refreshes: 200, // (1084)
+  'replays or out of order': 100, // (462)
+  doubts: 60, // (88)
+  'doubts lifted by a change': 40, // (52)
+  clears: 30, // (34)
+  'passes with a leave said while away': 40, // (46; asked 60; 19 before the targeted step)
+  'of which with the speaker on': 25, // (30; asked 40; 13 before the targeted step)
+  'passes the speaker was quiet while away': 25, // (30: SG3c judged at a pass where T0 spoke)
+  'refused requests': 50, // (56)
+  'T1 compared': 140, // (172)
+  'forbidden pairs lifted before the hourly job': 40, // (65; not asked: the case S16 needs)
 };
 
 test('the walk is not trivial', (t) => {

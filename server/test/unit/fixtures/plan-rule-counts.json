@@ -5298,32 +5298,32 @@
  },
  "signals UTC": {
   "the reply is two counts": [
-   1162,
-   "3cb6b96c888b"
+   1342,
+   "6a73bfcb3c9f"
   ],
   "SG4 two devices to start": [
-   1162,
-   "3cb6b96c888b"
+   1342,
+   "6a73bfcb3c9f"
   ],
   "SG11 once a day": [
-   1162,
-   "3cb6b96c888b"
+   1342,
+   "6a73bfcb3c9f"
   ],
   "SG3a a request that starts nothing changes nothing but its rows": [
-   1162,
-   "3cb6b96c888b"
+   1342,
+   "6a73bfcb3c9f"
   ],
   "SG1 silent or stale is no sensor": [
-   1993,
-   "f3694ea6cf36"
+   2020,
+   "92bbac6e17ad"
   ],
   "SG3c never louder": [
-   1920,
-   "744e1dec32f6"
+   25663,
+   "dd31992fd909"
   ],
   "SG5 the owner outranks; a doubt holds": [
-   2494,
-   "d55d1834f51c"
+   2563,
+   "70eed2620b69"
   ],
   "SG7 the rows are the ledger's": [
    1920,
@@ -5337,93 +5337,96 @@
    1920,
    "744e1dec32f6"
   ],
-  "SG3a a step with no request changed the day": [
-   783,
-   "4c5c77c9fea4"
-  ],
   "SG2 a sensor's start is the owner's start": [
-   160,
-   "0e099186609e"
+   172,
+   "4d116c018b52"
+  ],
+  "SG3a a step with no request changed the day": [
+   979,
+   "7560d46d86a5"
   ],
   "SG10 gone when cleared, and by itself": [
-   122,
-   "d3db26d53e7d"
+   108,
+   "47c8d300ba12"
   ],
   "M5 leave rows by level are T0's": [
    24,
    "d0a2cf368fc0"
   ],
   "tally sensor starts": [
-   80
+   86
   ],
   "tally owner starts on a sensor-started day": [
-   10
+   41
   ],
   "tally undos of a sensor start": [
-   33
+   49
   ],
   "tally pairs refused after an undo": [
-   23
+   83
   ],
   "tally single-device evidence": [
-   136
+   147
   ],
   "tally phone-only pairs": [
-   35
+   64
   ],
   "tally pairs outside the waking hours": [
-   22
+   76
   ],
   "tally refreshes": [
-   1127
+   1084
   ],
   "tally replays or out of order": [
-   597
+   462
   ],
   "tally doubts": [
-   93
+   88
   ],
   "tally doubts lifted by a change": [
    52
   ],
   "tally clears": [
-   39
-  ],
-  "tally passes with a leave said while away": [
-   19
-  ],
-  "tally of which with the speaker on": [
-   14
-  ],
-  "tally refused requests": [
-   80
-  ],
-  "tally dry requests": [
    34
   ],
-  "tally requests sent twice": [
-   45
-  ],
-  "tally T1 compared": [
-   160
-  ],
-  "tally undos refused": [
-   0
-  ],
-  "tally switches": [
-   39
-  ],
-  "tally shape switches": [
+  "tally passes with a leave said while away": [
    46
   ],
+  "tally of which with the speaker on": [
+   30
+  ],
+  "tally refused requests": [
+   56
+  ],
+  "tally dry requests": [
+   25
+  ],
+  "tally requests sent twice": [
+   29
+  ],
+  "tally T1 compared": [
+   172
+  ],
+  "tally undos refused": [
+   2
+  ],
+  "tally switches": [
+   57
+  ],
+  "tally shape switches": [
+   40
+  ],
   "tally leave rows": [
-   587
+   600
   ],
   "tally T1 closed with no pass": [
    0
   ],
   "tally forbidden pairs lifted before the hourly job": [
-   47
+   65
+  ],
+  "tally passes the speaker was quiet while away": [
+   30
   ]
  },
  "upkeep UTC": {
