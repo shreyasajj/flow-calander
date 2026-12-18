@@ -151,7 +151,8 @@ export function setPlace(db, now, deps, body, who) {
  * every image of a removed place in the journal, and with `locations` the location key of every
  * event's image (removed: an undo of an older act then compares and restores no location). A line whose only images were of
  * a removed place can no longer be taken back. Then one replan. Nothing to clear: nothing written.
- * → { ok: true, removed, schedule, journal }; throws PlaceError.
+ * → { ok: true, removed, schedule, journal }, and for one place `changed_events` (the events ahead at it
+ * with nothing stated, which went by it); throws PlaceError.
  */
 export function clearPlaces(db, now, deps, body, who) {
   const one = typeof body.key === 'string' && body.key !== '' && body.all === undefined && body.locations === undefined;
@@ -160,9 +161,10 @@ export function clearPlaces(db, now, deps, body, who) {
   const locations = all && body.locations === true;
   return db.transaction(() => {
     const keys = (one ? db.prepare('SELECT key FROM places WHERE key = ?').all(body.key) : db.prepare('SELECT key FROM places').all()).map((r) => r.key);
+    const said = one ? { changed_events: keys.length ? eventsAt(db, keys[0], now).filter((e) => !e.travel_set).length : 0 } : {};
     const located = locations ? db.prepare('SELECT COUNT(*) AS n FROM events WHERE location IS NOT NULL').get().n : 0;
     const switching = locations && profileValues(db).places.enabled;
-    if (!keys.length && !located && !switching) return { ok: true, removed: 0, schedule: readPlan(db), journal: null };
+    if (!keys.length && !located && !switching) return { ok: true, removed: 0, ...said, schedule: readPlan(db), journal: null };
     const summary = locations ? PLACE_LINES.clearLocations : one ? PLACE_LINES.clearOne : PLACE_LINES.clearAll;
     const { journal, link } = actOn(db, { actor: who.actor, verb: 'place.clear', summary, images: false, whyNot: 'cleared', reason: { removed: keys.length, all, locations } }, () => {
       const remove = db.prepare('DELETE FROM places WHERE key = ?');
@@ -174,7 +176,7 @@ export function clearPlaces(db, now, deps, body, who) {
     }, clockFor(deps, now));
     scrub(db, keys, locations);
     const schedule = link(replan(db, 'place.changed', now, deps, { inputsChanged: true }));
-    return { ok: true, removed: keys.length, schedule, journal };
+    return { ok: true, removed: keys.length, ...said, schedule, journal };
   })();
 }
 

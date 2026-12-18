@@ -857,10 +857,73 @@ describe('<Settings> Ways there (a server from 12a on, can.places)', () => {
     list = [placeRow(), HARBOUR];
     cleanup();
     const again = withPlaces(() => placesReply(list), { 'POST /places/clear': (req) => { list = []; return { ok: true, removed: 2, body: req.body }; } });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     await userEvent.click(await within(await waitFor(ways)).findByRole('button', { name: 'Clear all' }));
     expect(await within(ways()).findByText(/None so far/)).toBeInTheDocument();
     expect(sent(server, 'POST', '/places/clear')).toEqual([{ key: DENTAL.toLowerCase() }]);
     expect(sent(again.server, 'POST', '/places/clear')).toEqual([{ all: true }]);
+    confirm.mockRestore();
+  });
+
+  it('Clear all asks first, naming how many; declined, nothing is sent', async () => {
+    const { server } = withPlaces(() => placesReply([placeRow(), HARBOUR]), { 'POST /places/clear': { ok: true, removed: 2 } });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await userEvent.click(await within(await waitFor(ways)).findByRole('button', { name: 'Clear all' }));
+    expect(confirm).toHaveBeenCalledWith('This removes all 2 remembered ways. It cannot be undone.');
+    expect(sent(server, 'POST', '/places/clear')).toEqual([]);
+    expect(within(ways()).getByText(DENTAL)).toBeInTheDocument();
+    confirm.mockRestore();
+  });
+
+  it('after one Clear a status line says how many events ahead no longer have a way there', async () => {
+    let list = [placeRow(), HARBOUR];
+    withPlaces(() => placesReply(list), {
+      'POST /places/clear': (req) => {
+        list = list.filter((p) => p.key !== req.body.key);
+        return { ok: true, removed: 1, changed_events: req.body.key === HARBOUR.key ? 1 : 2 };
+      },
+    });
+    await within(await waitFor(ways)).findByText(DENTAL);
+    await userEvent.click(within(within(ways()).getAllByRole('listitem')[0]).getByRole('button', { name: 'Clear' }));
+    expect(await within(ways()).findByRole('status')).toHaveTextContent('Cleared. 2 events ahead no longer have a way there.');
+    await userEvent.click(within(within(ways()).getAllByRole('listitem')[0]).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(within(ways()).getByRole('status')).toHaveTextContent('Cleared. 1 event ahead no longer has a way there.'));
+  });
+
+  it('a Clear on a server that does not say how many: Cleared, and nothing more', async () => {
+    let list = [placeRow()];
+    withPlaces(() => placesReply(list), { 'POST /places/clear': () => { list = []; return { ok: true, removed: 1 }; } });
+    await userEvent.click(await within(await waitFor(ways)).findByRole('button', { name: 'Clear' }));
+    expect(await within(ways()).findByRole('status')).toHaveTextContent(/^Cleared\.$/);
+  });
+
+  it('tabbing from there to back keeps focus and saves once', async () => {
+    const { server } = withPlaces(() => placesReply([placeRow()]), { 'PUT /places': { place: placeRow({ before_minutes: 45, after_minutes: 20 }), changed_events: 2 } });
+    const there = await within(await waitFor(ways)).findByLabelText(`Minutes to get to ‘${DENTAL}’`);
+    await userEvent.clear(there);
+    await userEvent.type(there, '45');
+    await userEvent.tab();
+    const back = within(ways()).getByLabelText(`Minutes to get back from ‘${DENTAL}’`);
+    expect(back).toHaveFocus();
+    await act(() => server.idle());
+    expect(sent(server, 'PUT', '/places')).toEqual([]);
+    expect(within(ways()).getByLabelText(`Minutes to get back from ‘${DENTAL}’`)).toHaveFocus();
+    await userEvent.clear(back);
+    await userEvent.type(back, '20');
+    await userEvent.tab(); // Clear, still in the row
+    expect(sent(server, 'PUT', '/places')).toEqual([]);
+    await userEvent.tab(); // out of the row
+    await waitFor(() => expect(sent(server, 'PUT', '/places')).toEqual([{ key: DENTAL.toLowerCase(), before_minutes: 45, after_minutes: 20 }]));
+  });
+
+  it('an emptied field changes nothing', async () => {
+    const { server } = withPlaces(() => placesReply([placeRow()]), { 'PUT /places': { place: placeRow() } });
+    const there = await within(await waitFor(ways)).findByLabelText(`Minutes to get to ‘${DENTAL}’`);
+    await userEvent.clear(there);
+    fireEvent.blur(there);
+    await act(() => server.idle());
+    expect(sent(server, 'PUT', '/places')).toEqual([]);
+    expect(within(ways()).getByLabelText(`Minutes to get to ‘${DENTAL}’`)).toHaveValue(40);
   });
 
   it('the switch off asks once, then clears every location and way for real; declined, nothing is sent', async () => {

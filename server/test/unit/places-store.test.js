@@ -107,6 +107,20 @@ test('the same numbers write nothing; a set of a place not remembered, or out of
 const everyText = (db) => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()
   .flatMap(({ name }) => db.prepare(`SELECT * FROM "${name}"`).all().map((r) => `${name}: ${Object.values(r).filter((v) => typeof v === 'string').join(' | ')}`));
 
+test('a clear of one place says how many events ahead went by it: those with nothing stated', () => {
+  const db = fresh();
+  const add = db.prepare('INSERT INTO events (id, title, start_ts, end_ts, created_at, location, travel_before_minutes, travel_after_minutes, travel_set) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)');
+  add.run('a', 'Dentist', T0 + 2 * H, T0 + 3 * H, 'Greenway Dental', 40, 30, 1);
+  add.run('b', 'Dentist', T0 + 26 * H, T0 + 27 * H, 'greenway dental', 0, 0, 0);
+  add.run('c', 'Dentist', T0 + 50 * H, T0 + 51 * H, 'Greenway Dental.', 0, 0, 0);
+  add.run('d', 'Dentist', T0 - 26 * H, T0 - 25 * H, 'Greenway Dental', 0, 0, 0);
+  db.prepare("INSERT INTO places (key, label, before_minutes, after_minutes, created_at, updated_at) VALUES ('greenway dental', 'Greenway Dental', 40, 30, 1, 1)").run();
+  const out = clearPlaces(db, T0, planDeps(), { key: 'greenway dental' }, OWNER);
+  assert.deepEqual([out.removed, out.changed_events], [1, 2]);
+  assert.equal(clearPlaces(db, T0, planDeps(), { key: 'greenway dental' }, OWNER).changed_events, 0, 'nothing left to clear');
+  assert.equal(clearPlaces(db, T0, planDeps(), { all: true }, OWNER).changed_events, undefined, 'said only for one place');
+});
+
 test('a clear removes the row and its images', () => {
   const db = fresh();
   // Taught inside the act that stated an event's travel, then set: two lines with images of the place.

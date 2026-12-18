@@ -633,20 +633,32 @@ function BuddiesSection({ buddies, refresh, notify }) {
 const NO_WAYS = 'Flow remembers how long it takes to get to a place the first time you say. None so far.';
 const SWITCH_OFF = 'This removes every stored location and remembered way. It cannot be undone.';
 const UNREACHED = 'Flow could not reach the server. Nothing was changed.';
+const CLEAR_ALL = (n) => `This removes all ${n} remembered ways. It cannot be undone.`;
+/** After one Clear: how many events ahead went by the place (a server that says it), else just "Cleared.". */
+const clearedWords = (n) => (Number.isInteger(n) ? `Cleared. ${n === 1 ? '1 event ahead no longer has' : `${n} events ahead no longer have`} a way there.` : 'Cleared.');
 
-/** One remembered way: its label, two numbers changed on leaving their field, and Clear. */
+/**
+ * One remembered way: its label, two numbers saved once when focus leaves the row (tabbing from one
+ * field to the other saves nothing), and Clear. An emptied field is no change: it shows the number again.
+ */
 function WayRow({ place, busy, onSet, onClear }) {
   const [before, setBefore] = useState(String(place.before_minutes));
   const [after, setAfter] = useState(String(place.after_minutes));
-  const leave = () => {
-    if (Number(before) === place.before_minutes && Number(after) === place.after_minutes) return;
-    onSet(place, Number(before), Number(after));
+  const leave = (e) => {
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    const b = before === '' ? place.before_minutes : Number(before);
+    const a = after === '' ? place.after_minutes : Number(after);
+    setBefore(String(b));
+    setAfter(String(a));
+    if (b === place.before_minutes && a === place.after_minutes) return;
+    onSet(place, b, a);
   };
+  // The fields stay usable while a save is out: disabling them would drop the focus that moved on.
   const field = (label, value, setValue) => (
-    <input type="number" min={0} max={240} step={5} aria-label={label} value={value} disabled={busy} onChange={(e) => setValue(e.target.value)} onBlur={leave} />
+    <input type="number" min={0} max={240} step={5} aria-label={label} value={value} onChange={(e) => setValue(e.target.value)} />
   );
   return (
-    <li className="way-row">
+    <li className="way-row" onBlur={leave}>
       <span className="way-label">{place.label}</span>
       <span className="inline-row">
         {field(`Minutes to get to ‘${place.label}’`, before, setBefore)} there,
@@ -667,26 +679,31 @@ function WayRow({ place, busy, onSet, onClear }) {
  */
 function WaysThere({ refresh, changed }) {
   const [list, setList] = useState(null); // GET /places
-  const [reads, setReads] = useState(0); // moves on each reading, so the rows start again from it
+  // Moves after a change that was not made, so the rows start again from what is stored; a reading
+  // that changed nothing keeps each row (and the focus in it).
+  const [resets, setResets] = useState(0);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
-  const read = () => get('/places').then((r) => { setList(r); setReads((n) => n + 1); }, () => setList(null));
+  const read = () => get('/places').then(setList, () => setList(null));
   useEffect(() => { read(); }, [changed]);
   if (!list) return null;
-  const act = async (request) => {
+  const act = async (request, said) => {
     setBusy(true);
     setNote(null);
     try {
-      await request();
+      const reply = await request();
       refresh?.().catch(() => {});
+      if (said) setNote(said(reply));
     } catch (e) {
       setNote(e instanceof TypeError ? UNREACHED : `Couldn't change it: ${e.message}`);
+      setResets((n) => n + 1);
     }
     await read();
     setBusy(false);
   };
   const set = (place, before, after) => act(() => put('/places', { key: place.key, before_minutes: before, after_minutes: after }));
-  const clear = (body) => act(() => post('/places/clear', body));
+  const clear = (body) => act(() => post('/places/clear', body), body.key ? (reply) => clearedWords(reply?.changed_events) : undefined);
+  const clearAll = () => (window.confirm(CLEAR_ALL(list.places.length)) ? clear({ all: true }) : undefined);
   const keep = (on) => {
     if (on) return act(() => put('/profile', { values: { 'places.enabled': true } }));
     if (!window.confirm(SWITCH_OFF)) return undefined;
@@ -697,10 +714,10 @@ function WaysThere({ refresh, changed }) {
       <h2>Ways there</h2>
       {list.places.length === 0 ? <p className="hint">{NO_WAYS}</p> : (
         <ul className="ways-list">
-          {list.places.map((p) => <WayRow key={`${p.key}:${reads}`} place={p} busy={busy} onSet={set} onClear={clear} />)}
+          {list.places.map((p) => <WayRow key={`${p.key}:${p.before_minutes}:${p.after_minutes}:${resets}`} place={p} busy={busy} onSet={set} onClear={clear} />)}
         </ul>
       )}
-      {list.places.length > 1 && <button type="button" className="btn small" disabled={busy} onClick={() => clear({ all: true })}>Clear all</button>}
+      {list.places.length > 1 && <button type="button" className="btn small" disabled={busy} onClick={clearAll}>Clear all</button>}
       <label className="checkbox-row">
         <input type="checkbox" checked={list.enabled} disabled={busy} onChange={(e) => keep(e.target.checked)} />
         <span>Keep where my events are</span>
