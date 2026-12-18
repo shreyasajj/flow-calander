@@ -315,6 +315,24 @@ Rules for every phase:
 - **Dependencies:** P9, P11.
 - **Acceptance:** each item ships with the measurement that justified it and a test on recorded inputs.
 
+### Parked, and what reopens each
+
+None of these is built. Each waits for one number read from the owner's own database by `node server/scripts/triggers.mjs <a copy of the database>` (`server/src/triggers.js`; numbers only, it writes and sends nothing). The thresholds are the exported constants of `triggers.js`; the corpus and the simulations decide none of them.
+
+| # | Parked | Reopens when (the reading) |
+|---|---|---|
+| 1 | Retrieval by meaning: embeddings, FTS5 (R-07-09, R-07-11, R-34-08) | At least 20 memory searches and 1 in 4 found nothing (`recall_misses`); or 5,000 memories (`memory_size`) |
+| 2 | Links between a new idea and earlier ones (R-07-12) | `recall_misses` fired, and enough ideas and memories to link |
+| 3 | Goal-oriented recommendations, long-horizon capacity, portfolio advice (R-36-11 parts) | An active project marked "no time ahead" at two readings a week apart (`no_time_ahead`: a count; the owner compares two runs) |
+| 4 | A better planner: a local-search improver, a score (R-09-17, R-09-09; `SCHEDULING.md` §10) | `plan_cost` (the highest plan time but one over 200 ms), `plan_churn` (more than one plan in five moving over 60 minutes), `hard_misses` (a count, read beside the corpus count of false infeasibility); soft quality has no score, so `pins` (more than 8 in 28 days) stands in |
+| 5 | Model-proposed next steps and the draft's target check (9b B1, B2; R-08-09, R-08-11, R-32-18, R-32-19, S-25) | The owner's model checklist (P9) is run; `model_reached` says whether a model sorted a capture in 28 days |
+| 6 | An "idle" last call when a fixed-date task's planned time passes with nothing begun | 2 or more dates given up with no last call before in 28 days (`untold_give_ups`, an upper bound); 1 or more reopens the last call's question of Phase 13 (L3), measured and not built |
+| 7 | A replan on arrival home (S-05 automatic part, R-17-14) | The owner reports a late return that "reset my day" did not cover; `resets` is context, not proof |
+| 8 | Rescaled estimates (S-08, R-22-03) | A learned margin at 150% for any project or kind (`margin_at_cap`) |
+| 9 | Learned session length and transition gaps (R-14-05, R-03-02, R-22-02) | At least 12 sessions the owner ended, uninterrupted, in 28 days, whose median is under 70% or over 130% of the stated focus length (`session_length`); transition gaps have no observable and stay Challenged |
+| 10 | Preference suggestions, routines learned from behaviour (R-22-07, R-07-07, R-09-07, R-10-07) | `session_length` or `margin_at_cap` fired |
+| 11 | Repeated displacement, repeated relaxation, rest counted as planned (R-11-06, R-21-05, R-18-07) | The owner asks for it; past plans are not kept, and no table is added to make it possible |
+
 ## P14: Hardening (continuous, with a final pass)
 
 - **Recorded in the review of 12b (not built):** LC1's give-ups held per cause as a ratchet (each ceiling only ever lowered); the signals walk's ledger judged against a second, differently written oracle; a sender's clock skew shown in the Settings list; a real Home Assistant restart and automation check replacing every "assumed" in `HOME_ASSISTANT.md` §6; posting to `/api/signals` from another site under a full sign-in, reviewed with the other session routes.
