@@ -107,11 +107,13 @@ const READINGS = [
     return { value: { pins }, enough: true, fired: pins > PINS_FIRE };
   }, `more than ${PINS_FIRE} pins in ${WINDOW_DAYS} days (block moves are not journaled apart)`],
   ['session_length', [9, 10], { focus_sessions: ['ended_how', 'interruptions', 'ended_at', 'active_ms'] }, (db, now, { preferredFocusMinutes }) => {
-    // Ended by the owner (stopped, or the task marked done in it), not lapsed, abandoned or closed by the clock.
-    const minutes = db.prepare("SELECT active_ms FROM focus_sessions WHERE ended_how IN ('ended', 'done') AND interruptions = 0 AND ended_at >= ?").all(since(now)).map((s) => s.active_ms / MIN);
+    // Stopped by the owner, uninterrupted: not ended by marking the task done (the work ran out, not the
+    // owner's length; counted apart), nor lapsed, abandoned or closed by the clock.
+    const minutes = db.prepare("SELECT active_ms FROM focus_sessions WHERE ended_how = 'ended' AND interruptions = 0 AND ended_at >= ?").all(since(now)).map((s) => s.active_ms / MIN);
+    const done = db.prepare("SELECT COUNT(*) AS n FROM focus_sessions WHERE ended_how = 'done' AND interruptions = 0 AND ended_at >= ?").get(since(now)).n;
     const enough = minutes.length >= SESSIONS_ENOUGH;
     const m = minutes.length ? Math.round(median(minutes)) : 0;
-    return { value: { sessions: minutes.length, median_minutes: m, preferred_minutes: preferredFocusMinutes }, enough, fired: enough && (m < preferredFocusMinutes * SESSION_LOW || m > preferredFocusMinutes * SESSION_HIGH) };
+    return { value: { sessions: minutes.length, median_minutes: m, preferred_minutes: preferredFocusMinutes, ended_by_done: done }, enough, fired: enough && (m < preferredFocusMinutes * SESSION_LOW || m > preferredFocusMinutes * SESSION_HIGH) };
   }, `the median uninterrupted session under ${SESSION_LOW * 100}% or over ${SESSION_HIGH * 100}% of the preferred length, over ${SESSIONS_ENOUGH} sessions`],
   ['margin_at_cap', [8, 10], { learned: ['percent'] }, (db) => {
     const row = db.prepare('SELECT COUNT(*) AS rows, SUM(percent >= ?) AS at_cap FROM learned').get(MARGIN_CAP);

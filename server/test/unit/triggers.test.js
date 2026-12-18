@@ -165,12 +165,13 @@ test('pins: nothing there, under, at the threshold', () => {
 test('session_length: nothing there, inside the band, outside it', () => {
   const db = fresh();
   assert.deepEqual([reading(db, 'session_length').enough, reading(db, 'session_length').fired], [false, false]);
-  times(SESSIONS_ENOUGH - 1, () => session(db, { minutes: 150 * SESSION_LOW }));
-  // Ended with the task marked done counts; neither a lapsed, an abandoned, one closed by the clock nor an interrupted one does.
-  session(db, { minutes: 150 * SESSION_LOW, endedHow: 'done' });
+  times(SESSIONS_ENOUGH, () => session(db, { minutes: 150 * SESSION_LOW }));
+  // Only one the owner stopped counts: neither one ended by marking the task done (counted apart), a
+  // lapsed, an abandoned, one closed by the clock nor an interrupted one does.
+  session(db, { minutes: 10, endedHow: 'done' });
   for (const endedHow of ['lapsed', 'abandoned', 'closed']) session(db, { minutes: 10, endedHow });
   session(db, { minutes: 10, interruptions: 1 });
-  assert.deepEqual(reading(db, 'session_length').value, { sessions: SESSIONS_ENOUGH, median_minutes: 105, preferred_minutes: 150 });
+  assert.deepEqual(reading(db, 'session_length').value, { sessions: SESSIONS_ENOUGH, median_minutes: 105, preferred_minutes: 150, ended_by_done: 1 });
   assert.deepEqual([reading(db, 'session_length').enough, reading(db, 'session_length').fired], [true, false]);
   const db2 = fresh();
   times(SESSIONS_ENOUGH, () => session(db2, { minutes: 104 }));
@@ -178,6 +179,16 @@ test('session_length: nothing there, inside the band, outside it', () => {
   const db3 = fresh();
   times(SESSIONS_ENOUGH, () => session(db3, { minutes: 150 * SESSION_HIGH + 1 }));
   assert.equal(reading(db3, 'session_length').fired, true);
+});
+
+test('session_length: a session ended by marking the task done is not one the owner stopped', () => {
+  // Twelve stopped at the preferred length and twelve of ten minutes ended by marking the task done:
+  // the median is the stopped ones', so nothing fired.
+  const db = fresh();
+  times(12, () => session(db, { minutes: 150 }));
+  times(12, () => session(db, { minutes: 10, endedHow: 'done' }));
+  const r = reading(db, 'session_length');
+  assert.deepEqual([r.fired, r.value.sessions, r.value.ended_by_done], [false, 12, 12]);
 });
 
 test('margin_at_cap: nothing there, under, at the cap', () => {
@@ -286,7 +297,8 @@ test('the twin: a simulated owner\'s database is the same, row for row, after a 
   const before = tables();
   assert.ok(before.filter(([, n]) => n > 0).length >= 6, 'the database is not trivial');
   const all = readTriggers(db, Date.UTC(2030, 0, 21), PREF);
-  assert.ok(all.find((r) => r.id === 'session_length').enough, 'sessions were read');
+  // The simulated owner ends each session by marking its task done: read, and counted apart.
+  assert.ok(all.find((r) => r.id === 'session_length').value.ended_by_done >= SESSIONS_ENOUGH, 'sessions were read');
   assert.deepEqual(tables(), before);
   closeAll();
 });
