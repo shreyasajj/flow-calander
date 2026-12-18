@@ -35,11 +35,13 @@ export function placeKey(text) {
 }
 
 /** Whether a location is a place: not empty, not a link, not one of NOT_PLACES. */
-export function isPlace(text) {
+export const isPlace = (text) => placeOf(text) !== null;
+
+/** A location's key when it is a place (isPlace), else null. */
+function placeOf(text) {
   const key = placeKey(text);
-  if (key === null) return false;
-  if (key.includes('://') || key.startsWith('www.')) return false;
-  return !NOT_PLACES.includes(key);
+  if (key === null || key.includes('://') || key.startsWith('www.') || NOT_PLACES.includes(key)) return null;
+  return key;
 }
 
 /**
@@ -49,9 +51,9 @@ export function isPlace(text) {
  * - else its place's remembered numbers (`places`: Map key → { label, before_minutes, after_minutes }).
  * - else nothing, and `known: false`.
  */
-export function wayOf(event, places) {
-  const place = isPlace(event.location);
-  const key = place ? placeKey(event.location) : null;
+export function wayOf(event, places, keyOf = placeOf) {
+  const key = keyOf(event.location);
+  const place = key !== null;
   const row = key === null ? undefined : places.get(key);
   const label = row?.label ?? null;
   const before = event.travel_before_minutes ?? 0;
@@ -69,7 +71,12 @@ export function wayOf(event, places) {
  * A's way back and B's way there are 0 (their `from` stays 'place'). → Map(event id → way)
  */
 export function waysOf(events, places) {
-  const ways = new Map(events.map((e) => [e.id, wayOf(e, places)]));
+  const keys = new Map(); // each location folded once
+  const keyOf = (text) => {
+    if (!keys.has(text)) keys.set(text, placeOf(text));
+    return keys.get(text);
+  };
+  const ways = new Map(events.map((e) => [e.id, wayOf(e, places, keyOf)]));
   const byKey = new Map();
   for (const e of events) {
     const way = ways.get(e.id);

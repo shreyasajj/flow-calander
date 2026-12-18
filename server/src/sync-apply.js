@@ -4,7 +4,7 @@
 // journal image is written for an imported event. Takes db, now and deps; never imports ./db.js.
 import { attendanceOf, notGoing } from './attendance.js';
 import { profileValues } from './profile.js';
-import { placeKey } from './places.js';
+import { placeKey as foldPlace } from './places.js';
 
 /**
  * Replace the events of `source` by `occurrences` (ics.js parseICS), `own` the address the calendar
@@ -17,7 +17,12 @@ export function applySync(db, now, deps, source, occurrences, own) {
   return db.transaction(() => {
     // Whether the owner is going is part of it: a change of attendance alone starts the one replan a
     // sync starts (8a E2: what is not going holds no time). So is where it is, folded (Phase 12a): a
-    // changed place can change its way.
+    // changed place can change its way. Each location is folded once.
+    const keys = new Map();
+    const placeKey = (text) => {
+      if (!keys.has(text)) keys.set(text, foldPlace(text));
+      return keys.get(text);
+    };
     const shape = (rows) => JSON.stringify(rows.map((r) => [r.external_uid, r.title, r.start_ts, r.end_ts, r.all_day, notGoing(r), placeKey(r.location)]).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
     const before = db.prepare(`SELECT id, external_uid, title, start_ts, end_ts, all_day, travel_before_minutes, travel_after_minutes, travel_set, transparent, own_partstat, location
       FROM events WHERE source_id = ?`).all(source.id);
@@ -48,7 +53,8 @@ export function applySync(db, now, deps, source, occurrences, own) {
       // (both known, folded keys differ: relocated or respelled), the number is left behind and the
       // event goes by its new place's way, or none. A location added or dropped keeps it.
       const was = old ?? moved;
-      const elsewhere = was && placeKey(was.location) !== null && placeKey(location) !== null && placeKey(was.location) !== placeKey(location);
+      const [from, to] = was ? [placeKey(was.location), placeKey(location)] : [null, null];
+      const elsewhere = from !== null && to !== null && from !== to;
       const travel = elsewhere ? undefined : was;
       // Free or declined is stored, and never announced (nudges.js); planning reads neither (D20).
       const { transparent, own_partstat } = attendanceOf(o, own);
