@@ -1569,7 +1569,7 @@ export const MUTATIONS = {
     file: 'signals-store.test.js',
     edits: [['src/signals-store.js', '  if (checked.fields) throw new SignalError(checked.fields);\n  const { entries, dry } = checked;',
       '  const { entries = [], dry } = checked.fields ? validate({ signals: (Array.isArray(body?.signals) ? body.signals : []).filter((e) => !validate({ signals: [e] }).fields) }) : checked;'],
-    ['src/signals-store.js', '  if (!dry) judgeStart(db, now, deps);\n', '  if (checked.fields) throw new SignalError(checked.fields);\n  if (!dry) judgeStart(db, now, deps);\n']],
+    ['src/signals-store.js', '  if (!dry) {\n    try {\n', '  if (checked.fields) throw new SignalError(checked.fields);\n  if (!dry) {\n    try {\n']],
     must: ['a request is stored whole or not at all'],
   },
   'S14 a signal starts a day the owner started': {
