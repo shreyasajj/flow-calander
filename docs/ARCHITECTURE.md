@@ -367,14 +367,14 @@ OIDC, PKCE, origin checks and rate limits are kept as they are.
   | Question | Answer |
   |---|---|
   | What is stored | At most five rows: a key, one of two words, when it took that value, when it was last heard, when it stops being believed, which token sent it |
-  | For how long | Until it is 24 hours past its expiry (deleted within the hour after), or **Clear** |
+  | For how long | Until it is a week past its expiry (deleted within the hour after), or **Clear**. Past its expiry a row is believed for nothing (never away, never evidence, shown as not heard); it is kept only so that the key's next value is known to be a change |
   | Who can read it | A full sign-in. A `read` token sees two counts (`status.signals`). The `signals` token reads nothing |
   | Where it never goes | No prompt (`prompt-manifest.js` `NEVER`: "Where you are and what sensors said"); no feed; no buddy payload; no nudge; no brief; no spoken answer; no log line; no reply to a token; no URL |
   | Where else it sits | Key names (not values) and the time of the start in the journal line of a day two devices started, kept as any line; the database file; a backup made while rows exist |
   | How it is deleted | **Clear** (all rows, then the write-ahead log is emptied; `secure_delete` is on, so freed pages are overwritten); the hourly job. The hourly job does not empty the log: what it removes is two closed words and three times, overwritten in the file by `secure_delete` and gone from the log at its next checkpoint. Revoking the token stops intake |
 - Not collected at all: keystrokes, screenshots, document contents, credentials. No collector is installed anywhere by Flow; signals arrive only from sources the owner configures.
 - Logs contain ids, counts, durations and error classes; never capture text, memory content or tokens. A journal line about a memory names no words of it.
-- Retention: signals: 12 hours believed, a day kept (12b, the hourly job `signals`; not a setting). Per-table retention settings for the rest (journal 1 year, plans last 20, by default), applied by a daily tick job, are P14.
+- Retention: signals: 12 hours believed, a week kept after that (12b, the hourly job `signals`; not a setting). Per-table retention settings for the rest (journal 1 year, plans last 20, by default), applied by a daily tick job, are P14.
 - Export: `GET /api/export` returns a consistent copy of the database and a JSON rendering (P14). Database backups exist from P1.
 
 ---

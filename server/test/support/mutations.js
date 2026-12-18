@@ -1600,9 +1600,9 @@ export const MUTATIONS = {
     edits: [['src/signals-store.js', "      if (outcome === 'accepted' && !dry) write.run(row);", "      if (outcome === 'accepted') write.run(row);"]],
     must: ['dry stores nothing and counts the same'],
   },
-  'S18 the hourly job deletes at expiry, not a day after': {
+  'S18 the hourly job deletes at expiry, not a week after': {
     file: 'signals-store.test.js',
     edits: [['src/signals-store.js', 'run(now - KEPT_AFTER_MS).changes', 'run(now).changes']],
-    must: ['pruned a day after expiry, not before'],
+    must: ['pruned a week after expiry, not before'],
   },
 };

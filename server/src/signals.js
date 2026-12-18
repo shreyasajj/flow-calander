@@ -13,8 +13,12 @@ const HOUR = 60 * MIN;
 
 /** How long a reading is believed after it was last heard: one expiry, every key. */
 export const SIGNAL_TTL_MS = 12 * HOUR;
-/** A row is deleted once it is this long past its expiry (the hourly job). */
-export const KEPT_AFTER_MS = 24 * HOUR;
+/**
+ * A row is deleted once it is this long past its expiry (the hourly job). Kept, it is believed for
+ * nothing (never away, never evidence): it is there only so that the key's next value is known to be a
+ * change, so a device left untouched over a weekend still counts on Monday morning.
+ */
+export const KEPT_AFTER_MS = 7 * 24 * HOUR;
 /** Two changes agree when they are this close to each other, and evidence is a change this recent. */
 export const AGREE_MS = 20 * MIN;
 /** How far a sender's clock may run ahead of Flow's. */

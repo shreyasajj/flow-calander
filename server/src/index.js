@@ -859,7 +859,7 @@ startTick([
   // before that day), before the nudges read the starts it moves. A day already worked out: one kv read.
   { name: 'learning', run: (now) => { learnIfDue(db, now, planDeps); } },
   { name: 'journal', run: every(24 * 60 * 60 * 1000, (now) => { prune(db, now); pruneNudges(db, now); }) },
-  // Phase 12b: readings a day past their expiry are deleted. It judges nothing and plans nothing.
+  // Phase 12b: readings a week past their expiry are deleted. It judges nothing and plans nothing.
   { name: 'signals', run: every(60 * 60 * 1000, (now) => { pruneSignals(db, now); }) },
   // Last: what the plan calls for saying, once the plan follows the clock. Nothing owed: two kv reads and one query.
   {

@@ -1,6 +1,6 @@
 // Readings arrive (docs/superpowers/plans/2026-12-20-phase-12b.md, B2): a request is checked whole and
 // its entries stored in the table's key order, one transaction, or nothing is stored; `dry` counts as
-// it would and stores nothing. The hourly job deletes rows a day past their expiry. A reading is not
+// it would and stores nothing. The hourly job deletes rows a week past their expiry. A reading is not
 // the owner's data: nothing here says anything or journals a reading. Once two devices agree the owner
 // is up, the day is started as the owner's own start is (judgeStart), the one act a reading may cause.
 import { validate, store, startFrom, wakingOf, KEYS, KEPT_AFTER_MS } from './signals.js';
@@ -45,7 +45,7 @@ export function takeSignals(db, now, deps, body, { source }) {
   return { ok: true, ...counts, ...(dry ? { dry: true } : {}) };
 }
 
-/** The hourly job: rows a day past their expiry are deleted. → how many */
+/** The hourly job: rows a week past their expiry (KEPT_AFTER_MS) are deleted. → how many */
 export function pruneSignals(db, now) {
   return db.prepare('DELETE FROM signals WHERE expires_at <= ?').run(now - KEPT_AFTER_MS).changes;
 }

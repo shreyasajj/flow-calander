@@ -409,6 +409,7 @@ Each of these is assumed, to be checked on the owner's instance: that the compan
 |---|---|
 | Home Assistant is down, never wired, or the token is revoked | Nothing: the button and "good morning" as always |
 | A reading not heard for 12 hours | Unknown: the speaker speaks; an old change is not evidence |
+| After **Clear**, or a device not heard for more than a week | Its next change does not count; the one after does |
 | One device, or the phone's two keys together, at any hour | No start |
 | Two devices before the waking hours (03:00) or after them (15:00) | No start |
 | Home Assistant restarts and sends every state again, a retry, or out of order | The same value is a refresh, never evidence; an older `observed_at` is ignored |

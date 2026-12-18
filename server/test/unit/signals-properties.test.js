@@ -71,9 +71,9 @@ const NAMES = Object.keys(KEYS);
 const DEVICE_KEYS = NAMES.filter((k) => KEYS[k].device);
 const other = (key, value) => KEYS[key].values.find((v) => v !== value);
 const night = (key) => other(key, KEYS[key].up);
-/** Believed 12 hours after last heard; deleted by the hourly job once a day past that. */
+/** Believed 12 hours after last heard; deleted by the hourly job once a week past that. */
 const BELIEVED = 12 * H;
-const KEPT = 24 * H;
+const KEPT = 7 * 24 * H;
 const AGREE = 20 * MIN;
 const AHEAD = 2 * MIN;
 /** The profile the walk sets: to bed at 23:00 for eight hours; the day rolls over at 4:00 (the default). */

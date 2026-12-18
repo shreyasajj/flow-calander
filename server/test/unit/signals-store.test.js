@@ -20,7 +20,7 @@ import { GUARDS } from '../../src/journal.js';
 import { undo } from '../../src/undo.js';
 import { ids } from '../support/plan-corpus.js';
 import { readSignals, freshOf, awayNow, signalsStatus, listSignals } from '../../src/signals-read.js';
-import { SIGNAL_TTL_MS, KEPT_AFTER_MS, startedWords } from '../../src/signals.js';
+import { SIGNAL_TTL_MS, KEPT_AFTER_MS, startedWords, evidenceOf, startFrom } from '../../src/signals.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -91,7 +91,7 @@ test('dry stores nothing and counts the same', () => {
   assert.deepEqual(takeSignals(db, NOW + H, {}, later, SRC), { ok: true, accepted: 2, ignored: 1 });
 });
 
-test('pruned a day after expiry, not before', () => {
+test('pruned a week after expiry, not before', () => {
   const db = fresh();
   put(db, 'presence.home', 'away', { expires_at: NOW });
   put(db, 'bed.occupied', 'on', { expires_at: NOW + 1 });
@@ -286,6 +286,42 @@ test('the owner\'s start on a sensor-started day replaces time and source and pl
   } finally {
     w.done();
   }
+});
+
+test('a key not heard for two days still counts when it changes', () => {
+  // The computer is switched off on Friday at 6 PM and not touched over the weekend; the hourly job
+  // runs all the while. On Monday the bed says off at 7:40 and the computer on at 7:46: the computer's
+  // row is still kept (no longer believed), so its next value is a change, and the day starts.
+  const w = morning();
+  try {
+    takeSignals(w.db, MON(18, 0, -3), w.deps, { signals: [{ key: 'computer.active', value: 'off', observed_at: MON(18, 0, -3) }] }, SRC);
+    for (let t = MON(19, 0, -3); t <= MON(7, 0); t += H) {
+      pruneSignals(w.db, t);
+      if (t === MON(23, 0, -1)) takeSignals(w.db, t, w.deps, { signals: [{ key: 'bed.occupied', value: 'on', observed_at: t }] }, SRC);
+    }
+    takeSignals(w.db, MON(7, 40), w.deps, { signals: [{ key: 'bed.occupied', value: 'off', observed_at: MON(7, 40) }] }, SRC);
+    takeSignals(w.db, MON(7, 46), w.deps, { signals: [{ key: 'computer.active', value: 'on', observed_at: MON(7, 46) }] }, SRC);
+    assert.equal(dayRow(w.db)?.start_source, 'signals');
+  } finally {
+    w.done();
+  }
+});
+
+test('a row kept after it stops being believed is used for nothing but knowing the next value is a change', () => {
+  // Kept (past its expiry, not yet pruned): never away, never evidence by itself, shown as stale.
+  const db = fresh();
+  put(db, 'presence.home', 'away', { since: NOW - 3 * H, observed_at: NOW - 3 * H, expires_at: NOW - 1, changed: 1 });
+  put(db, 'bed.occupied', 'off', { since: NOW - 5 * MIN, observed_at: NOW - 5 * MIN, expires_at: NOW - 1, changed: 1 });
+  put(db, 'computer.active', 'on', { since: NOW - 4 * MIN, observed_at: NOW - 4 * MIN, expires_at: NOW - 1, changed: 1 });
+  assert.equal(awayNow(db, NOW), false);
+  assert.deepEqual(evidenceOf(readSignals(db), NOW), []);
+  assert.equal(startFrom(readSignals(db), NOW), null);
+  assert.deepEqual(listSignals(db, NOW).readings.map((r) => [r.key, r.fresh]), [['presence.home', false], ['bed.occupied', false], ['computer.active', false]]);
+  assert.deepEqual(signalsStatus(db, NOW), { fresh: 0, stale: 3 });
+  // Kept a week past its expiry, then gone.
+  assert.equal(KEPT_AFTER_MS, 7 * 24 * H);
+  assert.equal(pruneSignals(db, NOW - 1 + 7 * 24 * H - 1), 0);
+  assert.equal(pruneSignals(db, NOW - 1 + 7 * 24 * H), 3);
 });
 
 // ---------- B5: what Flow knows, That's wrong, Clear ----------

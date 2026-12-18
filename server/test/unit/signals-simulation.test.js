@@ -48,8 +48,8 @@ const ROLLOVER = 4 * H;
 const WAKE_FROM = 5.5 * H;
 const WAKE_TO = 13 * H;
 const AGREE = 20 * MIN;
-/** A reading is believed 12 hours and kept a day after; the hourly job deletes it on the hour. */
-const PRUNED_AFTER = 36 * H;
+/** A reading is believed 12 hours and kept a week after; the hourly job deletes it on the hour. */
+const PRUNED_AFTER = 12 * H + 7 * DAY;
 /** Each device's keys, the value of each in the night and once up. */
 const DEVICES = {
   bed: [['bed.occupied', 'on', 'off']],
@@ -111,7 +111,7 @@ function weekPlan(r) {
 }
 
 /** One world beside its twin over the weeks. → the ledger's findings */
-function simulate(index, wired) {
+function simulate(index, wired, { weekend = false } = {}) {
   const seed = 1000 + index;
   const r = seeded(seed);
   const world = house(seed);
@@ -166,7 +166,9 @@ function simulate(index, wired) {
     const dow = d % 7;
     const name = dayName(d);
     const wake = at(d, 6.5 * H + Math.floor(r() * 66) * 5 * MIN);
-    const fires = keys.map((k, i) => ({ ...k, t: wake + Math.floor(r() * 26) * MIN + (k.device === 'phone' ? i % 2 : 0) * MIN }));
+    // A weekend with the computer untouched (`weekend`): on Saturday and Sunday nothing is heard of it.
+    const untouched = (key) => weekend && key === 'computer.active' && (dow === 5 || dow === 6);
+    const fires = keys.map((k, i) => ({ ...k, t: wake + Math.floor(r() * 26) * MIN + (k.device === 'phone' ? i % 2 : 0) * MIN })).filter((f) => !untouched(f.key));
     gmDay = dow === week.morning;
     const kind = dow === week.silent ? 'silent' : dow === week.pm ? 'pm' : dow === week.down ? 'down' : 'morning';
     const timeline = [];
@@ -192,6 +194,10 @@ function simulate(index, wired) {
       // The evening: every wired device back as it is at night.
       if (keys.length) timeline.push([at(d, 22 * H + 30 * MIN), keys.map(({ key, night }) => ({ key, value: night }))]);
     }
+    if (weekend) {
+      for (const entry of timeline) if (Array.isArray(entry[1])) entry[1] = entry[1].filter((e) => !untouched(e.key));
+      for (let i = timeline.length - 1; i >= 0; i--) if (Array.isArray(timeline[i][1]) && !timeline[i][1].length) timeline.splice(i, 1);
+    }
     timeline.sort((a, b) => a[0] - b[0]);
 
     // What the ledger expects this morning: the earliest pair of different devices within 20 minutes,
@@ -205,21 +211,26 @@ function simulate(index, wired) {
       }
       return last;
     };
-    const evidence = fires.filter((f) => {
+    const changes = fires.filter((f) => {
       const last = before(f.key, f.t);
-      return last && last.value !== f.up && f.t < Math.ceil((last.observed + PRUNED_AFTER) / H) * H;
+      return last && last.value !== f.up;
     });
-    const pair = (() => {
+    const evidence = changes.filter((f) => f.t < Math.ceil((before(f.key, f.t).observed + PRUNED_AFTER) / H) * H);
+    const pairOf = (list) => {
       let best = null;
-      for (const a of evidence) for (const b of evidence) {
+      for (const a of list) for (const b of list) {
         if (a.device === b.device || Math.abs(a.t - b.t) > AGREE) continue;
         const later = Math.max(a.t, b.t);
         if (!best || later < best) best = later;
       }
       return best;
-    })();
+    };
+    const pair = pairOf(evidence);
+    // The pair the owner made, whatever was pruned: a morning lost to the prune is one with this pair and no other.
+    const made = pairOf(changes);
     const inside = (t) => t >= at(d, WAKE_FROM) && t <= at(d, WAKE_TO);
-    const morning = { world: index, day: name, kind, wake, devices: wired.length, pair: kind === 'morning' ? pair : null, inside: kind === 'morning' && pair !== null && inside(pair) };
+    const morning = { world: index, day: name, kind, wake, devices: wired.length, pair: kind === 'morning' ? pair : null, inside: kind === 'morning' && pair !== null && inside(pair),
+      made: kind === 'morning' && made !== null && inside(made) };
 
     // The owner's own start: 45 minutes after waking unless the day is started; at 3:30 PM on the day of the 3 PM pair.
     const ownerAt = kind === 'pm' ? at(d, 15.5 * H) : wake + 45 * MIN;
@@ -237,7 +248,7 @@ function simulate(index, wired) {
         if (!s) owner(t);
         ownerDone = true;
       } else if (what === 'replay') {
-        const entries = [...heard.entries()].map(([key, h]) => ({ key, value: h.value, observed_at: h.observed }));
+        const entries = [...heard.entries()].filter(([key]) => !untouched(key)).map(([key, h]) => ({ key, value: h.value, observed_at: h.observed }));
         if (entries.length) send(t, entries);
       } else {
         send(t, what);
@@ -330,4 +341,19 @@ test('six simulated weeks: two devices start the day, a phone alone never does (
   assert.ok(figures.sensor_starts >= 60 * WEEKS / 6, `${figures.sensor_starts} sensor starts`);
   assert.ok(figures.w4 >= 2 * WEEKS * (WORLDS.length > 4 ? 2 : 0) || WORLDS.length < 5);
   assert.ok(figures.w7_starts >= 1 || WORLDS.length < 5);
+});
+
+test('a weekend with the computer untouched: Monday\'s pair still starts the day', () => {
+  // The computer is put to sleep on Friday evening and nothing is heard of it until Monday morning. A
+  // morning lost is one where the owner made a pair inside the waking hours (bed or phone, and the
+  // computer's change) and nothing started.
+  const worlds = [['bed', 'computer'], ['phone', 'computer']];
+  const all = worlds.map((wired, i) => simulate(100 + i, wired, { weekend: true }));
+  const mondays = all.flatMap((f) => f.mornings).filter((m) => new Date(`${m.day}T12:00:00Z`).getUTCDay() === 1 && m.day !== dayName(0));
+  const made = mondays.filter((m) => m.made);
+  const lost = made.filter((m) => m.started === null);
+  console.log(`a weekend with the computer untouched: Mondays ${mondays.length}, with a pair made ${made.length}, lost ${lost.length}: ${lost.map((m) => m.day).join(', ')}`);
+  assert.deepEqual(all.flatMap((f) => f.violations), []);
+  assert.ok(made.length >= 4, `${made.length} Mondays with a pair made`);
+  assert.equal(lost.length, 0, `${lost.length} Mondays lost`);
 });

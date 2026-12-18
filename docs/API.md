@@ -1495,7 +1495,7 @@ Home Assistant pushes a few current readings; Flow never polls. A reading is one
 | `phone.active` | `on`, `off` | a change to `on` | phone |
 | `computer.active` | `on`, `off` | a change to `on` | computer |
 
-The phone's two keys are one device. Constants (`signals.js`): a reading is believed 12 hours after it was last heard (`SIGNAL_TTL_MS`, every key; there is no `ttl_seconds`); a row is deleted by the hourly job once it is 24 hours past that (`KEPT_AFTER_MS`); two changes agree within 20 minutes (`AGREE_MS`); a sender's clock may run 2 minutes ahead (`AHEAD_MS`); the waking hours run from 90 minutes before the profile's night ends to 6 hours after (`WAKE_BEFORE_MS`, `WAKE_AFTER_MS`); at most 20 entries a request.
+The phone's two keys are one device. Constants (`signals.js`): a reading is believed 12 hours after it was last heard (`SIGNAL_TTL_MS`, every key; there is no `ttl_seconds`); a row is deleted by the hourly job once it is 7 days past that (`KEPT_AFTER_MS`; until then it is believed for nothing, and kept only so that the key's next value is known to be a change); two changes agree within 20 minutes (`AGREE_MS`); a sender's clock may run 2 minutes ahead (`AHEAD_MS`); the waking hours run from 90 minutes before the profile's night ends to 6 hours after (`WAKE_BEFORE_MS`, `WAKE_AFTER_MS`); at most 20 entries a request.
 
 ### 4m.2 Routes
 

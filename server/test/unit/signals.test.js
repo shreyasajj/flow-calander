@@ -21,7 +21,7 @@ const row = (key, value, fields = {}) => ({ key, value, since: NOW - H, observed
 const changed = (key, value, since) => row(key, value, { since, observed_at: since, received_at: since, expires_at: since + SIGNAL_TTL_MS, changed: 1 });
 
 test('the constants are the plan\'s', () => {
-  assert.deepEqual([SIGNAL_TTL_MS, KEPT_AFTER_MS, AGREE_MS, AHEAD_MS, WAKE_BEFORE_MS, WAKE_AFTER_MS, MAX_SIGNALS], [12 * H, 24 * H, 20 * MIN, 2 * MIN, 90 * MIN, 6 * H, 20]);
+  assert.deepEqual([SIGNAL_TTL_MS, KEPT_AFTER_MS, AGREE_MS, AHEAD_MS, WAKE_BEFORE_MS, WAKE_AFTER_MS, MAX_SIGNALS], [12 * H, 7 * 24 * H, 20 * MIN, 2 * MIN, 90 * MIN, 6 * H, 20]);
   assert.deepEqual(KEY_ORDER, ['presence.home', 'bed.occupied', 'phone.charging', 'phone.active', 'computer.active']);
   assert.deepEqual(Object.fromEntries(KEY_ORDER.map((k) => [k, [KEYS[k].values, KEYS[k].up, KEYS[k].device]])), {
     'presence.home': [['home', 'away'], null, null],
