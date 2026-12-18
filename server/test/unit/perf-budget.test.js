@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cpuLowest, cpuLowestOf, judgeBudget, reportBudget, limitOf, notJudgedBanner, notJudged, MAX_SCALE, REGRESSION, RATIO_SLACK } from '../support/plan-corpus.js';
+import { cpuLowest, cpuLowestOf, withinBudget as timedCase, judgeBudget, reportBudget, limitOf, notJudgedBanner, notJudged, MAX_SCALE, REGRESSION, RATIO_SLACK } from '../support/plan-corpus.js';
 
 /** A clock that reads the next of `ticks` at each call. */
 const fakeClock = (ticks) => {
@@ -32,6 +32,25 @@ test('a batched reading is the per-call cost: each reading times `batch` calls a
   let calls = 0;
   assert.deepEqual(cpuLowestOf(() => { calls += 1; }, { batch: 4, runs: 5, clock: fakeClock(ticks) }), { lowest: 3, median: 4 });
   assert.equal(calls, 24, 'one batch more to warm up');
+});
+
+test('withinBudget with a batch judges the per-call cost', () => {
+  // Five readings of four calls each by a fake clock: 20, 12, 36, 16, 16 ms a batch, so 3 ms a call at
+  // the lowest. The yardstick reads quiet. A budget of 3.5 passes the call; the batch's 12 would not.
+  const batches = [20, 12, 36, 16, 16];
+  const clockOf = () => {
+    let t = 0;
+    return fakeClock(batches.flatMap((d) => [t, (t += d)]));
+  };
+  const quiet = () => 1.8;
+  const t = { diagnostic: () => {}, skip: () => {} };
+  let calls = 0;
+  const m = timedCase(t, 'four calls a reading', () => { calls += 1; }, 3.5, { batch: 4, runs: 5, clock: clockOf(), yard: quiet, base: 1.8 });
+  assert.deepEqual([m.lowest, m.median, m.judged, calls], [3, 4, true, 24]);
+  assert.throws(() => timedCase(t, 'four calls a reading', () => {}, 2.9, { batch: 4, runs: 5, clock: clockOf(), yard: quiet, base: 1.8 }), /lowest 3\.00 ms .* limit 2\.9 ms/);
+  // Without a batch, one call a reading, as before: the lowest of the same five readings, 12 ms.
+  const one = timedCase(t, 'one call a reading', () => {}, 100, { runs: 5, clock: clockOf(), yard: quiet, base: 1.8 });
+  assert.equal(one.lowest, 12);
 });
 
 const flat = (ms) => (scale) => ms * scale;

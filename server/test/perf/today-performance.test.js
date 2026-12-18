@@ -47,9 +47,13 @@ test('today for 200 tasks over 30 days is composed within 30 ms, the whole list 
   // 8a: GET /api/projects reads within Today's budget. 8b (Task 18): with waiting_tasks, next_block_at
   // and the marks, recorded on the quiet machine at 0.39–0.40 ms against 8a's 0.35–0.37 (2026-12-17);
   // a doubling of that fails.
-  withinBudget(t, 'the list of projects', () => listProjects(db, input.now), 30, { quiet: 0.4 });
+  // Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call: 0.4754, 0.4613, 0.4632, 0.4650,
+  // 0.4664, 0.4651; recorded as the highest rounded up to two digits (it was 0.4), so a limit of 0.72.
+  withinBudget(t, 'the list of projects', () => listProjects(db, input.now), 30, { quiet: 0.48, batch: 20 });
   // 8b: GET /api/tasks with `waiting` and `not_planned` on each row: 0.35 ms on the quiet machine (2026-12-17).
-  withinBudget(t, 'the list of tasks', () => withNotPlanned(db, db.prepare('SELECT * FROM tasks ORDER BY created_at').all()), 30, { quiet: 0.4 });
+  // Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call: 0.3011, 0.3019, 0.2950, 0.3002, 0.3154,
+  // 0.3115; recorded as 0.32 (it was 0.4), so a limit of 0.48.
+  withinBudget(t, 'the list of tasks', () => withNotPlanned(db, db.prepare('SELECT * FROM tasks ORDER BY created_at').all()), 30, { quiet: 0.32, batch: 20 });
   // 8b (Task 14): GET /api/open-loops holds one Today reading and the list of projects; within twice
   // the Today reading measured beside it.
   withinBudget(t, 'the open loops', () => readOpenLoops(db, input.now, deps), () => 2 * today.lowest);

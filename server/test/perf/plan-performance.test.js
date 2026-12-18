@@ -171,7 +171,11 @@ test('a reset on the half-hard corpus stays within the whole-replan budget', (t)
 const WHOLE_QUIET = 6.5;
 const UNCHANGED_QUIET = 5.9;
 const SHAPED_QUIET = 5.3;
-const EXPAND_QUIET = 0.19;
+/**
+ * Sixty days expanded, Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call: 0.1505, 0.1485, 0.1586, 0.1516, 0.1479,
+ * 0.1487. The highest rounded up to two digits (it was 0.19), so the limit, 1.5 times it, is the rule's 0.24.
+ */
+const EXPAND_QUIET = 0.16;
 
 const weekdays = Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: !['sat', 'sun'].includes(d), start: '09:00', end: '17:00' }]));
 /** The 200-task corpus stored in a database, as the scheduler's unit tests store it, with day shape `on` or off. */
@@ -213,5 +217,5 @@ test('sixty days of windows and busy time are expanded within 5 ms', (t) => {
   withinBudget(t, 'sixty days expanded', () => {
     expandWindows(model, from, from + 60 * 24 * 60 * 60 * 1000);
     expandBusy(model, { sleep: { bedtime: 1410, minutes: 480 } }, from, from + 60 * 24 * 60 * 60 * 1000);
-  }, 5, { quiet: EXPAND_QUIET });
+  }, 5, { quiet: EXPAND_QUIET, batch: 20 });
 });

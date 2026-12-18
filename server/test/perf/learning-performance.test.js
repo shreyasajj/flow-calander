@@ -40,8 +40,13 @@ const BUDGET = {
   // reading plus three times the spread between runs (0.013): 1.05, the ceiling.
   margins: 1.05,
   day: 10, // the day's working-out over 2,000 tasks: 6.61 ms; ceiling 50
-  again: 0.03, // a tick on a day already worked out: 0.02 ms; ceiling 0.05
-  week: 0.06, // the week's lines from its facts: 0.04 ms; ceiling 5. The whole reading (with Today's facts) 17 to 20 ms
+  // A tick on a day already worked out: 0.02 ms read one call at a time. Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call: 0.0249,
+  // 0.0243, 0.0244, 0.0258, 0.0251, 0.0265. The budget by the rule, 1.5 times the highest rounded up to two
+  // digits: 0.040 (it was 0.03); ceiling 0.05.
+  again: 0.04,
+  // The week's lines from its facts: 0.04 ms one call at a time. Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call: 0.0176, 0.0198,
+  // 0.0196, 0.0201, 0.0216, 0.0205; by the rule 0.033 (it was 0.06); ceiling 5. The whole reading (with Today's facts) 17 to 20 ms.
+  week: 0.033,
   // what 20 learned rows add to Today, their sentences with them; ceiling 0.2. Measured at 1.90 ms
   // before the learned sentence stopped making two date formatters per dated task; 0.09 ms then, read
   // one call at a time. Read one at a time it later read 0.14 to 0.15 (from 56f6ffe, the owner's day
@@ -139,7 +144,7 @@ test('the day\'s working-out over 2,000 finished tasks with 6,000 sessions in 40
   const at = input.now + ++day * DAY;
   learnIfDue(db, at, PLAN_DEPS);
   assert.equal(learnIfDue(db, at, PLAN_DEPS), null);
-  withinBudget(t, 'a tick on a day already worked out', () => learnIfDue(db, at, PLAN_DEPS), BUDGET.again, { runs: 99 });
+  withinBudget(t, 'a tick on a day already worked out', () => learnIfDue(db, at, PLAN_DEPS), BUDGET.again, { batch: 20 });
 });
 
 test('the week over 500 tasks done in it and 40 projects is within its budget', (t) => {
@@ -151,7 +156,7 @@ test('the week over 500 tasks done in it and 40 projects is within its budget', 
   // The facts are read with Today (readFacts), whose own budget is Today's: what the week adds is its
   // lines from the facts, judged by itself; the whole reading is said beside it.
   const whole = cpuLowest(() => weekOf(readWeekFacts(db, input.now, PLAN_DEPS)));
-  withinBudget(t, `the week's lines from its facts (the whole reading ${whole.lowest.toFixed(2)} ms)`, () => weekOf(facts), BUDGET.week);
+  withinBudget(t, `the week's lines from its facts (the whole reading ${whole.lowest.toFixed(2)} ms)`, () => weekOf(facts), BUDGET.week, { batch: 20 });
 });
 
 test('the whole week\'s reading is within its budget of Today\'s on the same database (review item 7)', (t) => {

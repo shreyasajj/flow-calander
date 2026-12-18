@@ -53,7 +53,9 @@ test('a search over 5,000 memories of 200 characters is within 15 ms; a page of 
   const page = listMemories(db);
   assert.equal(page.memories.length, 50);
   assert.equal(page.count, 5000);
-  withinBudget(t, 'a page of 50 of 5,000 memories', () => listMemories(db), 5);
+  // A page of 50: Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call: 0.0302, 0.0309, 0.0315,
+  // 0.0316, 0.0321, 0.0313. The budget by the rule, 0.049 (the plan's ceiling, 5 ms, was the budget).
+  withinBudget(t, 'a page of 50 of 5,000 memories', () => listMemories(db), 0.049, { batch: 20 });
 });
 
 test('a question said, with what "that" is written, is within 1 ms of the same question before Phase 9', async (t) => {

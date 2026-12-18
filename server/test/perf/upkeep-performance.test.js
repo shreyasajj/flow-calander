@@ -24,7 +24,7 @@ import { obligationsOf } from '../../src/obligations.js';
 import { freedomOf } from '../../src/freedom.js';
 import { nextAction } from '../../src/next-action.js';
 import { dayEndOf } from '../../src/today.js';
-import { scenario, ids, seeded, cpuLowest, threadCpu, yardstick, judgeBudget, reportBudget, withinBudget } from '../support/plan-corpus.js';
+import { scenario, ids, seeded, cpuLowestOf, threadCpu, yardstick, judgeBudget, reportBudget, withinBudget } from '../support/plan-corpus.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const hours = (days, start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: days.includes(d), start, end }]));
@@ -36,8 +36,16 @@ const PLAN_DEPS = { getSettings: () => SETTINGS, refreshSeries: () => 0, makeId:
  * and the budgets set at 1.5 times them, rounded up to two digits, under the plan's ceilings.
  */
 const BUDGET = {
-  today: 0.15, // what 40 items add to Today (readUpkeep): 0.10 ms; ceiling 0.3. Today itself read 12.9 ms with none, 12.9 to 13.1 with them
-  session: 0.14, // sessionOf on 60 items: 0.09 ms; ceiling 1
+  // What 40 items add to Today (readUpkeep): 0.10 ms when set; ceiling 0.3. Today itself read 12.9 ms with
+  // none, 12.9 to 13.1 with them. It read 0.13 to 0.14 and failed about one judged run in three: not the
+  // clock's grain but a real cost, read in batches at each later commit to the upkeep files (0.10 to
+  // 0.11 up to b18450a, 0.13 from 941e659, "an item resumed counts from the day it is resumed", which
+  // reads each item's counted day as well as its last done day: a correctness fix, its cost accepted).
+  // Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call: 0.1373, 0.1335, 0.1390, 0.1356, 0.1373, 0.1356; by the rule 0.21 (it was 0.15).
+  today: 0.21,
+  // sessionOf on 60 items: 0.09 ms when set, 0.13 from the same commit; ceiling 1. Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call:
+  // 0.1227, 0.1280, 0.1272, 0.1288, 0.1289, 0.1270; by the rule 0.20 (it was 0.14).
+  session: 0.2,
   sentence: 2.3, // the two chores said over "what's my plan today": 1.53 ms; ceiling 3
   // nextAction with low against without, after light is read once per task (review flagged 8): 0.98
   // to 1.02 times over thirteen runs on 2026-12-17 (1.00 to 1.02 before it on this case, which sorts
@@ -98,7 +106,7 @@ test('Today with 40 items kept at home is within its budget of Today with none',
   // two whole readings, taken in turn, are said beside it.
   const before = yardstick();
   const [without, withItems] = inTurn([() => readToday(none.db, now, PLAN_DEPS), () => readToday(home.db, now, PLAN_DEPS)]);
-  const added = cpuLowest(() => readUpkeep(home.db, now));
+  const added = cpuLowestOf(() => readUpkeep(home.db, now), { batch: 20 });
   const after = yardstick();
   reportBudget(t, `what 40 items add to Today (Today ${without.toFixed(2)} ms with none, ${withItems.toFixed(2)} with them)`, added,
     judgeBudget({ ms: added.lowest, budget: (scale) => BUDGET.today * scale, yardstick: [before, after] }));
@@ -113,7 +121,7 @@ test('the session of 60 items is read within its budget', (t) => {
   });
   const session = sessionOf(items, '2030-01-20', 25, 240);
   assert.ok(session.session.length > 0 && session.past.length > 0, 'a session and something past its gap');
-  withinBudget(t, 'sessionOf on 60 items', () => sessionOf(items, '2030-01-20', 25, 240), BUDGET.session);
+  withinBudget(t, 'sessionOf on 60 items', () => sessionOf(items, '2030-01-20', 25, 240), BUDGET.session, { batch: 20 });
 });
 
 test('"I cleaned the kitchen and did the laundry" with 40 items is within its budget of "what\'s my plan today"', async (t) => {

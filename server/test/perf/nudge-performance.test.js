@@ -32,6 +32,13 @@ const SETTINGS = { horizonDays: 30, workHours: hours(['mon', 'tue', 'wed', 'thu'
 const FULL_OVER_TODAY = 0.71;
 /** What waits over Today, recorded likewise (the highest of three runs on 2026-12-12: 1.4 ms over 17.8, 13 rows waiting). */
 const PENDING_OVER_TODAY = 0.08;
+/**
+ * A tick with nothing due, and delivering with nothing owed (ceiling 1 ms; recorded at 0.035 ms each, read
+ * one call at a time). Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call: a tick 0.0276, 0.0290,
+ * 0.0301, 0.0281, 0.0272, 0.0303; delivering 0.0466, 0.0457, 0.0464, 0.0477, 0.0470, 0.0471. Each budget 1.5
+ * times its highest, rounded up to two digits (both were 0.0525, 1.5 times the recorded 0.035).
+ */
+const BUDGET_IDLE = { tick: 0.046, deliver: 0.072 };
 
 test('a tick with nothing due costs under 1 ms; a full pass on 200 tasks is within Today × 1.5 + 5 ms; what waits within Today', (t) => {
   const input = scenario(1, { tasks: 200, events: 60, horizonDays: 30, with: { hard: 0.5 } });
@@ -53,7 +60,7 @@ test('a tick with nothing due costs under 1 ms; a full pass on 200 tasks is with
   const later = input.now + 1000;
   assert.equal(passOwed(db, later), false, 'nothing owed a second later');
   // Not judged on a slow machine; the ratio below is judged regardless.
-  const idle = withinBudget(t, 'a tick with nothing due', () => passOwed(db, later), 1, { quiet: 0.035 });
+  const idle = withinBudget(t, 'a tick with nothing due', () => passOwed(db, later), BUDGET_IDLE.tick, { batch: 20 });
 
   const before = yardstick();
   const today = cpuLowest(() => readToday(db, input.now, deps));
@@ -74,7 +81,7 @@ test('a tick with nothing due costs under 1 ms; a full pass on 200 tasks is with
   const fullOn = cpuLowest(() => pass(db, input.now, on));
   const onAfter = yardstick();
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudge_deliveries WHERE channel = 'home_assistant'").get().n, 0, 'nothing new was said: nothing is owed');
-  const delivering = withinBudget(t, 'delivering with nothing owed', () => deliver(db, later, on), 1, { quiet: 0.035 });
+  const delivering = withinBudget(t, 'delivering with nothing owed', () => deliver(db, later, on), BUDGET_IDLE.deliver, { batch: 20 });
   console.log(`nudges, Home Assistant on: full pass ${fullOn.lowest.toFixed(1)} ms; delivering with nothing owed ${delivering.lowest.toFixed(3)} ms (lowest of nine)`);
   reportBudget(t, `a full pass, Home Assistant on (Today ${today.lowest.toFixed(1)} ms)`, fullOn, judgeBudget({ ms: fullOn.lowest, budget: (scale) => Math.min(today.lowest * 1.5 + 5 * scale, today.lowest * FULL_OVER_TODAY * REGRESSION), yardstick: [onBefore, onAfter], ratio: true }));
 });

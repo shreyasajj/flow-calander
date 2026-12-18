@@ -40,12 +40,19 @@ const PLAN_DEPS = { getSettings: () => SETTINGS, refreshSeries: () => 0, makeId:
  * is the plan's ceiling, 0.2 ms over.
  */
 const BUDGET = {
-  planInput: 0.65, // planInput with 300 events, 200 at 40 places, ms (measured 0.43)
-  ways: 0.09, // waysOf on 300 events, ms (measured 0.06; ceiling 0.5)
+  // planInput with 300 events, 200 at 40 places (measured 0.43). Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call, each of
+  // the three taken in turn: 0.4202, 0.4246, 0.4281, 0.4235, 0.4312, 0.4328; by the rule 0.65, unchanged.
+  planInput: 0.65,
+  // waysOf on 300 events (measured 0.06 one call at a time; ceiling 0.5). Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call:
+  // 0.0383, 0.0409, 0.0432, 0.0430, 0.0427, 0.0437; by the rule 0.066 (it was 0.09).
+  ways: 0.066,
   today: 0.2, // what places add to Today, ms (measured 0; ceiling 0.2)
   set: 7.8, // a place set with 500 events ahead at it, ms (measured 5.2; ceiling 305)
   sync: 2.6, // a sync apply of 500 events with locations, ms (measured 1.71)
-  list: 0.26, // the list of 40 places with 500 located events ahead, ms (measured 0.17; 19.6 ms of wall time when each place folded every location)
+  // The list of 40 places with 500 located events ahead (measured 0.17 one call at a time; 19.6 ms of wall
+  // time when each place folded every location). Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call: 0.1665, 0.1591,
+  // 0.1687, 0.1632, 0.1740, 0.1611; by the rule 0.27 (it was 0.26).
+  list: 0.27,
 };
 
 /** The lowest of `runs` readings of each of `fns`, taken in turn after one of each to warm up. → [ms…] */
@@ -96,7 +103,11 @@ test('planInput with 300 events, 200 at 40 places, is within its budget, read ag
   typed.db.prepare('DELETE FROM places').run();
   assert.ok(planInput(placed.db, placed.now, PLAN_DEPS).busy.filter((b) => b.type === 'travel').length > 200, 'the ways are read');
   const before = yardstick();
-  const [off, hand, on] = inTurn([plain, typed, placed].map((w) => () => planInput(w.db, w.now, PLAN_DEPS)));
+  // Read in batches of twenty (Phase 13 B1): each reading is twenty calls, divided by twenty.
+  const BATCH = 20;
+  const [off, hand, on] = inTurn([plain, typed, placed].map((w) => () => {
+    for (let i = 0; i < BATCH; i++) planInput(w.db, w.now, PLAN_DEPS);
+  })).map((ms) => ms / BATCH);
   const after = yardstick();
   reportBudget(t, `planInput with places (none: ${off.toFixed(3)} ms, ${(on / off).toFixed(3)} times; typed by hand: ${hand.toFixed(3)} ms, ${(on / hand).toFixed(3)} times)`, { lowest: on, median: on },
     judgeBudget({ ms: on, budget: (scale) => BUDGET.planInput * scale, yardstick: [before, after] }));
@@ -107,7 +118,7 @@ test('waysOf on 300 events, 200 at 40 places, is within its budget', (t) => {
   const events = db.prepare('SELECT id, start_ts, end_ts, travel_before_minutes, travel_after_minutes, location, travel_set FROM events').all();
   const places = new Map(db.prepare('SELECT * FROM places').all().map((p) => [p.key, p]));
   assert.equal(waysOf(events, places).size, 300);
-  withinBudget(t, 'waysOf on 300 events', () => waysOf(events, places), BUDGET.ways);
+  withinBudget(t, 'waysOf on 300 events', () => waysOf(events, places), BUDGET.ways, { batch: 20 });
 });
 
 test('Today with places is within its budget of Today without', (t) => {
@@ -163,5 +174,5 @@ test('the list of 40 places with 500 located events ahead is within its budget',
   const list = listPlaces(db, now);
   assert.equal(list.places.length, 40);
   assert.equal(list.places.reduce((sum, p) => sum + p.events_ahead, 0), 500);
-  withinBudget(t, 'the list of 40 places with 500 located events ahead', () => listPlaces(db, now), BUDGET.list);
+  withinBudget(t, 'the list of 40 places with 500 located events ahead', () => listPlaces(db, now), BUDGET.list, { batch: 20 });
 });

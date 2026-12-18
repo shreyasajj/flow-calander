@@ -1411,7 +1411,8 @@ const banner = () => {
  */
 export { banner as notJudgedBanner, notJudged };
 export function reportBudget(t, what, { lowest, median }, verdict, { strict = process.env.PERF_STRICT === '1', log = console.log } = {}) {
-  const read = `${what}: lowest ${lowest.toFixed(2)} ms of CPU (median ${median.toFixed(2)}), limit ${verdict.limit.toFixed(1)} ms at scale ${verdict.scale.toFixed(2)}`;
+  const ms = (x) => x.toFixed(x < 1 ? 4 : 2);
+  const read = `${what}: lowest ${ms(lowest)} ms of CPU (median ${ms(median)}), limit ${verdict.limit.toFixed(verdict.limit < 1 ? 4 : 1)} ms at scale ${verdict.scale.toFixed(2)}`;
   if (verdict.verdict === 'not_judged') {
     const said = `NOT JUDGED: ${read}; ${verdict.why}`;
     if (strict) assert.fail(`${said} (PERF_STRICT=1)`);
@@ -1435,14 +1436,16 @@ export const limitOf = (budget, quiet = Infinity) => (scale) => Math.min(budget,
 /**
  * Measure `fn` (lowest of nine) between two readings of the yardstick and judge it against `budget`
  * (ms on the quiet machine; with `quiet`, the case's recorded quiet cost, as limitOf says; or a
- * function of the scale for a budget that is a ratio). → { lowest, median, judged }
+ * function of the scale for a budget that is a ratio). With `batch` (a cost under half a
+ * millisecond, Phase 13 B1), each reading times `batch` calls and the per-call cost is judged
+ * (cpuLowestOf). `clock`, `yard` and `base` are for the tests of this helper. → { lowest, median, judged }
  */
-export function withinBudget(t, what, fn, budget, { runs = 9, quiet } = {}) {
-  const before = yardstick();
-  const m = cpuLowest(fn, runs);
-  const after = yardstick();
+export function withinBudget(t, what, fn, budget, { runs = 9, quiet, batch, clock = threadCpu, yard = yardstick, base = YARDSTICK_MS } = {}) {
+  const before = yard();
+  const m = batch ? cpuLowestOf(fn, { batch, runs, clock }) : cpuLowest(fn, runs, clock);
+  const after = yard();
   const limit = typeof budget === 'function' ? budget : limitOf(budget, quiet);
-  const judged = reportBudget(t, what, m, judgeBudget({ ms: m.lowest, budget: limit, yardstick: [before, after], quiet }));
+  const judged = reportBudget(t, what, m, judgeBudget({ ms: m.lowest, budget: limit, yardstick: [before, after], base, quiet }));
   return { ...m, judged };
 }
 
