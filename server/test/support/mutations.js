@@ -1468,6 +1468,15 @@ export const MUTATIONS = {
     rules: ['PL1 nothing remembered, nothing different'],
     alone: 'PL1',
   },
+  // PL6a: the input from a database with the ways remembered is the twin's with them typed; a planner
+  // input that reads no remembered way differs wherever a case has one.
+  'the planner\'s input reads no remembered way': {
+    file: 'places-room.test.js',
+    edits: [['src/scheduler.js', '  const ways = waysOf(events, placesInUse(db));', '  const ways = waysOf(events, new Map());']],
+    must: [ROOM_12A],
+    rules: ['PL6a remembered equals typed'],
+    alone: 'PL6a',
+  },
   'an unattended event\'s place is hinted': {
     file: 'today.test.js',
     edits: [['src/scheduler.js', '...eventTravel(events, ways)],',
