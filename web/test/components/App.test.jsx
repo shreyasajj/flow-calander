@@ -3057,7 +3057,9 @@ describe('<App> a day two signals started (Phase 12b, can.signals)', () => {
     const { data, at } = sensorStarted();
     const server = installFakeServer({ data, routes: { 'POST /journal/j7/undo': () => { notStarted(data); return { ok: true }; } } });
     render(<App />);
-    const said = (await line(at)).closest('[role="status"]');
+    // The sentence is the live region; Undo sits beside it on the line.
+    const said = (await line(at)).closest('.today-started');
+    expect(within(said).getByRole('status')).toHaveTextContent(/from two signals$/);
     expect(screen.getAllByText(/from two signals/)).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
     await userEvent.click(within(said).getByRole('button', { name: 'Undo' }));
