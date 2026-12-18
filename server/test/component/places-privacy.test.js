@@ -7,6 +7,7 @@
 // server's own output. Last, the place is cleared, then everything, and every table is scanned.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, quiet, waitFor } from '../support/server.js';
@@ -180,6 +181,10 @@ test('PL12: a clear of one place leaves its text only where events are; all with
   const all = await post('/places/clear', { all: true, locations: true });
   assert.equal(all.status, 200);
   assert.deepEqual(scan(), [], 'no column of any table holds any marker');
+  // Nor the file's bytes: deleted text is overwritten (secure_delete) and the write-ahead log is
+  // checkpointed and emptied by the clear, so no unused page or log frame still holds it.
+  const bytes = ['flow.db', 'flow.db-wal'].map((f) => path.join(server.dataDir, f)).filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f).toString('latin1'));
+  for (const marker of MARKERS) assert.ok(bytes.every((b) => !b.includes(marker)), `${marker} is in the database file`);
   assert.equal((await server.api('/places')).data.enabled, false);
   assert.equal((await sync()).status, 200);
   assert.deepEqual(scan(), [], 'the next sync stores none');

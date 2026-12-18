@@ -157,6 +157,8 @@ export function setPlace(db, now, deps, body, who) {
  * every image of a removed place in the journal, and with `locations` the location key of every
  * event's image (removed: an undo of an older act then compares and restores no location). A line whose only images were of
  * a removed place can no longer be taken back. Then one replan. Nothing to clear: nothing written.
+ * With `locations`, the write-ahead log is then checkpointed and emptied (outside any transaction;
+ * with db.js's secure_delete, no unused page or log frame keeps a location).
  * → { ok: true, removed, schedule, journal }, and for one place `changed_events` (the events ahead at it
  * with nothing stated, which went by it); throws PlaceError.
  */
@@ -165,7 +167,7 @@ export function clearPlaces(db, now, deps, body, who) {
   const all = body.all === true && body.key === undefined && (body.locations === undefined || typeof body.locations === 'boolean');
   if (!one && !all) throw new PlaceError('invalid_request', 'Give the key of a place, or all: true', 400, { key: 'required' });
   const locations = all && body.locations === true;
-  return db.transaction(() => {
+  const out = db.transaction(() => {
     const keys = (one ? db.prepare('SELECT key FROM places WHERE key = ?').all(body.key) : db.prepare('SELECT key FROM places').all()).map((r) => r.key);
     const said = one ? { changed_events: keys.length ? eventsAt(db, keys[0], now).filter((e) => !e.travel_set).length : 0 } : {};
     const located = locations ? db.prepare('SELECT COUNT(*) AS n FROM events WHERE location IS NOT NULL').get().n : 0;
@@ -184,7 +186,12 @@ export function clearPlaces(db, now, deps, body, who) {
     const schedule = link(replan(db, 'place.changed', now, deps, { inputsChanged: true }));
     return { ok: true, removed: keys.length, ...said, schedule, journal };
   })();
+  if (locations && !db.inTransaction) forgetFreed(db);
+  return out;
 }
+
+/** The write-ahead log copied into the database and emptied, so its frames hold nothing cleared. */
+export const forgetFreed = (db) => db.pragma('wal_checkpoint(TRUNCATE)');
 
 /** The journal's images of the removed places removed (and with `locations`, the location key of every event image). */
 function scrub(db, keys, locations) {

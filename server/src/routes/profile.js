@@ -6,6 +6,7 @@
 // (Decision 13), in the same transaction. Full sign-in only: no token scope reaches these routes.
 import { readProfile, writeProfile, profileValues, ProfileError, SHAPE_KEYS } from '../profile.js';
 import { readPlan } from '../plan-store.js';
+import { forgetFreed } from '../places-store.js';
 
 const invalid = (res, fields) => res.status(400).json({ error: `Invalid ${Object.keys(fields)[0] || 'request'}`, code: 'invalid_request', fields });
 
@@ -41,6 +42,7 @@ export function installProfile(app, { db, replan, now, clearPlaces }) {
       if (!(e instanceof ProfileError)) throw e;
       return invalid(res, e.fields);
     }
+    if (cleared) forgetFreed(db);
     // From scratch only when a value that shapes the plan is now different: stating the value a key
     // already had ("Not now" on the offer) keeps every block where it is.
     const after = readProfile(db);

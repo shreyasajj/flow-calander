@@ -13,6 +13,9 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 
 export const db = new Database(path.join(DATA_DIR, 'flow.db'));
 db.pragma('journal_mode = WAL');
+// What is deleted is overwritten, not left in unused pages (a clear of where events are, Phase 12a,
+// is removed for real; places-store.js clearPlaces also empties the write-ahead log).
+db.pragma('secure_delete = ON');
 // Foreign keys are enforced (better-sqlite3's default too; said here so no one has to know that).
 db.pragma('foreign_keys = ON');
 // Throws (and so stops startup) when the database is from a newer Flow or a migration fails. The
