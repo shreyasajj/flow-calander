@@ -37,6 +37,10 @@ export function describeDays(db, now, { day, count = 1 } = {}) {
   const today = dayOf(now, rollover);
   const model = readDayModel(db);
   const started = db.prepare('SELECT started_at, start_source FROM day_state WHERE day = ?');
+  // Phase 12b: a day two devices started says how to undo that start, while its line can still be undone.
+  const undoOf = db.prepare(`SELECT j.id FROM journal j JOIN journal_changes c ON c.entry_id = j.id
+    WHERE j.verb = 'day.start' AND j.actor = 'system' AND j.undoable = 1 AND j.undone_at IS NULL AND c.tbl = 'day_state' AND c.row_id = ?
+    ORDER BY j.ts DESC, j.rowid DESC LIMIT 1`);
   const days = [];
   let name = day ?? today;
   for (let i = 0; i < count; i++) {
@@ -57,11 +61,15 @@ export function describeDays(db, now, { day, count = 1 } = {}) {
       extra_windows: model.extra[name] ?? [],
       busy: expandBusy(model, { sleep }, from, to),
       sleep: sleep ? { from: bed, to: bed + sleep.minutes * MIN } : null,
+      ...(state?.start_source === SIGNALS_SOURCE ? startUndo(undoOf.get(name)) : {}),
     });
     name = dayOf(to, rollover);
   }
   return { today, shape, days };
 }
+
+/** `start_undo` of a day two devices started, when its line can still be undone; nothing otherwise. */
+const startUndo = (line) => (line ? { start_undo: line.id } : {});
 
 /** Who started the day: the button in the app, a spoken "I'm awake", the phone's widget. A caller may send these. */
 export const START_SOURCES = ['button', 'voice', 'widget'];

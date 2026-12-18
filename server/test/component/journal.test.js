@@ -223,6 +223,8 @@ const WRITES = {
   'POST /places/clear': { leaves: 'act', verb: 'place.clear', call: () => send('POST', '/places/clear', { key: 'mill lane' }) },
   // Phase 12b: a reading is not the owner's data and keeps no image (a start it causes is an act of its own).
   'POST /signals': { leaves: 'none', call: () => send('POST', '/signals', { signals: [{ key: 'presence.home', value: 'home' }] }) },
+  'POST /signals/doubt': { leaves: 'none', call: () => send('POST', '/signals/doubt', { key: 'presence.home' }) },
+  'POST /signals/clear': { leaves: 'none', call: () => send('POST', '/signals/clear', {}) },
   'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
   'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },
 };

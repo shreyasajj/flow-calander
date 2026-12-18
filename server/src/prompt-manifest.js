@@ -36,6 +36,7 @@ export const NEVER = [
   'What Flow says about the last seven days',
   'The description or place of a task or an event',
   'Where your events are, and the ways there Flow remembers',
+  'Where you are and what sensors said',
   'Attendees and addresses',
   'Any other thought you said',
   'Recent changes',

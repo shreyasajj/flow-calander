@@ -110,6 +110,24 @@ test('the second part, against Flow: a notify token reaches the one route, for w
   assert.equal(wrong.code, 1, 'a say token given as the notify token fails');
 });
 
+test('the fourth part, against Flow: a signals token, every key and value sent as dry, a time in seconds refused, status out of reach; it stores nothing (Phase 12b)', async () => {
+  const signals = await createToken(['signals']);
+  const run4 = await runCheck(server.url, undefined, { FLOW_SIGNALS_TOKEN: signals, FLOW_TOKEN: undefined });
+  assert.equal(run4.code, 0, run4.stdout + run4.stderr);
+  const steps = run4.stdout.split('\n').filter((l) => /^(ok|FAILED)\b/.test(l));
+  assert.equal(steps.length, 12, run4.stdout);
+  assert.ok(steps.every((l) => l.startsWith('ok')), run4.stdout);
+  assert.match(run4.stdout, /presence\.home home: 200/);
+  assert.match(run4.stdout, /a time in seconds is refused: 400 \(milliseconds expected\)/);
+  assert.match(run4.stdout, /status is out of reach of a signals token: 403/);
+  assert.match(run4.stdout, /nothing was stored/i);
+  assert.ok(!run4.stdout.includes(signals) && !run4.stderr.includes(signals));
+  assert.deepEqual((await server.api('/signals')).data, { readings: [] }, 'it stored nothing');
+  // A token without the scope fails the part.
+  const wrong = await runCheck(server.url, undefined, { FLOW_SIGNALS_TOKEN: await createToken(['read']), FLOW_TOKEN: undefined });
+  assert.equal(wrong.code, 1);
+});
+
 test('the third part, against a fake Home Assistant: what it answered, and what the owner should see; the fake proves the script, not Home Assistant', async () => {
   const HA_TOKEN = 'eyJ.ha-check.fake-token';
   const ha = await fakeHomeAssistant({ token: HA_TOKEN });

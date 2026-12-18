@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { startServer, clearSeed } from '../support/server.js';
+import { startServer, clearSeed, quiet } from '../support/server.js';
 import { pinnedClock } from '../support/clock.js';
 import { expressRoutes, registeredRoutes } from '../support/routes.js';
 
@@ -254,5 +254,138 @@ describe('the day started by two devices', () => {
   test('the route refuses signals as a source', async () => {
     const r = await server.api('/day/start', { method: 'POST', body: { source: 'signals' } });
     assert.deepEqual([r.status, r.data.fields], [400, { source: 'invalid' }]);
+  });
+});
+
+// ---------- B5: what Flow knows, That's wrong, Clear, and what the page needs ----------
+
+describe('what Flow knows: the list, That\'s wrong, Clear, status, can and the day', () => {
+  const KEY_NAMES = ['presence.home', 'bed.occupied', 'phone.charging', 'phone.active', 'computer.active'];
+  let s;
+  let token;
+  const beside = (fn) => {
+    const db = new Database(path.join(s.dataDir, 'flow.db'));
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  };
+  const tell = (entries, as = token) => s.api('/signals', { method: 'POST', auth: false, headers: { Authorization: `Bearer ${as}` }, body: { signals: entries } });
+  const page = (p, body) => s.api(p, body === undefined ? {} : { method: 'POST', body });
+  before(async () => {
+    s = await startServer({ ...pinnedClock(AT), APP_PASSWORD: PASSWORD, RATE_LIMIT_PER_MINUTE: '100000' }, { dayShape: true });
+    await clearSeed(s);
+    const open = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
+    assert.equal((await s.api('/settings', { method: 'PUT', body: { workHours: open, personalHours: open } })).status, 200);
+    token = (await s.api('/tokens', { method: 'POST', body: { name: 'Kitchen display', scopes: ['signals'] } })).data.token;
+  });
+  after(async () => {
+    await s?.stop();
+  });
+  beforeEach(() => beside((db) => {
+    db.prepare('DELETE FROM signals').run();
+    db.prepare('DELETE FROM day_state').run();
+    db.prepare("DELETE FROM kv WHERE key = 'signals_start_day'").run();
+  }));
+
+  test('the three routes\' shapes and refusals', async () => {
+    assert.deepEqual((await page('/signals')).data, { readings: [] });
+    await tell([{ key: 'presence.home', value: 'away', observed_at: AT - 5 * MIN }]);
+    const list = (await page('/signals')).data;
+    assert.deepEqual(list, { readings: [{ key: 'presence.home', value: 'away', since: AT - 5 * MIN, observed_at: AT - 5 * MIN, expires_at: AT - 5 * MIN + 12 * 60 * MIN, fresh: true, doubted: false, from: 'Kitchen display', said: 'Away since 7:25 AM' }] });
+    const doubted = await page('/signals/doubt', { key: 'presence.home' });
+    assert.deepEqual([doubted.status, doubted.data], [200, { ok: true, reading: { ...list.readings[0], fresh: false, doubted: true } }]);
+    assert.deepEqual([(await page('/signals/doubt', { key: 'bed.occupied' })).status, (await page('/signals/doubt', { key: 'bed.occupied' })).data.code], [404, 'not_found']);
+    const odd = await page('/signals/doubt', { key: 'motion.home' });
+    assert.deepEqual([odd.status, odd.data.code, odd.data.fields], [400, 'invalid_request', { key: 'unknown' }]);
+    const cleared = await page('/signals/clear', {});
+    assert.deepEqual([cleared.status, cleared.data], [200, { ok: true, removed: 1 }]);
+    assert.deepEqual((await page('/signals')).data, { readings: [] });
+    // No journal line for any of them.
+    const { data: journal } = await s.api('/journal');
+    assert.ok(!journal.entries.some((l) => /signal|reading|sensor/i.test(`${l.verb} ${l.summary}`)), JSON.stringify(journal.entries.slice(0, 3)));
+  });
+
+  test('S-12: a wrong reading, corrected, is unknown at once: it is no evidence', async () => {
+    await tell(['bed.occupied', 'computer.active'].map((key) => ({ key, value: key === 'bed.occupied' ? 'on' : 'off', observed_at: AT - 6 * 60 * MIN })));
+    await tell([{ key: 'bed.occupied', value: 'off', observed_at: AT - 3 * MIN }]);
+    await page('/signals/doubt', { key: 'bed.occupied' });
+    await tell([{ key: 'computer.active', value: 'on', observed_at: AT }]);
+    assert.deepEqual(beside((db) => db.prepare('SELECT * FROM day_state').all()), []);
+    const bed = (await page('/signals')).data.readings.find((r) => r.key === 'bed.occupied');
+    assert.deepEqual([bed.fresh, bed.doubted], [false, true]);
+  });
+
+  test('SG10: after Clear the table and the write-ahead log are empty', async () => {
+    await tell(KEY_NAMES.map((key) => ({ key, value: key === 'presence.home' ? 'home' : 'on' })));
+    assert.equal((await page('/signals/clear', {})).data.removed, 5);
+    assert.equal(beside((db) => db.prepare('SELECT COUNT(*) AS n FROM signals').get().n), 0);
+    // The server writes its own bookkeeping between requests, so the log is read for what it holds: no
+    // key name remains in the database file or its write-ahead log (secure_delete overwrote the pages).
+    const bytes = ['flow.db', 'flow.db-wal'].map((f) => path.join(s.dataDir, f)).filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f).toString('latin1'));
+    for (const k of KEY_NAMES) assert.ok(bytes.every((b) => !b.includes(k)), k);
+  });
+
+  test('status counts and names nothing; can says signals', async () => {
+    await tell([{ key: 'presence.home', value: 'away' }, { key: 'bed.occupied', value: 'off', observed_at: AT - 13 * 60 * MIN }]);
+    const { data } = await s.api('/status');
+    assert.deepEqual(data.signals, { fresh: 1, stale: 1 });
+    for (const k of KEY_NAMES) assert.ok(!JSON.stringify(data).includes(k), k);
+    assert.equal((await s.api('/today')).data.can.signals, true);
+    // A read token sees the two counts.
+    const read = (await s.api('/tokens', { method: 'POST', body: { name: 'Wall clock', scopes: ['read'] } })).data.token;
+    assert.deepEqual((await s.api('/status', { auth: false, headers: { Authorization: `Bearer ${read}` } })).data.signals, { fresh: 1, stale: 1 });
+  });
+
+  test('the day says how to undo a sensor\'s start, and stops saying it once undone or replaced', async () => {
+    const start = async () => {
+      await tell(['bed.occupied', 'computer.active'].map((key) => ({ key, value: key === 'bed.occupied' ? 'on' : 'off', observed_at: AT - 6 * 60 * MIN })));
+      await tell([{ key: 'bed.occupied', value: 'off', observed_at: AT - 4 * MIN }, { key: 'computer.active', value: 'on', observed_at: AT - MIN }]);
+      return (await s.api('/day')).data.days[0];
+    };
+    const day = await start();
+    assert.equal(day.start_source, 'signals');
+    const line = (await s.api('/journal')).data.entries.find((l) => l.verb === 'day.start');
+    assert.equal(day.start_undo, line.id);
+    assert.equal(line.summary, 'Day started at 7:29 AM, from two signals');
+    assert.equal((await s.api(`/journal/${line.id}/undo`, { method: 'POST', body: {} })).status, 200);
+    const undone = (await s.api('/day')).data.days[0];
+    assert.deepEqual([undone.start_source, 'start_undo' in undone], [null, false]);
+    // Replaced by the owner's start: the day is the owner's, and says nothing of undoing a sensor.
+    beside((db) => db.prepare("DELETE FROM kv WHERE key = 'signals_start_day'").run());
+    beside((db) => db.prepare('DELETE FROM signals').run());
+    assert.equal((await start()).start_source, 'signals');
+    assert.equal((await s.api('/day/start', { method: 'POST', body: {} })).data.already_started, false);
+    const owners = (await s.api('/day')).data.days[0];
+    assert.deepEqual([owners.start_source, 'start_undo' in owners], ['button', false]);
+    // A day not started by readings never has it.
+    assert.ok((await s.api('/day?count=3')).data.days.slice(1).every((d) => !('start_undo' in d)));
+  });
+
+  test('SG8: with a start made and presence away, no outward surface holds a key name, and the token is told two counts', async () => {
+    await tell(['bed.occupied', 'computer.active'].map((key) => ({ key, value: key === 'bed.occupied' ? 'on' : 'off', observed_at: AT - 6 * 60 * MIN })));
+    const reply = await tell([{ key: 'bed.occupied', value: 'off', observed_at: AT - 4 * MIN }, { key: 'computer.active', value: 'on', observed_at: AT - MIN }, { key: 'presence.home', value: 'away' }]);
+    assert.deepEqual(reply.data, { ok: true, accepted: 3, ignored: 0 });
+    assert.equal(beside((db) => db.prepare('SELECT start_source FROM day_state').get()?.start_source), 'signals');
+    const { data: { event } } = await s.api('/events', { method: 'POST', body: { title: 'Dentist', start_ts: AT + 40 * MIN, end_ts: AT + 100 * MIN, travel_before_minutes: 30 } });
+    await quiet(s);
+    const surfaces = {
+      nudges: beside((db) => db.prepare('SELECT title, body, detail FROM nudges').all()),
+      journal: (await s.api('/journal?limit=200')).data.entries.map((l) => l.summary),
+      brief: (await s.api('/briefing')).data,
+      say: (await s.api('/say', { method: 'POST', body: { text: "what's my plan today" } })).data,
+      today: (await s.api('/today')).data,
+      day: (await s.api('/day')).data,
+      status: (await s.api('/status')).data,
+      feed: await (await fetch(`${s.url}/api/feed/${(await s.api('/feed-info')).data.token}`)).text(),
+      log: s.logs.join(''),
+    };
+    for (const [where, what] of Object.entries(surfaces)) {
+      const text = typeof what === 'string' ? what : JSON.stringify(what);
+      for (const k of KEY_NAMES) assert.ok(!text.includes(k), `${k} in ${where}`);
+    }
+    assert.deepEqual(surfaces.status.signals, { fresh: 3, stale: 0 });
+    await s.api(`/events/${event.id}`, { method: 'DELETE' });
   });
 });

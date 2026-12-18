@@ -5,11 +5,12 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { takeSignals, pruneSignals, SignalError } from '../../src/signals-store.js';
+import { takeSignals, pruneSignals, SignalError, doubtSignal, clearSignals } from '../../src/signals-store.js';
 import { writeProfile } from '../../src/profile.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { replan, startMyDay } from '../../src/scheduler.js';
@@ -18,7 +19,7 @@ import { installGuard } from '../../src/autonomy.js';
 import { GUARDS } from '../../src/journal.js';
 import { undo } from '../../src/undo.js';
 import { ids } from '../support/plan-corpus.js';
-import { readSignals, freshOf, awayNow, signalsStatus } from '../../src/signals-read.js';
+import { readSignals, freshOf, awayNow, signalsStatus, listSignals } from '../../src/signals-read.js';
 import { SIGNAL_TTL_MS, KEPT_AFTER_MS, startedWords } from '../../src/signals.js';
 
 const MIN = 60 * 1000;
@@ -135,7 +136,7 @@ test('signals-read imports nothing that acts; the planner names no signals modul
   assert.deepEqual(importsOf('signals-read.js'), ['./signals.js']);
   // The store writes readings (and, once two devices agree, starts the day through the scheduler).
   for (const name of importsOf('signals-store.js')) assert.ok(['./signals.js', './signals-read.js', './scheduler.js', './day.js', './profile.js', './plan-store.js'].includes(name), name);
-  assert.deepEqual(importsOf('routes/signals.js'), ['../signals-store.js']);
+  assert.deepEqual(importsOf('routes/signals.js'), ['../signals-store.js', '../signals-read.js']);
   // No module of the planner, the scheduler or the nudges imports a signals module but the reader.
   for (const file of fs.readdirSync(SRC_DIR).filter((f) => f.endsWith('.js') && !f.startsWith('signals'))) {
     const found = importsOf(file).filter((i) => /signals/.test(i));
@@ -286,3 +287,68 @@ test('the owner\'s start on a sensor-started day replaces time and source and pl
     w.done();
   }
 });
+
+// ---------- B5: what Flow knows, That's wrong, Clear ----------
+
+test('SG5: That\'s wrong holds through a refresh and ends at a change; a doubted reading is neither evidence nor quiet', () => {
+  const db = fresh();
+  takeSignals(db, NOW - 2 * H, {}, { signals: [{ key: 'presence.home', value: 'home' }, { key: 'bed.occupied', value: 'on' }] }, SRC);
+  takeSignals(db, NOW - MIN, {}, { signals: [{ key: 'presence.home', value: 'away' }, { key: 'bed.occupied', value: 'off' }] }, SRC);
+  assert.equal(awayNow(db, NOW), true);
+  const out = doubtSignal(db, NOW, { key: 'presence.home' });
+  assert.deepEqual([out.ok, out.reading.key, out.reading.doubted, out.reading.fresh], [true, 'presence.home', true, false]);
+  doubtSignal(db, NOW, { key: 'bed.occupied' });
+  assert.equal(awayNow(db, NOW), false, 'not quiet');
+  assert.deepEqual(freshOf(db, NOW).map((r) => r.key), [], 'not evidence: not fresh');
+  // A refresh of the same value keeps the doubt.
+  takeSignals(db, NOW + MIN, {}, { signals: [{ key: 'presence.home', value: 'away' }] }, SRC);
+  assert.equal(awayNow(db, NOW + MIN), false);
+  // A change lifts it: home is believed; and away again, believed.
+  takeSignals(db, NOW + 2 * MIN, {}, { signals: [{ key: 'presence.home', value: 'home' }] }, SRC);
+  takeSignals(db, NOW + 3 * MIN, {}, { signals: [{ key: 'presence.home', value: 'away' }] }, SRC);
+  assert.equal(awayNow(db, NOW + 3 * MIN), true);
+  // A key with no row is not found; a key not in the list, or no key, is refused; nothing is written.
+  assert.throws(() => doubtSignal(db, NOW, { key: 'phone.active' }), (e) => e instanceof SignalError && e.status === 404 && e.code === 'not_found');
+  for (const body of [{ key: 'motion.home' }, {}, null, { key: 'presence.home', extra: 1 }]) {
+    assert.throws(() => doubtSignal(db, NOW, body), (e) => e instanceof SignalError && e.status === 400 && e.code === 'invalid_request', JSON.stringify(body));
+  }
+});
+
+test('Clear empties the table, and says how many it removed', () => {
+  const db = fresh();
+  assert.deepEqual(clearSignals(db), { ok: true, removed: 0 });
+  takeSignals(db, NOW, {}, { signals: [{ key: 'presence.home', value: 'home' }, { key: 'bed.occupied', value: 'on' }] }, SRC);
+  assert.deepEqual(clearSignals(db), { ok: true, removed: 2 });
+  assert.deepEqual(rows(db), []);
+});
+
+test('SG10: Clear on a database in WAL mode leaves the write-ahead log empty', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-signals-clear-'));
+  try {
+    const db = new Database(path.join(dir, 'flow.db'));
+    db.pragma('journal_mode = WAL');
+    migrate(db, MIGRATIONS);
+    takeSignals(db, NOW, {}, { signals: [{ key: 'presence.home', value: 'away' }] }, SRC);
+    assert.ok(fs.statSync(path.join(dir, 'flow.db-wal')).size > 0);
+    clearSignals(db);
+    assert.equal(fs.statSync(path.join(dir, 'flow.db-wal')).size, 0);
+    db.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the list: every row in key order, whether fresh, who sent it and what it says', () => {
+  const db = fresh();
+  assert.deepEqual(listSignals(db, NOW), { readings: [] });
+  db.prepare("INSERT INTO api_tokens (id, name, hash, scopes, created_at) VALUES ('t1', 'Kitchen display', 'h', '[\"signals\"]', 1)").run();
+  takeSignals(db, NOW - 13 * H, {}, { signals: [{ key: 'computer.active', value: 'off' }] }, { source: 'token:gone' });
+  takeSignals(db, NOW - H, {}, { signals: [{ key: 'presence.home', value: 'home' }] }, { source: 'session' });
+  takeSignals(db, NOW - MIN, {}, { signals: [{ key: 'bed.occupied', value: 'off' }] }, SRC);
+  assert.deepEqual(listSignals(db, NOW).readings, [
+    { key: 'presence.home', value: 'home', since: NOW - H, observed_at: NOW - H, expires_at: NOW - H + SIGNAL_TTL_MS, fresh: true, doubted: false, from: 'this page', said: 'Home since 6:30 AM' },
+    { key: 'bed.occupied', value: 'off', since: NOW - MIN, observed_at: NOW - MIN, expires_at: NOW - MIN + SIGNAL_TTL_MS, fresh: true, doubted: false, from: 'Kitchen display', said: 'Out of bed since 7:29 AM' },
+    { key: 'computer.active', value: 'off', since: NOW - 13 * H, observed_at: NOW - 13 * H, expires_at: NOW - H, fresh: false, doubted: false, from: 'a token no longer kept', said: 'Computer not in use since Sun 6:30 PM' },
+  ]);
+});
+

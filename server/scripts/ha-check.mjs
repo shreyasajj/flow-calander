@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Checks the Home Assistant set-up in up to three parts, each run when its settings are given:
+// Checks the Home Assistant set-up in up to four parts, each run when its settings are given:
 //
 // 1. Voice (docs/HOME_ASSISTANT.md §2.1): sends Flow what Home Assistant's rest_command sends and
 //    checks each answer, without Home Assistant.
@@ -16,6 +16,10 @@
 //    last character changed) to see that Home Assistant refuses it. Home Assistant may log that as a
 //    failed login and notify about it, and with `ip_ban_enabled` and a `login_attempts_threshold` of 1
 //    it bans this machine's address (review L8): it says so before it runs.
+// 4. Sensors in (Phase 12b, §6): what a signals token may send, against Flow. Every key and value is sent
+//    with dry: true (checked and counted, never stored), one time in seconds to see it refused, and one
+//    read of the status to see it out of reach. It stores nothing.
+//      … FLOW_SIGNALS_TOKEN=flow_… (with FLOW_URL)
 //
 // Exits 1 when a step fails, 2 when nothing is configured. It never prints a token.
 import { randomUUID } from 'node:crypto';
@@ -26,14 +30,16 @@ import {
 const url = (process.env.FLOW_URL ?? '').replace(/\/+$/, '');
 const token = process.env.FLOW_TOKEN ?? '';
 const notifyToken = process.env.FLOW_NOTIFY_TOKEN ?? '';
+const signalsToken = process.env.FLOW_SIGNALS_TOKEN ?? '';
 const ha = { url: process.env.HA_URL ?? '', token: process.env.HA_TOKEN ?? '', service: process.env.HA_SERVICE ?? '', speaker: process.env.HA_SPEAKER ?? '', tts: process.env.HA_TTS ?? '' };
 const thought = process.env.HA_CHECK_TEXT || 'Home Assistant check: remember to water the plants';
 const wrongToken = process.env.HA_CHECK_WRONG_TOKEN === '1';
 const voice = Boolean(url && token);
 const relay = Boolean(url && notifyToken);
 const home = Boolean(ha.url && ha.token && ha.service);
-if (!voice && !relay && !home) {
-  console.error('Usage: FLOW_URL=http://flow.lan:3000 FLOW_TOKEN=flow_… [FLOW_NOTIFY_TOKEN=flow_…] node server/scripts/ha-check.mjs');
+const sensors = Boolean(url && signalsToken);
+if (!voice && !relay && !home && !sensors) {
+  console.error('Usage: FLOW_URL=http://flow.lan:3000 FLOW_TOKEN=flow_… [FLOW_NOTIFY_TOKEN=flow_…] [FLOW_SIGNALS_TOKEN=flow_…] node server/scripts/ha-check.mjs');
   console.error('   or: HA_URL=http://homeassistant.local:8123 HA_TOKEN=… HA_SERVICE=mobile_app_… node server/scripts/ha-check.mjs');
   process.exit(2);
 }
@@ -141,6 +147,26 @@ const relaySteps = [
   }],
 ];
 
+/** The keys and values Flow takes (src/signals.js KEYS), each sent as dry: nothing is stored. */
+const SIGNALS = [['presence.home', 'home'], ['presence.home', 'away'], ['bed.occupied', 'on'], ['bed.occupied', 'off'], ['phone.charging', 'on'], ['phone.charging', 'off'],
+  ['phone.active', 'on'], ['phone.active', 'off'], ['computer.active', 'on'], ['computer.active', 'off']];
+const sensed = (body, opts) => relayed(body, signalsToken, opts);
+const signalOutcome = (r) => (r.status ? `${r.status}${r.data?.fields ? ` (${Object.values(r.data.fields).join(', ')})` : ''}` : `no answer (${r.error})`);
+const sensorSteps = [
+  ...SIGNALS.map(([key, value]) => [`${key} ${value}`, async () => {
+    const r = await sensed({ signals: [{ key, value, observed_at: Date.now() }], dry: true }, { path: '/api/signals' });
+    return [r.status === 200 && r.data?.dry === true && r.data?.accepted + r.data?.ignored === 1, r];
+  }]),
+  ['a time in seconds is refused', async () => {
+    const r = await sensed({ signals: [{ key: 'presence.home', value: 'home', observed_at: Math.floor(Date.now() / 1000) }], dry: true }, { path: '/api/signals' });
+    return [r.status === 400 && r.data?.fields?.['signals.0.observed_at'] === 'milliseconds expected', r];
+  }],
+  ['status is out of reach of a signals token', async () => {
+    const r = await sensed(null, { method: 'GET', path: '/api/status' });
+    return [r.status === 403, r];
+  }],
+];
+
 /** What Home Assistant answered, said as a status: never judged beyond it. */
 const haOutcome = (r) => (r.error ? `no answer (${r.error})` : `${r.status} (${outcomeOf(r)})`);
 const words = (n, text) => ({ title: 'Flow check', body: `Flow check ${n} of 4. ${text}`, detail: `Flow check ${n} of 4. ${text}` });
@@ -220,6 +246,16 @@ if (home) {
     if (!passed) failed += 1;
     console.log(`${passed ? 'ok    ' : 'FAILED'} ${count} ${name}: Home Assistant answered ${answered}`);
     if (see) console.log(`       You should now see: ${see}.`);
+  }
+}
+
+if (sensors) {
+  console.log('\nSensors in: what a signals token may send. Every reading is sent as dry: nothing was stored.');
+  for (const [name, run] of sensorSteps) {
+    const [passed, r] = await run();
+    count += 1;
+    if (!passed) failed += 1;
+    console.log(`${passed ? 'ok    ' : 'FAILED'} ${count} ${name}: ${signalOutcome(r)}`);
   }
 }
 

@@ -28,6 +28,8 @@ test('the two prompts and what neither holds, in words Settings can show', () =>
   assert.ok(NEVER.some((w) => /the last seven days/.test(w)));
   // Phase 12a: where events are, and the ways there remembered.
   assert.ok(NEVER.some((w) => /ways there Flow remembers/.test(w)));
+  // Phase 12b: where the owner is, and what sensors said.
+  assert.ok(NEVER.includes('Where you are and what sensors said'));
 });
 
 test('an event title as a prompt holds it: no control character, one line, at most 80 characters', () => {

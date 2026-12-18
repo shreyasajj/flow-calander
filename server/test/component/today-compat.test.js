@@ -168,6 +168,7 @@ test('an older client reads what it read; can gains waiting', async () => {
     const { data } = await server.api('/today');
     for (const key of ['undo', 'reset', 'take', 'focus', 'nudges', 'brief', 'projects', 'projects_dated']) assert.equal(data.can[key], true, key);
     assert.equal(data.can.waiting, true);
+    assert.equal(data.can.signals, true, 'Phase 12b');
     const tasks = (await server.api('/tasks')).data;
     for (const t of tasks) {
       for (const k of ['id', 'title', 'status', 'priority', 'duration_minutes', 'deadline_ts', 'project_id', 'version']) assert.ok(k in t, k);

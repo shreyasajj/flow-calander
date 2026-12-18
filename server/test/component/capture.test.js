@@ -697,6 +697,8 @@ describe('retry and status', () => {
     assert.equal(s.captures.pending, 1);
     assert.equal(s.captures.oldest_pending_at, (await read(data.capture.id)).created_at);
     assert.equal(s.captures.last_error, 'model failed');
+    // Phase 12b: two counts of readings, none yet.
+    assert.deepEqual(s.signals, { fresh: 0, stale: 0 });
 
     ollama.on('POST /api/chat', items({ kind: 'note', title: 'Fine now' }));
     const retried = Date.now();

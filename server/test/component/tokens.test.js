@@ -63,6 +63,8 @@ const PROTECTED = [
   ['GET', '/learning'], ['POST', '/learning/reset'],
   // The ways there remembered (Phase 12a, PL11): full sign-in only; status counts them for a read token.
   ['GET', '/places'], ['PUT', '/places'], ['POST', '/places/clear'],
+  // What Flow knows from sensors (Phase 12b): read, corrected and cleared with a full sign-in only; status counts it for a read token.
+  ['GET', '/signals'], ['POST', '/signals/doubt'], ['POST', '/signals/clear'],
   ['GET', '/events'], ['POST', '/events'], ['PATCH', '/events/x'], ['DELETE', '/events/x'],
   ['GET', '/sources'], ['POST', '/sources'], ['POST', '/sources/x/sync'], ['PATCH', '/sources/x'], ['DELETE', '/sources/x'],
   ['GET', '/feed-info'], ['POST', '/feed-info/rotate'],

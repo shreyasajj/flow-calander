@@ -3,19 +3,19 @@
 // it would and stores nothing. The hourly job deletes rows a day past their expiry. A reading is not
 // the owner's data: nothing here says anything or journals a reading. Once two devices agree the owner
 // is up, the day is started as the owner's own start is (judgeStart), the one act a reading may cause.
-import { validate, store, startFrom, wakingOf, KEPT_AFTER_MS } from './signals.js';
-import { readSignals } from './signals-read.js';
+import { validate, store, startFrom, wakingOf, KEYS, KEPT_AFTER_MS } from './signals.js';
+import { readSignals, readingOf } from './signals-read.js';
 import { startMyDay } from './scheduler.js';
 import { profileValues } from './profile.js';
 import { getKv, setKv } from './plan-store.js';
 
 /** A refused request: `fields` names each mistake. Nothing was stored. */
 export class SignalError extends Error {
-  constructor(fields) {
-    super('The readings were not taken');
+  constructor(fields, { status = 400, code = 'invalid_request', message = 'The readings were not taken' } = {}) {
+    super(message);
     this.name = 'SignalError';
-    this.status = 400;
-    this.code = 'invalid_request';
+    this.status = status;
+    this.code = code;
     this.fields = fields;
   }
 }
@@ -73,3 +73,31 @@ export function judgeStart(db, now, deps) {
     return startMyDay(db, now, deps, { at: found.at, source: 'signals', actor: 'system', policy: 'day.start_signals', reason: { keys: found.keys } });
   })();
 }
+
+/**
+ * POST /api/signals/doubt, That's wrong: `{ key }`. The row is not believed until its value next
+ * changes (a refresh keeps the doubt; store lifts it at a change). No journal line.
+ * → { ok: true, reading } (as the list shows it). Throws SignalError: 400 for a key not in the list,
+ * 404 for a key with no row.
+ */
+export function doubtSignal(db, now, body) {
+  const fields = {};
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new SignalError({ body: 'invalid' });
+  for (const k of Object.keys(body)) if (k !== 'key') fields[k] = 'unknown';
+  if (!Object.hasOwn(KEYS, body.key)) fields.key = 'unknown';
+  if (Object.keys(fields).length) throw new SignalError(fields);
+  const changed = db.prepare('UPDATE signals SET doubted = 1 WHERE key = ?').run(body.key).changes;
+  if (!changed) throw new SignalError(undefined, { status: 404, code: 'not_found', message: 'Flow has no reading of that key' });
+  return { ok: true, reading: readingOf(db, db.prepare('SELECT * FROM signals WHERE key = ?').get(body.key), now) };
+}
+
+/**
+ * POST /api/signals/clear: every row deleted, then the write-ahead log emptied (secure_delete is on,
+ * so the freed pages are overwritten). → { ok: true, removed }
+ */
+export function clearSignals(db) {
+  const removed = db.prepare('DELETE FROM signals').run().changes;
+  db.pragma('wal_checkpoint(TRUNCATE)');
+  return { ok: true, removed };
+}
+

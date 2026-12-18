@@ -10,7 +10,8 @@ import { startServer, clearSeed, waitFor } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
 import { startFakeModel } from '../support/fake-model.js';
 import { toIcsUtc } from '../../src/ics.js';
-import { PROMPTS } from '../../src/prompt-manifest.js';
+import { PROMPTS, NEVER } from '../../src/prompt-manifest.js';
+import { KEYS, KEY_ORDER } from '../../src/signals.js';
 
 const H = 60 * 60 * 1000;
 let server;
@@ -80,6 +81,8 @@ before(async () => {
   // Another thought, already kept, whose words must not reach a later prompt.
   model.malformed('text');
   await post('/capture', { text: `${MARK['other.thought']} about the garden`, wait_ms: 0 });
+  // Phase 12b: a reading of every key, from the page; the key names are their markers (the values are two closed words each).
+  assert.equal((await post('/signals', { signals: KEY_ORDER.map((key) => ({ key, value: KEYS[key].values[1] })) })).status, 200);
 });
 after(async () => {
   await server?.stop();
@@ -120,3 +123,12 @@ test('LR15: no prompt holds what was learned, nor a line of the week', async () 
     for (const words of ['Flow allows', 'Earlier because', '175%', '3.8 times', 'More time before a date', 'margin_learned', 'learned_margin', 'In the last seven days', 'in focus.', 'week_done']) assert.ok(!body.includes(words), words);
   }
 });
+
+test('the prompt holds no key name: where you are and what sensors said is never sent (Phase 12b)', async () => {
+  assert.ok(NEVER.includes('Where you are and what sensors said'));
+  assert.ok(model.requests.length >= 2);
+  for (const body of model.requests.map((r) => JSON.stringify(r))) {
+    for (const key of KEY_ORDER) assert.ok(!body.includes(key), key);
+  }
+});
+
