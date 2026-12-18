@@ -14,7 +14,7 @@ import { profileValues } from './profile.js';
 import { dayKey } from './recurrence.js';
 import { act, setPlan, dataChanges, clockOf } from './journal.js';
 import { waysOf } from './places.js';
-import { placesInUse } from './places-store.js';
+import { placesInUse } from './places-read.js';
 
 /** Whether a session holds its time now: running, or paused for a moment with its until still ahead. */
 export const heldNow = (s, now) => s.state === 'running' || (s.state === 'paused' && s.pause_kind === 'pause' && s.until > now);

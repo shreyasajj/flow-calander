@@ -17,7 +17,7 @@ import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 import { readToday } from '../../src/today.js';
 import { waysOf } from '../../src/places.js';
-import { setPlace } from '../../src/places-store.js';
+import { setPlace, listPlaces } from '../../src/places-store.js';
 import { applySync } from '../../src/sync-apply.js';
 import { scenario, ids, seeded, threadCpu, yardstick, judgeBudget, reportBudget, withinBudget } from '../support/plan-corpus.js';
 
@@ -45,6 +45,7 @@ const BUDGET = {
   today: 0.2, // what places add to Today, ms (measured 0; ceiling 0.2)
   set: 7.8, // a place set with 500 events ahead at it, ms (measured 5.2; ceiling 305)
   sync: 2.6, // a sync apply of 500 events with locations, ms (measured 1.71)
+  list: 0.26, // the list of 40 places with 500 located events ahead, ms (measured 0.17; 19.6 ms of wall time when each place folded every location)
 };
 
 /** The lowest of `runs` readings of each of `fns`, taken in turn after one of each to warm up. → [ms…] */
@@ -151,4 +152,16 @@ test('a sync apply of 500 events with locations is within its budget, read again
   const after = yardstick();
   reportBudget(t, `a sync apply of 500 with locations (without: ${off.toFixed(2)} ms, ${(on / off).toFixed(3)} times)`, { lowest: on, median: on },
     judgeBudget({ ms: on, budget: (scale) => BUDGET.sync * scale, yardstick: [before, after] }));
+});
+
+test('the list of 40 places with 500 located events ahead is within its budget', (t) => {
+  const { db, now } = worldOf(false, { events: 0 });
+  const insertEvent = db.prepare('INSERT INTO events (id, title, start_ts, end_ts, created_at, location) VALUES (?, ?, ?, ?, 1, ?)');
+  for (let i = 0; i < 500; i++) insertEvent.run(`l${i}`, `Event ${i}`, now + (i + 1) * H, now + (i + 1) * H + 30 * MIN, `Place ${i % 40}, ${i % 40} Mill Lane, Anytown`);
+  const insertPlace = db.prepare('INSERT INTO places (key, label, before_minutes, after_minutes, created_at, updated_at) VALUES (?, ?, 10, 10, 1, 1)');
+  for (let k = 0; k < 40; k++) insertPlace.run(`place ${k}, ${k} mill lane, anytown`, `Place ${k}, ${k} Mill Lane, Anytown`);
+  const list = listPlaces(db, now);
+  assert.equal(list.places.length, 40);
+  assert.equal(list.places.reduce((sum, p) => sum + p.events_ahead, 0), 500);
+  withinBudget(t, 'the list of 40 places with 500 located events ahead', () => listPlaces(db, now), BUDGET.list);
 });

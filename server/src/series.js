@@ -9,7 +9,7 @@
 import { db, uid } from './db.js';
 import { dayKey, minuteOfDay, atMinute, dayKeyIn, minuteOfDayIn, atMinuteIn, normalizeRepeat, occurrenceDays, layoutFlexible } from './recurrence.js';
 import { waysOf, wayOf, shownWay } from './places.js';
-import { placesInUse } from './places-store.js';
+import { placesInUse } from './places-read.js';
 import { notGoing } from './attendance.js';
 
 const MIN = 60 * 1000;

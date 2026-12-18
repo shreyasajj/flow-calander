@@ -7,14 +7,9 @@ import { NOT_GOING_SQL } from './attendance.js';
 import { profileValues, writeProfile } from './profile.js';
 import { actOn, replan } from './scheduler.js';
 import { readPlan } from './plan-store.js';
+import { placesInUse } from './places-read.js';
 
-/** Every remembered way, by key. → Map(key → { key, label, before_minutes, after_minutes, created_at, updated_at }) */
-export function readPlaces(db) {
-  return new Map(db.prepare('SELECT * FROM places').all().map((r) => [r.key, r]));
-}
-
-/** The places the planner and every reader go by: none while the owner has switched them off. */
-export const placesInUse = (db) => (profileValues(db).places.enabled ? readPlaces(db) : new Map());
+export { readPlaces, placesInUse } from './places-read.js';
 
 /**
  * The way of every event the planner reads (timed, attended: scheduler.js planInput), as it reads it,
@@ -110,13 +105,24 @@ export class PlaceError extends Error {
   }
 }
 
-const shown = (row, now, db) => ({ key: row.key, label: row.label, before_minutes: row.before_minutes, after_minutes: row.after_minutes, updated_at: row.updated_at, events_ahead: eventsAt(db, row.key, now).length });
+const shown = (row, ahead) => ({ key: row.key, label: row.label, before_minutes: row.before_minutes, after_minutes: row.after_minutes, updated_at: row.updated_at, events_ahead: ahead });
+const shownOne = (row, now, db) => shown(row, eventsAt(db, row.key, now).length);
 const clockFor = (deps, now) => ({ makeId: deps.makeId, now: () => now });
 
-/** GET /api/places: whether places are kept, and each remembered way by label. Reads only. */
+/**
+ * GET /api/places: whether places are kept, and each remembered way by label, with how many events
+ * ahead are at it (each location ahead folded once for the whole list). Reads only.
+ */
 export function listPlaces(db, now) {
   const rows = db.prepare('SELECT * FROM places ORDER BY label COLLATE NOCASE, key').all();
-  return { enabled: profileValues(db).places.enabled, places: rows.map((r) => shown(r, now, db)) };
+  const keys = new Map();
+  const ahead = new Map();
+  for (const { location } of db.prepare('SELECT location FROM events WHERE location IS NOT NULL AND start_ts > ?').all(now)) {
+    if (!keys.has(location)) keys.set(location, placeKey(location));
+    const key = keys.get(location);
+    ahead.set(key, (ahead.get(key) ?? 0) + 1);
+  }
+  return { enabled: profileValues(db).places.enabled, places: rows.map((r) => shown(r, ahead.get(r.key) ?? 0)) };
 }
 
 const minutesOk = (value) => Number.isInteger(value) && value >= 0 && value <= 240;
@@ -136,12 +142,12 @@ export function setPlace(db, now, deps, body, who) {
   if (!row) throw new PlaceError('not_found', 'Not found', 404);
   const unstated = eventsAt(db, row.key, now).filter((e) => !e.travel_set).length;
   if (row.before_minutes === body.before_minutes && row.after_minutes === body.after_minutes) {
-    return { place: shown(row, now, db), changed_events: 0, schedule: readPlan(db), journal: null };
+    return { place: shownOne(row, now, db), changed_events: 0, schedule: readPlan(db), journal: null };
   }
   const { journal, link } = actOn(db, { actor: who.actor, verb: 'place.set', summary: PLACE_LINES.set },
     () => db.prepare('UPDATE places SET before_minutes = ?, after_minutes = ?, updated_at = ? WHERE key = ?').run(body.before_minutes, body.after_minutes, now, row.key), clockFor(deps, now));
   const schedule = link(replan(db, 'place.changed', now, deps, { inputsChanged: true }));
-  return { place: shown(db.prepare('SELECT * FROM places WHERE key = ?').get(row.key), now, db), changed_events: unstated, schedule, journal };
+  return { place: shownOne(db.prepare('SELECT * FROM places WHERE key = ?').get(row.key), now, db), changed_events: unstated, schedule, journal };
 }
 
 /**
