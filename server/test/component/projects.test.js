@@ -8,6 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, settled } from '../support/server.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -21,7 +25,7 @@ const every = (start, end, enabled = true) => Object.fromEntries(WEEK.map((d) =>
 before(async () => {
   // The tick runs once at start-up and not again during the file: a test that expects the revision
   // unmoved is not moved by a tick.
-  server = await startServer({ TICK_MS: String(60 * MIN) }, { dataDir });
+  server = await startServer({ ...pinnedClock(clock), TICK_MS: String(60 * MIN) }, { dataDir });
   await clearSeed(server);
   for (const p of (await server.api('/projects')).data) await server.api(`/projects/${p.id}`, { method: 'DELETE' });
   assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false) } })).status, 200);
@@ -162,7 +166,7 @@ describe('what a change of state takes out of the plan', () => {
     try {
       const a = await task({ title: 'Dig', project_id: p.id, duration_minutes: 120 });
       const b = await task({ title: 'Plant', project_id: p.id, duration_minutes: 60 });
-      const due = Date.now() + 2 * DAY;
+      const due = clock() + 2 * DAY;
       const c = await task({ title: 'Order seeds', project_id: p.id, duration_minutes: 30, deadline_ts: due, deadline_kind: 'hard' });
       const planned = (schedule, id) => schedule.blocks.some((x) => x.task_id === id);
       const paused = await send('PATCH', `/projects/${p.id}`, { status: 'paused' });
@@ -195,7 +199,7 @@ describe('what a change of state takes out of the plan', () => {
   });
 
   test('finishing or dropping with dated tasks: kept planned, marked done or their dates removed, as asked, in one act its undo takes back (review M6)', async () => {
-    const due = Date.now() + 2 * DAY;
+    const due = clock() + 2 * DAY;
     const planned = (schedule, id) => schedule.blocks.some((x) => x.task_id === id);
     const row = (id) => read((db) => db.prepare('SELECT status, deadline_ts, deadline_kind, completed_at FROM tasks WHERE id = ?').get(id));
     for (const [status, dated] of [['done', 'done'], ['dropped', 'undate'], ['done', 'keep'], ['dropped', undefined]]) {
@@ -289,7 +293,7 @@ describe('a task in a project that is not active (review H2)', () => {
       const plain = await task({ title: 'Idle', project_id: p.id });
       made.push(plain.id);
       assert.deepEqual(plain.not_planned, { reason: 'project_paused', project: { id: p.id, name: 'Flow' } });
-      const dated = await task({ title: 'Due', project_id: p.id, deadline_ts: Date.now() + 2 * DAY });
+      const dated = await task({ title: 'Due', project_id: p.id, deadline_ts: clock() + 2 * DAY });
       made.push(dated.id);
       assert.equal('not_planned' in dated, false, 'a date is planned whatever the state');
       const mine = await task({ title: 'Mine', project_id: active.id });

@@ -5,6 +5,10 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed } from '../support/server.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 /** What a block has had since Phase 3 (readPlan), and still has: nothing more. */
@@ -14,7 +18,7 @@ const TODAY_KEYS = ['now', 'status', 'unknowns', 'next_action', 'freedom', 'next
 
 let server;
 before(async () => {
-  server = await startServer({ APP_PASSWORD: 'compat-password' });
+  server = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'compat-password' });
   await clearSeed(server);
 });
 after(() => server?.stop());
@@ -35,7 +39,7 @@ test('an app from before this phase loads its lists and finds every field it rea
 });
 
 test('its Mark done still works, and the reply\'s journal is only one more field', async () => {
-  const { data: made } = await server.api('/tasks', { method: 'POST', body: { title: 'Expenses', duration_minutes: 30, deadline_ts: Date.now() + 48 * H } });
+  const { data: made } = await server.api('/tasks', { method: 'POST', body: { title: 'Expenses', duration_minutes: 30, deadline_ts: clock() + 48 * H } });
   // Phase 5 answered { task, schedule }; this phase adds `journal` and nothing else.
   assert.deepEqual(Object.keys(made).sort(), ['journal', 'schedule', 'task']);
   // A reminder's "Mark done" sends only the status, without a version.

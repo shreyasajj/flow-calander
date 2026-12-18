@@ -10,6 +10,10 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed } from '../support/server.js';
 import { UNREACHABLE } from '../support/fakes.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 let server;
 const send = (method, p, body) => server.api(p, { method, body });
@@ -25,7 +29,7 @@ const revision = async () => (await server.api('/revision')).data.revision;
 const counts = () => look("SELECT (SELECT COUNT(*) FROM memories) AS m, (SELECT COUNT(*) FROM journal) AS j, (SELECT COUNT(*) FROM captures) AS c, (SELECT COUNT(*) FROM kv WHERE key != 'said_context') AS k")[0];
 
 before(async () => {
-  server = await startServer({ APP_PASSWORD: 'memories-secret' });
+  server = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'memories-secret' });
   await clearSeed(server);
   assert.equal((await send('PUT', '/settings', { ollama: { url: UNREACHABLE, model: 'none' } })).status, 200);
 });
@@ -79,7 +83,7 @@ describe('"remember that …" on every path', () => {
     const replies = [];
     for (const [route, body] of [['/say', { text: 'Remember that the van is booked for Saturday.', source: 'voice' }],
       ['/capture', { text: 'Remember that the van key is with Ann.', source: 'app' }],
-      ['/capture', { text: 'Remember that the van needs fuel first.', source: 'offline', captured_at: Date.now() - 60 * 60 * 1000 }]]) {
+      ['/capture', { text: 'Remember that the van needs fuel first.', source: 'offline', captured_at: clock() - 60 * 60 * 1000 }]]) {
       const before = counts().m;
       const out = await send('POST', route, body);
       assert.equal(out.status, 200, route);
@@ -257,7 +261,7 @@ describe('searches are counted across a restart (Phase 11, E4)', () => {
   test('a search that finds nothing is counted, and the count is there after a restart on the same data directory', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-memory-counts-'));
     try {
-      let own = await startServer({ APP_PASSWORD: 'memories-secret' }, { dataDir });
+      let own = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'memories-secret' }, { dataDir });
       try {
         await own.api('/memories', { method: 'POST', body: { text: 'The bins go out on Tuesday.' } });
         for (const text of ['what do I know about the bins', 'what do I know about the zeppelin']) assert.equal((await own.api('/say', { method: 'POST', body: { text } })).status, 200, text);
@@ -265,7 +269,7 @@ describe('searches are counted across a restart (Phase 11, E4)', () => {
       } finally {
         await own.stop();
       }
-      own = await startServer({ APP_PASSWORD: 'memories-secret' }, { dataDir });
+      own = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'memories-secret' }, { dataDir });
       try {
         assert.deepEqual((({ searches, misses }) => ({ searches, misses }))((await own.api('/status')).data.memory), { searches: 2, misses: 1 }, 'kept over the restart');
       } finally {

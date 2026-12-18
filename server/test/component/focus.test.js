@@ -1,4 +1,4 @@
-// Component: focus sessions over HTTP on a real server (TZ=UTC, the real clock). Work hours span the
+// Component: focus sessions over HTTP on a real server (TZ=UTC, a clock pinned to a Monday at 9:00). Work hours span the
 // whole day every day, so the outcome does not depend on when the suite runs. Start, pause, resume,
 // extend, done; the minutes at the end are the minutes run; refusals say why and write nothing; the
 // revision moves; Today shows the session; a token reaches none of it.
@@ -7,6 +7,10 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed } from '../support/server.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const every = (start, end, enabled = true) => Object.fromEntries(WEEK.map((d) => [d, { enabled, start, end }]));
@@ -17,7 +21,7 @@ describe('focus sessions over HTTP', () => {
   const revision = async () => (await server.api('/revision')).data.revision;
 
   before(async () => {
-    server = await startServer({ APP_PASSWORD: 'focus-secret' });
+    server = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'focus-secret' });
     await clearSeed(server);
     assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false) } })).status, 200);
   });
@@ -192,7 +196,7 @@ describe('focus sessions over HTTP', () => {
 
   test('a session that ended by the clock and was noted says so', async () => {
     const task = await fresh('Taxes', 60);
-    const now = Date.now();
+    const now = clock();
     const db = new Database(path.join(server.dataDir, 'flow.db'));
     try {
       db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, ended_how, started_at, planned_end, held_from, until, ended_at, settled_at, created_at)

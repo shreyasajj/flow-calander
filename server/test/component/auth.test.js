@@ -6,10 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, waitFor } from '../support/server.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 let server;
 before(async () => {
-  server = await startServer({ APP_PASSWORD: 'pw', CORS_ORIGINS: 'https://app.example.com, https://pwa.example.com/' });
+  server = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'pw', CORS_ORIGINS: 'https://app.example.com, https://pwa.example.com/' });
 });
 after(() => server?.stop());
 
@@ -37,7 +41,7 @@ describe('happy paths', () => {
   });
 
   test('successful sign-ins never count towards the rate limit', async () => {
-    const strict = await startServer({ APP_PASSWORD: 'pw', LOGIN_ATTEMPTS_PER_15_MIN: '2' });
+    const strict = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'pw', LOGIN_ATTEMPTS_PER_15_MIN: '2' });
     try {
       for (let i = 0; i < 5; i++) assert.equal((await login(strict, 'pw')).status, 200);
     } finally {
@@ -46,7 +50,7 @@ describe('happy paths', () => {
   });
 
   test('without APP_PASSWORD the API is open and login is a no-op', async () => {
-    const open = await startServer();
+    const open = await startServer(pinnedClock(clock));
     try {
       assert.equal((await open.api('/health')).data.authRequired, false);
       assert.equal((await open.api('/tasks')).status, 200);
@@ -68,7 +72,7 @@ describe('happy paths', () => {
   });
 
   test('CORS_ORIGINS=* allows any origin', async () => {
-    const any = await startServer({ CORS_ORIGINS: '*' });
+    const any = await startServer({ ...pinnedClock(clock), CORS_ORIGINS: '*' });
     try {
       const res = await fetch(`${any.url}/api/tasks`, { method: 'OPTIONS', headers: { Origin: 'https://anything.example' } });
       assert.equal(res.status, 204);
@@ -98,7 +102,7 @@ describe('unhappy paths', () => {
   });
 
   test('repeated wrong passwords are rate limited, even if the next one is right', async () => {
-    const limited = await startServer({ APP_PASSWORD: 'pw', LOGIN_ATTEMPTS_PER_15_MIN: '3' });
+    const limited = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'pw', LOGIN_ATTEMPTS_PER_15_MIN: '3' });
     try {
       const statuses = [];
       for (let i = 0; i < 4; i++) statuses.push((await login(limited, 'wrong')).status);
@@ -141,7 +145,7 @@ describe('unhappy paths', () => {
 
 describe('behind a reverse proxy', () => {
   test('each client has its own sign-in limit when TRUST_PROXY is set', async () => {
-    const proxied = await startServer({ APP_PASSWORD: 'pw', TRUST_PROXY: '1', LOGIN_ATTEMPTS_PER_15_MIN: '2' });
+    const proxied = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'pw', TRUST_PROXY: '1', LOGIN_ATTEMPTS_PER_15_MIN: '2' });
     try {
       const attempt = (ip) => proxied.api('/auth/login', { method: 'POST', body: { password: 'nope' }, auth: false, headers: { 'X-Forwarded-For': ip } });
       assert.equal((await attempt('203.0.113.1')).status, 401);
@@ -258,11 +262,11 @@ describe('session tokens', () => {
 
   test('sessions survive a restart', async () => {
     const dataDir = tempDir();
-    let s = await startServer({ APP_PASSWORD: 'pw' }, { dataDir });
+    let s = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'pw' }, { dataDir });
     try {
       const token = (await login(s, 'pw')).data.token;
       await s.stop();
-      s = await startServer({ APP_PASSWORD: 'pw' }, { dataDir });
+      s = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'pw' }, { dataDir });
       assert.equal((await asToken(s, token)).status, 200);
     } finally {
       await s.stop();
@@ -272,17 +276,17 @@ describe('session tokens', () => {
 
   test('changing the password signs every password device out', async () => {
     const dataDir = tempDir();
-    let s = await startServer({ APP_PASSWORD: 'old' }, { dataDir });
+    let s = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'old' }, { dataDir });
     try {
       const tokens = [(await login(s, 'old')).data.token, (await login(s, 'old')).data.token];
       await s.stop();
-      s = await startServer({ APP_PASSWORD: 'new' }, { dataDir });
+      s = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'new' }, { dataDir });
       for (const token of tokens) assert.equal((await asToken(s, token)).status, 401);
       assert.equal((await login(s, 'old')).status, 401);
       const fresh = (await login(s, 'new')).data.token;
       assert.equal((await asToken(s, fresh)).status, 200);
       await s.stop();
-      s = await startServer({ APP_PASSWORD: 'new' }, { dataDir });
+      s = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'new' }, { dataDir });
       assert.equal((await asToken(s, fresh)).status, 200, 'the same password again keeps sessions');
     } finally {
       await s.stop();
@@ -292,16 +296,16 @@ describe('session tokens', () => {
 
   test('removing the password ends password sessions', async () => {
     const dataDir = tempDir();
-    let s = await startServer({ APP_PASSWORD: 'pw' }, { dataDir });
+    let s = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'pw' }, { dataDir });
     try {
       const token = (await login(s, 'pw')).data.token;
       await s.stop();
-      s = await startServer(OIDC_ENV, { dataDir });
+      s = await startServer({ ...pinnedClock(clock), ...OIDC_ENV }, { dataDir });
       assert.equal((await asToken(s, token)).status, 401);
       assert.equal((await asToken(s, token, '/auth')).data.authenticated, false);
       assert.equal((await login(s, 'pw')).status, 401);
       await s.stop();
-      s = await startServer({ APP_PASSWORD: 'pw' }, { dataDir });
+      s = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'pw' }, { dataDir });
       assert.equal((await asToken(s, token)).status, 401, 'setting the same password again does not revive it');
     } finally {
       await s.stop();
@@ -311,14 +315,14 @@ describe('session tokens', () => {
 
   test('an expired session is refused', async () => {
     const dataDir = tempDir();
-    let s = await startServer({ APP_PASSWORD: 'pw' }, { dataDir });
+    let s = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'pw' }, { dataDir });
     try {
       const token = (await login(s, 'pw')).data.token;
       await s.stop();
       const db = new Database(path.join(dataDir, 'flow.db'));
       db.prepare("UPDATE sessions SET expires = 1 WHERE kind = 'password'").run();
       db.close();
-      s = await startServer({ APP_PASSWORD: 'pw' }, { dataDir });
+      s = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'pw' }, { dataDir });
       assert.equal((await asToken(s, token)).status, 401);
     } finally {
       await s.stop();
@@ -328,22 +332,22 @@ describe('session tokens', () => {
 
   test('a session in use is renewed on the server', async () => {
     const dataDir = tempDir();
-    let s = await startServer({ APP_PASSWORD: 'pw', SESSION_DAYS: '2' }, { dataDir });
+    let s = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'pw', SESSION_DAYS: '2' }, { dataDir });
     try {
       const token = (await login(s, 'pw')).data.token;
       await s.stop();
       // Most of its life is gone: the next use moves the expiry a full lifetime ahead.
-      const soon = Date.now() + 60_000;
+      const soon = clock() + 60_000;
       let db = new Database(path.join(dataDir, 'flow.db'));
       db.prepare("UPDATE sessions SET expires = ? WHERE kind = 'password'").run(soon);
       db.close();
-      s = await startServer({ APP_PASSWORD: 'pw', SESSION_DAYS: '2' }, { dataDir });
+      s = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'pw', SESSION_DAYS: '2' }, { dataDir });
       assert.equal((await asToken(s, token)).status, 200);
       await s.stop();
       db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
       const expires = db.prepare("SELECT MAX(expires) AS e FROM sessions WHERE kind = 'password'").get().e;
       db.close();
-      assert.ok(expires > Date.now() + 47 * 60 * 60 * 1000, 'renewed for two days');
+      assert.ok(expires > clock() + 47 * 60 * 60 * 1000, 'renewed for two days');
     } finally {
       await s.stop();
       fs.rmSync(dataDir, { recursive: true, force: true });
@@ -352,7 +356,7 @@ describe('session tokens', () => {
 
   test('an empty session lifetime setting does not stop the server', async () => {
     for (const env of [{ APP_PASSWORD: 'pw', SESSION_DAYS: '', OIDC_SESSION_DAYS: '' }, { SESSION_DAYS: '', OIDC_SESSION_DAYS: '' }]) {
-      const s = await startServer(env);
+      const s = await startServer({ ...pinnedClock(clock), ...env });
       try {
         assert.equal((await s.api('/health')).status, 200);
         if (env.APP_PASSWORD) assert.equal((await s.api('/tasks')).status, 200, 'signed in with a 30-day session');
@@ -363,7 +367,7 @@ describe('session tokens', () => {
   });
 
   test('an open server warns at start and a protected one does not', async () => {
-    const open = await startServer();
+    const open = await startServer(pinnedClock(clock));
     try {
       assert.match(open.logs.join(''), /without sign-in/);
     } finally {
@@ -375,7 +379,7 @@ describe('session tokens', () => {
   test('the password never appears in the database', async () => {
     const dataDir = tempDir();
     const password = 'correct-horse-battery-staple-42';
-    const s = await startServer({ APP_PASSWORD: password }, { dataDir });
+    const s = await startServer({ ...pinnedClock(clock), APP_PASSWORD: password }, { dataDir });
     try {
       const token = (await login(s, password)).data.token;
       assert.equal((await asToken(s, token)).status, 200);

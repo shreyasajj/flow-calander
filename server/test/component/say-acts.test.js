@@ -429,7 +429,7 @@ describe('waiting and the open loops by voice (8b)', () => {
     const line = read((db) => db.prepare("SELECT verb FROM journal WHERE kind = 'action' ORDER BY rowid DESC LIMIT 1").get());
     assert.equal(line.verb, 'task.release');
     const blocks = (await server.api('/schedule')).data.blocks.filter((b) => b.task_id === t.id);
-    // At any hour of the real clock there is room in the hours set above, but the last minutes of a day may hold none.
+    // At any hour there is room in the hours set above, but the last minutes of a day may hold none.
     if (clock() % (24 * 60 * MIN) < 23 * 60 * MIN) assert.ok(blocks.length, 'planned again');
   });
 

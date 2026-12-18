@@ -13,9 +13,12 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, quiet, waitFor } from '../support/server.js';
-import { pinnedClock } from '../support/clock.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
 import { fakeHomeAssistant, UNREACHABLE } from '../support/fakes.js';
 import { seeded } from '../support/plan-corpus.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const MIN = 60 * 1000;
 const PASSWORD = 'ha-notify-test-password';
@@ -27,7 +30,7 @@ const ticks = (n) => new Promise((r) => setTimeout(r, n * Number(ENV.TICK_MS)));
 async function setUp(name) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), `flow-ha-${name}-`));
   const ha = await fakeHomeAssistant();
-  const server = await startServer(ENV, { dataDir });
+  const server = await startServer({ ...pinnedClock(clock), ...ENV }, { dataDir });
   await clearSeed(server);
   assert.equal((await server.api('/profile', { method: 'PUT', body: { values: { 'nudge.lead_minutes': 10 } } })).status, 200);
   const read = (fn) => {
@@ -48,7 +51,7 @@ const connect = async ({ server, ha }) => {
 };
 /** A meeting in six minutes; its time to leave is due at once (lead 10). → { event, tag (once said), nudgeId } */
 async function meeting(ctx, title) {
-  const start = Date.now() + 6 * MIN;
+  const start = clock() + 6 * MIN;
   const { data: { event } } = await ctx.server.api('/events', { method: 'POST', body: { title, start_ts: start, end_ts: start + 2 * MIN } });
   const id = await waitFor(() => ctx.read((db) => db.prepare("SELECT id FROM nudges WHERE kind = 'leave' AND subject_id = ? AND status = 'sent'").get(event.id)?.id), { what: `the leave for ${title}` });
   return { event, id, tag: `flow-${id}` };
@@ -144,11 +147,11 @@ describe('set up, delivered, answered', () => {
     // A follow-up is gentle: the night is moved off the present so that nothing holds it (no time of
     // day matters). An hour before the night counts as in it, so that the night cannot begin while
     // the test runs.
-    const minute = new Date().getUTCHours() * 60 + new Date().getUTCMinutes();
+    const minute = new Date(clock()).getUTCHours() * 60 + new Date(clock()).getUTCMinutes();
     const bedtime = minute >= 1020 && minute < 1320 ? 1560 : 1080;
     assert.equal((await ctx.server.api('/profile', { method: 'PUT', body: { values: { 'sleep.bedtime_minute': bedtime, 'sleep.minutes': 240 } } })).status, 200);
     const follow = async (title) => {
-      const { data: { task } } = await ctx.server.api('/tasks', { method: 'POST', body: { title, duration_minutes: 30, waiting_on: 'Zebulon Quartermaine', follow_up_ts: Date.now() + 1500 } });
+      const { data: { task } } = await ctx.server.api('/tasks', { method: 'POST', body: { title, duration_minutes: 30, waiting_on: 'Zebulon Quartermaine', follow_up_ts: clock() + 1500 } });
       const id = await waitFor(() => ctx.read((db) => db.prepare("SELECT id FROM nudges WHERE kind = 'follow_up' AND subject_id = ? AND status = 'sent'").get(task.id)?.id), { what: `the follow-up for ${title}` });
       await waitFor(() => ctx.ha.shown.has(`flow-${id}`), { what: 'the notification' });
       return { task, id };
@@ -297,7 +300,7 @@ describe('when Home Assistant fails', () => {
     await waitFor(() => deliveryOf(ctx, m.id)?.status === 'sending', { what: 'the request in flight' });
     await ctx.server.stop();
     ctx.ha.set('ok');
-    ctx.server = await startServer(ENV, { dataDir: ctx.dataDir });
+    ctx.server = await startServer({ ...pinnedClock(clock), ...ENV }, { dataDir: ctx.dataDir });
     await waitFor(() => deliveryOf(ctx, m.id)?.status === 'sent', { what: 'the resend', timeout: 30000 });
     assert.equal(deliveryOf(ctx, m.id).attempts, 2);
     assert.equal(ctx.ha.shown.has(m.tag), true);
@@ -379,7 +382,7 @@ describe('a generated walk: neither token leaks (review probe 10)', () => {
       switch (op) {
         case 'meeting': {
           if (meetings.length >= 3) await call(`/events/${meetings.shift().id}`, { method: 'DELETE' });
-          const start = Date.now() + 6 * MIN;
+          const start = clock() + 6 * MIN;
           meetings.push((await call('/events', { method: 'POST', body: { title: `Walk ${k}`, start_ts: start, end_ts: start + 2 * MIN } })).data.event);
           break;
         }
@@ -451,7 +454,7 @@ describe('the speaker (off by default; not tried on a real one)', () => {
     ctx = await setUp('speaker');
     // The night away from now, whatever the hour, in the plan's zone: bedtime 6 PM unless now is near it, then 6 AM (four hours each).
     const zone = (await ctx.server.api('/settings')).data.timeZone;
-    const [h, m] = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date()).split(':').map(Number);
+    const [h, m] = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(clock())).split(':').map(Number);
     const minute = h * 60 + m;
     const bedtime = minute >= 17 * 60 && minute < 23 * 60 ? 1800 : 1080;
     assert.equal((await ctx.server.api('/profile', { method: 'PUT', body: { values: { 'sleep.bedtime_minute': bedtime, 'sleep.minutes': 240 } } })).status, 200);
@@ -463,7 +466,7 @@ describe('the speaker (off by default; not tried on a real one)', () => {
     assert.equal((await ctx.server.api('/nudges/channel')).data.speaker.enabled, false, 'off by default');
     // Due at once (lead 10): twenty minutes ahead with fifteen of travel, or six ahead with none.
     const leave = async (title, travel) => {
-      const start = Date.now() + (travel ? 20 : 6) * MIN;
+      const start = clock() + (travel ? 20 : 6) * MIN;
       const { data: { event } } = await ctx.server.api('/events', { method: 'POST', body: { title, start_ts: start, end_ts: start + 2 * MIN, travel_before_minutes: travel } });
       const id = await waitFor(() => ctx.read((db) => db.prepare("SELECT id FROM nudges WHERE kind = 'leave' AND subject_id = ? AND status = 'sent'").get(event.id)?.id), { what: `the leave for ${title}` });
       await waitFor(() => sentFor(ctx.ha, `flow-${id}`).length === 1, { what: `${title} on the phone` });
@@ -506,7 +509,7 @@ describe('the speaker (off by default; not tried on a real one)', () => {
       }
     };
     const leave = async (title) => {
-      const start = Date.now() + 20 * MIN;
+      const start = clock() + 20 * MIN;
       const { data: { event } } = await ctx.server.api('/events', { method: 'POST', body: { title, start_ts: start, end_ts: start + 2 * MIN, travel_before_minutes: 15 } });
       const id = await waitFor(() => ctx.read((db) => db.prepare("SELECT id FROM nudges WHERE kind = 'leave' AND subject_id = ? AND status = 'sent'").get(event.id)?.id), { what: `the leave for ${title}` });
       await waitFor(() => sentFor(ctx.ha, `flow-${id}`).length === 1, { what: `${title} on the phone` });
@@ -525,7 +528,7 @@ describe('the speaker (off by default; not tried on a real one)', () => {
     for (const key of ['presence.home', 'bed.occupied', 'phone.charging', 'phone.active', 'computer.active', 'presence', 'away']) assert.ok(!sent.includes(key), `${key} in a body sent`);
     await ctx.server.api(`/events/${away.event.id}`, { method: 'DELETE' });
     // Twelve hours on, with no new reading: it is not believed, and the speaker speaks again.
-    beside((db) => db.prepare("UPDATE signals SET observed_at = ?, expires_at = ? WHERE key = 'presence.home'").run(Date.now() - 12 * 60 * MIN - 1000, Date.now() - 1000));
+    beside((db) => db.prepare("UPDATE signals SET observed_at = ?, expires_at = ? WHERE key = 'presence.home'").run(clock() - 12 * 60 * MIN - 1000, clock() - 1000));
     const later = await leave('Library downtown');
     await waitFor(() => ctx.ha.spoken.length === spokenBefore + 1, { what: 'the announcement once the reading is stale' });
     await ctx.server.api(`/events/${later.event.id}`, { method: 'DELETE' });
@@ -537,7 +540,7 @@ test('an address stored before it was checked as now (8a E5): the page saves ano
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-ha-address-'));
   try {
     const stored = ' http://HA.lan:8123';
-    const server = await startServer({}, { dataDir });
+    const server = await startServer({ ...pinnedClock(clock) }, { dataDir });
     try {
       const db = new Database(path.join(dataDir, 'flow.db'));
       try {
@@ -550,7 +553,7 @@ test('an address stored before it was checked as now (8a E5): the page saves ano
     } finally {
       await server.stop();
     }
-    const again = await startServer({}, { dataDir });
+    const again = await startServer({ ...pinnedClock(clock) }, { dataDir });
     try {
       const { data: settings } = await again.api('/settings');
       assert.equal(settings.notify.homeAssistant.url, stored);

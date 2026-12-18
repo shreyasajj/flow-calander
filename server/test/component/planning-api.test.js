@@ -152,7 +152,7 @@ describe('happy paths', () => {
 
   test("hours sent for one weekday leave the others' windows alone", async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-hours-'));
-    const own = await startServer(pinnedClock(clock()), { dataDir });
+    const own = await startServer(pinnedClock(clock), { dataDir });
     try {
       const windows = () => {
         const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });

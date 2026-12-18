@@ -7,9 +7,12 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, waitFor, quiet } from '../support/server.js';
-import { pinnedClock } from '../support/clock.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
 import { startFake, UNREACHABLE } from '../support/fakes.js';
 import { toIcsUtc } from '../../src/ics.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 let server;
@@ -22,14 +25,14 @@ const multistatus = (text) => `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:
 <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop><c:calendar-data>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</c:calendar-data></d:prop></d:propstat></d:response>
 </d:multistatus>`;
 
-const tomorrow = () => Date.now() + 24 * H;
+const tomorrow = () => clock() + 24 * H;
 const addSource = (body) => server.api('/sources', { method: 'POST', body });
 const sources = async () => (await server.api('/sources')).data;
 const syncedEvents = async () => (await server.api('/events')).data.filter((e) => e.source_id);
 
 before(async () => {
   cal = await startFake();
-  server = await startServer();
+  server = await startServer(pinnedClock(clock));
   await clearSeed(server);
 });
 after(async () => {
@@ -67,7 +70,7 @@ describe('happy paths', () => {
   test('a sync that changes an event stores the reasons as they are now', async () => {
     const { data: settings } = await server.api('/settings');
     await server.api('/settings', { method: 'PUT', body: { workHours: Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }])) } });
-    const t = Math.ceil(Date.now() / (15 * 60 * 1000)) * 15 * 60 * 1000 + 3 * H;
+    const t = Math.ceil(clock() / (15 * 60 * 1000)) * 15 * 60 * 1000 + 3 * H;
     cal.on('GET /feed.ics', { body: ics(['a', 'Standup', t]) });
     const { data } = await addSource({ name: 'Work', url: `${cal.url}/feed.ics` });
     const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Due', duration_minutes: 240, min_chunk_minutes: 240, deadline_ts: t + H, deadline_kind: 'hard' } });
@@ -337,7 +340,7 @@ describe('a planned block keeps its calendar entry', () => {
 
   before(async () => {
     dav = await startFake({ 'REPORT /dav/two-way': { status: 207, body: multistatus(ics()) }, 'PUT /dav/two-way/*': { status: 201 }, 'DELETE /dav/two-way/*': { status: 204 } });
-    own = await startServer({}, { dataDir });
+    own = await startServer({ ...pinnedClock(clock) }, { dataDir });
     await clearSeed(own);
     await own.api('/settings', { method: 'PUT', body: { workHours: DAY_HOURS, personalHours: DAY_HOURS } });
     ({ data: { source } } = await own.api('/sources', { method: 'POST', body: { name: 'Two-way', type: 'caldav', url: `${dav.url}/dav/two-way`, push_enabled: true } }));
@@ -408,7 +411,7 @@ describe('a planned block keeps its calendar entry', () => {
       }
       return { status: 204 };
     });
-    own = await startServer({}, { dataDir });
+    own = await startServer({ ...pinnedClock(clock) }, { dataDir });
     // The tick's first pass syncs at once.
     await waitFor(() => writes().filter((w) => w.startsWith('PUT')).length === blocks.length, { what: 'the start-up push' });
     assert.deepEqual(writes().sort(), [
@@ -446,7 +449,7 @@ describe('what the owner is not going to (Phase 7b, E1)', () => {
 
   before(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-attend-'));
-    own = await startServer({ TICK_MS: '150' }, { dataDir: dir });
+    own = await startServer({ ...pinnedClock(clock), TICK_MS: '150' }, { dataDir: dir });
     await clearSeed(own);
     // Said as soon as it is made: ten minutes of lead for meetings six minutes ahead.
     assert.equal((await own.api('/profile', { method: 'PUT', body: { values: { 'nudge.lead_minutes': 10 } } })).status, 200);
@@ -457,7 +460,7 @@ describe('what the owner is not going to (Phase 7b, E1)', () => {
   });
 
   test('a declined invitation and a free entry are imported, drawn, and never announced; a source with no address announces as before', async () => {
-    const start = Math.ceil((Date.now() + 6 * MIN) / 1000) * 1000;
+    const start = Math.ceil((clock() + 6 * MIN) / 1000) * 1000;
     const me = (partstat) => `ATTENDEE;CN="Me";PARTSTAT=${partstat}:mailto:Me@Example.com`;
     cal.on('REPORT /dav/', { body: multistatus(calendar(
       event('d1', 'Declined review', start, me('DECLINED'), 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:boss@example.com'),
@@ -487,7 +490,7 @@ describe('what the owner is not going to (Phase 7b, E1)', () => {
 
   test('a partner\'s calendar: the partner declined, the owner accepted; the address it was taken for is shown, and the owner can set it', async () => {
     // Three hours ahead: clear of the meetings above (a leave is made for the first of meetings that touch).
-    const start = Math.ceil((Date.now() + 180 * MIN) / 1000) * 1000;
+    const start = Math.ceil((clock() + 180 * MIN) / 1000) * 1000;
     const feed = (uid) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'X-WR-CALNAME:partner@example.com',
       ...event(uid, `Dinner ${uid}`, start, 'ATTENDEE;PARTSTAT=DECLINED:mailto:partner@example.com', 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com'),
       'END:VCALENDAR', ''].join('\r\n');
@@ -537,7 +540,7 @@ describe('what the owner is not going to holds no time (8a, E2)', () => {
   let source;
   let task;
   // A four-hour workshop from the next quarter hour, in a calendar whose own address is the owner's.
-  const start = Math.ceil((Date.now() + GRID) / GRID) * GRID;
+  const start = Math.ceil((clock() + GRID) / GRID) * GRID;
   const end = start + 4 * H;
   const feed = (partstat) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'X-WR-CALNAME:me@example.com', 'BEGIN:VEVENT', 'UID:w1', 'SUMMARY:Workshop',
     `DTSTART:${toIcsUtc(start)}`, `DTEND:${toIcsUtc(end)}`, `ATTENDEE;PARTSTAT=${partstat}:mailto:me@example.com`, 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
@@ -553,7 +556,7 @@ describe('what the owner is not going to holds no time (8a, E2)', () => {
   const sync = () => own.api(`/sources/${source}/sync`, { method: 'POST' });
 
   before(async () => {
-    own = await startServer();
+    own = await startServer(pinnedClock(clock));
     await clearSeed(own);
     assert.equal((await own.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false) } })).status, 200);
     cal.on('GET /workshop.ics', { body: feed('ACCEPTED') });

@@ -15,7 +15,7 @@ import { startServer, waitFor, quiet } from '../support/server.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { writeProfile } from '../../src/profile.js';
-import { pinnedClock } from '../support/clock.js';
+import { pinnedClock, runningFrom } from '../support/clock.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -27,9 +27,8 @@ const SAID = `Flow allows 50% more time here: when this was set on Tuesday 8 Jan
 
 let server;
 let dataDir;
-let started;
 /** The server's now, near enough: the pinned moment and the time run since it started. */
-const serverNow = () => AT + (Date.now() - started);
+let serverNow = runningFrom(AT);
 const send = (method, p, body) => server.api(p, { method, body });
 const look = (sql, ...args) => {
   const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
@@ -67,7 +66,7 @@ function seed() {
 before(async () => {
   dataDir = seed();
   server = await startServer({ APP_PASSWORD: 'pw', ...pinnedClock(AT) }, { dataDir });
-  started = Date.now();
+  serverNow = runningFrom(AT);
   await waitFor(() => look("SELECT value FROM kv WHERE key = 'learning_day'")[0]?.value === '2030-01-08', { what: 'the first working-out' });
 });
 after(async () => {

@@ -10,6 +10,10 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, settled, waitFor } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-loops-'));
 let server;
@@ -27,7 +31,7 @@ const items = (...list) => ({ json: { message: { role: 'assistant', content: JSO
 before(async () => {
   ollama = await startFake();
   feeds = await startFake({ 'GET /feed.ics': { status: 500, body: 'boom' } });
-  server = await startServer({ APP_PASSWORD: 'loops-secret', RATE_LIMIT_PER_MINUTE: '100000', TICK_MS: String(3600000), CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100', CAPTURE_LLM_TIMEOUT_MS: '2000' }, { dataDir });
+  server = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'loops-secret', RATE_LIMIT_PER_MINUTE: '100000', TICK_MS: String(3600000), CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100', CAPTURE_LLM_TIMEOUT_MS: '2000' }, { dataDir });
   await clearSeed(server);
   for (const p of (await server.api('/projects')).data) await server.api(`/projects/${p.id}`, { method: 'DELETE' });
   await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false), ollama: { url: ollama.url, model: 'test-model' } } });
@@ -125,7 +129,7 @@ describe('am I forgetting anything (R-20-03)', () => {
   });
 
   test('a hard date in the past leaves the answer complete, with the task among the dates; a start date 30 days out is no unknown (review M2)', async () => {
-    const now = Date.now();
+    const now = clock();
     // Personal hours are off here: the planner finds it no time at all, and says so in an issue.
     const past = (await server.api('/tasks', { method: 'POST', body: { title: 'Tax form', category: 'personal', duration_minutes: 60, deadline_ts: now - 2 * 60 * 60 * 1000, deadline_kind: 'hard' } }));
     assert.equal(past.status, 200, JSON.stringify(past.data));

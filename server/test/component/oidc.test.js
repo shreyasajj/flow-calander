@@ -10,6 +10,10 @@ import { startServer } from '../support/server.js';
 import { legacySchema } from '../support/legacy-schema.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test', alg: 'RS256', use: 'sig' };
@@ -26,6 +30,7 @@ async function fixture(t, extra = {}, serverOptions = {}) {
   } });
   provider.on('GET /jwks', { json: { keys: [jwk] } });
   const server = await startServer({
+    ...pinnedClock(clock),
     OIDC_ISSUER: provider.url, OIDC_CLIENT_ID: 'flow', OIDC_CLIENT_SECRET: 'secret',
     OIDC_REDIRECT_URI: 'http://127.0.0.1/api/auth/oidc/callback', ...extra,
   }, serverOptions);
@@ -43,7 +48,7 @@ async function fixture(t, extra = {}, serverOptions = {}) {
       assert.equal(body.get('grant_type'), 'authorization_code');
       assert.equal(body.get('redirect_uri'), flow.url.searchParams.get('redirect_uri'));
       assert.equal(createHash('sha256').update(body.get('code_verifier')).digest('base64url'), flow.url.searchParams.get('code_challenge'));
-      const now = Math.floor(Date.now() / 1000);
+      const now = Math.floor(clock() / 1000);
       const payload = { iss: provider.url, aud: 'flow', sub: 'alice', iat: now, exp: now + 300, nonce: flow.url.searchParams.get('nonce'), ...claims };
       const content = `${encode({ alg: 'RS256', kid: 'test', ...options.header })}.${encode(payload)}`;
       const signature = sign('RSA-SHA256', Buffer.from(content), privateKey).toString('base64url');
@@ -119,6 +124,7 @@ test('password clients still work when OIDC is enabled; secure cookies and recov
 
 test('HTTPS provider outages fail closed', async (t) => {
   const server = await startServer({
+    ...pinnedClock(clock),
     OIDC_ISSUER: 'https://127.0.0.1:9', OIDC_CLIENT_ID: 'flow', OIDC_CLIENT_SECRET: 'secret',
     OIDC_REDIRECT_URI: 'https://flow.example.com/api/auth/oidc/callback',
   });
@@ -206,6 +212,7 @@ test('sign-ins survive a restart, and so does calendar data', async (t) => {
   const { data: { token } } = await server.api('/auth/oidc/token', { method: 'POST', body: { code, verifier } });
   await server.stop();
   const restarted = await startServer({
+    ...pinnedClock(clock),
     OIDC_ISSUER: provider.url, OIDC_CLIENT_ID: 'flow', OIDC_CLIENT_SECRET: 'secret',
     OIDC_REDIRECT_URI: 'http://127.0.0.1/api/auth/oidc/callback', APP_PASSWORD: 'recovery',
   }, { dataDir });
@@ -322,7 +329,7 @@ test('an app sign-in from before the upgrade still works after it', async (t) =>
     const old = new Database(path.join(dataDir, 'flow.db'));
     build(old);
     old.exec('CREATE TABLE oidc_sessions (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, expires INTEGER NOT NULL)');
-    old.prepare("INSERT INTO oidc_sessions (hash, kind, expires) VALUES (?, 'app', ?)").run(hash, Date.now() + 86_400_000);
+    old.prepare("INSERT INTO oidc_sessions (hash, kind, expires) VALUES (?, 'app', ?)").run(hash, clock() + 86_400_000);
     old.close();
     const { server } = await fixture(t, {}, { dataDir });
     const headers = { 'x-auth-token': token };

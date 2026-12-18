@@ -199,7 +199,7 @@ describe('reading', () => {
 
 describe('start my day', () => {
   // A server of its own: today's work window began three hours ago and ends five hours from now
-  // (by the real clock), so a plan made at its start has work in the past by now.
+  // (by its clock), so a plan made at its start has work in the past by now.
   const MIN = 60 * 1000;
   const H = 60 * MIN;
   let own;

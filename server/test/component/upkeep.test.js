@@ -9,7 +9,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, settled, movers, whatMoved } from '../support/server.js';
 import { UNREACHABLE } from '../support/fakes.js';
-import { pinnedClock } from '../support/clock.js';
+import { pinnedClock, runningFrom } from '../support/clock.js';
 import { STARTER } from '../../src/upkeep.js';
 
 const H = 60 * 60 * 1000;
@@ -18,9 +18,8 @@ const H = 60 * 60 * 1000;
  * York), so three hours back is the same owner's day in each zone the suites run in (review H1).
  */
 const AT = Date.UTC(2030, 0, 9, 15);
-let started;
 /** The server's now, near enough: the pinned moment and the time run since it started. */
-const serverNow = () => AT + (Date.now() - started);
+let serverNow = runningFrom(AT);
 let server;
 const send = (method, p, body) => server.api(p, { method, body });
 const look = (sql, ...args) => {
@@ -49,7 +48,7 @@ const lines = () => look("SELECT * FROM journal WHERE kind = 'action' ORDER BY r
 const plain = (rows) => rows.map(({ updated_at: _u, ...x }) => x);
 
 before(async () => {
-  started = Date.now();
+  serverNow = runningFrom(AT);
   server = await startServer({ APP_PASSWORD: 'upkeep-secret', ...pinnedClock(AT) });
   await clearSeed(server);
   assert.equal((await send('PUT', '/settings', { ollama: { url: UNREACHABLE, model: 'none' } })).status, 200);

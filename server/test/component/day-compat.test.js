@@ -19,6 +19,10 @@ import { MIGRATIONS } from '../../src/migrations/index.js';
 import { planSchedule } from '../../src/plan.js';
 import { storePlan } from '../../src/plan-store.js';
 import { ids } from '../support/plan-corpus.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const MIN = 60 * 1000;
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -58,7 +62,7 @@ function legacyDir() {
   migrate(db, MIGRATIONS.slice(0, 6));
   db.prepare("INSERT INTO settings (key, value) VALUES ('app', ?)").run(JSON.stringify(STORED));
   db.prepare("INSERT INTO settings (key, value) VALUES ('seeded', '1')").run();
-  const now = Date.now();
+  const now = clock();
   const insert = db.prepare("INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, created_at) VALUES (?, ?, ?, ?, 30, 1)");
   insert.run('w1', 'Report', 'work', 300);
   insert.run('w2', 'Slides', 'work', 600);
@@ -84,7 +88,7 @@ const windows = (dataDir) => read(dataDir, 'SELECT * FROM availability_windows O
 
 async function withLegacy(fn) {
   const { dataDir, blocks } = legacyDir();
-  const server = await startServer({}, { dataDir });
+  const server = await startServer({ ...pinnedClock(clock) }, { dataDir });
   try {
     await fn(server, dataDir, blocks);
   } finally {

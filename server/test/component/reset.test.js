@@ -1,10 +1,14 @@
-// Component: Reset My Day over HTTP on a real server (TZ=UTC, the real clock). Work hours span the
+// Component: Reset My Day over HTTP on a real server (TZ=UTC, a clock pinned to a Monday at 9:00). Work hours span the
 // whole day every day, so the outcome does not depend on when the suite runs. A gap left by a task
 // deleted is closed by a reset; pins and events stay; the reply says what moved; undo gives back the
 // plan of before; a reset that moves nothing leaves no line. With day shape off, and on.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed } from '../support/server.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const MIN = 60 * 1000;
 const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -17,10 +21,10 @@ for (const dayShape of [false, true]) {
     let server;
     const send = (method, p, body) => server.api(p, { method, body });
     const placed = (blocks) => blocks.map((b) => [b.id, b.task_id, b.start_ts, b.end_ts]).sort();
-    const ahead = (blocks) => placed(blocks.filter((b) => b.end_ts > Date.now()));
+    const ahead = (blocks) => placed(blocks.filter((b) => b.end_ts > clock()));
 
     before(async () => {
-      server = await startServer({ APP_PASSWORD: 'reset-secret' }, { dayShape });
+      server = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'reset-secret' }, { dayShape });
       await clearSeed(server);
       assert.equal((await send('PUT', '/settings', { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false) })).status, 200);
       if (dayShape) assert.equal((await send('PUT', '/profile', { values: { 'utilisation.percent': 100, 'day.rollover_minute': 0 } })).status, 200);
@@ -89,11 +93,11 @@ for (const dayShape of [false, true]) {
 
     test('an event and work already reported are kept: the event is not planned over, reported time is not planned again', async () => {
       const { second } = await gap();
-      const start = Math.ceil((Date.now() + 30 * MIN) / (15 * MIN)) * 15 * MIN;
+      const start = Math.ceil((clock() + 30 * MIN) / (15 * MIN)) * 15 * MIN;
       await send('POST', '/events', { title: 'Dentist', start_ts: start, end_ts: start + 30 * MIN });
       await send('PATCH', `/tasks/${second.id}`, { done_minutes: 15 });
       const { data } = await send('POST', '/day/reset', {});
-      const own = data.schedule.blocks.filter((b) => b.task_id === second.id && b.end_ts > Date.now());
+      const own = data.schedule.blocks.filter((b) => b.task_id === second.id && b.end_ts > clock());
       assert.ok(own.reduce((m, b) => m + (b.end_ts - b.start_ts) / MIN, 0) <= 30, 'only the 30 minutes left');
       assert.ok(data.schedule.blocks.every((b) => b.end_ts <= start || b.start_ts >= start + 30 * MIN), 'nothing over the event');
     });

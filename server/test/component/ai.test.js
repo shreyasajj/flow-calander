@@ -4,6 +4,10 @@ import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from '../support/server.js';
 import { startFake, UNREACHABLE } from '../support/fakes.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 let server;
 let ollama;
@@ -22,7 +26,7 @@ const setUrls = (o, w) => server.api('/settings', { method: 'PUT', body: { ollam
 
 before(async () => {
   [ollama, whisper] = await Promise.all([startFake(), startFake()]);
-  server = await startServer();
+  server = await startServer(pinnedClock(clock));
 });
 after(async () => {
   await server?.stop();
@@ -55,7 +59,7 @@ describe('happy paths', () => {
     assert.equal(req.stream, false);
     for (const field of ['title', 'description', 'priority', 'duration_minutes', 'deadline', 'project', 'category']) assert.ok(req.format.required.includes(field), field);
     assert.equal(req.messages[1].content, 'finish the pricing deck, two hours, high priority');
-    assert.match(req.messages[0].content, new RegExp(`Current local date and time: ${new Date().toISOString().slice(0, 10)}`));
+    assert.match(req.messages[0].content, new RegExp(`Current local date and time: ${new Date(clock()).toISOString().slice(0, 10)}`));
   });
 
   test('durations are rounded to 15 minutes and deadlines parsed', async () => {
@@ -281,7 +285,7 @@ describe('happy paths: formats and defaults', () => {
   });
 
   test('empty Ollama and Whisper settings fall back to the server defaults', async () => {
-    const own = await startServer({ OLLAMA_URL: ollama.url, OLLAMA_MODEL: 'env-model', WHISPER_MODEL: 'env-whisper' });
+    const own = await startServer({ ...pinnedClock(clock), OLLAMA_URL: ollama.url, OLLAMA_MODEL: 'env-model', WHISPER_MODEL: 'env-whisper' });
     try {
       await own.api('/settings', { method: 'PUT', body: { ollama: { url: '', model: '' }, whisper: { url: whisper.url, model: '' } } });
       ollama.on('POST /api/chat', chatReply(draft()));

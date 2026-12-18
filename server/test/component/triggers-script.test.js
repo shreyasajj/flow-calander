@@ -15,6 +15,10 @@ import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { TRIGGER_IDS } from '../../src/triggers.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock, which the script runs on too (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const SCRIPT = path.resolve(import.meta.dirname, '../../scripts/triggers.mjs');
 const MARK = 'MKSCRIPTTEXT';
@@ -22,7 +26,7 @@ const DAY = 24 * 60 * 60 * 1000;
 let dir;
 let file;
 
-const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, TZ: 'UTC' } });
+const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, TZ: 'UTC', ...pinnedClock(clock) } });
 const hashes = () => Object.fromEntries(fs.readdirSync(dir).sort().map((f) => [f, createHash('sha256').update(fs.readFileSync(path.join(dir, f))).digest('hex')]));
 
 before(() => {
@@ -32,7 +36,7 @@ before(() => {
   // Every Flow database is in WAL mode, kept in the file's header: a clean copy is one too.
   db.pragma('journal_mode = WAL');
   migrate(db, MIGRATIONS);
-  const now = Date.now();
+  const now = clock();
   db.prepare("INSERT INTO projects (id, name, status, created_at) VALUES ('p', ?, 'active', 1)").run(`${MARK} project`);
   db.prepare("INSERT INTO tasks (id, title, category, duration_minutes, created_at, updated_at, version, project_id) VALUES ('t', ?, 'work', 60, 1, 1, 1, 'p')").run(`${MARK} title`);
   db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, sent_at, created_at, updated_at)

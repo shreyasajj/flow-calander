@@ -3,13 +3,17 @@
 import { describe, test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed } from '../support/server.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 const DAY = 24 * H;
 let server;
 
 before(async () => {
-  server = await startServer();
+  server = await startServer(pinnedClock(clock));
   await clearSeed(server);
 });
 after(() => server?.stop());
@@ -18,7 +22,7 @@ const post = (p, body) => server.api(p, { method: 'POST', body });
 const patch = (p, body) => server.api(p, { method: 'PATCH', body });
 const del = (p) => server.api(p, { method: 'DELETE' });
 const events = async () => (await server.api('/events')).data;
-const today = () => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
+const today = () => { const d = new Date(clock()); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
 /** UTC timestamp `days` from today at hour `h`. */
 const at = (days, h) => today() + days * DAY + h * H;
 const key = (ts) => new Date(ts).toISOString().slice(0, 10);
@@ -277,7 +281,7 @@ describe('versions of repeating events', () => {
 
   test('editing a series through an occurrence another device has since changed is refused', async () => {
     // Today's occurrence is under way, so a series edit keeps it: its version says the series changed.
-    const now = Date.now();
+    const now = clock();
     const { data } = await post('/events', { title: 'Shift', start_ts: now - H / 2, end_ts: now + H / 2, repeat: { freq: 'daily' }, fixed: true });
     const [running, next] = await ofSeries(data.event.series_id);
     assert.ok(running.start_ts <= now && next.start_ts > now);

@@ -1,5 +1,5 @@
 // Component: the tick says what the plan calls for, in Flow's own list (docs/superpowers/plans/
-// 2026-12-12-phase-7.md, Task 10). A real server with a short tick and the real clock: a meeting
+// 2026-12-12-phase-7.md, Task 10). A real server with a short tick and a clock pinned to a Monday: a meeting
 // added after the first pass is said once however many ticks pass and across a restart; moving it
 // withdraws what was waiting; a pass writes only its own tables; the revision moves only when
 // something is said; a buddy's message is in the list at once; and the old list keeps the fields a
@@ -14,7 +14,10 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, quiet, waitFor } from '../support/server.js';
-import { pinnedClock } from '../support/clock.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const MIN = 60 * 1000;
 const TICK = { TICK_MS: '150' };
@@ -38,7 +41,7 @@ const said = (key) => rows().filter((n) => n.key === key && n.status === 'sent')
 
 before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-nudges-'));
-  server = await startServer(TICK, { dataDir });
+  server = await startServer({ ...pinnedClock(clock), ...TICK }, { dataDir });
   await clearSeed(server);
   assert.equal((await server.api('/profile', { method: 'PUT', body: { values: { 'nudge.lead_minutes': 10 } } })).status, 200);
   await waitFor(() => kv('nudges_armed_at'), { what: 'the first pass' });
@@ -49,7 +52,7 @@ after(async () => {
 });
 
 test('a meeting added after the first pass is said once, however many ticks pass, and once across a restart', async () => {
-  const start = Date.now() + 6 * MIN;
+  const start = clock() + 6 * MIN;
   const { data: { event } } = await server.api('/events', { method: 'POST', body: { title: 'Standup', start_ts: start, end_ts: start + 15 * MIN } });
   const key = `leave:${event.id}:${start}`;
   await waitFor(() => said(key).length === 1, { what: 'the leave to be said' });
@@ -66,7 +69,7 @@ test('a meeting added after the first pass is said once, however many ticks pass
   assert.deepEqual((await server.api('/revision')).data, { revision, waiting }, 'passes that say nothing and change nothing that waits move neither number');
 
   await server.stop();
-  server = await startServer(TICK, { dataDir });
+  server = await startServer({ ...pinnedClock(clock), ...TICK }, { dataDir });
   await ticks(6);
   assert.equal(said(key).length, 1, 'a restart does not say it again');
   assert.equal(deliveries().filter((d) => d.nudge_id === row.id).length, 1);
@@ -79,7 +82,7 @@ test('a meeting added after the first pass is said once, however many ticks pass
 });
 
 test('a meeting that moves before its nudge is due: the one waiting is withdrawn and the new time is the one kept', async () => {
-  const start = Date.now() + 60 * MIN;
+  const start = clock() + 60 * MIN;
   const { data: { event } } = await server.api('/events', { method: 'POST', body: { title: 'Review', start_ts: start, end_ts: start + 30 * MIN } });
   const first = `leave:${event.id}:${start}`;
   await waitFor(() => rows().find((n) => n.key === first)?.status === 'pending', { what: 'the leave to wait' });
@@ -113,7 +116,7 @@ test('a pass writes only its own tables', async () => {
     }
     for (const op of ['INSERT', 'UPDATE']) db.exec(`CREATE TRIGGER IF NOT EXISTS probe_kv_${op} AFTER ${op} ON kv BEGIN INSERT INTO probe_writes (tbl, op, key) VALUES ('kv', '${op}', NEW.key); END;`);
   });
-  const start = Date.now() + 7 * MIN;
+  const start = clock() + 7 * MIN;
   const { data: { event } } = await server.api('/events', { method: 'POST', body: { title: 'Call', start_ts: start, end_ts: start + 15 * MIN } });
   await waitFor(() => said(`leave:${event.id}:${start}`).length === 1, { what: 'the call to be said' });
   await ticks(6);
@@ -137,7 +140,7 @@ test('a pass writes only its own tables', async () => {
 /** The event of the answered leave, removed once the old list has been read. */
 let checkIn;
 test('a nudge a real pass said is answered: OK answers it, the bell counts it no more, and the same answer again reports the first', async () => {
-  const start = Date.now() + 6 * MIN;
+  const start = clock() + 6 * MIN;
   const { data: { event } } = await server.api('/events', { method: 'POST', body: { title: 'Check-in', start_ts: start, end_ts: start + 15 * MIN } });
   const key = `leave:${event.id}:${start}`;
   await waitFor(() => said(key).length === 1, { what: 'the leave to be said by the tick' });
@@ -194,7 +197,7 @@ test('a 6b page finds every field it reads in the old list, and read and clear w
 });
 
 test('status counts what waits and when Flow last spoke, beside every field it had', async () => {
-  const start = Date.now() + 90 * MIN;
+  const start = clock() + 90 * MIN;
   const { data: { event } } = await server.api('/events', { method: 'POST', body: { title: 'Later', start_ts: start, end_ts: start + 30 * MIN } });
   await waitFor(() => rows().some((n) => n.subject_id === event.id && n.status === 'pending'), { what: 'a nudge to wait' });
   const { status, data } = await server.api('/status');
@@ -239,7 +242,7 @@ describe('the routes', () => {
   before(async () => {
     quietDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-nudge-routes-'));
     // The tick passes once at start-up; the next is an hour away, so the rows written here stay as written.
-    quiet = await startServer({ TICK_MS: String(60 * MIN) }, { dataDir: quietDir });
+    quiet = await startServer({ ...pinnedClock(clock), TICK_MS: String(60 * MIN) }, { dataDir: quietDir });
     await clearSeed(quiet);
     const db = new Database(path.join(quietDir, 'flow.db'));
     await waitFor(() => db.prepare("SELECT value FROM kv WHERE key = 'nudges_armed_at'").get(), { what: 'the first pass' });
@@ -252,7 +255,7 @@ describe('the routes', () => {
         w.close();
       }
     };
-    now = Date.now();
+    now = clock();
   });
   after(async () => {
     await quiet?.stop();
@@ -387,11 +390,11 @@ describe('the routes', () => {
     const lines = await lineCount();
     const tonight = await api('/nudges/quiet', { method: 'POST', body: {} });
     assert.equal(tonight.status, 200);
-    assert.ok(tonight.data.quiet_until > Date.now() && tonight.data.quiet_until <= Date.now() + 24 * 60 * MIN, String(tonight.data.quiet_until));
+    assert.ok(tonight.data.quiet_until > clock() && tonight.data.quiet_until <= clock() + 24 * 60 * MIN, String(tonight.data.quiet_until));
     assert.match(tonight.data.said, /^Quiet until .+, except when it is time to leave or a fixed date is at stake\.$/);
     assert.equal(tonight.data.journal.summary.startsWith('Quiet until'), true);
     assert.equal((await api('/nudges')).data.quiet_until, tonight.data.quiet_until);
-    const sent = Date.now();
+    const sent = clock();
     const two = await api('/nudges/quiet', { method: 'POST', body: { minutes: 120 } });
     assert.ok(Math.abs(two.data.quiet_until - (sent + 120 * MIN)) < 5000);
     assert.equal((await api('/today')).data.coaching.quiet_until, two.data.quiet_until);
@@ -434,7 +437,7 @@ describe('the routes', () => {
   });
 
   test('explain an issue: the plan\'s own reasons and options; 404 when the plan holds none', async () => {
-    const tight = await newTask('Too big', { duration_minutes: 600, deadline_ts: Date.now() + 2 * 60 * MIN, deadline_kind: 'hard' });
+    const tight = await newTask('Too big', { duration_minutes: 600, deadline_ts: clock() + 2 * 60 * MIN, deadline_kind: 'hard' });
     const easy = await newTask('Easy');
     const issue = (await api('/schedule')).data.issues.find((i) => i.task_id === tight.id);
     assert.ok(issue, 'the plan holds an issue for it');
@@ -447,7 +450,7 @@ describe('the routes', () => {
 
   test('reading today, the list, pending, the old list, status, explain, the briefings and the channel writes nothing (N17)', async () => {
     // Something a pass would say: only the tick may say it.
-    const start = Date.now() + 8 * MIN;
+    const start = clock() + 8 * MIN;
     await api('/events', { method: 'POST', body: { title: 'Unsaid', start_ts: start, end_ts: start + 15 * MIN } });
     const snapshot = () => writeTo((db) => ({
       nudges: db.prepare('SELECT * FROM nudges ORDER BY rowid').all(),

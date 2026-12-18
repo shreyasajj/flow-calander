@@ -18,6 +18,10 @@ import { MIGRATIONS } from '../../src/migrations/index.js';
 import { planSchedule } from '../../src/plan.js';
 import { storePlan } from '../../src/plan-store.js';
 import { ids } from '../support/plan-corpus.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const day = (enabled, start, end) => ({ enabled, start, end });
@@ -55,7 +59,7 @@ function phase4Dir() {
   db.prepare("INSERT INTO settings (key, value) VALUES ('app', ?)").run(JSON.stringify(STORED));
   db.prepare("INSERT INTO settings (key, value) VALUES ('seeded', '1')").run();
   const insert = db.prepare('INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, created_at) VALUES (?, ?, ?, ?, 30, ?, ?, 1)');
-  const now = Date.now();
+  const now = clock();
   insert.run('w1', 'Report', 'work', 240, now + 3 * 24 * 60 * 60 * 1000, 'hard');
   insert.run('w2', 'Slides', 'work', 300, null, 'soft');
   insert.run('p1', 'Garden', 'personal', 120, null, 'soft');
@@ -79,7 +83,7 @@ const read = (dataDir, sql) => {
 
 async function withPhase4(fn) {
   const { dataDir, blocks } = phase4Dir();
-  const server = await startServer({}, { dataDir });
+  const server = await startServer({ ...pinnedClock(clock) }, { dataDir });
   try {
     await fn(server, dataDir, blocks);
   } finally {
