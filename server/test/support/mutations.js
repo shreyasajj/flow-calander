@@ -516,6 +516,15 @@ export const MUTATIONS = {
     rules: ['FI1 the witness is a schedule'],
     alone: 'FI1',
   },
+  // The review of Phase 13: CH1 is shown to bite. An added task releases every kept block (classOf
+  // never answers KEPT: a block past the freeze is planned again from nothing).
+  'an added task releases every kept block': {
+    file: 'plan-triggers-room.test.js',
+    edits: [['src/plan.js', '      const cls = classOf(b);\n', '      const cls = classOf(b);\n      if (cls === KEPT) continue;\n']],
+    must: ['two planner triggers, over the plan corpus (seeds 1 to 300, both shapes)'],
+    rules: ['CH1 churn from an unrelated change does not grow'],
+    alone: 'CH1',
+  },
   // Phase 13 T2: what would reopen each parked item, read from a copy of the database.
   'a last call said after the at-risk counts as before it': {
     file: 'triggers.test.js',

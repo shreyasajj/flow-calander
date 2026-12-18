@@ -37,16 +37,18 @@ const FREEZE = 2 * HOUR;
 /** CH1: a case is churned when more than this many minutes of other tasks' blocks moved. */
 const CHURN_MINUTES = 60;
 /**
- * FI2: the count measured over the whole corpus on 2026-12-18 (a ceiling, only ever lowered): 25 of the
- * 361 plans with a hard miss (6.9%, over the 5% of SCHEDULING.md §10 on this stress corpus), 14 of them
- * on a tight seed, whose minimum pieces are longer than the gaps between its meetings (the witness
- * ignores minimums, so there it shows what the minimums cost, not a planner fault).
+ * FI2: the count measured over the whole corpus on 2026-12-18 (a ceiling, only ever lowered): at most
+ * 25 of 361 (6.9%), of which 14 are explained by minimum pieces; at most 11 (3.0%) otherwise; none
+ * shown to be a planner fault under the planner's own rules. An upper bound: the witness ignores
+ * minimum pieces, the grid and breaks (the 14 are tight seeds whose minimum pieces are longer than the
+ * gaps between their meetings).
  */
 const FALSE_INFEASIBLE = 25;
 /**
  * CH1: the count measured likewise: 0 of 600. The planner keeps every stored block, so an added hour
  * (planned in 415 cases) moved nothing outside the freeze; on this corpus CH1 cannot fail as built,
- * and holds a later planner edit that would move stored blocks to the same zero.
+ * and holds a later planner edit that would move stored blocks to the same zero. It bites: the mutation
+ * "an added task releases every kept block" is caught by CH1 alone.
  */
 const CHURNED = 0;
 const L = ledger();
