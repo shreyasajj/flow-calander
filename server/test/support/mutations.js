@@ -1211,6 +1211,17 @@ export const MUTATIONS = {
     must: [LEARNING_ROOM],
     rules: ['LR3 the last call is the same'],
   },
+  // Review H1: the stated margin is no longer walked beside a larger one, so the reading is made with
+  // the larger margin alone: where it does not fit, the plan's own later block is said.
+  'the stated walk is left out': {
+    file: 'learning-room.test.js',
+    edits: [
+      ['src/obligations.js', '    if (margin.get(task.id) > stated.get(task.id)) atStated.set(task.id, walk(left.get(task.id) + stated.get(task.id)));\n', ''],
+    ],
+    must: [LEARNING_ROOM],
+    rules: ['LR2 a learned margin never makes the start later'],
+    alone: 'LR2 a learned margin never makes the start later',
+  },
   // In the walk the tick plans first at the same instant, so a replan in the working-out stores nothing
   // new: the store test's plan is older than the tick.
   'the working-out replans': {

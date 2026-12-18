@@ -6,7 +6,10 @@ process.env.TZ = 'UTC';
 //   LR1  with no row above the stated margin, or the switch off, the rows are deeply equal to the rows
 //        read without marginFor;
 //   LR2  every row's margin (but a row `later`, walked with none) is at least the test's own ceil to the grid(max(15, left × stated / 100));
-//   LR3  every latest start is the same with the learned rows and with none.
+//   LR3  every latest start is the same with the learned rows and with none;
+//   LR2  (review H1) no recommended start is later with the learned rows than with none, and none is
+//        later at the stated 25 with every task's margin 50, 100 or 200 (counted: earlier, the same,
+//        later, and the rows that carry the learned sentence).
 // M3: each dated task `protected` at the stated 25, read again at 50, 100 and 200: the share that
 // becomes `due_to_start` (and, the corpus's `now` being off the grid, within one grid step of it), and the share whose margin does not fit at all (its recommended start is
 // then the first moment it can be worked on). M4: the estimates of the project with most open minutes
@@ -32,6 +35,7 @@ const KINDS = ['work_computer', 'personal_computer', 'admin', 'household', 'exer
 const L = ledger();
 const TALLIES = ['cases', 'cases with a learned margin above the stated', 'rows with a learned margin', 'rows with a learned margin below the stated', 'starts moved earlier'];
 const M3 = { protected: 0, due: { 50: 0, 100: 0, 200: 0 }, soon: { 50: 0, 100: 0, 200: 0 }, unfit: { 50: 0, 100: 0, 200: 0 } };
+const H1 = { earlier: 0, same: 0, later: 0, said: 0 };
 const M4 = { cases: 0, moved: { day: 0, week: 0 }, blocks: { day: 0, week: 0 }, casesMoved: { day: 0, week: 0 } };
 
 const ceilGrid = (ms) => Math.ceil(ms / GRID) * GRID;
@@ -81,6 +85,25 @@ function room(seed, day) {
     });
     L.check('LR3 the last call is the same', `${label} ${o.id}`, () => assert.equal(o.latest_start, p.latest_start));
     if (o.recommended_start != null && p.recommended_start != null && o.recommended_start < p.recommended_start) L.tally('starts moved earlier');
+    L.check('LR2 a learned margin never makes the start later', `${label} ${o.id}`, () => {
+      if (o.recommended_start == null || p.recommended_start == null) return NOT_JUDGED;
+      assert.ok(o.recommended_start <= p.recommended_start, `${(o.recommended_start - p.recommended_start) / MIN} minutes later with what was learned`);
+    });
+  }
+
+  // Review H1: the stated 25 against one learned margin of 50, 100 or 200 for every task: the start is
+  // never later; counted as earlier, the same or later (the first two of which are said).
+  const at25plain = stated === 25 ? plain : obligationsOf(input, plan, { marginPercent: 25 });
+  for (const percent of [50, 100, 200]) {
+    for (const o of obligationsOf(input, plan, { marginPercent: 25, marginFor: () => percent })) {
+      const p = at25plain.find((x) => x.id === o.id);
+      L.check('LR2 a learned margin never makes the start later', `${label} ${o.id} at ${percent}`, () => {
+        if (o.recommended_start == null || p.recommended_start == null) return NOT_JUDGED;
+        H1[o.recommended_start < p.recommended_start ? 'earlier' : o.recommended_start === p.recommended_start ? 'same' : 'later'] += 1;
+        if (o.margin_learned) H1.said += 1;
+        assert.ok(o.recommended_start <= p.recommended_start, `${(o.recommended_start - p.recommended_start) / MIN} minutes later at ${percent}%`);
+      });
+    }
   }
 
   // M3: what a margin of 50, 100 and 200 does to each dated task protected at 25.
@@ -130,6 +153,7 @@ test(`what a learned margin moves, over the plan corpus (seeds 1 to ${SEEDS}, bo
     + `due to start within ${GRID / MIN} minutes at 50% ${share(M3.soon[50], M3.protected)}, at 100% ${share(M3.soon[100], M3.protected)}, at 200% ${share(M3.soon[200], M3.protected)}; `
     + `the margin does not fit at 50% ${share(M3.unfit[50], M3.protected)}, at 100% ${share(M3.unfit[100], M3.protected)}, at 200% ${share(M3.unfit[200], M3.protected)}`);
   console.log(`M4: over ${M4.cases} cases, other tasks' blocks that moved: in the owner's day ${share(M4.moved.day, M4.blocks.day)} (${M4.casesMoved.day} cases), within seven days ${share(M4.moved.week, M4.blocks.week)} (${M4.casesMoved.week} cases)`);
+  console.log(`H1: at the stated 25 against 50, 100 and 200: ${JSON.stringify(H1)} (said: rows carrying the learned sentence)`);
   console.log(`tallies: ${JSON.stringify(Object.fromEntries(TALLIES.map((t) => [t, L.count(t)])))}`);
   const broken = L.broken();
   assert.equal(broken.length, 0, `${broken.length} rules break:\n${broken.join('\n')}`);

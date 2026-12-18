@@ -22,6 +22,7 @@ import { setEnergy } from '../../src/energy-store.js';
 import { readBriefingFacts } from '../../src/today.js';
 import { startSession, changeSession } from '../../src/focus-sessions.js';
 import { learnIfDue } from '../../src/learning-store.js';
+import { pass, wantedAt } from '../../src/nudge-store.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -789,6 +790,27 @@ test('tired, with a dated task past its learned start: it keeps its place (Decis
   setEnergy(db, at(0, 14), 'low', { actor: 'user' }, { makeId: ids('e') });
   const n = readToday(db, at(0, 14, 30), deps).next_action;
   assert.deepEqual([n.task_id, n.reason.map((r) => r.term)], ['deck', ['past_recommended_start', 'learned_margin', 'deadline']]);
+});
+
+test('review H1: the morning a margin rises with six dated tasks, at most two start nudges sound in the first hour', (t) => {
+  const dated = [0, 1, 2, 3, 4, 5].map((i) => ({ id: `d${i}`, title: `Panel ${i}`, duration_minutes: 45 + 15 * (i % 3), deadline_ts: at(2, 12 + i), deadline_kind: 'hard' }));
+  const { db, deps } = shed(at(4, 12), dated);
+  db.prepare("UPDATE tasks SET project_id = 'p1'").run();
+  replan(db, 'test', at(1, 4), deps);
+  // The tasks a start row is wanted for at some pass of the hour, with and without the margin.
+  const starts = () => {
+    const subjects = new Set();
+    for (let when = at(1, 9); when < at(1, 10); when += 15 * MIN) for (const w of wantedAt(db, when, deps).wanted) if (w.kind === 'start') subjects.add(w.subject?.id ?? JSON.stringify(w));
+    return subjects.size;
+  };
+  const before = starts();
+  learn(db, 200, at(1, 4, 1));
+  const wanted = starts();
+  for (let when = at(1, 9); when < at(1, 10); when += 15 * MIN) pass(db, when, deps);
+  const sounded = db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE kind = 'start' AND sent_at >= ? AND sent_at < ?").get(at(1, 9), at(1, 10)).n;
+  assert.ok(wanted > before && wanted > 2, `${wanted} start rows wanted with the margin, ${before} without`);
+  assert.ok(sounded <= 2, `${sounded} start nudges sounded in the first hour`);
+  t.diagnostic(`start rows wanted in the hour: ${wanted} with the margin, ${before} without; sounded: ${sounded}`);
 });
 
 // ---------- Phase 11, Task 8: the brief's learned line, and the week's facts ----------

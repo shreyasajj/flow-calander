@@ -162,7 +162,8 @@ export function leftAt(task, plan, now) {
  * short that could be met (time both areas may use, taken by one that had other time), the one left
  * short is walked first in its group (`promoted`) as long as that leaves less short in all, hard
  * minutes before soft. `marginFor(task)` (Phase 11), where given, is each task's percent in place of
- * `marginPercent`: the margin it is worked out with, never the latest start. → { order: [task], promoted: [id], left: Map(id → ms), margin: Map(id → ms),
+ * `marginPercent`: the margin it is worked out with, never the latest start; where it is larger, the
+ * stated margin's first guess is kept beside it (`atStated`, `stated`: Map(id → ms)). → { order: [task], promoted: [id], left: Map(id → ms), margin: Map(id → ms),
  *   exact / margined: Map(id → { start, short, pieces, taken, first }) }
  */
 export function walksOf(input, plan, { marginPercent = 25, marginFor } = {}) {
@@ -179,7 +180,9 @@ export function walksOf(input, plan, { marginPercent = 25, marginFor } = {}) {
   const groups = [judged.filter(isHard).sort(walkOrder), judged.filter((t) => !isHard(t)).sort(walkOrder)];
   const left = new Map(judged.map((t) => [t.id, leftAt(t, plan, now)]));
   const percentOf = (t) => (marginFor ? marginFor(t) : marginPercent);
-  const margin = new Map(judged.map((t) => [t.id, left.get(t.id) > 0 ? ceilGrid(Math.max(MIN_MARGIN_MINUTES * MIN, (left.get(t.id) * percentOf(t)) / 100)) : 0]));
+  const marginAt = (t, percent) => (left.get(t.id) > 0 ? ceilGrid(Math.max(MIN_MARGIN_MINUTES * MIN, (left.get(t.id) * percent) / 100)) : 0);
+  const stated = new Map(judged.map((t) => [t.id, marginAt(t, marginPercent)]));
+  const margin = new Map(judged.map((t) => [t.id, marginAt(t, percentOf(t))]));
   // A task with a block in progress may go on from now itself.
   const running = new Set(plan.blocks.filter((b) => b.start_ts <= now && b.end_ts > now).map((b) => b.task_id));
   const runningFrom = (t) => (running.has(t.id) ? now : null);
@@ -218,8 +221,12 @@ export function walksOf(input, plan, { marginPercent = 25, marginFor } = {}) {
   }
   // The recommended start's first guess: each walked alone through what the rest of the plan leaves
   // (other tasks' blocks with their way there and back are busy), with the margin; null when the
-  // margin does not fit (then as soon as it can be worked on).
+  // margin does not fit (then as soon as it can be worked on). A margin larger than the stated one
+  // (marginFor) is walked beside the stated one (`atStated`, its first guess the same way), so that the
+  // reading can keep whichever starts earlier (review H1: a larger margin that does not fit, or a walk
+  // that is not monotone in what it needs, must never make the start later).
   const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+  const atStated = new Map();
   const gaps = new Map(judged.map((task) => {
     const others = mergeIntervals(plan.blocks.filter((b) => b.task_id !== task.id && taskById.has(b.task_id)).map((b) => {
       const { before, after } = travelOf(taskById.get(b.task_id));
@@ -228,9 +235,10 @@ export function walksOf(input, plan, { marginPercent = 25, marginFor } = {}) {
     const own = minus(free.get(task.id), others).map(([s, e]) => [s === runningFrom(task) ? s : ceilGrid(s), e]).filter(([s, e]) => s < e);
     const least = Math.min((task.min_chunk_minutes ?? 0) * MIN, left.get(task.id));
     const walk = (need) => walkBack(own, need, travelOf(task), rules, runningFrom(task), least).start;
+    if (margin.get(task.id) > stated.get(task.id)) atStated.set(task.id, walk(left.get(task.id) + stated.get(task.id)));
     return [task.id, walk(left.get(task.id) + margin.get(task.id))];
   }));
-  return { order, promoted, left, margin, exact, margined: walkAll(order, (t) => left.get(t.id) + margin.get(t.id)), free, gaps, running: runningFrom };
+  return { order, promoted, left, margin, stated, exact, margined: walkAll(order, (t) => left.get(t.id) + margin.get(t.id)), free, gaps, atStated, running: runningFrom };
 }
 
 /** The most what-if plans one reading of the obligations makes to check its starts (one task each: well under a millisecond). */
@@ -316,12 +324,48 @@ function latestHolding(free, candidate, test, running) {
  * its time to another, its planned start is its latest and recommended start, `follows_plan`), and
  * one the plan misses always is. Where the plan holds a deadline issue for a task, its
  * `short_minutes` is the issue's `shortfall_minutes`, whatever the walk found.
+ * `marginFor(task)` (Phase 11, a learned margin) never makes a start later (review H1): the rows are
+ * read at the stated margin, and only where a larger margin moves the first guess earlier is the
+ * reading made again with it; a row of that reading is kept only when its recommended start is earlier
+ * than the stated one's, and then carries `margin_learned: true` (the margin it was worked out with
+ * decided it); every other row is the stated reading's, `margin_minutes` the stated margin. A margin
+ * from marginFor below the stated one is not used.
  * → [{ type, id, title, class, deadline_ts, deadline_kind, remaining_minutes, margin_minutes,
- *      latest_start, recommended_start, planned_start, planned_end, state, short_minutes, follows_plan?, estimated? }]
+ *      latest_start, recommended_start, planned_start, planned_end, state, short_minutes, follows_plan?, estimated?, margin_learned? }]
  */
 export function obligationsOf(input, plan, options = {}) {
+  const walks = walksOf(input, plan, options);
+  // The stated reading, from the same walks: each larger margin's first guess replaced by the stated one's.
+  const statedWalks = { ...walks, margin: walks.stated, gaps: new Map([...walks.gaps].map(([id, g]) => [id, walks.atStated.has(id) ? walks.atStated.get(id) : g])), atStated: new Map() };
+  const stated = readingOf(input, plan, options, statedWalks);
+  if (!walks.atStated.size) return stated.rows;
+  const moves = [...stated.guesses].some(([id, g]) => Math.min(g.latest, walks.gaps.get(id) ?? g.planned ?? g.first) < g.want);
+  if (!moves) return stated.rows;
+  const reading = readingOf(input, plan, options, walks);
+  const learned = new Map(reading.rows.map((o) => [o.id, o]));
+  return orderRows(stated.rows.map((o) => {
+    const l = learned.get(o.id);
+    return reading.larger.has(o.id) && l.recommended_start < o.recommended_start ? { ...l, margin_learned: true } : o;
+  }));
+}
+
+const urgent = (o) => o.state === 'behind' || o.state === 'at_risk';
+const rank = (o) => (urgent(o) ? 0 : o.state === 'later' ? 2 : 1);
+/** The rows in the order they are said: urgent, then by recommended start (or date), then later ones. */
+const orderRows = (list) => list.sort((a, b) => rank(a) - rank(b)
+  || (rank(a) === 1 ? (a.recommended_start ?? a.deadline_ts) - (b.recommended_start ?? b.deadline_ts) : 0)
+  || a.deadline_ts - b.deadline_ts || byId(a, b));
+
+/**
+ * One reading of obligationsOf from `walks` (walksOf with the same options). → { rows, guesses:
+ * Map(id → { want, latest, planned, first }), the first guess of each recommended start and what it was
+ * made from, larger: Set(id) of the tasks whose guess a margin larger than the stated one made earlier }
+ */
+function readingOf(input, plan, options, walks) {
   const { now } = input;
-  const { left, margin, exact, free, gaps, running } = walksOf(input, plan, options);
+  const { left, margin, stated, exact, free, gaps, atStated, running } = walks;
+  const guesses = new Map();
+  const larger = new Set();
   // The plan's deadline issues, by task, with what each says the task is short: where the walk and
   // the plan disagree, the answer follows the plan, so every "N minutes short" is the issue's.
   const issues = new Map((plan.issues ?? []).filter((i) => i.kind === 'hard_deadline_miss' || i.kind === 'window_too_small').map((i) => [i.task_id, i.shortfall_minutes]));
@@ -352,7 +396,9 @@ export function obligationsOf(input, plan, options = {}) {
     const base = {
       type: 'task', id: task.id, title: task.title, class: classOf({ type: 'task', ...task }),
       deadline_ts: task.deadline_ts, deadline_kind: isHard(task) ? 'hard' : 'soft',
-      remaining_minutes: Math.ceil((left.get(task.id) ?? leftAt(task, plan, now)) / MIN), margin_minutes: (margin.get(task.id) ?? 0) / MIN,
+      remaining_minutes: Math.ceil((left.get(task.id) ?? leftAt(task, plan, now)) / MIN),
+      // The margin used: a larger one (marginFor) only where it moved the first guess earlier, below.
+      margin_minutes: ((atStated.has(task.id) ? stated : margin).get(task.id) ?? 0) / MIN,
       planned_start: own.length ? Math.min(...own.map((b) => b.start_ts)) : null,
       planned_end: own.length ? Math.max(...own.map((b) => b.end_ts)) : null,
     };
@@ -383,7 +429,15 @@ export function obligationsOf(input, plan, options = {}) {
     // followed (only for a date the plan meets: one it misses keeps the guess).
     const first = list.find(([a, e]) => a < e)?.[0] ?? latest;
     // Where the margin does not fit: the plan's own start when it meets the date, else the first moment.
-    const want = Math.min(latest, gaps.get(task.id) ?? planned ?? first);
+    // A larger margin than the stated one is used only where its guess is earlier (review H1).
+    const withMargin = gaps.get(task.id) ?? planned ?? first;
+    const asStated = atStated.has(task.id) ? atStated.get(task.id) ?? planned ?? first : withMargin;
+    if (withMargin < asStated) {
+      larger.add(task.id);
+      base.margin_minutes = margin.get(task.id) / MIN;
+    }
+    const want = Math.min(latest, withMargin, asStated);
+    guesses.set(task.id, { want, latest, planned, first });
     let recommended = want;
     // With the rest of the plan held where it is, no start makes the date and the plan has no start of
     // its own from now (a block it counted has passed): the rest would have to move, which a replan
@@ -402,11 +456,7 @@ export function obligationsOf(input, plan, options = {}) {
       ...(walked.start === null ? { follows_plan: true } : {}), ...(estimated ? { estimated: true } : {}),
     };
   });
-  const urgent = (o) => o.state === 'behind' || o.state === 'at_risk';
-  const rank = (o) => (urgent(o) ? 0 : o.state === 'later' ? 2 : 1);
-  const order = (list) => list.sort((a, b) => rank(a) - rank(b)
-    || (rank(a) === 1 ? (a.recommended_start ?? a.deadline_ts) - (b.recommended_start ?? b.deadline_ts) : 0)
-    || a.deadline_ts - b.deadline_ts || byId(a, b));
+  const order = orderRows;
   // The first rows a reader sees (`confirm`) have their recommended start confirmed by the whole
   // planner with the rest of the plan followed, within `wholePlans` plans; every other recommended
   // start of a date the plan meets is the quick check's, said as "about" (`estimated`).
@@ -429,7 +479,7 @@ export function obligationsOf(input, plan, options = {}) {
     const covering = plan.blocks.some((b) => b.task_id === o.id && b.start_ts <= now && b.end_ts > now);
     if (confirmed <= now && !covering) o.state = 'due_to_start';
   }
-  return order(rows);
+  return { rows: order(rows), guesses, larger };
 }
 
 /** The most whole-planner what-ifs one reading makes to confirm recommended starts. */

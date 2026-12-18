@@ -20,7 +20,7 @@ import { learnIfDue, marginsFor } from '../../src/learning-store.js';
 import { weekOf } from '../../src/week.js';
 import { setKv } from '../../src/plan-store.js';
 import { planSchedule } from '../../src/plan.js';
-import { obligationsOf } from '../../src/obligations.js';
+import { obligationsOf, walksOf } from '../../src/obligations.js';
 import { percentFor, learnedWords } from '../../src/learning.js';
 import { scenario, ids, seeded, cpuLowest, threadCpu, yardstick, judgeBudget, reportBudget, withinBudget } from '../support/plan-corpus.js';
 
@@ -107,9 +107,9 @@ test('obligationsOf with a learned margin is within 5% of without, 200 tasks ove
   const plan = planSchedule(withProjects);
   const rows = Array.from({ length: 5 }, (_, p) => ({ scope: 'project', key: `p${p}`, percent: 25 * (p + 1), observed: 12 }));
   const marginFor = (task) => percentFor(task, rows, { enabled: true, margin: 25 }).percent;
-  // The plan of this case already starts its dated tasks early, so the larger margins move no start;
-  // each is still worked out with its own.
-  assert.notDeepEqual(obligationsOf(withProjects, plan, { marginFor }).map((o) => o.margin_minutes), obligationsOf(withProjects, plan).map((o) => o.margin_minutes), 'the learned margins are used');
+  // The plan of this case already starts its dated tasks early, so the larger margins move no start
+  // and no row says one was used (review H2); each is still walked with its own.
+  assert.notDeepEqual([...walksOf(withProjects, plan, { marginFor }).margin.values()], [...walksOf(withProjects, plan).margin.values()], 'the learned margins are walked');
   const before = yardstick();
   const [off, on] = inTurn([() => obligationsOf(withProjects, plan), () => obligationsOf(withProjects, plan, { marginFor })]);
   const after = yardstick();

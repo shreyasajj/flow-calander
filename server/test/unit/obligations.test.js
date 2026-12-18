@@ -7,6 +7,7 @@ import { CLASSES, classOf, isOwed, obligationsOf, confirmLatest, confirmLatestWh
 import { CONFIRM_PLANS } from '../../src/nudges.js';
 import { CONTEXTS } from '../../src/profile.js';
 import { planSchedule } from '../../src/plan.js';
+import { scenario } from '../support/plan-corpus.js';
 
 const task = (fields = {}) => ({ type: 'task', id: 't', category: 'work', priority: 'medium', commitment: 'self', context: null, project_id: null, deadline_ts: null, deadline_kind: 'soft', ...fields });
 
@@ -200,16 +201,32 @@ test('with 100 for one task its recommended start is earlier, its latest start i
   const after = obligationsOf(input(THREE()), EMPTY, { marginFor: (t) => (t.id === 'r' ? 100 : 25) });
   const r = (rows) => rows.find((o) => o.id === 'r');
   assert.equal(r(after).margin_minutes, 180);
+  assert.equal(r(after).margin_learned, true, 'the larger margin decided it');
   assert.ok(r(after).recommended_start < r(before).recommended_start, 'earlier');
   assert.equal(r(after).recommended_start, at(3, 14), 'three hours before Friday 09:00');
   assert.equal(r(after).latest_start, r(before).latest_start);
   assert.deepEqual(after.filter((o) => o.id !== 'r'), before.filter((o) => o.id !== 'r'));
 });
 
-test('a margin per task that does not fit gives the first workable moment, as before', () => {
+test('a margin per task that does not fit gives the first workable moment, as before, and is not said to be used', () => {
   // Due at 10:00 with an hour of work: no margin fits before the latest start, 09:00.
   const o = one(input([hard('a', 60, at(0, 10))]), EMPTY, { marginFor: () => 200 })('a');
-  assert.deepEqual([o.margin_minutes, o.latest_start, o.recommended_start], [120, at(0, 9), at(0, 9)]);
+  assert.deepEqual([o.margin_minutes, o.latest_start, o.recommended_start, o.margin_learned], [15, at(0, 9), at(0, 9), undefined]);
+});
+
+test('review H1: a larger margin never makes the start later than the stated one (two cases of the corpus)', () => {
+  // Seed 3 without day shape, t3: 50% does not fit, and the plan's own first block (214 minutes on) was
+  // said in place of the stated walk's 169. Seed 2 with day shape, t10: the walk with 100% started a
+  // quarter hour later than the walk with 25% (a walk with rules is not monotone in what it needs).
+  for (const [seed, day, id, percent] of [[3, undefined, 't3', 50], [2, {}, 't10', 100]]) {
+    const inp = scenario(seed, { with: { hard: 0.5, earliest: 0.15, done: 0.15 }, rules: true, ...(day ? { day } : {}) });
+    const plan = planSchedule(inp);
+    const stated = obligationsOf(inp, plan, { marginPercent: 25 }).find((o) => o.id === id);
+    const learned = obligationsOf(inp, plan, { marginPercent: 25, marginFor: () => percent }).find((o) => o.id === id);
+    assert.ok(stated.recommended_start !== null, `seed ${seed}`);
+    assert.equal(learned.recommended_start, stated.recommended_start, `seed ${seed} ${id}: the stated start`);
+    assert.deepEqual([learned.margin_minutes, learned.margin_learned], [stated.margin_minutes, undefined], `seed ${seed}: the stated margin, not said to be learned`);
+  }
 });
 
 test('the recommended start is never before the first moment the task can be worked on', () => {
