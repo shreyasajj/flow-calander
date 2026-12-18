@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { normalizeUtterance, matchIntent, resolveIntent, sayTime, runIntent, lengthOf, SAID_UNDO_MS, checkpointSaid, thoughtWords } from '../../src/intents.js';
+import { normalizeUtterance, matchIntent, resolveIntent, sayTime, runIntent, lengthOf, SAID_UNDO_MS, checkpointSaid, thoughtWords, taskSaid } from '../../src/intents.js';
 import { ProjectError } from '../../src/projects-store.js';
 import { UndoError } from '../../src/undo.js';
 import { readUpkeep, markDone } from '../../src/upkeep-store.js';
@@ -1939,6 +1939,13 @@ test('Phase 11: each form of the week is recognised, a question that writes noth
   task('Weekly review');
   db.prepare("INSERT INTO projects (id, name, created_at) VALUES ('pw', 'Weekly review', 1)").run();
   for (const s of WEEK_FORMS) assert.equal(resolveIntent(db, matchIntent(s), s, NOW), 'brief_week', `${s}: Decision 19`);
+});
+
+test('review item 6: no form of the week is a task form, so trying the week before the task forms changes nothing (mutation 25 is equivalent)', () => {
+  const { task } = setup();
+  task('Weekly review');
+  for (const s of WEEK_FORMS) assert.equal(taskSaid(normalizeUtterance(s)), null, s);
+  assert.equal(taskSaid(normalizeUtterance('weekly review is done')).intent, 'task_done', 'a task form naming it is one');
 });
 
 test('Phase 11: the week is read through the service and said as it says it, with its lines and suggestion', () => {

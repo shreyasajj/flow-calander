@@ -123,7 +123,7 @@ const DONE_SAID = /^(?:(?:thats|its|that is|it is) (?:done|finished)|i finished 
  * What a sentence of TASK_FORMS says: { intent, ref (a reference word was used), name, day?, project? },
  * or null. "Not today" is the subject, tomorrow; "that's done" (DONE_SAID) the subject done.
  */
-function taskSaid(sentence) {
+export function taskSaid(sentence) {
   if (DONE_SAID.test(sentence)) return { intent: 'task_done', ref: true, name: 'that' };
   if (sentence.split(' ').length > TASK_WORDS) return null;
   for (const [intent, pattern] of TASK_FORMS) {
