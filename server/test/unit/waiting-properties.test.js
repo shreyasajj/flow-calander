@@ -14,6 +14,7 @@ process.env.TZ = process.env.WAITING_TZ ?? 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
+import { reuseStatements } from '../support/statements.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan, planInput, actOn } from '../../src/scheduler.js';
@@ -52,7 +53,7 @@ let n = 0;
 const uid = () => `id${++n}`;
 
 function world(rnd, now) {
-  const db = new Database(':memory:');
+  const db = reuseStatements(new Database(':memory:'));
   db.pragma('foreign_keys = ON');
   migrate(db, MIGRATIONS);
   writeProfile(db, { values: { 'projects.active_limit': 3 } }, { now: 0 });
@@ -421,7 +422,7 @@ function walk(seed) {
         case 'restart': {
           const image = db.serialize();
           db.close();
-          db = new Database(image);
+          db = reuseStatements(new Database(image));
           db.pragma('foreign_keys = ON');
           L.tally('a restart');
           break;
@@ -647,7 +648,7 @@ function walk(seed) {
     const same = t && ['todo', 'in_progress'].includes(t.status) && t.waiting_on != null && t.waiting_since === named?.since
       && t.waiting_on.toLowerCase() === String(named.on).toLowerCase();
     const holds = same && (verb !== 'later' || String(t.follow_up_ts) === r.fact);
-    const twin = new Database(db.serialize());
+    const twin = reuseStatements(new Database(db.serialize()));
     twin.pragma('foreign_keys = ON');
     const before = changes(db);
     // Both calls make the same ids: the copy's call starts the counter where the first did.

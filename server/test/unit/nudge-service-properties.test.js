@@ -17,6 +17,7 @@ process.env.TZ = process.env.NUDGE_TZ ?? 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
+import { reuseStatements } from '../support/statements.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan, sessionsForPlan, actOn, planInput } from '../../src/scheduler.js';
@@ -59,7 +60,7 @@ function probe(db) {
 }
 
 function world(rnd, now) {
-  const db = new Database(':memory:');
+  const db = reuseStatements(new Database(':memory:'));
   db.pragma('foreign_keys = ON');
   migrate(db, MIGRATIONS);
   const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
@@ -236,7 +237,7 @@ function walk(seed) {
           break;
         }
         case 'reopen': {
-          const copy = new Database(db.serialize());
+          const copy = reuseStatements(new Database(db.serialize()));
           copy.pragma('foreign_keys = ON');
           db.close();
           db = copy;

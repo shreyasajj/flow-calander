@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { reuseStatements } from './statements.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan } from '../../src/scheduler.js';
@@ -162,7 +163,7 @@ async function walk(seed) {
   let db;
   const planDeps = { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId: uid, emit: () => {} };
   const open = () => {
-    db = new Database(file);
+    db = reuseStatements(new Database(file));
     db.pragma('foreign_keys = ON');
     migrate(db, MIGRATIONS);
   };

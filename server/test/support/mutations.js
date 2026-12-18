@@ -1142,7 +1142,7 @@ export const MUTATIONS = {
     must: ['the table of medians and steps', 'LR7: no swing (300 seeds)'],
   },
   'a fall follows the step at once (no dead band)': {
-    file: 'learning-simulation-edges.test.js',
+    file: 'learning-simulation.test.js',
     edits: [['src/learning.js', '  if (evidence.median_x100 - 100 <= current - STEP) return evidence.step;\n  return current;', '  return evidence.step;']],
     must: ['S4: 1.5 times, at a step\'s edge: few changes, never two in a day, 25 or 50 after the first'],
   },
@@ -1152,7 +1152,7 @@ export const MUTATIONS = {
     must: ['LR8: every percent is a step between 0 and 200, from evidence of at most twelve and at least five (300 seeds)'],
   },
   'the estimate is the task\'s now, not the first session\'s': {
-    file: 'learning-simulation-owner.test.js',
+    file: 'learning-simulation.test.js',
     edits: [['src/learning.js', 'ratio_x100: Math.round((100 * minutes) / first.estimate_minutes), minutes, estimate: first.estimate_minutes,',
       'ratio_x100: Math.round((100 * minutes) / task.duration_minutes), minutes, estimate: task.duration_minutes,']],
     must: ['S9: 1.6 times, with the estimate raised after each first session: as S2 (LR17)'],
@@ -1160,7 +1160,7 @@ export const MUTATIONS = {
   // The minutes stay the counted ones for rule 3 (else no task would be an observation at all): the
   // ratio is made from the time between each session's start and end.
   'wall-clock time between start and end in place of minutes run': {
-    file: 'learning-simulation-pauses.test.js',
+    file: 'learning-simulation.test.js',
     edits: [['src/learning.js', 'ratio_x100: Math.round((100 * minutes) / first.estimate_minutes),',
       'ratio_x100: Math.round((100 * kept.reduce((sum, s) => sum + (s.ended_at - s.started_at) / 60000, 0)) / first.estimate_minutes),']],
     must: ['S8: as estimated in running time, with pauses and interruptions that double the time on the clock: as S1'],
@@ -1252,12 +1252,12 @@ export const MUTATIONS = {
     must: ['a project with five that hold is not padded by its kind; one with none takes its kind\'s'],
   },
   'switched off, the rows are still used': {
-    file: 'learning-simulation-owner.test.js',
+    file: 'learning-simulation.test.js',
     edits: [['src/learning.js', '  if (!enabled) return { percent: margin, learned: null };\n', '']],
     must: ['S7: switched off in week three and on in week five'],
   },
   'Forget deletes the row and keeps no since': {
-    file: 'learning-simulation-edges.test.js',
+    file: 'learning-simulation.test.js',
     edits: [['src/learning-store.js', '      upsert(db, { scope, key, percent: 0, observed: 0, median_x100: 0, previous: row?.previous ?? null, changed_at: row?.changed_at ?? null, since: now, updated_at: now });',
       "      if (row) db.prepare('DELETE FROM learned WHERE scope = ? AND key = ?').run(scope, key);"]],
     must: ['S6: Forget in week four: the stated margin from that instant, 0 through four more, 50 the morning after the fifth'],

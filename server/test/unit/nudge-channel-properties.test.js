@@ -15,6 +15,7 @@ process.env.TZ = process.env.NUDGE_TZ ?? 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
+import { reuseStatements } from '../support/statements.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan } from '../../src/scheduler.js';
@@ -46,7 +47,7 @@ let n = 0;
 const uid = () => `id${++n}`;
 
 function world(rnd, now) {
-  const db = new Database(':memory:');
+  const db = reuseStatements(new Database(':memory:'));
   db.pragma('foreign_keys = ON');
   migrate(db, MIGRATIONS);
   const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
@@ -206,7 +207,7 @@ async function walk(seed) {
           break;
         }
         case 'reopen': {
-          const copy = new Database(db.serialize());
+          const copy = reuseStatements(new Database(db.serialize()));
           copy.pragma('foreign_keys = ON');
           db.close();
           db = copy;
@@ -247,7 +248,7 @@ async function walk(seed) {
       const done = await Promise.race([p.then(() => 'done'), crashed.then(() => 'crashed')]);
       if (done === 'crashed') {
         // The server stopped in the middle of the request: what was committed is all there is.
-        const copy = new Database(db.serialize());
+        const copy = reuseStatements(new Database(db.serialize()));
         copy.pragma('foreign_keys = ON');
         db.close();
         db = copy;
@@ -402,8 +403,8 @@ test('N32 a relayed answer is the same answer: every table equal but for answere
     if (!row) continue;
     const verbs = [...ANSWERS[row.kind], pick(rnd, ['start', 'done', 'ack', 'not_now', 'let_slip'].filter((v) => !ANSWERS[row.kind].includes(v)))];
     for (const verb of verbs) {
-      const page = new Database(db.serialize());
-      const relayed = new Database(db.serialize());
+      const page = reuseStatements(new Database(db.serialize()));
+      const relayed = reuseStatements(new Database(db.serialize()));
       const results = [];
       for (const [target, via, actor] of [[page, 'page', 'user'], [relayed, 'home_assistant', 'integration:t1']]) {
         let k = 0;

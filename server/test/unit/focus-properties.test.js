@@ -12,6 +12,7 @@ process.env.TZ = process.env.FOCUS_TZ ?? 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
+import { reuseStatements } from '../support/statements.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan, replanIfDue, planInput, actOn, startMyDay } from '../../src/scheduler.js';
@@ -47,7 +48,7 @@ const PROBE = `CREATE TABLE IF NOT EXISTS probe_sessions (op TEXT);
   CREATE TRIGGER IF NOT EXISTS probe_sd AFTER DELETE ON focus_sessions BEGIN INSERT INTO probe_sessions VALUES ('delete'); END;`;
 
 function open(source) {
-  const db = new Database(source);
+  const db = reuseStatements(new Database(source));
   db.pragma('foreign_keys = ON');
   return db;
 }

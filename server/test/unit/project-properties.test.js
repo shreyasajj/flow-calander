@@ -17,6 +17,7 @@ process.env.TZ = process.env.PROJECT_TZ ?? 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
+import { reuseStatements } from '../support/statements.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan, planInput, actOn } from '../../src/scheduler.js';
@@ -54,7 +55,7 @@ let n = 0;
 const uid = () => `id${++n}`;
 
 function world(rnd, now) {
-  const db = new Database(':memory:');
+  const db = reuseStatements(new Database(':memory:'));
   db.pragma('foreign_keys = ON');
   migrate(db, MIGRATIONS);
   writeProfile(db, { values: { 'projects.active_limit': 1 + Math.floor(rnd() * 3) } }, { now: 0 });
@@ -368,7 +369,7 @@ function walk(seed) {
         case 'restart': {
           const image = db.serialize();
           db.close();
-          db = new Database(image);
+          db = reuseStatements(new Database(image));
           db.pragma('foreign_keys = ON');
           L.tally('a restart');
           break;

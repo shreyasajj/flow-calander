@@ -14,6 +14,7 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
+import { reuseStatements } from '../support/statements.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan, replanIfDue } from '../../src/scheduler.js';
@@ -64,7 +65,7 @@ const taskRow = (db, id) => db.prepare('SELECT * FROM tasks WHERE id = ?').get(i
 function walk(seed) {
   const rnd = seeded(73000 + seed);
   const pick = (xs) => xs[Math.floor(rnd() * xs.length)];
-  const db = new Database(':memory:');
+  const db = reuseStatements(new Database(':memory:'));
   db.pragma('foreign_keys = ON');
   migrate(db, MIGRATIONS);
   let n = 0;

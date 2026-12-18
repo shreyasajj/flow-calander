@@ -12,6 +12,7 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
+import { reuseStatements } from '../support/statements.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan } from '../../src/scheduler.js';
@@ -86,7 +87,7 @@ async function walk(seed) {
   let n = 0;
   const uid = () => `u${seed}x${++n}`;
   let now = MONDAY + int(0, 4) * DAY + int(7, 20) * H + int(0, 3) * 15 * MIN;
-  const db = new Database(':memory:');
+  const db = reuseStatements(new Database(':memory:'));
   db.pragma('foreign_keys = ON');
   migrate(db, MIGRATIONS);
   const week = (start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: !['sat', 'sun'].includes(d), start, end }]));

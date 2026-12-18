@@ -8,6 +8,7 @@
 // process to UTC before anything is read.
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
+import { reuseStatements } from './statements.js';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan, replanIfDue } from '../../src/scheduler.js';
@@ -41,7 +42,7 @@ export function closeAll() {
  * `events`: { [day]: (sim) => void } run after that day's work. → the ledger and each morning's reading
  */
 export function simulate({ bias, noise = 0.1, slack = 0, restate = false, probe = false, events = {}, weeks = WEEKS }) {
-  const db = new Database(':memory:');
+  const db = reuseStatements(new Database(':memory:'));
   open.push(db);
   db.pragma('foreign_keys = ON');
   migrate(db, MIGRATIONS);
