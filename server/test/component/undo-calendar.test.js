@@ -33,7 +33,7 @@ before(async () => {
   cal = await startFake();
   server = await startServer({ APP_PASSWORD: 'undo-calendar-secret' });
   await clearSeed(server);
-  await send('PUT', '/settings', { workHours: every('00:00', '23:45') });
+  await send('PUT', '/settings', { workHours: every('00:00', '24:00') });
 });
 after(async () => {
   await server?.stop();

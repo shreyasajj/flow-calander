@@ -140,9 +140,11 @@ describe('set up, delivered, answered', () => {
   });
 
   test('a follow-up said through Home Assistant: FLOW_ARRIVED_<id> with a notify token answers it as the page does, with three fields and no title (N35)', async () => {
-    // A follow-up is gentle: the night is moved off the present so that nothing holds it (no time of day matters).
+    // A follow-up is gentle: the night is moved off the present so that nothing holds it (no time of
+    // day matters). An hour before the night counts as in it, so that the night cannot begin while
+    // the test runs.
     const minute = new Date().getUTCHours() * 60 + new Date().getUTCMinutes();
-    const bedtime = minute >= 1080 && minute < 1320 ? 1560 : 1080;
+    const bedtime = minute >= 1020 && minute < 1320 ? 1560 : 1080;
     assert.equal((await ctx.server.api('/profile', { method: 'PUT', body: { values: { 'sleep.bedtime_minute': bedtime, 'sleep.minutes': 240 } } })).status, 200);
     const follow = async (title) => {
       const { data: { task } } = await ctx.server.api('/tasks', { method: 'POST', body: { title, duration_minutes: 30, waiting_on: 'Zebulon Quartermaine', follow_up_ts: Date.now() + 1500 } });

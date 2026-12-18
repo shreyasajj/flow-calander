@@ -66,7 +66,7 @@ before(async () => {
   // The server runs in the zone of the run (the harness defaults to UTC), and is not rate limited.
   server = await startServer({ APP_PASSWORD: 'undo-properties-secret', TZ: process.env.TZ ?? 'UTC', RATE_LIMIT_PER_MINUTE: '100000' });
   await clearSeed(server);
-  await send('PUT', '/settings', { workHours: every('00:00', '23:45') });
+  await send('PUT', '/settings', { workHours: every('00:00', '24:00') });
 });
 after(() => server?.stop());
 

@@ -19,7 +19,7 @@ describe('focus sessions over HTTP', () => {
   before(async () => {
     server = await startServer({ APP_PASSWORD: 'focus-secret' });
     await clearSeed(server);
-    assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '23:45'), personalHours: every('06:00', '23:00', false) } })).status, 200);
+    assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false) } })).status, 200);
   });
   after(() => server?.stop());
 

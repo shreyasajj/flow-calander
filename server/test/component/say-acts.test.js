@@ -30,7 +30,7 @@ before(async () => {
   ollama = await startFake();
   server = await startServer({ APP_PASSWORD: 'say-acts-secret', CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100' });
   await clearSeed(server);
-  assert.equal((await send('PUT', '/settings', { workHours: every('00:00', '23:45'), personalHours: every('06:00', '23:00', false), ollama: { url: ollama.url, model: 'test-model' } })).status, 200);
+  assert.equal((await send('PUT', '/settings', { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false), ollama: { url: ollama.url, model: 'test-model' } })).status, 200);
 });
 after(async () => {
   await server?.stop();

@@ -76,7 +76,7 @@ test('start the day, read the day, read the plan: today is planned from now', as
 test('fall behind, reset, read today, undo', async () => {
   const put = (p, body) => server.api(p, { method: 'PUT', body });
   const post = (p, body) => server.api(p, { method: 'POST', body });
-  assert.equal((await put('/settings', { workHours: every('00:00', '23:45') })).status, 200);
+  assert.equal((await put('/settings', { workHours: every('00:00', '24:00') })).status, 200);
   for (const t of (await server.api('/tasks')).data) await server.api(`/tasks/${t.id}`, { method: 'DELETE' });
   const first = (await post('/tasks', { title: 'Inbox zero', duration_minutes: 60, priority: 'high' })).data.task;
   const second = (await post('/tasks', { title: 'Budget', duration_minutes: 45 })).data.task;

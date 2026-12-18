@@ -22,7 +22,7 @@ for (const dayShape of [false, true]) {
     before(async () => {
       server = await startServer({ APP_PASSWORD: 'reset-secret' }, { dayShape });
       await clearSeed(server);
-      assert.equal((await send('PUT', '/settings', { workHours: every('00:00', '23:45'), personalHours: every('06:00', '23:00', false) })).status, 200);
+      assert.equal((await send('PUT', '/settings', { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false) })).status, 200);
       if (dayShape) assert.equal((await send('PUT', '/profile', { values: { 'utilisation.percent': 100, 'day.rollover_minute': 0 } })).status, 200);
     });
     after(() => server?.stop());

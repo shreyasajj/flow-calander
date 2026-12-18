@@ -88,7 +88,7 @@ test('ask what to do now by voice and hear the planned task', async () => {
 test('reset by voice, hear what moved, undo by voice', async () => {
   const own = await startServer({ APP_PASSWORD: 'voice-it-reset', OLLAMA_URL: 'http://127.0.0.1:9' });
   try {
-    const all = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '23:45' }]));
+    const all = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
     await own.api('/settings', { method: 'PUT', body: { workHours: all } });
     for (const t of (await own.api('/tasks')).data) await own.api(`/tasks/${t.id}`, { method: 'DELETE' });
     // Behind a gap: the task planned first is gone, the next waits where it was.
