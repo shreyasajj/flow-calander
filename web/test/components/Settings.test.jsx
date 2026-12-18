@@ -987,7 +987,7 @@ describe('<Settings> Ways there (a server from 12a on, can.places)', () => {
 describe('<Settings> what Flow knows right now (a server from 12b on, can.signals)', () => {
   const KNOWS = 'What Flow knows right now';
   const EXPLAIN = 'Two of bed, phone and computer within 20 minutes start your day. Away keeps the speaker quiet.';
-  const CLEAR_ASK = 'This removes what Flow was told by your sensors. They can tell it when they next change.';
+  const CLEAR_ASK = 'This removes what your sensors told Flow. Flow follows each one from its next change.';
   const H = 60 * 60 * 1000;
   const block = () => screen.getByRole('group', { name: KNOWS });
   const sent = (server, method, path) => server.calls.filter((c) => c.method === method && c.path === path).map((c) => c.body);

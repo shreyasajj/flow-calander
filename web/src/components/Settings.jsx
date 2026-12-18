@@ -292,7 +292,7 @@ const VOICE_SCOPES = ['say', 'read', 'signals', 'notify'];
 
 const KNOWS = 'What Flow knows right now';
 const KNOWS_EXPLAINED = 'Two of bed, phone and computer within 20 minutes start your day. Away keeps the speaker quiet.';
-const CLEAR_SIGNALS = 'This removes what Flow was told by your sensors. They can tell it when they next change.';
+const CLEAR_SIGNALS = 'This removes what your sensors told Flow. Flow follows each one from its next change.';
 
 /**
  * Settings → Home Assistant → What Flow knows right now (a server from 12b on, `can.signals`): each
