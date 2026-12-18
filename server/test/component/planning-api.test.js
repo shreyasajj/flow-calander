@@ -7,12 +7,19 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed } from '../support/server.js';
+import { pinnedClock, runningFrom } from '../support/clock.js';
+
+/** A Monday, 9 AM UTC: the server runs on from here (pinnedClock), and the fixtures' dates are read from the same clock. */
+const NOW = Date.UTC(2030, 2, 4, 9);
+/** The test's reading of the pinned server's clock (set where the server is started). */
+let clock = runningFrom(NOW);
 
 const H = 60 * 60 * 1000;
 let server;
 
 before(async () => {
-  server = await startServer();
+  clock = runningFrom(NOW);
+  server = await startServer(pinnedClock(NOW));
   await clearSeed(server);
 });
 after(() => server?.stop());
@@ -67,7 +74,7 @@ describe('happy paths', () => {
   });
 
   test('events can be created, moved and deleted', async () => {
-    const start = Date.now() + 24 * H;
+    const start = clock() + 24 * H;
     const { status, data } = await post('/events', { title: ' Dentist ', start_ts: start, end_ts: start + H });
     assert.equal(status, 200);
     assert.equal(data.event.title, 'Dentist');
@@ -145,7 +152,7 @@ describe('happy paths', () => {
 
   test("hours sent for one weekday leave the others' windows alone", async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-hours-'));
-    const own = await startServer({}, { dataDir });
+    const own = await startServer(pinnedClock(clock()), { dataDir });
     try {
       const windows = () => {
         const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
@@ -261,7 +268,7 @@ describe('unhappy paths', () => {
   });
 
   test('invalid events are 400s', async () => {
-    const t = Date.now() + 24 * H;
+    const t = clock() + 24 * H;
     for (const body of [
       { start_ts: t, end_ts: t + H },
       { title: 'x', start_ts: t + H, end_ts: t },
@@ -341,7 +348,7 @@ describe('partial updates and empty requests', () => {
   });
 
   test('an event can be renamed without moving it', async () => {
-    const start = Date.now() + 24 * H;
+    const start = clock() + 24 * H;
     const { data } = await post('/events', { title: 'Dentist', start_ts: start, end_ts: start + H });
     const { data: renamed } = await patch(`/events/${data.event.id}`, { title: '  Orthodontist ' });
     assert.deepEqual([renamed.event.title, renamed.event.start_ts], ['Orthodontist', start]);
@@ -356,7 +363,7 @@ describe('partial updates and empty requests', () => {
   });
 
   test('an event keeps its title and end when only its start moves', async () => {
-    const start = Date.now() + 24 * H;
+    const start = clock() + 24 * H;
     const { data } = await post('/events', { title: 'Haircut', start_ts: start, end_ts: start + H });
     const { data: moved } = await patch(`/events/${data.event.id}`, { start_ts: start - H });
     assert.deepEqual([moved.event.title, moved.event.start_ts, moved.event.end_ts], ['Haircut', start - H, start + H]);
@@ -364,7 +371,7 @@ describe('partial updates and empty requests', () => {
   });
 
   test('the published feed lists planned blocks and your events', async () => {
-    const start = Date.now() + 24 * H;
+    const start = clock() + 24 * H;
     const { data: task } = await post('/tasks', { title: 'Write essay', duration_minutes: 30 });
     const { data: event } = await post('/events', { title: 'Piano; lesson', start_ts: start, end_ts: start + H });
     const { data: info } = await server.api('/feed-info');
@@ -401,7 +408,7 @@ describe('planning fields', () => {
   const minutesOf = (schedule, id) => schedule.blocks.filter((b) => b.task_id === id).reduce((s, b) => s + (b.end_ts - b.start_ts), 0) / 60000;
 
   test('a task can be marked as having to be done by its deadline', async () => {
-    const deadline = Date.now() + 5 * 24 * H;
+    const deadline = clock() + 5 * 24 * H;
     const { status, data } = await post('/tasks', { title: 'Tax return', deadline_ts: deadline, deadline_kind: 'hard', commitment: 'external' });
     assert.equal(status, 200);
     assert.equal(data.task.deadline_kind, 'hard');
@@ -415,8 +422,8 @@ describe('planning fields', () => {
   });
 
   test("an older client's edit keeps the hard deadline", async () => {
-    const deadline = Date.now() + 5 * 24 * H;
-    const { data } = await post('/tasks', { title: 'Visa form', deadline_ts: deadline, deadline_kind: 'hard', done_minutes: 15, earliest_start_ts: Date.now() + H, commitment: 'external' });
+    const deadline = clock() + 5 * 24 * H;
+    const { data } = await post('/tasks', { title: 'Visa form', deadline_ts: deadline, deadline_kind: 'hard', done_minutes: 15, earliest_start_ts: clock() + H, commitment: 'external' });
     // Exactly what the task form sent before this phase.
     const res = await patch(`/tasks/${data.task.id}`, {
       title: 'Visa form (signed)', description: 'bring photos', project_id: null, priority: 'high', duration_minutes: 60,
@@ -505,7 +512,7 @@ describe('planning fields', () => {
   });
 
   test('a task is not planned before its earliest start', async () => {
-    const earliest = Date.now() + 3 * 24 * H;
+    const earliest = clock() + 3 * 24 * H;
     const { data } = await post('/tasks', { title: 'Later', duration_minutes: 60, earliest_start_ts: earliest });
     const blocks = data.schedule.blocks.filter((b) => b.task_id === data.task.id);
     assert.ok(blocks.length > 0);
@@ -584,7 +591,7 @@ describe('versions', () => {
   });
 
   test('the same for events', async () => {
-    const start = Date.now() + 2 * 24 * H;
+    const start = clock() + 2 * 24 * H;
     const { data } = await post('/events', { title: 'Lunch', start_ts: start, end_ts: start + H });
     assert.equal(data.event.version, 1);
     const a = await patch(`/events/${data.event.id}`, { title: 'Lunch with Sam', version: 1 });

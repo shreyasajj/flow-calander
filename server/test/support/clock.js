@@ -14,3 +14,13 @@ export function pinnedClock(at) {
   return { FLOW_TEST_NOW: String(at), NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${PRELOAD}`].filter(Boolean).join(' ') };
 }
 
+
+/**
+ * The test's own reading of a server started with pinnedClock(at) at about the same moment: `at` now,
+ * running on at the real pace. A fixture's dates made from it fall on the same weekday and hour
+ * whenever the test is run. → () => ms
+ */
+export function runningFrom(at) {
+  const started = performance.now();
+  return () => at + Math.floor(performance.now() - started);
+}

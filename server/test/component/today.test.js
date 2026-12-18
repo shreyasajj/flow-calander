@@ -6,6 +6,12 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, movers, whatMoved, settled } from '../support/server.js';
+import { pinnedClock, runningFrom } from '../support/clock.js';
+
+/** A Monday, 9 AM UTC: the server runs on from here (pinnedClock), and the fixtures' dates are read from the same clock. */
+const NOW = Date.UTC(2030, 2, 4, 9);
+/** The test's reading of the pinned server's clock (set where the server is started). */
+let clock = runningFrom(NOW);
 
 const PASSWORD = 'today-secret';
 const MIN = 60 * 1000;
@@ -42,7 +48,8 @@ before(async () => {
   // The tick runs once at start-up and not again during the file: its nudge pass wrote between two
   // readings of the revision (a leave nudge for the event of "a value changes …"), and what that test
   // then left behind failed S-29 and S-30 (E6).
-  server = await startServer({ APP_PASSWORD: PASSWORD, TICK_MS: String(60 * MIN) });
+  clock = runningFrom(NOW);
+  server = await startServer({ APP_PASSWORD: PASSWORD, TICK_MS: String(60 * MIN), ...pinnedClock(NOW) });
   await clearSeed(server);
   assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false) } })).status, 200);
 });
@@ -67,7 +74,7 @@ describe('today', () => {
   });
 
   test('the next action says when its task waits (8b): a dated task that waits is recommended and says so', async () => {
-    const { data: created } = await post('/tasks', { title: 'Tax return', duration_minutes: 60, deadline_ts: Date.now() + 26 * 60 * 60 * 1000, deadline_kind: 'hard', priority: 'asap' });
+    const { data: created } = await post('/tasks', { title: 'Tax return', duration_minutes: 60, deadline_ts: clock() + 26 * 60 * 60 * 1000, deadline_kind: 'hard', priority: 'asap' });
     assert.equal((await get('/today')).data.next_action.waiting, undefined, 'nothing waits: no key');
     const waited = await server.api(`/tasks/${created.task.id}`, { method: 'PATCH', body: { waiting_on: 'the accountant' } });
     assert.equal(waited.status, 200);
@@ -93,7 +100,7 @@ describe('today', () => {
   });
 
   test('the latest start moves when a meeting is put in the way', async () => {
-    const now = Date.now();
+    const now = clock();
     const deadline = Math.ceil(now / GRID) * GRID + 8 * 60 * MIN;
     const { data: created } = await post('/tasks', { title: 'Slides', duration_minutes: 120, deadline_ts: deadline, deadline_kind: 'hard' });
     const id = created.task.id;
@@ -113,14 +120,14 @@ describe('today', () => {
   test('a value changes after time passes with no client writing anything', async () => {
     // An event starting three seconds from now: once it has begun, it is what is happening, and the
     // answer changes with nothing written in between.
-    const start = Date.now() + 3000;
+    const start = clock() + 3000;
     const { data } = await post('/events', { title: 'Call', start_ts: start, end_ts: start + 30 * MIN });
     const { id } = data.event;
     try {
       const rev = await still();
       const before = (await get('/today')).data;
       assert.notEqual(before.next_action.kind, 'event');
-      await sleep(Math.max(0, start - Date.now()) + 300);
+      await sleep(Math.max(0, start - clock()) + 300);
       const later = (await get('/today')).data;
       assert.deepEqual([later.current?.kind, later.current?.id, later.next_action.kind, later.next_action.event_id], ['event', id, 'event', id]);
       await assertStill(rev, 'nothing was written');
@@ -130,7 +137,7 @@ describe('today', () => {
   });
 
   test('free until is not cut by a declined meeting (8a E2): the next thing ahead is not it', async () => {
-    const start = Math.ceil((Date.now() + 30 * MIN) / GRID) * GRID;
+    const start = Math.ceil((clock() + 30 * MIN) / GRID) * GRID;
     const { data } = await post('/events', { title: 'Declined sync', start_ts: start, end_ts: start + 30 * MIN });
     const { id } = data.event;
     try {
@@ -152,7 +159,7 @@ describe('today', () => {
   });
 
   test('asking writes nothing', async () => {
-    const { data: created } = await post('/tasks', { title: 'Expenses', duration_minutes: 30, deadline_ts: Date.now() + 26 * 60 * MIN, deadline_kind: 'soft' });
+    const { data: created } = await post('/tasks', { title: 'Expenses', duration_minutes: 30, deadline_ts: clock() + 26 * 60 * MIN, deadline_kind: 'soft' });
     const rev = await still();
     const { data: plan } = await get('/schedule');
     for (let i = 0; i < 5; i++) {
@@ -165,7 +172,7 @@ describe('today', () => {
   });
 
   test('the obligations list every open task with a date, with what is not known', async () => {
-    const { data: a } = await post('/tasks', { title: 'Tax', duration_minutes: 60, deadline_ts: Date.now() + 48 * 60 * MIN, deadline_kind: 'hard' });
+    const { data: a } = await post('/tasks', { title: 'Tax', duration_minutes: 60, deadline_ts: clock() + 48 * 60 * MIN, deadline_kind: 'hard' });
     const { status, data } = await get('/obligations');
     assert.equal(status, 200);
     assert.deepEqual(Object.keys(data).sort(), ['now', 'obligations', 'status', 'unknowns']);
@@ -177,7 +184,7 @@ describe('today', () => {
   });
 
   test('the day in brief and in review: read when asked, writing nothing; another kind is refused (7b)', async () => {
-    const { data: created } = await post('/tasks', { title: 'Expenses', duration_minutes: 30, deadline_ts: Date.now() + 2 * 60 * MIN, deadline_kind: 'hard' });
+    const { data: created } = await post('/tasks', { title: 'Expenses', duration_minutes: 30, deadline_ts: clock() + 2 * 60 * MIN, deadline_kind: 'hard' });
     const rev = await still();
     for (const kind of ['morning', 'evening']) {
       const { status, data } = await get(`/briefing?kind=${kind}`);
@@ -251,7 +258,7 @@ describe('could I take this time off?', () => {
   });
 
   test('S-29 over HTTP: time off with more obligations than time is a no that names them', async () => {
-    const now = Date.now();
+    const now = clock();
     const deadline = Math.ceil(now / GRID) * GRID + 4 * 60 * MIN;
     const made = [];
     for (const title of ['Report', 'Slides', 'Budget', 'Review']) {
@@ -282,7 +289,7 @@ describe('could I take this time off?', () => {
 
 describe('why', () => {
   test('S-30: why was this recommended — the answer cites what is stored, and changing the task changes the answer', async () => {
-    const deadline = Math.ceil(Date.now() / GRID) * GRID + 6 * 60 * MIN;
+    const deadline = Math.ceil(clock() / GRID) * GRID + 6 * 60 * MIN;
     const { data: created } = await post('/tasks', { title: 'Board pack', duration_minutes: 120, deadline_ts: deadline, deadline_kind: 'hard' });
     const id = created.task.id;
     const why = (await get('/explain')).data;
@@ -335,7 +342,7 @@ describe('why', () => {
 });
 
 describe('taking the time a check found', () => {
-  const at = (minutes) => Math.ceil((Date.now() + minutes * MIN) / GRID) * GRID;
+  const at = (minutes) => Math.ceil((clock() + minutes * MIN) / GRID) * GRID;
 
   test('the reply of taking equals the check asked a moment before, and undo gives the time back to the plan', async () => {
     for (const t of (await get('/tasks')).data) await del(`/tasks/${t.id}`);
@@ -352,7 +359,7 @@ describe('taking the time a check found', () => {
     const { status: undoStatus, data: undone } = await post(`/journal/${data.journal.id}/undo`);
     assert.equal(undoStatus, 200);
     assert.equal((await get('/events')).data.some((e) => e.id === data.event.id), false);
-    const ahead = (blocks) => blocks.filter((b) => b.end_ts > Date.now()).map((b) => [b.id, b.start_ts, b.end_ts]);
+    const ahead = (blocks) => blocks.filter((b) => b.end_ts > clock()).map((b) => [b.id, b.start_ts, b.end_ts]);
     assert.deepEqual(ahead(undone.schedule.blocks), ahead(before.blocks));
   });
 

@@ -11,6 +11,12 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, settled } from '../support/server.js';
+import { pinnedClock, runningFrom } from '../support/clock.js';
+
+/** A Monday, 9 AM UTC: the server runs on from here (pinnedClock), and the fixtures' dates are read from the same clock. */
+const NOW = Date.UTC(2030, 2, 4, 9);
+/** The test's reading of the pinned server's clock (set where the server is started). */
+let clock = runningFrom(NOW);
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -23,7 +29,8 @@ const every = (start, end, enabled = true) => Object.fromEntries(WEEK.map((d) =>
 
 before(async () => {
   // The tick runs once at start-up and not again during the file.
-  server = await startServer({ TICK_MS: String(60 * MIN) }, { dataDir });
+  clock = runningFrom(NOW);
+  server = await startServer({ TICK_MS: String(60 * MIN), ...pinnedClock(NOW) }, { dataDir });
   await clearSeed(server);
   for (const p of (await server.api('/projects')).data) await server.api(`/projects/${p.id}`, { method: 'DELETE' });
   assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false) } })).status, 200);
@@ -52,8 +59,8 @@ function write(fn) {
 const send = (method, p, body) => server.api(p, { method, body });
 const task = async (title, fields = {}) => (await send('POST', '/tasks', { title, duration_minutes: 60, ...fields })).data.task;
 const patch = (id, body) => send('PATCH', `/tasks/${id}`, body);
-const planned = (schedule, id) => schedule.blocks.some((b) => b.task_id === id && b.end_ts > Date.now());
-const storedBlocks = (id) => read((db) => db.prepare('SELECT COUNT(*) AS n FROM schedule_blocks WHERE task_id = ? AND end_ts > ?').get(id, Date.now()).n);
+const planned = (schedule, id) => schedule.blocks.some((b) => b.task_id === id && b.end_ts > clock());
+const storedBlocks = (id) => read((db) => db.prepare('SELECT COUNT(*) AS n FROM schedule_blocks WHERE task_id = ? AND end_ts > ?').get(id, clock()).n);
 const listed = async (id) => (await server.api('/tasks')).data.find((t) => t.id === id);
 const lines = () => read((db) => db.prepare('SELECT COUNT(*) AS n FROM journal').get().n);
 const row = (id) => read((db) => db.prepare('SELECT waiting_on, waiting_since, follow_up_ts, after_task_id FROM tasks WHERE id = ?').get(id));
@@ -91,7 +98,7 @@ describe('a wait on a person', () => {
 
   test('It\'s here (waiting_on null): one line, a block in the reply, no not_planned', async () => {
     const t = await task('Invoice');
-    await patch(t.id, { waiting_on: 'Ann', follow_up_ts: Date.now() + DAY });
+    await patch(t.id, { waiting_on: 'Ann', follow_up_ts: clock() + DAY });
     const before = await lines();
     const r = await patch(t.id, { waiting_on: null });
     assert.equal(r.status, 200);
@@ -107,14 +114,14 @@ describe('a wait on a person', () => {
   test('undo of each gives the columns and the blocks back; a second undo is refused', async () => {
     const t = await task('Slides');
     const plain = row(t.id);
-    const waited = await patch(t.id, { waiting_on: 'Sam', follow_up_ts: Date.now() + 2 * DAY });
+    const waited = await patch(t.id, { waiting_on: 'Sam', follow_up_ts: clock() + 2 * DAY });
     const waiting = row(t.id);
     const back = await undo(waited.data.journal);
     assert.equal(back.status, 200, JSON.stringify(back.data));
     assert.deepEqual(row(t.id), plain);
     assert.ok(planned(back.data.schedule, t.id), 'planned again');
     assert.equal((await undo(waited.data.journal)).status, 409, 'a second undo is refused');
-    const again = await patch(t.id, { waiting_on: 'Sam', follow_up_ts: Date.now() + 2 * DAY });
+    const again = await patch(t.id, { waiting_on: 'Sam', follow_up_ts: clock() + 2 * DAY });
     const released = await patch(t.id, { waiting_on: null });
     const undone = await undo(released.data.journal);
     assert.equal(undone.status, 200);
@@ -126,7 +133,7 @@ describe('a wait on a person', () => {
   });
 
   test('a dated task marked as waiting keeps its block and its obligation, carries waiting.planned true, and has no not_planned', async () => {
-    const t = await task('Tax return', { deadline_ts: Date.now() + 2 * DAY, deadline_kind: 'hard' });
+    const t = await task('Tax return', { deadline_ts: clock() + 2 * DAY, deadline_kind: 'hard' });
     const obligation = async () => (await server.api('/obligations')).data.obligations.find((o) => o.id === t.id);
     const was = await obligation();
     assert.ok(was, 'owed before');
@@ -168,7 +175,7 @@ describe('a wait on a person', () => {
 
   test('an older client\'s PATCH with a title alone changes no waiting column', async () => {
     const t = await task('Receipts');
-    await patch(t.id, { waiting_on: 'Sam', follow_up_ts: Date.now() + DAY });
+    await patch(t.id, { waiting_on: 'Sam', follow_up_ts: clock() + DAY });
     const before = row(t.id);
     const r = await patch(t.id, { title: 'Receipts 2026' });
     assert.equal(r.status, 200);
@@ -195,7 +202,7 @@ describe('a wait on a person', () => {
     const t = await task('Contract');
     const mixed = await patch(t.id, { title: 'Contract v2', waiting_on: 'Legal' });
     assert.deepEqual([mixed.data.journal.summary, read((db) => db.prepare('SELECT verb FROM journal WHERE id = ?').get(mixed.data.journal.id).verb)], ['‘Contract v2’ changed: title, waiting', 'task.update']);
-    const at = new Date(Date.now() + 3 * DAY).setHours(10, 0, 0, 0);
+    const at = new Date(clock() + 3 * DAY).setHours(10, 0, 0, 0);
     const follow = await patch(t.id, { follow_up_ts: at });
     assert.equal(read((db) => db.prepare('SELECT verb FROM journal WHERE id = ?').get(follow.data.journal.id).verb), 'task.wait');
     assert.match(follow.data.journal.summary, /^Follow-up for ‘Contract v2’ on \w+ \d+ \w+$/);
@@ -233,7 +240,7 @@ describe('a wait on a task', () => {
 
   test('the awaited task marked done after its session lapsed: the task after it has a block in that reply', async () => {
     const { draft, review } = await pair();
-    const now = Date.now();
+    const now = clock();
     write((db) => db.prepare(`INSERT INTO focus_sessions (id, task_id, state, open, ended_how, started_at, planned_end, held_from, until, ended_at, settled_at, created_at)
       VALUES ('lapsed-w', ?, 'ended', NULL, 'lapsed', ?, ?, ?, ?, ?, ?, ?)`).run(draft.id, now - 50 * MIN, now - 20 * MIN, now - 50 * MIN, now - 20 * MIN, now - 20 * MIN, now - 20 * MIN, now - 50 * MIN));
     const r = await send('POST', '/focus/complete', {});
@@ -245,7 +252,7 @@ describe('a wait on a task', () => {
 
   test('the awaited task marked done by a nudge\'s Done: the task after it has a block in that reply', async () => {
     const { draft, review } = await pair();
-    const now = Date.now();
+    const now = clock();
     write((db) => {
       db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, estimated, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
         VALUES ('wn1', 'test:wn1', 'up_next', 'task', ?, NULL, 1, 0, ?, ?, 'Up next', 'b', 'd', '[]', 'sent', 0, ?, ?, ?)`).run(draft.id, now - MIN, now + H, now - MIN, now - MIN, now - MIN);
@@ -259,7 +266,7 @@ describe('a wait on a task', () => {
 
   test('the awaited task marked done with its project finished: the task after it has a block in that reply', async () => {
     const p = (await send('POST', '/projects', { name: 'Kitchen' })).data;
-    const { draft, review } = await pair({ project_id: p.id, deadline_ts: Date.now() + 3 * DAY });
+    const { draft, review } = await pair({ project_id: p.id, deadline_ts: clock() + 3 * DAY });
     const r = await send('PATCH', `/projects/${p.id}`, { status: 'done', dated: 'done' });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.equal(read((db) => db.prepare('SELECT status FROM tasks WHERE id = ?').get(draft.id).status), 'done');
@@ -345,11 +352,11 @@ describe('every refusal of section D writes nothing', () => {
       [a.id, { waiting_on: '' }, 'waiting_on', 'invalid'],
       [a.id, { waiting_on: 'x'.repeat(121) }, 'waiting_on', 'invalid'],
       [a.id, { waiting_on: 7 }, 'waiting_on', 'invalid'],
-      [a.id, { follow_up_ts: Date.now() + DAY }, 'follow_up_ts', 'needs_waiting_on'],
-      [a.id, { waiting_on: 'Sam', follow_up_ts: Date.now() - MIN }, 'follow_up_ts', 'invalid'],
+      [a.id, { follow_up_ts: clock() + DAY }, 'follow_up_ts', 'needs_waiting_on'],
+      [a.id, { waiting_on: 'Sam', follow_up_ts: clock() - MIN }, 'follow_up_ts', 'invalid'],
       [a.id, { waiting_on: 'Sam', follow_up_ts: 'Friday' }, 'follow_up_ts', 'invalid'],
-      [a.id, { waiting_on: 'Sam', follow_up_ts: Date.now() + 367 * DAY }, 'follow_up_ts', 'invalid'],
-      [a.id, { waiting_on: '', follow_up_ts: Date.now() + DAY }, 'waiting_on', 'invalid'],
+      [a.id, { waiting_on: 'Sam', follow_up_ts: clock() + 367 * DAY }, 'follow_up_ts', 'invalid'],
+      [a.id, { waiting_on: '', follow_up_ts: clock() + DAY }, 'waiting_on', 'invalid'],
       [a.id, { after_task_id: a.id }, 'after_task_id', 'circular'],
       [a.id, { after_task_id: b.id }, 'after_task_id', 'circular'],
       [a.id, { after_task_id: closed.id }, 'after_task_id', 'closed'],

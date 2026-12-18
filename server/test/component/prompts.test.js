@@ -7,6 +7,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed, waitFor } from '../support/server.js';
+import { pinnedClock } from '../support/clock.js';
 import { startFake } from '../support/fakes.js';
 import { startFakeModel } from '../support/fake-model.js';
 import { toIcsUtc } from '../../src/ics.js';
@@ -18,7 +19,9 @@ let server;
 let model;
 let cal;
 const post = (p, body) => server.api(p, { method: 'POST', body });
-const at = (h) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime() + 24 * H + h * H; };
+/** A Monday, 9 AM UTC: the server runs from here, so the work windows before the dated task's date are the same whenever this is run. */
+const NOW = Date.UTC(2030, 2, 4, 9);
+const at = (h) => Date.UTC(2030, 2, 5) + h * H;
 
 /** One marker per class of data: the class's key in the manifest (or a class no prompt may hold). */
 const MARK = {
@@ -49,7 +52,7 @@ const found = (body) => [...new Set(Object.entries(MARK).filter(([, m]) => JSON.
 
 before(async () => {
   [model, cal] = await Promise.all([startFakeModel(), startFake()]);
-  server = await startServer({ APP_PASSWORD: 'pw', CAPTURE_TICK_MS: '100000', CAPTURE_RETRY_BASE_MS: '100000' });
+  server = await startServer({ APP_PASSWORD: 'pw', CAPTURE_TICK_MS: '100000', CAPTURE_RETRY_BASE_MS: '100000', ...pinnedClock(NOW) });
   await clearSeed(server);
   await server.api('/settings', { method: 'PUT', body: { ollama: { url: model.url, model: 'm' }, whisper: { ttsVoice: MARK.setting }, capture: { autoCreateTasks: false } } });
   const project = (await post('/projects', { name: `${MARK['project.name']} home`, note: MARK['project.note'] })).data;
@@ -57,7 +60,7 @@ before(async () => {
   // Phase 11 (LR15): what was learned for the marked project, in force for its dated task.
   const db = new Database(path.join(server.dataDir, 'flow.db'));
   try {
-    db.prepare("INSERT INTO learned (scope, key, percent, observed, median_x100, previous, changed_at, since, updated_at) VALUES ('project', ?, 175, 11, 377, 150, ?, 0, ?)").run(project.id, Date.now(), Date.now());
+    db.prepare("INSERT INTO learned (scope, key, percent, observed, median_x100, previous, changed_at, since, updated_at) VALUES ('project', ?, 175, 11, 377, 150, ?, 0, ?)").run(project.id, NOW, NOW);
   } finally {
     db.close();
   }
