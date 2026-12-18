@@ -12,6 +12,7 @@ import {
 import { sayTime } from '../../src/intents.js';
 
 const NOW = Date.UTC(2030, 0, 7, 10);
+const DAY = 24 * 60 * 60 * 1000;
 const fresh = () => {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
@@ -189,11 +190,11 @@ test('images older than seven days are pruned and the line stays; lines older th
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal_changes WHERE entry_id = ?').get(recent.journal.id).n, 1);
 });
 
-test(`beyond ${ENTRIES_KEPT} lines, the oldest of those past seven days go`, () => {
+test(`beyond ${ENTRIES_KEPT} lines, the oldest of those past 28 days go`, () => {
   const db = fresh();
   const insert = db.prepare("INSERT INTO journal (id, ts, actor, verb, summary) VALUES (?, ?, 'user', 'x', 'x')");
-  const weekAgo = NOW - IMAGES_KEPT_MS;
-  db.transaction(() => { for (let i = 0; i < ENTRIES_KEPT + 3; i++) insert.run(`l${i}`, weekAgo - 10_000 + i); })();
+  const floor = NOW - 28 * DAY;
+  db.transaction(() => { for (let i = 0; i < ENTRIES_KEPT + 3; i++) insert.run(`l${i}`, floor - 10_000 + i); })();
   assert.deepEqual(prune(db, NOW), { images: 0, entries: 3 });
   assert.equal(getLine(db, 'l2'), null);
   assert.ok(getLine(db, 'l3'));
@@ -205,7 +206,7 @@ test('a line of the last seven days is never dropped by the cap, so an undo stil
     db.pragma(`foreign_keys = ${keys}`);
     const insert = db.prepare("INSERT INTO journal (id, ts, actor, verb, summary, undoable) VALUES (?, ?, 'user', 'x', 'x', ?)");
     const image = db.prepare("INSERT INTO journal_changes (entry_id, tbl, row_id, op, before, after) VALUES (?, 'tasks', 't1', 'update', '{}', '{}')");
-    const old = NOW - IMAGES_KEPT_MS - 10_000;
+    const old = NOW - 28 * DAY - 10_000;
     db.transaction(() => {
       for (let i = 0; i < 5; i++) insert.run(`old${i}`, old + i, 0);
       for (let i = 0; i < ENTRIES_KEPT + 1; i++) { insert.run(`l${i}`, NOW - 10_000 + i, 1); image.run(`l${i}`); }
@@ -216,6 +217,28 @@ test('a line of the last seven days is never dropped by the cap, so an undo stil
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM journal_changes').get().n, ENTRIES_KEPT + 1, keys);
     assert.equal(getLine(db, 'l0', NOW).undoable, true, keys);
   }
+});
+
+test('6,000 lines inside 28 days: none is dropped, so the readings of the last 28 days stay whole (R1)', () => {
+  const db = fresh();
+  const insert = db.prepare("INSERT INTO journal (id, ts, actor, verb, summary) VALUES (?, ?, 'user', 'block.pin', 'x')");
+  db.transaction(() => { for (let i = 0; i < 6000; i++) insert.run(`l${i}`, NOW - 28 * DAY + 10_000 + i * 60_000 * 6); })();
+  assert.deepEqual(prune(db, NOW), { images: 0, entries: 0 });
+  assert.equal(count(db, 'journal'), 6000);
+});
+
+test('6,000 lines of which 2,000 are past 28 days: 1,000 of those go, oldest first (R1)', () => {
+  const db = fresh();
+  const insert = db.prepare("INSERT INTO journal (id, ts, actor, verb, summary) VALUES (?, ?, 'user', 'x', 'x')");
+  db.transaction(() => {
+    for (let i = 0; i < 2000; i++) insert.run(`past${String(i).padStart(4, '0')}`, NOW - 60 * DAY + i * 60_000);
+    for (let i = 0; i < 4000; i++) insert.run(`in${i}`, NOW - 20 * DAY + i * 60_000);
+  })();
+  assert.deepEqual(prune(db, NOW), { images: 0, entries: 1000 });
+  assert.equal(count(db, 'journal'), ENTRIES_KEPT);
+  assert.equal(getLine(db, 'past0999'), null);
+  assert.ok(getLine(db, 'past1000'));
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM journal WHERE id LIKE 'in%'").get().n, 4000);
 });
 
 test('pruning an empty journal writes nothing', () => {

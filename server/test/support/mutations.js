@@ -1746,4 +1746,16 @@ export const MUTATIONS = {
     edits: [['src/one-at-a-time.js', '      const run = tail.then(() => {', '      const run = Promise.resolve().then(() => {']],
     must: ['two tasks never run together'],
   },
+  'P14 R-1 over the cap, lines past 7 days go': {
+    file: 'retention-properties.test.js',
+    edits: [['src/journal.js', '.run(now - Math.max(IMAGES_KEPT_MS, 28 * 24 * 60 * 60 * 1000), excess)).changes;', '.run(now - IMAGES_KEPT_MS, excess)).changes;']],
+    must: ['the day\'s deletes over the corpus (seeds 1 to 200): the floor, the readings, the owner\'s rows, undo, a second run, and the copy'],
+    messages: ['RT1: '],
+  },
+  'P14 R-2 what Flow said is deleted 27 days after its time': {
+    file: 'retention-properties.test.js',
+    edits: [['src/nudge-store.js', 'export const PRUNE_AFTER_MS = 90 * DAY;', 'export const PRUNE_AFTER_MS = 27 * DAY;']],
+    must: ['the day\'s deletes over the corpus (seeds 1 to 200): the floor, the readings, the owner\'s rows, undo, a second run, and the copy'],
+    messages: ['RT1: ', 'RT2: '],
+  },
 };

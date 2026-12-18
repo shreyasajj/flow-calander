@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, waitFor } from '../support/server.js';
+import { pinnedClock, MONDAY_9 } from '../support/clock.js';
 import { startFake } from '../support/fakes.js';
 import baseline from '../../src/migrations/001-baseline.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
@@ -245,4 +246,48 @@ test('an act left open by a crash is closed at start-up: writes work and record 
     await server.stop();
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('the day\'s job runs once on the first tick and not again that day; on the next day it runs once (R1)', async () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const MON = MONDAY_9;
+  const dataDir = tempDir();
+  const open = (fn) => {
+    const db = new Database(path.join(dataDir, 'flow.db'));
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  };
+  const kv = (key) => open((db) => db.prepare('SELECT value FROM kv WHERE key = ?').get(key)?.value ?? null);
+  /** A line past every bound (100 days old), put in while the server is stopped; and the start-up tick's mark taken away. */
+  const stale = (id, now) => open((db) => {
+    db.prepare("INSERT INTO journal (id, ts, actor, verb, summary) VALUES (?, ?, 'user', 'x', 'x')").run(id, now - 100 * DAY);
+    db.prepare("DELETE FROM kv WHERE key = 'nudges_armed_at'").run();
+  });
+  const line = (id) => open((db) => db.prepare('SELECT id FROM journal WHERE id = ?').get(id)?.id ?? null);
+  /** Started at `at`; resolved when its first tick has run every job (the nudges job is the last). */
+  const startAt = async (at) => {
+    const s = await startServer({ ...pinnedClock(at), TICK_MS: String(60 * 60 * 1000) }, { dataDir });
+    await waitFor(() => kv('nudges_armed_at') !== null, { what: 'the first tick' });
+    return s;
+  };
+
+  let s = await startAt(MON);
+  assert.equal(kv('daily_day'), '2030-03-04');
+  await s.stop();
+
+  stale('monday-again', MON);
+  s = await startAt(MON + 3 * 60 * 60 * 1000);
+  assert.equal(line('monday-again'), 'monday-again', 'not run again the same day');
+  assert.equal(kv('daily_day'), '2030-03-04');
+  await s.stop();
+
+  stale('tuesday', MON + DAY);
+  s = await startAt(MON + DAY);
+  assert.equal(kv('daily_day'), '2030-03-05');
+  assert.deepEqual([line('monday-again'), line('tuesday')], [null, null], 'run once on the next day');
+  await s.stop();
+  fs.rmSync(dataDir, { recursive: true, force: true });
 });

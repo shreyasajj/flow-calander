@@ -204,6 +204,26 @@ docker compose up -d
 
 Anything added after the backup was taken is not in it. An older Flow refuses to open a database written by a newer one ("This database was written by a newer Flow (schema N)") instead of damaging it; restore a backup as above.
 
+### What is kept, and for how long
+
+What you said, did and timed is never deleted by a clock: only you delete it. Flow's own records
+(its lists of changes, what it said, its plans, sensor readings) are kept within fixed bounds, and
+the bounds never go below what Flow's own readings of the last four weeks need (28 days of changes
+and of what it said, the last 20 plans). Once a day, at the first pass after the day begins, what is
+past its bound is deleted. There is no setting for any of this.
+
+| What | Kept | By |
+|---|---|---|
+| Tasks, events, projects, notes, thoughts and their items, memories, home upkeep, places, what was learned, focus sessions, your days and hours, settings, calendars, friends and tokens | Until you delete them (a session goes with its task) | never by a clock |
+| Questions Flow answered | 7 days | `COMMAND_KEEP_MS` |
+| The list of changes | 90 days; over 5,000 lines the oldest past 28 days go | `ENTRIES_KEPT_MS`, `ENTRIES_KEPT`, `FLOOR_DAYS` |
+| What a change can be undone from | 7 days | `IMAGES_KEPT_MS` |
+| What Flow said | 90 days after its time; messages until cleared | `PRUNE_AFTER_MS` |
+| Plans | The last 20; the blocks of the plan in force | `PLANS_KEPT` |
+| Sensor readings | 12 hours believed, a week kept | `SIGNAL_TTL_MS`, `KEPT_AFTER_MS` |
+| Sign-ins and Flow's own bookkeeping | Until they end | `sessions.expires` |
+| Copies before an upgrade | 5 | `migrate.js` `keep` |
+
 ### Configuration
 
 Set these in `docker-compose.yml` (or with `-e` on `docker run`):

@@ -5,11 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, uid, newSecret, getSettings, saveSettings, repairSettings, seedIfEmpty, notify, getFeedToken, rotateFeedToken, applyTimeZone } from './db.js';
 import { replan, computePlan, replanIfDue, startMyDay, changeDays, changedDay, actOn } from './scheduler.js';
-import { actorOf, quoted, prune, dataChanges, uncounted } from './journal.js';
+import { actorOf, quoted, dataChanges, uncounted } from './journal.js';
 import { bumpRevision, readPlan, getKv, setKv } from './plan-store.js';
 import { createDispatcher } from './events.js';
 import { startTick, every } from './tick.js';
-import { tickNudges, legacyList, markRead, clearList, pruneNudges, answerNudge, setQuiet, waitOn, endWait } from './nudge-store.js';
+import { tickNudges, legacyList, markRead, clearList, answerNudge, setQuiet, waitOn, endWait } from './nudge-store.js';
 import { trustProxySetting, listenOptions, tickOptions } from './config.js';
 import { givenAddress } from './attendance.js';
 import { syncSource, syncAllSources, pushToSource, cleanupPushedBlocks, toIcsUtc, icsEscape, blockUid } from './sync.js';
@@ -42,6 +42,9 @@ import { addCheckpoint, changeProject, releaseTaskNotes, withNotPlanned, limitAn
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
 import { resetMyDay } from './reset.js';
 import { learnIfDue } from './learning-store.js';
+import { keepWithinBounds } from './retention.js';
+import { profileValues } from './profile.js';
+import { dayOf } from './day-windows.js';
 import { refuseCrossSite } from './cross-site.js';
 import { insertEvent, takeTime } from './time-off.js';
 import { teach, statedTravel, locationFrom, writeImportedTravel, clearPlaces } from './places-store.js';
@@ -844,8 +847,6 @@ app.use((err, req, res, _next) => {
 });
 
 seedIfEmpty();
-// The journal is kept within its bounds at start-up and then once a day (journal.js prune).
-prune(db, Date.now());
 // A plan exists before the first request, and blocks left by an older version are adopted (their
 // ids kept where still valid). If it fails, the stored plan is served, kv plan_dirty records it,
 // and the next replan tries again.
@@ -857,6 +858,14 @@ try {
 // The tick: calendars sync every 15 minutes (and at once), and the plan follows the clock with no
 // client connected. A pass with nothing due only reads.
 const { tickMs, syncEveryMs } = tickOptions(process.env);
+/** The day's job: once per owner's day. A day already done, or one before it (review L1): one kv read. */
+function dailyIfDue(now) {
+  const day = dayOf(now, profileValues(db).rollover);
+  const done = getKv(db, 'daily_day');
+  if (done != null && day <= done) return;
+  keepWithinBounds(db, now);
+  uncounted(db, () => setKv(db, 'daily_day', day));
+}
 startTick([
   {
     name: 'calendar',
@@ -870,7 +879,9 @@ startTick([
   // Phase 11: what is learned, worked out once per owner's day at its first tick (from work finished
   // before that day), before the nudges read the starts it moves. A day already worked out: one kv read.
   { name: 'learning', run: (now) => { learnIfDue(db, now, planDeps); } },
-  { name: 'journal', run: every(24 * 60 * 60 * 1000, (now) => { prune(db, now); pruneNudges(db, now); }) },
+  // Once per owner's day, at its first tick (a kv key, read as the learning job reads its day): what
+  // is kept is kept within its bounds (retention.js).
+  { name: 'daily', run: (now) => { dailyIfDue(now); } },
   // Phase 12b: readings a week past their expiry are deleted. It judges nothing and plans nothing.
   { name: 'signals', run: every(60 * 60 * 1000, (now) => { pruneSignals(db, now); }) },
   // Last: what the plan calls for saying, once the plan follows the clock. Nothing owed: two kv reads and one query.

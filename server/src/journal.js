@@ -241,7 +241,7 @@ export function getEntry(db, id, now) {
 
 /**
  * Delete images past their time, then lines past theirs, then, while there are more than
- * ENTRIES_KEPT, the oldest lines past IMAGES_KEPT_MS. A line still offered for undo is never
+ * ENTRIES_KEPT, the oldest lines past 28 days (and past IMAGES_KEPT_MS). A line still offered for undo is never
  * deleted, nor any of its images. On an empty journal it writes nothing. → { images, entries }
  */
 export function prune(db, now) {
@@ -251,10 +251,11 @@ export function prune(db, now) {
     own(db, db.prepare(`UPDATE journal SET undoable = 0, why_not = 'too_old' WHERE undoable = 1 AND ts < ?`).run(now - IMAGES_KEPT_MS));
     own(db, db.prepare(`UPDATE journal SET plan_before = NULL WHERE plan_before IS NOT NULL AND ts < ?`).run(now - IMAGES_KEPT_MS));
     const old = own(db, db.prepare('DELETE FROM journal WHERE ts < ?').run(now - ENTRIES_KEPT_MS)).changes;
-    // The cap counts every line but drops only lines past seven days, oldest first: their images
-    // are already gone, so nothing still offered for undo is lost, and a busy week may run over it.
+    // The cap counts every line but drops only lines past 28 days (triggers.js WINDOW_DAYS, the floor
+    // retention.js holds), oldest first: their images are already gone, so nothing still offered for
+    // undo is lost, the readings of the last four weeks lose no line, and a busy month may run over it.
     const excess = Math.max(0, db.prepare('SELECT COUNT(*) AS n FROM journal').get().n - ENTRIES_KEPT);
-    const over = excess && own(db, db.prepare(`DELETE FROM journal WHERE id IN (SELECT id FROM journal WHERE ts < ? ORDER BY ts, rowid LIMIT ?)`).run(now - IMAGES_KEPT_MS, excess)).changes;
+    const over = excess && own(db, db.prepare(`DELETE FROM journal WHERE id IN (SELECT id FROM journal WHERE ts < ? ORDER BY ts, rowid LIMIT ?)`).run(now - Math.max(IMAGES_KEPT_MS, 28 * 24 * 60 * 60 * 1000), excess)).changes;
     return { images, entries: old + over };
   })();
 }
