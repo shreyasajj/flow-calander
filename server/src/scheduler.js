@@ -349,9 +349,11 @@ export function replanIfDue(db, now, deps) {
  * an `at` or `source` that is refused.
  * deps = as replan's      → { day, started_at, start_source, already_started, schedule, journal }
  */
-export function startMyDay(db, now, deps, { at, source, actor = 'user', captureId } = {}) {
+export function startMyDay(db, now, deps, { at, source, actor = 'user', captureId, policy, reason } = {}) {
+  // A start two devices made (Phase 12b) is said as such, under its class, with the keys as its reason.
+  const by = source === 'signals' ? ', from two signals' : '';
   const { value: started, journal, link } = actOn(db, {
-    actor, verb: 'day.start', captureId, summary: (s) => `Day started at ${clockOf(s.started_at)}`,
+    actor, verb: 'day.start', captureId, policy, reason, summary: (s) => `Day started at ${clockOf(s.started_at)}${by}`,
   }, () => startDay(db, now, { at, source }), { makeId: deps.makeId, now: () => now });
   const profile = profileValues(db);
   const rebuild = !started.already_started && profile.day_shape === true;

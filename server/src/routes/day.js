@@ -99,6 +99,8 @@ export function installDay(app, { db, uid, replan, acting, changeDays, now, star
   app.post('/api/day/start', (req, res) => {
     const body = req.body ?? {};
     let started;
+    // The store's own source is never a caller's (Phase 12b): only two devices that agree start a day so.
+    if (body.source === 'signals') return invalid(res, { source: 'invalid' });
     try {
       res.locals.journaled = true;
       started = startDay({ at: body.at, source: body.source, actor: actorOf(req.principal) });

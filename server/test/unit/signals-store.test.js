@@ -10,8 +10,16 @@ import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { takeSignals, pruneSignals, SignalError } from '../../src/signals-store.js';
+import { writeProfile } from '../../src/profile.js';
+import { applyHours } from '../../src/day-profiles.js';
+import { replan, startMyDay } from '../../src/scheduler.js';
+import { readPlan } from '../../src/plan-store.js';
+import { installGuard } from '../../src/autonomy.js';
+import { GUARDS } from '../../src/journal.js';
+import { undo } from '../../src/undo.js';
+import { ids } from '../support/plan-corpus.js';
 import { readSignals, freshOf, awayNow, signalsStatus } from '../../src/signals-read.js';
-import { SIGNAL_TTL_MS, KEPT_AFTER_MS } from '../../src/signals.js';
+import { SIGNAL_TTL_MS, KEPT_AFTER_MS, startedWords } from '../../src/signals.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -126,7 +134,7 @@ test('signals-read imports nothing that acts; the planner names no signals modul
   assert.deepEqual(importsOf('signals.js').sort(), ['./day-windows.js', './plan.js', './words.js']);
   assert.deepEqual(importsOf('signals-read.js'), ['./signals.js']);
   // The store writes readings (and, once two devices agree, starts the day through the scheduler).
-  for (const name of importsOf('signals-store.js')) assert.ok(['./signals.js', './signals-read.js', './scheduler.js', './day.js', './profile.js', './day-windows.js', './day-profiles.js'].includes(name), name);
+  for (const name of importsOf('signals-store.js')) assert.ok(['./signals.js', './signals-read.js', './scheduler.js', './day.js', './profile.js', './plan-store.js'].includes(name), name);
   assert.deepEqual(importsOf('routes/signals.js'), ['../signals-store.js']);
   // No module of the planner, the scheduler or the nudges imports a signals module but the reader.
   for (const file of fs.readdirSync(SRC_DIR).filter((f) => f.endsWith('.js') && !f.startsWith('signals'))) {
@@ -134,5 +142,147 @@ test('signals-read imports nothing that acts; the planner names no signals modul
     if (file === 'index.js') assert.deepEqual(found.sort(), ['./routes/signals.js', './signals-store.js'], file);
     else if (file === 'nudge-store.js' || file === 'routes/capture.js') assert.ok(found.every((i) => i === './signals-read.js'), file);
     else assert.deepEqual(found, [], `${file} imports ${found}`);
+  }
+});
+
+// ---------- B3: two devices that agree start the day ----------
+
+/**
+ * A world for the start: day shape on (unless said), the profile's night 23:30 for eight hours (it ends
+ * at 7:30, so the waking hours are 6:00 to 13:30), work open all day, one long task planned from 7 AM,
+ * the autonomy guard installed as the server installs it.
+ */
+function morning({ shape = true, startDay = true } = {}) {
+  const db = fresh();
+  writeProfile(db, { values: { day_shape: shape, 'signals.start_day': startDay } }, { now: 0 });
+  const open = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
+  const settings = { horizonDays: 3, workHours: open, personalHours: open };
+  applyHours(db, 'work', open, { now: 0, makeId: ids('w') });
+  applyHours(db, 'personal', open, { now: 0, makeId: ids('p') });
+  db.prepare("INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, created_at) VALUES ('long', 'Write the report', 'work', 600, 30, 1)").run();
+  const deps = { getSettings: () => settings, makeId: ids('id'), emit: () => {}, refreshSeries: () => {} };
+  const guard = installGuard(db, deps);
+  replan(db, 'task.changed', MON(7), deps);
+  return { db, deps, done: () => GUARDS.splice(GUARDS.indexOf(guard), 1) };
+}
+/** Monday 7 January 2030 at hh:mm UTC; `day` days on. */
+const MON = (hh, mm = 0, day = 0) => Date.UTC(2030, 0, 7 + day, hh, mm);
+const up = (key) => ({ 'bed.occupied': 'off', 'phone.charging': 'off', 'phone.active': 'on', 'computer.active': 'on' }[key]);
+const down = (key) => ({ 'bed.occupied': 'on', 'phone.charging': 'on', 'phone.active': 'off', 'computer.active': 'off' }[key]);
+/** Every device as it was all night (first readings at `night`), then `changes` of [key, at] sent each at its own moment. */
+function wake(w, changes, { night = MON(1) } = {}) {
+  takeSignals(w.db, night, w.deps, { signals: ['bed.occupied', 'phone.charging', 'phone.active', 'computer.active'].map((key) => ({ key, value: down(key), observed_at: night })) }, SRC);
+  let last;
+  for (const [key, at] of changes) last = takeSignals(w.db, at, w.deps, { signals: [{ key, value: up(key), observed_at: at }] }, SRC);
+  return last;
+}
+const dayRow = (db, day = '2030-01-07') => db.prepare('SELECT day, started_at, start_source FROM day_state WHERE day = ?').get(day) ?? null;
+const startLines = (db) => db.prepare("SELECT actor, verb, policy, summary, reason, undoable FROM journal WHERE verb = 'day.start' ORDER BY ts, rowid").all();
+
+test('two devices inside the range start the day at the later one, once, as the system, under its class, and the line names the two keys and no value', () => {
+  const w = morning();
+  try {
+    const reply = wake(w, [['bed.occupied', MON(7, 40)], ['computer.active', MON(7, 46)]]);
+    assert.deepEqual(reply, { ok: true, accepted: 1, ignored: 0 }, 'the reply is the same two counts');
+    assert.deepEqual(dayRow(w.db), { day: '2030-01-07', started_at: MON(7, 46), start_source: 'signals' });
+    const [line] = startLines(w.db);
+    assert.deepEqual(line, { actor: 'system', verb: 'day.start', policy: 'day.start_signals', summary: 'Day started at 7:46 AM, from two signals', reason: JSON.stringify({ keys: ['bed.occupied', 'computer.active'] }), undoable: 1 });
+    assert.equal(line.summary, startedWords(MON(7, 46)));
+    assert.ok(!/\b(on|off|home|away)\b/.test(line.summary + line.reason), 'no value in the line');
+    assert.equal(w.db.prepare("SELECT value FROM kv WHERE key = 'signals_start_day'").get().value, '2030-01-07');
+    // The begun blocks are planned from the start: nothing of the long task before 7:46.
+    assert.ok(w.db.prepare("SELECT MIN(start_ts) AS s FROM schedule_blocks WHERE task_id = 'long'").get().s >= MON(7, 46));
+  } finally {
+    w.done();
+  }
+});
+
+test('the same request again starts nothing', () => {
+  const w = morning();
+  try {
+    wake(w, [['bed.occupied', MON(7, 40)], ['computer.active', MON(7, 46)]]);
+    const plans = w.db.prepare('SELECT COUNT(*) AS n FROM plans').get().n;
+    const again = takeSignals(w.db, MON(7, 47), w.deps, { signals: [{ key: 'computer.active', value: 'on', observed_at: MON(7, 46) }, { key: 'bed.occupied', value: 'off', observed_at: MON(7, 40) }] }, SRC);
+    assert.deepEqual(again, { ok: true, accepted: 0, ignored: 2 });
+    // And a new pair the same morning (the phone, now) starts nothing either.
+    wake(w, [['phone.active', MON(7, 50)]], { night: MON(1) - 1 });
+    assert.equal(startLines(w.db).length, 1);
+    assert.equal(w.db.prepare('SELECT COUNT(*) AS n FROM plans').get().n, plans);
+  } finally {
+    w.done();
+  }
+});
+
+for (const [what, options, changes] of [
+  ['the switch off', { startDay: false }, [['bed.occupied', MON(7, 40)], ['computer.active', MON(7, 46)]]],
+  ['day shape off', { shape: false }, [['bed.occupied', MON(7, 40)], ['computer.active', MON(7, 46)]]],
+  ['one device', {}, [['computer.active', MON(7, 46)]]],
+  ['the phone\'s two keys', {}, [['phone.charging', MON(7, 40)], ['phone.active', MON(7, 41)]]],
+  ['two devices twenty-one minutes apart', {}, [['bed.occupied', MON(7, 25)], ['computer.active', MON(7, 46)]]],
+  ['03:00', {}, [['phone.active', MON(3)], ['computer.active', MON(3, 5)]]],
+  ['15:00', {}, [['phone.charging', MON(15)], ['computer.active', MON(15, 5)]]],
+]) {
+  test(`no start: ${what}`, () => {
+    const w = morning(options);
+    try {
+      const plans = w.db.prepare('SELECT COUNT(*) AS n FROM plans').get().n;
+      wake(w, changes);
+      assert.equal(w.db.prepare('SELECT COUNT(*) AS n FROM day_state').get().n, 0);
+      assert.deepEqual(startLines(w.db), []);
+      assert.equal(w.db.prepare("SELECT value FROM kv WHERE key = 'signals_start_day'").get(), undefined);
+      assert.equal(w.db.prepare('SELECT COUNT(*) AS n FROM plans').get().n, plans, 'nothing planned');
+    } finally {
+      w.done();
+    }
+  });
+}
+
+test('no start: a day already started (by the owner) is not touched', () => {
+  const w = morning();
+  try {
+    startMyDay(w.db, MON(7, 10), w.deps, { source: 'button' });
+    wake(w, [['bed.occupied', MON(7, 40)], ['computer.active', MON(7, 46)]]);
+    assert.deepEqual(dayRow(w.db), { day: '2030-01-07', started_at: MON(7, 10), start_source: 'button' });
+    assert.equal(startLines(w.db).length, 1);
+  } finally {
+    w.done();
+  }
+});
+
+test('undo of a sensor\'s start removes the row and gives the plan back; no reading starts that day again', () => {
+  const w = morning();
+  try {
+    const before = readPlan(w.db).blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]);
+    wake(w, [['bed.occupied', MON(7, 40)], ['computer.active', MON(7, 46)]]);
+    const id = w.db.prepare("SELECT id FROM journal WHERE verb = 'day.start'").get().id;
+    undo(w.db, id, MON(7, 50), { ...w.deps, actor: 'user' });
+    assert.equal(dayRow(w.db), null);
+    assert.deepEqual(readPlan(w.db).blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]), before);
+    // A new pair later that morning: once a day.
+    wake(w, [['phone.active', MON(8, 30)], ['bed.occupied', MON(8, 31)]], { night: MON(8) });
+    assert.equal(dayRow(w.db), null);
+    // The next day starts as any.
+    wake(w, [['bed.occupied', MON(7, 30, 1)], ['computer.active', MON(7, 35, 1)]], { night: MON(1, 0, 1) });
+    assert.equal(dayRow(w.db, '2030-01-08').start_source, 'signals');
+  } finally {
+    w.done();
+  }
+});
+
+test('the owner\'s start on a sensor-started day replaces time and source and plans as a first start', () => {
+  const w = morning();
+  try {
+    wake(w, [['bed.occupied', MON(7, 40)], ['computer.active', MON(7, 46)]]);
+    const plans = w.db.prepare('SELECT COUNT(*) AS n FROM plans').get().n;
+    const r = startMyDay(w.db, MON(9), w.deps, { source: 'voice', at: MON(8, 55) });
+    assert.deepEqual([r.already_started, r.replaced, r.started_at, r.start_source], [false, true, MON(8, 55), 'voice']);
+    assert.deepEqual(dayRow(w.db), { day: '2030-01-07', started_at: MON(8, 55), start_source: 'voice' });
+    assert.equal(w.db.prepare('SELECT COUNT(*) AS n FROM plans').get().n, plans + 1, 'planned as a first start');
+    assert.ok(w.db.prepare("SELECT MIN(start_ts) AS s FROM schedule_blocks WHERE task_id = 'long'").get().s >= MON(8, 55));
+    assert.deepEqual(startLines(w.db).map((l) => [l.actor, l.summary]), [['system', 'Day started at 7:46 AM, from two signals'], ['user', 'Day started at 8:55 AM']]);
+    // A second owner's start: already started, as ever.
+    assert.equal(startMyDay(w.db, MON(9, 30), w.deps, { source: 'button' }).already_started, true);
+  } finally {
+    w.done();
   }
 });

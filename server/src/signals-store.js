@@ -1,8 +1,13 @@
 // Readings arrive (docs/superpowers/plans/2026-12-20-phase-12b.md, B2): a request is checked whole and
 // its entries stored in the table's key order, one transaction, or nothing is stored; `dry` counts as
-// it would and stores nothing. The hourly job deletes rows a day past their expiry. Nothing here plans,
-// says or journals: a reading is not the owner's data.
-import { validate, store, KEPT_AFTER_MS } from './signals.js';
+// it would and stores nothing. The hourly job deletes rows a day past their expiry. A reading is not
+// the owner's data: nothing here says anything or journals a reading. Once two devices agree the owner
+// is up, the day is started as the owner's own start is (judgeStart), the one act a reading may cause.
+import { validate, store, startFrom, wakingOf, KEPT_AFTER_MS } from './signals.js';
+import { readSignals } from './signals-read.js';
+import { startMyDay } from './scheduler.js';
+import { profileValues } from './profile.js';
+import { getKv, setKv } from './plan-store.js';
 
 /** A refused request: `fields` names each mistake. Nothing was stored. */
 export class SignalError extends Error {
@@ -36,10 +41,35 @@ export function takeSignals(db, now, deps, body, { source }) {
       if (outcome === 'accepted' && !dry) write.run(row);
     }
   })();
+  if (!dry) judgeStart(db, now, deps);
   return { ok: true, ...counts, ...(dry ? { dry: true } : {}) };
 }
 
 /** The hourly job: rows a day past their expiry are deleted. → how many */
 export function pruneSignals(db, now) {
   return db.prepare('DELETE FROM signals WHERE expires_at <= ?').run(now - KEPT_AFTER_MS).changes;
+}
+
+/**
+ * Judged after the entries of a request that is not dry are stored, and at no other moment: the day
+ * is started when all hold (the plan's conditions 1 to 5): the switch on and day shape on; two pieces
+ * of evidence from different devices within AGREE_MS of each other (startFrom); their moment inside
+ * the waking hours of its owner-day (wakingOf, by the profile); that day not started, and not already
+ * started once by readings (kv signals_start_day, which is not journaled, so an undone start stays
+ * undone). Then, in one transaction, the kv and the owner's own start (startMyDay) as the system under
+ * its class, the reason naming the two keys and no value. → startMyDay's result, or null
+ */
+export function judgeStart(db, now, deps) {
+  const profile = profileValues(db);
+  if (!profile.signals.startDay || profile.day_shape !== true) return null;
+  const found = startFrom(readSignals(db), now);
+  if (!found) return null;
+  const { day, from, to } = wakingOf(found.at, profile.rollover, profile.sleep);
+  if (found.at < from || found.at > to) return null;
+  if (db.prepare('SELECT 1 FROM day_state WHERE day = ?').get(day)) return null;
+  if (getKv(db, 'signals_start_day') === day) return null;
+  return db.transaction(() => {
+    setKv(db, 'signals_start_day', day);
+    return startMyDay(db, now, deps, { at: found.at, source: 'signals', actor: 'system', policy: 'day.start_signals', reason: { keys: found.keys } });
+  })();
 }

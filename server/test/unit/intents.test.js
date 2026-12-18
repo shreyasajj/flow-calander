@@ -1958,3 +1958,22 @@ test('Phase 11: the week is read through the service and said as it says it, wit
   assert.deepEqual(week.results[0], { type: 'answer', action: 'found', topic: 'brief_week', items: [], data: { kind: 'week', lines: [{ term: 'week_home', count: 2, said: 'At home: 2 things done.' }], suggestion, status: 'confirmed' } });
   assert.deepEqual(asked, [[NOW, 'week']]);
 });
+
+// ---------- Phase 12b: no new intent; where the owner is stays the owner's word ----------
+
+test('Voice (12b): sentences about being home or out are what they were at 1e06939, with a task, a project and a chore named Home and Out; none writes a reading', () => {
+  const db = pinned();
+  for (const [id, title] of [['th', 'Home'], ['to', 'Out']]) db.prepare('INSERT INTO tasks (id, title, created_at) VALUES (?, ?, 1)').run(id, title);
+  db.prepare("INSERT INTO projects (id, name, created_at, status) VALUES ('ph', 'Home', 1, 'active'), ('po', 'Out', 1, 'active')").run();
+  chores(db, 'Home', 'Out');
+  // Matched and resolved, as recorded at 1e06939 (intents.js unchanged since).
+  const PINNED = {
+    "I'm home": [null, null], "I'm at home": [null, null], "I'm back home": [null, null], 'I got home': ['wait_over', null],
+    "I'm heading out": [null, null], "I'm going out": [null, null], "I'm leaving": [null, null], "I'm not home": [null, null],
+  };
+  for (const [sentence, [matched, resolved]] of Object.entries(PINNED)) {
+    const m = matchIntent(sentence);
+    assert.deepEqual([m, resolveIntent(db, m, sentence, NOW)], [matched, resolved], sentence);
+  }
+  assert.deepEqual(db.prepare('SELECT * FROM signals').all(), [], 'no reading');
+});

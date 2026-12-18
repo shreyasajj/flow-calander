@@ -47,12 +47,14 @@ test('the table: one row per class, its level, its floor and whether the owner h
     ['session.close', 'auto', false, false],
     ['nudge.send', 'auto', false, true],
     ['learning.adjust', 'auto', false, true],
+    ['day.start_signals', 'auto', false, true],
   ]);
   assert.deepEqual(rows[1].setting, { where: 'settings', key: 'capture.autoCreateTasks' });
   assert.deepEqual(rows[8].setting, { where: 'profile', key: 'focus.auto_continue' });
   assert.deepEqual(rows[10].setting, { where: 'profile', key: 'nudge.enabled' });
   assert.deepEqual(rows[11].setting, { where: 'profile', key: 'learning.enabled' });
   assert.deepEqual([rows[11].does, rows[11].owner_can], ['Allows more time before a date where finished work has kept running over its estimates', 'Switch it']);
+  assert.deepEqual([rows[12].does, rows[12].owner_can, rows[12].setting], ['Starts the day when two of your devices say you are up', 'Switch it', { where: 'profile', key: 'signals.start_day' }]);
   for (const r of rows) assert.ok(r.does && r.owner_can, r.class);
 });
 
@@ -87,6 +89,13 @@ test('Flow allows more time where work runs over unless the owner switched it of
   assert.equal(levelOf(db, on, 'learning.adjust'), 'auto');
   writeProfile(db, { values: { 'learning.enabled': false } }, { now: 1 });
   assert.equal(levelOf(db, on, 'learning.adjust'), 'confirm');
+});
+
+test('two devices start the day unless the owner switched it off in the profile (Phase 12b)', () => {
+  const db = fresh();
+  assert.equal(levelOf(db, on, 'day.start_signals'), 'auto');
+  writeProfile(db, { values: { 'signals.start_day': false } }, { now: 1 });
+  assert.equal(levelOf(db, on, 'day.start_signals'), 'confirm');
 });
 
 test('a floor class is confirm whatever is stored; an unknown class is refused', () => {

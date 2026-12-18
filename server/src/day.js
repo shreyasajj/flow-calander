@@ -63,8 +63,10 @@ export function describeDays(db, now, { day, count = 1 } = {}) {
   return { today, shape, days };
 }
 
-/** Who started the day: the button in the app, a spoken "I'm awake", the phone's widget. */
+/** Who started the day: the button in the app, a spoken "I'm awake", the phone's widget. A caller may send these. */
 export const START_SOURCES = ['button', 'voice', 'widget'];
+/** The fourth source, the store's own: two devices that agreed (signals-store.js judgeStart). No caller sends it. */
+export const SIGNALS_SOURCE = 'signals';
 /** How far back a start may be dated: the widget may send when it was tapped, offline. */
 export const START_WITHIN_MS = 6 * 60 * MIN;
 
@@ -81,17 +83,24 @@ export class DayStartError extends Error {
  * Record that the day `at` belongs to (by the rollover) has started: the owner got up then, so up
  * at 03:50 and sent at 04:20 starts the day before. One row per day: a second call the same day
  * changes nothing and says so. `at` defaults to now and must lie within the last
- * six hours and not in the future. → { day, started_at, start_source, already_started }
+ * six hours and not in the future. A start by readings is replaced by the owner's (replaced: true).
+ * → { day, started_at, start_source, already_started, replaced? }
  */
 export function startDay(db, now, { at, source = 'button' } = {}) {
   const fields = {};
   const when = at ?? now;
   if (!Number.isInteger(when) || when > now || when < now - START_WITHIN_MS) fields.at = 'out of range';
-  if (!START_SOURCES.includes(source)) fields.source = 'invalid';
+  if (!START_SOURCES.includes(source) && source !== SIGNALS_SOURCE) fields.source = 'invalid';
   if (Object.keys(fields).length) throw new DayStartError(fields);
   // The day of the moment the owner got up: up before the rollover is the day before.
   const day = todayOf(db, when);
   const existing = db.prepare('SELECT started_at, start_source FROM day_state WHERE day = ?').get(day);
+  // The owner's start outranks one two devices made (Phase 12b): its time and source replace theirs, and
+  // it is answered as a first start, so the day is planned again from the owner's moment.
+  if (existing?.start_source === SIGNALS_SOURCE && START_SOURCES.includes(source)) {
+    db.prepare('UPDATE day_state SET started_at = ?, start_source = ? WHERE day = ?').run(when, source, day);
+    return { day, started_at: when, start_source: source, already_started: false, replaced: true };
+  }
   if (existing) return { day, started_at: existing.started_at, start_source: existing.start_source, already_started: true };
   db.prepare('INSERT INTO day_state (day, started_at, start_source, created_at) VALUES (?, ?, ?, ?)').run(day, when, source, now);
   return { day, started_at: when, start_source: source, already_started: false };

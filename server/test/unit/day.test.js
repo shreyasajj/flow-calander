@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { describeDays, todayOf, startDay, DayStartError } from '../../src/day.js';
+import { describeDays, todayOf, startDay, DayStartError, START_SOURCES } from '../../src/day.js';
 import { setOverride, addDayWindow } from '../../src/day-profiles.js';
 import { writeProfile } from '../../src/profile.js';
 
@@ -140,6 +140,24 @@ test('a start more than six hours ago, in the future or not a time is refused; s
   }
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM day_state').get().n, 0);
   assert.equal(startDay(db, at(0, 10), { at: at(0, 4) }).started_at, at(0, 4), 'six hours ago exactly');
+});
+
+test('the sources a caller may send are still three; the store\'s is the fourth, and the owner\'s start replaces it (Phase 12b)', () => {
+  assert.deepEqual(START_SOURCES, ['button', 'voice', 'widget']);
+  const db = setup();
+  assert.deepEqual(startDay(db, at(0, 7, 50), { at: at(0, 7, 46), source: 'signals' }), { day: '2030-01-07', started_at: at(0, 7, 46), start_source: 'signals', already_started: false });
+  // A second start by readings: already started.
+  assert.equal(startDay(db, at(0, 8), { source: 'signals' }).already_started, true);
+  for (const source of ['button', 'voice', 'widget']) {
+    const fresh = setup();
+    startDay(fresh, at(0, 7, 50), { at: at(0, 7, 46), source: 'signals' });
+    assert.deepEqual(startDay(fresh, at(0, 9), { source }), { day: '2030-01-07', started_at: at(0, 9), start_source: source, already_started: false, replaced: true }, source);
+    assert.deepEqual(fresh.prepare('SELECT started_at, start_source FROM day_state').all(), [{ started_at: at(0, 9), start_source: source }]);
+    // The owner's start is never replaced: not by readings, not by the owner again.
+    assert.equal(startDay(fresh, at(0, 10), { source: 'signals' }).already_started, true);
+    assert.equal(startDay(fresh, at(0, 10), { source: 'button' }).already_started, true);
+    assert.equal(fresh.prepare('SELECT start_source FROM day_state').get().start_source, source);
+  }
 });
 
 test('a day lists its extra windows, and its windows hold them', () => {

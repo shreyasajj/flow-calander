@@ -41,6 +41,8 @@ const POLICY = [
     owner_can: 'Switch it', setting: { where: 'profile', key: 'nudge.enabled' }, floor: false },
   { class: 'learning.adjust', does: 'Allows more time before a date where finished work has kept running over its estimates', level: (s, p) => (p.learning.enabled ? 'auto' : 'confirm'),
     owner_can: 'Switch it', setting: { where: 'profile', key: 'learning.enabled' }, floor: false },
+  { class: 'day.start_signals', does: 'Starts the day when two of your devices say you are up', level: (s, p) => (p.signals.startDay ? 'auto' : 'confirm'),
+    owner_can: 'Switch it', setting: { where: 'profile', key: 'signals.start_day' }, floor: false },
 ];
 
 const row = (cls) => POLICY.find((p) => p.class === cls);
