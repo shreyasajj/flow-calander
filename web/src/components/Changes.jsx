@@ -180,7 +180,9 @@ export default function Changes({ buddies = [], refresh, notify, changed = 0 }) 
   const clear = async (group) => {
     setClearing(true);
     try {
-      await post('/learning/reset', group);
+      const reply = await post('/learning/reset', group);
+      // Review M3: a project cleared whose kind stays (other work taught it too) says so.
+      if (typeof reply?.said === 'string' && reply.said) notify(reply.said);
       await readLearning();
     } catch (e) {
       notify(e instanceof TypeError ? OFFLINE : `Couldn't clear it: ${e.message}`);

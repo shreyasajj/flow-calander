@@ -5,7 +5,7 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  observationOf, groupsOf, evidenceOf, nextPercent, percentFor, timesWords, changeWords, adjustSummary, resetWords, learnedWords, shortWords, briefWords,
+  observationOf, groupsOf, evidenceOf, nextPercent, percentFor, timesWords, changeWords, adjustSummary, resetWords, stayWords, learnedWords, shortWords, briefWords,
   WINDOW, MIN_OBSERVED, STEP, MAX_PERCENT, CONTEXT_NAMES,
 } from '../../src/learning.js';
 import { CONTEXTS } from '../../src/profile.js';
@@ -316,6 +316,9 @@ test('the journal\'s words, as said', () => {
   assert.equal(resetWords(flow), 'Cleared what was learned for ‘Flow app’.');
   assert.equal(resetWords(admin), 'Cleared what was learned for admin work.');
   assert.equal(resetWords(null), 'Cleared everything learned about how long work takes.');
+  // Review M3: a project's Clear with the kinds cleared with it, and the kinds that stay.
+  assert.equal(resetWords(flow, [{ scope: 'context', key: 'admin' }, { scope: 'context', key: 'errand' }]), 'Cleared what was learned for ‘Flow app’, admin work and errands.');
+  assert.equal(stayWords([{ scope: 'context', key: 'admin' }]), 'More time before a date stays for admin work: it was learned from other work too.');
   assert.equal(learnedWords({ ...flow, percent: 50, observed: 6, median_x100: 150, changed_at: Date.UTC(2026, 11, 14, 4, 1) }),
     'Flow allows 50% more time here: when this was set on Monday 14 December, the last 6 finished tasks in ‘Flow app’ had taken about 1.5 times their estimates.');
   assert.equal(learnedWords({ ...admin, percent: 25, observed: 7, median_x100: 132, changed_at: Date.UTC(2026, 11, 15, 4, 1) }),
@@ -342,7 +345,8 @@ test('LR14: every sentence keeps the word rules, and a learned sentence\'s figur
     const change = { scope, key, name, from, to: to === from ? (to + STEP) % (MAX_PERCENT + STEP) : to, observed, median_x100: median };
     const changedAt = Date.UTC(2026, 0, 1) + Math.floor(rnd() * 365) * DAY + Math.floor(rnd() * DAY);
     const stored = { scope, key, name, percent: 25 + Math.floor(rnd() * 8) * STEP, observed, median_x100: median, changed_at: changedAt };
-    const sentences = [changeWords(change), adjustSummary([change, change]), resetWords({ scope, key, name }), resetWords(null), learnedWords(stored), shortWords(stored), briefWords(change)];
+    const sentences = [changeWords(change), adjustSummary([change, change]), resetWords({ scope, key, name }), resetWords(null), resetWords({ scope, key, name }, [{ scope: 'context', key: CONTEXTS[seed % CONTEXTS.length] }]),
+      stayWords([{ scope: 'context', key: CONTEXTS[seed % CONTEXTS.length] }]), learnedWords(stored), shortWords(stored), briefWords(change)];
     for (const s of sentences) judgeWords(s, `seed ${seed}`);
     // The figures of the stored row and its day, read back from the sentence by the test.
     const said = learnedWords(stored);

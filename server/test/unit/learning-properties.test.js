@@ -351,6 +351,21 @@ function walk(seed) {
           assert.ok(group && !(o.margin_learned.scope === group[0] && o.margin_learned.key === group[1]), `${o.id} still has ${o.margin_learned.scope}:${o.margin_learned.key}`);
         }
       });
+      // Review M3: after Clear of a project, a margin in force for its tasks is a kind's that, by the
+      // ledger, other work taught: a task of that kind outside the project that could teach, finished
+      // before now and after the Forgets that cover it.
+      if (group?.[0] === 'project') {
+        const margins = marginsFor(db, profileValues(db));
+        for (const t of [...tasks.values()].filter((x) => x.project === group[1])) {
+          L.check('LR9 Clear of a project leaves only a kind other work taught', `${label} ${t.id}`, () => {
+            const row = margins.of(taskRow(db, t.id)).learned;
+            if (!row) return;
+            assert.equal(row.scope, 'context', `${t.id} keeps ${row.scope}:${row.key}`);
+            const others = [...tasks.values()].filter((u) => u.context === row.key && u.project !== group[1] && teaches(u) && u.doneAt <= now && u.doneAt > forgetOf(u));
+            assert.ok(others.length > 0, `${row.key} stays for ${t.id} with no other work to teach it`);
+          });
+        }
+      }
     },
     undo(label) {
       const last = resets.pop();

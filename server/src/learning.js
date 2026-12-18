@@ -5,7 +5,7 @@
 // newest twelve; the margin moves in steps of 25 points, up when the evidence reaches a higher step and
 // down only when it is a full step lower. It never rewrites an estimate, sizes no block and moves no
 // last call. The sentences are made from the stored fields alone.
-import { q } from './words.js';
+import { q, list } from './words.js';
 
 /** The newest this many finished tasks of a group decide. */
 export const WINDOW = 12;
@@ -127,9 +127,14 @@ export function adjustSummary(changes) {
   return `${changeWords(changes[0])}${more ? ` And ${more} more.` : ''}`;
 }
 
-/** The line of a Forget: one group, or everything (`group` null). */
-export function resetWords(group) {
-  return group ? `Cleared what was learned for ${groupName(group)}.` : 'Cleared everything learned about how long work takes.';
+/** The line of a Forget: one group (and the kinds cleared with a project, review M3), or everything (`group` null). */
+export function resetWords(group, kinds = []) {
+  return group ? `Cleared what was learned for ${list([group, ...kinds].map(groupName))}.` : 'Cleared everything learned about how long work takes.';
+}
+
+/** After a project's Clear, the kinds in force that stay because other work taught them too (review M3). */
+export function stayWords(kinds) {
+  return `More time before a date stays for ${list(kinds.map(groupName))}: it was learned from other work too.`;
 }
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];

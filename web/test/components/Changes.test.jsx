@@ -344,6 +344,18 @@ describe('<Changes> what Flow learned about how long work takes (Phase 11)', () 
     expect(reads(server)).toHaveLength(3);
   });
 
+  it('review M3: a Clear whose reply says a kind stays shows that sentence; a reply without one shows nothing more', async () => {
+    const STAYS = 'More time before a date stays for admin work: it was learned from other work too.';
+    const notify = vi.fn();
+    learningServer({ values: [SHED, ADMIN], routes: { 'POST /learning/reset': (req) => ({ ok: true, removed: 1, journal: { id: 'j9', summary: 'Cleared.', undoable: true }, ...(req.body.key === 'p1' ? { said: STAYS } : {}) }) } });
+    render(<Changes buddies={[]} refresh={vi.fn()} notify={notify} />);
+    await userEvent.click(await screen.findByText('What Flow does by itself'));
+    await userEvent.click(await within(learningRow()).findByRole('button', { name: 'Clear ‘Shed repairs’' }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith(STAYS));
+    await userEvent.click(within(learningRow()).getByRole('button', { name: 'Clear admin work' }));
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+  });
+
   it('a Clear refused or out of reach says so and the line stays', async () => {
     const notify = vi.fn();
     learningServer({ routes: { 'POST /learning/reset': fail(400, 'Invalid request') } });

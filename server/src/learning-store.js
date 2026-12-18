@@ -5,7 +5,7 @@
 // as one act of Flow's own (class learning.adjust, switched by learning.enabled). It stores no plan
 // and calls no replan: only recommended starts read what it writes. Takes db, now and deps; never
 // imports ./db.js.
-import { observationOf, groupsOf, evidenceOf, nextPercent, percentFor, adjustSummary, resetWords, learnedWords, MIN_OBSERVED, CONTEXT_NAMES } from './learning.js';
+import { observationOf, groupsOf, evidenceOf, nextPercent, percentFor, adjustSummary, resetWords, stayWords, learnedWords, MIN_OBSERVED, CONTEXT_NAMES } from './learning.js';
 import { profileValues, CONTEXTS } from './profile.js';
 import { dayOf, daySpan } from './day-windows.js';
 import { getKv, setKv } from './plan-store.js';
@@ -191,35 +191,53 @@ const allRows = (db) => db.prepare('SELECT scope, key, percent, observed, median
 /**
  * Forget (POST /api/learning/reset): what was learned for one group, or for all, is cleared at once:
  * the group's row is emptied (made if absent) with `since = now`, so that only work finished after
- * it teaches again; all: every row so, and ('all', '') too. Nothing learned in the scope (no row
- * with evidence, no observation): nothing is written. One act of the owner's (learning.reset),
+ * it teaches again; all: every row so, and ('all', '') too. A project's Clear also clears each kind
+ * of its tasks whose evidence is its tasks alone; a kind in force learned from other work too stays,
+ * and the reply's `said` says so (review M3). Nothing learned in the scope (no row with evidence, no
+ * observation): nothing is written. One act of the owner's (learning.reset),
  * undone by its compensator; it stores no plan. body: {} | { scope, key }; who = { actor, captureId? };
- * deps = { makeId } → { ok: true, removed, journal }. Throws LearningError.
+ * deps = { makeId } → { ok: true, removed, journal, said? }. Throws LearningError.
  */
 export function resetLearned(db, now, body, who, deps) {
   const group = groupOf(db, body);
   return db.transaction(() => {
     const before = allRows(db);
-    const { byGroup } = readObservations(db, { before: now + 1 });
+    const { observations, byGroup } = readObservations(db, { before: now + 1 });
     const evident = new Set([...before.filter((r) => r.scope !== 'all' && r.observed > 0).map((r) => keyOf(r.scope, r.key)), ...byGroup.keys()]);
-    const target = group ? [keyOf(group.scope, group.key)] : [...new Set([...before.filter((r) => r.scope !== 'all').map((r) => keyOf(r.scope, r.key)), keyOf('all', '')])];
-    // One group: whether it had anything; all: every group that had (a row with evidence, or observations).
-    const removed = group ? Number(evident.has(target[0])) : evident.size;
-    if (!removed) return { ok: true, removed: 0, journal: null };
     const rows = new Map(before.map((r) => [keyOf(r.scope, r.key), r]));
+    // A project: the kinds of its tasks whose rows have evidence. One learned from its tasks alone is
+    // cleared with it; one learned from other work too stays, and the reply says so (review M3).
+    const kinds = { cleared: [], stay: [] };
+    if (group?.scope === 'project' && evident.has(keyOf('project', group.key))) {
+      const groupsOf = new Map(observations.map((o) => [o.task_id, o.groups]));
+      const ofProject = (o) => groupsOf.get(o.task_id).some(([scope, key]) => scope === 'project' && key === group.key);
+      const { margin, learning: { enabled } } = profileValues(db);
+      for (const { context } of db.prepare('SELECT DISTINCT context FROM tasks WHERE project_id = ? AND context IS NOT NULL ORDER BY context').all(group.key)) {
+        const row = rows.get(keyOf('context', context));
+        if (!row || row.observed < MIN_OBSERVED) continue;
+        if ((byGroup.get(keyOf('context', context)) ?? []).every(ofProject)) kinds.cleared.push(context);
+        else if (enabled && row.percent > margin) kinds.stay.push(context);
+      }
+    }
+    const target = group ? [keyOf(group.scope, group.key), ...kinds.cleared.map((k) => keyOf('context', k))]
+      : [...new Set([...before.filter((r) => r.scope !== 'all').map((r) => keyOf(r.scope, r.key)), keyOf('all', '')])];
+    // One group: whether it had anything (and the kinds cleared with it); all: every group that had (a row with evidence, or observations).
+    const removed = group ? (evident.has(target[0]) ? target.length : 0) : evident.size;
+    if (!removed) return { ok: true, removed: 0, journal: null };
     for (const k of target) {
       const [scope, key] = k.split('|');
       const row = rows.get(k);
       upsert(db, { scope, key, percent: 0, observed: 0, median_x100: 0, previous: row?.previous ?? null, changed_at: row?.changed_at ?? null, since: now, updated_at: now });
     }
     const name = group?.scope === 'project' ? db.prepare('SELECT name FROM projects WHERE id = ?').get(group.key)?.name ?? null : group ? CONTEXT_NAMES[group.key] : null;
+    const kindGroups = (list) => list.map((key) => ({ scope: 'context', key }));
     const journal = note(db, {
       actor: who.actor, captureId: who.captureId, verb: 'learning.reset', kind: 'action', undoable: true,
       entity: group?.scope === 'project' ? { type: 'project', id: group.key } : undefined,
-      summary: resetWords(group ? { ...group, name } : null),
-      reason: { scope: group?.scope ?? null, key: group?.key ?? null, removed, before, after: allRows(db) },
+      summary: resetWords(group ? { ...group, name } : null, kindGroups(kinds.cleared)),
+      reason: { scope: group?.scope ?? null, key: group?.key ?? null, removed, ...(kinds.cleared.length ? { kinds: kinds.cleared } : {}), before, after: allRows(db) },
     }, { makeId: deps.makeId, now: () => now });
-    return { ok: true, removed, journal };
+    return { ok: true, removed, journal, ...(kinds.stay.length ? { said: stayWords(kindGroups(kinds.stay)) } : {}) };
   })();
 }
 

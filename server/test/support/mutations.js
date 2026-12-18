@@ -1200,6 +1200,12 @@ export const MUTATIONS = {
     must: ['review M1: a rise that does not pass the stated margin is kept as bookkeeping: no line, and the brief and the week say nothing',
       'review L5: a fall that leaves the margin in force as it was writes no line, and the brief and the week say nothing'],
   },
+  // Review M3: a project's Clear leaves the kind its tasks alone taught, which goes on applying to them.
+  'Clear of a project leaves its kind': {
+    file: 'learning-store.test.js',
+    edits: [['src/learning-store.js', '        if ((byGroup.get(keyOf(\'context\', context)) ?? []).every(ofProject)) kinds.cleared.push(context);', '        if (row.percent < 0) kinds.cleared.push(context);']],
+    must: ['review M3: Clear of a project also clears its kind where that was learned from its tasks alone, and the undo puts both back'],
+  },
   'the working-out runs on every tick': {
     file: 'learning-properties.test.js',
     edits: [['src/learning-store.js', "  if (getKv(db, 'learning_day') === day) return null;\n", '']],

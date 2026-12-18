@@ -347,6 +347,36 @@ test('Forget one: its tasks have the stated margin at once, and five new finishe
   assert.deepEqual([learned(db)[0].percent, learned(db)[0].observed], [50, 5]);
 });
 
+test('review M3: Clear of a project also clears its kind where that was learned from its tasks alone, and the undo puts both back', () => {
+  const { db, deps } = setup();
+  five(db, deps, { project: 'p1', context: 'admin' }); // the same five teach ‘Flow app’ and admin work
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  assert.deepEqual(learned(db).map((r) => [r.key, r.percent]), [['admin', 50], ['p1', 50]]);
+  const task = { project_id: 'p1', context: 'admin' };
+  const at = nextMorning(MONDAY) + 5 * H;
+  const before = db.prepare('SELECT * FROM learned ORDER BY scope, key').all();
+  const out = resetLearned(db, at, { scope: 'project', key: 'p1' }, owner, deps);
+  assert.equal(marginsFor(db, profileValues(db)).marginFor(task), 25, 'its tasks have the stated margin at once');
+  assert.equal(marginsFor(db, profileValues(db)).marginFor({ project_id: null, context: 'admin' }), 25, 'the kind learned from them alone is cleared too');
+  assert.deepEqual([out.removed, out.said ?? null], [2, null]);
+  assert.equal(out.journal.summary, 'Cleared what was learned for ‘Flow app’ and admin work.');
+  undo(db, out.journal.id, at + MIN, deps);
+  assert.deepEqual(db.prepare('SELECT * FROM learned ORDER BY scope, key').all(), before, 'the undo puts both back');
+});
+
+test('review M3: a kind learned from other work too stays, and the reply says so in one sentence', () => {
+  const { db, deps } = setup();
+  for (let i = 0; i < 3; i++) finish(db, deps, taskOf(db, `a${i}`, { context: 'admin' }), MONDAY + i * 100 * MIN, 96);
+  for (let i = 0; i < 3; i++) finish(db, deps, taskOf(db, `b${i}`, { project: 'p2', context: 'admin' }), MONDAY + (3 + i) * 100 * MIN, 96);
+  for (let i = 0; i < 2; i++) finish(db, deps, taskOf(db, `c${i}`), MONDAY + (6 + i) * 100 * MIN, 96);
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  assert.deepEqual(learned(db).map((r) => [r.key, r.percent]), [['admin', 50], ['p1', 50]]);
+  const out = resetLearned(db, nextMorning(MONDAY) + 5 * H, { scope: 'project', key: 'p1' }, owner, deps);
+  assert.deepEqual([out.removed, out.journal.summary], [1, 'Cleared what was learned for ‘Flow app’.']);
+  assert.equal(out.said, 'More time before a date stays for admin work: it was learned from other work too.');
+  assert.equal(marginsFor(db, profileValues(db)).marginFor({ project_id: 'p1', context: 'admin' }), 50);
+});
+
 test('Forget all covers a group that had no row', () => {
   const { db, deps } = setup();
   five(db, deps);
