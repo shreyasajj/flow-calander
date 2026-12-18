@@ -16,7 +16,7 @@ export const MEMORY_SIZE = 5000;
 /** Candidate 2 (links between ideas) needs recall_misses fired and this many project ideas or memories. */
 export const IDEAS_TO_LINK = 20;
 export const MEMORIES_TO_LINK = 200;
-/** untold_give_ups: fired (candidate 6) at this many; one reopens the last call's question. */
+/** untold_give_ups: fired (candidate 6) at this many; one or more is read beside the last call's named residual causes. */
 export const UNTOLD_FIRES = 2;
 /** plan_cost, plan_churn, hard_misses: enough with this many plans kept. */
 export const PLANS_ENOUGH = 10;
@@ -87,7 +87,7 @@ const READINGS = [
       .map((r) => [JSON.stringify([r.subject_id, r.fact]), r.at]));
     const untold = said.filter((r) => !(first.get(JSON.stringify([r.subject_id, r.fact])) < r.at)).length;
     return { value: { at_risk_said: said.length, untold }, enough: true, fired: untold >= UNTOLD_FIRES };
-  }, `${UNTOLD_FIRES} dates given up with no last call before (an upper bound); 1 reopens the last call's question`],
+  }, `${UNTOLD_FIRES} dates given up with no last call before (an upper bound); 1 or more: read beside the last call's named residual causes`],
   ['plan_cost', [4], { plans: ['summary', 'duration_ms', 'created_at'] }, (db) => {
     const ms = plansOf(db).map((p) => p.ms).sort((a, b) => b - a);
     const enough = ms.length >= PLANS_ENOUGH;
