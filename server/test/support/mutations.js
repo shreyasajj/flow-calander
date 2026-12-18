@@ -1736,4 +1736,9 @@ export const MUTATIONS = {
     edits: [['src/index.js', "  console.warn('request failed:', err.name);\n  const status = err.status ?? 500;", "  console.warn('request failed:', err.message);\n  const status = err.status ?? 500;"]],
     must: ['the marker, sent every way to every route, is in no line the server wrote; each failure wrote one line, with a kind'],
   },
+  'P14 S-2 a POST with no content type is let through': {
+    file: 'component/cross-site.test.js',
+    edits: [['src/cross-site.js', "  if (type === undefined || type === '') return true;", "  if (type === undefined || type === '') return false;"]],
+    must: ['CS1: a form post from another site changes nothing, on every route; the twin: Flow\'s own page\'s request is let through'],
+  },
 };

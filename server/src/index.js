@@ -42,6 +42,7 @@ import { addCheckpoint, changeProject, releaseTaskNotes, withNotPlanned, limitAn
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
 import { resetMyDay } from './reset.js';
 import { learnIfDue } from './learning-store.js';
+import { refuseCrossSite } from './cross-site.js';
 import { insertEvent, takeTime } from './time-off.js';
 import { teach, statedTravel, locationFrom, writeImportedTravel, clearPlaces } from './places-store.js';
 import { learnedWords, useForEveryWords } from './places.js';
@@ -103,6 +104,11 @@ app.use('/api', (req, res, next) => {
   if (req.method === 'OPTIONS') return res.sendStatus(originAllowed(origin) ? 204 : 403);
   next();
 });
+
+// A write another website's page could send without asking first (a form, plain text, or no body,
+// from a browser: it carries an Origin) is refused before anything reads it, with or without
+// sign-in (cross-site.js). Flow's page sends JSON; tools and Home Assistant send no Origin.
+app.use('/api', refuseCrossSite);
 
 // Only below /api, where the error handler at the end answers a body that is not JSON without
 // repeating or logging it; no other path reads a body.
