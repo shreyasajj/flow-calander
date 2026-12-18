@@ -23,6 +23,9 @@ const WALK_12A = 'where events are and the ways there, as a service (seeds 1 to 
 const ROOM_12A = 'what a remembered way moves, over the plan corpus (seeds 1 to 300, both shapes)';
 const PL12 = 'PL12: a clear of one place leaves its text only where events are; all with where events are leaves none, the switch is off and the next sync stores none; on again, it does';
 const LEARNING_ROOM = 'what a learned margin moves, over the plan corpus (seeds 1 to 300, both shapes)';
+/** The walk and the simulation of Phase 12b (B7, B6): each judges every rule inside one test. */
+const SIGNALS_WALK = 'signals, as a service (seeds 1 to 24 × 80 steps)';
+const SIGNALS_SIM = 'six simulated weeks: two devices start the day, a phone alone never does (W1 to W7)';
 
 export const MUTATIONS = {
   // Replaces the plan's "a kept block is not cut to what is left" (end = b.end_ts), which no test
@@ -1488,5 +1491,118 @@ export const MUTATIONS = {
     edits: [['src/scheduler.js', '...eventTravel(events, ways)],',
       "...eventTravel(db.prepare('SELECT id, start_ts, end_ts, travel_before_minutes, travel_after_minutes, location, travel_set FROM events WHERE all_day = 0').all(), waysOf(db.prepare('SELECT id, start_ts, end_ts, travel_before_minutes, travel_after_minutes, location, travel_set FROM events WHERE all_day = 0').all(), placesInUse(db)))],"]],
     must: ['an event not attended has no way and no hint'],
+  },
+  // ---------- Phase 12b: signals (B7), S1 to S18 ----------
+  'S1 one device starts the day': {
+    file: 'signals-properties.test.js',
+    edits: [['src/signals.js', '  let best = null;\n  for (let i = 0; i < ev.length; i++) {', '  let best = ev.length === 1 ? { later: ev[0].since, keys: [ev[0].key] } : null;\n  for (let i = 0; i < ev.length; i++) {']],
+    must: [SIGNALS_WALK],
+    rules: ['SG4 two devices to start'],
+    alone: 'SG4',
+  },
+  'S2 the phone\'s two keys count as two devices': {
+    file: 'signals-simulation.test.js',
+    edits: [['src/signals.js', 'if (a.device === b.device || Math.abs(a.since - b.since) > AGREE_MS) continue;', 'if (Math.abs(a.since - b.since) > AGREE_MS) continue;']],
+    must: [SIGNALS_SIM],
+  },
+  'S3 a refresh counts as a change': {
+    file: 'signals.test.js',
+    edits: [['src/signals.js', '&& r.since >= now - AGREE_MS && r.since <= now + AHEAD_MS)', '&& r.observed_at >= now - AGREE_MS && r.observed_at <= now + AHEAD_MS)']],
+    must: ['a first reading, a refresh and a change older than twenty minutes are never evidence'],
+  },
+  'S4 a first reading counts as a change': {
+    file: 'signals-properties.test.js',
+    edits: [['src/signals.js', "changed: 0, doubted: 0 }, outcome: 'accepted' };", "changed: 1, doubted: 0 }, outcome: 'accepted' };"]],
+    must: [SIGNALS_WALK],
+    rules: ['SG1 silent or stale is no sensor'],
+    alone: 'SG1',
+  },
+  'S5 a sensor\'s start survives the owner\'s': {
+    file: 'signals-properties.test.js',
+    edits: [['src/day.js', 'if (existing?.start_source === SIGNALS_SOURCE && START_SOURCES.includes(source)) {', "if (existing?.start_source === SIGNALS_SOURCE && START_SOURCES.includes(source) && source === 'never') {"]],
+    must: [SIGNALS_WALK],
+    rules: ['SG5 the owner outranks; a doubt holds'],
+    alone: 'SG5',
+  },
+  'S6 the once-a-day mark is not written': {
+    file: 'signals-properties.test.js',
+    edits: [['src/signals-store.js', "    setKv(db, 'signals_start_day', day);\n", '']],
+    must: [SIGNALS_WALK],
+    rules: ['SG11 once a day'],
+    alone: 'SG11',
+  },
+  'S7 the waking hours are ignored': {
+    file: 'signals-simulation.test.js',
+    edits: [['src/signals-store.js', '  if (found.at < from || found.at > to) return null;\n', '']],
+    must: [SIGNALS_SIM],
+  },
+  'S8 a start with day shape off': {
+    file: 'signals-properties.test.js',
+    edits: [['src/signals-store.js', '  if (!profile.signals.startDay || profile.day_shape !== true) return null;', '  if (!profile.signals.startDay) return null;']],
+    must: [SIGNALS_WALK],
+    rules: ['SG1 silent or stale is no sensor'],
+    alone: 'SG1',
+  },
+  'S9 the speaker reads a stale away': {
+    file: 'nudge-store.test.js',
+    edits: [['src/signals-read.js', "return Boolean(row && row.value === 'away' && isFresh(row, now));", "return Boolean(row && row.value === 'away');"]],
+    must: ['away and stale, away and doubted, home: spoken (Phase 12b)'],
+  },
+  'S10 the reply holds the readings': {
+    file: 'component/signals.test.js',
+    edits: [['src/signals-store.js', '  return { ok: true, ...counts, ...(dry ? { dry: true } : {}) };', '  return { ok: true, ...counts, ...(dry ? { dry: true } : {}), readings: readSignals(db) };']],
+    must: ['SG8: with a start made and presence away, no outward surface holds a key name, and the token is told two counts'],
+  },
+  'S11 a signals token reaches /api/status': {
+    file: 'component/signals.test.js',
+    edits: [['src/auth.js', "  ['GET /status', ['read']],", "  ['GET /status', ['read', 'signals']],"]],
+    must: ['a token with only signals gets 403 from every route of the table but one'],
+  },
+  'S12 That\'s wrong is lifted by a refresh': {
+    file: 'signals-properties.test.js',
+    edits: [['src/signals.js', "  if (row.value === entry.value) return { row: { ...row, ...heard }, outcome: 'accepted' };", "  if (row.value === entry.value) return { row: { ...row, ...heard, doubted: 0 }, outcome: 'accepted' };"]],
+    must: [SIGNALS_WALK],
+    rules: ['SG5 the owner outranks; a doubt holds'],
+    alone: 'SG5',
+  },
+  'S13 a refused entry stores the others': {
+    file: 'signals-store.test.js',
+    edits: [['src/signals-store.js', '  if (checked.fields) throw new SignalError(checked.fields);\n  const { entries, dry } = checked;',
+      '  const { entries = [], dry } = checked.fields ? validate({ signals: (Array.isArray(body?.signals) ? body.signals : []).filter((e) => !validate({ signals: [e] }).fields) }) : checked;'],
+    ['src/signals-store.js', '  if (!dry) judgeStart(db, now, deps);\n', '  if (checked.fields) throw new SignalError(checked.fields);\n  if (!dry) judgeStart(db, now, deps);\n']],
+    must: ['a request is stored whole or not at all'],
+  },
+  'S14 a signal starts a day the owner started': {
+    file: 'signals-properties.test.js',
+    edits: [['src/signals-store.js', "  if (db.prepare('SELECT 1 FROM day_state WHERE day = ?').get(day)) return null;\n", ''],
+      ['src/day.js', 'if (existing?.start_source === SIGNALS_SOURCE && START_SOURCES.includes(source)) {', 'if (existing && (existing.start_source === SIGNALS_SOURCE ? START_SOURCES.includes(source) : source === SIGNALS_SOURCE)) {']],
+    must: [SIGNALS_WALK],
+    rules: ['SG5 the owner outranks; a doubt holds'],
+    alone: 'SG5',
+  },
+  'S15 presence also withholds the phone\'s nudge': {
+    file: 'signals-properties.test.js',
+    edits: [['src/nudge-store.js', '    if (!routeFor(db, ch, byId.get(id), quiet)) continue;', '    if (!routeFor(db, ch, byId.get(id), quiet) || speakerContext().away) continue;']],
+    must: [SIGNALS_WALK],
+    rules: ['SG3c never louder'],
+    alone: 'SG3c',
+  },
+  'S16 the start is judged on the tick too': {
+    file: 'signals-properties.test.js',
+    edits: [['src/signals-store.js', 'export function pruneSignals(db, now) {\n',
+      'export function pruneSignals(db, now, deps = { getSettings: () => ({ horizonDays: 5 }), refreshSeries: () => 0, makeId: () => `tick${Math.random()}`, emit: () => {} }) {\n  judgeStart(db, now, deps);\n']],
+    must: [SIGNALS_WALK],
+    rules: ['SG3a a step with no request changed the day'],
+    alone: 'SG3a',
+  },
+  'S17 dry stores': {
+    file: 'signals-store.test.js',
+    edits: [['src/signals-store.js', "      if (outcome === 'accepted' && !dry) write.run(row);", "      if (outcome === 'accepted') write.run(row);"]],
+    must: ['dry stores nothing and counts the same'],
+  },
+  'S18 the hourly job deletes at expiry, not a day after': {
+    file: 'signals-store.test.js',
+    edits: [['src/signals-store.js', 'run(now - KEPT_AFTER_MS).changes', 'run(now).changes']],
+    must: ['pruned a day after expiry, not before'],
   },
 };
