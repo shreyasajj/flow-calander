@@ -53,12 +53,13 @@ const AHEAD = 45 * MIN;
 const LAST_CALL = 15 * MIN;
 /**
  * LC1: the give-ups left untold, by the cause the last pass before each knew, over the whole corpus
- * (ceilings: the counts measured on 2026-12-18 with the question, only ever lowered).
+ * (ceilings: the counts measured on 2026-12-18 with the question, only ever lowered; with L4, the
+ * planner asked when even the quick latest start is now, the second and third measured 0: lowered to 0).
  */
 const CAUSES = {
   'lost at one replan: its own planned start was more than 45 minutes ahead': 24,
-  'the quick latest start is now: no last call is formed': 15,
-  'out of plans': 3,
+  'the quick latest start is now: no last call is formed': 0,
+  'out of plans': 0,
   'lost at one replan: the planner had said waiting was safe': 3,
 };
 const UNEXPLAINED = 'unexplained';

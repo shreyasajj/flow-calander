@@ -173,17 +173,23 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     // earlier still. Near its moment the whole planner is asked (two plans, a few more when the rest
     // of the plan pulls the latest start earlier than the quick check's), within the reading's budget.
     let call = null;
-    if (meets && o.deadline_kind === 'hard' && o.latest_start !== null && o.latest_start > now && o.remaining_minutes > 0) {
-      const near = o.latest_start - LAST_CALL_MS <= now + CONFIRM_AHEAD_MS;
+    const ahead = o.latest_start !== null && o.latest_start > now;
+    // The quick latest start is now and the task's own planned time has begun (no session: quietAbout).
+    const begun = o.latest_start !== null && !ahead && o.planned_start !== null && o.planned_start <= now;
+    if (meets && o.deadline_kind === 'hard' && (ahead || begun) && o.remaining_minutes > 0) {
+      const near = ahead && o.latest_start - LAST_CALL_MS <= now + CONFIRM_AHEAD_MS;
       // The planner's own last moment lies between the task's first planned block and the quick latest
       // start. While that block is more than SOON_AHEAD_MS away the stored plan is the proof that waiting
       // is safe; once it is near (or has begun, with no session on the task: quietAbout), one plan asks
       // whether not starting before the probe still keeps the date; when it does not, the moment is
       // found looking back from there. `holds` is no answer: the row is the unconfirmed one.
       const probe = ceilGrid(now) + SOON_AHEAD_MS;
-      const soon = !near && o.planned_start !== null && o.planned_start <= now + SOON_AHEAD_MS && probe < o.latest_start;
+      const soon = ahead && !near && o.planned_start !== null && o.planned_start <= now + SOON_AHEAD_MS && probe < o.latest_start;
+      // Begun with the quick latest start already now: the planner is asked from the first grid step
+      // after now; only its `now` forms a row (any other answer leaves the quick one, not ahead: no row).
       const answer = near ? confirmSafely(input, plan, task, o.latest_start, budget, facts)
-        : soon ? confirmSafely(input, plan, task, probe, budget, facts, { forward: false }) : { at: null };
+        : soon ? confirmSafely(input, plan, task, probe, budget, facts, { forward: false })
+          : begun ? confirmSafely(input, plan, task, ceilGrid(now + 1), budget, facts, { forward: false }) : { at: null };
       const confirmed = answer.at;
       // Now keeps it (E1): said at once, until the first grid step after now. Level 3 and "any later
       // and it does not fit" only when that holds however the rest of the plan moves (`firm`); else

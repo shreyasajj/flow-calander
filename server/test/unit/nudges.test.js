@@ -977,6 +977,76 @@ test('a block beginning this very moment, on the grid, with no room left: the ca
   assert.deepEqual([later.level, later.expires_at], [call.level, call.expires_at]);
 });
 
+// ---------- Phase 13 L4: when even the quick check says "now" ----------
+
+/** An hour due 10 AM, planned 9 to 10 AM and begun: from 9 AM on the quick latest start is now. */
+const hourDueTen = () => [task('r', { deadline_ts: at(0, 10), deadline_kind: 'hard' })];
+/** The hand-made obligation of task `id` whose quick latest start is now and whose planned time has begun. */
+const begunNow = (id, now, fields = {}) => ({ type: 'task', id, title: id, deadline_ts: at(0, 10), deadline_kind: 'hard', remaining_minutes: 60, margin_minutes: 0,
+  latest_start: now, recommended_start: now, planned_start: at(0, 9), planned_end: at(0, 10), state: 'protected', short_minutes: 0, ...fields });
+
+test('the quick latest start is now, the block begun, no session, and no later step fits: said now, once, at the planner\'s level', () => {
+  for (const now of [at(0, 9), at(0, 9) + 30 * 1000, at(0, 9, 5)]) {
+    const { inp, p, asked, wanted } = soonCase(hourDueTen(), { now, events: [], plannedAt: at(0, 9) });
+    const o = obligationsOf(inp, p, { checks: 8, wholePlans: 0, confirm: 0 }).find((x) => x.id === 'r');
+    assert.deepEqual([o.state, o.latest_start, o.planned_start], ['protected', now, at(0, 9)], new Date(now).toISOString());
+    assert.deepEqual(asked, [{ task_id: 'r', asked: at(0, 9, 15), at: at(0, 9, 15), why: 'now', firm: true }]);
+    const calls = wanted.filter((w) => w.kind === 'last_call');
+    assert.equal(calls.length, 1);
+    assert.deepEqual([calls[0].level, calls[0].estimated, calls[0].due_at, calls[0].expires_at, calls[0].reason[0]], [3, false, now, at(0, 9, 15), { term: 'latest_start', at: at(0, 9, 15), now: true, firm: true }]);
+    // With every planned start unknown nothing is asked and no call is formed, as before.
+    assert.equal(callFor(unasked(inp, p), 'r'), undefined);
+  }
+});
+
+test('the quick latest start is now, the block begun, with a session: nothing', () => {
+  const { asked, wanted } = soonCase(hourDueTen(), { now: at(0, 9, 5), events: [], plannedAt: at(0, 9), extra: { session: { task_id: 'r', until: at(0, 10) } } });
+  assert.deepEqual(asked, []);
+  assert.equal(callFor(wanted, 'r'), undefined);
+});
+
+test('the quick latest start is now, the block begun, but the planner holds from the next step: no row', () => {
+  // A hand-made obligation says now; the task, due at 3 PM, still fits from 9:15 AM: nothing is said on the quick check's word alone.
+  const now = at(0, 9, 5);
+  const r = task('r', { deadline_ts: at(0, 15), deadline_kind: 'hard' });
+  const inp = input({ tasks: [r], now });
+  const p = plan({ blocks: [block('b1', 'r', at(0, 9), at(0, 10))] });
+  const asked = [];
+  const wanted = wantedNudges({ input: inp, plan: p, obligations: [begunNow('r', now, { deadline_ts: at(0, 15) })], unknowns: [], lead: 5 * MIN, session: null, resting: {}, onConfirm: (x) => asked.push(x) });
+  assert.deepEqual(asked, [{ task_id: 'r', asked: at(0, 9, 15), at: null, why: 'holds' }]);
+  assert.equal(callFor(wanted, 'r'), undefined);
+});
+
+test('the quick latest start is now, the block begun, with no plan left in the budget: no row', () => {
+  // Four like it first, each answered now (two plans each), spend the reading's eight plans.
+  const now = at(0, 9, 5);
+  const ids = ['a', 'b', 'c', 'd', 'r'];
+  const inp = input({ tasks: ids.map((id) => task(id, { deadline_ts: at(0, 10), deadline_kind: 'hard' })), now });
+  const p = plan({ blocks: [block('b1', 'r', at(0, 9), at(0, 10))] });
+  const pass = (list) => {
+    const asked = [];
+    const wanted = wantedNudges({ input: inp, plan: p, obligations: list.map((id) => begunNow(id, now)), unknowns: [], lead: 5 * MIN, session: null, resting: {}, onConfirm: (x) => asked.push(x) });
+    return { asked, wanted };
+  };
+  const alone = pass(['r']);
+  assert.equal(callFor(alone.wanted, 'r').due_at, now);
+  const { asked, wanted } = pass(ids);
+  assert.deepEqual(asked.map((x) => [x.task_id, x.why]), [['a', 'now'], ['b', 'now'], ['c', 'now'], ['d', 'now'], ['r', 'out_of_plans']]);
+  assert.equal(callFor(wanted, 'r'), undefined);
+});
+
+test('a task with no block begun whose quick latest start is now: nothing new', () => {
+  const now = at(0, 9, 5);
+  const inp = input({ tasks: hourDueTen(), now });
+  const p = plan({ blocks: [block('b1', 'r', at(0, 9, 30), at(0, 10, 30))] });
+  for (const planned_start of [null, at(0, 9, 30)]) {
+    const asked = [];
+    const wanted = wantedNudges({ input: inp, plan: p, obligations: [begunNow('r', now, { planned_start })], unknowns: [], lead: 5 * MIN, session: null, resting: {}, onConfirm: (x) => asked.push(x) });
+    assert.deepEqual(asked, [], String(planned_start));
+    assert.equal(callFor(wanted, 'r'), undefined);
+  }
+});
+
 test('the budget spent: the row is what it was, said with about', () => {
   // Three quarter hours due at 10, 10:15 and 10:30 AM are asked first (their dates are sooner) and spend
   // the pass's plans; the hour due at 3 PM, planned at 9:45 AM, is then not answered: its last call is the quick one's.

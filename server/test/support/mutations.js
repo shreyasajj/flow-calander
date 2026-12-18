@@ -545,7 +545,7 @@ export const MUTATIONS = {
   // begun, each break caught by its rule of last-call-room.test.js alone (`alone`).
   'the question is never asked': {
     file: 'last-call-room.test.js',
-    edits: [['src/nudges.js', 'const soon = !near && o.planned_start !== null', 'const soon = false && !near && o.planned_start !== null']],
+    edits: [['src/nudges.js', 'const soon = ahead && !near && o.planned_start !== null', 'const soon = false && ahead && !near && o.planned_start !== null']],
     must: [LAST_CALL_ROOM],
     rules: ['LC1 told in time, or untold for a named cause'],
     alone: 'LC1',
@@ -554,7 +554,7 @@ export const MUTATIONS = {
   // is in progress). Its count of untold give-ups is recorded in the commit.
   'the question is not asked while a block of the task is in progress': {
     file: 'last-call-room.test.js',
-    edits: [['src/nudges.js', 'const soon = !near && o.planned_start !== null && o.planned_start <= now + SOON_AHEAD_MS', 'const soon = !near && o.planned_start !== null && o.planned_start > now && o.planned_start <= now + SOON_AHEAD_MS']],
+    edits: [['src/nudges.js', 'const soon = ahead && !near && o.planned_start !== null && o.planned_start <= now + SOON_AHEAD_MS', 'const soon = ahead && !near && o.planned_start !== null && o.planned_start > now && o.planned_start <= now + SOON_AHEAD_MS']],
     must: [LAST_CALL_ROOM],
     rules: ['LC1 told in time, or untold for a named cause'],
     alone: 'LC1',
@@ -598,6 +598,14 @@ export const MUTATIONS = {
     must: [LAST_CALL_ROOM],
     rules: ['LC3 not rung early'],
     alone: 'LC3',
+  },
+  // L8: with the quick latest start now and the block begun, "now, firm" is said without asking the planner.
+  'with the quick latest start now, now firm is said without asking the planner': {
+    file: 'last-call-room.test.js',
+    edits: [['src/nudges.js', "begun ? confirmSafely(input, plan, task, ceilGrid(now + 1), budget, facts, { forward: false }) : { at: null }", "begun ? { at: ceilGrid(now + 1), why: 'now', firm: true } : { at: null }"]],
+    must: [LAST_CALL_ROOM],
+    rules: ['LC6 a call said now is true'],
+    alone: 'LC6',
   },
   // The search back tries now itself (the floor of the step count): on the grid it names now, and no row is formed.
   'the search back tries now itself': {
