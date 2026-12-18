@@ -618,6 +618,51 @@ describe('Home Assistant\'s own token (7b)', () => {
   });
 });
 
+describe('every request an integration can send is safe to repeat (S4)', () => {
+  /** The POSTs of auth.js's token table, read from its source: a new one without a case below fails. */
+  const tokenPosts = () => [...fs.readFileSync(new URL('../../src/auth.js', import.meta.url), 'utf8').matchAll(/\['POST (\/[^']+)'/g)].map((m) => m[1]).sort();
+  /** Every table but Flow's own bookkeeping of the request (a token's last use, the plan a reply reads, kv), digested. */
+  const digest = () => {
+    const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+    try {
+      const h = createHash('sha256');
+      for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT IN ('kv', 'sessions', 'api_tokens', 'plans', 'schedule_blocks') ORDER BY name").all()) {
+        h.update(`${name}${JSON.stringify(db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all())}`);
+      }
+      return h.digest('hex');
+    } finally {
+      db.close();
+    }
+  };
+  /** Each POST as its integration resends it: [scopes, body, headers, the second reply's mark of a repeat]. */
+  const CASES = {
+    '/say': [['say'], { text: 'Remember that the gate code changed' }, { 'Idempotency-Key': 'say-twice-1' }, (r) => r.status === 200 && r.data.capture?.duplicate === true],
+    '/capture': [['capture'], { text: 'Buy more seed trays', wait_ms: 0 }, { 'Idempotency-Key': 'capture-twice-1' }, (r) => r.status === 200 && r.data.capture?.duplicate === true],
+    '/nudges/answer': [['notify'], null, {}, (r) => r.data.already === true],
+    '/signals': [['signals'], { signals: [{ key: 'bed.occupied', value: 'off', observed_at: 0 }] }, {}, (r) => r.status === 200],
+  };
+
+  test('the table of cases covers every POST a token can reach', () => {
+    assert.deepEqual(Object.keys(CASES).sort(), tokenPosts());
+  });
+
+  for (const [p, [scopes, body, headers, repeat]] of Object.entries(CASES)) {
+    test(`POST ${p}, sent twice as its integration would resend it, makes one row and answers the second as a repeat`, async () => {
+      const { token } = await create(`Twice ${p}`, scopes);
+      const sent = p === '/nudges/answer' ? { action: `FLOW_ACK_${saidNudge(`twice-${p}`)}` }
+        : p === '/signals' ? { signals: [{ ...body.signals[0], observed_at: clock() - 60_000 }] } : body;
+      const before = digest();
+      const first = await as(token, p, { method: 'POST', body: sent, headers });
+      assert.ok(first.status < 300, `${p}: ${first.status} ${JSON.stringify(first.data)}`);
+      const once = digest();
+      assert.notEqual(once, before, `${p}: the first made something`);
+      const second = await as(token, p, { method: 'POST', body: sent, headers });
+      assert.ok(repeat(second), `${p}: ${second.status} ${JSON.stringify(second.data)}`);
+      assert.equal(digest(), once, `${p}: the second made nothing more`);
+    });
+  }
+});
+
 describe('refusals', () => {
   test('a revoked token is refused at once and says why', async () => {
     const { id, token } = await create('Revoked', ['say', 'read']);

@@ -91,13 +91,15 @@ Every voice-facing endpoint (`/capture`, `/say`, and the action endpoints Home A
 
 ### 1.4 Idempotency
 
-- Any `POST` that creates something accepts `Idempotency-Key: <string up to 200 characters>` (or `idempotency_key` in the body, for clients that cannot set headers).
+- What takes a key: `POST /api/capture` and `POST /api/say` accept `Idempotency-Key: <string up to 200 characters>` (or `idempotency_key` in the body, for clients that cannot set headers). These are the requests an integration resends (a phone shortcut, Home Assistant).
+- Every `POST` an integration token can reach is safe to repeat, and a test sends each twice: `/api/capture` and `/api/say` by their key (and the 120-second rule below); `/api/nudges/answer` by the nudge it answers (a second answer to the same nudge is answered as already done and changes nothing); `/api/signals` by the reading (the same value from the same sensor is the same row).
+- `PATCH` with `version` is safe to repeat (§4.2).
+- The other creating `POST`s (a task, an event, a project, a memory and the rest) take no key: only Flow's own page and the app send them, and neither resends a request on its own. What would reopen this: a client that retries those requests without the owner asking.
 - The first request with a key is processed and its outcome is tied to the key. A repeat with the same key returns the original outcome with status `200` and `duplicate: true`; nothing is created again.
 - For captures (`/api/capture`, `/api/say`) a repeat is the same key **and** the same text (after trimming). Other text sent with a key already used is never dropped: it is stored as a new capture without the key and handled as any new request (`201`, or answered as a command), so a client whose key does not change between sentences loses nothing.
 - A key that is empty, only spaces, or `None`, `null` or `undefined` (any case) — what a template renders for a missing value — counts as no key. A blank header falls back to `idempotency_key` in the body.
 - Keys are remembered for as long as the row they created exists (captures keep theirs permanently, with a unique index).
 - Captures additionally detect accidental repeats without a key: identical text from the same source within 120 seconds is treated as a duplicate.
-- From P3, `PATCH` on tasks and events is safe to repeat because of `version` (§4.2).
 
 ### 1.5 Timeouts and retries for clients
 
