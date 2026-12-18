@@ -2,12 +2,16 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed, overlaps, waitFor } from './helpers.js';
 import { parseICS } from '../../src/ics.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+let clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 let server;
 
 before(async () => {
-  server = await startServer({ APP_PASSWORD: 'it-secret', CORS_ORIGINS: 'https://app.example.com' });
+  clock = runningFrom(MONDAY_9);
+  server = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'it-secret', CORS_ORIGINS: 'https://app.example.com' });
   await clearSeed(server);
 });
 after(() => server?.stop());
@@ -105,7 +109,7 @@ test('published iCal feed contains the plan; rotating the secret gives a new wor
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type'), /text\/calendar/);
   const text = await res.text();
-  const now = Date.now();
+  const now = clock();
   const events = parseICS(text, now - 24 * H, now + 30 * 24 * H);
   assert.ok(events.some((e) => e.title === 'Write integration tests · Flow'));
 
@@ -123,10 +127,12 @@ test('notifications can be read and cleared', async () => {
 });
 
 test('a meeting about to start is said once by the tick, in the old list and in the status', async () => {
-  const quick = await startServer({ APP_PASSWORD: 'it-secret', TICK_MS: '200' });
+  // This server's own clock, started with it.
+  const clock = runningFrom(MONDAY_9);
+  const quick = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'it-secret', TICK_MS: '200' });
   try {
     await clearSeed(quick);
-    const start = Date.now() + 4 * 60 * 1000;
+    const start = clock() + 4 * 60 * 1000;
     const { data: { event } } = await quick.api('/events', { method: 'POST', body: { title: 'Standup', start_ts: start, end_ts: start + H / 4 } });
     const said = await waitFor(async () => (await quick.api('/notifications')).data.find((n) => /Standup/.test(n.message)), { what: 'the meeting to be said' });
     assert.equal(said.read, 0);

@@ -1,6 +1,7 @@
 // Unit: the structured-output call to Ollama, against a fake Ollama.
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { startFake } from '../support/fakes.js';
 import { startFakeModel } from '../support/fake-model.js';
 import { chatJson, MAX_REPLY_BYTES } from '../../src/llm.js';
@@ -59,9 +60,12 @@ test('an error status is reported with the start of the body', async () => {
 
 test('a call that takes longer than the timeout is abandoned', async () => {
   fake.on('POST /api/chat', { hang: true });
-  const started = Date.now();
-  await assert.rejects(call({ timeoutMs: 100 }), (e) => e.name === 'TimeoutError');
-  assert.ok(Date.now() - started < 1000);
+  // No clock is read: the call must give up before a one-second timer fires.
+  const timer = new AbortController();
+  const tooLong = delay(1000, 'still waiting', { signal: timer.signal }).catch(() => 'cancelled');
+  const ended = call({ timeoutMs: 100 }).then(() => 'answered', (e) => e.name);
+  assert.equal(await Promise.race([ended, tooLong]), 'TimeoutError');
+  timer.abort();
 });
 
 test('a reply over 256 KB is unreadable, and the read stops', async () => {

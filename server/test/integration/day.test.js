@@ -3,13 +3,17 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed } from './helpers.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+let clock = runningFrom(MONDAY_9);
 
 let server;
 const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const every = (start, end) => Object.fromEntries(WEEK.map((d) => [d, { enabled: true, start, end }]));
 
 before(async () => {
-  server = await startServer({ APP_PASSWORD: 'it-secret' });
+  clock = runningFrom(MONDAY_9);
+  server = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'it-secret' });
   await clearSeed(server);
 });
 after(() => server?.stop());
@@ -41,7 +45,7 @@ test('a day off is planned around: no work today, work tomorrow, and back again'
   if (first.start_ts < tomorrow.from) {
     assert.ok(plain.windows.some((w) => w.area === 'work' && w.start_ts <= first.start_ts && first.end_ts <= w.end_ts), 'today, in work hours');
   } else {
-    assert.ok(!plain.windows.some((w) => w.area === 'work' && w.end_ts - Math.max(w.start_ts, Date.now()) >= 90 * 60 * 1000), 'today had time left');
+    assert.ok(!plain.windows.some((w) => w.area === 'work' && w.end_ts - Math.max(w.start_ts, clock()) >= 90 * 60 * 1000), 'today had time left');
   }
   await server.api(`/tasks/${id}`, { method: 'DELETE' });
 });
@@ -61,7 +65,7 @@ test('start the day, read the day, read the plan: today is planned from now', as
   assert.equal(day.days[0].started_at, started.data.day.started_at);
   assert.equal(day.days[0].start_source, 'button');
   const { data: schedule } = await server.api('/schedule');
-  const now = Date.now();
+  const now = clock();
   for (const b of schedule.blocks) assert.ok(b.end_ts > now && b.start_ts >= now - 15 * MIN, 'a block before the start');
   assert.ok(schedule.blocks.some((b) => b.task_id === created.task.id));
   // The plan was made a moment ago and nothing of it began before now: the start's replan is an
@@ -92,6 +96,6 @@ test('fall behind, reset, read today, undo', async () => {
   if (today.next_action.kind === 'rest') assert.deepEqual([today.freedom.context, data.moved[0].task_id], ['sleep', second.id]);
   else assert.equal(today.next_action.task_id ?? today.current?.id, second.id);
   const { data: undone } = await post(`/journal/${data.journal.id}/undo`);
-  const ahead = (blocks) => blocks.filter((b) => b.end_ts > Date.now()).map((b) => [b.id, b.start_ts, b.end_ts]);
+  const ahead = (blocks) => blocks.filter((b) => b.end_ts > clock()).map((b) => [b.id, b.start_ts, b.end_ts]);
   assert.deepEqual(ahead(undone.schedule.blocks), ahead(before.blocks));
 });

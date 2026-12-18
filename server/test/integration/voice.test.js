@@ -5,6 +5,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { startServer } from './helpers.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+let clock = runningFrom(MONDAY_9);
 
 const serverDir = path.resolve(import.meta.dirname, '../..');
 let server;
@@ -19,7 +22,8 @@ const runCheck = (url, token) => new Promise((resolve) => {
 
 test('sign in, create a token, speak through it, be refused outside its scope, revoke it', async () => {
   // No model anywhere: a thought must still be saved and said to be saved.
-  server = await startServer({ APP_PASSWORD: 'voice-it-secret', OLLAMA_URL: 'http://127.0.0.1:9' });
+  clock = runningFrom(MONDAY_9);
+  server = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'voice-it-secret', OLLAMA_URL: 'http://127.0.0.1:9' });
   const login = await server.api('/auth/login', { method: 'POST', body: { password: 'voice-it-secret' }, auth: false });
   assert.equal(login.status, 200);
   const session = { 'x-auth-token': login.data.token };
@@ -40,7 +44,7 @@ test('sign in, create a token, speak through it, be refused outside its scope, r
 });
 
 test('good morning by voice: the day starts and the reply is today\'s plan', async () => {
-  const own = await startServer({ APP_PASSWORD: 'voice-it-morning', OLLAMA_URL: 'http://127.0.0.1:9' });
+  const own = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'voice-it-morning', OLLAMA_URL: 'http://127.0.0.1:9' });
   try {
     const all = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
     await own.api('/settings', { method: 'PUT', body: { workHours: all } });
@@ -54,7 +58,7 @@ test('good morning by voice: the day starts and the reply is today\'s plan', asy
     assert.equal(morning.status, 200);
     // The reply is today's plan: the task when it is planned before midnight (the server's zone,
     // UTC), else that nothing more is planned today (late in the evening it waits for the morning).
-    const midnight = new Date(Date.now()).setUTCHours(24, 0, 0, 0);
+    const midnight = new Date(clock()).setUTCHours(24, 0, 0, 0);
     const today = (await own.api('/schedule')).data.blocks.some((b) => b.task_id === created.task.id && b.start_ts < midnight);
     assert.match(morning.data.spoken, today ? /^Good morning\. Your day started at .*Inbox zero/ : /^Good morning\. Your day started at .*Nothing else is planned for today\./);
     const items = morning.data.results[1].items;
@@ -69,7 +73,7 @@ test('good morning by voice: the day starts and the reply is today\'s plan', asy
 });
 
 test('ask what to do now by voice and hear the planned task', async () => {
-  const own = await startServer({ APP_PASSWORD: 'voice-it-now', OLLAMA_URL: 'http://127.0.0.1:9' });
+  const own = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'voice-it-now', OLLAMA_URL: 'http://127.0.0.1:9' });
   try {
     const all = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
     await own.api('/settings', { method: 'PUT', body: { workHours: all } });
@@ -86,7 +90,7 @@ test('ask what to do now by voice and hear the planned task', async () => {
 });
 
 test('reset by voice, hear what moved, undo by voice', async () => {
-  const own = await startServer({ APP_PASSWORD: 'voice-it-reset', OLLAMA_URL: 'http://127.0.0.1:9' });
+  const own = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'voice-it-reset', OLLAMA_URL: 'http://127.0.0.1:9' });
   try {
     const all = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
     await own.api('/settings', { method: 'PUT', body: { workHours: all } });
@@ -95,7 +99,7 @@ test('reset by voice, hear what moved, undo by voice', async () => {
     const { data: first } = await own.api('/tasks', { method: 'POST', body: { title: 'Call the bank', duration_minutes: 60, priority: 'high' } });
     const { data: second } = await own.api('/tasks', { method: 'POST', body: { title: 'Write report', duration_minutes: 45 } });
     await own.api(`/tasks/${first.task.id}`, { method: 'DELETE' });
-    const before = (await own.api('/schedule')).data.blocks.filter((b) => b.end_ts > Date.now());
+    const before = (await own.api('/schedule')).data.blocks.filter((b) => b.end_ts > clock());
     const { data: token } = await own.api('/tokens', { method: 'POST', body: { name: 'Speaker', scopes: ['say'] } });
     const speak = (text) => own.api('/say', { method: 'POST', auth: false, headers: { Authorization: `Bearer ${token.token}` }, body: { text, source: 'home_assistant' } });
     const reset = await speak('Reset my day');
@@ -115,7 +119,7 @@ test('reset by voice, hear what moved, undo by voice', async () => {
 });
 
 test('a note said while working, then "where was I on docker": its last sentence comes back (8a, the specification\'s example)', async () => {
-  const own = await startServer({ APP_PASSWORD: 'voice-it-notes', OLLAMA_URL: 'http://127.0.0.1:9' });
+  const own = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'voice-it-notes', OLLAMA_URL: 'http://127.0.0.1:9' });
   try {
     const { data: project } = await own.api('/projects', { method: 'POST', body: { name: 'Docker' } });
     const { data: made } = await own.api('/tasks', { method: 'POST', body: { title: 'Containers', project_id: project.id, duration_minutes: 60 } });
@@ -134,7 +138,7 @@ test('a note said while working, then "where was I on docker": its last sentence
 });
 
 test('wait, ask, release, in three sentences (8b): the assertions hold at any hour, no block required', async () => {
-  const own = await startServer({ APP_PASSWORD: 'voice-it-waits', OLLAMA_URL: 'http://127.0.0.1:9' });
+  const own = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'voice-it-waits', OLLAMA_URL: 'http://127.0.0.1:9' });
   try {
     const { data: made } = await own.api('/tasks', { method: 'POST', body: { title: 'Contract review', duration_minutes: 60 } });
     const { data: token } = await own.api('/tokens', { method: 'POST', body: { name: 'Speaker', scopes: ['say'] } });

@@ -4,6 +4,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed } from './helpers.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+let clock = runningFrom(MONDAY_9);
 
 let server;
 const MIN = 60 * 1000;
@@ -11,20 +14,21 @@ const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const every = (start, end, enabled = true) => Object.fromEntries(WEEK.map((d) => [d, { enabled, start, end }]));
 
 before(async () => {
-  server = await startServer({ APP_PASSWORD: 'it-secret' });
+  clock = runningFrom(MONDAY_9);
+  server = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'it-secret' });
   await clearSeed(server);
   assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false) } })).status, 200);
 });
 after(() => server?.stop());
 
 test('create a task due tomorrow, read today: it is protected, with a latest start, and it is the next action when its time comes', async () => {
-  const due = Date.now() + 24 * 60 * MIN;
+  const due = clock() + 24 * 60 * MIN;
   const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Board pack', duration_minutes: 90, deadline_ts: due, deadline_kind: 'hard' } });
   const id = created.task.id;
   const { data: today } = await server.api('/today');
   const [o] = today.obligations;
   assert.deepEqual([o.id, o.state, o.deadline_kind], [id, 'protected', 'hard']);
-  assert.ok(o.latest_start > Date.now() && o.latest_start <= due - 90 * MIN, 'a latest start before the deadline');
+  assert.ok(o.latest_start > clock() && o.latest_start <= due - 90 * MIN, 'a latest start before the deadline');
   assert.ok(o.recommended_start <= o.latest_start);
   // Its time is now: the plan put it first, and it is what to do.
   assert.deepEqual([today.next_action.kind, today.next_action.task_id], ['task', id]);

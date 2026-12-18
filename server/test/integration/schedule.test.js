@@ -2,13 +2,17 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed } from './helpers.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+let clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 const everyDay = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '23:59' }]));
 let server;
 
 before(async () => {
-  server = await startServer({ APP_PASSWORD: 'it-secret' });
+  clock = runningFrom(MONDAY_9);
+  server = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'it-secret' });
   await clearSeed(server);
   await server.api('/settings', { method: 'PUT', body: { workHours: everyDay, personalHours: everyDay } });
 });
@@ -20,7 +24,7 @@ test('the plan holds still: read twice, add a task, the next two hours do not mo
   }
   const first = (await server.api('/schedule')).data;
   assert.deepEqual((await server.api('/schedule')).data, first);
-  const soon = first.blocks.filter((b) => b.start_ts < Date.now() + 2 * H);
+  const soon = first.blocks.filter((b) => b.start_ts < clock() + 2 * H);
   assert.ok(soon.length >= 1);
   const { data } = await server.api('/tasks', { method: 'POST', body: { title: 'Urgent call', duration_minutes: 30, priority: 'asap' } });
   for (const b of soon) assert.deepEqual(data.schedule.blocks.find((x) => x.id === b.id), b);
@@ -28,7 +32,7 @@ test('the plan holds still: read twice, add a task, the next two hours do not mo
 });
 
 test('a hard deadline that cannot be met is reported with a reason', async () => {
-  const quarter = Math.ceil(Date.now() / (15 * 60 * 1000)) * 15 * 60 * 1000;
+  const quarter = Math.ceil(clock() / (15 * 60 * 1000)) * 15 * 60 * 1000;
   // The deadline is two hours away and the work takes five: three hours do not fit.
   const { data } = await server.api('/tasks', { method: 'POST', body: { title: 'Grant application', duration_minutes: 300, deadline_ts: quarter + 2 * H, deadline_kind: 'hard' } });
   assert.equal(data.task.deadline_kind, 'hard');
@@ -68,7 +72,7 @@ test('pin a block, add a task, the pin holds', async () => {
 });
 
 test('a deadline the hours cannot hold: take the offer to work longer that day, and the deadline is met', async () => {
-  const own = await startServer({ APP_PASSWORD: 'it-longer' });
+  const own = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'it-longer' });
   try {
     await clearSeed(own);
     const nineToFive = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '09:00', end: '17:00' }]));

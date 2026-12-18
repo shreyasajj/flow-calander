@@ -7,6 +7,12 @@ import path from 'node:path';
 const PRELOAD = pathToFileURL(path.resolve(import.meta.dirname, 'pinned-clock.mjs')).href;
 
 /**
+ * The instant a test pins a server to when nothing else is asked of the date: a Monday at 9:00 in
+ * UTC (4 March 2030), inside the default working hours, with the whole week ahead.
+ */
+export const MONDAY_9 = Date.UTC(2030, 2, 4, 9);
+
+/**
  * The environment that starts a server (startServer's env) with its clock at `at`, running on from there.
  * This process's NODE_OPTIONS (a heap cap) are kept, the preload added after them (review L11).
  */

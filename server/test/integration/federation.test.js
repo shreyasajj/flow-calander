@@ -2,6 +2,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed } from './helpers.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+let clock = runningFrom(MONDAY_9);
 
 let alice;
 let bob;
@@ -9,7 +12,8 @@ let bobOnAlice;
 const SECRET = 'shared-buddy-secret-for-tests';
 
 before(async () => {
-  [alice, bob] = await Promise.all([startServer(), startServer()]);
+  clock = runningFrom(MONDAY_9);
+  [alice, bob] = await Promise.all([startServer(pinnedClock(MONDAY_9)), startServer(pinnedClock(MONDAY_9))]);
   await Promise.all([clearSeed(alice), clearSeed(bob)]);
   await Promise.all([alice.api('/notifications', { method: 'DELETE' }), bob.api('/notifications', { method: 'DELETE' })]);
   ({ data: bobOnAlice } = await alice.api('/buddies', { method: 'POST', body: { name: 'Bob', url: bob.url, secret: SECRET } }));
@@ -23,7 +27,7 @@ test('a proposal that fits is booked on the buddy\'s calendar and both are notif
     body: { title: 'Review my PR', duration_minutes: 30, category: 'work' },
   });
   assert.equal(data.ok, true);
-  assert.ok(data.scheduled_start > Date.now());
+  assert.ok(data.scheduled_start > clock());
 
   const { data: bobTasks } = await bob.api('/tasks');
   const task = bobTasks.find((t) => t.title === 'Review my PR');

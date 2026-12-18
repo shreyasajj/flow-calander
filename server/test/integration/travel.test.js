@@ -3,6 +3,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed, overlaps } from './helpers.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+let clock = runningFrom(MONDAY_9);
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -11,7 +14,8 @@ const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const every = (start, end) => Object.fromEntries(WEEK.map((d) => [d, { enabled: true, start, end }]));
 
 before(async () => {
-  server = await startServer({ APP_PASSWORD: 'it-secret' });
+  clock = runningFrom(MONDAY_9);
+  server = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'it-secret' });
   await clearSeed(server);
 });
 after(() => server?.stop());
@@ -19,7 +23,7 @@ after(() => server?.stop());
 test('S-04 end to end: create the appointment with buffers, read the plan, nothing is inside them', async () => {
   const post = (p, body) => server.api(p, { method: 'POST', body });
   assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '23:59'), personalHours: every('00:00', '23:59') } })).status, 200);
-  const start = Math.ceil((Date.now() + 4 * H) / H) * H;
+  const start = Math.ceil((clock() + 4 * H) / H) * H;
   const { data: created } = await post('/events', { title: 'Dentist', start_ts: start, end_ts: start + H, travel_before_minutes: 45, travel_after_minutes: 30 });
   assert.deepEqual([created.event.travel_before_minutes, created.event.travel_after_minutes], [45, 30]);
   const { data: work } = await post('/tasks', { title: 'Backlog', duration_minutes: 720, min_chunk_minutes: 15 });

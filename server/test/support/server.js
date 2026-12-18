@@ -24,9 +24,10 @@ export function freePort() {
 }
 
 export async function waitFor(fn, { timeout = 15000, interval = 100, what = 'condition' } = {}) {
-  const deadline = Date.now() + timeout;
+  // Elapsed time, not the clock: a wait is measured on the monotonic timer.
+  const deadline = performance.now() + timeout;
   let lastErr;
-  while (Date.now() < deadline) {
+  while (performance.now() < deadline) {
     try {
       const v = await fn();
       if (v) return v;

@@ -1,0 +1,244 @@
+{
+  "files": {
+    "server/test/component/ai-assist.test.js": {
+      "uses": 4,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/ai.test.js": {
+      "uses": 1,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/auth.test.js": {
+      "uses": 2,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/autonomy.test.js": {
+      "uses": 7,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/capture.test.js": {
+      "uses": 7,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/day-compat.test.js": {
+      "uses": 1,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/day.test.js": {
+      "uses": 6,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/federation.test.js": {
+      "uses": 5,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/focus.test.js": {
+      "uses": 1,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/ha-notify.test.js": {
+      "uses": 10,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/journal-compat-app.test.js": {
+      "uses": 1,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/journal-compat.test.js": {
+      "uses": 4,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/journal.test.js": {
+      "uses": 21,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/learning.test.js": {
+      "uses": 2,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/memories.test.js": {
+      "uses": 1,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/nudges.test.js": {
+      "uses": 11,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/oidc.test.js": {
+      "uses": 2,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/open-loops.test.js": {
+      "uses": 1,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/projects.test.js": {
+      "uses": 3,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/recurring-events.test.js": {
+      "uses": 2,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/reset.test.js": {
+      "uses": 3,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/say-acts.test.js": {
+      "uses": 14,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/say.test.js": {
+      "uses": 7,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/schedule.test.js": {
+      "uses": 10,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/sources.test.js": {
+      "uses": 5,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/time-zone.test.js": {
+      "uses": 6,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/today-compat.test.js": {
+      "uses": 1,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/tokens.test.js": {
+      "uses": 6,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/triggers-script.test.js": {
+      "uses": 1,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/undo-calendar.test.js": {
+      "uses": 3,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/undo-properties.test.js": {
+      "uses": 4,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/component/upkeep.test.js": {
+      "uses": 2,
+      "why": "pending",
+      "note": "plan-dependent; pinned in G2"
+    },
+    "server/test/unit/pinned-clock.test.js": {
+      "uses": 5,
+      "why": "pin",
+      "note": "the test of the pin itself: the uses are the code it runs in a pinned child process"
+    },
+    "server/test/unit/tick.test.js": {
+      "uses": 1,
+      "why": "window",
+      "note": "brackets the default clock of startTick, which is the real one; asserts only that the pass read a time at or after the bracket"
+    },
+    "web/test/components/App.test.jsx": {
+      "uses": 111,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    },
+    "web/test/components/Changes.test.jsx": {
+      "uses": 1,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    },
+    "web/test/components/EventProjectModals.test.jsx": {
+      "uses": 1,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    },
+    "web/test/components/Inbox.test.jsx": {
+      "uses": 9,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    },
+    "web/test/components/Nudges.test.jsx": {
+      "uses": 2,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    },
+    "web/test/components/Projects.test.jsx": {
+      "uses": 4,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    },
+    "web/test/components/Reach.test.jsx": {
+      "uses": 5,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    },
+    "web/test/components/Session.test.jsx": {
+      "uses": 23,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    },
+    "web/test/components/Settings.test.jsx": {
+      "uses": 14,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    },
+    "web/test/components/TaskModal.test.jsx": {
+      "uses": 2,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    },
+    "web/test/components/Tasks.test.jsx": {
+      "uses": 1,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    },
+    "web/test/components/Today.test.jsx": {
+      "uses": 69,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    },
+    "web/test/components/Voice.test.jsx": {
+      "uses": 8,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    },
+    "web/test/fakeServer.js": {
+      "uses": 7,
+      "why": "pending",
+      "note": "the page's tests: pinned in setup by G3"
+    }
+  }
+}

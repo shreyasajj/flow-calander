@@ -3,6 +3,9 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed, startRadicale } from './helpers.js';
 import { buildVEvent } from '../../src/ics.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+let clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 let radicale;
@@ -41,7 +44,7 @@ before(async () => {
   assert.ok([201, 405].includes(mk.status), `MKCOL → ${mk.status} ${mk.text}`);
 
   // Someone else's meeting already in the calendar, tomorrow 10:00 UTC.
-  const start = new Date();
+  const start = new Date(clock());
   start.setUTCDate(start.getUTCDate() + 1);
   start.setUTCHours(10, 0, 0, 0);
   const put = await fetch(`${calUrl}team-sync.ics`, {
@@ -51,7 +54,8 @@ before(async () => {
   });
   assert.ok(put.ok, `PUT → ${put.status}`);
 
-  server = await startServer();
+  clock = runningFrom(MONDAY_9);
+  server = await startServer(pinnedClock(MONDAY_9));
   await clearSeed(server);
 });
 after(async () => {

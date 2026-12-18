@@ -12,6 +12,9 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer } from './helpers.js';
 import { KEYS, KEY_ORDER } from '../../src/signals.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+let clock = runningFrom(MONDAY_9);
 
 const DOC = path.resolve(import.meta.dirname, '../../../docs/HOME_ASSISTANT.md');
 
@@ -139,7 +142,8 @@ function evaluate(source, context) {
 let server;
 let token;
 before(async () => {
-  server = await startServer({ APP_PASSWORD: 'it-signals-secret' });
+  clock = runningFrom(MONDAY_9);
+  server = await startServer({ ...pinnedClock(MONDAY_9), APP_PASSWORD: 'it-signals-secret' });
   const made = await server.api('/tokens', { method: 'POST', body: { name: 'Home Assistant sensors', scopes: ['signals'] } });
   assert.equal(made.status, 200);
   token = made.data.token;
@@ -163,7 +167,7 @@ test('the body the documented rest_command renders, sent as that token, is accep
   const template = fieldOf(yaml, 'payload');
   const dating = observedAtOf(fs.readFileSync(DOC, 'utf8'));
   // A change a minute ago, with Home Assistant's own sub-second time, as a state trigger gives it.
-  let at = Date.now() - 60 * 1000;
+  let at = clock() - 60 * 1000;
   const sent = [];
   for (const key of KEY_ORDER) {
     for (const value of KEYS[key].values) {
