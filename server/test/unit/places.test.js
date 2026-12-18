@@ -255,12 +255,27 @@ test('waysOf with no place is the stored columns (PL1, the pure half)', () => {
   }
 });
 
+/** The sentences of a way with no way there, with only a way back, and an offer whose way back differs. */
+const wordCases = () => [
+  learnedWords({ label: 'Greenway Dental', before_minutes: 0, after_minutes: 0 }, 0),
+  learnedWords({ label: 'Greenway Dental', before_minutes: 0, after_minutes: 30 }, 1),
+  useForEveryWords({ travel_before_minutes: 40, travel_after_minutes: 20 }, { label: 'Greenway Dental', after_minutes: 30 }),
+];
+
+test('words for 0 and 0, for 0 there and 30 back, and an offer of 40 and 20 against 40 and 30 say what was given', () => {
+  assert.deepEqual(wordCases(), [
+    'Flow will allow no travel time for ‘Greenway Dental’ from now on.',
+    'Flow will allow 30 minutes to get back from ‘Greenway Dental’ from now on. One other event now has it.',
+    'Use 40 minutes there and 20 back for every event at ‘Greenway Dental’',
+  ]);
+});
+
 test('every sentence of Phase 12a passes the word rules, and only the page names a place (PL17)', () => {
   const page = [
     learnedWords({ label: 'Greenway Dental', before_minutes: 40 }, 0),
     learnedWords({ label: 'Greenway Dental', before_minutes: 40 }, 1),
     learnedWords({ label: 'Greenway Dental', before_minutes: 40 }, 2),
-    useForEveryWords(45, 'Greenway Dental'),
+    useForEveryWords({ travel_before_minutes: 45, travel_after_minutes: 30 }, { label: 'Greenway Dental', after_minutes: 30 }),
   ];
   assert.deepEqual(page, [
     'Flow will allow 40 minutes to get to ‘Greenway Dental’ from now on.',
@@ -269,6 +284,7 @@ test('every sentence of Phase 12a passes the word rules, and only the page names
     'Use 45 minutes for every event at ‘Greenway Dental’',
   ]);
   assert.equal(learnedWords({ label: 'Greenway Dental', before_minutes: 1 }, 0), 'Flow will allow 1 minute to get to ‘Greenway Dental’ from now on.');
+  page.push(...wordCases());
   const placeless = [rememberedWhy(40), ...Object.values(PLACE_LINES)];
   assert.deepEqual(placeless, [
     'The way there is 40 minutes, as you gave it the last time for this place.',

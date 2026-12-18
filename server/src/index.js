@@ -346,7 +346,7 @@ app.post('/api/events', (req, res) => {
 const placeReply = (place, travel) => {
   if (!place) return {};
   if (place.learned) return { place: { ...place, said: learnedWords(place, place.also) } };
-  return { place: place.differs ? { ...place, offer: useForEveryWords(travel.travel_before_minutes, place.label) } : place };
+  return { place: place.differs ? { ...place, offer: useForEveryWords(travel, place) } : place };
 };
 
 /** The fields of an event that are Flow's own, not its calendar's: an imported event accepts a change of these. */

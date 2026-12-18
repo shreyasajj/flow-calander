@@ -108,16 +108,24 @@ export const shownWay = ({ before_minutes, after_minutes, from, label, known }) 
 const minutes = (n) => (n === 1 ? '1 minute' : `${n} minutes`);
 
 /**
- * The page's sentence after a statement taught a place (full sign-in only). `also`: the other events
- * ahead at that place that now have it.
+ * The page's sentence after a statement taught a place (full sign-in only): the way there, or with
+ * none, the way back, or with neither, no travel time. `also`: the other events ahead at that place
+ * that now have it.
  */
-export function learnedWords({ label, before_minutes }, also) {
+export function learnedWords({ label, before_minutes, after_minutes = 0 }, also) {
   const others = also === 0 ? '' : also === 1 ? ' One other event now has it.' : ` ${also} other events now have it.`;
-  return `Flow will allow ${minutes(before_minutes)} to get to ${q(label)} from now on.${others}`;
+  const allow = before_minutes > 0 ? `${minutes(before_minutes)} to get to ${q(label)}`
+    : after_minutes > 0 ? `${minutes(after_minutes)} to get back from ${q(label)}` : `no travel time for ${q(label)}`;
+  return `Flow will allow ${allow} from now on.${others}`;
 }
 
-/** The page's offer when an event's own number differs from its place's: "Use 45 minutes for every event at ‘Greenway Dental’". */
-export const useForEveryWords = (before, label) => `Use ${minutes(before)} for every event at ${q(label)}`;
+/**
+ * The page's offer when an event's own numbers differ from its place's: "Use 45 minutes for every
+ * event at ‘Greenway Dental’", or, when the way back differs, "Use 40 minutes there and 20 back …".
+ */
+export const useForEveryWords = ({ travel_before_minutes: before, travel_after_minutes: after }, { label, after_minutes }) => (after === after_minutes
+  ? `Use ${minutes(before)} for every event at ${q(label)}`
+  : `Use ${minutes(before)} there and ${after} back for every event at ${q(label)}`);
 
 /** Why a leave nudge went by a remembered way (GET /api/explain): no place is named. */
 export const rememberedWhy = (before) => `The way there is ${minutes(before)}, as you gave it the last time for this place.`;

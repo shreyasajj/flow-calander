@@ -582,7 +582,9 @@ const travelFormOf = (src, places) => (places && src.way?.from === 'place'
  * standing for the remembered number. An older page sent both on every save; this one says only what was meant.
  */
 function statedOf(form, base, way) {
-  const same = (k) => String(form[k]) === String(base[k]);
+  // Going by its place, an empty field is the remembered number: the text is compared. Otherwise an
+  // empty field is 0, as the field was: "0" emptied, or left empty, states nothing.
+  const same = way?.from === 'place' ? (k) => String(form[k]) === String(base[k]) : (k) => minutesOf(form[k]) === minutesOf(base[k]);
   if (!form.stated && same('travel_before') && same('travel_after')) return {};
   const fallback = way?.from === 'place' ? way : { before_minutes: 0, after_minutes: 0 };
   const minutes = (value, otherwise) => (value === '' ? otherwise : minutesOf(value));

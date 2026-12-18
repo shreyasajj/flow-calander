@@ -677,6 +677,18 @@ describe('<EventModal> where it is, and the way remembered for it (a server from
     expect(onSaved).toHaveBeenCalledWith(synced);
   });
 
+  it('a travel field emptied and left empty states nothing', async () => {
+    const unknown = { ...synced, way: wayOf({ known: false }) };
+    const server = installFakeServer({ routes: { 'PATCH /events/e1': { event: unknown } } });
+    const onClose = vi.fn();
+    render(<EventModal dayAware canPlaces event={unknown} onClose={onClose} onSaved={vi.fn()} />);
+    expect(screen.getByLabelText('Travel before (minutes)')).toHaveValue(0);
+    await userEvent.clear(screen.getByLabelText('Travel before (minutes)'));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(sent(server)).toEqual([]);
+    expect(onClose).toHaveBeenCalled();
+  });
+
   it('None needed states 0 and 0', async () => {
     const unknown = { ...synced, way: wayOf({ known: false }) };
     const server = installFakeServer({ routes: { 'PATCH /events/e1': { event: unknown } } });
