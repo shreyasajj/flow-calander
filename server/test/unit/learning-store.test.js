@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/migrate.js';
 import { MIGRATIONS } from '../../src/migrations/index.js';
-import { replan } from '../../src/scheduler.js';
+import { replan, planBefore } from '../../src/scheduler.js';
 import { writeProfile } from '../../src/profile.js';
 import { undo, UndoError } from '../../src/undo.js';
 import { installGuard } from '../../src/autonomy.js';
@@ -421,6 +421,22 @@ test('nothing to forget writes nothing; an unknown group is refused with its fie
   refused({ scope: 'context', key: 'gardening' }, { key: 'unknown' });
   refused({ scope: 'project', key: 7 }, { key: 'invalid' });
   refused([], { body: 'invalid' });
+});
+
+test('review L9: an act of a verb that plans nothing, whose line did keep the plan before, is undone by the plan', () => {
+  const { db, deps } = setup();
+  five(db, deps);
+  learnIfDue(db, nextMorning(MONDAY), deps);
+  const was = learned(db);
+  const at = nextMorning(MONDAY) + 5 * H;
+  const { journal } = resetLearned(db, at, { scope: 'project', key: 'p1' }, owner, deps);
+  // Were a verb of PLANS_NOTHING ever to keep the plan before, its undo must not skip planning.
+  db.prepare('UPDATE journal SET plan_before = ? WHERE id = ?').run(JSON.stringify(planBefore(db)), journal.id);
+  taskOf(db, 'unplanned');
+  const count = plans(db);
+  undo(db, journal.id, at + MIN, { ...deps, actor: 'user' });
+  assert.deepEqual(learned(db), was);
+  assert.ok(plans(db) > count, 'the undo planned');
 });
 
 test('the undo puts the rows back; after another night\'s change it is refused, and says so', () => {

@@ -250,7 +250,11 @@ function undoNow(db, id, now, deps) {
     db.prepare('UPDATE journal SET undone_at = ? WHERE id = ?').run(now, entry.id);
     return notes;
   }, { makeId: deps.makeId, now: () => now });
-  if (compensator ? PLANS_NOTHING.has(entry.verb) : images.length && images.every((i) => NOT_PLANNED.has(i.tbl))) {
+  // Taken back without planning only when nothing was planned when it was done: a line that kept the
+  // plan before goes the way of any act below (review L9). A verb added to PLANS_NOTHING or a table to
+  // NOT_PLANNED must be checked against this: its act keeps no plan before and changes nothing the
+  // planner reads (planInput), nor anything PLAN_INPUTS asks about.
+  if (!entry.plan_before && (compensator ? PLANS_NOTHING.has(entry.verb) : images.length && images.every((i) => NOT_PLANNED.has(i.tbl)))) {
     const { value: notes, journal } = takeBack();
     return { journal, undone: { id: entry.id, summary: entry.summary }, notes: [...notes, ...NOTES.map((note) => note(db, entry, now)).filter(Boolean)], schedule: readPlan(db) };
   }
