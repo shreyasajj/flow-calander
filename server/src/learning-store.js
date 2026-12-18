@@ -79,7 +79,10 @@ function upsert(db, row) {
 export function learnIfDue(db, now, deps) {
   const { rollover, margin } = profileValues(db);
   const day = dayOf(now, rollover);
-  if (getKv(db, 'learning_day') === day) return null;
+  // Days compare as text (YYYY-MM-DD): a rollover or time zone changed after the working-out can put
+  // the owner back in the day before, which is not a new day (review L1).
+  const stored = getKv(db, 'learning_day');
+  if (stored != null && day <= stored) return null;
   if (levelOf(db, deps, 'learning.adjust') !== 'auto') {
     uncounted(db, () => setKv(db, 'learning_day', day));
     return { day, changes: [] };

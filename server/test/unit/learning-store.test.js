@@ -57,6 +57,20 @@ const lines = (db) => db.prepare("SELECT * FROM journal WHERE verb LIKE 'learnin
 const plans = (db) => db.prepare('SELECT COUNT(*) AS n FROM plans').get().n;
 const blocks = (db) => db.prepare('SELECT id, task_id, start_ts, end_ts, locked FROM schedule_blocks ORDER BY id').all();
 
+test('review L1: a rollover moved later after the working-out puts the owner back in the day before; that is not a new day', () => {
+  const { db, deps } = setup();
+  five(db, deps);
+  const morning = nextMorning(MONDAY);
+  assert.equal(learnIfDue(db, morning, deps).day, '2026-12-08');
+  // At 05:00 the owner moves the day's start to noon: Tuesday 05:00 is now in Monday's day.
+  writeProfile(db, { values: { 'day.rollover_minute': 720 } }, { now: morning + H });
+  const before = db.prepare('SELECT total_changes() AS n').get().n;
+  assert.equal(learnIfDue(db, morning + H, deps), null, 'no second working-out the same real day');
+  assert.equal(db.prepare('SELECT total_changes() AS n').get().n, before);
+  assert.equal(learnIfDue(db, Date.UTC(2026, 11, 8, 12, 1), deps), null, 'Tuesday from noon is the day already worked out');
+  assert.equal(learnIfDue(db, Date.UTC(2026, 11, 9, 12, 1), deps).day, '2026-12-09');
+});
+
 test('five finished tasks that took 1.6 times: nothing today; at the next day\'s first tick, 50, one line of the system\'s with the evidence', () => {
   const { db, deps } = setup();
   five(db, deps);

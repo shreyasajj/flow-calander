@@ -1208,9 +1208,14 @@ export const MUTATIONS = {
   },
   'the working-out runs on every tick': {
     file: 'learning-properties.test.js',
-    edits: [['src/learning-store.js', "  if (getKv(db, 'learning_day') === day) return null;\n", '']],
+    edits: [['src/learning-store.js', "  if (stored != null && day <= stored) return null;\n", '']],
     must: [LEARNING_WALK],
     rules: ['LR4 once a day, at its first tick'],
+  },
+  'a day moved back by the rollover is worked out again': {
+    file: 'learning-store.test.js',
+    edits: [['src/learning-store.js', '  if (stored != null && day <= stored) return null;', '  if (stored === day) return null;']],
+    must: ['review L1: a rollover moved later after the working-out puts the owner back in the day before; that is not a new day'],
   },
   'the learned margin replaces the stated one (no max)': {
     file: 'learning-room.test.js',
