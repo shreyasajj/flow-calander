@@ -1263,6 +1263,19 @@ export function cpuLowest(fn, runs = 9, clock = threadCpu) {
 }
 
 /**
+ * cpuLowest for a cost below half a millisecond (E2 of 12b): each of `runs` readings times `batch`
+ * calls of `fn` and is divided by `batch`, so one reading is well above the clock's grain; one batch
+ * first to warm up. → { lowest, median } per call
+ */
+export function cpuLowestOf(fn, { batch = 20, runs = 9, clock = threadCpu } = {}) {
+  const many = () => {
+    for (let i = 0; i < batch; i++) fn();
+  };
+  const { lowest, median } = cpuLowest(many, runs, clock);
+  return { lowest: lowest / batch, median: median / batch };
+}
+
+/**
  * The yardstick's lowest reading on the quiet machine, in ms of CPU: read on the development machine
  * (an Apple silicon Mac, 4 performance and 6 efficiency cores) on 2026-12-12, in a run whose readings
  * matched the history's quiet ones (a whole replan 5.0 ms, Today 18 ms). PERF_YARDSTICK_MS overrides

@@ -22,7 +22,7 @@ import { setKv } from '../../src/plan-store.js';
 import { planSchedule } from '../../src/plan.js';
 import { obligationsOf, walksOf } from '../../src/obligations.js';
 import { percentFor, learnedWords } from '../../src/learning.js';
-import { scenario, ids, seeded, cpuLowest, threadCpu, yardstick, judgeBudget, reportBudget, withinBudget } from '../support/plan-corpus.js';
+import { scenario, ids, seeded, cpuLowest, cpuLowestOf, threadCpu, yardstick, judgeBudget, reportBudget, withinBudget } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
@@ -42,9 +42,14 @@ const BUDGET = {
   day: 10, // the day's working-out over 2,000 tasks: 6.61 ms; ceiling 50
   again: 0.03, // a tick on a day already worked out: 0.02 ms; ceiling 0.05
   week: 0.06, // the week's lines from its facts: 0.04 ms; ceiling 5. The whole reading (with Today's facts) 17 to 20 ms
-  // what 20 learned rows add to Today, their sentences with them: 0.09 ms; ceiling 0.2. Measured at
-  // 1.90 ms before the learned sentence stopped making two date formatters per dated task.
-  today: 0.14,
+  // what 20 learned rows add to Today, their sentences with them; ceiling 0.2. Measured at 1.90 ms
+  // before the learned sentence stopped making two date formatters per dated task; 0.09 ms then, read
+  // one call at a time. Read one at a time it later read 0.14 to 0.15 (from 56f6ffe, the owner's day
+  // with its year) and failed about one run in three. Read in batches of twenty (E2 of 12b), six quiet
+  // runs on 2026-12-18 (yardstick 1.8 to 1.9 ms before, 2.1 to 2.5 after): 0.1014, 0.1013, 0.0996,
+  // 0.0986, 0.1010, 0.1001 ms per call. The budget by the rule: 1.5 times the highest, rounded up to
+  // two digits.
+  today: 0.16,
   // Review item 7: what the whole week's reading (Today's facts, the week's own reads and lines) adds
   // to Today's on the same database: 3.55 to 3.60 ms over three runs (Today 12.8 to 12.9 ms, the week
   // 16.4 to 16.5 ms) on 2026-12-17. The plan's 5 ms ceiling was for the week alone; the whole reading
@@ -178,13 +183,14 @@ test('Today with 20 learned rows is within its budget of Today with none', (t) =
   const before = yardstick();
   const [without, withRows] = inTurn([() => readToday(none.db, now, PLAN_DEPS), () => readToday(learned.db, now, PLAN_DEPS)]);
   const open = learned.db.prepare("SELECT * FROM tasks WHERE status != 'done'").all();
-  const added = cpuLowest(() => {
+  // Read in batches of twenty (E2 of 12b): one reading is well above the clock's grain.
+  const added = cpuLowestOf(() => {
     const margins = marginsFor(learned.db, profileValues(learned.db));
     for (const task of open) {
       const { learned: row } = margins.of(task);
       if (row && task.deadline_ts != null) learnedWords(row);
     }
-  });
+  }, { batch: 20 });
   const after = yardstick();
   reportBudget(t, `what 20 learned rows add to Today (Today ${without.toFixed(2)} ms with none, ${withRows.toFixed(2)} with them)`, added,
     judgeBudget({ ms: added.lowest, budget: (scale) => BUDGET.today * scale, yardstick: [before, after] }));

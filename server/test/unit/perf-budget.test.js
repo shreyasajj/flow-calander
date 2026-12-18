@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cpuLowest, judgeBudget, reportBudget, limitOf, notJudgedBanner, notJudged, MAX_SCALE, REGRESSION, RATIO_SLACK } from '../support/plan-corpus.js';
+import { cpuLowest, cpuLowestOf, judgeBudget, reportBudget, limitOf, notJudgedBanner, notJudged, MAX_SCALE, REGRESSION, RATIO_SLACK } from '../support/plan-corpus.js';
 
 /** A clock that reads the next of `ticks` at each call. */
 const fakeClock = (ticks) => {
@@ -22,6 +22,16 @@ test('the lowest of the runs, and the median beside it, after one call to warm u
   let calls = 0;
   assert.deepEqual(cpuLowest(() => { calls += 1; }, 9, fakeClock(ticks)), { lowest: 3, median: 5 });
   assert.equal(calls, 10, 'one more to warm up');
+});
+
+test('a batched reading is the per-call cost: each reading times `batch` calls and is divided by it, after one batch to warm up', () => {
+  // Five readings of four calls each: 20, 12, 36, 16, 16 ms of a batch, so 5, 3, 9, 4, 4 per call.
+  const batches = [20, 12, 36, 16, 16];
+  let t = 0;
+  const ticks = batches.flatMap((d) => [t, (t += d)]);
+  let calls = 0;
+  assert.deepEqual(cpuLowestOf(() => { calls += 1; }, { batch: 4, runs: 5, clock: fakeClock(ticks) }), { lowest: 3, median: 4 });
+  assert.equal(calls, 24, 'one batch more to warm up');
 });
 
 const flat = (ms) => (scale) => ms * scale;
