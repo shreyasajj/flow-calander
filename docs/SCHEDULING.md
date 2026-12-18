@@ -504,7 +504,7 @@ A way changes only at one of three moments, each one at which the plan is made a
 
 1. The owner writes an event's travel. If that teaches a new place, the other events ahead at that place gain the same way in the same act; the reply says how many.
 2. The owner changes or clears a remembered way (`PUT /api/places`, `POST /api/places/clear`): one act, one replan; a change is undoable, a clear is not.
-3. A calendar sync brings an event at a known place, or changes an event's location or time: inside the one replan a changed sync already starts. A changed location clears that event's own travel (the number was for the old place).
+3. A calendar sync brings an event at a known place, or changes an event's location or time: inside the one replan a changed sync already starts. A changed location never clears the travel the owner typed for that event: a feed never removes the owner's number (an event with a typed number keeps it wherever the feed puts it; one without goes by its new place's way, or none).
 
 **Never:** on a tick, on a read, from how long a journey really took, from another event's typed number once a place has one. No remembered number is averaged, rounded or adjusted. Switching `places.enabled` on or off plans again (`cdc5c88`).
 
@@ -515,7 +515,7 @@ A way changes only at one of three moments, each one at which the plan is made a
 | **Latest start and last calls** | The plan said more busy time could only bring a latest start earlier (PL6). **Measured, it did not hold as stated:** over the corpus 73 of 3,386 dated tasks (2.2%) read a later latest start with the ways, and the same ways typed give the same readings; the latest start is not monotonic in busy time. Reported, not changed (the planner is not edited in this phase). A last call's level and words are unchanged |
 | **The recommended start** | Usually earlier. It can be later when now itself falls inside a way: the first workable moment is after it. Measured (M2b): 153 of 3,386 later (4.5%), 30 of those with now inside a way |
 | **Freedom** | "Free until" ends at the time to leave, as with typed travel. `checkFreedom` and time off judge by a what-if plan built from the same input |
-| **The `leave` nudge** | For an event with a remembered way: "Leave by", level 2, as typed travel (Decision 4; M3: 382 readings, each as a typed way). For an event with a location and no way: deeply equal to what it is with the location removed (PL7). Measured (M2c): 563 of 4,392 wanted `leave` rows (12.8%) differ in level with the ways. No location is in a nudge |
+| **The `leave` nudge** | For an event with a remembered way: "Leave by", level 2, as typed travel (Decision 4; M3: 376 readings, each as a typed way). For an event with a location and no way: deeply equal to what it is with the location removed (PL7). Measured (M2c): 563 of 4,392 wanted `leave` rows (12.8%) differ in level with the ways. No location is in a nudge |
 | **Waiting, project limits and states** | Nothing reads a way. Unchanged |
 | **Upkeep** | Unchanged: chores take no planned time and have no place |
 | **A tired day** | Unchanged: low changes the recommendation only |

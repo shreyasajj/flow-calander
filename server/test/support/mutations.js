@@ -1432,10 +1432,11 @@ export const MUTATIONS = {
     edits: [['src/places.js', "    if (way.from !== 'place') continue;", '    if (way.from === null) continue;']],
     must: ['PL9: the first way there and the last way back stay; at 60 minutes they are shared, at 61 not; stated pairs keep theirs'],
   },
-  'a sync that changes a location keeps the stated number': {
+  'a sync that changes a location leaves the stated number behind': {
     file: 'component/sources.test.js',
-    edits: [['src/sync-apply.js', '      const travel = elsewhere ? undefined : was;', '      const travel = was;']],
-    must: ['a feed that respells a location leaves a stated number behind; one that adds or drops a location keeps it'],
+    edits: [['src/sync-apply.js', '      const travel = old ?? moved;',
+      '      const was = old ?? moved;\n      const travel = was && placeKey(was.location) !== null && placeKey(location) !== null && placeKey(was.location) !== placeKey(location) ? undefined : was;']],
+    must: ['a number the owner typed survives a respelling, a relocation, and TBD → an address'],
   },
   // Through the server a sync always replans (index.js), and a relocation that moves a way moves
   // blocks, so S-23's count of plans cannot see this: the shape decides only whether that replan's

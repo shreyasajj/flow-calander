@@ -680,7 +680,7 @@ describe('where an event is (Phase 12a): read from the feed, stored by a sync, a
     await quiet(own);
   });
 
-  test('a feed that respells a location leaves a stated number behind; one that adds or drops a location keeps it', async () => {
+  test('a feed that adds or drops a location keeps a stated number', async () => {
     const one = (location) => located(['r9', 'Review', AT + 74 * H, location]);
     cal.on('GET /located.ics', { body: one('Harbour Offices\\, Room 2') });
     await sync();
@@ -695,12 +695,25 @@ describe('where an event is (Phase 12a): read from the feed, stored by a sync, a
     cal.on('GET /located.ics', { body: one('Harbour Offices\\, Room 2') });
     await sync();
     assert.deepEqual((await ways()).Review, [50, 5, 'own']);
-    // Respelled: the number was for the old text; the new one has none remembered.
-    cal.on('GET /located.ics', { body: one('Harbour Offices\\, Room Two') });
+    await quiet(own);
+  });
+
+  // A feed never removes the owner's number: a calendar that respells, relocates or fills in a
+  // location says nothing of the travel the owner typed for that event.
+  test('a number the owner typed survives a respelling, a relocation, and TBD → an address', async () => {
+    const one = (location) => located(['r8', 'Visit', AT + 98 * H, location]);
+    cal.on('GET /located.ics', { body: one('TBD') });
     await sync();
-    const row = besideIt((db) => db.prepare('SELECT travel_set, travel_before_minutes, travel_after_minutes FROM events WHERE id = ?').get(id));
-    assert.deepEqual(row, { travel_set: 0, travel_before_minutes: 0, travel_after_minutes: 0 });
-    assert.deepEqual((await ways()).Review, [0, 0, null]);
+    const id = (await own.api('/events')).data.find((e) => e.title === 'Visit').id;
+    besideIt((db) => db.prepare('UPDATE events SET travel_set = 1, travel_before_minutes = 50, travel_after_minutes = 5 WHERE id = ?').run(id));
+    assert.deepEqual((await ways()).Visit, [50, 5, 'own']);
+    for (const text of ['Harbour Offices\\, Room 2', 'Harbour Offices\\, Room Two', 'Harbour Offices\\, Room Two\\, 9 Quay Street', 'Zoom', 'Teams', 'Riverside Physio']) {
+      cal.on('GET /located.ics', { body: one(text) });
+      await sync();
+      const row = besideIt((db) => db.prepare('SELECT travel_set, travel_before_minutes, travel_after_minutes FROM events WHERE id = ?').get(id));
+      assert.deepEqual(row, { travel_set: 1, travel_before_minutes: 50, travel_after_minutes: 5 }, text);
+      assert.deepEqual((await ways()).Visit, [50, 5, 'own'], text);
+    }
     await quiet(own);
   });
 

@@ -1382,66 +1382,66 @@
    "611d2f3e3763"
   ],
   "PL1 nothing remembered, nothing different": [
-   2158,
-   "fa4b8295ca8f"
+   2156,
+   "445ce7523c86"
   ],
   "PL5 nothing is planned inside a way": [
    3840,
    "611d2f3e3763"
   ],
   "PL4 a way changes only at its three moments": [
-   1539,
-   "cf794fa30d3f"
+   1533,
+   "e7f83bb3b4ef"
   ],
   "PL10 the text goes nowhere": [
-   1048,
-   "cc069dba59cd"
+   1045,
+   "b84757580290"
   ],
   "the walk knows every event": [
    928,
-   "d92d423023a9"
+   "b23a76296862"
   ],
   "PL2 a way is the owner's number": [
-   27190,
-   "436e3a7ae133"
+   26730,
+   "8b2d641787aa"
   ],
   "PL7 never louder on a guess": [
-   618,
-   "3665949a4af7"
+   604,
+   "b77d3bb74b59"
   ],
   "Today asks for the way exactly where none is known": [
-   998,
-   "c99ca1c719f9"
+   995,
+   "bddd6b2542a4"
   ],
   "a reply's place is the ledger's": [
-   1200,
-   "5519907c4371"
+   1204,
+   "0f977f61c1d7"
   ],
   "PL3 the event's own number wins": [
-   11296,
-   "1252b0f468de"
+   11759,
+   "b4c82c17bfc8"
   ],
   "PL15 an older page teaches nothing": [
    172,
    "6a52970ffb4a"
   ],
   "M3 a remembered way rings as a typed one": [
-   382,
-   "356ac0647268"
+   376,
+   "1cbeb7c8862c"
   ],
   "PL7 a remembered leave has the ledger's number": [
-   465,
-   "30ecb466ab6c"
+   468,
+   "a67ae6845aa0"
   ],
   "PL8 location alone changes nothing": [
    128,
-   "f18a822cac3b"
+   "3019b3805d06"
   ],
   "tally statements that taught": [
-   213
+   209
   ],
   "tally statements that differed from the place": [
-   112
+   115
   ],
   "tally given back to the place": [
    133
@@ -1450,10 +1450,10 @@
    152
   ],
   "tally relocated": [
-   163
+   164
   ],
   "tally respelled": [
-   57
+   58
   ],
   "tally sets": [
    102
@@ -1468,7 +1468,7 @@
    3
   ],
   "tally undos of a teaching act": [
-   71
+   72
   ],
   "tally undos refused": [
    2
@@ -1477,19 +1477,19 @@
    172
   ],
   "tally leave rows remembered": [
-   465
+   468
   ],
   "tally unknown places read on Today": [
-   197
+   183
   ],
   "tally same-place pairs": [
-   992
+   937
   ],
   "tally switches": [
-   59
+   60
   ],
   "tally M3 readings": [
-   382
+   376
   ],
   "tally PL8 readings": [
    128

@@ -159,10 +159,9 @@ function walk(seed) {
       const row = db.prepare('SELECT id FROM events WHERE external_uid = ?').get(f.uid);
       const was = kept.get(f.uid);
       const text = enabled ? f.text : null;
-      // The ledger's rule: a number the owner gave stays unless the feed moved the event between two texts that fold apart.
-      const elsewhere = was && was.text != null && text != null && fold(was.text) !== fold(text);
+      // The ledger's rule: a number the owner gave stays, wherever the feed now puts the event.
       if (!was && placeLike(text) && places.has(fold(text))) L.tally('arrived at a known place');
-      events.set(row.id, { id: row.id, uid: f.uid, own: false, text, start: f.start, end: f.end, stated: elsewhere ? null : was?.stated ?? null, free: Boolean(f.free) });
+      events.set(row.id, { id: row.id, uid: f.uid, own: false, text, start: f.start, end: f.end, stated: was?.stated ?? null, free: Boolean(f.free) });
     }
     L.check('the walk knows every event', label, () => assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events').get().n, events.size));
     return changed;
@@ -540,21 +539,21 @@ test(`where events are and the ways there, as a service (seeds 1 to ${SEEDS} × 
  * 48 peak at about 330 MB alone and run in under five seconds.
  */
 const FLOORS = {
-  'statements that taught': 200, // (213)
-  'statements that differed from the place': 80, // (112)
+  'statements that taught': 200, // (209)
+  'statements that differed from the place': 80, // (115)
   'given back to the place': 60, // (133)
   'arrived at a known place': 150, // (152)
-  relocated: 60, // (163)
-  respelled: 40, // (57)
+  relocated: 60, // (164)
+  respelled: 40, // (58)
   sets: 40, // (102)
   clears: 40, // (67)
   'clears of all': 10, // (23)
-  'undos of a teaching act': 30, // (71)
+  'undos of a teaching act': 30, // (72)
   'older-page saves': 60, // (172)
-  'leave rows remembered': 100, // (465)
-  'unknown places read on Today': 80, // (197)
-  'same-place pairs': 50, // (992)
-  'M3 readings': 300, // (382)
+  'leave rows remembered': 100, // (468)
+  'unknown places read on Today': 80, // (183)
+  'same-place pairs': 50, // (937)
+  'M3 readings': 300, // (376)
 };
 
 test('the walk is not trivial', (t) => {

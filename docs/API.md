@@ -1441,7 +1441,7 @@ A write to an event **states its travel** when its body holds `travel_set: true`
 | Does not state travel | as it was | – | absent |
 | `places.enabled` false | `location` stored as `NULL` whatever was sent | never written | absent |
 
-`location` is accepted on `POST /api/events` and on `PATCH` of a one-off event Flow owns; a repeat and its occurrences keep none; on an imported event it is refused ("Synced events are managed by their calendar feed"), while `travel_*` and `travel_set` are accepted there. The same statement sent twice teaches once; a stale `version` is `409` and teaches nothing. The undo of the act that taught takes the place back (an imported event's travel write is recorded without images and cannot be undone, as before). A sync that finds an event's folded location changed between two places clears that event's stated travel (the number was for the old place).
+`location` is accepted on `POST /api/events` and on `PATCH` of a one-off event Flow owns; a repeat and its occurrences keep none; on an imported event it is refused ("Synced events are managed by their calendar feed"), while `travel_*` and `travel_set` are accepted there. The same statement sent twice teaches once; a stale `version` is `409` and teaches nothing. The undo of the act that taught takes the place back (an imported event's travel write is recorded without images and cannot be undone, as before). A sync never clears an event's stated travel, whatever it does to the event's location (respelled, relocated, filled in, added or dropped): the calendar knows nothing of the owner's number.
 
 ### 4l.3 Routes (full sign-in; no token reaches them; a place's text is never in a path)
 

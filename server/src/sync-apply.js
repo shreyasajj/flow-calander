@@ -10,7 +10,7 @@ import { placeKey as foldPlace } from './places.js';
  * Replace the events of `source` by `occurrences` (ics.js parseICS), `own` the address the calendar
  * is the owner's by (attendance.js). An event keeps its row id from sync to sync (by its UID), so
  * what refers to it (an issue's reasons) stays right, and the travel the owner gave it, which its
- * calendar does not know. Its location is the feed's, stored only while `places.enabled`.
+ * calendar does not know, wherever the feed now puts it. Its location is the feed's, stored only while `places.enabled`.
  * deps = { makeId() }    → whether any event was added, changed or removed (a sync never changes travel)
  */
 export function applySync(db, now, deps, source, occurrences, own) {
@@ -49,13 +49,9 @@ export function applySync(db, now, deps, source, occurrences, own) {
       const old = kept.get(o.uid);
       const moved = !old && newCount.get(baseOf(o.uid)) === 1 ? single.get(baseOf(o.uid)) : undefined;
       const location = keep ? (o.location ?? null) : null;
-      // A number the owner gave was for where the event was: when the feed now puts it at another place
-      // (both known, folded keys differ: relocated or respelled), the number is left behind and the
-      // event goes by its new place's way, or none. A location added or dropped keeps it.
-      const was = old ?? moved;
-      const [from, to] = was ? [placeKey(was.location), placeKey(location)] : [null, null];
-      const elsewhere = from !== null && to !== null && from !== to;
-      const travel = elsewhere ? undefined : was;
+      // A feed never removes the owner's number: a location respelled, relocated, filled in, added or
+      // dropped keeps the travel the owner gave the event (the calendar knows nothing of it).
+      const travel = old ?? moved;
       // Free or declined is stored, and never announced (nudges.js); planning reads neither (D20).
       const { transparent, own_partstat } = attendanceOf(o, own);
       insert.run(old?.id ?? deps.makeId(), row.title, row.start_ts, row.end_ts, '#636e72', row.all_day, source.id, o.uid, now,
