@@ -41,7 +41,15 @@ export function takeSignals(db, now, deps, body, { source }) {
       if (outcome === 'accepted' && !dry) write.run(row);
     }
   })();
-  if (!dry) judgeStart(db, now, deps);
+  // A failure while the day is started (the planner) is not the sender's: the start's transaction
+  // rolled back whole, the readings stay, and the token gets its two counts. One line, no key or value.
+  if (!dry) {
+    try {
+      judgeStart(db, now, deps);
+    } catch (e) {
+      (deps.log ?? console.warn)(`signals: the day was not started (${e.name})`);
+    }
+  }
   return { ok: true, ...counts, ...(dry ? { dry: true } : {}) };
 }
 

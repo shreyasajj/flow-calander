@@ -324,6 +324,29 @@ test('a row kept after it stops being believed is used for nothing but knowing t
   assert.equal(pruneSignals(db, NOW - 1 + 7 * 24 * H), 3);
 });
 
+test('a planner error while the day is started: the token is answered with its two counts, and nothing of the start is kept', () => {
+  const w = morning();
+  try {
+    const lines = [];
+    const plans = w.db.prepare('SELECT COUNT(*) AS n FROM plans').get().n;
+    const deps = { ...w.deps, getSettings: () => { throw new Error('the planner failed'); }, log: (line) => lines.push(line) };
+    takeSignals(w.db, MON(1), deps, { signals: [{ key: 'bed.occupied', value: 'on', observed_at: MON(1) }, { key: 'computer.active', value: 'off', observed_at: MON(1) }] }, SRC);
+    takeSignals(w.db, MON(7, 40), deps, { signals: [{ key: 'bed.occupied', value: 'off', observed_at: MON(7, 40) }] }, SRC);
+    const reply = takeSignals(w.db, MON(7, 46), deps, { signals: [{ key: 'computer.active', value: 'on', observed_at: MON(7, 46) }] }, SRC);
+    assert.deepEqual(reply, { ok: true, accepted: 1, ignored: 0 });
+    assert.deepEqual(w.db.prepare('SELECT * FROM day_state').all(), []);
+    assert.equal(w.db.prepare("SELECT value FROM kv WHERE key = 'signals_start_day'").get(), undefined);
+    assert.deepEqual(startLines(w.db), []);
+    assert.equal(w.db.prepare('SELECT COUNT(*) AS n FROM plans').get().n, plans);
+    // The readings are stored; the one line says what failed and holds no key or value.
+    assert.deepEqual(rows(w.db).map((r) => [r.key, r.value]), [['bed.occupied', 'off'], ['computer.active', 'on']]);
+    assert.equal(lines.length, 1);
+    assert.ok(!/bed|computer|phone|presence|\bon\b|\boff\b|home|away/.test(lines[0]), lines[0]);
+  } finally {
+    w.done();
+  }
+});
+
 // ---------- B5: what Flow knows, That's wrong, Clear ----------
 
 test('SG5: That\'s wrong holds through a refresh and ends at a change; a doubted reading is neither evidence nor quiet', () => {
