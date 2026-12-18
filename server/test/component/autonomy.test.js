@@ -12,6 +12,10 @@ import Database from 'better-sqlite3';
 import { startServer, waitFor } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
 import { toIcsUtc } from '../../src/ics.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-autonomy-'));
@@ -39,7 +43,7 @@ const records = () => read((db) => ({
 
 before(async () => {
   fake = await startFake();
-  server = await startServer({ TICK_MS: '200', CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100', CAPTURE_LLM_TIMEOUT_MS: '2000' }, { dataDir });
+  server = await startServer({ ...pinnedClock(clock), TICK_MS: '200', CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100', CAPTURE_LLM_TIMEOUT_MS: '2000' }, { dataDir });
   await server.api('/settings', { method: 'PUT', body: { ollama: { url: fake.url, model: 'test-model' } } });
 });
 after(async () => {
@@ -51,22 +55,22 @@ after(async () => {
 test('the system never deletes a task, an event or a project', async () => {
   // The seed's tasks and projects, and events Flow owns, one of them repeating.
   await server.api('/projects', { method: 'POST', body: { name: 'Garden' } });
-  await server.api('/events', { method: 'POST', body: { title: 'Dentist', start_ts: Date.now() + 26 * H, end_ts: Date.now() + 27 * H } });
-  await server.api('/events', { method: 'POST', body: { title: 'Standup', start_ts: Date.now() + 2 * H, end_ts: Date.now() + 2.25 * H, repeat: { freq: 'daily' } } });
+  await server.api('/events', { method: 'POST', body: { title: 'Dentist', start_ts: clock() + 26 * H, end_ts: clock() + 27 * H } });
+  await server.api('/events', { method: 'POST', body: { title: 'Standup', start_ts: clock() + 2 * H, end_ts: clock() + 2.25 * H, repeat: { freq: 'daily' } } });
   const present = records();
   assert.ok(present.tasks.length > 0 && present.projects.length > 0 && present.events.length > 1, JSON.stringify(present));
 
   // The tick: a day that is not today's and blocks that ended make it plan, three passes.
   const db = new Database(path.join(dataDir, 'flow.db'));
   db.prepare("UPDATE kv SET value = '2000-01-01' WHERE key = 'plan_day'").run();
-  db.prepare('UPDATE schedule_blocks SET end_ts = ? WHERE id = (SELECT id FROM schedule_blocks ORDER BY start_ts LIMIT 1)').run(Date.now() - 1000);
+  db.prepare('UPDATE schedule_blocks SET end_ts = ? WHERE id = (SELECT id FROM schedule_blocks ORDER BY start_ts LIMIT 1)').run(clock() - 1000);
   db.close();
   const plans = read((d) => d.prepare('SELECT COUNT(*) AS n FROM plans').get().n);
   await waitFor(() => read((d) => d.prepare("SELECT COUNT(*) AS n FROM plans WHERE reason = 'tick'").get().n) > 0 || plans >= 20, { what: 'the tick to plan' });
   await new Promise((r) => setTimeout(r, 700));
 
   // A calendar that drops one of its own events.
-  const start = Date.now() + 30 * H;
+  const start = clock() + 30 * H;
   fake.on('GET /cal.ics', { headers: { 'Content-Type': 'text/calendar' }, body: ics(['a', 'Retro', start], ['b', 'Review', start + 2 * H]) });
   const source = (await server.api('/sources', { method: 'POST', body: { name: 'Work', url: `${fake.url}/cal.ics` } })).data.source;
   fake.on('GET /cal.ics', { headers: { 'Content-Type': 'text/calendar' }, body: ics(['a', 'Retro', start]) });
@@ -86,7 +90,7 @@ test('the system never deletes a task, an event or a project', async () => {
   const focusTask = (await server.api('/tasks', { method: 'POST', body: { title: 'Focus here', duration_minutes: 60 } })).data.task;
   assert.equal((await server.api('/focus/start', { method: 'POST', body: { task_id: focusTask.id, minutes: 15, force: true } })).status, 201);
   const edit = new Database(path.join(dataDir, 'flow.db'));
-  edit.prepare('UPDATE focus_sessions SET until = ? WHERE open = 1').run(Date.now() - 1000);
+  edit.prepare('UPDATE focus_sessions SET until = ? WHERE open = 1').run(clock() - 1000);
   edit.close();
   await waitFor(() => read((d) => d.prepare("SELECT COUNT(*) AS n FROM journal WHERE verb IN ('focus.continue', 'focus.lapse')").get().n) > 0, { what: 'the clock to reach the session' });
 

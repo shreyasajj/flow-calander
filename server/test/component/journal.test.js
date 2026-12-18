@@ -12,6 +12,10 @@ import { startServer, clearSeed, waitFor, settled, quiet, movers as moversOf, wh
 import { startFake, UNREACHABLE } from '../support/fakes.js';
 import { registeredRoutes } from '../support/routes.js';
 import { JOURNALED } from '../../src/journal-triggers.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const PASSWORD = 'journal-test-password';
 const MIN = 60 * 1000;
@@ -24,7 +28,7 @@ before(async () => {
   ollama = await startFake();
   // The tick runs once at start-up and not again during the file (it takes well under an hour): a
   // test that expects the revision unmoved is not moved by a tick (E3).
-  server = await startServer({ APP_PASSWORD: PASSWORD, TICK_MS: String(60 * MIN), CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100', CAPTURE_LLM_TIMEOUT_MS: '2000' }, { dataDir });
+  server = await startServer({ ...pinnedClock(clock), APP_PASSWORD: PASSWORD, TICK_MS: String(60 * MIN), CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100', CAPTURE_LLM_TIMEOUT_MS: '2000' }, { dataDir });
   await clearSeed(server);
   await server.api('/settings', { method: 'PUT', body: { ollama: { url: ollama.url, model: 'test-model' } } });
 });
@@ -86,9 +90,9 @@ function removeProbe(db) {
  */
 const BOOKKEEPING = new Set(['journal', 'journal_changes', 'journal_open', 'plans', 'kv', 'captures', 'nudges', 'nudge_deliveries', 'learned']);
 const newTask = async (title = 'Report', extra = {}) => (await send('POST', '/tasks', { title, duration_minutes: 60, ...extra })).data.task;
-const dayAhead = (n) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+const dayAhead = (n) => new Date(clock() + n * DAY).toISOString().slice(0, 10);
 /** The first Monday to Friday at least `n` days ahead: a weekday that is a workday whatever day the suite runs (Saturday is made a day off below, Sunday may be one). */
-const weekdayAhead = (n) => { let d = n; while ([0, 6].includes(new Date(Date.now() + d * DAY).getUTCDay())) d++; return dayAhead(d); };
+const weekdayAhead = (n) => { let d = n; while ([0, 6].includes(new Date(clock() + d * DAY).getUTCDay())) d++; return dayAhead(d); };
 
 /**
  * Every write route below /api: how to call it so it succeeds (or, for one left out, how it is
@@ -113,9 +117,9 @@ const WRITES = {
     return send('PATCH', `/tasks/${task.id}`, { waiting_on: null });
   }, before: 2 },
   'DELETE /tasks/x': { leaves: 'act', verb: 'task.delete', call: async () => send('DELETE', `/tasks/${(await newTask()).id}`), before: 1 },
-  'POST /events': { leaves: 'act', verb: 'event.create', call: () => send('POST', '/events', { title: 'Dentist', start_ts: Date.now() + DAY, end_ts: Date.now() + DAY + 60 * MIN }) },
-  'PATCH /events/x': { leaves: 'act', verb: 'event.update', call: async () => send('PATCH', `/events/${(await send('POST', '/events', { title: 'Lunch', start_ts: Date.now() + DAY, end_ts: Date.now() + DAY + 60 * MIN })).data.event.id}`, { title: 'Long lunch' }), before: 1 },
-  'DELETE /events/x': { leaves: 'act', verb: 'event.delete', call: async () => send('DELETE', `/events/${(await send('POST', '/events', { title: 'Call', start_ts: Date.now() + DAY, end_ts: Date.now() + DAY + 30 * MIN })).data.event.id}`), before: 1 },
+  'POST /events': { leaves: 'act', verb: 'event.create', call: () => send('POST', '/events', { title: 'Dentist', start_ts: clock() + DAY, end_ts: clock() + DAY + 60 * MIN }) },
+  'PATCH /events/x': { leaves: 'act', verb: 'event.update', call: async () => send('PATCH', `/events/${(await send('POST', '/events', { title: 'Lunch', start_ts: clock() + DAY, end_ts: clock() + DAY + 60 * MIN })).data.event.id}`, { title: 'Long lunch' }), before: 1 },
+  'DELETE /events/x': { leaves: 'act', verb: 'event.delete', call: async () => send('DELETE', `/events/${(await send('POST', '/events', { title: 'Call', start_ts: clock() + DAY, end_ts: clock() + DAY + 30 * MIN })).data.event.id}`), before: 1 },
   'POST /sources': { leaves: 'audit', says: 'A calendar was added', call: () => send('POST', '/sources', { name: 'Work', url: `${UNREACHABLE}/work.ics` }) },
   'POST /sources/x/sync': { leaves: 'audit', call: async () => send('POST', `/sources/${(await send('POST', '/sources', { name: 'Home', url: `${UNREACHABLE}/home.ics` })).data.source.id}/sync`), before: 1 },
   'PATCH /sources/x': { leaves: 'audit', says: 'Whose calendar it is was changed', call: async () => send('PATCH', `/sources/${(await send('POST', '/sources', { name: 'Shared', url: `${UNREACHABLE}/shared.ics` })).data.source.id}`, { own_address: 'none' }), before: 1 },
@@ -141,13 +145,13 @@ const WRITES = {
   }, before: 1 },
   'DELETE /captures/x': { leaves: 'audit', says: 'A captured thought was deleted', call: async () => {
     const id = write((db) => {
-      db.prepare("INSERT INTO captures (id, text, source, status, attempts, bad_outputs, next_attempt_at, created_at, processed_at, kind) VALUES ('cx1', 'a thought', 'app', 'processed', 1, 0, 0, ?, ?, 'capture')").run(Date.now(), Date.now());
+      db.prepare("INSERT INTO captures (id, text, source, status, attempts, bad_outputs, next_attempt_at, created_at, processed_at, kind) VALUES ('cx1', 'a thought', 'app', 'processed', 1, 0, 0, ?, ?, 'capture')").run(clock(), clock());
       return 'cx1';
     });
     return send('DELETE', `/captures/${id}`);
   } },
   'POST /captures/x/retry': { leaves: 'audit', call: async () => {
-    write((db) => db.prepare("INSERT INTO captures (id, text, source, status, attempts, bad_outputs, next_attempt_at, created_at, kind) VALUES ('cx2', 'later', 'app', 'pending', 1, 0, ?, ?, 'capture')").run(Date.now() + DAY, Date.now()));
+    write((db) => db.prepare("INSERT INTO captures (id, text, source, status, attempts, bad_outputs, next_attempt_at, created_at, kind) VALUES ('cx2', 'later', 'app', 'pending', 1, 0, ?, ?, 'capture')").run(clock() + DAY, clock()));
     ollama.on('POST /api/chat', { status: 500, json: {} });
     return send('POST', '/captures/cx2/retry', { wait_ms: 0 });
   } },
@@ -172,7 +176,7 @@ const WRITES = {
   'POST /journal/x/undo': { leaves: 'act', verb: 'journal.undo', call: async () => send('POST', `/journal/${(await send('POST', '/tasks', { title: 'Undone', duration_minutes: 30 })).data.journal.id}/undo`), before: 1 },
   // A reset that moves nothing (no work hours left today when the suite runs) leaves no line.
   'POST /day/reset': { leaves: 'act', verb: 'day.reset', whenChanged: true, call: () => send('POST', '/day/reset', {}) },
-  'POST /freedom/take': { leaves: 'act', verb: 'time.off', call: () => send('POST', '/freedom/take', { minutes: 30, from: Date.now() + 3 * DAY }) },
+  'POST /freedom/take': { leaves: 'act', verb: 'time.off', call: () => send('POST', '/freedom/take', { minutes: 30, from: clock() + 3 * DAY }) },
   // Focus sessions, in the order a session goes: each call acts on the one the call before left.
   'POST /focus/start': { leaves: 'act', verb: 'focus.start', call: async () => send('POST', '/focus/start', { task_id: (await newTask('Focus')).id, minutes: 60 }), before: 1 },
   'POST /focus/pause': { leaves: 'act', verb: 'focus.pause', call: () => send('POST', '/focus/pause', {}) },
@@ -231,7 +235,7 @@ const WRITES = {
 
 /** A said at_risk nudge about `taskId`, written beside the server as a pass would. → its id */
 function atRisk(taskId) {
-  const now = Date.now();
+  const now = clock();
   const id = `risk-${taskId}`;
   write((db) => {
     db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
@@ -244,7 +248,7 @@ function atRisk(taskId) {
 /** An open inbox item, written beside the server. → its id */
 function inboxItem(id) {
   write((db) => {
-    db.prepare("INSERT INTO capture_items (id, capture_id, position, kind, title, detail, fields, status, created_at) VALUES (?, 'cbase', 0, 'idea', ?, '', '{}', 'open', ?)").run(id, `Idea ${id}`, Date.now());
+    db.prepare("INSERT INTO capture_items (id, capture_id, position, kind, title, detail, fields, status, created_at) VALUES (?, 'cbase', 0, 'idea', ?, '', '{}', 'open', ?)").run(id, `Idea ${id}`, clock());
   });
   return id;
 }
@@ -261,7 +265,7 @@ describe('every write', () => {
     // Beside it, what each write touched: a trigger on every table records (table, op) while it runs.
     write(installProbe);
     // The capture the inbox items below come from, made before any write is watched.
-    write((db) => db.prepare("INSERT INTO captures (id, text, source, status, attempts, bad_outputs, next_attempt_at, created_at, processed_at, kind) VALUES ('cbase', 'ideas', 'app', 'processed', 1, 0, 0, ?, ?, 'capture')").run(Date.now(), Date.now()));
+    write((db) => db.prepare("INSERT INTO captures (id, text, source, status, attempts, bad_outputs, next_attempt_at, created_at, processed_at, kind) VALUES ('cbase', 'ideas', 'app', 'processed', 1, 0, 0, ?, ?, 'capture')").run(clock(), clock()));
     const unjournaled = [];
     const watched = new Set();
     for (const [route, { leaves, verb, says, whenChanged, call, before: setupLines = 0 }] of Object.entries(WRITES)) {
@@ -333,7 +337,7 @@ describe('what a line says', () => {
   });
 
   test('changing a repeating event answers with a line that cannot, and says repeating', async () => {
-    const start = Date.now() + DAY;
+    const start = clock() + DAY;
     const created = await send('POST', '/events', { title: 'Standup', start_ts: start, end_ts: start + 15 * MIN, repeat: { freq: 'daily' } });
     assert.deepEqual([created.data.journal.undoable, lines().at(-1).why_not], [false, 'repeating']);
     const { data } = await send('PATCH', `/events/${created.data.event.id}`, { title: 'Daily standup', scope: 'series' });
@@ -436,7 +440,7 @@ describe('what a line says', () => {
     const start = count();
     const r = await fetch(`${server.url}/api/federation/propose`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-flow-secret': 'buddy-secret-too-big' },
-      body: JSON.stringify({ title: 'Impossible', duration_minutes: 600, deadline_ts: Date.now() + 30 * MIN }),
+      body: JSON.stringify({ title: 'Impossible', duration_minutes: 600, deadline_ts: clock() + 30 * MIN }),
     });
     assert.deepEqual(await r.json(), { ok: false, reason: 'no_room' });
     assert.equal(count(), start);
@@ -629,7 +633,7 @@ describe('the audit beside other writes', () => {
 describe('a save of what is already stored', () => {
   test('changes nothing: no version, no revision, no line, for a task, an event and a project', async () => {
     const task = await newTask('Unchanged', { priority: 'high' });
-    const start = Math.ceil((Date.now() + DAY) / (15 * MIN)) * 15 * MIN;
+    const start = Math.ceil((clock() + DAY) / (15 * MIN)) * 15 * MIN;
     const event = (await send('POST', '/events', { title: 'Same', start_ts: start, end_ts: start + 60 * MIN })).data.event;
     const project = (await send('POST', '/projects', { name: 'Same' })).data;
     const from = count();
@@ -652,7 +656,7 @@ describe('a save of what is already stored', () => {
 
 describe('times sent as fractions', () => {
   test('an event with a time that is not a whole number of milliseconds is refused; whole ones are taken back at once', async () => {
-    const start = Math.ceil((Date.now() + DAY) / (15 * MIN)) * 15 * MIN;
+    const start = Math.ceil((clock() + DAY) / (15 * MIN)) * 15 * MIN;
     const odd = await send('POST', '/events', { title: 'Fraction', start_ts: start + 0.123456789, end_ts: start + 60 * MIN });
     assert.equal(odd.status, 400);
     assert.equal((await server.api('/events')).data.filter((e) => e.title === 'Fraction').length, 0);

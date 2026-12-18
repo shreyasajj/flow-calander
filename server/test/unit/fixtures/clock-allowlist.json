@@ -1,10 +1,5 @@
 {
   "files": {
-    "server/test/component/ai-assist.test.js": {
-      "uses": 4,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
     "server/test/component/ai.test.js": {
       "uses": 1,
       "why": "pending",
@@ -15,28 +10,8 @@
       "why": "pending",
       "note": "plan-dependent; pinned in G2"
     },
-    "server/test/component/autonomy.test.js": {
-      "uses": 7,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
-    "server/test/component/capture.test.js": {
-      "uses": 7,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
     "server/test/component/day-compat.test.js": {
       "uses": 1,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
-    "server/test/component/day.test.js": {
-      "uses": 6,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
-    "server/test/component/federation.test.js": {
-      "uses": 5,
       "why": "pending",
       "note": "plan-dependent; pinned in G2"
     },
@@ -52,16 +27,6 @@
     },
     "server/test/component/journal-compat-app.test.js": {
       "uses": 1,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
-    "server/test/component/journal-compat.test.js": {
-      "uses": 4,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
-    "server/test/component/journal.test.js": {
-      "uses": 21,
       "why": "pending",
       "note": "plan-dependent; pinned in G2"
     },
@@ -105,28 +70,8 @@
       "why": "pending",
       "note": "plan-dependent; pinned in G2"
     },
-    "server/test/component/say-acts.test.js": {
-      "uses": 14,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
-    "server/test/component/say.test.js": {
-      "uses": 7,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
-    "server/test/component/schedule.test.js": {
-      "uses": 10,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
     "server/test/component/sources.test.js": {
       "uses": 5,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
-    "server/test/component/time-zone.test.js": {
-      "uses": 6,
       "why": "pending",
       "note": "plan-dependent; pinned in G2"
     },
@@ -135,23 +80,8 @@
       "why": "pending",
       "note": "plan-dependent; pinned in G2"
     },
-    "server/test/component/tokens.test.js": {
-      "uses": 6,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
     "server/test/component/triggers-script.test.js": {
       "uses": 1,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
-    "server/test/component/undo-calendar.test.js": {
-      "uses": 3,
-      "why": "pending",
-      "note": "plan-dependent; pinned in G2"
-    },
-    "server/test/component/undo-properties.test.js": {
-      "uses": 4,
       "why": "pending",
       "note": "plan-dependent; pinned in G2"
     },

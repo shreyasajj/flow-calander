@@ -6,6 +6,10 @@ import assert from 'node:assert/strict';
 import { startServer, clearSeed } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
 import { toIcsUtc } from '../../src/ics.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -31,7 +35,7 @@ const undo = (id) => send('POST', `/journal/${id}/undo`);
 
 before(async () => {
   cal = await startFake();
-  server = await startServer({ APP_PASSWORD: 'undo-calendar-secret' });
+  server = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'undo-calendar-secret' });
   await clearSeed(server);
   await send('PUT', '/settings', { workHours: every('00:00', '24:00') });
 });
@@ -48,7 +52,7 @@ beforeEach(async () => {
 
 describe('undo and a two-way calendar', () => {
   test('a task deleted and taken back is pushed again where it was, and the next sync changes nothing', async () => {
-    const meeting = Math.ceil((Date.now() + 26 * H) / H) * H;
+    const meeting = Math.ceil((clock() + 26 * H) / H) * H;
     remote(['dav-1', 'Planning', meeting]);
     const { data: created } = await send('POST', '/tasks', { title: 'Deep work', duration_minutes: 60 });
     const { data: added } = await send('POST', '/sources', { name: 'Two-way', type: 'caldav', url: `${cal.url}/dav/work`, push_enabled: true });
@@ -76,7 +80,7 @@ describe('undo and a two-way calendar', () => {
   });
 
   test('an undo after a sync leaves what the calendar brought as the calendar has it', async () => {
-    const meeting = Math.ceil((Date.now() + 26 * H) / H) * H;
+    const meeting = Math.ceil((clock() + 26 * H) / H) * H;
     remote(['dav-1', 'Planning', meeting]);
     const { data: added } = await send('POST', '/sources', { name: 'Two-way', type: 'caldav', url: `${cal.url}/dav/work`, push_enabled: true });
     const { data: lunch } = await send('POST', '/events', { title: 'Lunch', start_ts: meeting + 3 * H, end_ts: meeting + 4 * H });
@@ -95,7 +99,7 @@ describe('undo and a two-way calendar', () => {
   });
 
   test('a change to an imported event is recorded but cannot be taken back: the calendar owns it', async () => {
-    const meeting = Math.ceil((Date.now() + 26 * H) / H) * H;
+    const meeting = Math.ceil((clock() + 26 * H) / H) * H;
     remote(['dav-1', 'Planning', meeting]);
     const { data: added } = await send('POST', '/sources', { name: 'Two-way', type: 'caldav', url: `${cal.url}/dav/work`, push_enabled: true });
     const [event] = (await server.api('/events')).data.filter((e) => e.source_id);

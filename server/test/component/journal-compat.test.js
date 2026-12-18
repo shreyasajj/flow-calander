@@ -18,6 +18,10 @@ import { storePlan } from '../../src/plan-store.js';
 import { writeProfile } from '../../src/profile.js';
 import { ids } from '../support/plan-corpus.js';
 import { act } from '../../src/journal.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const MIN = 60 * 1000;
 const day = (ts) => new Date(ts).toISOString().slice(0, 10);
@@ -31,7 +35,7 @@ function schemaAt(version, dayShape) {
   db.prepare("INSERT INTO settings (key, value) VALUES ('app', ?)").run(JSON.stringify({ horizonDays: 5 }));
   db.prepare("INSERT INTO settings (key, value) VALUES ('seeded', '1')").run();
   writeProfile(db, { values: { day_shape: dayShape } }, { now: 0 });
-  const now = Date.now();
+  const now = clock();
   db.prepare("INSERT INTO projects (id, name, color, created_at) VALUES ('p1', 'Home', '#123456', 1)").run();
   const insert = db.prepare('INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, project_id, created_at) VALUES (?, ?, ?, ?, 30, ?, ?, ?, 1)');
   insert.run('w1', 'Report', 'work', 300, now + 2 * 24 * 60 * MIN, 'hard', 'p1');
@@ -94,7 +98,7 @@ for (const [version, dayShape] of [[8, false], [8, true], [9, false], [9, true]]
     const seen = {};
     try {
       for (const [name, dir] of [['upgraded', legacy], ['control', control]]) {
-        const server = await startServer({}, { dataDir: dir });
+        const server = await startServer({ ...pinnedClock(clock) }, { dataDir: dir });
         try {
           seen[name] = {
             blocks: (await server.api('/schedule')).data.blocks.map((b) => ({ id: b.id, start_ts: b.start_ts, end_ts: b.end_ts, locked: b.locked })),
@@ -134,10 +138,10 @@ test('an event deleted before 012 is given back by its undo after it, attended',
     const db = new Database(path.join(dataDir, 'flow.db'));
     const dentist = db.prepare("SELECT * FROM events WHERE id = 'e1'").get();
     const done = act(db, { actor: 'user', verb: 'event.delete', summary: '‘Dentist’ deleted', entity: { type: 'event', id: 'e1' } },
-      () => db.prepare("DELETE FROM events WHERE id = 'e1'").run(), { makeId: () => 'jdel', now: () => Date.now() });
+      () => db.prepare("DELETE FROM events WHERE id = 'e1'").run(), { makeId: () => 'jdel', now: () => clock() });
     db.close();
     assert.equal(done.journal.undoable, true);
-    const server = await startServer({}, { dataDir });
+    const server = await startServer({ ...pinnedClock(clock) }, { dataDir });
     try {
       const undone = await server.api('/journal/jdel/undo', { method: 'POST' });
       assert.equal(undone.status, 200, JSON.stringify(undone.data));
@@ -163,10 +167,10 @@ test('a project deleted before 014 is given back by its undo after it, active', 
     const done = act(db, { actor: 'user', verb: 'project.delete', summary: 'Project ‘Home’ deleted', entity: { type: 'project', id: 'p1' } }, () => {
       db.prepare("UPDATE tasks SET project_id = NULL WHERE project_id = 'p1'").run();
       db.prepare("DELETE FROM projects WHERE id = 'p1'").run();
-    }, { makeId: () => 'jdel', now: () => Date.now() });
+    }, { makeId: () => 'jdel', now: () => clock() });
     db.close();
     assert.equal(done.journal.undoable, true);
-    const server = await startServer({}, { dataDir });
+    const server = await startServer({ ...pinnedClock(clock) }, { dataDir });
     try {
       const undone = await server.api('/journal/jdel/undo', { method: 'POST' });
       assert.equal(undone.status, 200, JSON.stringify(undone.data));
@@ -191,10 +195,10 @@ test('a task deleted before 016 is given back by its undo after it, not waiting'
     const report = db.prepare("SELECT * FROM tasks WHERE id = 'w2'").get();
     const done = act(db, { actor: 'user', verb: 'task.delete', summary: '‘Slides’ deleted', entity: { type: 'task', id: 'w2' } }, () => {
       db.prepare("DELETE FROM tasks WHERE id = 'w2'").run();
-    }, { makeId: () => 'jtask', now: () => Date.now() });
+    }, { makeId: () => 'jtask', now: () => clock() });
     db.close();
     assert.equal(done.journal.undoable, true);
-    const server = await startServer({}, { dataDir });
+    const server = await startServer({ ...pinnedClock(clock) }, { dataDir });
     try {
       const undone = await server.api('/journal/jtask/undo', { method: 'POST' });
       assert.equal(undone.status, 200, JSON.stringify(undone.data));

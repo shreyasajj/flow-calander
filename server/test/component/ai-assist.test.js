@@ -7,6 +7,10 @@ import { startServer, clearSeed } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
 import { startFakeModel } from '../support/fake-model.js';
 import { toIcsUtc } from '../../src/ics.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 const DAY = 24 * H;
@@ -14,7 +18,7 @@ let server;
 let ollama;
 let cal;
 
-const today = () => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
+const today = () => { const d = new Date(clock()); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
 const at = (days, h) => today() + days * DAY + h * H;
 const local = (ts) => new Date(ts).toISOString().slice(0, 16); // server runs in UTC
 const key = (ts) => new Date(ts).toISOString().slice(0, 10);
@@ -44,7 +48,7 @@ const del = (p) => server.api(p, { method: 'DELETE' });
 
 before(async () => {
   [ollama, cal] = await Promise.all([startFake(), startFake()]);
-  server = await startServer();
+  server = await startServer(pinnedClock(clock));
   await clearSeed(server);
   await server.api('/settings', { method: 'PUT', body: { ollama: { url: ollama.url, model: 'test-model' } } });
 });
@@ -77,7 +81,7 @@ describe('the conversation', () => {
       { role: 'assistant', content: 'Which week?' },
       { role: 'user', content: 'next week' },
     ]);
-    assert.match(prompt(), new RegExp(`Current local date and time: ${key(Date.now())}`));
+    assert.match(prompt(), new RegExp(`Current local date and time: ${key(clock())}`));
     assert.match(prompt(), /Existing projects \(also called sprints\): \(none\)/);
     assert.match(prompt(), /Calendar events \(ref: details\):\n\(none\)/);
     assert.match(prompt(), /planned for tasks, next 7 days:\n\(none\)/);
@@ -322,15 +326,15 @@ describe('speaking the reply', () => {
 describe('a model that fails (Phase 9 E4, against the fake at the HTTP boundary)', () => {
   test('a model that never answers: 502 after the timeout, and the page\'s fallback keeps the words', async () => {
     const model = await startFakeModel();
-    const patient = await startServer({ ASSIST_LLM_TIMEOUT_MS: '300' });
+    const patient = await startServer({ ...pinnedClock(clock), ASSIST_LLM_TIMEOUT_MS: '300' });
     try {
       await patient.api('/settings', { method: 'PUT', body: { ollama: { url: model.url, model: 'test-model' } } });
       const release = model.hold();
-      const started = Date.now();
+      const started = clock();
       const { status, data } = await patient.api('/ai/assist', { method: 'POST', body: { messages: [{ role: 'user', content: 'book the dentist on friday' }] } });
       assert.equal(status, 502);
       assert.match(data.error, /^Could not reach the AI model/);
-      assert.ok(Date.now() - started < 10000);
+      assert.ok(clock() - started < 10000);
       await release.arrived;
       release();
       // What the dialog does then (Voice.jsx): the words go to the inbox as they were said.

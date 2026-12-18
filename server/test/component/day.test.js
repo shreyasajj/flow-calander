@@ -1,4 +1,4 @@
-// Component: day types over HTTP on a real server (TZ=UTC, the real clock): a day type for a date,
+// Component: day types over HTTP on a real server (TZ=UTC, a clock pinned to a Monday at 9:00): a day type for a date,
 // per weekday, custom day types, and what a day looks like. Work hours are 08:00–20:00 every day so
 // the outcome does not depend on the day the suite runs.
 import { describe, test, before, after } from 'node:test';
@@ -8,6 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, overlaps } from '../support/server.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const PASSWORD = 'day-secret';
 let server;
@@ -26,7 +30,7 @@ const blocksOf = (schedule, id) => schedule.blocks.filter((b) => b.task_id === i
 const plus = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 
 before(async () => {
-  server = await startServer({ APP_PASSWORD: PASSWORD }, { dayShape: true });
+  server = await startServer({ ...pinnedClock(clock), APP_PASSWORD: PASSWORD }, { dayShape: true });
   await clearSeed(server);
   assert.equal((await put('/settings', { workHours: every('08:00', '20:00'), personalHours: every('06:00', '23:00', false) })).status, 200);
 });
@@ -222,9 +226,9 @@ describe('start my day', () => {
 
   before(async () => {
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-start-'));
-    own = await startServer({ APP_PASSWORD: PASSWORD }, { dayShape: true, dataDir });
+    own = await startServer({ ...pinnedClock(clock), APP_PASSWORD: PASSWORD }, { dayShape: true, dataDir });
     await clearSeed(own);
-    windowStart = Math.floor((Date.now() - 3 * H) / MIN) * MIN;
+    windowStart = Math.floor((clock() - 3 * H) / MIN) * MIN;
     windowEnd = windowStart + 8 * H;
     // The window belongs to the date it starts on (the server runs in UTC); an end past midnight is
     // written as minutes above 1440.
@@ -250,8 +254,8 @@ describe('start my day', () => {
     assert.equal(res.status, 200);
     assert.equal(res.data.already_started, false);
     assert.equal(typeof res.data.day.started_at, 'number');
-    assert.ok(res.data.day.started_at <= Date.now());
-    const now = Date.now();
+    assert.ok(res.data.day.started_at <= clock());
+    const now = clock();
     const work = res.data.schedule.blocks.filter((b) => b.task_id === created.task.id);
     assert.ok(work.length > 0);
     const night = res.data.day.busy.filter((b) => b.type === 'sleep');
@@ -265,14 +269,14 @@ describe('start my day', () => {
 
   test('starting the day twice writes one row and one plan', async () => {
     const plans = count('plans');
-    const again = await call('/day/start', 'POST', { source: 'widget', at: Date.now() - MIN });
+    const again = await call('/day/start', 'POST', { source: 'widget', at: clock() - MIN });
     assert.equal(again.status, 200);
     assert.equal(again.data.already_started, true);
     assert.deepEqual([count('day_state'), count('plans')], [1, plans]);
   });
 
   test('the widget\'s request is checked: a time out of range or an unknown source is refused', async () => {
-    const far = await call('/day/start', 'POST', { source: 'widget', at: Date.now() - 7 * H });
+    const far = await call('/day/start', 'POST', { source: 'widget', at: clock() - 7 * H });
     assert.deepEqual([far.status, far.data.fields], [400, { at: 'out of range' }]);
     const odd = await call('/day/start', 'POST', { source: 'sensor' });
     assert.deepEqual([odd.status, odd.data.fields], [400, { source: 'invalid' }]);
@@ -288,7 +292,7 @@ describe('start my day before the day is shaped', () => {
   let dataDir;
   before(async () => {
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-start-'));
-    own = await startServer({ APP_PASSWORD: PASSWORD }, { dataDir });
+    own = await startServer({ ...pinnedClock(clock), APP_PASSWORD: PASSWORD }, { dataDir });
     await clearSeed(own);
     await own.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('00:00', '24:00') } });
   });
@@ -302,7 +306,7 @@ describe('start my day before the day is shaped', () => {
     const [first] = data.schedule.blocks.filter((b) => b.task_id === data.task.id);
     await own.api(`/blocks/${first.id}`, { method: 'PATCH', body: { locked: true } });
     const { data: before } = await own.api('/schedule');
-    const res = await own.api('/day/start', { method: 'POST', body: { source: 'button', at: Date.now() - 60 * 1000 } });
+    const res = await own.api('/day/start', { method: 'POST', body: { source: 'button', at: clock() - 60 * 1000 } });
     assert.equal(res.status, 200);
     assert.equal(res.data.already_started, false);
     assert.equal(typeof res.data.day.started_at, 'number');

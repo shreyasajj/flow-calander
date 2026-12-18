@@ -10,6 +10,10 @@ import express from 'express';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, waitFor } from '../support/server.js';
 import { walkRoutes, expressRoutes, registeredRoutes } from '../support/routes.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const PASSWORD = 'tokens-test-password';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-tokens-'));
@@ -25,10 +29,10 @@ const keptInClear = [];
 const ENV = { APP_PASSWORD: PASSWORD, RATE_LIMIT_PER_MINUTE: '100000' };
 
 before(async () => {
-  server = await startServer(ENV, { dataDir });
+  server = await startServer({ ...pinnedClock(clock), ...ENV }, { dataDir });
   await clearSeed(server);
   // Ten days ahead, so no pass of the server's own says anything about it while the suite runs.
-  aboutEvent = (await server.api('/events', { method: 'POST', body: { title: 'Planning', start_ts: Date.now() + 240 * 3600000, end_ts: Date.now() + 241 * 3600000 } })).data.event.id;
+  aboutEvent = (await server.api('/events', { method: 'POST', body: { title: 'Planning', start_ts: clock() + 240 * 3600000, end_ts: clock() + 241 * 3600000 } })).data.event.id;
 });
 after(async () => {
   await server?.stop();
@@ -407,7 +411,7 @@ describe('what a token may do', () => {
 function saidNudge(id, { channel = 'home_assistant', kind = 'leave' } = {}) {
   const db = new Database(path.join(dataDir, 'flow.db'));
   try {
-    const now = Date.now();
+    const now = clock();
     const reason = kind === 'leave' ? [{ term: 'starts', start_ts: now + 3600000, end_ts: now + 7200000 }]
       : [{ term: 'at_risk', short_minutes: 30, options: 0 }, { term: 'deadline', deadline_ts: now + 86400000, deadline_kind: 'hard' }];
     db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
@@ -484,7 +488,7 @@ describe('a notify token (7b)', () => {
     const { task } = (await post('/tasks', { title: 'Quarterly tax return', duration_minutes: 30 })).data;
     const db = new Database(path.join(dataDir, 'flow.db'));
     try {
-      const now = Date.now();
+      const now = clock();
       const reason = JSON.stringify([{ term: 'at_risk', short_minutes: 30, options: 0 }, { term: 'deadline', deadline_ts: now + 86400000, deadline_kind: 'hard' }]);
       for (const id of ['named-relay', 'named-page']) {
         db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
@@ -657,10 +661,10 @@ describe('refusals', () => {
 
   test('using a token records when', async () => {
     const { id, token } = await create('Used', ['read']);
-    const started = Date.now();
+    const started = clock();
     await as(token, '/status');
     const listed = (await server.api('/tokens')).data.find((t) => t.id === id);
-    assert.ok(listed.last_used_at >= started && listed.last_used_at <= Date.now());
+    assert.ok(listed.last_used_at >= started && listed.last_used_at <= clock());
   });
 
   test('the public paths stay public for everyone', async () => {
@@ -707,7 +711,7 @@ test('the server log never contains a password, a session token or an integratio
 test('tokens survive a restart and stay hashed on disk', async () => {
   const { id, token } = await create('Survivor', ['read']);
   await server.stop();
-  server = await startServer(ENV, { dataDir });
+  server = await startServer({ ...pinnedClock(clock), ...ENV }, { dataDir });
   assert.equal((await as(token, '/schedule')).status, 200);
   await server.stop();
   const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
@@ -719,11 +723,11 @@ test('tokens survive a restart and stay hashed on disk', async () => {
   const bytes = fs.readdirSync(dataDir, { recursive: true }).map((f) => path.join(dataDir, f))
     .filter((f) => fs.statSync(f).isFile()).map((f) => fs.readFileSync(f).toString('latin1')).join('\n');
   for (const secret of secrets) assert.ok(!bytes.includes(secret), 'no file holds a secret');
-  server = await startServer(ENV, { dataDir });
+  server = await startServer({ ...pinnedClock(clock), ...ENV }, { dataDir });
 });
 
 test('an open server cannot create tokens, and the test\'s button relayed to it is still heard', async () => {
-  const open = await startServer();
+  const open = await startServer(pinnedClock(clock));
   try {
     const res = await open.api('/tokens', { method: 'POST', body: { name: 'HA', scopes: ['say'] } });
     assert.equal(res.status, 400);

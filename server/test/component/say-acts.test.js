@@ -8,6 +8,10 @@ import { startServer, clearSeed, waitFor, quiet, movers, whatMoved } from '../su
 import { startFake } from '../support/fakes.js';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const MIN = 60 * 1000;
 const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -28,7 +32,7 @@ const quarter = (t) => Math.floor(t / (15 * MIN));
 
 before(async () => {
   ollama = await startFake();
-  server = await startServer({ APP_PASSWORD: 'say-acts-secret', CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100' });
+  server = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'say-acts-secret', CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100' });
   await clearSeed(server);
   assert.equal((await send('PUT', '/settings', { workHours: every('00:00', '24:00'), personalHours: every('06:00', '23:00', false), ollama: { url: ollama.url, model: 'test-model' } })).status, 200);
 });
@@ -53,7 +57,7 @@ describe('the commands of P6 by voice', () => {
     await send('POST', '/tasks', { title: 'Third', duration_minutes: 30, priority: 'low' });
     await send('DELETE', `/tasks/${first.id}`);
     const before = (await server.api('/schedule')).data;
-    const start = Date.now();
+    const start = clock();
     const { status, data } = await sayIt('reset my day');
     assert.equal(status, 200);
     assert.equal(ollama.calls.length, 0, 'the model was not asked');
@@ -68,7 +72,7 @@ describe('the commands of P6 by voice', () => {
     assert.equal(back.data.results[0].action, 'updated');
     const after = (await server.api('/schedule')).data;
     // Taken back within the same quarter hour, every block ahead is where it was.
-    if (quarter(start) === quarter(Date.now())) assert.deepEqual(ahead(after.blocks, Date.now()), ahead(before.blocks, Date.now()));
+    if (quarter(start) === quarter(clock())) assert.deepEqual(ahead(after.blocks, clock()), ahead(before.blocks, clock()));
     assert.equal(ollama.calls.length, 0);
   });
 
@@ -77,7 +81,7 @@ describe('the commands of P6 by voice', () => {
     await send('PUT', '/settings', { workHours: every('09:00', '17:00', false), personalHours: every('00:00', '24:00') });
     try {
       const grid = (t) => Math.ceil(t / (15 * MIN)) * 15 * MIN;
-      const deadline = grid(Date.now()) + 3 * 60 * MIN;
+      const deadline = grid(clock()) + 3 * 60 * MIN;
       await send('POST', '/tasks', { title: 'Tax return', category: 'personal', duration_minutes: 180, deadline_ts: deadline, deadline_kind: 'hard' });
       const before = (await server.api('/schedule')).data;
       const { status, data } = await sayIt('clear my evening');
@@ -167,7 +171,7 @@ describe('the commands of P6 by voice', () => {
 
   test('a retried "clear the next hour" with the same key is one event, one line, and one revision', async () => {
     const headers = { 'Idempotency-Key': 'ha-clear-1' };
-    const start = Date.now();
+    const start = clock();
     const first = await sayIt('clear the next hour', headers);
     const revision = (await server.api('/revision')).data.revision;
     const again = await sayIt('clear the next hour', headers);
@@ -187,7 +191,7 @@ describe('nudges by voice (7b)', () => {
   const said = (id, { kind = 'up_next', level = 1, taskId, ago = MIN } = {}) => {
     const db = new Database(path.join(server.dataDir, 'flow.db'));
     try {
-      const now = Date.now();
+      const now = clock();
       const reason = kind === 'last_call' ? [{ term: 'last_call', latest_start: now + 30 * MIN }, { term: 'deadline', deadline_ts: now + 5 * 60 * MIN, deadline_kind: 'hard' }]
         : [{ term: 'planned_next', start_ts: now + 5 * MIN, end_ts: now + 65 * MIN }];
       db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
@@ -205,7 +209,7 @@ describe('nudges by voice (7b)', () => {
       db.close();
     }
   };
-  const task = async (title) => (await send('POST', '/tasks', { title, duration_minutes: 60, deadline: Date.now() + 5 * 60 * MIN, deadline_kind: 'hard' })).data.task;
+  const task = async (title) => (await send('POST', '/tasks', { title, duration_minutes: 60, deadline: clock() + 5 * 60 * MIN, deadline_kind: 'hard' })).data.task;
 
   test('with nothing said in the last 15 minutes, each sentence that needs context says so, keeps no thought and changes no nudge (review L6)', async () => {
     const t = await task('Water the ferns');
@@ -272,7 +276,7 @@ describe('nudges by voice (7b)', () => {
     const on = await sayIt('be quiet');
     assert.equal(on.status, 200);
     assert.match(on.data.spoken, /^Quiet until /);
-    assert.ok((await server.api('/today')).data.coaching.quiet_until > Date.now(), 'quiet holds');
+    assert.ok((await server.api('/today')).data.coaching.quiet_until > clock(), 'quiet holds');
     const off = await sayIt('you can talk again');
     assert.equal(off.data.spoken, "I'll speak up when something needs you.");
     assert.equal((await server.api('/today')).data.coaching.quiet_until, null);
@@ -395,9 +399,9 @@ describe('waiting and the open loops by voice (8b)', () => {
 
   test('"I\'m waiting on Sam for the report, ask me in a week": the task waits, the follow-up is at 10 AM seven days on, and "undo that" takes both back', async () => {
     const t = (await send('POST', '/tasks', { title: 'Report', duration_minutes: 60 })).data.task;
-    const before = Date.now();
+    const before = clock();
     const { status, data } = await sayIt("I'm waiting on Sam for the report, ask me in a week");
-    const after = Date.now();
+    const after = clock();
     assert.equal(status, 200);
     assert.equal(ollama.calls.length, 0, 'the model was not asked');
     assert.deepEqual([data.results[0].topic, data.results[0].action], ['wait_on', 'updated']);
@@ -426,7 +430,7 @@ describe('waiting and the open loops by voice (8b)', () => {
     assert.equal(line.verb, 'task.release');
     const blocks = (await server.api('/schedule')).data.blocks.filter((b) => b.task_id === t.id);
     // At any hour of the real clock there is room in the hours set above, but the last minutes of a day may hold none.
-    if (Date.now() % (24 * 60 * MIN) < 23 * 60 * MIN) assert.ok(blocks.length, 'planned again');
+    if (clock() % (24 * 60 * MIN) < 23 * 60 * MIN) assert.ok(blocks.length, 'planned again');
   });
 
   test('"the dog is waiting for a walk" and other ordinary sentences change no task row and write no line (review H1)', async () => {
@@ -467,7 +471,7 @@ describe('waiting and the open loops by voice (8b)', () => {
     const since = taskRow(t.id).waiting_since;
     const db = new Database(path.join(server.dataDir, 'flow.db'));
     try {
-      const now = Date.now();
+      const now = clock();
       db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, quiet, sent_at, created_at, updated_at)
         VALUES ('fu', 'follow_up:x', 'follow_up', 'task', ?, ?, 1, ?, ?, 't', 'b', 'd', ?, 'sent', 0, ?, ?, ?)`)
         .run(t.id, String(now - MIN), now - MIN, now + 24 * 60 * MIN, JSON.stringify([{ term: 'waiting', on: 'the courier', since, follow_up_ts: now - MIN }]), now - MIN, now - MIN, now - MIN);
@@ -554,7 +558,7 @@ describe('a name that fits two: asked once, answered from anywhere (Phase 9 Task
     const after = look('SELECT * FROM tasks WHERE id = ?', task.id)[0];
     const changed = Object.keys(after).filter((k) => after[k] !== task[k] && !['earliest_start_ts', 'updated_at', 'version'].includes(k));
     assert.deepEqual(changed, []);
-    assert.ok(after.earliest_start_ts > Date.now());
+    assert.ok(after.earliest_start_ts > clock());
     const back = await sayIt('undo that');
     assert.match(back.data.spoken, /^Took back: ‘Write the brief’ not before /);
     assert.equal(look('SELECT earliest_start_ts FROM tasks WHERE id = ?', task.id)[0].earliest_start_ts, null);

@@ -5,6 +5,10 @@
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, clearSeed } from '../support/server.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const MIN = 60 * 1000;
 const SEQUENCES = 12;
@@ -38,9 +42,9 @@ async function state(now) {
 async function anAct(r) {
   const tasks = (await server.api('/tasks')).data.filter((t) => t.status !== 'done');
   const events = (await server.api('/events')).data.filter((e) => !e.source_id && !e.series_id);
-  const blocks = (await server.api('/schedule')).data.blocks.filter((b) => b.start_ts > Date.now());
+  const blocks = (await server.api('/schedule')).data.blocks.filter((b) => b.start_ts > clock());
   const pick = (xs) => xs[Math.floor(r() * xs.length)];
-  const start = Math.ceil((Date.now() + (2 + Math.floor(r() * 30)) * 60 * MIN) / (15 * MIN)) * 15 * MIN;
+  const start = Math.ceil((clock() + (2 + Math.floor(r() * 30)) * 60 * MIN) / (15 * MIN)) * 15 * MIN;
   const kinds = ['task.create', 'event.create'];
   if (tasks.length) kinds.push('task.update', 'task.done', 'task.delete');
   if (events.length) kinds.push('event.update', 'event.delete');
@@ -64,7 +68,7 @@ async function anAct(r) {
 
 before(async () => {
   // The server runs in the zone of the run (the harness defaults to UTC), and is not rate limited.
-  server = await startServer({ APP_PASSWORD: 'undo-properties-secret', TZ: process.env.TZ ?? 'UTC', RATE_LIMIT_PER_MINUTE: '100000' });
+  server = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'undo-properties-secret', TZ: process.env.TZ ?? 'UTC', RATE_LIMIT_PER_MINUTE: '100000' });
   await clearSeed(server);
   await send('PUT', '/settings', { workHours: every('00:00', '24:00') });
 });
@@ -78,13 +82,13 @@ describe('undo over HTTP', () => {
       for (const t of (await server.api('/tasks')).data) await send('DELETE', `/tasks/${t.id}`);
       for (const e of (await server.api('/events')).data.filter((x) => !x.source_id)) await send('DELETE', `/events/${e.id}`);
       for (let i = 0; i < ACTS; i++) {
-        const start = Date.now();
+        const start = clock();
         const before = await state(start);
         const { kind, journal } = await anAct(r);
         if (!journal) continue;
         const after = await state(start);
         const back = await send('POST', `/journal/${journal.id}/undo`);
-        const quarter = Math.floor(start / (15 * MIN)) === Math.floor(Date.now() / (15 * MIN));
+        const quarter = Math.floor(start / (15 * MIN)) === Math.floor(clock() / (15 * MIN));
         if (back.status === 200) {
           undone += 1;
           const now = await state(start);

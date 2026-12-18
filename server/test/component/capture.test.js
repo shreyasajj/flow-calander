@@ -12,6 +12,10 @@ import { startFakeModel, hostileAnswer } from '../support/fake-model.js';
 import Database from 'better-sqlite3';
 import { MIGRATIONS } from '../../src/migrations/index.js';
 import { ITEM_KINDS, MAX_ITEMS } from '../../src/extract.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 let server;
 let ollama;
@@ -51,7 +55,7 @@ const FIVE_ITEMS = items(
 
 before(async () => {
   ollama = await startFake();
-  server = await startServer(CAPTURE_ENV);
+  server = await startServer({ ...pinnedClock(clock), ...CAPTURE_ENV });
   await clearSeed(server);
   await pointAt(ollama.url);
 });
@@ -111,7 +115,7 @@ describe('capturing', () => {
 
   test('S-20 by voice: a task that cannot fit before its deadline is said so', async () => {
     // Four hours of work due in ninety minutes: wherever it goes, it ends after its deadline.
-    const due = new Date(Date.now() + 90 * 60 * 1000).toISOString().slice(0, 16);
+    const due = new Date(clock() + 90 * 60 * 1000).toISOString().slice(0, 16);
     ollama.on('POST /api/chat', items({ title: 'Write the grant report', duration_minutes: 240, deadline: due, stated: ['title', 'deadline', 'duration_minutes'] }));
     const { data } = await capture({ text: 'write the grant report, four hours, due in ninety minutes', source: 'voice', wait_ms: 3000 });
     assert.equal(data.capture.status, 'processed');
@@ -125,10 +129,10 @@ describe('capturing', () => {
 
   test('the text is stored before the model answers', async () => {
     ollama.on('POST /api/chat', { hang: true });
-    const started = Date.now();
+    const started = clock();
     const { status, data } = await capture({ text: 'Stored before the model answers' });
     assert.equal(status, 201);
-    assert.ok(Date.now() - started < 1000, 'answered without waiting for the model');
+    assert.ok(clock() - started < 1000, 'answered without waiting for the model');
     assert.ok(['pending', 'processing'].includes(data.capture.status));
     assert.match(data.spoken, /^Saved\./);
     const stored = await getCapture(data.capture.id);
@@ -272,7 +276,7 @@ describe('when things go wrong', () => {
   test('a restart during interpretation processes the capture once', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-capture-restart-'));
     const model = await startFake({ 'POST /api/chat': { hang: true } });
-    let s = await startServer({ ...CAPTURE_ENV, CAPTURE_LLM_TIMEOUT_MS: '60000' }, { dataDir });
+    let s = await startServer({ ...pinnedClock(clock), ...CAPTURE_ENV, CAPTURE_LLM_TIMEOUT_MS: '60000' }, { dataDir });
     try {
       await clearSeed(s);
       await pointAt(model.url, s);
@@ -281,7 +285,7 @@ describe('when things go wrong', () => {
       await s.stop();
 
       model.on('POST /api/chat', items({ title: 'Defrost the freezer' }));
-      s = await startServer(CAPTURE_ENV, { dataDir });
+      s = await startServer({ ...pinnedClock(clock), ...CAPTURE_ENV }, { dataDir });
       const done = await processed(data.capture.id, s);
       assert.equal(done.items.length, 1);
       assert.equal((await tasksTitled('Defrost the freezer', s)).length, 1);
@@ -337,7 +341,7 @@ describe('when things go wrong', () => {
   });
 
   test('with no model, three thoughts print one line, and it names the reason, not TypeError', async () => {
-    const own = await startServer(CAPTURE_ENV);
+    const own = await startServer({ ...pinnedClock(clock), ...CAPTURE_ENV });
     try {
       await clearSeed(own);
       await pointAt(UNREACHABLE, own);
@@ -365,7 +369,7 @@ describe('when things go wrong', () => {
   });
 
   test('an answer that cannot be read is logged each time, by its reason and the capture\'s id only', async () => {
-    const own = await startServer(CAPTURE_ENV);
+    const own = await startServer({ ...pinnedClock(clock), ...CAPTURE_ENV });
     try {
       await clearSeed(own);
       await pointAt(ollama.url, own);
@@ -395,7 +399,7 @@ describe('when things go wrong', () => {
   test('"tomorrow" means the day after the words were said', async () => {
     ollama.on('POST /api/chat', items({ kind: 'note', title: 'Bank' }));
     // Said on the device 26 hours ago and sent only now: "tomorrow" is reckoned from then.
-    const realNow = Date.now();
+    const realNow = clock();
     const saidAt = realNow - 26 * 60 * 60 * 1000;
     const { status, data } = await capture({ text: 'call the bank tomorrow', source: 'offline', captured_at: saidAt, wait_ms: 3000 });
     assert.equal(status, 201);
@@ -415,7 +419,7 @@ describe('when things go wrong', () => {
   test('after a restart the first capture is sorted in the planning time zone', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-capture-zone-'));
     const zone = 'Pacific/Auckland';
-    let s = await startServer({ ...CAPTURE_ENV, CAPTURE_RETRY_BASE_MS: '1' }, { dataDir });
+    let s = await startServer({ ...pinnedClock(clock), ...CAPTURE_ENV, CAPTURE_RETRY_BASE_MS: '1' }, { dataDir });
     const model = await startFake({ 'POST /api/chat': items({ kind: 'note', title: 'Zone' }) });
     try {
       await clearSeed(s);
@@ -425,7 +429,7 @@ describe('when things go wrong', () => {
       await pointAt(model.url, s);
       await s.stop();
       // Only the pass made at startup can sort it: the next one is a minute away.
-      s = await startServer({ ...CAPTURE_ENV, CAPTURE_RETRY_BASE_MS: '1', CAPTURE_TICK_MS: '60000' }, { dataDir });
+      s = await startServer({ ...pinnedClock(clock), ...CAPTURE_ENV, CAPTURE_RETRY_BASE_MS: '1', CAPTURE_TICK_MS: '60000' }, { dataDir });
       const done = await processed(data.capture.id, s);
       const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
         timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -457,7 +461,7 @@ describe('when things go wrong', () => {
   });
 
   test('a slow model is abandoned and retried', async () => {
-    const slow = await startServer({ ...CAPTURE_ENV, CAPTURE_LLM_TIMEOUT_MS: '200' });
+    const slow = await startServer({ ...pinnedClock(clock), ...CAPTURE_ENV, CAPTURE_LLM_TIMEOUT_MS: '200' });
     try {
       await clearSeed(slow);
       await pointAt(ollama.url, slow);
@@ -496,7 +500,7 @@ describe('when things go wrong', () => {
   });
 
   test('captures need the same sign-in as everything else', async () => {
-    const locked = await startServer({ ...CAPTURE_ENV, APP_PASSWORD: 'secret' });
+    const locked = await startServer({ ...pinnedClock(clock), ...CAPTURE_ENV, APP_PASSWORD: 'secret' });
     try {
       const { status } = await locked.api('/capture', { method: 'POST', body: { text: 'let me in' }, auth: false });
       assert.equal(status, 401);
@@ -646,7 +650,7 @@ describe('retry and status', () => {
   const read = async (id) => (await patient.api(`/captures/${id}`)).data;
 
   before(async () => {
-    patient = await startServer({ ...CAPTURE_ENV, CAPTURE_RETRY_BASE_MS: '60000' });
+    patient = await startServer({ ...pinnedClock(clock), ...CAPTURE_ENV, CAPTURE_RETRY_BASE_MS: '60000' });
     await clearSeed(patient);
   });
   after(() => patient?.stop());
@@ -679,10 +683,10 @@ describe('retry and status', () => {
     const badWait = await call(`/captures/${data.capture.id}/retry`, { wait_ms: -5 });
     assert.equal(badWait.status, 400);
     assert.equal(badWait.data.fields.wait_ms, 'invalid');
-    const started = Date.now();
+    const started = clock();
     const { status, data: reply } = await call(`/captures/${data.capture.id}/retry`, { wait_ms: 0 });
     assert.equal(status, 200);
-    assert.ok(Date.now() - started < 1000);
+    assert.ok(clock() - started < 1000);
     assert.equal(reply.capture.status, 'processing');
     await patient.api(`/captures/${data.capture.id}`, { method: 'DELETE' });
   });
@@ -701,7 +705,7 @@ describe('retry and status', () => {
     assert.deepEqual(s.signals, { fresh: 0, stale: 0 });
 
     ollama.on('POST /api/chat', items({ kind: 'note', title: 'Fine now' }));
-    const retried = Date.now();
+    const retried = clock();
     assert.equal((await call(`/captures/${data.capture.id}/retry`, { wait_ms: 3000 })).data.capture.status, 'processed');
     const { data: after } = await patient.api('/status');
     assert.equal(after.captures.pending, 0);

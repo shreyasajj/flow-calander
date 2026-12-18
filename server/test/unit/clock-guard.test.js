@@ -12,7 +12,7 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const LIST = path.join(import.meta.dirname, 'fixtures', 'clock-allowlist.json');
 /** Files of server/test still `pending`: only ever lowered, to 0 at the end of G2. */
-const PENDING_SERVER = 32;
+const PENDING_SERVER = 18;
 const WHY = new Set(['window', 'pin', 'pending']);
 // Spelt in two parts, so this file's own examples are not uses of the clock.
 const D = 'Date';

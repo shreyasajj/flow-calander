@@ -9,6 +9,10 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed } from '../support/server.js';
 import { startFake, UNREACHABLE } from '../support/fakes.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const SECRET = 'component-buddy-secret';
 const H = 60 * 60 * 1000;
@@ -18,7 +22,7 @@ let buddy;
 
 before(async () => {
   buddyFake = await startFake();
-  server = await startServer();
+  server = await startServer(pinnedClock(clock));
   await clearSeed(server);
   ({ data: buddy } = await server.api('/buddies', { method: 'POST', body: { name: 'Sam', url: `${buddyFake.url}/`, secret: SECRET } }));
 });
@@ -50,7 +54,7 @@ describe('happy paths', () => {
   });
 
   test('a proposal is sent with the shared secret, and acceptance is reported', async () => {
-    const start = Date.now() + 2 * H;
+    const start = clock() + 2 * H;
     buddyFake.on('POST /api/federation/propose', { json: { ok: true, scheduled_start: start } });
     const { data } = await propose(buddy.id, { title: ' Review my PR ', duration_minutes: 45, priority: 'high' });
     assert.deepEqual(data, { ok: true, scheduled_start: start });
@@ -66,7 +70,7 @@ describe('happy paths', () => {
     const { status, data } = await incoming({ title: 'Pair on bug', description: 'the login one', duration_minutes: 30, category: 'work' });
     assert.equal(status, 200);
     assert.equal(data.ok, true);
-    assert.ok(data.scheduled_start > Date.now());
+    assert.ok(data.scheduled_start > clock());
     const task = await taskTitled('Pair on bug');
     assert.equal(task.description, 'the login one\n(Requested by Sam)');
     assert.ok((await server.api('/schedule')).data.blocks.some((b) => b.task_id === task.id));
@@ -78,7 +82,7 @@ describe('happy paths', () => {
 describe('unhappy paths', () => {
   test('when the buddy has no room, the reason is shown and you are notified', async () => {
     buddyFake.on('POST /api/federation/propose', { json: { ok: false, reason: 'no_room' } });
-    const { data } = await propose(buddy.id, { title: 'Impossible', deadline_ts: Date.now() + H });
+    const { data } = await propose(buddy.id, { title: 'Impossible', deadline_ts: clock() + H });
     assert.deepEqual(data, { ok: false, reason: 'their schedule has no room before the deadline' });
     const n = await lastNotification();
     assert.equal(n.kind, 'error');
@@ -127,7 +131,7 @@ describe('unhappy paths', () => {
   });
 
   test('an incoming task that cannot fit before its deadline is rolled back', async () => {
-    const { data } = await incoming({ title: 'Way too big', duration_minutes: 40 * 60, deadline_ts: Date.now() + H });
+    const { data } = await incoming({ title: 'Way too big', duration_minutes: 40 * 60, deadline_ts: clock() + H });
     assert.deepEqual(data, { ok: false, reason: 'no_room' });
     assert.equal(await taskTitled('Way too big'), undefined);
     assert.match((await lastNotification()).message, /Sam tried to add “Way too big” but it couldn't fit/);
@@ -136,7 +140,7 @@ describe('unhappy paths', () => {
   test('a refused proposal leaves the plan exactly as it was', async () => {
     await server.api('/tasks', { method: 'POST', body: { title: 'Already planned', duration_minutes: 60 } });
     const before = (await server.api('/schedule')).data;
-    const { data } = await incoming({ title: 'Cannot fit', duration_minutes: 40 * 60, deadline_ts: Date.now() + H });
+    const { data } = await incoming({ title: 'Cannot fit', duration_minutes: 40 * 60, deadline_ts: clock() + H });
     assert.deepEqual(data, { ok: false, reason: 'no_room' });
     const after = (await server.api('/schedule')).data;
     assert.equal(after.planId, before.planId, 'no plan was stored');
@@ -213,7 +217,7 @@ describe('edge cases', () => {
 
   test('a task added whose plan cannot be stored at once is still answered as added', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-buddy-'));
-    const own = await startServer({}, { dataDir });
+    const own = await startServer({ ...pinnedClock(clock) }, { dataDir });
     try {
       await clearSeed(own);
       await own.api('/buddies', { method: 'POST', body: { name: 'Sam', url: buddyFake.url, secret: SECRET } });

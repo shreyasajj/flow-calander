@@ -8,6 +8,10 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, waitFor } from '../support/server.js';
 import { legacySchema } from '../support/legacy-schema.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -41,7 +45,7 @@ function snapshot(dataDir) {
 describe('reading', () => {
   let server;
   before(async () => {
-    server = await startServer();
+    server = await startServer(pinnedClock(clock));
     await clearSeed(server);
   });
   after(() => server?.stop());
@@ -96,7 +100,7 @@ describe('reading', () => {
     // at some hours of the day and not at others.
     await clearSeed(server);
     await server.api('/settings', { method: 'PUT', body: { workHours: everyDay(), personalHours: everyDay(false) } });
-    const start = Math.ceil((Date.now() + 3 * H) / H) * H;
+    const start = Math.ceil((clock() + 3 * H) / H) * H;
     const { data: created } = await post(server, '/events', { title: 'Across town', start_ts: start, end_ts: start + H });
     const { data: task } = await post(server, '/tasks', { title: 'Long work', duration_minutes: 600, min_chunk_minutes: 15 });
     const busyBefore = task.schedule.blocks.filter((b) => b.task_id === task.task.id && b.end_ts > start - H && b.start_ts < start);
@@ -135,7 +139,7 @@ describe('reading', () => {
 describe('holding still', () => {
   let server;
   before(async () => {
-    server = await startServer();
+    server = await startServer(pinnedClock(clock));
     await clearSeed(server);
     // Every day, all day: the test does not depend on when it runs.
     await server.api('/settings', { method: 'PUT', body: { workHours: everyDay(), personalHours: everyDay() } });
@@ -145,7 +149,7 @@ describe('holding still', () => {
   test('an unrelated new task moves nothing that starts in the next two hours', async () => {
     const { data: a } = await post(server, '/tasks', { title: 'A', duration_minutes: 60 });
     const [blockA] = a.schedule.blocks.filter((b) => b.task_id === a.task.id);
-    assert.ok(blockA.start_ts < Date.now() + 2 * H, 'A starts within two hours');
+    assert.ok(blockA.start_ts < clock() + 2 * H, 'A starts within two hours');
     const { data: b } = await post(server, '/tasks', { title: 'B', duration_minutes: 30, priority: 'asap' });
     const after = b.schedule.blocks;
     assert.deepEqual(after.find((x) => x.id === blockA.id), blockA, 'A has the same id, start and end');
@@ -168,7 +172,7 @@ describe('restarting and upgrading', () => {
   test('reading the plan writes nothing', async () => {
     const dataDir = tempDir();
     // A short tick, so the switch below is read before the server stops.
-    let server = await startServer({ TICK_MS: '200' }, { dataDir });
+    let server = await startServer({ ...pinnedClock(clock), TICK_MS: '200' }, { dataDir });
     try {
       await clearSeed(server);
       // About the plan: Flow speaking up is switched off, as the tick has seen before it stops. With it
@@ -176,7 +180,7 @@ describe('restarting and upgrading', () => {
       await server.api('/profile', { method: 'PUT', body: { values: { 'nudge.enabled': false } } });
       for (const title of ['One', 'Two', 'Three']) await post(server, '/tasks', { title, duration_minutes: 60 });
       // A repeating event that slides out of the way (topped up on every replan) and a fixed one-off.
-      const tomorrow = new Date(Date.now() + 24 * H).setUTCHours(12, 0, 0, 0);
+      const tomorrow = new Date(clock() + 24 * H).setUTCHours(12, 0, 0, 0);
       await post(server, '/events', { title: 'Lunch walk', start_ts: tomorrow, end_ts: tomorrow + 30 * MIN, repeat: { freq: 'daily', until: new Date(tomorrow + 5 * 24 * H).toISOString().slice(0, 10) } });
       await post(server, '/events', { title: 'Dentist', start_ts: tomorrow + 3 * H, end_ts: tomorrow + 4 * H });
       await waitFor(() => !armed(dataDir), { what: 'the tick to see the switch' });
@@ -187,7 +191,7 @@ describe('restarting and upgrading', () => {
       const watcher = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
       const version = () => watcher.pragma('data_version', { simple: true });
       const v0 = version();
-      server = await startServer({}, { dataDir });
+      server = await startServer({ ...pinnedClock(clock) }, { dataDir });
       assert.equal(version(), v0, 'starting up (and its replan) wrote nothing');
       const reads = [];
       for (let i = 0; i < 20; i++) reads.push((await server.api('/schedule')).data);
@@ -207,7 +211,7 @@ describe('restarting and upgrading', () => {
     const db = new Database(path.join(dataDir, 'flow.db'));
     legacySchema(db);
     db.prepare("INSERT INTO settings (key, value) VALUES ('seeded', '1')").run();
-    const now = Date.now();
+    const now = clock();
     db.prepare("INSERT INTO tasks (id, title, duration_minutes, min_chunk_minutes, status, category, created_at) VALUES ('old-task', 'Carried over', 60, 30, 'todo', 'work', ?)").run(now);
     // The next weekday at 10:00 (UTC, the test server's zone), inside the default working hours.
     const day = new Date(now + 24 * H);
@@ -215,7 +219,7 @@ describe('restarting and upgrading', () => {
     const start = day.setUTCHours(10, 0, 0, 0);
     db.prepare("INSERT INTO schedule_blocks (id, task_id, start_ts, end_ts) VALUES ('old-block', 'old-task', ?, ?)").run(start, start + H);
     db.close();
-    const server = await startServer({}, { dataDir });
+    const server = await startServer({ ...pinnedClock(clock) }, { dataDir });
     try {
       const { data } = await server.api('/schedule');
       assert.deepEqual(data.blocks, [{ id: 'old-block', task_id: 'old-task', start_ts: start, end_ts: start + H, seq: 0, kind: 'task', locked: 0, status: 'planned' }]);
@@ -230,7 +234,7 @@ describe('restarting and upgrading', () => {
 
   test('a replan that fails at start-up leaves the stored plan served and is marked for retry', async () => {
     const dataDir = tempDir();
-    let server = await startServer({}, { dataDir });
+    let server = await startServer({ ...pinnedClock(clock) }, { dataDir });
     try {
       await clearSeed(server);
       await post(server, '/tasks', { title: 'Steady', duration_minutes: 60 });
@@ -240,7 +244,7 @@ describe('restarting and upgrading', () => {
       db.prepare("UPDATE tasks SET duration_minutes = 120 WHERE title = 'Steady'").run();
       db.exec("CREATE TRIGGER no_plans BEFORE INSERT ON plans BEGIN SELECT RAISE(ABORT, 'disk is full'); END;");
       db.close();
-      server = await startServer({}, { dataDir });
+      server = await startServer({ ...pinnedClock(clock) }, { dataDir });
       await waitFor(() => /startup replan failed: SqliteError/.test(server.logs.join('')), { what: 'the failure to be logged' });
       assert.deepEqual((await server.api('/schedule')).data, stored);
       await server.stop();
@@ -258,7 +262,7 @@ describe('the tick and the revision', () => {
   const dataDir = tempDir();
   let server;
   before(async () => {
-    server = await startServer({ TICK_MS: '200' }, { dataDir });
+    server = await startServer({ ...pinnedClock(clock), TICK_MS: '200' }, { dataDir });
     await clearSeed(server);
     // These are about the plan. Flow speaking up moves the revision when it says something (API.md
     // §4e.4: nudges.test.js), which a new task's block may call for at any hour: switched off here.
@@ -326,13 +330,13 @@ describe('the tick and the revision', () => {
     const r = await revision();
     // Another connection moves the task's block into the past, as if its time had come and gone.
     const db = new Database(path.join(dataDir, 'flow.db'));
-    const now = Date.now();
+    const now = clock();
     db.prepare('UPDATE schedule_blocks SET start_ts = ?, end_ts = ? WHERE task_id = ?').run(now - 2 * H, now - H, data.task.id);
     db.close();
     const planned = await waitFor(async () => {
       const { data: schedule } = await server.api('/schedule');
       const own = schedule.blocks.filter((b) => b.task_id === data.task.id);
-      return own.length && own.every((b) => b.end_ts > Date.now()) && schedule;
+      return own.length && own.every((b) => b.end_ts > clock()) && schedule;
     }, { what: 'the tick to plan the task again' });
     assert.equal(planned.blocks.filter((b) => b.task_id === data.task.id).reduce((m, b) => m + b.end_ts - b.start_ts, 0), H);
     assert.equal((await server.api('/status')).data.plan.reason, 'tick');
@@ -343,7 +347,7 @@ describe('the tick and the revision', () => {
 
 describe('the revision behind a sign-in', () => {
   let server;
-  before(async () => { server = await startServer({ APP_PASSWORD: 'revision-test' }); });
+  before(async () => { server = await startServer({ ...pinnedClock(clock), APP_PASSWORD: 'revision-test' }); });
   after(() => server?.stop());
 
   test('the revision needs a sign-in', async () => {
@@ -356,9 +360,9 @@ describe('hard deadlines over HTTP', () => {
   let server;
   // Every hour of every day: what fits depends only on the tasks and events of the test.
   const ALL_DAY = Object.fromEntries(DAYS.map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
-  const quarter = () => Math.ceil(Date.now() / (15 * MIN)) * 15 * MIN;
+  const quarter = () => Math.ceil(clock() / (15 * MIN)) * 15 * MIN;
   beforeEach(async () => {
-    server = await startServer();
+    server = await startServer(pinnedClock(clock));
     await clearSeed(server);
     await server.api('/settings', { method: 'PUT', body: { workHours: ALL_DAY, personalHours: ALL_DAY } });
   });
@@ -366,7 +370,7 @@ describe('hard deadlines over HTTP', () => {
 
   test('a task that cannot fit before its hard deadline is reported with reasons and an option', async () => {
     const t0 = quarter();
-    const { data: meeting } = await post(server, '/events', { title: 'Board meeting', start_ts: Date.now() - MIN, end_ts: t0 + 2 * H });
+    const { data: meeting } = await post(server, '/events', { title: 'Board meeting', start_ts: clock() - MIN, end_ts: t0 + 2 * H });
     const { data } = await post(server, '/tasks', { title: 'Report', duration_minutes: 180, deadline_ts: t0 + 3 * H, deadline_kind: 'hard' });
     const issues = data.schedule.issues.filter((i) => i.task_id === data.task.id);
     assert.equal(issues.length, 1);
@@ -396,7 +400,7 @@ describe('hard deadlines over HTTP', () => {
 
   test('CASE 5 over HTTP: work reported during a block is counted once', async () => {
     const dataDir = tempDir();
-    const own = await startServer({}, { dataDir });
+    const own = await startServer({ ...pinnedClock(clock) }, { dataDir });
     try {
       await clearSeed(own);
       await own.api('/settings', { method: 'PUT', body: { workHours: ALL_DAY, personalHours: ALL_DAY } });
@@ -413,7 +417,7 @@ describe('hard deadlines over HTTP', () => {
       const blocks = res.data.schedule.blocks.filter((b) => b.task_id === data.task.id);
       const reported = Math.floor(res.data.task.done_at / MIN) * MIN;
       assert.deepEqual(blocks.map((b) => [b.start_ts, b.end_ts]), [[started, reported + H]], 'the block runs on for the hour that is left');
-      assert.ok(reported + H > Date.now(), 'and ends after now');
+      assert.ok(reported + H > clock(), 'and ends after now');
       assert.deepEqual(res.data.schedule.issues, [], '60 done, 60 to come before the deadline');
       // Reported again without a change of minutes: nothing moves.
       const same = await own.api(`/tasks/${data.task.id}`, { method: 'PATCH', body: { title: 'Write it', done_minutes: 60 } });
@@ -464,7 +468,7 @@ describe('pinning and asking for a replan', () => {
   const replanNow = (body) => server.api('/schedule/replan', { method: 'POST', body });
   const blockOf = (schedule, taskId) => schedule.blocks.find((b) => b.task_id === taskId);
   before(async () => {
-    server = await startServer({}, { dataDir });
+    server = await startServer({ ...pinnedClock(clock) }, { dataDir });
     await clearSeed(server);
     await server.api('/settings', { method: 'PUT', body: { workHours: ALL_DAY, personalHours: ALL_DAY } });
   });
@@ -530,7 +534,7 @@ describe('pinning and asking for a replan', () => {
     const { b, blockB } = await backToBack();
     await pin(blockB.id, true);
     await server.stop();
-    server = await startServer({}, { dataDir });
+    server = await startServer({ ...pinnedClock(clock) }, { dataDir });
     assert.deepEqual(blockOf((await server.api('/schedule')).data, b.id), { ...blockB, locked: 1 });
   });
 
@@ -583,7 +587,7 @@ describe('pinning and asking for a replan', () => {
 describe('a write whose replan fails', () => {
   test('is answered as saved, with the stored plan, and the tick plans it', async () => {
     const dataDir = tempDir();
-    const server = await startServer({ TICK_MS: '200' }, { dataDir });
+    const server = await startServer({ ...pinnedClock(clock), TICK_MS: '200' }, { dataDir });
     try {
       await clearSeed(server);
       const { data } = await post(server, '/tasks', { title: 'Saved', duration_minutes: 60 });
@@ -614,7 +618,7 @@ describe('a write whose replan fails', () => {
 describe('working longer on one day (P5)', () => {
   let server;
   before(async () => {
-    server = await startServer();
+    server = await startServer(pinnedClock(clock));
     await clearSeed(server);
     const hours = Object.fromEntries(DAYS.map((d) => [d, { enabled: true, start: '09:00', end: '17:00' }]));
     assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: hours, personalHours: everyDay(false) } })).status, 200);
@@ -668,17 +672,17 @@ describe('with Flow speaking up on', () => {
 
   test('reading the plan writes nothing to the plan tables', async () => {
     const dataDir = tempDir();
-    let server = await startServer({ TICK_MS: '200' }, { dataDir });
+    let server = await startServer({ ...pinnedClock(clock), TICK_MS: '200' }, { dataDir });
     try {
       await clearSeed(server);
       for (const title of ['One', 'Two', 'Three']) await post(server, '/tasks', { title, duration_minutes: 60 });
-      const tomorrow = new Date(Date.now() + 24 * H).setUTCHours(12, 0, 0, 0);
+      const tomorrow = new Date(clock() + 24 * H).setUTCHours(12, 0, 0, 0);
       await post(server, '/events', { title: 'Lunch walk', start_ts: tomorrow, end_ts: tomorrow + 30 * MIN, repeat: { freq: 'daily', until: new Date(tomorrow + 5 * 24 * H).toISOString().slice(0, 10) } });
       await post(server, '/events', { title: 'Dentist', start_ts: tomorrow + 3 * H, end_ts: tomorrow + 4 * H });
       await waitFor(() => armed(dataDir), { what: 'a pass' });
       await server.stop();
       const before = planTables(dataDir);
-      server = await startServer({}, { dataDir });
+      server = await startServer({ ...pinnedClock(clock) }, { dataDir });
       const reads = [];
       for (let i = 0; i < 20; i++) reads.push((await server.api('/schedule')).data);
       for (const r of reads) assert.deepEqual(r, reads[0]);
@@ -692,7 +696,7 @@ describe('with Flow speaking up on', () => {
 
   test('an idle server leaves the plan alone', async () => {
     const dataDir = tempDir();
-    const server = await startServer({ TICK_MS: '200' }, { dataDir });
+    const server = await startServer({ ...pinnedClock(clock), TICK_MS: '200' }, { dataDir });
     try {
       await clearSeed(server);
       await post(server, '/tasks', { title: 'Idle', duration_minutes: 60 });

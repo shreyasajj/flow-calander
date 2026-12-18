@@ -4,9 +4,13 @@
 // `new` gives the pinned now as a string, as it gives the real one unpinned (review L11).
 const at = Number(process.env.FLOW_TEST_NOW);
 if (Number.isFinite(at)) {
-  const started = performance.now();
+  // FLOW_TEST_FROM: the origin of the test's own clock (clock.js runningFrom), on the timer both
+  // processes read alike; without it, the clock starts when this process does.
+  const elapsedOrigin = () => performance.timeOrigin + performance.now();
+  const from = Number(process.env.FLOW_TEST_FROM);
+  const started = Number.isFinite(from) ? from : elapsedOrigin();
   const Real = Date;
-  const now = () => at + Math.floor(performance.now() - started);
+  const now = () => at + Math.floor(elapsedOrigin() - started);
   function Pinned(...args) {
     if (!new.target) return new Real(now()).toString();
     return Reflect.construct(Real, args.length ? args : [now()], new.target);

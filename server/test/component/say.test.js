@@ -9,6 +9,10 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { startServer, clearSeed, waitFor } from '../support/server.js';
 import { startFake } from '../support/fakes.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const PASSWORD = 'say-test-password';
 const CAPTURE_ENV = { CAPTURE_TICK_MS: '150', CAPTURE_RETRY_BASE_MS: '100', CAPTURE_LLM_TIMEOUT_MS: '2000' };
@@ -59,7 +63,7 @@ async function token(scopes) {
 
 before(async () => {
   ollama = await startFake();
-  server = await startServer({ ...CAPTURE_ENV, APP_PASSWORD: PASSWORD }, { dataDir });
+  server = await startServer({ ...pinnedClock(clock), ...CAPTURE_ENV, APP_PASSWORD: PASSWORD }, { dataDir });
   await clearSeed(server);
   await server.api('/settings', { method: 'PUT', body: { ollama: { url: ollama.url, model: 'test-model' } } });
 });
@@ -73,7 +77,7 @@ beforeEach(() => ollama.reset());
 describe('thoughts', () => {
   test('S-20 by voice: a task that cannot fit before its deadline is said so', async () => {
     // Four hours of work due in ninety minutes: wherever it goes, it ends after its deadline.
-    const due = new Date(Date.now() + 90 * 60 * 1000).toISOString().slice(0, 16);
+    const due = new Date(clock() + 90 * 60 * 1000).toISOString().slice(0, 16);
     ollama.on('POST /api/chat', items({ title: 'Write the grant report', duration_minutes: 240, deadline: due, stated: ['title', 'deadline', 'duration_minutes'] }));
     const { data } = await sayIt({ text: 'write the grant report, four hours, due in ninety minutes', source: 'voice', wait_ms: 3000 });
     assert.equal(data.capture.status, 'processed');
@@ -168,7 +172,7 @@ describe('thoughts', () => {
 
 describe('commands', () => {
   test('"what\'s my plan today" is answered from the calendar without asking the model', async () => {
-    const now = Date.now();
+    const now = clock();
     const { data: created } = await server.api('/events', { method: 'POST', body: { title: 'Call with the landlord', start_ts: now - 5 * MIN, end_ts: now + 5 * MIN } });
     const { status, data } = await sayIt({ text: "Flow, what's my plan today?", source: 'home_assistant' });
     assert.equal(status, 200);
@@ -218,9 +222,9 @@ describe('commands', () => {
 
   test('answered questions are pruned after a week; thoughts are kept', async () => {
     const DAY = 24 * 60 * MIN;
-    const old = Date.now() - 8 * DAY;
+    const old = clock() - 8 * DAY;
     const question = await sayIt({ text: 'what do i have next', captured_at: old });
-    const recent = await sayIt({ text: 'what is up next', captured_at: Date.now() - DAY });
+    const recent = await sayIt({ text: 'what is up next', captured_at: clock() - DAY });
     const thought = await sayIt({ text: 'an old thought from last week', captured_at: old, wait_ms: 0 });
     assert.equal(question.status, 200);
     assert.equal(thought.status, 201);
@@ -302,7 +306,7 @@ describe('questions (P5)', () => {
   });
 
   test('"why" explains the recommendation that "what should I do now" just gave', async () => {
-    const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Explained', duration_minutes: 60, deadline_ts: Date.now() + 26 * 60 * MIN, deadline_kind: 'hard' } });
+    const { data: created } = await server.api('/tasks', { method: 'POST', body: { title: 'Explained', duration_minutes: 60, deadline_ts: clock() + 26 * 60 * MIN, deadline_kind: 'hard' } });
     const what = (await sayIt({ text: 'what should I do now' })).data.results[0].data.next_action;
     const why = (await sayIt({ text: 'why that' })).data;
     assert.equal(why.results[0].topic, 'why');
@@ -423,7 +427,7 @@ describe('the day starts (P4 Task 14)', () => {
   test('"I\'m awake" through /say starts the day and replans it', async () => {
     // The plan below is made and then kept by the start's replan: not across a quarter hour, where
     // the planner's grid moves under it. Close to one, wait it out.
-    const toQuarter = 15 * MIN - (Date.now() % (15 * MIN));
+    const toQuarter = 15 * MIN - (clock() % (15 * MIN));
     if (toQuarter < 10_000) await new Promise((resolve) => setTimeout(resolve, toQuarter + 100));
     const { data: profile } = await server.api('/profile');
     assert.equal((await server.api('/profile', { method: 'PUT', body: { version: profile.version, values: { day_shape: true } } })).status, 200);
@@ -441,7 +445,7 @@ describe('the day starts (P4 Task 14)', () => {
     // ordinary one and keeps it (a start that drops work is covered in the unit tests).
     const { data: schedule } = await server.api('/schedule');
     assert.deepEqual([data.schedule_changes.plan_id, schedule.planId], [planned.planId, planned.planId]);
-    for (const b of schedule.blocks) assert.ok(b.start_ts >= Date.now() - 15 * MIN, 'nothing before the start');
+    for (const b of schedule.blocks) assert.ok(b.start_ts >= clock() - 15 * MIN, 'nothing before the start');
     assert.equal(modelAsked("I'm awake"), false, 'the model was not asked');
     // Said again: when the day started, and nothing written.
     await quietInbox();

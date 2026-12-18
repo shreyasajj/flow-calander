@@ -6,6 +6,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startServer, clearSeed } from '../support/server.js';
+import { pinnedClock, runningFrom, MONDAY_9 } from '../support/clock.js';
+
+// The test's own clock: every server of this file starts at its reading (a Monday, 9:00 UTC).
+const clock = runningFrom(MONDAY_9);
 
 const H = 60 * 60 * 1000;
 const DAY = 24 * H;
@@ -17,11 +21,11 @@ const post = (p, body) => server.api(p, { method: 'POST', body });
 const del = (p) => server.api(p, { method: 'DELETE' });
 /** Hour of day of `ts` in `tz`. */
 const hourIn = (ts, tz) => Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(ts));
-const today = () => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
+const today = () => { const d = new Date(clock()); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
 const everyDay = (start, end) => Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start, end }]));
 
 before(async () => {
-  server = await startServer({}, { dataDir });
+  server = await startServer({ ...pinnedClock(clock) }, { dataDir });
   await clearSeed(server);
   await put({ workHours: everyDay('09:00', '17:00') });
 });
@@ -75,7 +79,7 @@ describe('time zone', () => {
     const { data: call } = await post('/events', { title: 'Call', start_ts: start + 6 * H, end_ts: start + 7 * H });
     await put({ timeZone: 'America/New_York' });
     const events = (await server.api('/events')).data;
-    const future = events.filter((e) => e.series_id === gym.event.series_id && e.start_ts > Date.now());
+    const future = events.filter((e) => e.series_id === gym.event.series_id && e.start_ts > clock());
     assert.ok(future.length >= 89);
     assert.ok(future.every((e) => hourIn(e.start_ts, 'America/New_York') === 7), 'gym is still at 7 AM, now New York time');
     assert.equal(events.find((e) => e.id === call.event.id).start_ts, start + 6 * H);
@@ -101,7 +105,7 @@ describe('time zone', () => {
   test('the zone is kept across restarts', async () => {
     await put({ timeZone: 'Asia/Tokyo' });
     await server.stop();
-    server = await startServer({}, { dataDir });
+    server = await startServer({ ...pinnedClock(clock) }, { dataDir });
     const { data } = await post('/tasks', { title: 'After restart', duration_minutes: 60 });
     const start = hourIn(data.schedule.blocks[0].start_ts, 'Asia/Tokyo');
     assert.ok(start >= 9 && start < 17, `block starts at ${start}:00 Tokyo time`);
@@ -109,7 +113,7 @@ describe('time zone', () => {
   });
 
   test('without TZ set, the server starts in its machine\'s zone', async () => {
-    const bare = await startServer({ TZ: '' });
+    const bare = await startServer({ ...pinnedClock(clock), TZ: '' });
     try {
       const { data } = await bare.api('/settings');
       assert.equal(typeof data.timeZone, 'string');
@@ -129,7 +133,7 @@ describe('time zone', () => {
     assert.equal(standup.event.zone, 'UTC', 'the zone it was made in');
     await put({ timeZone: 'America/New_York' });
     const events = (await server.api('/events')).data;
-    const future = (id) => events.filter((e) => e.series_id === id && e.start_ts > Date.now());
+    const future = (id) => events.filter((e) => e.series_id === id && e.start_ts > clock());
     assert.ok(future(gym.event.series_id).length >= 89);
     assert.ok(future(gym.event.series_id).every((e) => hourIn(e.start_ts, 'America/New_York') === 7), 'the gym follows you');
     assert.ok(future(standup.event.series_id).length >= 89);
@@ -171,7 +175,7 @@ describe('time zone', () => {
     const first = (await server.api('/events')).data.find((e) => e.series_id === data.event.series_id);
     const res = await server.api(`/events/${first.id}`, { method: 'PATCH', body: { title: 'Weekly sync', start_ts: first.start_ts + 11 * H, end_ts: first.end_ts + 11 * H, scope: 'series' } });
     assert.equal(res.status, 200);
-    const occ = (await server.api('/events')).data.filter((e) => e.series_id === data.event.series_id && e.start_ts > Date.now());
+    const occ = (await server.api('/events')).data.filter((e) => e.series_id === data.event.series_id && e.start_ts > clock());
     assert.ok(occ.length >= 10);
     for (const e of occ) {
       assert.equal(new Date(e.start_ts).getUTCDay(), 1, 'still on Mondays, UTC');
@@ -189,12 +193,12 @@ describe('time zone', () => {
     // What the event form sent before this phase: no keep_zone.
     const res = await server.api(`/events/${first.id}`, { method: 'PATCH', body: { title: 'Standup (renamed)', start_ts: first.start_ts, end_ts: first.end_ts, repeat: first.repeat, fixed: true, scope: 'series' } });
     assert.equal(res.status, 200);
-    const occ = (await server.api('/events')).data.filter((e) => e.series_id === data.event.series_id && e.start_ts > Date.now());
+    const occ = (await server.api('/events')).data.filter((e) => e.series_id === data.event.series_id && e.start_ts > clock());
     assert.ok(occ.every((e) => e.keep_zone === 1 && e.zone === 'UTC' && hourIn(e.start_ts, 'UTC') === 9 && e.title === 'Standup (renamed)'));
     // Switching it off makes it a routine on the new local clock from then on.
     const off = await server.api(`/events/${occ[0].id}`, { method: 'PATCH', body: { title: 'Standup', scope: 'series', keep_zone: false } });
     assert.equal(off.status, 200);
-    const routine = (await server.api('/events')).data.filter((e) => e.series_id === data.event.series_id && e.start_ts > Date.now());
+    const routine = (await server.api('/events')).data.filter((e) => e.series_id === data.event.series_id && e.start_ts > clock());
     assert.ok(routine.every((e) => e.keep_zone === 0 && e.zone === null));
     await del(`/events/${routine[0].id}?scope=series`);
   });
