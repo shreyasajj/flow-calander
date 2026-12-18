@@ -1,0 +1,225 @@
+// Component: where an event is, and the way there remembered for it (Phase 12a), over HTTP on a real
+// server whose clock is pinned (support/clock.js) and whose hours are open all day. Imported events
+// are written beside the server as a sync leaves them (the calendar's text, nothing typed).
+import { describe, test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { startServer, clearSeed, quiet } from '../support/server.js';
+import { pinnedClock } from '../support/clock.js';
+import { UNREACHABLE } from '../support/fakes.js';
+
+const MIN = 60 * 1000;
+const H = 60 * MIN;
+/** Monday 7 January 2030, 8 AM UTC, running on. */
+const AT = Date.UTC(2030, 0, 7, 8);
+const DENTAL = 'Greenway Dental, 4 Mill Lane, Anytown';
+const DENTAL_KEY = 'greenway dental, 4 mill lane, anytown';
+const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+const every = (start, end) => Object.fromEntries(WEEK.map((d) => [d, { enabled: true, start, end }]));
+
+let server;
+const besideIt = (fn) => {
+  const db = new Database(path.join(server.dataDir, 'flow.db'));
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+};
+let n = 0;
+/** An imported event, as a sync leaves it: the calendar's location, nothing typed. → its id */
+const imported = (title, start, location) => {
+  const id = `imp${++n}`;
+  besideIt((db) => db.prepare(`INSERT INTO events (id, title, start_ts, end_ts, color, created_at, source_id, external_uid, location)
+    VALUES (?, ?, ?, ?, '#636e72', 1, 'cal', ?, ?)`).run(id, title, start, start + H, `${id}:${start}`, location));
+  return id;
+};
+const row = (id) => besideIt((db) => db.prepare('SELECT * FROM events WHERE id = ?').get(id));
+const places = () => besideIt((db) => db.prepare('SELECT key, label, before_minutes, after_minutes FROM places ORDER BY key').all());
+const patch = (id, body) => server.api(`/events/${id}`, { method: 'PATCH', body });
+const post = (body) => server.api('/events', { method: 'POST', body });
+const travelOf = (e) => [e.travel_before_minutes, e.travel_after_minutes, e.travel_set];
+
+before(async () => {
+  server = await startServer(pinnedClock(AT));
+  await clearSeed(server);
+  assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('00:00', '24:00') } })).status, 200);
+  besideIt((db) => db.prepare("INSERT INTO calendar_sources (id, name, type, url, created_at) VALUES ('cal', 'Mine', 'ics', ?, 1)").run(`${UNREACHABLE}/feed.ics`));
+});
+after(async () => {
+  await server?.stop();
+});
+beforeEach(async () => {
+  besideIt((db) => {
+    db.prepare('DELETE FROM places').run();
+    db.prepare('DELETE FROM events').run();
+    db.prepare("DELETE FROM profile WHERE key = 'places.enabled'").run();
+  });
+});
+
+describe('giving an event its travel teaches the place (the table of Teaching)', () => {
+  test('the first statement at a place says learned and how many other events now have it', async () => {
+    const first = imported('Dentist', AT + 26 * H, DENTAL);
+    const second = imported('Dentist', AT + 26 * H + 7 * 24 * H, 'greenway dental, 4 mill lane, anytown');
+    imported('Dentist', AT + 26 * H + 14 * 24 * H, `  ${DENTAL}.`);
+    const { status, data } = await patch(first, { travel_before_minutes: 40, travel_after_minutes: 30 });
+    assert.equal(status, 200);
+    assert.deepEqual(data.place, { key: DENTAL_KEY, label: DENTAL, before_minutes: 40, after_minutes: 30, learned: true, also: 2,
+      said: 'Flow will allow 40 minutes to get to ‘Greenway Dental, 4 Mill Lane, Anytown’ from now on. 2 other events now have it.' });
+    assert.deepEqual(travelOf(row(first)), [40, 30, 1]);
+    assert.deepEqual(places(), [{ key: DENTAL_KEY, label: DENTAL, before_minutes: 40, after_minutes: 30 }]);
+    // The others go by it at once, with nothing copied onto them.
+    assert.deepEqual(travelOf(row(second)), [0, 0, 0]);
+    const listed = (await server.api('/events')).data.find((e) => e.id === second);
+    assert.deepEqual(listed.way, { before_minutes: 40, after_minutes: 30, from: 'place', label: DENTAL, known: true });
+    assert.deepEqual([listed.travel_before_minutes, listed.travel_after_minutes, listed.travel_set, listed.location], [0, 0, 0, 'greenway dental, 4 mill lane, anytown']);
+    await quiet(server);
+  });
+
+  test('a second, different statement stays the event\'s and says differs; the same numbers do not', async () => {
+    const a = imported('Dentist', AT + 26 * H, DENTAL);
+    const b = imported('Dentist', AT + 50 * H, DENTAL);
+    await patch(a, { travel_before_minutes: 40, travel_after_minutes: 30 });
+    const { data } = await patch(b, { travel_before_minutes: 60, travel_after_minutes: 30 });
+    assert.deepEqual(data.place, { key: DENTAL_KEY, label: DENTAL, before_minutes: 40, after_minutes: 30, learned: false, differs: true,
+      offer: 'Use 60 minutes for every event at ‘Greenway Dental, 4 Mill Lane, Anytown’' });
+    assert.deepEqual(travelOf(row(b)), [60, 30, 1]);
+    assert.deepEqual(places(), [{ key: DENTAL_KEY, label: DENTAL, before_minutes: 40, after_minutes: 30 }], 'the place keeps its own');
+    const c = imported('Dentist', AT + 74 * H, DENTAL);
+    const same = await patch(c, { travel_set: true, travel_before_minutes: 40, travel_after_minutes: 30 });
+    assert.deepEqual(same.data.place, { key: DENTAL_KEY, label: DENTAL, before_minutes: 40, after_minutes: 30, learned: false, differs: false });
+    await quiet(server);
+  });
+
+  test('a statement with no location, or one that is not a place, is the event\'s alone', async () => {
+    const none = imported('Standup', AT + 26 * H, null);
+    const online = imported('Sync', AT + 28 * H, 'https://meet.example/abc');
+    const home = imported('Plumber', AT + 30 * H, 'Home');
+    for (const id of [none, online, home]) {
+      const { data } = await patch(id, { travel_before_minutes: 15 });
+      assert.equal(data.place, undefined);
+      assert.deepEqual(travelOf(row(id)), [15, 0, 1]);
+    }
+    assert.deepEqual(places(), []);
+    await quiet(server);
+  });
+
+  test('travel_set false gives the event back to its place', async () => {
+    const a = imported('Dentist', AT + 26 * H, DENTAL);
+    const b = imported('Dentist', AT + 50 * H, DENTAL);
+    await patch(a, { travel_before_minutes: 40, travel_after_minutes: 30 });
+    await patch(b, { travel_before_minutes: 0, travel_after_minutes: 0, travel_set: true });
+    assert.deepEqual((await server.api('/events')).data.find((e) => e.id === b).way, { before_minutes: 0, after_minutes: 0, from: null, label: DENTAL, known: true }, 'stated as none');
+    const { data } = await patch(b, { travel_set: false });
+    assert.equal(data.place, undefined);
+    assert.deepEqual(travelOf(row(b)), [0, 0, 0]);
+    assert.deepEqual(data.event.way, { before_minutes: 40, after_minutes: 30, from: 'place', label: DENTAL, known: true });
+    assert.equal((await patch(b, { travel_set: 'yes' })).status, 400);
+    await quiet(server);
+  });
+
+  test('an older page\'s save of an untouched event states nothing, for an event with a remembered way and for one without (PL15)', async () => {
+    const taught = imported('Dentist', AT + 26 * H, DENTAL);
+    await patch(taught, { travel_before_minutes: 40, travel_after_minutes: 30 });
+    const remembered = imported('Dentist', AT + 50 * H, DENTAL);
+    const unknown = imported('Physio', AT + 52 * H, 'Riverside Physio, Unit 3');
+    for (const id of [remembered, unknown]) {
+      const before = row(id);
+      const was = places();
+      // What a page from before this phase sends on every save: both stored numbers, and its version.
+      const { status, data } = await patch(id, { travel_before_minutes: before.travel_before_minutes, travel_after_minutes: before.travel_after_minutes, version: before.version });
+      assert.equal(status, 200);
+      assert.equal(data.place, undefined);
+      assert.deepEqual(travelOf(row(id)), travelOf(before));
+      assert.deepEqual(places(), was);
+    }
+    assert.deepEqual((await server.api('/events')).data.find((e) => e.id === remembered).way.from, 'place');
+    // The same for an event Flow owns, saved with every field it had.
+    const own = (await post({ title: 'Lunch', start_ts: AT + 28 * H, end_ts: AT + 29 * H, location: DENTAL })).data.event;
+    const { data } = await patch(own.id, { title: own.title, start_ts: own.start_ts, end_ts: own.end_ts, color: own.color, travel_before_minutes: 0, travel_after_minutes: 0, version: own.version });
+    assert.equal(data.journal, null, 'saved as stored: nothing written');
+    assert.deepEqual(travelOf(row(own.id)), [0, 0, 0]);
+    await quiet(server);
+  });
+
+  test('the same statement replayed teaches once; a stale version teaches nothing (PL13)', async () => {
+    const a = imported('Dentist', AT + 26 * H, DENTAL);
+    const version = row(a).version;
+    const first = await patch(a, { travel_before_minutes: 40, travel_after_minutes: 30, version });
+    assert.equal(first.data.place.learned, true);
+    const again = await patch(a, { travel_before_minutes: 40, travel_after_minutes: 30 });
+    assert.equal(again.data.place, undefined, 'the same numbers again state nothing');
+    assert.equal(places().length, 1);
+    const b = imported('Review', AT + 28 * H, 'Harbour Offices, Room 2');
+    const stale = await patch(b, { travel_before_minutes: 20, version: row(b).version + 1 });
+    assert.equal(stale.status, 409);
+    assert.deepEqual(places().map((p) => p.key), [DENTAL_KEY]);
+    assert.deepEqual(travelOf(row(b)), [0, 0, 0]);
+    await quiet(server);
+  });
+});
+
+describe('an event Flow owns: Where, and an undo', () => {
+  test('a location is stored cleaned; setting it leaves travel_set as it was', async () => {
+    const { data } = await post({ title: 'Review', start_ts: AT + 26 * H, end_ts: AT + 27 * H, location: '  Harbour Offices,\n Room 2 ' });
+    assert.equal(data.event.location, 'Harbour Offices, Room 2');
+    assert.equal(data.place, undefined, 'no travel stated: nothing taught');
+    const changed = await patch(data.event.id, { location: 'Room 2' });
+    assert.deepEqual([changed.data.event.location, changed.data.event.travel_set], ['Room 2', 0]);
+    const cleared = await patch(data.event.id, { location: '' });
+    assert.equal(cleared.data.event.location, null);
+    assert.equal((await patch(data.event.id, { location: 7 })).status, 400);
+    assert.equal((await post({ title: 'x', start_ts: AT + 30 * H, end_ts: AT + 31 * H, location: ['Room 2'] })).status, 400);
+    await quiet(server);
+  });
+
+  test('an event made with Where and travel teaches the place; the undo of the act that taught takes the place back, and the other events lose the way', async () => {
+    const other = imported('Dentist', AT + 50 * H, DENTAL);
+    const { data } = await post({ title: 'Dentist', start_ts: AT + 26 * H, end_ts: AT + 27 * H, location: DENTAL, travel_before_minutes: 40, travel_after_minutes: 30 });
+    assert.equal(data.place.learned, true);
+    assert.equal(data.place.also, 1);
+    assert.equal(data.event.travel_set, 1);
+    assert.equal((await server.api('/events')).data.find((e) => e.id === other).way.from, 'place');
+    assert.ok(data.journal.undoable);
+    assert.equal((await server.api(`/journal/${data.journal.id}/undo`, { method: 'POST' })).status, 200);
+    assert.deepEqual(places(), []);
+    assert.equal(row(data.event.id), undefined);
+    assert.deepEqual((await server.api('/events')).data.find((e) => e.id === other).way, { before_minutes: 0, after_minutes: 0, from: null, label: null, known: false });
+    // Taught by a change of an event Flow owns: its undo takes the place back and the event's numbers.
+    const made = (await post({ title: 'Dentist', start_ts: AT + 26 * H, end_ts: AT + 27 * H, location: DENTAL })).data.event;
+    const taught = await patch(made.id, { travel_before_minutes: 45, travel_after_minutes: 30 });
+    assert.equal(taught.data.place.learned, true);
+    await server.api(`/journal/${taught.data.journal.id}/undo`, { method: 'POST' });
+    assert.deepEqual(places(), []);
+    assert.deepEqual(travelOf(row(made.id)), [0, 0, 0]);
+    await quiet(server);
+  });
+
+  test('location on an imported event is refused; on a repeat it is not stored', async () => {
+    const a = imported('Dentist', AT + 26 * H, DENTAL);
+    const refused = await patch(a, { location: 'Elsewhere' });
+    assert.deepEqual([refused.status, refused.data.error], [400, 'Synced events are managed by their calendar feed']);
+    assert.equal(row(a).location, DENTAL);
+    const repeat = await post({ title: 'Gym', start_ts: AT + 26 * H, end_ts: AT + 27 * H, location: 'Hillcrest School Hall', repeat: { freq: 'weekly' } });
+    assert.equal(repeat.status, 200);
+    assert.equal(repeat.data.event.location, null);
+    const one = await patch(repeat.data.event.id, { location: 'Hillcrest School Hall', title: 'Gym (moved)' });
+    assert.equal(one.status, 200);
+    assert.equal(row(one.data.event.id).location, null);
+    await quiet(server);
+  });
+
+  test('with the switch off a location sent is not stored, and a statement teaches nothing', async () => {
+    assert.equal((await server.api('/profile', { method: 'PUT', body: { values: { 'places.enabled': false } } })).status, 200);
+    const { data } = await post({ title: 'Dentist', start_ts: AT + 26 * H, end_ts: AT + 27 * H, location: DENTAL, travel_before_minutes: 40 });
+    assert.equal(data.event.location, null);
+    assert.equal(data.place, undefined);
+    const a = imported('Dentist', AT + 50 * H, DENTAL);
+    const taught = await patch(a, { travel_before_minutes: 40 });
+    assert.equal(taught.data.place, undefined);
+    assert.deepEqual(travelOf(row(a)), [40, 0, 1]);
+    assert.deepEqual(places(), []);
+    await quiet(server);
+  });
+});

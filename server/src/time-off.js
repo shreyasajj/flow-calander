@@ -11,8 +11,9 @@ const TIME_OFF_COLOR = '#0984e3';
 
 /** Insert a one-off event Flow owns (POST /api/events, and time taken off). */
 export function insertEvent(db, event) {
-  db.prepare(`INSERT INTO events (id, title, start_ts, end_ts, color, created_at, updated_at, version, travel_before_minutes, travel_after_minutes)
-    VALUES (@id, @title, @start_ts, @end_ts, @color, @created_at, @updated_at, @version, @travel_before_minutes, @travel_after_minutes)`).run(event);
+  db.prepare(`INSERT INTO events (id, title, start_ts, end_ts, color, created_at, updated_at, version, travel_before_minutes, travel_after_minutes, travel_set, location)
+    VALUES (@id, @title, @start_ts, @end_ts, @color, @created_at, @updated_at, @version, @travel_before_minutes, @travel_after_minutes, @travel_set, @location)`)
+    .run({ travel_set: 0, location: null, ...event });
 }
 
 /**
