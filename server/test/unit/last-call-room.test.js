@@ -23,7 +23,17 @@ process.env.TZ = 'UTC';
 //   LC4  one question when it holds: a question asked at the probe whose what-if meets the date from
 //        there is answered `holds` (judged only once such a question exists);
 //   LC5  the twin: the same passes read with every planned start set to null leave as many give-ups
-//        untold (with the question absent the two readings are one).
+//        untold (with the question absent the two readings are one);
+//   LC6  a call said "now" is true (Phase 13): (a) the stored plan covers what is left as the planner
+//        counts it (planCoversLeft, exact); (b) from the first grid step after now the what-if does not
+//        meet the date; (c) firm: not even with the other tasks' blocks let go (but for pins and what has
+//        begun), and level 3; not firm: level 2, and let go it does meet, or the pass had no plan left
+//        (not judged); (d) no session holds the task.
+// Phase 13 measured the question again (L3: asked once the task's planned start is within 45 minutes or
+// has begun): 45 untold, none unexplained, LC2 to LC6 held; it was not built, because an existing test
+// failed (scheduler.test.js, a dated task whose block begins now and whose date has no room left gets
+// no last call at all: the planner's moment is now, answered "confirmed" at now, and no row is formed
+// for a moment that is not ahead). LC1 stays the known count.
 // Also: no row of obligationsOf differs from the rows read before E3 (a digest per case, stored).
 // A run is cheap only while it is far from its moment: far from both the task's planned start and its
 // quick latest start (more than FAR), the facts are read once an hour, not every 15 minutes (nothing
@@ -33,7 +43,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { scenario } from '../support/plan-corpus.js';
+import { scenario, planCoversLeft } from '../support/plan-corpus.js';
 import { ledger, NOT_JUDGED } from '../support/ledger.js';
 import { planSchedule, GRID_MS } from '../../src/plan.js';
 import { obligationsOf } from '../../src/obligations.js';
@@ -54,17 +64,20 @@ const FIELDS = { hard: 0.5, earliest: 0.15, done: 0.15 };
 const MISSES = new Set(['hard_deadline_miss', 'window_too_small']);
 const DIGESTS = new URL('./fixtures/last-call-obligations.json', import.meta.url);
 const L = ledger();
-const TALLIES = ['cases', 'runs', 'passes', 'runs the plan gave up', 'said now', 'calls confirmed'];
+const TALLIES = ['cases', 'runs', 'passes', 'runs the plan gave up', 'said now', 'said now, firm', 'said now, not firm for want of a plan', 'calls confirmed'];
 /** LC5: LC1's failures with the question switched off, measured on the tree before E3 (M-E3 d). */
 const BEFORE = UNTOLD;
 const ceilGrid = (t) => Math.ceil(t / GRID_MS) * GRID_MS;
 const meets = (row) => row && (row.state === 'protected' || row.state === 'due_to_start');
 const inPopulation = (o, now) => o.deadline_kind === 'hard' && meets(o) && o.latest_start !== null && o.latest_start > now && o.remaining_minutes > 0;
 
-/** The test's own what-if: does `task`, not started before `from`, meet its date (the stored blocks kept, as the planner keeps them)? */
-function meetsFrom(input, plan, task, from) {
+/**
+ * The test's own what-if: does `task`, not started before `from`, meet its date (the stored blocks kept,
+ * as the planner keeps them; `released`: the other tasks' blocks let go, but for pins and what has begun)?
+ */
+function meetsFrom(input, plan, task, from, released = false) {
   const tasks = input.tasks.map((t) => (t.id === task.id ? { ...t, earliest_start_ts: Math.max(t.earliest_start_ts ?? from, from) } : t));
-  const kept = (b) => (b.task_id === task.id ? b.start_ts >= from : true);
+  const kept = (b) => (b.task_id === task.id ? b.start_ts >= from : !released || b.locked || b.start_ts < input.now);
   const result = planSchedule({ ...input, tasks, previous: plan.blocks.filter(kept), options: false, makeId: () => 'what-if',
     ...(input.shape ? { previousShape: plan.shape ?? [], previousRelaxed: plan.relaxed ?? [], past: plan.past ?? input.past } : {}) });
   return !result.issues.some((i) => i.task_id === task.id && MISSES.has(i.kind));
@@ -124,9 +137,10 @@ function run(label, input0, plan0, id) {
     const call = callOf(wanted);
     if (callOf(twin)?.due_at <= t) due.twin = true;
     const probe = ceilGrid(t) + AHEAD;
-    const what = (from) => {
-      if (!cache.has(from)) cache.set(from, meetsFrom(input, plan, task, from));
-      return cache.get(from);
+    const what = (from, released = false) => {
+      const k = `${from}:${released}`;
+      if (!cache.has(k)) cache.set(k, meetsFrom(input, plan, task, from, released));
+      return cache.get(k);
     };
     const mine = asked.filter((x) => x.task_id === id);
     if (mine.some((a) => a.why === 'out_of_plans')) outOfPlans = true;
@@ -149,11 +163,34 @@ function run(label, input0, plan0, id) {
     if (!call) continue;
     const moment = call.reason.find((x) => x.term === 'latest_start');
     if (moment.now) L.tally('said now');
+    if (moment.now && moment.firm) L.tally('said now, firm');
     L.check('LC2 never stated loosely', label, () => {
       if (call.estimated || moment.now) return NOT_JUDGED;
       L.tally('calls confirmed');
       assert.ok(what(moment.at), `the call names +${(moment.at - input0.now) / MIN} min, from which the date is not met`);
       assert.ok(!what(moment.at + GRID_MS), `the call names +${(moment.at - input0.now) / MIN} min, and a step later still meets the date`);
+    });
+    L.check('LC6 a call said now is true', label, () => {
+      if (!moment.now) return NOT_JUDGED;
+      const first = ceilGrid(t + 1);
+      const where = `at +${(t - input0.now) / MIN} min`;
+      assert.ok(planCoversLeft(task, plan.blocks, t), `${where}: said now, and the stored plan does not cover what is left`);
+      assert.equal(moment.at, first, `${where}: said now for +${(moment.at - input0.now) / MIN} min, not the first step after now`);
+      assert.ok(!what(first), `${where}: said now, yet from the first step after now the date is met`);
+      assert.ok(facts.session?.task_id !== id, `${where}: said now while a session holds the task`);
+      if (moment.firm) {
+        assert.equal(call.level, 3, `${where}: firm, at level ${call.level}`);
+        assert.ok(!what(first, true), `${where}: said that nothing later fits, yet with the rest let go it fits from the first step after now`);
+        return undefined;
+      }
+      assert.equal(call.level, 2, `${where}: not firm, at level ${call.level}`);
+      // Not firm because the pass had no plan left to ask it with the rest let go: not judged.
+      if (!what(first, true) && asked.some((a) => a.why === 'out_of_plans')) {
+        L.tally('said now, not firm for want of a plan');
+        return NOT_JUDGED;
+      }
+      assert.ok(what(first, true), `${where}: said now, not firm, yet with the rest let go it does not fit from the first step after now`);
+      return undefined;
     });
     if (call.due_at <= t) {
       due.with = true;
@@ -185,6 +222,7 @@ test(`a last call is told in time, over the plan corpus (every ${SEED_STEP}th se
   if (process.env.LC_RECORD_DIGESTS === '1') writeFileSync(DIGESTS, `${JSON.stringify(seen, null, 1)}\n`);
   console.log(`LC1: give-ups untold ${lc1.with.length} by cause ${JSON.stringify(lc1.causes)}:\n${lc1.with.join('\n')}\nthe twin (every planned start unknown) ${lc1.twin.length}`);
   console.log(`tallies: ${JSON.stringify(Object.fromEntries(TALLIES.map((x) => [x, L.count(x)])))}`);
+  console.log(`judged: ${JSON.stringify(Object.fromEntries(L.names().map((x) => [x, L.judged(x)])))}`);
   if (SEED_STEP === 1) L.check('LC1 told in time, but for the known count', 'the corpus', () => assert.ok(lc1.with.length <= UNTOLD, `${lc1.with.length} give-ups untold, more than the ${UNTOLD} known`));
   const broken = L.broken();
   assert.equal(broken.length, 0, `${broken.length} rules break:\n${broken.join('\n')}`);

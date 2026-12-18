@@ -44,6 +44,22 @@ describe('<NudgeLine>', () => {
     expect(within(region).queryByText(/more/)).toBeNull();
   });
 
+  it('a last call said now offers Start first, then Let it slip', async () => {
+    // The server's words for a last call whose moment is now (Phase 13: said once the planner is asked).
+    const n = nudge('n1', {
+      kind: 'last_call', level: 3, title: 'The last moment to start', body: 'Starting now keeps a fixed date. Any later and it does not fit.',
+      detail: 'Starting ‘Report’ now keeps Friday 12 PM. Any later and it does not fit.', reason: [{ term: 'latest_start', at: NOW, now: true, firm: true }], actions: ACTIONS.call,
+    });
+    const { server } = line({ nudge: n, waiting: 1, quiet_until: null }, { 'POST /nudges/answer': { ok: true, already: false, said: 'OK.', nudge: answered(n, 'let_slip') } });
+    const region = screen.getByRole('region', { name: 'Flow says' });
+    expect(within(region).getByText('Starting ‘Report’ now keeps Friday 12 PM. Any later and it does not fit.')).toBeInTheDocument();
+    const buttons = within(region).getAllByRole('button');
+    expect(buttons.map((b) => b.textContent)).toEqual(['Start', 'Let it slip', 'Why?']);
+    expect(buttons[0]).toHaveClass('primary');
+    await userEvent.click(within(region).getByRole('button', { name: 'Let it slip' }));
+    expect(posted(server, '/nudges/answer')).toEqual([{ id: 'n1', verb: 'let_slip', via: 'page' }]);
+  });
+
   it('nothing waiting and no quiet: nothing is shown', () => {
     const { container } = line({ nudge: null, waiting: 0, quiet_until: null });
     expect(container).toBeEmptyDOMElement();

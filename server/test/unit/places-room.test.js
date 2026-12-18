@@ -34,8 +34,8 @@ process.env.TZ = 'UTC';
 // date, so there is no last call and Today says it is short; the last call's own population (hard,
 // protected or due to start, latest start ahead, work left) 50 of 210 (56 of 224), about a quarter. A
 // latest start is the last moment with everything else dropped, said with "about" until confirmed; the
-// last call no longer waits for the quick one when the task's own planned start is near (nudges.js,
-// last-call-room.test.js LC1).
+// planner is asked only once that quick one is near. Asking it once the task's own planned start is near
+// was measured twice (12b E3, Phase 13 L3) and not built (last-call-room.test.js, LC1 a known count).
 // M2: (a) as above; (b) the share whose recommended start is later with, and of those the share where
 // now lies inside a way; (c) the share of wanted leave rows whose level differs; (d) as above. Per task
 // and per row.
