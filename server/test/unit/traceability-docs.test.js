@@ -50,10 +50,16 @@ const requirementTables = all.filter((t) => t.header.length === COLUMNS.length &
 const rows = requirementTables.flatMap((t) => t.rows.map(({ line, cells: c }) => ({ line, ...Object.fromEntries(COLUMNS.map((k, i) => [k, c[i] ?? ''])) })));
 const where = (r) => `${r.ID} (line ${r.line})`;
 
+/** The requirement tables and their rows, as measured (a table or a row added or lost is seen here first). */
+const TABLES = 40;
+const ROWS = 441;
+
 test('the requirement tables are found, each with the nine columns', () => {
-  assert.ok(requirementTables.length >= 39, `${requirementTables.length} tables`);
+  assert.equal(requirementTables.length, TABLES);
   for (const t of requirementTables) assert.deepEqual([t.header[0], ...t.header.slice(4)], [COLUMNS[0], ...COLUMNS.slice(4)]);
-  assert.ok(rows.length > 400, `${rows.length} rows`);
+  assert.equal(rows.length, ROWS);
+  // A table with a Status column that is not read as a requirement table would escape every rule.
+  assert.deepEqual(all.filter((t) => t.header.some((c) => /Status/.test(c)) && !requirementTables.includes(t)).map((t) => t.header.join(' | ')), []);
 });
 
 test('rule 1: every row\'s status starts with one of the six words', () => {
@@ -72,7 +78,7 @@ test('rule 3: every row that is not Implemented says in Proposed change what rem
 });
 
 test('rule 4: every Deferred row says what reopens it', () => {
-  const bad = rows.filter((r) => r.Status.startsWith('Deferred') && !/reopens|trigger/i.test(r['Proposed change']));
+  const bad = rows.filter((r) => r.Status.startsWith('Deferred') && !/reopens/.test(r['Proposed change']));
   assert.deepEqual(bad.map((r) => `${where(r)}: ${r['Proposed change'].slice(0, 60)}`), []);
 });
 
