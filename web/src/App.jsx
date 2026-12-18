@@ -571,24 +571,26 @@ export default function App() {
   }, [noteAsked, authState, settings, canProjects, today]);
   // "Am I forgetting anything?" (8b, `can.loops`): asked to by a link (?do=loops), Today with the answer read.
   // An older server: nothing.
+  // Asked only once Today has been read (it says whether the server can), and taken back once Today
+  // has read it, so that coming back to Today does not read it again (review M6).
   const canLoops = can.loops === true;
   useEffect(() => {
-    if (!loopsAsked || authState !== 'ready' || !settings) return;
+    if (!loopsAsked || authState !== 'ready' || !settings || !today) return;
     setLoopsAsked(false);
     if (!canLoops) return;
     setView('today');
     setLoopsAsk((n) => n + 1);
-  }, [loopsAsked, authState, settings, canLoops]);
+  }, [loopsAsked, authState, settings, today, canLoops]);
   // The last seven days (Phase 11, `can.week`): asked to by a link (?do=week) or by the phone, Today with
   // the brief open and the week read. An older server: nothing, nothing read.
   const canWeek = can.week === true;
   useEffect(() => {
-    if (!weekAsked || authState !== 'ready' || !settings) return;
+    if (!weekAsked || authState !== 'ready' || !settings || !today) return;
     setWeekAsked(false);
     if (!canWeek) return;
     setView('today');
     setWeekAsk((n) => n + 1);
-  }, [weekAsked, authState, settings, canWeek]);
+  }, [weekAsked, authState, settings, today, canWeek]);
   // What the owner said to remember (9a, `can.memory`): the inbox's Remembered tab, Remember this on
   // shared text and on an inbox item, and a project's form lists what is filed under it. Asked to by a
   // link (?do=remember) or by the phone: the tab with its field focused. An older server: none of it,
@@ -806,12 +808,14 @@ export default function App() {
             focusNote={noteFocus}
             canLoops={canLoops}
             loopsAsked={loopsAsk}
+            onLoopsRead={() => setLoopsAsk(0)}
             onOpenProject={(id) => projectMap[id] && setModal({ type: 'project', project: projectMap[id] })}
             canUpkeep={can.upkeep === true}
             canEnergy={can.energy === true}
             undone={undoCount}
             canWeek={canWeek}
             weekAsked={weekAsk}
+            onWeekRead={() => setWeekAsk(0)}
           />
         )}
         {shown === 'calendar' && (

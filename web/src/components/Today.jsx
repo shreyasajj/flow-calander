@@ -270,7 +270,7 @@ function HomeLine({ upkeep, offline, onChanged, undone }) {
 export default function Today({
   today, offline = false, onOpenTask, onStartDay, starting = false, onReset, resetting = false, resetNote = null, canTake = false, onChanged, children,
   canFocus = false, onFocusChanged, canNudges = false, onNudgeAnswered, onOpenNudges, onQuiet, taskMap, canBrief = false, canProjects = false, focusNote = false,
-  canLoops = false, loopsAsked = 0, onOpenProject, canUpkeep = false, canEnergy = false, undone = 0, canWeek = false, weekAsked = 0,
+  canLoops = false, loopsAsked = 0, onLoopsRead, onOpenProject, canUpkeep = false, canEnergy = false, undone = 0, canWeek = false, weekAsked = 0, onWeekRead,
 }) {
   const [startNote, setStartNote] = useState(null);
   const [energyNote, setEnergyNote] = useState(null);
@@ -417,10 +417,10 @@ export default function Today({
       {open && <p className="today-open">{open}</p>}
       {/* From 7b the day in brief (or in review), on asking: an answer, never an alert. */}
       {canBrief && !offline && (
-        <Brief now={now} day={today.day ?? null} canWeek={canWeek} weekAsked={weekAsked} onOpenTask={onOpenTask} onOpenProject={onOpenProject} onChanged={onChanged} />
+        <Brief now={now} day={today.day ?? null} canWeek={canWeek} weekAsked={weekAsked} onWeekRead={onWeekRead} onOpenTask={onOpenTask} onOpenProject={onOpenProject} onChanged={onChanged} />
       )}
       {/* From 8b, beside the brief: "Am I forgetting anything?", read only when asked. */}
-      {canLoops && !offline && <Loops now={now} asked={loopsAsked} seen={today.now} onOpenTask={onOpenTask} onOpenProject={onOpenProject} />}
+      {canLoops && !offline && <Loops now={now} asked={loopsAsked} onRead={onLoopsRead} seen={today.now} onOpenTask={onOpenTask} onOpenProject={onOpenProject} />}
       <Deadlines today={today} now={now} offline={offline} />
       {!offline && <TakeOff now={now} canTake={canTake} onChanged={onChanged} />}
       {children}

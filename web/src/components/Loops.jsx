@@ -28,11 +28,12 @@ function LoopGroup({ group, now, onOpenTask, onOpenProject }) {
  * quiet link that reads the answer when opened, each time, and closes when asked again. When the
  * answer cannot be complete its first line says why; complete, the server's sentence; then each group
  * with its count, an item opening its task's or its project's form. Nothing is read until it is asked
- * for (`asked` changes when Flow is opened to ask it, ?do=loops); a server without the route loses
+ * for (`asked` changes when Flow is opened to ask it, ?do=loops; `onRead` then takes the ask back); a
+ * server without the route loses
  * the link. Once an item was opened from it, the next change of the data (`seen`, Today's `now`) reads it
  * again, so what was just acted on is not listed as it was.
  */
-export default function Loops({ now = Date.now(), asked = 0, seen, onOpenTask, onOpenProject }) {
+export default function Loops({ now = Date.now(), asked = 0, onRead, seen, onOpenTask, onOpenProject }) {
   const [reply, setReply] = useState(null); // null (closed) | { reading } | { note } | { answer }
   const [missing, setMissing] = useState(false);
   // Each read, and each close, takes a number: a reply lands only while its read is the last (review L4).
@@ -58,7 +59,11 @@ export default function Loops({ now = Date.now(), asked = 0, seen, onOpenTask, o
     setReply(null);
   };
   useEffect(() => {
-    if (asked) read();
+    if (!asked) return;
+    read();
+    // Read: the ask is taken back, so that Today shown again does not read it again (review M6).
+    onRead?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read once each time it is asked, not when the callback is made anew
   }, [asked]);
   useEffect(() => {
     if (!acted.current) return;

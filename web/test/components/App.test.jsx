@@ -2632,6 +2632,33 @@ describe('<App> "Am I forgetting anything?" (a server from 8b on, can.loops)', (
     expect(dialog('Edit project')).toBeInTheDocument();
   });
 
+  it('review M6: after ?do=loops, to the calendar and back to Today: the answer was read once', async () => {
+    window.history.replaceState(null, '', '/?do=loops');
+    const server = installFakeServer({ data: withLoops(), routes: { 'GET /open-loops': LOOPS } });
+    render(<App />);
+    expect(await screen.findByRole('button', { name: '“Mow the lawn”' })).toBeInTheDocument();
+    await userEvent.click(sidebar().getByRole('button', { name: /Calendar/ }));
+    await userEvent.click(sidebar().getByRole('button', { name: /Today/ }));
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await act(() => server.idle());
+    expect(server.calls.filter((c) => c.path === '/open-loops')).toHaveLength(1);
+  });
+
+  it('review M6: ?do=loops when the first Today fails and a later load brings it: the answer is still read', async () => {
+    window.history.replaceState(null, '', '/?do=loops');
+    const data = withLoops();
+    let todays = 0;
+    const server = installFakeServer({ data, routes: { 'GET /open-loops': LOOPS, 'GET /today': () => (++todays === 1 ? fail(500, 'busy')() : data.today) } });
+    render(<App />);
+    // The settings and the rest load; Today does not, so nothing yet says whether loops can be read.
+    await waitFor(() => expect(todays).toBe(1));
+    await act(() => server.idle());
+    data.revision = 2;
+    setVisibility('visible');
+    expect(await screen.findByRole('button', { name: '“Mow the lawn”' })).toBeInTheDocument();
+    expect(server.calls.filter((c) => c.path === '/open-loops')).toHaveLength(1);
+  });
+
   it('a server without can.loops: ?do=loops opens Flow as it would, and no link, nothing read', async () => {
     window.history.replaceState(null, '', '/?do=loops');
     const server = installFakeServer({ data: withLoops({ ...CAN, loops: undefined }), routes: { 'GET /open-loops': LOOPS } });
@@ -2890,6 +2917,34 @@ describe('<App> the last seven days (Phase 11, can.week)', () => {
     act(() => { window.dispatchEvent(new CustomEvent('flow:open', { detail: { modal: 'week' } })); });
     expect(await screen.findByText('At home: 2 things done.')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Today' })).toBeInTheDocument();
+    expect(weekReads(server)).toHaveLength(1);
+  });
+
+  it('review M6: after ?do=week, to the calendar and back to Today: the week was read once', async () => {
+    window.history.replaceState(null, '', '/?do=week');
+    const server = installFakeServer({ data: withCan(), routes: { 'GET /briefing': briefing } });
+    render(<App />);
+    expect(await screen.findByText('At home: 2 things done.')).toBeInTheDocument();
+    await userEvent.click(sidebar().getByRole('button', { name: /Calendar/ }));
+    await userEvent.click(sidebar().getByRole('button', { name: /Today/ }));
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    await act(() => server.idle());
+    expect(weekReads(server)).toHaveLength(1);
+    expect(screen.queryByText('At home: 2 things done.')).toBeNull();
+  });
+
+  it('review M6: ?do=week when the first Today fails and a later load brings it: the week is still read', async () => {
+    window.history.replaceState(null, '', '/?do=week');
+    const data = withCan();
+    let todays = 0;
+    const server = installFakeServer({ data, routes: { 'GET /briefing': briefing, 'GET /today': () => (++todays === 1 ? fail(500, 'busy')() : data.today) } });
+    render(<App />);
+    // The settings and the rest load; Today does not, so nothing yet says whether the week can be read.
+    await waitFor(() => expect(todays).toBe(1));
+    await act(() => server.idle());
+    data.revision = 2;
+    setVisibility('visible');
+    expect(await screen.findByText('At home: 2 things done.')).toBeInTheDocument();
     expect(weekReads(server)).toHaveLength(1);
   });
 

@@ -344,9 +344,10 @@ function Week({ reply, onOpenTask, onOpenProject, onChanged }) {
  * words under it; asked again it closes. An answer, never an alert: nothing is read until it is
  * asked for. A server without the route loses the link. From Phase 11 (`canWeek`), at the foot of the
  * opened brief, a quiet link **The last seven days** reads the week each time it is opened; asked from
- * outside (`weekAsked` moves: ?do=week, the phone), the brief opens with the week read.
+ * outside (`weekAsked` moves: ?do=week, the phone), the brief opens with the week read, and
+ * `onWeekRead` takes the ask back.
  */
-export function Brief({ now = Date.now(), day = null, canWeek = false, weekAsked = 0, onOpenTask, onOpenProject, onChanged }) {
+export function Brief({ now = Date.now(), day = null, canWeek = false, weekAsked = 0, onWeekRead, onOpenTask, onOpenProject, onChanged }) {
   const kind = briefKind(now, undefined, day);
   const [reply, setReply] = useState(null); // null (closed) | { spoken } | { note } | { reading }
   const [missing, setMissing] = useState(false);
@@ -381,6 +382,8 @@ export function Brief({ now = Date.now(), day = null, canWeek = false, weekAsked
     if (!weekAsked || !canWeek) return;
     read();
     readWeek();
+    // Read: the ask is taken back, so that Today shown again does not read it again (review M6).
+    onWeekRead?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- read once each time it is asked from outside, not on every new minute or prop
   }, [weekAsked]);
   if (missing) return null;
