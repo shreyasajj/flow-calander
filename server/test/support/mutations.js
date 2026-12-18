@@ -17,7 +17,7 @@ const WALK_B = 'the assistant, as a service (seeds 41 to 80 × 80 steps)';
 const UPKEEP_WALK = 'what is kept up at home and a tired day, as a service (seeds 1 to 20 × 80 steps)';
 const ENERGY_CORPUS = 'a tired day over the corpus (seeds 1 to 300, both shapes, 16 moments)';
 /** The walk and the corpus file of Phase 11 (Task 9): each judges every rule inside one test. */
-const LEARNING_WALK = 'what is learned, as a service (seeds 1 to 10 × 80 steps)';
+const LEARNING_WALK = 'what is learned, as a service (seeds 1 to 16 × 80 steps)';
 const LEARNING_ROOM = 'what a learned margin moves, over the plan corpus (seeds 1 to 300, both shapes)';
 
 export const MUTATIONS = {
@@ -1179,6 +1179,26 @@ export const MUTATIONS = {
     edits: [['src/learning.js', "  if (sessions.some((s) => s.ended_how === 'lapsed')) return null;\n", '']],
     must: [LEARNING_WALK],
     rules: ['LR16 idle and paused time teach nothing'],
+  },
+  // Review M4: the walk judges that a task that should teach does, the week's focus against its own
+  // record, and the suggestion as true now.
+  'a task needs an hour to teach': {
+    file: 'learning-properties.test.js',
+    edits: [['src/learning.js', '  if (minutes < LEAST_MINUTES) return null;', '  if (minutes < 60) return null;']],
+    must: [LEARNING_WALK],
+    rules: ['LR16 a task that should teach does'],
+  },
+  'the week\'s focus counts abandoned sessions': {
+    file: 'learning-properties.test.js',
+    edits: [['src/today.js', "FROM focus_sessions WHERE ended_how IS NOT 'abandoned' AND started_at > ? AND started_at <= ?\").get(from, now).ms;", "FROM focus_sessions WHERE started_at > ? AND started_at <= ?\").get(from, now).ms;"]],
+    must: [LEARNING_WALK],
+    rules: ['WK1 the week is the window'],
+  },
+  'the suggestion names the last task done': {
+    file: 'learning-properties.test.js',
+    edits: [['src/week.js', "if (date) return { term: 'suggest_date', task_id: date.task_id,", "if (date) return { term: 'suggest_date', task_id: f.done.at(-1)?.id ?? date.task_id,"]],
+    must: [LEARNING_WALK],
+    rules: ['WK3 the suggestion is true now'],
   },
   'a session that lapsed at its first end counts': {
     file: 'learning-properties.test.js',

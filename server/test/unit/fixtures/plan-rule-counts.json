@@ -430,151 +430,163 @@
  },
  "learning UTC": {
   "LR3 a working-out moves no block and stores no plan": [
-   497,
-   "afc02b22fda9"
+   797,
+   "d144a6706804"
   ],
   "LR4 once a day, at its first tick": [
-   497,
-   "afc02b22fda9"
+   797,
+   "d144a6706804"
   ],
   "LR11 the working-out is Flow's own": [
-   497,
-   "afc02b22fda9"
+   797,
+   "d144a6706804"
   ],
   "LR11 nothing speaks about learning": [
-   497,
-   "afc02b22fda9"
+   797,
+   "d144a6706804"
   ],
   "LR5 the evidence is of work finished before the day": [
-   44,
-   "806dbc1c7649"
+   69,
+   "748a80616ebb"
   ],
   "LR5 a rise has its evidence": [
-   25,
-   "9691ad736a53"
+   37,
+   "32affe4a5a51"
   ],
   "LR4 a learned row moves only at a tick, a Forget or its undo": [
-   800,
-   "caed750119e5"
+   1280,
+   "07fc0cb91ee8"
   ],
   "LR8 bounds": [
-   800,
-   "caed750119e5"
+   1280,
+   "07fc0cb91ee8"
   ],
   "LR16 idle and paused time teach nothing": [
-   11187,
-   "47b7c39ce341"
+   18582,
+   "2c86da9b5a6c"
   ],
   "LR17 the estimate is the first one": [
-   11187,
-   "47b7c39ce341"
+   18582,
+   "2c86da9b5a6c"
+  ],
+  "LR16 a task that should teach does": [
+   18582,
+   "2c86da9b5a6c"
   ],
   "WK1 the week is the window": [
-   47,
-   "26cb8f0bce8f"
+   125,
+   "76340140ff40"
   ],
   "LR2 never less than stated": [
-   1184,
-   "3427ca6035b8"
+   1829,
+   "ff5ac13d81a5"
   ],
   "LR3 the last call is the same": [
-   1184,
-   "3427ca6035b8"
+   1829,
+   "ff5ac13d81a5"
+  ],
+  "LR2 a learned margin never makes the start later": [
+   1829,
+   "ff5ac13d81a5"
   ],
   "LR1 nothing learned, nothing different": [
-   987,
-   "8eedfc6b571e"
+   1563,
+   "c03dd338cdd7"
   ],
   "LR3 the switch moves no block": [
-   20,
-   "27302aa7df7c"
+   32,
+   "f9a74a148ab3"
+  ],
+  "WK3 the suggestion is true now": [
+   6,
+   "c7012bbc12c1"
   ],
   "LR3 Forget moves no block": [
-   19,
-   "6ff6666536ea"
+   27,
+   "4db33b0db2ab"
   ],
   "LR11 Forget is the owner's": [
-   13,
-   "4630613477c3"
+   20,
+   "62fc3a907cca"
   ],
   "LR9 Forget is at once": [
-   13,
-   "4630613477c3"
+   20,
+   "62fc3a907cca"
   ],
   "LR9 Clear of a project leaves only a kind other work taught": [
-   37,
-   "eb2401646b00"
+   74,
+   "62e988c7bd5e"
   ],
   "LR9 the undo puts every row back, once": [
-   5,
-   "7606c29d5042"
+   8,
+   "0b26c9c08c7e"
   ],
   "LR9 a refused undo changes nothing": [
    1,
    "09238b34b46a"
   ],
   "tally completed by the owner": [
-   227
+   375
   ],
   "tally marked done": [
-   18
+   28
   ],
   "tally marked done with no session": [
-   11
+   17
   ],
   "tally lapsed": [
-   45
+   62
   ],
   "tally lapsed after going on": [
-   7
+   9
   ],
   "tally gone on by itself": [
-   32
+   54
   ],
   "tally abandoned": [
-   18
+   23
   ],
   "tally stopped": [
-   12
+   21
   ],
   "tally estimates changed after work began": [
-   7
+   11
   ],
   "tally reported by hand": [
-   13
+   20
   ],
   "tally rollovers worked out": [
-   91
+   137
   ],
   "tally rises": [
-   25
+   37
   ],
   "tally falls": [
-   6
+   8
   ],
   "tally forgets": [
-   13
+   20
   ],
   "tally forgets undone": [
-   5
+   8
   ],
   "tally undo refused": [
    1
   ],
   "tally switches": [
-   20
+   32
   ],
   "tally readings with a learned margin": [
-   180
+   241
   ],
   "tally starts moved earlier": [
-   60
+   63
   ],
   "tally M5 readings": [
-   90
+   126
   ],
   "tally requests before the first tick": [
-   13
+   16
   ],
   "tally start rows wanted": [
    5
@@ -583,7 +595,16 @@
    0
   ],
   "tally weeks read": [
-   47
+   125
+  ],
+  "tally weeks with a suggestion": [
+   6
+  ],
+  "tally weeks with nothing to say": [
+   0
+  ],
+  "tally observations owed": [
+   18582
   ]
  },
  "learning-room UTC": {

@@ -7,7 +7,7 @@ process.env.TZ = 'UTC';
 // estimates changed before and after work began; the clock moved by minutes, by hours, to a session's
 // end and across the rollover, with the tick's jobs in their order (focus, plan, learning, nudges); the
 // stated margin changed; learning switched off and on; Forget one and Forget all, each undone; the
-// obligations, what is in force and the week read. LR1 to LR5, LR8, LR9, LR11, LR16, LR17 and WK1 are
+// obligations, what is in force and the week read. LR1 to LR5, LR8, LR9, LR11, LR16, LR17, WK1 and WK3 are
 // judged through the ledger, each by the walk's own record of what it did (its clock and date
 // arithmetic, the stretches it kept a session running, the estimate at each start, its Forgets),
 // never by the code under test. M5 is counted at the readings. A failure names the seed and the step.
@@ -36,7 +36,7 @@ const H = 60 * MIN;
 const DAY = 24 * H;
 /** Monday 7 January 2030, 00:00 UTC. */
 const MONDAY = Date.UTC(2030, 0, 7);
-const SEEDS = Number(process.env.LEARNING_SEEDS ?? 10);
+const SEEDS = Number(process.env.LEARNING_SEEDS ?? 16);
 const STEPS = 80;
 /** Tasks of the owner's past worked before the walk's steps. */
 const HISTORY = 16;
@@ -47,7 +47,8 @@ const NO_CHECKS = { checks: 0, wholePlans: 0, confirm: 0 };
 const L = ledger();
 const TALLIES = ['completed by the owner', 'marked done', 'marked done with no session', 'lapsed', 'lapsed after going on', 'gone on by itself', 'abandoned', 'stopped',
   'estimates changed after work began', 'reported by hand', 'rollovers worked out', 'rises', 'falls', 'forgets', 'forgets undone', 'undo refused', 'switches',
-  'readings with a learned margin', 'starts moved earlier', 'M5 readings', 'requests before the first tick', 'start rows wanted', 'start rows wanted without', 'weeks read'];
+  'readings with a learned margin', 'starts moved earlier', 'M5 readings', 'requests before the first tick', 'start rows wanted', 'start rows wanted without', 'weeks read',
+  'weeks with a suggestion', 'weeks with nothing to say', 'observations owed'];
 /** Projects, and how many times its estimate a task of each runs (the walk's owner). */
 const PROJECTS = [['p1', 'Kiln build', 1.9], ['p2', 'Seed library', 1.1]];
 const CONTEXTS = [null, 'admin', 'errand'];
@@ -195,6 +196,11 @@ function walk(seed) {
         if (o.remaining_minutes > 0) assert.ok(o.margin_minutes * MIN >= ceilGrid(Math.max(15 * MIN, (o.remaining_minutes * MIN * stated) / 100)), `${o.margin_minutes} minutes`);
       });
       L.check('LR3 the last call is the same', `${label} ${o.id}`, () => assert.equal(o.latest_start, p.latest_start));
+      // Review H1, H2 (M4): a learned margin never makes the start later, and is said only where it made it earlier.
+      L.check('LR2 a learned margin never makes the start later', `${label} ${o.id}`, () => {
+        if (o.recommended_start != null && p.recommended_start != null) assert.ok(o.recommended_start <= p.recommended_start, `${o.recommended_start} > ${p.recommended_start}`);
+        if (o.margin_learned) assert.ok(o.recommended_start < p.recommended_start, 'said, and the start did not move');
+      });
       if (margins.of(taskOf.get(o.id)).learned) {
         learned += 1;
         if (o.recommended_start < p.recommended_start) L.tally('starts moved earlier');
@@ -242,16 +248,57 @@ function walk(seed) {
       });
       L.check('LR17 the estimate is the first one', `${label} ${o.task_id}`, () => assert.equal(o.estimate, kept(t)[0].estimate));
     }
-    if (rnd() < 0.06) {
+    // Review M4: and a task the walk lets teach does: done before now, after the Forgets that cover it,
+    // its sessions kept running at least ten minutes by the walk (the least an observation counts is five).
+    const observed = new Set(readObservations(db, { before: now + 1 }).observations.map((o) => o.task_id));
+    for (const t of tasks.values()) {
+      if (!teaches(t) || t.doneAt > now || t.doneAt <= forgetOf(t) || ledgerMs(t) < 10 * MIN) continue;
+      L.tally('observations owed');
+      L.check('LR16 a task that should teach does', `${label} ${t.id}`, () => assert.ok(observed.has(t.id), `${t.id} ran ${ledgerMs(t) / MIN} minutes and is no observation`));
+    }
+    if (rnd() < 0.1) {
       L.tally('weeks read');
       const week = readBriefing(db, now, deps, 'week');
+      const inWindow = (at) => at != null && at > now - 7 * DAY && at <= now;
+      const line = (term) => week.lines.find((l) => l.term === term);
       L.check('WK1 the week is the window', label, () => {
-        const inWindow = (at) => at != null && at > now - 7 * DAY && at <= now;
         const done = [...tasks.values()].filter((t) => inWindow(t.doneAt));
         const met = [...tasks.values()].filter((t) => inWindow(t.date) && t.doneAt != null && t.doneAt <= t.date);
-        assert.equal(week.lines.find((l) => l.term === 'week_done')?.count ?? 0, done.length);
-        assert.equal(week.lines.find((l) => l.term === 'week_dates')?.count ?? 0, met.length);
+        assert.equal(line('week_done')?.count ?? 0, done.length);
+        assert.equal(line('week_dates')?.count ?? 0, met.length);
+        // Review M4: nothing at home is ever done by the walk; focus is the time the walk kept sessions
+        // begun in the window running, not abandoned: no more than all of it, no less than the time of
+        // those the owner ended that were never interrupted, of tasks with no time by hand (a report while
+        // a session runs settles it: counting starts again from there).
+        assert.equal(line('week_home'), undefined);
+        const begun = [...tasks.values()].flatMap((t) => t.sessions.map((x) => ({ ...x, manual: t.manual }))).filter((x) => !x.abandoned && inWindow(x.startedAt));
+        const most = Math.floor(begun.reduce((sum, x) => sum + x.ms, 0) / MIN);
+        const least = Math.floor(begun.filter((x) => x.ended && !x.interrupted && !x.manual).reduce((sum, x) => sum + x.ms, 0) / MIN);
+        const focus = line('week_focus')?.minutes ?? 0;
+        assert.ok(focus <= most, `${focus} minutes in focus, the walk ran ${most}`);
+        assert.ok(focus >= (least >= 15 ? least : 0), `${focus} minutes in focus, the owner ended ${least}`);
       });
+      if (week.suggestion) L.tally('weeks with a suggestion');
+      if (!week.suggestion && !week.lines.length) L.tally('weeks with nothing to say');
+      // WK3 (review M4): the suggestion is true now, by the walk's own record.
+      if (week.suggestion) {
+        L.check('WK3 the suggestion is true now', label, () => {
+          const s = week.suggestion;
+          const of = (p) => [...tasks.values()].filter((t) => t.project === p);
+          if (s.term === 'suggest_date') {
+            // Open and dated; a date already past no longer fits before it either.
+            const t = tasks.get(s.task_id);
+            assert.ok(t && t.doneAt == null && t.date != null, `${s.task_id} is not an open dated task`);
+          } else if (s.term === 'suggest_finish') {
+            assert.ok(of(s.project_id).every((t) => t.doneAt == null || t.doneAt <= now - 14 * DAY), `${s.project_id} had a task finished in two weeks`);
+            assert.ok(of(s.project_id).some((t) => t.doneAt == null), `${s.project_id} has nothing open`);
+          } else if (s.term === 'suggest_time') {
+            assert.ok(of(s.project_id).some((t) => t.doneAt == null), `${s.project_id} has nothing open`);
+          } else if (s.term === 'suggest_pause') {
+            assert.ok(of(s.project_id).every((t) => t.sessions.every((x) => x.startedAt <= now - 21 * DAY) && (t.doneAt ?? 0) <= now - 21 * DAY), `${s.project_id} was touched`);
+          } else assert.equal(s.term, 'overload');
+        });
+      }
     }
   }
 
@@ -270,7 +317,7 @@ function walk(seed) {
     start() {
       const t = pick(openTasks());
       startSession(db, now, deps, { taskId: t.id, minutes: 15 * (2 + Math.floor(rnd() * 8)), force: true });
-      const entry = { estimate: t.estimate, ms: 0, abandoned: false, continued: false, lapsed: false };
+      const entry = { estimate: t.estimate, ms: 0, abandoned: false, continued: false, lapsed: false, startedAt: now };
       t.sessions.push(entry);
       open = { task: t, entry, since: now };
     },
@@ -282,13 +329,17 @@ function walk(seed) {
         return;
       }
       stopRunning(now);
-      changeSession(db, now, deps, rnd() < 0.5 ? 'pause' : 'interrupt');
+      const how = rnd() < 0.5 ? 'pause' : 'interrupt';
+      changeSession(db, now, deps, how);
+      // Back from an interruption, counting starts after the restart buffer: the walk's time is then more.
+      if (how === 'interrupt') open.entry.interrupted = true;
     },
     end() {
       const verb = pick(['complete', 'complete', 'complete', 'complete', 'abandon', 'stop']);
       const t = open.task;
       stopRunning(now);
       changeSession(db, now, deps, verb);
+      open.entry.ended = true;
       if (verb === 'complete') {
         t.doneAt = now;
         L.tally('completed by the owner');
@@ -428,7 +479,7 @@ function walk(seed) {
     const t = [...tasks.values()].at(-1);
     const need = Math.round(t.bias * t.estimate * (0.9 + 0.3 * rnd()));
     startSession(db, now, deps, { taskId: t.id, minutes: Math.ceil((need + 30) / 15) * 15, force: true });
-    const entry = { estimate: t.estimate, ms: 0, abandoned: false, continued: false, lapsed: false };
+    const entry = { estimate: t.estimate, ms: 0, abandoned: false, continued: false, lapsed: false, startedAt: now };
     t.sessions.push(entry);
     open = { task: t, entry, since: now };
     now += need * MIN;
@@ -436,6 +487,7 @@ function walk(seed) {
     tick(label);
     stopRunning(now);
     changeSession(db, now, deps, 'complete');
+    entry.ended = true;
     t.doneAt = now;
     L.tally('completed by the owner');
     open = null;
@@ -486,32 +538,36 @@ test(`what is learned, as a service (seeds 1 to ${SEEDS} × ${STEPS} steps)`, ()
 });
 
 /**
- * Floors, a little under the measured run of 10 seeds (in parentheses). The plan's starting asks were
- * for 16 seeds; the walk peaked at 598 MB with 16 and 516 MB with 12 (native memory the collector
- * does not give back), so it runs 10, and the asks it does not meet are lowered for that reason.
+ * Floors: the plan's asks where the run of 16 seeds meets them, else a little under the measured run
+ * (in parentheses, with the ask). Since every walk prepares a statement once per database
+ * (test/support/statements.js) the 16 seeds peak at about 245 MB alone. The plan's "15 weeks with
+ * nothing to say" is not met: the walk's owner finishes something most days, so no week of it is empty
+ * (week.test.js says the empty week); "40 with a suggestion" is not either (6).
  */
 const FLOORS = {
-  'completed by the owner': 210, // (227)
-  'marked done': 15, // (18)
-  'marked done with no session': 8, // (11)
-  lapsed: 38, // (45)
-  'lapsed after going on': 5, // (7)
-  'gone on by itself': 27, // (32)
-  abandoned: 14, // (18)
-  stopped: 9, // (12)
-  'estimates changed after work began': 5, // (7)
-  'reported by hand': 10, // (13)
-  'rollovers worked out': 80, // (91)
-  rises: 22, // (26)
-  falls: 4, // (6)
-  forgets: 10, // (13)
-  'forgets undone': 4, // (5)
-  switches: 16, // (20)
-  'readings with a learned margin': 160, // (180)
-  'starts moved earlier': 50, // (60)
-  'M5 readings': 75, // (90)
-  'requests before the first tick': 10, // (13)
-  'weeks read': 40, // (47)
+  'completed by the owner': 300, // (375; asked 300)
+  'marked done': 24, // (28)
+  'marked done with no session': 15, // (17; asked 60)
+  lapsed: 60, // (62; asked 60)
+  'lapsed after going on': 7, // (9)
+  'gone on by itself': 45, // (54)
+  abandoned: 20, // (23; asked 40)
+  stopped: 18, // (21)
+  'estimates changed after work began': 9, // (11; asked 40)
+  'reported by hand': 17, // (20; asked 30)
+  'rollovers worked out': 120, // (137; asked 120)
+  rises: 25, // (37; asked 25)
+  falls: 8, // (8; asked 8)
+  forgets: 20, // (20; asked 20)
+  'forgets undone': 7, // (8; asked 10)
+  switches: 30, // (32; asked 30)
+  'readings with a learned margin': 150, // (241; asked 150)
+  'starts moved earlier': 40, // (63; asked 40)
+  'M5 readings': 100, // (126)
+  'requests before the first tick': 13, // (16)
+  'weeks read': 100, // (125; asked 100)
+  'weeks with a suggestion': 5, // (6; asked 40)
+  'observations owed': 15000, // (18582)
 };
 
 test('the walk is not trivial', (t) => {
