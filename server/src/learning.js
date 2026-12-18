@@ -150,6 +150,19 @@ export function learnedWords(row) {
   return `Flow allows ${row.percent}% more time here: when this was set on ${dayName(row.changed_at)}, the last ${row.observed} finished tasks ${group} had taken ${timesWords(row.median_x100)}.`;
 }
 
+/** Kinds of activity whose name is plural ("errands have run"). */
+const PLURAL = new Set(['errand', 'eating']);
+
+/**
+ * The short form under a row whose start a learned margin made earlier, from the stored row alone:
+ * "Earlier because work in ‘Flow app’ has run about 1.5 times over." (a row in force has a median of
+ * at least 1.25 times).
+ */
+export function shortWords(row) {
+  const what = row.scope === 'project' ? `work in ${q(row.name)} has` : `${groupName(row)} ${PLURAL.has(row.key) ? 'have' : 'has'}`;
+  return `Earlier because ${what} run about ${Math.round(row.median_x100 / 10) / 10} times over.`;
+}
+
 /** The brief's line on the day of a change: more time, or less extra time, before a date. */
 export function briefWords(change) {
   return `From today Flow allows ${change.to > change.from ? 'more' : 'less extra'} time before a date for ${groupName(change)}.`;

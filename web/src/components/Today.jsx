@@ -54,6 +54,9 @@ function Action({ action, now, onOpenTask, onStart, quiet = false, small = false
   );
 }
 
+/** The line under a row whose start what Flow learned made earlier: the short form, else the sentence; or null. */
+const learnedLine = (learned) => [learned?.short, learned?.said].find((x) => typeof x === 'string' && x) ?? null;
+
 /**
  * The dates owed, behind a fold: the first three from Today, all of them on asking (GET /obligations;
  * a server without it loses the button), and the overload sentence when there is one. A row whose
@@ -83,8 +86,9 @@ function Deadlines({ today, now, offline }) {
           {rows.map(([o, words]) => (
             <li key={o.id} className={`obligation ${o.state}`}>
               {words}
-              {/* Phase 11: a start made earlier by what Flow learned says why, in the server's words, and nothing more. */}
-              {typeof o.margin_learned?.said === 'string' && o.margin_learned.said && <p className="today-why">{o.margin_learned.said}</p>}
+              {/* Phase 11: a start made earlier by what Flow learned says why, in the server's words, and nothing more:
+                  its short form (review H2), or the whole sentence from a server before it. */}
+              {learnedLine(o.margin_learned) && <p className="today-why">{learnedLine(o.margin_learned)}</p>}
             </li>
           ))}
         </ul>

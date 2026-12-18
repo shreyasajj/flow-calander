@@ -21,7 +21,7 @@ import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile, profileValues } from '../../src/profile.js';
 import { startSession, changeSession, advanceSessions } from '../../src/focus-sessions.js';
 import { changeTaskBy } from '../../src/tasks-store.js';
-import { learnIfDue, resetLearned, readLearning, readObservations } from '../../src/learning-store.js';
+import { learnIfDue, resetLearned, readLearning, readObservations, marginsFor } from '../../src/learning-store.js';
 import { readFacts, readBriefing } from '../../src/today.js';
 import { obligationsOf } from '../../src/obligations.js';
 import { undo, UndoError } from '../../src/undo.js';
@@ -184,6 +184,9 @@ function walk(seed) {
     const stated = profileValues(db).margin;
     const plain = obligationsOf(facts.input, facts.plan, { marginPercent: stated, ...NO_CHECKS });
     let learned = 0;
+    // A learned margin in force for the row's task (since review H2 a row says one only where it moved the start).
+    const margins = marginsFor(db, profileValues(db));
+    const taskOf = new Map(facts.input.tasks.map((t) => [t.id, t]));
     for (const o of facts.obligations) {
       const p = plain.find((x) => x.id === o.id);
       L.check('LR2 never less than stated', `${label} ${o.id}`, () => {
@@ -191,7 +194,7 @@ function walk(seed) {
         if (o.remaining_minutes > 0) assert.ok(o.margin_minutes * MIN >= ceilGrid(Math.max(15 * MIN, (o.remaining_minutes * MIN * stated) / 100)), `${o.margin_minutes} minutes`);
       });
       L.check('LR3 the last call is the same', `${label} ${o.id}`, () => assert.equal(o.latest_start, p.latest_start));
-      if (o.margin_learned) {
+      if (margins.of(taskOf.get(o.id)).learned) {
         learned += 1;
         if (o.recommended_start < p.recommended_start) L.tally('starts moved earlier');
       } else {

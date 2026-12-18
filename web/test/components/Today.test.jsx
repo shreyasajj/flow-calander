@@ -887,6 +887,15 @@ describe('<Today> why a start is earlier, and the last seven days (Phase 11, can
     expect(b.textContent).toMatch(/^“Task b” — must be done by /);
   });
 
+  it('review H2: a newer server\'s short form is shown under the row; the full sentence stays for why', async () => {
+    const SHORT = 'Earlier because work in ‘Shed repairs’ has run about 1.5 times over.';
+    render(<Today today={today({ obligations: [ob('a', { margin_learned: { ...learned, short: SHORT } })] })} onOpenTask={() => {}} />);
+    await userEvent.click(screen.getByText('Deadlines'));
+    const [a] = within(screen.getByText('Deadlines').closest('details')).getAllByRole('listitem');
+    expect(within(a).getByText(SHORT)).toHaveClass('today-why');
+    expect(within(a).queryByText(LEARNED)).toBeNull();
+  });
+
   it('the next action\'s why says the learned sentence last', () => {
     const base = today().next_action;
     render(<Today today={today({ next_action: { ...base, reason: [{ term: 'learned_margin', scope: 'project', name: 'Shed repairs', percent: 50, said: LEARNED }, ...base.reason] } })} onOpenTask={() => {}} />);

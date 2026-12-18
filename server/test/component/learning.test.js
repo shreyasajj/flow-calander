@@ -82,7 +82,8 @@ test('the first tick after the start works the day out, and Today\'s row carries
   const today = (await server.api('/today')).data;
   const row = today.obligations.find((o) => o.id === 'oil');
   assert.equal(row.margin_percent, 50);
-  assert.deepEqual({ ...row.margin_learned, changed_at: undefined }, { scope: 'project', key: 'p1', name: PROJECT, percent: 50, observed: 5, median_x100: 160, changed_at: undefined, said: SAID });
+  assert.deepEqual({ ...row.margin_learned, changed_at: undefined }, { scope: 'project', key: 'p1', name: PROJECT, percent: 50, observed: 5, median_x100: 160, changed_at: undefined, said: SAID,
+    short: `Earlier because work in ‘${PROJECT}’ has run about 1.6 times over.` });
   assert.equal(today.can.learning, true);
 });
 

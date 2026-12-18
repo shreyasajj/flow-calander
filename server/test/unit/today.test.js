@@ -735,8 +735,24 @@ test('S-08: after five overruns in a project, the next morning its dated task sa
   assert.equal(morning.recommended_start, at(1, 15, 30), 'ninety minutes before Wednesday 09:00');
   assert.equal(morning.latest_start, evening.latest_start, 'the latest start is not moved');
   assert.deepEqual(morning.margin_learned, { scope: 'project', key: 'p1', name: 'Garden shed', percent: 50, observed: 5, median_x100: 160, changed_at: at(1, 4, 1),
-    said: 'Flow allows 50% more time here: when this was set on Tuesday 8 January, the last 5 finished tasks in ‘Garden shed’ had taken about 1.6 times their estimates.' });
+    said: 'Flow allows 50% more time here: when this was set on Tuesday 8 January, the last 5 finished tasks in ‘Garden shed’ had taken about 1.6 times their estimates.',
+    short: 'Earlier because work in ‘Garden shed’ has run about 1.6 times over.' });
   assert.deepEqual(readObligations(db, at(1, 8), deps).obligations.find((o) => o.id === 'deck').margin_learned, morning.margin_learned, 'the list says the same');
+});
+
+test('review H2: a learned margin that does not fit, and so moves no start, is not said; the row says the margin it used', () => {
+  // Tuesday 08:00, the deck due at noon with three hours left: neither 25% nor 100% fits before 12:00,
+  // so both start at 09:00, the first moment it can be worked on.
+  const { db, deps } = shed(at(1, 12));
+  replan(db, 'test', at(1, 4), deps);
+  learn(db, 100);
+  for (const [now, start] of [[at(1, 8), at(1, 9)], [at(1, 9, 5), at(1, 9, 5)]]) {
+    const today = readToday(db, now, deps);
+    const o = today.obligations.find((x) => x.id === 'deck');
+    assert.deepEqual([o.margin_percent, o.margin_minutes, o.margin_learned, o.recommended_start], [25, 45, undefined, start]);
+    assert.ok(!today.next_action.reason?.some((r) => r.term === 'learned_margin'), JSON.stringify(today.next_action.reason));
+    assert.equal(readObligations(db, now, deps).obligations.find((x) => x.id === 'deck').margin_learned, undefined);
+  }
 });
 
 test('the stated margin raised above the learned one: the stated one is used and no learned sentence is said', () => {

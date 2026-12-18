@@ -5,7 +5,7 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  observationOf, groupsOf, evidenceOf, nextPercent, percentFor, timesWords, changeWords, adjustSummary, resetWords, learnedWords, briefWords,
+  observationOf, groupsOf, evidenceOf, nextPercent, percentFor, timesWords, changeWords, adjustSummary, resetWords, learnedWords, shortWords, briefWords,
   WINDOW, MIN_OBSERVED, STEP, MAX_PERCENT, CONTEXT_NAMES,
 } from '../../src/learning.js';
 import { CONTEXTS } from '../../src/profile.js';
@@ -320,6 +320,10 @@ test('the journal\'s words, as said', () => {
     'Flow allows 50% more time here: when this was set on Monday 14 December, the last 6 finished tasks in ‘Flow app’ had taken about 1.5 times their estimates.');
   assert.equal(learnedWords({ ...admin, percent: 25, observed: 7, median_x100: 132, changed_at: Date.UTC(2026, 11, 15, 4, 1) }),
     'Flow allows 25% more time here: when this was set on Tuesday 15 December, the last 7 finished tasks of admin work had taken about 1.3 times their estimates.');
+  // Review H2: the short form shown under a row whose start the learned margin made earlier.
+  assert.equal(shortWords({ ...flow, percent: 50, median_x100: 150 }), 'Earlier because work in ‘Flow app’ has run about 1.5 times over.');
+  assert.equal(shortWords({ ...admin, percent: 25, median_x100: 132 }), 'Earlier because admin work has run about 1.3 times over.');
+  assert.equal(shortWords({ scope: 'context', key: 'errand', percent: 100, median_x100: 200 }), 'Earlier because errands have run about 2 times over.');
   assert.equal(briefWords({ ...flow, from: 0, to: 50 }), 'From today Flow allows more time before a date for ‘Flow app’.');
   assert.equal(briefWords({ ...flow, from: 100, to: 50 }), 'From today Flow allows less extra time before a date for ‘Flow app’.');
   assert.deepEqual(Object.keys(CONTEXT_NAMES), CONTEXTS, 'every kind has its name');
@@ -338,7 +342,7 @@ test('LR14: every sentence keeps the word rules, and a learned sentence\'s figur
     const change = { scope, key, name, from, to: to === from ? (to + STEP) % (MAX_PERCENT + STEP) : to, observed, median_x100: median };
     const changedAt = Date.UTC(2026, 0, 1) + Math.floor(rnd() * 365) * DAY + Math.floor(rnd() * DAY);
     const stored = { scope, key, name, percent: 25 + Math.floor(rnd() * 8) * STEP, observed, median_x100: median, changed_at: changedAt };
-    const sentences = [changeWords(change), adjustSummary([change, change]), resetWords({ scope, key, name }), resetWords(null), learnedWords(stored), briefWords(change)];
+    const sentences = [changeWords(change), adjustSummary([change, change]), resetWords({ scope, key, name }), resetWords(null), learnedWords(stored), shortWords(stored), briefWords(change)];
     for (const s of sentences) judgeWords(s, `seed ${seed}`);
     // The figures of the stored row and its day, read back from the sentence by the test.
     const said = learnedWords(stored);
