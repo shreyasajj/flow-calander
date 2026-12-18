@@ -144,6 +144,25 @@ test('plan_churn: nothing there, under, at the threshold', () => {
   assert.equal(reading(db, 'plan_churn').fired, true);
 });
 
+test('plan_churn: a reason that is not one of Flow\'s own is counted as other', () => {
+  const db = fresh();
+  times(PLANS_ENOUGH, () => plan(db, { moved: CHURN_MINUTES + 1, reason: 'mksecretword' }));
+  plan(db, { moved: CHURN_MINUTES + 1, reason: 'manual' });
+  plan(db, { moved: CHURN_MINUTES + 1, reason: 'task.changed' });
+  assert.deepEqual(reading(db, 'plan_churn').value.over_by_reason, { other: PLANS_ENOUGH, manual: 1, 'task.changed': 1 });
+});
+
+test('plan_churn: every reason replan is called with in src is one of Flow\'s own', () => {
+  const dir = path.resolve(import.meta.dirname, '../../src');
+  const files = fs.readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.js'));
+  const reasons = new Set(files.flatMap((f) => [...fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/(?:replan(?:Now)?\((?:db, )?|planAfter\(db, )'([^']+)'/g)].map((m) => m[1])));
+  for (const r of ['tick', 'retry']) reasons.add(r);
+  assert.ok(reasons.size >= 10, [...reasons].join(', '));
+  const db = fresh();
+  for (const reason of reasons) plan(db, { moved: CHURN_MINUTES + 1, reason });
+  assert.deepEqual(Object.keys(reading(db, 'plan_churn').value.over_by_reason).sort(), [...reasons].sort());
+});
+
 test('hard_misses: nothing there, then a count that never fires by itself', () => {
   const db = fresh();
   assert.deepEqual([reading(db, 'hard_misses').enough, reading(db, 'hard_misses').fired], [false, false]);

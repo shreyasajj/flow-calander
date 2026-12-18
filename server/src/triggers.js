@@ -33,6 +33,9 @@ export const MARGIN_CAP = 150;
 /** Days ahead within which a project has time planned (portfolio.js, the mark no_time_ahead). */
 const AHEAD_DAYS = 7;
 const HARD_MISSES = new Set(['hard_deadline_miss', 'window_too_small']);
+/** A plan's reason that is Flow's own: a dotted word (task.changed), or one of the dotless ones replan is called with. */
+const REASON = /^[a-z_]+\.[a-z_.]+$/;
+export const DOTLESS_REASONS = new Set(['manual', 'federation', 'startup', 'tick', 'retry']);
 /** The start of the window that ends at `now`. */
 const since = (now) => now - WINDOW_DAYS * DAY;
 
@@ -89,9 +92,9 @@ const READINGS = [
     const plans = plansOf(db);
     const over = plans.filter((p) => p.moved > CHURN_MINUTES);
     const by = {};
-    // A reason is Flow's own word (task.changed, tick): one of another shape is counted as other, so no text leaves.
+    // A reason is Flow's own word (task.changed, tick): any other is counted as other, so no text leaves.
     for (const p of over) {
-      const reason = /^[a-z_]+(\.[a-z_]+)*$/.test(p.reason) ? p.reason : 'other';
+      const reason = REASON.test(p.reason) || DOTLESS_REASONS.has(p.reason) ? p.reason : 'other';
       by[reason] = (by[reason] ?? 0) + 1;
     }
     const enough = plans.length >= PLANS_ENOUGH;
