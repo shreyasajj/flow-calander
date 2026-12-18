@@ -8,6 +8,9 @@
 // the local clock of wherever you plan.
 import { db, uid } from './db.js';
 import { dayKey, minuteOfDay, atMinute, dayKeyIn, minuteOfDayIn, atMinuteIn, normalizeRepeat, occurrenceDays, layoutFlexible } from './recurrence.js';
+import { waysOf, wayOf, shownWay } from './places.js';
+import { placesInUse } from './places-store.js';
+import { notGoing } from './attendance.js';
 
 const MIN = 60 * 1000;
 export const SERIES_DAYS = 90;
@@ -165,8 +168,14 @@ function layout(now) {
 /** All events, each occurrence carrying its series' rule (`repeat`), `fixed`, `keep_zone` and `zone`. */
 export function listEvents() {
   const series = Object.fromEntries(db.prepare('SELECT * FROM event_series').all().map((r) => [r.id, rowToSeries(r)]));
-  return db.prepare('SELECT * FROM events ORDER BY start_ts').all().map((e) => {
+  const rows = db.prepare('SELECT * FROM events ORDER BY start_ts').all();
+  // Phase 12a: each event's way as the planner reads it (scheduler.js planInput); an all-day event or
+  // one the owner is not going to has no place read for it, only its own columns.
+  const places = placesInUse(db);
+  const ways = waysOf(rows.filter((e) => !e.all_day && !notGoing(e)), places);
+  return rows.map((e) => {
     const s = series[e.series_id];
-    return s ? { ...e, repeat: repeatInfo(s), fixed: s.fixed, keep_zone: s.keep_zone, zone: s.zone } : e;
+    const way = shownWay(ways.get(e.id) ?? wayOf({ ...e, location: null }, places));
+    return s ? { ...e, way, repeat: repeatInfo(s), fixed: s.fixed, keep_zone: s.keep_zone, zone: s.zone } : { ...e, way };
   });
 }

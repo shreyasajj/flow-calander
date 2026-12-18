@@ -13,6 +13,8 @@ import { readPlan, storePlan, getKv, setKv, deleteKv, planMemory } from './plan-
 import { profileValues } from './profile.js';
 import { dayKey } from './recurrence.js';
 import { act, setPlan, dataChanges, clockOf } from './journal.js';
+import { waysOf } from './places.js';
+import { placesInUse } from './places-store.js';
 
 /** Whether a session holds its time now: running, or paused for a moment with its until still ahead. */
 export const heldNow = (s, now) => s.state === 'running' || (s.state === 'paused' && s.pause_kind === 'pause' && s.until > now);
@@ -45,12 +47,18 @@ export const CLOCK_REASONS = new Set(['tick', 'retry', 'startup', 'calendar.sync
 const DAY = 24 * 60 * 60 * 1000;
 const MIN = 60 * 1000;
 
-/** Each event's travel buffers as busy time of type travel, naming the event: [start − before, start) and [end, end + after). */
-function eventTravel(events) {
-  return events.flatMap((e) => [
-    ...(e.travel_before_minutes ? [{ start_ts: e.start_ts - e.travel_before_minutes * MIN, end_ts: e.start_ts, type: 'travel', event_id: e.id }] : []),
-    ...(e.travel_after_minutes ? [{ start_ts: e.end_ts, end_ts: e.end_ts + e.travel_after_minutes * MIN, type: 'travel', event_id: e.id }] : []),
-  ]);
+/**
+ * Each event's way as busy time of type travel, naming the event: [start − before, start) and [end,
+ * end + after). `ways`: places.js waysOf, the owner's own numbers or the place's remembered ones.
+ */
+function eventTravel(events, ways) {
+  return events.flatMap((e) => {
+    const { before_minutes: before, after_minutes: after } = ways.get(e.id);
+    return [
+      ...(before ? [{ start_ts: e.start_ts - before * MIN, end_ts: e.start_ts, type: 'travel', event_id: e.id }] : []),
+      ...(after ? [{ start_ts: e.end_ts, end_ts: e.end_ts + after * MIN, type: 'travel', event_id: e.id }] : []),
+    ];
+  });
 }
 
 /**
@@ -78,7 +86,10 @@ export function planInput(db, now, deps, options = {}) {
   const model = readDayModel(db);
   // What the owner is not going to (marked free, declined) is not given to the planner: it holds no
   // time, has no way there and bounds no free time (8a E2). Its row keys are the ones it always had.
-  const events = db.prepare(`SELECT id, title, start_ts, end_ts, travel_before_minutes, travel_after_minutes FROM events WHERE all_day = 0 AND NOT ${NOT_GOING_SQL}`).all();
+  const events = db.prepare(`SELECT id, title, start_ts, end_ts, travel_before_minutes, travel_after_minutes, location, travel_set FROM events WHERE all_day = 0 AND NOT ${NOT_GOING_SQL}`).all();
+  // Phase 12a: each event's way, its own typed numbers or its place's remembered ones, derived here and
+  // never copied (places.js waysOf). With no place remembered, the stored columns, as before.
+  const ways = waysOf(events, placesInUse(db));
   const profile = profileValues(db);
   const on = profile.day_shape === true;
   // A task resting after a session gave its time up is planned no earlier than that time runs out
@@ -99,7 +110,7 @@ export function planInput(db, now, deps, options = {}) {
     tasks: open
       .filter((t) => plannable(t, projects.get(t.project_id), held, waiting))
       .map((t) => (rested[t.id] ? { ...t, earliest_start_ts: Math.max(t.earliest_start_ts ?? rested[t.id], rested[t.id]) } : t)),
-    events: events.map(({ travel_before_minutes: _b, travel_after_minutes: _a, ...e }) => e),
+    events: events.map(({ travel_before_minutes: _b, travel_after_minutes: _a, location: _l, travel_set: _s, ...e }) => e),
     settings: { horizonDays },
     now,
     previous,
@@ -108,7 +119,7 @@ export function planInput(db, now, deps, options = {}) {
     // Start my day (day shape on) and Reset My Day (on or off): the day is planned again from now (plan.js planSchedule).
     ...(options.rebuildDay ? { rebuildDay: options.rebuildDay } : {}),
     windows: expandWindows(model, from, to),
-    busy: [...expandBusy(model, on ? { sleep: profile.sleep } : {}, from, to), ...eventTravel(events)],
+    busy: [...expandBusy(model, on ? { sleep: profile.sleep } : {}, from, to), ...eventTravel(events, ways)],
     makeId: deps.makeId,
     ...(session ? { session } : {}),
     ...(Object.keys(rested).length ? { rested } : {}),

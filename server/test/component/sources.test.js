@@ -633,6 +633,77 @@ describe('where an event is (Phase 12a): read from the feed, stored by a sync, a
     assert.equal((await where()).Dentist, 'Greenway Dental, 4 Mill Lane, Anytown');
   });
 
+  const besideIt = (fn) => {
+    const db = new Database(path.join(own.dataDir, 'flow.db'));
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  };
+  const plans = () => besideIt((db) => db.prepare("SELECT COUNT(*) AS n FROM plans WHERE reason = 'calendar.synced'").get().n);
+  const ways = async () => Object.fromEntries((await own.api('/events')).data.filter((e) => e.source_id).map((e) => [e.title, [e.way.before_minutes, e.way.after_minutes, e.way.from]]));
+
+  test('S-23: a feed that moves an event moves its way; one that changes its location takes the new place\'s way, or none, and replans once', async () => {
+    besideIt((db) => db.prepare(`INSERT INTO places (key, label, before_minutes, after_minutes, created_at, updated_at) VALUES
+      ('greenway dental, 4 mill lane, anytown', 'Greenway Dental, 4 Mill Lane, Anytown', 40, 30, 1, 1), ('harbour offices, room 2', 'Harbour Offices, Room 2', 20, 10, 1, 1)`).run());
+    const one = (start, location) => located(['d1', 'Dentist', start, location]);
+    assert.equal((await own.api('/tasks', { method: 'POST', body: { title: 'Report', duration_minutes: 1200, category: 'work' } })).status, 200);
+    cal.on('GET /located.ics', { body: one(AT + 26 * H, 'Greenway Dental\\, 4 Mill Lane\\, Anytown') });
+    await sync();
+    assert.deepEqual(await ways(), { Dentist: [40, 30, 'place'] });
+    // Moved: the same way, around the new time; one replan.
+    let was = plans();
+    cal.on('GET /located.ics', { body: one(AT + 50 * H, 'Greenway Dental\\, 4 Mill Lane\\, Anytown') });
+    const moved = (await sync()).data.schedule;
+    assert.equal(plans(), was + 1);
+    assert.deepEqual(await ways(), { Dentist: [40, 30, 'place'] });
+    assert.ok(moved.blocks.some((b) => b.start_ts < AT + 50 * H - 40 * MIN), 'work is planned that morning');
+    assert.deepEqual(moved.blocks.filter((b) => b.start_ts < AT + 51 * H + 30 * MIN && b.end_ts > AT + 50 * H - 40 * MIN), []);
+    // Relocated to a known place: its way; one replan.
+    was = plans();
+    cal.on('GET /located.ics', { body: one(AT + 50 * H, 'Harbour Offices\\, Room 2') });
+    await sync();
+    assert.equal(plans(), was + 1, 'a changed location alone replans once');
+    assert.deepEqual(await ways(), { Dentist: [20, 10, 'place'] });
+    // Relocated to a place with no way: none, and it is known to be unknown.
+    was = plans();
+    cal.on('GET /located.ics', { body: one(AT + 50 * H, 'Riverside Physio') });
+    await sync();
+    assert.equal(plans(), was + 1);
+    assert.deepEqual(await ways(), { Dentist: [0, 0, null] });
+    assert.equal((await own.api('/events')).data.find((e) => e.title === 'Dentist').way.known, false);
+    // The same feed again: nothing changed, no plan stored.
+    was = plans();
+    await sync();
+    assert.equal(plans(), was);
+    await quiet(own);
+  });
+
+  test('a feed that respells a location leaves a stated number behind; one that adds or drops a location keeps it', async () => {
+    const one = (location) => located(['r9', 'Review', AT + 74 * H, location]);
+    cal.on('GET /located.ics', { body: one('Harbour Offices\\, Room 2') });
+    await sync();
+    const id = (await own.api('/events')).data.find((e) => e.title === 'Review').id;
+    besideIt((db) => db.prepare('UPDATE events SET travel_set = 1, travel_before_minutes = 50, travel_after_minutes = 5 WHERE id = ?').run(id));
+    assert.deepEqual((await ways()).Review, [50, 5, 'own']);
+    // Dropped: the event falls back to its own columns, the stated number.
+    cal.on('GET /located.ics', { body: one(undefined) });
+    await sync();
+    assert.deepEqual((await ways()).Review, [50, 5, 'own']);
+    // Added again: still the owner's number.
+    cal.on('GET /located.ics', { body: one('Harbour Offices\\, Room 2') });
+    await sync();
+    assert.deepEqual((await ways()).Review, [50, 5, 'own']);
+    // Respelled: the number was for the old text; the new one has none remembered.
+    cal.on('GET /located.ics', { body: one('Harbour Offices\\, Room Two') });
+    await sync();
+    const row = besideIt((db) => db.prepare('SELECT travel_set, travel_before_minutes, travel_after_minutes FROM events WHERE id = ?').get(id));
+    assert.deepEqual(row, { travel_set: 0, travel_before_minutes: 0, travel_after_minutes: 0 });
+    assert.deepEqual((await ways()).Review, [0, 0, null]);
+    await quiet(own);
+  });
+
   // The plan's "a sync writes no journal line" is of the events a sync writes: no act, no image. The
   // route's own audit line ("A calendar was read again", Phase 7) was written before this phase and is
   // kept; it names no event and holds no location.

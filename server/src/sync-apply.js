@@ -4,6 +4,7 @@
 // journal image is written for an imported event. Takes db, now and deps; never imports ./db.js.
 import { attendanceOf, notGoing } from './attendance.js';
 import { profileValues } from './profile.js';
+import { placeKey } from './places.js';
 
 /**
  * Replace the events of `source` by `occurrences` (ics.js parseICS), `own` the address the calendar
@@ -15,8 +16,9 @@ import { profileValues } from './profile.js';
 export function applySync(db, now, deps, source, occurrences, own) {
   return db.transaction(() => {
     // Whether the owner is going is part of it: a change of attendance alone starts the one replan a
-    // sync starts (8a E2: what is not going holds no time).
-    const shape = (rows) => JSON.stringify(rows.map((r) => [r.external_uid, r.title, r.start_ts, r.end_ts, r.all_day, notGoing(r)]).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+    // sync starts (8a E2: what is not going holds no time). So is where it is, folded (Phase 12a): a
+    // changed place can change its way.
+    const shape = (rows) => JSON.stringify(rows.map((r) => [r.external_uid, r.title, r.start_ts, r.end_ts, r.all_day, notGoing(r), placeKey(r.location)]).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
     const before = db.prepare(`SELECT id, external_uid, title, start_ts, end_ts, all_day, travel_before_minutes, travel_after_minutes, travel_set, transparent, own_partstat, location
       FROM events WHERE source_id = ?`).all(source.id);
     const kept = new Map(before.map((r) => [r.external_uid, r]));
@@ -41,13 +43,18 @@ export function applySync(db, now, deps, source, occurrences, own) {
       const row = { external_uid: o.uid, title: o.title, start_ts: o.start, end_ts: o.end, all_day: o.allDay ? 1 : 0 };
       const old = kept.get(o.uid);
       const moved = !old && newCount.get(baseOf(o.uid)) === 1 ? single.get(baseOf(o.uid)) : undefined;
-      const travel = old ?? moved;
       const location = keep ? (o.location ?? null) : null;
+      // A number the owner gave was for where the event was: when the feed now puts it at another place
+      // (both known, folded keys differ: relocated or respelled), the number is left behind and the
+      // event goes by its new place's way, or none. A location added or dropped keeps it.
+      const was = old ?? moved;
+      const elsewhere = was && placeKey(was.location) !== null && placeKey(location) !== null && placeKey(was.location) !== placeKey(location);
+      const travel = elsewhere ? undefined : was;
       // Free or declined is stored, and never announced (nudges.js); planning reads neither (D20).
       const { transparent, own_partstat } = attendanceOf(o, own);
       insert.run(old?.id ?? deps.makeId(), row.title, row.start_ts, row.end_ts, '#636e72', row.all_day, source.id, o.uid, now,
         travel?.travel_before_minutes ?? 0, travel?.travel_after_minutes ?? 0, travel?.travel_set ?? 0, transparent, own_partstat, location);
-      after.push({ ...row, transparent, own_partstat });
+      after.push({ ...row, transparent, own_partstat, location });
     }
     db.prepare('UPDATE calendar_sources SET last_sync_ts = ?, last_error = NULL, own_address = ? WHERE id = ?').run(now, own, source.id);
     return shape(before) !== shape(after);

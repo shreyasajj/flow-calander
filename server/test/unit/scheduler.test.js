@@ -958,3 +958,61 @@ test('two tasks after each other are both planned', () => {
   assert.deepEqual(blocksOf(plan, 'c'), [], 'a task into the circle waits on an open task');
   assert.deepEqual(planInput(db, at(0, 8), deps).tasks.map((t) => t.id).sort(), ['a', 'b']);
 });
+
+// ---------- Phase 12a: an event's way in the planner's input ----------
+
+/** A located event, written as a sync or the event routes leave it. */
+const locatedEvent = (db, { id, title = 'Appointment', start_ts, end_ts, location = null, travel_set = 0, before = 0, after = 0, source = null }) =>
+  db.prepare(`INSERT INTO events (id, title, start_ts, end_ts, created_at, location, travel_set, travel_before_minutes, travel_after_minutes, source_id, external_uid)
+    VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`).run(id, title, start_ts, end_ts, location, travel_set, before, after, source, source ? `${id}:1` : null);
+const remember = (db, key, label, before, after) => db.prepare('INSERT INTO places (key, label, before_minutes, after_minutes, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)').run(key, label, before, after);
+const travelRows = (input) => input.busy.filter((b) => b.type === 'travel').map((b) => [b.event_id, b.start_ts, b.end_ts]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
+
+test('with no place the input is what it was: the busy travel of each event from its own columns, and events carry neither travel nor location (PL1)', () => {
+  const { db, deps } = setup({ tasks: [{ id: 't1', duration_minutes: 240 }] });
+  locatedEvent(db, { id: 'e1', start_ts: at(0, 11), end_ts: at(0, 12), location: 'Greenway Dental, 4 Mill Lane', travel_set: 1, before: 40, after: 30 });
+  locatedEvent(db, { id: 'e2', start_ts: at(0, 14), end_ts: at(0, 15), location: 'Harbour Offices, Room 2' });
+  locatedEvent(db, { id: 'e3', start_ts: at(1, 10), end_ts: at(1, 11), before: 15 });
+  for (const shape of [false, true]) {
+    writeProfile(db, { values: { day_shape: shape } }, { now: 1 });
+    const input = planInput(db, at(0, 8), deps);
+    assert.deepEqual(travelRows(input), [['e1', at(0, 10, 20), at(0, 11)], ['e1', at(0, 12), at(0, 12, 30)], ['e3', at(1, 9, 45), at(1, 10)]]);
+    assert.deepEqual(input.events.map((e) => Object.keys(e).sort()), Array(3).fill(['end_ts', 'id', 'start_ts', 'title']));
+  }
+});
+
+test('an event at a known place has its way as busy time, and nothing is planned in it', () => {
+  const { db, deps } = setup({ tasks: [{ id: 't1', duration_minutes: 420, min_chunk_minutes: 15 }] });
+  remember(db, 'greenway dental', 'Greenway Dental', 40, 30);
+  locatedEvent(db, { id: 'e1', start_ts: at(0, 13), end_ts: at(0, 14), location: 'GREENWAY DENTAL.', source: null });
+  const input = planInput(db, at(0, 8), deps);
+  assert.deepEqual(travelRows(input), [['e1', at(0, 12, 20), at(0, 13)], ['e1', at(0, 14), at(0, 14, 30)]]);
+  const plan = replan(db, 'tick', at(0, 8), deps);
+  assert.deepEqual(plan.blocks.filter((b) => b.start_ts < at(0, 14, 30) && b.end_ts > at(0, 12, 20)), [], 'nothing between leaving and coming back');
+  // Cleared: it falls back at once, nothing to keep in step.
+  db.prepare('DELETE FROM places').run();
+  assert.deepEqual(travelRows(planInput(db, at(0, 8), deps)), []);
+});
+
+test('a stated event keeps its own, a stated none included; switched off, every way is the event\'s own', () => {
+  const { db, deps } = setup();
+  remember(db, 'greenway dental', 'Greenway Dental', 40, 30);
+  locatedEvent(db, { id: 'e1', start_ts: at(0, 11), end_ts: at(0, 12), location: 'Greenway Dental', travel_set: 1, before: 60, after: 0 });
+  locatedEvent(db, { id: 'e2', start_ts: at(1, 11), end_ts: at(1, 12), location: 'Greenway Dental', travel_set: 1 });
+  locatedEvent(db, { id: 'e3', start_ts: at(2, 11), end_ts: at(2, 12), location: 'Greenway Dental' });
+  assert.deepEqual(travelRows(planInput(db, at(0, 8), deps)), [['e1', at(0, 10), at(0, 11)], ['e3', at(2, 10, 20), at(2, 11)], ['e3', at(2, 12), at(2, 12, 30)]]);
+  writeProfile(db, { values: { 'places.enabled': false } }, { now: 1 });
+  assert.deepEqual(travelRows(planInput(db, at(0, 8), deps)), [['e1', at(0, 10), at(0, 11)]]);
+});
+
+test('two events at one place back to back have no way between; an all-day event and one not attended have none', () => {
+  const { db, deps } = setup();
+  remember(db, 'harbour offices, room 2', 'Harbour Offices, Room 2', 25, 20);
+  locatedEvent(db, { id: 'a', start_ts: at(0, 10), end_ts: at(0, 11), location: 'Harbour Offices, Room 2' });
+  locatedEvent(db, { id: 'b', start_ts: at(0, 11, 30), end_ts: at(0, 12), location: 'harbour offices, room 2' });
+  locatedEvent(db, { id: 'c', start_ts: at(1, 10), end_ts: at(1, 11), location: 'Harbour Offices, Room 2' });
+  db.prepare("UPDATE events SET all_day = 1 WHERE id = 'c'").run();
+  locatedEvent(db, { id: 'd', start_ts: at(2, 10), end_ts: at(2, 11), location: 'Harbour Offices, Room 2' });
+  db.prepare("UPDATE events SET transparent = 1 WHERE id = 'd'").run();
+  assert.deepEqual(travelRows(planInput(db, at(0, 8), deps)), [['a', at(0, 9, 35), at(0, 10)], ['b', at(0, 12), at(0, 12, 20)]]);
+});

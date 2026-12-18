@@ -3,6 +3,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchedule } from '../../src/plan.js';
+import Database from 'better-sqlite3';
+import { migrate } from '../../src/migrate.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
+import { planInput, replan } from '../../src/scheduler.js';
+import { applySync } from '../../src/sync-apply.js';
+import { writeProfile } from '../../src/profile.js';
+import { applyHours } from '../../src/day-profiles.js';
+import { ids } from '../support/plan-corpus.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -126,4 +134,32 @@ test('a way there of any length keeps its block in place as the clock moves, and
       }
     }
   }
+});
+
+// ---------- Phase 12a: a way there remembered for a place (S-04) ----------
+
+test('S-04: an appointment across town that arrives from the calendar at a place given once has its way there and back, nothing planned inside, with nothing typed', () => {
+  const db = new Database(':memory:');
+  migrate(db, MIGRATIONS);
+  writeProfile(db, { values: { day_shape: false } }, { now: 0 });
+  const every = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
+  applyHours(db, 'work', every, { now: 0, makeId: ids('w') });
+  applyHours(db, 'personal', every, { now: 0, makeId: ids('p') });
+  const deps = { getSettings: () => ({ horizonDays: 7 }), refreshSeries: () => 0, makeId: ids('id'), emit: () => {} };
+  db.prepare("INSERT INTO tasks (id, title, category, duration_minutes, min_chunk_minutes, created_at) VALUES ('t1', 'Report', 'work', 600, 15, 1)").run();
+  db.prepare("INSERT INTO calendar_sources (id, name, type, url, created_at) VALUES ('cal', 'Mine', 'ics', 'http://calendar.invalid/a.ics', 1)").run();
+  const source = { id: 'cal' };
+  const dentist = (uid, start) => ({ uid: `${uid}:${start}`, title: 'Dentist', start, end: start + H, allDay: false, transparent: false, attendees: [], calname: null, location: 'Greenway Dental, 4 Mill Lane, Anytown' });
+  // Six months ago the owner gave the first appointment there 40 and 30: the place was remembered then.
+  db.prepare("INSERT INTO places (key, label, before_minutes, after_minutes, created_at, updated_at) VALUES ('greenway dental, 4 mill lane, anytown', 'Greenway Dental, 4 Mill Lane, Anytown', 40, 30, 1, 1)").run();
+  // Thursday's appointment arrives from the calendar, with nothing typed on it; it is Thursday morning.
+  const now = at(3, 8);
+  applySync(db, now, deps, source, [dentist('dentist-2', at(3, 15))], null);
+  const event = db.prepare('SELECT * FROM events').get();
+  assert.deepEqual([event.travel_set, event.travel_before_minutes, event.travel_after_minutes], [0, 0, 0], 'nothing was typed, and nothing is copied onto it');
+  const plan = replan(db, 'calendar.synced', now, deps, { inputsChanged: true });
+  const travel = planInput(db, now, deps).busy.filter((b) => b.type === 'travel').map((b) => [b.start_ts, b.end_ts]);
+  assert.deepEqual(travel, [[at(3, 14, 20), at(3, 15)], [at(3, 16), at(3, 16, 30)]]);
+  assert.deepEqual(plan.blocks.filter((b) => b.start_ts < at(3, 16, 30) && b.end_ts > at(3, 14, 20)), [], 'nothing planned from leaving to coming back');
+  assert.ok(plan.blocks.some((b) => b.end_ts === at(3, 14, 20) || b.start_ts === at(3, 16, 30)), 'work up to the way there or from the way back');
 });
