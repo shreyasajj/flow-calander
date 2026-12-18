@@ -271,3 +271,27 @@ test('a follow-up: no word of the list; title and body name nobody; detail under
   }
   assert.equal(n, 4 * 4 * 5 * 6);
 });
+
+test('a remembered way: the detail says "as last time"; a typed one does not; neither the body nor the title changes (Phase 12a, PL17)', () => {
+  const event = { subject: { type: 'event', id: 'e' } };
+  const typed = say('leave', [{ term: 'leave_by', at: at(0, 14, 20), start_ts: at(0, 15) }], event);
+  const remembered = say('leave', [{ term: 'leave_by', at: at(0, 14, 20), start_ts: at(0, 15), remembered: true }], event);
+  assert.deepEqual(typed, ['Time to leave', 'Leave by 2:20 PM for your 3 PM appointment.', '‘Dentist’ at 3 PM. Leave by 2:20 PM.']);
+  assert.deepEqual(remembered, ['Time to leave', 'Leave by 2:20 PM for your 3 PM appointment.', '‘Dentist’ at 3 PM. Leave by 2:20 PM, as last time.']);
+  // Starting soon (no way at all) never says it.
+  assert.ok(!say('leave', [{ term: 'starts', start_ts: at(0, 14, 20), end_ts: at(0, 15) }], event).join(' ').includes('as last time'));
+  for (const s of remembered) for (const word of NEVER) assert.ok(!new RegExp(`\\b${word}\\b`, 'i').test(s), `${s}: ${word}`);
+  // Why: the minutes, and no place.
+  assert.equal(becauseWords('leave', [{ term: 'leave_by', at: at(0, 14, 20), start_ts: at(0, 15), remembered: true }], { now: NOW, titles: TITLES, subject: event.subject }),
+    '‘Dentist’ starts at 3 PM, and getting there takes from 2:20 PM. The way there is 40 minutes, as you gave it the last time for this place.');
+  assert.equal(becauseWords('leave', [{ term: 'leave_by', at: at(0, 14, 20), start_ts: at(0, 15) }], { now: NOW, titles: TITLES, subject: event.subject }),
+    '‘Dentist’ starts at 3 PM, and getting there takes from 2:20 PM.');
+});
+
+test('the remembered detail stays within its length with a title of 40 characters', () => {
+  const long = 'An appointment with a very long title xy';
+  assert.equal(long.length, 40);
+  const [title, body, detail] = say('leave', [{ term: 'leave_by', at: at(0, 11, 50), start_ts: at(0, 12, 45), remembered: true }], { subject: { type: 'event', id: 'x' }, titles: { x: long } });
+  assert.ok(title.length <= LIMITS.title && body.length <= LIMITS.body && detail.length <= LIMITS.detail, detail);
+  assert.ok(detail.endsWith('Leave by 11:50 AM, as last time.'), detail);
+});

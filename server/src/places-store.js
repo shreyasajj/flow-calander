@@ -2,7 +2,8 @@
 // first time the owner gives travel to an event at a place, changed only by the owner's explicit act,
 // and cleared for real. A way is never stored on an event from its place: it is derived when the
 // planner's input is read (places.js waysOf). Takes db and now (and deps); never imports ./db.js.
-import { placeKey, isPlace, cleanLocation, PLACE_LINES } from './places.js';
+import { placeKey, isPlace, cleanLocation, waysOf, PLACE_LINES } from './places.js';
+import { NOT_GOING_SQL } from './attendance.js';
 import { profileValues, writeProfile } from './profile.js';
 import { actOn, replan } from './scheduler.js';
 import { readPlan } from './plan-store.js';
@@ -14,6 +15,15 @@ export function readPlaces(db) {
 
 /** The places the planner and every reader go by: none while the owner has switched them off. */
 export const placesInUse = (db) => (profileValues(db).places.enabled ? readPlaces(db) : new Map());
+
+/**
+ * The way of every event the planner reads (timed, attended: scheduler.js planInput), as it reads it,
+ * for those who say where a way came from (Today, the leave nudge). → Map(event id → way)
+ */
+export function waysNow(db) {
+  const events = db.prepare(`SELECT id, start_ts, end_ts, travel_before_minutes, travel_after_minutes, location, travel_set FROM events WHERE all_day = 0 AND NOT ${NOT_GOING_SQL}`).all();
+  return waysOf(events, placesInUse(db));
+}
 
 /** The events at `key` that start after `now` (their location folded to it). → [{ id, travel_set, start_ts }] */
 export function eventsAt(db, key, now) {

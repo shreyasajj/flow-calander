@@ -122,6 +122,24 @@ test('PL10: the text goes nowhere: no nudge, journal line, brief, spoken answer,
   await quiet(server);
 });
 
+test('why, for a remembered leave, names the minutes and no place; the pending list and Today\'s next commitment hold no location', async () => {
+  const checkup = (await server.api('/events')).data.find((e) => e.title === 'Checkup');
+  const row = besideIt((db) => db.prepare("SELECT id, detail FROM nudges WHERE kind = 'leave' AND subject_id = ? ORDER BY rowid DESC LIMIT 1").get(checkup.id));
+  assert.match(row.detail, /^‘Checkup’ at 8:50 AM\. Leave by 8:10 AM, as last time\.$/);
+  const { status, data } = await server.api(`/explain?type=nudge&id=${row.id}`);
+  assert.equal(status, 200);
+  assert.ok(data.because.endsWith('The way there is 40 minutes, as you gave it the last time for this place.'), data.because);
+  assert.deepEqual(data.reasons.find((t) => t.term === 'leave_by').remembered, true);
+  assert.deepEqual(held(JSON.stringify(data)), []);
+  const pending = await server.api('/nudges/pending');
+  assert.equal(pending.status, 200);
+  assert.deepEqual(held(JSON.stringify(pending.data)), []);
+  // Today's next commitment is the owner's own page: it says where, and the way and where it came from.
+  const next = (await server.api('/today')).data.next_commitment;
+  assert.deepEqual([next.id, next.location, next.way], [checkup.id, FEED_PLACE, { minutes: 40, from: 'place', label: FEED_PLACE }]);
+  await quiet(server);
+});
+
 test('PL11: no token scope reaches the places or the events; a read token\'s status and plan, and the revision, hold no marker', async () => {
   for (const scopes of [['read'], ['say'], ['capture'], ['notify'], ['say', 'read', 'capture']]) {
     const token = (await post('/tokens', { name: `Scoped ${scopes.join(' ')}`, scopes })).data.token;

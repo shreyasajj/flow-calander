@@ -20,6 +20,8 @@ import { readResume, waitingView, listProjects } from './projects-store.js';
 import { marginsFor, readLearned } from './learning-store.js';
 import { weekOf, WEEK_HOURS } from './week.js';
 import { MIN_OBSERVED, learnedWords, shortWords } from './learning.js';
+import { isPlace } from './places.js';
+import { waysNow } from './places-store.js';
 
 const MIN = 60 * 1000;
 const covers = (x, at) => x.start_ts <= at && at < x.end_ts;
@@ -166,12 +168,31 @@ export function readToday(db, now, deps) {
   const waiting = today.next_action?.task_id ? waitingView(db, today.next_action.task_id) : null;
   return {
     ...today,
+    next_commitment: whereOf(db, today.next_commitment),
     next_action: resume || waiting ? { ...today.next_action, ...(resume ? { resume } : {}), ...(waiting ? { waiting } : {}) } : today.next_action,
     projects: { active: db.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'active'").get().n, limit: profileValues(db).projects.limit },
     zone: deps.getSettings().timeZone ?? null,
     // Phase 10: what is due at home (null while nothing is kept up), and how the day feels.
     upkeep: readUpkeep(db, now),
     energy: readEnergy(db, now),
+  };
+}
+
+/**
+ * Phase 12a: the next commitment with where it is (`location`, only a place, while places are kept),
+ * its way there (`way`: { minutes, from, label }, minutes as the time to leave was worked out from the
+ * busy travel) and `way_unknown` when its place has no number and none was stated.
+ */
+function whereOf(db, commitment) {
+  if (!commitment) return commitment;
+  const event = db.prepare('SELECT location FROM events WHERE id = ?').get(commitment.id);
+  const way = waysNow(db).get(commitment.id);
+  const shown = profileValues(db).places.enabled && isPlace(event.location);
+  return {
+    ...commitment,
+    ...(shown ? { location: event.location } : {}),
+    way: { minutes: Math.round((commitment.start_ts - commitment.leave_at) / MIN), from: way.from, label: way.label },
+    ...(shown && !way.known ? { way_unknown: true } : {}),
   };
 }
 

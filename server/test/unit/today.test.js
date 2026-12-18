@@ -63,7 +63,7 @@ test('today is composed from the stored plan and the inputs', () => {
   assert.deepEqual(today.current, { kind: 'task', id: 'report', block_id: readPlan(db).blocks[0].id, title: 'Report', start_ts: at(0, 9), end_ts: at(0, 11) });
   assert.deepEqual([today.next_action.kind, today.next_action.task_id, today.next_action.reason[0].term], ['task', 'report', 'planned_now']);
   assert.deepEqual([today.freedom.free, today.freedom.context], [false, 'work_hours']);
-  assert.deepEqual(today.next_commitment, { type: 'event', id: 'm', title: 'Meeting', start_ts: at(0, 15), leave_at: at(0, 15) });
+  assert.deepEqual(today.next_commitment, { type: 'event', id: 'm', title: 'Meeting', start_ts: at(0, 15), leave_at: at(0, 15), way: { minutes: 0, from: null, label: null } });
   assert.deepEqual(today.next_transition, { at: at(0, 15), kind: 'event', id: 'm', title: 'Meeting', firm: true, leave: false });
   const input = planInput(db, at(0, 9, 30), deps);
   // Phase 11: each row says the margin percent it was worked out with.
@@ -866,4 +866,51 @@ test('the week reads the 168 hours ending now: done, focus, dates, projects, hom
   const count = db.prepare('SELECT total_changes() AS n').get().n;
   readBriefing(db, now, deps, 'week');
   assert.equal(db.prepare('SELECT total_changes() AS n').get().n, count);
+});
+
+// ---------- Phase 12a: where the next commitment is, and its way ----------
+
+const placed = (db, id, start, location, fields = {}) => db.prepare(`INSERT INTO events (id, title, start_ts, end_ts, created_at, location, travel_set, travel_before_minutes, travel_after_minutes, transparent)
+  VALUES (@id, @title, @start, @end, 1, @location, @travel_set, @before, @after, @transparent)`).run({ id, title: 'Dentist', start, end: start + H, location, travel_set: 0, before: 0, after: 0, transparent: 0, ...fields });
+const rememberPlace = (db, key, label, before, after) => db.prepare('INSERT INTO places (key, label, before_minutes, after_minutes, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)').run(key, label, before, after);
+
+test('the next commitment says its way and where it came from; unknown says so; an online meeting says neither', () => {
+  const { db, deps } = setup();
+  rememberPlace(db, 'greenway dental', 'Greenway Dental', 40, 30);
+  placed(db, 'd', at(0, 15), 'Greenway Dental');
+  replan(db, 'test', at(0, 9), deps);
+  assert.deepEqual(readToday(db, at(0, 9), deps).next_commitment, { type: 'event', id: 'd', title: 'Dentist', start_ts: at(0, 15), leave_at: at(0, 14, 20),
+    location: 'Greenway Dental', way: { minutes: 40, from: 'place', label: 'Greenway Dental' } });
+  // Typed on the event: its own.
+  db.prepare("UPDATE events SET travel_set = 1, travel_before_minutes = 25 WHERE id = 'd'").run();
+  assert.deepEqual(readToday(db, at(0, 9), deps).next_commitment.way, { minutes: 25, from: 'own', label: 'Greenway Dental' });
+  // A place with no number: no minutes, and it says the way is not known.
+  db.prepare("UPDATE events SET travel_set = 0, travel_before_minutes = 0, location = 'Riverside Physio' WHERE id = 'd'").run();
+  const unknown = readToday(db, at(0, 9), deps).next_commitment;
+  assert.deepEqual([unknown.location, unknown.way, unknown.way_unknown, unknown.leave_at], ['Riverside Physio', { minutes: 0, from: null, label: null }, true, at(0, 15)]);
+  // Stated as none: known, nothing to add.
+  db.prepare("UPDATE events SET travel_set = 1 WHERE id = 'd'").run();
+  assert.equal(readToday(db, at(0, 9), deps).next_commitment.way_unknown, undefined);
+  // Online: neither a location nor a hint.
+  db.prepare("UPDATE events SET travel_set = 0, location = 'https://meet.example/abc' WHERE id = 'd'").run();
+  const online = readToday(db, at(0, 9), deps).next_commitment;
+  assert.deepEqual([online.location, online.way_unknown, online.way], [undefined, undefined, { minutes: 0, from: null, label: null }]);
+  // Switched off: the text is not shown and nothing is hinted.
+  db.prepare("UPDATE events SET location = 'Riverside Physio' WHERE id = 'd'").run();
+  writeProfile(db, { values: { 'places.enabled': false } }, { now: 1 });
+  const off = readToday(db, at(0, 9), deps).next_commitment;
+  assert.deepEqual([off.location, off.way_unknown], [undefined, undefined]);
+});
+
+test('an event not attended has no way and no hint', () => {
+  const { db, deps } = setup();
+  rememberPlace(db, 'greenway dental', 'Greenway Dental', 40, 30);
+  placed(db, 'free', at(0, 13), 'Riverside Physio', { transparent: 1 });
+  placed(db, 'd', at(0, 15), 'Greenway Dental', { transparent: 1 });
+  replan(db, 'test', at(0, 9), deps);
+  assert.equal(readToday(db, at(0, 9), deps).next_commitment, null);
+  assert.deepEqual(planInput(db, at(0, 9), deps).busy.filter((b) => b.type === 'travel'), []);
+  placed(db, 'next', at(0, 16), 'Riverside Physio');
+  const next = readToday(db, at(0, 9), deps).next_commitment;
+  assert.deepEqual([next.id, next.way_unknown], ['next', true]);
 });

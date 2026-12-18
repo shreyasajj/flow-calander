@@ -3,6 +3,7 @@
 // and the readings of the list. The two tables are bookkeeping, not the owner's data: no journal
 // line for a pass; an answer that changes the owner's data is an ordinary act with its own line.
 // Takes the database as an argument; never imports ./db.js. deps = planInput's deps + { emit }.
+import { waysNow } from './places-store.js';
 import { wantedNudges, decide, applyDecision, contextOf, answerFields, alarmsOf, workableFacts, askAgainAt, ANSWERS, HELD_UNWORKABLE, FINAL, TIME_OFF } from './nudges.js';
 import { nudgeWords, actionsOf, saidBack, quietWords, becauseWords, quote, movedWords, NO_LONGER } from './nudge-words.js';
 import { readFacts, dayEndOf } from './today.js';
@@ -110,7 +111,22 @@ export function wantedAt(db, now, deps, { onError } = {}) {
   const unattended = unattendedOf(db);
   const waiting = followUpsOf(db);
   const waits = waitsOf(db);
-  return { ...facts, session, wanted: wantedNudges({ input, plan, obligations, unknowns, lead: profile.nudge.lead * MIN, session, resting: rested, unattended, waiting, waits, onError }) };
+  const wanted = wantedNudges({ input, plan, obligations, unknowns, lead: profile.nudge.lead * MIN, session, resting: rested, unattended, waiting, waits, onError });
+  return { ...facts, session, wanted: remembered(db, wanted) };
+}
+
+/**
+ * Phase 12a: a leave row whose event's way there is the one remembered for its place says so on its
+ * leave_by term (`remembered: true`), read beside the facts (places-store.js waysNow). Its level, due
+ * time, key and expiry are what nudges.js gave for that busy time; only the words differ.
+ */
+function remembered(db, wanted) {
+  const leaving = wanted.filter((w) => w.kind === 'leave' && w.subject?.type === 'event' && w.reason.some((t) => t.term === 'leave_by'));
+  if (!leaving.length) return wanted;
+  const ways = waysNow(db);
+  const from = (w) => ways.get(w.subject.id);
+  return wanted.map((w) => (leaving.includes(w) && from(w)?.from === 'place' && from(w).before_minutes > 0
+    ? { ...w, reason: w.reason.map((t) => (t.term === 'leave_by' ? { ...t, remembered: true } : t)) } : w));
 }
 
 /** The waits in force (waiting.js waitingOf over the open tasks): task id → { on, after: the awaited title | null }. */

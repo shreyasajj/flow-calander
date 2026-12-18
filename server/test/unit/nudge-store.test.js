@@ -1193,3 +1193,40 @@ test('8b: a task after one since deleted or done: its wait is said without it, a
   db.prepare("UPDATE tasks SET after_task_id = 'd' WHERE id = 'c'").run();
   assert.equal(waitOn(db, T0 + 3 * MIN, deps, 'c', { waiting_on: 'Ann' }).journal.summary, '‘C’ waits on Ann');
 });
+
+// ---------- Phase 12a: a leave row by a way remembered for a place ----------
+
+test('a remembered way: the stored leave row says so on its leave_by term; level, due time, key and expiry are those of the same way typed (Phase 12a)', () => {
+  const wantedFor = (fields) => {
+    const { db, deps } = setup({ events: [] });
+    db.prepare(`INSERT INTO events (id, title, start_ts, end_ts, created_at, location, travel_set, travel_before_minutes, travel_after_minutes) VALUES ('d', 'Dentist', ?, ?, 1, @location, @set, @before, @after)`)
+      .run(T0 + 3 * H, T0 + 4 * H, { location: 'Greenway Dental', set: 0, before: 0, after: 0, ...fields });
+    db.prepare("INSERT INTO places (key, label, before_minutes, after_minutes, created_at, updated_at) VALUES ('greenway dental', 'Greenway Dental', 40, 30, 1, 1)").run();
+    replan(db, 'test', T0, deps, { inputsChanged: true });
+    pass(db, T0 + 2 * H + 15 * MIN, deps);
+    return db.prepare("SELECT key, kind, level, due_at, expires_at, title, body, detail, reason FROM nudges WHERE kind = 'leave'").all().map((r) => ({ ...r, reason: JSON.parse(r.reason) }));
+  };
+  const remembered = wantedFor({});
+  const typed = wantedFor({ set: 1, before: 40, after: 30 });
+  assert.equal(remembered.length, 1);
+  const leaveBy = (rows) => rows[0].reason.find((t) => t.term === 'leave_by');
+  assert.equal(leaveBy(remembered).remembered, true);
+  assert.equal(leaveBy(typed).remembered, undefined);
+  const strip = (rows) => rows.map(({ detail: _d, reason, ...r }) => ({ ...r, reason: reason.map(({ remembered: _r, ...t }) => t) }));
+  assert.deepEqual(strip(remembered), strip(typed));
+  assert.equal(remembered[0].detail, '‘Dentist’ at 1 PM. Leave by 12:20 PM, as last time.');
+  assert.equal(typed[0].detail, '‘Dentist’ at 1 PM. Leave by 12:20 PM.');
+});
+
+test('an event at an unknown place: its row is what it is with no location (PL7)', () => {
+  const rows = (location) => {
+    const { db, deps } = setup({ events: [] });
+    db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at, location) VALUES ('d', 'Physio', ?, ?, 1, ?)").run(T0 + 3 * H, T0 + 4 * H, location);
+    replan(db, 'test', T0, deps, { inputsChanged: true });
+    pass(db, T0 + 2 * H + 55 * MIN, deps);
+    return db.prepare("SELECT key, kind, level, due_at, expires_at, title, body, detail, reason FROM nudges WHERE kind <> 'message'").all();
+  };
+  const placed = rows('Riverside Physio, Unit 3');
+  assert.ok(placed.length >= 1);
+  assert.deepEqual(placed, rows(null));
+});

@@ -5,6 +5,9 @@
 // (they are what a locked screen or a speaker may say); `detail` quotes the title. Pure.
 import { ANSWERS, askAgainAt } from './nudges.js';
 import { sayTime, dayWords, atTime, untilTime } from './words.js';
+import { rememberedWhy } from './places.js';
+
+const MINUTE = 60 * 1000;
 
 /** Longest title, body and detail; longest quoted title. */
 export const LIMITS = { title: 40, body: 140, detail: 140, quoted: 40 };
@@ -99,7 +102,8 @@ const TEMPLATES = {
     const leave = term(reason, 'leave_by');
     const starts = leave?.start_ts ?? term(reason, 'starts').start_ts;
     const at = sayTime(starts);
-    const go = leave ? ` Leave by ${sayTime(leave.at)}.` : '';
+    // Phase 12a: a way there remembered for the event's place says so, where it was used.
+    const go = leave ? ` Leave by ${sayTime(leave.at)}${leave.remembered ? ', as last time' : ''}.` : '';
     if (term(reason, 'pinned')) {
       return {
         title: leave ? 'Time to leave' : 'Up next',
@@ -207,7 +211,9 @@ export function becauseWords(kind, reason, { now, titles = {}, subject = null })
       const leave = term(reason, 'leave_by');
       const starts = sayTime(leave?.start_ts ?? term(reason, 'starts').start_ts);
       if (term(reason, 'pinned')) return `You pinned ${name} for ${starts}${leave ? `, and it takes until then to get there from ${sayTime(leave.at)}` : ''}.`;
-      return leave ? `${capital(name)} starts at ${starts}, and getting there takes from ${sayTime(leave.at)}.` : `${capital(name)} starts at ${starts}.`;
+      if (!leave) return `${capital(name)} starts at ${starts}.`;
+      const remembered = leave.remembered ? ` ${rememberedWhy(Math.round((leave.start_ts - leave.at) / MINUTE))}` : '';
+      return `${capital(name)} starts at ${starts}, and getting there takes from ${sayTime(leave.at)}.${remembered}`;
     }
     case 'up_next': return `${capital(name)} is the next thing planned, at ${sayTime(term(reason, 'planned_next').start_ts)}.`;
     case 'start': return spare(reason) ? `${capital(name)} is due ${due}, and starting now leaves room to spare.` : `${capital(name)} is due ${due}, and now is a good time to start.`;
