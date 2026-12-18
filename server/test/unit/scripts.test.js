@@ -25,6 +25,15 @@ test('the unit and coverage scripts run three files at once under 384 MB, and th
   assert.equal(capsOf(scripts['test:integration']).concurrency, 1, `npm run test:integration: ${WHY}`);
 });
 
+test('the zone scripts keep the suites\' caps and refuse to run without a zone', () => {
+  assert.deepEqual(capsOf(scripts['test:zone'] ?? ''), { concurrency: 3, heap: 384 }, `npm run test:zone: ${WHY}`);
+  assert.equal(capsOf(scripts['test:zone:component'] ?? '').concurrency, 4, `npm run test:zone:component: ${WHY}`);
+  for (const name of ['test:zone', 'test:zone:component']) {
+    assert.ok((scripts[name] ?? '').includes('TZ=${ZONE:?'), `${name}: a run with no zone is refused`);
+    assert.ok(!(scripts[name] ?? '').includes('test/perf'), `${name}: the budgets are judged under UTC only`);
+  }
+});
+
 test('a script with no cap reads as none', () => {
   assert.deepEqual(capsOf('node --test'), { concurrency: NaN, heap: NaN });
 });

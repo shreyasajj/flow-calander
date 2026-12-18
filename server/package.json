@@ -10,6 +10,8 @@
     "test:perf": "TZ=UTC node --test --test-concurrency=1 'test/perf/**/*.test.js'",
     "test:component": "TZ=UTC node --test --test-concurrency=4 'test/component/**/*.test.js'",
     "test:integration": "TZ=UTC node --test --test-concurrency=1 'test/integration/**/*.test.js'",
+    "test:zone": "TZ=${ZONE:?set ZONE, for example ZONE=America/New_York} NODE_OPTIONS=--max-old-space-size=384 node --test --test-concurrency=3 'test/unit/**/*.test.js'",
+    "test:zone:component": "TZ=${ZONE:?set ZONE, for example ZONE=America/New_York} node --test --test-concurrency=4 'test/component/**/*.test.js'",
     "coverage": "TZ=UTC NODE_OPTIONS=--max-old-space-size=384 c8 --merge-async --all --include='src/**' --reporter=text-summary --check-coverage --lines 100 node --test --test-concurrency=3 'test/unit/**/*.test.js' 'test/component/**/*.test.js'",
     "lint": "eslint ."
   },
