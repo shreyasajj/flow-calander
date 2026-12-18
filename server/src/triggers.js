@@ -13,6 +13,9 @@ export const RECALL_SEARCHES = 20;
 export const RECALL_MISS_SHARE = 0.25;
 /** memory_size: fired at this many memories. */
 export const MEMORY_SIZE = 5000;
+/** Candidate 2 (links between ideas) needs recall_misses fired and this many project ideas or memories. */
+export const IDEAS_TO_LINK = 20;
+export const MEMORIES_TO_LINK = 200;
 /** untold_give_ups: fired (candidate 6) at this many; one reopens the last call's question. */
 export const UNTOLD_FIRES = 2;
 /** plan_cost, plan_churn, hard_misses: enough with this many plans kept. */
@@ -70,10 +73,12 @@ const READINGS = [
     const enough = value.searches >= RECALL_SEARCHES;
     return { value, enough, fired: enough && value.misses / value.searches >= RECALL_MISS_SHARE };
   }, `a quarter of the memory searches find nothing, over ${RECALL_SEARCHES} searches`],
-  ['memory_size', [1], { memories: ['id'] }, (db) => {
+  ['memory_size', [1, 2], { memories: ['id'], projects: ['status'] }, (db) => {
     const memories = db.prepare('SELECT COUNT(*) AS n FROM memories').get().n;
-    return { value: { memories }, enough: true, fired: memories >= MEMORY_SIZE };
-  }, `${MEMORY_SIZE} memories`],
+    // Project ideas, for candidate 2 (links between a new idea and earlier ones): read beside recall_misses.
+    const ideas = db.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'idea'").get().n;
+    return { value: { memories, ideas }, enough: true, fired: memories >= MEMORY_SIZE };
+  }, `${MEMORY_SIZE} memories; for candidate 2, ${IDEAS_TO_LINK} project ideas or ${MEMORIES_TO_LINK} memories once recall_misses fired`],
   ['untold_give_ups', [6, 12], { nudges: ['kind', 'subject_id', 'fact', 'sent_at'] }, (db, now) => {
     // An upper bound: a task made already too late for its date is counted too.
     const said = db.prepare("SELECT subject_id, fact, MIN(sent_at) AS at FROM nudges WHERE kind = 'at_risk' AND sent_at IS NOT NULL AND sent_at >= ? GROUP BY subject_id, fact").all(since(now));
@@ -139,7 +144,7 @@ const READINGS = [
     // The last answer of the model is kept in memory only; a capture sorted is the trace that stays.
     const sorted = db.prepare("SELECT COUNT(*) AS n FROM journal WHERE verb = 'capture.sort' AND ts >= ?").get(since(now)).n;
     return { value: { sorted }, enough: true, fired: false };
-  }, `never by itself: whether a model sorted a capture in ${WINDOW_DAYS} days`],
+  }, `never by itself: whether a model sorted a capture in ${WINDOW_DAYS} days; 0 can also mean auto-create is off`],
 ];
 
 /**

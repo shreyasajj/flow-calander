@@ -86,6 +86,17 @@ test('memory_size: nothing there, under, at the threshold', () => {
   assert.equal(reading(db, 'memory_size').fired, true);
 });
 
+test('memory_size counts project ideas beside memories (parked row 2: 20 ideas or 200 memories); model_reached says 0 can mean auto-create is off', () => {
+  const db = fresh();
+  assert.equal(reading(db, 'memory_size').value.ideas, 0);
+  const project = db.prepare("INSERT INTO projects (id, name, status, created_at) VALUES (?, 'P', ?, 1)");
+  project.run('i1', 'idea');
+  project.run('i2', 'idea');
+  project.run('a1', 'active');
+  assert.deepEqual(reading(db, 'memory_size').value, { memories: 0, ideas: 2 });
+  assert.match(reading(db, 'model_reached').reopens, /0 can also mean auto-create is off/);
+});
+
 test('untold_give_ups: nothing there, under, at the threshold', () => {
   const db = fresh();
   assert.deepEqual([reading(db, 'untold_give_ups').fired, reading(db, 'untold_give_ups').value.untold], [false, 0]);
@@ -303,7 +314,7 @@ test('triggerLines: one line per reading, said as fired, not fired or not enough
   assert.ok(lines.some((l) => /^not fired: memory_size /.test(l)));
   assert.ok(lines.some((l) => /^not fired: pins .*: unavailable|^not fired: pins \(parks 4\): pins 0; /.test(l)));
   db.exec('DROP TABLE memories');
-  assert.ok(triggerLines(readTriggers(db, NOW, PREF)).some((l) => /^not enough to say: memory_size \(parks 1\): unavailable; /.test(l)));
+  assert.ok(triggerLines(readTriggers(db, NOW, PREF)).some((l) => /^not enough to say: memory_size \(parks 1, 2\): unavailable; /.test(l)));
 });
 
 test('the twin: a simulated owner\'s database is the same, row for row, after a reading', () => {
