@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC';
 // Unit: travel time — buffers before and after events (busy time of type travel, from the
 // scheduler) and a task's own way there and back — with exact times. Runs in UTC; Monday 2030-01-07.
 import { test } from 'node:test';
