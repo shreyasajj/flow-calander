@@ -61,7 +61,7 @@ function shortfalls(db, now) {
   return out;
 }
 
-test(`time off taken without force never leaves a hard date shorter (${SEEDS} seeds × 60 min, 120 min, tonight)`, () => {
+test(`time off taken without force never leaves a hard date shorter (${SEEDS} seeds × 60 min, 120 min, tonight)`, async () => {
   const worse = [];
   const taken = { yes: 0, yes_but: 0, refused: 0, none: 0 };
   for (let s = 1; s <= SEEDS; s++) {
@@ -70,29 +70,36 @@ test(`time off taken without force never leaves a hard date shorter (${SEEDS} se
       // Any minute of a weekday, Monday to Friday.
       const now = MONDAY + Math.floor(rnd() * 5) * DAY + Math.floor(rnd() * 24 * 60) * MIN;
       const db = world(rnd, now);
-      replan(db, 'tick', now, deps());
-      const before = shortfalls(db, now);
-      let reply;
       try {
-        reply = takeTime(db, now, deps(), query);
-      } catch (e) {
-        // Tonight asked when the evening is over or there is none: nothing to take.
-        if (!(e instanceof CheckError)) throw e;
-        taken.none += 1;
-        continue;
-      }
-      if (!reply.body.ok) {
-        taken.refused += 1;
-        assert.equal(reply.body.code, 'not_feasible');
-        continue;
-      }
-      taken[reply.body.verdict] += 1;
-      const after = shortfalls(db, now);
-      for (const [id, ms] of Object.entries(after)) {
-        if (ms > before[id]) worse.push(`seed ${s} ${JSON.stringify(query)} (${reply.body.verdict}): ${id} ${before[id] / MIN} → ${ms / MIN} min short`);
+        replan(db, 'tick', now, deps());
+        const before = shortfalls(db, now);
+        let reply;
+        try {
+          reply = takeTime(db, now, deps(), query);
+        } catch (e) {
+          // Tonight asked when the evening is over or there is none: nothing to take.
+          if (!(e instanceof CheckError)) throw e;
+          taken.none += 1;
+          continue;
+        }
+        if (!reply.body.ok) {
+          taken.refused += 1;
+          assert.equal(reply.body.code, 'not_feasible');
+          continue;
+        }
+        taken[reply.body.verdict] += 1;
+        const after = shortfalls(db, now);
+        for (const [id, ms] of Object.entries(after)) {
+          if (ms > before[id]) worse.push(`seed ${s} ${JSON.stringify(query)} (${reply.body.verdict}): ${id} ${before[id] / MIN} → ${ms / MIN} min short`);
+        }
+      } finally {
+        db.close();
       }
     }
+    // better-sqlite3 releases a closed database's statements and buffers only from the event loop.
+    await new Promise(setImmediate);
   }
+  if (process.env.TIME_OFF_SEEN) console.log(JSON.stringify(taken));
   // The corpus reaches every answer: taken plainly, taken with a cost, and refused.
   assert.ok(taken.yes > 0 && taken.yes_but > 0 && taken.refused > 0, JSON.stringify(taken));
   assert.deepEqual(worse, [], `${worse.length} takes left a hard date shorter (${JSON.stringify(taken)})`);
