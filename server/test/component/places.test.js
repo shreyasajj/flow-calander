@@ -180,6 +180,8 @@ describe('an event Flow owns: Where, and an undo', () => {
     assert.equal(data.place.learned, true);
     assert.equal(data.place.also, 1);
     assert.equal(data.event.travel_set, 1);
+    // Every event in a reply carries its way, a new one-off included.
+    assert.deepEqual(data.event.way, { before_minutes: 40, after_minutes: 30, from: 'own', label: DENTAL, known: true });
     assert.equal((await server.api('/events')).data.find((e) => e.id === other).way.from, 'place');
     assert.ok(data.journal.undoable);
     assert.equal((await server.api(`/journal/${data.journal.id}/undo`, { method: 'POST' })).status, 200);

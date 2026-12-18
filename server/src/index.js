@@ -337,7 +337,7 @@ app.post('/api/events', (req, res) => {
     insertEvent(db, event);
     if (states) place = teach(db, now, event);
   });
-  respondWithSchedule(res, { event, ...placeReply(place, numbers) }, 'event.changed', {}, acted);
+  respondWithSchedule(res, { event: { ...event, way: eventRow(event.id).way }, ...placeReply(place, numbers) }, 'event.changed', {}, acted);
 });
 
 /** The reply's `place` after a statement (Phase 12a): with the page's sentence when it taught one, and the offer when the event's own number differs. */
