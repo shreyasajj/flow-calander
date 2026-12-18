@@ -507,19 +507,20 @@ export function confirmLatest(input, plan, task, at, budget = { plans: Infinity 
  *   started before a grid step later does not: `at` itself (two plans); when it also meets from a step
  *   later, the latest such step up to CONFIRM_FWD_STEPS later and no later than the date less what is
  *   left, found by halving (at most six plans more); when it does not meet from `at` (the rest of the
- *   plan needs that time too), the latest start up to CONFIRM_BACK_STEPS earlier, not before now, from
+ *   plan needs that time too), the latest start up to CONFIRM_BACK_STEPS earlier, after now, from
  *   which it does (at most CONFIRM_BACK_PLANS plans more).
  * - `now`, `at` the first grid step after now: no step back meets it, every step from now on was
  *   tried, and the stored plan meets the date with the task startable now (its block running): now
  *   keeps it. `firm` (review M4): true when, from that step, it does not meet its date even with the
  *   other tasks' blocks let go (but for pins and what has begun), so nothing later fits however the
  *   rest moves (one plan more); false when it would, or when the budget has no plan left to ask.
- * - with `at: null`: `later_also_meets` (it meets from past the forward search's reach), `none_back`
+ * - with `at: null`: `holds` (`forward: false`: it meets from `at`, and nothing later was asked: one
+ *   plan), `later_also_meets` (it meets from past the forward search's reach), `none_back`
  *   (nothing meets it) or `out_of_plans` (`budget.plans`, shared by the calls of one reading and spent
  *   here, ran out): the walk's guess stands, unconfirmed.
  * Pure but for the budget.
  */
-export function confirmLatestWhy(input, plan, task, at, budget = { plans: Infinity }) {
+export function confirmLatestWhy(input, plan, task, at, budget = { plans: Infinity }, { forward = true } = {}) {
   // `released`: the other tasks' blocks are not kept where they are, but for pins and what has begun.
   const meets = (from, released = false) => {
     if (budget.plans <= 0) throw OUT_OF_PLANS;
@@ -534,6 +535,7 @@ export function confirmLatestWhy(input, plan, task, at, budget = { plans: Infini
   };
   try {
     if (meets(at)) {
+      if (!forward) return { at: null, why: 'holds' };
       if (!meets(at + GRID_MS)) return { at, why: 'confirmed' };
       // The latest step that still meets it, by halving: a later start never meets more. The search
       // reaches one step past its bound; ending there, the true moment is beyond it (unconfirmed).
@@ -550,7 +552,8 @@ export function confirmLatestWhy(input, plan, task, at, budget = { plans: Infini
     // The fewest steps back from which it meets its date (an earlier start never meets less).
     let found = null;
     let lo = 1;
-    const reach = Math.floor((at - input.now) / GRID_MS);
+    // Only steps after now are tried: now itself is never a moment to name, it is the answer `now` below.
+    const reach = Math.ceil((at - input.now) / GRID_MS) - 1;
     let hi = Math.min(CONFIRM_BACK_STEPS, reach);
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;

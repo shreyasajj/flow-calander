@@ -12,7 +12,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { startServer, clearSeed, waitFor } from '../support/server.js';
+import { startServer, clearSeed, quiet, waitFor } from '../support/server.js';
+import { pinnedClock } from '../support/clock.js';
 import { fakeHomeAssistant, UNREACHABLE } from '../support/fakes.js';
 import { seeded } from '../support/plan-corpus.js';
 
@@ -567,5 +568,49 @@ test('an address stored before it was checked as now (8a E5): the page saves ano
     }
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+// Phase 13 L3, through Home Assistant: the earlier last call of test/component/nudges.test.js (a server
+// pinned at Monday 9:15:30 AM local, hours open all day; an hour due 11:30 AM planned at 9:30 AM, an
+// hour due 12:30 PM after it), said at level 3 because the planner was asked once its start was near.
+test('the earlier last call reaches Home Assistant once, on the fixed-dates channel, with its tag, and is cleared when the task is started', async () => {
+  const AT = new Date(2030, 0, 7, 9, 15, 30).getTime();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-ha-soon-'));
+  const ha = await fakeHomeAssistant();
+  const server = await startServer({ ...ENV, ...pinnedClock(AT) }, { dataDir });
+  const ctx = { dataDir, ha, server };
+  try {
+    await clearSeed(server);
+    ctx.read = (fn) => {
+      const db = new Database(path.join(dataDir, 'flow.db'), { readonly: true });
+      try {
+        return fn(db);
+      } finally {
+        db.close();
+      }
+    };
+    const open = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
+    assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: open, personalHours: open } })).status, 200);
+    await connect(ctx);
+    const make = async (title, due) => (await server.api('/tasks', { method: 'POST', body: { title, duration_minutes: 60, category: 'work', deadline_ts: due, deadline_kind: 'hard' } })).data.task;
+    const report = await make('Report', new Date(2030, 0, 7, 11, 30).getTime());
+    await make('Slides', new Date(2030, 0, 7, 12, 30).getTime());
+    const id = await waitFor(() => ctx.read((db) => db.prepare("SELECT id FROM nudges WHERE kind = 'last_call' AND subject_id = ? AND status = 'sent'").get(report.id)?.id), { what: 'the last call' });
+    const tag = `flow-${id}`;
+    await waitFor(() => ha.shown.has(tag), { what: 'the notification' });
+    await ticks(4);
+    assert.equal(sentFor(ha, tag).length, 1, 'once');
+    assert.deepEqual([ha.shown.get(tag).data.channel, ha.shown.get(tag).data.importance], ['Flow fixed dates', 'high']);
+    assert.equal(ctx.read((db) => db.prepare('SELECT level FROM nudges WHERE id = ?').get(id).level), 3);
+    // Started: the call is no longer wanted, and its notification is cleared, once.
+    assert.equal((await server.api('/focus/start', { method: 'POST', body: { task_id: report.id } })).status, 201);
+    await waitFor(() => !ha.shown.has(tag), { what: 'the clear' });
+    await ticks(4);
+    assert.equal(cleared(ha, tag), 1);
+    assert.equal(sentFor(ha, tag).length, 1);
+    await quiet(server);
+  } finally {
+    await tearDown(ctx);
   }
 });

@@ -26,6 +26,8 @@ const LEARNING_ROOM = 'what a learned margin moves, over the plan corpus (seeds 
 /** The walk and the simulation of Phase 12b (B7, B6): each judges every rule inside one test. */
 const SIGNALS_WALK = 'signals, as a service (seeds 1 to 24 × 80 steps)';
 const SIGNALS_SIM = 'six simulated weeks: two devices start the day, a phone alone never does (W1 to W7)';
+/** The corpus file of Phase 13 (L3): each judges every rule inside one test. */
+const LAST_CALL_ROOM = 'a last call is told in time, over the plan corpus (every 1th seed, both shapes)';
 
 export const MUTATIONS = {
   // Replaces the plan's "a kept block is not cut to what is left" (end = b.end_ts), which no test
@@ -529,6 +531,70 @@ export const MUTATIONS = {
     file: 'triggers.test.js',
     edits: [['src/triggers.js', 'return { value: { at_risk_said: said.length, untold }, enough: true', "return { value: { at_risk_said: said.length, untold, title: db.prepare('SELECT title FROM nudges LIMIT 1').get()?.title ?? null }, enough: true"]],
     must: ['no value is a string but for unavailable'],
+  },
+  // Phase 13 L3 (L1 to L6 of the plan): the question asked once a task's planned start is near or has
+  // begun, each break caught by its rule of last-call-room.test.js alone (`alone`).
+  'the question is never asked': {
+    file: 'last-call-room.test.js',
+    edits: [['src/nudges.js', 'const soon = !near && o.planned_start !== null', 'const soon = false && !near && o.planned_start !== null']],
+    must: [LAST_CALL_ROOM],
+    rules: ['LC1 told in time, or untold for a named cause'],
+    alone: 'LC1',
+  },
+  // D2's alternative, measured: the guard of the earlier patch (no question while a block of the task
+  // is in progress). Its count of untold give-ups is recorded in the commit.
+  'the question is not asked while a block of the task is in progress': {
+    file: 'last-call-room.test.js',
+    edits: [['src/nudges.js', 'const soon = !near && o.planned_start !== null && o.planned_start <= now + SOON_AHEAD_MS', 'const soon = !near && o.planned_start !== null && o.planned_start > now && o.planned_start <= now + SOON_AHEAD_MS']],
+    must: [LAST_CALL_ROOM],
+    rules: ['LC1 told in time, or untold for a named cause'],
+    alone: 'LC1',
+  },
+  // The plan named LC3 for this one; it cannot catch it: searched back, a start that holds gives the
+  // step before the probe, due 15 minutes before that, which is never due at the pass that asks (the
+  // probe is 45 minutes past the next grid step). LC2 catches it: a step later still meets the date.
+  'a start that holds is treated as one that does not': {
+    file: 'last-call-room.test.js',
+    edits: [['src/obligations.js', "    if (meets(at)) {\n      if (!forward) return { at: null, why: 'holds' };\n", "    if (meets(at) && forward) {\n"]],
+    must: [LAST_CALL_ROOM],
+    rules: ['LC2 never stated loosely'],
+    alone: 'LC2',
+  },
+  'the option not to look forward is ignored': {
+    file: 'last-call-room.test.js',
+    edits: [['src/obligations.js', "if (!forward) return { at: null, why: 'holds' };", ''],
+      ['src/obligations.js', 'export function confirmLatestWhy(input, plan, task, at, budget = { plans: Infinity }, { forward = true } = {}) {', 'export function confirmLatestWhy(input, plan, task, at, budget = { plans: Infinity }) {']],
+    must: [LAST_CALL_ROOM],
+    rules: ['LC4 one question when it holds'],
+    alone: 'LC4',
+  },
+  'the probe is now, not 45 minutes ahead': {
+    file: 'last-call-room.test.js',
+    edits: [['src/nudges.js', 'const probe = ceilGrid(now) + SOON_AHEAD_MS;', 'const probe = ceilGrid(now);']],
+    must: [LAST_CALL_ROOM],
+    rules: ['LC1 told in time, or untold for a named cause'],
+    alone: 'LC1',
+  },
+  'the moment found is said one grid step later': {
+    file: 'last-call-room.test.js',
+    edits: [['src/nudges.js', '      const confirmed = answer.at;', '      const confirmed = soon && answer.why === \'confirmed\' ? answer.at + GRID_MS : answer.at;']],
+    must: [LAST_CALL_ROOM],
+    rules: ['LC2 never stated loosely'],
+    alone: 'LC2',
+  },
+  // A start that holds rung at once: the unconfirmed call said now while waiting is still safe.
+  'a start that holds is rung at once': {
+    file: 'last-call-room.test.js',
+    edits: [['src/nudges.js', "const atOnce = answer.why === 'now';", "const atOnce = answer.why === 'now' || answer.why === 'holds';"]],
+    must: [LAST_CALL_ROOM],
+    rules: ['LC3 not rung early'],
+    alone: 'LC3',
+  },
+  // The search back tries now itself (the floor of the step count): on the grid it names now, and no row is formed.
+  'the search back tries now itself': {
+    file: 'obligations.test.js',
+    edits: [['src/obligations.js', 'const reach = Math.ceil((at - input.now) / GRID_MS) - 1;', 'const reach = Math.floor((at - input.now) / GRID_MS);']],
+    must: ['on the grid, the search back never names now: a start that only now keeps is answered now'],
   },
   // Review M4: "any later and it does not fit" asked with the other tasks' blocks kept, not let go:
   // every now is firm, and said at level 3 when moving the rest would let a later start fit.

@@ -519,9 +519,11 @@ test('the noise figure: sounding deliveries per simulated day, median and worst,
     const s = [...list].sort((a, b) => a - b);
     return s.length ? `median ${s[Math.floor(s.length / 2)]}, worst ${s[s.length - 1]}` : 'none';
   };
+  // The sounds in all, the mean a day and how many days had at most 3, exactly 4, and 5 or more sounds (all levels).
+  const spread = (list) => `, total ${list.reduce((a, b) => a + b, 0)}, mean ${(list.reduce((a, b) => a + b, 0) / list.length).toFixed(3)}, days ≤3 ${list.filter((x) => x <= 3).length}, 4 ${list.filter((x) => x === 4).length}, ≥5 ${list.filter((x) => x >= 5).length}`;
   for (const n of ['said aloud: start', 'said aloud: last_call', 'said aloud: at_risk']) t.diagnostic(`${n}: ${L.count(n)}`);
-  t.diagnostic(`noise over ${noise.all.length} days with a sound: all ${stat(noise.all)}; level 1 ${stat(noise[1])}; level 2 ${stat(noise[2])}; level 3 ${stat(noise[3])}`);
-  t.diagnostic(`noise with follow-ups over ${noiseAll.all.length} days with a sound: all ${stat(noiseAll.all)}; level 1 ${stat(noiseAll[1])}; level 2 ${stat(noiseAll[2])}; level 3 ${stat(noiseAll[3])}`);
+  t.diagnostic(`noise over ${noise.all.length} days with a sound: all ${stat(noise.all)}${spread(noise.all)}; level 1 ${stat(noise[1])}; level 2 ${stat(noise[2])}; level 3 ${stat(noise[3])}`);
+  t.diagnostic(`noise with follow-ups over ${noiseAll.all.length} days with a sound: all ${stat(noiseAll.all)}${spread(noiseAll.all)}; level 1 ${stat(noiseAll[1])}; level 2 ${stat(noiseAll[2])}; level 3 ${stat(noiseAll[3])}`);
   t.diagnostic(`follow-ups: given ${L.count('a follow-up given')}, said aloud ${L.count('a follow-up said aloud')}, said quietly ${L.count('a follow-up said quietly')}, withdrawn unsaid ${L.count('a follow-up withdrawn before it was said')}`);
   t.diagnostic(`the phone's predicted alarms over ${phone.all.length} days with a sound: all ${stat(phone.all)}; level 1 ${stat(phone[1])}; level 2 ${stat(phone[2])}; level 3 ${stat(phone[3])}`);
   for (const [who, map] of Object.entries(causes)) t.diagnostic(`the time to leave ${who}, by cause: ${[...map].sort().map(([k, v]) => `${k} ${v}`).join('; ')}`);

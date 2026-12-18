@@ -7,7 +7,7 @@
 // still change something, and is said once. There is no rule table and no timer that raises a level.
 import { boundaries, eventTravel, workableAt } from './freedom.js';
 import { confirmLatestWhy, windowsOf } from './obligations.js';
-import { areaLists } from './plan.js';
+import { areaLists, GRID_MS } from './plan.js';
 import { travelOf } from './plan-shape.js';
 import { TERMS as NEXT_TERMS } from './next-action.js';
 
@@ -31,6 +31,10 @@ export const HORIZON_MS = 48 * HOUR;
 export const ABOUT_EARLIER_MS = LAST_CALL_MS;
 /** A last call this close to its moment is confirmed by the whole planner (obligations.js confirmLatest), and then said without "about". */
 export const CONFIRM_AHEAD_MS = 30 * MIN;
+/** Once a fixed-date task's planned start is this near (or has passed), each pass asks the planner whether not starting for this much longer still keeps the date: a last call's margin and the confirmation's reach (45 minutes). */
+export const SOON_AHEAD_MS = LAST_CALL_MS + CONFIRM_AHEAD_MS;
+/** The next grid step at or after `t`. */
+const ceilGrid = (t) => Math.ceil(t / GRID_MS) * GRID_MS;
 /** The most whole-planner plans one reading makes to confirm last calls; past it a last call is said with "about". */
 export const CONFIRM_PLANS = 8;
 /** An event with no way there that starts this soon after another ends (or inside it) is not announced; after planned work this soon it is gentle. */
@@ -171,7 +175,15 @@ export function wantedNudges(facts, { horizonMs = HORIZON_MS } = {}) {
     let call = null;
     if (meets && o.deadline_kind === 'hard' && o.latest_start !== null && o.latest_start > now && o.remaining_minutes > 0) {
       const near = o.latest_start - LAST_CALL_MS <= now + CONFIRM_AHEAD_MS;
-      const answer = near ? confirmSafely(input, plan, task, o.latest_start, budget, facts) : { at: null };
+      // The planner's own last moment lies between the task's first planned block and the quick latest
+      // start. While that block is more than SOON_AHEAD_MS away the stored plan is the proof that waiting
+      // is safe; once it is near (or has begun, with no session on the task: quietAbout), one plan asks
+      // whether not starting before the probe still keeps the date; when it does not, the moment is
+      // found looking back from there. `holds` is no answer: the row is the unconfirmed one.
+      const probe = ceilGrid(now) + SOON_AHEAD_MS;
+      const soon = !near && o.planned_start !== null && o.planned_start <= now + SOON_AHEAD_MS && probe < o.latest_start;
+      const answer = near ? confirmSafely(input, plan, task, o.latest_start, budget, facts)
+        : soon ? confirmSafely(input, plan, task, probe, budget, facts, { forward: false }) : { at: null };
       const confirmed = answer.at;
       // Now keeps it (E1): said at once, until the first grid step after now. Level 3 and "any later
       // and it does not fit" only when that holds however the rest of the plan moves (`firm`); else
@@ -245,11 +257,12 @@ const insideEvent = (input, start, unattended, except = null) => input.events
 /**
  * confirmLatestWhy's { at, why }, or { at: null, why: 'failed' } (unconfirmed: said with "about") when
  * a plan it makes throws; `facts.onError` is told. `facts.onConfirm`, when given, hears { task_id, asked, at, why } of every confirmation (E1).
+ * `options` go to confirmLatestWhy (`forward`).
  */
-function confirmSafely(input, plan, task, at, budget, { onError = () => {}, onConfirm = () => {} }) {
+function confirmSafely(input, plan, task, at, budget, { onError = () => {}, onConfirm = () => {} }, options = {}) {
   let answer;
   try {
-    answer = confirmLatestWhy(input, plan, task, at, budget);
+    answer = confirmLatestWhy(input, plan, task, at, budget, options);
   } catch (e) {
     onError(e);
     answer = { at: null, why: 'failed' };

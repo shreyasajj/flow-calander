@@ -23,7 +23,7 @@ import { writeProfile } from '../../src/profile.js';
 import { readToday } from '../../src/today.js';
 import { pass, passOwed, pendingNudges } from '../../src/nudge-store.js';
 import { deliver, setChannelToken } from '../../src/nudge-channels.js';
-import { scenario, ids, cpuLowest, yardstick, judgeBudget, reportBudget, withinBudget, REGRESSION } from '../support/plan-corpus.js';
+import { scenario, ids, cpuLowest, threadCpu, yardstick, judgeBudget, reportBudget, withinBudget, REGRESSION } from '../support/plan-corpus.js';
 
 const hours = (days, start, end) => Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { enabled: days.includes(d), start, end }]));
 const SETTINGS = { horizonDays: 30, workHours: hours(['mon', 'tue', 'wed', 'thu', 'fri'], '09:00', '17:00'), personalHours: hours(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], '18:00', '22:00') };
@@ -160,6 +160,59 @@ test('a pass at which a last call is confirmed: recorded; what the confirmation 
   const added = { lowest: Math.max(0, confirming.lowest - plain.lowest), median: Math.max(0, confirming.median - plain.median) };
   console.log(`nudges, last calls confirmed: a pass ${confirming.lowest.toFixed(2)} ms, one with none near ${plain.lowest.toFixed(2)} ms, one plan ${plan.lowest.toFixed(2)} ms (lowest of nine)`);
   reportBudget(t, `what confirming adds to a pass (one plan ${plan.lowest.toFixed(2)} ms)`, added, judgeBudget({ ms: added.lowest, budget: () => 10 * plan.lowest, yardstick: [before, after], ratio: true }));
+});
+
+/** The lowest of `runs` readings of each of `fns`, taken in turn after one of each to warm up. → [ms…] */
+function inTurn(fns, runs = 15) {
+  for (const fn of fns) fn();
+  const lowest = fns.map(() => Infinity);
+  for (let i = 0; i < runs; i++) {
+    fns.forEach((fn, k) => {
+      const started = threadCpu();
+      fn();
+      lowest[k] = Math.min(lowest[k], threadCpu() - started);
+    });
+  }
+  return lowest;
+}
+
+test('a pass with three fixed dates planned soon that hold costs at most three plans more than one that asks nothing (Phase 13 L3)', (t) => {
+  // Monday 7 January 2030, 9 AM. Three quarter hours with dates in the afternoon, planned at 9, 9:15 and
+  // 9:30 AM: each planned start is within 45 minutes, so each pass asks the planner once whether waiting
+  // until 9:45 AM keeps its date, and each holds (one plan each). The same list with the three not
+  // startable before 11 AM asks nothing. Sixty undated tasks after them, so a plan weighs what it does.
+  const at = (h, m = 0) => Date.UTC(2030, 0, 7, h, m);
+  const deps = { getSettings: () => SETTINGS, refreshSeries: () => {}, makeId: ids('id'), emit: () => {}, actor: 'user' };
+  const setup = (from) => {
+    const db = new Database(':memory:');
+    migrate(db, MIGRATIONS);
+    writeProfile(db, { values: { day_shape: false } }, { now: 0 });
+    applyHours(db, 'work', SETTINGS.workHours, { now: 0, makeId: ids('w') });
+    const insert = db.prepare(`INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, deadline_ts, deadline_kind, earliest_start_ts, created_at)
+      VALUES (?, ?, 'high', 'todo', 'work', 15, 15, ?, 'hard', ?, 1)`);
+    for (const [id, due] of [['d0', at(15)], ['d1', at(15, 30)], ['d2', at(16)]]) insert.run(id, id, due, from);
+    const filler = db.prepare("INSERT INTO tasks (id, title, priority, status, category, duration_minutes, min_chunk_minutes, created_at) VALUES (?, ?, 'low', 'todo', 'work', 60, 30, 1)");
+    for (let i = 0; i < 60; i++) filler.run(`f${i}`, `f${i}`);
+    replan(db, 'test', at(9), deps);
+    pass(db, at(9), deps);
+    return db;
+  };
+  const soon = setup(null);
+  const plain = setup(at(11));
+  const starts = (db) => db.prepare("SELECT MIN(start_ts) AS s FROM schedule_blocks WHERE task_id IN ('d0', 'd1', 'd2') GROUP BY task_id ORDER BY task_id").all().map((r) => r.s);
+  assert.deepEqual(starts(soon), [at(9), at(9, 15), at(9, 30)], 'planned within 45 minutes');
+  assert.ok(starts(plain).every((s) => s >= at(11)), 'planned later: no question');
+  const calls = (db) => db.prepare("SELECT level FROM nudges WHERE kind = 'last_call'").all().map((r) => r.level);
+  assert.ok(calls(soon).every((l) => l === 2), `each holds: no call is confirmed ${calls(soon)}`);
+  const before = yardstick();
+  // One plan as the question makes it: the task not startable before 9:45 AM, the rest kept.
+  const input = planInput(soon, at(9), deps);
+  const whatIf = { ...input, tasks: input.tasks.map((x) => (x.id === 'd0' ? { ...x, earliest_start_ts: at(9, 45) } : x)), previous: input.previous.filter((b) => b.task_id !== 'd0'), options: false, makeId: () => 'what-if' };
+  const [asking, quiet, plan] = inTurn([() => pass(soon, at(9), deps), () => pass(plain, at(9), deps), () => planSchedule(whatIf)]);
+  const after = yardstick();
+  const added = Math.max(0, asking - quiet);
+  console.log(`nudges, three planned soon that hold: a pass ${asking.toFixed(2)} ms, one that asks nothing ${quiet.toFixed(2)} ms, one plan ${plan.toFixed(2)} ms (lowest of fifteen, in turn)`);
+  reportBudget(t, `what three questions add to a pass (one plan ${plan.toFixed(2)} ms)`, { lowest: added, median: added }, judgeBudget({ ms: added, budget: () => 3 * plan * REGRESSION, yardstick: [before, after], ratio: true }));
 });
 
 test('no write route runs a pass: only the tick\'s job (tickNudges) calls it, and only index.js calls that', () => {

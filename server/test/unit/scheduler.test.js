@@ -928,10 +928,16 @@ test('a task waiting on a person has no block after the replan; its dated twin k
     assert.ok(input.tasks.some((t) => t.id === 'dated'));
     const row = obligations.find((o) => o.id === 'dated');
     const call = wanted.find((w) => w.kind === 'last_call' && w.subject.id === 'dated');
-    seen[waits] = { blocks: blocksOf(after, 'dated').map((b) => [b.start_ts, b.end_ts]), row: { class: row.class, latest_start: row.latest_start, state: row.state }, call: call && { key: call.key, level: call.level, due_at: call.due_at } };
+    seen[waits] = { blocks: blocksOf(after, 'dated').map((b) => [b.start_ts, b.end_ts]), row: { class: row.class, latest_start: row.latest_start, state: row.state }, call: call && { key: call.key, level: call.level, due_at: call.due_at, reason: call.reason } };
   }
   assert.ok(seen.false.call, 'a last call is wanted');
-  assert.deepEqual(seen.true, seen.false, 'the dated task waits and is planned, owed and announced as before');
+  assert.deepEqual([seen.true.blocks, seen.true.row], [seen.false.blocks, seen.false.row], 'the dated task waits and is planned and owed as before');
+  assert.equal(seen.true.call.key, seen.false.call.key);
+  // Where the undated task waits it has no block, so the planner answers holds; where it does not wait
+  // its block sits 15:30 to 17:00 inside the two-hour freeze, so the dated task has no later start: now.
+  assert.deepEqual({ level: seen.true.call.level, due_at: seen.true.call.due_at }, { level: 2, due_at: at(2, 15) });
+  assert.deepEqual({ level: seen.false.call.level, due_at: seen.false.call.due_at }, { level: 2, due_at: at(2, 14) });
+  assert.deepEqual(seen.false.call.reason.find((x) => x.term === 'latest_start'), { term: 'latest_start', at: at(2, 14, 15), now: true, firm: false });
 });
 
 test('a task after an open task has no block; when that task is marked done the same replan gives it one', () => {

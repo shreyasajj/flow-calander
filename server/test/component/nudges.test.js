@@ -13,7 +13,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { startServer, clearSeed, waitFor } from '../support/server.js';
+import { startServer, clearSeed, quiet, waitFor } from '../support/server.js';
+import { pinnedClock } from '../support/clock.js';
 
 const MIN = 60 * 1000;
 const TICK = { TICK_MS: '150' };
@@ -528,5 +529,70 @@ describe('the routes', () => {
     assert.deepEqual((await answer({ id: 'fu2', verb: 'later' })).data.said, moved.data.said);
     // The verbs no other kind offers, refused on them.
     assert.equal((await answer({ id: 'list1', verb: 'arrived' })).status, 409);
+  });
+});
+
+// Phase 13 L3: a server whose clock is pinned at Monday 9:15:30 AM (local), running on, with its hours
+// open all day. An hour due 11:30 AM and an hour due 12:30 PM: the plan puts the first at 9:30 AM and
+// the second after it. Alone, the first could start at 10:30 AM (the quick latest start); with the
+// second kept where it is, it fits only from 9:30 AM. Its planned start is within 45 minutes, so the
+// planner is asked, and the last call is for 9:30 AM, at level 3, due at once.
+describe('the planner asked once a planned start is near (Phase 13 L3)', () => {
+  const AT = new Date(2030, 0, 7, 9, 15, 30).getTime();
+  const NINE_THIRTY = new Date(2030, 0, 7, 9, 30).getTime();
+  const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  const open = Object.fromEntries(WEEK.map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
+  let pinned;
+  /** A pinned server with the two dates; `before(first)` runs once the first task is made, before the second. → { first, second } */
+  async function soon({ before: between = async () => {} } = {}) {
+    pinned = await startServer({ ...pinnedClock(AT), ...TICK, APP_PASSWORD: 'pw' }, { dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'flow-soon-')) });
+    await clearSeed(pinned);
+    assert.equal((await pinned.api('/settings', { method: 'PUT', body: { workHours: open, personalHours: open } })).status, 200);
+    const make = async (title, due) => (await pinned.api('/tasks', { method: 'POST', body: { title, duration_minutes: 60, category: 'work', deadline_ts: due, deadline_kind: 'hard' } })).data.task;
+    const first = await make('Report', new Date(2030, 0, 7, 11, 30).getTime());
+    await between(first);
+    const second = await make('Slides', new Date(2030, 0, 7, 12, 30).getTime());
+    return { first, second };
+  }
+  const near = (read) => {
+    const db = new Database(path.join(pinned.dataDir, 'flow.db'), { readonly: true });
+    try {
+      return read(db);
+    } finally {
+      db.close();
+    }
+  };
+  const callsOf = (id) => near((db) => db.prepare("SELECT * FROM nudges WHERE kind = 'last_call' AND subject_id = ?").all(id));
+  after(async () => {
+    if (!pinned) return;
+    const dir = pinned.dataDir;
+    await quiet(pinned);
+    await pinned.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a fixed date with no room left and its block 30 minutes ahead: the bell list holds its last call for the planner\'s moment, at level 3, and it is said once across three passes', async () => {
+    const { first, second } = await soon();
+    const blocks = (await pinned.api('/schedule')).data.blocks;
+    assert.deepEqual([first.id, second.id].map((id) => blocks.find((b) => b.task_id === id)?.start_ts), [NINE_THIRTY, NINE_THIRTY + 60 * MIN], 'the plan the case is built on');
+    const call = await waitFor(() => callsOf(first.id).find((n) => n.status === 'sent'), { what: 'the last call to be said' });
+    await ticks(4);
+    assert.equal(callsOf(first.id).filter((n) => n.status === 'sent').length, 1, 'said once');
+    const listed = (await pinned.api('/nudges')).data.nudges.find((n) => n.id === call.id);
+    assert.deepEqual([listed.level, listed.estimated, listed.expires_at, listed.reason[0]], [3, false, NINE_THIRTY, { term: 'latest_start', at: NINE_THIRTY }]);
+    // Due 15 minutes before the moment (9:15 AM), so due at once: the row keeps the pass that found it due.
+    assert.ok(listed.due_at >= AT && listed.due_at <= listed.sent_at && listed.sent_at < AT + MIN, JSON.stringify([listed.due_at, listed.sent_at]));
+    assert.deepEqual(callsOf(second.id).filter((n) => n.status === 'sent'), [], 'nothing for the second');
+    await quiet(pinned);
+    const dir = pinned.dataDir;
+    await pinned.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+    pinned = null;
+  });
+
+  test('the same task started in a session: no last call', async () => {
+    const { first } = await soon({ before: async (task) => assert.equal((await pinned.api('/focus/start', { method: 'POST', body: { task_id: task.id } })).status, 201) });
+    await ticks(6);
+    assert.deepEqual(callsOf(first.id), []);
   });
 });

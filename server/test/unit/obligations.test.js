@@ -405,6 +405,19 @@ test('forty minutes before a latest start the rest of the plan needs now: confir
   assert.equal(meetsReleased(inp, pinned, r, at(0, 9, 30)), false);
 });
 
+test('on the grid, the search back never names now: a start that only now keeps is answered now', () => {
+  // The case above at 9 AM: r's block 9 to 10 AM begins this moment, s kept 10 to 11:30 AM. Only a
+  // start at 9 AM keeps r's date; now is not a moment to name, so the answer is the first step after
+  // it, as one millisecond later, when the clock is off the grid.
+  const r = hard('r', 60, at(0, 11, 30));
+  const inp = input([r, hard('s', 90, at(0, 12, 15))], { now: at(0, 9) });
+  const first = planSchedule({ ...inp, makeId: (() => { let n = 0; return () => `b${++n}`; })() });
+  assert.deepEqual(first.blocks.map((b) => [b.task_id, b.start_ts, b.end_ts]), [['r', at(0, 9), at(0, 10)], ['s', at(0, 10), at(0, 11, 30)]]);
+  const p = planSchedule({ ...inp, previous: first.blocks, makeId: () => 'x' });
+  assert.deepEqual(confirmLatestWhy(inp, p, r, at(0, 10)), { at: at(0, 9, 15), why: 'now', firm: false });
+  assert.deepEqual(confirmLatestWhy({ ...inp, now: at(0, 9) + 1 }, p, r, at(0, 10)), { at: at(0, 9, 15), why: 'now', firm: false });
+});
+
 test('two fixed dates near at once share the budget: the sooner is confirmed, the other is said with about when the plans run out', () => {
   // At 11:15 AM the quick check says 11:30 AM for the date at 2 PM and noon for the one at 3 PM: both
   // near their last call, each found by searching forward (six plans each), soonest date first. The
@@ -428,4 +441,29 @@ test('a planner that never meets it: unconfirmed, as before', () => {
   const p = planSchedule({ ...inp, makeId: () => 'b' });
   assert.deepEqual(confirmLatestWhy(inp, p, r, at(0, 10)), { at: null, why: 'none_back' });
   assert.equal(confirmLatest(inp, p, r, at(0, 10)), null);
+});
+
+// ---------- Phase 13 L3: asked not to look forward ----------
+
+test('asked not to look forward, a start that holds costs one plan and says holds', () => {
+  // The three dates of the case above: from 2 PM the one due at 3 PM is met, and a step later it is
+  // not; from 1 PM it holds, and with forward false that one plan is the whole answer.
+  const tasks = [hard('u', 60, at(0, 15)), hard('s', 120, at(0, 16)), hard('r', 60, at(0, 17))];
+  const inp = input(tasks, { now: at(0, 9) });
+  const p = planSchedule({ ...inp, makeId: () => 'b' });
+  const budget = { plans: 100 };
+  assert.deepEqual(confirmLatestWhy(inp, p, tasks[0], at(0, 13), budget, { forward: false }), { at: null, why: 'holds' });
+  assert.equal(budget.plans, 99);
+  // Looking forward (the default) it is searched as before.
+  assert.deepEqual(confirmLatestWhy(inp, p, tasks[0], at(0, 13)), { at: at(0, 14), why: 'confirmed' });
+});
+
+test('asked not to look forward, one that does not hold is searched back as before', () => {
+  // From 2:30 PM the date at 3 PM is not met: the step back finds 2 PM, with or without the option.
+  const tasks = [hard('u', 60, at(0, 15)), hard('s', 120, at(0, 16)), hard('r', 60, at(0, 17))];
+  const inp = input(tasks, { now: at(0, 9) });
+  const p = planSchedule({ ...inp, makeId: () => 'b' });
+  const back = confirmLatestWhy(inp, p, tasks[0], at(0, 14, 30), { plans: 100 }, { forward: false });
+  assert.deepEqual(back, { at: at(0, 14), why: 'confirmed' });
+  assert.deepEqual(confirmLatestWhy(inp, p, tasks[0], at(0, 14, 30)), back);
 });
