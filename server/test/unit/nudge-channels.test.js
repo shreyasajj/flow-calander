@@ -780,6 +780,9 @@ test('a speaker says only a real departure, with sound, below level 3, never at 
   assert.equal(speakFor(ch, leave, false, { ...free, session: { until: T0 } }), true, 'a session does not hold a departure');
   for (const c of ['night', 'quiet', 'time_off']) assert.equal(speakFor(ch, leave, false, { ...free, [c]: { until: T0 } }), false, c);
   assert.equal(speakFor(ch, leave, true, free), false, 'said quietly');
+  // Phase 12b: a fresh reading that nobody is home; the context says so, and nothing else reads presence.
+  assert.equal(speakFor(ch, leave, false, { ...free, away: true }), false, 'nobody home');
+  assert.equal(speakFor(ch, leave, false, { ...free, away: false }), true, 'home, or not known');
   assert.equal(speakFor(ch, { ...leave, level: 3 }, false, free), false, 'level 3');
   assert.equal(speakFor(ch, { ...leave, reason: [{ term: 'starts', start_ts: T0, end_ts: T0 + MIN }] }, false, free), false, 'starting soon');
   assert.equal(speakFor(ch, { ...leave, kind: 'last_call' }, false, free), false, 'not a departure');

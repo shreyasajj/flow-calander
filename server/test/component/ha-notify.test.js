@@ -491,6 +491,45 @@ describe('the speaker (off by default; not tried on a real one)', () => {
     await ticks(4);
     assert.equal(ctx.ha.spoken.length, 1, 'no departure, nothing spoken');
   });
+
+  // Phase 12b: a fresh reading that nobody is home keeps the speaker quiet; the phone still rings.
+  test('with the speaker on and presence away, a time to leave reaches the phone\'s service and not the speaker\'s; the body sent holds no key name; S-28: once the reading is twelve hours old, the next one is spoken', async () => {
+    await connect(ctx);
+    assert.equal((await ctx.server.api('/settings', { method: 'PUT', body: { notify: { speaker: { enabled: true, entity: 'assist_satellite.kitchen' } } } })).status, 200);
+    const beside = (fn) => {
+      const db = new Database(path.join(ctx.dataDir, 'flow.db'));
+      try {
+        return fn(db);
+      } finally {
+        db.close();
+      }
+    };
+    const leave = async (title) => {
+      const start = Date.now() + 20 * MIN;
+      const { data: { event } } = await ctx.server.api('/events', { method: 'POST', body: { title, start_ts: start, end_ts: start + 2 * MIN, travel_before_minutes: 15 } });
+      const id = await waitFor(() => ctx.read((db) => db.prepare("SELECT id FROM nudges WHERE kind = 'leave' AND subject_id = ? AND status = 'sent'").get(event.id)?.id), { what: `the leave for ${title}` });
+      await waitFor(() => sentFor(ctx.ha, `flow-${id}`).length === 1, { what: `${title} on the phone` });
+      return { event, id };
+    };
+    const spokenBefore = ctx.ha.spoken.length;
+    // Told by the page (a full sign-in may post readings): nobody home, now.
+    assert.equal((await ctx.server.api('/signals', { method: 'POST', body: { signals: [{ key: 'presence.home', value: 'away' }] } })).status, 200);
+    const away = await leave('Pharmacy on the corner');
+    await ticks(4);
+    assert.equal(ctx.ha.spoken.length, spokenBefore, 'nothing spoken while a fresh reading says nobody is home');
+    assert.deepEqual(ctx.read((db) => db.prepare('SELECT channel FROM nudge_deliveries WHERE nudge_id = ? ORDER BY channel').all(away.id)).map((d) => d.channel), ['home_assistant', 'in_app']);
+    const level = ctx.read((db) => db.prepare('SELECT level FROM nudges WHERE id = ?').get(away.id).level);
+    assert.ok(level >= 1 && level < 3, `its level is as ever: ${level}`);
+    const sent = JSON.stringify(ctx.ha.calls.map((c) => c.body));
+    for (const key of ['presence.home', 'bed.occupied', 'phone.charging', 'phone.active', 'computer.active', 'presence', 'away']) assert.ok(!sent.includes(key), `${key} in a body sent`);
+    await ctx.server.api(`/events/${away.event.id}`, { method: 'DELETE' });
+    // Twelve hours on, with no new reading: it is not believed, and the speaker speaks again.
+    beside((db) => db.prepare("UPDATE signals SET observed_at = ?, expires_at = ? WHERE key = 'presence.home'").run(Date.now() - 12 * 60 * MIN - 1000, Date.now() - 1000));
+    const later = await leave('Library downtown');
+    await waitFor(() => ctx.ha.spoken.length === spokenBefore + 1, { what: 'the announcement once the reading is stale' });
+    await ctx.server.api(`/events/${later.event.id}`, { method: 'DELETE' });
+    beside((db) => db.prepare('DELETE FROM signals').run());
+  });
 });
 
 test('an address stored before it was checked as now (8a E5): the page saves another field, and the address is kept as it was', async () => {

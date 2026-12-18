@@ -108,6 +108,45 @@ test('Home Assistant active: what sounds is given to it once, in the pass; never
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM nudge_deliveries d JOIN nudges n ON n.id = d.nudge_id WHERE d.channel = 'home_assistant' AND (n.quiet = 1 OR n.kind = 'message')").get().n, 0);
 });
 
+// ---------- Phase 12b: the speaker is quiet while nobody is home ----------
+
+/** A departure due at the pass (twenty minutes' way to an event an hour on), the speaker on; presence as `reading`. → the channels its row was given */
+function departureWith(reading) {
+  const { db, deps } = setup({ events: [{ id: 'd', title: 'Dentist', start_ts: T0 + H, end_ts: T0 + 2 * H }] });
+  db.prepare("UPDATE events SET travel_before_minutes = 20, travel_set = 1 WHERE id = 'd'").run();
+  const notify = { homeAssistant: { enabled: true, url: 'http://ha.lan', service: 'mobile_app_x', titles: true }, speaker: { enabled: true, entity: 'assist_satellite.kitchen', tts: '' } };
+  const on = { ...deps, getSettings: () => ({ horizonDays: 7, notify }) };
+  setChannelToken(db, T0, 'token');
+  replan(db, 'event.changed', T0, on);
+  pass(db, T0, on);
+  if (reading) {
+    const r = { since: T0, observed_at: T0, expires_at: T0 + 12 * H, doubted: 0, ...reading };
+    db.prepare("INSERT INTO signals (key, value, since, observed_at, received_at, expires_at, source, changed, doubted) VALUES ('presence.home', ?, ?, ?, ?, ?, 'session', 1, ?)")
+      .run(r.value, r.since, r.observed_at, r.observed_at, r.expires_at, r.doubted);
+  }
+  const at = T0 + 35 * MIN;
+  const out = pass(db, at, on);
+  const leave = db.prepare("SELECT id, level, reason FROM nudges WHERE kind = 'leave' AND subject_id = 'd'").get();
+  assert.ok(out.said.some((x) => x.id === leave.id), 'the time to leave is said');
+  assert.ok(JSON.parse(leave.reason).some((t) => t.term === 'leave_by'));
+  const channels = db.prepare('SELECT channel FROM nudge_deliveries WHERE nudge_id = ? ORDER BY channel').all(leave.id).map((d) => d.channel);
+  return { channels, level: leave.level };
+}
+
+test('away and fresh: not spoken; the row still goes to Home Assistant with its level (Phase 12b)', () => {
+  const home = departureWith(null);
+  const away = departureWith({ value: 'away' });
+  assert.deepEqual(home.channels, ['home_assistant', 'in_app', 'speaker'], 'no reading: spoken (the row of today)');
+  assert.deepEqual(away.channels, ['home_assistant', 'in_app']);
+  assert.equal(away.level, home.level);
+});
+
+test('away and stale, away and doubted, home: spoken (Phase 12b)', () => {
+  for (const [what, reading] of [['stale', { value: 'away', expires_at: T0 + 35 * MIN }], ['doubted', { value: 'away', doubted: 1 }], ['home', { value: 'home' }]]) {
+    assert.deepEqual(departureWith(reading).channels, ['home_assistant', 'in_app', 'speaker'], what);
+  }
+});
+
 test('a meeting added afterwards is said five minutes before it starts, once', () => {
   const { db, deps, emitted } = setup();
   pass(db, T0, deps);

@@ -243,7 +243,8 @@ export function routeFor(db, ch, row, quiet) {
 export function speakFor(ch, row, quiet, context) {
   if (!ch.speaker.enabled || !speakerReady(ch.speaker) || quiet || row.kind !== 'leave' || row.level >= 3) return false;
   if (!row.reason.some((t) => t.term === 'leave_by')) return false;
-  return !context.night && !context.quiet && !context.time_off;
+  // Phase 12b: not while a fresh reading says nobody is home (context.away, nudge-store.js); the phone still rings.
+  return !context.night && !context.quiet && !context.time_off && !context.away;
 }
 
 const stands = (n, now) => n.status === 'sent' && now < n.expires_at;
