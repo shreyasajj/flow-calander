@@ -294,3 +294,17 @@ test('an event Flow owns is imaged with its location; places is journaled (Phase
   assert.equal(seen[0].after.travel_set, 0);
   assert.deepEqual([seen[2].before.before_minutes, seen[2].after.before_minutes], [40, 45]);
 });
+
+test('signals is not journaled (Phase 12b B1)', () => {
+  // No image of a reading exists anywhere: an undo gives no reading back, and the journal holds none.
+  assert.equal(JOURNALED.signals, undefined);
+  const db = fresh();
+  assert.deepEqual(installed(db).filter((t) => t.name.includes('signals')), []);
+  open(db);
+  db.prepare("INSERT INTO signals (key, value, since, observed_at, received_at, expires_at, source) VALUES ('presence.home', 'away', 1, 1, 1, 2, 'token:t1')").run();
+  db.prepare("UPDATE signals SET value = 'home', changed = 1").run();
+  db.prepare("UPDATE signals SET doubted = 1").run();
+  db.prepare('DELETE FROM signals').run();
+  close(db);
+  assert.deepEqual(changes(db), []);
+});

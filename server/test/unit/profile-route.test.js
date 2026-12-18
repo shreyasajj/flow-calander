@@ -71,3 +71,18 @@ test('places turned off clear what is kept once, in the request, and the clear p
   assert.equal(refused.status, 400);
   assert.equal(clears.length, 2);
 });
+
+test('the switch of a sensor\'s start shapes nothing: no plan is made, and no reading is cleared (Phase 12b, D17)', async () => {
+  replans.length = 0;
+  const cleared = clears.length;
+  db.prepare("INSERT INTO signals (key, value, since, observed_at, received_at, expires_at, source) VALUES ('bed.occupied', 'off', 1, 1, 1, 9e12, 'token:t1')").run();
+  for (const on of [false, true]) {
+    const r = await put({ values: { 'signals.start_day': on } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.values['signals.start_day'].value, on);
+  }
+  assert.deepEqual(replans, [], 'no replan');
+  assert.equal(clears.length, cleared, 'places are not cleared');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM signals').get().n, 1, 'the reading is kept');
+  db.prepare('DELETE FROM signals').run();
+});

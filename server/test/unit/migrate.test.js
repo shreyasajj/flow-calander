@@ -1117,3 +1117,32 @@ test('migration 20 adds one empty table and two columns; an event that had trave
   assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 20)).applied, [], 'once');
   db.close();
 });
+
+// ---------- migration 21: a few signals (Phase 12b B1) ----------
+
+test('migration 21 adds one empty table and changes no row', () => {
+  const db = atEleven();
+  migrate(db, MIGRATIONS.slice(0, 20));
+  db.prepare("INSERT INTO places (key, label, before_minutes, after_minutes, created_at, updated_at) VALUES ('greenway dental', 'Greenway Dental', 40, 30, 1, 1)").run();
+  db.prepare("UPDATE events SET location = 'Greenway Dental' WHERE id = 'i1'").run();
+  const before = snapshot(db);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 21)).applied, ['signals']);
+  const after = snapshot(db);
+  const { signals, ...rest } = after.rows;
+  assert.deepEqual(signals, [], 'one empty table');
+  // A checksum of every other table: every row, every column, as it was.
+  assert.deepEqual(rest, before.rows);
+  const made = after.schema.filter((x) => !before.schema.some((y) => y.name === x.name)).map((x) => `${x.type} ${x.name}`).sort();
+  // The table alone: it is not journaled (no trigger), and no other index.
+  assert.deepEqual(made, ['index sqlite_autoindex_signals_1', 'table signals']);
+  assert.deepEqual(after.schema.filter((x) => x.name !== 'signals' && x.name !== 'sqlite_autoindex_signals_1'), before.schema, 'nothing else in the schema changed');
+  assert.deepEqual(columns(db, 'signals'), ['key', 'value', 'since', 'observed_at', 'received_at', 'expires_at', 'source', 'changed', 'doubted']);
+  assert.deepEqual(db.prepare("SELECT value FROM profile WHERE key LIKE 'signals%'").all(), [], 'no profile row: signals.start_day is a key with a default');
+  db.prepare("INSERT INTO signals (key, value, since, observed_at, received_at, expires_at, source) VALUES ('bed.occupied', 'off', 1, 1, 1, 2, 'token:t1')").run();
+  assert.deepEqual(db.prepare('SELECT changed, doubted FROM signals').get(), { changed: 0, doubted: 0 }, 'a first reading, believed');
+  assert.throws(() => db.prepare("INSERT INTO signals (key, value, since, observed_at, received_at, expires_at, source) VALUES ('bed.occupied', 'on', 2, 2, 2, 3, 'session')").run(), /UNIQUE/);
+  assert.throws(() => db.prepare("INSERT INTO signals (key, since, observed_at, received_at, expires_at, source) VALUES ('phone.active', 2, 2, 2, 3, 'session')").run(), /NOT NULL/);
+  assert.equal(schemaVersion(db), 21);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 21)).applied, [], 'once');
+  db.close();
+});

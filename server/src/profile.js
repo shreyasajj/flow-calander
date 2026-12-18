@@ -49,10 +49,13 @@ export const PROFILE_KEYS = {
   // Phase 12a: whether Flow keeps where events are (their location text) and the ways there remembered
   // for them. Off: none is stored, and every way is the event's own. It gates storing; it shapes nothing.
   'places.enabled': { default: true, spec: v.boolean },
+  // Phase 12b: whether two devices that agree the owner is up may start the day (the autonomy class
+  // day.start_signals). It says who starts the day, never where a block goes; no reading is cleared.
+  'signals.start_day': { default: true, spec: v.boolean },
 };
 /** Keys that change nothing about where blocks go: what is said about the plan, not the plan. */
 export const NOT_SHAPING = ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue', 'nudge.enabled', 'nudge.lead_minutes',
-  'projects.active_limit', 'upkeep.minutes', 'learning.enabled', 'places.enabled'];
+  'projects.active_limit', 'upkeep.minutes', 'learning.enabled', 'places.enabled', 'signals.start_day'];
 /** Keys whose change alters where blocks may go: a change to one of them replans from scratch (Task 12). */
 export const SHAPE_KEYS = Object.keys(PROFILE_KEYS).filter((key) => !NOT_SHAPING.includes(key));
 
@@ -112,6 +115,7 @@ export function profileValues(db) {
     upkeep: { minutes: get('upkeep.minutes') },
     learning: { enabled: get('learning.enabled') },
     places: { enabled: get('places.enabled') },
+    signals: { startDay: get('signals.start_day') },
   };
 }
 

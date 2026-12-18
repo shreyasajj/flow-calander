@@ -115,9 +115,10 @@ test('the Phase 4 page and app find every list and field they read, and their wr
     for (const k of P4_PROFILE_KEYS) assert.ok(k in profile.values, `profile ${k}`);
     // What later phases add are keys at their defaults (Phase 5 the margin, 6b the three of a focus
     // session, 7a the two of nudges, 8a the limit on active projects, 10 the minutes a day at home, 11
-    // whether Flow learns, 12a whether it keeps where events are): a Phase 4 page lists only what it knows.
+    // whether Flow learns, 12a whether it keeps where events are, 12b whether two devices may start the
+    // day): a Phase 4 page lists only what it knows.
     const added = { 'obligation.margin_percent': 25, 'focus.extension_minutes': 30, 'focus.restart_minutes': 10, 'focus.auto_continue': true, 'nudge.enabled': true, 'nudge.lead_minutes': 5,
-      'projects.active_limit': 3, 'upkeep.minutes': 25, 'learning.enabled': true, 'places.enabled': true };
+      'projects.active_limit': 3, 'upkeep.minutes': 25, 'learning.enabled': true, 'places.enabled': true, 'signals.start_day': true };
     assert.deepEqual(Object.keys(profile.values).filter((k) => !P4_PROFILE_KEYS.includes(k)), Object.keys(added));
     for (const [k, v] of Object.entries(added)) assert.deepEqual([profile.values[k].value, profile.values[k].source], [v, 'default'], k);
     // Its "Not now", its day type menu and its "Mark done" are answered as before.
