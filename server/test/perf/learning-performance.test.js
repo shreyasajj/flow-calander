@@ -5,8 +5,8 @@ process.env.TZ = 'UTC';
 // Each budget is 1.5 times the measurement, rounded up to two digits, within the plan's ceilings:
 // obligationsOf with marginFor within 5% of without; the day's working-out over 2,000 finished tasks
 // with 6,000 sessions in 40 projects under 50 ms; a tick's working-out on a day already worked out at
-// most 0.05 ms; the week over 500 tasks done in it and 40 projects under 5 ms; what 20 learned rows add
-// to Today at most 0.2 ms. Run one file at a time (package.json "test:perf").
+// most 0.05 ms; the week over 500 tasks done in it and 40 projects under 5 ms (its lines; the whole
+// reading within 5.4 ms of Today's, review item 7); what 20 learned rows add to Today at most 0.2 ms. Run one file at a time (package.json "test:perf").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
@@ -45,6 +45,11 @@ const BUDGET = {
   // what 20 learned rows add to Today, their sentences with them: 0.09 ms; ceiling 0.2. Measured at
   // 1.90 ms before the learned sentence stopped making two date formatters per dated task.
   today: 0.14,
+  // Review item 7: what the whole week's reading (Today's facts, the week's own reads and lines) adds
+  // to Today's on the same database: 3.55 to 3.60 ms over three runs (Today 12.8 to 12.9 ms, the week
+  // 16.4 to 16.5 ms) on 2026-12-17. The plan's 5 ms ceiling was for the week alone; the whole reading
+  // is Today's plus this (a deviation, ROADMAP.md M6).
+  weekOverToday: 5.4,
 };
 
 /** The lowest of `runs` readings of each of `fns`, taken in turn after one of each to warm up. → [ms…] */
@@ -140,6 +145,18 @@ test('the week over 500 tasks done in it and 40 projects is within its budget', 
   // lines from the facts, judged by itself; the whole reading is said beside it.
   const whole = cpuLowest(() => weekOf(readWeekFacts(db, input.now, PLAN_DEPS)));
   withinBudget(t, `the week's lines from its facts (the whole reading ${whole.lowest.toFixed(2)} ms)`, () => weekOf(facts), BUDGET.week);
+});
+
+test('the whole week\'s reading is within its budget of Today\'s on the same database (review item 7)', (t) => {
+  const { db, input } = historyOf();
+  // Both read Today's facts; the week adds the week's own reads and lines. Taken in turn, each the
+  // lowest of fifteen; what the week adds over Today is judged.
+  const before = yardstick();
+  const [today, week] = inTurn([() => readToday(db, input.now, PLAN_DEPS), () => weekOf(readWeekFacts(db, input.now, PLAN_DEPS))]);
+  const after = yardstick();
+  const added = Math.max(0, week - today);
+  reportBudget(t, `what the whole week's reading adds to Today's (Today ${today.toFixed(2)} ms, the week ${week.toFixed(2)} ms)`, { lowest: added, median: added },
+    judgeBudget({ ms: added, budget: (scale) => BUDGET.weekOverToday * scale, yardstick: [before, after] }));
 });
 
 test('Today with 20 learned rows is within its budget of Today with none', (t) => {
