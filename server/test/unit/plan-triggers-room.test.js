@@ -1,4 +1,4 @@
-process.env.TZ = process.env.TZ ?? 'UTC';
+process.env.TZ = 'UTC';
 // Two of the planner's triggers (SCHEDULING.md §10), read on the plan corpus (docs/superpowers/plans/
 // 2026-12-21-phase-13.md, T1): seeds 1 to 300, day shape off and on. The corpus is built to stress the
 // planner, so the numbers decide no planner change; they are recorded and held as ceilings, so that a
