@@ -1382,120 +1382,120 @@
    "611d2f3e3763"
   ],
   "PL1 nothing remembered, nothing different": [
-   2156,
-   "445ce7523c86"
+   2268,
+   "3e356af43044"
   ],
   "PL5 nothing is planned inside a way": [
    3840,
    "611d2f3e3763"
   ],
   "PL4 a way changes only at its three moments": [
-   1533,
-   "e7f83bb3b4ef"
+   1574,
+   "93a321fd619c"
   ],
   "PL10 the text goes nowhere": [
-   1045,
-   "b84757580290"
+   1026,
+   "6b005b068aba"
   ],
   "the walk knows every event": [
-   928,
-   "b23a76296862"
+   935,
+   "da8a943ceea8"
   ],
   "PL2 a way is the owner's number": [
-   26730,
-   "8b2d641787aa"
+   25792,
+   "9f782964e65b"
   ],
   "PL7 never louder on a guess": [
-   604,
-   "b77d3bb74b59"
+   505,
+   "a35174072291"
   ],
   "Today asks for the way exactly where none is known": [
-   995,
-   "bddd6b2542a4"
+   976,
+   "6e9a677bca8e"
   ],
   "a reply's place is the ledger's": [
-   1204,
-   "0f977f61c1d7"
+   1214,
+   "a1f8c6be3159"
   ],
   "PL3 the event's own number wins": [
-   11759,
-   "b4c82c17bfc8"
+   12232,
+   "a3f87bcaae18"
   ],
   "PL15 an older page teaches nothing": [
-   172,
-   "6a52970ffb4a"
+   176,
+   "fe192b9ebed5"
   ],
   "M3 a remembered way rings as a typed one": [
-   376,
-   "1cbeb7c8862c"
+   343,
+   "1ae751618e65"
   ],
   "PL7 a remembered leave has the ledger's number": [
-   468,
-   "a67ae6845aa0"
+   420,
+   "b24df73e0035"
   ],
   "PL8 location alone changes nothing": [
-   128,
-   "3019b3805d06"
+   178,
+   "4c4a086ea546"
   ],
   "tally statements that taught": [
-   209
+   211
   ],
   "tally statements that differed from the place": [
-   115
+   107
   ],
   "tally given back to the place": [
-   133
+   131
   ],
   "tally arrived at a known place": [
-   152
+   142
   ],
   "tally relocated": [
-   164
+   172
   ],
   "tally respelled": [
-   58
+   59
   ],
   "tally sets": [
-   102
+   72
   ],
   "tally clears": [
-   67
+   47
   ],
   "tally clears of all": [
-   23
+   19
   ],
   "tally clears with where events are": [
    3
   ],
   "tally undos of a teaching act": [
-   72
+   74
   ],
   "tally undos refused": [
-   2
+   3
   ],
   "tally older-page saves": [
-   172
+   176
   ],
   "tally leave rows remembered": [
-   468
+   420
   ],
   "tally unknown places read on Today": [
-   183
+   185
   ],
   "tally same-place pairs": [
-   937
+   850
   ],
   "tally switches": [
-   60
+   61
   ],
   "tally M3 readings": [
-   376
+   343
   ],
   "tally PL8 readings": [
-   128
+   178
   ],
   "tally syncs that changed nothing": [
-   115
+   124
   ]
  },
  "places-room UTC": {

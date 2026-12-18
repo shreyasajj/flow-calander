@@ -361,9 +361,17 @@ function walk(seed) {
     },
     switch() {
       enabled = !enabled;
-      writeProfile(db, { values: { 'places.enabled': enabled } }, { now });
-      // As PUT /api/profile does for this key: the plan follows the ways it gives or takes.
-      replan(db, 'profile.changed', now, deps);
+      // As PUT /api/profile does for this key: off clears what is kept, in the same transaction, and
+      // that clear plans again; on plans again (the plan follows the ways it gives or takes).
+      db.transaction(() => {
+        writeProfile(db, { values: { 'places.enabled': enabled } }, { now });
+        if (!enabled) clearPlaces(db, now, deps, { all: true, locations: true }, { actor: 'user' });
+      })();
+      if (enabled) replan(db, 'profile.changed', now, deps);
+      else {
+        places.clear();
+        for (const e of events.values()) e.text = null;
+      }
       L.tally('switches');
       return true;
     },
@@ -539,21 +547,23 @@ test(`where events are and the ways there, as a service (seeds 1 to ${SEEDS} × 
  * 48 peak at about 330 MB alone and run in under five seconds.
  */
 const FLOORS = {
-  'statements that taught': 200, // (209)
-  'statements that differed from the place': 80, // (115)
-  'given back to the place': 60, // (133)
-  'arrived at a known place': 150, // (152)
-  relocated: 60, // (164)
-  respelled: 40, // (58)
-  sets: 40, // (102)
-  clears: 40, // (67)
-  'clears of all': 10, // (23)
-  'undos of a teaching act': 30, // (72)
-  'older-page saves': 60, // (172)
-  'leave rows remembered': 100, // (468)
-  'unknown places read on Today': 80, // (183)
-  'same-place pairs': 50, // (937)
-  'M3 readings': 300, // (376)
+  'statements that taught': 200, // (211)
+  'statements that differed from the place': 80, // (107)
+  'given back to the place': 60, // (131)
+  // The plan asked 150; since the switch off clears what is kept (as PUT /api/profile does), fewer
+  // places are known when an event arrives.
+  'arrived at a known place': 140, // (142)
+  relocated: 60, // (172)
+  respelled: 40, // (59)
+  sets: 40, // (72)
+  clears: 40, // (47)
+  'clears of all': 10, // (19)
+  'undos of a teaching act': 30, // (74)
+  'older-page saves': 60, // (176)
+  'leave rows remembered': 100, // (420)
+  'unknown places read on Today': 80, // (185)
+  'same-place pairs': 50, // (850)
+  'M3 readings': 300, // (343)
 };
 
 test('the walk is not trivial', (t) => {

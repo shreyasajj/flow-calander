@@ -14,11 +14,16 @@ let server;
 let url;
 const db = new Database(':memory:');
 const replans = [];
+const clears = [];
 before(async () => {
   migrate(db, MIGRATIONS);
   const app = express();
   app.use(express.json());
-  installProfile(app, { db, now: () => Date.UTC(2030, 0, 7, 12), replan: (reason, options) => { replans.push([reason, options]); return { planned: true }; } });
+  installProfile(app, { db, now: () => Date.UTC(2030, 0, 7, 12), replan: (reason, options) => { replans.push([reason, options]); return { planned: true }; },
+    clearPlaces: () => {
+      clears.push(db.prepare("SELECT value FROM profile WHERE key = 'places.enabled'").get()?.value);
+      return { schedule: { cleared: true } };
+    } });
   await new Promise((resolve) => { server = app.listen(0, '127.0.0.1', resolve); });
   url = `http://127.0.0.1:${server.address().port}/api/profile`;
 });
@@ -45,4 +50,24 @@ test('a key that shapes the plan replans from scratch; nothing changed, or a tra
   await put({ values: { 'utilisation.percent': 70 } });
   await put({ values: { 'upkeep.minutes': 35, 'utilisation.percent': 60 } });
   assert.deepEqual(replans, [['profile.changed', { fresh: true }], ['profile.changed', { fresh: false }], ['profile.changed', { fresh: true }]]);
+});
+
+test('places turned off clear what is kept once, in the request, and the clear plans; off again, or on, clears nothing', async () => {
+  replans.length = 0;
+  const off = await put({ values: { 'places.enabled': false } });
+  assert.equal(off.status, 200);
+  assert.deepEqual(clears, ['false'], 'cleared once, after the switch was written');
+  assert.deepEqual(off.body.schedule, { cleared: true });
+  assert.deepEqual(replans, [], 'the clear planned again');
+  await put({ values: { 'places.enabled': false } });
+  await put({ values: { 'places.enabled': true } });
+  assert.equal(clears.length, 1);
+  // Off with a key that shapes the plan: cleared, and planned from scratch.
+  const both = await put({ values: { 'places.enabled': false, 'utilisation.percent': 55 } });
+  assert.deepEqual([clears.length, both.body.schedule, replans.at(-1)], [2, { planned: true }, ['profile.changed', { fresh: true }]]);
+  // A refused write clears nothing.
+  await put({ values: { 'places.enabled': true } });
+  const refused = await put({ values: { 'places.enabled': false, 'utilisation.percent': 'lots' } });
+  assert.equal(refused.status, 400);
+  assert.equal(clears.length, 2);
 });

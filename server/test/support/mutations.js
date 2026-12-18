@@ -1401,6 +1401,12 @@ export const MUTATIONS = {
     ['src/places-store.js', '    scrub(db, keys, locations);\n', '    if (!locations) scrub(db, keys, locations);\n']],
     must: [PL12],
   },
+  // Off always clears (review): through the profile as through the page's switch.
+  'the profile\'s switch off clears nothing': {
+    file: 'component/places.test.js',
+    edits: [['src/routes/profile.js', '        if (wasKept && !profileValues(db).places.enabled) cleared = clearPlaces(req);\n', '']],
+    must: ['the switch turned off through the profile leaves nothing stored'],
+  },
   'the location is added to a nudge\'s detail': {
     file: 'places-properties.test.js',
     edits: [['src/nudge-store.js', "(t.term === 'leave_by' ? { ...t, remembered: true } : t)", "(t.term === 'leave_by' ? { ...t, remembered: true, where: db.prepare('SELECT location FROM events WHERE id = ?').get(w.subject.id).location } : t)"],

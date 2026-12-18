@@ -41,7 +41,7 @@ import { closeFor, advanceSessions, startSession, changeSession, extendSession }
 import { resetMyDay } from './reset.js';
 import { learnIfDue } from './learning-store.js';
 import { insertEvent, takeTime } from './time-off.js';
-import { teach, statedTravel, locationFrom, writeImportedTravel } from './places-store.js';
+import { teach, statedTravel, locationFrom, writeImportedTravel, clearPlaces } from './places-store.js';
 import { learnedWords, useForEveryWords } from './places.js';
 import { undo } from './undo.js';
 import { installGuard, policyOf, LEVELS } from './autonomy.js';
@@ -141,7 +141,7 @@ function acting(req, res, meta, fn) {
 installSchedule(app, { db, replan: replanNow, acting, ...journalClock });
 installTokens(app, { db, required: authRequired, uid });
 installDay(app, { db, uid, replan: replanNow, acting, changeDays: (change, options) => changeDays(db, Date.now(), planDeps, change, options), now: () => Date.now(), startDay: (options) => startMyDay(db, Date.now(), planDeps, options), resetDay: (options) => resetMyDay(db, Date.now(), planDeps, options) });
-installProfile(app, { db, replan: replanNow, now: () => Date.now() });
+installProfile(app, { db, replan: replanNow, now: () => Date.now(), clearPlaces: (req) => clearPlaces(db, Date.now(), planDeps, { all: true, locations: true }, { actor: actorOf(req.principal) }) });
 installToday(app, { db, deps: planDeps, now: () => Date.now(), take: (query, who) => takeTime(db, Date.now(), planDeps, query, who), actorOf: (req) => actorOf(req.principal) });
 installFocus(app, { db, deps: planDeps, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
 installNudges(app, { db, deps: { ...planDeps, fetch, log: console.warn }, now: () => Date.now(), actorOf: (req) => actorOf(req.principal) });
