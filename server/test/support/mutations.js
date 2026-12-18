@@ -1247,7 +1247,9 @@ export const MUTATIONS = {
     file: 'learning-room.test.js',
     edits: [['src/learning.js', '  if (!row || row.percent <= margin) return { percent: margin, learned: null };', '  if (!row) return { percent: margin, learned: null };']],
     must: [LEARNING_ROOM],
-    rules: ['LR2 never less than stated'],
+    // Since review H1 a smaller learned margin cannot shorten what is said as allowed below the stated
+    // one's start; it shows as a start made later, and as a row that differs with nothing in force.
+    rules: ['LR2 a learned margin never makes the start later'],
   },
   'the learned margin is added to the walk of the latest start': {
     file: 'learning-room.test.js',
