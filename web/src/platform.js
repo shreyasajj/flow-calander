@@ -1,3 +1,8 @@
+/** Whether a browser of this user agent hands a `geo:` link to a maps app: Android's do. */
+export function phoneNavigates(userAgent) {
+  return /Android/i.test(userAgent ?? '');
+}
+
 // Extension points for hosts that embed this UI (the standalone Flow app in
 // ../../flow_calendar_app: PWA + Android). The server-hosted web UI leaves
 // everything at its defaults.
@@ -26,6 +31,9 @@ export const platform = {
   // address never acts: a link to /?action=start-day or /?action=reset-day from anywhere else does
   // nothing and is removed.
   launch: null,
+  // Whether a `geo:` link hands a place to a maps app here (12a, Navigate on Today): true in the Flow
+  // app's shell (it sets it) and in a phone's browser on Android; false on a desktop.
+  navigate: phoneNavigates(globalThis.navigator?.userAgent),
 };
 
 export function setPlatform(patch) {

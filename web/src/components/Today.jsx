@@ -4,10 +4,11 @@ import Session, { ResumeLine } from './Session.jsx';
 import { NudgeLine, InTheWay } from './Nudges.jsx';
 import { Brief } from './Reach.jsx';
 import Loops from './Loops.jsx';
+import { platform } from '../platform.js';
 import {
   MIN, fmtWhen, describeAction, describeCurrent, describeFreedom, describeBoundary, describeUnknown, describeCaution,
   describeCommitment, describeOpen, describeObligation, describeOverload, describeCheck, describeTaken, timeLeft, setWhenZone, freeCountsDown, describeWaiting, arrivedWords,
-  describeUpkeep, fmtMinutes,
+  describeUpkeep, fmtMinutes, navigateHref,
 } from '../utils.js';
 
 const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
@@ -264,13 +265,16 @@ function HomeLine({ upkeep, offline, onChanged, undone }) {
  * with one optional line after a session ends (`focusNote`: asked for, it takes the focus), and from 8b (`canLoops`)
  * "Am I forgetting anything?" beside the brief (`loopsAsked`: Flow was opened to ask it), and from Phase 10 what is due at
  * home with a tick each (`canUpkeep`; `undone`, the page's count of undos, lets a tick taken back show at once) and a tired day said with one tap, "Something easier" under a task recommended (`canEnergy`), and from
- * Phase 11 the last seven days at the foot of the opened brief (`canWeek`; `weekAsked`: Flow was opened to ask it). Offline it shows the last answer and since
+ * Phase 11 the last seven days at the foot of the opened brief (`canWeek`; `weekAsked`: Flow was opened to ask it), and from Phase 12a (`canPlaces`)
+ * the next commitment's way "as last time", **Add the way there** while its place has no number (`onOpenEvent` opens its
+ * travel), and **Navigate** where the host can hand a place to a maps app (`platform.navigate`). Offline it shows the last answer and since
  * when, without a countdown and without buttons.
  */
 export default function Today({
   today, offline = false, onOpenTask, onStartDay, starting = false, onReset, resetting = false, resetNote = null, canTake = false, onChanged, children,
   canFocus = false, onFocusChanged, canNudges = false, onNudgeAnswered, onOpenNudges, onQuiet, taskMap, canBrief = false, canProjects = false, focusNote = false,
   canLoops = false, loopsAsked = 0, onLoopsRead, onOpenProject, canUpkeep = false, canEnergy = false, undone = 0, canWeek = false, weekAsked = 0, onWeekRead,
+  canPlaces = false, onOpenEvent,
 }) {
   const [startNote, setStartNote] = useState(null);
   const [energyNote, setEnergyNote] = useState(null);
@@ -304,7 +308,11 @@ export default function Today({
   const ends = counts ? describeBoundary(today.freedom.because) : null;
   const left = !offline && counts ? timeLeft(today.freedom.until, now) : null;
   const unknowns = (today.unknowns ?? []).map(describeUnknown).filter(Boolean);
-  const commitment = describeCommitment(today.next_commitment, now);
+  const commitment = describeCommitment(today.next_commitment, now, { places: canPlaces });
+  // 12a: at most one link, only on the next commitment, only while its place has no number; Navigate where it has a place.
+  const nextEvent = canPlaces ? today.next_commitment : null;
+  const addWay = nextEvent?.way_unknown === true && !offline && onOpenEvent;
+  const navigate = nextEvent?.location && platform.navigate ? navigateHref(nextEvent.location) : null;
   const open = describeOpen(today.freedom);
   const waits = (!session || taskNow !== sessionTask) ? describeWaiting(action?.waiting, { now, deadline: taskMap?.[taskNow]?.deadline_ts }) : null;
   // It's here (8b): what the recommended task waits on arrived; the reply says what it waits on still, if anything.
@@ -413,7 +421,13 @@ export default function Today({
           {canNudges && !offline && <> <InTheWay taskId={c.task_id} taskMap={taskMap} onOpenTask={onOpenTask} onGone={onChanged} /></>}
         </div>
       ))}
-      {commitment && <p className="today-commitment"><span className="today-label">Next</span> {commitment}</p>}
+      {commitment && (
+        <p className="today-commitment">
+          <span className="today-label">Next</span> <span>{commitment}</span>
+          {addWay && <> · <button type="button" className="link-btn" onClick={() => onOpenEvent(nextEvent.id)}>Add the way there</button></>}
+          {navigate && <> · <a className="link-btn" href={navigate}>Navigate</a></>}
+        </p>
+      )}
       {open && <p className="today-open">{open}</p>}
       {/* From 7b the day in brief (or in review), on asking: an answer, never an alert. */}
       {canBrief && !offline && (

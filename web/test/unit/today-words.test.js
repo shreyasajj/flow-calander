@@ -5,7 +5,7 @@ import {
   MIN, fmtTime, fmtWhen, setWhenZone, freeCountsDown, fmtMinutes, timeLeft, describeReason, describeWhy, describeAction, describeCurrent, describeUnknown,
   describeBoundary, describeFreedom, describeCaution, describeCommitment, describeOpen, todayOf, todayValidUntil, describeObligation, describeOverload, describeCheck, CHECK_CHANGES_NOTHING, isTentative, describeBlockWhy,
   describeReset, describeTaken, activeMinutes, describeSession, describeSessionEnded, describeRefusal, costsAHardDate,
-  describeUpkeep, homeLine, describeItem, describeWeek, NOTHING_THIS_WEEK,
+  describeUpkeep, homeLine, describeItem, describeWeek, NOTHING_THIS_WEEK, navigateHref,
 } from '../../src/utils.js';
 
 const H = 60 * MIN;
@@ -170,6 +170,28 @@ describe('the words of Today', () => {
     expect(describeOpen({ open_minutes_today: 0, flexible_minutes_today: 45 })).toBe('45 min planned today for things that can move.');
     expect(describeOpen({ open_minutes_today: 0, flexible_minutes_today: 0 })).toBeNull();
     expect(describeOpen(undefined)).toBeNull();
+  });
+
+  it('the next commitment says a remembered way as last time, and only that (12a)', () => {
+    const c = { title: 'Dentist', start_ts: at(0, 16), leave_at: at(0, 15, 20) };
+    const plain = `Dentist ${fmtTime(at(0, 16))} · leave by ${fmtTime(at(0, 15, 20))}`;
+    expect(describeCommitment({ ...c, way: { minutes: 40, from: 'place', label: 'Greenway Dental' } }, NOW, { places: true })).toBe(`${plain} (40 min, as last time)`);
+    expect(describeCommitment({ ...c, way: { minutes: 40, from: 'place', label: 'Greenway Dental' } }, NOW)).toBe(plain);
+    expect(describeCommitment({ ...c, way: { minutes: 40, from: 'own', label: null } }, NOW, { places: true })).toBe(plain);
+    // No time to leave (none needed, or the way back alone): nothing is said of a way.
+    expect(describeCommitment({ ...c, leave_at: at(0, 16), way: { minutes: 0, from: 'place', label: 'Greenway Dental' } }, NOW, { places: true })).toBe(`Dentist ${fmtTime(at(0, 16))}`);
+    expect(describeCommitment(c, NOW, { places: true })).toBe(plain);
+  });
+
+  it('Navigate searches the location as written, encoded (12a)', () => {
+    const table = [
+      ['Greenway Dental, 4 Mill Lane, Anytown', 'geo:0,0?q=Greenway%20Dental%2C%204%20Mill%20Lane%2C%20Anytown'],
+      ['Harbour Offices, Room 2', 'geo:0,0?q=Harbour%20Offices%2C%20Room%202'],
+      ['Smith & Sons', 'geo:0,0?q=Smith%20%26%20Sons'],
+      ['Café Zürich #3?', 'geo:0,0?q=Caf%C3%A9%20Z%C3%BCrich%20%233%3F'],
+      ['東京駅', 'geo:0,0?q=%E6%9D%B1%E4%BA%AC%E9%A7%85'],
+    ];
+    for (const [text, href] of table) expect(navigateHref(text)).toBe(href);
   });
 
   it('an answer of GET /today is recognised, and holds until its first change', () => {

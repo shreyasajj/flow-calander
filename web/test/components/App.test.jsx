@@ -2973,3 +2973,43 @@ describe('<App> the last seven days (Phase 11, can.week)', () => {
     expect(server.calls.some((c) => c.path.startsWith('/learning'))).toBe(false);
   });
 });
+
+describe('<App> the way there (Phase 12a, can.places)', () => {
+  const DENTAL = 'Greenway Dental, 4 Mill Lane, Anytown';
+  const withPlaces = (can = { undo: true, reset: true, take: true, learning: true, week: true, places: true }) => {
+    const data = sampleData();
+    const now = Date.now();
+    data.events = [{ id: 'e1', title: 'Dentist', start_ts: now + 3 * 60 * 60 * 1000, end_ts: now + 4 * 60 * 60 * 1000, color: '#0984e3', source_id: 's1', version: 2,
+      travel_before_minutes: 0, travel_after_minutes: 0, travel_set: 0, location: DENTAL, way: { before_minutes: 0, after_minutes: 0, from: null, label: null, known: false } }];
+    const today = todayInfo(now);
+    data.today = { ...today, can, next_commitment: { ...today.next_commitment, leave_at: today.next_commitment.start_ts, location: DENTAL, way: { minutes: 0, from: null, label: null }, way_unknown: true } };
+    return data;
+  };
+
+  it('Add the way there opens the event\'s travel, where it is said, and a number typed is stated', async () => {
+    const data = withPlaces();
+    const server = installFakeServer({ data, routes: { 'PATCH /events/e1': { event: data.events[0] } } });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Add the way there' }));
+    expect(dialog('Dentist').closest('.modal')).toHaveTextContent(DENTAL);
+    await userEvent.type(screen.getByLabelText('Travel before (minutes)'), '40');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(server.calls.find((c) => c.method === 'PATCH')?.body).toEqual({ travel_before_minutes: 40, travel_after_minutes: 0, travel_set: true, version: 2 }));
+  });
+
+  it('an event no longer in the lists opens nothing', async () => {
+    const data = withPlaces();
+    data.events = [];
+    installFakeServer({ data });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Add the way there' }));
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  });
+
+  it('an older server (no can.places): no link, and the event form is as it was', async () => {
+    installFakeServer({ data: withPlaces({ undo: true, reset: true, take: true, learning: true, week: true }) });
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: 'Today' });
+    expect(screen.queryByRole('button', { name: 'Add the way there' })).toBeNull();
+  });
+});

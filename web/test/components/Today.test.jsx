@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import Today from '../../src/components/Today.jsx';
 import { todayInfo, installFakeServer, fail, offline as unreachable, waitingOf, upkeepToday, weekReply } from '../fakeServer.js';
 import UndoBar from '../../src/components/UndoBar.jsx';
+import { setPlatform } from '../../src/platform.js';
 import { MIN, fmtTime, fmtWhen } from '../../src/utils.js';
 
 const H = 60 * MIN;
@@ -1031,5 +1032,69 @@ describe('<Today> why a start is earlier, and the last seven days (Phase 11, can
     render(<Today today={today()} onOpenTask={() => {}} canBrief canWeek offline />);
     expect(screen.queryByRole('button', { name: 'The last seven days' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Today in brief' })).toBeNull();
+  });
+});
+
+describe('<Today> the way there (a server from 12a on, can.places)', () => {
+  const DENTAL = 'Greenway Dental, 4 Mill Lane, Anytown';
+  afterEach(() => setPlatform({ navigate: false }));
+  const withWay = (now, over) => {
+    const today = todayInfo(now);
+    return { ...today, next_commitment: { ...today.next_commitment, ...over } };
+  };
+  const line = (now) => `Dentist ${fmtTime(now + 3 * H)} · leave by ${fmtTime(now + 2.5 * H)}`;
+
+  it('as last time is shown only for a remembered way', () => {
+    const now = Date.now();
+    const { rerender } = render(<Today today={withWay(now, { way: { minutes: 30, from: 'place', label: DENTAL } })} canPlaces />);
+    expect(screen.getByText(`${line(now)} (30 min, as last time)`)).toBeInTheDocument();
+    rerender(<Today today={withWay(now, { way: { minutes: 30, from: 'own', label: null } })} canPlaces />);
+    expect(screen.getByText(line(now))).toBeInTheDocument();
+    expect(screen.queryByText(/as last time/)).toBeNull();
+  });
+
+  it('an unknown place shows the link, which opens the event\'s travel; offline it is not offered', async () => {
+    const now = Date.now();
+    const onOpenEvent = vi.fn();
+    const today = withWay(now, { leave_at: now + 3 * H, location: DENTAL, way: { minutes: 0, from: null, label: null }, way_unknown: true });
+    const { rerender } = render(<Today today={today} canPlaces onOpenEvent={onOpenEvent} />);
+    expect(screen.getByText(`Dentist ${fmtTime(now + 3 * H)}`)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Add the way there' }));
+    expect(onOpenEvent).toHaveBeenCalledWith('e1');
+    expect(screen.queryByRole('link', { name: 'Navigate' })).toBeNull();
+    rerender(<Today today={today} canPlaces onOpenEvent={onOpenEvent} offline />);
+    expect(screen.queryByRole('button', { name: 'Add the way there' })).toBeNull();
+  });
+
+  it('an online meeting shows neither the link nor Navigate', () => {
+    setPlatform({ navigate: true });
+    const now = Date.now();
+    render(<Today today={withWay(now, { title: 'Stand-up', leave_at: now + 3 * H, way: { minutes: 0, from: null, label: null } })} canPlaces onOpenEvent={vi.fn()} />);
+    expect(screen.getByText(`Stand-up ${fmtTime(now + 3 * H)}`)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add the way there' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Navigate' })).toBeNull();
+  });
+
+  it('Navigate is a geo link with the text encoded, on a phone; absent on a desktop', () => {
+    const now = Date.now();
+    const today = withWay(now, { location: DENTAL, way: { minutes: 30, from: 'place', label: DENTAL } });
+    setPlatform({ navigate: true });
+    const { rerender } = render(<Today today={today} canPlaces />);
+    expect(screen.getByRole('link', { name: 'Navigate' })).toHaveAttribute('href', 'geo:0,0?q=Greenway%20Dental%2C%204%20Mill%20Lane%2C%20Anytown');
+    setPlatform({ navigate: false });
+    rerender(<Today today={{ ...today }} canPlaces />);
+    expect(screen.queryByRole('link', { name: 'Navigate' })).toBeNull();
+  });
+
+  it('an older server: the line as before, and nothing more', () => {
+    setPlatform({ navigate: true });
+    const now = Date.now();
+    const { rerender } = render(<Today today={todayInfo(now)} onOpenEvent={vi.fn()} />);
+    expect(screen.getByText(line(now))).toBeInTheDocument();
+    // A newer answer read by a page that was not told the server can (unknown fields): still the line alone.
+    rerender(<Today today={withWay(now, { location: DENTAL, way: { minutes: 30, from: 'place', label: DENTAL }, way_unknown: true })} onOpenEvent={vi.fn()} />);
+    expect(screen.getByText(line(now))).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add the way there' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Navigate' })).toBeNull();
   });
 });

@@ -397,16 +397,18 @@ export default function Calendar({
                 const width = 100 / it.ncols;
                 const style = { top, height, left: `${it.col * width}%`, width: `calc(${width}% - 4px)` };
                 if (it.kind === 'event') {
-                  // Travel time a server from P4 on keeps around it.
-                  const travel = [[it.data.travel_before_minutes, 'before'], [it.data.travel_after_minutes, 'after']]
+                  // Travel time a server from P4 on keeps around it; from 12a its way, which may be its place's.
+                  const way = it.data.way;
+                  const travel = [[way?.before_minutes ?? it.data.travel_before_minutes, 'before'], [way?.after_minutes ?? it.data.travel_after_minutes, 'after']]
                     .filter(([m]) => m > 0).map(([m, when]) => ` · +${m} min ${when}`).join('');
+                  const asLastTime = travel && way?.from === 'place' ? ' (as last time)' : '';
                   return (
                     <div
                       key={it.id}
                       className={`cal-item event ${it.data.conflict ? 'at-risk' : ''}`}
                       style={{ ...style, background: it.data.color }}
                       onClick={() => onEditEvent(it.data)}
-                      title={`${it.data.title}${travel}${it.data.conflict ? ' — no free time that day, overlaps another event' : ''}`}
+                      title={`${it.data.title}${travel}${asLastTime}${it.data.conflict ? ' — no free time that day, overlaps another event' : ''}`}
                     >
                       <span className="item-title">
                         {it.data.conflict ? '⚠ ' : ''}{it.data.source_id ? '⇅ ' : ''}{it.data.series_id ? '↻ ' : ''}{it.data.title}

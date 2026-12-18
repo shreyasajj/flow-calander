@@ -712,11 +712,20 @@ export function describeFreedom(f, now = Date.now(), { taskNow = null } = {}) {
 export const describeCaution = (c, now = Date.now()) => `${quoted(c.title)} is ${fmtMinutes(c.short_minutes)} short for ${fmtWhen(c.deadline_ts, now)}.`;
 
 /** The next commitment: "Dentist 16:00 · leave by 15:15". */
-export function describeCommitment(c, now = Date.now()) {
+export function describeCommitment(c, now = Date.now(), { places = false } = {}) {
   if (!c) return null;
-  const leave = c.leave_at != null && c.leave_at < c.start_ts ? ` · leave by ${fmtWhen(c.leave_at, now)}` : '';
+  const leaves = c.leave_at != null && c.leave_at < c.start_ts;
+  // A server that remembers places (12a): a time to leave that goes by the way remembered for the place says so.
+  const remembered = places && leaves && c.way?.from === 'place' && c.way.minutes > 0 ? ` (${c.way.minutes} min, as last time)` : '';
+  const leave = leaves ? ` · leave by ${fmtWhen(c.leave_at, now)}${remembered}` : '';
   return `${c.title} ${fmtWhen(c.start_ts, now)}${leave}`;
 }
+
+/**
+ * Navigate (12a): a link that hands an event's location, as written, to the phone's maps app, which
+ * searches it. Flow sends it nowhere and holds no coordinates (`0,0` is the scheme's "search this").
+ */
+export const navigateHref = (location) => `geo:0,0?q=${encodeURIComponent(location)}`;
 
 /** Open and flexible time left today: "2 h 15 min open, 1 h planned for things that can move.", or null when both are zero. */
 export function describeOpen(f) {

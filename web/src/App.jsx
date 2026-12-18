@@ -816,6 +816,11 @@ export default function App() {
             canWeek={canWeek}
             weekAsked={weekAsk}
             onWeekRead={() => setWeekAsk(0)}
+            canPlaces={can.places === true}
+            onOpenEvent={(id) => {
+              const event = events.find((e) => e.id === id);
+              if (event) setModal({ type: 'event', event });
+            }}
           />
         )}
         {shown === 'calendar' && (

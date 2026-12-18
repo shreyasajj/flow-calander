@@ -560,6 +560,18 @@ describe('<Calendar> breaks, buffers and working hours (a server from P4 on)', (
     expect(screen.getByTitle('Dentist · +45 min before · +30 min after')).toBeInTheDocument();
   });
 
+  it('an event going by its place\'s way (12a) is shown with that way, said as last time', () => {
+    const way = { before_minutes: 40, after_minutes: 30, from: 'place', label: 'Greenway Dental, 4 Mill Lane, Anytown', known: true };
+    setup({
+      events: [
+        { id: 'e1', title: 'Dentist', start_ts: at(9, 14), end_ts: at(9, 15), color: '#000', travel_before_minutes: 0, travel_after_minutes: 0, way },
+        { id: 'e2', title: 'Physio', start_ts: at(9, 16), end_ts: at(9, 17), color: '#000', travel_before_minutes: 20, travel_after_minutes: 0, way: { ...way, before_minutes: 20, after_minutes: 0, from: 'own' } },
+      ],
+    });
+    expect(screen.getByTitle('Dentist · +40 min before · +30 min after (as last time)')).toBeInTheDocument();
+    expect(screen.getByTitle('Physio · +20 min before')).toBeInTheDocument();
+  });
+
   it('a switching gap is a thin band named only on hover', () => {
     setup({ shape: [{ kind: 'transition', start_ts: at(9, 11), end_ts: at(9, 11, 15), task_id: 't2' }], dayInfo: shaped() });
     const band = screen.getByRole('img', { name: `Switching, ${times(at(9, 11), at(9, 11, 15))}` });
