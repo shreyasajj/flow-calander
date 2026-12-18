@@ -547,7 +547,9 @@ describe('the planner asked once a planned start is near (Phase 13 L3)', () => {
   async function soon({ before: between = async () => {} } = {}) {
     pinned = await startServer({ ...pinnedClock(AT), ...TICK, APP_PASSWORD: 'pw' }, { dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'flow-soon-')) });
     await clearSeed(pinned);
-    assert.equal((await pinned.api('/settings', { method: 'PUT', body: { workHours: open, personalHours: open } })).status, 200);
+    // The server's own zone is the process's, so that its night is the night of the local 9:15 AM (in
+    // Asia/Kolkata a UTC night would hold the call).
+    assert.equal((await pinned.api('/settings', { method: 'PUT', body: { workHours: open, personalHours: open, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, autoTimeZone: false } })).status, 200);
     const make = async (title, due) => (await pinned.api('/tasks', { method: 'POST', body: { title, duration_minutes: 60, category: 'work', deadline_ts: due, deadline_kind: 'hard' } })).data.task;
     const first = await make('Report', new Date(2030, 0, 7, 11, 30).getTime());
     await between(first);

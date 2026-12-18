@@ -591,7 +591,8 @@ test('the earlier last call reaches Home Assistant once, on the fixed-dates chan
       }
     };
     const open = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, { enabled: true, start: '00:00', end: '24:00' }]));
-    assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: open, personalHours: open } })).status, 200);
+    // The server's own zone is the process's, so that its night is the night of the local 9:15 AM.
+    assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: open, personalHours: open, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, autoTimeZone: false } })).status, 200);
     await connect(ctx);
     const make = async (title, due) => (await server.api('/tasks', { method: 'POST', body: { title, duration_minutes: 60, category: 'work', deadline_ts: due, deadline_kind: 'hard' } })).data.task;
     const report = await make('Report', new Date(2030, 0, 7, 11, 30).getTime());
