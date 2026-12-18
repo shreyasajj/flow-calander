@@ -1297,7 +1297,7 @@ export const MUTATIONS = {
   // over (twelve) in place of the count stored with the row.
   'the learned sentence recounts from the tasks now': {
     file: 'learning.test.js',
-    edits: [['src/learning.js', 'when this was set on ${dayName(row.changed_at)}, the last ${row.observed} finished tasks', 'when this was set on ${dayName(row.changed_at)}, the last ${WINDOW} finished tasks']],
+    edits: [['src/learning.js', 'when this was set on ${dayName(row.changed_at, when)}, the last ${row.observed} finished tasks', 'when this was set on ${dayName(row.changed_at, when)}, the last ${WINDOW} finished tasks']],
     must: ['LR14: every sentence keeps the word rules, and a learned sentence\'s figures are the row\'s, on the day it was set (300 seeds)'],
   },
   // The window and the chores are read in readWeekFacts (today.js): the test that reads them through
