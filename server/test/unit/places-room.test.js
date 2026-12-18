@@ -28,6 +28,14 @@ process.env.TZ = 'UTC';
 // plan kept where it is, finds the date met only from an earlier start or from none; the share is the
 // same with the ways as without (the latest start is checked with the task planned alone, makesIt).
 // Reported, not changed: obligations.js is not edited in this phase.
+// Phase 12b E3 (M-E3 b) splits that fifth by population, with the ways (without in parentheses): soft
+// dates 0 of 166 (0 of 179): the check looks for a hard miss, so a soft date never fails it, and no
+// last call is wanted for one; at risk or behind 50 of 50 (51 of 51): the plan already misses that
+// date, so there is no last call and Today says it is short; the last call's own population (hard,
+// protected or due to start, latest start ahead, work left) 50 of 210 (56 of 224), about a quarter. A
+// latest start is the last moment with everything else dropped, said with "about" until confirmed; the
+// last call no longer waits for the quick one when the task's own planned start is near (nudges.js,
+// last-call-room.test.js LC1).
 // M2: (a) as above; (b) the share whose recommended start is later with, and of those the share where
 // now lies inside a way; (c) the share of wanted leave rows whose level differs; (d) as above. Per task
 // and per row.
@@ -49,8 +57,9 @@ import { writeProfile } from '../../src/profile.js';
 const MIN = 60 * 1000;
 const SEEDS = Number(process.env.ROOM_SEEDS ?? 300);
 const L = ledger();
-const TALLIES = ['cases', 'events at a remembered place', 'events at a place not known', 'travel rows with', 'dated tasks', 'leave rows', 'latest starts said'];
-const M2 = { said: { with: 0, without: 0 }, notKept: { with: 0, without: 0 }, whys: {}, dated: 0, latestLater: 0, madeOnlyWith: 0, laterBy: [], samePlanLater: [], recommendedLater: 0, insideAWay: 0, leaves: 0, levelDiffers: 0 };
+const TALLIES = ['cases', 'events at a remembered place', 'events at a place not known', 'travel rows with', 'dated tasks', 'leave rows', 'latest starts said',
+  'latest starts said: soft', 'latest starts said: at risk', 'latest starts said: last call', 'latest starts said: other'];
+const M2 = { said: { with: 0, without: 0 }, notKept: { with: 0, without: 0 }, split: {}, whys: {}, dated: 0, latestLater: 0, madeOnlyWith: 0, laterBy: [], samePlanLater: [], recommendedLater: 0, insideAWay: 0, leaves: 0, levelDiffers: 0 };
 const NUMBERS = [0, 10, 15, 20, 30, 45, 60, 90];
 
 /** The case's events with places: → { events (columns zeroed, a location), places (Map key → row) } */
@@ -170,6 +179,14 @@ function room(seed, day) {
       if (name === 'with') L.tally('latest starts said');
       M2.said[name] += 1;
       if (!kept) M2.notKept[name] += 1;
+      // Phase 12b E3, M-E3 (b): by population. A soft date's last call is never wanted; an at-risk or
+      // behind row's plan already misses that date; the last call rings only for the third.
+      const population = o.deadline_kind !== 'hard' ? 'soft' : o.state === 'at_risk' || o.state === 'behind' ? 'at risk'
+        : (o.state === 'protected' || o.state === 'due_to_start') && o.latest_start > inp.now && o.remaining_minutes > 0 ? 'last call' : 'other';
+      const split = (M2.split[`${name} ${population}`] ??= { said: 0, notKept: 0 });
+      split.said += 1;
+      if (!kept) split.notKept += 1;
+      if (name === 'with') L.tally(`latest starts said: ${population}`);
       const k = `${name} ${why}${why === 'confirmed' ? (at === o.latest_start ? ' at it' : at > o.latest_start ? ' later' : ' earlier') : ''}`;
       M2.whys[k] = (M2.whys[k] ?? 0) + 1;
     }
@@ -230,6 +247,7 @@ test(`what a remembered way moves, over the plan corpus (seeds 1 to ${SEEDS}, bo
     + `a later number ${by.length} (minutes: ${by.join(', ')}); the same plan read without the ways: later ${M2.samePlanLater.length} (${M2.samePlanLater.join(', ')}); (b) whose recommended start is later ${share(M2.recommendedLater, M2.dated)}, `
     + `of those with now inside a way ${share(M2.insideAWay, M2.recommendedLater)}; (c) leave rows whose level differs ${share(M2.levelDiffers, M2.leaves)}`);
   console.log(`M2 (d): latest starts said that the whole planner does not keep: with the ways ${share(M2.notKept.with, M2.said.with)}, without ${share(M2.notKept.without, M2.said.without)}; by answer ${JSON.stringify(M2.whys)}`);
+  console.log(`M2 (d) by population: ${Object.entries(M2.split).sort().map(([k, v]) => `${k} ${share(v.notKept, v.said)}`).join('; ')}`);
   console.log(`the three far-later latest starts (minutes from now; confirmed: confirmLatest at the with-ways latest start):\n${BIG_SEEN.join('\n')}`);
   console.log(`tallies: ${JSON.stringify(Object.fromEntries(TALLIES.map((t) => [t, L.count(t)])))}`);
   const broken = L.broken();

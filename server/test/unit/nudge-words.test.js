@@ -96,10 +96,12 @@ test('a last call said now and not firm: under 140 characters with a 40-characte
   assert.ok(!/any later/i.test(because), because);
 });
 
-test('an estimate says about', () => {
+test('an estimate says about, and says it should keep the date, not that after it nothing fits (Phase 12b E3, the fallback)', () => {
+  // The quick latest start is the last moment with everything else dropped; the whole planner may need
+  // an earlier one (last-call-room.test.js): unconfirmed, it is said for what it is.
   const [, body, detail] = say('last_call', [{ term: 'latest_start', at: at(0, 15, 40) }, FRIDAY], { subject: task('r'), estimated: true });
-  assert.equal(body, 'Starting by about 3:40 PM keeps a fixed date. After that it does not fit.');
-  assert.equal(detail, 'Starting ‘Report’ by about 3:40 PM keeps Friday 12 PM. After that it does not fit.');
+  assert.equal(body, 'Starting by about 3:40 PM should keep a fixed date.');
+  assert.equal(detail, 'Starting ‘Report’ by about 3:40 PM should keep Friday 12 PM.');
 });
 
 test('a title with quotes, of 200 characters, or empty is cut and never breaks a sentence', () => {

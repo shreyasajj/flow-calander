@@ -144,6 +144,15 @@ const TEMPLATES = {
       };
     }
     const by = `${about(estimated)}${sayTime(term(reason, 'latest_start').at)}`;
+    // Unconfirmed (Phase 12b E3): the quick latest start is the last moment with everything else
+    // dropped, and the whole planner may need an earlier one; it is said as what should keep the date.
+    if (estimated) {
+      return {
+        title: 'The last moment to start',
+        body: `Starting by ${by} should keep a fixed date.`,
+        detail: `Starting ${name} by ${by} should keep ${dayAndTime(deadline.deadline_ts, now)}.`,
+      };
+    }
     return {
       title: 'The last moment to start',
       body: `Starting by ${by} keeps a fixed date. After that it does not fit.`,
