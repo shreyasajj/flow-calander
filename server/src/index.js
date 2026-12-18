@@ -830,6 +830,12 @@ app.use('/api', (err, req, res, _next) => {
 const webDist = path.resolve(__dirname, '../../web/dist');
 app.use(express.static(webDist));
 app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(webDist, 'index.html')));
+// An error outside /api (the page could not be served): one plain sentence, logged by kind only,
+// as below /api; Express's own handler would print the stack, which can quote the request.
+app.use((err, req, res, _next) => {
+  console.warn('request failed:', err.name);
+  res.status(500).type('text/plain').send('Something went wrong. Reload the page.');
+});
 
 seedIfEmpty();
 // The journal is kept within its bounds at start-up and then once a day (journal.js prune).

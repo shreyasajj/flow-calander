@@ -1730,4 +1730,10 @@ export const MUTATIONS = {
     edits: [['src/signals-store.js', 'run(now - KEPT_AFTER_MS).changes', 'run(now).changes']],
     must: ['pruned a week after expiry, not before'],
   },
+  // Phase 14: each mutation of the plan's table, run once, alone.
+  'P14 S-1 a log line prints the error\'s message': {
+    file: 'component/log-privacy.test.js',
+    edits: [['src/index.js', "  console.warn('request failed:', err.name);\n  const status = err.status ?? 500;", "  console.warn('request failed:', err.message);\n  const status = err.status ?? 500;"]],
+    must: ['the marker, sent every way to every route, is in no line the server wrote; each failure wrote one line, with a kind'],
+  },
 };

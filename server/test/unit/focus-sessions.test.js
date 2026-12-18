@@ -784,7 +784,7 @@ test('at until with a planner that throws, the session ends at its until, the li
   assert.equal(task(db, 'a').done_minutes, 60, 'counted to until');
   const line = db.prepare("SELECT * FROM journal WHERE verb = 'focus.lapse'").get();
   assert.deepEqual([JSON.parse(line.reason).why, line.actor, line.policy], ['unjudged', 'system', 'session.close']);
-  assert.ok(warned.some((w) => /^going on could not be judged: planner down/.test(w)), warned.join('; '));
+  assert.ok(warned.some((w) => /^going on could not be judged: Error$/.test(w)), warned.join('; '));
   assert.equal(db.prepare("SELECT value FROM kv WHERE key = 'plan_dirty'").get()?.value, '1', 'the tick plans again');
   assert.equal(quietly(() => db.transaction(() => advanceSessions(db, session.until + MIN, broken))())[0], null, 'a second pass does nothing');
 });

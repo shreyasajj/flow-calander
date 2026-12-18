@@ -115,7 +115,7 @@ function fairRest(db, now, deps, taskId, want, { holding } = {}) {
     return restThatMeets(db, now, deps, taskId, want, holding);
   } catch (e) {
     // The plan cannot be made: the stop stands, and a task with a hard date does not rest (its date first).
-    console.warn('plan for the rest failed:', e.message);
+    console.warn('plan for the rest failed:', e.name);
     return null;
   }
 }
@@ -297,7 +297,7 @@ export function planAfter(db, reason, now, deps, { link, owe }) {
   } catch (e) {
     owe();
     setKv(db, 'plan_dirty', '1');
-    console.warn(`plan after ${reason} failed:`, e.message);
+    console.warn(`plan after ${reason} failed:`, e.name);
     return readPlan(db);
   }
 }
@@ -575,7 +575,7 @@ function whyNotContinue(db, now, deps, s, profile, stepMs) {
   try {
     return judgeContinue(db, now, deps, s, profile, stepMs);
   } catch (e) {
-    console.warn(`going on could not be judged: ${e.message}`);
+    console.warn(`going on could not be judged: ${e.name}`);
     return 'unjudged';
   }
 }
