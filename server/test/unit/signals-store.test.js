@@ -19,8 +19,8 @@ import { installGuard } from '../../src/autonomy.js';
 import { GUARDS } from '../../src/journal.js';
 import { undo } from '../../src/undo.js';
 import { ids } from '../support/plan-corpus.js';
-import { readSignals, freshOf, awayNow, signalsStatus, listSignals } from '../../src/signals-read.js';
-import { SIGNAL_TTL_MS, KEPT_AFTER_MS, startedWords, evidenceOf, startFrom } from '../../src/signals.js';
+import { readSignals, freshOf, awayNow, signalsStatus, listSignals, readingOf } from '../../src/signals-read.js';
+import { SIGNAL_TTL_MS, KEPT_AFTER_MS, AGREE_MS, startedWords, evidenceOf, startFrom } from '../../src/signals.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -411,3 +411,27 @@ test('the list: every row in key order, whether fresh, who sent it and what it s
   ]);
 });
 
+test('a row received 20 minutes or more after it was observed carries late_minutes; one received sooner carries none (S5)', () => {
+  const db = fresh();
+  takeSignals(db, NOW, {}, { signals: [{ key: 'presence.home', value: 'home', observed_at: NOW - AGREE_MS - 5 * MIN - 20_000 }] }, SRC);
+  takeSignals(db, NOW, {}, { signals: [{ key: 'bed.occupied', value: 'off', observed_at: NOW - AGREE_MS }] }, SRC);
+  takeSignals(db, NOW, {}, { signals: [{ key: 'computer.active', value: 'on', observed_at: NOW - AGREE_MS + 1 }] }, SRC);
+  const late = Object.fromEntries(listSignals(db, NOW).readings.map((r) => [r.key, r.late_minutes]));
+  assert.deepEqual(late, { 'presence.home': 25, 'bed.occupied': 20, 'computer.active': undefined });
+  assert.ok(!Object.hasOwn(listSignals(db, NOW).readings.find((r) => r.key === 'computer.active'), 'late_minutes'));
+  // Nothing is stored for it, and no count changes.
+  assert.deepEqual(Object.keys(readSignals(db)[0]).sort(), ['changed', 'doubted', 'expires_at', 'key', 'observed_at', 'received_at', 'since', 'source', 'value']);
+  assert.deepEqual(signalsStatus(db, NOW), { fresh: 3, stale: 0 });
+});
+
+test('a row from before this version reads as it did (S5)', () => {
+  const db = fresh();
+  const row = { key: 'presence.home', value: 'home', since: NOW - H, observed_at: NOW - H, received_at: NOW - H, expires_at: NOW - H + SIGNAL_TTL_MS, source: 'session', changed: 0, doubted: 0 };
+  assert.deepEqual(readingOf(db, row, NOW), {
+    key: 'presence.home', value: 'home', since: NOW - H, observed_at: NOW - H, expires_at: NOW - H + SIGNAL_TTL_MS, fresh: true, doubted: false, from: 'this page', said: 'Home since 6:30 AM',
+  });
+  // A row without a time received (none is stored so, but a reading never guesses one) is not said to be late.
+  const older = { ...row };
+  delete older.received_at;
+  assert.ok(!Object.hasOwn(readingOf(db, older, NOW), 'late_minutes'));
+});
