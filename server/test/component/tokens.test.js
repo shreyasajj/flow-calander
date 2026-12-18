@@ -61,6 +61,8 @@ const PROTECTED = [
   ['GET', '/upkeep'], ['POST', '/upkeep'], ['PATCH', '/upkeep/x'], ['DELETE', '/upkeep/x'], ['POST', '/upkeep/x/done'], ['POST', '/day/energy'],
   // What is learned (Phase 11): read and forgotten with a full sign-in only; status counts it for a read token.
   ['GET', '/learning'], ['POST', '/learning/reset'],
+  // The ways there remembered (Phase 12a, PL11): full sign-in only; status counts them for a read token.
+  ['GET', '/places'], ['PUT', '/places'], ['POST', '/places/clear'],
   ['GET', '/events'], ['POST', '/events'], ['PATCH', '/events/x'], ['DELETE', '/events/x'],
   ['GET', '/sources'], ['POST', '/sources'], ['POST', '/sources/x/sync'], ['PATCH', '/sources/x'], ['DELETE', '/sources/x'],
   ['GET', '/feed-info'], ['POST', '/feed-info/rotate'],

@@ -34,6 +34,7 @@ import { installLoops } from './routes/loops.js';
 import { installMemories } from './routes/memories.js';
 import { installUpkeep } from './routes/upkeep.js';
 import { installLearning } from './routes/learning.js';
+import { installPlaces } from './routes/places.js';
 import { addMemory, findMemories } from './memory-store.js';
 import { addCheckpoint, changeProject, releaseTaskNotes, withNotPlanned, limitAnswer } from './projects-store.js';
 import { closeFor, advanceSessions, startSession, changeSession, extendSession } from './focus-sessions.js';
@@ -220,6 +221,7 @@ installLoops(app, { db, deps: planDeps, now: () => Date.now() });
 installMemories(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal) });
 installUpkeep(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal) });
 installLearning(app, { db, now: () => Date.now(), makeId: uid, actorOf: (req) => actorOf(req.principal) });
+installPlaces(app, { db, now: () => Date.now(), planDeps, actorOf: (req) => actorOf(req.principal) });
 
 // ---------- Tasks ----------
 app.get('/api/tasks', (req, res) => {

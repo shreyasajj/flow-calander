@@ -26,6 +26,8 @@ test('the two prompts and what neither holds, in words Settings can show', () =>
   // Phase 11: what Flow learned about how long work takes.
   assert.ok(NEVER.some((w) => /learned about how long work takes/.test(w)));
   assert.ok(NEVER.some((w) => /the last seven days/.test(w)));
+  // Phase 12a: where events are, and the ways there remembered.
+  assert.ok(NEVER.some((w) => /ways there Flow remembers/.test(w)));
 });
 
 test('an event title as a prompt holds it: no control character, one line, at most 80 characters', () => {

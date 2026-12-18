@@ -225,3 +225,87 @@ describe('an event Flow owns: Where, and an undo', () => {
     await quiet(server);
   });
 });
+
+describe('what is remembered, read and changed (GET and PUT /api/places, POST /api/places/clear)', () => {
+  const put = (body) => server.api('/places', { method: 'PUT', body });
+  const clear = (body) => server.api('/places/clear', { method: 'POST', body });
+
+  test('the list is by label, with how many events ahead are at each; it reads only', async () => {
+    imported('Dentist', AT + 26 * H, DENTAL);
+    await patch(imported('Dentist', AT + 50 * H, DENTAL), { travel_before_minutes: 40, travel_after_minutes: 30 });
+    await patch(imported('Review', AT + 28 * H, 'harbour offices'), { travel_before_minutes: 20 });
+    const lines = besideIt((db) => db.prepare('SELECT COUNT(*) AS n FROM journal').get().n);
+    const { status, data } = await server.api('/places');
+    assert.equal(status, 200);
+    assert.deepEqual(data, { enabled: true, places: [
+      { key: DENTAL_KEY, label: DENTAL, before_minutes: 40, after_minutes: 30, updated_at: data.places[0].updated_at, events_ahead: 2 },
+      { key: 'harbour offices', label: 'harbour offices', before_minutes: 20, after_minutes: 0, updated_at: data.places[1].updated_at, events_ahead: 1 },
+    ] });
+    assert.ok(data.places.every((p) => p.updated_at >= AT && p.updated_at < AT + H));
+    assert.equal(besideIt((db) => db.prepare('SELECT COUNT(*) AS n FROM journal').get().n), lines, 'a read writes nothing');
+    await quiet(server);
+  });
+
+  test('a change is one undoable act and one replan; the same numbers, nothing; refusals name the field', async () => {
+    const a = imported('Dentist', AT + 26 * H, DENTAL);
+    imported('Dentist', AT + 50 * H, DENTAL);
+    await patch(a, { travel_before_minutes: 40, travel_after_minutes: 30 });
+    const { status, data } = await put({ key: DENTAL_KEY, before_minutes: 45, after_minutes: 30 });
+    assert.equal(status, 200);
+    assert.deepEqual(Object.keys(data).sort(), ['changed_events', 'journal', 'place', 'schedule']);
+    assert.deepEqual([data.place.before_minutes, data.changed_events, data.journal.undoable, data.journal.summary], [45, 1, true, 'A remembered way there changed']);
+    assert.ok(Array.isArray(data.schedule.blocks));
+    assert.equal(besideIt((db) => db.prepare("SELECT reason FROM plans ORDER BY rowid DESC LIMIT 1").get().reason), 'place.changed');
+    const same = await put({ key: DENTAL_KEY, before_minutes: 45, after_minutes: 30 });
+    assert.deepEqual([same.status, same.data.journal], [200, null]);
+    assert.equal((await server.api(`/journal/${data.journal.id}/undo`, { method: 'POST' })).status, 200);
+    assert.equal(places()[0].before_minutes, 40);
+    const unknown = await put({ key: 'riverside physio', before_minutes: 10, after_minutes: 0 });
+    assert.deepEqual([unknown.status, unknown.data.code], [404, 'not_found']);
+    const wrong = await put({ key: DENTAL_KEY, before_minutes: 300, after_minutes: 0 });
+    assert.deepEqual([wrong.status, wrong.data.code, wrong.data.fields], [400, 'invalid_request', { before_minutes: 'a whole number of minutes from 0 to 240' }]);
+    await quiet(server);
+  });
+
+  test('a clear of one, of all, and of all with where events are; nothing to clear writes nothing; a wrong body is refused', async () => {
+    await patch(imported('Dentist', AT + 26 * H, DENTAL), { travel_before_minutes: 40 });
+    await patch(imported('Review', AT + 28 * H, 'Harbour Offices'), { travel_before_minutes: 20 });
+    await patch(imported('Physio', AT + 30 * H, 'Riverside Physio'), { travel_before_minutes: 15 });
+    const one = await clear({ key: DENTAL_KEY });
+    assert.deepEqual([one.status, one.data.ok, one.data.removed, one.data.journal.summary, one.data.journal.undoable], [200, true, 1, 'Cleared a remembered way there', false]);
+    assert.deepEqual(places().map((p) => p.key), ['harbour offices', 'riverside physio']);
+    const all = await clear({ all: true });
+    assert.deepEqual([all.data.removed, all.data.journal.summary], [2, 'Cleared every remembered way there']);
+    const none = await clear({ all: true });
+    assert.deepEqual([none.status, none.data.removed, none.data.journal], [200, 0, null]);
+    for (const body of [{}, { key: DENTAL_KEY, all: true }, { all: 1 }]) {
+      const refused = await clear(body);
+      assert.deepEqual([refused.status, refused.data.code], [400, 'invalid_request'], JSON.stringify(body));
+    }
+    const located = await clear({ all: true, locations: true });
+    assert.deepEqual([located.data.removed, located.data.journal.summary], [0, 'Cleared every remembered way there and where events are']);
+    assert.deepEqual(besideIt((db) => db.prepare('SELECT COUNT(*) AS n FROM events WHERE location IS NOT NULL').get().n), 0);
+    assert.equal((await server.api('/places')).data.enabled, false);
+    await quiet(server);
+  });
+
+  test('no place\'s text is ever in a request\'s path: the routes hold no parameter', async () => {
+    const { expressRoutes } = await import('../support/routes.js');
+    const ours = expressRoutes().filter((r) => r.path.startsWith('/api/places'));
+    assert.deepEqual(ours.map((r) => `${r.method} ${r.path}`).sort(), ['GET /api/places', 'POST /api/places/clear', 'PUT /api/places']);
+    assert.ok(ours.every((r) => !r.regexp && !r.path.includes(':')));
+  });
+});
+
+describe('status and can', () => {
+  test('status counts the ways there remembered and names nothing; can says places', async () => {
+    await patch(imported('Dentist', AT + 26 * H, DENTAL), { travel_before_minutes: 40 });
+    const { data } = await server.api('/status');
+    assert.deepEqual(data.places, { enabled: true, known: 1 });
+    assert.ok(!JSON.stringify(data).includes('Greenway') && !JSON.stringify(data).includes('greenway'));
+    assert.equal((await server.api('/today')).data.can.places, true);
+    assert.equal((await server.api('/profile', { method: 'PUT', body: { values: { 'places.enabled': false } } })).status, 200);
+    assert.deepEqual((await server.api('/status')).data.places, { enabled: false, known: 1 });
+    await quiet(server);
+  });
+});

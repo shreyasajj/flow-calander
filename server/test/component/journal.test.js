@@ -215,6 +215,12 @@ const WRITES = {
     write((db) => db.prepare("INSERT INTO learned (scope, key, percent, observed, median_x100, previous, changed_at, since, updated_at) VALUES ('context', 'admin', 50, 6, 170, 0, 1, 0, 1)").run());
     return send('POST', '/learning/reset', { scope: 'context', key: 'admin' });
   } },
+  // Phase 12a: a way there changed is one act of the owner's; a clear is one line that cannot be undone.
+  'PUT /places': { leaves: 'act', verb: 'place.set', call: () => {
+    write((db) => db.prepare("INSERT INTO places (key, label, before_minutes, after_minutes, created_at, updated_at) VALUES ('mill lane', 'Mill Lane', 20, 10, 1, 1)").run());
+    return send('PUT', '/places', { key: 'mill lane', before_minutes: 25, after_minutes: 10 });
+  } },
+  'POST /places/clear': { leaves: 'act', verb: 'place.clear', call: () => send('POST', '/places/clear', { key: 'mill lane' }) },
   'POST /say': { leaves: 'none', call: () => send('POST', '/say', { text: "what's next" }) },
   'POST /capture': { leaves: 'none', call: () => send('POST', '/capture', { text: 'remember the milk', wait_ms: 0 }) },
 };

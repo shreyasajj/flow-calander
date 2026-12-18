@@ -26,6 +26,7 @@ import { quoted, clockOf } from '../journal.js';
 import { actOn, eventsNotHeld } from '../scheduler.js';
 import { withNotPlanned } from '../projects-store.js';
 import { learningStatus } from '../learning-store.js';
+import { placesStatus } from '../places-store.js';
 
 const CODES = { 400: 'invalid_request', 404: 'not_found', 409: 'conflict' };
 const PATHS = ['/api/capture', '/api/captures', '/api/capture-items', '/api/say'];
@@ -316,6 +317,8 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
       upkeep: upkeepCounts(db, Date.now()),
       // Phase 11: whether Flow learns, and how many learned margins are in force; never a name or a number learned.
       learning: learningStatus(db),
+      // Phase 12a: whether Flow keeps where events are, and how many ways there it remembers; never a place.
+      places: placesStatus(db),
     });
   });
 

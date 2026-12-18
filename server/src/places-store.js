@@ -2,8 +2,10 @@
 // first time the owner gives travel to an event at a place, changed only by the owner's explicit act,
 // and cleared for real. A way is never stored on an event from its place: it is derived when the
 // planner's input is read (places.js waysOf). Takes db and now (and deps); never imports ./db.js.
-import { placeKey, isPlace, cleanLocation } from './places.js';
-import { profileValues } from './profile.js';
+import { placeKey, isPlace, cleanLocation, PLACE_LINES } from './places.js';
+import { profileValues, writeProfile } from './profile.js';
+import { actOn, replan } from './scheduler.js';
+import { readPlan } from './plan-store.js';
 
 /** Every remembered way, by key. → Map(key → { key, label, before_minutes, after_minutes, created_at, updated_at }) */
 export function readPlaces(db) {
@@ -80,4 +82,105 @@ export function writeImportedTravel(db, now, existing, stated) {
   db.prepare(`UPDATE events SET travel_before_minutes=@travel_before_minutes, travel_after_minutes=@travel_after_minutes, travel_set=@travel_set,
     version = version + 1, updated_at = @now WHERE id=@id`).run({ ...travel, now, id: existing.id });
   return states ? teach(db, now, { ...existing, ...travel }) : null;
+}
+
+/** GET /api/status: whether places are kept, and how many ways there are remembered; never a text. */
+export const placesStatus = (db) => ({ enabled: profileValues(db).places.enabled, known: db.prepare('SELECT COUNT(*) AS n FROM places').get().n });
+
+// ---------- The owner's acts on what is remembered (GET, PUT /api/places, POST /api/places/clear) ----------
+
+/** A refused request: `status`, `code` and `fields` (by name) for the reply. Nothing was written. */
+export class PlaceError extends Error {
+  constructor(code, message, status, fields) {
+    super(message);
+    this.name = 'PlaceError';
+    this.code = code;
+    this.status = status;
+    if (fields) this.fields = fields;
+  }
+}
+
+const shown = (row, now, db) => ({ key: row.key, label: row.label, before_minutes: row.before_minutes, after_minutes: row.after_minutes, updated_at: row.updated_at, events_ahead: eventsAt(db, row.key, now).length });
+const clockFor = (deps, now) => ({ makeId: deps.makeId, now: () => now });
+
+/** GET /api/places: whether places are kept, and each remembered way by label. Reads only. */
+export function listPlaces(db, now) {
+  const rows = db.prepare('SELECT * FROM places ORDER BY label COLLATE NOCASE, key').all();
+  return { enabled: profileValues(db).places.enabled, places: rows.map((r) => shown(r, now, db)) };
+}
+
+const minutesOk = (value) => Number.isInteger(value) && value >= 0 && value <= 240;
+
+/**
+ * PUT /api/places: the owner changes a remembered way, as one act (`place.set`, undoable) and one
+ * replan (reason `place.changed`). The same numbers: nothing written, `journal: null`.
+ * → { place, changed_events (the events ahead at it that go by it), schedule, journal }; throws PlaceError.
+ * deps = replan's deps      who = { actor }
+ */
+export function setPlace(db, now, deps, body, who) {
+  const fields = {};
+  if (typeof body.key !== 'string' || !body.key) fields.key = 'required';
+  for (const k of ['before_minutes', 'after_minutes']) if (!minutesOk(body[k])) fields[k] = 'a whole number of minutes from 0 to 240';
+  if (Object.keys(fields).length) throw new PlaceError('invalid_request', 'The way was not changed', 400, fields);
+  const row = db.prepare('SELECT * FROM places WHERE key = ?').get(body.key);
+  if (!row) throw new PlaceError('not_found', 'Not found', 404);
+  const unstated = eventsAt(db, row.key, now).filter((e) => !e.travel_set).length;
+  if (row.before_minutes === body.before_minutes && row.after_minutes === body.after_minutes) {
+    return { place: shown(row, now, db), changed_events: 0, schedule: readPlan(db), journal: null };
+  }
+  const { journal, link } = actOn(db, { actor: who.actor, verb: 'place.set', summary: PLACE_LINES.set },
+    () => db.prepare('UPDATE places SET before_minutes = ?, after_minutes = ?, updated_at = ? WHERE key = ?').run(body.before_minutes, body.after_minutes, now, row.key), clockFor(deps, now));
+  const schedule = link(replan(db, 'place.changed', now, deps, { inputsChanged: true }));
+  return { place: shown(db.prepare('SELECT * FROM places WHERE key = ?').get(row.key), now, db), changed_events: unstated, schedule, journal };
+}
+
+/**
+ * POST /api/places/clear: `{ key }` one remembered way, `{ all: true }` every one, `{ all: true,
+ * locations: true }` also where every event is, and places switched off. One act (`place.clear`)
+ * recorded without images: it cannot be taken back, because what it removes is removed for real:
+ * every image of a removed place in the journal, and with `locations` the location key of every
+ * event's image (removed: an undo of an older act then compares and restores no location). A line whose only images were of
+ * a removed place can no longer be taken back. Then one replan. Nothing to clear: nothing written.
+ * → { ok: true, removed, schedule, journal }; throws PlaceError.
+ */
+export function clearPlaces(db, now, deps, body, who) {
+  const one = typeof body.key === 'string' && body.key !== '' && body.all === undefined && body.locations === undefined;
+  const all = body.all === true && body.key === undefined && (body.locations === undefined || typeof body.locations === 'boolean');
+  if (!one && !all) throw new PlaceError('invalid_request', 'Give the key of a place, or all: true', 400, { key: 'required' });
+  const locations = all && body.locations === true;
+  return db.transaction(() => {
+    const keys = (one ? db.prepare('SELECT key FROM places WHERE key = ?').all(body.key) : db.prepare('SELECT key FROM places').all()).map((r) => r.key);
+    const located = locations ? db.prepare('SELECT COUNT(*) AS n FROM events WHERE location IS NOT NULL').get().n : 0;
+    const switching = locations && profileValues(db).places.enabled;
+    if (!keys.length && !located && !switching) return { ok: true, removed: 0, schedule: readPlan(db), journal: null };
+    const summary = locations ? PLACE_LINES.clearLocations : one ? PLACE_LINES.clearOne : PLACE_LINES.clearAll;
+    const { journal, link } = actOn(db, { actor: who.actor, verb: 'place.clear', summary, images: false, whyNot: 'cleared', reason: { removed: keys.length, all, locations } }, () => {
+      const remove = db.prepare('DELETE FROM places WHERE key = ?');
+      for (const key of keys) remove.run(key);
+      if (locations) {
+        db.prepare('UPDATE events SET location = NULL WHERE location IS NOT NULL').run();
+        writeProfile(db, { values: { 'places.enabled': false } }, { now });
+      }
+    }, clockFor(deps, now));
+    scrub(db, keys, locations);
+    const schedule = link(replan(db, 'place.changed', now, deps, { inputsChanged: true }));
+    return { ok: true, removed: keys.length, schedule, journal };
+  })();
+}
+
+/** The journal's images of the removed places removed (and with `locations`, the location key of every event image). */
+function scrub(db, keys, locations) {
+  const lines = new Set();
+  const imagesOf = db.prepare("SELECT entry_id FROM journal_changes WHERE tbl = 'places' AND row_id = ?");
+  const remove = db.prepare("DELETE FROM journal_changes WHERE tbl = 'places' AND row_id = ?");
+  for (const key of keys) {
+    for (const { entry_id: id } of imagesOf.all(key)) lines.add(id);
+    remove.run(key);
+  }
+  const cleared = db.prepare("UPDATE journal SET undoable = 0, why_not = 'cleared' WHERE id = ? AND undoable = 1 AND NOT EXISTS (SELECT 1 FROM journal_changes WHERE entry_id = ?)");
+  for (const id of lines) cleared.run(id, id);
+  if (locations) {
+    db.prepare(`UPDATE journal_changes SET before = json_remove(before, '$.location'), after = json_remove(after, '$.location')
+      WHERE tbl = 'events' AND (json_type(before, '$.location') IS NOT NULL OR json_type(after, '$.location') IS NOT NULL)`).run();
+  }
 }
