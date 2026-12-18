@@ -1775,4 +1775,14 @@ export const MUTATIONS = {
     must: ['the day\'s copy over 30 seeds × 40 days: the copy is the database, a good copy is never lost to a bad one, seven at most, one message per run without a copy'],
     messages: ['BK3: '],
   },
+  'P14 RS-1 the old -wal is left in place': {
+    file: 'restore.test.js',
+    edits: [['scripts/restore.mjs', "const FILES = ['flow.db', 'flow.db-wal', 'flow.db-shm'];", "const FILES = ['flow.db', 'flow.db-shm'];"]],
+    must: ['a stale -wal beside the old database is moved with it, and none is beside the new one'],
+  },
+  'P14 RS-2 a copy of a newer schema is accepted': {
+    file: 'restore.test.js',
+    edits: [['scripts/restore.mjs', '  if (checked.schema > latest) return', '  if (false) return']],
+    must: ['rule 2: a file that is not a Flow database, or one of a newer schema, is refused and nothing is touched'],
+  },
 };
