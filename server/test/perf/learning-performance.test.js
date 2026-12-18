@@ -15,7 +15,7 @@ import { MIGRATIONS } from '../../src/migrations/index.js';
 import { replan } from '../../src/scheduler.js';
 import { applyHours } from '../../src/day-profiles.js';
 import { writeProfile, profileValues } from '../../src/profile.js';
-import { readToday, readFacts, readWeekFacts } from '../../src/today.js';
+import { readToday, readWeekFacts } from '../../src/today.js';
 import { learnIfDue, marginsFor } from '../../src/learning-store.js';
 import { weekOf } from '../../src/week.js';
 import { setKv } from '../../src/plan-store.js';
@@ -89,7 +89,9 @@ function historyOf() {
     }
     for (let i = 0; i < 2000; i++) {
       const estimate = 30 + 15 * Math.floor(r() * 8);
-      const parts = [0, 1, 2].map(() => Math.max(5, Math.round((estimate * (0.8 + r())) / 3)));
+      // About 1.3 to 2.3 times the estimate: most groups rise above the stated margin, so a working-out
+      // writes its line (one that moves nothing in force has none since review M1).
+      const parts = [0, 1, 2].map(() => Math.max(5, Math.round((estimate * (1.3 + r())) / 3)));
       const done = i < 500 ? now - Math.floor(r() * 7 * DAY) : now - 7 * DAY - Math.floor(r() * 73 * DAY);
       insertTask.run({ id: `f${i}`, title: `Finished ${i}`, priority: 'medium', status: 'done', category: 'work', duration_minutes: estimate, min_chunk_minutes: 30, deadline_ts: r() < 0.3 ? done + DAY : null,
         deadline_kind: 'hard', earliest_start_ts: null, project_id: `p${i % PROJECTS}`, context: ['admin', 'errand', null][i % 3], done_minutes: parts[0] + parts[1] + parts[2], completed_at: done, created_at: done - 3 * DAY });
@@ -166,7 +168,9 @@ test('Today with 20 learned rows is within its budget of Today with none', (t) =
   const insert = learned.db.prepare(`INSERT INTO learned (scope, key, percent, observed, median_x100, previous, changed_at, since, updated_at) VALUES ('project', ?, ?, 12, ?, 0, ?, 0, ?)`);
   for (let p = 0; p < 20; p++) insert.run(`p${p}`, 50 + 25 * (p % 6), 160 + 25 * (p % 6), now - DAY, now - DAY);
   setKv(learned.db, 'learning_day', '2000-01-01');
-  assert.ok(readFacts(learned.db, now, PLAN_DEPS).obligations.some((o) => o.margin_learned), 'a learned margin is in force');
+  // In force for dated tasks (a row says so only where it moved the start, review H2: not judged here).
+  const margins = marginsFor(learned.db, profileValues(learned.db));
+  assert.ok(learned.db.prepare("SELECT * FROM tasks WHERE status != 'done' AND deadline_ts IS NOT NULL").all().some((task) => margins.of(task).learned), 'a learned margin is in force');
   // Two whole readings of Today differ by more than the budget from one run to the next: what the rows
   // add is their read, each task's margin and, for each dated task a row decides, its sentence
   // (marginsFor, of() and learnedWords, as readFacts does), judged by itself; the two whole readings,
