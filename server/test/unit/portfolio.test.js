@@ -486,7 +486,7 @@ test('no finish: five hours or more in focus in two weeks, nothing of it done, s
 
 test('growing: four or more added in two weeks and at least twice as many as done', () => {
   assert.deepEqual(marks({ added_14d: 6, done_14d: 2 }), [{ kind: 'growing', said: 'Growing: 6 tasks added in two weeks, 2 done.', added: 6, done: 2 }]);
-  assert.deepEqual(marks({ added_14d: 4 })[0].said, 'Growing: 4 tasks added in two weeks, none done.');
+  assert.deepEqual(marks({ added_14d: 4 })[0].said, 'Growing: 4 tasks added in two weeks.', 'none done is not said (review L8)');
   assert.deepEqual(marks({ added_14d: 3 }), []);
   assert.deepEqual(marks({ added_14d: 6, done_14d: 4 }), []);
   // At most one of the two, no finish first.

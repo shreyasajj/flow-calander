@@ -333,7 +333,7 @@ export function marksOf(view, { now, stale }) {
   if ((view.focus_minutes_14d ?? 0) >= NO_FINISH_MINUTES && done === 0 && view.open_tasks >= 1) {
     out.push({ kind: 'no_finish', said: 'Time has gone in and nothing was finished in two weeks.', focus_minutes: view.focus_minutes_14d });
   } else if (!out.some((m) => m.kind === 'nearly_done') && added >= GROWING_ADDED && added >= 2 * done) {
-    out.push({ kind: 'growing', said: `Growing: ${tasksWords(added)} added in two weeks, ${done ? done : 'none'} done.`, added, done });
+    out.push({ kind: 'growing', said: `Growing: ${tasksWords(added)} added in two weeks${done ? `, ${done} done` : ''}.`, added, done });
   }
   return out;
 }
