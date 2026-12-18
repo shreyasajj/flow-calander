@@ -691,7 +691,9 @@ export function readWeekFacts(db, now, deps) {
   const dated = db.prepare("SELECT id, deadline_ts, CASE WHEN status = 'done' THEN completed_at END AS completed_at FROM tasks WHERE deadline_ts > ? AND deadline_ts <= ?").all(from, now);
   const finished = db.prepare("SELECT id, name FROM projects WHERE status = 'done' AND status_at > ? AND status_at <= ? ORDER BY status_at, id").all(from, now);
   const home = db.prepare('SELECT COUNT(*) AS n FROM upkeep_items WHERE last_done_at > ? AND last_done_at <= ?').get(from, now).n;
-  const learned = learnedSince(db, profile, from, now).filter((r) => r.percent > profile.margin);
+  // A change of the margin in force (the larger of the row's and the stated one), rise or fall (review M1, L4).
+  const learned = learnedSince(db, profile, from, now).filter((r) => Math.max(r.percent, profile.margin) !== Math.max(r.previous ?? 0, profile.margin))
+    .map((r) => ({ ...r, from: Math.max(r.previous ?? 0, profile.margin), to: Math.max(r.percent, profile.margin) }));
   return {
     from, to: now, status: facts.status, unknowns: facts.unknowns, done, focus_ms: focus, dated, finished, home, learned,
     caution: today.freedom.caution, overload: today.overload != null, projects: listProjects(db, now),

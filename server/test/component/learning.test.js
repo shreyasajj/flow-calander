@@ -173,7 +173,7 @@ test('GET /api/briefing?kind=week: its shape; read, it writes nothing (LR10); ca
   assert.deepEqual(Object.keys(data).sort(), ['from', 'kind', 'lines', 'spoken', 'status', 'suggestion', 'to', 'unknowns']);
   assert.equal(data.kind, 'week');
   assert.equal(data.to - data.from, 7 * 24 * H);
-  assert.deepEqual(data.lines.find((l) => l.term === 'week_done'), { term: 'week_done', count: 5, project: { name: PROJECT, count: 5 }, said: `In the last seven days: 5 tasks done, 5 of them in ‘${PROJECT}’.` });
+  assert.deepEqual(data.lines.find((l) => l.term === 'week_done'), { term: 'week_done', count: 5, project: { id: 'p1', name: PROJECT, count: 5 }, said: `In the last seven days: 5 tasks done, 5 of them in ‘${PROJECT}’.` });
   assert.ok(data.lines.some((l) => l.term === 'week_learned'), JSON.stringify(data.lines));
   assert.ok(data.spoken.split(/\s+/).length < 60, data.spoken);
   assert.deepEqual([await revision(), look('SELECT COUNT(*) AS n FROM journal')[0].n], [rev, count]);

@@ -1386,12 +1386,12 @@ The window is the 168 hours ending at the reading, `(now − 7 × 24 h, now]`: n
 
 | Term | Said | From |
 |---|---|---|
-| `week_done` | "In the last seven days: 9 tasks done, 4 of them in ‘Flow app’." (one: "one task done"; the project with most named when two or more are in it) | Tasks with `completed_at` in the window |
-| `week_focus` | "11 hours in focus." (under an hour as it is) | `active_ms` of sessions not abandoned begun in the window, 15 minutes or more |
+| `week_done` | "In the last seven days: 9 tasks done, 4 of them in ‘Flow app’." (one: "one task done"; the project with most named when two or more are in it, counted by project, not by name; `project` = `{ id, name, count }`) | Tasks with `completed_at` in the window |
+| `week_focus` | "About 11 hours in focus." (under an hour as it is; from an hour up to the nearest hour, with "About" when rounded) | `active_ms` of sessions not abandoned begun in the window, 15 minutes or more |
 | `week_dates` | "3 dates met." / "One date met." | Tasks whose date is in the window, done at or before it. A date not met is never counted |
 | `week_projects` | "‘Tax return’ is finished." ("… and ‘Shed’ are finished."; more: "and N more") | Projects `done` with `status_at` in the window |
 | `week_home` | "At home: 6 things done." | Upkeep items with `last_done_at` in the window (items, each once) |
-| `week_learned` | "Flow now allows more time before a date for ‘Flow app’." | `learned` rows changed in the window, in force |
+| `week_learned` | "Flow now allows more time before a date for ‘Flow app’."; after a fall "Flow now allows less extra time before a date for ‘Flow app’."; both: "… for admin work, and less extra time for ‘Flow app’." Each of `groups` carries `from` and `to`, the margin in force before and after | `learned` rows changed in the window whose change moved the margin in force (the larger of the row's and the stated one) |
 | `estimate` | "This is an estimate: some of what you told Flow is not sorted yet." | As in the day's brief |
 
 The suggestion, at most one, the first that applies (among projects: the oldest last activity, then the name): `suggest_date` (`task_id`; "‘Report’ no longer fits before its date. Open it to see what would make room."), `suggest_pause` (`project_id`; "‘Garden plan’ has not been touched for 4 weeks. You could pause it."), `suggest_finish` (`project_id`; "Time went into ‘Flow app’ and nothing in it was finished in two weeks. You could pick one task to finish."), `suggest_time` (`project_id`; "‘Garden plan’ has no time planned in the next seven days."), `overload` ("There is more to do than time to do it in."). It compares no two weeks, holds no score, streak, target or percentage, counts nothing not done and asks nothing. Not said because the data does not exist: goals, what was planned on a past day (twenty plans are kept, past blocks are not), a chore log (one date per item), how a day felt, switching (`ended_how = 'switched'` exists; not said, Decision 16).

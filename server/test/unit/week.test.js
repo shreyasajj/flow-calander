@@ -40,11 +40,24 @@ test('done: how many, and the project with most when two or more are in one', ()
   assert.equal(said({ done: [...done(1, 'Shed'), ...done(1, 'Attic')] }, 'week_done'), 'In the last seven days: 2 tasks done.', 'one each: none named');
 });
 
+test('review L6: done is counted by project, not by name: two projects of one name are two', () => {
+  const of = (id, name, i) => ({ id: `${id}${i}`, title: `Task ${i}`, project_id: id, project_name: name, completed_at: NOW - (i + 1) * H, deadline_ts: null });
+  assert.equal(said({ done: [of('p1', 'Shed', 1), of('p2', 'Shed', 2)] }, 'week_done'), 'In the last seven days: 2 tasks done.');
+  const line = weekLines(facts({ done: [of('p1', 'Shed', 1), of('p2', 'Shed', 2), of('p2', 'Shed', 3)] })).find((l) => l.term === 'week_done');
+  assert.deepEqual([line.said, line.project], ['In the last seven days: 3 tasks done, 2 of them in ‘Shed’.', { id: 'p2', name: 'Shed', count: 2 }]);
+});
+
 test('focus: fifteen minutes or more, to the hour above one', () => {
   assert.equal(said({ focus_ms: 14 * MIN }, 'week_focus'), undefined);
   assert.equal(said({ focus_ms: 45 * MIN }, 'week_focus'), '45 minutes in focus.');
-  assert.equal(said({ focus_ms: 70 * MIN }, 'week_focus'), 'An hour in focus.');
-  assert.equal(said({ focus_ms: 11 * H + 20 * MIN }, 'week_focus'), '11 hours in focus.');
+  assert.equal(said({ focus_ms: 60 * MIN }, 'week_focus'), 'An hour in focus.');
+  assert.equal(said({ focus_ms: 120 * MIN }, 'week_focus'), '2 hours in focus.');
+});
+
+test('review L3: hours rounded from an hour up are said with "About"', () => {
+  assert.equal(said({ focus_ms: 70 * MIN }, 'week_focus'), 'About an hour in focus.');
+  assert.equal(said({ focus_ms: 11 * H + 20 * MIN }, 'week_focus'), 'About 11 hours in focus.');
+  assert.equal(said({ focus_ms: 100 * MIN }, 'week_focus'), 'About 2 hours in focus.');
 });
 
 test('dates met: done at or before the date; a date not met is never counted', () => {
@@ -69,6 +82,15 @@ test('at home: items, each once', () => {
 test('what Flow learned that is in force', () => {
   assert.equal(said({ learned: [{ scope: 'project', key: 'p1', name: 'Flow app' }] }, 'week_learned'), 'Flow now allows more time before a date for ‘Flow app’.');
   assert.equal(said({ learned: [{ scope: 'project', key: 'p1', name: 'Flow app' }, { scope: 'context', key: 'admin', name: 'admin work' }] }, 'week_learned'), 'Flow now allows more time before a date for ‘Flow app’ and admin work.');
+});
+
+test('review L4: after a fall the week does not say "more time"', () => {
+  const fell = { scope: 'project', key: 'p1', name: 'Flow app', from: 100, to: 50 };
+  const rose = { scope: 'context', key: 'admin', name: 'admin work', from: 25, to: 50 };
+  assert.equal(said({ learned: [fell] }, 'week_learned'), 'Flow now allows less extra time before a date for ‘Flow app’.');
+  assert.equal(said({ learned: [fell, rose] }, 'week_learned'), 'Flow now allows more time before a date for admin work, and less extra time for ‘Flow app’.');
+  assert.deepEqual(weekLines(facts({ learned: [fell, rose] })).find((l) => l.term === 'week_learned').groups, [
+    { scope: 'project', key: 'p1', name: 'Flow app', from: 100, to: 50 }, { scope: 'context', key: 'admin', name: 'admin work', from: 25, to: 50 }]);
 });
 
 test('an estimate is said last, as in the day\'s brief', () => {

@@ -25,8 +25,11 @@ const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 /** "‘A’", "‘A’ and ‘B’", "‘A’, ‘B’ and 3 more" (at most two named). */
 const named = (names) => (names.length > 2 ? `${names.slice(0, 2).map(q).join(', ')} and ${names.length - 2} more` : list(names.map(q)));
 
-/** Time in focus said roughly: under an hour as it is, else to the nearest hour. */
-const focusWords = (minutes) => capital(minutesWords(minutes < 60 ? minutes : Math.round(minutes / 60) * 60));
+/** Time in focus said roughly: under an hour as it is, else to the nearest hour, with "About" when rounded (review L3). */
+const focusWords = (minutes) => {
+  const said = minutes < 60 ? minutes : Math.round(minutes / 60) * 60;
+  return said === minutes ? capital(minutesWords(said)) : `About ${minutesWords(said)}`;
+};
 
 /**
  * The lines of the week, from the facts (readWeekFacts): done (each task once; the project with most
@@ -36,10 +39,14 @@ const focusWords = (minutes) => capital(minutesWords(minutes < 60 ? minutes : Ma
 export function weekLines(f) {
   const lines = [];
   if (f.done.length) {
+    // By project, not by name: two projects of one name are two (review L6).
     const counts = new Map();
-    for (const t of f.done) if (t.project_name != null) counts.set(t.project_name, (counts.get(t.project_name) ?? 0) + 1);
-    const [top] = [...counts].sort((a, b) => b[1] - a[1] || byName(a[0], b[0]));
-    const project = top && top[1] >= 2 ? { name: top[0], count: top[1] } : null;
+    for (const t of f.done) if (t.project_name != null) {
+      const key = t.project_id ?? t.project_name;
+      counts.set(key, { id: t.project_id, name: t.project_name, count: (counts.get(key)?.count ?? 0) + 1 });
+    }
+    const [top] = [...counts.values()].sort((a, b) => b.count - a.count || byName(a.name, b.name) || byName(a.id, b.id));
+    const project = top && top.count >= 2 ? { ...(top.id != null ? { id: top.id } : {}), name: top.name, count: top.count } : null;
     const count = f.done.length === 1 ? 'one task done' : `${f.done.length} tasks done`;
     lines.push({ term: 'week_done', count: f.done.length, project, said: `In the last seven days: ${count}${project ? `, ${project.count} of them in ${q(project.name)}` : ''}.` });
   }
@@ -53,10 +60,19 @@ export function weekLines(f) {
   }
   if (f.home) lines.push({ term: 'week_home', count: f.home, said: `At home: ${f.home === 1 ? 'one thing' : `${f.home} things`} done.` });
   if (f.learned.length) {
-    const groups = f.learned.map((r) => ({ scope: r.scope, key: r.key, name: r.name }));
-    const names = groups.map(groupName);
-    const said = names.length > 2 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : list(names);
-    lines.push({ term: 'week_learned', groups, said: `Flow now allows more time before a date for ${said}.` });
+    // A fall is said as less extra time, never as more (review L4); rises first.
+    const groups = f.learned.map((r) => ({ scope: r.scope, key: r.key, name: r.name, ...(r.from != null ? { from: r.from, to: r.to } : {}) }));
+    const fell = (g) => g.to < g.from;
+    const namesOf = (some) => {
+      const names = some.map(groupName);
+      return names.length > 2 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : list(names);
+    };
+    const rises = groups.filter((g) => !fell(g));
+    const falls = groups.filter(fell);
+    const said = !falls.length ? `Flow now allows more time before a date for ${namesOf(rises)}.`
+      : !rises.length ? `Flow now allows less extra time before a date for ${namesOf(falls)}.`
+        : `Flow now allows more time before a date for ${namesOf(rises)}, and less extra time for ${namesOf(falls)}.`;
+    lines.push({ term: 'week_learned', groups, said });
   }
   const estimate = estimateLine(f);
   if (estimate) lines.push(estimate);
