@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { startServer, clearSeed, waitFor } from '../support/server.js';
+import { startServer, clearSeed, waitFor, quiet } from '../support/server.js';
+import { pinnedClock } from '../support/clock.js';
 import { startFake, UNREACHABLE } from '../support/fakes.js';
 import { toIcsUtc } from '../../src/ics.js';
 
@@ -584,5 +585,66 @@ describe('what the owner is not going to holds no time (8a, E2)', () => {
     assert.ok(data.schedule.blocks.filter((b) => b.task_id === task).every((b) => !inside(b)), 'nothing planned over the workshop');
     assert.ok(data.schedule.issues.some((i) => i.task_id === task), 'it does not fit again');
     assert.equal((await own.api('/status')).data.plan.events_not_held, 0);
+  });
+});
+
+describe('where an event is (Phase 12a): read from the feed, stored by a sync, and nothing else', () => {
+  const MIN = 60 * 1000;
+  /** The server's clock: Monday 7 January 2030, 8 AM, running on (support/clock.js). */
+  const AT = Date.UTC(2030, 0, 7, 8);
+  let own;
+  let source;
+  const located = (...events) => ['BEGIN:VCALENDAR', 'VERSION:2.0',
+    ...events.flatMap(([uid, title, start, location]) => ['BEGIN:VEVENT', `UID:${uid}`, `SUMMARY:${title}`, `DTSTART:${toIcsUtc(start)}`, `DTEND:${toIcsUtc(start + H)}`,
+      ...(location === undefined ? [] : [`LOCATION:${location}`]), 'END:VEVENT']),
+    'END:VCALENDAR', ''].join('\r\n');
+  const FEED = [['d1', 'Dentist', AT + 26 * H, 'Greenway Dental\\, 4 Mill Lane\\, Anytown'], ['r1', 'Review', AT + 28 * H, 'Harbour Offices\\, Room 2'],
+    ['s1', 'Standup', AT + 30 * H], ['z1', 'Sync', AT + 31 * H, 'https://meet.example/abc']];
+  const where = async () => Object.fromEntries((await own.api('/events')).data.filter((e) => e.source_id).map((e) => [e.title, e.location]));
+  /** The journal's lines (verb, summary, whether undoable) and its count of images. */
+  const journal = () => {
+    const db = new Database(path.join(own.dataDir, 'flow.db'), { readonly: true });
+    try {
+      return { lines: db.prepare('SELECT verb, summary, undoable, reason FROM journal ORDER BY rowid').all(), images: db.prepare('SELECT COUNT(*) AS n FROM journal_changes').get().n };
+    } finally {
+      db.close();
+    }
+  };
+  const sync = () => own.api(`/sources/${source}/sync`, { method: 'POST' });
+
+  before(async () => {
+    own = await startServer(pinnedClock(AT));
+    await clearSeed(own);
+  });
+  after(async () => {
+    await own?.stop();
+  });
+
+  test('a sync stores each event\'s location; with the switch off it stores none', async () => {
+    cal.on('GET /located.ics', { body: located(...FEED) });
+    source = (await own.api('/sources', { method: 'POST', body: { name: 'Mine', url: `${cal.url}/located.ics` } })).data.source.id;
+    // As the calendar wrote it, unescaped and cleaned; a link is stored as written (it is simply not a place).
+    assert.deepEqual(await where(), { Dentist: 'Greenway Dental, 4 Mill Lane, Anytown', Review: 'Harbour Offices, Room 2', Standup: null, Sync: 'https://meet.example/abc' });
+    assert.equal((await own.api('/profile', { method: 'PUT', body: { values: { 'places.enabled': false } } })).status, 200);
+    await sync();
+    assert.deepEqual(await where(), { Dentist: null, Review: null, Standup: null, Sync: null });
+    assert.equal((await own.api('/profile', { method: 'PUT', body: { values: { 'places.enabled': null } } })).status, 200);
+    await sync();
+    assert.equal((await where()).Dentist, 'Greenway Dental, 4 Mill Lane, Anytown');
+  });
+
+  // The plan's "a sync writes no journal line" is of the events a sync writes: no act, no image. The
+  // route's own audit line ("A calendar was read again", Phase 7) was written before this phase and is
+  // kept; it names no event and holds no location.
+  test('a sync writes no journal line', async () => {
+    const was = journal();
+    cal.on('GET /located.ics', { body: located(...FEED.map(([uid, title, start, location]) => [uid, title, start + 30 * MIN, location ? `${location} (moved)` : undefined])) });
+    assert.equal((await sync()).status, 200);
+    assert.equal((await where()).Review, 'Harbour Offices, Room 2 (moved)');
+    const now = journal();
+    assert.equal(now.images, was.images, 'no image');
+    assert.deepEqual(now.lines.slice(was.lines.length), [{ verb: 'audit', summary: 'A calendar was read again', undoable: 0, reason: null }], 'only the audit line the sync route always wrote');
+    assert.ok(!JSON.stringify(now.lines).includes('Harbour') && !JSON.stringify(now.lines).includes('Greenway'), 'no location in any line');
+    await quiet(own);
   });
 });

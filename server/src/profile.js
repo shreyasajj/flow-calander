@@ -46,10 +46,13 @@ export const PROFILE_KEYS = {
   // Phase 11: whether Flow allows more time before a date where finished work has kept running over
   // (the autonomy class learning.adjust). It moves recommended starts, never a block. No Settings row.
   'learning.enabled': { default: true, spec: v.boolean },
+  // Phase 12a: whether Flow keeps where events are (their location text) and the ways there remembered
+  // for them. Off: none is stored, and every way is the event's own. It gates storing; it shapes nothing.
+  'places.enabled': { default: true, spec: v.boolean },
 };
 /** Keys that change nothing about where blocks go: what is said about the plan, not the plan. */
 export const NOT_SHAPING = ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue', 'nudge.enabled', 'nudge.lead_minutes',
-  'projects.active_limit', 'upkeep.minutes', 'learning.enabled'];
+  'projects.active_limit', 'upkeep.minutes', 'learning.enabled', 'places.enabled'];
 /** Keys whose change alters where blocks may go: a change to one of them replans from scratch (Task 12). */
 export const SHAPE_KEYS = Object.keys(PROFILE_KEYS).filter((key) => !NOT_SHAPING.includes(key));
 
@@ -108,6 +111,7 @@ export function profileValues(db) {
     projects: { limit: get('projects.active_limit') },
     upkeep: { minutes: get('upkeep.minutes') },
     learning: { enabled: get('learning.enabled') },
+    places: { enabled: get('places.enabled') },
   };
 }
 

@@ -1080,3 +1080,40 @@ test('migration 19 adds one empty table and two null columns and changes no othe
   assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 19)).applied, [], 'once');
   db.close();
 });
+
+test('migration 20 adds one empty table and two columns; an event that had travel is marked as stated; no other column of any row changes', () => {
+  const db = atEleven();
+  migrate(db, MIGRATIONS.slice(0, 19));
+  db.prepare(`INSERT INTO events (id, title, start_ts, end_ts, created_at, travel_before_minutes, travel_after_minutes) VALUES
+    ('e20a', 'Dentist', 10, 20, 1, 40, 30), ('e20b', 'Call', 30, 40, 1, 0, 0), ('e20c', 'Gym', 50, 60, 1, 0, 15)`).run();
+  const before = snapshot(db);
+  assert.ok(before.rows.events.length >= 3);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 20)).applied, ['places']);
+  const after = snapshot(db);
+  const { places, events, ...rest } = after.rows;
+  const { events: eventsBefore, ...restBefore } = before.rows;
+  assert.deepEqual(places, [], 'one empty table');
+  // A checksum of every other table: every row, every column, as it was.
+  assert.deepEqual(rest, restBefore);
+  // Every event as it was, with no location, and stated exactly where it had travel.
+  assert.deepEqual(events, eventsBefore.map((e) => ({ ...e, location: null, travel_set: e.travel_before_minutes > 0 || e.travel_after_minutes > 0 ? 1 : 0 })));
+  assert.deepEqual(events.filter((e) => e.id.startsWith('e20')).map((e) => [e.id, e.travel_set]), [['e20a', 1], ['e20b', 0], ['e20c', 1]]);
+  const made = after.schema.filter((x) => !before.schema.some((y) => y.name === x.name)).map((x) => `${x.type} ${x.name}`).sort();
+  // The table and its journal triggers (journal-triggers.js JOURNALED.places), nothing else.
+  assert.deepEqual(made, ['index sqlite_autoindex_places_1', 'table places', 'trigger journal_places_delete', 'trigger journal_places_insert', 'trigger journal_places_update']);
+  assert.deepEqual(columns(db, 'places'), ['key', 'label', 'before_minutes', 'after_minutes', 'created_at', 'updated_at']);
+  assert.deepEqual(columns(db, 'events').slice(-2), ['location', 'travel_set']);
+  assert.deepEqual(db.prepare("SELECT value FROM profile WHERE key LIKE 'places%'").all(), [], 'no profile row: places.enabled is a key with a default');
+  // A new event: no location, not stated.
+  db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at) VALUES ('e20d', 'New', 70, 80, 2)").run();
+  assert.deepEqual(db.prepare("SELECT location, travel_set FROM events WHERE id = 'e20d'").get(), { location: null, travel_set: 0 });
+  assert.throws(() => db.prepare("INSERT INTO places (key, label, before_minutes, after_minutes, created_at, updated_at) VALUES ('a', 'A', 1, 1, 1, 1), ('a', 'A', 2, 2, 2, 2)").run(), /UNIQUE/);
+  // The journal's triggers on events hold the two new columns, and places has its three.
+  const insert = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'journal_events_insert'").get().sql;
+  assert.ok(insert.includes("'location', ") && insert.includes("'travel_set', "));
+  assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'journal_places_%' ORDER BY name").all().map((t) => t.name),
+    ['journal_places_delete', 'journal_places_insert', 'journal_places_update']);
+  assert.equal(schemaVersion(db), 20);
+  assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 20)).applied, [], 'once');
+  db.close();
+});

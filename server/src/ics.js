@@ -1,5 +1,6 @@
 // Minimal iCalendar (RFC 5545) parsing: enough for busy-time import from
 // Google Calendar secret URLs, generic .ics feeds, and CalDAV calendar-data.
+import { cleanLocation } from './places.js';
 
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
@@ -207,6 +208,8 @@ export function parseICS(text, windowStart, windowEnd) {
     }
     const durationMs = Math.max(end.ts - start.ts, start.allDay ? DAY : 15 * MIN);
     const title = unescapeText(prop('SUMMARY')?.value || '(untitled)');
+    // Where it is, as the calendar wrote it (Phase 12a): cleaned and cut (places.js); none is null.
+    const location = cleanLocation(unescapeText(prop('LOCATION')?.value ?? ''));
     const baseUid = prop('UID')?.value || `${title}-${start.ts}`;
 
     const exdates = new Set();
@@ -241,6 +244,7 @@ export function parseICS(text, windowStart, windowEnd) {
         transparent,
         attendees,
         calname,
+        location,
       });
     }
   }

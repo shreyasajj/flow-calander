@@ -247,3 +247,26 @@ test('X-WR-CALNAME is returned on each occurrence, or null', () => {
   assert.equal(parse(text)[0].calname, 'Me@Example.com');
   assert.equal(parse(cal(ev('UID:a', 'SUMMARY:x', 'DTSTART:20300107T090000Z')))[0].calname, null);
 });
+
+test('LOCATION is read, unescaped, cleaned and cut at 200 characters; none is null (Phase 12a)', () => {
+  const out = parse(cal(
+    ev('UID:l1', 'SUMMARY:Dentist', 'LOCATION:Greenway Dental\\, 4 Mill Lane\\nAnytown', 'DTSTART:20300107T100000Z', 'DTEND:20300107T110000Z'),
+    ev('UID:l2', 'SUMMARY:Standup', 'DTSTART:20300107T120000Z', 'DTEND:20300107T121500Z'),
+    ev('UID:l3', 'SUMMARY:Review', 'LOCATION;LANGUAGE=en:  Harbour Offices\\;', '  Room 2  ', 'DTSTART:20300107T130000Z', 'DTEND:20300107T140000Z'),
+    ev('UID:l4', 'SUMMARY:Long', `LOCATION:${'x'.repeat(250)}`, 'DTSTART:20300107T150000Z', 'DTEND:20300107T160000Z'),
+    ev('UID:l5', 'SUMMARY:Blank', 'LOCATION:   ', 'DTSTART:20300107T170000Z', 'DTEND:20300107T180000Z'),
+    ev('UID:l6', 'SUMMARY:Weekly', 'LOCATION:Riverside Physio', 'RRULE:FREQ=WEEKLY;COUNT=2', 'DTSTART:20300108T090000Z', 'DTEND:20300108T100000Z'),
+  ));
+  const at = Object.fromEntries(out.map((o) => [o.uid.replace(/:\d+$/, ''), o.location]));
+  assert.equal(at.l1, 'Greenway Dental, 4 Mill Lane Anytown');
+  assert.equal(at.l2, null);
+  assert.equal(at.l3, 'Harbour Offices; Room 2');
+  assert.equal(at.l4, 'x'.repeat(200));
+  assert.equal(at.l5, null);
+  assert.deepEqual(out.filter((o) => o.uid.startsWith('l6')).map((o) => o.location), ['Riverside Physio', 'Riverside Physio']);
+});
+
+test('the entry Flow writes for a block holds no LOCATION line (Phase 12a)', () => {
+  const text = buildVEvent('flow-t1-1', Date.UTC(2030, 0, 7, 9), Date.UTC(2030, 0, 7, 10), 'Report · Flow');
+  assert.ok(!/^LOCATION/m.test(text), text);
+});

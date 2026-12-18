@@ -100,6 +100,7 @@ test('each key refuses what is outside its range', () => {
     'projects.active_limit': [0, 21, 2.5, '3'],
     'upkeep.minutes': [0, 125, 7, '25'],
     'learning.enabled': ['yes', 1, 'true'],
+    'places.enabled': ['yes', 1, 'true'],
   };
   assert.deepEqual(Object.keys(outside), Object.keys(PROFILE_KEYS), 'every key is tried');
   const db = fresh();
@@ -191,6 +192,7 @@ test('profileValues is what the planner is given', () => {
     projects: { limit: 3 },
     upkeep: { minutes: 25 },
     learning: { enabled: true },
+    places: { enabled: true },
   });
   assert.equal(Object.keys(values.transition.pairs).length, 11);
   assert.equal(values.transition.pairs['errand>*'], 55);
@@ -207,7 +209,7 @@ test('every key either changes where blocks may go or is listed as not doing so'
   // The daily budget at home (Phase 10) is said beside the plan; it takes no planned time.
   // Whether a margin is learned (Phase 11) moves recommended starts only, never a block.
   assert.deepEqual(NOT_SHAPING, ['obligation.margin_percent', 'focus.extension_minutes', 'focus.restart_minutes', 'focus.auto_continue', 'nudge.enabled', 'nudge.lead_minutes',
-    'projects.active_limit', 'upkeep.minutes', 'learning.enabled']);
+    'projects.active_limit', 'upkeep.minutes', 'learning.enabled', 'places.enabled']);
 });
 
 test('the limit on active projects: 3 unless stated, from 1 to 20; no row until stated; it moves no block (8a)', () => {
@@ -240,6 +242,16 @@ test('more time where work runs over: on unless stated; no row until stated; it 
   assert.deepEqual(profileValues(db).learning, { enabled: false });
   assert.equal(readProfile(db).values['learning.enabled'].source, 'stated');
   assert.ok(!SHAPE_KEYS.includes('learning.enabled'));
+});
+
+test('where events are is kept unless stated otherwise; no row until stated; it moves no block (Phase 12a)', () => {
+  const db = fresh();
+  assert.deepEqual(profileValues(db).places, { enabled: true });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM profile WHERE key = 'places.enabled'").get().n, 0);
+  write(db, { values: { 'places.enabled': false } });
+  assert.deepEqual(profileValues(db).places, { enabled: false });
+  assert.equal(readProfile(db).values['places.enabled'].source, 'stated');
+  assert.ok(!SHAPE_KEYS.includes('places.enabled'));
 });
 
 test('the safety margin is a share of the work left, 25 unless stated, from 0 to 100', () => {

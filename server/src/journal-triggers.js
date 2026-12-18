@@ -45,6 +45,9 @@ export const JOURNALED = {
   // What is kept up at home and a tired day (Phase 10): each write one act of the owner's, undone by its images.
   upkeep_items: { key: 'id', ops: ['insert', 'update', 'delete'] },
   day_energy: { key: 'day', ops: ['insert', 'update', 'delete'] },
+  // A way there remembered (Phase 12a): taught inside the owner's act that stated an event's travel, so
+  // that act's undo takes the place back with it; set as an act of its own. A clear removes its images.
+  places: { key: 'key', ops: ['insert', 'update', 'delete'] },
 };
 
 /** A table's columns, in order. */

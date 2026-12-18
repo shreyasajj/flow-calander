@@ -274,3 +274,23 @@ test('a session started after 19 is journaled with its two new columns; learned 
   assert.deepEqual([image.tbl, image.op, image.after.estimate_minutes, image.after.done_before_minutes], ['focus_sessions', 'insert', 60, 0]);
   assert.equal(changes(db).length, 1, 'no image of learned');
 });
+
+test('an event Flow owns is imaged with its location; places is journaled (Phase 12a Task 1)', () => {
+  const db = fresh();
+  assert.deepEqual(JOURNALED.places, { key: 'key', ops: ['insert', 'update', 'delete'] });
+  assert.deepEqual(columnsOf(db, 'places'), ['key', 'label', 'before_minutes', 'after_minutes', 'created_at', 'updated_at']);
+  open(db);
+  db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at, location) VALUES ('own', 'Dentist', 1, 2, 1, 'Greenway Dental, 4 Mill Lane')").run();
+  db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at, source_id, external_uid, location) VALUES ('imp', 'From work', 1, 2, 1, 'cal1', 'u1', 'Harbour Offices, Room 2')").run();
+  db.prepare("INSERT INTO places (key, label, before_minutes, after_minutes, created_at, updated_at) VALUES ('greenway dental, 4 mill lane', 'Greenway Dental, 4 Mill Lane', 40, 30, 1, 1)").run();
+  db.prepare("UPDATE places SET before_minutes = 45, updated_at = 2").run();
+  db.prepare("UPDATE places SET updated_at = 3").run();
+  db.prepare('DELETE FROM places').run();
+  close(db);
+  const seen = changes(db);
+  assert.deepEqual(seen.map((c) => [c.tbl, c.row_id, c.op]), [['events', 'own', 'insert'], ['places', 'greenway dental, 4 mill lane', 'insert'],
+    ['places', 'greenway dental, 4 mill lane', 'update'], ['places', 'greenway dental, 4 mill lane', 'delete']]);
+  assert.equal(seen[0].after.location, 'Greenway Dental, 4 Mill Lane');
+  assert.equal(seen[0].after.travel_set, 0);
+  assert.deepEqual([seen[2].before.before_minutes, seen[2].after.before_minutes], [40, 45]);
+});
