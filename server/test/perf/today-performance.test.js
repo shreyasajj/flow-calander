@@ -49,6 +49,9 @@ test('today for 200 tasks over 30 days is composed within 30 ms, the whole list 
   // a doubling of that fails.
   // Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call: 0.4754, 0.4613, 0.4632, 0.4650,
   // 0.4664, 0.4651; recorded as the highest rounded up to two digits (it was 0.4), so a limit of 0.72.
+  // The rise is a feature's, not the clock's grain: read the same way (batches of 20, three runs, 2026-12-18)
+  // 0.37 to 0.38 ms at 090fd60, where 0.40 was set, and up to 8d97fa9; 0.45 to 0.48 from cfff156 (marks
+  // for time going in with nothing finished, and for a project that grows); 0.46 at 83f728b.
   withinBudget(t, 'the list of projects', () => listProjects(db, input.now), 30, { quiet: 0.48, batch: 20 });
   // 8b: GET /api/tasks with `waiting` and `not_planned` on each row: 0.35 ms on the quiet machine (2026-12-17).
   // Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call: 0.3011, 0.3019, 0.2950, 0.3002, 0.3154,

@@ -37,6 +37,9 @@ const PENDING_OVER_TODAY = 0.08;
  * one call at a time). Read in batches of 20 (Phase 13 B1), six quiet runs on 2026-12-18 (yardstick 1.70 to 1.89 ms), ms per call: a tick 0.0276, 0.0290,
  * 0.0301, 0.0281, 0.0272, 0.0303; delivering 0.0466, 0.0457, 0.0464, 0.0477, 0.0470, 0.0471. Each budget 1.5
  * times its highest, rounded up to two digits (both were 0.0525, 1.5 times the recorded 0.035).
+ * Delivering rose with a feature, not the clock's grain: read the same way (batches of 20, three runs,
+ * 2026-12-18) it is 0.026 ms at a5f113c, where 0.035 was set, and at 4ad940a; 0.041 at 2c17e96 (the
+ * time to leave said on a speaker: deliver reads the speaker's rows too); 0.045 at 93b4e2b.
  */
 const BUDGET_IDLE = { tick: 0.046, deliver: 0.072 };
 
