@@ -309,3 +309,25 @@ describe('status and can', () => {
     await quiet(server);
   });
 });
+
+describe('the switch', () => {
+  test('switched on again, the ways it brings back are planned around at once', async () => {
+    const start = AT + 2 * H;
+    const id = imported('Dentist', start, DENTAL);
+    await patch(imported('Dentist', AT + 50 * H, DENTAL), { travel_before_minutes: 40, travel_after_minutes: 30 });
+    const profile = (enabled) => server.api('/profile', { method: 'PUT', body: { values: { 'places.enabled': enabled } } });
+    assert.equal((await profile(false)).status, 200);
+    // Work made while places are off is planned with no way before the near event.
+    const task = await server.api('/tasks', { method: 'POST', body: { title: 'Write up', duration_minutes: 120, category: 'work' } });
+    assert.equal(task.status, 200);
+    const inWay = (blocks) => blocks.filter((b) => b.start_ts < start && b.end_ts > start - 40 * MIN);
+    assert.ok(inWay((await server.api('/schedule')).data.blocks).length > 0, 'the test needs work where the way will be');
+    const on = await profile(true);
+    assert.equal(on.status, 200);
+    assert.equal((await server.api('/events')).data.find((e) => e.id === id).way.from, 'place');
+    assert.deepEqual(inWay(on.data.schedule.blocks), [], 'nothing planned inside the way');
+    assert.deepEqual(inWay((await server.api('/schedule')).data.blocks), []);
+    assert.equal((await server.api(`/tasks/${task.data.task.id}`, { method: 'DELETE' })).status, 200);
+    await quiet(server);
+  });
+});

@@ -40,8 +40,9 @@ export function installProfile(app, { db, replan, now }) {
     const changed = Object.keys(after.values).filter((key) => before.values[key].value !== after.values[key].value);
     const fresh = changed.some((key) => SHAPE_KEYS.includes(key)) || pairs(before) !== pairs(after);
     // Only keys that shape nothing changed (the budget at home, nudges, …): no plan is made or stored
-    // (review M6); the reply carries the schedule as it is.
-    if (changed.length && !fresh) return res.json({ ...after, schedule: readPlan(db) });
+    // (review M6); the reply carries the schedule as it is. Whether places are kept (Phase 12a) shapes
+    // no window but gives or takes the ways remembered: the plan follows them, keeping its blocks.
+    if (changed.length && !fresh && !changed.includes('places.enabled')) return res.json({ ...after, schedule: readPlan(db) });
     const schedule = replan('profile.changed', { fresh });
     res.json({ ...after, schedule });
   });
