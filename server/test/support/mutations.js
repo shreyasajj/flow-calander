@@ -1741,4 +1741,9 @@ export const MUTATIONS = {
     edits: [['src/cross-site.js', "  if (type === undefined || type === '') return true;", "  if (type === undefined || type === '') return false;"]],
     must: ['CS1: a form post from another site changes nothing, on every route; the twin: Flow\'s own page\'s request is let through'],
   },
+  'P14 S-3 the gate lets two run': {
+    file: 'one-at-a-time.test.js',
+    edits: [['src/one-at-a-time.js', '      const run = tail.then(() => {', '      const run = Promise.resolve().then(() => {']],
+    must: ['two tasks never run together'],
+  },
 };

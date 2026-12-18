@@ -9,6 +9,7 @@ import { extractionPrompt, EXTRACT_SCHEMA } from '../extract.js';
 import { normalizeTask, normalizeContext, insertTask } from '../tasks.js';
 import { schemaVersion } from '../migrate.js';
 import { captureOptions } from '../config.js';
+import { oneAtATime } from '../one-at-a-time.js';
 import {
   parseCaptureRequest, createCapture, getCapture, listCaptures, deleteCapture, recoverInterrupted,
   processCapture, processDue, captureReply, applyItem, updateItem, pruneCommands, keepAsProject, MODEL_DOWN,
@@ -96,6 +97,8 @@ const handle = (fn) => async (req, res) => {
  */
 export function installCapture(app, { db, uid, getSettings, aiSettings, localNow, replan, emit, env, startDay, acting, voice }) {
   const { tickMs, retryBaseMs, timeoutMs } = captureOptions(env);
+  // CAPTURE_GATES: for a test only (the twin of the one-at-a-time test); unset, one gate.
+  const gates = Math.max(1, Number.parseInt(env.CAPTURE_GATES, 10) || 1);
   const ai = { last_ok_at: null, last_latency_ms: null };
   const log = captureLog((line) => console.warn(line));
 
@@ -146,24 +149,35 @@ export function installCapture(app, { db, uid, getSettings, aiSettings, localNow
     },
   };
 
-  /** Interpret now, waiting up to `waitMs`; the work goes on in the background after that. */
+  // The model is asked about one thought at a time, however many arrive together: every request's
+  // thought and the tick's pass go through one gate, with at most five waiting. (`gates` widens it,
+  // for the test that shows the gate is what holds the model to one request.)
+  const WAITING_MAX = 5;
+  const gate = Array.from({ length: gates }, () => oneAtATime(WAITING_MAX));
+  let turn = 0;
+  const nextGate = () => gate[turn++ % gates];
+
+  /**
+   * Interpret now, waiting up to `waitMs`; the work goes on in the background after that. With five
+   * already waiting, the thought is not taken: it stays pending, unchanged, and the tick sorts it,
+   * oldest first, as it does a thought left by a restart.
+   */
   const interpret = async (id, waitMs) => {
-    const work = processCapture(db, id, processDeps).catch(() => {});
-    if (waitMs) await Promise.race([work, delay(waitMs)]);
+    const work = nextGate().offer(() => processCapture(db, id, processDeps));
+    if (work === false) return;
+    const ended = work.catch(() => {});
+    if (waitMs) await Promise.race([ended, delay(waitMs)]);
   };
 
   // A restart may have interrupted interpretation: those captures go back in the queue.
   recoverInterrupted(db, Date.now());
-  let running = false;
-  const tick = async () => {
-    if (running) return; // one pass at a time, so a slow model is not asked in parallel
-    running = true;
-    try {
+  // The tick's pass waits its turn at the gate, and is offered only when nothing is waiting there.
+  const tick = () => {
+    if (gate[0].waiting() > 0) return Promise.resolve();
+    return gate[0].offer(async () => {
       pruneCommands(db, Date.now());
       await processDue(db, processDeps);
-    } finally {
-      running = false;
-    }
+    });
   };
   setInterval(() => tick().catch(() => {}), tickMs).unref();
   tick().catch(() => {});

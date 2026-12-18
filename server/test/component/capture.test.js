@@ -138,6 +138,8 @@ describe('capturing', () => {
     const stored = await getCapture(data.capture.id);
     assert.equal(stored.text, 'Stored before the model answers');
     assert.deepEqual(stored.items, []);
+    // Thoughts are sorted one at a time (S3): the call left hanging ends at its timeout before the next test.
+    await waitFor(async () => (await getCapture(data.capture.id)).status !== 'processing', { what: 'the hanging call to time out' });
   });
 
   test('with the model down the capture is kept and sorted when it returns', async () => {
@@ -688,6 +690,8 @@ describe('retry and status', () => {
     assert.equal(status, 200);
     assert.ok(clock() - started < 1000);
     assert.equal(reply.capture.status, 'processing');
+    // Thoughts are sorted one at a time (S3): the call left hanging ends at its timeout before the next test.
+    await waitFor(async () => (await read(data.capture.id)).status !== 'processing', { what: 'the hanging call to time out' });
     await patient.api(`/captures/${data.capture.id}`, { method: 'DELETE' });
   });
 
