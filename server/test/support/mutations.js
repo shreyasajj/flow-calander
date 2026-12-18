@@ -514,6 +514,22 @@ export const MUTATIONS = {
     rules: ['FI1 the witness is a schedule'],
     alone: 'FI1',
   },
+  // Phase 13 T2: what would reopen each parked item, read from a copy of the database.
+  'a last call said after the at-risk counts as before it': {
+    file: 'triggers.test.js',
+    edits: [['src/triggers.js', '!(first.get(JSON.stringify([r.subject_id, r.fact])) < r.at)', '!(first.get(JSON.stringify([r.subject_id, r.fact])) !== undefined)']],
+    must: ['an at-risk with a last call said before it is not counted; one said after it is'],
+  },
+  'the 28-day window is not applied': {
+    file: 'triggers.test.js',
+    edits: [['src/triggers.js', 'const since = (now) => now - WINDOW_DAYS * DAY;', 'const since = () => -Infinity;']],
+    must: ['a row older than 28 days is not counted'],
+  },
+  'a reading returns a title': {
+    file: 'triggers.test.js',
+    edits: [['src/triggers.js', 'return { value: { at_risk_said: said.length, untold }, enough: true', "return { value: { at_risk_said: said.length, untold, title: db.prepare('SELECT title FROM nudges LIMIT 1').get()?.title ?? null }, enough: true"]],
+    must: ['no value is a string but for unavailable'],
+  },
   // Review M4: "any later and it does not fit" asked with the other tasks' blocks kept, not let go:
   // every now is firm, and said at level 3 when moving the rest would let a later start fit.
   'a now last call is firm without letting the rest go': {
