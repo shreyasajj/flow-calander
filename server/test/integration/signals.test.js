@@ -158,6 +158,9 @@ test('the body the documented rest_command renders, sent as that token, is accep
       at += 1234.567;
       const last = new Date(Math.floor(at)).toISOString().replace('Z', '+00:00');
       const body = renderTemplate(template, { key, value, trigger: { to_state: { state: value, last_changed: last } } });
+      // The payload holds no time: Flow dates it on arrival, and a key's second value in the same
+      // millisecond as its first is not newer (ignored, as a replay is). The two are sent apart.
+      await new Promise((resolve) => setTimeout(resolve, 2));
       const r = await server.api('/signals', { method: 'POST', body: JSON.parse(body), auth: false, headers: { Authorization: `Bearer ${token}` } });
       assert.equal(r.status, 200, `${key} ${value}: ${body} → ${JSON.stringify(r.data)}`);
       assert.deepEqual(r.data, { ok: true, accepted: 1, ignored: 0 }, `${key} ${value}: ${body}`);
