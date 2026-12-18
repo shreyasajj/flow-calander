@@ -483,9 +483,13 @@ for (const name of Object.keys(NUDGE_RULES)) {
  * of the walk: a start is rarely said, because the planner puts a block at a recommended start and
  * its up-next says it; nothing is planned inside a session or time off, so little is held there; and
  * a held up-next expires a quarter hour after its block starts, so what quiet holds is mostly let go.
+ * A start said aloud has no floor here (Phase 13 L2): the walk said one, and with the last call asked
+ * once a task's planned start is near, that one is said by an earlier last call for the same date. It
+ * is held by the targeted test "a start and a last call about one date are never said within a quarter
+ * hour (targeted)", which requires 50; its count in this walk stays pinned in the fixture (below).
  */
 const FLOORS = {
-  'said aloud: leave': 1500, 'said aloud: up_next': 400, 'said aloud: start': 1, 'said aloud: last_call': 45, 'said aloud: at_risk': 250,
+  'said aloud: leave': 1500, 'said aloud: up_next': 400, 'said aloud: last_call': 45, 'said aloud: at_risk': 250,
   'held by night, then said': 12, 'held by a context, then said': 15, 'held, then dropped as no longer true': 400, 'withdrawn by a moved block': 800,
   'answered not_now': 25, 'answered let_slip': 40, 'said after its date changed': 50, 'said quietly by the budget': 20, 'restarts with a row due': 250,
 };
@@ -504,7 +508,7 @@ test('the corpus is not trivial', () => {
 
 test('every rule is judged on the cases it was judged on before', () => {
   walk();
-  checkRuleCounts('nudges', L, [...Object.keys(FLOORS), 'held by session, then said', 'held by time_off, then said', 'held by quiet, then said', 'held by not_workable, then said',
+  checkRuleCounts('nudges', L, [...Object.keys(FLOORS), 'said aloud: start', 'held by session, then said', 'held by time_off, then said', 'held by quiet, then said', 'held by not_workable, then said',
     'answered ack', 'answered start', 'answered done', ...Object.keys(FOLLOW_UP_FLOORS), 'a follow-up held by session, then said', 'a follow-up held by time_off, then said',
     'a follow-up held by quiet, then said', 'a task with a follow-up done']);
 });
