@@ -45,13 +45,17 @@ const held = (text) => MARKERS.filter((m) => String(text).includes(m));
 /** Every text value of every table that holds a marker, as `table.column`. */
 const scan = () => besideIt((db) => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().flatMap(({ name }) => db.prepare(`SELECT * FROM "${name}"`).all()
   .flatMap((row) => Object.entries(row).filter(([, v]) => typeof v === 'string' && held(v).length).map(([k, v]) => `${name}.${k} ${held(v).join(',')}`))));
-const feed = () => ['BEGIN:VCALENDAR', 'VERSION:2.0',
-  ...[['d1', 'Dentist', AT + 30 * H], ['d2', 'Checkup', AT + 50 * MIN]].flatMap(([uid, title, start]) => ['BEGIN:VEVENT', `UID:${uid}`, `SUMMARY:${title}`,
+/** The calendar's feed: the far event, and once `near`, the near one too. */
+const feed = ({ near = true } = {}) => ['BEGIN:VCALENDAR', 'VERSION:2.0',
+  ...[['d1', 'Dentist', AT + 30 * H], ...(near ? [['d2', 'Checkup', AT + 50 * MIN]] : [])].flatMap(([uid, title, start]) => ['BEGIN:VEVENT', `UID:${uid}`, `SUMMARY:${title}`,
     `DTSTART:${toIcsUtc(start)}`, `DTEND:${toIcsUtc(start + H)}`, `LOCATION:${FEED_PLACE}`, 'END:VEVENT']),
   'END:VCALENDAR', ''].join('\r\n');
 const post = (p, body) => server.api(p, { method: 'POST', body });
 const as = (token, p, { method = 'GET', body } = {}) => server.api(p, { method, body, auth: false, headers: { Authorization: `Bearer ${token}` } });
 const sync = () => post(`/sources/${source}/sync`);
+/** The newest leave row of `id` at its start, read by its key once it says leave by, remembered (a pass may come between two requests: E1 of 12b). */
+const rememberedLeave = (id, start) => waitFor(() => besideIt((db) => db.prepare("SELECT id, detail, reason FROM nudges WHERE key = ?").all(`leave:${id}:${start}`)
+  .find((r) => JSON.parse(r.reason).some((t) => t.term === 'leave_by' && t.remembered === true))), { what: 'the leave of the near event, by its remembered way' });
 
 before(async () => {
   [cal, model, buddy] = await Promise.all([startFake(), startFakeModel(), startFake()]);
@@ -60,12 +64,16 @@ before(async () => {
   assert.equal((await server.api('/settings', { method: 'PUT', body: { workHours: every('00:00', '24:00'), personalHours: every('00:00', '24:00'), ollama: { url: model.url, model: 'm' } } })).status, 200);
   assert.equal((await server.api('/profile', { method: 'PUT', body: { values: { 'nudge.lead_minutes': 15 } } })).status, 200);
   await waitFor(() => besideIt((db) => db.prepare("SELECT value FROM kv WHERE key = 'nudges_armed_at'").get()), { what: 'the first pass' });
-  cal.on('GET /feed.ics', { headers: { 'Content-Type': 'text/calendar' }, body: feed() });
+  // The feed holds only the later event at first; the calendar's place is taught by the owner's travel
+  // on it; only then does the near event arrive, at a place already known: it never exists without
+  // its way, so no pass can store its row before the way is known (E1 of 12b).
+  cal.on('GET /feed.ics', { headers: { 'Content-Type': 'text/calendar' }, body: feed({ near: false }) });
   source = (await post('/sources', { name: 'Work', url: `${cal.url}/feed.ics` })).data.source.id;
-  const events = (await server.api('/events')).data;
-  // The calendar's place taught by the owner's travel on the later event; the near one goes by it.
-  const dentist = events.find((e) => e.title === 'Dentist');
+  const dentist = (await server.api('/events')).data.find((e) => e.title === 'Dentist');
   assert.equal((await server.api(`/events/${dentist.id}`, { method: 'PATCH', body: { travel_before_minutes: 40, travel_after_minutes: 30 } })).data.place.learned, true);
+  cal.on('GET /feed.ics', { headers: { 'Content-Type': 'text/calendar' }, body: feed() });
+  assert.equal((await sync()).status, 200);
+  assert.ok((await server.api('/events')).data.some((e) => e.title === 'Checkup'));
   // The owner's own place, given with Where and travel.
   const own = await post('/events', { title: 'Review', start_ts: AT + 28 * H, end_ts: AT + 29 * H, location: OWN_PLACE, travel_before_minutes: 20 });
   assert.equal(own.data.place.learned, true);
@@ -80,7 +88,7 @@ test('PL10: the text goes nowhere: no nudge, journal line, brief, spoken answer,
   // The near event's time to leave, by its place's way, is said.
   const checkup = (await server.api('/events')).data.find((e) => e.title === 'Checkup');
   assert.deepEqual([checkup.way.before_minutes, checkup.way.from], [40, 'place']);
-  await waitFor(() => besideIt((db) => db.prepare("SELECT COUNT(*) AS n FROM nudges WHERE kind = 'leave' AND subject_id = ?").get(checkup.id).n) > 0, { what: 'the leave of the near event' });
+  await rememberedLeave(checkup.id, checkup.start_ts);
   const nudges = besideIt((db) => db.prepare('SELECT title, body, detail, reason FROM nudges').all());
   assert.ok(nudges.length > 0);
   assert.deepEqual(nudges.filter((n) => held(JSON.stringify(n)).length), [], 'no nudge');
@@ -125,7 +133,7 @@ test('PL10: the text goes nowhere: no nudge, journal line, brief, spoken answer,
 
 test('why, for a remembered leave, names the minutes and no place; the pending list and Today\'s next commitment hold no location', async () => {
   const checkup = (await server.api('/events')).data.find((e) => e.title === 'Checkup');
-  const row = besideIt((db) => db.prepare("SELECT id, detail FROM nudges WHERE kind = 'leave' AND subject_id = ? ORDER BY rowid DESC LIMIT 1").get(checkup.id));
+  const row = await rememberedLeave(checkup.id, checkup.start_ts);
   assert.match(row.detail, /^‘Checkup’ at 8:50 AM\. Leave by 8:10 AM, as last time\.$/);
   const { status, data } = await server.api(`/explain?type=nudge&id=${row.id}`);
   assert.equal(status, 200);

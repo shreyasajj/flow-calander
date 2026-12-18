@@ -18,6 +18,7 @@ import {
 import { passes, contextOf, wantedNudges } from '../../src/nudges.js';
 import { setChannelToken, saveState, stateOf } from '../../src/nudge-channels.js';
 import { needsYou, repeatOne } from '../../src/nudge-voice.js';
+import { writeImportedTravel } from '../../src/places-store.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -1229,4 +1230,71 @@ test('an event at an unknown place: its row is what it is with no location (PL7)
   const placed = rows('Riverside Physio, Unit 3');
   assert.ok(placed.length >= 1);
   assert.deepEqual(placed, rows(null));
+});
+
+// ---------- Phase 12b E1: a near event at a place taught before or after a pass ----------
+
+/**
+ * An imported event ('Checkup', `ahead` from T0) at a place nothing is known of, and a later one at the
+ * same place ('Dentist'); the first pass (arming) was made before either existed. → { db, deps, checkup, teach }
+ * where teach(at) gives the Dentist travel as PATCH /api/events/:id does for an imported event: one
+ * act (places-store.js writeImportedTravel), then the plan.
+ */
+function nearAtUnknownPlace({ ahead = 50 * MIN, lead = 15 } = {}) {
+  const { db, deps } = setup({});
+  writeProfile(db, { values: { 'nudge.lead_minutes': lead } }, { now: 0 });
+  pass(db, T0 - 30 * MIN, deps);
+  db.prepare("INSERT INTO calendar_sources (id, name, url, created_at) VALUES ('src', 'Work', 'https://calendar.example/feed.ics', 1)").run();
+  const add = db.prepare("INSERT INTO events (id, title, start_ts, end_ts, created_at, source_id, external_uid, location) VALUES (?, ?, ?, ?, 1, 'src', ?, 'Greenway Dental')");
+  add.run('checkup', 'Checkup', T0 + ahead, T0 + ahead + H, 'u1');
+  add.run('dentist', 'Dentist', T0 + 30 * H, T0 + 31 * H, 'u2');
+  replan(db, 'test', T0 - 20 * MIN, deps, { inputsChanged: true });
+  const teach = (at) => {
+    const existing = db.prepare("SELECT * FROM events WHERE id = 'dentist'").get();
+    let place;
+    const out = actOn(db, { actor: 'user', verb: 'event.update', summary: '‘Dentist’ changed: travel', entity: { type: 'event', id: 'dentist' } },
+      () => { place = writeImportedTravel(db, at, existing, { travel_before_minutes: 40, travel_after_minutes: 30, travel_set: 1, states: true }); }, { makeId: deps.makeId, now: () => at });
+    out.link(replan(db, 'event.changed', at, deps, { inputsChanged: true }));
+    assert.equal(place.learned, true);
+  };
+  const leaves = () => db.prepare("SELECT id, key, status, detail, reason FROM nudges WHERE kind = 'leave' AND subject_id = 'checkup' ORDER BY rowid").all().map((r) => ({ ...r, reason: JSON.parse(r.reason) }));
+  return { db, deps, teach, leaves };
+}
+const leaveByOf = (row) => row.reason.find((t) => t.term === 'leave_by');
+
+test('a way taught before any pass: the row says leave by, remembered', () => {
+  const { db, deps, teach, leaves } = nearAtUnknownPlace();
+  teach(T0);
+  pass(db, T0, deps);
+  const rows = leaves();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].key, `leave:checkup:${T0 + 50 * MIN}`);
+  assert.deepEqual(leaveByOf(rows[0]), { term: 'leave_by', at: T0 + 10 * MIN, start_ts: T0 + 50 * MIN, remembered: true });
+  assert.equal(rows[0].detail, '‘Checkup’ at 10:50 AM. Leave by 10:10 AM, as last time.');
+});
+
+test('a way taught after a pass stored the row as waiting: the same row now says leave by, remembered, and its words say "as last time"', () => {
+  const { db, deps, teach, leaves } = nearAtUnknownPlace();
+  pass(db, T0, deps);
+  const [waiting] = leaves();
+  assert.equal(waiting.status, 'pending');
+  assert.deepEqual(waiting.reason.map((t) => t.term), ['starts']);
+  teach(T0 + MIN);
+  pass(db, T0 + MIN, deps);
+  const rows = leaves();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, waiting.id);
+  assert.deepEqual(leaveByOf(rows[0]), { term: 'leave_by', at: T0 + 10 * MIN, start_ts: T0 + 50 * MIN, remembered: true });
+  assert.equal(rows[0].detail, '‘Checkup’ at 10:50 AM. Leave by 10:10 AM, as last time.');
+});
+
+test('a way taught after "starts at" was already said: the said row is history and stays; no second row is made for the same start', () => {
+  const { db, deps, teach, leaves } = nearAtUnknownPlace({ ahead: 25 * MIN, lead: 30 });
+  pass(db, T0, deps);
+  const [said] = leaves();
+  assert.equal(said.status, 'sent');
+  assert.deepEqual(said.reason.map((t) => t.term), ['starts']);
+  teach(T0 + MIN);
+  pass(db, T0 + MIN, deps);
+  assert.deepEqual(leaves(), [said]);
 });
