@@ -62,6 +62,11 @@ const CAUSES = {
   'out of plans': 0,
   'lost at one replan: the planner had said waiting was safe': 3,
 };
+/** Two tallies held from above (they are not in plan-rule-counts.json): only ever lowered. */
+const TALLY_CEILINGS = {
+  'calls confirmed that are not firm': 266,
+  'given up only because other blocks were kept': 82,
+};
 const UNEXPLAINED = 'unexplained';
 const FAR = 2 * HOUR;
 const SEED_STEP = Number(process.env.LC_SEED_STEP ?? 1);
@@ -259,6 +264,8 @@ test(`a last call is told in time, over the plan corpus (every ${SEED_STEP}th se
     for (const cause of Object.keys(lc1.causes)) assert.ok(cause in CAUSES || cause === UNEXPLAINED, `a cause the table does not hold: ${cause}`);
     if (SEED_STEP !== 1) return NOT_JUDGED;
     for (const [cause, ceiling] of Object.entries(CAUSES)) assert.ok((lc1.causes[cause] ?? 0) <= ceiling, `${cause}: ${lc1.causes[cause]}, over its ceiling of ${ceiling}`);
+    // Only ever lowered: the counts measured over the whole corpus on 2026-12-18 (266 and 82).
+    for (const [name, ceiling] of Object.entries(TALLY_CEILINGS)) assert.ok(L.count(name) <= ceiling, `${name}: ${L.count(name)}, over its ceiling of ${ceiling}`);
     return undefined;
   });
   const broken = L.broken();

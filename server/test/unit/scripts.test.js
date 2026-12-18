@@ -37,3 +37,8 @@ test('the zone scripts keep the suites\' caps and refuse to run without a zone',
 test('a script with no cap reads as none', () => {
   assert.deepEqual(capsOf('node --test'), { concurrency: NaN, heap: NaN });
 });
+
+test('the strict perf script is the perf script with PERF_STRICT=1 and nothing else', () => {
+  // A judged run has one name, so "judged" is never a flag someone forgot to set.
+  assert.equal(scripts['test:perf:strict'], 'PERF_STRICT=1 npm run test:perf');
+});
