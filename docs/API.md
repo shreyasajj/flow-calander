@@ -29,7 +29,7 @@ What each scope reaches (exact method and path; anything else, including routes 
 | `GET` | `/api/status` | `read` |
 | `POST` | `/api/nudges/answer`, body `{ "action": "…" }` only (7b, §4f.3) | `notify` |
 
-`signals` is accepted and grants nothing yet (it is used from P12), so a Home Assistant token created now does not have to be replaced later. `notify` (7b) reaches only the relayed form of `POST /api/nudges/answer`: a body with `action` and nothing else, for a nudge Flow gave to Home Assistant; every other route is `403` for it, and any other body on that route is `400` (§4f.3). A `say` or `read` token is `403` on `POST /api/nudges/answer`. An integration token never has access to settings, tokens, memories, or deletion of anything.
+`signals` is accepted and grants nothing yet (12a, built, adds nothing to any scope; 12b, not built, will let it reach `POST /api/signals` alone), so a Home Assistant token created now does not have to be replaced later. `notify` (7b) reaches only the relayed form of `POST /api/nudges/answer`: a body with `action` and nothing else, for a nudge Flow gave to Home Assistant; every other route is `403` for it, and any other body on that route is `400` (§4f.3). A `say` or `read` token is `403` on `POST /api/nudges/answer`. An integration token never has access to settings, tokens, memories, or deletion of anything.
 
 `/api/health`, `/api/auth` and below, `/api/federation` and below, and `/api/feed/…` authenticate themselves or are public.
 
@@ -1415,6 +1415,71 @@ No token reaches `/api/learning`, `/api/learning/reset` or `/api/briefing`.
   - *Settings → Changes → What Flow does by itself* (`components/Changes.jsx`): the row in the server's words with its switch (`PUT /api/profile { values: { "learning.enabled": … } }`; notices "Flow allows more time where work has run over." and "Flow goes by your own margin before a date."). Opening the fold reads `GET /api/learning`; under the row, only when something is learned, one line per value ("‘Shed repairs’ · 50% more time before a date · since Monday 14 January", with "· not used: switched off" when learning is off; a value not in force while it is on, which an older server lists, is not shown) and **Clear** (`POST /api/learning/reset { scope, key }`); there is no **Clear all** on the page (trimmed after the review; `{}` stays in the API). Undo comes from the undo bar, and the list is read again after it. Nothing can be typed. A `learning.adjust` line in Recent changes says "Clear it under What Flow does by itself." instead of Undo.
 - **The app** (`flow_calendar_app`): the page above arrives with the next build. A launch `{ modal: "week" }` becomes `/?do=week` (A1); the plugin does not send it until AJ11 (Java, not built; `APP.md` §8). A `start` reminder the server now says earlier rings earlier with no change in the app. No notification about learning or a review exists.
 
+## 4l. P12a: where an event is, and the way remembered for it (built, firm)
+
+A place is an event's own location text, as its calendar or its owner wrote it; nothing is named, merged, geocoded or categorised, and no coordinate exists anywhere. A way is the owner's number: the event's own typed travel when it gave one, else the number remembered for its place, else none. Nothing is invented: a place with no remembered way gets no minutes. No model call, nudge kind, sentence of the dialog, token scope or outside service is added; no location text is in any prompt (`prompt-manifest.js` `NEVER`: "The description or place of a task or an event"). 12b (signals) is not built: §6 keeps its contract as provisional. Plan: `docs/superpowers/plans/2026-12-19-phase-12.md`.
+
+### 4l.1 Where an event is, and its way
+
+- **`events.location`** (migration `020-places`): the calendar's `LOCATION`, unescaped and cleaned (control characters as spaces, whitespace collapsed, trimmed, at most 200 characters), or what the owner typed in **Where** for an event Flow owns. Stored only while `places.enabled` (profile key, default `true`); `NULL` otherwise.
+- **Its key** (`places.js` `placeKey`): the cleaned text, Unicode NFKC, lower case, punctuation and spaces at either end removed. Exact equality of keys is the only match: "Mill Lane 4" is not "Mill Lane 40"; the same place written two ways is learned twice.
+- **Not a place** (`isPlace` false): empty, a text holding `://` or starting `www.`, or a key of the closed list `online`, `zoom`, `teams`, `microsoft teams meeting`, `google meet`, `meet`, `webex`, `phone`, `call`, `video call`, `remote`, `home`, `tbd`, `tba`. Such an event never gets a way, a hint or **Navigate**.
+- **`events.travel_set`**: `1` when the owner gave this event's travel himself (an event that had travel before `020` is marked so).
+- **Every event in a reply** (`GET /api/events`, every `PATCH`/`POST` reply) gains `location`, `travel_set` and `way: { before_minutes, after_minutes, from: "own" | "place" | null, label, known }`. `travel_before_minutes` and `travel_after_minutes` stay the stored columns. `from: "place"` means the way is the place's; `known: false` means the event has a place and nothing is remembered or stated for it; `label` is the place's label when one is remembered.
+- **The same place back to back:** two events at one place, both going by the remembered way, the second starting 0 to 60 minutes after the first ends, have no way between them (the first's way back and the second's way there are 0).
+- A way is busy time of type `travel` in the planner's input, exactly as typed travel was (`scheduler.js` `planInput`), derived each time the input is read and never copied onto an event. All-day events and events not attended get none.
+
+### 4l.2 Teaching: a write that states an event's travel
+
+A write to an event **states its travel** when its body holds `travel_set: true`, or a `travel_before_minutes` or `travel_after_minutes` that differs from the stored column. An older page sends both numbers on every save; sending what is stored states nothing. `travel_set: false` gives the event back to its place (both columns 0, not stated).
+
+| The write | The event | `places` | The reply's `place` |
+|---|---|---|---|
+| States travel; the event has a place; nothing remembered for it | `travel_set = 1`, the numbers | A row is made with those numbers, in the same act | `{ key, label, before_minutes, after_minutes, learned: true, also, said }`; `also`: the other events from now on at that place with nothing stated; `said`: "Flow will allow 40 minutes to get to ‘Greenway Dental’ from now on." + " One other event now has it." / " 2 other events now have it." |
+| States travel; a row exists | `travel_set = 1`, the numbers | Untouched | `{ key, label, before_minutes, after_minutes, learned: false, differs }`, and when `differs`, `offer`: "Use 45 minutes for every event at ‘Greenway Dental’" |
+| States travel; no place | `travel_set = 1` | – | absent |
+| Does not state travel | as it was | – | absent |
+| `places.enabled` false | `location` stored as `NULL` whatever was sent | never written | absent |
+
+`location` is accepted on `POST /api/events` and on `PATCH` of a one-off event Flow owns; a repeat and its occurrences keep none; on an imported event it is refused ("Synced events are managed by their calendar feed"), while `travel_*` and `travel_set` are accepted there. The same statement sent twice teaches once; a stale `version` is `409` and teaches nothing. The undo of the act that taught takes the place back (an imported event's travel write is recorded without images and cannot be undone, as before). A sync that finds an event's folded location changed between two places clears that event's stated travel (the number was for the old place).
+
+### 4l.3 Routes (full sign-in; no token reaches them; a place's text is never in a path)
+
+| Route | Request | Answer |
+|---|---|---|
+| `GET /api/places` | – | `{ enabled, places: [{ key, label, before_minutes, after_minutes, updated_at, events_ahead }] }`, by label. Reads only |
+| `PUT /api/places` | `{ key, before_minutes, after_minutes }` (whole minutes 0–240) | One act `place.set` ("A remembered way there changed"), undoable, and one replan (reason `place.changed`): `{ place, changed_events, schedule, journal }`. The same numbers: nothing written, `journal: null`. Unknown key: `404 not_found`. Refused: `400 invalid_request` with `fields` (`key`, `before_minutes`, `after_minutes`) |
+| `POST /api/places/clear` | `{ key }`, `{ all: true }` or `{ all: true, locations: true }` | One act `place.clear` recorded without images (`why_not: "cleared"`): it cannot be taken back. Lines: "Cleared a remembered way there" / "Cleared every remembered way there" / "Cleared every remembered way there and where events are". Every image of a removed place is deleted from `journal_changes` (a line left with none is no longer undoable); with `locations`, every `events.location` becomes `NULL`, the `location` key is removed from every event image, and `places.enabled` becomes `false`. Then one replan. `{ ok: true, removed, schedule, journal }`; nothing to clear: `{ ok: true, removed: 0, journal: null }`. Refused: `400 invalid_request` |
+
+**The switch.** `PUT /api/profile { values: { "places.enabled": false } }` alone only stops storing (and replans): it clears nothing. Turning places off **and clearing what is kept** is `POST /api/places/clear { all: true, locations: true }`, which is what the page's switch sends (Decision 13). On again: `PUT /api/profile { values: { "places.enabled": true } }`; the next sync stores locations again.
+
+### 4l.4 Today, status, `can`, the nudge, why
+
+- `GET /api/today` `next_commitment` gains `location` (the text; only for a place, while places are kept), `way: { minutes, from, label }` (`minutes`: the way there, as `leave_at` was worked out from the busy travel) and `way_unknown: true` when the event has a place, nothing remembered and nothing stated.
+- `can` gains `places: true`.
+- `GET /api/status` gains `places: { enabled, known }` (a count; no text). A `read` token sees these two.
+- A `leave` nudge whose way there is the remembered one carries `remembered: true` on its `leave_by` term (added where the wanted rows are stored, `nudge-store.js`; `nudges.js` is not edited). Its level, due time, key and expiry are those of the same way typed. Its detail: "‘Dentist’ at 3 PM. Leave by 2:20 PM, as last time." Title and body are unchanged; no place is named.
+- `GET /api/explain?type=nudge` for such a row adds: "The way there is 40 minutes, as you gave it the last time for this place."
+
+### 4l.5 What tokens reach
+
+| Scope | Reaches in 12a |
+|---|---|
+| Full sign-in | Everything |
+| `say` | Nothing new. An answer that says a time to leave uses the remembered way; none holds a location |
+| `capture`, `notify`, `signals` | Nothing new (`signals` still reaches nothing) |
+| `read` | `GET /api/status`: `places.enabled`, `places.known` |
+
+No location text is in any nudge's title, body or detail (so not Home Assistant, a relay, a speaker or a lock screen), a journal line, a brief, `GET /api/status`, `/api/schedule`, `/api/revision`, the published ICS feed (`/api/feed/:token` writes no `LOCATION`), a buddy's payload or a log line.
+
+### 4l.6 How the web UI and the app use these (built)
+
+- **The web** (`web/src`), only with `can.places === true`; against a Phase 11 or older server nothing below is shown, no request is made to `/api/places`, and the event form sends what it sent (W `EventProjectModals.test.jsx`, `Today.test.jsx`, `Settings.test.jsx`, `App.test.jsx`; A `travel.spec.js` "Against a server from Phase 11").
+  - *The event forms* (`components/Modals.jsx`): an imported event's travel form shows its location as a plain line; an event going by its place's way shows those numbers as the two fields' placeholders with "As last time for ‘Greenway Dental’. Type a number to use another for this event."; an event with its own way and a remembered place has **Use the remembered way** (`travel_set: false`). The travel fields are sent only when the owner changed one, with `travel_set: true` (an empty field stands for the remembered number); **None needed** (shown for an event with a location) states 0 and 0. An imported event saved untouched sends nothing. After a save whose reply has `place.said` or `place.offer`, the form shows the server's sentence, or its offer as a link that puts the event's numbers on the place (`PUT /api/places`), with **Done**; the undo line offers what can be taken back. An event made in Flow has one optional field, **Where**, under **More**, with the remembered places' labels as suggestions; never for a repeat.
+  - *Today* (`components/Today.jsx`): the next commitment's "leave by" says "(40 min, as last time)" only when its way is the place's and above 0; while its place has no number (`way_unknown`) one quiet link, **Add the way there**, opens that event's travel form (not offline); with a `location` on a host that can hand it to a maps app (`platform.navigate`: the app's shell, or a browser on Android), a link **Navigate**, `geo:0,0?q=<the text, encoded>`. Never in a notification. The calendar's tooltip of an event reads its `way`.
+  - *Settings → Ways there* (`components/Settings.jsx`): "Flow remembers how long it takes to get to a place the first time you say. None so far.", or one line per place with its label, two minute fields saved on leaving them (`PUT /api/places`) and **Clear**; with two or more, **Clear all**. One checkbox, "Keep where my events are": off asks once ("This removes every stored location and remembered way. It cannot be undone.") and posts `POST /api/places/clear { all: true, locations: true }`; on puts `places.enabled` back. There is no **Add**. Read again after an undo.
+- **The app** (`flow_calendar_app`): the page above arrives with the next build; the shell sets `platform.navigate` (A1). Whether its WebView hands a `geo:` link to Android's app chooser was not seen (no device, no JDK); AJ12 (Java, not built) is the fix if it does not (`APP.md` §8). The phone's alarms follow the server's waiting list, so a time to leave from a remembered way rings with no change in the app.
+
 ---
 
 ## 5. P5–P8: freedom, focus, coaching, portfolio (provisional)
@@ -1464,9 +1529,9 @@ All return the envelope when called by voice surfaces; the UI reads the structur
 | P10 | `POST /api/day/energy` | Built as §4j.3: `{ level: "low" \| "normal" }`; no "high", no note |
 | P11 | `GET /api/learning`, `POST /api/learning/reset` | Built as §4k.3. `PATCH /api/learning/:key` is not built: one switch (`learning.enabled`) and Clear, no switch per value and no editable number (`ARCHITECTURE.md` §12 item 59) |
 | P11 | `GET /api/review?kind=weekly` | Built as `GET /api/briefing?kind=week` (§4k.6): the last 168 hours, read when asked, never pushed or stored |
-| P12 | `POST /api/signals` | `{ signals: [{ key, value, observed_at? }] }`, scope `signals`; idempotent by `(key, observed_at)` |
-| P12 | `GET/POST/PATCH/DELETE /api/locations`, `PUT /api/travel-estimates` | Manual travel table |
-| P12 | `GET /api/activity`, `PATCH /api/activity/:id` | Correction of a classified span (scenario 12) |
+| P12 | `GET/POST/PATCH/DELETE /api/locations`, `PUT /api/travel-estimates` | Built differently as §4l (12a): no locations list and no travel table; a place is an event's own location text, and `GET/PUT /api/places`, `POST /api/places/clear` hold one remembered way per place (`ARCHITECTURE.md` §12 items 65–67) |
+| P12 (12b, not built, provisional) | `POST /api/signals` | `{ signals: [{ key, value, observed_at?, ttl_seconds? }], dry? }` from a `signals` token, at most 20, keys from a closed list of six (`presence.home`, `bed.occupied`, `phone.charging`, `phone.active`, `computer.active`, `motion.home`); one current reading per key with an expiry, no history; `{ ok, accepted, ignored }` and nothing else. With `GET /api/signals`, `POST /api/signals/doubt`, `POST /api/signals/clear` (full sign-in). The Phase 12 plan's 12b outline; fixed by an addendum after 12a is reviewed |
+| P12 | `GET /api/activity`, `PATCH /api/activity/:id` | Not built (item 72): no activity log or classification; 12b's list of what Flow believes, each line with **That's wrong**, stands in |
 | P14 | `GET /api/export` | Database copy plus JSON |
 
 ---

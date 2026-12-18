@@ -194,7 +194,7 @@ The placement loop changes from "fill each free window with the next task" to "b
 5. Between consecutive blocks of different contexts, insert a **transition** gap from `transition_costs` (defaults from §14 of the spec).
 6. One gap serves several needs: the gap between two blocks is the **maximum** of recovery, transition and travel buffer, never the sum. This is the rule that prevents double counting.
 
-Travel buffers on events (`travel_before_minutes`, `travel_after_minutes`) are hard busy time adjacent to the event, entered by hand or filled from the location table in P12.
+Travel buffers on events (`travel_before_minutes`, `travel_after_minutes`) are hard busy time adjacent to the event, entered by hand or, since P12a, filled from the way remembered for the event's place when the event has no travel of its own (`scheduler.js` `planInput` through `places.js` `waysOf`; §9f).
 
 **Settled for sessions (built in P4, Task 8).** These rules apply only when the planner is given the rules of a day's shape; without them the plan is the P3 plan, unchanged.
 
@@ -496,6 +496,35 @@ Built by `docs/superpowers/plans/2026-12-18-phase-11.md` (Tasks 1–9). **The pl
 - **M7:** the nudge walks' recorded rule counts and noise are unchanged (nudges UTC 25/25, nudge-service 3/3, nudge-channel 4/4).
 - **M6, the budgets** (`test/perf/learning-performance.test.js`, CPU, lowest of nine): `obligationsOf` with `marginFor` 0.99 to 1.003 times without (budget 1.05); the day's working-out over 2,000 finished tasks with 6,000 sessions in 40 projects 6.61 ms (budget 10); a tick on a day already worked out 0.02 ms (0.03); the week's lines over 500 tasks and 40 projects 0.04 ms (0.06); what 20 learned rows add to Today 0.09 ms (0.14; it was 1.90 ms before `2a680e6`).
 
+## 9f. What P12a reads: a way there is busy time, as typed travel is
+
+Built by `docs/superpowers/plans/2026-12-19-phase-12.md` (Tasks 1–11). **The planner is not changed:** `plan.js`, `plan-shape.js`, `freedom.js`, `nudges.js`, `obligations.js` and `next-action.js` are not edited and no fingerprint is regenerated. The one change is which events have busy travel in `planInput` (`scheduler.js`): an event with travel of its own keeps it; an event with none, a place (`places.js` `isPlace`) and a remembered way for that place gets that way, derived at each read and never copied onto the event; two events at one place, the second within 60 minutes of the first's end and both with a remembered (not typed) way, get no way between them. What a place is, what is remembered and the routes are `API.md` §4l.
+
+A way changes only at one of three moments, each one at which the plan is made anyway:
+
+1. The owner writes an event's travel. If that teaches a new place, the other events ahead at that place gain the same way in the same act; the reply says how many.
+2. The owner changes or clears a remembered way (`PUT /api/places`, `POST /api/places/clear`): one act, one replan; a change is undoable, a clear is not.
+3. A calendar sync brings an event at a known place, or changes an event's location or time: inside the one replan a changed sync already starts. A changed location clears that event's own travel (the number was for the old place).
+
+**Never:** on a tick, on a read, from how long a journey really took, from another event's typed number once a place has one. No remembered number is averaged, rounded or adjusted. Switching `places.enabled` on or off plans again (`cdc5c88`).
+
+| It meets | What happens |
+|---|---|
+| **The plan, stability** | A way appears or changes only inside a replan that an owner's act or a changed sync already starts. Across a tick, a read or an ordinary replan, the set of travel intervals is equal (PL4). Blocks under a new way move as blocks under any new busy time do; pins stay and are reported (`locked_conflict`) |
+| **Day shape** | On or off, the same: a way is busy time; "one gap, the largest need" is untouched |
+| **Latest start and last calls** | The plan said more busy time could only bring a latest start earlier (PL6). **Measured, it did not hold as stated:** over the corpus 73 of 3,386 dated tasks (2.2%) read a later latest start with the ways, and the same ways typed give the same readings; the latest start is not monotonic in busy time. Reported, not changed (the planner is not edited in this phase). A last call's level and words are unchanged |
+| **The recommended start** | Usually earlier. It can be later when now itself falls inside a way: the first workable moment is after it. Measured (M2b): 153 of 3,386 later (4.5%), 30 of those with now inside a way |
+| **Freedom** | "Free until" ends at the time to leave, as with typed travel. `checkFreedom` and time off judge by a what-if plan built from the same input |
+| **The `leave` nudge** | For an event with a remembered way: "Leave by", level 2, as typed travel (Decision 4; M3: 382 readings, each as a typed way). For an event with a location and no way: deeply equal to what it is with the location removed (PL7). Measured (M2c): 563 of 4,392 wanted `leave` rows (12.8%) differ in level with the ways. No location is in a nudge |
+| **Waiting, project limits and states** | Nothing reads a way. Unchanged |
+| **Upkeep** | Unchanged: chores take no planned time and have no place |
+| **A tired day** | Unchanged: low changes the recommendation only |
+| **Learned margins** | Unchanged rule; a margin is walked over time that now excludes the way, so a start can come earlier. No learned value reads a place and no place is learned from behaviour |
+| **Reset My Day, undo** | A reset keeps events and their ways. An undo of an act that taught a place removes the place and replans from the plan before |
+| **Time off, events not attended, all-day events** | No location is read for them; no way, no hint |
+
+The corpus stresses the planner and is not the owner's days: these figures are for the owner to judge Decision 4 with, not settled numbers.
+
 ## 10. When to move beyond greedy
 
 Greedy stays until **one** of these is measured. Each is computed from data the system already records.
@@ -525,3 +554,10 @@ Response, in order of preference: (1) fix the heuristic that caused it; (2) add 
   - `server/test/unit/learning-properties.test.js`, the walk: an in-memory database with the real session calls, task store, scheduler, learning store, undo and nudge pass, **16 seeds** of 80 steps after a seeded history of 16 tasks each, about 245 MB alone, 1.3 s (it ran 10 seeds at 468 MB until each walk prepared a statement once per database, review). Rules LR1–LR5, LR8, LR9, LR11, LR16, LR17, WK1, WK3; since review M4 LR2 also judges the recommended start (never later with a learned margin, and said only where earlier), LR16 also that a task the walk lets teach does, WK1 the week's focus (between the time of sessions the owner ended uninterrupted and all the walk ran) and that nothing at home is said, and WK3 that the suggestion is true now by the walk's record. **Floors** (measured in parentheses): completed by the owner 300 (375; asked 300), lapsed 60 (62; 60), abandoned 20 (23; 40), marked done with no session 15 (17; 60), estimates changed after work began 9 (11; 40), reported by hand 17 (20; 30), rollovers worked out 120 (137; 120), rises 25 (37; 25), falls 8 (8; 8), Clears 20 (20; 20), of which undone 7 (8; 10), switches 30 (32; 30), readings with a learned margin 150 (241; 150), starts moved earlier 40 (63; 40), weeks read 100 (125; 100), with a suggestion 5 (6; 40). No week of the walk is empty (asked 15): its owner finishes something most days; `week.test.js` says the empty week.
   - `server/test/unit/learning-room.test.js`, the corpus: 300 seeds, both shapes, LR1–LR3 with learned rows drawn per case at a stated margin of 0, 25, 50 or 100; 303 MB, 13.7 s. M3 and M4 are read here.
   - 25 of the plan's 26 mutations are in `test/support/mutations.js`, each run once alone and caught by its named test. Mutation 25 ("Weekly review" tried before the task forms) is not added: the week's form matches whole sentences only and no form of it is a task form, so the order changes nothing a test could see (an equivalent mutation); `intents.test.js` pins why (review item 6: `taskSaid` gives nothing for every form of the week, with a task titled "Weekly review").
+- P12a adds, each its own file with a measured peak alone under `/usr/bin/time -l` with the 384 MB heap cap; `plan-rule-counts.json` gains the sections `places UTC` and `places-room UTC` only:
+  - `server/test/unit/places-simulation.test.js`, six simulated weeks of a made-up calendar (39 events, five places, one respelled in week four, one new in week five, two online meetings a week) through the real sync apply and the tick's jobs, with an owner who answers **Add the way there** when Today shows it. W1–W6: travel typed 9 times (7 places met, the one-off, the one change); the sounding deliveries per day equal a twin world where every way was typed (14 in six weeks). 173 MB, 3.2 s.
+  - `server/test/unit/places-properties.test.js`, the walk: **48 seeds** of 80 steps (the plan's 16 left the floors short) by the real sync apply, the event routes' store calls, the places store, the scheduler, undo and the nudge pass, judged through its own ledger: PL1–PL5, PL7–PL10, PL15, M3. 372 MB, 4.5 s.
+  - `server/test/unit/places-room.test.js`, the corpus: 300 seeds, both day shapes; PL1, PL5, PL8; M2 is read here. 348 MB, 6.4 s.
+  - Budgets (`server/test/perf/`, CPU): `planInput` over 300 events with 200 at 40 places 0.43 ms, 1.12–1.15 times the same with no location (over the plan's 1.05 ceiling: a finding, reported, not changed) and 1.02–1.04 times the same ways typed; `waysOf` 0.06 ms; a place set with 500 events ahead 5.2 ms; a sync of 500 located events 1.08–1.10 times one without (`1586070`).
+  - Mutations 1–20 of the plan, each run once alone, all caught.
+  - E1 and E2 (before Task 1): `focus-properties.test.js` 905 MB to 328 MB and `time-off-properties.test.js` 638 MB to 243 MB alone, by async test bodies that yield to the event loop after each seed and close each database (better-sqlite3 releases only from the event loop); same seeds, same counts (`2ca4dd4`, `60cd886`).

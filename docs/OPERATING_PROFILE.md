@@ -61,6 +61,7 @@ From P11 one more key, with no Settings row of its own: the switch is under Sett
 | Key | Default | Range | What it changes |
 |---|---|---|---|
 | `learning.enabled` | on | boolean | Whether Flow works out, once a day, a larger margin before a date from finished work that ran over its estimates (class `learning.adjust`), and uses it. Off: every margin is `obligation.margin_percent` again; what was learned is kept, not used, and nothing more is worked out. On again uses it the next morning (`API.md` §4k.2) |
+| `places.enabled` | on | boolean | Whether Flow keeps where events are (an event's `LOCATION` from its calendar, or **Where** on an event made in Flow) and remembers a way there per place (Phase 12a, `API.md` §4l). Shapes no window, but a change replans, because the ways it gives or takes are the planner's input. Off by `PUT /api/profile` alone: nothing more is stored and every way is the event's own, but nothing is cleared; the page's switch turns it off with `POST /api/places/clear { all: true, locations: true }`, which also clears every stored location and remembered way for real. On again: the next sync stores locations |
 
 Rules that hold across keys: `focus.min_minutes` ≤ `focus.preferred_minutes` ≤ `focus.max_minutes`, and `recovery.min_minutes` ≤ `recovery.minutes`. A save that would break them is refused and names the fields.
 
@@ -115,9 +116,9 @@ Personal work is never placed in work time, even when work is done early (§3 "d
 
 | What | Phase |
 |---|---|
-| A start of the day from sensors (phone activity, computer login, presence) with confidence thresholds | P12 |
+| A start of the day from sensors (phone activity, computer login, presence) | 12b, not built: two agreeing fresh signals, no confidence threshold (Phase 12 plan, Decision 19) |
 | Values learned from what really happened beyond the margin before a date: session length, transitions, a corrected estimate, the start of the day (P11 learns only the margin, `ARCHITECTURE.md` §12 items 55–64) | Not planned yet |
 | Energy states ("I'm tired", "something easy") | P10 |
 | A weekly floor for goals without deadlines | P8 |
 | Interruption tolerance and coaching intensity (focus-session extensions are P6b; when a nudge is held during a session, at night, in time off or while quiet is fixed in code in 7a, `API.md` §4e.4) | Not planned yet |
-| Travel time from locations (instead of minutes typed in) | P12 |
+| Travel time from locations (instead of minutes typed in) | Built in 12a as remembered, not computed: the first travel the owner gives an event at a place is that place's way for every later event there, until the owner changes or clears it (`API.md` §4l). No travel table, mode or routing |

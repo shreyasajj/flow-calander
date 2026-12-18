@@ -294,9 +294,13 @@ Nothing in this table is verified. Reading Home Assistant's documentation is not
 | 14 | `assist_satellite.announce { entity_id, message }` speaks on a voice satellite; `tts.speak { entity_id: <tts>, media_player_entity_id, message }` on a media player | `speakRequest` | The speaker is not offered for that kind of entity | With `HA_SPEAKER`: "Flow check." once. **Owner:** heard it, once |
 | 15 | A sentence trigger passes "flow be quiet" and "flow not now" on as text (§2.4, itself unchecked) | – (`POST /api/say`) | Shorter sentences are added to the trigger | The voice steps |
 
-## 6. Sensors in (P12)
+## 6. Sensors in (P12b: not built, outlined)
 
-Home Assistant pushes; Flow does not poll.
+**Nothing of this section exists yet.** Phase 12 was split (`docs/superpowers/plans/2026-12-19-phase-12.md`, Decision 1): 12a, the way there remembered for a place, is built and reads no sensor; 12b, signals, is an outline to be finished by an addendum after 12a's review. Until then `POST /api/signals` does not exist, no token has a `signals` scope, and an automation like the one below gets a 404. The contract below is the plan's, provisional (`API.md` §6).
+
+**What Phase 12a changes for Home Assistant: nothing it is sent holds a location.** An event's location is never in a nudge's title, body or detail, so it never reaches Home Assistant's notification service, a relay, a speaker or a lock screen (`places-privacy.test.js`; `API.md` §4l.6). A time to leave from a remembered way rings as "Leave by" for a typed one did, with the event's title only while **Show titles in notifications** is on. **Navigate** is a link on Flow's own Today page, never a notification button (Decision 12).
+
+**12b as outlined.** Home Assistant pushes; Flow never polls. A token with the scope `signals` (and nothing else) posts current readings:
 
 ```yaml
 rest_command:
@@ -304,11 +308,24 @@ rest_command:
     url: "http://flow.lan:3000/api/signals"
     method: post
     content_type: "application/json"
-    headers: { authorization: !secret flow_token }
+    headers: { authorization: !secret flow_signals_token }
     payload: '{{ {"signals": [{"key": key, "value": value}]} | tojson }}'
 ```
 
-One automation per signal the owner chooses to share, triggered on state change: `presence.home` (home or away), `desk.occupied`, `computer.on`, `sleep.in_bed`. Flow stores each with an expiry; a signal that has not been refreshed within its expiry is treated as unknown (scenario 28). Nothing is shared by default.
+| Key | Values | Default expiry | Counts as "awake" |
+|---|---|---|---|
+| `presence.home` | `home`, `away` | 6 h | no |
+| `bed.occupied` | `on`, `off` | 2 h | a change to `off` |
+| `phone.charging` | `on`, `off` | 2 h | a change to `off` |
+| `phone.active` | `on`, `off` | 2 h | a change to `on` |
+| `computer.active` | `on`, `off` | 2 h | a change to `on` |
+| `motion.home` | `on`, `off` | 2 h | a change to `on` |
+
+- One automation per signal the owner chooses to share, on state change and refreshed hourly. Nothing is shared by default. An unknown key or value refuses the whole request.
+- Flow keeps one current reading per key with an expiry and no history; a reading is deleted a day after it expires. A reading that is not fresh is unknown, and unknown behaves exactly as no sensor.
+- What a reading may do, and nothing else: two different "awake" changes within 20 minutes start the owner's day (the owner's own "good morning" outranks it); coming home after at least 30 minutes away plans again from now only the blocks of today that were to begin while the owner was out; the speaker is quiet while a fresh reading says nobody is home (the phone still gets the nudge). A reading never creates a nudge, completes anything, or changes an event, a pin, a date or a way.
+- "I'm home" and "I'm heading out" (Flow's dialog or Home Assistant's voice) are the owner's word and outrank a sensor until it next changes.
+- The Flow app collects nothing: the Home Assistant companion app is the sensor.
 
 ## 7. What lives where
 
@@ -319,7 +336,7 @@ One automation per signal the owner chooses to share, triggered on state change:
 | Tasks, plan, memory | Nothing | Everything |
 | Device control | Everything | Nothing |
 | Notification transport | Yes | Decides content, timing, escalation, withdrawal |
-| Sensor collection | Yes | Stores the few readings it is sent |
+| Sensor collection | Yes (12b, not built) | Would store the few current readings it is sent (12b); stores none today |
 
 ## 8. Later options, and when they would be justified
 

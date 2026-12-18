@@ -33,8 +33,8 @@ How to read this document:
 | 13 | Focus sessions | Minimum chunk size per task | – | Sessions, lifecycle, recovery, protection | P4, P6 |
 | 14 | Context switching | – | – | Everything | P4, P11 (P11: transitions not learned, Decision 13) |
 | 15 | Checkpoints | – | – | Everything | P8 |
-| 16 | Activity awareness | – | – | Everything | P12 |
-| 17 | Location and travel | – | – | Everything | P4 (manual buffers), P12 |
+| 16 | Activity awareness | – | – | Everything | P12b (outlined, not built): current readings only, no activity log (`ARCHITECTURE.md` §12 items 72–73) |
+| 17 | Location and travel | P4: travel typed by hand. P12a: an event's location stored; a way there remembered per place from the owner's first numbers, in the plan as typed travel; **Add the way there**; **Navigate** on Today on a phone; Ways there with Clear and a switch | No routing, coordinates, saved places, kinds, opening hours, errand grouping by place, travel from the previous location, location on tasks (challenged, `ARCHITECTURE.md` §12 items 65–71) | – | P12a built; 12b (signals) not built |
 | 18 | Energy | P10: low or not for the owner's day, said or tapped; light work first in the next action; a break as time off | Six categories and meal windows not built (challenged) | Activity requirement learned from use; sensors (P12) | P10 |
 | 19 | Household maintenance | P10: items with every / at most days, a daily budget, today's few derived, said done by rule, a starter list | Location (P12); no log, no seasons, no reminders (challenged) | – | P10 |
 | 20 | Open loops | At-risk badge on tasks | – | Tracker, "am I forgetting anything" | P8 |
@@ -181,6 +181,10 @@ Missing. Blocks are packed back to back with each other and with events; there i
 Missing. No location field exists on any table.
 
 *Status after P4:* travel minutes before and after an event or a task, typed in by hand, are kept free (scenario 4 with manual buffers). Locations and estimated travel time remain (P12).
+
+*Status after P12a (§17):* an event knows where it is (the calendar's location text, or **Where** on a one-off event made in Flow) and Flow remembers, per place, the first travel the owner gives an event there; every other event ahead at that place then has the same way, in the plan exactly as typed travel (`API.md` §4l, `SCHEDULING.md` §9f). A later different number on one event stays that event's, with one tap to use it for the place. A place with no number gets no invented minutes, only **Add the way there** on Today's next commitment. **Navigate** is a link on Today on a phone. Settings → Ways there lists, changes and clears; one switch stops storing locations and clears them for real. Not built, each with its reason in `ARCHITECTURE.md` §12 items 65–71, 77: saved places with coordinates and kinds, a travel matrix, a routing service, defaults per kind, opening hours, errand grouping by place, a location on tasks, chores or repeats, geofencing, Navigate on a notification.
+
+*Status after P12a (§16):* nothing. 12b (current readings from Home Assistant for the day start, an arrival and a quiet speaker; no history, no activity log) is outlined in the Phase 12 plan and not built.
 
 ### §19 Household maintenance
 
