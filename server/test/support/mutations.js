@@ -1193,6 +1193,13 @@ export const MUTATIONS = {
     edits: [['src/learning-store.js', 'readObservations(db, { before: daySpan(day, rollover).from })', 'readObservations(db, { before: now + 1 })']],
     must: ['work finished after the rollover, before the day\'s first tick, waits for the next day (rule 7)'],
   },
+  // Review M1, L5: a change that leaves the margin in force as it was is written as a change, with its line.
+  'a change that moves nothing in force has its line': {
+    file: 'learning-store.test.js',
+    edits: [['src/learning-store.js', '      if (next !== current && Math.max(margin, next) === Math.max(margin, current)) {', '      if (next !== current && margin < 0) {']],
+    must: ['review M1: a rise that does not pass the stated margin is kept as bookkeeping: no line, and the brief and the week say nothing',
+      'review L5: a fall that leaves the margin in force as it was writes no line, and the brief and the week say nothing'],
+  },
   'the working-out runs on every tick': {
     file: 'learning-properties.test.js',
     edits: [['src/learning-store.js', "  if (getKv(db, 'learning_day') === day) return null;\n", '']],

@@ -658,8 +658,9 @@ export function readBriefingFacts(db, now, deps) {
     // Phase 10: what is due and done at home, for the two lines of the brief.
     upkeep: readUpkeep(db, now),
     // Phase 11: what Flow learned and set this owner's day, from the stored rows.
-    learned: learnedSince(db, profile, span.from, now).filter((r) => r.percent < (r.previous ?? 0) || r.percent > profile.margin)
-      .map((r) => ({ scope: r.scope, key: r.key, name: r.name, from: Math.max(r.previous ?? 0, profile.margin), to: r.percent })),
+    // Only a change of the margin in force (the larger of the row's and the stated one) is said (review M1, L5).
+    learned: learnedSince(db, profile, span.from, now).filter((r) => Math.max(r.percent, profile.margin) !== Math.max(r.previous ?? 0, profile.margin))
+      .map((r) => ({ scope: r.scope, key: r.key, name: r.name, from: Math.max(r.previous ?? 0, profile.margin), to: Math.max(r.percent, profile.margin) })),
   };
 }
 

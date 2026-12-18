@@ -16,6 +16,7 @@ import { GUARDS } from '../../src/journal.js';
 import { startSession, changeSession, advanceSessions } from '../../src/focus-sessions.js';
 import { learnIfDue, readLearned, readObservations, marginsFor, readLearning, resetLearned, LearningError } from '../../src/learning-store.js';
 import { profileValues } from '../../src/profile.js';
+import { readBriefing } from '../../src/today.js';
 
 const MIN = 60 * 1000;
 const H = 60 * MIN;
@@ -207,14 +208,43 @@ test('the switch off: nothing is written but the day; on again, the next morning
 test('several groups in one night are one line', () => {
   const { db, deps } = setup();
   five(db, deps, { project: 'p1', ran: 96, prefix: 'a' });
-  five(db, deps, { project: 'p2', context: 'admin', ran: 80, prefix: 'b', day: MONDAY + 9 * H });
+  five(db, deps, { project: 'p2', context: 'admin', ran: 110, prefix: 'b', day: MONDAY + 9 * H });
   learnIfDue(db, nextMorning(MONDAY), deps);
-  assert.deepEqual(learned(db).map((r) => [r.scope, r.key, r.percent]), [['context', 'admin', 25], ['project', 'p1', 50], ['project', 'p2', 25]]);
+  assert.deepEqual(learned(db).map((r) => [r.scope, r.key, r.percent]), [['context', 'admin', 75], ['project', 'p1', 50], ['project', 'p2', 75]]);
   const [line, ...more] = lines(db);
   assert.equal(more.length, 0);
   assert.equal(line.entity_type, null, 'two projects changed: no one entity');
   assert.equal(line.summary, 'More time before a date for ‘Flow app’: its last 5 finished tasks took about 1.6 times their estimates. And 2 more.');
   assert.deepEqual(JSON.parse(line.reason).changes.map((c) => c.key), ['p1', 'p2', 'admin']);
+});
+
+/** The terms of the morning's brief and of the week at `at` that speak of what was learned. */
+const saidOfLearning = (db, deps, at) => [...readBriefing(db, at, deps, 'morning').lines, ...readBriefing(db, at, deps, 'week').lines].map((l) => l.term).filter((t) => /learn/.test(t));
+
+test('review M1: a rise that does not pass the stated margin is kept as bookkeeping: no line, and the brief and the week say nothing', () => {
+  const { db, deps } = setup();
+  five(db, deps, { ran: 78 }); // 1.3 times: a step of 25, the stated margin
+  const morning = nextMorning(MONDAY);
+  learnIfDue(db, morning, deps);
+  assert.deepEqual(learned(db), [{ scope: 'project', key: 'p1', percent: 25, observed: 5, median_x100: 130, previous: 0, changed_at: morning }]);
+  assert.deepEqual(lines(db), [], 'nothing in force changed');
+  assert.deepEqual(saidOfLearning(db, deps, morning + 4 * H), []);
+});
+
+test('review L5: a fall that leaves the margin in force as it was writes no line, and the brief and the week say nothing', () => {
+  const { db, deps } = setup();
+  writeProfile(db, { values: { 'obligation.margin_percent': 0 } }, { now: MONDAY });
+  five(db, deps, { ran: 78 });
+  const morning = nextMorning(MONDAY);
+  learnIfDue(db, morning, deps);
+  assert.equal(lines(db).length, 1, 'from 0 to 25: in force it changed');
+  writeProfile(db, { values: { 'obligation.margin_percent': 25 } }, { now: morning });
+  for (let i = 0; i < 7; i++) finish(db, deps, taskOf(db, `b${i}`), morning + 5 * H + i * 70 * MIN, 60);
+  const next = nextMorning(morning);
+  learnIfDue(db, next, deps);
+  assert.deepEqual(learned(db), [{ scope: 'project', key: 'p1', percent: 0, observed: 12, median_x100: 100, previous: 25, changed_at: next }]);
+  assert.equal(lines(db).length, 1, 'from 25 to 0 with 25 stated: no line');
+  assert.deepEqual(saidOfLearning(db, deps, next + 4 * H), []);
 });
 
 test('a group whose estimates hold gets its row and no line', () => {

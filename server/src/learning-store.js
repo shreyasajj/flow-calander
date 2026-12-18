@@ -68,14 +68,16 @@ function upsert(db, row) {
 /**
  * The day's working-out, at most once per owner's day (kv learning_day): from the tasks finished
  * before the start of the day `now` is in, each group with evidence is given nextPercent. Groups whose
- * percent changes are written in one act of Flow's own (learning.adjust, a line without images that
- * says the first change and how many more); a group with evidence and no evidence on record yet (no
+ * percent changes so that the margin in force (the larger of it and the stated margin) changes are
+ * written in one act of Flow's own (learning.adjust, a line without images that says the first change
+ * and how many more); one whose change leaves the margin in force as it was is written as bookkeeping,
+ * with no line (review M1, L5); a group with evidence and no evidence on record yet (no
  * row, or a row a Forget emptied) whose percent stays gets its figures as bookkeeping, so that it is
  * judged by itself; any other row is left with the figures of the day it was set. With the switch
  * off, only the day is kept. deps = { getSettings(), makeId(), emit? } → { day, changes } | null (already worked out)
  */
 export function learnIfDue(db, now, deps) {
-  const { rollover } = profileValues(db);
+  const { rollover, margin } = profileValues(db);
   const day = dayOf(now, rollover);
   if (getKv(db, 'learning_day') === day) return null;
   if (levelOf(db, deps, 'learning.adjust') !== 'auto') {
@@ -96,7 +98,11 @@ export function learnIfDue(db, now, deps) {
       const current = row?.percent ?? 0;
       const next = nextPercent(current, evidence);
       const figures = { scope, key, observed: evidence.observed, median_x100: evidence.median_x100, since: row?.since ?? 0, updated_at: now };
-      if (next !== current) {
+      if (next !== current && Math.max(margin, next) === Math.max(margin, current)) {
+        // A change that leaves the margin in force as it was (at or under the stated one): kept as
+        // bookkeeping, with no line (review M1, L5).
+        kept.push({ ...figures, percent: next, previous: current, changed_at: now });
+      } else if (next !== current) {
         const name = scope === 'project' ? names.get(key) : CONTEXT_NAMES[key];
         changed.push({ change: { scope, key, name, from: current, to: next, observed: evidence.observed, median_x100: evidence.median_x100 }, row: { ...figures, percent: next, previous: current, changed_at: now } });
       } else if (!row || row.observed < MIN_OBSERVED) {
