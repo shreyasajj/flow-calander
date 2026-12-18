@@ -276,8 +276,8 @@ function SignalsStart({ start, now, offline, onUndone }) {
     }
   };
   return (
-    <p className="today-started" role="status">
-      <span>{describeSignalsStart(start.at, now)}</span>
+    <p className="today-started">
+      <span role="status">{describeSignalsStart(start.at, now)}</span>
       {start.undo && !offline && <> · <button type="button" className="link-btn" onClick={undo} disabled={busy}>Undo</button></>}
       {note && <span className="hint"> {note}</span>}
     </p>

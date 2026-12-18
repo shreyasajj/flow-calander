@@ -1109,9 +1109,14 @@ describe('<Today> a day two signals started (a server from 12b on, can.signals)'
     const onStartUndone = vi.fn();
     render(<Today today={todayInfo(Date.now())} onOpenTask={() => {}} onReset={() => {}} signalStart={{ at: at(), undo: 'j7' }} onStartUndone={onStartUndone} />);
     expect(screen.getByRole('heading', { name: 'Today' }).closest('header')).toContainElement(status());
-    expect(status()).toHaveClass('today-started');
+    // The live region is the sentence alone; Undo sits beside it on the line, outside it.
+    expect(status()).toHaveTextContent(new RegExp(`^${LINE()}$`));
+    const line = status().closest('.today-started');
+    expect(line).not.toBeNull();
+    expect(line).not.toHaveAttribute('role');
     expect(screen.queryByRole('button', { name: 'Start my day' })).toBeNull();
-    const undo = within(status()).getByRole('button', { name: 'Undo' });
+    expect(within(status()).queryByRole('button')).toBeNull();
+    const undo = within(line).getByRole('button', { name: 'Undo' });
     expect(undo).toHaveClass('link-btn');
     await userEvent.click(undo);
     expect(server.calls.filter((c) => c.method === 'POST').map((c) => c.path)).toEqual(['/journal/j7/undo']);
