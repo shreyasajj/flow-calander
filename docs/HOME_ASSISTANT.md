@@ -399,7 +399,7 @@ automation:
           observed_at: "{{ (as_timestamp(trigger.to_state.last_changed) * 1000) | int }}"
 ```
 
-Each of these is assumed, to be checked on the owner's instance: that the companion app gives a phone an `on`/`off` charging sensor and an `on`/`off` "interactive" (screen in use) sensor; that a bed or computer sensor of your own is `on`/`off`; that a person's state is `home` or something else (`not_home`, or a zone's name), which the presence automation turns into `away`; that `not_from`/`not_to` keep a restart's `unavailable` out; and that `last_changed` is when the state really changed. Screen time and app usage are not read (R-16-09). Presence is Home Assistant's own zone: Flow receives no coordinate.
+Each of these is assumed, to be checked on the owner's instance: that the companion app gives a phone an `on`/`off` charging sensor and an `on`/`off` "interactive" (screen in use) sensor; that a bed or computer sensor of your own is `on`/`off`; that a person's state is `home` or something else (`not_home`, or a zone's name), which the presence automation turns into `away`; that `not_from`/`not_to` keep a restart's `unavailable` out; and that `last_changed` is when the state really changed. Screen time and app usage are not read (R-16-09). Presence is Home Assistant's own zone: Flow receives no coordinate. On a shared bed, wire your own side; someone else getting up reads as you (assumed: that your bed sensor can tell the two sides apart).
 
 **Optional, presence only:** a reading is believed 12 hours. If you are often away longer than that without a change, an hourly automation that sends the current `presence.home` (a refresh) keeps it believed; nothing else needs a refresh, and none is required.
 
@@ -409,6 +409,8 @@ Each of these is assumed, to be checked on the owner's instance: that the compan
 |---|---|
 | Home Assistant is down, never wired, or the token is revoked | Nothing: the button and "good morning" as always |
 | A reading not heard for 12 hours | Unknown: the speaker speaks; an old change is not evidence |
+| Home Assistant's clock more than two minutes ahead of Flow's (assumed, as the rest of this table) | Every reading it dates is ignored (`ignored: 1` for each in the reply) |
+| Home Assistant's clock more than twenty minutes behind Flow's (assumed) | Readings are stored, but no change is evidence: each reads as older than the twenty minutes two changes must fall in. Presence still quiets the speaker, for twelve hours from the time it carries |
 | After **Clear**, or a device not heard for more than a week | Its next change does not count; the one after does |
 | One device, or the phone's two keys together, at any hour | No start |
 | Two devices before the waking hours (03:00) or after them (15:00) | No start |

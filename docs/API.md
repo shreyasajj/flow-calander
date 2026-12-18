@@ -1518,7 +1518,7 @@ None of the four leaves a journal line: a reading is not the owner's data and ke
 | The same value | A refresh: `observed_at`, `expires_at`, the sender; `since`, whether it was a change, and a doubt are kept | `accepted` |
 | The other value | A change: the value, `since = observed_at`, a change, the doubt lifted | `accepted` |
 
-**Fresh** means not past `expires_at` and not doubted.
+**Fresh** means not past `expires_at` and not doubted. A doubt lives on the row: a doubted reading that is pruned (a week past its expiry) or cleared is gone with its doubt, and comes back believed at its next reading.
 
 ### 4m.3 The day started from two devices (`day.start_signals`)
 
