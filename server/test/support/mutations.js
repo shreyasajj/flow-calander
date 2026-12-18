@@ -18,6 +18,10 @@ const UPKEEP_WALK = 'what is kept up at home and a tired day, as a service (seed
 const ENERGY_CORPUS = 'a tired day over the corpus (seeds 1 to 300, both shapes, 16 moments)';
 /** The walk and the corpus file of Phase 11 (Task 9): each judges every rule inside one test. */
 const LEARNING_WALK = 'what is learned, as a service (seeds 1 to 16 × 80 steps)';
+/** The walk and the corpus file of Phase 12a (Task 8), and the component test named by two mutations. */
+const WALK_12A = 'where events are and the ways there, as a service (seeds 1 to 48 × 80 steps)';
+const ROOM_12A = 'what a remembered way moves, over the plan corpus (seeds 1 to 300, both shapes)';
+const PL12 = 'PL12: a clear of one place leaves its text only where events are; all with where events are leaves none, the switch is off and the next sync stores none; on again, it does';
 const LEARNING_ROOM = 'what a learned margin moves, over the plan corpus (seeds 1 to 300, both shapes)';
 
 export const MUTATIONS = {
@@ -1330,5 +1334,143 @@ export const MUTATIONS = {
     file: 'portfolio.test.js',
     edits: [['src/portfolio.js', "  } else if (!out.some((m) => m.kind === 'nearly_done') && added >= GROWING_ADDED", '  } else if (added >= GROWING_ADDED']],
     must: ['nearly done is never growing; either new mark stands beside one of the first four'],
+  },
+  // Phase 12a (Task 8): where events are and the ways there remembered. The walk
+  // (places-properties.test.js) and the corpus file (places-room.test.js) judge their rules inside one
+  // test; each such mutation names the rule its failure must name.
+  'an unknown place gets 30 minutes': {
+    file: 'places-properties.test.js',
+    edits: [['src/places.js', "  return { before_minutes: 0, after_minutes: 0, from: null, key, label: null, known: false };", "  return { before_minutes: 30, after_minutes: 0, from: null, key, label: null, known: false };"]],
+    must: [WALK_12A],
+    rules: ['PL2 a way is the owner\'s number'],
+    alone: 'PL2',
+  },
+  'the place\'s number overrides a stated one': {
+    file: 'places.test.js',
+    edits: [['src/places.js', '  if (event.travel_set || before > 0 || after > 0 || !place) {',
+      "  if (row) return { before_minutes: row.before_minutes, after_minutes: row.after_minutes, from: 'place', key, label, known: true };\n  if (event.travel_set || before > 0 || after > 0 || !place) {"]],
+    must: ['wayOf: stated wins; a place when not stated; nothing when unknown, and it says so (PL3)'],
+  },
+  'a later statement overwrites the place': {
+    file: 'places-simulation.test.js',
+    edits: [['src/places-store.js', "  const row = db.prepare('SELECT * FROM places WHERE key = ?').get(key);\n  if (row) {", "  const row = db.prepare('SELECT * FROM places WHERE key = ?').get(key);\n  if (row && !row) {"],
+      ['src/places-store.js', "db.prepare('INSERT INTO places (key, label", "db.prepare('INSERT OR REPLACE INTO places (key, label"]],
+    must: ['W1: travel typed in six weeks = the places met + the one-off + the one change; every other located event had its way with nothing typed',
+      'W4: the one-off number stayed on its event; the next event at that place had the place\'s number'],
+  },
+  'any body with travel fields counts as a statement': {
+    file: 'places-properties.test.js',
+    edits: [['src/places-store.js', 'TRAVEL.some((k) => body[k] !== undefined && body[k] !== (existing[k] ?? 0))', 'TRAVEL.some((k) => body[k] !== undefined)']],
+    must: [WALK_12A],
+    rules: ['PL15 an older page teaches nothing'],
+    alone: 'PL15',
+  },
+  'keys match by prefix': {
+    file: 'places.test.js',
+    edits: [['src/places.js', '  const row = key === null ? undefined : places.get(key);', '  const row = key === null ? undefined : places.get(key) ?? [...places.values()].find((p) => key.startsWith(p.key));']],
+    must: ['PL16 in the way: a remembered number goes to its own key only, never to a key it begins'],
+  },
+  'the key is not folded for case': {
+    file: 'places.test.js',
+    edits: [['src/places.js', "clean.normalize('NFKC').toLowerCase().replace(", "clean.normalize('NFKC').replace("]],
+    must: ['the fixture table: sixty made-up locations and their keys, equal exactly where the table says (PL16)'],
+  },
+  '"home" and a URL are places': {
+    file: 'places.test.js',
+    edits: [['src/places.js', "  if (key === null || key.includes('://') || key.startsWith('www.') || NOT_PLACES.includes(key)) return null;", '  if (key === null) return null;']],
+    must: ['a URL, an online word and "home" are not places: the table'],
+  },
+  'a way is copied into the event\'s columns when the place is taught': {
+    file: 'places-properties.test.js',
+    edits: [['src/places-store.js', '  const also = eventsAt(db, key, now).filter((e) => e.id !== event.id && !e.travel_set).length;',
+      "  for (const e of eventsAt(db, key, now)) if (!e.travel_set) db.prepare('UPDATE events SET travel_before_minutes = ?, travel_after_minutes = ? WHERE id = ?').run(made.before_minutes, made.after_minutes, e.id);\n  const also = eventsAt(db, key, now).filter((e) => e.id !== event.id && !e.travel_set).length;"]],
+    must: [WALK_12A],
+    rules: ['PL2 a way is the owner\'s number'],
+    alone: 'PL2',
+  },
+  // PL12 is judged in places-privacy.test.js (the scan of every table), not in places.test.js.
+  'a clear leaves the journal\'s images': {
+    file: 'component/places-privacy.test.js',
+    edits: [['src/places-store.js', '    scrub(db, keys, locations);\n', '']],
+    must: [PL12],
+  },
+  'the switch off stops storing and keeps what is stored': {
+    file: 'component/places-privacy.test.js',
+    edits: [['src/places-store.js', "      for (const key of keys) remove.run(key);\n      if (locations) {\n        db.prepare('UPDATE events SET location = NULL WHERE location IS NOT NULL').run();",
+      "      if (!locations) for (const key of keys) remove.run(key);\n      if (locations) {"],
+    ['src/places-store.js', '    scrub(db, keys, locations);\n', '    if (!locations) scrub(db, keys, locations);\n']],
+    must: [PL12],
+  },
+  'the location is added to a nudge\'s detail': {
+    file: 'places-properties.test.js',
+    edits: [['src/nudge-store.js', "(t.term === 'leave_by' ? { ...t, remembered: true } : t)", "(t.term === 'leave_by' ? { ...t, remembered: true, where: db.prepare('SELECT location FROM events WHERE id = ?').get(w.subject.id).location } : t)"],
+      ['src/nudge-words.js', "${leave.remembered ? ', as last time' : ''}", "${leave.where ? ` to ${leave.where}` : ''}${leave.remembered ? ', as last time' : ''}"]],
+    must: [WALK_12A],
+    rules: ['PL10 the text goes nowhere'],
+    alone: 'PL10',
+  },
+  '"as last time" is said for a typed way': {
+    file: 'nudge-words.test.js',
+    edits: [['src/nudge-words.js', "${leave.remembered ? ', as last time' : ''}", ", as last time"]],
+    must: ['a remembered way: the detail says "as last time"; a typed one does not; neither the body nor the title changes (Phase 12a, PL17)'],
+  },
+  'a location with no way makes the leave a departure': {
+    file: 'places-properties.test.js',
+    edits: [['src/nudge-store.js', '  if (!leaving.length) return wanted;\n  const ways = waysNow(db);',
+      "  const ways = waysNow(db);\n  wanted = wanted.map((w) => (w.kind === 'leave' && w.subject?.type === 'event' && ways.get(w.subject.id)?.known === false ? { ...w, level: 2 } : w));\n  if (!leaving.length) return wanted;"]],
+    must: [WALK_12A],
+    rules: ['PL7 never louder on a guess'],
+    alone: 'PL7',
+  },
+  'same place back to back keeps both ways': {
+    file: 'places.test.js',
+    edits: [['src/places.js', "        ways.set(a.id, { ...ways.get(a.id), after_minutes: 0 });\n        ways.set(b.id, { ...ways.get(b.id), before_minutes: 0 });\n", '']],
+    must: ['PL9: the first way there and the last way back stay; at 60 minutes they are shared, at 61 not; stated pairs keep theirs'],
+  },
+  'the same-place rule also drops a stated way': {
+    file: 'places.test.js',
+    edits: [['src/places.js', "    if (way.from !== 'place') continue;", '    if (way.from === null) continue;']],
+    must: ['PL9: the first way there and the last way back stay; at 60 minutes they are shared, at 61 not; stated pairs keep theirs'],
+  },
+  'a sync that changes a location keeps the stated number': {
+    file: 'component/sources.test.js',
+    edits: [['src/sync-apply.js', '      const travel = elsewhere ? undefined : was;', '      const travel = was;']],
+    must: ['a feed that respells a location leaves a stated number behind; one that adds or drops a location keeps it'],
+  },
+  // Through the server a sync always replans (index.js), and a relocation that moves a way moves
+  // blocks, so S-23's count of plans cannot see this: the shape decides only whether that replan's
+  // issues are compared exactly. The walk replans only when the sync says it changed something, as a
+  // caller of applySync may, and finds work planned inside the new way (PL5).
+  'the sync\'s shape ignores location': {
+    file: 'places-properties.test.js',
+    edits: [['src/sync-apply.js', ', notGoing(r), placeKey(r.location)]', ', notGoing(r)]']],
+    must: [WALK_12A],
+    rules: ['PL5 nothing is planned inside a way'],
+    alone: 'PL5',
+  },
+  // A cache of the ways, kept while the same events are read: a statement, a set or a clear is not
+  // seen until an event comes or goes.
+  'the ways are read on a tick from a cache': {
+    file: 'places-properties.test.js',
+    edits: [['src/scheduler.js', '  const ways = waysOf(events, placesInUse(db));',
+      "  const seen = events.map((e) => e.id).join();\n  if (seen !== WAYS_CACHE.seen) Object.assign(WAYS_CACHE, { seen, ways: waysOf(events, placesInUse(db)) });\n  const { ways } = WAYS_CACHE;"],
+    ['src/scheduler.js', 'function eventTravel(events, ways) {', 'const WAYS_CACHE = {};\nfunction eventTravel(events, ways) {']],
+    must: [WALK_12A],
+    rules: ['PL4 a way changes only at its three moments'],
+    alone: 'PL4',
+  },
+  'travel is added to the events handed to the planner': {
+    file: 'places-room.test.js',
+    edits: [['src/scheduler.js', '    events: events.map(({ travel_before_minutes: _b, travel_after_minutes: _a, location: _l, travel_set: _s, ...e }) => e),',
+      '    events: events.map(({ location: _l, travel_set: _s, ...e }) => ({ ...e, travel_before_minutes: ways.get(e.id).before_minutes, travel_after_minutes: ways.get(e.id).after_minutes })),']],
+    must: [ROOM_12A],
+    rules: ['PL1 nothing remembered, nothing different'],
+    alone: 'PL1',
+  },
+  'an unattended event\'s place is hinted': {
+    file: 'today.test.js',
+    edits: [['src/scheduler.js', '...eventTravel(events, ways)],',
+      "...eventTravel(db.prepare('SELECT id, start_ts, end_ts, travel_before_minutes, travel_after_minutes, location, travel_set FROM events WHERE all_day = 0').all(), waysOf(db.prepare('SELECT id, start_ts, end_ts, travel_before_minutes, travel_after_minutes, location, travel_set FROM events WHERE all_day = 0').all(), placesInUse(db)))],"]],
+    must: ['an event not attended has no way and no hint'],
   },
 };

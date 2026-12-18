@@ -142,6 +142,13 @@ test('wayOf: stated wins; a place when not stated; nothing when unknown, and it 
     { before_minutes: 5, after_minutes: 0, from: 'own', key: null, label: null, known: true });
 });
 
+test('PL16 in the way: a remembered number goes to its own key only, never to a key it begins', () => {
+  for (const text of ['Harbour Offices, Room 20', 'Greenway Dental Annex', 'Harbour Offices, Room 2B']) {
+    assert.deepEqual(wayOf(ev({ location: text }), ROWS), { before_minutes: 0, after_minutes: 0, from: null, key: placeKey(text), label: null, known: false }, text);
+  }
+  assert.equal(wayOf(ev({ location: 'harbour offices, room 2.' }), ROWS).before_minutes, 25);
+});
+
 test('an event with no location is as before: its own columns, whatever is remembered', () => {
   assert.deepEqual(wayOf(ev({}), ROWS), { before_minutes: 0, after_minutes: 0, from: null, key: null, label: null, known: true });
   assert.deepEqual(wayOf(ev({ travel_before_minutes: 15, travel_after_minutes: 20 }), ROWS),

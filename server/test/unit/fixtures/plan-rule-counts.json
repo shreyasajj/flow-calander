@@ -1372,6 +1372,164 @@
    25
   ]
  },
+ "places UTC": {
+  "the walk knows every place": [
+   3840,
+   "611d2f3e3763"
+  ],
+  "PL9 nothing for what is not attended": [
+   3840,
+   "611d2f3e3763"
+  ],
+  "PL1 nothing remembered, nothing different": [
+   2158,
+   "fa4b8295ca8f"
+  ],
+  "PL5 nothing is planned inside a way": [
+   3840,
+   "611d2f3e3763"
+  ],
+  "PL4 a way changes only at its three moments": [
+   1539,
+   "cf794fa30d3f"
+  ],
+  "PL10 the text goes nowhere": [
+   1048,
+   "cc069dba59cd"
+  ],
+  "the walk knows every event": [
+   928,
+   "d92d423023a9"
+  ],
+  "PL2 a way is the owner's number": [
+   27190,
+   "436e3a7ae133"
+  ],
+  "PL7 never louder on a guess": [
+   618,
+   "3665949a4af7"
+  ],
+  "Today asks for the way exactly where none is known": [
+   998,
+   "c99ca1c719f9"
+  ],
+  "a reply's place is the ledger's": [
+   1200,
+   "5519907c4371"
+  ],
+  "PL3 the event's own number wins": [
+   11296,
+   "1252b0f468de"
+  ],
+  "PL15 an older page teaches nothing": [
+   172,
+   "6a52970ffb4a"
+  ],
+  "M3 a remembered way rings as a typed one": [
+   382,
+   "356ac0647268"
+  ],
+  "PL7 a remembered leave has the ledger's number": [
+   465,
+   "30ecb466ab6c"
+  ],
+  "PL8 location alone changes nothing": [
+   128,
+   "f18a822cac3b"
+  ],
+  "tally statements that taught": [
+   213
+  ],
+  "tally statements that differed from the place": [
+   112
+  ],
+  "tally given back to the place": [
+   133
+  ],
+  "tally arrived at a known place": [
+   152
+  ],
+  "tally relocated": [
+   163
+  ],
+  "tally respelled": [
+   57
+  ],
+  "tally sets": [
+   102
+  ],
+  "tally clears": [
+   67
+  ],
+  "tally clears of all": [
+   23
+  ],
+  "tally clears with where events are": [
+   3
+  ],
+  "tally undos of a teaching act": [
+   71
+  ],
+  "tally undos refused": [
+   2
+  ],
+  "tally older-page saves": [
+   172
+  ],
+  "tally leave rows remembered": [
+   465
+  ],
+  "tally unknown places read on Today": [
+   197
+  ],
+  "tally same-place pairs": [
+   992
+  ],
+  "tally switches": [
+   59
+  ],
+  "tally M3 readings": [
+   382
+  ],
+  "tally PL8 readings": [
+   128
+  ],
+  "tally syncs that changed nothing": [
+   115
+  ]
+ },
+ "places-room UTC": {
+  "PL1 nothing remembered, nothing different": [
+   600,
+   "1e9b350d243d"
+  ],
+  "PL5 nothing is planned inside a way": [
+   600,
+   "1e9b350d243d"
+  ],
+  "PL8 location alone changes nothing": [
+   539,
+   "afb9f6aa8895"
+  ],
+  "tally cases": [
+   600
+  ],
+  "tally events at a remembered place": [
+   7767
+  ],
+  "tally events at a place not known": [
+   2757
+  ],
+  "tally travel rows with": [
+   12360
+  ],
+  "tally dated tasks": [
+   3386
+  ],
+  "tally leave rows": [
+   4392
+  ]
+ },
  "plan-properties America/New_York": {
   "no two blocks overlap": [
    800,
