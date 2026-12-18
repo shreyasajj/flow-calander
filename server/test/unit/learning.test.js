@@ -323,6 +323,12 @@ test('the journal\'s words, as said', () => {
     'Flow allows 50% more time here: when this was set on Monday 14 December, the last 6 finished tasks in ‘Flow app’ had taken about 1.5 times their estimates.');
   assert.equal(learnedWords({ ...admin, percent: 25, observed: 7, median_x100: 132, changed_at: Date.UTC(2026, 11, 15, 4, 1) }),
     'Flow allows 25% more time here: when this was set on Tuesday 15 December, the last 7 finished tasks of admin work had taken about 1.3 times their estimates.');
+  // Review L7: the owner's day it was set on (the rollover decides), with the year when it is not this year's.
+  const late = { ...flow, percent: 50, observed: 6, median_x100: 150, changed_at: Date.UTC(2026, 11, 16, 2, 30) };
+  assert.match(learnedWords(late, { rollover: 240, now: Date.UTC(2026, 11, 17, 9) }), /set on Tuesday 15 December, /);
+  assert.match(learnedWords(late, { rollover: 0, now: Date.UTC(2026, 11, 17, 9) }), /set on Wednesday 16 December, /);
+  assert.match(learnedWords(late, { rollover: 240, now: Date.UTC(2027, 0, 4, 9) }), /set on Tuesday 15 December 2026, /);
+  assert.match(learnedWords({ ...late, changed_at: Date.UTC(2026, 0, 1, 3) }, { rollover: 240, now: Date.UTC(2026, 0, 2, 9) }), /set on Wednesday 31 December 2025, /);
   // Review H2: the short form shown under a row whose start the learned margin made earlier.
   assert.equal(shortWords({ ...flow, percent: 50, median_x100: 150 }), 'Earlier because work in ‘Flow app’ has run about 1.5 times over.');
   assert.equal(shortWords({ ...admin, percent: 25, median_x100: 132 }), 'Earlier because admin work has run about 1.3 times over.');

@@ -50,8 +50,8 @@ export const TODAY_CHECKS = { checks: 40, wholePlans: 1, confirm: 1 };
 export const LIST_CHECKS = { checks: 400, wholePlans: 8 };
 
 /** A learned row as an obligation carries it: the stored evidence, its sentence and the short form shown under the row. */
-const learnedOf = (row) => ({ scope: row.scope, key: row.key, name: row.name, percent: row.percent, observed: row.observed, median_x100: row.median_x100, changed_at: row.changed_at,
-  said: learnedWords(row), short: shortWords(row) });
+const learnedOf = (row, when) => ({ scope: row.scope, key: row.key, name: row.name, percent: row.percent, observed: row.observed, median_x100: row.median_x100, changed_at: row.changed_at,
+  said: learnedWords(row, when), short: shortWords(row) });
 
 /**
  * The next action's reason, with what was learned said directly after "should have been started"
@@ -78,7 +78,7 @@ export function readFacts(db, now, deps, checks = TODAY_CHECKS) {
   const obligations = obligationsOf(input, plan, { marginPercent: profile.margin, marginFor: margins.marginFor, ...checks }).map(({ margin_learned: decided, ...o }) => {
     if (!decided) return { ...o, margin_percent: profile.margin };
     const { percent, learned } = margins.of(tasks.get(o.id));
-    return { ...o, margin_percent: percent, margin_learned: learnedOf(learned) };
+    return { ...o, margin_percent: percent, margin_learned: learnedOf(learned, { rollover: profile.rollover, now }) };
   });
   const unknowns = unknownsOf(db);
   // Phase 10: a tired day changes what is recommended, never the plan (next-action.js).

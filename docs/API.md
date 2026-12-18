@@ -1369,7 +1369,7 @@ The plan called the act "Forget"; it is **Clear** as built, because "forgot" is 
 
 ### 4k.4 Today, why, status, `can`, the table of what Flow does by itself
 
-- Each row of `GET /api/today` `obligations` and of `GET /api/obligations` gains `margin_percent` and, when a learned row was used and moved the start earlier, `margin_learned` (§4b.2). Its `said`, made from the stored row alone: "Flow allows 50% more time here: when this was set on Monday 14 December, the last 6 finished tasks in ‘Shed repairs’ had taken about 1.5 times their estimates." (a kind: "… the last 6 finished tasks of admin work had taken …").
+- Each row of `GET /api/today` `obligations` and of `GET /api/obligations` gains `margin_percent` and, when a learned row was used and moved the start earlier, `margin_learned` (§4b.2). Its `said`, made from the stored row alone: "Flow allows 50% more time here: when this was set on Monday 14 December, the last 6 finished tasks in ‘Shed repairs’ had taken about 1.5 times their estimates." (a kind: "… the last 6 finished tasks of admin work had taken …"). The day is the owner's day it was set on (the rollover decides), with its year when that is not this year ("Tuesday 15 December 2026").
 - `next_action.reason` may hold `{ term: "learned_margin", scope, name, percent, said }` directly after `past_recommended_start`; "why" and "what now" say it as their last sentence. An older page shows nothing for the term.
 - `can` gains `learning: true` and `week: true`.
 - `GET /api/status` gains `learning: { enabled, in_force }` (a count; no name, no number learned); a `read` token sees these two. `memory.searches` and `memory.misses` are read from kv and survive a restart (E4).

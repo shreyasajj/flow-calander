@@ -6,6 +6,7 @@
 // down only when it is a full step lower. It never rewrites an estimate, sizes no block and moves no
 // last call. The sentences are made from the stored fields alone.
 import { q, list } from './words.js';
+import { dayOf } from './day-windows.js';
 
 /** The newest this many finished tasks of a group decide. */
 export const WINDOW = 12;
@@ -139,20 +140,26 @@ export function stayWords(kinds) {
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-/** "Monday 14 December", in the planning zone (the process's: no date formatter is made per row, Today reads one per dated task). */
-export const dayName = (ts) => {
-  const d = new Date(ts);
-  return `${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+/**
+ * "Monday 14 December": the owner's day `ts` is in (the rollover decides, in the planning zone, the
+ * process's), with the year when it is not the year of the owner's day `now` (review L7). No date
+ * formatter is made per row: Today reads one per dated task.
+ */
+export const dayName = (ts, { rollover = 0, now = ts } = {}) => {
+  const day = dayOf(ts, rollover);
+  const [y, m, d] = day.split('-').map(Number);
+  const year = day.slice(0, 4) === dayOf(now, rollover).slice(0, 4) ? '' : ` ${y}`;
+  return `${WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${d} ${MONTHS[m - 1]}${year}`;
 };
 
 /**
  * Why a start is earlier, on its row and for "why", from the stored row alone ({ scope, key, name,
  * percent, observed, median_x100, changed_at }): its figures are those of the day it was set, whatever
- * tasks exist now.
+ * tasks exist now. `when` = { rollover, now } names that day as the owner's (dayName).
  */
-export function learnedWords(row) {
+export function learnedWords(row, when = {}) {
   const group = row.scope === 'project' ? `in ${q(row.name)}` : `of ${groupName(row)}`;
-  return `Flow allows ${row.percent}% more time here: when this was set on ${dayName(row.changed_at)}, the last ${row.observed} finished tasks ${group} had taken ${timesWords(row.median_x100)}.`;
+  return `Flow allows ${row.percent}% more time here: when this was set on ${dayName(row.changed_at, when)}, the last ${row.observed} finished tasks ${group} had taken ${timesWords(row.median_x100)}.`;
 }
 
 /** Kinds of activity whose name is plural ("errands have run"). */

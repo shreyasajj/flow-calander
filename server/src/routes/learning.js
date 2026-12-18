@@ -8,7 +8,7 @@ import { readLearning, resetLearned, LearningError } from '../learning-store.js'
  * @param {{ db, now, makeId, actorOf }} deps
  */
 export function installLearning(app, { db, now, makeId, actorOf }) {
-  app.get('/api/learning', (req, res) => res.json(readLearning(db)));
+  app.get('/api/learning', (req, res) => res.json(readLearning(db, now())));
   app.post('/api/learning/reset', (req, res) => {
     res.locals.journaled = true;
     try {
