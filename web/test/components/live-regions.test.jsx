@@ -34,7 +34,20 @@ describe('what appears by itself is a status', () => {
     server.fetch.mockImplementation(async () => { throw new TypeError('Failed to fetch'); });
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
     act(() => { document.dispatchEvent(new Event('visibilitychange')); });
-    await waitFor(() => expect(statusHolding('Offline — showing your plan from')).toBeDefined());
+    await waitFor(() => expect(statusHolding('Offline. Showing your saved plan.')).toBeDefined());
+    // The status holds one fixed sentence: no time that changes as it is read, no button.
+    const said = statusHolding('Offline.');
+    expect(said).toHaveTextContent(/^Offline\. Showing your saved plan\. Changes need a connection\.$/);
+    expect(said.textContent).not.toMatch(/ago|Retry/);
+    // The banner the eye reads, with its time and Retry, is outside the status.
+    const banner = await screen.findByText(/Offline — showing your plan from/);
+    expect(banner.closest('[role="status"]')).toBeNull();
+    // A minute later, read again (the banner says a new time): the status's words are the same.
+    const before = said.textContent;
+    vi.setSystemTime(Date.now() + 60 * 1000);
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await act(() => server.idle());
+    expect(statusHolding('Offline.').textContent).toBe(before);
     delete document.visibilityState;
   });
 });

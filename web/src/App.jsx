@@ -769,14 +769,14 @@ export default function App() {
       </aside>
 
       <main className="main">
-        <div role="status">
-          {offlineSince && (
-            <div className="offline-banner">
-              Offline — showing your plan from {timeAgo(offlineSince)}. Changes need a connection.
-              <button className="btn small" onClick={() => refresh().catch(() => notify('Still offline'))}>Retry</button>
-            </div>
-          )}
-        </div>
+        {/* Read once when Flow goes offline: one fixed sentence, not the banner's time or its button. */}
+        <div className="visually-hidden" role="status">{offlineSince ? 'Offline. Showing your saved plan. Changes need a connection.' : ''}</div>
+        {offlineSince && (
+          <div className="offline-banner">
+            Offline — showing your plan from {timeAgo(offlineSince)}. Changes need a connection.
+            <button className="btn small" onClick={() => refresh().catch(() => notify('Still offline'))}>Retry</button>
+          </div>
+        )}
         {(shown === 'calendar' || shown === 'today') && dayInfo?.shape.offer && !offlineSince && (
           <div className="offer-card" role="region" aria-label="Day shape">
             <p>Flow can shape your day: 2½-hour sessions, 45-minute breaks, 65% of personal time planned, nothing after 23:30.</p>

@@ -851,6 +851,9 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .jump-links a { color: var(--accent-text); text-decoration: none; }
 .jump-links a:hover { text-decoration: underline; }
 
+/* Read by a screen reader, not drawn. */
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
 /* ---------- Focus and motion ---------- */
 /* What the keyboard is on is always drawn: a ring on every focusable thing (fields keep their border too). */
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
