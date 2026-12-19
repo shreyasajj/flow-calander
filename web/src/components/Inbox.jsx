@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { post, patch, del } from '../api.js';
 import { timeAgo } from '../utils.js';
 import Remembered from './Remembered.jsx';
+import Dialog from './Dialog.jsx';
 
 const KIND_LABELS = { task: 'Task', event: 'Event', idea: 'Idea', note: 'Note', question: 'Question' };
 // How guessed fields are named on screen. The chunk size follows from the duration, so it is not listed.
@@ -150,44 +151,38 @@ export function InboxPanel({
     }
   };
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal notif-panel inbox-panel">
-        <div className="modal-header">
-          <h2>Inbox</h2>
-          <button className="icon-btn" onClick={onClose}>✕</button>
+    <Dialog title="Inbox" className="notif-panel inbox-panel" onClose={onClose}>
+      {canMemory && (
+        <div className="tabs" role="tablist">
+          {[['inbox', 'Inbox'], ['remembered', 'Remembered']].map(([key, name]) => (
+            <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{name}</button>
+          ))}
         </div>
-        {canMemory && (
-          <div className="tabs" role="tablist">
-            {[['inbox', 'Inbox'], ['remembered', 'Remembered']].map(([key, name]) => (
-              <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{name}</button>
-            ))}
-          </div>
-        )}
-        {tab === 'remembered' && <Remembered projects={projects} focusAdd={focusAdd} changed={changed} />}
-        {tab === 'inbox' && (
-          <>
-            {unsent.length > 0 && (
-              <>
-                <h3>Not sent</h3>
-                <p className="hint">The server would not take these from this device. Copy the words to keep them, then discard.</p>
-                {unsent.map((u) => <Unsent key={u.key} entry={u} notify={notify} onDiscard={onDiscardUnsent} />)}
-              </>
-            )}
-            {waiting.length > 0 && (
-              <>
-                <h3>Waiting on this device ({waiting.length})</h3>
-                <p className="hint">Not sent to your server yet. Flow sends them while it is open and can reach the server.</p>
-                {waiting.map((w) => <Waiting key={w.key} entry={w} />)}
-              </>
-            )}
-            {inbox.captures.length === 0 && unsent.length === 0 && waiting.length === 0 && <div className="empty">Nothing here. Say or type anything and Flow will keep it.</div>}
-            {inbox.captures.map((c) => (
-              <Capture key={c.id} capture={c} act={act} onReviewEvent={onReviewEvent} canProjects={canProjects} onOpenProject={onOpenProject}
-                canMemory={canMemory} onOpenRemembered={() => setTab('remembered')} />
-            ))}
-          </>
-        )}
-      </div>
-    </div>
+      )}
+      {tab === 'remembered' && <Remembered projects={projects} focusAdd={focusAdd} changed={changed} />}
+      {tab === 'inbox' && (
+        <>
+          {unsent.length > 0 && (
+            <>
+              <h3>Not sent</h3>
+              <p className="hint">The server would not take these from this device. Copy the words to keep them, then discard.</p>
+              {unsent.map((u) => <Unsent key={u.key} entry={u} notify={notify} onDiscard={onDiscardUnsent} />)}
+            </>
+          )}
+          {waiting.length > 0 && (
+            <>
+              <h3>Waiting on this device ({waiting.length})</h3>
+              <p className="hint">Not sent to your server yet. Flow sends them while it is open and can reach the server.</p>
+              {waiting.map((w) => <Waiting key={w.key} entry={w} />)}
+            </>
+          )}
+          {inbox.captures.length === 0 && unsent.length === 0 && waiting.length === 0 && <div className="empty">Nothing here. Say or type anything and Flow will keep it.</div>}
+          {inbox.captures.map((c) => (
+            <Capture key={c.id} capture={c} act={act} onReviewEvent={onReviewEvent} canProjects={canProjects} onOpenProject={onOpenProject}
+              canMemory={canMemory} onOpenRemembered={() => setTab('remembered')} />
+          ))}
+        </>
+      )}
+    </Dialog>
   );
 }

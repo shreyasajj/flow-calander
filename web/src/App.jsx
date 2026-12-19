@@ -11,6 +11,7 @@ import Tasks from './components/Tasks.jsx';
 import Projects from './components/Projects.jsx';
 import Settings from './components/Settings.jsx';
 import VoiceModal from './components/Voice.jsx';
+import Dialog from './components/Dialog.jsx';
 import { storedRecording } from './recording.js';
 import { TaskModal, EventModal, ProjectModal } from './components/Modals.jsx';
 import { InboxPanel } from './components/Inbox.jsx';
@@ -91,27 +92,21 @@ function takeSharedTextFromUrl() {
 
 function NotificationsPanel({ notifications, onClose, onClear }) {
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal notif-panel">
-        <div className="modal-header">
-          <h2>Notifications</h2>
-          <button className="icon-btn" onClick={onClose}>✕</button>
+    <Dialog title="Notifications" className="notif-panel" onClose={onClose}>
+      {notifications.length === 0 && <div className="empty">Nothing yet.</div>}
+      {notifications.map((n) => (
+        <div key={n.id} className={`notif-row ${n.kind}`}>
+          <div>{n.message}</div>
+          <div className="notif-time">{timeAgo(n.created_at)}</div>
         </div>
-        {notifications.length === 0 && <div className="empty">Nothing yet.</div>}
-        {notifications.map((n) => (
-          <div key={n.id} className={`notif-row ${n.kind}`}>
-            <div>{n.message}</div>
-            <div className="notif-time">{timeAgo(n.created_at)}</div>
-          </div>
-        ))}
-        {notifications.length > 0 && (
-          <div className="modal-actions">
-            <span className="spacer" />
-            <button className="btn" onClick={onClear}>Clear all</button>
-          </div>
-        )}
-      </div>
-    </div>
+      ))}
+      {notifications.length > 0 && (
+        <div className="modal-actions">
+          <span className="spacer" />
+          <button className="btn" onClick={onClear}>Clear all</button>
+        </div>
+      )}
+    </Dialog>
   );
 }
 

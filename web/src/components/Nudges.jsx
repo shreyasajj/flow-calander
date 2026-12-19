@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { get, post, del } from '../api.js';
 import { fmtWhen, timeAgo, describeIssue } from '../utils.js';
+import Dialog from './Dialog.jsx';
 
 const OFFLINE = 'Flow could not reach the server. Nothing was changed.';
 /** At most this many buttons on a nudge: the server orders them, the first is the one it offers first. */
@@ -233,34 +234,28 @@ export function NudgeList({ onClose, onCleared, onAnswered, onQuiet }) {
   };
   const rows = list?.nudges ?? [];
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal notif-panel">
-        <div className="modal-header">
-          <h2>Notifications</h2>
-          <button className="icon-btn" onClick={onClose}>✕</button>
+    <Dialog title="Notifications" className="notif-panel" onClose={onClose}>
+      {list && <Quiet until={list.quiet_until} offer onChanged={quiet} />}
+      {failed && <div className="hint">Couldn't load what Flow said.</div>}
+      {list && rows.length === 0 && <div className="empty">Nothing yet.</div>}
+      {rows.map((n) => (
+        <div key={n.id} className={`notif-row nudge-row level-${n.level}`}>
+          <div>{n.detail}</div>
+          <div className="notif-time">{timeAgo(n.sent_at)}</div>
+          {n.actions?.length > 0 && (
+            <div className="inline-row nudge-answers">
+              <Answers nudge={n} small disabled={busy !== null} onAnswer={respond} />
+            </div>
+          )}
+          {notes[n.id] && <p className="hint">{notes[n.id]}</p>}
         </div>
-        {list && <Quiet until={list.quiet_until} offer onChanged={quiet} />}
-        {failed && <div className="hint">Couldn't load what Flow said.</div>}
-        {list && rows.length === 0 && <div className="empty">Nothing yet.</div>}
-        {rows.map((n) => (
-          <div key={n.id} className={`notif-row nudge-row level-${n.level}`}>
-            <div>{n.detail}</div>
-            <div className="notif-time">{timeAgo(n.sent_at)}</div>
-            {n.actions?.length > 0 && (
-              <div className="inline-row nudge-answers">
-                <Answers nudge={n} small disabled={busy !== null} onAnswer={respond} />
-              </div>
-            )}
-            {notes[n.id] && <p className="hint">{notes[n.id]}</p>}
-          </div>
-        ))}
-        {rows.length > 0 && (
-          <div className="modal-actions">
-            <span className="spacer" />
-            <button className="btn" onClick={clear}>Clear all</button>
-          </div>
-        )}
-      </div>
-    </div>
+      ))}
+      {rows.length > 0 && (
+        <div className="modal-actions">
+          <span className="spacer" />
+          <button className="btn" onClick={clear}>Clear all</button>
+        </div>
+      )}
+    </Dialog>
   );
 }

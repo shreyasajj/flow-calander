@@ -3,6 +3,7 @@ import { get, post, patch, put, del } from '../api.js';
 import { noteIdFor } from '../capture.js';
 import { memoryDay } from './Remembered.jsx';
 import { LimitQuestion } from './Projects.jsx';
+import Dialog from './Dialog.jsx';
 import {
   toLocalInput, fromLocalInput, fmtDuration, fmtDateTime, MIN, describeIssues, durationChoices, mergeEdit,
   PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS, describeRelaxed, describeBlockWhy, describePlaced,
@@ -10,17 +11,7 @@ import {
 } from '../utils.js';
 
 function Modal({ title, children, onClose }) {
-  return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal">
-        <div className="modal-header">
-          <h2>{title}</h2>
-          <button className="icon-btn" onClick={onClose}>✕</button>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
+  return <Dialog title={title} onClose={onClose}>{children}</Dialog>;
 }
 
 const NEW_PROJECT = '__new__';

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { post, apiUrl, authHeaders, sessionEnded } from '../api.js';
 import { platform } from '../platform.js';
 import { speak, stopSpeaking, getSpeakReplies, setSpeakReplies } from '../speech.js';
+import Dialog from './Dialog.jsx';
 import { captureOrQueue, notThroughYet, dropHeld, KEPT_ON_DEVICE } from '../capture.js';
 import { storeRecording, storedRecording, forgetRecording } from '../recording.js';
 
@@ -408,116 +409,114 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="modal voice-modal">
-        <div className="modal-header">
-          <h2>Ask Flow AI</h2>
-          <div className="header-actions">
-            <button
-              className={`btn small speak-toggle ${speakReplies ? 'on' : ''}`}
-              aria-pressed={speakReplies}
-              title="Read the AI's replies out loud, e.g. while driving"
-              onClick={toggleSpeak}
-            >
-              {speakReplies ? '🔊 Speaking replies' : '🔈 Speak replies'}
-            </button>
-            <button className="icon-btn" onClick={close}>✕</button>
-          </div>
-        </div>
-        {messages.length === 0 ? (
-          <>
-            <p className="hint">
-              Describe it naturally — “finish the pricing deck for the launch sprint by Friday, about two hours”,
-              “gym every weekday at 7am”, “move my dentist appointment to Thursday afternoon” — or ask about your
-              plan: “when am I free tomorrow?”
-            </p>
-            <div className="quick-asks">
-              <button className="btn small" onClick={() => send(PLAN_QUESTION)} disabled={busy || saving}>📋 {PLAN_QUESTION}</button>
-            </div>
-          </>
-        ) : (
-          <div className="chat">
-            {messages.map((m, i) => (
-              <div key={i} className={`chat-msg ${m.role}`}>
-                {m.reading && <div className="hint">{MODEL_READING}</div>}
-                {m.content}
-                {m.journal && !m.undo && <> <button type="button" className="link-btn" onClick={() => undoLine(i)}>Undo</button></>}
-                {m.undo && m.undo !== 'busy' && <div className="hint">{m.undo}</div>}
-              </div>
-            ))}
-            {question && (
-              <div className="quick-asks">
-                {question.options.slice(0, ORDINALS.length).map((o, i) => (
-                  <button key={o.id} className="btn small" onClick={() => choose(ORDINALS[i], optionLabel(o))} disabled={busy || saving}>{optionLabel(o)}</button>
-                ))}
-                <button className="btn small" onClick={() => choose('never mind', 'Never mind')} disabled={busy || saving}>Never mind</button>
-              </div>
-            )}
-          </div>
-        )}
-        {micSupported ? (
-          <button
-            className={`mic-btn ${listening ? 'listening' : ''}`}
-            onClick={listening ? stop : () => { stopSpeaking(); start(); }}
-            disabled={transcribing}
-          >
-            {transcribing ? '⏳ Transcribing…' : listening ? '◼ Stop' : '🎤 Tap to speak'}
-          </button>
-        ) : (
-          <p className="hint">Voice input isn't supported by this browser — type your request instead.</p>
-        )}
-        {micSupported && (
-          <p className="hint engine-note">
-            {engine === 'whisper'
-              ? '🔒 Transcribed by your own Whisper server'
-              : engine === 'native'
-                ? 'Using your device\'s speech recognition'
-                : 'Using this browser\'s speech recognition'}
+    <Dialog
+      title="Ask Flow AI"
+      className="voice-modal"
+      onClose={close}
+      actions={(
+        <button
+          className={`btn small speak-toggle ${speakReplies ? 'on' : ''}`}
+          aria-pressed={speakReplies}
+          title="Read the AI's replies out loud, e.g. while driving"
+          onClick={toggleSpeak}
+        >
+          {speakReplies ? '🔊 Speaking replies' : '🔈 Speak replies'}
+        </button>
+      )}
+    >
+      {messages.length === 0 ? (
+        <>
+          <p className="hint">
+            Describe it naturally — “finish the pricing deck for the launch sprint by Friday, about two hours”,
+            “gym every weekday at 7am”, “move my dentist appointment to Thursday afternoon” — or ask about your
+            plan: “when am I free tomorrow?”
           </p>
-        )}
-        <textarea
-          rows={4}
-          placeholder={messages.length ? 'Your answer…' : '…or type it here'}
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value);
-            finalRef.current = e.target.value + ' ';
-            if (!e.target.value.trim()) heardRef.current = false; // everything heard was deleted
-          }}
-        />
-        {recording && (
-          <div className="hint recording-kept">
-            <p>
-              {recording.earlier
-                ? `A recording from ${new Date(recording.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} has not been written down yet.`
-                : recording.kept
-                  ? 'The recording is kept on this device until it is written down or you discard it. Try again, or type what you said.'
-                  : 'The recording is kept only while this dialog is open. Try again, or type what you said.'}
-            </p>
-            <div className="inline-row">
-              <button className="btn small" onClick={() => transcribe(recording)} disabled={transcribing}>Try again</button>
-              <button className="btn small" onClick={discardRecording} disabled={transcribing}>Discard recording</button>
-            </div>
+          <div className="quick-asks">
+            <button className="btn small" onClick={() => send(PLAN_QUESTION)} disabled={busy || saving}>📋 {PLAN_QUESTION}</button>
           </div>
-        )}
-        {held && onCaptured && (
-          <p className="hint">Shared with Flow and kept on this device. Closing saves it to your inbox; Discard throws it away.</p>
-        )}
-        {error && <div className="error">{error}</div>}
-        <div className="modal-actions">
-          <span className="spacer" />
-          <button className="btn" onClick={held && onCaptured ? discard : close}>{held && onCaptured ? 'Discard' : 'Cancel'}</button>
-          {onCaptured && shared && canMemory && (
-            <button className="btn" onClick={rememberShared} disabled={saving || transcribing || !text.trim()}>Remember this</button>
+        </>
+      ) : (
+        <div className="chat">
+          {messages.map((m, i) => (
+            <div key={i} className={`chat-msg ${m.role}`}>
+              {m.reading && <div className="hint">{MODEL_READING}</div>}
+              {m.content}
+              {m.journal && !m.undo && <> <button type="button" className="link-btn" onClick={() => undoLine(i)}>Undo</button></>}
+              {m.undo && m.undo !== 'busy' && <div className="hint">{m.undo}</div>}
+            </div>
+          ))}
+          {question && (
+            <div className="quick-asks">
+              {question.options.slice(0, ORDINALS.length).map((o, i) => (
+                <button key={o.id} className="btn small" onClick={() => choose(ORDINALS[i], optionLabel(o))} disabled={busy || saving}>{optionLabel(o)}</button>
+              ))}
+              <button className="btn small" onClick={() => choose('never mind', 'Never mind')} disabled={busy || saving}>Never mind</button>
+            </div>
           )}
-          {onCaptured && (
-            <button className="btn" onClick={saveForLater} disabled={saving || transcribing || !text.trim()}>Save for later</button>
-          )}
-          <button className="btn primary" onClick={() => send()} disabled={busy || saving || transcribing || !text.trim()}>
-            {busy ? 'Thinking…' : messages.length ? 'Reply' : '✨ Create with AI'}
-          </button>
         </div>
+      )}
+      {micSupported ? (
+        <button
+          className={`mic-btn ${listening ? 'listening' : ''}`}
+          onClick={listening ? stop : () => { stopSpeaking(); start(); }}
+          disabled={transcribing}
+        >
+          {transcribing ? '⏳ Transcribing…' : listening ? '◼ Stop' : '🎤 Tap to speak'}
+        </button>
+      ) : (
+        <p className="hint">Voice input isn't supported by this browser — type your request instead.</p>
+      )}
+      {micSupported && (
+        <p className="hint engine-note">
+          {engine === 'whisper'
+            ? '🔒 Transcribed by your own Whisper server'
+            : engine === 'native'
+              ? 'Using your device\'s speech recognition'
+              : 'Using this browser\'s speech recognition'}
+        </p>
+      )}
+      <textarea
+        rows={4}
+        placeholder={messages.length ? 'Your answer…' : '…or type it here'}
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          finalRef.current = e.target.value + ' ';
+          if (!e.target.value.trim()) heardRef.current = false; // everything heard was deleted
+        }}
+      />
+      {recording && (
+        <div className="hint recording-kept">
+          <p>
+            {recording.earlier
+              ? `A recording from ${new Date(recording.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} has not been written down yet.`
+              : recording.kept
+                ? 'The recording is kept on this device until it is written down or you discard it. Try again, or type what you said.'
+                : 'The recording is kept only while this dialog is open. Try again, or type what you said.'}
+          </p>
+          <div className="inline-row">
+            <button className="btn small" onClick={() => transcribe(recording)} disabled={transcribing}>Try again</button>
+            <button className="btn small" onClick={discardRecording} disabled={transcribing}>Discard recording</button>
+          </div>
+        </div>
+      )}
+      {held && onCaptured && (
+        <p className="hint">Shared with Flow and kept on this device. Closing saves it to your inbox; Discard throws it away.</p>
+      )}
+      {error && <div className="error">{error}</div>}
+      <div className="modal-actions">
+        <span className="spacer" />
+        <button className="btn" onClick={held && onCaptured ? discard : close}>{held && onCaptured ? 'Discard' : 'Cancel'}</button>
+        {onCaptured && shared && canMemory && (
+          <button className="btn" onClick={rememberShared} disabled={saving || transcribing || !text.trim()}>Remember this</button>
+        )}
+        {onCaptured && (
+          <button className="btn" onClick={saveForLater} disabled={saving || transcribing || !text.trim()}>Save for later</button>
+        )}
+        <button className="btn primary" onClick={() => send()} disabled={busy || saving || transcribing || !text.trim()}>
+          {busy ? 'Thinking…' : messages.length ? 'Reply' : '✨ Create with AI'}
+        </button>
       </div>
-    </div>
+    </Dialog>
   );
 }
