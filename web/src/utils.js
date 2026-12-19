@@ -1293,7 +1293,9 @@ export function describeResume(resume, now = Date.now()) {
 /**
  * One reading of GET /signals as its line: "Out of bed since 7:40 AM · from ‘Kitchen display’", then,
  * said wrong by the owner, "· you said this is wrong; Flow goes by nothing until it changes", or not
- * believed any more, "· not heard for 13 hours, so Flow goes by nothing". A row with no sentence (a
+ * believed any more, "· not heard for 13 hours, so Flow goes by nothing", or else, arrived 20 minutes or
+ * more after its sensor changed (`late_minutes`), "· arrived 25 minutes after its sensor changed, so it
+ * starts no day". A row with no sentence (a
  * newer server's this page cannot say) → null.
  */
 export function describeReading(r, now = Date.now()) {
@@ -1306,6 +1308,9 @@ export function describeReading(r, now = Date.now()) {
   else if (r.fresh === false) {
     const hours = Number.isFinite(r.observed_at) ? Math.max(1, Math.floor((now - r.observed_at) / (60 * MIN))) : null;
     why = ` · not heard ${hours === null ? 'lately' : `for ${hours} hour${hours === 1 ? '' : 's'}`}, so Flow goes by nothing`;
+  } else if (Number.isInteger(r.late_minutes)) {
+    // A server from 14a on: the reading arrived 20 minutes or more after its sensor changed.
+    why = ` · arrived ${r.late_minutes} minutes after its sensor changed, so it starts no day`;
   }
   return `${r.said}${from}${why}`;
 }

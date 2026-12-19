@@ -414,6 +414,20 @@ describe('what Flow knows from sensors (a server from 12b on)', () => {
     for (const r of [reading(), stale, reading({ doubted: true, fresh: false })]) expect(describeReading(r, now)).not.toMatch(NEVER);
   });
 
+  it('a reading that arrived long after its sensor changed says so (late_minutes, a server from 14a on)', () => {
+    const late = reading({ late_minutes: 25 });
+    expect(describeReading(late, now)).toBe('Out of bed since 7:00 AM · from ‘Kitchen display’ · arrived 25 minutes after its sensor changed, so it starts no day');
+    // Without the field, or from an older server, the line is what it was.
+    expect(describeReading(reading({ late_minutes: undefined }), now)).toBe('Out of bed since 7:00 AM · from ‘Kitchen display’');
+    expect(describeReading(reading({ late_minutes: null }), now)).toBe('Out of bed since 7:00 AM · from ‘Kitchen display’');
+    expect(describeReading(reading({ late_minutes: 'soon' }), now)).toBe('Out of bed since 7:00 AM · from ‘Kitchen display’');
+    // What the owner said, or a sensor not heard, says more than when it arrived: said alone.
+    expect(describeReading(reading({ late_minutes: 25, doubted: true }), now)).toMatch(/you said this is wrong; Flow goes by nothing until it changes$/);
+    expect(describeReading(reading({ late_minutes: 25, observed_at: null, fresh: false }), now)).toMatch(/not heard lately, so Flow goes by nothing$/);
+    // The words are held to the list Flow never says ("late" is on it and is not used).
+    expect(describeReading(late, now)).not.toMatch(NEVER);
+  });
+
   it('a reading with no sentence is not shown (a newer server\'s row this page cannot say)', () => {
     expect(describeReading(reading({ said: undefined }), now)).toBeNull();
     expect(describeReading(null, now)).toBeNull();
