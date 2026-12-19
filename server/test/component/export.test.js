@@ -37,6 +37,8 @@ test('the owner downloads a file that parses, names its day and holds the task j
   assert.match(res.headers.get('content-type'), /^application\/json/);
   assert.equal(res.headers.get('content-disposition'), `attachment; filename="flow-export-${new Date(clock()).toISOString().slice(0, 10)}.json"`);
   assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
   const file = await res.json();
   const task = file.tables.tasks.find((t) => t.title === 'Renew the parking permit');
   assert.ok(task, 'the task');

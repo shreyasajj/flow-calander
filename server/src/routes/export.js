@@ -9,6 +9,9 @@ export function installExport(app, { db, now, zone }) {
     const at = now();
     const file = exportData(db, at, { zone: zone() });
     res.set('Cache-Control', 'no-store');
+    // Read only by Flow's own page, and never as anything but the JSON it is.
+    res.set('Cross-Origin-Resource-Policy', 'same-origin');
+    res.set('X-Content-Type-Options', 'nosniff');
     res.set('Content-Disposition', `attachment; filename="flow-export-${dayOf(at, 0)}.json"`);
     res.type('application/json').send(JSON.stringify(file, null, 2));
   });

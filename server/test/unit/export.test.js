@@ -41,12 +41,13 @@ test('every column of an exported table is exported or named in omit, and every 
   }
   // What is left out is said in the file, with why.
   assert.ok(file.left_out.every((l) => l.table && l.why), JSON.stringify(file.left_out));
-  assert.deepEqual(file.left_out.filter((l) => l.column).map((l) => `${l.table}.${l.column}`), ['calendar_sources.url', 'calendar_sources.username', 'calendar_sources.password', 'buddies.secret', 'api_tokens.hash']);
+  assert.deepEqual(file.left_out.filter((l) => l.column).map((l) => `${l.table}.${l.column}`), ['calendar_sources.url', 'calendar_sources.username', 'calendar_sources.password', 'calendar_sources.last_error', 'buddies.secret', 'api_tokens.hash']);
   db.close();
 });
 
 /** What the plan says never leaves (held here, not read from TABLES, so a change to TABLES cannot move it). */
-const NEVER_COLUMNS = ['calendar_sources.url', 'calendar_sources.username', 'calendar_sources.password', 'buddies.secret', 'api_tokens.hash'];
+/** calendar_sources.last_error can quote the calendar's address. */
+const NEVER_COLUMNS = ['calendar_sources.url', 'calendar_sources.username', 'calendar_sources.password', 'calendar_sources.last_error', 'buddies.secret', 'api_tokens.hash'];
 const NEVER_TABLES = ['sessions', 'kv', 'plans', 'journal_changes', 'journal_open', 'nudge_deliveries', 'pushed_blocks', 'notifications', 'schema_migrations'];
 const SETTINGS_KEPT = ['app'];
 /** Every key Flow stores in settings: the settings, the feed token, the password check, the Home Assistant token, the seed flag. */

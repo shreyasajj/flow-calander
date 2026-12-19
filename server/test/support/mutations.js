@@ -1797,7 +1797,7 @@ export const MUTATIONS = {
   },
   'P14 X-1 calendar_sources.password is exported': {
     file: 'export.test.js',
-    edits: [['src/export.js', "omit: ['url', 'username', 'password']", "omit: ['url', 'username']"]],
+    edits: [['src/export.js', "omit: ['url', 'username', 'password', 'last_error']", "omit: ['url', 'username', 'last_error']"]],
     must: ['X-never: no secret is in the file; the twin: everything of mine is, once per row (60 seeded databases)'],
   },
   'P14 X-2 a table is skipped without being listed': {
