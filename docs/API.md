@@ -1578,7 +1578,7 @@ A full sign-in only: no token scope lists it, so every integration token gets `4
 - `tables` holds every row of each exported table as stored (JSON columns stay text), in the order written. Whole: `tasks`, `projects`, `checkpoints`, `events`, `event_series`, `series_exceptions`, `captures`, `capture_items`, `memories`, `upkeep_items`, `day_energy`, `places`, `learned`, `focus_sessions`, `schedule_blocks`, `profile`, `day_profiles`, `availability_windows`, `weekday_profiles`, `day_overrides`, `day_windows`, `day_state`, `transition_costs`, `journal`, `nudges`, `signals`. A thought and what it became are linked: `capture_items.entity_id` is the task's (or event's) id.
 - Without some columns: `calendar_sources` without `url`, `username`, `password` (a feed's address is often itself the secret); `buddies` without `secret`; `api_tokens` without `hash`. `settings`: the row `app` only (the settings as stored); the feed token, the password check, the Home Assistant token and the seed flag are left out.
 - Left out whole, each with its sentence in `left_out`: `sessions`, `kv`, `plans`, `journal_changes`, `journal_open`, `nudge_deliveries`, `pushed_blocks`, `notifications`, `schema_migrations`.
-- One reading: every table is read in one transaction. Two requests give two equal files but for `exported_at`. It cannot be loaded back (D8); to move or restore Flow, use a copy (README, Restore).
+- One reading: every table is read in one transaction. Two requests give two equal files but for `exported_at`. The file is read and written at once while the server waits: measured on made-up rows, about 8.4 ms and 20 MB of memory per MB of database (a 26 MB database: about 220–245 ms and 520 MB), so it passes 300 ms at about 36 MB. It cannot be loaded back (D8); to move or restore Flow, use a copy (README, Restore).
 
 ### 4n.2 Changed: `GET /api/status` gains `database`
 
@@ -1586,7 +1586,7 @@ A full sign-in only: no token scope lists it, so every integration token gets `4
 "database": { "bytes": 1761280, "backup": { "last_at": 1898931600000, "ok": true, "kept": 7 } }
 ```
 
-`bytes` is the database's pages times their size. `backup` is the last attempt at the day's copy: `last_at` when it was tried (`null` before the first), `ok` whether it was written and checked (`null` before the first), `kept` how many daily copies were in `backups/` then. A failed copy also leaves one message in the list of messages, once until a copy is written: "Flow could not write today's copy of its database. Your data is as it was. Check the room on the disk." (level `warning`).
+`bytes` is the database's pages times their size; from 64 MB (`DB_SIZE_BYTES`, the `db_size` reading) the daily check reads only the copy's header. `backup` is the last attempt at the day's copy: `last_at` when it was tried (`null` before the first), `ok` whether it was written and checked (`null` before the first), `kept` how many daily copies were in `backups/` then. A failed copy also leaves one message in the list of messages, once until a copy is written: "Flow could not write today's copy of its database. Your data is as it was. Check the room on the disk." (level `warning`).
 
 ### 4n.3 Changed: a reading that arrived long after it changed carries `late_minutes`
 

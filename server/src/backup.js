@@ -9,8 +9,12 @@ import Database from 'better-sqlite3';
 
 export const DAILY_KEPT = 7;
 export const DAILY_NAME = /^flow-daily-(\d{4}-\d{2}-\d{2})\.db$/;
-/** Above this size a copy is checked by its header only (it is not read into memory). */
-export const CHECK_BYTES = 256 * 1024 * 1024;
+/**
+ * Above this size a copy is checked by its header only (it is not read into memory). Measured on a
+ * 26 MB file of made-up rows: the check alone 34 ms, the day's job 73 ms and about 97 MB more memory;
+ * at 100 MB that would be about 370 MB more, so the line is 64 MB (with triggers.js DB_SIZE_BYTES).
+ */
+export const CHECK_BYTES = 64 * 1024 * 1024;
 /** Said once when a copy could not be written, until one is written again. */
 export const COULD_NOT_COPY = 'Flow could not write today\'s copy of its database. Your data is as it was. Check the room on the disk.';
 const KV = 'backup_last';

@@ -19,6 +19,7 @@ import {
   KEPT_BLOCKS_FIRES, DB_SIZE_BYTES,
 } from '../../src/triggers.js';
 import { simulate, flat, closeAll } from '../support/learning-sim.js';
+import { CHECK_BYTES } from '../../src/backup.js';
 
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
@@ -403,6 +404,8 @@ test('db_size (T1): the database\'s pages, under the threshold; at it: fired', (
   assert.deepEqual([at.value.bytes, at.fired], [DB_SIZE_BYTES, true]);
   const under = { pragma: (p) => (p === 'page_count' ? DB_SIZE_BYTES / 4096 - 1 : 4096), prepare: (...a) => db.prepare(...a) };
   assert.equal(readTriggers(under, NOW, PREF).find((x) => x.id === 'db_size').fired, false);
+  // The size from which the daily check reads only the copy's header (backup.js): one threshold.
+  assert.deepEqual([DB_SIZE_BYTES, CHECK_BYTES], [64 * 1024 * 1024, 64 * 1024 * 1024]);
 });
 
 test('kept_blocks_cost (T1): of two last calls said at the same moment, the one written last is read', () => {

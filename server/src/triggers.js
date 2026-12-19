@@ -33,8 +33,8 @@ export const SESSION_LOW = 0.7;
 export const SESSION_HIGH = 1.3;
 /** kept_blocks_cost: fired at this many fixed dates lost after a "now" that was not firm. */
 export const KEPT_BLOCKS_FIRES = 2;
-/** db_size: fired at this many bytes (500 MB). */
-export const DB_SIZE_BYTES = 500 * 1024 * 1024;
+/** db_size: fired at this many bytes (64 MB): from here the daily check reads only the copy's header (backup.js CHECK_BYTES). */
+export const DB_SIZE_BYTES = 64 * 1024 * 1024;
 /** margin_at_cap: a learned margin at or above this percent. */
 export const MARGIN_CAP = 150;
 /** Days ahead within which a project has time planned (portfolio.js, the mark no_time_ahead). */
