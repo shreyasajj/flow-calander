@@ -44,6 +44,37 @@ describe('<NudgeLine>', () => {
     expect(within(region).queryByText(/more/)).toBeNull();
   });
 
+  it('a last call said now: Tab reaches Start before Let it slip, both are named for the task, and Enter on Start starts it (on Today\'s line and in the bell list)', async () => {
+    const n = nudge('n1', {
+      kind: 'last_call', level: 3, title: 'The last moment to start', body: 'Starting now keeps a fixed date. Any later and it does not fit.',
+      detail: 'Starting ‘Report’ now keeps Friday 12 PM. Any later and it does not fit.', reason: [{ term: 'latest_start', at: NOW, now: true, firm: true }], actions: ACTIONS.call,
+    });
+    const reply = { ok: true, already: false, said: 'Started.', nudge: answered(n, 'start') };
+    // Today's line: the region says the task by name, and its first two stops are Start, then Let it slip.
+    const { server, unmount } = line({ nudge: n, waiting: 1, quiet_until: null }, { 'POST /nudges/answer': reply });
+    const region = screen.getByRole('region', { name: 'Flow says' });
+    expect(region).toHaveTextContent('‘Report’');
+    await userEvent.tab();
+    expect(within(region).getByRole('button', { name: 'Start' })).toHaveFocus();
+    await userEvent.tab();
+    expect(within(region).getByRole('button', { name: 'Let it slip' })).toHaveFocus();
+    await userEvent.tab({ shift: true });
+    await userEvent.keyboard('{Enter}');
+    expect(posted(server, '/nudges/answer')).toEqual([{ id: 'n1', verb: 'start', via: 'page' }]);
+    unmount();
+    // The bell list: the row is a group named by the task; the same order and the same Enter.
+    const listed = installFakeServer({ routes: { 'GET /nudges': { nudges: [n], more: false, unread: 1, quiet_until: null }, 'POST /nudges/answer': reply } });
+    render(<NudgeList onClose={vi.fn()} onCleared={vi.fn()} onAnswered={vi.fn()} onQuiet={vi.fn()} />);
+    const row = await screen.findByRole('group', { name: 'Report' });
+    const start = within(row).getByRole('button', { name: 'Start' });
+    while (document.activeElement !== start) await userEvent.tab();
+    await userEvent.tab();
+    expect(within(row).getByRole('button', { name: 'Let it slip' })).toHaveFocus();
+    await userEvent.tab({ shift: true });
+    await userEvent.keyboard('{Enter}');
+    expect(posted(listed, '/nudges/answer')).toEqual([{ id: 'n1', verb: 'start', via: 'page' }]);
+  });
+
   it('a last call said now offers Start first, then Let it slip', async () => {
     // The server's words for a last call whose moment is now (Phase 13: said once the planner is asked).
     const n = nudge('n1', {
