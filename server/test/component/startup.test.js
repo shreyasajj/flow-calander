@@ -331,6 +331,40 @@ test('after one start with the clock far ahead, the day\'s job runs again on the
   }
 });
 
+test('the day\'s deletes fail: one line names the kind, and the day is still marked done', async () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const dataDir = tempDir();
+  const file = path.join(dataDir, 'flow.db');
+  const kv = (key) => {
+    const db = new Database(file, { readonly: true });
+    try {
+      return db.prepare('SELECT value FROM kv WHERE key = ?').get(key)?.value ?? null;
+    } finally {
+      db.close();
+    }
+  };
+  let s = await startServer({ ...pinnedClock(MONDAY_9), TICK_MS: String(60 * 60 * 1000) }, { dataDir });
+  try {
+    await waitFor(() => kv('nudges_armed_at') !== null, { what: 'the first tick' });
+    await s.stop();
+    // A line past every bound, and a delete of it that cannot be done.
+    const db = new Database(file);
+    db.prepare("INSERT INTO journal (id, ts, actor, verb, summary) VALUES ('old', ?, 'user', 'x', 'x')").run(MONDAY_9 - 100 * DAY);
+    db.exec("CREATE TRIGGER refuse_delete BEFORE DELETE ON journal BEGIN SELECT RAISE(ABORT, 'refused'); END;");
+    db.prepare("DELETE FROM kv WHERE key = 'nudges_armed_at'").run();
+    db.close();
+    s = await startServer({ ...pinnedClock(MONDAY_9 + DAY), TICK_MS: String(60 * 60 * 1000) }, { dataDir });
+    await waitFor(() => kv('nudges_armed_at') !== null, { what: 'the second start\'s first tick' });
+    assert.equal(kv('daily_day'), '2030-03-05');
+    assert.ok(fs.existsSync(path.join(dataDir, 'backups', 'flow-daily-2030-03-05.db')), 'the copy was written');
+    const lines = s.logs.join('').split('\n').filter((l) => l.includes('daily deletes failed'));
+    assert.deepEqual(lines, ['daily deletes failed: SqliteError']);
+  } finally {
+    await s.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('a start writes the day\'s copy on its first tick; a second start the same day writes none; the status says when (B1)', async () => {
   const dataDir = tempDir();
   const dir = path.join(dataDir, 'backups');

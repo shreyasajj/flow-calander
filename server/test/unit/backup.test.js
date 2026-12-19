@@ -111,6 +111,17 @@ test('the copy function throws: nothing is removed, the status says not ok and n
   db.close();
 });
 
+test('a message that cannot be stored: nothing is thrown, the status is still written', async () => {
+  const db = live();
+  const dir = path.join(temp(), 'backups');
+  await backupIfDue(db, NOW, { dir, day: dayOf(0) });
+  const full = () => { throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' }); };
+  const out = await backupIfDue(db, NOW + DAY, { dir, day: dayOf(1), copy: async () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); }, tell: full });
+  assert.deepEqual(out, { wrote: null, kept: 1, error: 'ENOSPC' });
+  assert.deepEqual(backupStatus(db), { last_at: NOW + DAY, last_day: dayOf(1), ok: false, kept: 1 });
+  db.close();
+});
+
 test('a .part left behind is removed', async () => {
   const db = live();
   const dir = path.join(temp(), 'backups');

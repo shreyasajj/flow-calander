@@ -874,7 +874,13 @@ async function dailyIfDue(now) {
   // again. The copy dated ahead keeps one of the seven slots until its date (backup.js).
   if (done === day) return;
   await backupIfDue(db, now, { dir: path.join(path.dirname(db.name), 'backups'), day, tell: (sentence) => notify(sentence, 'warning') });
-  keepWithinBounds(db, now);
+  try {
+    keepWithinBounds(db, now);
+  } catch (e) {
+    // The deletes are tried again the next day; the day is still marked done, so the copy is not
+    // attempted again every tick.
+    console.warn('daily deletes failed:', e.name);
+  }
   uncounted(db, () => setKv(db, 'daily_day', day));
 }
 startTick([

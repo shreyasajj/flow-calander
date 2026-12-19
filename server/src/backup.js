@@ -139,7 +139,13 @@ export async function backupIfDue(db, now, { dir, day, copy = (source, file) => 
   if (wrote || error) {
     const last = readLast(db);
     // Told once per run of days without a copy: when the last attempt was not one already told.
-    if (error && last?.ok !== false) tell(COULD_NOT_COPY);
+    if (error && last?.ok !== false) {
+      try {
+        tell(COULD_NOT_COPY);
+      } catch {
+        // The message cannot be stored (the same full disk): the status below is still tried.
+      }
+    }
     try {
       write(db, { at: now, day, ok: !error, error, kept });
     } catch {
