@@ -32,6 +32,11 @@ describe('the palette of styles.css', () => {
     }
   });
 
+  it('the count on a danger badge is drawn in the background colour: at least 4.5 (white read 3.19)', () => {
+    expect(css).toMatch(/\n\.risk-badge\s*\{[^}]*\bcolor:\s*var\(--bg\)/);
+    expect(ratio('bg', 'danger')).toBeGreaterThanOrEqual(4.5);
+  });
+
   it('white on the accent is at least 4.5', () => {
     expect(ratio(white, 'accent')).toBeGreaterThanOrEqual(4.5);
   });
@@ -62,7 +67,6 @@ describe('the palette of styles.css', () => {
   // kind: 'text' (4.5 on each `on`), 'mark' (a border or fill that is not the only sign of anything:
   // no ratio needed), 'shade' (a shadow or a tint under text that keeps its own colour).
   const LITERALS = [
-    ['.risk-badge', '#fff', 'text', ['danger'], 'the count on a badge'],
     ['.btn.primary', '#fff', 'text', ['accent', 'accent-hover'], 'a primary button, and under the pointer'],
     ['.btn.danger', 'rgba(255, 82, 82, 0.4)', 'mark', [], 'the border of a button whose text is danger red'],
     ['.cal-day-header.today .dom', '#fff', 'text', ['accent'], "today's date"],
@@ -107,7 +111,6 @@ describe('the palette of styles.css', () => {
   ];
   // Left below the target, each with what it measures and why it stays: they are not this phase's to redraw.
   const BELOW = {
-    '.risk-badge #fff on danger': [3.19, 'a count beside a label; the count is also part of the button name'],
     '.btn.primary #fff on accent-hover': [3.92, 'only while the pointer is over the button; at rest it is 4.86'],
   };
 
