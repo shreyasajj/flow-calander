@@ -117,7 +117,7 @@ test(`new ${D}(2027, 0, 4) is not a use; new ${D}() is, on its line`, () => {
 });
 
 test(`${P}.timeOrigin is a use: added to performance.now it is the real clock`, () => {
-  assert.deepEqual(usesOf(`const a = performance.now();\nconst b = ${P}.timeOrigin + performance.now();`), [2]);
+  assert.deepEqual(usesOf(`const a = ${P}.now();\nconst b = ${P}.timeOrigin + ${P}.now();`), [2]);
 });
 
 test('a use inside a string is still a use; a // inside a string starts no comment', () => {
