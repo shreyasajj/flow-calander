@@ -20,75 +20,10 @@
       "why": "window",
       "note": "brackets the default clock of startTick, which is the real one; asserts only that the pass read a time at or after the bracket"
     },
-    "web/test/components/App.test.jsx": {
-      "uses": 111,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
-    },
-    "web/test/components/Changes.test.jsx": {
-      "uses": 1,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
-    },
-    "web/test/components/EventProjectModals.test.jsx": {
-      "uses": 1,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
-    },
-    "web/test/components/Inbox.test.jsx": {
-      "uses": 9,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
-    },
-    "web/test/components/Nudges.test.jsx": {
-      "uses": 2,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
-    },
-    "web/test/components/Projects.test.jsx": {
-      "uses": 4,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
-    },
-    "web/test/components/Reach.test.jsx": {
-      "uses": 5,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
-    },
-    "web/test/components/Session.test.jsx": {
-      "uses": 23,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
-    },
-    "web/test/components/Settings.test.jsx": {
-      "uses": 14,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
-    },
-    "web/test/components/TaskModal.test.jsx": {
-      "uses": 2,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
-    },
-    "web/test/components/Tasks.test.jsx": {
-      "uses": 1,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
-    },
-    "web/test/components/Today.test.jsx": {
-      "uses": 69,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
-    },
-    "web/test/components/Voice.test.jsx": {
-      "uses": 8,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
-    },
-    "web/test/fakeServer.js": {
-      "uses": 7,
-      "why": "pending",
-      "note": "the page's tests: pinned in setup by G3"
+    "web/test/": {
+      "uses": 0,
+      "why": "pin",
+      "note": "pinned in setup: web/test/setup.js fakes Date at test/clock.js NOW (a Monday 9:00) before every test; a file that needs another moment sets its own"
     }
   }
 }
