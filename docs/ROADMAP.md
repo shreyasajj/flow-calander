@@ -364,6 +364,41 @@ None of these is built. Each waits for one number read from the owner's own data
 - **Scope:** export; retention jobs; daily backups and a restore drill in CI (start a server on a backup file); optional encryption of stored secrets; accessibility review of new views; performance benchmark at 200 tasks; deployment and operating-profile documentation; a behavioural run-through of all thirty scenarios on the owner's instance.
 - **Acceptance:** all thirty scenarios have an automated test and a recorded manual check.
 
+### The thirty scenarios, a run-through on the owner's instance
+
+Every line is unchecked: none has been run on the owner's instance. The automated tests of each are named in its row of `REQUIREMENTS_TRACEABILITY.md` (§35), and `server/test/unit/scenario-docs.test.js` holds that every one of them exists and that each scenario is here once.
+
+- [ ] S-01 Start the day two hours late: the plan is realistic and no meeting moved.
+- [ ] S-02 During a long session, say five unrelated things to Home Assistant: five items, the session not interrupted.
+- [ ] S-03 Ask for another hour, once with a free afternoon and once into a meeting.
+- [ ] S-04 An appointment across town: the way there as last time, "Leave by" at the right moment.
+- [ ] S-05 Come home late and say "reset my day" (nothing happens by itself: D1 of 12b).
+- [ ] S-06 Describe a project aloud at length: ideas and questions kept, nothing activated.
+- [ ] S-07 Start a fourth project: the question, and what it adds.
+- [ ] S-08 After weeks of overruns in one project: an earlier "start by", with its sentence (Decision 2 of Phase 11).
+- [ ] S-09 Ignore a fixed-date task's reminders: what rings, how often, and whether the last call during its own planned time was welcome (**D2 of Phase 13**) and its words right for a block in progress (**D3**).
+- [ ] S-10 Ignore a chore for a week: nothing rings.
+- [ ] S-11 Clean the kitchen unasked and say so: no chore is planned for it today.
+- [ ] S-12 A sensor reading that is wrong: **That's wrong**, and Flow goes by nothing.
+- [ ] S-13 Stop Ollama and capture by voice: the words are in the inbox, sorted when it returns.
+- [ ] S-14 Have Home Assistant send one sentence twice: one task.
+- [ ] S-15 Edit one task on the phone and the computer at once: the second is told.
+- [ ] S-16 Stop with a spoken note; start again the next day: "Last time, …".
+- [ ] S-17 Fall behind and reset: fixed things untouched, the overflow on later days, and undo.
+- [ ] S-18 Change the time zone: an appointment keeps its real moment, a routine follows the clock.
+- [ ] S-19 Restart the container while a thought is being sorted and a reminder is due: nothing lost, nothing twice.
+- [ ] S-20 A task that cannot fit before its date: said so, with options.
+- [ ] S-21 "I might build something someday": an idea, nothing planned.
+- [ ] S-22 Finish work early: the rest of working hours is not offered to personal projects.
+- [ ] S-23 Move a meeting in the calendar: its travel and the work around it follow.
+- [ ] S-24 Move a meeting after its reminder was set: the old one is gone from the phone.
+- [ ] S-25 Import an event whose title is an instruction: nothing changes.
+- [ ] S-26 Forget a memory: it is not found again.
+- [ ] S-27 An event at a place Flow has no way for: no minutes invented, one link.
+- [ ] S-28 Unplug a sensor for a day: it is shown as not heard and starts nothing.
+- [ ] S-29 More to do than time: each one named, with trade-offs.
+- [ ] S-30 Ask "why": the reasons are the stored ones.
+
 ---
 
 ## Fixes that can ship at any time
