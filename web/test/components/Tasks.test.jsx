@@ -68,6 +68,14 @@ describe('<Tasks>', () => {
     expect(server.calls.find((c) => c.method === 'PATCH').body).toEqual({ status: 'done' });
   });
 
+  it('a task is opened with Tab and Enter', async () => {
+    const { props } = setup();
+    const open = screen.getByRole('button', { name: 'Old chore' });
+    while (document.activeElement !== open) await userEvent.tab();
+    await userEvent.keyboard('{Enter}');
+    expect(props.onEdit).toHaveBeenCalledWith(expect.objectContaining({ id: 't3' }));
+  });
+
   it('clicking a row opens the editor', async () => {
     const { props } = setup();
     await userEvent.click(screen.getByText('Old chore'));

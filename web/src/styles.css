@@ -207,6 +207,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   display: flex;
   flex-direction: column;
   margin-left: 2px;
+  text-align: left;
 }
 .cal-item .item-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cal-item .item-time { font-size: 11px; opacity: 0.75; }
@@ -834,3 +835,10 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .signals-known h3 { font-size: 15px; margin: 0 0 6px; }
 .signals-list { list-style: none; padding: 0; margin: 0 0 8px; }
 .signals-list li { padding: 4px 0; border-bottom: 1px solid var(--border); }
+
+/* ---------- A row's own button, drawn over the whole row (the task list, a planned block) ---------- */
+.task-row { position: relative; }
+.row-open { padding: 0; text-align: left; }
+.row-open::after { content: ''; position: absolute; inset: 0; }
+.task-row .check, .task-row .task-meta button, .pin-btn { z-index: 1; }
+.task-row .check, .task-row .task-meta button { position: relative; }

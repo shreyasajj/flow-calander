@@ -32,15 +32,17 @@ function TaskRow({ task, project, health, issue, relaxed, nextBlock, onEdit, ref
   const wait = done ? null : task.waiting;
   const risk = !done && health?.atRisk;
   return (
-    <div className={`task-row ${done ? 'done' : ''}`} onClick={() => onEdit(task)}>
+    // The title is the row's button: drawn over the whole row (.row-open), so a tap anywhere on the row
+    // opens the task as before, and Tab and Enter reach it.
+    <div className={`task-row ${done ? 'done' : ''}`}>
       <button className={`check ${done ? 'checked' : ''}`} onClick={toggle} title={done ? 'Reopen' : 'Complete'}>
         {done ? '✓' : ''}
       </button>
       <div className="task-main">
-        <div className="task-title">
+        <button type="button" className="task-title row-open" onClick={() => onEdit(task)}>
           {project && <span className="dot" style={{ background: project.color }} />}
           {task.title}
-        </div>
+        </button>
         <div className="task-meta">
           <span>{task.category === 'personal' ? '🏠' : '💼'}</span>
           <span className="pill" style={{ color: PRIORITY_COLORS[task.priority] }}>

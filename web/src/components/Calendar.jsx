@@ -93,13 +93,23 @@ function DayTypeMenu({ entry, label, trigger, loadDayTypes, onClose, onDayChange
       notify(`Couldn't remove the extra hours: ${e.message}`);
     }
   };
-  const close = (e) => {
-    if (e.key !== 'Escape') return;
-    onClose();
-    trigger.current?.focus();
+  // A menu's keys: the arrows walk its items (round from the last to the first), Home and End go to
+  // either end, Escape closes it and gives focus back to the day.
+  const keys = (e) => {
+    if (e.key === 'Escape') {
+      onClose();
+      trigger.current?.focus();
+      return;
+    }
+    const items = [...menu.current.querySelectorAll('[role^="menuitem"]')];
+    const at = items.indexOf(document.activeElement);
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (to === undefined || items.length === 0) return;
+    e.preventDefault();
+    items[(to + items.length) % items.length].focus();
   };
   return (
-    <div className="day-type-menu" role="menu" aria-label={label} ref={menu} onKeyDown={close}>
+    <div className="day-type-menu" role="menu" aria-label={label} ref={menu} onKeyDown={keys}>
       {failed && <div className="hint">Couldn't load the day types</div>}
       {types?.map((t) => (
         <button key={t.id} type="button" role="menuitemradio" aria-checked={t.id === entry.profile.id} onClick={() => choose(t.id)}>
@@ -403,7 +413,8 @@ export default function Calendar({
                     .filter(([m]) => m > 0).map(([m, when]) => ` · +${m} min ${when}`).join('');
                   const asLastTime = travel && way?.from === 'place' ? ' (as last time)' : '';
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={it.id}
                       className={`cal-item event ${it.data.conflict ? 'at-risk' : ''}`}
                       style={{ ...style, background: it.data.color }}
@@ -414,7 +425,7 @@ export default function Calendar({
                         {it.data.conflict ? '⚠ ' : ''}{it.data.source_id ? '⇅ ' : ''}{it.data.series_id ? '↻ ' : ''}{it.data.title}
                       </span>
                       {height > 30 && <span className="item-time">{fmtTime(it.start)} – {fmtTime(it.end)}</span>}
-                    </div>
+                    </button>
                   );
                 }
                 const project = it.task.project_id ? projectMap[it.task.project_id] : null;
@@ -434,7 +445,6 @@ export default function Calendar({
                     key={it.id}
                     className={`cal-item block ${atRisk ? 'at-risk' : ''} ${pinned ? 'pinned' : ''} ${tentative ? 'tentative' : ''} ${running ? 'running' : ''} ${joined[it.id] ?? ''}`}
                     style={{ ...style, borderLeftColor: color, background: `${color}2e` }}
-                    onClick={() => onEditTask(it.task, it.data)}
                     title={`${it.task.title} (${fmtDuration(it.task.duration_minutes)})${note ? ` — ${note}` : ''}`}
                   >
                     {pinnable && (
@@ -449,7 +459,14 @@ export default function Calendar({
                         📌
                       </button>
                     )}
-                    <span className="item-title">{atRisk ? '⚠ ' : ''}{pinned ? '▣ ' : ''}{it.task.title}</span>
+                    {/* The title is the block's button, drawn over the whole block (.row-open): a tap anywhere opens it, as before. */}
+                    <button
+                      type="button"
+                      className="item-title row-open"
+                      onClick={() => onEditTask(it.task, it.data)}
+                    >
+                      {atRisk ? '⚠ ' : ''}{pinned ? '▣ ' : ''}{it.task.title}
+                    </button>
                     {height > 30 && <span className="item-time">{fmtTime(it.start)} – {fmtTime(it.end)}</span>}
                   </div>
                 );

@@ -275,7 +275,7 @@ describe('<App> navigation and dialogs', () => {
     data.schedule.blocks = [{ id: 'b1', task_id: 't1', start_ts: now, end_ts: now + 30 * MIN }];
     data.events = [{ id: 'e1', title: 'Dentist', start_ts: now, end_ts: now + 30 * MIN, color: '#000' }];
     await renderApp({ data });
-    await userEvent.click(screen.getAllByTitle(/^Write report/)[0]);
+    await userEvent.click(within(screen.getAllByTitle(/^Write report/)[0]).getByRole('button', { name: 'Write report' }));
     expect(screen.getByPlaceholderText('Task name')).toHaveValue('Write report');
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await userEvent.click(screen.getAllByTitle('Dentist')[0]);
@@ -1958,7 +1958,7 @@ describe('<App> Today (a server from P5 on)', () => {
     await userEvent.click(sidebar().getByRole('button', { name: /Calendar/ }));
     const block = await screen.findByTitle('Write report (1h) — may still move');
     expect(block).toHaveClass('tentative');
-    await userEvent.click(block);
+    await userEvent.click(within(block).getByRole('button', { name: 'Write report' }));
     expect(await screen.findByText('Why here: it may still move: only the next two hours are fixed.')).toBeInTheDocument();
     expect(calls(server, 'GET', '/explain')[0].url).toMatch(/type=block&id=b1$/);
   });
@@ -1966,7 +1966,7 @@ describe('<App> Today (a server from P5 on)', () => {
   it('on an older server a block opens its form without asking why', async () => {
     vi.useFakeTimers({ now: new Date(2030, 0, 7, 14, 0).getTime(), shouldAdvanceTime: true });
     const server = await renderApp();
-    await userEvent.click(screen.getByTitle(/^Write report/));
+    await userEvent.click(within(screen.getByTitle(/^Write report/)).getByRole('button', { name: 'Write report' }));
     expect(await screen.findByRole('heading', { level: 2, name: 'Edit task' })).toBeInTheDocument();
     expect(calls(server, 'GET', '/explain')).toHaveLength(0);
   });

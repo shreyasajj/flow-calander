@@ -105,7 +105,7 @@ describe('<Calendar> happy paths', () => {
   it('clicking items opens them for editing', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const props = setup();
-    await user.click(screen.getByTitle('Write report (1h)'));
+    await user.click(within(screen.getByTitle('Write report (1h)')).getByRole('button', { name: 'Write report' }));
     // The block clicked comes too, so the form can say why it is there (P5).
     expect(props.onEditTask).toHaveBeenCalledWith(tasks.t1, expect.objectContaining({ id: 'b1' }));
     await user.click(screen.getByTitle('Standup'));
@@ -424,6 +424,38 @@ describe('<Calendar> the day and its type (a server from P4 on)', () => {
     expect(within(menu).getByRole('menuitem', { name: 'Back to usual' })).toBeInTheDocument();
   });
 
+  it('the day-type menu is opened, walked with the arrow keys and closed with Escape', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    installFakeServer({ routes: { 'GET /day-profiles': PROFILES } });
+    setup({ dayInfo: dayInfo(NOW), onDayChanged: vi.fn(), notify: vi.fn() });
+    const trigger = screen.getByRole('button', { name: 'Day type for Thursday 10 January: Usual' });
+    trigger.focus();
+    await user.keyboard('{Enter}');
+    const menu = await screen.findByRole('menu', { name: 'Day type for Thursday 10 January' });
+    const items = await within(menu).findAllByRole('menuitemradio');
+    const names = items.map((i) => i.textContent);
+    const focused = () => document.activeElement.textContent;
+    expect(focused()).toBe('Usual');
+    const from = names.indexOf('Usual');
+    await user.keyboard('{ArrowDown}');
+    expect(focused()).toBe(names[(from + 1) % names.length]);
+    await user.keyboard('{ArrowUp}');
+    expect(focused()).toBe('Usual');
+    await user.keyboard('{End}');
+    expect(focused()).toBe(names[names.length - 1]);
+    await user.keyboard('{ArrowDown}');
+    expect(focused()).toBe(names[0]); // round from the last to the first
+    await user.keyboard('{ArrowUp}');
+    expect(focused()).toBe(names[names.length - 1]);
+    await user.keyboard('{Home}');
+    expect(focused()).toBe(names[0]);
+    await user.keyboard('a'); // any other key does nothing
+    expect(focused()).toBe(names[0]);
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(trigger).toHaveFocus();
+  });
+
   it('the menu is reachable by keyboard and names the day', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     installFakeServer({ routes: { 'GET /day-profiles': PROFILES } });
@@ -634,7 +666,7 @@ describe('<Calendar> breaks, buffers and working hours (a server from P4 on)', (
     expect(items.map((el) => [...el.classList].filter((c) => c.startsWith('joined')).join(' '))).toEqual([
       'joined joined-first', 'joined', 'joined joined-last', '',
     ]);
-    for (const el of items.slice(0, 3)) await user.click(el);
+    for (const el of items.slice(0, 3)) await user.click(within(el).getByRole('button', { name: /Write report|Tax return/ }));
     expect(props.onEditTask.mock.calls.map(([t]) => t.id)).toEqual(['t1', 't2', 't1']);
   });
 
@@ -659,7 +691,7 @@ describe('<Calendar> blocks that may still move (a server from P5 on)', () => {
     const items = [...document.querySelectorAll('.cal-item.block')];
     expect(items.map((el) => el.classList.contains('tentative'))).toEqual([false, true, false, false]);
     expect(items[1]).toHaveAttribute('title', 'Write report (1h) — may still move');
-    fireEvent.click(items[1]);
+    fireEvent.click(within(items[1]).getByRole('button', { name: 'Write report' }));
     expect(props.onEditTask).toHaveBeenCalledWith(taskMap.t1, blocks[1]);
   });
 
