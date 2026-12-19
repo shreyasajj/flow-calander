@@ -453,7 +453,7 @@ describe('<TaskModal> why it does not fit', () => {
 describe('<TaskModal> two devices, one task', () => {
   const task = { id: 't1', title: 'Write report', description: '', project_id: null, priority: 'medium', duration_minutes: 60, min_chunk_minutes: 30, deadline_ts: null, status: 'todo', category: 'work', version: 2 };
   const conflict = (current) => () => new Response(JSON.stringify({ error: 'This task was changed somewhere else', code: 'conflict', current }), { status: 409 });
-  const notice = () => screen.queryByRole('alert');
+  const notice = () => screen.queryAllByRole('alert').find((a) => a.classList.contains('conflict-notice')) ?? null;
   const patches = (server) => server.calls.filter((c) => c.method === 'PATCH').map((c) => c.body);
 
   /** The first save is refused with `current`; the next one goes through. */

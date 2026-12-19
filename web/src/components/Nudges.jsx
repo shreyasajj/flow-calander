@@ -144,7 +144,7 @@ export function Quiet({ until, offer = false, disabled = false, onChanged, now =
       {until == null
         ? <button type="button" className="btn small" disabled={disabled} onClick={() => ask({})}>Quiet until tonight</button>
         : <>Quiet until {fmtWhen(until, now)} · <button type="button" className="link-btn" disabled={disabled} onClick={() => ask({ off: true })}>end</button></>}
-      {note && <span className="hint"> {note}</span>}
+      {note && <span className="hint" role="alert"> {note}</span>}
     </p>
   );
 }
@@ -189,7 +189,7 @@ export function NudgeLine({ coaching, offline = false, now = Date.now(), onAnswe
             )}
             {more > 0 && <button type="button" className="link-btn" onClick={onOpenList}>and {more} more</button>}
           </div>
-          {note && <p className="hint">{note}</p>}
+          {note && <p className="hint" role="alert">{note}</p>}
         </>
       )}
       <Quiet until={coaching?.quiet_until ?? null} disabled={offline} onChanged={onQuiet} now={now} />
@@ -247,7 +247,7 @@ export function NudgeList({ onClose, onCleared, onAnswered, onQuiet }) {
               <Answers nudge={n} small disabled={busy !== null} onAnswer={respond} />
             </div>
           )}
-          {notes[n.id] && <p className="hint">{notes[n.id]}</p>}
+          {notes[n.id] && <p className="hint" role="alert">{notes[n.id]}</p>}
         </div>
       ))}
       {rows.length > 0 && (

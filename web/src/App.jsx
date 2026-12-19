@@ -49,7 +49,7 @@ function Login({ onLogin, auth }) {
         {auth.oidc && (platform.oidcLogin
           ? <button type="button" className="btn primary" onClick={() => platform.oidcLogin().catch((err) => setError(err.message))}>Sign in with Authelia</button>
           : <a className="btn primary" href={apiUrl('/auth/oidc/login')}>Sign in with Authelia</a>)}
-        {auth.oidc && !auth.password && error && <div className="error">{error}</div>}
+        {auth.oidc && !auth.password && error && <div className="error" role="alert">{error}</div>}
         {auth.oidc && !auth.password && <p>Sign in to access your calendar.</p>}
         {(!auth.oidc || auth.password) && <>
           <p>This instance is password protected.</p>
@@ -61,7 +61,7 @@ function Login({ onLogin, auth }) {
             onChange={(e) => setPassword(e.target.value)}
             autoFocus
           />
-          {error && <div className="error">{error}</div>}
+          {error && <div className="error" role="alert">{error}</div>}
           <button type="submit" className="btn primary">Sign in</button>
         </>}
       </form>
@@ -769,12 +769,14 @@ export default function App() {
       </aside>
 
       <main className="main">
-        {offlineSince && (
-          <div className="offline-banner">
-            Offline — showing your plan from {timeAgo(offlineSince)}. Changes need a connection.
-            <button className="btn small" onClick={() => refresh().catch(() => notify('Still offline'))}>Retry</button>
-          </div>
-        )}
+        <div role="status">
+          {offlineSince && (
+            <div className="offline-banner">
+              Offline — showing your plan from {timeAgo(offlineSince)}. Changes need a connection.
+              <button className="btn small" onClick={() => refresh().catch(() => notify('Still offline'))}>Retry</button>
+            </div>
+          )}
+        </div>
         {(shown === 'calendar' || shown === 'today') && dayInfo?.shape.offer && !offlineSince && (
           <div className="offer-card" role="region" aria-label="Day shape">
             <p>Flow can shape your day: 2½-hour sessions, 45-minute breaks, 65% of personal time planned, nothing after 23:30.</p>
@@ -1013,7 +1015,8 @@ export default function App() {
       )}
       {/* After a change this page made that can be taken back (a server from 6a on): "… · Undo". */}
       <UndoBar onUndone={undone} />
-      {toast && <div className="toast">{toast}</div>}
+      {/* The toast says what happened without a tap asking; its region is there before its words. */}
+      <div className="toast-region" role="status">{toast && <div className="toast">{toast}</div>}</div>
     </div>
   );
 }

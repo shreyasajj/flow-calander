@@ -461,13 +461,13 @@ export function TaskModal({
                 <label>
                   Waiting on
                   <input ref={waitingRef} aria-label="Waiting on" value={form.waiting_on} maxLength={120} placeholder="Who or what" onChange={(e) => set('waiting_on', e.target.value)} />
-                  {fieldErrors.waiting_on && <span className="error">{fieldErrors.waiting_on}</span>}
+                  {fieldErrors.waiting_on && <span className="error" role="alert">{fieldErrors.waiting_on}</span>}
                 </label>
                 {form.waiting_on.trim() && (
                   <label>
                     Ask me on
                     <input type="datetime-local" aria-label="Ask me on" value={form.follow_up} onChange={(e) => set('follow_up', e.target.value)} />
-                    {fieldErrors.follow_up_ts && <span className="error">{fieldErrors.follow_up_ts}</span>}
+                    {fieldErrors.follow_up_ts && <span className="error" role="alert">{fieldErrors.follow_up_ts}</span>}
                   </label>
                 )}
                 <label>
@@ -476,7 +476,7 @@ export function TaskModal({
                     <option value="">–</option>
                     {afterChoices(taskMap, task?.id, task?.project_id ?? form.project_id, form.after_task_id).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
                   </select>
-                  {fieldErrors.after_task_id && <span className="error">{fieldErrors.after_task_id}</span>}
+                  {fieldErrors.after_task_id && <span className="error" role="alert">{fieldErrors.after_task_id}</span>}
                 </label>
               </div>
             )}
@@ -491,7 +491,7 @@ export function TaskModal({
             </select>
           </label>
         )}
-        {error && <div className="error">{error}</div>}
+        {error && <div className="error" role="alert">{error}</div>}
         <div className="modal-actions">
           {task && <button type="button" className="btn danger" onClick={remove}>Delete</button>}
           {/* A server with focus sessions (6b): an open task not already running can be started from here. */}
@@ -620,7 +620,7 @@ function PlaceNotice({ title, place, event, onDone }) {
         {place.said && <p className="hint ok">{place.said}</p>}
         {place.offer && <p><button type="button" className="link-btn" disabled={busy} onClick={useForEvery}>{place.offer}</button></p>}
         {place.learned && <p><button type="button" className="link-btn" disabled={busy} onClick={onlyThis}>Only this event</button></p>}
-        {error && <div className="error">{error}</div>}
+        {error && <div className="error" role="alert">{error}</div>}
         <div className="modal-actions">
           <span className="spacer" />
           <button type="button" className="btn primary" onClick={onDone}>Done</button>
@@ -690,7 +690,7 @@ function SyncedEventModal({ event, onClose, onSaved, onChanged, dayAware = false
             onRemembered={ownWay ? () => send({ travel_set: false }) : undefined}
           />
           <p className="hint">Flow keeps this for this event even when the calendar it comes from updates it</p>
-          {error && <div className="error">{error}</div>}
+          {error && <div className="error" role="alert">{error}</div>}
           <div className="modal-actions">
             <span className="spacer" />
             <button type="button" className="btn" onClick={onClose}>Close</button>
@@ -984,7 +984,7 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
             ))}
           </div>
         </label>
-        {error && <div className="error">{error}</div>}
+        {error && <div className="error" role="alert">{error}</div>}
         <div className="modal-actions">
           {event && <button type="button" className="btn danger" onClick={() => remove(false)}>{inSeries ? 'Delete this one' : 'Delete'}</button>}
           {inSeries && <button type="button" className="btn danger" onClick={() => remove(true)}>Delete all repeats</button>}
@@ -1044,7 +1044,7 @@ function NoteRow({ note, onChanged }) {
           </>
         )}
       </span>
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
     </li>
   );
 }
@@ -1091,7 +1091,7 @@ function Notes({ subject, focus }) {
       <div className="inline-row">
         <button type="button" className="btn small" disabled={busy || !text.trim()} onClick={keep}>Keep</button>
       </div>
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
       {failedToLoad && <p className="hint">Couldn't load the notes</p>}
       {notes?.length === 0 && <p className="hint">No notes. A note left when stopping is kept here word for word.</p>}
       {notes?.length > 0 && <ul>{notes.map((n) => <NoteRow key={`${n.id}:${n.text}`} note={n} onChanged={load} />)}</ul>}
@@ -1199,7 +1199,7 @@ export function ProjectModal({ project, onClose, onSaved, canProjects = false, f
             </label>
           </>
         )}
-        {error && <div className="error">{error}</div>}
+        {error && <div className="error" role="alert">{error}</div>}
         <div className="modal-actions">
           {project && <button type="button" className="btn danger" onClick={remove}>Delete</button>}
           <span className="spacer" />

@@ -65,3 +65,36 @@ describe('the page from the keyboard: a scan of web/src', () => {
     expect(missing).toEqual([]);
   });
 });
+
+describe('the live regions of the page are kept (A4)', () => {
+  // Each file's statuses (polite: what appears by itself) and alerts (a refusal or an error after a tap),
+  // at least as many as when A4 was built: Today's seven, the undo line, the toast, the offline banner,
+  // a session's own line, the why of a nudge, and the rest. A region taken away fails here.
+  const KEPT = {
+    'App.jsx': { status: 2, alert: 2 },
+    'components/Today.jsx': { status: 7, alert: 0 },
+    'components/UndoBar.jsx': { status: 1, alert: 0 },
+    'components/Session.jsx': { status: 1, alert: 1 },
+    'components/Nudges.jsx': { status: 1, alert: 3 },
+    'components/Reach.jsx': { status: 3, alert: 4 },
+    'components/Settings.jsx': { status: 2, alert: 6 },
+    'components/DayShape.jsx': { status: 1, alert: 1 },
+    'components/Loops.jsx': { status: 1, alert: 0 },
+    'components/Projects.jsx': { status: 1, alert: 0 },
+    'components/Modals.jsx': { status: 0, alert: 11 },
+    'components/Home.jsx': { status: 0, alert: 6 },
+    'components/Remembered.jsx': { status: 0, alert: 3 },
+    'components/Voice.jsx': { status: 0, alert: 1 },
+  };
+  it.each(Object.entries(KEPT))('%s keeps its statuses and alerts', (file, kept) => {
+    const text = sources.find(([f]) => f === file)[1];
+    expect({ status: (text.match(/role="status"/g) ?? []).length >= kept.status, alert: (text.match(/role="alert"/g) ?? []).length >= kept.alert }).toEqual({ status: true, alert: true });
+  });
+
+  it('an error drawn after a tap is an alert', () => {
+    // Every element with the class "error" says so, but a feed's last failed sync, which is a line of
+    // its row, read when Settings is opened.
+    const silent = sources.flatMap(([file, text]) => text.split('\n').filter((l) => /className="error"/.test(l) && !/role="alert"/.test(l) && !/Last sync failed/.test(l)).map((l) => `${file}: ${l.trim()}`));
+    expect(silent).toEqual([]);
+  });
+});

@@ -75,7 +75,7 @@ function ItemForm({ item, onSaved, onCancel }) {
     <label className="home-field">
       {label}
       {input}
-      {errors.byField[key] && <span className="error">{errors.byField[key]}</span>}
+      {errors.byField[key] && <span className="error" role="alert">{errors.byField[key]}</span>}
     </label>
   );
   return (
@@ -100,7 +100,7 @@ function ItemForm({ item, onSaved, onCancel }) {
         <button type="button" className="btn small primary" disabled={busy} onClick={save}>Save</button>
         <button type="button" className="link-btn" onClick={onCancel}>Cancel</button>
       </span>
-      {errors.general && <div className="error">{errors.general}</div>}
+      {errors.general && <div className="error" role="alert">{errors.general}</div>}
     </div>
   );
 }
@@ -141,12 +141,12 @@ function Starter({ starter, onAdded }) {
             <label className="home-tick"><input type="checkbox" checked={on[i]} onChange={(e) => setOn((all) => all.map((x, j) => (j === i ? e.target.checked : x)))} />{r.name}</label>
             <span className="hint">{`${everyWords(r.every_days)} · ${fmtMinutes(r.minutes)}`}</span>
             {/* Whatever a field of this row was refused for (a name kept meanwhile on another device: review L2). */}
-            {Object.entries(errors.byField).filter(([key]) => key.startsWith(`${i}.`)).map(([key, words]) => <span key={key} className="error">{words}</span>)}
+            {Object.entries(errors.byField).filter(([key]) => key.startsWith(`${i}.`)).map(([key, words]) => <span key={key} className="error" role="alert">{words}</span>)}
           </li>
         ))}
       </ul>
       <button type="button" className="btn primary" disabled={busy || !chosen.length} onClick={add}>Add these</button>
-      {errors.general && <div className="error">{errors.general}</div>}
+      {errors.general && <div className="error" role="alert">{errors.general}</div>}
     </div>
   );
 }
@@ -175,7 +175,7 @@ function Budget({ load, budget, onSaved }) {
           <button type="button" className="btn small" onClick={save}>Save budget</button>
         </span>
       )}
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
     </div>
   );
 }
@@ -228,7 +228,7 @@ export default function Home({ refresh, changed = 0 }) {
           ))}
         </ul>
       )}
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
       {editing === 'new' ? <ItemForm item={null} onSaved={saved} onCancel={() => setEditing(null)} /> : <button type="button" className="btn" onClick={() => setEditing('new')}>Add</button>}
     </div>
   );

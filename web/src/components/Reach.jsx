@@ -63,7 +63,7 @@ function Relay({ notify }) {
           </div>
         )
         : <button type="button" className="btn" onClick={make}>Make a token for the buttons</button>}
-      {note && <p className="error">{note}</p>}
+      {note && <p className="error" role="alert">{note}</p>}
       <pre className="secret-line" aria-label="The YAML for Home Assistant">{yaml}</pre>
       <button type="button" className="btn" onClick={() => copy(yaml, notify)}>Copy the YAML</button>
     </div>
@@ -126,7 +126,7 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
     return (
       <section aria-labelledby="settings-reach">
         <h2 id="settings-reach" tabIndex={-1}>When Flow is closed</h2>
-        <p className="error">Couldn't load how Flow reaches you.</p>
+        <p className="error" role="alert">Couldn't load how Flow reaches you.</p>
       </section>
     );
   }
@@ -191,7 +191,7 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
     <section className="reach" aria-labelledby="settings-reach">
       <h2 id="settings-reach" tabIndex={-1}>When Flow is closed</h2>
       <p className="reach-state" role="status">Home Assistant: {describeReach(ha)}</p>
-      {stale && <p className="error">{STALE}</p>}
+      {stale && <p className="error" role="alert">{STALE}</p>}
       <p className="hint">Flow can reach your phone through Home Assistant when Flow itself is closed.</p>
       <div className="form-grid">
         <label>
@@ -294,7 +294,7 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
           </button>
         </div>
       )}
-      {note && <p className="error">{note}</p>}
+      {note && <p className="error" role="alert">{note}</p>}
     </section>
   );
 }

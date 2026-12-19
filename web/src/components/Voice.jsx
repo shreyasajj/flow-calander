@@ -504,7 +504,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
       {held && onCaptured && (
         <p className="hint">Shared with Flow and kept on this device. Closing saves it to your inbox; Discard throws it away.</p>
       )}
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
       <div className="modal-actions">
         <span className="spacer" />
         <button className="btn" onClick={held && onCaptured ? discard : close}>{held && onCaptured ? 'Discard' : 'Cancel'}</button>

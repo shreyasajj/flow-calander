@@ -59,7 +59,7 @@ function Field({ label, type, step, value, placeholder, onChange, error, onDefau
         <input type={type} step={step} value={value} placeholder={placeholder} aria-invalid={error ? 'true' : undefined} onChange={(e) => onChange(e.target.value)} />
       </label>
       {onDefault}
-      {error && <span className="error">{errorWords(error)}</span>}
+      {error && <span className="error" role="alert">{errorWords(error)}</span>}
     </div>
   );
 }

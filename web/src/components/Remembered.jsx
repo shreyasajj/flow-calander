@@ -77,7 +77,7 @@ function MemoryRow({ memory, projects, onChanged }) {
           )}
         </div>
       )}
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
     </li>
   );
 }
@@ -156,9 +156,9 @@ export default function Remembered({ projects = [], focusAdd = false, changed = 
       <div className="inline-row">
         <button type="button" className="btn small" disabled={busy || !text.trim()} onClick={add}>Remember</button>
       </div>
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
       <input type="search" aria-label="Find" placeholder="Find…" value={query} onChange={(e) => setQuery(e.target.value)} />
-      {searchError && <div className="error">{searchError}</div>}
+      {searchError && <div className="error" role="alert">{searchError}</div>}
       {failedToLoad && <p className="hint">Couldn't load what is remembered.</p>}
       {found?.memories.length === 0 && <p className="hint">Nothing remembered matches that.</p>}
       {found === null && page?.memories.length === 0 && <p className="hint">Nothing remembered yet. Say or type “remember that …”, or write it here.</p>}

@@ -45,7 +45,7 @@ function HoursSection({ id, title, hint, hours, setDay, overnight = false, refus
           ) : (
             <span className="hint">Off</span>
           )}
-          {refused.includes(key) && <span className="error">Flow can't use these times</span>}
+          {refused.includes(key) && <span className="error" role="alert">Flow can't use these times</span>}
         </div>
       ))}
     </section>
@@ -393,7 +393,7 @@ function IntegrationsSection({ auth, notify, canSignals = false }) {
   return (
     <section aria-labelledby="settings-integrations">
       <h2 id="settings-integrations" tabIndex={-1}>Home Assistant and other voice devices</h2>
-      {state === 'failed' && <p className="error">Couldn't load tokens</p>}
+      {state === 'failed' && <p className="error" role="alert">Couldn't load tokens</p>}
       {state === 'ready' && auth?.required === false && <p className="hint warn">{OPEN_SERVER}</p>}
       {state === 'ready' && auth?.required !== false && (
         <>
@@ -422,7 +422,7 @@ function IntegrationsSection({ auth, notify, canSignals = false }) {
               Name
               <input value={name} onChange={(e) => setName(e.target.value)} required />
             </label>
-            {error && <div className="error">{error}</div>}
+            {error && <div className="error" role="alert">{error}</div>}
             <div className="inline-row">
               <button type="submit" className="btn primary" disabled={busy}>Create token</button>
             </div>
@@ -469,7 +469,7 @@ function OwnAddress({ source, notify, saved }) {
         <input value={value} placeholder="found from the calendar; or none" onChange={(e) => setValue(e.target.value)} />
       </label>
       <button type="submit" className="btn">Save address</button>
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
     </form>
   );
 }
@@ -601,7 +601,7 @@ function SourcesSection({ notify, refresh }) {
             </label>
           </>
         )}
-        {error && <div className="error">{error}</div>}
+        {error && <div className="error" role="alert">{error}</div>}
         <div className="inline-row">
           <button type="submit" className="btn primary" disabled={busy}>{busy ? 'Importing…' : 'Add & import'}</button>
         </div>
@@ -678,7 +678,7 @@ function BuddiesSection({ buddies, refresh, notify }) {
           Shared secret (leave empty to generate)
           <input value={form.secret} onChange={(e) => setForm({ ...form, secret: e.target.value })} />
         </label>
-        {error && <div className="error">{error}</div>}
+        {error && <div className="error" role="alert">{error}</div>}
         <div className="inline-row">
           <button type="submit" className="btn primary">Add buddy</button>
         </div>

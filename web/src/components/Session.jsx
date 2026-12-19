@@ -250,7 +250,7 @@ export default function Session({ session, ended, now, asOf, onChanged, readOnly
         </div>
       )}
       {why && (
-        <div className="session-refusal" role="status">
+        <div className="session-refusal" role="alert">
           <p>{why.said}</p>
           {why.fits && <button type="button" className="btn small" disabled={busy} onClick={() => extend(why.fits)}>+{why.fits} min</button>}
           {costsAHardDate(refused) && <button type="button" className="link-btn" disabled={busy} onClick={() => extend(session.step_minutes, true)}>Extend anyway</button>}

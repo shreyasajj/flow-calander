@@ -117,6 +117,12 @@ const MIN = 60 * 1000;
 const sidebar = () => within(document.querySelector('.sidebar'));
 const bottomNav = () => within(document.querySelector('.bottom-nav'));
 const dialog = (title) => screen.queryByRole('heading', { level: 2, name: title });
+/** The undo line: a status, among the page's others (the toast's, the offline banner's). */
+const undoLine = () => waitFor(() => {
+  const line = screen.getAllByRole('status').find((s) => s.classList.contains('undo-bar'));
+  expect(line).toBeDefined();
+  return line;
+});
 const calls = (server, method, path) => server.calls.filter((c) => c.method === method && c.path === path);
 
 async function renderApp(opts) {
@@ -1992,7 +1998,7 @@ describe('<App> taking a change back (a server from 6a on)', () => {
     } });
     await openTasks();
     await userEvent.click(within(screen.getByText('Write report').closest('.task-row')).getByTitle('Complete'));
-    const line = await screen.findByRole('status');
+    const line = await undoLine();
     expect(line).toHaveTextContent('‘Write report’ marked done · Undo');
     const loads = calls(server, 'GET', '/tasks').length;
     await userEvent.click(within(line).getByRole('button', { name: 'Undo' }));
@@ -2759,7 +2765,7 @@ describe('<App> Remembered (a server from 9a on, can.memory)', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'Remembered' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(screen.queryByText('The stopcock is under the sink.')).toBeNull());
-    await userEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' }));
+    await userEvent.click(within(await undoLine()).getByRole('button', { name: 'Undo' }));
     expect(await screen.findByText('The stopcock is under the sink.')).toBeInTheDocument();
     expect(server.calls.filter((c) => c.path === '/journal/j1/undo')).toHaveLength(1);
   });
@@ -2819,7 +2825,7 @@ describe('<App> at home and a tired day on Today (a server from Phase 10 on, can
     render(<App />);
     await userEvent.click(await screen.findByRole('checkbox', { name: 'Trash · 5 min' }));
     await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Trash · 5 min' })).toBeNull());
-    await userEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' }));
+    await userEvent.click(within(await undoLine()).getByRole('button', { name: 'Undo' }));
     expect(await screen.findByRole('checkbox', { name: 'Trash · 5 min' })).toBeInTheDocument();
     expect(server.calls.filter((c) => c.path === '/journal/j1/undo')).toHaveLength(1);
   });
@@ -2871,7 +2877,7 @@ describe('<App> at home and a tired day on Today (a server from Phase 10 on, can
     await userEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(await screen.findByRole('button', { name: 'Add these' })).toBeInTheDocument();
     await waitFor(() => expect(server.calls.filter((c) => c.path === '/today').length).toBeGreaterThan(todayReads));
-    await userEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' }));
+    await userEvent.click(within(await undoLine()).getByRole('button', { name: 'Undo' }));
     expect(await screen.findByRole('button', { name: 'Kitchen' })).toBeInTheDocument();
   });
 

@@ -475,7 +475,7 @@ describe('<EventModal> two devices, one event', () => {
     render(<EventModal event={mine} onClose={vi.fn()} onSaved={vi.fn()} />);
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Conflict')).toBeInTheDocument();
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryAllByRole('alert').filter((a) => a.classList.contains('conflict-notice'))).toEqual([]);
   });
 });
 
