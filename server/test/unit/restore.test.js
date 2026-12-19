@@ -245,5 +245,11 @@ test('run as a command: the data dir from DATA_DIR, the lines on its output, its
   assert.match(out, /Start Flow\.\n$/);
   assert.equal(titleIn(path.join(dir, 'data')), 'Yesterday');
   assert.throws(() => execFileSync(process.execPath, [SCRIPT], { env, stdio: 'pipe' }), (e) => e.status === 2 && /Give the path/.test(String(e.stderr)));
+  // With neither a data directory nor DATA_DIR: no guess, exit 2, and nothing is made.
+  const { DATA_DIR, ...bare } = env;
+  void DATA_DIR;
+  assert.throws(() => execFileSync(process.execPath, [SCRIPT, copy], { env: bare, cwd: dir, stdio: 'pipe' }), (e) => e.status === 2
+    && String(e.stderr) === 'Give the path of a copy to put back: node server/scripts/restore.mjs <copy of flow.db> [data directory]. Name the data directory (the folder that holds flow.db), or set DATA_DIR.\n');
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['copy.db', 'data']);
   void NODE_TEST_CONTEXT;
 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Puts a copy of Flow's database back (Phase 14, B2), with the server stopped:
-//   node server/scripts/restore.mjs <copy> [data dir]          (data dir: DATA_DIR, then /data)
+//   node server/scripts/restore.mjs <copy> [data dir]          (data dir: the second argument, then DATA_DIR)
 // The copy, with the -wal beside it if there is one, is copied to flow.db.restoring in the data dir,
 // its changes merged and checked there; the copy itself is never opened, so nothing is written beside
 // it. Only a copy that checks goes on: what it replaces (flow.db and the -wal and -shm beside it) is
@@ -17,6 +17,7 @@ import { MIGRATIONS } from '../src/migrations/index.js';
 
 const FILES = ['flow.db', 'flow.db-wal', 'flow.db-shm'];
 const USAGE = 'Give the path of a copy to put back: node server/scripts/restore.mjs <copy of flow.db> [data directory].';
+const NO_DIR = `${USAGE} Name the data directory (the folder that holds flow.db), or set DATA_DIR.`;
 const NOT_WHOLE = 'That file is not a whole Flow database. Nothing was changed.';
 
 /**
@@ -45,6 +46,8 @@ function checkStaged(staging, open) {
  */
 export function restore(copy, dataDir, { now = Date.now(), latest = MIGRATIONS.length, put = fs.copyFileSync, rename = fs.renameSync, open = (file) => new Database(file) } = {}) {
   if (!copy) return { code: 2, lines: [USAGE] };
+  // No guess: the server's own default (./data) depends on where it was started.
+  if (!dataDir) return { code: 2, lines: [NO_DIR] };
   if (!fs.statSync(copy, { throwIfNoEntry: false })?.isFile()) return { code: 2, lines: [NOT_WHOLE] };
   const target = path.join(dataDir, 'flow.db');
   const staging = `${target}.restoring`;
@@ -104,7 +107,7 @@ export function restore(copy, dataDir, { now = Date.now(), latest = MIGRATIONS.l
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { code, lines } = restore(process.argv[2], process.argv[3] || process.env.DATA_DIR || '/data');
+  const { code, lines } = restore(process.argv[2], process.argv[3] || process.env.DATA_DIR);
   (code === 0 ? console.log : console.error)(lines.join('\n'));
   process.exitCode = code;
 }

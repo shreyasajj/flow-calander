@@ -242,6 +242,8 @@ Without Docker, from the repository, with the server stopped:
 node server/scripts/restore.mjs /path/to/data/backups/flow-daily-2030-03-04.db /path/to/data
 ```
 
+The second argument is the data directory (the folder that holds `flow.db`). Without it the command reads `DATA_DIR` (the image sets `DATA_DIR=/data`); with neither it guesses nothing, says so and exits 2.
+
 It prints three lines (what was put in place, where the database it replaced went, "Start Flow.") and exits 0; it exits 2 with one sentence when there is nothing to do, and 1 when the copy could not be put in place (a full disk, for one), with the database that was there left or put back where it was. Anything added after the copy was taken is not in it. Tried only on test files of made-up rows (the restore drill, `server/test/component/restore-drill.test.js`), never on your database.
 
 ### Your data
