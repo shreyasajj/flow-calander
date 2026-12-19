@@ -125,17 +125,95 @@ test('a second restore keeps the first one\'s moved files, also in the same mill
   assert.match(second.lines[1], /-2\.$/);
 });
 
-test('rule 6: the copy step fails: the old files are back where they were', () => {
+test('rule 6: putting the checked copy in place fails: the old files are back where they were', () => {
   const dir = temp();
   const data = path.join(dir, 'data');
   const { db } = live(data, 'Mine');
   const before = Object.fromEntries(['flow.db', 'flow.db-wal', 'flow.db-shm'].map((f) => [f, fs.readFileSync(path.join(data, f))]));
-  const out = restore(database(path.join(dir, 'copy.db'), 'Yesterday'), data, { now: NOW, put: (from, to) => { fs.writeFileSync(to, 'half'); throw Object.assign(new Error('full'), { code: 'ENOSPC' }); } });
+  const rename = (from, to) => {
+    if (to === path.join(data, 'flow.db')) throw Object.assign(new Error('full'), { code: 'EIO' });
+    fs.renameSync(from, to);
+  };
+  const out = restore(database(path.join(dir, 'copy.db'), 'Yesterday'), data, { now: NOW, rename });
   assert.deepEqual(out, { code: 1, lines: ['The copy could not be put in place. The database that was there is back where it was. Nothing else was changed.'] });
   // Compared before the crashed handle is closed: closing it merges its -wal into flow.db.
   for (const [f, b] of Object.entries(before)) assert.ok(fs.readFileSync(path.join(data, f)).equals(b), f);
   assert.deepEqual(fs.readdirSync(path.join(data, 'restored-over')), []);
+  assert.deepEqual(fs.readdirSync(data).sort(), ['flow.db', 'flow.db-shm', 'flow.db-wal', 'restored-over']);
   db.close();
+});
+
+test('the copy step fails (a full disk): one sentence, exit 1, nothing was changed', () => {
+  const dir = temp();
+  const data = path.join(dir, 'data');
+  const { db } = live(data, 'Mine');
+  const listed = () => fs.readdirSync(data).sort().map((f) => [f, fs.readFileSync(path.join(data, f))]);
+  const before = listed();
+  const full = () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); };
+  const copy = database(path.join(dir, 'copy.db'), 'Yesterday');
+  assert.deepEqual(restore(copy, data, { now: NOW, put: (from, to) => { fs.writeFileSync(to, 'half'); full(); } }), { code: 1, lines: ['The copy could not be put in place. Nothing was changed.'] });
+  assert.deepEqual(listed(), before);
+  // Full while the -wal's changes are merged into the staged file: the same.
+  const open = (file) => ({ pragma: () => { throw Object.assign(new Error('full'), { code: 'SQLITE_FULL' }); }, close: () => {}, file });
+  assert.deepEqual(restore(copy, data, { now: NOW, open }), { code: 1, lines: ['The copy could not be put in place. Nothing was changed.'] });
+  assert.deepEqual(listed(), before);
+  // Into a directory that was not there: it is not left behind.
+  assert.equal(restore(copy, path.join(dir, 'new', 'data'), { now: NOW, put: full }).code, 1);
+  assert.ok(!fs.existsSync(path.join(dir, 'new')));
+  db.close();
+});
+
+test('a file left half-staged by an earlier run is replaced, and nothing staged is left after', () => {
+  const dir = temp();
+  const data = path.join(dir, 'data');
+  fs.mkdirSync(data);
+  for (const f of ['flow.db.restoring', 'flow.db.restoring-wal', 'flow.db.restoring-shm']) fs.writeFileSync(path.join(data, f), 'half');
+  assert.equal(restore(database(path.join(dir, 'copy.db'), 'Yesterday'), data, { now: NOW }).code, 0);
+  assert.deepEqual(fs.readdirSync(data).sort(), ['flow.db']);
+  assert.equal(titleIn(data), 'Yesterday');
+});
+
+test('a copy with unmerged changes beside it (-wal) is put back with them', () => {
+  const dir = temp();
+  const running = path.join(dir, 'running');
+  fs.mkdirSync(running);
+  const db = new Database(path.join(running, 'flow.db'));
+  db.pragma('journal_mode = WAL');
+  upgrade(db);
+  db.pragma('wal_checkpoint(TRUNCATE)');
+  db.pragma('wal_autocheckpoint = 0');
+  db.prepare('INSERT INTO tasks (id, title, created_at) VALUES (?, ?, 1)').run('t1', 'After the last checkpoint');
+  const cold = path.join(dir, 'cold');
+  fs.mkdirSync(cold);
+  for (const f of ['flow.db', 'flow.db-wal']) fs.copyFileSync(path.join(running, f), path.join(cold, f));
+  db.close();
+  const listed = () => fs.readdirSync(cold).sort().map((f) => [f, fs.readFileSync(path.join(cold, f))]);
+  const before = listed();
+  const out = restore(path.join(cold, 'flow.db'), path.join(dir, 'data'), { now: NOW });
+  assert.equal(out.code, 0, out.lines.join(' '));
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'data')).sort(), ['flow.db'], 'the changes are merged into flow.db; nothing staged is left');
+  assert.equal(titleIn(path.join(dir, 'data')), 'After the last checkpoint');
+  assert.deepEqual(listed(), before, 'the copy is never opened: nothing is written beside it');
+});
+
+test('when the copy step runs, the database that was there is still in place', () => {
+  const dir = temp();
+  const data = path.join(dir, 'data');
+  const old = database(path.join(fs.mkdirSync(data, { recursive: true }) ?? data, 'flow.db'), 'Mine');
+  const oldBytes = fs.readFileSync(old);
+  const copy = database(path.join(dir, 'copy.db'), 'Yesterday');
+  let seen = null;
+  const out = restore(copy, data, {
+    now: NOW,
+    put: (from, to) => {
+      seen = { to, inPlace: fs.existsSync(old) && fs.readFileSync(old).equals(oldBytes) };
+      fs.copyFileSync(from, to);
+    },
+  });
+  assert.equal(out.code, 0, out.lines.join(' '));
+  assert.ok(seen.inPlace, 'flow.db is the old database while the copy is written');
+  assert.notEqual(path.basename(seen.to), 'flow.db', 'the copy is not written over flow.db');
+  assert.equal(titleIn(data), 'Yesterday');
 });
 
 test('into an empty directory: nothing is moved, and it says there was none', () => {
@@ -145,16 +223,18 @@ test('into an empty directory: nothing is moved, and it says there was none', ()
   assert.ok(!fs.existsSync(path.join(dir, 'fresh', 'restored-over')));
 });
 
-test('a copy over the size read in memory is checked from a temporary copy of it, schema and all', () => {
+test('a copy of any size is checked whole from its staged file, schema and all; a refused one leaves no directory made', () => {
   const dir = temp();
   const copy = database(path.join(dir, 'copy.db'), 'Large');
-  assert.equal(restore(copy, path.join(dir, 'a'), { now: NOW, maxBytes: 1024 }).code, 0);
+  assert.equal(restore(copy, path.join(dir, 'a'), { now: NOW }).code, 0);
   const newer = database(path.join(dir, 'newer.db'), 'Newer', { schema: MIGRATIONS.length + 1 });
-  assert.match(restore(newer, path.join(dir, 'b'), { now: NOW, maxBytes: 1024 }).lines[0], /newer Flow/);
+  assert.match(restore(newer, path.join(dir, 'b'), { now: NOW }).lines[0], /newer Flow/);
   const other = new Database(path.join(dir, 'other.db'));
   other.exec('CREATE TABLE notes (id INTEGER)');
   other.close();
-  assert.equal(restore(path.join(dir, 'other.db'), path.join(dir, 'c'), { now: NOW, maxBytes: 1 }).code, 2);
+  assert.equal(restore(path.join(dir, 'other.db'), path.join(dir, 'c'), { now: NOW }).code, 2);
+  assert.equal(restore(dir, path.join(dir, 'd'), { now: NOW }).code, 2, 'a directory is not a copy');
+  assert.ok(['b', 'c', 'd'].every((d) => !fs.existsSync(path.join(dir, d))));
 });
 
 test('run as a command: the data dir from DATA_DIR, the lines on its output, its exit code', () => {

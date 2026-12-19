@@ -1782,8 +1782,13 @@ export const MUTATIONS = {
   },
   'P14 RS-2 a copy of a newer schema is accepted': {
     file: 'restore.test.js',
-    edits: [['scripts/restore.mjs', '  if (checked.schema > latest) return', '  if (false) return']],
+    edits: [['scripts/restore.mjs', '    : checked.schema > latest ?', '    : false ?']],
     must: ['rule 2: a file that is not a Flow database, or one of a newer schema, is refused and nothing is touched'],
+  },
+  'P14 RS-3 the copy\'s -wal is not taken': {
+    file: 'restore.test.js',
+    edits: [['scripts/restore.mjs', "    if (fs.statSync(`${copy}-wal`, { throwIfNoEntry: false })?.size > 0) fs.copyFileSync(`${copy}-wal`, `${staging}-wal`);\n", '']],
+    must: ['a copy with unmerged changes beside it (-wal) is put back with them'],
   },
   'P14 X-1 calendar_sources.password is exported': {
     file: 'export.test.js',

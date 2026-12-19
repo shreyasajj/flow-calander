@@ -226,7 +226,7 @@ Flow copies its database once a day, by itself. At the first pass after the day 
 
 ### Restore
 
-One command puts a copy back, with Flow stopped. It checks the copy first (a file that is not a whole Flow database, or one from a newer Flow, is refused and nothing is touched), moves what it replaces (`flow.db` and the `-wal` and `-shm` beside it) to `restored-over/<time>/` in the data directory, never deleting it, and copies the copy to `flow.db`. The copy itself stays where it is.
+One command puts a copy back, with Flow stopped. It first copies the copy, with the `-wal` beside it if there is one, to `flow.db.restoring` in the data directory and checks it there, the changes in that `-wal` merged in (a file that is not a whole Flow database, or one from a newer Flow, is refused, and the data directory is left as it was). Only then does it move what it replaces (`flow.db` and the `-wal` and `-shm` beside it) to `restored-over/<time>/` in the data directory, never deleting it, and rename the checked file to `flow.db`. The copy itself stays where it is and is never opened, so nothing is written beside it. To undo a restore, run the same command on `restored-over/<time>/flow.db`; the changes still in the `-wal` beside it are taken too.
 
 With Docker (not tried here; the command is the same script inside the image):
 
@@ -242,7 +242,7 @@ Without Docker, from the repository, with the server stopped:
 node server/scripts/restore.mjs /path/to/data/backups/flow-daily-2030-03-04.db /path/to/data
 ```
 
-It prints three lines (what was put in place, where the database it replaced went, "Start Flow.") and exits 0; it exits 2 with one sentence when there is nothing to do, and 1, with the database that was there put back, when the copy could not be put in place. Anything added after the copy was taken is not in it. Tried only on test files of made-up rows (the restore drill, `server/test/component/restore-drill.test.js`), never on your database.
+It prints three lines (what was put in place, where the database it replaced went, "Start Flow.") and exits 0; it exits 2 with one sentence when there is nothing to do, and 1 when the copy could not be put in place (a full disk, for one), with the database that was there left or put back where it was. Anything added after the copy was taken is not in it. Tried only on test files of made-up rows (the restore drill, `server/test/component/restore-drill.test.js`), never on your database.
 
 ### Your data
 

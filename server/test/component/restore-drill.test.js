@@ -153,10 +153,33 @@ test('back up, restore into a fresh directory and over a damaged one, start, com
   try {
     await ticked(server, before);
     assert.deepEqual(await readAll(server), before);
+    // A change made after the restore, still in the -wal when the server stops.
+    const r = await server.api('/tasks', { method: 'POST', body: { title: 'Made after the restore', duration_minutes: 15 } });
+    assert.ok(r.status < 300, JSON.stringify(r.data));
+    await quiet(server);
   } finally {
     await server.stop();
   }
   assert.deepEqual(fs.readdirSync(path.join(fresh, 'backups')).filter((n) => n.startsWith('flow-pre-')), [], 'no flow-pre copy');
+
+  // 3b. The undo of a restore: restored again over that directory, then put back from restored-over/;
+  // the change made after the last checkpoint, only in the -wal beside it, comes back with it.
+  const titles = (file) => {
+    const bytes = fs.readFileSync(file);
+    bytes[18] = 1;
+    bytes[19] = 1;
+    const db = new Database(bytes, { readonly: true });
+    try {
+      return db.prepare('SELECT title FROM tasks').all().map((t) => t.title);
+    } finally {
+      db.close();
+    }
+  };
+  assert.ok(!titles(path.join(fresh, 'flow.db')).includes('Made after the restore'), 'the change is after the last checkpoint, only in the -wal');
+  const over = restoreInto(copyPath, fresh).match(/The database it replaced is in (.*)\.\n/)[1];
+  assert.ok(fs.statSync(path.join(over, 'flow.db-wal')).size > 0, 'the -wal was moved aside with it');
+  restoreInto(path.join(over, 'flow.db'), fresh);
+  assert.ok(titles(path.join(fresh, 'flow.db')).includes('Made after the restore'), 'the undo brings the change back');
 
   // 4. Over a damaged one: another database with a -wal of unmerged changes beside it.
   const damaged = path.join(root, 'damaged');
