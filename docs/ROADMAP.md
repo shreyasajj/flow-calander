@@ -342,6 +342,8 @@ None of these is built. Each waits for one number read from the owner's own data
 | 9 | Learned session length and transition gaps (R-14-05, R-03-02, R-22-02) | At least 12 sessions the owner stopped (not ended by marking the task done, which is counted apart as `ended_by_done`), uninterrupted, in 28 days, whose median is under 70% or over 130% of the stated focus length (`session_length`); transition gaps have no observable and stay Challenged |
 | 10 | Preference suggestions, routines learned from behaviour (R-22-07, R-07-07, R-09-07, R-10-07) | `session_length` or `margin_at_cap` fired |
 | 11 | Repeated displacement, repeated relaxation, rest counted as planned (R-11-06, R-21-05, R-18-07) | The owner asks for it; past plans are not kept, and no table is added to make it possible |
+| 12 | The freeze-window planner change: other blocks may move inside the freeze window when a fixed date would otherwise miss | 2 or more fixed dates in 28 days said "no longer fits" whose newest last call before it was a "start now" that was not firm (`kept_blocks_cost`, an upper bound) |
+| 13 | Retention of the owner's own records; a paged export | The database at 500 MB or more (`db_size`) |
 
 ## P14: Hardening (continuous, with a final pass)
 

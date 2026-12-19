@@ -528,7 +528,7 @@ export const MUTATIONS = {
   // Phase 13 T2: what would reopen each parked item, read from a copy of the database.
   'a last call said after the at-risk counts as before it': {
     file: 'triggers.test.js',
-    edits: [['src/triggers.js', '!(first.get(JSON.stringify([r.subject_id, r.fact])) < r.at)', '!(first.get(JSON.stringify([r.subject_id, r.fact])) !== undefined)']],
+    edits: [['src/triggers.js', '.some((c) => c.sent_at < r.at)', '.some(() => true)']],
     must: ['an at-risk with a last call said before it is not counted; one said after it is'],
   },
   'the 28-day window is not applied': {
@@ -1799,5 +1799,10 @@ export const MUTATIONS = {
     file: 'component/export.test.js',
     edits: [['src/auth.js', "  ['GET /status', ['read']],\n", "  ['GET /status', ['read']],\n  ['GET /export', ['read']],\n"]],
     must: ['a token of each scope is refused; nobody is refused'],
+  },
+  'P14 T-1 a firm now counts for kept_blocks_cost': {
+    file: 'triggers.test.js',
+    edits: [['src/triggers.js', 'if (latest?.now === true && latest.firm === false) cost += 1;', 'if (latest?.now === true) cost += 1;']],
+    must: ['kept_blocks_cost (T1): a firm now is not counted; a last call that was not now is not counted'],
   },
 };

@@ -31,6 +31,10 @@ export const PINS_FIRE = 8;
 export const SESSIONS_ENOUGH = 12;
 export const SESSION_LOW = 0.7;
 export const SESSION_HIGH = 1.3;
+/** kept_blocks_cost: fired at this many fixed dates lost after a "now" that was not firm. */
+export const KEPT_BLOCKS_FIRES = 2;
+/** db_size: fired at this many bytes (500 MB). */
+export const DB_SIZE_BYTES = 500 * 1024 * 1024;
 /** margin_at_cap: a learned margin at or above this percent. */
 export const MARGIN_CAP = 150;
 /** Days ahead within which a project has time planned (portfolio.js, the mark no_time_ahead). */
@@ -43,7 +47,7 @@ export const DOTLESS_REASONS = new Set(['manual', 'federation', 'startup', 'tick
 const since = (now) => now - WINDOW_DAYS * DAY;
 
 /** The ids, in the order they are read and printed. */
-export const TRIGGER_IDS = ['recall_misses', 'memory_size', 'untold_give_ups', 'plan_cost', 'plan_churn', 'hard_misses', 'pins', 'session_length', 'margin_at_cap', 'no_time_ahead', 'resets', 'model_reached'];
+export const TRIGGER_IDS = ['recall_misses', 'memory_size', 'untold_give_ups', 'plan_cost', 'plan_churn', 'hard_misses', 'pins', 'session_length', 'margin_at_cap', 'no_time_ahead', 'resets', 'model_reached', 'kept_blocks_cost', 'db_size'];
 
 const UNAVAILABLE = { unavailable: true };
 /** Whether `table` has every one of `columns`. */
@@ -54,6 +58,24 @@ const has = (db, table, columns) => {
 const median = (list) => {
   const s = [...list].sort((a, b) => a - b);
   return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+};
+/** Each task and date said "no longer fits" in the window, with when it was first said; read once per reading of all (two readings use it). */
+const atRiskSaid = (db, now, shared) => {
+  shared.atRisk ??= db.prepare("SELECT subject_id, fact, MIN(sent_at) AS at FROM nudges WHERE kind = 'at_risk' AND sent_at IS NOT NULL AND sent_at >= ? GROUP BY subject_id, fact").all(since(now));
+  return shared.atRisk;
+};
+const dateKey = (r) => JSON.stringify([r.subject_id, r.fact]);
+/** Every last call said, by task and date: [{ sent_at, n, reason }] (n: the row's order of writing). Read once, as above. */
+const lastCallsSaid = (db, shared) => {
+  if (!shared.calls) {
+    shared.calls = new Map();
+    for (const r of db.prepare("SELECT subject_id, fact, sent_at, rowid AS n, reason FROM nudges WHERE kind = 'last_call' AND sent_at IS NOT NULL").all()) {
+      const key = dateKey(r);
+      if (!shared.calls.has(key)) shared.calls.set(key, []);
+      shared.calls.get(key).push(r);
+    }
+  }
+  return shared.calls;
 };
 /** The kept plans' summaries, oldest first: { ms, reason, moved, issues }. A summary that does not read is skipped. */
 const plansOf = (db) => db.prepare('SELECT reason, summary, duration_ms FROM plans ORDER BY created_at').all().flatMap((p) => {
@@ -79,13 +101,12 @@ const READINGS = [
     const ideas = db.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'idea'").get().n;
     return { value: { memories, ideas }, enough: true, fired: memories >= MEMORY_SIZE };
   }, `${MEMORY_SIZE} memories; for candidate 2, ${IDEAS_TO_LINK} project ideas or ${MEMORIES_TO_LINK} memories once recall_misses fired`],
-  ['untold_give_ups', [6, 12], { nudges: ['kind', 'subject_id', 'fact', 'sent_at'] }, (db, now) => {
+  ['untold_give_ups', [6, 12], { nudges: ['kind', 'subject_id', 'fact', 'sent_at'] }, (db, now, { shared }) => {
     // An upper bound: a task made already too late for its date is counted too.
-    const said = db.prepare("SELECT subject_id, fact, MIN(sent_at) AS at FROM nudges WHERE kind = 'at_risk' AND sent_at IS NOT NULL AND sent_at >= ? GROUP BY subject_id, fact").all(since(now));
+    const said = atRiskSaid(db, now, shared);
     // The first last call said for each task and date: one said before the at-risk told it.
-    const first = new Map(db.prepare("SELECT subject_id, fact, MIN(sent_at) AS at FROM nudges WHERE kind = 'last_call' AND sent_at IS NOT NULL GROUP BY subject_id, fact").all()
-      .map((r) => [JSON.stringify([r.subject_id, r.fact]), r.at]));
-    const untold = said.filter((r) => !(first.get(JSON.stringify([r.subject_id, r.fact])) < r.at)).length;
+    const calls = lastCallsSaid(db, shared);
+    const untold = said.filter((r) => !(calls.get(dateKey(r)) ?? []).some((c) => c.sent_at < r.at)).length;
     return { value: { at_risk_said: said.length, untold }, enough: true, fired: untold >= UNTOLD_FIRES };
   }, `${UNTOLD_FIRES} dates given up with no last call before (an upper bound); 1 or more: read beside the last call's named residual causes`],
   ['plan_cost', [4], { plans: ['summary', 'duration_ms', 'created_at'] }, (db) => {
@@ -145,6 +166,32 @@ const READINGS = [
     const sorted = db.prepare("SELECT COUNT(*) AS n FROM journal WHERE verb = 'capture.sort' AND ts >= ?").get(since(now)).n;
     return { value: { sorted }, enough: true, fired: false };
   }, `never by itself: whether a model sorted a capture in ${WINDOW_DAYS} days; 0 can also mean auto-create is off`],
+  ['kept_blocks_cost', [12], { nudges: ['kind', 'subject_id', 'fact', 'sent_at', 'reason'] }, (db, now, { shared }) => {
+    // A fixed date said "no longer fits" in the window whose newest last call before it was a "now"
+    // that was not firm: the freeze window kept other blocks where they were (an upper bound: the
+    // planner is not asked again whether moving them would have kept the date).
+    const lost = atRiskSaid(db, now, shared);
+    const calls = lastCallsSaid(db, shared);
+    const terms = (reason) => {
+      const list = JSON.parse(reason);
+      if (!Array.isArray(list)) throw new TypeError('not a list of terms');
+      return list;
+    };
+    let cost = 0;
+    for (const r of lost) {
+      // The newest said before the date was given up (of two said at once, the one written last).
+      let last = null;
+      for (const c of calls.get(dateKey(r)) ?? []) if (c.sent_at < r.at && (!last || c.sent_at > last.sent_at || (c.sent_at === last.sent_at && c.n > last.n))) last = c;
+      if (!last) continue;
+      const latest = terms(last.reason).find((t) => t?.term === 'latest_start');
+      if (latest?.now === true && latest.firm === false) cost += 1;
+    }
+    return { value: { at_risk_said: lost.length, lost_after_now_not_firm: cost }, enough: true, fired: cost >= KEPT_BLOCKS_FIRES };
+  }, `${KEPT_BLOCKS_FIRES} fixed dates in ${WINDOW_DAYS} days given up after a last call "start now" that was not firm (an upper bound)`],
+  ['db_size', [13], {}, (db) => {
+    const bytes = db.pragma('page_count', { simple: true }) * db.pragma('page_size', { simple: true });
+    return { value: { bytes }, enough: true, fired: bytes >= DB_SIZE_BYTES };
+  }, `the database at ${DB_SIZE_BYTES / 1024 / 1024} MB`],
 ];
 
 /**
@@ -152,9 +199,16 @@ const READINGS = [
  * → [{ id, parks, value: { … numbers only … }, enough: boolean, fired: boolean, reopens: string }]
  */
 export function readTriggers(db, now, { preferredFocusMinutes }) {
+  const shared = {};
   return READINGS.map(([id, parks, needs, read, reopens]) => {
     const ready = Object.entries(needs).every(([table, columns]) => has(db, table, columns));
-    const got = ready ? read(db, now, { preferredFocusMinutes }) : { value: UNAVAILABLE, enough: false, fired: false };
+    let got = { value: UNAVAILABLE, enough: false, fired: false };
+    // A column or a reason that does not read makes the reading unavailable, never a throw.
+    try {
+      if (ready) got = read(db, now, { preferredFocusMinutes, shared });
+    } catch {
+      got = { value: UNAVAILABLE, enough: false, fired: false };
+    }
     return { id, parks, value: got.value, enough: got.enough, fired: got.fired, reopens };
   });
 }

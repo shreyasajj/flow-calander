@@ -16,6 +16,7 @@ import { MIGRATIONS } from '../../src/migrations/index.js';
 import {
   readTriggers, triggerLines, WINDOW_DAYS, RECALL_SEARCHES, RECALL_MISS_SHARE, MEMORY_SIZE, UNTOLD_FIRES, PLANS_ENOUGH, PLAN_COST_MS,
   CHURN_MINUTES, CHURN_SHARE, PINS_FIRE, SESSIONS_ENOUGH, SESSION_LOW, SESSION_HIGH, MARGIN_CAP, TRIGGER_IDS,
+  KEPT_BLOCKS_FIRES, DB_SIZE_BYTES,
 } from '../../src/triggers.js';
 import { simulate, flat, closeAll } from '../support/learning-sim.js';
 
@@ -331,4 +332,86 @@ test('the twin: a simulated owner\'s database is the same, row for row, after a 
   assert.ok(all.find((r) => r.id === 'session_length').value.ended_by_done >= SESSIONS_ENOUGH, 'sessions were read');
   assert.deepEqual(tables(), before);
   closeAll();
+});
+
+/** A nudge said with its own reason (the terms a last call was said with). */
+const saidWith = (db, { kind, subject = 't1', fact = 'f1', sent, reason = '[]' }) => db.prepare(`INSERT INTO nudges (id, key, kind, subject_type, subject_id, fact, level, due_at, expires_at, title, body, detail, reason, status, sent_at, created_at, updated_at)
+  VALUES (@id, @id, @kind, 'task', @subject, @fact, 2, @sent, @sent, 't', 'b', 'd', @reason, 'sent', @sent, @sent, @sent)`).run({ id: `n${++nudgeN}`, kind, subject, fact, sent, reason });
+const nowSaid = (firm) => JSON.stringify([{ term: 'latest_start', at: NOW - 2 * DAY, now: true, firm }]);
+
+test('kept_blocks_cost (T1): nothing there, under, at the threshold: fired', () => {
+  const db = fresh();
+  assert.deepEqual([reading(db, 'kept_blocks_cost').value, reading(db, 'kept_blocks_cost').fired], [{ at_risk_said: 0, lost_after_now_not_firm: 0 }, false]);
+  saidWith(db, { kind: 'last_call', subject: 'a', sent: NOW - 3 * DAY, reason: nowSaid(false) });
+  saidWith(db, { kind: 'at_risk', subject: 'a', sent: NOW - 2 * DAY });
+  assert.deepEqual([reading(db, 'kept_blocks_cost').value, reading(db, 'kept_blocks_cost').fired], [{ at_risk_said: 1, lost_after_now_not_firm: 1 }, false]);
+  saidWith(db, { kind: 'last_call', subject: 'b', sent: NOW - 3 * DAY, reason: nowSaid(false) });
+  saidWith(db, { kind: 'at_risk', subject: 'b', sent: NOW - 2 * DAY });
+  assert.deepEqual(reading(db, 'kept_blocks_cost').value, { at_risk_said: 2, lost_after_now_not_firm: KEPT_BLOCKS_FIRES });
+  assert.equal(reading(db, 'kept_blocks_cost').fired, true);
+  assert.equal(reading(db, 'kept_blocks_cost').enough, true);
+});
+
+test('kept_blocks_cost (T1): a firm now is not counted; a last call that was not now is not counted', () => {
+  const db = fresh();
+  saidWith(db, { kind: 'last_call', subject: 'a', sent: NOW - 3 * DAY, reason: nowSaid(true) });
+  saidWith(db, { kind: 'at_risk', subject: 'a', sent: NOW - 2 * DAY });
+  saidWith(db, { kind: 'last_call', subject: 'b', sent: NOW - 3 * DAY, reason: JSON.stringify([{ term: 'latest_start', at: NOW, now: false, firm: false }]) });
+  saidWith(db, { kind: 'at_risk', subject: 'b', sent: NOW - 2 * DAY });
+  saidWith(db, { kind: 'last_call', subject: 'c', sent: NOW - 3 * DAY, reason: JSON.stringify([{ term: 'deadline', at: NOW }]) });
+  saidWith(db, { kind: 'at_risk', subject: 'c', sent: NOW - 2 * DAY });
+  assert.deepEqual(reading(db, 'kept_blocks_cost').value, { at_risk_said: 3, lost_after_now_not_firm: 0 });
+});
+
+test('kept_blocks_cost (T1): a last call said after the at-risk is not counted; only the newest before it is read', () => {
+  const db = fresh();
+  saidWith(db, { kind: 'at_risk', subject: 'a', sent: NOW - 3 * DAY });
+  saidWith(db, { kind: 'last_call', subject: 'a', sent: NOW - 2 * DAY, reason: nowSaid(false) });
+  // b: an older "now, not firm", then a newer firm one before the at-risk: the newer is what was said last.
+  saidWith(db, { kind: 'last_call', subject: 'b', sent: NOW - 5 * DAY, reason: nowSaid(false) });
+  saidWith(db, { kind: 'last_call', subject: 'b', sent: NOW - 4 * DAY, reason: nowSaid(true) });
+  saidWith(db, { kind: 'at_risk', subject: 'b', sent: NOW - 3 * DAY });
+  // c: another date of the same task does not tell this one.
+  saidWith(db, { kind: 'last_call', subject: 'c', fact: 'other', sent: NOW - 5 * DAY, reason: nowSaid(false) });
+  saidWith(db, { kind: 'at_risk', subject: 'c', sent: NOW - 3 * DAY });
+  // d: an at-risk older than the window is not read.
+  saidWith(db, { kind: 'last_call', subject: 'd', sent: NOW - 40 * DAY, reason: nowSaid(false) });
+  saidWith(db, { kind: 'at_risk', subject: 'd', sent: NOW - 30 * DAY });
+  assert.deepEqual(reading(db, 'kept_blocks_cost').value, { at_risk_said: 3, lost_after_now_not_firm: 0 });
+});
+
+test('kept_blocks_cost (T1): a reason that is not JSON, or not a list, makes the reading unavailable and the rest read', () => {
+  for (const reason of ['not json', '{"term":"latest_start"}']) {
+    const db = fresh();
+    saidWith(db, { kind: 'last_call', subject: 'a', sent: NOW - 3 * DAY, reason });
+    saidWith(db, { kind: 'at_risk', subject: 'a', sent: NOW - 2 * DAY });
+    const r = reading(db, 'kept_blocks_cost');
+    assert.deepEqual([r.value, r.enough, r.fired], [{ unavailable: true }, false, false], reason);
+    assert.equal(reading(db, 'untold_give_ups').value.at_risk_said, 1, 'the others read');
+  }
+});
+
+test('db_size (T1): the database\'s pages, under the threshold; at it: fired', () => {
+  const db = fresh();
+  const r = reading(db, 'db_size');
+  assert.equal(r.value.bytes, db.pragma('page_count', { simple: true }) * db.pragma('page_size', { simple: true }));
+  assert.ok(r.value.bytes > 0);
+  assert.deepEqual([r.enough, r.fired], [true, false]);
+  // At the threshold: a database whose pages are counted as that many bytes.
+  const big = { pragma: (p) => (p === 'page_count' ? DB_SIZE_BYTES / 4096 : 4096), prepare: (...a) => db.prepare(...a) };
+  const at = readTriggers(big, NOW, PREF).find((x) => x.id === 'db_size');
+  assert.deepEqual([at.value.bytes, at.fired], [DB_SIZE_BYTES, true]);
+  const under = { pragma: (p) => (p === 'page_count' ? DB_SIZE_BYTES / 4096 - 1 : 4096), prepare: (...a) => db.prepare(...a) };
+  assert.equal(readTriggers(under, NOW, PREF).find((x) => x.id === 'db_size').fired, false);
+});
+
+test('kept_blocks_cost (T1): of two last calls said at the same moment, the one written last is read', () => {
+  const db = fresh();
+  saidWith(db, { kind: 'last_call', subject: 'a', sent: NOW - 3 * DAY, reason: nowSaid(true) });
+  saidWith(db, { kind: 'last_call', subject: 'a', sent: NOW - 3 * DAY, reason: nowSaid(false) });
+  saidWith(db, { kind: 'at_risk', subject: 'a', sent: NOW - 2 * DAY });
+  saidWith(db, { kind: 'last_call', subject: 'b', sent: NOW - 3 * DAY, reason: nowSaid(false) });
+  saidWith(db, { kind: 'last_call', subject: 'b', sent: NOW - 3 * DAY, reason: nowSaid(true) });
+  saidWith(db, { kind: 'at_risk', subject: 'b', sent: NOW - 2 * DAY });
+  assert.deepEqual(reading(db, 'kept_blocks_cost').value, { at_risk_said: 2, lost_after_now_not_firm: 1 });
 });
