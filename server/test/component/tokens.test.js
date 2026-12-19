@@ -92,6 +92,8 @@ const PROTECTED = [
   ['GET', '/nudges'], ['GET', '/nudges/pending'], ['POST', '/nudges/quiet'], ['POST', '/nudges/read'], ['DELETE', '/nudges'],
   // 7b: what a phone holds, and the channel outside Flow, likewise full sign-in only.
   ['POST', '/nudges/alarms'], ['GET', '/nudges/channel'], ['PUT', '/nudges/channel-token'], ['POST', '/nudges/test'], ['POST', '/nudges/channel/devices'],
+  // Everything of the owner's in one file (Phase 14, X1): a full sign-in only.
+  ['GET', '/export'],
 ];
 const SAY_ALLOWED = ['POST /say', 'POST /capture'];
 // Phase 12b: the one route a signals token reaches; a full sign-in reaches the rest of /api/signals (in PROTECTED once built).

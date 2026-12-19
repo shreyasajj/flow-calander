@@ -1785,4 +1785,19 @@ export const MUTATIONS = {
     edits: [['scripts/restore.mjs', '  if (checked.schema > latest) return', '  if (false) return']],
     must: ['rule 2: a file that is not a Flow database, or one of a newer schema, is refused and nothing is touched'],
   },
+  'P14 X-1 calendar_sources.password is exported': {
+    file: 'export.test.js',
+    edits: [['src/export.js', "omit: ['url', 'username', 'password']", "omit: ['url', 'username']"]],
+    must: ['X-never: no secret is in the file; the twin: everything of mine is, once per row (60 seeded databases)'],
+  },
+  'P14 X-2 a table is skipped without being listed': {
+    file: 'export.test.js',
+    edits: [['src/export.js', '  day_energy: WHOLE,\n', '']],
+    must: ['every table of the schema is in TABLES, and TABLES names no table the schema lacks', 'X-never: no secret is in the file; the twin: everything of mine is, once per row (60 seeded databases)'],
+  },
+  'P14 X-3 a read token may call the export': {
+    file: 'component/export.test.js',
+    edits: [['src/auth.js', "  ['GET /status', ['read']],\n", "  ['GET /status', ['read']],\n  ['GET /export', ['read']],\n"]],
+    must: ['a token of each scope is refused; nobody is refused'],
+  },
 };
