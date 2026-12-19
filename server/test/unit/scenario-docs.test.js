@@ -1,8 +1,10 @@
 // Every acceptance scenario names tests that exist (docs/superpowers/plans/2026-12-22-phase-14.md, Q1).
 // The §35 scenarios' table of docs/REQUIREMENTS_TRACEABILITY.md is read row by row: the Tests cell's
 // files are found (server and page here; the app's beside this repository, or skipped and counted),
-// every quoted title after a file is found in that file, and every scenario is in ROADMAP.md's
-// run-through list exactly once. A drifted title is fixed in the row, never by renaming a test.
+// every quoted title after a file is found in that file as a test's title (after `test(`, `it(` or
+// `check(`, on the line that opens it), every row quotes at least one, and every scenario is in
+// ROADMAP.md's run-through list exactly once. A rule of a corpus is named in words, not quoted. A
+// drifted title is fixed in the row, never by renaming a test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -127,15 +129,29 @@ function source(file) {
   return sources.get(file);
 }
 
-/** A title is in a source when each piece between its `…` cuts is, in order. */
+/** Where a test's title opens: `test(`, `it(` or `check(` and a quote. */
+const OPENER = /(?:test|it|check)\(\s*['"`]/g;
+
+/**
+ * A title is in a source when one line opens a test there and holds each piece between the title's
+ * `…` cuts, in order: the first right after the opening quote (anywhere after it when the title starts
+ * with a cut). A string in a comment or elsewhere is not a test's title, and a title split across
+ * lines is not matched.
+ */
 function holds(text, title) {
-  let at = 0;
-  for (const piece of title.split('…').map((p) => p.trim()).filter(Boolean)) {
-    const found = text.indexOf(piece, at);
-    if (found < 0) return false;
-    at = found + piece.length;
-  }
-  return true;
+  const pieces = title.split('…').map((p) => p.trim()).filter(Boolean);
+  const cut = title.trim().startsWith('…');
+  return text.split('\n').some((line) => [...line.matchAll(OPENER)].some((m) => {
+    if (/\/\/|\/\*/.test(line.slice(0, m.index)) || /^\s*\*/.test(line)) return false; // in a comment
+    let at = m.index + m[0].length;
+    if (!cut && !line.startsWith(pieces[0], at)) return false;
+    for (const piece of pieces) {
+      const found = line.indexOf(piece, at);
+      if (found < 0) return false;
+      at = found + piece.length;
+    }
+    return true;
+  }));
 }
 
 const rows = scenarioRows();
@@ -211,6 +227,21 @@ test('the reader of a Tests cell: kinds, "and", titles in parentheses, the app\'
     { kind: 'W', files: ['E.test.jsx'], titles: [] },
   ]);
   assert.ok(holds('test(\'S-15: two devices\', …)', 'S-15: …'));
-  assert.ok(holds('a b c d', '… b … d'));
-  assert.ok(!holds('a b', 'b … a'));
+  assert.ok(holds('it(`a b c d`, () => {})', '… b … d'));
+  assert.ok(!holds('test(\'a b\')', 'b … a'));
+});
+
+test('the reader of a source: a title is a test\'s, on one line, never a comment or a string elsewhere', () => {
+  // A title found only in a comment, or as a string that is not a test's first argument, is no test.
+  assert.ok(!holds('// test(\'one\') was renamed\ntest(\'two\', () => {});', 'one'));
+  assert.ok(!holds('const said = \'the sentence\';\ntest(\'other\', () => {});', 'the sentence'));
+  assert.ok(holds('  check(\'a long title, and more\', () => {});', 'a long title, …'));
+  // Every piece on the one line that opens the test.
+  assert.ok(!holds('test(\'a b \' +\n  \'c d\', () => {});', 'a b … c d'));
+  assert.ok(holds('test(\'a b c d\', () => {});', 'a b … c d'));
+});
+
+test('rule 6: every scenario row quotes at least one test title', () => {
+  const bad = rows.filter((r) => !groups(r.tests).some((g) => g.titles.length > 0)).map((r) => r.id);
+  assert.deepEqual(bad, []);
 });
