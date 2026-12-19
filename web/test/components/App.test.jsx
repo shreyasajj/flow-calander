@@ -187,7 +187,7 @@ describe('<App> navigation and dialogs', () => {
       [() => sidebar().getByRole('button', { name: '+ New event' }), 'New event'],
       [() => sidebar().getByTitle('New project'), 'New project'],
       [() => sidebar().getByRole('button', { name: /Launch/ }), 'Edit project'],
-      [() => bottomNav().getByRole('button', { name: '🎤' }), 'Ask Flow AI'],
+      [() => bottomNav().getByRole('button', { name: 'Voice add' }), 'Ask Flow AI'],
     ];
     for (const [button, title] of opens) {
       await userEvent.click(button());
@@ -241,7 +241,7 @@ describe('<App> navigation and dialogs', () => {
 
   it('a voice request turns into a task draft to review', async () => {
     await renderApp({ routes: { 'POST /ai/assist': { type: 'task', draft: { title: 'Book dentist', priority: 'high' } } } });
-    await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+    await userEvent.click(bottomNav().getByRole('button', { name: 'Voice add' }));
     await userEvent.type(screen.getByPlaceholderText(/type it here/), 'book the dentist');
     await userEvent.click(screen.getByRole('button', { name: /Create with AI/ }));
     expect(await screen.findByRole('heading', { level: 2, name: 'Review AI task' })).toBeInTheDocument();
@@ -256,7 +256,7 @@ describe('<App> navigation and dialogs', () => {
     ];
     await renderApp({ routes: { 'POST /ai/assist': () => replies.shift() } });
     const ask = async (text) => {
-      await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+      await userEvent.click(bottomNav().getByRole('button', { name: 'Voice add' }));
       await userEvent.type(screen.getByPlaceholderText(/type it here/), text);
       await userEvent.click(screen.getByRole('button', { name: /Create with AI/ }));
     };
@@ -451,7 +451,7 @@ describe('<App> alerts', () => {
     fireEvent.mouseDown(document.querySelector('.modal-backdrop'));
     expect(dialog('Notifications')).toBeNull();
     await userEvent.click(sidebar().getByRole('button', { name: /Alerts/ }));
-    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
     expect(dialog('Notifications')).toBeNull();
   });
 });
@@ -939,7 +939,7 @@ describe('<App> inbox', () => {
     await userEvent.click(sidebar().getByRole('button', { name: /Inbox/ }));
     expect(dialog('Inbox')).toBeInTheDocument();
     expect(screen.getByText('dentist friday at 3')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
     expect(dialog('Inbox')).toBeNull();
   });
 
@@ -975,7 +975,7 @@ describe('<App> inbox', () => {
     await act(async () => {});
     expect(sidebar().getByRole('button', { name: /Inbox 2/ })).toBeInTheDocument();
     expect(JSON.parse(localStorage.getItem('flow_snapshot')).captures.counts.open_items).toBe(2);
-    await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+    await userEvent.click(bottomNav().getByRole('button', { name: 'Voice add' }));
     expect(screen.getByRole('button', { name: 'Save for later' })).toBeInTheDocument();
   });
 
@@ -1033,7 +1033,7 @@ describe('<App> saving for later', () => {
   it('saving for later closes the dialog, refreshes and confirms', async () => {
     const server = await renderApp({ routes: { 'POST /capture': envelope } });
     const loads = calls(server, 'GET', '/captures').length;
-    await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+    await userEvent.click(bottomNav().getByRole('button', { name: 'Voice add' }));
     await userEvent.type(screen.getByPlaceholderText(/type it here/), 'maybe a weather station');
     await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
     expect(await screen.findByText('Saved. I kept 1 idea in your inbox.')).toHaveClass('toast');
@@ -1043,7 +1043,7 @@ describe('<App> saving for later', () => {
 
   it('a server without an inbox offers no "Save for later"', async () => {
     await renderApp({ routes: { 'GET /captures': fail(404, 'not found') } });
-    await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+    await userEvent.click(bottomNav().getByRole('button', { name: 'Voice add' }));
     expect(dialog('Ask Flow AI')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Save for later' })).toBeNull();
   });
@@ -1128,7 +1128,7 @@ describe('<App> captures kept on the device', () => {
     flakyServer({ down: true });
     render(<App />);
     await screen.findByText(/Offline — showing your plan/);
-    await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+    await userEvent.click(bottomNav().getByRole('button', { name: 'Voice add' }));
     await userEvent.type(screen.getByPlaceholderText(/type it here/), 'call the plumber');
     await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
     expect(await screen.findByText('Saved on this device. Flow sends it the next time it is open and can reach the server.')).toHaveClass('toast');
@@ -1370,7 +1370,7 @@ describe('<App> text shared into Flow is kept from the moment it arrives', () =>
     window.history.replaceState(null, '', shareUrl);
     const server = await renderApp({ routes: { 'POST /capture': envelope } });
     expect(screen.getByText(/Closing saves it to your inbox/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
     expect(await screen.findByText('Saved. I kept 1 item in your inbox.')).toHaveClass('toast');
     expect(captured(server)).toMatchObject([{ text: 'article about sourdough', source: 'share' }]);
     expect(dialog('Ask Flow AI')).toBeNull();
@@ -1528,7 +1528,7 @@ describe('<App> what is still waiting on this device', () => {
     render(<App />);
     await screen.findByText(/Offline — showing your plan/);
     expect(sidebar().getByRole('button', { name: /Inbox$/ })).toBeInTheDocument();
-    await userEvent.click(bottomNav().getByRole('button', { name: '🎤' }));
+    await userEvent.click(bottomNav().getByRole('button', { name: 'Voice add' }));
     await userEvent.type(screen.getByPlaceholderText(/type it here/), 'call the plumber');
     await userEvent.click(screen.getByRole('button', { name: 'Save for later' }));
     expect(await screen.findByText('Saved on this device. Flow sends it the next time it is open and can reach the server.')).toHaveClass('toast');
@@ -2307,7 +2307,7 @@ describe('<App> what Flow says (a server from 7a on)', () => {
     await userEvent.click(await panel().findByRole('button', { name: 'Not now' }));
     expect(await screen.findByText('OK. Nothing more about this today.')).toBeInTheDocument();
     expect(dialog('Notifications')).toBeInTheDocument();
-    await userEvent.click(panel().getByRole('button', { name: '✕' }));
+    await userEvent.click(panel().getByRole('button', { name: 'Close dialog' }));
     expect(dialog('Notifications')).toBeNull();
   });
 

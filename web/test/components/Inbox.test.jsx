@@ -178,7 +178,7 @@ describe('<InboxPanel>', () => {
     expect(props.onClose).not.toHaveBeenCalled();
     fireEvent.mouseDown(document.querySelector('.modal-backdrop'));
     expect(props.onClose).toHaveBeenCalledOnce();
-    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
     expect(props.onClose).toHaveBeenCalledTimes(2);
   });
 });

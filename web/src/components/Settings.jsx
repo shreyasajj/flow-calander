@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { speak } from '../speech.js';
 import { get, post, put, patch, del, serverOrigin } from '../api.js';
 import { deviceTimeZone, allTimeZones } from '../timezone.js';
@@ -20,10 +20,10 @@ const endsNextDay = (day) => day.enabled && day.end <= day.start;
  * `overnight`: a server from P4 on, where an end at or before the start means the next day. `refused`:
  * the weekdays the server named in a refused save.
  */
-function HoursSection({ title, hint, hours, setDay, overnight = false, refused = [] }) {
+function HoursSection({ id, title, hint, hours, setDay, overnight = false, refused = [] }) {
   return (
-    <section>
-      <h2>{title}</h2>
+    <section aria-labelledby={id}>
+      <h2 id={id} tabIndex={-1}>{title}</h2>
       <p className="hint">{hint}</p>
       {DAYS.map(([key, label]) => (
         <div key={key} className={`workday-row ${refused.includes(key) ? 'invalid' : ''}`}>
@@ -37,9 +37,9 @@ function HoursSection({ title, hint, hours, setDay, overnight = false, refused =
           </label>
           {hours[key].enabled ? (
             <div className="workday-times">
-              <input type="time" value={hours[key].start} onChange={(e) => setDay(key, { start: e.target.value })} />
+              <input type="time" aria-label={`${label} from`} value={hours[key].start} onChange={(e) => setDay(key, { start: e.target.value })} />
               <span>to</span>
-              <input type="time" value={hours[key].end} onChange={(e) => setDay(key, { end: e.target.value })} />
+              <input type="time" aria-label={`${label} to`} value={hours[key].end} onChange={(e) => setDay(key, { end: e.target.value })} />
               {overnight && endsNextDay(hours[key]) && <span className="hint">ends the next day</span>}
             </div>
           ) : (
@@ -114,49 +114,53 @@ function AiSection({ ollama, setOllama, whisper, setWhisper, canAssistant = fals
     }
   };
   return (
-    <section>
-      <h2>AI task capture (Ollama)</h2>
+    <section aria-labelledby="settings-ai">
+      <h2 id="settings-ai" tabIndex={-1}>AI task capture (Ollama)</h2>
       <p className="hint">
         Voice/text task creation sends your words to your own Ollama server, which extracts the title,
         description, priority, duration, deadline, project and whether it's work or personal.
         {leaves ? '' : ' Nothing leaves your machines.'} Save settings before testing.
       </p>
-      <div className="form-grid">
-        <label>
-          Ollama URL
-          <input value={ollama.url} placeholder="http://localhost:11434" onChange={(e) => setOllama({ url: e.target.value })} />
-        </label>
-        <label>
-          Model
-          <input value={ollama.model} placeholder="llama3.2" onChange={(e) => setOllama({ model: e.target.value })} />
-        </label>
-      </div>
-      <div className="inline-row">
-        <button type="button" className="btn" onClick={test}>Test connection</button>
-        {status && <span className="hint">{status}</span>}
+      <div role="group" aria-label="Ollama">
+        <div className="form-grid">
+          <label>
+            Ollama URL
+            <input value={ollama.url} placeholder="http://localhost:11434" onChange={(e) => setOllama({ url: e.target.value })} />
+          </label>
+          <label>
+            Model
+            <input value={ollama.model} placeholder="llama3.2" onChange={(e) => setOllama({ model: e.target.value })} />
+          </label>
+        </div>
+        <div className="inline-row">
+          <button type="button" className="btn" onClick={test}>Test connection</button>
+          {status && <span className="hint">{status}</span>}
+        </div>
       </div>
       <ModelSent sent={sent} />
-      <h2 style={{ marginTop: 20 }}>Local speech-to-text (Whisper)</h2>
-      <p className="hint">
-        Optional: point Flow at a self-hosted Whisper server with an OpenAI-compatible
-        <code> /v1/audio/transcriptions</code> endpoint (e.g. speaches / faster-whisper-server, LocalAI).
-        When set, the mic records audio and transcribes it on <b>your</b> server instead of the browser's
-        built-in speech recognition. Leave the URL empty to keep using the browser.
-      </p>
-      {sent?.speech_local === false && <p className="warning">{SPEECH_OUTSIDE}</p>}
-      <div className="form-grid">
-        <label>
-          Whisper URL
-          <input value={whisper.url} placeholder="http://localhost:8000" onChange={(e) => setWhisper({ url: e.target.value })} />
-        </label>
-        <label>
-          Model
-          <input value={whisper.model} placeholder="whisper-1 or Systran/faster-whisper-small" onChange={(e) => setWhisper({ model: e.target.value })} />
-        </label>
-      </div>
-      <div className="inline-row">
-        <button type="button" className="btn" onClick={testW}>Test connection</button>
-        {whisperStatus && <span className="hint">{whisperStatus}</span>}
+      <div role="group" aria-labelledby="settings-whisper">
+        <h2 id="settings-whisper" style={{ marginTop: 20 }}>Local speech-to-text (Whisper)</h2>
+        <p className="hint">
+          Optional: point Flow at a self-hosted Whisper server with an OpenAI-compatible
+          <code> /v1/audio/transcriptions</code> endpoint (e.g. speaches / faster-whisper-server, LocalAI).
+          When set, the mic records audio and transcribes it on <b>your</b> server instead of the browser's
+          built-in speech recognition. Leave the URL empty to keep using the browser.
+        </p>
+        {sent?.speech_local === false && <p className="warning">{SPEECH_OUTSIDE}</p>}
+        <div className="form-grid">
+          <label>
+            Whisper URL
+            <input value={whisper.url} placeholder="http://localhost:8000" onChange={(e) => setWhisper({ url: e.target.value })} />
+          </label>
+          <label>
+            Model
+            <input value={whisper.model} placeholder="whisper-1 or Systran/faster-whisper-small" onChange={(e) => setWhisper({ model: e.target.value })} />
+          </label>
+        </div>
+        <div className="inline-row">
+          <button type="button" className="btn" onClick={testW}>Test connection</button>
+          {whisperStatus && <span className="hint">{whisperStatus}</span>}
+        </div>
       </div>
       <h2 style={{ marginTop: 20 }}>Spoken replies (text-to-speech)</h2>
       <p className="hint">
@@ -185,8 +189,8 @@ function AiSection({ ollama, setOllama, whisper, setWhisper, canAssistant = fals
 function TimeZoneSection({ timeZone, setTimeZone, auto, setAuto }) {
   const device = deviceTimeZone();
   return (
-    <section>
-      <h2>🌍 Time zone</h2>
+    <section aria-labelledby="settings-time-zone">
+      <h2 id="settings-time-zone" tabIndex={-1}>🌍 Time zone</h2>
       <p className="hint">
         Flow plans your work hours and repeating events in this zone. Following your device, it switches when you
         travel: “gym at 7 AM” stays at 7 AM local time, and fixed appointments keep their real time.
@@ -234,8 +238,8 @@ function PublishSection({ notify }) {
     }
   };
   return (
-    <section>
-      <h2>Publish your Flow schedule</h2>
+    <section aria-labelledby="settings-publish">
+      <h2 id="settings-publish" tabIndex={-1}>Publish your Flow schedule</h2>
       <p className="hint">
         A secret read-only iCal feed of your scheduled blocks and events. Subscribe to it from Google Calendar
         (Other calendars → + → <b>From URL</b>), Apple Calendar, or Outlook to see your Flow plan everywhere.
@@ -387,8 +391,8 @@ function IntegrationsSection({ auth, notify, canSignals = false }) {
   };
 
   return (
-    <section>
-      <h2>Home Assistant and other voice devices</h2>
+    <section aria-labelledby="settings-integrations">
+      <h2 id="settings-integrations" tabIndex={-1}>Home Assistant and other voice devices</h2>
       {state === 'failed' && <p className="error">Couldn't load tokens</p>}
       {state === 'ready' && auth?.required === false && <p className="hint warn">{OPEN_SERVER}</p>}
       {state === 'ready' && auth?.required !== false && (
@@ -527,8 +531,8 @@ function SourcesSection({ notify, refresh }) {
   };
 
   return (
-    <section>
-      <h2>Calendar feeds</h2>
+    <section aria-labelledby="settings-feeds">
+      <h2 id="settings-feeds" tabIndex={-1}>Calendar feeds</h2>
       <p className="hint">
         Import busy time from other calendars so Flow schedules around it. Feeds re-sync every 15 minutes
         and imported events are read-only. For Google Calendar: Settings → your calendar →
@@ -636,8 +640,8 @@ function BuddiesSection({ buddies, refresh, notify }) {
   };
 
   return (
-    <section>
-      <h2>Buddies</h2>
+    <section aria-labelledby="settings-buddies">
+      <h2 id="settings-buddies" tabIndex={-1}>Buddies</h2>
       <p className="hint">
         Link a friend's Flow instance. When you create a task you can send it to their calendar instead —
         their instance finds time for it automatically, and both of you get notified if it doesn't fit.
@@ -765,8 +769,8 @@ function WaysThere({ refresh, changed }) {
     return clear({ all: true, locations: true });
   };
   return (
-    <section>
-      <h2>Ways there</h2>
+    <section aria-labelledby="settings-ways">
+      <h2 id="settings-ways" tabIndex={-1}>Ways there</h2>
       {list.places.length === 0 ? <p className="hint">{NO_WAYS}</p> : (
         <ul className="ways-list">
           {list.places.map((p) => <WayRow key={`${p.key}:${p.before_minutes}:${p.after_minutes}:${resets}`} place={p} busy={busy} onSet={set} onClear={clear} />)}
@@ -788,9 +792,46 @@ const withOvernight = (hours) => Object.fromEntries(Object.entries(hours).map(([
   return [key, endsNextDay(rest) ? { ...rest, overnight: true } : rest];
 }));
 
+/** A block's name for its link: its heading without the picture it starts with. */
+const blockName = (heading) => heading.textContent.replace(/^[^\p{L}]+/u, '');
+
+/**
+ * The links at the top of Settings, one to each block on the page (each a section named by its
+ * heading), read from the page itself so a block a server does not have gets no link. A link moves
+ * the focus to its block's heading.
+ */
+function JumpLinks({ body }) {
+  const [blocks, setBlocks] = useState([]);
+  useEffect(() => {
+    const read = () => {
+      const found = [...body.current.querySelectorAll('section[aria-labelledby]')]
+        .map((s) => document.getElementById(s.getAttribute('aria-labelledby')))
+        .filter(Boolean)
+        .map((h) => [h.id, blockName(h)]);
+      setBlocks((was) => (JSON.stringify(was) === JSON.stringify(found) ? was : found));
+    };
+    read();
+    const watch = new MutationObserver(read);
+    watch.observe(body.current, { childList: true, subtree: true });
+    return () => watch.disconnect();
+  }, [body]);
+  const jump = (e, id) => {
+    e.preventDefault();
+    const heading = document.getElementById(id);
+    heading.scrollIntoView?.({ block: 'start' });
+    heading.focus();
+  };
+  return (
+    <nav className="jump-links" aria-label="On this page">
+      {blocks.map(([id, name]) => <a key={id} href={`#${id}`} onClick={(e) => jump(e, id)}>{name}</a>)}
+    </nav>
+  );
+}
+
 export default function Settings({ settings, buddies, auth, refresh, notify, dayInfo = null, canNudges = false, canAssistant = false, canPlaces = false, canSignals = false, changed = 0 }) {
   // A server from P4 on (it describes its days): hours may pass midnight, and day shape has a section.
   const p4 = dayInfo !== null;
+  const body = useRef(null);
   const [refused, setRefused] = useState({}); // { workHours: ['mon'], … } named by a refused save
   const [workHours, setWorkHours] = useState(settings.workHours);
   const [personalHours, setPersonalHours] = useState(settings.personalHours);
@@ -834,10 +875,12 @@ export default function Settings({ settings, buddies, auth, refresh, notify, day
           {saving ? 'Saving…' : 'Save & replan'}
         </button>
       </header>
-      <div className="settings-body">
+      <div className="settings-body" ref={body}>
+        <JumpLinks body={body} />
         {auth?.required === false && <div className="offline-banner">{OPEN_SERVER}</div>}
         {platform.SettingsExtra && <platform.SettingsExtra notify={notify} />}
         <HoursSection
+          id="settings-work-hours"
           title="💼 Work hours"
           hint="Work tasks are auto-scheduled inside these windows."
           hours={workHours}
@@ -846,6 +889,7 @@ export default function Settings({ settings, buddies, auth, refresh, notify, day
           refused={refused.workHours}
         />
         <HoursSection
+          id="settings-personal-hours"
           title="🏠 Personal hours"
           hint="Home, family, errands and hobby tasks land here — evenings and weekends by default. Work and personal windows may overlap; Flow never double-books a moment."
           hours={personalHours}
@@ -861,8 +905,8 @@ export default function Settings({ settings, buddies, auth, refresh, notify, day
           auto={autoTimeZone}
           setAuto={(on) => { setAutoTimeZone(on); if (on) setTimeZone(deviceTimeZone()); }}
         />
-        <section>
-          <h2>Planning horizon</h2>
+        <section aria-labelledby="settings-horizon">
+          <h2 id="settings-horizon" tabIndex={-1}>Planning horizon</h2>
           <p className="hint">How many days ahead the scheduler plans.</p>
           <label className="horizon-row">
             <input type="number" min="1" max="60" value={horizonDays} onChange={(e) => setHorizonDays(e.target.value)} />

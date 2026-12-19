@@ -126,11 +126,11 @@ describe('<Calendar> happy paths', () => {
   it('navigates by week and back to today', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     setup();
-    await user.click(screen.getByRole('button', { name: '›' }));
+    await user.click(screen.getByRole('button', { name: 'Later' }));
     expect(shownDates()).toEqual([14, 15, 16, 17, 18, 19, 20]);
     expect(screen.queryByTitle('Write report (1h)')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: '‹' }));
-    await user.click(screen.getByRole('button', { name: '‹' }));
+    await user.click(screen.getByRole('button', { name: 'Earlier' }));
+    await user.click(screen.getByRole('button', { name: 'Earlier' }));
     expect(shownDates()).toEqual([31, 1, 2, 3, 4, 5, 6]);
     expect(screen.getByRole('heading', { name: 'December 2029' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Today' }));
@@ -243,7 +243,7 @@ describe('<Calendar> on smaller screens', () => {
     expect(shownDates()).toEqual([9]);
     cleanupAndRender(800);
     expect(shownDates()).toEqual([9, 10, 11]);
-    await user.click(screen.getByRole('button', { name: '›' }));
+    await user.click(screen.getByRole('button', { name: 'Later' }));
     expect(shownDates()).toEqual([12, 13, 14]);
     await user.click(screen.getByRole('button', { name: 'Today' }));
     expect(shownDates()).toEqual([9, 10, 11]);
@@ -255,7 +255,7 @@ describe('<Calendar> on smaller screens', () => {
     expect(shownDates()).toEqual([7, 8, 9, 10, 11, 12, 13]);
     resizeTo(500);
     expect(shownDates()).toEqual([9]);
-    await user.click(screen.getByRole('button', { name: '›' }));
+    await user.click(screen.getByRole('button', { name: 'Later' }));
     resizeTo(600); // still one day: stay where the user navigated
     expect(shownDates()).toEqual([10]);
     resizeTo(1200);

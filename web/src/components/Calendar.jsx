@@ -323,9 +323,9 @@ export default function Calendar({
           {onStartDay && (
             <button className="btn primary" onClick={onStartDay} disabled={starting}>{starting ? 'Starting…' : 'Start my day'}</button>
           )}
-          <button className="btn" onClick={() => move(-1)}>‹</button>
+          <button className="btn" aria-label="Earlier" onClick={() => move(-1)}>‹</button>
           <button className="btn" onClick={goToday}>Today</button>
-          <button className="btn" onClick={() => move(1)}>›</button>
+          <button className="btn" aria-label="Later" onClick={() => move(1)}>›</button>
         </div>
       </header>
 

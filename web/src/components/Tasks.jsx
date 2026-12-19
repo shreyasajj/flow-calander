@@ -33,9 +33,10 @@ function TaskRow({ task, project, health, issue, relaxed, nextBlock, onEdit, ref
   const risk = !done && health?.atRisk;
   return (
     // The title is the row's button: drawn over the whole row (.row-open), so a tap anywhere on the row
-    // opens the task as before, and Tab and Enter reach it.
-    <div className={`task-row ${done ? 'done' : ''}`}>
-      <button className={`check ${done ? 'checked' : ''}`} onClick={toggle} title={done ? 'Reopen' : 'Complete'}>
+    // opens the task as before, and Tab and Enter reach it. The row is named by its task, so its
+    // Complete is told apart from another row's.
+    <div className={`task-row ${done ? 'done' : ''}`} role="group" aria-label={task.title}>
+      <button className={`check ${done ? 'checked' : ''}`} onClick={toggle} title={done ? 'Reopen' : 'Complete'} aria-label={done ? 'Reopen' : 'Complete'}>
         {done ? '✓' : ''}
       </button>
       <div className="task-main">

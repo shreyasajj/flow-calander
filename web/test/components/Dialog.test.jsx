@@ -51,13 +51,13 @@ describe('<Dialog>', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Open it' }));
     const dialog = within(screen.getByRole('dialog'));
     await userEvent.tab();
-    expect(dialog.getByRole('button', { name: '✕' })).toHaveFocus();
+    expect(dialog.getByRole('button', { name: 'Close dialog' })).toHaveFocus();
     await userEvent.tab();
     await userEvent.tab();
     await userEvent.tab();
     expect(dialog.getByRole('button', { name: 'Save' })).toHaveFocus();
     await userEvent.tab();
-    expect(dialog.getByRole('button', { name: '✕' })).toHaveFocus();
+    expect(dialog.getByRole('button', { name: 'Close dialog' })).toHaveFocus();
     await userEvent.tab({ shift: true });
     expect(dialog.getByRole('button', { name: 'Save' })).toHaveFocus();
     await userEvent.tab({ shift: true });

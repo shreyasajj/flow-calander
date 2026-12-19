@@ -183,7 +183,7 @@ describe('<VoiceModal>', () => {
     expect(speech.setSpeakReplies).toHaveBeenCalledWith(false);
     expect(speech.stopSpeaking).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
     fireEvent.mouseDown(document.querySelector('.modal-backdrop'));
     expect(onClose).toHaveBeenCalledTimes(3);
     expect(speech.stopSpeaking).toHaveBeenCalledTimes(4);
@@ -454,7 +454,7 @@ describe('<VoiceModal> closing', () => {
     fireEvent.mouseDown(document.querySelector('.voice-modal'));
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.mouseDown(document.querySelector('.modal-backdrop'));
-    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 });

@@ -84,8 +84,8 @@ export default function DayShape({ refresh, notify }) {
   if (state === 'loading' || state === 'missing') return null;
   if (state === 'failed') {
     return (
-      <section>
-        <h2>Day shape</h2>
+      <section aria-labelledby="settings-day-shape">
+        <h2 id="settings-day-shape" tabIndex={-1}>Day shape</h2>
         <p className="hint">Couldn't load day shape</p>
       </section>
     );
@@ -199,8 +199,8 @@ export default function DayShape({ refresh, notify }) {
   const values = Object.fromEntries(Object.keys(profile.values).map((k) => [k, stored(k)]));
 
   return (
-    <section className="day-shape">
-      <h2>Day shape</h2>
+    <section className="day-shape" aria-labelledby="settings-day-shape">
+      <h2 id="settings-day-shape" tabIndex={-1}>Day shape</h2>
       <label className="workday-toggle">
         <input type="checkbox" checked={on} disabled={busy} onChange={(e) => toggle(e.target.checked)} />
         Plan my day in sessions with breaks

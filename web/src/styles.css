@@ -842,3 +842,8 @@ details.more summary { cursor: pointer; color: var(--text-dim); font-size: 13px;
 .row-open::after { content: ''; position: absolute; inset: 0; }
 .task-row .check, .task-row .task-meta button, .pin-btn { z-index: 1; }
 .task-row .check, .task-row .task-meta button { position: relative; }
+
+/* ---------- Settings: a link to each block ---------- */
+.jump-links { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
+.jump-links a { color: var(--accent); text-decoration: none; }
+.jump-links a:hover { text-decoration: underline; }

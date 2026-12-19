@@ -477,6 +477,7 @@ export default function VoiceModal({ onClose, onResult, onCaptured, whisperEnabl
       )}
       <textarea
         rows={4}
+        aria-label={messages.length ? 'Your answer' : 'What to tell Flow'}
         placeholder={messages.length ? 'Your answer…' : '…or type it here'}
         value={text}
         onChange={(e) => {

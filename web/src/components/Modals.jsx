@@ -6,7 +6,7 @@ import { LimitQuestion } from './Projects.jsx';
 import Dialog from './Dialog.jsx';
 import {
   toLocalInput, fromLocalInput, fmtDuration, fmtDateTime, MIN, describeIssues, durationChoices, mergeEdit,
-  PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, CONTEXT_LABELS, describeRelaxed, describeBlockWhy, describePlaced,
+  PRIORITY_LABELS, DURATION_OPTIONS, CHUNK_OPTIONS, PROJECT_COLORS, COLOR_NAMES, CONTEXT_LABELS, describeRelaxed, describeBlockWhy, describePlaced,
   fmtWhen, noteParts, projectLabel, notPlannedWords, quoted, waitRefusalWords, describeLeft,
 } from '../utils.js';
 
@@ -370,6 +370,7 @@ export function TaskModal({
           <ConflictNotice clash={clash} fields={fields} onUseTheirs={() => { setForm((f) => takeTheirs(f, clash)); setClash(null); }} />
         )}
         <input
+          aria-label="Task name"
           placeholder="Task name"
           value={form.title}
           onChange={(e) => set('title', e.target.value)}
@@ -378,6 +379,7 @@ export function TaskModal({
           required
         />
         <textarea
+          aria-label="Notes"
           placeholder="Notes (optional)"
           rows={2}
           value={form.description}
@@ -862,6 +864,7 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
           <div className="hint warn">⚠ No free time left that day, so this one overlaps another event.</div>
         )}
         <input
+          aria-label="Event name"
           placeholder="Event name (meeting, appointment…)"
           value={form.title}
           onChange={(e) => set('title', e.target.value)}
@@ -973,6 +976,8 @@ function LocalEventModal({ event, defaults, draft, changes, scope: suggestedScop
                 key={c}
                 type="button"
                 className={`swatch ${form.color === c ? 'selected' : ''}`}
+                aria-label={COLOR_NAMES[c]}
+                aria-pressed={form.color === c}
                 style={{ background: c }}
                 onClick={() => set('color', c)}
               />
@@ -1159,6 +1164,7 @@ export function ProjectModal({ project, onClose, onSaved, canProjects = false, f
     <Modal title={project ? 'Edit project' : 'New project'} onClose={onClose}>
       <form onSubmit={save} className="form">
         <input
+          aria-label="Project name"
           placeholder="Project name"
           value={form.name}
           onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
@@ -1173,6 +1179,8 @@ export function ProjectModal({ project, onClose, onSaved, canProjects = false, f
                 key={c}
                 type="button"
                 className={`swatch ${form.color === c ? 'selected' : ''}`}
+                aria-label={COLOR_NAMES[c]}
+                aria-pressed={form.color === c}
                 style={{ background: c }}
                 onClick={() => setForm((f) => ({ ...f, color: c }))}
               />

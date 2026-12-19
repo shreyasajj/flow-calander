@@ -44,7 +44,7 @@ export default function Dialog({ title, onClose, className = '', children, initi
       first.focus();
     }
   };
-  const close = <button className="icon-btn" onClick={onClose}>✕</button>;
+  const close = <button className="icon-btn" aria-label="Close dialog" onClick={onClose}>✕</button>;
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()} onKeyDown={onKeyDown}>
       <div className={`modal ${className}`.trim()} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={panel}>

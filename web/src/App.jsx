@@ -55,6 +55,7 @@ function Login({ onLogin, auth }) {
           <p>This instance is password protected.</p>
           <input
             type="password"
+            aria-label="Password"
             placeholder="Password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
@@ -747,7 +748,7 @@ export default function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="logo">◆ Flow</div>
-        <nav>{navItems}{auth.required && <button onClick={signOut}>Sign out</button>}</nav>
+        <nav aria-label="Main">{navItems}{auth.required && <button onClick={signOut}>Sign out</button>}</nav>
         <div className="sidebar-actions">
           <button className="btn primary block" onClick={() => setModal({ type: 'task' })}>+ New task</button>
           <button className="btn block" onClick={() => setModal({ type: 'voice' })}>🎤 Voice add</button>
@@ -756,7 +757,7 @@ export default function App() {
         <div className="sidebar-projects">
           <div className="sidebar-heading">
             {canProjects ? <button type="button" className="link-btn" onClick={() => openProjects()}>Projects</button> : 'Projects'}
-            <button className="icon-btn" title="New project" onClick={() => (canProjects ? openProjects(true) : setModal({ type: 'project' }))}>+</button>
+            <button className="icon-btn" title="New project" aria-label="New project" onClick={() => (canProjects ? openProjects(true) : setModal({ type: 'project' }))}>+</button>
           </div>
           {projects.map((p) => (
             <button key={p.id} className="project-row" onClick={() => (canProjects ? openProjects() : setModal({ type: 'project', project: p }))}>
@@ -888,13 +889,13 @@ export default function App() {
         )}
       </main>
 
-      <nav className="bottom-nav">
+      <nav className="bottom-nav" aria-label="Sections">
         {today && <button className={shown === 'today' ? 'active' : ''} onClick={() => setView('today')}>☀<span>Today</span></button>}
         <button className={shown === 'calendar' ? 'active' : ''} onClick={() => setView('calendar')}>🗓<span>Plan</span></button>
         <button className={shown === 'tasks' ? 'active' : ''} onClick={() => setView('tasks')}>
           ☑<span>Tasks</span>{atRiskCount > 0 && <span className="nav-dot" />}
         </button>
-        <button className="mic-fab" onClick={() => setModal({ type: 'voice' })}>🎤</button>
+        <button className="mic-fab" aria-label="Voice add" onClick={() => setModal({ type: 'voice' })}>🎤</button>
         <button onClick={openNotifications}>🔔<span>Alerts</span>{unreadCount > 0 && <span className="nav-dot" />}</button>
         <button className={shown === 'settings' ? 'active' : ''} onClick={() => setView('settings')}>⚙<span>Setup</span></button>
       </nav>

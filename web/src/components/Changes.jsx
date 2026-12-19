@@ -207,8 +207,8 @@ export default function Changes({ buddies = [], refresh, notify, changed = 0 }) 
     else notify(on ? 'Flow makes tasks from what you say by itself again' : 'Tasks from what you say now wait in the Inbox');
   };
   return (
-    <section className="changes">
-      <h2>🕘 Changes</h2>
+    <section className="changes" aria-labelledby="settings-changes">
+      <h2 id="settings-changes" tabIndex={-1}>🕘 Changes</h2>
       <Recent buddies={buddies} refresh={refresh} notify={notify} />
       <ByItself policy={policy} onSwitch={onSwitch} onOpen={readProfile} learning={learning} busy={clearing} onClear={clear} />
     </section>

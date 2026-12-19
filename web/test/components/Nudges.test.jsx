@@ -231,7 +231,7 @@ describe('<NudgeList>', () => {
     await userEvent.click(screen.getByText('Nothing yet.'));
     expect(onClose).not.toHaveBeenCalled();
     await userEvent.click(document.querySelector('.modal-backdrop'));
-    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
     expect(onClose).toHaveBeenCalledTimes(2);
     unmount();
     installFakeServer({ routes: { 'GET /nudges': offline() } });

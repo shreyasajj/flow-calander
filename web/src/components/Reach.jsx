@@ -124,8 +124,8 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
   if (!canNudges || state === 'missing' || state === 'loading') return null;
   if (state === 'failed') {
     return (
-      <section>
-        <h2>When Flow is closed</h2>
+      <section aria-labelledby="settings-reach">
+        <h2 id="settings-reach" tabIndex={-1}>When Flow is closed</h2>
         <p className="error">Couldn't load how Flow reaches you.</p>
       </section>
     );
@@ -188,8 +188,8 @@ export function ReachSection({ canNudges = false, notify, pollMs = RELAY_POLL_MS
   const form = speaker ?? (sp.enabled ? { entity: sp.entity ?? '', tts: sp.tts ?? '' } : null);
 
   return (
-    <section className="reach">
-      <h2>When Flow is closed</h2>
+    <section className="reach" aria-labelledby="settings-reach">
+      <h2 id="settings-reach" tabIndex={-1}>When Flow is closed</h2>
       <p className="reach-state" role="status">Home Assistant: {describeReach(ha)}</p>
       {stale && <p className="error">{STALE}</p>}
       <p className="hint">Flow can reach your phone through Home Assistant when Flow itself is closed.</p>

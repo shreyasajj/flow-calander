@@ -828,7 +828,7 @@ describe('<EventModal> where it is, and the way remembered for it (a server from
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     await userEvent.click(await screen.findByRole('button', { name: offer }));
     expect(await screen.findByText("Couldn't change it: Not found")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '✕' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
     expect(onSaved).toHaveBeenCalledWith(synced);
   });
 

@@ -239,7 +239,7 @@ export function NudgeList({ onClose, onCleared, onAnswered, onQuiet }) {
       {failed && <div className="hint">Couldn't load what Flow said.</div>}
       {list && rows.length === 0 && <div className="empty">Nothing yet.</div>}
       {rows.map((n) => (
-        <div key={n.id} className={`notif-row nudge-row level-${n.level}`}>
+        <div key={n.id} className={`notif-row nudge-row level-${n.level}`} role="group" aria-label={n.subject?.title ?? n.title}>
           <div>{n.detail}</div>
           <div className="notif-time">{timeAgo(n.sent_at)}</div>
           {n.actions?.length > 0 && (

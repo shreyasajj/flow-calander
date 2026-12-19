@@ -80,6 +80,8 @@ export const PRIORITY_COLORS = { asap: '#ff5252', high: '#ffa726', medium: '#42a
 export const DURATION_OPTIONS = [15, 30, 45, 60, 90, 120, 180, 240, 300, 360, 480];
 export const CHUNK_OPTIONS = [15, 30, 45, 60, 90, 120];
 export const PROJECT_COLORS = ['#6c5ce7', '#00b894', '#e17055', '#0984e3', '#e84393', '#fdcb6e', '#00cec9', '#a29bfe'];
+/** Each colour of PROJECT_COLORS in words, for its swatch's name. */
+export const COLOR_NAMES = { '#6c5ce7': 'Purple', '#00b894': 'Green', '#e17055': 'Orange', '#0984e3': 'Blue', '#e84393': 'Pink', '#fdcb6e': 'Yellow', '#00cec9': 'Teal', '#a29bfe': 'Lavender' };
 
 /** The usual choices, plus `value` when it is not one of them (a task set elsewhere), in order. */
 export function durationChoices(choices, value) {
